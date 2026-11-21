@@ -975,7 +975,8 @@ fn rar(bytes: &[u8], password: Option<&str>) -> Result<Members, String> {
     let mut members = Members::default();
     let mut entries = 0;
     for (index, member) in metadata.members.iter().enumerate() {
-        if !archive.missing_volumes(&member.name).is_empty() {
+        // The archive knows its members by the names their headers hold.
+        if !archive.missing_volumes(&member.raw_name).is_empty() {
             return Err(MULTI_VOLUME.to_owned());
         }
         let link = member.is_symlink || member.is_hardlink || member.is_file_copy;
