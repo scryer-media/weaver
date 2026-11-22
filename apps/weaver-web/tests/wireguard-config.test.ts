@@ -139,3 +139,43 @@ test("an endpoint is a host and a port", () => {
     assert.deepEqual(problems(WHOLE.replace("vpn.example.com:51820", endpoint)), [{ kind: "endpoint" }], endpoint);
   }
 });
+
+const PROTON = `[Interface]
+# Bouncing = 15
+# NetShield = 1
+# Moderate NAT = off
+# NAT-PMP (Port Forwarding) = on
+# VPN Accelerator = on
+PrivateKey = cHJpdmF0ZQ==
+Address = 10.2.0.2/32
+DNS = 10.2.0.1
+
+[Peer]
+PublicKey = cGVlcg==
+Endpoint = 192.0.2.7:51820
+`;
+
+test("Proton's comment lines say whether the tunnel forwards a port", () => {
+  const parsed = parseWireguardConfig(PROTON);
+  assert.ok(parsed);
+  assert.equal(parsed.natpmp, true);
+  assert.equal(parsed.moderateNat, false);
+  assert.equal(parsed.privateKey, "cHJpdmF0ZQ==");
+  assert.deepEqual(parsed.ignored, []);
+
+  const off = parseWireguardConfig(
+    PROTON.replace("Forwarding) = on", "Forwarding) = off").replace("NAT = off", "NAT = on"),
+  );
+  assert.ok(off);
+  assert.equal(off.natpmp, false);
+  assert.equal(off.moderateNat, true);
+});
+
+test("a file that says nothing of port forwarding leaves it unsaid", () => {
+  const parsed = parseWireguardConfig(CONFIG);
+  assert.ok(parsed);
+  assert.equal(parsed.natpmp, null);
+  assert.equal(parsed.moderateNat, null);
+  // Other comments, and a hint with nothing else, are not a configuration.
+  assert.equal(parseWireguardConfig("# NAT-PMP (Port Forwarding) = on\n# hello"), null);
+});

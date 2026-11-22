@@ -48,6 +48,13 @@ export type WireguardConfigImport = {
   ignored: string[];
   /** How many `[Peer]` sections the file had. Only the first is imported. */
   peerCount: number;
+  /**
+   * What the provider's generator said of the tunnel in comment lines, `null`
+   * where it said nothing. Proton VPN writes `# NAT-PMP (Port Forwarding) = on`
+   * and `# Moderate NAT = off` under `[Interface]`; no other key is read.
+   */
+  natpmp: boolean | null;
+  moderateNat: boolean | null;
 };
 
 /**
@@ -82,7 +89,12 @@ const EMPTY_IMPORT: WireguardConfigImport = {
   tunnelKeepaliveSeconds: "",
   ignored: [],
   peerCount: 0,
+  natpmp: null,
+  moderateNat: null,
 };
+
+/** A whole-line comment of the form `# Key = on` or `# Key = off`. */
+const HINT = /^\s*[#;]\s*(.+?)\s*=\s*(on|off)\s*$/i;
 
 /**
  * Read a pasted or uploaded `wg-quick` configuration.
@@ -102,6 +114,15 @@ export function parseWireguardConfig(text: string): WireguardConfigImport | null
   let inPeer = false;
 
   for (const rawLine of text.split(/\r?\n/)) {
+    const hint = HINT.exec(rawLine);
+    if (hint) {
+      const on = (hint[2] ?? "").toLowerCase() === "on";
+      const name = (hint[1] ?? "").toLowerCase();
+      // A hint alone does not make the text a configuration.
+      if (name === "nat-pmp (port forwarding)") result.natpmp ??= on;
+      if (name === "moderate nat") result.moderateNat ??= on;
+      continue;
+    }
     const line = stripTrailingComment(rawLine).trim();
     if (line === "") {
       continue;
