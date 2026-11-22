@@ -1281,14 +1281,12 @@ const TRANSPORT_PREFERENCES = [
     key: "preferDownloading",
     field: "prefer_downloading",
     label: "next.torrents.preferDownloading",
-    help: "next.torrents.preferDownloadingHelp",
     keywords: "tcp utp transport order dial downloading",
   },
   {
     key: "preferSeeding",
     field: "prefer_seeding",
     label: "next.torrents.preferSeeding",
-    help: "next.torrents.preferSeedingHelp",
     keywords: "tcp utp transport order dial seeding",
   },
 ] as const;
@@ -1504,7 +1502,6 @@ export function TorrentsPanel() {
                 id: key,
                 label: t(label),
                 keywords,
-                help: t(`${label}Help`),
                 control: {
                   kind: "toggle" as const,
                   value: values.torrent[key],
@@ -1513,13 +1510,12 @@ export function TorrentsPanel() {
                 },
               };
             }),
-            ...TRANSPORT_PREFERENCES.map(({ key, label, help, keywords }) => {
+            ...TRANSPORT_PREFERENCES.map(({ key, label, keywords }) => {
               const only = onlyTransport(values.torrent.peerTcp, values.torrent.peerUtp);
               return {
                 id: key,
                 label: t(label),
                 keywords,
-                help: t(help),
                 control: {
                   kind: "segmented" as const,
                   value: only ?? values.torrent[key],
