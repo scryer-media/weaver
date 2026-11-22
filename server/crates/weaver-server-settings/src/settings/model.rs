@@ -624,6 +624,13 @@ pub struct TorrentConfig {
     // The DHT's bootstrap nodes, `host:port` separated by commas, as
     // libtorrent's `dht_bootstrap_nodes` reads them.
     pub dht_bootstrap_nodes: String,
+    // Whether the sessions run a DHT node, local service discovery and
+    // peer exchange at all (qBittorrent `DHTEnabled`, `LSDEnabled`,
+    // `PeXEnabled`). Off, no session runs it and no tracker rule turns it
+    // on for its torrents.
+    pub dht: bool,
+    pub lsd: bool,
+    pub pex: bool,
     // Whether the blocklist is applied (qBittorrent `IPFilteringEnabled`).
     pub blocklist_enabled: bool,
     // The list of address ranges no peer is taken from or dialed at: an
@@ -758,6 +765,9 @@ impl Default for TorrentConfig {
             transports: PeerTransports::default(),
             // The routers the engine bootstraps from when told none.
             dht_bootstrap_nodes: weaver_torrent::dht::DHT_BOOTSTRAP.join(","),
+            dht: true,
+            lsd: true,
+            pex: true,
             blocklist_enabled: false,
             blocklist: None,
             stop_tracker_timeout_secs: 5,

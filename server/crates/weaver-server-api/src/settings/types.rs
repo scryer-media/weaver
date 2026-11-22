@@ -1790,6 +1790,15 @@ pub struct TorrentSettings {
     /// used.
     pub prefer_seeding: PeerTransportGql,
     pub dht_bootstrap_nodes: String,
+    /// Whether the sessions run a DHT node. Off, no torrent uses the DHT,
+    /// whatever its tracker rule says.
+    pub dht: bool,
+    /// Whether the sessions run local service discovery. Off, no torrent
+    /// uses it, whatever its tracker rule says.
+    pub lsd: bool,
+    /// Whether the sessions run peer exchange. Off, no torrent uses it,
+    /// whatever its tracker rule says.
+    pub pex: bool,
     pub blocklist_enabled: bool,
     /// An http, https or file URL, or a path.
     pub blocklist: Option<String>,
@@ -1829,6 +1838,9 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             prefer_downloading: value.transports.prefer_downloading.into(),
             prefer_seeding: value.transports.prefer_seeding.into(),
             dht_bootstrap_nodes: value.dht_bootstrap_nodes.clone(),
+            dht: value.dht,
+            lsd: value.lsd,
+            pex: value.pex,
             blocklist_enabled: value.blocklist_enabled,
             blocklist: value.blocklist.clone(),
             stop_tracker_timeout_secs: value.stop_tracker_timeout_secs,
@@ -1865,6 +1877,9 @@ pub struct TorrentSettingsInput {
     pub prefer_downloading: Option<PeerTransportGql>,
     pub prefer_seeding: Option<PeerTransportGql>,
     pub dht_bootstrap_nodes: Option<String>,
+    pub dht: Option<bool>,
+    pub lsd: Option<bool>,
+    pub pex: Option<bool>,
     pub blocklist_enabled: Option<bool>,
     /// An http, https or file URL, or a path.
     pub blocklist: MaybeUndefined<String>,
@@ -1985,6 +2000,15 @@ impl TorrentSettingsInput {
         }
         if let Some(nodes) = &self.dht_bootstrap_nodes {
             torrent.dht_bootstrap_nodes.clone_from(nodes);
+        }
+        if let Some(dht) = self.dht {
+            torrent.dht = dht;
+        }
+        if let Some(lsd) = self.lsd {
+            torrent.lsd = lsd;
+        }
+        if let Some(pex) = self.pex {
+            torrent.pex = pex;
         }
         if let Some(enabled) = self.blocklist_enabled {
             torrent.blocklist_enabled = enabled;

@@ -117,6 +117,38 @@ fn next_server_id_empty() {
     assert_eq!(db.next_server_id().unwrap(), 1);
 }
 
+// A database saved before the peer sources had global switches holds none
+// of their keys: it reads the DHT, local discovery and peer exchange on.
+// Each saved off reads off, alone.
+#[test]
+fn the_peer_source_switches_read_on_until_saved_off() {
+    let db = Database::open_in_memory().unwrap();
+    db.set_setting("torrent.enabled", "true").unwrap();
+    let torrent = db.load_config().unwrap().torrent;
+    assert!(torrent.dht && torrent.lsd && torrent.pex);
+
+    for key in ["dht", "lsd", "pex"] {
+        let db = Database::open_in_memory().unwrap();
+        let mut torrent = db.load_config().unwrap().torrent;
+        match key {
+            "dht" => torrent.dht = false,
+            "lsd" => torrent.lsd = false,
+            _ => torrent.pex = false,
+        }
+        db.save_torrent_config(&torrent).unwrap();
+        assert_eq!(
+            db.get_setting(&format!("torrent.{key}")).unwrap().as_deref(),
+            Some("false")
+        );
+        let read = db.load_config().unwrap().torrent;
+        assert_eq!(
+            (read.dht, read.lsd, read.pex),
+            (key != "dht", key != "lsd", key != "pex"),
+            "{key}"
+        );
+    }
+}
+
 #[test]
 fn config_roundtrip() {
     let db = Database::open_in_memory().unwrap();
@@ -154,6 +186,9 @@ fn config_roundtrip() {
                 prefer_seeding: crate::settings::PeerTransport::Tcp,
             },
             dht_bootstrap_nodes: "router.example:6881,192.0.2.1:25401".to_owned(),
+            dht: false,
+            lsd: true,
+            pex: false,
             blocklist_enabled: true,
             blocklist: Some(r"C:\lists\level1.p2p".to_owned()),
             stop_tracker_timeout_secs: 0,

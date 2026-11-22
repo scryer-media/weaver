@@ -1737,6 +1737,63 @@ async fn the_dht_row_follows_the_torrents_rule_before_its_category() {
     assert_eq!(trackers[0]["status"], 2);
 }
 
+// The DHT, peer exchange and local discovery switches are set through the
+// preferences, read back as saved, and turn each torrent's row off. The DHT
+// reads as what the route carries: none while it is off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_peer_source_switches_round_trip_and_turn_their_rows_off() {
+    let rig = rig().await;
+    let added = rig
+        .add_file(&metainfo("plain.mkv", 3000, false), &[("stopped", "true")])
+        .await;
+    assert_eq!(added.status, StatusCode::OK);
+    let listed = rig.torrents().await;
+    let hash = listed[0]["hash"].as_str().unwrap();
+    let path = format!("/api/v2/torrents/trackers?hash={hash}");
+    let read = || async {
+        let preferences = rig.get("/api/v2/app/preferences").await.json();
+        let trackers = rig.get(&path).await.json();
+        let saved = rig.config.read().await.torrent.clone();
+        (
+            [
+                preferences["dht"].clone(),
+                preferences["pex"].clone(),
+                preferences["lsd"].clone(),
+            ],
+            [
+                trackers[0]["status"].clone(),
+                trackers[1]["status"].clone(),
+                trackers[2]["status"].clone(),
+            ],
+            (saved.dht, saved.pex, saved.lsd),
+        )
+    };
+    let rows = |dht: u8, pex: u8, lsd: u8| [json!(dht), json!(pex), json!(lsd)];
+    let flags = |dht: bool, pex: bool, lsd: bool| [json!(dht), json!(pex), json!(lsd)];
+
+    assert_eq!(
+        read().await,
+        (flags(true, true, true), rows(2, 2, 2), (true, true, true))
+    );
+    for (json, expected) in [
+        (
+            r#"{"dht":false}"#,
+            (flags(false, true, true), rows(0, 2, 2), (false, true, true)),
+        ),
+        (
+            r#"{"pex":false,"lsd":false}"#,
+            (flags(false, false, false), rows(0, 0, 0), (false, false, false)),
+        ),
+        (
+            r#"{"dht":true,"pex":true,"lsd":true}"#,
+            (flags(true, true, true), rows(2, 2, 2), (true, true, true)),
+        ),
+    ] {
+        assert_eq!(rig.set_preferences(json).await, StatusCode::OK, "{json}");
+        assert_eq!(read().await, expected, "{json}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_url_is_fetched_with_the_cookie_and_read_for_what_it_is() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

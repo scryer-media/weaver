@@ -511,8 +511,9 @@ impl SessionEnv {
 
 /// What a session on a leg of `shape` takes from the settings when it opens
 /// and cannot take while open: where it keeps its state, the port it binds,
-/// the port it announces, whether it maps its port and the transports it
-/// listens on and dials with. Settings that now give another re-open it.
+/// the port it announces, whether it maps its port, the transports it
+/// listens on and dials with, and the peer sources it runs. Settings that
+/// now give another re-open it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Opening {
     shape: Shape,
@@ -524,6 +525,12 @@ struct Opening {
     // leg cannot carry changes nothing.
     tcp: bool,
     utp: bool,
+    // The peer sources the global switches leave the session: its DHT
+    // node, local service discovery and peer exchange, each as the leg can
+    // carry it.
+    dht: bool,
+    lsd: bool,
+    pex: bool,
 }
 
 /// The external port a session on a leg of `shape`, listening on `port`
@@ -545,6 +552,9 @@ impl Opening {
             base_port: (shape.listen || shape.dht).then_some(torrent.base_port),
             announce_port: torrent.announce_port.filter(|_| shape.listen),
             upnp: shape.listen && shape.upnp && torrent.upnp,
+            dht: runs_dht(torrent, shape),
+            lsd: torrent.lsd && runs_local_discovery(shape),
+            pex: torrent.pex,
         }
     }
 }
@@ -628,7 +638,7 @@ pub fn session_options(
     let (mode, _, _) = transports(torrent, shape);
     let limits = session_limits(torrent);
     let mut options = SessionOptions {
-        dht: shape.dht.then(|| DhtSessionConfig {
+        dht: runs_dht(torrent, shape).then(|| DhtSessionConfig {
             bootstrap_addrs: Some(torrent.dht_bootstrap_nodes()),
             port: Some(port),
             persistence: Some(DhtPersistenceConfig {
@@ -674,7 +684,8 @@ pub fn session_options(
             torrent.stop_tracker_timeout_secs.into(),
         )),
         ip_filter,
-        disable_local_service_discovery: !runs_local_discovery(shape),
+        disable_local_service_discovery: !(torrent.lsd && runs_local_discovery(shape)),
+        disable_pex: !torrent.pex,
         resolver: Some(Arc::clone(&leg.names)),
         http_client: Some(leg.http.clone()),
         ..SessionOptions::new(Arc::clone(&leg.factory))
@@ -683,8 +694,15 @@ pub fn session_options(
     options
 }
 
-/// Whether a session on a leg of `shape` runs local service discovery: only
-/// one whose sockets are its own. Its groups are on the local network,
+/// Whether a session on a leg of `shape` runs a DHT node under `torrent`:
+/// only while the global switch is on (libtorrent `enable_dht`) and the leg
+/// carries one.
+pub(crate) const fn runs_dht(torrent: &TorrentConfig, shape: Shape) -> bool {
+    torrent.dht && shape.dht
+}
+
+/// Whether a session on a leg of `shape` can run local service discovery:
+/// only one whose sockets are its own. Its groups are on the local network,
 /// which a proxy or a tunnel does not reach.
 pub(crate) const fn runs_local_discovery(shape: Shape) -> bool {
     shape.own_sockets
@@ -1060,11 +1078,12 @@ impl Sessions {
     /// `allow_multiple_connections_per_ip`, read afresh at each judgment)
     /// and the IP filter at once (libtorrent `session_impl::set_ip_filter`),
     /// the filter once the blocklist it names has loaded; a blocklist that
-    /// does not load holds them closed. The transports, the DHT's bootstrap
-    /// nodes and the stopped announce timeout are a session's from when it
-    /// opens, so each takes them when its route next opens. A session whose
-    /// ports, port mapping or directory they change is `outdated` until it
-    /// opens again.
+    /// does not load holds them closed. The transports, the peer sources
+    /// (DHT, local discovery, peer exchange), the DHT's bootstrap nodes and
+    /// the stopped announce timeout are a session's from when it opens, so
+    /// each takes them when its route next opens. A session whose ports,
+    /// port mapping, directory, transports or peer sources they change is
+    /// `outdated` until it opens again.
     pub fn set_config(&self, config: TorrentConfig) {
         let mut configured = self.configured();
         configured.torrent = config;
@@ -1207,9 +1226,13 @@ impl Sessions {
         &self.routes
     }
 
-    /// Whether `plan`'s route carries DHT. Its open session says; a route
-    /// with none open yet has no dialer to ask, so a ladder leg says no.
+    /// Whether `plan`'s route carries DHT. None does while the global switch
+    /// is off; else its open session says, and a route with none open yet
+    /// has no dialer to ask, so a ladder leg says no.
     pub async fn carries_dht(&self, plan: &RoutePlan) -> bool {
+        if !self.config().dht {
+            return false;
+        }
         match self
             .slots
             .lock()
@@ -1220,6 +1243,13 @@ impl Sessions {
             Some(session) => session.get_dht().is_some(),
             None => plan.kind.shape(None).dht,
         }
+    }
+
+    /// Whether `session` runs a DHT a torrent may use now: a session opened
+    /// before the global switch was turned off keeps its node until its
+    /// route opens again, and no torrent finds peers on it meanwhile.
+    pub fn runs_dht(&self, session: &Session) -> bool {
+        self.config().dht && session.get_dht().is_some()
     }
 
     /// The open session of `plan`'s route while it runs, taken at once: none

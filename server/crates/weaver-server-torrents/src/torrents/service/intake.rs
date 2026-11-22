@@ -547,7 +547,7 @@ impl TorrentService {
                 if magnet.trackers.is_empty()
                     && magnet.peers.is_empty()
                     && let Some(session) = self.inner.sessions.running_session(&plan).await
-                    && session.get_dht().is_none()
+                    && !self.inner.sessions.runs_dht(&session)
                 {
                     return Err(AddError::NoNetwork(NEEDS_DHT.into()));
                 }
@@ -977,7 +977,7 @@ impl TorrentService {
             .is_none_or(|tiers| tiers.iter().all(Vec::is_empty))
             && Magnet::parse(&uri)
                 .is_ok_and(|magnet| magnet.trackers.is_empty() && magnet.peers.is_empty());
-        if trackerless && session.get_dht().is_none() {
+        if trackerless && !self.inner.sessions.runs_dht(&session) {
             if self.fetch_ended(job_id).await {
                 self.inner.counters.fetch(FetchOutcome::Failed);
                 self.fail(job_id, NEEDS_DHT.into()).await;

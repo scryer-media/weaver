@@ -194,6 +194,13 @@ const DISCOVERY_SWITCHES = [
   { key: "lsd", label: "next.torrents.trackerRuleLsd", keywords: "lsd local peer discovery private" },
 ] as const;
 
+/** The peer sources' global switches, in the BitTorrent section. */
+const PEER_SOURCE_SWITCHES = [
+  { key: "dht", label: "next.torrents.dht", keywords: "dht peer discovery" },
+  { key: "pex", label: "next.torrents.pex", keywords: "pex peer exchange" },
+  { key: "lsd", label: "next.torrents.lsd", keywords: "lsd local peer discovery" },
+] as const;
+
 /** A rule's tracker as private or public: two buttons, one pressed. */
 function TrackerTypePicker({
   label,
@@ -919,7 +926,7 @@ function useTrackerRules(
     const encryption = ENCRYPTIONS.find((option) => option.value === global.encryption);
     const entries: [string, boolean, string][] = [
       ["unpack", form.unpack === null, onOff(global.unpack)],
-      ...DISCOVERY_SWITCHES.map(({ key }): [string, boolean, string] => [key, form[key] === null, onOff(true)]),
+      ...DISCOVERY_SWITCHES.map(({ key }): [string, boolean, string] => [key, form[key] === null, onOff(global[key])]),
       ["encryption", form.encryption === null, encryption ? t(encryption.label) : global.encryption],
       ["peerTcp", form.peerTcp === null, onOff(global.peerTcp)],
       ["peerUtp", form.peerUtp === null, onOff(global.peerUtp)],
@@ -1151,6 +1158,28 @@ function useTrackerRules(
               },
               ...DISCOVERY_SWITCHES.map(({ key, label, keywords }) => {
                 const options = UNPACK_CHOICES.map((option) => ({ ...option, label: t(option.label) }));
+                // Off globally, no rule turns the source on: it shows as off.
+                if (!global[key]) {
+                  return {
+                    id: key,
+                    label: t(label),
+                    keywords,
+                    control: {
+                      kind: "custom" as const,
+                      control: (
+                        <Locked by={t("next.torrents.offGlobally")}>
+                          <Segmented
+                            value="off"
+                            label={t(label)}
+                            onChange={() => undefined}
+                            options={options.map((option) => ({ ...option, disabled: true }))}
+                          />
+                        </Locked>
+                      ),
+                    },
+                    collapsed: privateTracker,
+                  };
+                }
                 return {
                   ...lockable(key, unpackChoice(form[key]), options, {
                     id: key,
@@ -1400,6 +1429,10 @@ interface TorrentConnection {
   preferDownloading: PeerTransport;
   preferSeeding: PeerTransport;
   dhtBootstrapNodes: string;
+  /** The peer sources' global switches: off, no session runs it and no rule turns it on. */
+  dht: boolean;
+  pex: boolean;
+  lsd: boolean;
   blocklistEnabled: boolean;
   blocklist: string | null;
   stopTrackerTimeoutSecs: number;
@@ -1436,6 +1469,9 @@ const DEFAULT_CONNECTION: TorrentConnection = {
   preferDownloading: "TCP",
   preferSeeding: "UTP",
   dhtBootstrapNodes: "dht.transmissionbt.com:6881,dht.libtorrent.org:25401",
+  dht: true,
+  pex: true,
+  lsd: true,
   blocklistEnabled: false,
   blocklist: null,
   stopTrackerTimeoutSecs: 5,
@@ -1919,6 +1955,17 @@ export function TorrentsPanel() {
                 onChange: (encryption) => patchTorrent({ encryption: encryption as TorrentEncryption }),
               },
             },
+            ...PEER_SOURCE_SWITCHES.map(({ key, label, keywords }) => ({
+              id: `torrent-${key}`,
+              label: t(label),
+              help: t(`${label}Help`),
+              keywords,
+              control: {
+                kind: "toggle" as const,
+                value: values.torrent[key],
+                onChange: (on: boolean) => patchTorrent({ [key]: on }),
+              },
+            })),
             {
               id: "maxActiveDownloads",
               label: t("next.torrents.maxActiveDownloads"),
