@@ -123,6 +123,7 @@ export const nextJa: LocaleDictionary = {
   "next.common.files": "ファイル",
   "next.common.optional": "任意",
   "next.common.selectItem": "{{name}} を選択",
+  "next.common.moreActions": "その他の操作",
   "next.group.active": "進行中",
   "next.group.attention": "要確認",
   "next.group.note.paused": "再開すると続行します",

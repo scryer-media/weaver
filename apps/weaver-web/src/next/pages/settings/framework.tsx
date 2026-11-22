@@ -13,6 +13,7 @@ import {
   useMemo,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -33,6 +34,7 @@ import {
   Toggle,
 } from "@/next/components/controls";
 import { FormRow } from "@/next/components/rows";
+import { COLS_CLASS, columnStyle } from "@/next/components/columns";
 import type { IconName } from "@/next/components/icons";
 import { cn } from "@/lib/utils";
 import { testIds } from "@/next/testids";
@@ -395,6 +397,11 @@ export interface SettingsTableModel {
   note?: ReactNode;
   /** Raw `grid-template-columns`, so panels keep the handoff's exact tracks. */
   columns: string;
+  /**
+   * Narrower tracks from 640px up to 1024px, for a table whose `columns`
+   * need more than a tablet's width. `columns` takes over at 1024px.
+   */
+  columnsSm?: string;
   headers: ReactNode[];
   /** The columns whose header and cells sit centred, such as a lone toggle. */
   centered?: number[];
@@ -558,18 +565,31 @@ const BlockView = memo(function BlockView({ block }: { block: SettingsBlock }) {
 });
 
 /**
- * A settings table scrolls sideways rather than folding.
+ * A settings table: columns from 640px up, a stack of cards below it.
  *
  * These tables are five columns of machine values — host, connections, transport,
  * role, actions — and the widest of them wants about 640px before its tracks
  * start lying about what they hold. Dropping columns would hide configuration
- * the panel exists to edit, so the table keeps them all and takes its own
- * scroller instead of pushing the page sideways. The scrollbar stays visible
- * here, unlike the tab strips: a table has no other cue that there is more.
+ * the panel exists to edit, so from 640px the table keeps them all and takes
+ * its own scroller instead of pushing the page sideways. The scrollbar stays
+ * visible there, unlike the tab strips: a table has no other cue that there is
+ * more.
+ *
+ * Below 640px the same rows fold to one column, each cell on its own line
+ * behind its header as a label, and a cell with no header (the actions) last
+ * and to the right. It is one DOM switched by CSS: the tracks sit on `wv-cols`
+ * with a single column at the base width, the labels hide from 640px, and a
+ * cell's span applies only from 640px, so it cannot open implicit columns in
+ * the stack.
  */
 function SettingsTable({ block }: { block: SettingsTableModel }) {
   const t = useTranslate();
   const groups = (block.groups ?? []).filter((group) => group.rows.length > 0);
+  const tracks = columnStyle({
+    base: "minmax(0, 1fr)",
+    sm: block.columnsSm ?? block.columns,
+    ...(block.columnsSm === undefined ? {} : { lg: block.columns }),
+  });
   const row = (entry: SettingsTableRowModel) => {
     const onRowClick = block.onRowClick;
     const interactive = typeof onRowClick === "function";
@@ -601,21 +621,36 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
               },
             }
           : {})}
-        className={`grid items-center gap-5 border-b border-wv-hairline px-4 sm:px-6 py-3 text-[12.5px] text-wv-fg hover:bg-wv-cell-hover${
+        className={`${COLS_CLASS} grid items-center gap-x-5 gap-y-2 sm:gap-y-5 border-b border-wv-hairline px-4 sm:px-6 py-3 text-[12.5px] text-wv-fg hover:bg-wv-cell-hover${
           interactive ? " cursor-pointer" : ""
         }`}
-        style={{ gridTemplateColumns: block.columns }}
+        style={tracks}
       >
         {entry.cells.map((cell, index) => {
           const span = entry.spans?.[index] ?? 1;
+          // A spanning cell starts at the column whose header labels it.
+          const column = entry.cells
+            .slice(0, index)
+            .reduce<number>((sum, _, before) => sum + (entry.spans?.[before] ?? 1), 0);
+          const header = block.headers[column];
+          const labelled = header !== undefined && header !== null && header !== "";
+          const centered = block.centered?.includes(index) ?? false;
           return (
             <div
               key={index}
-              className={`flex min-w-0 items-center${
-                block.centered?.includes(index) ? " justify-center" : ""
-              }`}
-              style={span > 1 ? { gridColumn: `span ${span}` } : undefined}
+              className={cn(
+                "flex min-w-0 items-center gap-3",
+                !labelled && "order-last justify-end sm:order-none",
+                centered ? "sm:justify-center" : !labelled && "sm:justify-start",
+                span > 1 && "sm:[grid-column:var(--wv-span)]",
+              )}
+              style={span > 1 ? ({ "--wv-span": `span ${span}` } as CSSProperties) : undefined}
             >
+              {labelled ? (
+                <Eyebrow tone="rail" className="w-[104px] flex-none truncate text-[9.5px] sm:hidden">
+                  {header}
+                </Eyebrow>
+              ) : null}
               {cell}
             </div>
           );
@@ -639,10 +674,10 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
   return (
     <>
       <div className="min-w-0 overflow-x-auto">
-        <div className="min-w-[640px]">
+        <div className="sm:min-w-[640px]">
           <div
-            className="grid items-center gap-5 border-b border-wv-hairline px-4 sm:px-6 py-2"
-            style={{ gridTemplateColumns: block.columns }}
+            className={`${COLS_CLASS} hidden items-center gap-5 border-b border-wv-hairline px-4 sm:grid sm:px-6 py-2`}
+            style={tracks}
           >
             {block.headers.map((header, index) => (
               <Eyebrow

@@ -132,7 +132,7 @@ function LogFilterBar() {
         value={presetFor(current)}
         options={options}
         onChange={onPreset}
-        className="w-[190px]"
+        className="w-[190px] max-w-full"
       />
       <TextField
         testId={runtimeIds.logsDirectives}
@@ -145,7 +145,8 @@ function LogFilterBar() {
             void apply(draft);
           }
         }}
-        className="min-w-0 flex-1 sm:max-w-[420px]"
+        // Below sm it asks for a usable width, taking a line of its own when the select leaves too little.
+        className="min-w-0 flex-[1_1_160px] sm:flex-1 sm:max-w-[420px]"
       />
       <SecondaryButton
         onClick={() => void apply(draft)}

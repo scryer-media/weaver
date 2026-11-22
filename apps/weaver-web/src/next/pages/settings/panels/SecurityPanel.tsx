@@ -806,7 +806,8 @@ function SecurityPanelBody({
         control: {
           kind: "custom",
           control: (
-            <>
+            // Two buttons are wider than a phone: the second wraps under the first there.
+            <div className="flex min-w-0 flex-wrap items-center gap-3 sm:flex-nowrap">
               <SecondaryButton icon="password" onClick={() => setPasswordOpen(true)} testId={settingsIds.passwordChange}>
                 {t("next.security.changePassword")}
               </SecondaryButton>
@@ -820,7 +821,7 @@ function SecurityPanelBody({
               >
                 {t("next.security.signOutEverywhere")}
               </DangerButton>
-            </>
+            </div>
           ),
         },
       }

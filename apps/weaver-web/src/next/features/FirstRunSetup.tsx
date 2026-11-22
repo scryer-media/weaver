@@ -253,12 +253,13 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
                 <li
                   key={entry}
                   aria-current={entry === step ? "step" : undefined}
-                  className="flex flex-col gap-1.5"
+                  className="flex min-w-0 flex-col gap-1.5"
                 >
                   <span className={cn("h-[3px]", position <= index ? "bg-wv-accent" : "bg-wv-control")} />
+                  {/* A narrow segment cuts its label short rather than letting it run into the next. */}
                   <span
                     className={cn(
-                      "font-wv-title text-[10.5px] font-semibold uppercase tracking-[0.12em]",
+                      "truncate font-wv-title text-[10.5px] font-semibold uppercase tracking-[0.04em] sm:tracking-[0.12em]",
                       entry === step ? "text-wv-fg" : "text-wv-faint",
                     )}
                   >

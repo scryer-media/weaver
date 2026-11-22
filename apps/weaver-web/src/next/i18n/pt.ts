@@ -123,6 +123,7 @@ export const nextPt: LocaleDictionary = {
   "next.common.files": "Arquivos",
   "next.common.optional": "opcional",
   "next.common.selectItem": "Selecionar {{name}}",
+  "next.common.moreActions": "Mais ações",
   "next.group.active": "Em andamento",
   "next.group.attention": "Requer atenção",
   "next.group.note.paused": "retome para continuar",

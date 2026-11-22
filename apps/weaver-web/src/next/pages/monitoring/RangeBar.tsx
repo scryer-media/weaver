@@ -54,6 +54,9 @@ export function UsageRangeBar({
     <div className="flex flex-none flex-wrap items-center gap-3 border-b border-wv-hairline bg-wv-app px-4 py-3 sm:px-6">
       <Segmented
         label={t("next.usage.range")}
+        // Six segments are about a 320px phone's width: tighter there, and
+        // scrolled inside their own bounds if a language still runs over.
+        className="wv-xscroll min-w-0 max-w-full max-sm:[&>button]:px-1.5"
         value={period}
         onChange={setPeriod}
         options={PERIODS.map((value) => ({

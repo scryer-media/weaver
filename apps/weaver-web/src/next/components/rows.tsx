@@ -161,7 +161,7 @@ export function FormRow({
           {label}
         </label>
         {help === undefined ? null : (
-          <div data-testid={helpTestId} className="text-[12px] leading-[1.45] text-pretty text-wv-muted">{help}</div>
+          <div data-testid={helpTestId} className="text-[12px] leading-[1.45] text-pretty text-wv-muted [overflow-wrap:anywhere]">{help}</div>
         )}
       </div>
       <div className="flex min-w-0 items-center gap-3 sm:justify-end">

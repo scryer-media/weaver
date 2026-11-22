@@ -123,6 +123,7 @@ export const nextZh: LocaleDictionary = {
   "next.common.files": "文件",
   "next.common.optional": "可选",
   "next.common.selectItem": "选择 {{name}}",
+  "next.common.moreActions": "更多操作",
   "next.group.active": "进行中",
   "next.group.attention": "需要处理",
   "next.group.note.paused": "恢复后继续",

@@ -340,6 +340,7 @@ export function ScriptRunsPanel() {
       title: t("next.job.scriptRuns"),
       note: t("next.scriptRuns.note"),
       columns: "152px minmax(124px, 1fr) minmax(118px, 0.8fr) minmax(72px, 1.2fr) 78px 72px 72px",
+      columnsSm: "136px minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 1.2fr) 78px 56px 64px",
       headers: [
         t("next.scriptRuns.finished"),
         t("next.scriptRuns.instance"),

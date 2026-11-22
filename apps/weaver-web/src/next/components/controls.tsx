@@ -417,7 +417,7 @@ export function Select<T extends string>({
   const current = options.find((option) => option.value === value);
 
   return (
-    <div className="relative">
+    <div className="relative min-w-0 max-w-full">
       <button
         ref={triggerRef}
         type="button"
@@ -429,7 +429,7 @@ export function Select<T extends string>({
         aria-label={label}
         onClick={(event) => setPlacement(open ? null : placeMenu(event.currentTarget))}
         className={cn(
-          "flex h-[34px] min-w-[208px] items-center justify-between gap-3 border border-wv-control bg-wv-input px-3 text-[13px]",
+          "flex h-[34px] min-w-[min(208px,100%)] max-w-full items-center justify-between gap-3 border border-wv-control bg-wv-input px-3 text-[13px]",
           disabled ? "cursor-default text-wv-disabled" : "cursor-pointer text-wv-fg hover:border-wv-control-hover-strong",
           className,
         )}
@@ -504,7 +504,7 @@ export function MultiSelect<T extends string>({
   const chosen = options.filter((option) => values.includes(option.value));
 
   return (
-    <div className="relative">
+    <div className="relative min-w-0 max-w-full">
       <button
         ref={triggerRef}
         type="button"
@@ -516,7 +516,7 @@ export function MultiSelect<T extends string>({
         aria-label={label}
         onClick={(event) => setPlacement(open ? null : placeMenu(event.currentTarget))}
         className={cn(
-          "flex h-[34px] min-w-[208px] cursor-pointer items-center justify-between gap-3 border border-wv-control bg-wv-input px-3 text-[13px] hover:border-wv-control-hover-strong",
+          "flex h-[34px] min-w-[min(208px,100%)] max-w-full cursor-pointer items-center justify-between gap-3 border border-wv-control bg-wv-input px-3 text-[13px] hover:border-wv-control-hover-strong",
           chosen.length === 0 ? "text-wv-muted" : "text-wv-fg",
           className,
         )}

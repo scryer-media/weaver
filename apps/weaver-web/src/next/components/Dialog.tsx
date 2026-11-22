@@ -100,8 +100,9 @@ export function Dialog({
           </div>
         </header>
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">{children}</div>
+        {/* On a phone the last button, the dialog's own action, takes a full line under the rest. */}
         {footer === undefined ? null : (
-          <div className="flex flex-none flex-wrap items-center justify-end gap-[10px] border-t border-wv-line-strong px-4 sm:px-6 py-4">
+          <div className="flex flex-none flex-wrap items-center justify-end gap-[10px] border-t border-wv-line-strong px-4 sm:px-6 py-4 max-sm:[&>:last-child]:basis-full max-sm:[&>:last-child]:justify-center">
             {footer}
           </div>
         )}

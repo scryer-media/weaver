@@ -64,7 +64,7 @@ export function SectionHeader({
       )}
     >
       {lead}
-      <Eyebrow>{label}</Eyebrow>
+      <Eyebrow className="flex-none whitespace-nowrap">{label}</Eyebrow>
       {tag}
       {count === undefined ? null : (
         <span className="font-wv-mono text-[11px] text-wv-note">{count}</span>
@@ -740,8 +740,9 @@ export function KeyValueRow({
 }) {
   return (
     <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1.5 border-b border-wv-hairline px-4 sm:px-6 py-[11px] hover:bg-wv-cell-hover">
-      <div className="min-w-0 flex-[1_1_260px] text-[13px] text-wv-muted">{label}</div>
-      <div data-testid={testId} className="ml-auto flex-none text-right font-wv-mono text-[12.5px] text-wv-fg">
+      {/* Below sm the label claims only its own width, so a short value stays on its line. */}
+      <div className="min-w-0 flex-[1_1_260px] text-[13px] text-wv-muted max-sm:basis-auto">{label}</div>
+      <div data-testid={testId} className="ml-auto flex-none text-right font-wv-mono text-[12.5px] text-wv-fg max-sm:max-w-full max-sm:[overflow-wrap:anywhere]">
         {value}
       </div>
     </div>

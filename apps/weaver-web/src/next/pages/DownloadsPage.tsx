@@ -730,7 +730,9 @@ export function DownloadsPage() {
             mono={false}
             value={query}
             onChange={(next) => reset(() => setQuery(next))}
-            className="w-[132px] sm:w-[224px]"
+            // Below sm the search takes what the controls row leaves; between sm
+            // and lg it narrows so the header's controls keep to one line.
+            className="w-auto min-w-0 flex-[1_1_132px] sm:w-[160px] sm:flex-none lg:w-[224px]"
           />
           <PauseAllControl paused={isPaused} resumeAt={resumeAt} />
           {torrentsOn ? (

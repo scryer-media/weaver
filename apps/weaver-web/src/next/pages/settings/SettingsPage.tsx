@@ -188,7 +188,7 @@ export function SettingsPage() {
             pair. `empty:hidden` keeps a panel that publishes none — most of
             them — from spending a gap on an empty slot.
           */}
-          <div ref={setControlsHost} className="flex items-center gap-[10px] empty:hidden" />
+          <div ref={setControlsHost} className="flex flex-wrap items-center gap-[10px] empty:hidden" />
           <SecondaryButton
             icon="revert"
             testId={settingsIds.revert}

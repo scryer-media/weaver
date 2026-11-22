@@ -123,6 +123,7 @@ export const nextKo: LocaleDictionary = {
   "next.common.files": "파일",
   "next.common.optional": "선택 사항",
   "next.common.selectItem": "{{name}} 선택",
+  "next.common.moreActions": "추가 작업",
   "next.group.active": "진행 중",
   "next.group.attention": "확인 필요",
   "next.group.note.paused": "재개하면 계속됩니다",
