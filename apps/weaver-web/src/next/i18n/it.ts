@@ -2419,6 +2419,16 @@ export const nextIt: LocaleDictionary = {
     "{{open}} aperte · {{opening}} in apertura · obiettivo {{target}} · {{rate}}",
   "next.networking.flow.detailPin": "Destinazione fissata",
   "next.networking.flow.noSocket": "Nessun socket aperto",
+  "next.networking.flow.sourceAddress": "Origine {{address}}",
+  "next.networking.flow.publicReported":
+    "Pubblico {{address}} · segnalato da tracker e peer",
+  "next.networking.flow.publicChecked": "Pubblico {{address}} · verificato ora",
+  "next.networking.flow.publicCheckedVia":
+    "Pubblico {{address}} tramite {{proxy}} · verificato ora",
+  "next.networking.flow.checkPublic": "Verifica indirizzo pubblico",
+  "next.networking.flow.checkingPublic": "Verifica dell’indirizzo pubblico…",
+  "next.networking.flow.publicFailed":
+    "Verifica dell’indirizzo pubblico non riuscita: {{error}}",
   "next.networking.egress.title": "Interfacce di uscita",
   "next.networking.egress.add": "Aggiungi uscita",
   "next.networking.egress.save": "Salva uscita",

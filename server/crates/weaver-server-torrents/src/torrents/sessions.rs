@@ -916,6 +916,22 @@ impl PortMappings {
     }
 }
 
+/// The address trackers see one open session at, read as its exposure
+/// reads it, without the sessions' lock.
+#[derive(Clone)]
+pub struct TrackerAddress {
+    session: Weak<Session>,
+    mappings: PortMappings,
+}
+
+impl TrackerAddress {
+    /// The address now, once one is known; none once the session is gone.
+    pub fn get(&self) -> Option<IpAddr> {
+        let session = self.session.upgrade()?;
+        Exposure::address_of(&session, &self.mappings.0.borrow())
+    }
+}
+
 /// A session as consumers read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionView {
@@ -1254,6 +1270,26 @@ impl Sessions {
                 tracing::warn!(route = plan.key.as_str(), %error, "a torrent route's naming could not be built");
                 ScopeNaming::refused("the torrent route's naming could not be built")
             })
+    }
+
+    /// Where the address trackers see `session` at is read, while it is open
+    /// as `plan`'s route: none for a session no longer open as it.
+    pub async fn tracker_address(
+        &self,
+        plan: &RoutePlan,
+        session: &Arc<Session>,
+    ) -> Option<TrackerAddress> {
+        match self.slots.lock().await.get(&plan.key) {
+            Some(Slot::Open {
+                session: open,
+                mappings,
+                ..
+            }) if Arc::ptr_eq(open, session) => Some(TrackerAddress {
+                session: Arc::downgrade(session),
+                mappings: mappings.clone(),
+            }),
+            _ => None,
+        }
     }
 
     /// A torrent's naming on `session` as `plan`'s scope names.

@@ -2438,6 +2438,17 @@ export const nextFr: LocaleDictionary = {
     "{{open}} ouvertes · {{opening}} en cours · cible {{target}} · {{rate}}",
   "next.networking.flow.detailPin": "Destination épinglée",
   "next.networking.flow.noSocket": "Aucun socket ouvert",
+  "next.networking.flow.sourceAddress": "Source {{address}}",
+  "next.networking.flow.publicReported":
+    "Publique {{address}} · signalée par les trackers et les pairs",
+  "next.networking.flow.publicChecked":
+    "Publique {{address}} · vérifiée à l’instant",
+  "next.networking.flow.publicCheckedVia":
+    "Publique {{address}} via {{proxy}} · vérifiée à l’instant",
+  "next.networking.flow.checkPublic": "Vérifier l’adresse publique",
+  "next.networking.flow.checkingPublic": "Vérification de l’adresse publique…",
+  "next.networking.flow.publicFailed":
+    "Échec de la vérification de l’adresse publique : {{error}}",
   "next.networking.egress.title": "Interfaces de sortie",
   "next.networking.egress.add": "Ajouter une sortie",
   "next.networking.egress.save": "Enregistrer la sortie",

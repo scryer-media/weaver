@@ -10,6 +10,8 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { useMutation } from "urql";
+import { LEG_PUBLIC_ADDRESS } from "@/graphql/networking";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
   closedPath,
@@ -19,6 +21,7 @@ import {
   type Egress,
   type FailingHop,
   type LegFlow,
+  type LegPublicAddress,
   type NetworkFlow as Flow,
   type NetworkRoute,
   type PathOverride,
@@ -37,6 +40,7 @@ import {
 } from "@/lib/dns";
 import { proxyFaultSentence } from "@/lib/proxy-fault";
 import { proxyLabels, type ProxyProfile } from "@/lib/proxies";
+import { refusalMessage } from "@/lib/refusal";
 import { networkIds } from "@/next/testids";
 import { EmptyState } from "../../components/chrome";
 import { SecondaryButton, Select } from "../../components/controls";
@@ -195,6 +199,8 @@ type Row = {
   y: number;
   height: number;
   cardHeight: number;
+  /** The rows the card adds for its public address and the button that asks it. */
+  publicHeight: number;
   note: string[];
   blocks: Block[];
   /** Where the line with no tunnel crosses, or null when the leg has none. */
@@ -217,6 +223,40 @@ type Focus =
 const FADE = 0.2;
 
 const legKey = (leg: LegFlow) => `${leg.consumer}:${leg.position}`;
+
+/** The line each of a leg's public address rows adds to its card. */
+const PUBLIC_ROW = 16;
+/** Whether a leg may be asked which address the internet sees it at: a server's or a torrent route's. */
+const asksPublic = (leg: LegFlow) =>
+  leg.consumer.startsWith("server:") || leg.consumer.startsWith("torrent:");
+/** What a leg's public address answer holds for: it is let go once any of it changes. */
+const publicBasis = (leg: LegFlow) =>
+  `${leg.sourceAddress ?? ""}|${leg.selectedRung ?? ""}|${leg.selectedProxyId ?? ""}`;
+/** One ask of a leg's public address, while it is out and once it is answered. */
+type PublicCheck = { basis: string; id: number } & (
+  | { kind: "asking" }
+  | { kind: "answer"; answer: LegPublicAddress }
+  | { kind: "failed"; error: string }
+);
+/** The ask of a leg's public address that still holds for it: asked of the leg as it is now, while it is up. */
+const heldPublicCheck = (leg: LegFlow, checks: Record<string, PublicCheck>) => {
+  const check = checks[legKey(leg)];
+  return check && leg.state === "UP" && check.basis === publicBasis(leg)
+    ? check
+    : null;
+};
+/** Whether a leg's card has the button that asks its public address. */
+const canCheck = (leg: LegFlow, publicLookup: boolean) =>
+  publicLookup && asksPublic(leg) && leg.state === "UP";
+/** The rows a leg's card adds for its public address: the address shown, and the button that asks. */
+const publicRows = (
+  leg: LegFlow,
+  checks: Record<string, PublicCheck>,
+  publicLookup: boolean,
+) =>
+  (heldPublicCheck(leg, checks)?.kind === "answer" || leg.publicAddress
+    ? 1
+    : 0) + (canCheck(leg, publicLookup) ? 1 : 0);
 
 /** The limits an egress is held to, each a row at the bottom of its card: its speed limit, then its quota. */
 const heldTo = (egress: Egress) => [
@@ -973,6 +1013,7 @@ export const NetworkFlow = memo(function NetworkFlow({
   toggles,
   fitWidth = false,
   dns,
+  publicLookup = false,
 }: {
   flow: Flow;
   egresses: Egress[];
@@ -1005,9 +1046,66 @@ export const NetworkFlow = memo(function NetworkFlow({
    * what answers it, below the endpoints.
    */
   dns?: { profiles: FlowDnsProfile[]; lists: FlowDnsList[] };
+  /**
+   * A button on each up leg of a server or torrent route that asks once,
+   * through that leg, which address the internet sees it at. Nothing asks
+   * on its own. A torrent leg shows what its trackers report either way.
+   */
+  publicLookup?: boolean;
 }) {
   const t = useTranslate();
   const [hover, setHover] = useState<Focus | null>(null);
+  const [publicChecks, setPublicChecks] = useState<Record<string, PublicCheck>>(
+    {},
+  );
+  const [, askPublic] = useMutation<{ legPublicAddress: LegPublicAddress }>(
+    LEG_PUBLIC_ADDRESS,
+  );
+  const publicAsks = useRef(0);
+  // An answer holds only for the leg as it was asked: one whose source, rung or proxy changed, or
+  // that is no longer up, lets it go.
+  useEffect(() => {
+    setPublicChecks((checks) => {
+      const kept = Object.entries(checks).filter(([key, check]) => {
+        const leg = flow.legs.find((candidate) => legKey(candidate) === key);
+        return leg?.state === "UP" && publicBasis(leg) === check.basis;
+      });
+      return kept.length === Object.keys(checks).length
+        ? checks
+        : Object.fromEntries(kept);
+    });
+  }, [flow.legs]);
+  const heldCheck = (leg: LegFlow) => heldPublicCheck(leg, publicChecks);
+  const checkPublic = async (leg: LegFlow) => {
+    const key = legKey(leg);
+    const basis = publicBasis(leg);
+    const id = ++publicAsks.current;
+    setPublicChecks((checks) => ({
+      ...checks,
+      [key]: { basis, id, kind: "asking" },
+    }));
+    const result = await askPublic({
+      consumer: leg.consumer,
+      position: leg.position,
+    });
+    const answer = result.data?.legPublicAddress;
+    setPublicChecks((checks) => {
+      if (checks[key]?.id !== id) {
+        return checks;
+      }
+      if (result.error) {
+        const error = refusalMessage(t, result.error);
+        return { ...checks, [key]: { basis, id, kind: "failed", error } };
+      }
+      if (answer) {
+        return { ...checks, [key]: { basis, id, kind: "answer", answer } };
+      }
+      return Object.fromEntries(
+        Object.entries(checks).filter(([held]) => held !== key),
+      );
+    });
+  };
+  const canCheckPublic = (leg: LegFlow) => canCheck(leg, publicLookup);
   const [filter, setFilter] = useState("");
   const [group, setGroup] = useState<number | null>(null);
   const counts = useMeasurements(flow.legs);
@@ -1324,7 +1422,10 @@ export const NetworkFlow = memo(function NetworkFlow({
       const note = leg.reason ? wrap(leg.reason, LEGS.width - 28, 9.5, 2) : [];
       const lookup = lookups.get(legKey(leg))?.lookup ?? null;
       // The host's lookup, or one refused for want of a proxy, stands at the bottom of the leg's own card.
-      const cardHeight = LEG_HEIGHT + noteHeight(note.length) + 0;
+      // Its public address rows stand under its own lines, above its note.
+      const publicHeight =
+        publicRows(leg, publicChecks, publicLookup) * PUBLIC_ROW;
+      const cardHeight = LEG_HEIGHT + publicHeight + noteHeight(note.length);
       const y = offset;
       const height = Math.max(
         cardHeight,
@@ -1336,6 +1437,7 @@ export const NetworkFlow = memo(function NetworkFlow({
         y,
         height,
         cardHeight,
+        publicHeight,
         note,
         blocks,
         bypass,
@@ -1372,6 +1474,8 @@ export const NetworkFlow = memo(function NetworkFlow({
     t,
     lookups,
     PROXY,
+    publicChecks,
+    publicLookup,
   ]);
 
   // A flow no leg tunnels through has no proxy lane: the endpoints stand where it would start, and
@@ -1389,6 +1493,99 @@ export const NetworkFlow = memo(function NetworkFlow({
     profiles.find((candidate) => candidate.id === id);
   const name = (id: number) =>
     profile(id)?.name ?? t("next.networking.proxyNumber", { id });
+  /** The public address a leg's card shows: one checked just now first, else the one trackers and peers report. */
+  const publicText = (leg: LegFlow) => {
+    const check = heldCheck(leg);
+    if (check?.kind === "answer") {
+      const { address, proxyId } = check.answer;
+      return proxyId === null
+        ? t("next.networking.flow.publicChecked", { address })
+        : t("next.networking.flow.publicCheckedVia", {
+            address,
+            proxy: name(proxyId),
+          });
+    }
+    return leg.publicAddress
+      ? t("next.networking.flow.publicReported", {
+          address: leg.publicAddress,
+        })
+      : null;
+  };
+  /**
+   * The button that asks once which address the internet sees a leg at. It sits inside the card's
+   * link, so its click and keys go no further.
+   */
+  const publicButton = (leg: LegFlow, x: number, top: number, room: number) => {
+    const check = heldCheck(leg);
+    const asking = check?.kind === "asking";
+    const label = asking
+      ? t("next.networking.flow.checkingPublic")
+      : check?.kind === "failed"
+        ? t("next.networking.flow.publicFailed", { error: check.error })
+        : t("next.networking.flow.checkPublic");
+    const shown = fit(label, room - 12, 9.5);
+    const width = Math.min(room, shown.length * 9.5 * 0.6 + 12);
+    const ask = () => {
+      if (!asking) {
+        void checkPublic(leg);
+      }
+    };
+    return (
+      <g
+        role="button"
+        tabIndex={0}
+        aria-label={label}
+        aria-disabled={asking || undefined}
+        data-testid={networkIds.flowPublicCheck(leg.consumer, leg.position)}
+        className={`group outline-none ${asking ? "cursor-wait" : "cursor-pointer"}`}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          ask();
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            event.stopPropagation();
+            ask();
+          }
+        }}
+      >
+        <title>{label}</title>
+        <rect
+          x={x}
+          y={top}
+          width={width}
+          height="14"
+          fill={INK.row}
+          stroke={check?.kind === "failed" ? INK.warn : INK.control}
+        />
+        <rect
+          x={x + 1.5}
+          y={top + 1.5}
+          width={width - 3}
+          height="11"
+          fill="none"
+          stroke={INK.fg}
+          className="opacity-0 group-focus-visible:opacity-100"
+        />
+        <text
+          x={x + 6}
+          y={top + 10.5}
+          fill={check?.kind === "failed" ? INK.warn : INK.fg}
+          fontSize="9.5"
+        >
+          {shown}
+        </text>
+      </g>
+    );
+  };
+  /** A leg's source address, labelled as the one it leaves from. */
+  const sourceText = (leg: LegFlow, none: string) =>
+    leg.sourceAddress
+      ? t("next.networking.flow.sourceAddress", { address: leg.sourceAddress })
+      : t(none);
   const poolName = (id: number | null) =>
     pools.find((pool) => pool.id === id)?.name ??
     t("next.networking.flow.pool");
@@ -2234,7 +2431,8 @@ export const NetworkFlow = memo(function NetworkFlow({
                 target: leg.target,
               }),
               formatRate(leg.bytesPerSecond),
-              leg.sourceAddress ?? t("next.networking.flow.noSource"),
+              sourceText(leg, "next.networking.flow.noSource"),
+              ...(publicText(leg) ? [publicText(leg)] : []),
               ...(leg.reason ? [leg.reason] : []),
             ].join(" · ");
             // Every way the leg can take is drawn: a line stops at a rung's box and resumes past it, and
@@ -2647,155 +2845,188 @@ export const NetworkFlow = memo(function NetworkFlow({
             );
           })}
 
-          {layout.rows.map(({ leg, y, cardHeight: height, note }) => {
-            const key = legKey(leg);
-            const open = Math.round(counts[key] ?? leg.open);
-            const x = LEGS.x + 14;
-            const room = LEGS.width - 28;
-            const split =
-              sustained(leg.consumer) && (legCounts.get(leg.consumer) ?? 1) > 1;
-            const weight = t("next.networking.flow.legWeight", {
-              weight: leg.weight,
-            });
-            const toggleRoom = toggleWidth ? toggleWidth + 8 : 0;
-            const weightRoom = split ? weight.length * 12 * 0.6 + 8 : 0;
-            return (
-              <g
-                key={key}
-                opacity={onRoute(leg) ? undefined : FADE}
-                {...point({ kind: "leg", key })}
-              >
-                <title>
-                  {[
-                    ...(sustained(leg.consumer)
-                      ? [
-                          t("next.networking.flow.detailConnectionsValue", {
-                            open: leg.open,
-                            opening: leg.opening,
-                            target: leg.target,
-                            rate: formatRate(leg.bytesPerSecond),
-                          }),
-                        ]
-                      : []),
-                    leg.sourceAddress ?? t("next.networking.flow.noSocket"),
-                    ...(leg.pinnedAddress
-                      ? [
-                          `${t("next.networking.flow.detailPin")} ${leg.pinnedAddress}`,
-                        ]
-                      : []),
-                    ...(leg.reason ? [leg.reason] : []),
-                  ].join(" · ")}
-                </title>
-                {card(
-                  { kind: "route", consumer: leg.consumer },
-                  routePage(leg.consumer),
-                  <>
-                    <rect
-                      x={LEGS.x}
-                      y={y}
-                      width={LEGS.width}
-                      height={height}
-                      fill={INK.card}
-                      stroke={INK.line}
-                    />
-                    <StateBar
-                      x={LEGS.x}
-                      y={y}
-                      height={height}
-                      state={leg.state}
-                    />
-                    <text x={x} y={y + 21} fill={INK.fg} fontSize="12">
-                      {/* A feed, Default outbound or any route on one leg has no split to number it by. */}
-                      {!split
-                        ? fit(
-                            single && sustained(leg.consumer)
-                              ? t("next.networking.flow.legShort", {
-                                  position: 1,
-                                })
-                              : consumerName(leg),
-                            room - toggleRoom,
-                            12,
-                          )
-                        : single
-                          ? t("next.networking.flow.legShort", {
-                              position: leg.position + 1,
-                            })
-                          : t("next.networking.flow.legTitle", {
-                              name: fit(
-                                consumerName(leg),
-                                room - toggleRoom - weightRoom - 64,
-                                12,
-                              ),
-                              position: leg.position + 1,
-                            })}
-                    </text>
-                    {/* Each leg of a split route shows its share of the route. */}
-                    {split ? (
-                      <text
-                        x={LEGS.end - 12 - toggleRoom}
-                        y={y + 21}
-                        fill={INK.fg}
-                        fontSize="12"
-                        fontWeight="600"
-                        textAnchor="end"
-                      >
-                        {weight}
-                      </text>
-                    ) : null}
-                    <StateText
-                      x={x}
-                      y={y + 38}
-                      state={leg.state}
-                      testId={networkIds.flowLeg(leg.position, leg.state)}
-                      label={fit(
-                        sustained(leg.consumer)
-                          ? `${stateLabel(t, leg.state)} · ${t("next.networking.flow.connections", { open, target: leg.target })} · ${formatRate(leg.bytesPerSecond)}`
-                          : stateLabel(t, leg.state),
-                        room - 13,
-                        10.5,
-                      )}
-                    />
-                    {leg.open ? (
-                      <text x={x} y={y + 54} fill={INK.muted} fontSize="9.5">
-                        {fit(
-                          leg.sourceAddress ??
-                            t("next.networking.flow.noSource"),
-                          room,
-                          9.5,
-                        )}
-                      </text>
-                    ) : leg.state === "DOWN" || sustained(leg.consumer) ? (
-                      <text
-                        x={x}
-                        y={y + 54}
-                        fill={holds(leg) ? INK.warn : INK.muted}
-                        fontSize="9.5"
-                      >
-                        {holds(leg) && leg.state === "DOWN"
-                          ? t("next.networking.flow.parkedHold")
-                          : leg.state === "DOWN"
-                            ? t("next.networking.flow.shareMoved")
-                            : t("next.networking.flow.planned", {
-                                count: leg.target,
+          {layout.rows.map(
+            ({ leg, y, cardHeight: height, publicHeight, note }) => {
+              const key = legKey(leg);
+              const open = Math.round(counts[key] ?? leg.open);
+              const x = LEGS.x + 14;
+              const room = LEGS.width - 28;
+              const split =
+                sustained(leg.consumer) &&
+                (legCounts.get(leg.consumer) ?? 1) > 1;
+              const weight = t("next.networking.flow.legWeight", {
+                weight: leg.weight,
+              });
+              const toggleRoom = toggleWidth ? toggleWidth + 8 : 0;
+              const weightRoom = split ? weight.length * 12 * 0.6 + 8 : 0;
+              return (
+                <g
+                  key={key}
+                  opacity={onRoute(leg) ? undefined : FADE}
+                  {...point({ kind: "leg", key })}
+                >
+                  <title>
+                    {[
+                      ...(sustained(leg.consumer)
+                        ? [
+                            t("next.networking.flow.detailConnectionsValue", {
+                              open: leg.open,
+                              opening: leg.opening,
+                              target: leg.target,
+                              rate: formatRate(leg.bytesPerSecond),
+                            }),
+                          ]
+                        : []),
+                      sourceText(leg, "next.networking.flow.noSocket"),
+                      ...(publicText(leg) ? [publicText(leg)] : []),
+                      ...(leg.pinnedAddress
+                        ? [
+                            `${t("next.networking.flow.detailPin")} ${leg.pinnedAddress}`,
+                          ]
+                        : []),
+                      ...(leg.reason ? [leg.reason] : []),
+                    ].join(" · ")}
+                  </title>
+                  {card(
+                    { kind: "route", consumer: leg.consumer },
+                    routePage(leg.consumer),
+                    <>
+                      <rect
+                        x={LEGS.x}
+                        y={y}
+                        width={LEGS.width}
+                        height={height}
+                        fill={INK.card}
+                        stroke={INK.line}
+                      />
+                      <StateBar
+                        x={LEGS.x}
+                        y={y}
+                        height={height}
+                        state={leg.state}
+                      />
+                      <text x={x} y={y + 21} fill={INK.fg} fontSize="12">
+                        {/* A feed, Default outbound or any route on one leg has no split to number it by. */}
+                        {!split
+                          ? fit(
+                              single && sustained(leg.consumer)
+                                ? t("next.networking.flow.legShort", {
+                                    position: 1,
+                                  })
+                                : consumerName(leg),
+                              room - toggleRoom,
+                              12,
+                            )
+                          : single
+                            ? t("next.networking.flow.legShort", {
+                                position: leg.position + 1,
+                              })
+                            : t("next.networking.flow.legTitle", {
+                                name: fit(
+                                  consumerName(leg),
+                                  room - toggleRoom - weightRoom - 64,
+                                  12,
+                                ),
+                                position: leg.position + 1,
                               })}
                       </text>
-                    ) : null}
-                    <Note x={x} y={y + LEG_HEIGHT + 4} lines={note} />
-                    {toggle(
-                      { kind: "leg", position: leg.position },
-                      t("next.networking.route.leg", {
-                        position: leg.position + 1,
-                      }),
-                    )?.(LEGS.end - 12 - toggleWidth, y + 8)}
-                  </>,
-                  t("next.networking.flow.editLeg", {
-                    name: consumerName(leg),
-                    position: leg.position + 1,
-                  }),
-                )}
-              </g>
-            );
-          })}
+                      {/* Each leg of a split route shows its share of the route. */}
+                      {split ? (
+                        <text
+                          x={LEGS.end - 12 - toggleRoom}
+                          y={y + 21}
+                          fill={INK.fg}
+                          fontSize="12"
+                          fontWeight="600"
+                          textAnchor="end"
+                        >
+                          {weight}
+                        </text>
+                      ) : null}
+                      <StateText
+                        x={x}
+                        y={y + 38}
+                        state={leg.state}
+                        testId={networkIds.flowLeg(leg.position, leg.state)}
+                        label={fit(
+                          sustained(leg.consumer)
+                            ? `${stateLabel(t, leg.state)} · ${t("next.networking.flow.connections", { open, target: leg.target })} · ${formatRate(leg.bytesPerSecond)}`
+                            : stateLabel(t, leg.state),
+                          room - 13,
+                          10.5,
+                        )}
+                      />
+                      {leg.open ? (
+                        <text x={x} y={y + 54} fill={INK.muted} fontSize="9.5">
+                          {fit(
+                            sourceText(leg, "next.networking.flow.noSource"),
+                            room,
+                            9.5,
+                          )}
+                        </text>
+                      ) : leg.state === "DOWN" || sustained(leg.consumer) ? (
+                        <text
+                          x={x}
+                          y={y + 54}
+                          fill={holds(leg) ? INK.warn : INK.muted}
+                          fontSize="9.5"
+                        >
+                          {holds(leg) && leg.state === "DOWN"
+                            ? t("next.networking.flow.parkedHold")
+                            : leg.state === "DOWN"
+                              ? t("next.networking.flow.shareMoved")
+                              : t("next.networking.flow.planned", {
+                                  count: leg.target,
+                                })}
+                        </text>
+                      ) : null}
+                      {publicText(leg) ? (
+                        <text
+                          x={x}
+                          y={y + LEG_HEIGHT + 6}
+                          fill={INK.muted}
+                          fontSize="9.5"
+                          data-testid={networkIds.flowPublicAddress(
+                            leg.consumer,
+                            leg.position,
+                          )}
+                        >
+                          <title>{publicText(leg)}</title>
+                          {fit(publicText(leg) ?? "", room, 9.5)}
+                        </text>
+                      ) : null}
+                      {canCheckPublic(leg)
+                        ? publicButton(
+                            leg,
+                            x,
+                            y +
+                              LEG_HEIGHT +
+                              (publicText(leg) ? PUBLIC_ROW : 0) -
+                              4,
+                            room,
+                          )
+                        : null}
+                      <Note
+                        x={x}
+                        y={y + LEG_HEIGHT + publicHeight + 4}
+                        lines={note}
+                      />
+                      {toggle(
+                        { kind: "leg", position: leg.position },
+                        t("next.networking.route.leg", {
+                          position: leg.position + 1,
+                        }),
+                      )?.(LEGS.end - 12 - toggleWidth, y + 8)}
+                    </>,
+                    t("next.networking.flow.editLeg", {
+                      name: consumerName(leg),
+                      position: leg.position + 1,
+                    }),
+                  )}
+                </g>
+              );
+            },
+          )}
 
           {layout.rows.map(({ leg, y, blocks, bypass, closed }) => {
             const status = rungStatus(leg, blocks.length, true);

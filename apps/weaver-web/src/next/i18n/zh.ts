@@ -2192,6 +2192,15 @@ export const nextZh: LocaleDictionary = {
     "{{open}} 已打开 · {{opening}} 正在打开 · 目标 {{target}} · {{rate}}",
   "next.networking.flow.detailPin": "固定目标",
   "next.networking.flow.noSocket": "无打开的套接字",
+  "next.networking.flow.sourceAddress": "源 {{address}}",
+  "next.networking.flow.publicReported":
+    "公网 {{address}} · 由 Tracker 和对等方报告",
+  "next.networking.flow.publicChecked": "公网 {{address}} · 刚刚检查",
+  "next.networking.flow.publicCheckedVia":
+    "公网 {{address}}（经由 {{proxy}}）· 刚刚检查",
+  "next.networking.flow.checkPublic": "检查公网地址",
+  "next.networking.flow.checkingPublic": "正在检查公网地址…",
+  "next.networking.flow.publicFailed": "公网地址检查失败：{{error}}",
   "next.networking.egress.title": "出口接口",
   "next.networking.egress.add": "添加出口",
   "next.networking.egress.save": "保存出口",

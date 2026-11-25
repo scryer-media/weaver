@@ -512,13 +512,16 @@ impl TunnelProvider for TorrentProvider {
 /// `bytes_per_second`, the peers still in their handshake and what they
 /// receive on sockets of their own, which no route carries;
 /// `sessions_opening`, the sessions being built on the leg now, each
-/// waiting on it, through a tunnel's handshake among the rest.
+/// waiting on it, through a tunnel's handshake among the rest;
+/// `public_address`, the address trackers see a session on the leg at,
+/// once one is known.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SessionTraffic {
     pub open: u64,
     pub opening: u64,
     pub bytes_per_second: u64,
     pub sessions_opening: u64,
+    pub public_address: Option<IpAddr>,
 }
 
 /// A session being built on a leg, for as long as its tenancy lives.
@@ -584,6 +587,11 @@ impl EgressLimitChanges {
 pub trait LegTenant: Send + Sync {
     /// What the torrent holds on its leg at this instant.
     fn traffic(&self) -> SessionTraffic;
+    /// The address trackers see its session at, once one is known. Read
+    /// only while its leg has none yet from another tenant.
+    fn public_address(&self) -> Option<IpAddr> {
+        None
+    }
 }
 
 /// A torrent's place on the leg its session runs it on: the leg counts what
@@ -656,6 +664,11 @@ impl NetworkRuntime {
             traffic.opening += now.opening;
             traffic.bytes_per_second += now.bytes_per_second;
             traffic.sessions_opening += now.sessions_opening;
+            if traffic.public_address.is_none() {
+                traffic.public_address = now
+                    .public_address
+                    .or_else(|| tenancy.tenant.public_address());
+            }
             true
         });
         legs

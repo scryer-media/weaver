@@ -116,9 +116,15 @@ pub(super) struct OnLeg {
 struct LegTorrent {
     handle: Arc<ManagedTorrent>,
     own_sockets: bool,
+    // The address trackers see its session at.
+    address: Option<crate::torrents::sessions::TrackerAddress>,
 }
 
 impl LegTenant for LegTorrent {
+    fn public_address(&self) -> Option<std::net::IpAddr> {
+        self.address.as_ref()?.get()
+    }
+
     fn traffic(&self) -> SessionTraffic {
         let Some(run) = self.handle.gauges() else {
             return SessionTraffic::default();
@@ -1424,6 +1430,7 @@ impl TorrentService {
         // Its trackers and web seeds name by its route's profile, and follow
         // it to another route on the same session.
         let names = self.inner.sessions.torrent_names(&plan, &session).await;
+        let address = self.inner.sessions.tracker_address(&plan, &session).await;
         let mut options = AddTorrentOptions {
             naming: Some(names.naming()),
             paused,
@@ -1539,6 +1546,7 @@ impl TorrentService {
                             LegTorrent {
                                 handle: handle.clone(),
                                 own_sockets: plan.kind.own_sockets(),
+                                address,
                             },
                         ),
                     });

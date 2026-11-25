@@ -53,6 +53,9 @@ export const networkIds = {
   flowLeg: (position: number, state: string) => `flow-leg-${position}-${state}`,
   flowRung: (leg: number, rung: number, state: string) => `flow-rung-${leg}-${rung}-${state}`,
   flowDirect: (leg: number, state: string) => `flow-direct-${leg}-${state}`,
+  /** A leg's public address line, and its button that asks for it, by consumer key and position. */
+  flowPublicAddress: (consumer: string, position: number) => `flow-public-${consumer}-${position}`,
+  flowPublicCheck: (consumer: string, position: number) => `flow-public-check-${consumer}-${position}`,
   /** Any egress or rung box drawn down. */
   flowBoxDown: /^flow-(egress|rung)-.+-DOWN$/,
 

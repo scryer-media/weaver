@@ -37,6 +37,7 @@ pub use routed_http::{AttemptError, fetch_on};
 pub use routed_http::{
     FetchOptions, FetchPath, PathBridge, RoutedBody, read_body, routed_fetch, with_routed_client,
 };
+pub use routed_http::{PublicAddress, leg_public_address, public_address};
 pub use runtime::*;
 pub use socket_ledger::*;
 pub use weaver_server_net::proxies::weighted;

@@ -1070,6 +1070,10 @@ pub struct NetworkLegFlow {
     pub path: LegPathGql,
     pub pinned_address: Option<String>,
     pub source_address: Option<String>,
+    /// The address the internet sees the leg's traffic come from, where it
+    /// is known without asking anyone: on a torrent leg, the address its
+    /// trackers see.
+    pub public_address: Option<String>,
     pub bytes_per_second: u64,
     pub selected_rung: Option<usize>,
     pub selected_proxy_id: Option<u32>,
@@ -1087,6 +1091,26 @@ pub struct NetworkFailingHop {
     pub code: String,
     // The values the client's sentence for the code may name.
     pub params: async_graphql::Json<serde_json::Map<String, serde_json::Value>>,
+}
+/// The address the internet sees one leg's traffic come from, as the
+/// public address service answered through that leg.
+#[derive(Clone, PartialEq, SimpleObject)]
+#[graphql(name = "LegPublicAddress")]
+pub struct LegPublicAddressGql {
+    pub address: String,
+    /// The proxy the answering path left through, when it left through one.
+    pub proxy_id: Option<u32>,
+}
+// The consumer a public address lookup may run for: a server's or a
+// torrent scope's route. RSS feeds and Default outbound are refused.
+fn lookup_consumer(key: &str) -> Result<core::Consumer> {
+    match core::Consumer::from_key(key) {
+        Some(consumer @ (core::Consumer::Server(_) | core::Consumer::Torrent(_))) => Ok(consumer),
+        Some(_) => Err(async_graphql::Error::new(
+            "a public address lookup runs only on a server's or a torrent route's leg",
+        )),
+        None => Err(async_graphql::Error::new("unknown routing consumer")),
+    }
 }
 #[derive(Clone, PartialEq, SimpleObject)]
 pub struct NetworkConsumerFlow {
@@ -1266,6 +1290,7 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
                     .and_then(|p| p.snapshot().pinned)
                     .map(|p| p.to_string()),
                 source_address: allocation.source.map(|source| source.to_string()),
+                public_address: None,
                 bytes_per_second: allocation.bytes_per_second,
                 selected_rung: allocation.path.as_ref().and_then(|path| path.rung),
                 selected_proxy_id: allocation
@@ -1316,6 +1341,7 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
             path: RouteLegGql::from(leg.definition).path,
             pinned_address: None,
             source_address: None,
+            public_address: None,
             bytes_per_second: 0,
             selected_rung: None,
             selected_proxy_id: None,
@@ -1336,6 +1362,7 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
             leg.opening = u16::try_from(opening).unwrap_or(u16::MAX);
             leg.bytes_per_second += traffic.bytes_per_second;
             sessions_opening = traffic.sessions_opening;
+            leg.public_address = traffic.public_address.map(|address| address.to_string());
         }
         settle_unused(leg, sessions_opening);
     }
@@ -1827,6 +1854,29 @@ impl NetworkingMutation {
             test_via(&runtime, &route, dns_profile, subject, target).await?
         };
         Ok(tests.into_iter().map(Into::into).collect())
+    }
+    // Asks the one public address service, through leg `position` of the
+    // route a server or torrent scope is running, which address the
+    // internet sees the leg's traffic come from. Only when asked: nothing
+    // calls this on its own. A route that is not running is refused.
+    #[graphql(guard = "AdminGuard")]
+    async fn leg_public_address(
+        &self,
+        ctx: &Context<'_>,
+        consumer: String,
+        position: i32,
+    ) -> Result<LegPublicAddressGql> {
+        let consumer = lookup_consumer(&consumer)?;
+        let position = usize::try_from(position)
+            .map_err(|_| async_graphql::Error::new("the route has no such leg"))?;
+        let runtime = runtime(ctx)?;
+        let answer = core::public_address(&runtime, consumer, position)
+            .await
+            .map_err(async_graphql::Error::new)?;
+        Ok(LegPublicAddressGql {
+            address: answer.address.to_string(),
+            proxy_id: answer.proxy_id,
+        })
     }
     #[graphql(
         guard = "AdminGuard",
