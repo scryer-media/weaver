@@ -310,21 +310,43 @@ impl NameLedger {
             None => None,
         };
         let rank = (position, holder);
-        // The old name stays the holder's until it has a new one, so no
-        // member it moves can move into a file it has not yet left; it then
+        // The holder moves as one that takes the name it wants does: it
+        // holds no entry and leaves its old file's path before it is seated,
+        // so no member it moves can move it on or move into the file it has
+        // not yet left. Its own seat takes that path back; otherwise it
         // stays shut until the holder's file has left it.
-        let name = self.place(holder, &rank, &wanted, moved);
+        let old_path = old.as_deref().filter(|old| !is_directory(old)).map(key);
+        if old.is_some() {
+            self.exit(holder);
+        }
+        if let Some(old_path) = &old_path {
+            self.leave(old_path.clone(), holder);
+            self.untake(old_path);
+        }
+        let mut name = self.place(holder, &rank, &wanted, moved);
         self.claim(holder, &name, moved);
+        // The seat counts only once what it set off has settled: a member it
+        // moved on may come to run through the file's path, which then holds
+        // a directory, and the holder is seated past it again.
+        while !is_directory(&name)
+            && self
+                .paths
+                .find(&key(&name))
+                .and_then(|at| self.taken.get(&at))
+                != Some(&holder)
+        {
+            self.unclaim(&name, moved);
+            name = self.place(holder, &rank, &wanted, moved);
+            self.claim(holder, &name, moved);
+        }
+        // A directory at the old file's path holds it as a directory only.
+        if let Some(old_path) = &old_path
+            && is_directory(&name)
+            && *old_path == key(&name)
+        {
+            self.unleave(old_path);
+        }
         if let Some(old) = old.as_ref().filter(|old| **old != name) {
-            if !is_directory(old) {
-                let (old_path, path) = (key(old), key(&name));
-                if old_path != path {
-                    self.leave(old_path.clone(), holder);
-                }
-                if old_path != path || is_directory(&name) {
-                    self.untake(&old_path);
-                }
-            }
             moved.push(Moved {
                 holder,
                 old: old.clone(),
@@ -1298,6 +1320,151 @@ mod tests {
         assert_eq!(root(&mut ledger, 1, "subs.srt"), "subs.srt");
     }
 
+    fn moved_to(holder: Holder, old: &str, new: &str) -> Moved {
+        Moved {
+            holder,
+            old: old.to_owned(),
+            new: new.to_owned(),
+        }
+    }
+
+    // A member placed again, at a rank above the one it was placed at
+    // before, takes a name from a member that ranks between the two: that
+    // member moves on to a name of its own, never back onto the one taken.
+    #[test]
+    fn a_member_placed_again_higher_moves_the_member_it_outranks_on() {
+        let (e, d, a) = (
+            (ROOT, MemberId(0)),
+            (ROOT, MemberId(1)),
+            (ROOT, MemberId(2)),
+        );
+        let mut ledger = NameLedger::new();
+        let mut moved = Vec::new();
+        assert_eq!(
+            ledger.allocate(a, at(&[5]), "other.bin", &mut moved),
+            "other.bin"
+        );
+        assert_eq!(ledger.allocate(e, at(&[1]), "x.bin", &mut moved), "x.bin");
+        assert_eq!(
+            ledger.allocate(d, at(&[3]), "x.bin", &mut moved),
+            "x (1).bin"
+        );
+        assert!(moved.is_empty());
+        let given = ledger.allocate(a, at(&[2]), "x (1).bin", &mut moved);
+        assert_eq!(given, "x (1).bin");
+        assert_eq!(ledger.given(d), Some("x (2).bin"));
+        assert_eq!(
+            moved,
+            vec![
+                moved_to(d, "x (1).bin", "x (2).bin"),
+                moved_to(a, "other.bin", "x (1).bin"),
+            ]
+        );
+        assert_indexes_hold(&ledger);
+    }
+
+    // The same, for a member restored at a name other than the one it
+    // wants: no path stays held for the name it wanted before.
+    #[test]
+    fn a_member_placed_again_higher_leaves_no_path_held_behind() {
+        let (e, d, a, f) = (
+            (ROOT, MemberId(0)),
+            (ROOT, MemberId(1)),
+            (ROOT, MemberId(2)),
+            (ROOT, MemberId(3)),
+        );
+        let mut ledger = NameLedger::new();
+        let mut moved = Vec::new();
+        ledger.allocate(e, at(&[1]), "x.bin", &mut moved);
+        assert_eq!(
+            ledger.allocate(d, at(&[3]), "x.bin", &mut moved),
+            "x (1).bin"
+        );
+        ledger.restore(a, at(&[5]), "d/o.bin", "e/o.bin");
+        assert_eq!(ledger.given(a), Some("e/o.bin"));
+        assert!(moved.is_empty());
+        assert_eq!(
+            ledger.allocate(a, at(&[2]), "x (1).bin", &mut moved),
+            "x (1).bin"
+        );
+        assert_eq!(
+            moved,
+            vec![
+                moved_to(d, "x (1).bin", "x (2).bin"),
+                moved_to(a, "e/o.bin", "x (1).bin"),
+            ]
+        );
+        assert_indexes_hold(&ledger);
+        moved.clear();
+        assert_eq!(
+            ledger.allocate(f, at(&[9]), "d/o.bin", &mut moved),
+            "d/o.bin"
+        );
+        assert!(moved.is_empty());
+        assert_indexes_hold(&ledger);
+    }
+
+    // A member restored at a file whose path the name it wants runs
+    // through, moved on by a member that outranks it, takes the name it
+    // wants: the path is a directory from then on, so the member that took
+    // it is seated past it, and reports one move after the one it caused.
+    #[test]
+    fn a_member_moved_on_through_the_path_taken_seats_the_taker_past_it() {
+        for placed_before in [false, true] {
+            let (d, a) = ((ROOT, MemberId(1)), (ROOT, MemberId(2)));
+            let mut ledger = NameLedger::new();
+            let mut moved = Vec::new();
+            if placed_before {
+                assert_eq!(
+                    ledger.allocate(a, at(&[1]), "other.bin", &mut moved),
+                    "other.bin"
+                );
+            }
+            ledger.restore(d, at(&[5]), "sub/a.bin", "sub");
+            assert_eq!(ledger.given(d), Some("sub"));
+            assert_indexes_hold(&ledger);
+            assert!(moved.is_empty());
+            assert_eq!(ledger.allocate(a, at(&[1]), "sub", &mut moved), "sub (1)");
+            let mut expected = vec![moved_to(d, "sub", "sub/a.bin")];
+            if placed_before {
+                expected.push(moved_to(a, "other.bin", "sub (1)"));
+            }
+            assert_eq!(moved, expected, "placed before: {placed_before}");
+            assert_eq!(ledger.given(d), Some("sub/a.bin"));
+            assert_indexes_hold(&ledger);
+        }
+    }
+
+    // A member placed again under a directory another member's file sits
+    // at moves that file on: the member it moves takes none of the names
+    // the member placed again held or holds.
+    #[test]
+    fn a_member_placed_again_through_a_file_moves_it_past_its_old_name() {
+        let (d, a) = ((ROOT, MemberId(1)), (ROOT, MemberId(2)));
+        let mut ledger = NameLedger::new();
+        let mut moved = Vec::new();
+        assert_eq!(ledger.allocate(d, at(&[1]), "s", &mut moved), "s");
+        assert_eq!(ledger.allocate(a, at(&[2]), "s", &mut moved), "s (1)");
+        assert!(moved.is_empty());
+        assert_eq!(ledger.allocate(a, at(&[2]), "s/", &mut moved), "s/");
+        assert_eq!(ledger.given(d), Some("s (2)"));
+        assert_eq!(
+            moved,
+            vec![moved_to(d, "s", "s (2)"), moved_to(a, "s (1)", "s/")]
+        );
+        assert_indexes_hold(&ledger);
+        // The old name stays shut until the member's file has left it.
+        let e = (ROOT, MemberId(3));
+        moved.clear();
+        assert_eq!(
+            ledger.allocate(e, at(&[0]), "s (1)", &mut moved),
+            "s (1) (1)"
+        );
+        ledger.vacated("s (1)", &mut moved);
+        assert_eq!(moved, vec![moved_to(e, "s (1) (1)", "s (1)")]);
+        assert_indexes_hold(&ledger);
+    }
+
     #[test]
     fn a_released_name_is_free_again() {
         let mut ledger = NameLedger::new();
@@ -1900,11 +2067,57 @@ mod tests {
         }
     }
 
+    // The directories a name holds, each as its whole path on disk.
+    fn directories(name: &str) -> Vec<String> {
+        let path = key(name);
+        let mut dirs: Vec<String> = path
+            .match_indices('/')
+            .map(|(at, _)| path[..at].to_owned())
+            .collect();
+        if is_directory(name) {
+            dirs.push(path);
+        }
+        dirs
+    }
+
     // The waiting and leaving indexes say exactly what a scan of the
     // entries and the names being left would, the paths are exactly the
-    // ones something holds.
+    // ones something holds, and every directory is held as many times as
+    // the names given run through it.
     fn assert_indexes_hold(ledger: &NameLedger) {
         let paths = &ledger.paths;
+        let mut dirs: HashMap<String, usize> = HashMap::new();
+        for entry in ledger.entries.values() {
+            for dir in directories(&entry.name) {
+                *dirs.entry(dir).or_default() += 1;
+            }
+        }
+        let held: HashMap<String, usize> = paths
+            .held()
+            .filter(|(_, node)| node.dirs > 0)
+            .map(|(at, node)| (paths.path(at), node.dirs))
+            .collect();
+        assert_eq!(held, dirs);
+        // Every file a name is given is taken by its holder alone, and
+        // nothing else is taken.
+        let files: HashMap<String, Holder> = ledger
+            .entries
+            .iter()
+            .filter(|(_, entry)| !is_directory(&entry.name))
+            .map(|(holder, entry)| (key(&entry.name), *holder))
+            .collect();
+        let files_given = ledger
+            .entries
+            .values()
+            .filter(|entry| !is_directory(&entry.name))
+            .count();
+        assert_eq!(files.len(), files_given, "two files given one path");
+        let taken: HashMap<String, Holder> = ledger
+            .taken
+            .iter()
+            .map(|(at, holder)| (paths.path(*at), *holder))
+            .collect();
+        assert_eq!(taken, files);
         let mut wanting: HashMap<String, BTreeSet<(Position, Holder)>> = HashMap::new();
         for entry in ledger.entries.values() {
             if !is_directory(&entry.wanted) && key(&entry.wanted) != key(&entry.name) {
