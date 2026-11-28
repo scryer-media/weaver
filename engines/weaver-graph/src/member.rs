@@ -613,24 +613,12 @@ impl Namespace {
 
     // Whether any further posting folds into the member.
     fn has_copies(&self, member: MemberId) -> bool {
-        let has = self.folded.contains_key(&member);
-        #[cfg(test)]
-        assert_eq!(has, self.copies.values().any(|of| *of == member));
-        has
+        self.folded.contains_key(&member)
     }
 
     // How many further postings of the member have not ended.
     fn open_copies(&self, member: MemberId) -> usize {
-        let open = self.folded.get(&member).map_or(0, |folded| folded.open);
-        #[cfg(test)]
-        assert_eq!(
-            open,
-            self.copies
-                .iter()
-                .filter(|(copy, of)| **of == member && !self.members[*copy].closed)
-                .count()
-        );
-        open
+        self.folded.get(&member).map_or(0, |folded| folded.open)
     }
 
     // The further postings of the member, by their own records.

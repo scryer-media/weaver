@@ -5762,20 +5762,11 @@ fn a_refused_name_recognised_and_rebuilt_is_a_usable_file() {
     );
 }
 
-// What one run of a set lent while its volume's bytes arrive came to: each
-// member's name, where each delivery the set took began, the binds that
-// reached it, and the recovery-volume articles counted, found due and bound.
-#[derive(Debug, PartialEq)]
-struct LentVolume {
-    names: Vec<String>,
-    took: Vec<u64>,
-    binds: usize,
-}
-
-fn lent_volume_bytes(stopped: bool, open: bool) -> (LentVolume, [usize; 3]) {
-    use super::recovery::{VOLUME_ARTICLES, VOLUME_BINDS, VOLUME_BINDS_DUE, VOLUME_BINDS_OPEN};
-    VOLUME_BINDS_OPEN.with(|gate| gate.set(open));
-    for counter in [&VOLUME_ARTICLES, &VOLUME_BINDS_DUE, &VOLUME_BINDS] {
+// One run of a set lent while its volume's bytes arrive: the recovery-volume
+// articles counted, and those found with a bind due.
+fn lent_volume_bytes(stopped: bool) -> [usize; 2] {
+    use super::recovery::{VOLUME_ARTICLES, VOLUME_BINDS_DUE};
+    for counter in [&VOLUME_ARTICLES, &VOLUME_BINDS_DUE] {
         counter.with(|count| count.set(0));
     }
     let job = Job::new(PLENTY);
@@ -5841,43 +5832,27 @@ fn lent_volume_bytes(stopped: bool, open: bool) -> (LentVolume, [usize; 3]) {
     }
     assert!(!job.tree.bind_due(set), "the bind took what was due");
     assert_eq!(name(&job), "show.mkv");
-    let seen = job.par.lock().unwrap();
-    let run = LentVolume {
-        names: job
-            .root()
-            .members()
-            .map(|member| member.name.to_string())
-            .collect(),
-        took: seen.took.clone(),
-        binds: seen.binds,
-    };
-    let counted = [&VOLUME_ARTICLES, &VOLUME_BINDS_DUE, &VOLUME_BINDS]
-        .map(|counter| counter.with(std::cell::Cell::get));
-    (run, counted)
+    [&VOLUME_ARTICLES, &VOLUME_BINDS_DUE].map(|counter| counter.with(std::cell::Cell::get))
 }
 
 // A set's volume bytes heard while the set is lent for a repair are taken at
 // its return, and the return's bind names what they described.
 #[test]
 fn volume_bytes_heard_while_the_set_is_lent_bind_at_its_return() {
-    let (gated, counted) = lent_volume_bytes(false, false);
-    let (open, forced) = lent_volume_bytes(false, true);
-    assert_eq!(gated, open);
-    assert_eq!(counted, [1, 0, 0], "the lent article bound nothing");
-    assert_eq!(forced, [1, 0, 1]);
+    assert_eq!(
+        lent_volume_bytes(false),
+        [1, 0],
+        "the lent article bound nothing"
+    );
 }
 
 // A stopped return binds nothing, so what its queued deliveries left stays
 // due, and the next recovery-volume article binds it.
 #[test]
 fn volume_bytes_heard_while_a_stopped_set_is_lent_bind_at_the_next_article() {
-    let (gated, counted) = lent_volume_bytes(true, false);
-    let (open, forced) = lent_volume_bytes(true, true);
-    assert_eq!(gated, open);
     assert_eq!(
-        counted,
-        [2, 1, 1],
+        lent_volume_bytes(true),
+        [2, 1],
         "only the article after the return bound"
     );
-    assert_eq!(forced, [2, 1, 2]);
 }

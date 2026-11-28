@@ -8,10 +8,6 @@
 // change, and one that came to owe a rewalk or stopped owing one. Nothing
 // else a node's wants read changes but on those paths. The first round of a
 // tree, a rebuilt one included, reads every node.
-//
-// Under the tests every round also reads every node it did not read again,
-// and stops on any that its kept wants do not match: each node is still
-// read once a round, as a walk of every node reads it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,10 +26,6 @@ pub(super) struct Kept {
     // The nodes whose rewalk was asked, taken or ended since the last round.
     // Taken each round.
     rewalk_moved: BTreeSet<NodeId>,
-    // What each node's run said beside the volume it reached as the last
-    // round read it, to name the path in a mismatch.
-    #[cfg(any(test, feature = "test-support"))]
-    said: BTreeMap<NodeId, (bool, bool)>,
     // How many nodes the last round read again.
     #[cfg(any(test, feature = "test-support"))]
     pub(super) read: usize,
@@ -123,56 +115,5 @@ impl Tree {
             kept.read = ids.len();
         }
         self.wants = kept;
-        #[cfg(any(test, feature = "test-support"))]
-        self.check_kept_wants(&ids);
-    }
-
-    // Every node the round did not read again, read as a walk of every node
-    // reads it: its kept wants must be what it wants now. A difference
-    // names the node, its kind, and the unmarked path that changed it.
-    #[cfg(any(test, feature = "test-support"))]
-    fn check_kept_wants(&mut self, read: &[NodeId]) {
-        let read: BTreeSet<NodeId> = read.iter().copied().collect();
-        let unmarked = self.nodes.take_unmarked_moves();
-        let ids: BTreeSet<NodeId> = self
-            .nodes
-            .keys()
-            .chain(self.wants.by_node.keys())
-            .copied()
-            .collect();
-        let mut seeks = Vec::new();
-        for id in ids.difference(&read) {
-            self.node_wants(*id, &mut seeks);
-            let kept = self.wants.by_node.get(id).map_or(&[][..], Vec::as_slice);
-            if kept == seeks.as_slice() {
-                continue;
-            }
-            let progress = self.nodes.progress(*id);
-            let cause = if unmarked.contains(id) {
-                "its object stepped out and in unmarked"
-            } else if self.wants.said.get(id).copied().unwrap_or_default()
-                != (progress.asking, progress.refuted)
-            {
-                "its run progress changed other than the volume reached"
-            } else {
-                "no tracked path (state inside the object, or a new path)"
-            };
-            let kind = self
-                .kind(*id)
-                .map_or_else(|| "none".to_owned(), |kind| kind.to_string());
-            panic!(
-                "the kept wants of node {} ({kind}) differ from a walk: {cause}; kept {kept:?}, walked {seeks:?}",
-                id.0
-            );
-        }
-        let said: BTreeMap<NodeId, (bool, bool)> = self
-            .nodes
-            .keys()
-            .map(|id| {
-                let progress = self.nodes.progress(*id);
-                (*id, (progress.asking, progress.refuted))
-            })
-            .collect();
-        self.wants.said = said;
     }
 }

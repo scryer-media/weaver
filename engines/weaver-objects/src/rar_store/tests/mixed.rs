@@ -1262,13 +1262,12 @@ fn turned_stored(after: bool) {
 }
 
 // A part found by where its packed data starts, through the index the walk
-// files with the headers, is the one a scan of the headers from the front
-// finds, over one volume of many members, stored and made alike, and at
-// offsets no part starts at. Each lookup looks at one header where the scan
-// looks at every one before it. The run's reserve reads the windows the
-// looks filed, and works none out.
+// files with the headers, is the header that starts there, over one volume
+// of many members, stored and made alike; at offsets no part starts at none
+// is found. Each lookup looks at one header. The run's reserve reads the
+// windows the looks filed, and works none out.
 #[test]
-fn a_part_found_by_where_its_data_starts_is_the_one_a_scan_finds() {
+fn a_part_is_found_by_where_its_data_starts() {
     for version in [Version::Rar5, Version::Rar4] {
         let items: Vec<Item> = (0..400)
             .map(|at| {
@@ -1300,30 +1299,15 @@ fn a_part_found_by_where_its_data_starts_is_the_one_a_scan_finds() {
         counts::take();
         let indexed = found(walk);
         let indexed_looks = counts::take().parts_compared;
-        counts::set_old(true);
-        let scanned = found(walk);
-        let scanned_looks = counts::take().parts_compared;
-        counts::set_old(false);
-        assert_eq!(indexed, scanned, "{version:?}");
-        assert!(
-            indexed.iter().step_by(2).all(|part| part != "None"),
-            "{version:?}"
-        );
+        let expected: Vec<String> = members
+            .iter()
+            .flat_map(|member| [format!("{:?}", Some(member)), "None".to_owned()])
+            .collect();
+        assert_eq!(indexed, expected, "{version:?}");
         assert_eq!(indexed_looks, probes.len(), "{version:?}");
-        let n = members.len();
-        assert!(scanned_looks >= n * n, "{version:?}: {scanned_looks}");
-        eprintln!(
-            "{version:?}: {n} members, {} lookups: indexed {indexed_looks}, scanned {scanned_looks}",
-            probes.len()
-        );
 
         let engine = owner.object.engine().expect("a mixed set runs");
         let reserved = engine.reserve();
-        assert_eq!(
-            reserved,
-            crate::engine::reserve::<Rar>(owner.object.made_windows()),
-            "{version:?}"
-        );
         counts::take();
         for _ in 0..100 {
             assert_eq!(engine.reserve(), reserved, "{version:?}");

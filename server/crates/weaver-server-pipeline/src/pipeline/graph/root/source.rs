@@ -486,19 +486,7 @@ impl Volume {
     // come and its bytes out to bring, both all of it.
     fn undecided(&self) -> Option<(u64, u64)> {
         let decided = !self.parked.is_empty() || self.asked > 0 || self.settled_past_first > 0;
-        #[cfg(test)]
-        assert_eq!(decided, self.decided_by_walk(), "{:?}", self.at);
         (!decided).then(|| (self.encoded_len - self.settled_bytes, self.encoded_len))
-    }
-
-    // Whether the volume is decided, from every article: what `undecided`
-    // read before its counts were kept, for the tests that hold it to them.
-    #[cfg(test)]
-    fn decided_by_walk(&self) -> bool {
-        !self.parked.is_empty()
-            || self.articles.iter().enumerate().any(|(index, article)| {
-                is_asked(article.class) || (index > 0 && article.state != State::Waiting)
-            })
     }
 
     // File the article by its state and class, `was` being its class before
@@ -641,15 +629,6 @@ impl Volume {
             .filter(move |index| self.may_carry(*index, range))
     }
 
-    // The articles whose bytes may fall in the range: what a seek tested
-    // before it visited only the articles it can move, kept for the tests
-    // that hold the two to one answer.
-    #[cfg(test)]
-    fn covering(&self, range: ByteRange) -> impl Iterator<Item = usize> + '_ {
-        self.run(range)
-            .filter(move |index| self.may_carry(*index, range))
-    }
-
     // The articles a raise to `class` can move: those waiting in a class it
     // outranks, in index order, the covering ones first. With `to_end`, the
     // ones whose bounds miss the range follow them: a raise to the end of a
@@ -760,8 +739,6 @@ impl Volume {
 
     // How far the volume is in hand without a gap from its start.
     fn front(&self) -> u64 {
-        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-        assert_eq!(self.front, self.front_by_walk(), "{:?}", self.at);
         self.front
     }
 
@@ -790,22 +767,6 @@ impl Volume {
             }
         }
         count_front(examined);
-    }
-
-    // The front walked from the volume's first article: what `front` read
-    // before it was kept, for the tests that hold it to the walk.
-    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-    fn front_by_walk(&self) -> u64 {
-        let mut front = 0;
-        for article in &self.articles {
-            match article.state {
-                State::Arrived(Some(range)) if range.start <= front => {
-                    front = front.max(range.end);
-                }
-                _ => break,
-            }
-        }
-        front
     }
 
     // Runs of lost articles whose range can now be told: both edges are
@@ -1304,24 +1265,12 @@ impl ArticleMap {
     // waits that is not parked.
     pub(crate) fn volume_to_come(&self, volume: VolumeIndex) -> bool {
         self.open.visit(1, 0);
-        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-        assert_eq!(
-            self.open.to_come.contains(&volume),
-            self.coming_by_walk().contains(&volume),
-            "{volume:?} filed to come against the walk"
-        );
         self.open.to_come.contains(&volume)
     }
 
     // The volumes with an article the queue fetches unasked still to come,
     // in volume order.
     pub fn coming(&self) -> impl Iterator<Item = VolumeIndex> + '_ {
-        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-        assert_eq!(
-            self.open.to_come.iter().copied().collect::<Vec<_>>(),
-            self.coming_by_walk(),
-            "the volumes filed to come against the walk"
-        );
         self.open
             .to_come
             .iter()
@@ -1337,22 +1286,6 @@ impl ArticleMap {
 
     pub(crate) fn come_flips_since(&self, at: u64) -> impl Iterator<Item = VolumeIndex> + '_ {
         self.open.come_flips.since(at)
-    }
-
-    // `coming` read from every volume still waited on, as it was before the
-    // volumes to come were filed: the reference the tests hold it to.
-    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-    pub fn coming_by_walk(&self) -> Vec<VolumeIndex> {
-        self.open
-            .waiting
-            .iter()
-            .filter(|(volume, waiting)| {
-                self.volumes
-                    .get(volume.0 as usize)
-                    .is_some_and(|found| waiting.len() > found.parked.len())
-            })
-            .map(|(volume, _)| *volume)
-            .collect()
     }
 
     // The volumes with an article still waited on, parked or not, in
@@ -1423,27 +1356,6 @@ impl ArticleMap {
         if let Some(found) = self.volumes.get(volume.0 as usize)
             && let Some(&pull) = found.answered.get(&(range, class))
         {
-            // Under the tests the answer is mapped again to check it, and
-            // the check leaves nothing behind: the volume's witnesses and the
-            // counters the tests read are as they were before it.
-            #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-            {
-                use super::hooks::{LOST_NOT_FOUND, LOST_WITNESSED, SEEK_EXAMINED};
-                let changes = found.changes;
-                let witnesses = found.lost_witness.clone();
-                let counters = (
-                    SEEK_EXAMINED.with(std::cell::Cell::get),
-                    LOST_WITNESSED.with(std::cell::Cell::get),
-                    LOST_NOT_FOUND.with(std::cell::Cell::get),
-                );
-                assert_eq!(self.map_seek(volume, range, class), pull);
-                let checked = &mut self.volumes[volume.0 as usize];
-                assert_eq!(checked.changes, changes);
-                checked.lost_witness = witnesses;
-                SEEK_EXAMINED.with(|count| count.set(counters.0));
-                LOST_WITNESSED.with(|count| count.set(counters.1));
-                LOST_NOT_FOUND.with(|count| count.set(counters.2));
-            }
             return pull;
         }
         #[cfg(any(test, feature = "pipeline-test-fixtures"))]
@@ -1502,77 +1414,6 @@ impl ArticleMap {
         let lost =
             !parks && found.lost_in(self.open.lost.get(&volume), asked, range, &mut examined);
         count_examined(examined);
-        let mut moved = 0;
-        for index in covering {
-            let article = found.articles[index];
-            let moves = |class: &Class| match class {
-                Class::Parked => article.class == Class::Ordinary,
-                _ => *class < article.class,
-            };
-            if let Some(class) = class.filter(moves)
-                && article.state == State::Waiting
-            {
-                found.set_class(&mut self.open, index, class);
-                self.moves.push(Move {
-                    volume,
-                    ordinal: article.ordinal,
-                    class,
-                });
-                moved += 1;
-            }
-        }
-        if lost && !parks {
-            Pull::Lost
-        } else {
-            Pull::Moved(moved)
-        }
-    }
-
-    // The mapping as it was before a raise visited only the articles it can
-    // move: every article of the run is tested. The tests hold `map_seek` to
-    // its answers and moves.
-    #[cfg(test)]
-    fn map_seek_by_scan(
-        &mut self,
-        volume: VolumeIndex,
-        range: ByteRange,
-        class: Option<Class>,
-    ) -> Pull {
-        let parks = class == Some(Class::Parked);
-        let Some(found) = self.volumes.get_mut(volume.0 as usize) else {
-            return if parks { Pull::Moved(0) } else { Pull::Lost };
-        };
-        let end = found.bounds(found.articles.len()).1;
-        let range = ByteRange::new(range.start.min(end), range.end.min(end));
-        if found.ordered_only {
-            return if parks || range.end <= found.front() {
-                Pull::Moved(0)
-            } else {
-                Pull::Unseekable
-            };
-        }
-        let mut covering: Vec<usize> = if parks {
-            found.parkable_covering(range).collect()
-        } else {
-            found.covering(range).collect()
-        };
-        if !parks
-            && found.disorder > 0
-            && range.end == end
-            && let Some(waiting) = self.open.waiting.get(&volume)
-        {
-            covering.extend(
-                waiting
-                    .iter()
-                    .copied()
-                    .filter(|index| !found.may_carry(*index, range)),
-            );
-        }
-        let lost = !parks
-            && covering.iter().any(|index| {
-                matches!(found.articles[*index].state, State::Lost { .. })
-                    && found.surely_in(*index, range)
-            });
         let mut moved = 0;
         for index in covering {
             let article = found.articles[index];

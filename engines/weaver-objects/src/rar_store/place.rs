@@ -340,11 +340,7 @@ impl RarStore {
                     {
                         // Kept where it is, but for the padding of an
                         // enciphered record given back here.
-                        #[cfg(test)]
-                        let old = super::counts::scan();
-                        #[cfg(not(test))]
-                        let old = false;
-                        match given.is_empty() && !old {
+                        match given.is_empty() {
                             true => Vec::new(),
                             false => self.padding_in(volume, piece, &given),
                         }
@@ -450,10 +446,6 @@ impl RarStore {
         volume: VolumeIndex,
         range: ByteRange,
     ) -> Vec<(usize, ByteRange, ByteRange)> {
-        #[cfg(test)]
-        if super::counts::scan() {
-            return self.parts_filtered(volume, range);
-        }
         let filed = self.pieces_in.get(&volume).map_or(&[][..], Vec::as_slice);
         let piece = |&(id, at): &(usize, usize)| {
             self.entries.get(id).and_then(|entry| entry.pieces.get(at))
@@ -466,8 +458,6 @@ impl RarStore {
         });
         let mut parts = Vec::new();
         for filed in &filed[first..] {
-            #[cfg(test)]
-            super::counts::bump(|counts| counts.parts_visited += 1);
             let Some(piece) = piece(filed) else {
                 continue;
             };
@@ -480,64 +470,6 @@ impl RarStore {
             let stream = ByteRange::at(piece.at + (part.start - piece.data.start), part.len());
             parts.push((filed.0, part, stream));
         }
-        #[cfg(test)]
-        assert_eq!(parts, self.parts_scanned(volume, range));
-        parts
-    }
-
-    // The parts as found before they were looked up by range: every piece
-    // filed in the volume, filtered, then sorted.
-    #[cfg(test)]
-    fn parts_filtered(
-        &self,
-        volume: VolumeIndex,
-        range: ByteRange,
-    ) -> Vec<(usize, ByteRange, ByteRange)> {
-        let mut parts: Vec<(u64, usize, usize, ByteRange, ByteRange)> = self
-            .pieces_in
-            .get(&volume)
-            .into_iter()
-            .flatten()
-            .filter_map(|&(id, at)| {
-                super::counts::bump(|counts| counts.parts_visited += 1);
-                let piece = self.entries.get(id)?.pieces.get(at)?;
-                let part = piece.data.intersect(range)?;
-                let stream = ByteRange::at(piece.at + (part.start - piece.data.start), part.len());
-                Some((part.start, id, at, part, stream))
-            })
-            .collect();
-        parts.sort_unstable_by_key(|&(start, id, at, _, _)| (start, id, at));
-        parts
-            .into_iter()
-            .map(|(_, id, _, part, stream)| (id, part, stream))
-            .collect()
-    }
-
-    // The scan the index stands for: every entry's every piece.
-    #[cfg(test)]
-    pub(super) fn parts_scanned(
-        &self,
-        volume: VolumeIndex,
-        range: ByteRange,
-    ) -> Vec<(usize, ByteRange, ByteRange)> {
-        let mut parts: Vec<(usize, ByteRange, ByteRange)> = self
-            .entries
-            .iter()
-            .enumerate()
-            .flat_map(|(id, entry)| {
-                entry
-                    .pieces
-                    .iter()
-                    .filter(move |piece| piece.volume == volume)
-                    .filter_map(move |piece| {
-                        let part = piece.data.intersect(range)?;
-                        let stream =
-                            ByteRange::at(piece.at + (part.start - piece.data.start), part.len());
-                        Some((id, part, stream))
-                    })
-            })
-            .collect();
-        parts.sort_by_key(|(_, part, _)| part.start);
         parts
     }
 

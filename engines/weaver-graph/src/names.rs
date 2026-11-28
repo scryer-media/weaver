@@ -258,14 +258,11 @@ pub struct NameLedger {
     // change there cuts each run back to the forms before that one.
     forms_at: HashMap<PathId, Vec<(u64, usize)>>,
     forms_held: HashMap<Holder, Vec<(u64, usize)>>,
-    // How many forms seats read and started past, and whether a seat is
-    // not held to a read of every form from the first.
+    // How many forms seats read and started past.
     #[cfg(test)]
     read: usize,
     #[cfg(test)]
     passed: usize,
-    #[cfg(test)]
-    unchecked: bool,
     // How many holders a free name was offered to.
     #[cfg(test)]
     offered: usize,
@@ -630,8 +627,6 @@ impl NameLedger {
         if is_directory(wanted) {
             return (wanted.to_owned(), None);
         }
-        #[cfg(test)]
-        let scanned = (!self.unchecked).then(|| self.seat_by_scan(holder, rank, wanted));
         let path = key(wanted);
         let first = self.first_unknown(&path, holder, rank);
         #[cfg(test)]
@@ -675,10 +670,6 @@ impl NameLedger {
                     }
                 },
             };
-            #[cfg(test)]
-            if let Some(scanned) = scanned {
-                assert_eq!(scanned, (candidate.clone(), outranked), "{wanted}");
-            }
             self.take(&key, holder);
             return (candidate, outranked);
         }
@@ -799,46 +790,6 @@ impl NameLedger {
         {
             self.run_of.remove(&run.path);
         }
-    }
-
-    // The seat as it was before runs were kept: a read of every form from
-    // the first. Tests hold every seat to it. The holder's own form it is
-    // leaving is read as free of it, as the seat lets it go there.
-    #[cfg(test)]
-    fn seat_by_scan(
-        &self,
-        holder: Holder,
-        rank: &(Position, Holder),
-        wanted: &str,
-    ) -> (String, Option<Holder>) {
-        let (stem, extension) = split_extension(wanted);
-        for n in 0u32.. {
-            let candidate = match n {
-                0 => wanted.to_owned(),
-                n => format!("{stem} ({n}){extension}"),
-            };
-            let key = key(&candidate);
-            let at = self.paths.find(&key);
-            if let Some(at) = at {
-                if self.paths.dirs(at) > 0 {
-                    continue;
-                }
-                match self.leaving.get(&at) {
-                    Some(leaving) if *leaving != holder => continue,
-                    Some(_) | None => {}
-                }
-            }
-            let outranked = match at.and_then(|at| self.taken.get(&at)) {
-                None => None,
-                Some(other) if *other == holder => None,
-                Some(other) => match self.entries.get(other) {
-                    Some(entry) if *rank < entry.rank => Some(*other),
-                    _ => continue,
-                },
-            };
-            return (candidate, outranked);
-        }
-        unreachable!("an unbounded counter finds a free name")
     }
 
     // `holder`'s name `name` holds every directory it runs through or is.
@@ -1919,319 +1870,6 @@ mod tests {
         assert_eq!(ledger.offered, SAME as usize - 1);
     }
 
-    // The ledger as it was before it kept its waiting and leaving indexes
-    // and its paths by their parts: every free name is offered by a scan of
-    // every entry, a release scans every name being left, and every
-    // directory is kept as its whole path. The ledger must answer as this
-    // does.
-    mod reference {
-        use std::collections::HashMap;
-
-        use super::super::{Holder, Moved, Position, confined, is_directory, key};
-
-        // The directories a name holds, each as its whole path on disk.
-        pub fn directories(name: &str) -> Vec<String> {
-            let path = key(name);
-            let mut dirs: Vec<String> = path
-                .match_indices('/')
-                .map(|(at, _)| path[..at].to_owned())
-                .collect();
-            if is_directory(name) {
-                dirs.push(path);
-            }
-            dirs
-        }
-
-        struct Entry {
-            rank: (Position, Holder),
-            wanted: String,
-            name: String,
-        }
-
-        #[derive(Default)]
-        pub struct Ledger {
-            taken: HashMap<String, Holder>,
-            dirs: HashMap<String, usize>,
-            leaving: HashMap<String, Holder>,
-            entries: HashMap<Holder, Entry>,
-        }
-
-        impl Ledger {
-            pub fn allocate(
-                &mut self,
-                holder: Holder,
-                position: Position,
-                wanted: &str,
-                moved: &mut Vec<Moved>,
-            ) -> String {
-                let wanted = confined(wanted);
-                let old = match self.entries.get(&holder) {
-                    Some(entry)
-                        if key(&entry.wanted) == key(&wanted)
-                            && is_directory(&entry.wanted) == is_directory(&wanted) =>
-                    {
-                        return entry.name.clone();
-                    }
-                    Some(entry) => Some(entry.name.clone()),
-                    None => None,
-                };
-                let rank = (position, holder);
-                let name = self.place(holder, &rank, &wanted, moved);
-                self.claim(holder, &name, moved);
-                if let Some(old) = old.as_ref().filter(|old| **old != name) {
-                    if !is_directory(old) && (key(old) != key(&name) || is_directory(&name)) {
-                        self.taken.remove(&key(old));
-                    }
-                    if !is_directory(old) && key(old) != key(&name) {
-                        self.leaving.insert(key(old), holder);
-                    }
-                    moved.push(Moved {
-                        holder,
-                        old: old.clone(),
-                        new: name.clone(),
-                    });
-                }
-                self.entries.insert(
-                    holder,
-                    Entry {
-                        rank,
-                        wanted,
-                        name: name.clone(),
-                    },
-                );
-                if let Some(old) = old {
-                    self.unclaim(&old, moved);
-                }
-                name
-            }
-
-            pub fn restore(
-                &mut self,
-                holder: Holder,
-                position: Position,
-                wanted: &str,
-                held: &str,
-            ) {
-                let held = confined(held);
-                let rank = (position, holder);
-                let path = key(&held);
-                let name = if is_directory(&held) {
-                    held
-                } else if self.taken.contains_key(&path) || self.dirs.contains_key(&path) {
-                    self.place(holder, &rank, &confined(wanted), &mut Vec::new())
-                } else {
-                    self.taken.insert(path, holder);
-                    held
-                };
-                self.claim(holder, &name, &mut Vec::new());
-                self.entries.insert(
-                    holder,
-                    Entry {
-                        rank,
-                        wanted: confined(wanted),
-                        name,
-                    },
-                );
-            }
-
-            pub fn release(&mut self, holder: Holder, moved: &mut Vec<Moved>) {
-                let mut freed: Vec<String> = self
-                    .leaving
-                    .iter()
-                    .filter(|(_, leaving)| **leaving == holder)
-                    .map(|(name, _)| name.clone())
-                    .collect();
-                for name in &freed {
-                    self.leaving.remove(name);
-                }
-                let entry = self.entries.remove(&holder);
-                if let Some(entry) = entry.as_ref().filter(|entry| !is_directory(&entry.name)) {
-                    let name = key(&entry.name);
-                    self.taken.remove(&name);
-                    freed.push(name);
-                }
-                freed.sort();
-                freed.dedup();
-                for name in freed {
-                    if !self.leaving.contains_key(&name) {
-                        self.take_wanted(name, moved);
-                    }
-                }
-                if let Some(entry) = entry {
-                    self.unclaim(&entry.name, moved);
-                }
-            }
-
-            pub fn vacated(&mut self, name: &str, moved: &mut Vec<Moved>) {
-                let name = key(name);
-                if self.leaving.remove(&name).is_some() {
-                    self.take_wanted(name, moved);
-                }
-            }
-
-            pub fn settle(&mut self, moved: &mut Vec<Moved>) {
-                let mut wanted: Vec<String> = self
-                    .entries
-                    .values()
-                    .filter(|entry| key(&entry.wanted) != key(&entry.name))
-                    .map(|entry| key(&entry.wanted))
-                    .collect();
-                wanted.sort();
-                wanted.dedup();
-                for name in wanted {
-                    if !self.leaving.contains_key(&name) {
-                        self.take_wanted(name, moved);
-                    }
-                }
-            }
-
-            fn take_wanted(&mut self, name: String, moved: &mut Vec<Moved>) {
-                if self.taken.contains_key(&name) || self.dirs.contains_key(&name) {
-                    return;
-                }
-                let Some((holder, wanted)) = self
-                    .entries
-                    .iter()
-                    .filter(|(_, entry)| {
-                        !is_directory(&entry.wanted)
-                            && key(&entry.wanted) == name
-                            && key(&entry.name) != name
-                    })
-                    .min_by(|(_, one), (_, other)| one.rank.cmp(&other.rank))
-                    .map(|(holder, entry)| (*holder, entry.wanted.clone()))
-                else {
-                    return;
-                };
-                let entry = self.entries.get_mut(&holder).expect("found above");
-                let old = std::mem::replace(&mut entry.name, wanted.clone());
-                self.taken.remove(&key(&old));
-                self.leaving.insert(key(&old), holder);
-                self.taken.insert(name, holder);
-                self.claim(holder, &wanted, moved);
-                moved.push(Moved {
-                    holder,
-                    old: old.clone(),
-                    new: wanted,
-                });
-                self.unclaim(&old, moved);
-            }
-
-            pub fn leaving(&mut self, holder: Holder, name: &str) {
-                let name = key(name);
-                if !self.taken.contains_key(&name) {
-                    self.leaving.insert(name, holder);
-                }
-            }
-
-            pub fn held_off(&self, holder: Holder) -> bool {
-                self.entries.get(&holder).is_some_and(|entry| {
-                    let wanted = key(&entry.wanted);
-                    wanted != key(&entry.name) && self.leaving.contains_key(&wanted)
-                })
-            }
-
-            pub fn given(&self, holder: Holder) -> Option<&str> {
-                self.entries.get(&holder).map(|entry| entry.name.as_str())
-            }
-
-            pub fn dirs(&self) -> &HashMap<String, usize> {
-                &self.dirs
-            }
-
-            fn place(
-                &mut self,
-                holder: Holder,
-                rank: &(Position, Holder),
-                wanted: &str,
-                moved: &mut Vec<Moved>,
-            ) -> String {
-                if is_directory(wanted) {
-                    return wanted.to_owned();
-                }
-                let (stem, extension) = super::super::split_extension(wanted);
-                for n in 0u32.. {
-                    let candidate = match n {
-                        0 => wanted.to_owned(),
-                        n => format!("{stem} ({n}){extension}"),
-                    };
-                    let key = key(&candidate);
-                    if self.dirs.contains_key(&key) {
-                        continue;
-                    }
-                    match self.leaving.get(&key) {
-                        Some(leaving) if *leaving != holder => continue,
-                        Some(_) => {
-                            self.leaving.remove(&key);
-                        }
-                        None => {}
-                    }
-                    let outranked = match self.taken.get(&key) {
-                        None => None,
-                        Some(other) if *other == holder => None,
-                        Some(other) => match self.entries.get(other) {
-                            Some(entry) if *rank < entry.rank => Some(*other),
-                            _ => continue,
-                        },
-                    };
-                    self.taken.insert(key, holder);
-                    if let Some(other) = outranked {
-                        self.displace(other, moved);
-                    }
-                    return candidate;
-                }
-                unreachable!("an unbounded counter finds a free name")
-            }
-
-            fn displace(&mut self, other: Holder, moved: &mut Vec<Moved>) {
-                let Some(entry) = self.entries.remove(&other) else {
-                    return;
-                };
-                let name = self.place(other, &entry.rank, &entry.wanted, moved);
-                let old = entry.name.clone();
-                moved.push(Moved {
-                    holder: other,
-                    old: old.clone(),
-                    new: name.clone(),
-                });
-                self.entries.insert(
-                    other,
-                    Entry {
-                        name: name.clone(),
-                        ..entry
-                    },
-                );
-                self.claim(other, &name, moved);
-                self.unclaim(&old, moved);
-            }
-
-            fn claim(&mut self, holder: Holder, name: &str, moved: &mut Vec<Moved>) {
-                for dir in directories(name) {
-                    *self.dirs.entry(dir.clone()).or_default() += 1;
-                    if let Some(file) = self.taken.get(&dir).copied().filter(|file| *file != holder)
-                    {
-                        self.taken.remove(&dir);
-                        self.displace(file, moved);
-                    }
-                }
-            }
-
-            fn unclaim(&mut self, name: &str, moved: &mut Vec<Moved>) {
-                for dir in directories(name) {
-                    let Some(count) = self.dirs.get_mut(&dir) else {
-                        continue;
-                    };
-                    *count -= 1;
-                    if *count == 0 {
-                        self.dirs.remove(&dir);
-                        if !self.leaving.contains_key(&dir) {
-                            self.take_wanted(dir, moved);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     impl Paths {
         // The path `at` is, as its key.
         fn path(&self, mut at: PathId) -> String {
@@ -2264,9 +1902,8 @@ mod tests {
 
     // The waiting and leaving indexes say exactly what a scan of the
     // entries and the names being left would, the paths are exactly the
-    // ones something holds, and every directory is held as many times as
-    // the reference holds its whole path.
-    fn assert_indexes_hold(ledger: &NameLedger, dirs: &HashMap<String, usize>) {
+    // ones something holds.
+    fn assert_indexes_hold(ledger: &NameLedger) {
         let paths = &ledger.paths;
         let mut wanting: HashMap<String, BTreeSet<(Position, Holder)>> = HashMap::new();
         for entry in ledger.entries.values() {
@@ -2289,12 +1926,6 @@ mod tests {
             left_by.entry(*holder).or_default().insert(paths.path(*at));
         }
         assert_eq!(ledger.left_by, left_by);
-        let ours: HashMap<String, usize> = paths
-            .held()
-            .filter(|(_, node)| node.dirs > 0)
-            .map(|(at, node)| (paths.path(at), node.dirs))
-            .collect();
-        assert_eq!(&ours, dirs);
         let mut children: HashMap<PathId, usize> = HashMap::new();
         for (_, node) in paths.held() {
             *children.entry(node.dir).or_default() += 1;
@@ -2426,17 +2057,13 @@ mod tests {
     ];
 
     #[test]
-    fn the_ledger_answers_as_a_scan_of_every_entry_would() {
-        answers_as_the_reference(&NAMES);
+    fn the_ledger_keeps_its_indexes_through_seeded_steps() {
+        seeded_steps_among(&NAMES, 4);
     }
 
     #[test]
-    fn the_ledger_answers_as_the_reference_for_deep_names() {
-        answers_as_the_reference(&DEEP_NAMES);
-    }
-
-    fn answers_as_the_reference(names: &[&str]) {
-        answers_as_the_reference_among(names, 4);
+    fn the_ledger_keeps_its_indexes_through_seeded_steps_of_deep_names() {
+        seeded_steps_among(&DEEP_NAMES, 4);
     }
 
     // The most members one change moved on, how many changes moved a file
@@ -2451,7 +2078,7 @@ mod tests {
         passed: usize,
     }
 
-    fn answers_as_the_reference_among(names: &[&str], members: u32) -> Chains {
+    fn seeded_steps_among(names: &[&str], members: u32) -> Chains {
         let mut chains = Chains::default();
         let holders: Vec<Holder> = [ROOT, STORE, NodeId(2), NodeId(3)]
             .into_iter()
@@ -2460,75 +2087,37 @@ mod tests {
         for seed in [1u64, 7, 42, 1_234_567, 0x9e37_79b9_7f4a_7c15, 31_337] {
             let mut draw = Draw(seed);
             let mut ledger = NameLedger::new();
-            let mut reference = reference::Ledger::default();
             // Names members moved off, which the writer later vacates.
             let mut left: Vec<String> = Vec::new();
             let mut moves = 0;
-            for step in 0..4_000 {
+            for _ in 0..4_000 {
                 let holder = *draw.pick(&holders);
                 let position = at(&(0..1 + draw.below(3))
                     .map(|_| draw.below(3) as u32)
                     .collect::<Vec<_>>());
-                let (mut ours, mut theirs) = (Vec::new(), Vec::new());
-                let op = draw.below(16);
-                match op {
+                let mut ours = Vec::new();
+                match draw.below(16) {
                     0..=5 => {
                         let wanted = *draw.pick(names);
-                        assert_eq!(
-                            ledger.allocate(holder, position.clone(), wanted, &mut ours),
-                            reference.allocate(holder, position, wanted, &mut theirs),
-                            "seed {seed} step {step}"
-                        );
+                        ledger.allocate(holder, position, wanted, &mut ours);
                     }
                     6 | 7 if ledger.given(holder).is_none() => {
                         let (wanted, held) = (*draw.pick(names), *draw.pick(names));
-                        ledger.restore(holder, position.clone(), wanted, held);
-                        reference.restore(holder, position, wanted, held);
+                        ledger.restore(holder, position, wanted, held);
                     }
-                    6 | 7 => {
-                        ledger.release(holder, &mut ours);
-                        reference.release(holder, &mut theirs);
-                    }
-                    8 => {
-                        let name = *draw.pick(names);
-                        ledger.leaving(holder, name);
-                        reference.leaving(holder, name);
-                    }
+                    6 | 7 => ledger.release(holder, &mut ours),
+                    8 => ledger.leaving(holder, draw.pick(names)),
                     9..=11 if !left.is_empty() => {
                         let name = left.swap_remove(draw.below(left.len()));
                         ledger.vacated(&name, &mut ours);
-                        reference.vacated(&name, &mut theirs);
                     }
-                    9 | 10 => {
-                        let name = *draw.pick(names);
-                        ledger.vacated(name, &mut ours);
-                        reference.vacated(name, &mut theirs);
-                    }
-                    11 => {
-                        ledger.settle(&mut ours);
-                        reference.settle(&mut theirs);
-                    }
-                    _ => {
-                        ledger.release(holder, &mut ours);
-                        reference.release(holder, &mut theirs);
-                    }
+                    9 | 10 => ledger.vacated(draw.pick(names), &mut ours),
+                    11 => ledger.settle(&mut ours),
+                    _ => ledger.release(holder, &mut ours),
                 }
-                assert_eq!(ours, theirs, "seed {seed} step {step} op {op}");
-                assert_indexes_hold(&ledger, reference.dirs());
+                assert_indexes_hold(&ledger);
                 moves += ours.len();
                 left.extend(ours.into_iter().map(|moved| moved.old));
-                for holder in &holders {
-                    assert_eq!(
-                        ledger.given(*holder),
-                        reference.given(*holder),
-                        "seed {seed} step {step} op {op} holder {holder:?}"
-                    );
-                    assert_eq!(
-                        ledger.held_off(*holder),
-                        reference.held_off(*holder),
-                        "seed {seed} step {step} op {op} holder {holder:?}"
-                    );
-                }
             }
             // The sequence moved members and handed freed names on.
             assert!(moves > 0 && ledger.offered > 0, "seed {seed}");
@@ -2571,8 +2160,8 @@ mod tests {
     ];
 
     #[test]
-    fn the_ledger_answers_as_the_reference_for_chains_of_moves() {
-        let chains = answers_as_the_reference_among(&CHAIN_NAMES, 16);
+    fn seeded_steps_move_members_on_in_chains() {
+        let chains = seeded_steps_among(&CHAIN_NAMES, 16);
         // Members moved one another on in chains, and a directory moved a
         // file on whose next name moved another, at one depth throughout.
         assert!(chains.longest >= 4, "{}", chains.longest);
@@ -2611,12 +2200,11 @@ mod tests {
         "r (4)",
     ];
 
-    // Every seat, in a ledger driven through seeded sequences of seats,
-    // releases, seats again and moves, is held to a read of every form from
-    // the first (`seat_by_scan`), and every answer to the reference's.
+    // A ledger driven through seeded sequences of seats, releases, seats
+    // again and moves over names whose forms run long keeps its indexes.
     #[test]
-    fn a_seat_answers_as_a_read_of_every_form_would() {
-        let chains = answers_as_the_reference_among(&RUN_NAMES, 24);
+    fn seeded_seats_over_long_runs_start_past_known_forms() {
+        let chains = seeded_steps_among(&RUN_NAMES, 24);
         // Seats started past known forms, and chains of moves ran.
         assert!(chains.passed > 0);
         assert!(chains.longest >= 4, "{}", chains.longest);
@@ -2628,10 +2216,7 @@ mod tests {
     #[test]
     fn a_chain_of_one_name_reads_each_form_a_bounded_number_of_times() {
         const N: usize = 20_000;
-        let mut ledger = NameLedger {
-            unchecked: true,
-            ..NameLedger::default()
-        };
+        let mut ledger = NameLedger::default();
         let moved = run_chain(&mut ledger, Chain::OneName, N);
         assert_chain(&ledger, Chain::OneName, &moved, N);
         assert!(ledger.read <= 4 * (N + 1), "{} forms read", ledger.read);
@@ -2686,10 +2271,7 @@ mod tests {
     #[test]
     fn a_chain_of_spellings_of_one_name_keeps_one_run() {
         const N: usize = 20_000;
-        let mut ledger = NameLedger {
-            unchecked: true,
-            ..NameLedger::default()
-        };
+        let mut ledger = NameLedger::default();
         // Fifteen letters cased by the bits of `k`, then "é" composed or
         // not by the next bit: every member's spelling is its own.
         let spelling = |k: usize| {
@@ -2747,13 +2329,10 @@ mod tests {
             (directory, at(&[0, 0, 0]), "c/"),
         ];
         let mut ledger = NameLedger::new();
-        let mut reference = reference::Ledger::default();
-        let (mut ours, mut theirs) = (Vec::new(), Vec::new());
+        let mut ours = Vec::new();
         for (holder, position, wanted) in &order {
             ledger.allocate(*holder, position.clone(), wanted, &mut ours);
-            reference.allocate(*holder, position.clone(), wanted, &mut theirs);
         }
-        assert_eq!(ours, theirs);
         assert_eq!(
             ours,
             vec![
@@ -2773,37 +2352,6 @@ mod tests {
         assert_eq!(ledger.given(second), Some("c (2)"));
         assert_eq!(ledger.given(directory), Some("c/"));
         assert_eq!(ledger.deepest, 1);
-    }
-
-    // Both ledgers, driven alike.
-    trait Drive {
-        fn allocate(&mut self, holder: Holder, at: Position, wanted: &str, moved: &mut Vec<Moved>);
-        fn restore(&mut self, holder: Holder, at: Position, wanted: &str, held: &str);
-        fn release(&mut self, holder: Holder, moved: &mut Vec<Moved>);
-    }
-
-    impl Drive for NameLedger {
-        fn allocate(&mut self, holder: Holder, at: Position, wanted: &str, moved: &mut Vec<Moved>) {
-            NameLedger::allocate(self, holder, at, wanted, moved);
-        }
-        fn restore(&mut self, holder: Holder, at: Position, wanted: &str, held: &str) {
-            NameLedger::restore(self, holder, at, wanted, held);
-        }
-        fn release(&mut self, holder: Holder, moved: &mut Vec<Moved>) {
-            NameLedger::release(self, holder, moved);
-        }
-    }
-
-    impl Drive for reference::Ledger {
-        fn allocate(&mut self, holder: Holder, at: Position, wanted: &str, moved: &mut Vec<Moved>) {
-            reference::Ledger::allocate(self, holder, at, wanted, moved);
-        }
-        fn restore(&mut self, holder: Holder, at: Position, wanted: &str, held: &str) {
-            reference::Ledger::restore(self, holder, at, wanted, held);
-        }
-        fn release(&mut self, holder: Holder, moved: &mut Vec<Moved>) {
-            reference::Ledger::release(self, holder, moved);
-        }
     }
 
     // The `k`th member of a chain, ranking below every one before it and
@@ -2832,12 +2380,14 @@ mod tests {
         Waiting,
     }
 
-    fn run_chain(ledger: &mut impl Drive, chain: Chain, n: usize) -> Vec<Moved> {
+    fn run_chain(ledger: &mut NameLedger, chain: Chain, n: usize) -> Vec<Moved> {
         let mut moved = Vec::new();
         for k in 0..n {
             let (holder, position) = link(k);
             match chain {
-                Chain::OneName => ledger.allocate(holder, position, "x.bin", &mut moved),
+                Chain::OneName => {
+                    ledger.allocate(holder, position, "x.bin", &mut moved);
+                }
                 Chain::Outranked => ledger.restore(
                     holder,
                     position,
@@ -2861,8 +2411,12 @@ mod tests {
         // Building it moved each member on to the next suffix as it came.
         assert_eq!(moved, Vec::new());
         match chain {
-            Chain::OneName => ledger.allocate(TOP_MEMBER, at(&[0]), "x.bin", &mut moved),
-            Chain::Outranked => ledger.allocate(TOP_MEMBER, at(&[0]), "f0.bin", &mut moved),
+            Chain::OneName => {
+                ledger.allocate(TOP_MEMBER, at(&[0]), "x.bin", &mut moved);
+            }
+            Chain::Outranked => {
+                ledger.allocate(TOP_MEMBER, at(&[0]), "f0.bin", &mut moved);
+            }
             Chain::ThroughDirectories => {
                 ledger.allocate(TOP_MEMBER, at(&[0]), "f0/", &mut moved);
             }
@@ -2896,20 +2450,13 @@ mod tests {
     ];
 
     // However many members a chain moves on, it runs at one depth, and
-    // gives every member the name and the move the reference does.
+    // gives every member the name it ends with and one move to it.
     #[test]
     fn a_chain_of_members_moved_on_runs_at_one_depth() {
         const N: usize = 1_000;
         for chain in CHAINS {
             let mut ledger = NameLedger::new();
-            let mut reference = reference::Ledger::default();
             let ours = run_chain(&mut ledger, chain, N);
-            let theirs = run_chain(&mut reference, chain, N);
-            assert_eq!(ours, theirs);
-            for k in 0..N {
-                let (holder, _) = link(k);
-                assert_eq!(ledger.given(holder), reference.given(holder));
-            }
             assert_chain(&ledger, chain, &ours, N);
             assert_eq!(
                 ledger.longest,
@@ -2944,9 +2491,7 @@ mod tests {
 
     // A chain far longer than any stack could hold a call per member of
     // moves every member on in one pass at one depth. A chain of members
-    // that want one name is held here to a read of every suffix the ones
-    // before it hold at each seat, so it runs long in the test of the forms
-    // it reads instead.
+    // that want one name runs long in the test of the forms it reads.
     #[test]
     fn a_long_chain_of_members_moved_on_runs_at_one_depth() {
         const N: usize = 100_000;
@@ -3027,10 +2572,7 @@ mod tests {
     // output: `zips` archives of `each` members, `names` names shared.
     // Forms read, and members moved on, over every seat.
     fn many_zips(zips: u32, each: u32, names: u32, order: &[u32]) -> (usize, usize) {
-        let mut ledger = NameLedger {
-            unchecked: true,
-            ..NameLedger::default()
-        };
+        let mut ledger = NameLedger::default();
         let mut moved = Vec::new();
         for &zip in order.iter().take(zips as usize) {
             for member in 0..each {

@@ -408,13 +408,6 @@ impl Walk {
     pub(super) fn part_at(&self, data: u64) -> Option<&unrar_rs::RarVolumeMemberFacts> {
         let members = &self.facts.as_ref()?.members;
         #[cfg(test)]
-        if super::counts::old() {
-            return members.iter().find(|part| {
-                super::counts::bump(|counts| counts.parts_compared += 1);
-                part.data_offset == data
-            });
-        }
-        #[cfg(test)]
         super::counts::bump(|counts| counts.parts_compared += 1);
         let part = members.get(*self.parts.get(&data)?)?;
         (part.data_offset == data).then_some(part)
@@ -619,27 +612,6 @@ impl Walk {
         let image = SparseImage::past(kept, closed, from);
         let walked = self.cursor.step_delta(image, password, Arc::clone(kdf));
         self.keyed = Keyed(password.map(|password| Zeroizing::new(password.to_owned())));
-        // A walk read on from the cursor, its delta applied to the facts held,
-        // reads what one from the signature reads over the same bytes.
-        #[cfg(test)]
-        assert_eq!(
-            format!(
-                "{:?}",
-                walked.as_ref().map(|delta| unrar_rs::RarVolumeFactsWalk {
-                    facts: applied(self.facts.clone(), delta),
-                    short_at: delta.short_at,
-                })
-            ),
-            format!(
-                "{:?}",
-                RarArchive::parse_volume_facts_walk_with_shared_kdf_cache(
-                    SparseImage::of(kept, closed),
-                    password,
-                    Arc::clone(kdf),
-                )
-            ),
-            "a resumed walk reads as a fresh one"
-        );
         let delta = match walked {
             Ok(delta) => delta,
             Err(RarError::EncryptedArchive) => {

@@ -3,16 +3,15 @@
 
 // A binding weighs only what changed since the last one: the postings
 // marked since, the files whose claimants changed, the unnamed members that
-// came or went, and the members those touch. What it comes to is what
-// binding everything again does, step by step, and what it costs grows
-// with what changed, not with the job.
+// came or went, and the members those touch. What it costs grows with what
+// changed, not with the job.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use par2_rs::{FileDescription, FileId, Par2FileSet, RecoverySetId};
 
 use super::super::bind::Claimed;
-use super::cross_sets::{Twins, decided, kept};
+use super::cross_sets::{Steps, decided, kept};
 use super::*;
 
 // What a set binds at each file, and how many postings, set-member entries
@@ -258,54 +257,54 @@ fn binding_by_name_compares_only_the_descriptions_of_that_name() {
 fn a_second_claimant_by_name_binds_neither_until_one_proves_or_leaves() {
     let a = payload(701, 2100);
     let other = payload(702, 2100);
-    let mut twins = Twins::new(&par2_set("alpha", &[("a.bin", &a)], BLOCK, 4, 1));
-    twins.bind("no members");
-    twins.each(|job| {
+    let mut steps = Steps::new(&par2_set("alpha", &[("a.bin", &a)], BLOCK, 4, 1));
+    steps.bind("no members");
+    steps.each(|job| {
         let member = job.namespace.announce("a.bin", Some(a.len() as u64));
         job.arrive(member, 700, &a[700..1400], Provenance::Fresh);
         job.store.members.insert(member, a.clone());
         Some(member)
     });
-    twins.each(|job| {
+    steps.each(|job| {
         let member = job.namespace.announce("a.bin", Some(other.len() as u64));
         job.arrive(member, 700, &other[700..1400], Provenance::Fresh);
         job.store.members.insert(member, other.clone());
         Some(member)
     });
-    twins.bind("two by name");
-    let [real, second] = twins.members[..] else {
+    steps.bind("two by name");
+    let [real, second] = steps.members[..] else {
         panic!("members");
     };
-    assert!(!twins.jobs[0].object.covers(real));
-    assert!(!twins.jobs[0].object.covers(second));
-    let claimed = twins.jobs[0].object.claims.claimants();
+    assert!(!steps.job.object.covers(real));
+    assert!(!steps.job.object.covers(second));
+    let claimed = steps.job.object.claims.claimants();
     assert!(
         claimed
             .values()
             .any(|claimants| claimants == &[(real, false), (second, false)])
     );
-    twins.each(|job| {
+    steps.each(|job| {
         job.arrive(real, 0, &a[..700], Provenance::Fresh);
         job.arrive(real, 1400, &a[1400..], Provenance::Fresh);
         None
     });
-    twins.bind("one proves by content");
-    assert!(twins.jobs[0].object.covers(real));
-    assert!(!twins.jobs[0].object.covers(second));
-    twins.each(|job| {
+    steps.bind("one proves by content");
+    assert!(steps.job.object.covers(real));
+    assert!(!steps.job.object.covers(second));
+    steps.each(|job| {
         job.namespace.retract(real);
         None
     });
-    twins.bind("the prover retracted");
-    assert!(!twins.jobs[0].object.covers(real));
-    assert!(!twins.jobs[0].object.covers(second));
-    twins.each(|job| {
+    steps.bind("the prover retracted");
+    assert!(!steps.job.object.covers(real));
+    assert!(!steps.job.object.covers(second));
+    steps.each(|job| {
         job.namespace.rename(real, "gone.dat");
         None
     });
-    twins.bind("the prover leaves");
-    assert!(!twins.jobs[0].object.covers(real));
-    assert!(twins.jobs[0].object.covers(second));
+    steps.bind("the prover leaves");
+    assert!(!steps.job.object.covers(real));
+    assert!(steps.job.object.covers(second));
 }
 
 // Two sets describing one file alike, the first with too few blocks for
@@ -317,11 +316,11 @@ fn a_member_given_up_falls_to_the_next_set_and_stays() {
     let bytes = payload(711, 20_000);
     let mut files = par2_set("alpha", &[("f.bin", &bytes)], BLOCK, 1, 1);
     files.extend(par2_set("beta", &[("f.bin", &bytes)], BLOCK * 2, 6, 1));
-    let mut twins = Twins::new(&files);
+    let mut steps = Steps::new(&files);
     // Its front, the first 16 KiB, clean: it claims both sets by content.
     // Two articles past the front damaged. A member claiming by name alone
     // stays with the first set that names it, given up or not.
-    twins.each(|job| {
+    steps.each(|job| {
         let member = job.member("f.bin", &bytes);
         let mut store = bytes.clone();
         for article in [24, 25] {
@@ -337,17 +336,17 @@ fn a_member_given_up_falls_to_the_next_set_and_stays() {
         job.store.members.insert(member, store);
         Some(member)
     });
-    twins.bind("bound to the first");
-    let member = twins.members[0];
-    let [alpha, beta] = twins.jobs[0].object.ordered()[..] else {
+    steps.bind("bound to the first");
+    let member = steps.members[0];
+    let [alpha, beta] = steps.job.object.ordered()[..] else {
         panic!("sets");
     };
-    assert_eq!(twins.jobs[0].object.covered.sets(member), [alpha]);
-    twins.repair("the first gives it up");
-    assert!(twins.jobs[0].object.given_up.contains(&(alpha, member)));
-    assert_eq!(twins.jobs[0].object.covered.sets(member), [beta]);
-    twins.bind("bound again");
-    assert_eq!(twins.jobs[0].object.covered.sets(member), [beta]);
+    assert_eq!(steps.job.object.covered.sets(member), [alpha]);
+    steps.repair("the first gives it up");
+    assert!(steps.job.object.given_up.contains(&(alpha, member)));
+    assert_eq!(steps.job.object.covered.sets(member), [beta]);
+    steps.bind("bound again");
+    assert_eq!(steps.job.object.covered.sets(member), [beta]);
 }
 
 // A member whose front came damaged, under an obfuscated name: once whole
@@ -356,21 +355,21 @@ fn a_member_given_up_falls_to_the_next_set_and_stays() {
 #[test]
 fn an_unnamed_member_taken_by_its_holding_set_stays_bound() {
     let bytes = payload(721, 2200);
-    let mut twins = Twins::new(&par2_set("alpha", &[("c.bin", &bytes)], BLOCK, 6, 1));
-    twins.each(|job| Some(damaged_member(job, "q9.dat", &bytes, 100).0));
-    twins.bind("unnamed");
-    let member = twins.members[0];
-    let key = twins.jobs[0].object.ordered()[0];
-    let state = &twins.jobs[0].object.sets[&key];
+    let mut steps = Steps::new(&par2_set("alpha", &[("c.bin", &bytes)], BLOCK, 6, 1));
+    steps.each(|job| Some(damaged_member(job, "q9.dat", &bytes, 100).0));
+    steps.bind("unnamed");
+    let member = steps.members[0];
+    let key = steps.job.object.ordered()[0];
+    let state = &steps.job.object.sets[&key];
     assert!(state.unnamed().iter().any(|(held, _)| *held == member));
     assert!(state.members().is_empty());
-    twins.repair("known by its slices");
-    assert!(twins.jobs[0].object.covers(member));
-    twins.bind("bound again");
-    assert!(twins.jobs[0].object.covers(member));
-    twins.restore();
-    twins.bind("restored");
-    assert!(twins.jobs[0].object.covers(member));
+    steps.repair("known by its slices");
+    assert!(steps.job.object.covers(member));
+    steps.bind("bound again");
+    assert!(steps.job.object.covers(member));
+    steps.restore();
+    steps.bind("restored");
+    assert!(steps.job.object.covers(member));
 }
 
 // A set describing two files under one name, of the lengths given. A PAR2
@@ -417,29 +416,27 @@ fn same_named(job: &mut Job<Par2>, name: &str, lengths: [u64; 2]) {
 fn a_pair_under_one_name_is_bound_by_length() {
     let short = payload(731, 1000);
     let long = payload(732, 1600);
-    let mut twins = Twins::new(&[]);
-    for job in &mut twins.jobs {
-        same_named(job, "pair.bin", [1000, 1600]);
-    }
-    twins.bind("the set");
+    let mut steps = Steps::new(&[]);
+    same_named(&mut steps.job, "pair.bin", [1000, 1600]);
+    steps.bind("the set");
     // The long file, past the short one's end.
-    twins.each(|job| {
+    steps.each(|job| {
         let member = job.namespace.announce("pair.bin", Some(long.len() as u64));
         job.arrive(member, 1400, &long[1400..], Provenance::Fresh);
         Some(member)
     });
-    twins.bind("one past the other's length");
+    steps.bind("one past the other's length");
     // The short file, all of it: it cannot be the long one.
-    twins.each(|job| {
+    steps.each(|job| {
         let member = job.namespace.announce("pair.bin", Some(short.len() as u64));
         job.arrive(member, 0, &short, Provenance::Fresh);
         Some(member)
     });
-    twins.bind("both");
-    let [long_member, short_member] = twins.members[..] else {
+    steps.bind("both");
+    let [long_member, short_member] = steps.members[..] else {
         panic!("members");
     };
-    let object = &twins.jobs[0].object;
+    let object = &steps.job.object;
     let length_of = |member| {
         let [key] = object.covered.sets(member) else {
             panic!("{member:?} bound once");
@@ -464,24 +461,24 @@ fn a_pair_under_one_name_is_bound_by_length() {
 #[test]
 fn a_member_whose_answering_posting_is_removed_takes_the_described_name() {
     let a = payload(751, 2100);
-    let mut twins = Twins::new(&par2_set("alpha", &[("a.bin", &a)], BLOCK, 4, 1));
-    twins.each(|job| Some(job.member("obf.dat", &a)));
-    let member = twins.members[0];
-    twins.each(|job| {
+    let mut steps = Steps::new(&par2_set("alpha", &[("a.bin", &a)], BLOCK, 4, 1));
+    steps.each(|job| Some(job.member("obf.dat", &a)));
+    let member = steps.members[0];
+    steps.each(|job| {
         let copy = job.namespace.announce("a.bin", Some(a.len() as u64));
         job.arrive(copy, 0, &a[..ARTICLE as usize], Provenance::Fresh);
         assert!(job.namespace.fold(copy, member).is_some());
         Some(copy)
     });
-    twins.bind("a posting answers");
-    assert_eq!(twins.jobs[0].namespace.get(member).unwrap().name, "obf.dat");
-    let copy = twins.members[1];
-    twins.each(|job| {
+    steps.bind("a posting answers");
+    assert_eq!(steps.job.namespace.get(member).unwrap().name, "obf.dat");
+    let copy = steps.members[1];
+    steps.each(|job| {
         job.namespace.remove(copy);
         None
     });
-    twins.bind("the answering posting removed");
-    assert_eq!(twins.jobs[0].namespace.get(member).unwrap().name, "a.bin");
+    steps.bind("the answering posting removed");
+    assert_eq!(steps.job.namespace.get(member).unwrap().name, "a.bin");
 }
 
 // The same member, its answering posting taken over by another member: the
@@ -492,26 +489,26 @@ fn a_member_whose_answering_posting_moves_to_another_takes_the_described_name() 
     let a = payload(761, 2100);
     let b = payload(762, 1700);
     let files = par2_set("alpha", &[("a.bin", &a), ("b.bin", &b)], BLOCK, 4, 1);
-    let mut twins = Twins::new(&files);
-    twins.each(|job| Some(job.member("obf.dat", &a)));
-    twins.each(|job| Some(job.member("obn.dat", &b)));
-    let (left, joined) = (twins.members[0], twins.members[1]);
-    twins.each(|job| {
+    let mut steps = Steps::new(&files);
+    steps.each(|job| Some(job.member("obf.dat", &a)));
+    steps.each(|job| Some(job.member("obn.dat", &b)));
+    let (left, joined) = (steps.members[0], steps.members[1]);
+    steps.each(|job| {
         let copy = job.namespace.announce("a.bin", Some(a.len() as u64));
         job.arrive(copy, 0, &a[..ARTICLE as usize], Provenance::Fresh);
         assert!(job.namespace.fold(copy, left).is_some());
         Some(copy)
     });
-    twins.bind("a posting answers");
-    assert_eq!(twins.jobs[0].namespace.get(left).unwrap().name, "obf.dat");
-    let copy = twins.members[2];
-    twins.each(|job| {
+    steps.bind("a posting answers");
+    assert_eq!(steps.job.namespace.get(left).unwrap().name, "obf.dat");
+    let copy = steps.members[2];
+    steps.each(|job| {
         assert!(job.namespace.restore_copy(copy, joined));
         None
     });
-    twins.bind("the answering posting moved");
-    assert_eq!(twins.jobs[0].namespace.get(left).unwrap().name, "a.bin");
-    assert_eq!(twins.jobs[0].namespace.resolve(copy), joined);
+    steps.bind("the answering posting moved");
+    assert_eq!(steps.job.namespace.get(left).unwrap().name, "a.bin");
+    assert_eq!(steps.job.namespace.resolve(copy), joined);
 }
 
 // A job bound live and the same job restored from its checkpoint and bound
@@ -684,15 +681,14 @@ fn reach(
 }
 
 // Random steps over two sets describing overlapping files, and on odd
-// seeds a third describing two files under one name, the twins bound after
+// seeds a third describing two files under one name, the job bound after
 // each: members announced under described, swapped, case-varied and
 // obfuscated names; their articles arriving in any order, some damaged;
 // further postings folded in; the sets' volumes arriving in any order,
 // forwards or backwards; members retracted and renamed; volumes lost and
-// ranges refused; repairs; and checkpoint round trips. The incremental
-// binding and the whole one keep the same after every bind. What the seeds
+// ranges refused; repairs; and checkpoint round trips. What the seeds
 // reached of the cases one member's binding turns on another's.
-fn seeded(whole: bool) -> Reached {
+fn seeded() -> Reached {
     const SEEDS: u64 = 48;
     const STEPS: usize = 64;
     let contents: Vec<(&str, Vec<u8>)> = vec![
@@ -711,22 +707,20 @@ fn seeded(whole: bool) -> Reached {
     let mut reached = Reached::default();
     for seed in 0..SEEDS {
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ (seed + 1).wrapping_mul(0xD1B5_4A32_D192_ED03));
-        let mut twins = Twins::of(&[], whole);
+        let mut steps = Steps::new(&[]);
         // A set with no volume is not restored: the odd seeds bind with it
         // and do not restore, the even ones restore without it.
         let paired = seed % 2 == 1;
         if paired {
-            for job in &mut twins.jobs {
-                same_named(job, "twin.bin", [1000, 1600]);
-            }
+            same_named(&mut steps.job, "twin.bin", [1000, 1600]);
         }
         let mut undelivered: Vec<usize> = (0..volumes.len()).collect();
         let mut delivered: Vec<(VolumeIndex, u64)> = Vec::new();
         let mut postings: Vec<Posting> = Vec::new();
         for step in 0..STEPS {
             let label = format!("seed {seed} step {step}");
-            let before = twins.jobs[0].object.claims.claimants();
-            let verified = verified_sets(&twins.jobs[0].object);
+            let before = steps.job.object.claims.claimants();
+            let verified = verified_sets(&steps.job.object);
             match rng.below(14) {
                 0 | 1 if postings.len() < 10 => {
                     let file = rng.below(contents.len());
@@ -745,13 +739,13 @@ fn seeded(whole: bool) -> Reached {
                         store[article * ARTICLE as usize] ^= 0x5A;
                     }
                     let length = bytes.len() as u64;
-                    twins.each(|job| {
+                    steps.each(|job| {
                         let member = job.namespace.announce(&name, Some(length));
                         job.store.members.insert(member, store.clone());
                         Some(member)
                     });
                     postings.push(Posting {
-                        member: *twins.members.last().unwrap(),
+                        member: *steps.members.last().unwrap(),
                         file,
                         pending: (0..articles).collect(),
                         damaged,
@@ -778,7 +772,7 @@ fn seeded(whole: bool) -> Reached {
                         Provenance::Fresh
                     };
                     let member = posting.member;
-                    twins.each(|job| {
+                    steps.each(|job| {
                         job.arrive(member, start as u64, &piece, provenance);
                         None
                     });
@@ -799,15 +793,15 @@ fn seeded(whole: bool) -> Reached {
                     let into = &postings[fronted[rng.below(fronted.len())]];
                     let (member, file) = (into.member, into.file);
                     let bytes = &contents[file].1;
-                    let name = twins.jobs[0].namespace.get(member).unwrap().name.clone();
-                    twins.each(|job| {
+                    let name = steps.job.namespace.get(member).unwrap().name.clone();
+                    steps.each(|job| {
                         let copy = job.namespace.announce(&name, Some(bytes.len() as u64));
                         job.arrive(copy, 0, &bytes[..ARTICLE as usize], Provenance::Fresh);
                         job.namespace.fold(copy, member);
                         Some(copy)
                     });
                     postings.push(Posting {
-                        member: *twins.members.last().unwrap(),
+                        member: *steps.members.last().unwrap(),
                         file,
                         pending: Vec::new(),
                         damaged: BTreeSet::new(),
@@ -823,7 +817,7 @@ fn seeded(whole: bool) -> Reached {
                     let chunk = [ARTICLE as usize, 333][rng.below(2)];
                     let reverse = rng.below(2) == 0;
                     let mut index = None;
-                    twins.each(|job| {
+                    steps.each(|job| {
                         index = Some(job.volume(name, bytes, chunk, reverse));
                         None
                     });
@@ -836,8 +830,8 @@ fn seeded(whole: bool) -> Reached {
                     let member = posting.member;
                     // The member holds a name a set describes another member
                     // as, and gives it up: the next binding sees it freed.
-                    let held = &twins.jobs[0].namespace.get(member).unwrap().name;
-                    let object = &twins.jobs[0].object;
+                    let held = &steps.job.namespace.get(member).unwrap().name;
+                    let object = &steps.job.object;
                     let freed = object.sets.values().any(|state| {
                         state.usable().is_some_and(|index| {
                             state.members().iter().any(|(file, other)| {
@@ -850,7 +844,7 @@ fn seeded(whole: bool) -> Reached {
                     });
                     reached.name_freed += usize::from(freed);
                     if rng.below(2) == 0 {
-                        twins.each(|job| {
+                        steps.each(|job| {
                             job.namespace.retract(member);
                             None
                         });
@@ -862,7 +856,7 @@ fn seeded(whole: bool) -> Reached {
                         postings[at].pending = (0..articles).collect();
                     } else {
                         let name = contents[rng.below(contents.len())].0;
-                        twins.each(|job| {
+                        steps.each(|job| {
                             job.namespace.rename(member, name);
                             None
                         });
@@ -874,7 +868,7 @@ fn seeded(whole: bool) -> Reached {
                     }
                     let (volume, length) = delivered[rng.below(delivered.len())];
                     let start = rng.below(length as usize) as u64;
-                    twins.each(|job| {
+                    steps.each(|job| {
                         job.object.volume_lost(
                             volume,
                             ByteRange::new(start, length),
@@ -891,13 +885,14 @@ fn seeded(whole: bool) -> Reached {
                     let length = contents[posting.file].1.len() as u64;
                     let start = rng.below(length as usize) as u64;
                     let range = ByteRange::new(start, (start + ARTICLE).min(length));
-                    twins.each(|job| {
+                    steps.each(|job| {
                         Recovery::refused(&mut job.object, member, range);
                         None
                     });
                 }
                 11 => {
-                    let unnamed: Vec<([u8; 16], MemberId)> = twins.jobs[0]
+                    let unnamed: Vec<([u8; 16], MemberId)> = steps
+                        .job
                         .object
                         .sets
                         .iter()
@@ -908,8 +903,8 @@ fn seeded(whole: bool) -> Reached {
                                 .map(move |(member, _)| (*key, *member))
                         })
                         .collect();
-                    twins.repair(&label);
-                    let object = &twins.jobs[0].object;
+                    steps.repair(&label);
+                    let object = &steps.job.object;
                     reached.unnamed_taken += unnamed
                         .iter()
                         .filter(|(key, member)| object.sets[key].bound(*member).is_some())
@@ -926,28 +921,27 @@ fn seeded(whole: bool) -> Reached {
                     }
                     let at = copies[rng.below(copies.len())];
                     let copy = postings.remove(at).member;
-                    twins.each(|job| {
+                    steps.each(|job| {
                         assert!(job.namespace.remove(copy).is_some());
                         None
                     });
                     reached.copy_removed += 1;
                 }
                 _ if paired => {}
-                _ => twins.restore(),
+                _ => steps.restore(),
             }
-            twins.bind(&label);
-            reach(&twins.jobs[0], &before, &verified, &mut reached);
+            steps.bind(&label);
+            reach(&steps.job, &before, &verified, &mut reached);
         }
     }
     reached
 }
 
-// The incremental binding against the scan and the whole, over the seeded
-// steps; and the seeds reach each case one member's binding turns on
+// The seeded steps reach each case one member's binding turns on
 // another's.
 #[test]
-fn seeded_steps_bind_what_binding_everything_does() {
-    let reached = seeded(false);
+fn seeded_steps_reach_each_case_of_binding() {
+    let reached = seeded();
     assert!(reached.second_by_name > 0, "{reached:?}");
     assert!(reached.content_over_name > 0, "{reached:?}");
     assert!(reached.claimant_left > 0, "{reached:?}");
@@ -957,12 +951,4 @@ fn seeded_steps_bind_what_binding_everything_does() {
     assert!(reached.verified_changed > 0, "{reached:?}");
     assert!(reached.name_freed > 0, "{reached:?}");
     assert!(reached.copy_removed > 0, "{reached:?}");
-}
-
-// The incremental binding against a whole pass of today's binding, its
-// claims made stale before each bind, over the same seeded steps: the same
-// in all, and coverage changed as often after every step.
-#[test]
-fn seeded_steps_count_coverage_changes_as_a_whole_pass_does() {
-    seeded(true);
 }

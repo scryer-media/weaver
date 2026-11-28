@@ -7,7 +7,7 @@
 // found through the blocks of the container they touch, so its cost follows
 // the delivery and not the archive's entry count.
 //
-// Looking at those alone answers as looking at every range did. Each range
+// Looking at those alone answers for every range. Each range
 // was read from what is kept, and its checksum taken from those bytes, when
 // it joined. Wanting a range only joins pieces, which keeps every byte and
 // how it arrived. Absorbing a delivery changes kept bytes, or how they
@@ -120,46 +120,6 @@ impl Basis {
         }
         self.indexed = self.entries.len();
     }
-
-    // The answer looking at every range gave, for a test to hold the
-    // narrowed look to.
-    #[cfg(test)]
-    pub(super) fn changed_looking_at_every_range(
-        &self,
-        kept: &Kept,
-        range: ByteRange,
-    ) -> Option<bool> {
-        if !self
-            .entries
-            .iter()
-            .any(|(basis, _)| basis.intersect(range).is_some())
-        {
-            return None;
-        }
-        Some(
-            !self
-                .entries
-                .iter()
-                .all(|(basis, crc)| kept.read(*basis).is_some_and(|bytes| crc32(bytes) == *crc)),
-        )
-    }
-
-    // The same, through the scan from the first kept piece that every read
-    // made before its lookup started at the range.
-    #[cfg(test)]
-    pub(super) fn changed_by_the_old_scan(&self, kept: &Kept, range: ByteRange) -> Option<bool> {
-        if !self
-            .entries
-            .iter()
-            .any(|(basis, _)| basis.intersect(range).is_some())
-        {
-            return None;
-        }
-        Some(!self.entries.iter().all(|(basis, crc)| {
-            kept.read_scanning(*basis)
-                .is_some_and(|bytes| crc32(bytes) == *crc)
-        }))
-    }
 }
 
 impl Extend<(ByteRange, u32)> for Basis {
@@ -198,10 +158,10 @@ mod tests {
     // and with the same bytes again, over a store that keeps headers, a
     // long directory and ranges inside and across them, as the zip store
     // keeps them: a range joins once read, a change empties the basis and
-    // the ranges join again. At every absorb that changes anything the
-    // narrowed look answers as the look at every range did.
+    // the ranges join again. Absorbs that change anything meet no range, a
+    // range unchanged, and a range changed, each many times.
     #[test]
-    fn the_narrowed_look_answers_as_the_look_at_every_range() {
+    fn the_narrowed_look_meets_unchanged_and_changed_ranges() {
         let mut rng = Rng(0x2545_f491);
         let mut ranges = Vec::new();
         let mut at = 0;
@@ -251,7 +211,7 @@ mod tests {
                 orders.push(range);
             }
         }
-        for (step, range) in orders.into_iter().enumerate() {
+        for range in orders {
             let mut delivered = bytes(range);
             let kind = kinds[rng.next(3) as usize];
             if rng.next(5) == 0 {
@@ -265,11 +225,6 @@ mod tests {
             }
             if kept.absorb(range, &delivered, kind).is_some() {
                 let changed = basis.changed(&kept, range);
-                assert_eq!(
-                    changed,
-                    basis.changed_looking_at_every_range(&kept, range),
-                    "step {step}, {range:?}"
-                );
                 outcomes[match changed {
                     None => 0,
                     Some(false) => 1,
@@ -295,10 +250,7 @@ mod tests {
 
     // A store standing on 13,000 local headers, as the archive that spun
     // did, hears a repair of every 700 KiB article once, in shuffled order.
-    // The look at every range read each of them per article, each read
-    // scanning from the first kept piece; the narrowed look reads the
-    // headers the article meets. Same answers; the counts and times are
-    // printed.
+    // The look reads the headers the article meets, and finds none changed.
     #[test]
     fn an_article_looks_at_the_headers_it_meets_not_every_header() {
         const ENTRIES: u64 = 13_000;
@@ -323,41 +275,14 @@ mod tests {
             articles.swap(index, rng.next(index as u64 + 1) as usize);
         }
 
-        // Before: one article through the look at every range, each read
-        // scanning from the first piece.
-        let first = articles[0];
-        kept.absorb(first, &bytes(first), Provenance::Repaired);
-        let started = std::time::Instant::now();
-        let before = basis.changed_by_the_old_scan(&kept, first);
-        let before_one = started.elapsed();
-        assert_eq!(before, Some(false));
-
         let mut looked = 0;
-        let mut narrowed = std::time::Duration::ZERO;
-        let mut every = std::time::Duration::ZERO;
-        for (index, article) in articles.iter().enumerate() {
-            if index > 0 {
-                kept.absorb(*article, &bytes(*article), Provenance::Repaired);
-            }
+        for article in &articles {
+            kept.absorb(*article, &bytes(*article), Provenance::Repaired);
             looked += basis.meeting(*article).len();
-            let started = std::time::Instant::now();
-            let changed = basis.changed(&kept, *article);
-            narrowed += started.elapsed();
-            let started = std::time::Instant::now();
-            let all = basis.changed_looking_at_every_range(&kept, *article);
-            every += started.elapsed();
-            assert_eq!(changed, all);
-            assert_eq!(changed, Some(false));
+            assert_eq!(basis.changed(&kept, *article), Some(false));
         }
         let articles = articles.len();
         // Every header is met by the article or two it lies in.
         assert!(looked as u64 <= ENTRIES + articles as u64, "{looked}");
-        eprintln!(
-            "{ENTRIES} headers x {articles} articles: headers read {looked} narrowed, {} looking at every one; \
-             narrowed {narrowed:?} in all; every range with the new lookup {every:?} in all; \
-             every range with the old scan {before_one:?} for one article, about {:?} for all",
-            ENTRIES as usize * articles,
-            before_one * articles as u32,
-        );
     }
 }

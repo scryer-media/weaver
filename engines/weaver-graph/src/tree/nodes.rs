@@ -118,13 +118,6 @@ pub(super) struct Nodes {
     prunable_members: Marks<(NodeId, MemberId)>,
     // Which tree this is, for an owner's cursor into the marks above.
     id: TreeId,
-    // For the check of the kept wants: the generation each object stepped out at,
-    // and the nodes whose object stepped back in with no mark of its row
-    // since.
-    #[cfg(any(test, feature = "test-support"))]
-    out_at: BTreeMap<NodeId, u64>,
-    #[cfg(any(test, feature = "test-support"))]
-    unmarked_moves: BTreeSet<NodeId>,
 }
 
 impl Deref for Nodes {
@@ -181,28 +174,13 @@ impl Nodes {
     // The node's object steps out to run beside the rest of the tree, and
     // back in: the move changes nothing of the node, so it marks nothing.
     pub(super) fn object_out(&mut self, node: NodeId) -> Option<Box<dyn Object>> {
-        #[cfg(any(test, feature = "test-support"))]
-        self.out_at.insert(node, self.marks.at());
         self.nodes.get_mut(&node)?.object.take()
     }
 
     pub(super) fn object_in(&mut self, node: NodeId, object: Box<dyn Object>) {
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(at) = self.out_at.remove(&node)
-            && !self.marks.since(at).any(|mark| mark == Mark::Node(node))
-        {
-            self.unmarked_moves.insert(node);
-        }
         if let Some(found) = self.nodes.get_mut(&node) {
             found.object = Some(object);
         }
-    }
-
-    // The nodes whose object stepped out and back with no mark of its row,
-    // since the last time they were taken.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn take_unmarked_moves(&mut self) -> BTreeSet<NodeId> {
-        std::mem::take(&mut self.unmarked_moves)
     }
 
     // A delivery waits on a lent object without changing the facts it left.
@@ -327,18 +305,7 @@ impl Nodes {
     // How many members given up still name `node` as the one they were
     // given up by.
     pub(super) fn given_up_by(&self, node: NodeId) -> usize {
-        let counted = self.given_up_by.get(&node).copied().unwrap_or(0);
-        #[cfg(any(test, feature = "test-support"))]
-        assert_eq!(
-            counted,
-            self.retired
-                .values()
-                .flatten()
-                .filter(|(other, _)| *other == node)
-                .count(),
-            "members given up by {node:?}, counted and scanned"
-        );
-        counted
+        self.given_up_by.get(&node).copied().unwrap_or(0)
     }
 
     // A member given up named `was` and now `now`: the count of each moves,

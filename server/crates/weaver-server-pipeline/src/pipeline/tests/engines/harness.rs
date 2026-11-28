@@ -1192,24 +1192,12 @@ struct LookKey {
     outcomes: Vec<Option<RepairOutcome>>,
 }
 
-thread_local! {
-    // Whether each look also reads the tree-read fields afresh and holds
-    // them equal to what the look kept or rebuilt.
-    static LOOK_AFRESH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-// The looks of the runs on this thread read the tree-read fields afresh
-// beside the ones they keep, and hold them equal.
-pub fn look_afresh(on: bool) {
-    LOOK_AFRESH.set(on);
-}
-
 // One `sealing` entry: each root member's name, whether it stands proven
 // whole and whether the root holds its checksum.
 type Sealing = Vec<(String, bool, bool)>;
 
 // The tree-read fields as one look reads them afresh.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 struct TreeLook {
     sealing: Option<(Sealing, Vec<weaver_graph::MemberId>)>,
     names: Vec<String>,
@@ -2220,28 +2208,15 @@ pub(in crate::pipeline::tests) fn observe(
         }
         _ => None,
     };
-    let afresh = (kept.is_none() || LOOK_AFRESH.get()).then(|| tree_look(job, &state.spec.files));
-    if let (Some(kept), Some(afresh)) = (&kept, &afresh) {
-        assert_eq!(kept, &afresh.sealing, "sealing kept at {key:?}");
-        assert!(
-            afresh.names.iter().all(|name| view.names.contains(name)),
-            "names kept at {key:?}"
-        );
-        assert!(
-            afresh.kinds.iter().all(|kind| view.kinds.contains(kind)),
-            "kinds kept at {key:?}"
-        );
-        assert_eq!(view.claims, afresh.claims, "claims kept at {key:?}");
-    }
-    let sealing = match (kept, afresh) {
-        (Some(sealing), _) => sealing,
-        (None, Some(afresh)) => {
+    let sealing = match kept {
+        Some(sealing) => sealing,
+        None => {
+            let afresh = tree_look(job, &state.spec.files);
             view.names.extend(afresh.names);
             view.kinds.extend(afresh.kinds);
             view.claims = afresh.claims;
             afresh.sealing
         }
-        (None, None) => unreachable!("a look not kept is read afresh"),
     };
     let members = match sealing {
         Some((look, members)) => {

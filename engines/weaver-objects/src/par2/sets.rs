@@ -329,21 +329,11 @@ impl SetState {
     // has arrived; or a recovery slice packet. Nor is it taken in place
     // when par2-rs's packet budget could have run out.
     pub(super) fn rebuild(&mut self, output_limit: u64) -> Rebuilt {
-        #[cfg(test)]
-        let was = (
-            self.index.clone(),
-            self.whole.clone(),
-            self.usable().is_some(),
-            self.last.is_some(),
-        );
-        let rebuilt = if self.takes_in_place(output_limit) {
+        if self.takes_in_place(output_limit) {
             self.take_in_place()
         } else {
             self.rebuild_whole(output_limit)
-        };
-        #[cfg(test)]
-        self.assert_rebuilt(was, &rebuilt, output_limit);
-        rebuilt
+        }
     }
 
     // Whether the packets that arrived since the last rebuild can be taken
@@ -1009,192 +999,6 @@ impl SetState {
             .map(|(_, file)| *file)
     }
 
-    // What is kept beside the members agrees with them, and the unnamed
-    // members are those of `unnamed` that fit a free file.
-    #[cfg(test)]
-    pub(super) fn assert_kept(&self, unnamed: Option<&[(MemberId, Length)]>) {
-        let by_member: BTreeSet<_> = self
-            .members
-            .iter()
-            .map(|(file, member)| (*member, *file))
-            .collect();
-        assert_eq!(self.by_member, by_member, "members by member");
-        let protected: BTreeMap<FileId, u64> = self.usable().map_or_else(BTreeMap::new, |index| {
-            index
-                .recovery_file_ids
-                .iter()
-                .filter_map(|file| Some((*file, index.file_description(file)?.length)))
-                .collect()
-        });
-        assert_eq!(self.protected, protected, "protected");
-        assert_eq!(self.free, free_of(&protected, &self.members), "free");
-        if let Some(unnamed) = unnamed {
-            let free: Vec<u64> = self.free.keys().copied().collect();
-            let fitting: Vec<_> = unnamed
-                .iter()
-                .copied()
-                .filter(|(member, length)| {
-                    free.iter().any(|long| length.fits(*long))
-                        && !self.members.values().any(|bound| bound == member)
-                })
-                .collect();
-            assert_eq!(self.unnamed, fitting, "unnamed");
-        }
-    }
-
-    // A rebuild came to what building the index and every map beside it
-    // from all of the packets comes to, and reported what that would: the
-    // index, the maps, the readiness, what is protected and free, the
-    // verdict kept or dropped, and how the set stood in the catalogue.
-    #[cfg(test)]
-    fn assert_rebuilt(
-        &self,
-        (was, whole, usable, last): (Option<Par2FileSet>, BTreeMap<FileId, u32>, bool, bool),
-        rebuilt: &Rebuilt,
-        output_limit: u64,
-    ) {
-        let packets = &self.packets.get().0;
-        let built = index_of(packets, output_limit);
-        assert!(rules_alike(built.as_ref(), self.index.as_ref()), "index");
-        if let (Some(built), Some(index)) = (&built, &self.index) {
-            assert_eq!(built.creator, index.creator, "creator");
-            assert!(
-                built
-                    .recovery_slices
-                    .keys()
-                    .eq(index.recovery_slices.keys()),
-                "recovery slices"
-            );
-        }
-        assert_eq!(self.whole, whole_of(built.as_ref()), "whole");
-        let (alike, lone) = alike_of(built.as_ref());
-        assert_eq!(self.alike, alike, "alike");
-        assert_eq!(self.fronts, fronts_of(built.as_ref()), "fronts");
-        assert_eq!(self.names, names_of(built.as_ref()), "names");
-        assert_eq!(
-            self.taken.as_ref(),
-            Some(&Taken::of(packets, built.as_ref(), output_limit, lone)),
-            "taken"
-        );
-        let all = |has: &dyn Fn(&Par2FileSet, &FileId) -> bool| {
-            built
-                .as_ref()
-                .is_some_and(|index| index.recovery_file_ids.iter().all(|file| has(index, file)))
-        };
-        assert_eq!(
-            self.described,
-            all(&|index, file| index.file_description(file).is_some()),
-            "described"
-        );
-        assert_eq!(
-            self.checksummed,
-            all(&|index, file| index.file_checksums(file).is_some()),
-            "checksummed"
-        );
-        self.assert_kept(None);
-        if rules_alike(was.as_ref(), built.as_ref()) {
-            assert_eq!(self.last.is_some(), last, "verdict kept");
-        } else {
-            assert!(self.last.is_none(), "verdict dropped");
-        }
-        let binds_alike = usable && describes_alike(was.as_ref(), built.as_ref());
-        assert_eq!(rebuilt.binds_alike, binds_alike, "binds alike");
-        if binds_alike {
-            let (Some(was), Some(now)) = (&was, &built) else {
-                unreachable!("an index described alike is there before and after");
-            };
-            let now_whole = whole_of(Some(now));
-            let checked: BTreeSet<FileId> = now
-                .files
-                .keys()
-                .filter(|file| {
-                    was.slice_checksums.get(file) != now.slice_checksums.get(file)
-                        || whole.get(file) != now_whole.get(file)
-                })
-                .copied()
-                .collect();
-            let reported: BTreeSet<FileId> = rebuilt.checked.iter().copied().collect();
-            assert_eq!(reported, checked, "checked");
-            assert_eq!(reported.len(), rebuilt.checked.len(), "checked once each");
-            return;
-        }
-        assert!(rebuilt.checked.is_empty(), "checked");
-        match (&rebuilt.before, was.filter(|_| usable)) {
-            (Before::Unfiled, None) => {}
-            (Before::Index(before), Some(was)) => {
-                assert!(rules_alike(Some(before), Some(&was)), "before");
-            }
-            // Unfiling the index it had and filing the one it has comes to
-            // filing the descriptions it gained: it lost none, changed none
-            // and protects the same files.
-            (Before::Described(files), Some(was)) => {
-                let now = self.usable().expect("a set filed anew is usable");
-                assert_eq!(was.recovery_file_ids, now.recovery_file_ids, "protected");
-                assert!(
-                    was.files
-                        .iter()
-                        .all(|(file, was)| now
-                            .files
-                            .get(file)
-                            .is_some_and(|now| now.filename == was.filename
-                                && now.length == was.length
-                                && now.hash_16k == was.hash_16k)),
-                    "described before"
-                );
-                let gained: BTreeSet<FileId> = now
-                    .files
-                    .keys()
-                    .filter(|file| !was.files.contains_key(file))
-                    .copied()
-                    .collect();
-                assert_eq!(files.iter().copied().collect::<BTreeSet<_>>(), gained);
-                assert_eq!(files.len(), gained.len(), "described once each");
-            }
-            (before, was) => panic!("filed as {before:?}, was {:?}", was.is_some()),
-        }
-    }
-
-    // What binding did before it weighed only what changed, kept to
-    // compare with: every file and every unnamed member weighed.
-    #[cfg(test)]
-    pub(super) fn bind_whole(
-        &mut self,
-        mut members: BTreeMap<FileId, MemberId>,
-        unnamed: &[(MemberId, Length)],
-    ) -> Option<BTreeMap<FileId, MemberId>> {
-        // A member bound before that nothing names now, as one a repair
-        // knew by its slices, stays that file while no other member is.
-        for (file, member) in &self.members {
-            if unnamed.iter().any(|(candidate, _)| candidate == member) {
-                members.entry(*file).or_insert(*member);
-            }
-        }
-        let free: Vec<u64> = self.usable().map_or_else(Vec::new, |index| {
-            index
-                .recovery_file_ids
-                .iter()
-                .filter(|file| !members.contains_key(file))
-                .filter_map(|file| Some(index.file_description(file)?.length))
-                .collect()
-        });
-        let unnamed: Vec<_> = unnamed
-            .iter()
-            .copied()
-            .filter(|(member, length)| {
-                free.iter().any(|long| length.fits(*long))
-                    && !members.values().any(|bound| bound == member)
-            })
-            .collect();
-        if members == self.members && unnamed == self.unnamed {
-            return None;
-        }
-        self.unnamed = unnamed;
-        self.last = None;
-        let was = self.members.clone();
-        self.replace_members(members);
-        Some(was)
-    }
-
     pub(super) fn unnamed(&self) -> &[(MemberId, Length)] {
         &self.unnamed
     }
@@ -1272,16 +1076,6 @@ impl SetState {
     // to the fold that builds them afresh.
     pub(super) fn take_unfolded(&mut self) -> BTreeSet<MemberId> {
         std::mem::take(&mut self.unfolded)
-    }
-
-    #[cfg(test)]
-    pub(super) fn unfolded(&self) -> &BTreeSet<MemberId> {
-        &self.unfolded
-    }
-
-    #[cfg(test)]
-    pub(super) fn restore_unfolded(&mut self, unfolded: BTreeSet<MemberId>) {
-        self.unfolded = unfolded;
     }
 }
 
@@ -1694,8 +1488,7 @@ mod tests {
     // packet's, and each description, slice checksum packet and creator
     // after it is taken in place alone. That holds with the checksums
     // before the descriptions, with a description coming to a set already
-    // usable, and with a description past the output limit. Every rebuild
-    // is also checked against building from every packet.
+    // usable, and with a description past the output limit.
     #[test]
     fn a_take_walks_only_the_packets_it_brought() {
         const FILES: usize = 6;

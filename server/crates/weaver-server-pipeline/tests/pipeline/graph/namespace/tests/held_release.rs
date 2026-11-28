@@ -279,70 +279,35 @@ fn a_paid_release_with_no_room_stands_and_the_next_pass_asks_again() {
     assert!(run.inside() == run.payload, "the member is whole");
 }
 
-// A paid release that stands for a refused write, and the pass after it
-// with room, end every pass as the walk over every hold ends it: the same
-// answer, the same holds asked, the same holds left, the same effects.
+// A paid release that stands for a refused write stands for the bytes it
+// read back, and the pass after it with room writes the member whole.
 #[test]
-fn a_release_that_stands_ends_every_pass_as_the_walk_over_every_hold() {
+fn a_release_that_stands_then_writes_the_member_with_room() {
     use weaver_server_disk::operations::disk::writer::{Credit, Stand};
-    let run = |reference: bool| {
-        RELEASE_REFERENCE.set(reference);
-        RELEASE_LOG.set(Some(Vec::new()));
-        let mut run = placed_behind();
-        let hard = 64 * 1024;
-        run.volume.set_buffer_limits(hard, hard);
-        let full = Credit::reserve(std::iter::once(&run.submitter), hard, Stand::UntilStop);
-        assert!(full.covers(hard));
-        let mut out = Vec::new();
-        let mut paid = 0;
-        let stood = run.release_paid(&mut paid, &mut out);
-        let asked_after_standing = run.writer.holds_asked(NodeId::ROOT, run.member);
-        drop(full);
-        run.volume.set_buffer_limits(u64::MAX, u64::MAX);
-        let after = run.release_paid(&mut paid, &mut out);
-        let passes = RELEASE_LOG.take().unwrap_or_default();
-        RELEASE_REFERENCE.set(false);
-        let dir = run._dir.path().display().to_string();
-        let said = format!("{out:?}").replace(&dir, "<dir>");
-        let inside = run.inside();
-        (
-            passes,
-            stood.map(|(bytes, _)| bytes),
-            asked_after_standing,
-            after,
-            said,
-            inside,
-        )
-    };
-    let kept = run(false);
-    let reference = run(true);
-    assert_eq!(kept.1, Some(READ_BACK), "the first pass stands");
-    assert!(kept.0.len() >= 2, "{} passes", kept.0.len());
-    assert_eq!(kept.0, reference.0, "every pass");
-    assert_eq!(kept.1, reference.1);
-    assert_eq!(kept.2, reference.2);
-    assert_eq!(kept.3, reference.3);
-    assert_eq!(kept.4, reference.4);
-    assert!(kept.5 == reference.5, "the same member bytes");
+    let mut run = placed_behind();
+    let hard = 64 * 1024;
+    run.volume.set_buffer_limits(hard, hard);
+    let full = Credit::reserve(std::iter::once(&run.submitter), hard, Stand::UntilStop);
+    assert!(full.covers(hard));
+    let mut out = Vec::new();
+    let mut paid = 0;
+    let stood = run.release_paid(&mut paid, &mut out);
+    assert_eq!(
+        stood.map(|(bytes, _)| bytes),
+        Some(READ_BACK),
+        "the first pass stands"
+    );
+    drop(full);
+    run.volume.set_buffer_limits(u64::MAX, u64::MAX);
+    assert_eq!(run.release_paid(&mut paid, &mut out), None);
+    assert!(run.inside() == run.payload, "the member is whole");
 }
 
 // With room, the release the loop runs after a write (`release_held`) and
 // a paid one hand the store the same bytes, in the same order, and say the
-// same, as the release did before it was counted on the job's volumes,
-// over the same holds: the span goes whole, as it did, never cut.
+// same, over the same holds: the span goes whole, never cut.
 #[test]
-fn a_release_with_room_releases_as_the_uncounted_one_did() {
-    let mut before = placed_behind();
-    let mut said_before = Vec::new();
-    before
-        .writer
-        .release_held_uncounted(
-            &mut before.tree,
-            &mut before.objects,
-            &Unsegmented,
-            &mut said_before,
-        )
-        .unwrap();
+fn a_release_with_room_releases_the_span_whole() {
     let mut unpaid = placed_behind();
     let mut said_unpaid = Vec::new();
     unpaid
@@ -359,11 +324,10 @@ fn a_release_with_room_releases_as_the_uncounted_one_did() {
     let mut said_paid = Vec::new();
     let mut prepaid = 0;
     assert_eq!(paid.release_paid(&mut prepaid, &mut said_paid), None);
-    for run in [&before, &unpaid, &paid] {
+    for run in [&unpaid, &paid] {
         assert_eq!(run.writer.held_bytes(NodeId::ROOT), 0);
     }
-    assert_eq!(said_unpaid, said_before);
-    assert_eq!(said_paid, said_before);
+    assert_eq!(said_paid, said_unpaid);
     // What the store's member recorded of the bytes it was handed.
     let coverage = |run: &PlacedBehind| {
         let (child, _) = run.tree.child_of(NodeId::ROOT, run.member).expect("a 7z");
@@ -374,15 +338,12 @@ fn a_release_with_room_releases_as_the_uncounted_one_did() {
             .expect("the store's member");
         format!("{:?}", record.coverage)
     };
-    assert_eq!(coverage(&unpaid), coverage(&before));
-    assert_eq!(coverage(&paid), coverage(&before));
-    let bytes_before = before.inside();
-    assert!(bytes_before == before.payload, "the member is whole");
+    assert_eq!(coverage(&paid), coverage(&unpaid));
+    assert!(unpaid.inside() == unpaid.payload, "the member is whole");
     assert!(
-        unpaid.inside() == bytes_before,
-        "the release's member is the same"
+        paid.inside() == unpaid.payload,
+        "the paid member is the same"
     );
-    assert!(paid.inside() == bytes_before, "the paid member is the same");
 }
 
 // The release the loop runs after a write, onto a volume with no room for

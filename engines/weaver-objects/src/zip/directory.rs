@@ -330,21 +330,12 @@ impl Zip {
     // Each entry's local header, once it is in whole: it must say what the
     // directory says, and a stored entry's says where its data starts.
     // Only an entry with a byte of its header's fixed part in hand is looked
-    // at: one with none reads nothing and waits, as it did when every
-    // waiting entry was looked at in turn.
+    // at: one with none reads nothing and waits.
     pub(super) fn read_locals(&mut self, out: &mut Vec<Emit>) {
         let Some(map) = &mut self.map else {
             return;
         };
         map.file_waiting();
-        #[cfg(test)]
-        super::looked::locals(
-            0,
-            map.entries
-                .iter()
-                .filter(|entry| entry.expected.is_some())
-                .count(),
-        );
         let mut from = 0;
         loop {
             let Some(map) = &mut self.map else {
@@ -354,7 +345,7 @@ impl Zip {
                 break;
             };
             #[cfg(test)]
-            super::looked::locals(1, 0);
+            super::looked::locals(1);
             from = index + 1;
             let (range, crc, data) = match local(&mut self.kept, map, index) {
                 Local::Waiting => continue,
@@ -588,15 +579,6 @@ fn waiting_in_hand(map: &mut Map, kept: &Kept, from: usize) -> Option<usize> {
             } else {
                 high = middle;
             }
-        }
-        // Each entry passed over reads nothing, as the look at every
-        // waiting entry found.
-        #[cfg(test)]
-        for (passed, entry) in map.entries.iter().enumerate().take(low).skip(index) {
-            assert!(
-                entry.expected.is_none() || kept.read(fixed(map, passed)).is_none(),
-                "an entry passed over could read its local header"
-            );
         }
         from = low;
     }

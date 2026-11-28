@@ -4,8 +4,7 @@
 // What the root still fetches unasked is kept between reads: the job brings
 // it up to date on its mutable paths, classifying only the volumes that
 // entered or left the volumes to come and the members marked since, and a
-// read answers from it. Under the fixtures every such read is held to the
-// walk it replaced, so each test here also checks the answer.
+// read answers from it.
 
 use std::sync::Arc;
 

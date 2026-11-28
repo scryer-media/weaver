@@ -824,8 +824,7 @@ fn a_repaired_zip_directory_remaps_routed_payload_without_an_engine() {
 // The 13,000-entry shape: stored entries, the directory read first, the
 // body in 64 KiB deliveries. The pass over local headers looks only at the
 // entries with a byte of their header in hand, and the pass over keys at
-// none, where the passes over every entry looked at each waiting entry,
-// and at every entry, on each delivery. Every member still streams whole.
+// none. Every member still streams whole.
 #[test]
 fn a_delivery_looks_at_the_local_headers_it_brings_not_every_waiting_one() {
     const ENTRIES: usize = 13_000;
@@ -838,13 +837,10 @@ fn a_delivery_looks_at_the_local_headers_it_brings_not_every_waiting_one() {
         .collect();
     let archive = write(&entries);
     let before = super::looked::counts();
-    let began = std::time::Instant::now();
     let mut owner = Owner::single(Zip::new(), archive);
     owner.whole(64 * 1024);
-    let took = began.elapsed();
-    let ((locals, every_waiting), (opened, every_entry)) = super::looked::counts();
-    let (locals, every_waiting) = (locals - before.0.0, every_waiting - before.0.1);
-    let (opened, every_entry) = (opened - before.1.0, every_entry - before.1.1);
+    let (locals, opened) = super::looked::counts();
+    let (locals, opened) = (locals - before.0, opened - before.1);
     no_trouble(&owner);
     assert_eq!(owner.members.len(), ENTRIES);
     for (name, bytes) in &files {
@@ -854,11 +850,6 @@ fn a_delivery_looks_at_the_local_headers_it_brings_not_every_waiting_one() {
     }
     assert_eq!(opened, 0);
     assert!(locals < 3 * ENTRIES as u64, "{locals}");
-    eprintln!(
-        "{ENTRIES} entries: local headers looked at {locals}, the look at every waiting entry \
-         {every_waiting}; keys looked at {opened}, the look at every entry {every_entry}; \
-         {took:?} in a test build, which also runs the old looks to check the new"
-    );
 }
 
 // One stored member too long for its fold to survive one-byte pieces apart,

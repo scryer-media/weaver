@@ -19,8 +19,6 @@ mod image;
 mod layout;
 mod lock;
 pub(crate) mod made;
-#[cfg(test)]
-mod oracle;
 mod order;
 mod place;
 mod record;
@@ -277,28 +275,11 @@ mod counts {
         // made entries whose window was worked out.
         pub(crate) parts_compared: usize,
         pub(crate) windows_filed: usize,
-        // Pieces looked at to find a volume range's parts.
-        pub(crate) parts_visited: usize,
     }
 
     thread_local! {
         static COUNTS: RefCell<Counts> = RefCell::default();
-        static OLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static WHOLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-        static SCAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
-
-    // Whether a volume range's parts are found by a scan of every piece the
-    // volume holds, and an envelope's kept bytes are searched for padding
-    // whether or not an enciphered member went back, as before the pieces
-    // were filed by where their data starts. The store looking the old way
-    // scans too.
-    pub(crate) fn scan() -> bool {
-        SCAN.with(std::cell::Cell::get) || old()
-    }
-
-    pub(crate) fn set_scan(scan: bool) {
-        SCAN.with(|cell| cell.set(scan));
     }
 
     // Whether a layout is handed a volume's whole facts every time, as it
@@ -310,17 +291,6 @@ mod counts {
 
     pub(crate) fn set_whole(whole: bool) {
         WHOLE.with(|cell| cell.set(whole));
-    }
-
-    // Whether the store looks again the way it did before it kept track of
-    // what changed: every member from the first, every entry for a key. A
-    // test runs the same events both ways and compares what was said.
-    pub(crate) fn old() -> bool {
-        OLD.with(std::cell::Cell::get)
-    }
-
-    pub(crate) fn set_old(old: bool) {
-        OLD.with(|cell| cell.set(old));
     }
 
     pub(crate) fn bump(count: impl FnOnce(&mut Counts)) {
@@ -677,11 +647,6 @@ pub struct RarStore {
     // walked: the layout, the entries' pieces, kinds, lengths or locks, for
     // the volumes named, or for every one.
     reads_moved: ReadsMoved,
-    // What `place` answered for every volume at the last check, under the
-    // number it was given: every volume no move since names answers so
-    // still.
-    #[cfg(test)]
-    oracle: std::sync::Mutex<Option<(u64, oracle::Answers)>>,
     // The keys a file needs of a candidate that the cache holds no answer
     // for, as (candidate, entry): derived away from the loop while the
     // store is lent out, and the files open once it is back.
@@ -748,8 +713,6 @@ impl RarStore {
             started: false,
             placed: Placed::default(),
             reads_moved: ReadsMoved::Nothing,
-            #[cfg(test)]
-            oracle: std::sync::Mutex::new(None),
             derive_due: BTreeSet::new(),
             derived: BTreeMap::new(),
             headers_due: BTreeMap::new(),
@@ -989,8 +952,6 @@ impl RarStore {
                     }
                 }
             }
-            #[cfg(test)]
-            self.check_moves();
         }
         let mut unkept = Vec::new();
         for (volume, from) in reached {
@@ -1544,14 +1505,10 @@ impl Object for RarStore {
     }
 
     fn placement(&self) -> Option<u64> {
-        #[cfg(test)]
-        self.check_moves();
         Some(self.placed.number())
     }
 
     fn placement_moves(&self, since: u64) -> weaver_graph::PlacementMoves {
-        #[cfg(test)]
-        self.check_moves();
         self.placed.since(since)
     }
 

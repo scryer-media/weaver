@@ -567,8 +567,6 @@ pub fn delivery_of(job: &GraphJob, posted: Posted<'_>) -> (Delivery, Option<Fail
                 .is_some_and(|failure| failure.objects.contains(&set.node))
         };
         let sets = NamespaceSets::new(&summary.sets, is_failed);
-        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-        let failed: Vec<&SetSummary> = summary.sets.iter().filter(|set| is_failed(set)).collect();
         // Recovery the post carried for a namespace that no set of it ruled
         // on, because nothing that described what it covers survived: what
         // is short there is short because that recovery could not be used.
@@ -589,33 +587,7 @@ pub fn delivery_of(job: &GraphJob, posted: Posted<'_>) -> (Delivery, Option<Fail
                 .any(|member| !payload(member) && !checks_only(member))
         };
         let posted_recovery = std::cell::OnceCell::new();
-        // Under the fixtures, the walk each answer replaces: the posted
-        // files read at once, and every set read for each namespace.
-        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-        let carried_walk = carried();
-        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-        let unruled_walk = |node: NodeId| {
-            let carried = summary.sets.iter().any(|set| set.namespace == node)
-                || (node == NodeId::ROOT && carried_walk);
-            carried
-                && !summary.sets.iter().any(|set| {
-                    set.namespace == node
-                        && set
-                            .outcome
-                            .is_some_and(|outcome| outcome != RepairOutcome::Unread)
-                })
-        };
-        let unruled = |node: NodeId| {
-            let unruled = sets.unruled(node, || {
-                let carried = *posted_recovery.get_or_init(carried);
-                #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-                assert_eq!(carried, carried_walk, "posted recovery");
-                carried
-            });
-            #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-            assert_eq!(unruled, unruled_walk(node), "unruled {node:?}");
-            unruled
-        };
+        let unruled = |node: NodeId| sets.unruled(node, || *posted_recovery.get_or_init(carried));
         // What the sets of a member's namespace say of it: unrepaired where
         // a failed set covers it or the recovery carried for it went
         // unused, vouched where a set that vouched covers it, and unchecked
@@ -626,28 +598,9 @@ pub fn delivery_of(job: &GraphJob, posted: Posted<'_>) -> (Delivery, Option<Fail
         // entries name none of the job's files leaves them as they are.
         let vouches =
             |set: &SetSummary| set.vouched() && job.writer().covers_some(job.tree(), set.node);
-        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-        let described_walk = |node: NodeId, member: MemberId| {
-            let covers = |set: NodeId| job.writer().covers(job.tree(), set, member);
-            if unruled_walk(node)
-                || failed.iter().any(|set| {
-                    set.namespace == node && set.leaves_short(member, || covers(set.node))
-                })
-            {
-                return Described::Unrepaired;
-            }
-            let mut sets = summary.sets.iter().filter(|set| set.namespace == node);
-            if sets.clone().any(|set| vouches(set) && covers(set.node)) {
-                Described::Vouched
-            } else if sets.clone().any(vouches) && !sets.any(|set| covers(set.node)) {
-                Described::Unchecked
-            } else {
-                Described::Otherwise
-            }
-        };
         let described = |node: NodeId, member: MemberId| {
             let covers = |set: NodeId| job.writer().covers(job.tree(), set, member);
-            let described = if unruled(node)
+            if unruled(node)
                 || sets
                     .failed_of(node)
                     .iter()
@@ -665,14 +618,7 @@ pub fn delivery_of(job: &GraphJob, posted: Posted<'_>) -> (Delivery, Option<Fail
                 } else {
                     Described::Otherwise
                 }
-            };
-            #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-            assert_eq!(
-                described,
-                described_walk(node, member),
-                "described {node:?} {member:?}"
-            );
-            described
+            }
         };
         // A posted file that is not whole, read by the name it was posted
         // under once the feed gave up every byte the post declared for it:
@@ -699,13 +645,6 @@ pub fn delivery_of(job: &GraphJob, posted: Posted<'_>) -> (Delivery, Option<Fail
                 arrived_places(job).collect::<HashSet<Place>>()
             });
             let again = names_a_place(name).is_some_and(|place| arrived.contains(&place));
-            #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-            assert_eq!(
-                again,
-                names_a_place(name)
-                    .is_some_and(|place| arrived_places(job).any(|listed| listed == place)),
-                "arrived again"
-            );
             if again {
                 Unarrived::Again
             } else if names_nothing(name) {

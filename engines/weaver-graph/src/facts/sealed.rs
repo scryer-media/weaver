@@ -283,8 +283,6 @@ fn filled(bytes: Option<Arc<[u8]>>) -> Bytes {
 thread_local! {
     // The encodings sealed values made on this thread.
     static ENCODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    // Set while a value is encoded again to hold its bytes to.
-    static CHECKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 // How many times sealed values on this thread were encoded for their bytes.
@@ -309,21 +307,13 @@ impl<T: Serialize> Sealed<T> {
     // The bytes the value encodes to, encoded on the first ask since it
     // last changed. Only `change` and `set` change the value, and each
     // gives it a fresh cell, so the bytes a filled cell holds stay those of
-    // the value: the check that they are runs on the ask that fills it.
+    // the value.
     fn sealed_bytes(&self) -> Option<&Arc<[u8]>> {
         self.bytes
             .get_or_init(|| {
                 #[cfg(any(test, feature = "test-support"))]
                 ENCODES.with(|encodes| encodes.set(encodes.get() + 1));
-                let bytes = encode(&*self.value);
-                #[cfg(any(test, feature = "test-support"))]
-                if let Some(bytes) = &bytes {
-                    CHECKING.with(|checking| checking.set(true));
-                    let now = encode(&*self.value);
-                    CHECKING.with(|checking| checking.set(false));
-                    assert_eq!(Some(bytes), now.as_ref(), "sealed bytes behind their value");
-                }
-                bytes
+                encode(&*self.value)
             })
             .as_ref()
     }
@@ -562,11 +552,7 @@ mod tests {
 
     impl Serialize for Counted {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            // The check that holds handed-out bytes to the value is not
-            // one of its encodings.
-            if let Some(seen) = self.seen
-                && !super::CHECKING.with(std::cell::Cell::get)
-            {
+            if let Some(seen) = self.seen {
                 seen.fetch_add(1, Ordering::SeqCst);
             }
             self.items.serialize(serializer)

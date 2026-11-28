@@ -86,9 +86,7 @@ const DRAINED: [&str; 1] =
 
 // Abandoning a file walks the queues twice, once to take its articles and
 // once after their refusals, whatever its size: the work grows with the
-// queue, not with the queue times the file. Before, each refusal walked the
-// queues again and took a checkpoint, so a file of 2,000 articles beside
-// another read 4,002,000 queued items and one of 8,000 read 64,008,000.
+// queue, not with the queue times the file.
 #[tokio::test]
 async fn abandoning_a_file_walks_the_queues_once_more_not_once_per_article() {
     for articles in [2_000, 20_000] {

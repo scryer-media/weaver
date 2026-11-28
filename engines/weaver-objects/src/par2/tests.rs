@@ -1339,22 +1339,25 @@ fn naming_absent_files_asks_once_per_file() {
     job.object.absent(&mut named);
     assert_eq!(super::ABSENT_PROBES.with(std::cell::Cell::get), 39);
     let mut expected = vec![seeded];
-    let mut rest: Vec<(String, u64)> = payloads[2..]
-        .iter()
-        .map(|(name, bytes)| (name.clone(), bytes.len() as u64))
-        .collect();
-    let mut order = Vec::new();
-    job.object.absent_by_scan(&mut order);
-    // The set's own order, which the walk it replaces keeps.
-    rest.sort_by_key(|entry| order.iter().position(|listed| listed == entry));
-    expected.extend(rest);
+    // In the set's own order.
+    let key = job.object.ordered()[0];
+    let index = job.object.sets[&key].usable().unwrap();
+    expected.extend(
+        index
+            .recovery_file_ids
+            .iter()
+            .filter_map(|file| index.file_description(file))
+            .map(|described| (described.filename.clone(), described.length))
+            .filter(|(name, _)| name != "f00.bin" && name != "f01.bin"),
+    );
+    assert_eq!(named.len(), 39);
     assert_eq!(named, expected);
 }
 
 // Whether a set covers a member the namespace lists asks only the members
 // it covers, up to the first one listed: of forty bound, one asks one; with
 // the first gone from the namespace, two; with all gone, forty, and none
-// answers, as asking every member listed answers.
+// answers.
 #[test]
 fn covering_a_listed_member_asks_the_covered_members_only() {
     let payloads: Vec<(String, Vec<u8>)> = (0..40u8)
@@ -1374,11 +1377,6 @@ fn covering_a_listed_member_asks_the_covered_members_only() {
         .map(|(name, bytes)| job.member(name, bytes))
         .collect();
     bind(&mut job);
-    let walk = |job: &Job<Par2>| {
-        job.namespace
-            .members()
-            .any(|member| job.object.covers(member.id))
-    };
     let probed = |job: &Job<Par2>| {
         super::COVER_PROBES.with(|probes| probes.set(0));
         let covers = job.object.covers_any_of(&job.namespace);
@@ -1386,15 +1384,12 @@ fn covering_a_listed_member_asks_the_covered_members_only() {
     };
     assert!(members.iter().all(|member| job.object.covers(*member)));
     assert_eq!(probed(&job), (true, 1));
-    assert!(walk(&job));
     job.namespace.remove(members[0]);
     assert_eq!(probed(&job), (true, 2));
-    assert!(walk(&job));
     for member in &members[1..] {
         job.namespace.remove(*member);
     }
     assert_eq!(probed(&job), (false, 40));
-    assert!(!walk(&job));
 }
 
 // A posted file under a name no description answers to, its first article

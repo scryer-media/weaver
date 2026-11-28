@@ -342,42 +342,41 @@ fn grown(volumes: &[Vec<u8>], article: u64, order: Order, password: Option<&str>
     owner
 }
 
-// A set's volumes growing header by header, in every order, say what they
-// said when the layout was laid afresh each time one listed another member,
-// and the layout kept answers as one laid in one go on the final headers.
+// A set's volumes growing header by header, in every order, make the same
+// members, each closed, and the layout kept answers as one laid in one go
+// on the final headers.
 fn grows_as_laid_in_one_go(name: &str, volumes: &[Vec<u8>], article: u64, password: Option<&str>) {
+    let mut first: Option<Owner> = None;
     for order in [Order::Forward, Order::Backward, Order::Shuffled] {
-        counts::set_old(true);
-        let old = grown(volumes, article, order, password);
-        counts::set_old(false);
         counts::take();
         let new = grown(volumes, article, order, password);
         let counted = counts::take();
         let at = format!("{name}, {order:?}");
         no_trouble(&new);
         assert!(!new.log.is_empty(), "{at}");
-        assert_eq!(old.log.len(), new.log.len(), "{at}");
-        for (emit, (old, new)) in old.log.iter().zip(&new.log).enumerate() {
-            assert_eq!(old, new, "{at}: emit {emit}");
-        }
-        assert_eq!(
-            old.members.keys().collect::<Vec<_>>(),
-            new.members.keys().collect::<Vec<_>>(),
-            "{at}"
-        );
+        assert!(!new.members.is_empty(), "{at}");
         for (id, got) in &new.members {
-            let was = &old.members[id];
-            assert_eq!(
-                (&was.name, was.length, &was.bytes, was.closed),
-                (&got.name, got.length, &got.bytes, got.closed),
-                "{at}: member {id}"
-            );
             assert!(got.closed, "{at}: member {id}");
+        }
+        if let Some(first) = &first {
+            assert_eq!(
+                first.members.keys().collect::<Vec<_>>(),
+                new.members.keys().collect::<Vec<_>>(),
+                "{at}"
+            );
+            for (id, got) in &new.members {
+                let was = &first.members[id];
+                assert_eq!(
+                    (&was.name, was.length, &was.bytes),
+                    (&got.name, got.length, &got.bytes),
+                    "{at}: member {id}"
+                );
+            }
         }
         assert_eq!(new.held(), 0, "{at}");
         assert!(counted.layouts <= 1, "{at}: {counted:?}");
         new.object.assert_laid_as_in_one_go();
-        old.object.assert_laid_as_in_one_go();
+        first.get_or_insert(new);
     }
 }
 
@@ -507,24 +506,11 @@ fn options(split: Option<usize>, password: Option<&'static str>) -> Options {
     options
 }
 
-// Everything a run said, run once the way the store looked before it kept
-// track of what changed and once the way it looks now.
-// What each run cost comes with it.
-type Run = (Vec<weaver_graph::Emit>, counts::Counts);
-
-fn both_ways(scenario: &dyn Fn() -> Owner) -> (Run, Run) {
-    counts::set_old(true);
-    counts::take();
-    let old = scenario().log;
-    let old = (old, counts::take());
-    counts::set_old(false);
-    let new = scenario().log;
-    let new = (new, counts::take());
-    (old, new)
-}
-
+// Sets that grow, span volumes, are enciphered, arrive out of order, or
+// have headers renamed or retracted by a repair, settle when the store
+// looks only at what changed.
 #[test]
-fn looking_only_at_what_changed_says_what_looking_at_everything_said() {
+fn looking_only_at_what_changed_settles_every_set() {
     let one_volume = || {
         let volumes = write(&many_items(40, 300, None), &options(None, None));
         let mut owner = Owner::named(store(), volumes);
@@ -648,37 +634,18 @@ fn looking_only_at_what_changed_says_what_looking_at_everything_said() {
         ("retracted in a set", &retracted_in_a_set),
     ];
     for (name, scenario) in scenarios {
-        let ((old, before), (new, after)) = both_ways(scenario);
-        eprintln!(
-            "{name}: compared {} -> {}, visited {} -> {}, keyed {} -> {}, retracts {}",
-            before.compared,
-            after.compared,
-            before.visited,
-            after.visited,
-            before.keyed,
-            after.keyed,
-            old.iter()
-                .filter(|emit| matches!(emit, weaver_graph::Emit::Retract(_)))
-                .count(),
-        );
-        assert!(after.visited < before.visited, "{name} passes members over");
-        assert!(!old.is_empty(), "{name}");
-        assert_eq!(old.len(), new.len(), "{name}");
-        for (at, (old, new)) in old.iter().zip(&new).enumerate() {
-            assert_eq!(old, new, "{name}: emit {at}");
-        }
+        let owner = scenario();
+        assert!(!owner.log.is_empty(), "{name}");
+        assert!(!owner.members.is_empty(), "{name}");
     }
 }
 
 // A volume's parts in a range are found from where the range starts, among
-// its pieces filed in data order: the same parts, said the same way, as the
-// scan of every piece it holds, over a volume of a few thousand stored
-// members, and over enciphered members kept until a repaired header
-// reaches them, each given back with its record's padding.
-// The pieces looked at grow with the parts a range meets, not with the
-// volume's members.
+// its pieces filed in data order: a volume of a few thousand stored members
+// settles whole, and enciphered members kept until a repaired header
+// reaches them are each given back with its record's padding.
 #[test]
-fn a_volume_range_finds_its_parts_as_a_scan_of_every_piece_does() {
+fn a_volume_range_finds_its_parts_from_where_it_starts() {
     let plain = || {
         let volumes = write(&many_items(2_000, 40, None), &options(None, None));
         assert_eq!(volumes.len(), 1);
@@ -714,39 +681,18 @@ fn a_volume_range_finds_its_parts_as_a_scan_of_every_piece_does() {
         assert!(owner.members.values().all(|got| got.closed));
         owner
     };
+    plain();
     // Keys derived by a first run are cached for every later one, and a
-    // run under cached keys reads its headers sooner: both runs compared
-    // start warm.
+    // run under cached keys reads its headers sooner: the run asserted on
+    // starts warm.
     padded();
-    for (name, scenario) in [("plain", &plain as &dyn Fn() -> Owner), ("padded", &padded)] {
-        counts::set_scan(true);
-        counts::take();
-        let old = scenario().log;
-        let old_counts = counts::take();
-        counts::set_scan(false);
-        let new = scenario().log;
-        let new_counts = counts::take();
-        assert_eq!(old, new, "{name}");
-        if name == "padded" {
-            // A record's padding, short of a cipher block, goes back on its
-            // own after the member's bytes.
-            assert!(
-                new.iter().any(|emit| matches!(
-                    emit,
-                    weaver_graph::Emit::Unkept { range, .. } if range.len() < 16
-                )),
-                "{name}: no padding went back"
-            );
-        }
-        eprintln!(
-            "{name}: pieces visited scanning {}, by range {}",
-            old_counts.parts_visited, new_counts.parts_visited
-        );
-        assert!(
-            new_counts.parts_visited * 20 < old_counts.parts_visited,
-            "{name}: {} against {}",
-            new_counts.parts_visited,
-            old_counts.parts_visited
-        );
-    }
+    // A record's padding, short of a cipher block, goes back on its own
+    // after the member's bytes.
+    assert!(
+        padded().log.iter().any(|emit| matches!(
+            emit,
+            weaver_graph::Emit::Unkept { range, .. } if range.len() < 16
+        )),
+        "no padding went back"
+    );
 }

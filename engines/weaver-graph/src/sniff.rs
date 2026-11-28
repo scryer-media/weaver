@@ -1747,8 +1747,8 @@ mod tests {
         }
     }
 
-    // `listed` told by lookups answers as the scan it replaced: two-digit
-    // pieces only beside their set, old RAR numbering only beside its `.rar`.
+    // `listed` tells two-digit pieces only beside their set, old RAR
+    // numbering only beside its `.rar`.
     #[test]
     fn a_listing_tells_two_digit_pieces_and_old_numbering_by_what_is_beside() {
         assert_eq!(

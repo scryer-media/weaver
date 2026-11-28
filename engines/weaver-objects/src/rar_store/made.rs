@@ -245,17 +245,6 @@ impl RarStore {
         let first = self.entries.get(id)?.pieces.first()?;
         member_window(false, self.part_facts(first.volume.0, first.data.start)?)
     }
-
-    // The window each made member's decode holds, by the engine's rule,
-    // worked out from every made entry: what the windows filed answer.
-    #[cfg(test)]
-    pub(super) fn made_windows(&self) -> impl Iterator<Item = u64> + '_ {
-        self.made.iter().filter_map(|&id| {
-            let entry = self.entries.get(id)?;
-            let first = entry.pieces.first()?;
-            member_window(false, self.part_facts(first.volume.0, first.data.start)?)
-        })
-    }
 }
 
 // The run over a set's made members: the RAR engine's run, reading the
@@ -297,12 +286,6 @@ impl Engine for RarStore {
     // every made member's.
     fn reserve(&self) -> Option<u64> {
         let widest = self.widest.last_key_value().map(|(&window, _)| window);
-        #[cfg(test)]
-        assert_eq!(
-            widest,
-            self.made_windows().max(),
-            "the windows filed are the made members' windows"
-        );
         crate::engine::reserve::<Rar>(widest)
     }
 

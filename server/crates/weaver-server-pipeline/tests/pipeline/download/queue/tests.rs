@@ -5,7 +5,7 @@ use weaver_server_base::jobs::ids::{JobId, MessageId, NzbFileId, SegmentId};
 
 use super::*;
 
-mod equivalence;
+mod seeded;
 
 fn make_work(job_id: u64, file_index: u32, seg: u32, priority: u32) -> DownloadWork {
     DownloadWork {

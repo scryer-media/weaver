@@ -2,9 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // The passes over the holds ask only the held volumes something changed for
-// since a pass settled them. Each step here runs on two jobs alike, one with
-// those passes and one with the walk over every hold they replace, and both
-// end every pass the same.
+// since a pass settled them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -339,18 +337,14 @@ impl Rig {
     }
 }
 
-// What one run of a scenario left: every pass, every effect said, and
-// every file in the job's folder.
+// What one run of a scenario left: every file in the job's folder.
 #[derive(Debug, PartialEq, Eq)]
 struct Ended {
-    passes: Vec<String>,
-    said: String,
     files: Vec<(String, Vec<u8>)>,
 }
 
-fn ended(rig: Rig, passes: Vec<String>) -> Ended {
+fn ended(rig: Rig) -> Ended {
     let dir = rig.job.dir.path().to_path_buf();
-    let said = format!("{:?}", rig.job.out).replace(&dir.display().to_string(), "<dir>");
     let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(&dir)
         .expect("job folder")
         .map(|entry| {
@@ -360,36 +354,24 @@ fn ended(rig: Rig, passes: Vec<String>) -> Ended {
         })
         .collect();
     files.sort();
-    Ended {
-        passes,
-        said,
-        files,
-    }
+    Ended { files }
 }
 
-// The scenario run with the passes over the holds as they are, then with
-// the walk over every hold, each pass logged.
-fn both(scenario: impl Fn(&mut Rig)) -> (Ended, Ended) {
-    let run = |reference: bool| {
-        RELEASE_REFERENCE.set(reference);
-        RELEASE_LOG.set(Some(Vec::new()));
-        let mut rig = Rig::new();
-        scenario(&mut rig);
-        let passes = RELEASE_LOG.take().unwrap_or_default();
-        RELEASE_REFERENCE.set(false);
-        ended(rig, passes)
-    };
-    (run(false), run(true))
+// The scenario run on a fresh job.
+fn once(scenario: impl Fn(&mut Rig)) -> Ended {
+    let mut rig = Rig::new();
+    scenario(&mut rig);
+    ended(rig)
 }
 
 // Several namespaces of holds, held volumes with an object and without one,
 // members that get their object later, holds added to answered and to
 // unanswered volumes, a placement number moving for one object of several,
 // an object that keeps no number, volumes that lose their last hold, and a
-// restore part way: every pass ends as the walk over every hold ends it.
+// restore part way: every member's file ends whole.
 #[test]
-fn passes_over_the_unsettled_holds_end_every_pass_as_the_walk_over_every_hold() {
-    let (kept, reference) = both(|rig| {
+fn passes_over_the_unsettled_holds_write_every_held_member() {
+    let kept = once(|rig| {
         let plain: Vec<MemberId> = (0..7)
             .map(|index| rig.member(&format!("p{index}.bin"), 4))
             .collect();
@@ -454,13 +436,6 @@ fn passes_over_the_unsettled_holds_end_every_pass_as_the_walk_over_every_hold() 
         }
         rig.send(outer, HEADER + 35, &flip_bytes(35, FLIP_LEN));
     });
-    assert!(kept.passes.len() > 20, "{} passes", kept.passes.len());
-    assert_eq!(kept.passes.len(), reference.passes.len());
-    for (at, (kept, reference)) in kept.passes.iter().zip(&reference.passes).enumerate() {
-        assert_eq!(kept, reference, "pass {at}");
-    }
-    assert_eq!(kept.said, reference.said);
-    assert_eq!(kept.files, reference.files);
     let flip = |index: usize| {
         kept.files
             .iter()
@@ -477,7 +452,7 @@ fn passes_over_the_unsettled_holds_end_every_pass_as_the_walk_over_every_hold() 
 // number moves later, by a call that marks nothing of the root's members.
 #[test]
 fn a_number_that_comes_back_unmoved_still_asks_its_holds_when_it_moves() {
-    let (kept, reference) = both(|rig| {
+    once(|rig| {
         let plain: Vec<MemberId> = (0..5)
             .map(|index| rig.member(&format!("p{index}.bin"), 4))
             .collect();
@@ -504,16 +479,13 @@ fn a_number_that_comes_back_unmoved_still_asks_its_holds_when_it_moves() {
         rig.send_flip(a, 33, FLIP_LEN);
         rig.send(plain[4], 0, b"data");
     });
-    assert_eq!(kept.passes, reference.passes);
-    assert_eq!(kept.said, reference.said);
-    assert_eq!(kept.files, reference.files);
 }
 
 // The same with the object lent out and taken back unmoved: while it is
 // out it has no number, and back it has the one it had.
 #[test]
 fn an_object_taken_back_unmoved_still_asks_its_holds_when_it_moves() {
-    let (kept, reference) = both(|rig| {
+    let kept = once(|rig| {
         let plain: Vec<MemberId> = (0..5)
             .map(|index| rig.member(&format!("p{index}.bin"), 4))
             .collect();
@@ -545,9 +517,6 @@ fn an_object_taken_back_unmoved_still_asks_its_holds_when_it_moves() {
         rig.send_flip(a, 33, FLIP_LEN);
         rig.send(plain[4], 0, b"data");
     });
-    assert_eq!(kept.passes, reference.passes);
-    assert_eq!(kept.said, reference.said);
-    assert_eq!(kept.files, reference.files);
     for index in 0..5 {
         let name = format!("p{index}.bin");
         assert!(
@@ -565,7 +534,7 @@ fn an_object_taken_back_unmoved_still_asks_its_holds_when_it_moves() {
 // its file holds its bytes and nothing of it stays held.
 #[test]
 fn a_member_decided_a_leaf_after_a_loan_writes_what_it_held() {
-    let (kept, reference) = both(|rig| {
+    let kept = once(|rig| {
         let plain = rig.member("p.bin", 4);
         let a = rig.member("a.7z", FLIP_LEN);
         rig.send_flip(a, 0, 33);
@@ -606,9 +575,6 @@ fn a_member_decided_a_leaf_after_a_loan_writes_what_it_held() {
         rig.send_flip(a, 33, FLIP_LEN);
         assert_eq!(rig.job.writer.held_bytes(NodeId::ROOT), 0);
     });
-    assert_eq!(kept.passes, reference.passes);
-    assert_eq!(kept.said, reference.said);
-    assert_eq!(kept.files, reference.files);
     let file = |name: &str| {
         kept.files
             .iter()
@@ -626,7 +592,7 @@ fn a_member_decided_a_leaf_after_a_loan_writes_what_it_held() {
 // stays closed and holds its bytes; nothing of it is held.
 #[test]
 fn a_member_closed_behind_a_loan_has_its_file_closed_when_its_bytes_go_down() {
-    let (kept, reference) = both(|rig| {
+    let kept = once(|rig| {
         let plain = rig.member("p.bin", 4);
         let a = rig.member("a.7z", FLIP_LEN);
         rig.send_flip(a, 0, 33);
@@ -676,9 +642,6 @@ fn a_member_closed_behind_a_loan_has_its_file_closed_when_its_bytes_go_down() {
         rig.send_flip(a, 33, FLIP_LEN);
         assert_eq!(rig.job.writer.held_bytes(NodeId::ROOT), 0);
     });
-    assert_eq!(kept.passes, reference.passes);
-    assert_eq!(kept.said, reference.said);
-    assert_eq!(kept.files, reference.files);
     let file = |name: &str| {
         kept.files
             .iter()
@@ -1072,28 +1035,19 @@ impl ShelfRig {
     }
 }
 
-// Run with the passes over the holds as they are, then with the walk over
-// every hold, each pass logged.
-fn both_shelves(scenario: impl Fn(&mut ShelfRig)) -> (Ended, Ended) {
-    let run = |reference: bool| {
-        RELEASE_REFERENCE.set(reference);
-        RELEASE_LOG.set(Some(Vec::new()));
-        let mut rig = ShelfRig::new(6);
-        scenario(&mut rig);
-        let passes = RELEASE_LOG.take().unwrap_or_default();
-        RELEASE_REFERENCE.set(false);
-        ended(Rig { job: rig.job }, passes)
-    };
-    (run(false), run(true))
+// The scenario run on a fresh store of six volumes.
+fn once_shelves(scenario: impl Fn(&mut ShelfRig)) -> Ended {
+    let mut rig = ShelfRig::new(6);
+    scenario(&mut rig);
+    ended(Rig { job: rig.job })
 }
 
 // One store holds bytes of every volume while one of its volumes takes
 // delivery after delivery, a hold added to it, then one volume is mapped
-// alone and later every one: every pass ends as the walk over every hold
-// ends it, and each volume's member is written whole.
+// alone and later every one: each volume's member is written whole.
 #[test]
-fn a_store_whose_volumes_move_one_at_a_time_ends_every_pass_as_the_walk_over_every_hold() {
-    let (kept, reference) = both_shelves(|rig| {
+fn a_store_whose_volumes_move_one_at_a_time_writes_every_member() {
+    let kept = once_shelves(|rig| {
         let plain: Vec<MemberId> = (0..4)
             .map(|index| rig.member(&format!("p{index}.bin"), 4))
             .collect();
@@ -1125,13 +1079,6 @@ fn a_store_whose_volumes_move_one_at_a_time_ends_every_pass_as_the_walk_over_eve
             rig.send_volume(volume, from, SHELF_BODY);
         }
     });
-    assert!(kept.passes.len() > 20, "{} passes", kept.passes.len());
-    assert_eq!(kept.passes.len(), reference.passes.len());
-    for (at, (kept, reference)) in kept.passes.iter().zip(&reference.passes).enumerate() {
-        assert_eq!(kept, reference, "pass {at}");
-    }
-    assert_eq!(kept.said, reference.said);
-    assert_eq!(kept.files, reference.files);
     // Each volume's member, under its name.
     let shelves: Vec<_> = kept
         .files

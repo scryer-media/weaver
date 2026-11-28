@@ -1308,8 +1308,7 @@ fn a_short_delivery_names_the_repair_when_a_recovery_object_ruled_though_it_boun
 // each member's reader the sets of its namespace only. Twelve sets across
 // four namespaces, three to each and the first of each failed, one hundred
 // members asked in each: the filing reads twelve, and each member reads
-// its three sets and its one failed one, 12 + 400 × 4 = 1,612, where
-// reading every set for each member read the twelve five times over. Each
+// its three sets and its one failed one, 12 + 400 × 4 = 1,612. Each
 // answer is the one reading every set gives; a namespace with sets never
 // asks what the post carried, and the root without sets asks.
 #[test]

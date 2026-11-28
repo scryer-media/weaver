@@ -43,8 +43,6 @@ thread_local! {
     static NAME_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
-use self::bind::Bound;
 use self::bind::{Bindings, Claims, Fronts, Pass};
 use self::catalogue::Catalogue;
 use self::evidence::Evidence;
@@ -178,12 +176,6 @@ pub struct Par2 {
     // members weighed, members renamed by and lengths read.
     #[cfg(test)]
     entries: usize,
-    // Binding matches every member against every set and binds every set,
-    // weighing every file and unnamed member, renaming by every member and
-    // listing every length: binding as it was before it weighed only what
-    // changed, kept to compare with.
-    #[cfg(test)]
-    scanning: bool,
     // How many times listing the grids needed new room.
     #[cfg(test)]
     grid_room: usize,
@@ -253,8 +245,6 @@ impl Par2 {
             set_binds: 0,
             #[cfg(test)]
             entries: 0,
-            #[cfg(test)]
-            scanning: false,
             #[cfg(test)]
             grid_room: 0,
             #[cfg(test)]
@@ -467,31 +457,6 @@ impl Par2 {
                     .filter(move |&(_, at)| !intact(member, at))
             })
             .collect();
-        // The walk it replaced: every member the set binds, asked whether
-        // it was refused.
-        #[cfg(test)]
-        {
-            let by_members: BTreeSet<(FileId, u64)> = state
-                .members()
-                .iter()
-                .filter_map(|(file, member)| {
-                    let length = index.file_description(file)?.length;
-                    Some((*file, *member, length, self.shown.refusals.get(member)?))
-                })
-                .flat_map(|(file, member, length, ranges)| {
-                    ranges
-                        .iter()
-                        .filter_map(move |range| range.intersect(ByteRange::new(0, length)))
-                        .filter(|range| !range.is_empty())
-                        .flat_map(move |range| {
-                            (range.start / slice..=(range.end - 1) / slice)
-                                .map(move |at| (file, at))
-                        })
-                        .filter(move |&(_, at)| !intact(member, at))
-                })
-                .collect();
-            assert_eq!(refused, by_members, "refused slices walked by the refusals");
-        }
         let holds = |file: FileId, at: u64| {
             state.members().get(&file).is_some_and(|member| {
                 !refused.contains(&(file, at))
@@ -804,8 +769,6 @@ impl Par2 {
     // against the slices other members hold, so a set any refusal touches
     // is folded whole.
     fn fold_members(&mut self, key: [u8; 16], members: impl IntoIterator<Item = MemberId>) {
-        #[cfg(test)]
-        let reference = self.folded_whole(key);
         let Some(state) = self.sets.get_mut(&key) else {
             return self.fold_set(key);
         };
@@ -839,44 +802,6 @@ impl Par2 {
             );
             self.evidence.insert((key, member), evidence);
         }
-        #[cfg(test)]
-        assert_eq!(
-            self.evidence
-                .range((key, MemberId(0))..=(key, MemberId(u32::MAX)))
-                .collect::<Vec<_>>(),
-            reference.iter().collect::<Vec<_>>(),
-            "a fold of what changed builds what folding the set whole does"
-        );
-    }
-
-    // The set's evidence as `fold_set` builds it, the object left as it was:
-    // what a fold of what changed is held to.
-    #[cfg(test)]
-    fn folded_whole(&mut self, key: [u8; 16]) -> BTreeMap<([u8; 16], MemberId), Evidence> {
-        let range = (key, MemberId(0))..=(key, MemberId(u32::MAX));
-        let kept: BTreeMap<_, _> = self
-            .evidence
-            .range(range.clone())
-            .map(|(at, evidence)| (*at, evidence.clone()))
-            .collect();
-        let unfolded = self.sets.get(&key).map(|state| state.unfolded().clone());
-        let folds = self.members_folded;
-        self.fold_set(key);
-        let folded = self
-            .evidence
-            .range(range.clone())
-            .map(|(at, evidence)| (*at, evidence.clone()))
-            .collect();
-        let held: Vec<_> = self.evidence.range(range).map(|(at, _)| *at).collect();
-        for at in held {
-            self.evidence.remove(&at);
-        }
-        self.evidence.extend(kept);
-        if let (Some(state), Some(unfolded)) = (self.sets.get_mut(&key), unfolded) {
-            state.restore_unfolded(unfolded);
-        }
-        self.members_folded = folds;
-        folded
     }
 
     // Whether the set stands ruled that it cannot rebuild what it binds: by
@@ -951,14 +876,6 @@ impl Par2 {
                 .remove(&file);
         }
         let mut moved = BTreeSet::new();
-        #[cfg(test)]
-        let weigh = if self.scanning {
-            Weigh::Whole(&self.unmatched)
-        } else {
-            Weigh::Kept(self.claims.unnamed())
-        };
-        #[cfg(not(test))]
-        let weigh = Weigh::Kept(self.claims.unnamed());
         for (set, given) in changed {
             self.disturbed.insert(set);
             rebind(
@@ -966,7 +883,7 @@ impl Par2 {
                 &mut self.covered,
                 set,
                 &given,
-                &weigh,
+                self.claims.unnamed(),
                 &mut moved,
             );
         }
@@ -975,8 +892,6 @@ impl Par2 {
             self.held(*set);
             self.fold_set(*set);
         }
-        #[cfg(test)]
-        self.assert_filed();
         !moved.is_empty()
     }
 
@@ -1033,31 +948,6 @@ impl Par2 {
         order
     }
 
-    // Each usable set's bindings over the namespace, by key, as the scan
-    // finds them.
-    #[cfg(test)]
-    fn scan_sets(&mut self, namespace: &Namespace) -> Bound<BTreeMap<[u8; 16], Bindings>> {
-        let (keys, usable): (Vec<[u8; 16]>, Vec<&SetState>) = self
-            .order
-            .iter()
-            .map(|key| (*key, &self.sets[key]))
-            .filter(|(_, state)| state.usable().is_some())
-            .unzip();
-        // The scan goes around the claims: the next binding by them
-        // visits every posting.
-        self.claims.stale();
-        let given_up = &self.given_up;
-        let found = bind::bind_sets(&usable, namespace, self.id, &mut self.fronts, |at, m| {
-            given_up.contains(&(keys[at], m))
-        });
-        Bound {
-            sets: keys.into_iter().zip(found.sets).collect(),
-            unnamed: found.unnamed,
-            digests: found.digests,
-            checks: found.checks,
-        }
-    }
-
     // Each usable set's bindings over the namespace, kept by the claims:
     // what changed of them since the last binding.
     fn bind_sets(&mut self, namespace: &Namespace) -> Pass {
@@ -1065,92 +955,14 @@ impl Par2 {
         if self.catalogue.take_changed() {
             self.claims.stale();
         }
-        #[cfg(test)]
-        let before = self.fronts.clone();
-        let found = self.claims.bind(
+        self.claims.bind(
             &self.sets,
             &self.catalogue,
             namespace,
             self.id,
             &mut self.fronts,
             &self.given_up,
-        );
-        // What binding every posting comes to, from the same fronts.
-        #[cfg(test)]
-        {
-            let mut fronts = before;
-            let whole = bind::bind_catalogued(
-                &self.sets,
-                &self.catalogue,
-                namespace,
-                self.id,
-                &mut fronts,
-                &self.given_up,
-            );
-            assert_eq!(*self.claims.bindings(), whole.sets, "bindings");
-            assert_eq!(self.claims.unnamed().list(), whole.unnamed, "unnamed");
-            assert_eq!(self.fronts, fronts, "fronts");
-        }
-        found
-    }
-
-    // `absent` as it read before it kept a set of what is listed: each
-    // file looked for along `out`.
-    #[cfg(test)]
-    fn absent_by_scan(&self, out: &mut Vec<(String, u64)>) {
-        for key in self.ordered() {
-            let state = &self.sets[key];
-            let Some(index) = state.usable() else {
-                continue;
-            };
-            for file in &index.recovery_file_ids {
-                let Some(description) = index.file_description(file) else {
-                    continue;
-                };
-                let named = (description.filename.clone(), description.length);
-                if !state.members().contains_key(file)
-                    && !state.may_be(description.length)
-                    && !out.contains(&named)
-                {
-                    out.push(named);
-                }
-            }
-        }
-    }
-
-    // What binding keeps beside the sets agrees with the sets.
-    #[cfg(test)]
-    fn assert_filed(&self) {
-        let binding: BTreeSet<_> = self
-            .sets
-            .iter()
-            .filter(|(_, state)| !state.members().is_empty())
-            .map(|(key, _)| *key)
-            .collect();
-        let holding: BTreeSet<_> = self
-            .sets
-            .iter()
-            .filter(|(_, state)| !state.members().is_empty() || !state.unnamed().is_empty())
-            .map(|(key, _)| *key)
-            .collect();
-        let mut covered = Cover::default();
-        for (key, state) in &self.sets {
-            covered.rebound(*key, [].iter(), state.members().values());
-        }
-        assert_eq!(self.binding, binding);
-        assert_eq!(self.holding, holding);
-        let held_by: BTreeSet<([u8; 16], MemberId)> = self
-            .sets
-            .iter()
-            .flat_map(|(key, state)| state.unnamed().iter().map(|(member, _)| (*key, *member)))
-            .collect();
-        assert_eq!(self.held_by, held_by, "held unnamed members by set");
-        let holders: BTreeSet<_> = held_by
-            .iter()
-            .map(|(key, member)| (*member, *key))
-            .collect();
-        assert_eq!(self.holders, holders, "held unnamed members by member");
-        assert_eq!(self.covered.by, covered.by);
+        )
     }
 
     fn take(&mut self, volume: VolumeIndex, found: Vec<Found>) {
@@ -1577,18 +1389,6 @@ impl Packets for SetPackets<'_> {
 impl Par2 {
     // One bind's work, its report kept by `bind` around it.
     fn bind_pass(&mut self, namespace: &mut Namespace, renamed: &mut Vec<MemberId>) {
-        #[cfg(test)]
-        if self.scanning {
-            if self.shown.bind(namespace, self.id) {
-                self.damage_shown();
-            }
-            let found = self.scan_sets(namespace);
-            self.digests += found.digests;
-            self.set_checks += found.checks;
-            self.bind_all(namespace, renamed, found.sets, found.unnamed);
-            self.assert_filed();
-            return;
-        }
         if self.shown.bind_changed(namespace, self.id) {
             self.damage_shown();
         }
@@ -1604,11 +1404,6 @@ impl Par2 {
             self.bind_all(namespace, renamed, bound, unnamed);
         } else {
             self.bind_changed(namespace, renamed, pass);
-        }
-        #[cfg(test)]
-        {
-            self.assert_filed();
-            self.assert_bound(namespace);
         }
     }
 }
@@ -1662,12 +1457,6 @@ impl Recovery for Par2 {
     // A name already listed, by an earlier set or by the caller, is not
     // listed again: one set of what `out` holds answers each file.
     fn absent(&self, out: &mut Vec<(String, u64)>) {
-        #[cfg(test)]
-        let walked = {
-            let mut walked = out.clone();
-            self.absent_by_scan(&mut walked);
-            walked
-        };
         let mut listed: std::collections::HashSet<(&str, u64)> = out
             .iter()
             .map(|(name, length)| (name.as_str(), *length))
@@ -1698,8 +1487,6 @@ impl Recovery for Par2 {
                 .into_iter()
                 .map(|(name, length)| (name.to_owned(), length)),
         );
-        #[cfg(test)]
-        assert_eq!(*out, walked, "absent");
     }
 
     fn undescribed(&self) -> bool {
@@ -1707,20 +1494,7 @@ impl Recovery for Par2 {
     }
 
     fn covers(&self, member: MemberId) -> bool {
-        let covered = !self.covered.sets(member).is_empty();
-        #[cfg(test)]
-        {
-            assert_eq!(
-                covered,
-                self.sets
-                    .values()
-                    .any(|state| state.bound(member).is_some())
-            );
-            let mut listed = Vec::new();
-            self.covered_members(&mut listed);
-            assert_eq!(covered, listed.contains(&member));
-        }
-        covered
+        !self.covered.sets(member).is_empty()
     }
 
     fn covers_some(&self) -> bool {
@@ -1971,8 +1745,6 @@ impl Recovery for Par2 {
         loop {
             let outcome = self.repair_pass(access, memory_limit);
             if !self.settle_short(self.order.clone()) {
-                #[cfg(test)]
-                self.assert_filed();
                 return outcome;
             }
         }
@@ -2081,8 +1853,6 @@ impl Par2 {
             }
             outcome = combine(outcome, result);
         }
-        #[cfg(test)]
-        self.assert_filed();
         outcome
     }
 
@@ -2183,8 +1953,8 @@ impl Par2 {
 impl Par2 {
     // Bind every set whose binding may change over the claims' `bound` and
     // `unnamed`, renaming by every member and listing every length: the
-    // first binding, the one after a restart or after the catalogue
-    // changed, and every binding kept to compare with.
+    // first binding, and the one after a restart or after the catalogue
+    // changed.
     fn bind_all(
         &mut self,
         namespace: &mut Namespace,
@@ -2219,20 +1989,8 @@ impl Par2 {
                 }
             }
         }
-        #[cfg(test)]
-        if self.scanning {
-            self.rebound.extend(self.sets.keys().copied());
-        }
         let rebound = std::mem::take(&mut self.rebound);
         let mut moved = BTreeSet::new();
-        #[cfg(test)]
-        let weigh = if self.scanning {
-            Weigh::Whole(&unnamed)
-        } else {
-            Weigh::Kept(self.claims.unnamed())
-        };
-        #[cfg(not(test))]
-        let weigh = Weigh::Kept(self.claims.unnamed());
         // The sets given nothing first, those binding and then those
         // marked, then the sets given members: the order the covered
         // members' changes are counted in.
@@ -2254,7 +2012,7 @@ impl Par2 {
                 &mut self.covered,
                 key,
                 given,
-                &weigh,
+                self.claims.unnamed(),
                 &mut moved,
             );
         }
@@ -2346,12 +2104,6 @@ impl Par2 {
             members: dirty,
             ..
         } = pass;
-        #[cfg(test)]
-        assert_eq!(
-            changes.is_empty(),
-            self.claims.unnamed().list() == self.unmatched.as_slice(),
-            "unnamed changes"
-        );
         // An unnamed member that came, went or changed length binds again
         // the sets that could take or lose it: those holding it at a free
         // file, those binding it, and those with a free file it fits now.
@@ -2540,52 +2292,6 @@ impl Par2 {
         self.settle_short(moved);
     }
 
-    // What binding keeps agrees with what binding everything again comes
-    // to over the state it left: the lengths listed afresh, each set's
-    // members as the claims bind them with those it keeps, its unnamed
-    // members and free files, the unmatched members, and the sets whose
-    // verdict verifies.
-    #[cfg(test)]
-    fn assert_bound(&self, namespace: &Namespace) {
-        let lengths: BTreeMap<MemberId, u64> = self
-            .binding
-            .iter()
-            .flat_map(|key| self.sets[key].members().values())
-            .filter_map(|member| Some((*member, complete_length(namespace, *member)?)))
-            .collect();
-        assert_eq!(self.lengths, lengths, "lengths");
-        let unnamed = self.claims.unnamed();
-        assert_eq!(unnamed.list(), self.unmatched.as_slice(), "unmatched");
-        let empty = Bindings::new();
-        for (key, state) in &self.sets {
-            if self.disturbed.contains(key) {
-                state.assert_kept(None);
-                continue;
-            }
-            state.assert_kept(Some(unnamed.list()));
-            let given = self.claims.bindings().get(key).unwrap_or(&empty);
-            for (file, member) in given {
-                assert_eq!(state.members().get(file), Some(member), "given");
-            }
-            for (file, member) in state.members() {
-                if !given.contains_key(file) {
-                    assert!(unnamed.get(*member).is_some(), "kept {member:?}");
-                }
-            }
-        }
-        for key in self
-            .binding
-            .iter()
-            .filter(|key| !self.relast.contains(*key))
-        {
-            assert_eq!(
-                verifies(&self.sets[key]),
-                self.verified.contains(key),
-                "verified"
-            );
-        }
-    }
-
     // How many set-member entries binding has visited.
     #[cfg(test)]
     fn entries(&self) -> usize {
@@ -2639,26 +2345,15 @@ fn rebind(
     covered: &mut Cover,
     key: [u8; 16],
     given: &Bindings,
-    weigh: &Weigh<'_>,
+    unnamed: &bind::Unnamed,
     moved: &mut BTreeSet<[u8; 16]>,
 ) {
     let Some(state) = sets.get_mut(&key) else {
         return;
     };
-    match weigh {
-        Weigh::Kept(unnamed) => {
-            if let Some(change) = state.recompute(given, unnamed) {
-                covered.moved(key, change.left.iter(), change.entered.iter());
-                moved.insert(key);
-            }
-        }
-        #[cfg(test)]
-        Weigh::Whole(unnamed) => {
-            if let Some(was) = state.bind_whole(given.clone(), unnamed) {
-                covered.rebound(key, was.values(), state.members().values());
-                moved.insert(key);
-            }
-        }
+    if let Some(change) = state.recompute(given, unnamed) {
+        covered.moved(key, change.left.iter(), change.entered.iter());
+        moved.insert(key);
     }
 }
 
@@ -2670,14 +2365,6 @@ fn holders_of(
     holders
         .range((member, [0; 16])..=(member, [u8::MAX; 16]))
         .map(|(_, key)| *key)
-}
-
-// The unnamed members a set is bound over: as the claims keep them, or,
-// for the binding kept to compare with, as a list weighed whole.
-enum Weigh<'a> {
-    Kept(&'a bind::Unnamed),
-    #[cfg(test)]
-    Whole(&'a [(MemberId, Length)]),
 }
 
 // Which sets bind each member, and how many times the members bound

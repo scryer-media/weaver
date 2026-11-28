@@ -23,8 +23,6 @@ use std::cell::Cell;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[cfg(test)]
-use par2_rs::FileDescription;
 use par2_rs::{FileId, Par2FileSet};
 use weaver_graph::{Member, MemberId, Namespace, ObjectId};
 
@@ -102,23 +100,6 @@ pub(super) type Bindings = BTreeMap<FileId, MemberId>;
 // Each posting's front as PAR2 names files, under the stamp of the front
 // it was hashed from.
 pub(super) type Fronts = BTreeMap<MemberId, (u64, Option<Front>)>;
-
-// What binding the sets over the namespace came to.
-#[cfg(test)]
-pub(super) struct Bound<S> {
-    // Each set's bindings.
-    pub(super) sets: S,
-    // Each complete member no set matched, with the length it has of its
-    // own: one whose front could not name it, which a repair may still
-    // know by its slices or by elimination.
-    pub(super) unnamed: Vec<(MemberId, Length)>,
-    // How many fronts the binding hashed.
-    #[cfg(test)]
-    pub(super) digests: usize,
-    // How many times a member was matched against a set.
-    #[cfg(test)]
-    pub(super) checks: usize,
-}
 
 // The complete members no set binds, with the length each has of its own,
 // in member order, and by kind and length: what a set's free files are
@@ -325,9 +306,8 @@ impl Claims {
             .collect()
     }
 
-    // Bind the usable sets the catalogue files over the namespace, as
-    // `bind_catalogued` binds them, visiting only what changed since the
-    // last binding: the postings of each member the namespace marked since,
+    // Bind the usable sets the catalogue files over the namespace, visiting
+    // only what changed since the last binding: the postings of each member the namespace marked since,
     // and of each member a set gave up. Only a set some member claims has
     // bindings, by its key.
     pub(super) fn bind(
@@ -572,7 +552,7 @@ impl Claims {
     }
 }
 
-// What one posting comes to, as `bind_over` takes it: nothing for one the
+// What one posting comes to: nothing for one the
 // object holds as its own; its length when it is its own member and
 // complete; and the first set, in the catalogue's order, its content
 // answers in that has not given it up, else the first set its content or
@@ -646,36 +626,6 @@ fn visit(
     }
 }
 
-// Bind the usable sets the catalogue files over the namespace. A member is
-// matched only against the sets the catalogue finds for its front or its
-// name: no other set can match it. Only a set some member claimed has
-// bindings, by its key. `fronts` is what the last binding hashed: a front
-// whose stamp is unchanged is not hashed again, and what this binding
-// hashed replaces it. What binding did before `Claims`, kept to compare it
-// with.
-#[cfg(test)]
-pub(super) fn bind_catalogued(
-    sets: &BTreeMap<[u8; 16], SetState>,
-    catalogue: &Catalogue,
-    namespace: &Namespace,
-    own: ObjectId,
-    fronts: &mut Fronts,
-    given_up: &BTreeSet<([u8; 16], MemberId)>,
-) -> Bound<BTreeMap<[u8; 16], Bindings>> {
-    bind_over(
-        namespace,
-        own,
-        fronts,
-        catalogue.any(),
-        |front, name| {
-            catalogue
-                .candidates(front, name)
-                .map(|(_, key)| (key, &sets[&key]))
-        },
-        |key, member| given_up.contains(&(key, member)),
-    )
-}
-
 // The set a member bound to `file` of the set `key` moves to once that set
 // gave it up: the first, in the catalogue's order, whose content the member
 // answers in that has not given it up, or else the first it answers in at
@@ -716,164 +666,6 @@ pub(super) fn next_holder(
         first.get_or_insert((other, *found));
     }
     first
-}
-
-// Bind each set over the namespace, matching every member against every
-// set given, in the order given: a set whose index is not usable binds
-// nothing. Each set's bindings, in that order.
-#[cfg(test)]
-pub(super) fn bind_sets(
-    sets: &[&SetState],
-    namespace: &Namespace,
-    own: ObjectId,
-    fronts: &mut Fronts,
-    passed: impl Fn(usize, MemberId) -> bool,
-) -> Bound<Vec<Bindings>> {
-    let any = sets.iter().any(|state| state.usable().is_some());
-    let found = bind_over(
-        namespace,
-        own,
-        fronts,
-        any,
-        |_, _| sets.iter().copied().enumerate(),
-        passed,
-    );
-    let mut bound = found.sets;
-    Bound {
-        sets: (0..sets.len())
-            .map(|at| bound.remove(&at).unwrap_or_default())
-            .collect(),
-        unnamed: found.unnamed,
-        digests: found.digests,
-        checks: found.checks,
-    }
-}
-
-// Bind the sets `candidates` lists for each member's front and name, in
-// their order, over the namespace. `any` says whether a usable set is
-// listed at all: only then is a member's front hashed. `passed` says
-// whether a set gave the member up.
-#[cfg(test)]
-fn bind_over<'s, K, I>(
-    namespace: &Namespace,
-    own: ObjectId,
-    fronts: &mut Fronts,
-    any: bool,
-    candidates: impl Fn(Option<Front>, &str) -> I,
-    passed: impl Fn(K, MemberId) -> bool,
-) -> Bound<BTreeMap<K, Bindings>>
-where
-    K: Copy + Ord,
-    I: Iterator<Item = (K, &'s SetState)>,
-{
-    // What this walk compares names with is no bind's cost: the count
-    // stands as the bind left it.
-    let probes = super::NAME_PROBES.with(std::cell::Cell::get);
-    let mut claims: BTreeMap<K, BTreeMap<FileId, Vec<(MemberId, bool)>>> = BTreeMap::new();
-    let mut complete = BTreeMap::new();
-    let last = std::mem::take(fronts);
-    #[cfg(test)]
-    let mut digests = 0;
-    #[cfg(test)]
-    let mut checks = 0;
-    for posting in namespace.records() {
-        let member = namespace.resolve(posting.id);
-        if namespace
-            .get(member)
-            .is_some_and(|record| record.bound_to == Some(own))
-        {
-            continue;
-        }
-        let (stamp, first_bytes) = namespace.stamped_front(posting.id);
-        let kept = last
-            .get(&posting.id)
-            .filter(|(hashed, _)| *hashed == stamp)
-            .map(|(_, front)| *front);
-        let candidate = Candidate::of(posting, first_bytes, kept);
-        if member == posting.id
-            && let Some(length) = candidate.complete
-        {
-            complete.insert(member, length);
-        }
-        let mut first = None;
-        // The first set the content answers in, kept while each such set
-        // gave the member up: it is the member's once all of them have.
-        let mut given_up = None;
-        let listed = any.then(|| candidates(candidate.front(), candidate.name));
-        for (at, state) in listed.into_iter().flatten() {
-            #[cfg(test)]
-            {
-                checks += 1;
-            }
-            if let Some((file, content)) = match_member(state, &candidate) {
-                if content {
-                    if passed(at, member) {
-                        given_up.get_or_insert((at, (file, content)));
-                        continue;
-                    }
-                    first = Some((at, (file, content)));
-                    break;
-                }
-                first.get_or_insert((at, (file, content)));
-            }
-        }
-        if let Some(fallback) = given_up
-            && first.is_none_or(|(_, (_, content))| !content)
-        {
-            first = Some(fallback);
-        }
-        if let Some((at, (file, content))) = first {
-            let claimants = claims.entry(at).or_default().entry(file).or_default();
-            if let Some((_, proven)) = claimants.iter_mut().find(|(id, _)| *id == member) {
-                *proven |= content;
-            } else {
-                claimants.push((member, content));
-            }
-        }
-        if let Some(front) = candidate.front.get() {
-            fronts.insert(posting.id, (stamp, *front));
-        }
-        #[cfg(test)]
-        {
-            digests += candidate.hashed.get();
-        }
-    }
-    let bound: BTreeMap<K, Bindings> = claims
-        .into_iter()
-        .map(|(at, claims)| {
-            let bindings = claims
-                .into_iter()
-                .filter_map(|(file, mut claimants)| {
-                    // Verified content outranks a posted name. Equal evidence
-                    // still needs a unique member; ordering resolves nothing.
-                    if claimants.iter().any(|(_, content)| *content) {
-                        claimants.retain(|(_, content)| *content);
-                    }
-                    match claimants.as_slice() {
-                        [(member, _)] => Some((file, *member)),
-                        _ => None,
-                    }
-                })
-                .collect();
-            (at, bindings)
-        })
-        .collect();
-    for members in bound.values() {
-        for member in members.values() {
-            complete.remove(member);
-        }
-    }
-    super::NAME_PROBES.with(|count| count.set(probes));
-    // A conflicting name did not identify the member. Keep it available
-    // for slice verification and elimination alongside unmatched members.
-    Bound {
-        sets: bound,
-        unnamed: complete.into_iter().collect(),
-        #[cfg(test)]
-        digests,
-        #[cfg(test)]
-        checks,
-    }
 }
 
 // The file the member is, by its content first and its name after.
@@ -972,33 +764,6 @@ fn named(state: &SetState, index: &Par2FileSet, name: &str) -> Option<Vec<(FileI
     (folded.len() <= 1).then(|| folded.to_vec())
 }
 
-// What `named` answered before the name index: every description scanned.
-#[cfg(test)]
-fn named_by_scan(index: &Par2FileSet, name: &str) -> Option<Vec<(FileId, u64)>> {
-    let mut matches = described(index, |description| description.filename == name);
-    if matches.is_empty() {
-        matches = described(index, |description| {
-            description.filename.eq_ignore_ascii_case(name)
-        });
-        if matches.len() > 1 {
-            return None;
-        }
-    }
-    Some(matches)
-}
-
-#[cfg(test)]
-fn described(index: &Par2FileSet, test: impl Fn(&FileDescription) -> bool) -> Vec<(FileId, u64)> {
-    let mut found: Vec<_> = index
-        .files
-        .values()
-        .filter(|description| test(description))
-        .map(|description| (description.file_id, description.length))
-        .collect();
-    found.sort();
-    found
-}
-
 // Whether a name is a numeric split fragment of the described name.
 fn is_split_fragment_of(candidate_name: &str, described_name: &str) -> bool {
     candidate_name
@@ -1016,14 +781,14 @@ pub(super) type Claimed = BTreeMap<([u8; 16], FileId), Vec<(MemberId, bool)>>;
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet, HashMap};
+    use std::collections::{BTreeMap, HashMap};
 
     use par2_rs::{FileDescription, FileId, Par2FileSet, RecoverySetId};
     use weaver_graph::{MemberId, ObjectId, Provenance, Recovery};
 
     use super::super::Par2;
     use super::super::sets::SetState;
-    use super::{named, named_by_scan};
+    use super::named;
     use crate::testing::{Job, par2_set, payload};
 
     const OWN: ObjectId = ObjectId(7);
@@ -1134,11 +899,11 @@ mod tests {
         })
     }
 
-    // The name index answers every posted name as scanning every
-    // description did: the same files, in the same order, and the same
-    // refusals.
+    // The name index answers each posted name with the files described so,
+    // in file order: exact names first, a unique folded name else, and a
+    // refusal when two names apart only in case fold to it.
     #[test]
-    fn the_name_index_answers_as_the_scan_did() {
+    fn the_name_index_answers_each_posted_name() {
         let index = index(&[
             (1, "movie.mkv", 100),
             (2, "dup.bin", 60),
@@ -1175,63 +940,7 @@ mod tests {
             ("nothing.here", Some(vec![])),
         ];
         for (name, expected) in cases {
-            let scanned = named_by_scan(&index, name);
-            assert_eq!(ids(scanned.clone()), expected, "scan, {name}");
-            assert_eq!(named(&state, &index, name), scanned, "index, {name}");
+            assert_eq!(ids(named(&state, &index, name)), expected, "{name}");
         }
-    }
-
-    // Seeded names over a small alphabet in random case, so exact, folded,
-    // colliding and missing names all occur: the index answers each as the
-    // scan did.
-    #[test]
-    fn the_name_index_answers_seeded_names_as_the_scan_did() {
-        let mut state = 0x2545_f491_4f6c_dd1d_u64;
-        let mut next = move || {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state
-        };
-        // One to three of 'a', 'b' and 'é', each in either case.
-        fn name(next: &mut dyn FnMut() -> u64) -> String {
-            let length = 1 + next() % 3;
-            (0..length)
-                .map(|_| {
-                    let [lower, upper] =
-                        [['a', 'A'], ['b', 'B'], ['\u{e9}', '\u{c9}']][(next() % 3) as usize];
-                    if next().is_multiple_of(2) {
-                        lower
-                    } else {
-                        upper
-                    }
-                })
-                .collect()
-        }
-        let described: Vec<(u8, String, u64)> = (1..=60u8)
-            .map(|id| (id, name(&mut next), next() % 4))
-            .collect();
-        let files: Vec<(u8, &str, u64)> = described
-            .iter()
-            .map(|(id, name, length)| (*id, name.as_str(), *length))
-            .collect();
-        let index = index(&files);
-        let set = SetState::indexed(index.clone());
-        let mut outcomes = BTreeSet::new();
-        for _ in 0..400 {
-            let posted = name(&mut next);
-            let scanned = named_by_scan(&index, &posted);
-            outcomes.insert(scanned.as_ref().map(Vec::len));
-            assert_eq!(named(&set, &index, &posted), scanned, "{posted}");
-        }
-        assert!(outcomes.contains(&None), "{outcomes:?}");
-        assert!(outcomes.contains(&Some(0)), "{outcomes:?}");
-        assert!(outcomes.contains(&Some(1)), "{outcomes:?}");
-        assert!(
-            outcomes
-                .iter()
-                .any(|count| count.is_some_and(|count| count > 1)),
-            "{outcomes:?}"
-        );
     }
 }

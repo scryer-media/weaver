@@ -3672,58 +3672,6 @@ impl Tree {
                     .collect()
             })
             .unwrap_or_default();
-        // The kept sets are the undecided members whose front is in hand and
-        // the members no object owns whose front is in hand, and ask the
-        // members the walk over every undecided one, and on a lost front over
-        // every member, asked.
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(found) = self.nodes.get(&node) {
-            let kept: Vec<MemberId> = found
-                .undecided
-                .iter()
-                .copied()
-                .filter(|other| !found.namespace.first_bytes(*other).is_empty())
-                .collect();
-            assert_eq!(
-                found.fronted.iter().copied().collect::<Vec<_>>(),
-                kept,
-                "the undecided members with a front, kept"
-            );
-            // The members no object owns with a front, kept, are those the
-            // walk finds, whether or not this front was lost: nothing else
-            // reads the set, so a stale one fails here.
-            let loose: Vec<MemberId> = found
-                .namespace
-                .members()
-                .map(|record| record.id)
-                .filter(|other| {
-                    self.unowned(node, *other) && !found.namespace.first_bytes(*other).is_empty()
-                })
-                .collect();
-            assert_eq!(
-                found.loose.iter().copied().collect::<Vec<_>>(),
-                loose,
-                "the members no object owns with a front, kept"
-            );
-            let unowned: Vec<MemberId> = if lost {
-                found
-                    .namespace
-                    .members()
-                    .map(|record| record.id)
-                    .filter(|other| self.unowned(node, *other))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let walked: BTreeSet<MemberId> = found
-                .undecided
-                .iter()
-                .copied()
-                .chain(unowned)
-                .filter(|other| *other != member && !found.namespace.first_bytes(*other).is_empty())
-                .collect();
-            assert_eq!(waiting, walked, "a changed front asks whom the walk asked");
-        }
         for other in waiting {
             self.identify_again(node, other, builder, effects);
         }

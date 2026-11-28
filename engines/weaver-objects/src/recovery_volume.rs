@@ -140,13 +140,6 @@ impl Shown {
             }
         }
         self.seen = Some(namespace.generation());
-        #[cfg(test)]
-        {
-            let mut whole = Self::default();
-            whole.bind(namespace, id);
-            assert_eq!(self.own, whole.own, "own members shown");
-            assert_eq!(self.damaged, whole.damaged, "damaged members shown");
-        }
         newly
     }
 

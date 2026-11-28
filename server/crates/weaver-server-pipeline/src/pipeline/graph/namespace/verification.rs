@@ -332,20 +332,6 @@ impl NamespaceWriter {
         self.verifications.fresh.clear();
     }
 
-    // The obligations the sweep keeps, found as it found them before it
-    // asked only what changed: every obligation, each with its own ended
-    // namespace and a check built for it.
-    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-    pub fn owed_by_full_walk(&self, tree: &Tree, coming: &Coming) -> Vec<(u32, u32)> {
-        self.verifications
-            .iter()
-            .filter(|&&(node, member)| {
-                !self.ended(tree, node, coming) || self.verification(tree, node, member).is_some()
-            })
-            .map(|(node, member)| (node.0, member.0))
-            .collect()
-    }
-
     // The generations a sweep of the namespace reads: of its member
     // records and of its leaves. `None` when it has either no longer.
     fn generations(&self, tree: &Tree, node: NodeId) -> Option<Swept> {

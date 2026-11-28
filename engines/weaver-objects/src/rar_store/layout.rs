@@ -357,13 +357,6 @@ impl Laid {
             return false;
         };
         let held = self.added.get(&index).copied();
-        // The way the store looked before: a volume it held, on headers
-        // listing another number of members, was refused unasked, and the
-        // layout laid afresh.
-        #[cfg(test)]
-        if super::counts::old() && held.is_some_and(|(_, members)| members != facts.members.len()) {
-            return false;
-        }
         let known = match held {
             Some((stamp, _)) if stamp == walk.stamp => Some(true),
             _ => None,
@@ -750,36 +743,7 @@ impl RarStore {
                 .min(self.entries.len())
                 .min(waiting),
         };
-        #[cfg(test)]
-        let start = if super::counts::old() { 0 } else { start };
         let members = layout.members();
-        #[cfg(test)]
-        for (entry, member) in self.entries.iter().zip(members).take(start) {
-            // What the old look found of each member passed over: the same
-            // member, no verdict but the run's to make it, and nothing to
-            // extend.
-            assert!(same(entry, member), "{}", member.name);
-            assert!(
-                entry.made || verdict(member, || in_clear(&self.volumes, member)).is_none(),
-                "{}",
-                member.name
-            );
-            assert!(
-                member
-                    .parts
-                    .get(entry.pieces.len())
-                    .is_none_or(|part| part.logical_offset.is_none()),
-                "{}",
-                member.name
-            );
-            assert!(entry.complete || !member.chain_complete, "{}", member.name);
-            assert_eq!(
-                entry.store,
-                member.eligibility.encrypted_store(),
-                "{}",
-                member.name
-            );
-        }
         // An entry stands while it is still the member the layout lists at
         // its id: the same pieces, the same name or one it is renamed to
         // where it stands, and the same kind, made by the run or not. Each

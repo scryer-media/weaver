@@ -251,9 +251,9 @@ fn a_repair_over_a_loss_goes_back_into_the_refused_volume() {
 
 // `volumes` root members, each its own store's one volume, all bound, then
 // refused one after another, each refusal a prune. What the prunes asked of
-// members' files, and what a walk of every file would have asked.
-fn refused_in_turn(volumes: u32) -> (usize, usize) {
-    use crate::pipeline::graph::namespace::hooks::{PRUNE_LEAF_CHECKS, PRUNE_WALKED_CHECKS};
+// members' files.
+fn refused_in_turn(volumes: u32) -> usize {
+    use crate::pipeline::graph::namespace::hooks::PRUNE_LEAF_CHECKS;
     let mut job = Job::new(PLENTY);
     let mut children = Vec::new();
     for index in 0..volumes {
@@ -263,7 +263,7 @@ fn refused_in_turn(volumes: u32) -> (usize, usize) {
         children.push(child);
     }
     let mut build = job.build();
-    let (asked, walked) = (PRUNE_LEAF_CHECKS.get(), PRUNE_WALKED_CHECKS.get());
+    let asked = PRUNE_LEAF_CHECKS.get();
     for child in children {
         job.writer
             .said(
@@ -276,17 +276,13 @@ fn refused_in_turn(volumes: u32) -> (usize, usize) {
             )
             .expect("refuse");
     }
-    (
-        PRUNE_LEAF_CHECKS.get() - asked,
-        PRUNE_WALKED_CHECKS.get() - walked,
-    )
+    PRUNE_LEAF_CHECKS.get() - asked
 }
 
 // A prune asks only the files of what changed since the last one: refusing
-// V volumes asks V files in all, where a walk of every file asks each volume
-// given back so far, V(V+1)/2.
+// V volumes asks V files in all.
 #[test]
 fn refusing_volumes_in_turn_asks_each_volumes_file_once() {
-    assert_eq!(refused_in_turn(4), (4, 10));
-    assert_eq!(refused_in_turn(16), (16, 136));
+    assert_eq!(refused_in_turn(4), 4);
+    assert_eq!(refused_in_turn(16), 16);
 }

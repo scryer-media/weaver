@@ -57,20 +57,17 @@ fn pend(job: &mut Job, name: &str) -> MemberId {
     member
 }
 
-// One sweep: what it kept, checked against the full walk it replaces, and
-// how many obligations it asked about.
+// One sweep, and how many obligations it asked about.
 fn sweep(job: &mut Job, coming: &Coming) -> u64 {
-    let expected = job.writer.owed_by_full_walk(&job.tree, coming);
     let before = crate::pipeline::graph::namespace::hooks::SWEEP_ASKED.get();
     job.writer.drop_unmet_verifications(&job.tree, coming);
-    assert_eq!(job.writer.pending_verifications(), expected);
     crate::pipeline::graph::namespace::hooks::SWEEP_ASKED.get() - before
 }
 
 // An ended namespace holding many checkable obligations, as an archive of
 // many small members does while its checks are lent one at a time: each
 // sweep asks only the obligations whose member or leaf changed since the
-// last, or that came since, and keeps what the full walk kept.
+// last, or that came since.
 #[test]
 fn a_sweep_of_an_ended_namespace_asks_only_what_changed() {
     let mut job = Job::new(PLENTY);

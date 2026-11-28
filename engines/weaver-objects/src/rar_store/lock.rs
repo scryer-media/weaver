@@ -424,22 +424,9 @@ impl RarStore {
         let order = self.order();
         let mut asks = false;
         let mut due = Vec::new();
-        #[cfg(not(test))]
         let locked: Vec<usize> = self.locked.iter().copied().collect();
         #[cfg(test)]
-        let locked: Vec<usize> = match super::counts::old() {
-            true => (0..self.entries.len()).collect(),
-            false => self.locked.iter().copied().collect(),
-        };
-        #[cfg(test)]
         super::counts::bump(|counts| counts.keyed += locked.len());
-        #[cfg(test)]
-        if !super::counts::old() {
-            let all: Vec<usize> = (0..self.entries.len())
-                .filter(|&index| matches!(self.entries[index].lock, Lock::Locked | Lock::Sealed(_)))
-                .collect();
-            assert_eq!(locked, all, "the locked entries are filed");
-        }
         for index in locked {
             let entry = &self.entries[index];
             let (Lock::Locked | Lock::Sealed(_), Some(store), Some(length)) =

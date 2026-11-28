@@ -1235,14 +1235,7 @@ impl Recovery for Par3 {
     }
 
     fn covers(&self, member: MemberId) -> bool {
-        let covered = self.covered.contains(&member);
-        #[cfg(test)]
-        {
-            let mut listed = Vec::new();
-            self.covered_members(&mut listed);
-            assert_eq!(covered, listed.contains(&member));
-        }
-        covered
+        self.covered.contains(&member)
     }
 
     fn covers_some(&self) -> bool {

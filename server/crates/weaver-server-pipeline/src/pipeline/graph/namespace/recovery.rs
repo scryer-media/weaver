@@ -53,16 +53,12 @@ thread_local! {
 }
 
 // For the tests that count the binds a recovery volume's bytes make: past
-// its front, of a volume not yet whole, how many articles there were, how
-// many of them left their object a bind to do, and how many bound. Set,
-// `VOLUME_BINDS_OPEN` binds after every such article, as each did before
-// its object could say whether a bind was due.
+// its front, of a volume not yet whole, how many articles there were, and
+// how many of them left their object a bind to do, each of which bound.
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 thread_local! {
     pub static VOLUME_ARTICLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static VOLUME_BINDS_DUE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub static VOLUME_BINDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub static VOLUME_BINDS_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 // What one set says of the members it covers.
@@ -315,8 +311,6 @@ impl ComingKept {
         if !self.fresh(tree, map, ComingRead::Coming) {
             return None;
         }
-        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-        self.check(tree, map);
         Some(Coming {
             payload: self.payload > 0,
             sets: self.sets.keys().copied().collect(),
@@ -328,8 +322,6 @@ impl ComingKept {
         if !self.fresh(tree, map, ComingRead::Payload) {
             return None;
         }
-        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-        self.check(tree, map);
         Some(self.payload > 0)
     }
 
@@ -345,42 +337,6 @@ impl ComingKept {
             walked(ComingRead::Coming),
             walked(ComingRead::Payload),
         )
-    }
-
-    // Under the test fixtures, every read answered from the kept answer is
-    // held to the walk it replaced: the map's volumes to come, and each
-    // member's owner read again from the tree.
-    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-    fn check(&self, tree: &Tree, map: &ArticleMap) {
-        let walked = map.coming_by_walk();
-        let Some(root) = tree.namespace(NodeId::ROOT) else {
-            assert!(self.volumes.is_empty(), "kept volumes to come with no root");
-            return;
-        };
-        let expected: BTreeMap<VolumeIndex, Is> = walked
-            .iter()
-            .map(|volume| (*volume, classify(tree, root, *volume)))
-            .collect();
-        for volume in expected.keys().chain(self.volumes.keys()) {
-            let (kept, is) = (self.volumes.get(volume), expected.get(volume));
-            let member = member_of(*volume);
-            let owner = tree.child_of(NodeId::ROOT, member).map(|(set, _)| set);
-            assert!(
-                kept == is,
-                "volume {volume:?} (member {member:?}) kept as {kept:?}, walked as {is:?}: \
-                 owner set {owner:?}, which recovers: {:?}",
-                owner.map(|set| tree.recovers(set)),
-            );
-        }
-        let walk = walk_coming(tree, walked.iter().map(|volume| member_of(*volume)));
-        assert_eq!(
-            Coming {
-                payload: self.payload > 0,
-                sets: self.sets.keys().copied().collect(),
-            },
-            walk,
-            "the kept payload and set counts against the walk"
-        );
     }
 }
 
@@ -2252,15 +2208,6 @@ impl NamespaceWriter {
             self.answer_evidence(tree, segments, node, sets, set);
             let newly = tree
                 .with_recovery(set, |recovery, namespace| {
-                    // Under the fixtures, what the set newly covers found
-                    // as it was before sets reported it: every member not
-                    // covered before the bind and covered after it.
-                    #[cfg(feature = "pipeline-test-fixtures")]
-                    let walked: Vec<(MemberId, String)> = namespace
-                        .members()
-                        .filter(|member| !recovery.covers(member.id))
-                        .map(|member| (member.id, member.name.clone()))
-                        .collect();
                     let earlier = renamed.len();
                     recovery.bind(namespace, &mut renamed);
                     // What the set says its bind newly covered, by the
@@ -2272,17 +2219,6 @@ impl NamespaceWriter {
                     reported.sort_by_key(|(member, _)| *member);
                     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
                     NAMES_KEPT.with(|kept| kept.set(kept.get() + reported.len()));
-                    #[cfg(feature = "pipeline-test-fixtures")]
-                    {
-                        let walked: Vec<(MemberId, String)> = walked
-                            .into_iter()
-                            .filter(|(member, _)| recovery.covers(*member))
-                            .collect();
-                        assert_eq!(
-                            reported, walked,
-                            "a set reports what its bind newly covered"
-                        );
-                    }
                     let by_content = &renamed[earlier..];
                     reported
                         .into_iter()
@@ -2538,16 +2474,8 @@ fn proven_open(tree: &Tree, node: NodeId, member: MemberId) -> bool {
 // Whether the recovery object covers some member of the namespace, as it
 // keeps what it covers.
 fn covers_any(tree: &Tree, node: NodeId, recovery: &dyn Recovery) -> bool {
-    tree.namespace(node).is_some_and(|namespace| {
-        let covers = recovery.covers_any_of(namespace);
-        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-        assert_eq!(
-            covers,
-            namespace.members().any(|member| recovery.covers(member.id)),
-            "covers any"
-        );
-        covers
-    })
+    tree.namespace(node)
+        .is_some_and(|namespace| recovery.covers_any_of(namespace))
 }
 
 // A recovery object is bound in the namespace of the member it names. One

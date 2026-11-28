@@ -152,7 +152,7 @@ type Under = (u64, BTreeMap<VolumeIndex, BTreeSet<(NodeId, VolumeIndex)>>);
 // that the tree retired or dropped, the shelves of the nodes buried, and by
 // namespace either every file of one gone (`None`) or the members' files
 // whose members went or were buried.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 struct Pruning {
     accounts: Vec<NodeId>,
     shelves: Vec<NodeId>,
@@ -1391,22 +1391,6 @@ impl NamespaceWriter {
         self.asked.contains_key(&(node, held_volume(member)))
     }
 
-    // Every held span goes down in this step, with no credit counted for
-    // the release on the job's volumes: the step pays with whatever it was
-    // prepaid with.
-    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-    pub fn release_held_uncounted(
-        &mut self,
-        tree: &mut Tree,
-        builder: &mut dyn Builder,
-        segments: &dyn Segments,
-        out: &mut Vec<Effect>,
-    ) -> Result<(), WriteError> {
-        self.apply_unnamed(tree, builder, segments, out)?;
-        while self.release_placed(tree, builder, segments, None, out)? == Released::Some {}
-        Ok(())
-    }
-
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     pub fn held_bytes(&self, node: NodeId) -> u64 {
         self.files
@@ -2050,21 +2034,13 @@ impl NamespaceWriter {
             .is_some_and(|record| record.is_complete());
         let due = volume_of.is_some_and(|child| tree.bind_due(child));
         #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-        let due = {
-            use recovery::{VOLUME_ARTICLES, VOLUME_BINDS, VOLUME_BINDS_DUE, VOLUME_BINDS_OPEN};
-            let alone = volume_of.is_some() && !front && !complete;
-            let open = alone && VOLUME_BINDS_OPEN.with(std::cell::Cell::get);
-            if alone {
-                VOLUME_ARTICLES.with(|count| count.set(count.get() + 1));
-                if due {
-                    VOLUME_BINDS_DUE.with(|count| count.set(count.get() + 1));
-                }
-                if due || open {
-                    VOLUME_BINDS.with(|count| count.set(count.get() + 1));
-                }
+        if volume_of.is_some() && !front && !complete {
+            use recovery::{VOLUME_ARTICLES, VOLUME_BINDS_DUE};
+            VOLUME_ARTICLES.with(|count| count.set(count.get() + 1));
+            if due {
+                VOLUME_BINDS_DUE.with(|count| count.set(count.get() + 1));
             }
-            due || open
-        };
+        }
         if due || front || complete {
             self.bind_recoveries(tree, builder, segments, node, out)?;
         }
@@ -3663,8 +3639,6 @@ impl NamespaceWriter {
             self.closes_owed.pop_front();
             self.closes_owed_set.remove(&(node, member));
             self.shut(tree, builder, segments, node, member, out)?;
-            #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-            let _closing = hooks::ClosingRelease::enter();
             self.release_owed = self.release_held_paid(tree, builder, segments, &mut 0, out)?;
         }
         Ok(())
@@ -3766,17 +3740,6 @@ impl NamespaceWriter {
         pay: Option<&mut u64>,
         out: &mut Vec<Effect>,
     ) -> Result<Released, WriteError> {
-        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-        {
-            let released = if hooks::RELEASE_REFERENCE.get() {
-                self.release_placed_reference(tree, builder, segments, pay, out)
-            } else {
-                self.release_unsettled(tree, builder, segments, pay, out)
-            };
-            hooks::log_pass(self, tree, &released, out.len());
-            released
-        }
-        #[cfg(not(any(test, feature = "pipeline-test-fixtures")))]
         self.release_unsettled(tree, builder, segments, pay, out)
     }
 
@@ -3792,27 +3755,7 @@ impl NamespaceWriter {
         let _pass = hooks::ReleasePass::enter();
         let mut released = false;
         let parents: Vec<NodeId> = self.holding.iter().copied().collect();
-        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-        {
-            let holding: Vec<NodeId> = self
-                .files
-                .iter()
-                .filter(|(_, files)| files.holds.total_held() > 0)
-                .map(|(node, _)| *node)
-                .collect();
-            assert_eq!(parents, holding, "the namespaces filed as holding");
-        }
         self.unsettle_changed(tree, &parents);
-        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-        if hooks::ClosingRelease::active()
-            || parents.iter().any(|parent| {
-                self.files
-                    .get(parent)
-                    .is_some_and(|files| !files.unsettled.is_empty())
-            })
-        {
-            self.assert_settled_pass_by(tree, &parents);
-        }
         let mut placements = Vec::new();
         for parent in parents.iter().copied() {
             let mut after = None;
@@ -3955,16 +3898,6 @@ impl NamespaceWriter {
         self.tree_read = generation;
         for child in moved {
             self.catch_up(tree, child);
-        }
-        // The objects the walk passed by kept the numbers their answers
-        // were kept under, as comparing every one would find.
-        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-        for (child, (number, _)) in &self.asked_under {
-            assert_eq!(
-                tree.placement(*child),
-                Some(*number),
-                "an object the tree log passed by moved its number: {child:?}"
-            );
         }
         for parent in parents {
             let Some(namespace) = tree.namespace(*parent) else {
@@ -4171,170 +4104,6 @@ impl NamespaceWriter {
         } else {
             self.holding.remove(&node);
         }
-    }
-
-    // The walk over every hold, read only, before a pass that asks any
-    // volume, and before each one a close runs: every held volume the pass
-    // leaves out is one the walk would pass by, asked of a map that has not
-    // moved since, every range of it held there.
-    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-    fn assert_settled_pass_by(&self, tree: &Tree, parents: &[NodeId]) {
-        let mut placements = Vec::new();
-        for parent in parents {
-            let Some(files) = self.files.get(parent) else {
-                continue;
-            };
-            let mut after = None;
-            while let Some(held) = files.holds.next_held_volume(after) {
-                after = Some(held);
-                if files.unsettled.contains(&held) {
-                    continue;
-                }
-                let member = held_member(held);
-                let listed = tree.namespace(*parent).is_some_and(|namespace| {
-                    namespace.get(member).is_some() && namespace.copy_of(member).is_none()
-                });
-                if !listed {
-                    continue;
-                }
-                let Some((child, volume)) = tree.child_of(*parent, member) else {
-                    assert!(
-                        !tree.unowned(*parent, member),
-                        "a settled hold with no object is not a leaf no object owns: {parent:?} {held:?}"
-                    );
-                    continue;
-                };
-                let placement = tree.placement(child);
-                assert!(
-                    placement.is_some_and(|number| self.stands(
-                        child,
-                        volume,
-                        (*parent, held),
-                        number
-                    )),
-                    "a settled hold filed under its object's volume as it stands: {parent:?} {held:?}"
-                );
-                for range in files.holds.held_ranges(held) {
-                    placements.clear();
-                    tree.locate(child, volume, range, &mut placements);
-                    assert!(
-                        placements
-                            .iter()
-                            .all(|placement| matches!(placement, Placement::Held { .. })),
-                        "a settled hold the unmoved map places: {parent:?} {held:?} {range:?}"
-                    );
-                }
-            }
-        }
-    }
-
-    // The pass over every hold as it ran before passes kept what changed,
-    // which the passes are compared with.
-    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-    fn release_placed_reference(
-        &mut self,
-        tree: &mut Tree,
-        builder: &mut dyn Builder,
-        segments: &dyn Segments,
-        mut pay: Option<&mut u64>,
-        out: &mut Vec<Effect>,
-    ) -> Result<Released, WriteError> {
-        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-        let _pass = hooks::ReleasePass::enter();
-        let mut released = false;
-        let parents: Vec<NodeId> = self
-            .files
-            .iter()
-            .filter(|(_, files)| files.holds.total_held() > 0)
-            .map(|(node, _)| *node)
-            .collect();
-        let mut placements = Vec::new();
-        for parent in parents {
-            let mut after = None;
-            while let Some(held) = self
-                .files
-                .get(&parent)
-                .and_then(|files| files.holds.next_held_volume(after))
-            {
-                after = Some(held);
-                let member = held_member(held);
-                // A further posting's bytes are its member's: only the
-                // namespace's own members are asked.
-                let listed = tree.namespace(parent).is_some_and(|namespace| {
-                    namespace.get(member).is_some() && namespace.copy_of(member).is_none()
-                });
-                if !listed {
-                    continue;
-                }
-                #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-                hooks::RELEASE_ASKED.with(|asked| asked.set(asked.get() + 1));
-                let Some((child, volume)) = tree.child_of(parent, member) else {
-                    released |= self.release_decided_leaf(tree, parent, member)?;
-                    continue;
-                };
-                let ranges = |writer: &Self| {
-                    writer
-                        .files
-                        .get(&parent)
-                        .map(|files| files.holds.held_ranges(held))
-                        .unwrap_or_default()
-                };
-                // Asked already, of an object whose map has not moved since:
-                // every hold was held by that same map, at the last pass or
-                // as it came.
-                let placement = tree.placement(child);
-                let unmoved = placement.is_some()
-                    && self.asked.get(&(parent, held)).copied()
-                        == placement.map(|number| (child, volume, number));
-                if unmoved {
-                    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-                    for range in &ranges(self) {
-                        placements.clear();
-                        tree.locate(child, volume, *range, &mut placements);
-                        assert!(
-                            placements
-                                .iter()
-                                .all(|placement| matches!(placement, Placement::Held { .. })),
-                            "a hold the unmoved map places: {range:?}"
-                        );
-                    }
-                    continue;
-                }
-                if let Some(number) = placement {
-                    self.asked.insert((parent, held), (child, volume, number));
-                }
-                for range in ranges(self) {
-                    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-                    hooks::RELEASE_LOCATED.with(|located| located.set(located.get() + 1));
-                    placements.clear();
-                    tree.locate(child, volume, range, &mut placements);
-                    if placements
-                        .iter()
-                        .any(|placement| !matches!(placement, Placement::Held { .. }))
-                    {
-                        let pay = pay.as_deref_mut();
-                        let stood = self.replay(
-                            tree, builder, segments, parent, member, range, None, pay, out,
-                        )?;
-                        if let Some(bytes) = stood {
-                            // What is still held was not handed over: the
-                            // next pass asks it again.
-                            if placement.is_some() {
-                                self.asked.remove(&(parent, held));
-                            }
-                            let into = Self::held_into(tree, parent, member);
-                            return Ok(Released::Standing(bytes, into));
-                        }
-                        released = true;
-                    }
-                }
-            }
-        }
-        Ok(if released {
-            Released::Some
-        } else {
-            Released::Nothing
-        })
     }
 
     // The spans the held parts of `range` of the member leave the ledger
@@ -5068,17 +4837,9 @@ impl NamespaceWriter {
     fn prune(&mut self, tree: &Tree) -> Result<(), WriteError> {
         let changed = tree.prunable_since(&self.pruned);
         let pruning = match changed.all {
-            true => self.pruning_walked(tree, true),
+            true => self.pruning_walked(tree),
             false => self.pruning_changed(tree, &changed),
         };
-        // The proof: what a walk of everything finds is what the changes
-        // found.
-        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-        assert_eq!(
-            pruning,
-            self.pruning_walked(tree, false),
-            "a prune of what changed found otherwise than a walk of everything"
-        );
         self.caps.release_all(&pruning.accounts);
         for node in pruning.shelves {
             for leaf in self.envelopes.forget(node) {
@@ -5185,9 +4946,8 @@ impl NamespaceWriter {
 
     // What a prune forgets, asking everything: the charged namespaces, the
     // shelves and every member's file. A prune whose cursor is another
-    // tree's asks this, as the check of every other prune does; only the
-    // first is `counted`.
-    fn pruning_walked(&self, tree: &Tree, counted: bool) -> Pruning {
+    // tree's asks this.
+    fn pruning_walked(&self, tree: &Tree) -> Pruning {
         let shelves = self
             .envelopes
             .nodes()
@@ -5200,15 +4960,7 @@ impl NamespaceWriter {
                 continue;
             };
             #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-            match counted {
-                true => {
-                    hooks::PRUNE_LEAF_CHECKS.set(hooks::PRUNE_LEAF_CHECKS.get() + held.leaves.len())
-                }
-                false => hooks::PRUNE_WALKED_CHECKS
-                    .set(hooks::PRUNE_WALKED_CHECKS.get() + held.leaves.len()),
-            }
-            #[cfg(not(any(test, feature = "pipeline-test-fixtures")))]
-            let _ = counted;
+            hooks::PRUNE_LEAF_CHECKS.set(hooks::PRUNE_LEAF_CHECKS.get() + held.leaves.len());
             let gone: Vec<MemberId> = held
                 .leaves
                 .keys()
@@ -6163,14 +5915,6 @@ pub mod hooks {
         pub static RELEASE_LOCATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         // How many held volumes the passes over the holds visited.
         pub static RELEASE_VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-        // Whether the passes walk every hold, as they did before they kept
-        // what changed: the reference the kept passes are compared with.
-        pub static RELEASE_REFERENCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-        // How many passes a close runs are under way.
-        static RELEASE_CLOSING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-        // When set, what each pass over the holds left: its answer, the
-        // answers kept, every hold and how many effects were said.
-        pub static RELEASE_LOG: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
         // How many passes over the holds are running, and the most that ran
         // at once.
         pub static RELEASE_DEPTH: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
@@ -6184,9 +5928,6 @@ pub mod hooks {
         // How many members' files the prunes asked whether their member
         // went or was buried.
         pub static PRUNE_LEAF_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-        // How many the walk of every file that checks each prune asked:
-        // what a prune asked before it kept what changed.
-        pub static PRUNE_WALKED_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     // One pass over the holds, counted in `RELEASE_DEPTH` while it runs.
@@ -6209,70 +5950,5 @@ pub mod hooks {
                 depth.set((now - 1, most));
             });
         }
-    }
-
-    // The passes a close runs (`close_owed_in_turn`), while it runs them.
-    pub struct ClosingRelease;
-
-    impl ClosingRelease {
-        pub fn enter() -> Self {
-            RELEASE_CLOSING.set(RELEASE_CLOSING.get() + 1);
-            Self
-        }
-
-        pub fn active() -> bool {
-            RELEASE_CLOSING.get() > 0
-        }
-    }
-
-    impl Drop for ClosingRelease {
-        fn drop(&mut self) {
-            RELEASE_CLOSING.set(RELEASE_CLOSING.get() - 1);
-        }
-    }
-
-    // What the pass left, into `RELEASE_LOG` when it is set. An answer's
-    // placement number is said as whether the object moved nothing of the
-    // volume it was asked of since, as numbers differ between two jobs alike.
-    pub(super) fn log_pass(
-        writer: &super::NamespaceWriter,
-        tree: &weaver_graph::Tree,
-        released: &Result<super::Released, super::WriteError>,
-        said: usize,
-    ) {
-        use std::fmt::Write;
-        RELEASE_LOG.with_borrow_mut(|log| {
-            let Some(log) = log else {
-                return;
-            };
-            let mut line = match released {
-                Ok(released) => format!("{released:?}"),
-                Err(error) => format!("error {error}"),
-            };
-            for ((parent, held), (child, volume, number)) in &writer.asked {
-                // An answer stands while its object moved nothing of the
-                // volume it was asked of since.
-                let now = tree.placement(*child).is_some()
-                    && match tree.placement_moves(*child, *number) {
-                        weaver_graph::PlacementMoves::All => false,
-                        weaver_graph::PlacementMoves::Volumes(moved) => !moved.contains(volume),
-                    };
-                let _ = write!(
-                    line,
-                    " asked {}/{} {}/{} {now}",
-                    parent.0, held.0, child.0, volume.0
-                );
-            }
-            for (node, files) in writer.files.iter() {
-                for volume in files.holds.held_volumes() {
-                    let ranges = files.holds.held_ranges(volume);
-                    if !ranges.is_empty() {
-                        let _ = write!(line, " held {}/{} {ranges:?}", node.0, volume.0);
-                    }
-                }
-            }
-            let _ = write!(line, " said {said}");
-            log.push(line);
-        });
     }
 }

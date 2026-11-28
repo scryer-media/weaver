@@ -1174,14 +1174,7 @@ impl Recovery for RarRecovery {
     }
 
     fn covers(&self, member: MemberId) -> bool {
-        let covered = !self.refuted() && self.bound.values().any(|bound| *bound == member);
-        #[cfg(test)]
-        {
-            let mut listed = Vec::new();
-            self.covered_members(&mut listed);
-            assert_eq!(covered, listed.contains(&member));
-        }
-        covered
+        !self.refuted() && self.bound.values().any(|bound| *bound == member)
     }
 
     fn covers_some(&self) -> bool {

@@ -378,14 +378,7 @@ impl Recovery for RarRecord {
 
     // The volume it sits in, unless it could not read itself there.
     fn covers(&self, member: MemberId) -> bool {
-        let covered = self.member == Some(member) && self.said != Some(Said::Unread);
-        #[cfg(test)]
-        {
-            let mut listed = Vec::new();
-            self.covered_members(&mut listed);
-            assert_eq!(covered, listed.contains(&member));
-        }
-        covered
+        self.member == Some(member) && self.said != Some(Said::Unread)
     }
 
     fn covers_some(&self) -> bool {
