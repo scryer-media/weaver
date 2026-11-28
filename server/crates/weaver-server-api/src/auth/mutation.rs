@@ -193,14 +193,19 @@ impl AuthMutation {
             ));
         }
         let db = ctx.data::<Database>()?.clone();
+        // Written and published as one step inside the blocking task: two
+        // changes never interleave, a failed write leaves the endpoint as it
+        // was, and a dropped request cannot leave a saved change unpublished.
+        let saving = security.clone();
         spawn_blocking_with(
-            move || db.set_setting(SETTING_MCP_ENABLED, if enabled { "true" } else { "false" }),
+            move || {
+                saving.save_stored_mcp_enabled(enabled, || {
+                    db.set_setting(SETTING_MCP_ENABLED, if enabled { "true" } else { "false" })
+                })
+            },
             state_error,
         )
         .await?;
-        // Published after the write commits, so a failed write leaves the
-        // endpoint as it was.
-        security.set_stored_mcp_enabled(enabled);
         info!(enabled, "MCP endpoint switch changed");
         Ok(crate::auth::types::McpServerStatus::of(security))
     }

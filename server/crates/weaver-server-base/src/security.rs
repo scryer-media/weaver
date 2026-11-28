@@ -5,7 +5,7 @@ use std::env;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use http::HeaderMap;
 use http::uri::Authority;
@@ -455,6 +455,9 @@ pub struct RuntimeSecurityConfig {
     // The stored MCP switch, shared across clones so a change applies to the
     // next request.
     mcp_enabled_stored: Arc<AtomicBool>,
+    // Held across a save of the switch and its publication, so the value in
+    // memory is always the one saved last.
+    mcp_enabled_save: Arc<Mutex<()>>,
 }
 
 impl RuntimeSecurityConfig {
@@ -513,6 +516,7 @@ impl RuntimeSecurityConfig {
                 env::var(ENV_MCP_ENABLED).ok().as_deref(),
             )?,
             mcp_enabled_stored: Arc::new(AtomicBool::new(true)),
+            mcp_enabled_save: Arc::new(Mutex::new(())),
         })
     }
 
@@ -744,6 +748,24 @@ impl RuntimeSecurityConfig {
     // Record a stored switch the operator just saved, visible to every clone.
     pub fn set_stored_mcp_enabled(&self, enabled: bool) {
         self.mcp_enabled_stored.store(enabled, Ordering::Relaxed);
+    }
+
+    // Save the switch with `write` and publish it, as one step: two saves
+    // never interleave, so the value in memory is the one written last, and
+    // a failed write leaves the endpoint as it was. `write` blocks; call
+    // this off the async runtime.
+    pub fn save_stored_mcp_enabled<E>(
+        &self,
+        enabled: bool,
+        write: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), E> {
+        let _saving = self
+            .mcp_enabled_save
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        write()?;
+        self.set_stored_mcp_enabled(enabled);
+        Ok(())
     }
 
     // Settle the stored switch once the database is readable. Absent is on.
@@ -1190,6 +1212,7 @@ impl Default for RuntimeSecurityConfig {
             bind_fallback: None,
             mcp_enabled_env: None,
             mcp_enabled_stored: Arc::new(AtomicBool::new(true)),
+            mcp_enabled_save: Arc::new(Mutex::new(())),
         }
     }
 }
@@ -1468,6 +1491,58 @@ mod tests {
         assert!(clone.mcp_enabled(), "absent is on");
         security.apply_stored_mcp_enabled(Some("maybe"));
         assert!(!clone.mcp_enabled(), "damage turns it off");
+    }
+
+    #[test]
+    fn a_failed_save_of_the_mcp_switch_leaves_it_as_it_was() {
+        let security = RuntimeSecurityConfig::default();
+        assert_eq!(
+            security.save_stored_mcp_enabled(false, || Err("no disk")),
+            Err("no disk")
+        );
+        assert!(security.stored_mcp_enabled());
+        assert_eq!(
+            security.save_stored_mcp_enabled(false, || Ok::<(), ()>(())),
+            Ok(())
+        );
+        assert!(!security.stored_mcp_enabled());
+    }
+
+    #[test]
+    fn the_mcp_switch_in_memory_is_the_one_saved_last() {
+        // A second save begun while the first is between its write and its
+        // publication writes, and publishes, only after the first has
+        // published.
+        let security = RuntimeSecurityConfig::default();
+        security.set_stored_mcp_enabled(false);
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let second = Mutex::new(None);
+        security
+            .save_stored_mcp_enabled(true, || {
+                written.lock().unwrap().push(true);
+                let (security, written) = (security.clone(), written.clone());
+                *second.lock().unwrap() = Some(std::thread::spawn(move || {
+                    security.save_stored_mcp_enabled(false, || {
+                        written.lock().unwrap().push(false);
+                        Ok::<(), ()>(())
+                    })
+                }));
+                Ok::<(), ()>(())
+            })
+            .unwrap();
+        second
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap();
+        assert_eq!(*written.lock().unwrap(), [true, false]);
+        assert!(
+            !security.stored_mcp_enabled(),
+            "the last save is the one held"
+        );
     }
 
     fn env_lock() -> std::sync::MutexGuard<'static, ()> {
