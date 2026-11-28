@@ -250,8 +250,8 @@ async fn write_hosts(tx: &mut SqlTx<'_>, id: u32, patterns: &[String]) -> Result
     Ok(())
 }
 
-// Why a tracker rule was not saved, by kind. Each kind words itself as the
-// sentence it replaced.
+// Why a tracker rule was not saved, by kind. Each kind words itself as a
+// plain sentence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrackerRuleRefusal {
     // A field or host the rule's tracker file locked, worded by the lock.

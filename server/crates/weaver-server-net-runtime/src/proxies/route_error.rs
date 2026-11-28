@@ -2,8 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 //! Why a route or a draft of one could not be built, by kind. Each kind
-//! words itself as the plain sentence it replaced, so a caller that reports
-//! a string reports the same text.
+//! words itself as a plain sentence, so a caller that reports a string
+//! reports that text.
 
 use super::NetworkRefusal;
 use super::runtime::ROUTES_CHANGING;

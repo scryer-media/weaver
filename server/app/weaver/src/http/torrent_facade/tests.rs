@@ -3696,29 +3696,11 @@ async fn a_closed_torrent_limit_is_never_read_as_no_limit() {
     assert_eq!(properties["dl_limit"], -1);
 }
 
-// The per-hash limit map reads the same as the scan it replaced: keyed by
-// each hash as sent, mixed case and padding matched, a duplicate kept once,
-// -1 for a missing hash, and a closed limit left out.
+// The per-hash limit map is keyed by each hash as sent, mixed case and
+// padding matched, a duplicate kept once, -1 for a missing hash, and a
+// closed limit left out.
 #[test]
-fn the_limit_map_by_sent_hash_matches_the_scan_it_replaced() {
-    fn scan(
-        sent: &str,
-        views: &[TorrentView],
-        reading: impl Fn(&TorrentView) -> Option<Value>,
-    ) -> Map<String, Value> {
-        sent.split('|')
-            .filter_map(|hash| {
-                let reading = match views
-                    .iter()
-                    .find(|view| view.infohash.eq_ignore_ascii_case(hash.trim()))
-                {
-                    Some(view) => reading(view)?,
-                    None => json!(-1),
-                };
-                Some((hash.to_owned(), reading))
-            })
-            .collect()
-    }
+fn the_limit_map_is_keyed_by_each_hash_as_sent() {
     let views: Vec<TorrentView> = (0..300u32)
         .map(|n| {
             let mut view = view(TorrentState::Queued);
@@ -3745,13 +3727,19 @@ fn the_limit_map_by_sent_hash_matches_the_scan_it_replaced() {
     sent.push(String::new());
     let sent = sent.join("|");
 
-    let new = limits_by_sent_hash(&sent, &views, reading);
-    assert_eq!(new, scan(&sent, &views, reading));
-    assert_eq!(new[&format!("{:040x}", 2)], 2048);
-    assert_eq!(new[&"cd".repeat(20)], -1);
-    assert_eq!(new[""], -1);
-    assert!(!new.contains_key(&format!("{:040x}", 1)));
-    assert_eq!(new[&format!("{:040x}", 3)], 0);
+    let limits = limits_by_sent_hash(&sent, &views, reading);
+    // 600 hashes sent, the 200 with a closed limit left out, the duplicate
+    // kept once, and the missing and empty hashes.
+    assert_eq!(limits.len(), 402);
+    assert_eq!(limits[&format!("{:040x}", 2)], 2048);
+    assert_eq!(limits[&format!(" {:040X} ", 2)], 2048);
+    assert_eq!(limits[&format!(" {:040X} ", 299)], 299 * 1024);
+    assert_eq!(limits[&format!("{:040x}", 299)], 299 * 1024);
+    assert_eq!(limits[&"cd".repeat(20)], -1);
+    assert_eq!(limits[""], -1);
+    assert!(!limits.contains_key(&format!("{:040x}", 1)));
+    assert!(!limits.contains_key(&format!(" {:040X} ", 1)));
+    assert_eq!(limits[&format!("{:040x}", 3)], 0);
 }
 
 // Tags as qBittorrent's `TorrentsController` keeps them: taken on `add`,

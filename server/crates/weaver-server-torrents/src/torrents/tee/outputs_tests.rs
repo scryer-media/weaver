@@ -6,29 +6,12 @@ use std::path::{Path, PathBuf};
 
 use super::{place_outputs, walk};
 
-// The outputs as a scan of `listed` and `spent` per file found gives them:
-// what the sets must give, file for file and in the same order.
-fn found_by_scans(work: &Path, listed: &[PathBuf], spent: &[PathBuf]) -> Vec<String> {
-    let mut found = Vec::new();
-    walk(work, Path::new(""), &mut found);
-    found
-        .into_iter()
-        .filter(|relative| {
-            let own = relative.components().next().is_some_and(|first| {
-                crate::pipeline::graph::restore::the_jobs(Path::new(first.as_os_str()))
-            });
-            !own && !listed.contains(relative) && !spent.contains(&work.join(relative))
-        })
-        .map(|relative| relative.to_string_lossy().into_owned())
-        .collect()
-}
-
 // Of a job's work with thousands of files, the outputs are those that are
-// neither the torrent's own, nor spent, nor the job's records: the same
-// names, in the same order, as the scans gave, each placed under its own
-// name where nothing holds it.
+// neither the torrent's own, nor spent, nor the job's records: in the order
+// the work's walk lists them, each placed under its own name where nothing
+// holds it.
 #[test]
-fn outputs_are_placed_as_the_scans_found_them() {
+fn outputs_are_placed_in_the_order_the_walk_lists_them() {
     let root = tempfile::tempdir().unwrap();
     let work = root.path().join("work");
     let dir = root.path().join("dir");
@@ -48,8 +31,23 @@ fn outputs_are_placed_as_the_scans_found_them() {
             _ => {}
         }
     }
+    let wanted: HashSet<String> = (0..3_000)
+        .filter(|index| index % 5 > 2)
+        .map(|index| {
+            Path::new("set")
+                .join(format!("part{index:04}.bin"))
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    let mut walked = Vec::new();
+    walk(&work, Path::new(""), &mut walked);
+    let expected: Vec<String> = walked
+        .into_iter()
+        .map(|relative| relative.to_string_lossy().into_owned())
+        .filter(|name| wanted.contains(name))
+        .collect();
 
-    let expected = found_by_scans(&work, &listed, &spent);
     let placed = place_outputs(
         &work,
         &dir,
@@ -61,16 +59,6 @@ fn outputs_are_placed_as_the_scans_found_them() {
     assert!(placed.failed.is_none());
     assert_eq!(expected.len(), 1_200);
     assert_eq!(placed.names, expected);
-    let wanted: HashSet<String> = (0..3_000)
-        .filter(|index| index % 5 > 2)
-        .map(|index| {
-            Path::new("set")
-                .join(format!("part{index:04}.bin"))
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    assert_eq!(placed.names.iter().cloned().collect::<HashSet<_>>(), wanted);
     let mut there = Vec::new();
     walk(&dir, Path::new(""), &mut there);
     assert_eq!(there.len(), 1_200, "one file for each, and no other");

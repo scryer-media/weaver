@@ -67,9 +67,6 @@ pub mod live;
 pub mod moves;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
-pub mod old_tick;
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
 pub mod opened;
 pub mod policy;
 pub mod queue;

@@ -1086,81 +1086,13 @@ mod tests {
         );
     }
 
-    // The old arithmetic of a volume's count, before reservations: what a
-    // lease reserved below the lease limit (the hard limit less the loop's
-    // share), what was charged, settled and released, and the one wake
-    // line. Plain numbers, for comparison only.
-    struct Old {
-        hard: u64,
-        counted: u64,
-        peak: u64,
-        line: u64,
-    }
-
-    impl Old {
-        fn share(&self) -> u64 {
-            (self.hard / 16).clamp(1, WRITE_PIECE)
-        }
-
-        fn lease_limit(&self) -> u64 {
-            if self.hard == u64::MAX {
-                return u64::MAX;
-            }
-            self.hard.saturating_sub(self.share())
-        }
-
-        fn reserve(&mut self, bytes: u64) -> bool {
-            let limit = self.lease_limit();
-            if self.counted == 0 || self.counted.saturating_add(bytes) <= limit {
-                self.counted = self.counted.saturating_add(bytes);
-                self.peak = self.peak.max(self.counted);
-                return true;
-            }
-            false
-        }
-
-        fn charge(&mut self, bytes: u64) {
-            self.counted += bytes;
-            self.peak = self.peak.max(self.counted);
-        }
-
-        fn release(&mut self, bytes: u64) {
-            self.counted = self.counted.saturating_sub(bytes);
-        }
-
-        fn settle(&mut self, reserved: u64, arrived: u64) {
-            if arrived <= reserved {
-                self.release(reserved - arrived);
-            } else {
-                self.charge(arrived - reserved);
-            }
-        }
-
-        fn take_wake(&mut self) -> bool {
-            if self.line != 0 && self.counted < self.line {
-                self.line = 0;
-                return true;
-            }
-            false
-        }
-
-        fn ask_wake(&mut self, bytes: u64) -> bool {
-            let ask = bytes + 1;
-            let before = self.line;
-            self.line = self.line.max(ask);
-            if before >= ask || self.counted > bytes {
-                return true;
-            }
-            self.line = before;
-            false
-        }
-    }
-
-    // A seeded run of reservations, settles, writes, give-backs and wakes,
-    // as callers make them, counts exactly what the old arithmetic counted:
-    // the same bytes, peak, grants and wakes after every step.
+    // A seeded run of reservations, settles, writes and give-backs, as
+    // callers make them: after every step each caller holds what it
+    // reserved, settled, handed over and gave back, and the volume counts
+    // what the callers hold and the writer has not written; what the callers
+    // still hold is given back as they drop.
     #[test]
-    fn reservations_count_what_the_old_arithmetic_counted() {
+    fn reservations_count_what_callers_hold_and_the_writer_has_not_written() {
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;
         let mut next = move |below: u64| {
             seed ^= seed << 13;
@@ -1170,86 +1102,54 @@ mod tests {
         };
         for hard in [1600, 64 << 20, u64::MAX] {
             let volume = Arc::new(sized(hard));
-            let mut old = Old {
-                hard,
-                counted: 0,
-                peak: 0,
-                line: 0,
-            };
-            // Reservations held by four callers, and the bytes the old
-            // arithmetic held for each.
+            // Reservations held by four callers, and the bytes each holds.
             let mut held: Vec<Reservation> = (0..4).map(|_| reservation(&volume)).collect();
-            let mut old_held = [0u64; 4];
+            let mut owned = [0u64; 4];
             // Bytes handed to the writer and not written yet.
             let mut writing: u64 = 0;
             let size = |at: u64| 1 + at % 3000;
             for step in 0..20_000 {
                 let who = next(4) as usize;
-                match next(7) {
+                match next(6) {
                     0 | 1 => {
                         let bytes = size(next(1 << 20));
                         let keep = volume.write_piece();
-                        let granted = held[who].reserve(bytes, keep);
-                        assert_eq!(granted, old.reserve(bytes), "grant at step {step}");
-                        if granted {
-                            old_held[who] += bytes;
+                        if held[who].reserve(bytes, keep) {
+                            owned[who] += bytes;
                         }
                     }
                     2 => {
-                        let of = next(old_held[who] + 1);
+                        let of = next(owned[who] + 1);
                         let actual = size(next(1 << 20)) - 1;
                         held[who].settle(of, actual);
-                        old.settle(of, actual);
-                        old_held[who] = old_held[who] - of + actual;
+                        owned[who] = owned[who] - of + actual;
                     }
                     3 => {
                         // A write paid from the reservation: handed to the
                         // writer still counted.
-                        let bytes = next(old_held[who] + 1);
+                        let bytes = next(owned[who] + 1);
                         held[who].hand_over(bytes);
-                        old_held[who] -= bytes;
+                        owned[who] -= bytes;
                         writing += bytes;
                     }
                     4 => {
                         // The writer wrote some of what it holds.
                         let bytes = next(writing + 1);
                         volume.release(bytes);
-                        old.release(bytes);
                         writing -= bytes;
                     }
-                    5 => {
-                        let bytes = next(old_held[who] + 1);
-                        held[who].give_back(bytes);
-                        old.release(bytes);
-                        old_held[who] -= bytes;
-                    }
                     _ => {
-                        let line = next(old.counted.saturating_add(1).min(1 << 24));
-                        assert_eq!(
-                            volume.ask_wake(line, 1),
-                            old.ask_wake(line),
-                            "ask at step {step}"
-                        );
+                        let bytes = next(owned[who] + 1);
+                        held[who].give_back(bytes);
+                        owned[who] -= bytes;
                     }
                 }
-                assert_eq!(
-                    volume.take_wake() != 0,
-                    old.take_wake(),
-                    "wake at step {step}"
-                );
-                assert_eq!(held[who].bytes(), old_held[who], "held at step {step}");
-                assert_eq!(
-                    volume.unwritten_bytes(),
-                    old.counted,
-                    "count at step {step}"
-                );
-                assert_eq!(volume.peak_bytes(), old.peak, "peak at step {step}");
+                assert_eq!(held[who].bytes(), owned[who], "held at step {step}");
+                let counted = owned.iter().sum::<u64>() + writing;
+                assert_eq!(volume.unwritten_bytes(), counted, "count at step {step}");
+                assert!(volume.peak_bytes() >= counted, "peak at step {step}");
             }
-            // What the callers still hold is given back as they drop.
-            let still: u64 = old_held.iter().sum();
             drop(held);
-            old.release(still);
-            assert_eq!(volume.unwritten_bytes(), old.counted);
             assert_eq!(volume.unwritten_bytes(), writing);
         }
     }

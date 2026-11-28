@@ -654,21 +654,6 @@ fn shared_suffix(domain: &str) -> bool {
     !domain.contains('.') || suffix(domain) || suffix(&format!("wvr-probe.{domain}"))
 }
 
-// How closely `pattern` names `host`, or `None` when it does not: a host
-// closer than any wildcard, and a longer wildcard closer than a shorter one.
-// The linear reading `TrackerRules` answers by lookup.
-#[cfg(test)]
-pub(crate) fn closeness(pattern: &str, host: &str) -> Option<usize> {
-    match pattern.strip_prefix("*.") {
-        Some(domain) => (host == domain
-            || host
-                .strip_suffix(domain)
-                .is_some_and(|rest| rest.ends_with('.')))
-        .then_some(domain.len()),
-        None => (host == pattern).then_some(usize::MAX),
-    }
-}
-
 // The tracker rules, with each pattern looked up by the hosts it can name.
 #[derive(Debug, Clone, Default)]
 pub struct TrackerRules {
@@ -797,32 +782,6 @@ pub fn tracker_host(url: &str) -> Option<String> {
     let host = url::Url::parse(&format!("http://{}/", url.host_str()?)).ok()?;
     let host = host.host_str()?.trim_end_matches('.');
     (!host.is_empty()).then(|| host.to_owned())
-}
-
-// The rule a torrent announcing to `trackers` seeds under, read by walking
-// every rule's every pattern: the reference `TrackerRules::matched` is
-// tested against.
-#[cfg(test)]
-pub(crate) fn linear_rule_for<'r, 't>(
-    rules: &'r [TrackerRule],
-    trackers: impl IntoIterator<Item = &'t str>,
-) -> Option<&'r TrackerRule> {
-    let hosts: Vec<String> = trackers.into_iter().filter_map(tracker_host).collect();
-    rules
-        .iter()
-        .filter_map(|rule| {
-            let closeness = hosts
-                .iter()
-                .flat_map(|host| {
-                    rule.host_patterns
-                        .iter()
-                        .filter_map(|pattern| closeness(pattern, host))
-                })
-                .max()?;
-            Some((rule, closeness))
-        })
-        .min_by_key(|(rule, closeness)| (std::cmp::Reverse(*closeness), rule.id))
-        .map(|(rule, _)| rule)
 }
 
 // The torrent client (`[torrent]`).

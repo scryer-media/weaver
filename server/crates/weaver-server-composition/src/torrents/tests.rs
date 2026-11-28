@@ -1471,13 +1471,13 @@ fn nothing_is_sealed_under_a_key_held_in_memory_only() {
     );
 }
 
-// Setting what 2,000 torrents hold in one pass leaves the same rows and
-// flags as the per-torrent statements it replaced: each torrent's paths in
-// place of the ones it had, a torrent named twice holding its last entry,
-// an untouched torrent keeping its own, and every named torrent marked set.
+// Setting what 2,000 torrents hold in one pass: each torrent's paths in
+// place of the ones it had, a path named twice held once, a torrent named
+// twice holding its last entry, an untouched torrent keeping its own, and
+// every named torrent marked set.
 #[test]
-fn setting_what_many_torrents_hold_matches_the_per_torrent_statements() {
-    use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+fn setting_what_many_torrents_hold_replaces_each_torrents_paths() {
+    use crate::persistence::sql_runtime::SqlRuntime;
 
     fn seeded() -> Database {
         let db = Database::open_in_memory().unwrap();
@@ -1489,47 +1489,6 @@ fn setting_what_many_torrents_hold_matches_the_per_torrent_statements() {
                 .unwrap();
         }
         db
-    }
-
-    // The statements `set_torrents_held` ran before: per torrent, a DELETE,
-    // its rows, and an UPDATE.
-    fn per_torrent(db: &Database, torrents: &[(JobId, Vec<String>)]) {
-        let torrents: Vec<(i64, Vec<String>)> = torrents
-            .iter()
-            .map(|(id, held)| (id.0 as i64, held.clone()))
-            .collect();
-        let datastore = db.datastore();
-        db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "old_set_torrents_held", |tx| {
-                let torrents = torrents.clone();
-                Box::pin(async move {
-                    for (id, held) in &torrents {
-                        tx.execute(
-                            "DELETE FROM torrent_held_paths WHERE job_id = {}",
-                            &[SqlArg::I64(*id)],
-                        )
-                        .await?;
-                        let held: std::collections::BTreeSet<&String> = held.iter().collect();
-                        for path in held {
-                            tx.execute(
-                                "INSERT INTO torrent_held_paths (job_id, path) VALUES ({}, {}) \
-                                 ON CONFLICT (job_id, path) DO NOTHING",
-                                &[SqlArg::I64(*id), SqlArg::Text(path.clone())],
-                            )
-                            .await?;
-                        }
-                        tx.execute(
-                            "UPDATE torrents SET held_set = {} WHERE job_id = {}",
-                            &[SqlArg::Bool(true), SqlArg::I64(*id)],
-                        )
-                        .await?;
-                    }
-                    Ok(())
-                })
-            })
-            .await
-        })
-        .unwrap();
     }
 
     type HeldRows = Vec<(i64, String)>;
@@ -1579,18 +1538,23 @@ fn setting_what_many_torrents_hold_matches_the_per_torrent_statements() {
         .collect();
     torrents.push((JobId(7), vec!["/last/7".to_string()]));
 
-    let (old, new) = (seeded(), seeded());
-    per_torrent(&old, &torrents);
-    new.set_torrents_held(&torrents).unwrap();
-    let (held, flags) = state(&new);
-    assert_eq!((held.clone(), flags.clone()), state(&old));
-    assert!(held.contains(&(2_001, "/old/2001/a".to_string())));
-    assert!(
-        held.iter()
-            .filter(|(id, _)| *id == 7)
-            .eq([&(7, "/last/7".to_string())])
-    );
-    assert_eq!(flags.iter().filter(|(_, set)| *set).count(), 2_000);
+    let db = seeded();
+    db.set_torrents_held(&torrents).unwrap();
+    let (held, flags) = state(&db);
+    let mut expected: HeldRows = Vec::new();
+    for n in 1..=2_000i64 {
+        if n == 7 {
+            expected.push((7, "/last/7".to_string()));
+        } else if n % 3 != 0 {
+            expected.push((n, format!("/new/{n}/a")));
+            expected.push((n, format!("/new/{n}/z")));
+        }
+    }
+    expected.push((2_001, "/old/2001/a".to_string()));
+    expected.push((2_001, "/old/2001/b".to_string()));
+    assert_eq!(held, expected);
+    let expected_flags: HeldFlags = (1..=2_001i64).map(|n| (n, n <= 2_000)).collect();
+    assert_eq!(flags, expected_flags);
 }
 
 // A start's archive of many retiring torrents at once leaves the history,

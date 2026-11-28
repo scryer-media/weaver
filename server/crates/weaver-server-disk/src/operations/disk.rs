@@ -369,8 +369,7 @@ fn directory_device(_path: &Path) -> Option<u64> {
 }
 
 // Whether two directories lie on one device, each read now. A device that
-// cannot be read counts as one device. The answer base read on the spot,
-// kept for tests to compare the cached answer with.
+// cannot be read counts as one device. Read on the spot, for tests.
 #[cfg(any(test, feature = "test-support"))]
 pub fn same_device_now(a: &Path, b: &Path) -> bool {
     one_device(nearest_device(a), nearest_device(b))

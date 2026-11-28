@@ -4,10 +4,9 @@
 // The stand-in table's stored-names read, kept for the MCP diagnostics tools.
 //
 // That read is the expensive part of a table: every stored NZB it can reach
-// in up to thirty seconds. A tool call, and every page of one, used to pay it
-// again. Here one read serves every call for five minutes from when it ended,
-// complete or not; calls that arrive while it runs wait for it rather than
-// start their own. The names held in memory (the queue, servers, categories)
+// in up to thirty seconds. One read serves every call, and every page of
+// one, for five minutes from when it ended, complete or not; calls that
+// arrive while it runs wait for it rather than start their own. The names held in memory (the queue, servers, categories)
 // are not kept: each call gathers them fresh and merges them over the kept
 // read, so a job added since still has its names replaced.
 //
