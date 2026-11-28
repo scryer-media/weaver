@@ -1,9 +1,8 @@
 name: archive-matrix-extended
 
-# The extended archive campaigns: wider formats, further repair and demotion
-# axes, and deeper schedules. The archive-matrix workflow runs the matrix.
-# Manually dispatched only; pull requests and release tags run the ordinary
-# test suite.
+# The archive matrix and the extended archive campaigns: wider formats,
+# further repair and demotion axes, and deeper schedules. Manually dispatched
+# only; pull requests and release tags run the ordinary test suite.
 on:
   workflow_dispatch:
     inputs:
@@ -20,6 +19,8 @@ on:
           - nesting
           - uu
           - scale
+          - grouping
+          - sevenz
 
 concurrency:
   group: weaver-archive-matrix-extended-${{ github.ref }}-${{ inputs.family }}
@@ -85,7 +86,9 @@ jobs:
         run: >-
           cargo nextest archive --locked --cargo-profile matrix -p weaver-server-pipeline
           --features archive-matrix
-          --test archive_matrix_extended --test archive_matrix_extended_depth
+          --test archive_matrix_graph --test archive_matrix_combined --test archive_matrix_grouping
+          --test archive_matrix_sevenz --test archive_matrix_par2 --test archive_matrix_par2_completion
+          --test archive_matrix_par2_store --test archive_matrix_extended --test archive_matrix_extended_depth
           --test archive_matrix_extended_damage --test archive_matrix_extended_formats
           --test archive_matrix_extended_par2_realism
           --archive-file target/archive-matrix-extended.tar.zst
@@ -165,12 +168,14 @@ jobs:
             nesting) filter='test(::tier2::breadth::nesting::)' ;;
             uu) filter='test(::tier2::uu::)' ;;
             scale) filter='test(::tier2::breadth::scale::)' ;;
+            grouping) filter='test(combined_grouping)' ;;
+            sevenz) filter='test(::sevenz_store::schedules::)' ;;
             *) echo 'Unknown archive family' >&2; exit 1 ;;
           esac
           # Running from an archive builds nothing, so nextest refuses cargo
           # build options here; the build job above already resolves --locked.
           cargo nextest run \
-            --profile archive-matrix-extended \
+            --profile archive-matrix-all \
             --run-ignored all \
             --archive-file target/archive-matrix-extended.tar.zst \
             --workspace-remap . \

@@ -145,7 +145,7 @@ Partial only when at least one truly usable file was delivered: a complete end f
 - Run either locally only on the operator's explicit request for that one. "Test", "validate", "fix" or "finish" is not a request; a matrix request does not cover extended.
 - Matrix: `cargo nextest run -p weaver-server-pipeline --features archive-matrix --profile archive-matrix --run-ignored all --no-fail-fast`. Extended: `cargo nextest run -p weaver-server-pipeline --features archive-matrix --profile archive-matrix-extended --run-ignored all --no-fail-fast`. The `archive-matrix` feature alone builds the matrix targets (`archive_matrix_*`) and their harness; to re-run one family, add `--test archive_matrix_<family>`.
 - The exclusion lives only in the default profile. CI test steps run plain `cargo nextest run` with no `-E` filter. No step, script or alias widens the default suite. No `--ignore-default-filter`.
-- CI runs each only from its own manually dispatched workflow, `archive-matrix` and `archive-matrix-extended`, sharded across Linux partitions. Never on pull requests, pushes or release tags.
+- CI runs both only from the manually dispatched `archive-matrix-extended` workflow, sharded across Linux partitions. Never on pull requests, pushes or release tags.
 - Campaign profiles flag a test at five minutes and end it at an hour; that only catches a hang. Keep each ignored campaign test to a few minutes on an idle runner by adding shards.
 
 ## Test determinism

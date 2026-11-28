@@ -38,3 +38,8 @@ slow-timeout = { period = "300s", terminate-after = 12 }
 [profile.archive-matrix-extended]
 default-filter = 'test(archive_schedules::extended::) | test(sevenz_store::schedules::extended::)'
 slow-timeout = { period = "300s", terminate-after = 12 }
+
+# The archive matrix and the extended campaigns together, as CI partitions them.
+[profile.archive-matrix-all]
+default-filter = 'test(archive_schedules::) | test(sevenz_store::schedules::) | test(par2::tests::schedules::) | test(direct_store::tests::par2_schedules::) | test(par2_completion::schedules::)'
+slow-timeout = { period = "300s", terminate-after = 12 }
