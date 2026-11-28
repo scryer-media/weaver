@@ -836,14 +836,14 @@ async fn attached_seeds(service: &TorrentService, job_id: JobId) -> Vec<String> 
     }
 }
 
-// The metainfo column of a torrent's row, as stored.
+// A torrent's metainfo, as stored.
 fn stored_metainfo(db: &Database, job_id: JobId) -> Vec<u8> {
     use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
     let datastore = db.datastore();
     db.run_sql_blocking_read(async move {
         let rows = SqlRuntime::fetch_all(
             datastore.read_exec(),
-            "SELECT metainfo FROM torrents WHERE job_id = {}",
+            "SELECT metainfo FROM torrent_metainfo WHERE job_id = {}",
             &[SqlArg::I64(job_id.0 as i64)],
         )
         .await?;

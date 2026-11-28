@@ -14,7 +14,7 @@ use super::model::{
 use super::pieces::Kept;
 use super::queries::{
     TORRENT_COLUMNS, TorrentDatabase, TorrentsInternalQueries, count, counters_from_row,
-    torrent_by_infohash_tx,
+    outputs_among, torrent_by_infohash_tx,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -107,6 +107,17 @@ pub async fn update_column_tx(
     column: &str,
     rows: &[(i64, SqlArg)],
 ) -> Result<(), StateError> {
+    update_table_column_tx(tx, "torrents", column, rows).await
+}
+
+// [`update_column_tx`] on `table`, one of a torrent's tables keyed by its
+// job.
+pub async fn update_table_column_tx(
+    tx: &mut SqlTx<'_>,
+    table: &str,
+    column: &str,
+    rows: &[(i64, SqlArg)],
+) -> Result<(), StateError> {
     let mut seen = std::collections::HashSet::with_capacity(rows.len());
     let mut last: Vec<&(i64, SqlArg)> = rows
         .iter()
@@ -120,7 +131,7 @@ pub async fn update_column_tx(
         tx, 3,
     )) {
         let sql = format!(
-            "UPDATE torrents SET {column} = CASE job_id {}END WHERE job_id IN ({})",
+            "UPDATE {table} SET {column} = CASE job_id {}END WHERE job_id IN ({})",
             "WHEN {} THEN {} ".repeat(chunk.len()),
             vec!["{}"; chunk.len()].join(", ")
         );
@@ -599,6 +610,106 @@ async fn insert_held_tx(tx: &mut SqlTx<'_>, id: i64, held: &[String]) -> Result<
     Ok(())
 }
 
+// A page of the files a torrent keeps as placed, in their order: its job,
+// then the page's size and how many it skips. Served by the table's key.
+pub const TORRENT_OUTPUTS_PAGE: &str = "SELECT name FROM torrent_outputs WHERE job_id = {} \
+                                        ORDER BY place LIMIT {} OFFSET {}";
+
+// `names` taken from the files torrent `id` keeps as placed, in `tx`, a
+// bind-sized chunk per statement.
+async fn drop_outputs_tx(tx: &mut SqlTx<'_>, id: i64, names: &[String]) -> Result<(), StateError> {
+    // The torrent's id takes one bind of each statement.
+    let rows = weaver_server_db::persistence::sql_runtime::max_rows_for_tx(tx, 1)
+        .saturating_sub(1)
+        .max(1);
+    for chunk in names.chunks(rows) {
+        let placeholders = vec!["{}"; chunk.len()].join(", ");
+        let mut args = vec![SqlArg::I64(id)];
+        args.extend(chunk.iter().cloned().map(SqlArg::Text));
+        tx.execute(
+            &format!(
+                "DELETE FROM torrent_outputs WHERE job_id = {{}} AND name IN ({placeholders})"
+            ),
+            &args,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+// `names` added after the files torrent `id` keeps as placed, in their
+// order, in `tx`: a name it keeps already, or one listed twice, keeps its
+// first place.
+async fn add_outputs_tx(tx: &mut SqlTx<'_>, id: i64, names: &[String]) -> Result<(), StateError> {
+    let mut seen = std::collections::HashSet::with_capacity(names.len());
+    let names: Vec<&String> = names.iter().filter(|name| seen.insert(*name)).collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    let next = tx
+        .fetch_optional(
+            "SELECT CAST(COALESCE(MAX(place), -1) + 1 AS BIGINT) AS next \
+             FROM torrent_outputs WHERE job_id = {}",
+            &[SqlArg::I64(id)],
+        )
+        .await?
+        .map(|row| row.i64("next"))
+        .transpose()?
+        .unwrap_or(0);
+    insert_outputs_tx(tx, id, next, &names).await
+}
+
+// What torrent `id` keeps as placed, in `tx`, made `names` in their order:
+// a name listed twice keeps its first place.
+async fn replace_outputs_tx(
+    tx: &mut SqlTx<'_>,
+    id: i64,
+    names: &[String],
+) -> Result<(), StateError> {
+    tx.execute(
+        "DELETE FROM torrent_outputs WHERE job_id = {}",
+        &[SqlArg::I64(id)],
+    )
+    .await?;
+    let mut seen = std::collections::HashSet::with_capacity(names.len());
+    let names: Vec<&String> = names.iter().filter(|name| seen.insert(*name)).collect();
+    insert_outputs_tx(tx, id, 0, &names).await
+}
+
+// `names` placed for torrent `id` from place `first` on, in `tx`, a
+// bind-sized chunk per statement; a name it keeps already is left where it
+// is.
+async fn insert_outputs_tx(
+    tx: &mut SqlTx<'_>,
+    id: i64,
+    first: i64,
+    names: &[&String],
+) -> Result<(), StateError> {
+    let rows = weaver_server_db::persistence::sql_runtime::max_rows_for_tx(tx, 3).max(1);
+    let mut place = first;
+    for chunk in names.chunks(rows) {
+        let values = vec!["({}, {}, {})"; chunk.len()].join(", ");
+        let mut args = Vec::with_capacity(chunk.len() * 3);
+        for name in chunk {
+            args.extend([
+                SqlArg::I64(id),
+                SqlArg::I64(place),
+                SqlArg::Text((*name).clone()),
+            ]);
+            place += 1;
+        }
+        tx.execute(
+            &format!(
+                "INSERT INTO torrent_outputs (job_id, place, name) VALUES {values} \
+                 ON CONFLICT (job_id, name) DO NOTHING"
+            ),
+            &args,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 // A checkpoint's file times, in the transaction that writes its pieces:
 // `timed` (file, time) written over what was there, a row for each file of
 // `untimed` removed. Chunked under the bind limit, a statement per chunk,
@@ -733,10 +844,7 @@ fn found_marks(
         })
 }
 
-fn torrent_args(
-    torrent: &TorrentRecord,
-    key: Option<&weaver_server_db::persistence::encryption::EncryptionKey>,
-) -> Result<Vec<SqlArg>, StateError> {
+fn torrent_args(torrent: &TorrentRecord) -> Result<Vec<SqlArg>, StateError> {
     let policy_override = SeedingPolicy::kept(torrent.policy_override)
         .map(|policy| serde_json::to_string(&policy))
         .transpose()
@@ -751,14 +859,6 @@ fn torrent_args(
         SqlArg::OptBytes(torrent.infohash_v2.map(|hash| hash.to_vec())),
         SqlArg::Text(torrent.name.clone()),
         SqlArg::Text(torrent.source.as_str().to_string()),
-        // Sealed: its announce list carries a private tracker's passkey.
-        SqlArg::OptBytes(
-            torrent
-                .metainfo
-                .as_deref()
-                .map(|metainfo| super::sealed::seal_metainfo(key, metainfo))
-                .transpose()?,
-        ),
         SqlArg::OptI64(torrent.category_id.map(i64::from)),
         SqlArg::I64(torrent.added_at_ms),
         SqlArg::Text(torrent.kept.as_str().to_string()),
@@ -1213,7 +1313,6 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
             SqlArg::OptBytes(infohash_v1.map(|hash| hash.to_vec())),
             SqlArg::OptBytes(infohash_v2.map(|hash| hash.to_vec())),
             SqlArg::Text(name.to_owned()),
-            SqlArg::Bytes(super::sealed::seal_metainfo(key.as_ref(), metainfo)?),
             SqlArg::Bool(private),
             SqlArg::Text(storage_dir.to_owned()),
             SqlArg::OptText(files_dir.map(str::to_owned)),
@@ -1221,19 +1320,21 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
             SqlArg::OptText(adopted),
             SqlArg::I64(id),
         ];
+        let sealed = super::sealed::seal_metainfo(key.as_ref(), metainfo)?;
         let trackers = trackers.to_vec();
         let held = held.to_vec();
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "set_torrent_metainfo", |tx| {
                 let head = head.clone();
+                let sealed = sealed.clone();
                 let trackers = trackers.clone();
                 let held = held.clone();
                 let key = key.clone();
                 Box::pin(async move {
                     let changed = tx
                         .execute(
-                            "UPDATE torrents SET infohash_v1 = {}, infohash_v2 = {}, name = {}, metainfo = {},
+                            "UPDATE torrents SET infohash_v1 = {}, infohash_v2 = {}, name = {},
                                      private = {}, storage_dir = {}, files_dir = {}, held_set = {}, adopted = {}
                               WHERE job_id = {}",
                             &head,
@@ -1242,6 +1343,12 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                     if changed == 0 {
                         return Ok(false);
                     }
+                    tx.execute(
+                        "INSERT INTO torrent_metainfo (job_id, metainfo) VALUES ({}, {}) \
+                         ON CONFLICT (job_id) DO UPDATE SET metainfo = excluded.metainfo",
+                        &[SqlArg::I64(id), SqlArg::Bytes(sealed)],
+                    )
+                    .await?;
                     tx.execute(
                         "DELETE FROM torrent_trackers WHERE job_id = {}",
                         &[SqlArg::I64(id)],
@@ -1588,7 +1695,13 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         }
         let job_id = torrent.job_id;
         let key = self.borrow().encryption_key().cloned();
-        let torrent_args = torrent_args(torrent, key.as_ref())?;
+        let torrent_args = torrent_args(torrent)?;
+        // Sealed: its announce list carries a private tracker's passkey.
+        let metainfo = torrent
+            .metainfo
+            .as_deref()
+            .map(|metainfo| super::sealed::seal_metainfo(key.as_ref(), metainfo))
+            .transpose()?;
         let id = stored(job_id.0)?;
         let trackers = trackers.to_vec();
         let datastore = self.borrow().datastore();
@@ -1600,6 +1713,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                 let adopted = adopted.clone();
                 let held = held.clone();
                 let key = key.clone();
+                let metainfo = metainfo.clone();
                 Box::pin(async move {
                     if let Some(existing) = torrent_by_infohash_tx(tx, &infohashes).await? {
                         return Ok(TorrentInsert::Duplicate(existing));
@@ -1612,6 +1726,13 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                         &torrent_args,
                     )
                     .await?;
+                    if let Some(metainfo) = metainfo {
+                        tx.execute(
+                            "INSERT INTO torrent_metainfo (job_id, metainfo) VALUES ({}, {})",
+                            &[SqlArg::I64(id), SqlArg::Bytes(metainfo)],
+                        )
+                        .await?;
+                    }
                     insert_trackers(tx, id, &trackers, key.as_ref()).await?;
                     insert_held_tx(tx, id, &held).await?;
                     if held_set {
@@ -1911,22 +2032,27 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         end: &UnpackEnd,
     ) -> Result<(), StateError> {
         let id = stored(job_id.0)?;
-        let outputs = self.outputs_with(job_id, outputs, dropped)?;
+        let (outputs, dropped) = (outputs.to_vec(), dropped.to_vec());
         let held = held.to_vec();
-        let mut args = vec![SqlArg::OptText(outputs)];
-        args.extend(unpack_end_args(end));
+        let mut args = unpack_end_args(end);
         args.push(SqlArg::I64(id));
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "finish_torrent_unpack", |tx| {
                 let (args, held) = (args.clone(), held.clone());
+                let (outputs, dropped) = (outputs.clone(), dropped.clone());
                 Box::pin(async move {
-                    tx.execute(
-                        "UPDATE torrents SET outputs = {}, unpack_over = {}, unpack_end = {}, \
-                         unpack_why = {}, unpack_cause = {} WHERE job_id = {}",
-                        &args,
-                    )
-                    .await?;
+                    let changed = tx
+                        .execute(
+                            "UPDATE torrents SET unpack_over = {}, unpack_end = {}, \
+                             unpack_why = {}, unpack_cause = {} WHERE job_id = {}",
+                            &args,
+                        )
+                        .await?;
+                    if changed > 0 {
+                        drop_outputs_tx(tx, id, &dropped).await?;
+                        add_outputs_tx(tx, id, &outputs).await?;
+                    }
                     insert_held_tx(tx, id, &held).await?;
                     for table in weaver_server_base::jobs::graph_checkpoint::TABLES {
                         tx.execute(
@@ -1964,7 +2090,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         checking: bool,
     ) -> Result<bool, StateError> {
         let id = stored(job_id.0)?;
-        let outputs = stored_list(outputs)?;
+        let outputs = outputs.to_vec();
         let adopted = adopted.map(adopted_text).transpose()?.flatten();
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
@@ -1973,14 +2099,13 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                 Box::pin(async move {
                     let changed = tx
                         .execute(
-                            "UPDATE torrents SET outputs = {}, adopted = {} WHERE job_id = {}",
-                            &[
-                                SqlArg::OptText(outputs),
-                                SqlArg::OptText(adopted),
-                                SqlArg::I64(id),
-                            ],
+                            "UPDATE torrents SET adopted = {} WHERE job_id = {}",
+                            &[SqlArg::OptText(adopted), SqlArg::I64(id)],
                         )
                         .await?;
+                    if changed > 0 {
+                        replace_outputs_tx(tx, id, &outputs).await?;
+                    }
                     tx.execute(
                         "UPDATE torrent_counters SET pieces_checking = {} WHERE job_id = {}",
                         &[SqlArg::Bool(checking), SqlArg::I64(id)],
@@ -2014,7 +2139,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
     ) -> Result<(), StateError> {
         let id = stored(job_id.0)?;
         let to = to.to_owned();
-        let outputs = stored_list(outputs)?;
+        let outputs = outputs.to_vec();
         let adopted = adopted.map(adopted_text).transpose()?.flatten();
         let held = held.to_vec();
         let datastore = self.borrow().datastore();
@@ -2025,12 +2150,11 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                 Box::pin(async move {
                     let changed = tx
                         .execute(
-                            "UPDATE torrents SET files_dir = {}, save_path = {}, outputs = {}, \
+                            "UPDATE torrents SET files_dir = {}, save_path = {}, \
                              adopted = {}, held_set = {} WHERE job_id = {}",
                             &[
                                 SqlArg::OptText(Some(to.clone())),
                                 SqlArg::OptText(Some(to)),
-                                SqlArg::OptText(outputs),
                                 SqlArg::OptText(adopted),
                                 SqlArg::Bool(true),
                                 SqlArg::I64(id),
@@ -2042,6 +2166,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                             "the torrent has no row to record its move on".to_owned(),
                         ));
                     }
+                    replace_outputs_tx(tx, id, &outputs).await?;
                     tx.execute(
                         "UPDATE torrent_counters SET pieces_checking = {} WHERE job_id = {}",
                         &[SqlArg::Bool(checking), SqlArg::I64(id)],
@@ -2066,26 +2191,18 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         let id = stored(job_id.0)?;
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking_read(async move {
-            let row = SqlRuntime::fetch_optional(
+            let rows = SqlRuntime::fetch_all(
                 datastore.read_exec(),
-                "SELECT outputs FROM torrents WHERE job_id = {}",
+                "SELECT name FROM torrent_outputs WHERE job_id = {} ORDER BY place",
                 &[SqlArg::I64(id)],
             )
             .await?;
-            let Some(text) = row
-                .map(|row| row.opt_text("outputs"))
-                .transpose()?
-                .flatten()
-            else {
-                return Ok(Vec::new());
-            };
-            serde_json::from_str(&text).map_err(|error| StateError::Database(error.to_string()))
+            rows.into_iter().map(|row| row.text("name")).collect()
         })
     }
 
     // At most `limit` of [`Self::torrent_outputs`] after the first `offset`,
-    // in the order they are kept, the page taken in SQL: the torrent's row
-    // by its key, and its list by each name's place in it.
+    // in the order they are kept, the page taken in SQL by the table's key.
     fn torrent_outputs_page(
         &self,
         job_id: JobId,
@@ -2097,23 +2214,9 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking_read(async move {
-            let sql = match datastore.engine() {
-                weaver_server_db::persistence::sql_runtime::SqlEngine::Sqlite => {
-                    "SELECT o.value AS name FROM torrents t, json_each(t.outputs) o \
-                      WHERE t.job_id = {} AND t.outputs IS NOT NULL \
-                      ORDER BY o.key LIMIT {} OFFSET {}"
-                }
-                weaver_server_db::persistence::sql_runtime::SqlEngine::Postgres => {
-                    "SELECT o.name FROM torrents t \
-                      CROSS JOIN LATERAL json_array_elements_text(t.outputs::json) \
-                      WITH ORDINALITY AS o(name, place) \
-                      WHERE t.job_id = {} AND t.outputs IS NOT NULL \
-                      ORDER BY o.place LIMIT {} OFFSET {}"
-                }
-            };
             let rows = SqlRuntime::fetch_all(
                 datastore.read_exec(),
-                sql,
+                TORRENT_OUTPUTS_PAGE,
                 &[SqlArg::I64(id), SqlArg::I64(limit), SqlArg::I64(offset)],
             )
             .await?;
@@ -2196,24 +2299,19 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
             let rows = self.borrow().run_sql_blocking_read(async move {
                 let rows = SqlRuntime::fetch_all(
                     datastore.read_exec(),
-                    &format!(
-                        "SELECT job_id, adopted, outputs FROM torrents WHERE job_id IN ({list})"
-                    ),
+                    &format!("SELECT job_id, adopted FROM torrents WHERE job_id IN ({list})"),
                     &args,
                 )
                 .await?;
-                rows.into_iter()
-                    .map(|row| {
-                        Ok((
-                            row.i64("job_id")?,
-                            row.opt_text("adopted"),
-                            row.opt_text("outputs"),
-                        ))
-                    })
-                    .collect::<Result<Vec<_>, StateError>>()
+                let rows = rows
+                    .into_iter()
+                    .map(|row| Ok((row.i64("job_id")?, row.opt_text("adopted"))))
+                    .collect::<Result<Vec<_>, StateError>>()?;
+                let outputs = outputs_among(&datastore, &list, &args).await?;
+                Ok::<_, StateError>((rows, outputs))
             });
-            let rows = match rows {
-                Ok(rows) => rows,
+            let (rows, placed) = match rows {
+                Ok(read) => read,
                 Err(error) => {
                     for (job_id, _) in ids {
                         made.insert(
@@ -2227,12 +2325,13 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                     continue;
                 }
             };
-            let mut found: HashMap<i64, _> = rows
-                .into_iter()
-                .map(|(id, adopted, outputs)| (id, (adopted, outputs)))
-                .collect();
+            let mut found: HashMap<i64, _> = rows.into_iter().collect();
+            let mut outputs: HashMap<JobId, Vec<String>> = HashMap::new();
+            for (job_id, name) in placed {
+                outputs.entry(job_id).or_default().push(name);
+            }
             for (job_id, id) in ids {
-                let (adopted, outputs) = found.remove(id).unwrap_or((Ok(None), Ok(None)));
+                let adopted = found.remove(id).unwrap_or(Ok(None));
                 let adopted = adopted.and_then(|text| {
                     text.map(|text| {
                         serde_json::from_str(&text)
@@ -2240,13 +2339,8 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                     })
                     .transpose()
                 });
-                let outputs = outputs.and_then(|text| {
-                    text.map_or(Ok(Vec::new()), |text| {
-                        serde_json::from_str(&text)
-                            .map_err(|error| StateError::Database(error.to_string()))
-                    })
-                });
-                made.insert(*job_id, (adopted, outputs));
+                let outputs = outputs.remove(job_id).unwrap_or_default();
+                made.insert(*job_id, (adopted, Ok(outputs)));
             }
         }
         made
@@ -2463,40 +2557,11 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
     }
 }
 
-trait TorrentsPersistenceOutputsWithLocalQueries {
-    fn outputs_with(
-        &self,
-        job_id: JobId,
-        outputs: &[String],
-        unplaced: &[String],
-    ) -> Result<Option<String>, StateError>;
+trait TorrentsPersistenceColumnLocalQueries {
     fn set_torrent_column(&self, column: &str, args: Vec<SqlArg>) -> Result<bool, StateError>;
 }
 
-impl<T: TorrentDatabase> TorrentsPersistenceOutputsWithLocalQueries for T {
-    // The row's outputs with `outputs` added and `unplaced` taken out, as
-    // the row keeps them.
-    fn outputs_with(
-        &self,
-        job_id: JobId,
-        outputs: &[String],
-        unplaced: &[String],
-    ) -> Result<Option<String>, StateError> {
-        let unplaced: std::collections::HashSet<&String> = unplaced.iter().collect();
-        let mut kept = self.torrent_outputs(job_id)?;
-        kept.retain(|output| !unplaced.contains(output));
-        let mut seen: std::collections::HashSet<String> = kept.iter().cloned().collect();
-        for output in outputs {
-            if seen.insert(output.clone()) {
-                kept.push(output.clone());
-            }
-        }
-        (!kept.is_empty())
-            .then(|| serde_json::to_string(&kept))
-            .transpose()
-            .map_err(|error| StateError::Database(error.to_string()))
-    }
-
+impl<T: TorrentDatabase> TorrentsPersistenceColumnLocalQueries for T {
     // Write one column of a torrent and no other, so the writers of
     // different columns never undo each other.
     fn set_torrent_column(&self, column: &str, args: Vec<SqlArg>) -> Result<bool, StateError> {

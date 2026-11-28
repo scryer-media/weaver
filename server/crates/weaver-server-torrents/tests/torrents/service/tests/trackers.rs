@@ -514,13 +514,13 @@ async fn a_tracker_a_torrent_names_twice_is_held_as_it_is_stored() {
 // Each torrent's trackers are held with it, and a boot reads the last
 // torrent's key, then, once a page of torrents, the bytes each takes and
 // each torrent table a restore and an attach read: the torrents' rows,
-// their trackers', their counters', their files' times and their history's. A boot of no torrent reads the key alone. From then on
+// their metainfo, their trackers', their counters', their files' times and their history's. A boot of no torrent reads the key alone. From then on
 // publishing, listing, viewing and matching the tracker rules again read
 // none, whether one torrent is live or fifty.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn torrents_list_their_trackers_from_memory_after_one_boot_read() {
     // Fewer torrents than a page holds, so one page.
-    const BOOT_READS: usize = 7;
+    const BOOT_READS: usize = 8;
     let a = "http://a.invalid/announce";
     let reads = |db: &Database| db.torrent_reads.load(std::sync::atomic::Ordering::Relaxed);
     for count in [1, 50] {
@@ -2202,7 +2202,7 @@ async fn a_torrent_whose_secrets_do_not_decrypt_is_held_with_why() {
         .run_sql_blocking(async move {
             SqlRuntime::execute(
                 datastore.write_exec(),
-                "UPDATE torrents SET metainfo = {} WHERE job_id = {}",
+                "UPDATE torrent_metainfo SET metainfo = {} WHERE job_id = {}",
                 &[SqlArg::Bytes(foreign), SqlArg::I64(job_id.0 as i64)],
             )
             .await

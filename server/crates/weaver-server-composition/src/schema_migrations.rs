@@ -34,6 +34,7 @@ pub(crate) mod proxy_resolver_v64;
 pub(crate) mod script_concurrency_v58;
 pub(crate) mod script_instances_v55;
 pub(crate) mod server_limit_v92;
+pub(crate) use weaver_server_migrations::schema_migrations::torrent_metainfo_outputs_v140;
 pub mod torrent_private_v126;
 pub(crate) use weaver_server_migrations::schema_migrations::tracker_hosts_v105;
 pub(crate) mod unwanted_extensions_v56;
@@ -228,6 +229,10 @@ async fn run_rust_hook(
         }
         torrent_private_v126::HOOK_ID => {
             torrent_private_v126::fill_torrent_private(&mut SqlConn::Sqlite(tx)).await
+        }
+        torrent_metainfo_outputs_v140::HOOK_ID => {
+            torrent_metainfo_outputs_v140::move_torrent_metainfo_outputs(&mut SqlConn::Sqlite(tx))
+                .await
         }
         other => Err(StateError::Database(format!(
             "unknown migration hook id '{other}'"
@@ -788,7 +793,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 139);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 140);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -1651,6 +1656,145 @@ mod tests {
                     );
                 }
             }
+        }
+        pool.close().await;
+    }
+
+    // Migration 140 moves each torrent's metainfo and placed files out of its
+    // row, across more than one page of the step's 64 rows: a metainfo is
+    // copied byte for byte and a torrent with none takes no row, each placed
+    // file keeps its index in the list as its place, a name listed twice
+    // keeps its first, a list that does not read leaves none, and both
+    // columns are gone from the row.
+    #[tokio::test]
+    async fn sqlite_migration_140_moves_metainfo_and_placed_files_to_their_tables() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("pre-torrent-blobs.db");
+        let pool = open_test_pool(&db_path).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(139), true)
+            .await
+            .unwrap();
+        // By job id: a metainfo and two placed files, no metainfo and no
+        // list, a list naming a file twice, and a list that does not read.
+        let kind = |job_id: i64| job_id % 4;
+        let metainfo =
+            |job_id: i64| (kind(job_id) != 1).then(|| vec![job_id as u8; 3 + job_id as usize]);
+        let outputs = |job_id: i64| match kind(job_id) {
+            0 => Some(format!(r#"["{job_id}.mkv","subs/{job_id}.srt"]"#)),
+            1 => None,
+            2 => Some(r#"["a.mkv","b.srt","a.mkv","c.nfo"]"#.to_owned()),
+            _ => Some("not a list".to_owned()),
+        };
+        for job_id in 1..=150_i64 {
+            sqlx::query(
+                "INSERT INTO torrents (job_id, infohash_v1, name, source, added_at_ms, state,
+                                       metainfo, outputs)
+                 VALUES (?, ?, 'moved', 'metainfo', ?, 'queued', ?, ?)",
+            )
+            .bind(job_id)
+            .bind(job_id.to_be_bytes().repeat(3)[..20].to_vec())
+            .bind(job_id)
+            .bind(metainfo(job_id))
+            .bind(outputs(job_id))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        pool.close().await;
+
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+
+        let pool = open_test_pool(&db_path).await;
+        let moved: Vec<(i64, Vec<u8>)> =
+            sqlx::query_as("SELECT job_id, metainfo FROM torrent_metainfo ORDER BY job_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            moved,
+            (1..=150_i64)
+                .filter_map(|job_id| metainfo(job_id).map(|bytes| (job_id, bytes)))
+                .collect::<Vec<_>>()
+        );
+        let placed: Vec<(i64, i64, String)> = sqlx::query_as(
+            "SELECT job_id, place, name FROM torrent_outputs ORDER BY job_id, place",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let expected: Vec<(i64, i64, String)> = (1..=150_i64)
+            .flat_map(|job_id| match kind(job_id) {
+                0 => vec![
+                    (job_id, 0, format!("{job_id}.mkv")),
+                    (job_id, 1, format!("subs/{job_id}.srt")),
+                ],
+                2 => vec![
+                    (job_id, 0, "a.mkv".to_owned()),
+                    (job_id, 1, "b.srt".to_owned()),
+                    (job_id, 3, "c.nfo".to_owned()),
+                ],
+                _ => Vec::new(),
+            })
+            .collect();
+        assert_eq!(placed, expected);
+        assert_eq!(
+            pragma_column_count(&pool, "torrents", &["metainfo", "outputs"]).await,
+            0
+        );
+        let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM torrents")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(kept, 150);
+        pool.close().await;
+    }
+
+    // The reads and writes of a torrent's metainfo and placed files walk
+    // their tables by key: no table scan and no sort of their own.
+    #[tokio::test]
+    async fn torrent_metainfo_and_placed_files_are_read_by_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let pool = open_test_pool(&temp.path().join("keyed.db")).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
+            .await
+            .unwrap();
+        let sizes = weaver_server_torrent_store::torrents::queries::METAINFO_SIZES;
+        let page = crate::torrents::persistence::TORRENT_OUTPUTS_PAGE.replacen("{}", "7", 1);
+        let page = page.replacen("{}", "50", 1).replacen("{}", "100", 1);
+        for query in [
+            page,
+            "SELECT name FROM torrent_outputs WHERE job_id = 7 ORDER BY place".to_owned(),
+            "SELECT job_id, name FROM torrent_outputs WHERE job_id IN (7, 8, 9) \
+             ORDER BY job_id, place"
+                .to_owned(),
+            "SELECT CAST(COALESCE(MAX(place), -1) + 1 AS BIGINT) AS next \
+             FROM torrent_outputs WHERE job_id = 7"
+                .to_owned(),
+            "DELETE FROM torrent_outputs WHERE job_id = 7 AND name IN ('a', 'b')".to_owned(),
+            "DELETE FROM torrent_outputs WHERE job_id = 7".to_owned(),
+            "SELECT job_id, metainfo FROM torrent_metainfo WHERE job_id IN (7, 8, 9)".to_owned(),
+            "SELECT metainfo FROM torrent_metainfo WHERE job_id = 7".to_owned(),
+            format!("{sizes} AND t.job_id IN (7, 8, 9) ORDER BY t.job_id"),
+            format!("{sizes} AND t.job_id > 7 AND t.job_id <= 90 ORDER BY t.job_id LIMIT 10"),
+        ] {
+            let plan = explain(&pool, &query).await;
+            assert!(
+                !plan.iter().any(|step| step.contains("TEMP B-TREE")),
+                "{query}: {plan:?}"
+            );
+            assert!(
+                !plan.iter().any(|step| {
+                    (step.starts_with("SCAN torrent_outputs")
+                        || step.starts_with("SCAN torrent_metainfo")
+                        || step.starts_with("SCAN m"))
+                        && !step.contains("INDEX")
+                }),
+                "{query}: {plan:?}"
+            );
         }
         pool.close().await;
     }

@@ -19,8 +19,8 @@ pub(crate) const ACTIVE_JOB_PASSWORD_CANDIDATES_SQL: &str = "SELECT job_id AS id
 const SEALED_COLUMNS: [(&str, &str, &str); 3] = [
     (
         "torrent metainfo",
-        "SELECT 1 AS held FROM torrents WHERE metainfo IS NOT NULL LIMIT 1",
-        "SELECT metainfo AS sample FROM torrents WHERE metainfo IS NOT NULL LIMIT 1",
+        "SELECT 1 AS held FROM torrent_metainfo LIMIT 1",
+        "SELECT metainfo AS sample FROM torrent_metainfo LIMIT 1",
     ),
     (
         "torrent tracker URL",

@@ -179,9 +179,9 @@ impl crate::Database {
             loop {
                 let rows = SqlRuntime::fetch_all(
                     datastore.read_exec(),
-                    "SELECT job_id, metainfo FROM torrents \
-                      WHERE job_id > {} AND metainfo IS NOT NULL \
-                        AND substr(metainfo, 1, 7) <> {} ORDER BY job_id LIMIT {}",
+                    "SELECT job_id, metainfo FROM torrent_metainfo \
+                      WHERE job_id > {} AND substr(metainfo, 1, 7) <> {} \
+                      ORDER BY job_id LIMIT {}",
                     &[
                         SqlArg::I64(after),
                         SqlArg::Bytes(ENCRYPTED_BYTES_PREFIX.to_vec()),
@@ -213,8 +213,13 @@ impl crate::Database {
                 SqlRuntime::run_in_transaction(&datastore, "seal_torrent_metainfo", |tx| {
                     let page = page.clone();
                     Box::pin(async move {
-                        crate::torrents::persistence::update_column_tx(tx, "metainfo", &page)
-                            .await
+                        crate::torrents::persistence::update_table_column_tx(
+                            tx,
+                            "torrent_metainfo",
+                            "metainfo",
+                            &page,
+                        )
+                        .await
                     })
                 })
                 .await?;

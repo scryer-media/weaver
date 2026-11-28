@@ -668,8 +668,8 @@ impl TorrentService {
 
     async fn duplicate(&self, hashes: InfoHashes) -> Result<(), AddError> {
         let hashes = infohashes(hashes);
-        match self.db(move |db| db.get_torrent_by_infohash(&hashes)).await {
-            Ok(Some(existing)) => Err(self.already(existing.job_id).await),
+        match self.db(move |db| db.torrent_job_by_infohash(&hashes)).await {
+            Ok(Some(existing)) => Err(self.already(existing).await),
             Ok(None) => Ok(()),
             Err(error) => Err(AddError::State(state_error(error))),
         }

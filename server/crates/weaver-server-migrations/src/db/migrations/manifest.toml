@@ -2020,3 +2020,37 @@ kind = "sql"
 file = "migrations/0139_torrent_unpack_cause/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 140
+description = "a torrent's metainfo and placed files leave its row for tables of their own"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0140_torrent_metainfo_outputs/sqlite_tables.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0140_torrent_metainfo_outputs/postgres_tables.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration.steps]]
+kind = "rust"
+hook_id = "move_torrent_metainfo_outputs_v140"
+scope = "upgrade_only"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0140_torrent_metainfo_outputs/sqlite_drop.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0140_torrent_metainfo_outputs/postgres_drop.sql"
+engine = "postgres"
+scope = "all"
