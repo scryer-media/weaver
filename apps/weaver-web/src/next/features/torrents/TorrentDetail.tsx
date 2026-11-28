@@ -920,25 +920,27 @@ const isPriority = (value: string): value is TorrentFilePriority =>
 function useTorrentFilePage(
   id: number,
   after: string | null,
-): TorrentFilePageData | null {
+): { page: TorrentFilePageData; current: boolean } | null {
   const { connection } = useNextData("connection");
   const visible = usePageVisible();
   const variables = useMemo(
     () => ({ id, first: FILE_PAGE_SIZE, after }),
     [id, after],
   );
+  // The page held is kept with where it starts: after a move to another
+  // page, the one before stays held until the new one's first push.
   const [{ data }] = useSubscription<
     { torrentFileUpdates: TorrentFilePageData },
-    TorrentFilePageData
+    { after: string | null; page: TorrentFilePageData }
   >(
     {
       query: TORRENT_FILE_UPDATES_SUBSCRIPTION,
       variables,
       pause: !visible || connection.isDisconnected,
     },
-    (_held, pushed) => pushed.torrentFileUpdates,
+    (_held, pushed) => ({ after, page: pushed.torrentFileUpdates }),
   );
-  return data ?? null;
+  return data ? { page: data.page, current: data.after === after } : null;
 }
 
 /**
@@ -969,7 +971,8 @@ function FilesBlock({
   // where the one before said the next begins. The last is the page shown.
   const [starts, setStarts] = useState<readonly (string | null)[]>([null]);
   const pageIndex = starts.length - 1;
-  const filePage = useTorrentFilePage(torrent.id, starts[pageIndex]);
+  const heldPage = useTorrentFilePage(torrent.id, starts[pageIndex]);
+  const filePage = heldPage?.page ?? null;
   const files = filePage?.items ?? [];
   const total = filePage?.totalCount ?? 0;
   const [picked, setPicked] = useState<ReadonlySet<number>>(() => new Set());
@@ -1199,7 +1202,9 @@ function FilesBlock({
               <SecondaryButton
                 size="compact"
                 testId={torrentIds.fileNext}
-                disabled={nextCursor === null}
+                // Until the page asked for arrives, the cursor held is the
+                // one before's: following it would repeat or skip a page.
+                disabled={nextCursor === null || !heldPage?.current}
                 onClick={() => setStarts([...starts, nextCursor])}
               >
                 {t("action.next")}
