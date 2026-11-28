@@ -1866,6 +1866,11 @@ func multiPARGridOverlapRepair() func(context.Context, *Env) error {
 	}
 }
 
+// gridRepairDelivered is the name the payload is delivered under: a lone file
+// of this size named by one bare word is taken for an obfuscated post and
+// renamed after the job.
+const gridRepairDelivered = "Lattice Harbor PAR2 MultiGrid Overlap Repair.mkv"
+
 // multiPARGridOverlapRepairExpectedOutputs pins the delivered payload to the
 // bytes written before the damage.
 func multiPARGridOverlapRepairExpectedOutputs(_ context.Context, env *Env) (map[string]string, error) {
@@ -1873,7 +1878,7 @@ func multiPARGridOverlapRepairExpectedOutputs(_ context.Context, env *Env) (map[
 	if err := WritePRNG(expected, gridRepairSeed, gridRepairPayloadBytes); err != nil {
 		return nil, err
 	}
-	return map[string]string{gridRepairPayload: expected}, nil
+	return map[string]string{gridRepairDelivered: expected}, nil
 }
 
 const (
