@@ -46,7 +46,7 @@ use weaver_server_core::rss::RssService;
 use weaver_server_core::security::RuntimeSecurityConfig;
 use weaver_server_core::settings::model::{Config, SharedConfig};
 use weaver_server_core::settings::{
-    BlocklistSource, Leaf, SeedTimeCounting, SeedingAction, SeedingGoalMode, SeedingPolicy,
+    BlocklistSource, Leaf, Level, SeedTimeCounting, SeedingAction, SeedingGoalMode, SeedingPolicy,
     TorrentConfig, TorrentEncryption, TorrentLimit,
 };
 use weaver_server_core::tags::split_tags;
@@ -97,6 +97,9 @@ pub(super) struct TorrentFacadeContext {
 struct Inner {
     db: Database,
     handle: SchedulerHandle,
+    // Every torrent's pause goes through it, so a stop or start here ends a
+    // timed pause set elsewhere.
+    scheduled_resume: weaver_server_api::ScheduledResumeCoordinator,
     config: SharedConfig,
     auth_cache: LoginAuthCache,
     api_key_cache: ApiKeyCache,
@@ -153,6 +156,7 @@ impl TorrentFacadeContext {
     pub(super) fn new(
         db: Database,
         handle: SchedulerHandle,
+        scheduled_resume: weaver_server_api::ScheduledResumeCoordinator,
         config: SharedConfig,
         auth_cache: LoginAuthCache,
         api_key_cache: ApiKeyCache,
@@ -168,6 +172,7 @@ impl TorrentFacadeContext {
             inner: Arc::new(Inner {
                 db,
                 handle,
+                scheduled_resume,
                 config,
                 auth_cache,
                 api_key_cache,
@@ -628,7 +633,7 @@ fn names_all(params: &Params) -> bool {
     params.get("hashes").unwrap_or_default().trim() == "all"
 }
 
-fn held(result: Result<(), weaver_server_core::SchedulerError>) -> Response {
+fn held(result: Result<(), weaver_server_api::ScheduledResumeError>) -> Response {
     match result {
         Ok(()) => ok(),
         Err(error) => internal(error),
@@ -1238,13 +1243,13 @@ async fn torrents(
         // own stop or start standing; named torrents are each stopped.
         "stop" if names_all(params) => held(
             ctx.inner
-                .handle
+                .scheduled_resume
                 .pause_class(weaver_server_core::torrents::CLASS)
                 .await,
         ),
         "start" if names_all(params) => held(
             ctx.inner
-                .handle
+                .scheduled_resume
                 .resume_class(weaver_server_core::torrents::CLASS)
                 .await,
         ),
@@ -1402,13 +1407,13 @@ async fn transfer_action(ctx: &TorrentFacadeContext, action: &str, params: &Para
         "banPeers" => ban_peers(ctx, params).await,
         "pauseSession" => ctx.api().without_result(held(
             ctx.inner
-                .handle
+                .scheduled_resume
                 .pause_class(weaver_server_core::torrents::CLASS)
                 .await,
         )),
         "resumeSession" => ctx.api().without_result(held(
             ctx.inner
-                .handle
+                .scheduled_resume
                 .resume_class(weaver_server_core::torrents::CLASS)
                 .await,
         )),
@@ -1422,9 +1427,14 @@ pub(super) fn state(view: &TorrentView) -> &'static str {
     let side = |download: &'static str, upload: &'static str| {
         if complete { upload } else { download }
     };
+    // qBittorrent stops a torrent only when the user stops it or its share
+    // limit is met (an Arr removes a `stoppedUP` seed past its limit). Any
+    // hold of Weaver's own, the schedule's, a speed test's, a wind-down's
+    // or torrents being off, reads as queued.
     match view.state {
-        // The client has no hold on its queue: a held torrent is stopped.
-        TorrentState::Queued if view.paused_by.is_some() => side("stoppedDL", "stoppedUP"),
+        TorrentState::Queued if view.paused_by == Some(HoldOrigin::Manual) => {
+            side("stoppedDL", "stoppedUP")
+        }
         TorrentState::Queued => side("queuedDL", "queuedUP"),
         TorrentState::FetchingMetadata => "metaDL",
         // qBittorrent serialize_torrent.cpp:80-81.
@@ -1441,15 +1451,25 @@ pub(super) fn state(view: &TorrentView) -> &'static str {
         // qBittorrent serialize_torrent.cpp:50.
         TorrentState::FilesMissing => "missingFiles",
         // A stop with words of its own, an error, is a failure; a met goal is
-        // stated, with none.
-        TorrentState::Stopped if view.detail.is_none() => side("stoppedDL", "stoppedUP"),
-        TorrentState::Stopped => "error",
+        // stated, with none. A stop with neither is Weaver's own hold.
+        TorrentState::Stopped if view.detail.is_some() => "error",
+        TorrentState::Stopped if view.stated == Some(status::Stated::GoalMet) => {
+            side("stoppedDL", "stoppedUP")
+        }
+        TorrentState::Stopped => side("queuedDL", "queuedUP"),
     }
 }
 
-fn category_dir(config: &Config, category: Option<&str>) -> PathBuf {
+// A category's folder, from the category in hand, with no search of the
+// others for its name.
+fn category_dir(config: &Config, category: &CategoryConfig) -> PathBuf {
     let complete = PathBuf::from(config.complete_dir());
-    completion_parent(&complete, &config.categories, category).unwrap_or(complete)
+    completion_parent(
+        &complete,
+        std::slice::from_ref(category),
+        Some(&category.name),
+    )
+    .unwrap_or(complete)
 }
 
 fn secs(ms: i64) -> i64 {
@@ -1475,7 +1495,7 @@ fn eta(view: &TorrentView, clock: ClockFields, now: i64) -> u64 {
     let mut etas = Vec::with_capacity(3);
     if let Some(goal) = policy.ratio_goal {
         let over = status::ratio_base(view.downloaded_bytes, view.have_bytes);
-        let to_upload = over as f64 * f64::from(goal) - view.uploaded_bytes as f64;
+        let to_upload = over as f64 * goal - view.uploaded_bytes as f64;
         etas.push(if to_upload <= 0.0 {
             0
         } else if view.upload_bps > 0 {
@@ -1501,32 +1521,48 @@ fn eta(view: &TorrentView, clock: ClockFields, now: i64) -> u64 {
     eta.unwrap_or(ETA_UNKNOWN).min(ETA_UNKNOWN)
 }
 
-// The torrent's own share limits, each `-2` where it inherits, `-1` where
-// it has no goal of its own, else its goal; and the limits in force, `-1`
-// for no goal. Mode and action read `Default` while the torrent inherits
-// them.
+// The torrent's share limits: its own goal, `-1` where it has none of its
+// own; where it inherits, `-2` only while the global settings alone decide,
+// so `-2` and the global preference are always the limit in force, else
+// the limit a tracker rule or category puts in force (`-1` for none). Then
+// the limits in force, `-1` for no goal. Mode and action read `Default`
+// while the torrent inherits them.
 fn share_limits(view: &TorrentView) -> [(&'static str, Value); 8] {
     let policy = &view.seeding_policy;
+    let levels = &view.seeding_levels;
     let own = view.seeding_override.unwrap_or_default();
     let minutes = |value: Option<u32>| json!(value.map_or(-1, i64::from));
-    let ratio = |value: Option<f32>| value.map_or(json!(-1), |ratio| json!(ratio_number(ratio)));
-    let leaf = |leaf: Leaf<Value>| match leaf {
-        Leaf::Inherit => json!(-2),
+    let ratio = |value: Option<f64>| value.map_or(json!(-1), |ratio| json!(ratio));
+    let limit = |leaf: Leaf<Value>, level: Level, in_force: Value| match leaf {
+        Leaf::Inherit if level == Level::Global => json!(-2),
+        Leaf::Inherit => in_force,
         Leaf::Off => json!(-1),
         Leaf::Set(value) => value,
     };
     [
         (
             "ratio_limit",
-            leaf(own.ratio_goal.map(|value| ratio(Some(value)))),
+            limit(
+                own.ratio_goal.map(|value| ratio(Some(value))),
+                levels.ratio_goal,
+                ratio(policy.ratio_goal),
+            ),
         ),
         (
             "seeding_time_limit",
-            leaf(own.seed_time_goal_minutes.map(|value| minutes(Some(value)))),
+            limit(
+                own.seed_time_goal_minutes.map(|value| minutes(Some(value))),
+                levels.seed_time_goal_minutes,
+                minutes(policy.seed_time_goal_minutes),
+            ),
         ),
         (
             "inactive_seeding_time_limit",
-            leaf(own.inactive_goal_minutes.map(|value| minutes(Some(value)))),
+            limit(
+                own.inactive_goal_minutes.map(|value| minutes(Some(value))),
+                levels.inactive_goal_minutes,
+                minutes(policy.inactive_goal_minutes),
+            ),
         ),
         (
             "share_limits_mode",
@@ -1543,12 +1579,6 @@ fn share_limits(view: &TorrentView) -> [(&'static str, Value); 8] {
             minutes(policy.inactive_goal_minutes),
         ),
     ]
-}
-
-// A ratio goal as the number it was given: Weaver keeps it as an `f32`, and
-// 1.1 widened straight to an `f64` would read 1.100000023841858.
-fn ratio_number(ratio: f32) -> f64 {
-    ratio.to_string().parse().unwrap_or(f64::from(ratio))
 }
 
 // qBittorrent's `ShareLimitsMode` and `ShareLimitAction` names
@@ -1976,7 +2006,7 @@ type InfoPage<'r> = Vec<(&'r TorrentRow, Map<String, Value>)>;
 // but its files and trackers: the rows `pick` and `ask` keep, in the order
 // the torrents were added or `ask` sorts them, of those the page `ask`
 // takes. Clock fields are run on to `now_ms` from the reading each row came
-// from. Only the rows a sort reads, or the page, are written out.
+// from. A sort reads each row's one column; only the page is written out.
 fn info_rows<'r>(
     rows: &'r [Arc<TorrentRow>],
     pick: &RowPick<'_>,
@@ -1994,41 +2024,62 @@ fn info_rows<'r>(
         let page = info_page(ask.limit, ask.offset, kept.len()).unwrap_or(0..kept.len());
         return Ok(kept[page].iter().map(|row| written(row)).collect());
     };
-    let mut list: Vec<_> = kept.into_iter().map(written).collect();
+    let mut list = kept;
     // The files and trackers a row lists are columns too: every row's are
     // lists, which order none before another.
     let listed = match column {
         "files" => list
             .first()
-            .is_some_and(|(row, _)| ask.with_files && row.view.pieces.is_some()),
+            .is_some_and(|row| ask.with_files && row.view.pieces.is_some()),
         "trackers" => ask.with_trackers,
         _ => false,
     };
     if !listed {
-        if list
-            .first()
-            .is_some_and(|(_, fields)| !fields.contains_key(column))
-        {
+        let mut sorted: Vec<(&'r TorrentRow, Option<Value>)> = list
+            .into_iter()
+            .map(|row| (row, info_field(row, scope, now_ms, column)))
+            .collect();
+        if sorted.first().is_some_and(|(_, value)| value.is_none()) {
             return Err(Box::new(text(
                 StatusCode::BAD_REQUEST,
                 "'sort' parameter is invalid",
             )));
         }
-        list.sort_by(|(_, left), (_, right)| {
-            let field =
-                |fields: &'_ Map<String, Value>| fields.get(column).unwrap_or(&Value::Null).clone();
-            info_order(&field(left), &field(right), ask.reverse)
+        sorted.sort_by(|(_, left), (_, right)| {
+            info_order(
+                left.as_ref().unwrap_or(&Value::Null),
+                right.as_ref().unwrap_or(&Value::Null),
+                ask.reverse,
+            )
         });
+        list = sorted.into_iter().map(|(row, _)| row).collect();
     }
-    if let Some(page) = info_page(ask.limit, ask.offset, list.len()) {
-        list = list.drain(page).collect();
-    }
-    Ok(list)
+    let page = info_page(ask.limit, ask.offset, list.len()).unwrap_or(0..list.len());
+    Ok(list[page].iter().map(|row| written(row)).collect())
 }
 
 // A published row's `torrents/info` fields, its files and trackers aside,
 // its clock fields run on to `now_ms`.
 fn info_fields(row: &TorrentRow, scope: CallerScope, now_ms: i64) -> Map<String, Value> {
+    info_field_list(row, scope, now_ms)
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect()
+}
+
+// One of `info_fields`, its value as they give it: the last of that name.
+fn info_field(row: &TorrentRow, scope: CallerScope, now_ms: i64, column: &str) -> Option<Value> {
+    info_field_list(row, scope, now_ms)
+        .filter(|(name, _)| *name == column)
+        .last()
+        .map(|(_, value)| value)
+}
+
+// `info_fields` as named values, in order.
+fn info_field_list(
+    row: &TorrentRow,
+    scope: CallerScope,
+    now_ms: i64,
+) -> impl Iterator<Item = (&'static str, Value)> {
     let view = &row.view;
     steady_row(view, row.totals, &row.trackers, scope)
         .into_iter()
@@ -2037,8 +2088,6 @@ fn info_fields(row: &TorrentRow, scope: CallerScope, now_ms: i64) -> Map<String,
             view.clock_at(now_ms),
             now_ms.div_euclid(1000),
         ))
-        .map(|(name, value)| (name.to_owned(), value))
-        .collect()
 }
 
 // A row's files and trackers, as `ask` lists them: a torrent's files only
@@ -2951,7 +3000,7 @@ async fn add(ctx: &TorrentFacadeContext, params: Params, scope: CallerScope) -> 
             (Ok(upload), Ok(download)) => (upload, download),
             (Err(response), _) | (_, Err(response)) => return *response,
         };
-    let mut sources = Vec::with_capacity(params.files.len() + urls.len());
+    let mut sources = Vec::with_capacity(params.files.len());
     for (name, body) in &params.files {
         match AddSource::of(classify(body), body.clone()) {
             Ok(source) => sources.push(Ok(source)),
@@ -2980,21 +3029,6 @@ async fn add(ctx: &TorrentFacadeContext, params: Params, scope: CallerScope) -> 
             }
         }
     }
-    for line in urls {
-        let body = match classify(line.as_bytes()) {
-            Kind::Url(url) => match ctx.inner.handle.proxy_runtime() {
-                Some(runtime) => torrents
-                    .fetch_url(&runtime, category.as_deref(), &url, params.get("cookie"))
-                    .await
-                    .map_err(|error| error.to_string()),
-                None => Err("torrent request has no route".to_owned()),
-            },
-            _ => Ok(line.as_bytes().to_vec()),
-        };
-        sources.push(body.and_then(|body| {
-            AddSource::of(classify(&body), body).map_err(|_| format!("{line} is not a torrent"))
-        }));
-    }
     let stopped = params
         .flag("stopped")
         .or_else(|| params.flag("paused"))
@@ -3008,7 +3042,20 @@ async fn add(ctx: &TorrentFacadeContext, params: Params, scope: CallerScope) -> 
     let mut ids = Vec::new();
     let mut failed = 0usize;
     let mut refusal: Option<String> = None;
-    for source in sources {
+    // Each url is fetched once the source before it is added, so one
+    // fetched body at a time is held, whatever the number of urls.
+    let mut files = sources.into_iter();
+    let mut urls = urls.into_iter();
+    loop {
+        let source = match files.next() {
+            Some(source) => source,
+            None => match urls.next() {
+                Some(line) => {
+                    fetched_source(ctx, torrents, category.as_deref(), &params, line).await
+                }
+                None => break,
+            },
+        };
         let added = match source {
             Ok(source) => match torrents
                 .add_as(
@@ -3071,6 +3118,30 @@ async fn add(ctx: &TorrentFacadeContext, params: Params, scope: CallerScope) -> 
         return text(StatusCode::BAD_REQUEST, "no torrents or urls");
     }
     ctx.api().added(&ids, failed, refusal)
+}
+
+// One line of `torrents/add`'s urls as a source: a url fetched over the
+// torrent's route, else the line itself, as a magnet. A refusal names the
+// line as a caller below Admin may read it, without a key or passkey.
+async fn fetched_source(
+    ctx: &TorrentFacadeContext,
+    torrents: &TorrentService,
+    category: Option<&str>,
+    params: &Params,
+    line: &str,
+) -> Result<AddSource, String> {
+    let body = match classify(line.as_bytes()) {
+        Kind::Url(url) => match ctx.inner.handle.proxy_runtime() {
+            Some(runtime) => torrents
+                .fetch_url(&runtime, category, &url, params.get("cookie"))
+                .await
+                .map_err(|error| error.to_string()),
+            None => Err("torrent request has no route".to_owned()),
+        },
+        _ => Ok(line.as_bytes().to_vec()),
+    }?;
+    AddSource::of(classify(&body), body)
+        .map_err(|_| format!("{} is not a torrent", redacted_article_link(line)))
 }
 
 // Where an added torrent's files go, as qBittorrent `addAction` and
@@ -3210,12 +3281,7 @@ fn share_policy(
         current.action,
     );
     let minutes = |value: f64| value.round().min(f64::from(u32::MAX)) as u32;
-    let ratio = share_limit(
-        params,
-        "ratioLimit",
-        current.ratio_goal.map(f64::from),
-        strict,
-    )?;
+    let ratio = share_limit(params, "ratioLimit", current.ratio_goal, strict)?;
     let seeding = share_limit(
         params,
         "seedingTimeLimit",
@@ -3229,7 +3295,7 @@ fn share_policy(
         strict,
     )?;
     Ok(SeedingPolicy::kept(Some(SeedingPolicy {
-        ratio_goal: ratio.map(|ratio| ratio as f32),
+        ratio_goal: ratio,
         seed_time_goal_minutes: seeding.map(minutes),
         inactive_goal_minutes: inactive.map(minutes),
         mode,
@@ -3674,7 +3740,7 @@ pub(super) fn preferences(config: &Config, dht: bool) -> Value {
         "block_peers_on_privileged_ports": torrent.block_privileged_ports,
         "stop_tracker_timeout": torrent.stop_tracker_timeout_secs,
         "max_ratio_enabled": seeding.is_some_and(|policy| policy.ratio_goal.set().is_some()),
-        "max_ratio": seeding.and_then(|policy| policy.ratio_goal.set()).map_or(-1.0, ratio_number),
+        "max_ratio": seeding.and_then(|policy| policy.ratio_goal.set()).unwrap_or(-1.0),
         "max_seeding_time_enabled": seeding.is_some_and(|policy| policy.seed_time_goal_minutes.set().is_some()),
         "max_seeding_time": minutes(seeding.and_then(|policy| policy.seed_time_goal_minutes.set())),
         "max_inactive_seeding_time_enabled": seeding.is_some_and(|policy| policy.inactive_goal_minutes.set().is_some()),
@@ -3811,16 +3877,23 @@ async fn set_preferences(ctx: &TorrentFacadeContext, params: &Params) -> Respons
             .map(|value| u64::try_from(value).ok().filter(|value| *value > 0))
     };
     let inner = &ctx.inner;
-    let current = inner.config.read().await.torrent.clone();
-    let torrent = match torrent_preferences(&current, &changes) {
-        Ok(torrent) => torrent,
-        Err(error) => return text(StatusCode::BAD_REQUEST, error),
-    };
+    // Refused before the rates are saved.
+    if let Err(error) = torrent_preferences(&inner.config.read().await.torrent, &changes) {
+        return text(StatusCode::BAD_REQUEST, error);
+    }
     let saved = save_rates(ctx, rate("dl_limit"), rate("up_limit")).await;
     if saved.status() != StatusCode::OK {
         return saved;
     }
-    if torrent != current {
+    // The changes apply to the settings as they stand, locked from read to
+    // save, as `ban_session_wide` locks them: two changes made at once each
+    // keep the other's.
+    let mut config = inner.config.write().await;
+    let torrent = match torrent_preferences(&config.torrent, &changes) {
+        Ok(torrent) => torrent,
+        Err(error) => return text(StatusCode::BAD_REQUEST, error),
+    };
+    if torrent != config.torrent {
         let db = inner.db.clone();
         let saved = torrent.clone();
         match tokio::task::spawn_blocking(move || db.save_torrent_config(&saved)).await {
@@ -3828,7 +3901,8 @@ async fn set_preferences(ctx: &TorrentFacadeContext, params: &Params) -> Respons
             Ok(Err(error)) => return internal(error),
             Err(error) => return internal(error),
         }
-        inner.config.write().await.torrent = torrent;
+        config.torrent = torrent;
+        drop(config);
         ctx.refresh_settings().await;
     }
     ok()
@@ -3892,13 +3966,13 @@ pub(super) fn categories(config: &Config) -> Value {
                 Leaf::Off => json!(-1),
                 Leaf::Set(value) => value,
             };
-            let ratio = leaf(seeding.ratio_goal.map(|ratio| json!(ratio_number(ratio))));
+            let ratio = leaf(seeding.ratio_goal.map(|ratio| json!(ratio)));
             let minutes = |value: Leaf<u32>| leaf(value.map(|value| json!(i64::from(value))));
             (
                 category.name.clone(),
                 json!({
                     "name": category.name,
-                    "savePath": category_dir(config, Some(&category.name)).to_string_lossy(),
+                    "savePath": category_dir(config, category).to_string_lossy(),
                     "download_path": Value::Null,
                     "ratio_limit": ratio,
                     "seeding_time_limit": minutes(seeding.seed_time_goal_minutes),
@@ -4683,7 +4757,10 @@ async fn export(ctx: &TorrentFacadeContext, params: &Params, scope: CallerScope)
     let metainfo = if scope.is_admin() {
         metainfo
     } else {
-        match without_web_seed_secrets(&metainfo) {
+        // A metainfo may be large: it is read off the async threads. A task
+        // that did not finish answers as a metainfo that does not parse.
+        let read = tokio::task::spawn_blocking(move || without_web_seed_secrets(&metainfo));
+        match read.await.ok().flatten() {
             Some(metainfo) => bytes::Bytes::from(metainfo),
             None => {
                 return text(
@@ -4711,7 +4788,9 @@ async fn export(ctx: &TorrentFacadeContext, params: &Params, scope: CallerScope)
 // The metainfo with its web seeds' (BEP 19 `url-list`, BEP 17
 // `httpseeds`) user names, passwords, queries and fragments taken out, and
 // a URL that does not parse left out. Every other byte is as added, so its
-// info hash is the torrent's. None when the metainfo does not parse.
+// info hash is the torrent's, and bytes after the root dictionary, which
+// the add ignored, follow it unchanged. None when the root dictionary does
+// not parse.
 //
 // The web seed's path stays in this export for every caller, on purpose:
 // the operator ruled on 2026-11-17 that user name, password, query and
@@ -4737,7 +4816,8 @@ fn without_web_seed_secrets(metainfo: &[u8]) -> Option<Vec<u8>> {
         at = value_end;
     }
     out.push(b'e');
-    (at + 1 == metainfo.len()).then_some(out)
+    out.extend_from_slice(&metainfo[at + 1..]);
+    Some(out)
 }
 
 // A web seed value as `without_web_seed_secrets` gives it: one URL stays
@@ -4897,7 +4977,10 @@ async fn rss(
                     .iter()
                     .any(|other| other.id != feed.id && other.url == url)
                 {
-                    return Err(format!("RSS feed with given URL already exists: {url}."));
+                    return Err(format!(
+                        "RSS feed with given URL already exists: {}.",
+                        redacted_tracker_url(&url)
+                    ));
                 }
                 feed.url = url;
                 Ok(())
@@ -4955,7 +5038,10 @@ fn refresh_secs(secs: i64) -> u32 {
 fn feed_url(url: &str) -> Result<(), String> {
     match reqwest::Url::parse(url) {
         Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => Ok(()),
-        _ => Err(format!("Invalid RSS feed URL: {url}.")),
+        _ => Err(format!(
+            "Invalid RSS feed URL: {}.",
+            redacted_tracker_url(url)
+        )),
     }
 }
 
@@ -5100,15 +5186,13 @@ where
     Ok(changed)
 }
 
-// qBittorrent `addFeedAction`: a feed named by its path, else its url.
+// qBittorrent `addFeedAction`: a feed named by its path, else by its url's
+// scheme, host and port, as a caller below Admin may read the name and the
+// url can carry the indexer's key. A second feed of that host takes its id.
 async fn add_feed(ctx: &TorrentFacadeContext, url: &str, path: &str, every: &str) -> Response {
     let url = url.trim().to_owned();
-    let name = if path.is_empty() {
-        url.clone()
-    } else {
-        path.to_owned()
-    };
-    if name.contains('\\') {
+    let path = path.to_owned();
+    if path.contains('\\') {
         return unavailable("RSS folders");
     }
     let every = refresh_secs(every.trim().parse::<i64>().unwrap_or(0).max(0));
@@ -5119,17 +5203,28 @@ async fn add_feed(ctx: &TorrentFacadeContext, url: &str, path: &str, every: &str
         let feeds = db.list_rss_feeds()?;
         if feeds.iter().any(|feed| feed.url == url) {
             return Ok(Err(format!(
-                "RSS feed with given URL already exists: {url}."
+                "RSS feed with given URL already exists: {}.",
+                redacted_tracker_url(&url)
             )));
         }
-        if feeds.iter().any(|feed| feed.name == name) {
-            return Ok(Err(format!(
-                "RSS item with given path already exists: {name}."
-            )));
-        }
+        let id = db.next_rss_feed_id()?;
+        let name = if path.is_empty() {
+            let shown = redacted_tracker_url(&url);
+            match feeds.iter().any(|feed| feed.name == shown) {
+                true => format!("{shown} ({id})"),
+                false => shown,
+            }
+        } else {
+            if feeds.iter().any(|feed| feed.name == path) {
+                return Ok(Err(format!(
+                    "RSS item with given path already exists: {path}."
+                )));
+            }
+            path
+        };
         let row = RssFeedRow {
             scripts: Vec::new(),
-            id: db.next_rss_feed_id()?,
+            id,
             name,
             url,
             enabled: true,

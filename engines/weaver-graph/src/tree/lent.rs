@@ -39,6 +39,9 @@ pub(super) struct Lent {
     queued: Vec<(NodeId, MemberId)>,
     // Lent for the work it held, not for a repair.
     work: bool,
+    // Its `Object::passes_on` when it left: what the node answers while it
+    // is out.
+    passes_on: bool,
 }
 
 // Bytes for one of an object's volumes, owned, so a delivery can wait.
@@ -104,6 +107,10 @@ pub(super) enum Told {
         member: MemberId,
         range: ByteRange,
     },
+    // A member of its namespace whose file failed the checksum it stated.
+    Refuted {
+        member: MemberId,
+    },
     // A password the job offered while the object was out.
     Password(String),
 }
@@ -111,6 +118,41 @@ pub(super) enum Told {
 impl Lent {
     pub(super) fn wait(&mut self, waiting: Waiting) {
         self.waiting.push(waiting);
+    }
+
+    // What waited for it is counted as it goes: taken back, or dropped with
+    // its node.
+    pub(super) fn count(&self, waits: &mut LentWaits) {
+        waits.count(&self.waiting);
+    }
+}
+
+// How many bytes ever waited behind lent objects in the tree: the loans that
+// ended with bytes queued, the most one loan's queue held as it ended, and
+// the sum over all of them. Kept in memory for the tree's life; never
+// recorded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LentWaits {
+    pub loans_that_queued_bytes: u64,
+    pub peak_queued_bytes: u64,
+    pub total_queued_bytes: u64,
+}
+
+impl LentWaits {
+    fn count(&mut self, waiting: &[Waiting]) {
+        let mut queued = 0;
+        let mut delivered = false;
+        for waiting in waiting {
+            if let Waiting::Delivered { arrived, .. } = waiting {
+                delivered = true;
+                queued += arrived.bytes.bytes().len() as u64;
+            }
+        }
+        if delivered {
+            self.loans_that_queued_bytes += 1;
+            self.peak_queued_bytes = self.peak_queued_bytes.max(queued);
+            self.total_queued_bytes += queued;
+        }
     }
 }
 
@@ -145,6 +187,7 @@ impl Tree {
             waiting: Vec::new(),
             queued: Vec::new(),
             work: false,
+            passes_on: object.passes_on(),
         });
         Some(object)
     }
@@ -210,13 +253,19 @@ impl Tree {
             waiting: Vec::new(),
             queued: Vec::new(),
             work: true,
+            passes_on: object.passes_on(),
         });
         Some(object)
     }
 
-    #[cfg(test)]
-    pub(super) fn lend_for_test(&mut self, node: NodeId) -> Option<Box<dyn Object>> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn lend_for_test(&mut self, node: NodeId) -> Option<Box<dyn Object>> {
         self.lend_out(node)
+    }
+
+    // How many bytes waited behind lent objects so far.
+    pub fn lent_waits(&self) -> LentWaits {
+        self.lent_waits
     }
 
     pub fn lent(&self, node: NodeId) -> bool {
@@ -305,6 +354,11 @@ impl Tree {
         Some(self.nodes.get(&node)?.lent.as_ref()?.kind)
     }
 
+    // What the object at `node` said of `Object::passes_on` as it left.
+    pub(super) fn lent_passes_on(&self, node: NodeId) -> Option<bool> {
+        Some(self.nodes.get(&node)?.lent.as_ref()?.passes_on)
+    }
+
     // The facts of the object at `node` as they were when it was lent for a
     // repair: what it is checkpointed as while it is out, and what rebuilds
     // it as it was. An object out for its work has none.
@@ -344,6 +398,7 @@ impl Tree {
             .lent
             .take()
             .map_or_else(Default::default, |lent| (lent.waiting, lent.queued));
+        self.lent_waits.count(&waiting);
         if let Some(binding) = &found.binding {
             object.handed(&binding.handed);
         }
@@ -418,6 +473,26 @@ impl Tree {
         effects: &mut Vec<Effect>,
     ) {
         self.reach(node, Told::Lost { volume, range }, builder, effects);
+    }
+
+    // A member of the namespace at `node` failed, as its file stands, the
+    // checksum the object there stated for it (`checksum_failed`): the
+    // object hears it, and what it says is applied as if it said it in
+    // `deliver`.
+    pub fn member_refuted(
+        &mut self,
+        node: NodeId,
+        member: MemberId,
+        builder: &mut dyn Builder,
+        effects: &mut Vec<Effect>,
+    ) {
+        let Some(member) = self
+            .namespace(node)
+            .map(|namespace| namespace.resolve(member))
+        else {
+            return;
+        };
+        self.reach(node, Told::Refuted { member }, builder, effects);
     }
 
     // Keep what reached a lent object for its return; hand it back when the
@@ -511,6 +586,7 @@ impl Tree {
                     object.volume_closed(volume, &mut emits);
                 }
                 Told::Lost { volume, range } => object.volume_lost(volume, range, &mut emits),
+                Told::Refuted { member } => object.member_refuted(member, &mut emits),
                 Told::Renamed { volume, name } => object.renamed(volume, &name, &mut emits),
                 Told::Pulled { seek, pull } => object.pulled(seek, pull, &mut emits),
                 Told::Fed {

@@ -450,6 +450,36 @@ fn a_walk_whose_headers_the_directory_contradicts_goes_to_an_engine() {
     assert!(has(&owner, &Emit::NeedsEngine(Why::Unsupported)));
 }
 
+// The archive with its end record saying a directory of one byte.
+fn one_byte_directory() -> Vec<u8> {
+    let mut bytes = archive();
+    let end = records::find_end(&bytes).unwrap().at as usize;
+    bytes[end + 12..end + 16].copy_from_slice(&1u32.to_le_bytes());
+    bytes
+}
+
+// A directory size that lies is the store's to read, not an engine's: the
+// one byte it names does not parse, so it is said damaged, and the members
+// the walk said stand.
+#[test]
+fn a_directory_said_one_byte_long_is_damaged_and_the_walked_members_stand() {
+    let bytes = one_byte_directory();
+    let end = records::find_end(&bytes).unwrap();
+    let mut owner = Owner::single(Zip::new(), bytes);
+    owner.pull = Pull::Unseekable;
+    owner.frames(0, 4096);
+    owner.close(0);
+    assert_eq!(owner.members.len(), files().len());
+    assert_eq!(
+        owner.said,
+        vec![Emit::Damaged {
+            volume: VolumeIndex(0),
+            range: ByteRange::at(end.offset, 1)
+        }]
+    );
+    assert!(!owner.object.gone);
+}
+
 #[test]
 fn two_entries_of_one_name_are_rejected_before_any_member() {
     let mut bytes = archive();
@@ -794,8 +824,7 @@ fn a_repaired_zip_directory_remaps_routed_payload_without_an_engine() {
 // The 13,000-entry shape: stored entries, the directory read first, the
 // body in 64 KiB deliveries. The pass over local headers looks only at the
 // entries with a byte of their header in hand, and the pass over keys at
-// none, where the passes over every entry looked at each waiting entry,
-// and at every entry, on each delivery. Every member still streams whole.
+// none. Every member still streams whole.
 #[test]
 fn a_delivery_looks_at_the_local_headers_it_brings_not_every_waiting_one() {
     const ENTRIES: usize = 13_000;
@@ -808,13 +837,10 @@ fn a_delivery_looks_at_the_local_headers_it_brings_not_every_waiting_one() {
         .collect();
     let archive = write(&entries);
     let before = super::looked::counts();
-    let began = std::time::Instant::now();
     let mut owner = Owner::single(Zip::new(), archive);
     owner.whole(64 * 1024);
-    let took = began.elapsed();
-    let ((locals, every_waiting), (opened, every_entry)) = super::looked::counts();
-    let (locals, every_waiting) = (locals - before.0.0, every_waiting - before.0.1);
-    let (opened, every_entry) = (opened - before.1.0, every_entry - before.1.1);
+    let (locals, opened) = super::looked::counts();
+    let (locals, opened) = (locals - before.0, opened - before.1);
     no_trouble(&owner);
     assert_eq!(owner.members.len(), ENTRIES);
     for (name, bytes) in &files {
@@ -824,9 +850,130 @@ fn a_delivery_looks_at_the_local_headers_it_brings_not_every_waiting_one() {
     }
     assert_eq!(opened, 0);
     assert!(locals < 3 * ENTRIES as u64, "{locals}");
-    eprintln!(
-        "{ENTRIES} entries: local headers looked at {locals}, the look at every waiting entry \
-         {every_waiting}; keys looked at {opened}, the look at every entry {every_entry}; \
-         {took:?} in a test build, which also runs the old looks to check the new"
+}
+
+// One stored member too long for its fold to survive one-byte pieces apart,
+// as posted and with one byte of it flipped, and where its data lies.
+fn over_budget_member() -> (Vec<u8>, Vec<u8>, ByteRange) {
+    let file = payload(62, 2 * crate::grid::MAX_PENDING_RUNS_PER_FILE + 16);
+    // A member after it puts its data before the window the end record is
+    // looked for in, so the directory is read before the data arrives.
+    let after = payload(63, 80_000);
+    let bytes = write(&[
+        Entry::File("large.bin", &file, stored()),
+        Entry::File("after.bin", &after, stored()),
+    ]);
+    let data = records::local_len(&bytes).unwrap();
+    let body = ByteRange::at(data, file.len() as u64);
+    assert_eq!(bytes[data as usize + 100], file[100]);
+    let mut bad = bytes.clone();
+    bad[data as usize + 100] ^= 0x01;
+    (bytes, bad, body)
+}
+
+fn damage(owner: &Owner) -> Vec<Emit> {
+    owner
+        .said
+        .iter()
+        .filter(|emit| matches!(emit, Emit::Damaged { .. }))
+        .cloned()
+        .collect()
+}
+
+// The volume's tail and its local header, then the member's bytes in
+// `order`, one delivery per range, each with the bytes `posted` holds.
+fn scattered(owner: &mut Owner, posted: &[u8], body: ByteRange, order: &[ByteRange]) {
+    owner.pull = Pull::Moved(0);
+    let length = posted.len() as u64;
+    for range in [
+        ByteRange::new(body.end, length),
+        ByteRange::new(0, body.start),
+    ] {
+        let at = range.start as usize..range.end as usize;
+        owner.deliver_as(0, range, Provenance::Fresh, Some(&posted[at]));
+    }
+    for range in order {
+        let at = range.start as usize..range.end as usize;
+        owner.deliver_as(0, *range, Provenance::Fresh, Some(&posted[at]));
+    }
+}
+
+// Every other `step` bytes of `body` from its start, then the rest.
+fn every_other(body: ByteRange, step: u64) -> Vec<ByteRange> {
+    let piece = |at: u64| ByteRange::new(at, (at + step).min(body.end));
+    let starts: Vec<u64> = (body.start..body.end).step_by(step as usize).collect();
+    let (first, second): (Vec<_>, Vec<_>) = starts
+        .into_iter()
+        .enumerate()
+        .partition(|(index, _)| index % 2 == 0);
+    first
+        .into_iter()
+        .chain(second)
+        .map(|(_, at)| piece(at))
+        .collect()
+}
+
+// A member closed with no fold of its own, whose file the namespace finds
+// failing its CRC, is damaged over its volume extent as its own fold would
+// have said it, once: a second word changes nothing.
+#[test]
+fn a_member_refuted_with_its_fold_dropped_says_its_damage_once() {
+    use crate::grid::WHOLE;
+    let (_, bad, body) = over_budget_member();
+    let whole = ByteRange::new(0, body.len());
+    let mut folded = Owner::alone(Zip::new(), bad.clone());
+    scattered(&mut folded, &bad, body, &[body]);
+    let said = damage(&folded);
+    assert_eq!(
+        said,
+        vec![Emit::Damaged {
+            volume: VolumeIndex(crate::zip_engine::naming::LAST),
+            range: body
+        }],
+        "the fold rules the member damaged"
     );
+
+    let mut owner = Owner::alone(Zip::new(), bad.clone());
+    scattered(&mut owner, &bad, body, &every_other(body, 1));
+    let member = member_id(&owner, "large.bin");
+    assert!(owner.member("large.bin").closed);
+    assert!(owner.object.grid.dropped(member, WHOLE));
+    assert_eq!(owner.object.grid.fold(member, WHOLE, 0, whole), None);
+    assert_eq!(damage(&owner), Vec::new(), "nothing ruled the member");
+
+    owner.refuted(member);
+    assert_eq!(damage(&owner), said, "said as its fold says it");
+    let before = owner.said.len();
+    owner.refuted(member);
+    assert_eq!(owner.said.len(), before, "said once");
+    assert!(!owner.said.contains(&Emit::NeedsPassword));
+}
+
+// A member whose fold ruled has nothing more to say when the namespace's
+// check of its file fails: damaged, it stays as its fold said it; whole,
+// nothing is said.
+#[test]
+fn a_member_refuted_with_its_fold_in_hand_changes_nothing() {
+    use crate::grid::WHOLE;
+    let (bytes, bad, body) = over_budget_member();
+    for posted in [bad, bytes] {
+        let mut owner = Owner::alone(Zip::new(), posted.clone());
+        scattered(&mut owner, &posted, body, &[body]);
+        let member = member_id(&owner, "large.bin");
+        assert!(
+            owner
+                .object
+                .grid
+                .fold(member, WHOLE, 0, ByteRange::new(0, body.len()))
+                .is_some()
+        );
+        let said = owner.said.clone();
+        let got = owner.member("large.bin");
+        let (bytes, closed) = (got.bytes.clone(), got.closed);
+        owner.refuted(member);
+        assert_eq!(owner.said, said);
+        let got = owner.member("large.bin");
+        assert_eq!((&got.bytes, got.closed), (&bytes, closed));
+        assert!(closed);
+    }
 }

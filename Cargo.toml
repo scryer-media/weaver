@@ -38,7 +38,7 @@ exclude = ["fuzz"]
 resolver = "2"
 
 [workspace.package]
-version = "0.16.17"
+version = "0.17.5"
 edition = "2024"
 license-file = "LICENSE"
 repository = "https://github.com/scryer-media/weaver"
@@ -53,7 +53,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["s
 bytes = { version = "1", default-features = false, features = ["std"] }
 http = { version = "1", default-features = false }
 async-graphql = { version = "7.2", default-features = false, features = ["chrono"] }
-crc-turbo = { version = "1.11", default-features = false, features = ["std"] }
+crc-turbo = { version = "1.11.1", default-features = false, features = ["std"] }
 md-5 = { version = "0.11", default-features = false, features = ["alloc"] }
 blake3 = { version = "1.8", default-features = false, features = ["std"] }
 blake2s_simd = { version = "1.0", default-features = false, features = ["std"] }
@@ -128,6 +128,9 @@ tower = { version = "0.5", default-features = false }
 rust-embed = { version = "8", default-features = false }
 mime_guess = { version = "2", default-features = false }
 async-graphql-axum = { version = "7.2", default-features = false }
+# The MCP endpoint: server side of the streamable HTTP transport only. No
+# client, no auth or child-process transports.
+rmcp = { version = "3.11", default-features = false, features = ["server", "transport-streamable-http-server"] }
 socket2 = { version = "0.6.5", features = ["all"] }
 memchr = { version = "2", default-features = false, features = ["std"] }
 subtle = { version = "2", default-features = false }
@@ -138,8 +141,8 @@ filetime = { version = "0.2.29", default-features = false }
 memmap2 = { version = "0.9", default-features = false }
 zstd = { version = "0.14", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
-sevenz-turbo = { version = "0.30.1", default-features = false, features = ["aes256", "aws-lc-crypto", "brotli", "bzip2", "deflate", "lz4", "ppmd", "util", "zstd"] }
-lzma-turbo = { version = "0.12.0", default-features = false, features = ["std", "asm", "crc", "crypto", "xz"] }
+sevenz-turbo = { version = "0.31.0", default-features = false, features = ["aes256", "aws-lc-crypto", "brotli", "bzip2", "deflate", "lz4", "ppmd", "util", "zstd"] }
+lzma-turbo = { version = "0.12.1", default-features = false, features = ["std", "asm", "crc", "crypto", "xz"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "gzip", "brotli", "deflate", "zstd", "socks"] }
 semver = { version = "1.0", default-features = false, features = ["serde", "std"] }
 httpdate = { version = "1.0", default-features = false }
@@ -232,8 +235,7 @@ par3-rs = { version = "=0.8.2", default-features = false }
 # and state no number, and every such volume had read as number 0. 0.16.3
 # reads a RAR 3.0 recovery volume's name against its set's base name and
 # holds a caller's volume index to the volume limit.
-unrar-rs = { version = "0.16.6", default-features = false, features = ["crypto-aws-lc"] }
-scryer-release-parser = { git = "https://github.com/scryer-media/scryer", tag = "scryer-v0.18.21", default-features = false }
+unrar-rs = { version = "0.16.8", default-features = false, features = ["crypto-aws-lc"] }
 
 [profile.release]
 lto = "fat"
@@ -257,6 +259,67 @@ codegen-units = 256
 debug = 0
 strip = false
 incremental = false
+
+# Pull-request builds on Linux arm64: lighter than a release, still quick
+# enough to run, with the codec, checksum, recovery and crypto kernels at full
+# optimisation.
+[profile.rc]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 16
+strip = false
+
+[profile.rc.package.weaver-yenc]
+opt-level = 3
+
+[profile.rc.package.crc-turbo]
+opt-level = 3
+
+[profile.rc.package.reedsolomon-rs]
+opt-level = 3
+
+[profile.rc.package.par2-rs]
+opt-level = 3
+
+[profile.rc.package.par3-rs]
+opt-level = 3
+
+[profile.rc.package.blake3]
+opt-level = 3
+
+[profile.rc.package.ppmd-turbo]
+opt-level = 3
+
+[profile.rc.package.zlib-rs]
+opt-level = 3
+
+[profile.rc.package.lzma-turbo]
+opt-level = 3
+
+[profile.rc.package.unrar-rs]
+opt-level = 3
+
+[profile.rc.package.sevenz-turbo]
+opt-level = 3
+
+[profile.rc.package.sha2]
+opt-level = 3
+
+[profile.rc.package.argon2]
+opt-level = 3
+
+[profile.rc.package.aws-lc-rs]
+opt-level = 3
+
+[profile.rc.package.aws-lc-sys]
+opt-level = 3
+
+[profile.rc.package.zstd-sys]
+opt-level = 3
+
+[profile.rc.package.libsqlite3-sys]
+opt-level = 3
 
 # Tests run without debug assertions: the suite proves behaviour, and the
 # assertions cost build and run time on every nextest run, in CI and locally.

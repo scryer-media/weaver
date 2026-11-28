@@ -14,7 +14,7 @@
 use std::collections::BTreeSet;
 
 use weaver_graph::slots::Ticket;
-use weaver_graph::{MemberId, NodeId, VolumeIndex};
+use weaver_graph::{Effect, MemberId, NodeId, VolumeIndex};
 
 use super::{GraphError, GraphJob};
 use crate::pipeline::graph::namespace::{GivingUp, Lender, WriteError};
@@ -39,6 +39,12 @@ impl GraphJob {
     // out: the reads of recovery a restore asked again, and a check of what
     // was written. Repairs, replays and the objects' work wait with the job.
     pub fn lend(&mut self, slots: &mut RepairSlots, limit: usize) -> Result<(), GraphError> {
+        // Nothing is lent or done while a repair's return is being applied:
+        // its slices are read back through the members its set covers, and
+        // its tail lends what is due then.
+        if self.loans.applying() {
+            return Ok(());
+        }
         if limit > 0 {
             self.lend_rewalks()?;
         }
@@ -78,6 +84,8 @@ impl GraphJob {
                 let Some(mut object) = self.tree.lend_work(node) else {
                     continue;
                 };
+                // Out for its work, the object answers no recovery face.
+                self.coming_kept.owner_moved(node);
                 if admit {
                     self.works.lend(node, object);
                     continue;
@@ -88,17 +96,11 @@ impl GraphJob {
                     object.work(&mut said);
                 }
                 moved |= !said.is_empty();
-                let mut effects = Vec::new();
-                self.tree.take_back_worked(
-                    node,
-                    object,
-                    said,
-                    &mut self.writer.placing(&mut *self.builder),
-                    &mut effects,
-                );
-                self.settle_worked(effects)?;
+                self.took_back_worked(node, object, said, limit)?;
             }
             if admit || !moved {
+                // What went out answers no recovery face while it is out.
+                self.refresh_coming();
                 return Ok(());
             }
         }
@@ -179,6 +181,7 @@ impl GraphJob {
         self.seal_proven();
         // An ended namespace's obligations nothing can check end here.
         if self.writer.verifications_waiting() {
+            self.refresh_coming();
             self.writer
                 .drop_unmet_verifications(&self.tree, &self.coming());
         }
@@ -288,6 +291,7 @@ impl GraphJob {
     // them read back one a turn: the rest waits in `quieting`, and this
     // returns false, as nothing more is to be stepped until it is done.
     pub(super) fn tell_quiet(&mut self) -> Result<bool, GraphError> {
+        self.refresh_coming();
         if self.quieting.is_some() || !self.quiet() {
             return Ok(false);
         }
@@ -308,7 +312,11 @@ impl GraphJob {
         limit: usize,
     ) -> Result<bool, GraphError> {
         let mut changed = false;
-        while self.quieting.is_none() && self.waits_on_nothing() {
+        loop {
+            self.refresh_coming();
+            if self.quieting.is_some() || !self.waits_on_nothing() {
+                break;
+            }
             match self.begin_quiet()? {
                 Some(false) => break,
                 Some(true) => changed = true,
@@ -402,6 +410,7 @@ impl GraphJob {
         // objects hear quiet over it on the next pass.
         if self.writer.lost_waiting() {
             let mut out = Vec::new();
+            self.refresh_coming();
             let coming = self.coming();
             let filled = self.writer.fill_lost_zeros(
                 &mut self.tree,
@@ -442,15 +451,30 @@ impl GraphJob {
         self.quieting.is_some()
     }
 
+    // The job goes, stopped or failed: the volumes of its give-up not yet
+    // read back are not, and a later wake finds nothing to read back.
+    pub fn end_give_up(&mut self) {
+        self.quieting = None;
+    }
+
     // Whether the pipeline is to wake the job for the next volume of its
     // give-up: once per volume, and not once the pipeline is stopping,
     // when the give-up waits where it stands and the job keeps the
-    // checkpoint from before it.
+    // checkpoint from before it, nor while a release stands: its paid mail
+    // rings it again (`ring_give_up_again`).
     pub fn ring_give_up(&mut self) -> bool {
-        let stopping = self.works.stopping();
+        let held = self.works.stopping() || self.owed_stands();
         self.quieting
             .as_mut()
-            .is_some_and(|quieting| !stopping && !std::mem::replace(&mut quieting.rung, true))
+            .is_some_and(|quieting| !held && !std::mem::replace(&mut quieting.rung, true))
+    }
+
+    // A release the give-up stood behind was paid: the next turn may wake
+    // the give-up again.
+    pub(super) fn ring_give_up_again(&mut self) {
+        if let Some(quieting) = self.quieting.as_mut() {
+            quieting.rung = false;
+        }
     }
 
     // The next volume of the give-up, on a turn of its own. Once the last
@@ -500,6 +524,12 @@ impl GraphJob {
 
     fn quieten_on(&mut self) -> Result<Option<bool>, GraphError> {
         loop {
+            // A give-up does not go on over held bytes a release owes: it
+            // waits, not yet done, until that release is paid and down.
+            if self.quieting.is_some() && self.owed_stands() {
+                self.pay_release();
+                return Ok(None);
+            }
             if let Some(mut batch) = self.quieting.as_mut().and_then(|q| q.batch.take()) {
                 let done = self.writer.give_up_next(
                     &mut self.tree,
@@ -515,9 +545,15 @@ impl GraphJob {
                     if one_turn {
                         continue;
                     }
+                    // What this volume released may stand for room.
+                    self.pay_release();
                     return Ok(None);
                 }
-                self.heard(batch.into_out())?;
+                let out = batch.into_out();
+                if let Some(quieting) = self.quieting.as_mut() {
+                    quieting.hold_over(&out);
+                }
+                self.heard(out)?;
             }
             let Some(quieting) = self.quieting.as_mut() else {
                 return Ok(Some(false));
@@ -534,6 +570,10 @@ impl GraphJob {
             };
             let mut effects = Vec::new();
             let placed = self.tree.placement(node);
+            let faced = self.tree.engine(node).is_some();
+            if quiet {
+                self.refuse_unanswered(node);
+            }
             let mut placing = self.writer.placing(&mut *self.builder);
             if quiet {
                 self.tree.quiet(node, &mut placing, &mut effects);
@@ -542,11 +582,22 @@ impl GraphJob {
             }
             // An object that placed its volumes anew changed the job though
             // the tree said nothing: the bytes held for it go down now, as
-            // after any write, and it hears quiet again once they have.
+            // after any write, and it hears quiet again once they have. A
+            // face that shows or goes is a change though the tree said
+            // nothing too: nothing is applied, but the runs are stepped
+            // again, so a run is asked for a face that showed. A quiet that
+            // changed none of these is no change.
             if effects.is_empty() && self.tree.placement(node) == placed {
+                if self.tree.engine(node).is_some() != faced
+                    && let Some(quieting) = self.quieting.as_mut()
+                {
+                    quieting.changed = true;
+                }
                 continue;
             }
-            quieting.changed = true;
+            if let Some(quieting) = self.quieting.as_mut() {
+                quieting.changed = true;
+            }
             let mut out = Vec::new();
             let batch = self.writer.apply_quiet(
                 &mut self.tree,
@@ -556,6 +607,9 @@ impl GraphJob {
                 &mut out,
             )?;
             let Some(batch) = batch else {
+                if let Some(quieting) = self.quieting.as_mut() {
+                    quieting.hold_over(&out);
+                }
                 self.heard(out)?;
                 continue;
             };
@@ -589,6 +643,9 @@ impl GraphJob {
             || self.tree.rewalks_owed()
             || self.tree.work_due()
             || self.writer.rechecks_waiting()
+            // Held bytes a release still owes, or a close waiting behind
+            // one, are not down yet: nothing is judged quiet over them.
+            || self.owed_stands()
         {
             return false;
         }
@@ -643,6 +700,29 @@ pub(super) struct Quieting {
     changed: bool,
     rung: bool,
     admitted: Vec<NodeId>,
+}
+
+impl Quieting {
+    // An object bound a volume of a sibling's on this pass, given back or
+    // given up and read back, has not read it yet: it hears quiet on the
+    // next pass, not this one. Every other object of the tier is still told
+    // and may give up on this pass. One set of the objects bound, then one
+    // pass over what is left to tell.
+    fn hold_over(&mut self, applied: &[Effect]) {
+        let bound: BTreeSet<NodeId> = applied
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Bound { child, .. } => Some(*child),
+                _ => None,
+            })
+            .collect();
+        if bound.is_empty() {
+            return;
+        }
+        self.changed = true;
+        self.told
+            .retain(|(node, quiet)| !(*quiet && bound.contains(node)));
+    }
 }
 
 // What the repair walk asked, for its tests compiled apart in

@@ -15,8 +15,7 @@ pub struct DownloadWork {
     pub segment_id: SegmentId,
     pub message_id: MessageId,
     // The file's newsgroups, shared by every segment of the file rather than
-    // cloned per segment: a job's queue used to carry one `Vec<String>` per
-    // article, and every lease and refill cloned it again.
+    // cloned per segment.
     pub groups: Arc<[String]>,
     pub priority: u32,
     pub byte_estimate: u32,
@@ -1083,14 +1082,6 @@ impl DownloadQueue {
         matches(&Self::view(self.job_id, &self.extras, *key, *entry)).then_some(*key)
     }
 
-    pub fn pop_next_matching(
-        &mut self,
-        matches: impl FnOnce(&QueuedWork<'_>) -> bool,
-    ) -> Option<QueueItem> {
-        let key = self.class_head_matching(self.critical_len != 0, matches)?;
-        self.take(key)
-    }
-
     pub fn pop_next_matching_in_class(
         &mut self,
         completion_critical: bool,
@@ -1116,20 +1107,6 @@ impl DownloadQueue {
         let key = self.order.iter().find_map(|(key, entry)| {
             matches(&Self::view(job_id, extras, *key, *entry)).then_some(*key)
         })?;
-        self.take(key)
-    }
-
-    pub fn pop_first_matching_in_class(
-        &mut self,
-        completion_critical: bool,
-        mut matches: impl FnMut(&QueuedWork<'_>) -> bool,
-    ) -> Option<QueueItem> {
-        let (job_id, extras) = (self.job_id, &self.extras);
-        let key = self
-            .class_range(completion_critical)
-            .find_map(|(key, entry)| {
-                matches(&Self::view(job_id, extras, *key, *entry)).then_some(*key)
-            })?;
         self.take(key)
     }
 

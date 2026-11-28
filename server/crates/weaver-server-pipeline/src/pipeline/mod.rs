@@ -14,6 +14,7 @@ pub use completion::finalize::claim_complete_destination_path;
 mod db_reply;
 mod decode;
 pub mod diagnostics;
+pub mod disk_vote;
 pub mod download;
 pub mod extraction;
 pub mod full_disk;
@@ -389,6 +390,32 @@ pub(super) struct DownloadLaneOwner {
     outstanding_bytes: u64,
 }
 
+// The cut plan of each file a lease holds articles of. A file's articles
+// are cut at the slices of the sets that describe it, so a job of many
+// sets cuts each article for its own file's alone.
+#[derive(Debug, Clone, Default)]
+pub struct CheckpointPlans(Vec<(u32, weaver_yenc::CheckpointPlan)>);
+
+impl CheckpointPlans {
+    // The file's plan, or none for a file the lease holds nothing of.
+    pub fn of(&self, file_index: u32) -> &weaver_yenc::CheckpointPlan {
+        self.0
+            .iter()
+            .find(|(file, _)| *file == file_index)
+            .map_or(&weaver_yenc::CheckpointPlan::None, |(_, plan)| plan)
+    }
+
+    pub fn holds(&self, file_index: u32) -> bool {
+        self.0.iter().any(|(file, _)| *file == file_index)
+    }
+
+    pub fn insert(&mut self, file_index: u32, plan: weaver_yenc::CheckpointPlan) {
+        if !self.holds(file_index) {
+            self.0.push((file_index, plan));
+        }
+    }
+}
+
 pub struct DownloadBatchLease {
     pub body_activity: Arc<std::sync::atomic::AtomicU64>,
     pub lane_id: u64,
@@ -411,10 +438,10 @@ pub struct DownloadBatchLease {
     // the scheduler's answer was for. Kept apart from the excludes above,
     // which reach the failure ledger — a pin is not a failure.
     pub dial_exclude_servers: weaver_nntp::ServerSet,
-    // Immutable common-refinement geometry captured when this batch was
-    // leased. Each response carries this same snapshot through durable commit
-    // so grids admitted later cannot reinterpret old decoder output.
-    pub checkpoint_plan: weaver_yenc::CheckpointPlan,
+    // Immutable geometry of each file in the batch, captured when it was
+    // leased. Each response carries its file's snapshot through durable
+    // commit so grids admitted later cannot reinterpret old decoder output.
+    pub checkpoint_plans: CheckpointPlans,
     // Byte pressure at lease time. Carried onto every observation this lease
     // produces so the depth explorer can discard distorted samples.
     pub pressure_clear: bool,
@@ -2264,6 +2291,16 @@ pub struct Pipeline {
     pub volume_writers: Arc<crate::pipeline::graph::disk::PipelineWriters>,
     pub volume_rooms: tokio::sync::mpsc::UnboundedReceiver<()>,
     pub(super) volume_budget_held: std::sync::atomic::AtomicBool,
+    // Which volumes held dispatch for their write buffer in most of the
+    // last seconds, and what of that was last published for requests.
+    pub(super) disk_vote: crate::pipeline::disk_vote::DiskVote,
+    pub(super) disk_limits: Arc<crate::pipeline::disk_vote::DiskLimits>,
+    // The barriers each job listed as still writing out asked to be told
+    // of, one set per listed job, and what rings when they return: the
+    // room channel the volumes' writers already ring.
+    pub(super) disk_tells:
+        HashMap<JobId, Vec<weaver_server_disk::operations::disk::writer::Barrier>>,
+    pub(super) disk_tell: tokio::sync::mpsc::UnboundedSender<()>,
     // The clock the shutdown settle of the volume writers goes by, and how
     // long a volume may stand still before it is left behind. The machine's
     // clock outside tests; a test may put one it moves by hand here.
@@ -2273,15 +2310,18 @@ pub struct Pipeline {
     // The keeper of every volume's buffer limits.
     pub volume_buffers: Arc<crate::operations::VolumeBuffers>,
     // For each job with released results waiting for the loop: their bytes,
-    // counted as arrived on the one volume they are held on.
-    pub volume_arrived_by_job:
-        HashMap<JobId, weaver_server_disk::operations::disk::volume::Reservation>,
+    // counted as arrived on each volume they are held on.
+    pub volume_arrived_by_job: HashMap<JobId, crate::pipeline::download::VolumeHolds>,
     // For each job with articles leased to lanes: their bytes, reserved on
-    // the volume the job writes to (`Reservation::reserve`). Each article
-    // is reserved once, as it is leased, and given back once, as it leaves
-    // its lane's record however it ends (`note_lane_work_left`).
-    pub(super) volume_reserved_by_job:
-        HashMap<JobId, weaver_server_disk::operations::disk::volume::Reservation>,
+    // the volume each lands on (`Reservation::reserve`). Each article is
+    // reserved once, as it is leased, and given back once, as it leaves its
+    // lane's record however it ends (`note_lane_work_left`).
+    pub(super) volume_reserved_by_job: HashMap<JobId, crate::pipeline::download::VolumeHolds>,
+    // Released results whose bytes land on a volume that had no room for
+    // them, kept per job in the order they came until that volume has room
+    // (`ParkedResults`); and whether a volume may have room since.
+    pub(super) parked_download_results: crate::pipeline::download::ParkedResults,
+    pub(super) parked_results_room: bool,
     // What decode windows took from each disk they go on, for every graph
     // job together.
     pub(super) window_ledgers: weaver_server_disk::scratch::ScratchLedgers,

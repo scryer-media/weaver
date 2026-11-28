@@ -465,7 +465,7 @@ async fn a_panic_in_a_torrents_restore_leaves_its_marker_and_parks_it() {
         assert!(torrent.store.is_none());
         (
             Arc::clone(torrent.layout.as_ref().unwrap()),
-            again.archive_passwords(torrent, &again.global_passwords()),
+            again.archive_passwords(torrent, &again.global_passwords().await),
         )
     };
     let plan = crate::torrents::tee::Plan::of(&layout).unwrap();
@@ -1055,7 +1055,7 @@ async fn a_removal_while_restoring_waits_for_the_restore() {
     again.tick().await;
     let removing = {
         let again = again.clone();
-        tokio::spawn(async move { again.remove(job_id, false, true).await })
+        tokio::spawn(async move { again.remove(job_id, false).await })
     };
     drop(held);
     removing.await.unwrap().unwrap();
@@ -1691,6 +1691,7 @@ async fn a_checkpoint_the_database_refuses_ends_unpacking_and_holds_no_write_up(
         .unpack_end
         .unwrap();
     assert_eq!(end.result, UnpackResult::Refused);
+    assert_eq!(end.cause, Some(UnpackCause::Refused));
     assert!(
         end.why
             .as_deref()
@@ -1740,7 +1741,7 @@ async fn an_unpacking_run_again_keeps_the_files_the_first_one_placed() {
             &[],
             &[],
             &[],
-            &UnpackEnd::short(false, "none".into()),
+            &UnpackEnd::short(false, UnpackCause::NothingDelivered, "none".into()),
         )
         .unwrap();
     rig.db
@@ -1749,7 +1750,7 @@ async fn an_unpacking_run_again_keeps_the_files_the_first_one_placed() {
             &["small.txt".to_owned(), "notes.txt".to_owned()],
             &[],
             &[],
-            &UnpackEnd::short(true, "damaged: x".into()),
+            &UnpackEnd::short(true, UnpackCause::DeliveredInPart, "damaged: x".into()),
         )
         .unwrap();
     assert_eq!(
@@ -1759,7 +1760,11 @@ async fn an_unpacking_run_again_keeps_the_files_the_first_one_placed() {
     // How it came out is the last placing's, as the row reads back.
     assert_eq!(
         rig.db.get_torrent(job_id).unwrap().unwrap().unpack_end,
-        Some(UnpackEnd::short(true, "damaged: x".into()))
+        Some(UnpackEnd::short(
+            true,
+            UnpackCause::DeliveredInPart,
+            "damaged: x".into()
+        ))
     );
     rig.service.stop().await;
 }
@@ -1774,7 +1779,8 @@ fn password_rule(host: &str, passwords: &[&str]) -> TrackerRule {
         .unwrap(),
         bound: None,
         id: 0,
-        host_pattern: host.into(),
+        name: host.into(),
+        host_patterns: vec![host.into()],
         seeding: None,
         never_pause: false,
         unpack: None,
@@ -2019,7 +2025,7 @@ async fn the_service_answers_while_its_stored_torrents_load() {
             .await,
         Err(AddError::Duplicate(two))
     );
-    again.remove(three, false, true).await.unwrap();
+    again.remove(three, false).await.unwrap();
     assert_eq!(rig.db.get_torrent(three).unwrap(), None);
     let four = again
         .add(request(AddSource::Metainfo(plain("four", 4))))
@@ -2101,7 +2107,7 @@ async fn a_torrent_removed_under_a_read_of_it_is_not_brought_back() {
     // The asker: its read begun, and the torrent's rows read.
     let (reader, _) = again.reader().unwrap();
     let page = again.read_page(vec![gone]).await.unwrap();
-    again.remove(gone, false, true).await.unwrap();
+    again.remove(gone, false).await.unwrap();
     assert_eq!(rig.db.get_torrent(gone).unwrap(), None);
     again.hold_load(false);
     again.loaded().await;

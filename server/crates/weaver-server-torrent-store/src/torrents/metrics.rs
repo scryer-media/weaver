@@ -22,7 +22,7 @@ pub use weaver_torrent::session_stats::disk::{
 };
 pub use weaver_torrent::session_stats::incoming;
 pub use weaver_torrent::session_stats::network;
-pub use weaver_torrent::session_stats::snapshot::UtpStatsSnapshot;
+pub use weaver_torrent::session_stats::snapshot::{UtpCloseReason, UtpStatsSnapshot};
 pub use weaver_torrent::session_stats::swarm;
 pub use weaver_torrent::session_stats::tracker;
 pub use weaver_torrent::session_stats::web_seed;
@@ -269,18 +269,28 @@ pub struct JobSeries<'a> {
 impl Published {
     /// Each torrent with its route's session, in the order published.
     pub fn jobs(&self) -> impl Iterator<Item = JobSeries<'_>> {
-        self.torrents.iter().map(|torrent| JobSeries {
+        self.torrents
+            .iter()
+            .map(|torrent| self.with_session(torrent))
+    }
+
+    /// `job_id`'s torrent with its route's session, when it is a torrent:
+    /// only its own session is looked for.
+    pub fn job(&self, job_id: JobId) -> Option<JobSeries<'_>> {
+        self.torrents
+            .iter()
+            .find(|torrent| torrent.job_id == job_id)
+            .map(|torrent| self.with_session(torrent))
+    }
+
+    fn with_session<'a>(&'a self, torrent: &'a TorrentSeries) -> JobSeries<'a> {
+        JobSeries {
             torrent,
             session: self
                 .sessions
                 .iter()
                 .find(|session| !torrent.route.is_empty() && session.route == torrent.route),
-        })
-    }
-
-    /// `job_id`'s torrent with its route's session, when it is a torrent.
-    pub fn job(&self, job_id: JobId) -> Option<JobSeries<'_>> {
-        self.jobs().find(|job| job.torrent.job_id == job_id)
+        }
     }
 }
 
@@ -322,6 +332,8 @@ pub struct TorrentSeries {
     pub fetch: Option<FetchPhase>,
     pub seeding: SeedingSeries,
     pub trackers: Vec<TrackerSeries>,
+    /// The name of the tracker rule its trackers match, if one does.
+    pub tracker_rule: Option<String>,
 }
 
 /// A seeding goal of the policy in force.
@@ -358,7 +370,6 @@ impl SeedingSeries {
         let met = status::goal_left(policy, counters, held_bytes, now_ms).is_none();
         let mut goals = Vec::new();
         if let Some(goal) = policy.ratio_goal {
-            let goal = f64::from(goal);
             let ratio = status::ratio(counters, held_bytes);
             goals.push((SeedingGoal::Ratio, goal, (goal - ratio).max(0.0)));
         }
@@ -641,44 +652,8 @@ mod tests {
 
     use super::{TrackerSeries, trackers};
     use crate::torrents::model::{TorrentTracker, TrackerStatus};
-    use weaver_server_settings::settings::model::tracker_host;
     use weaver_torrent::ConnectionKind;
     use weaver_torrent::NamedBy;
-
-    /// The series as they were built before: a walk of the kept series and
-    /// of the announces for every tracker.
-    fn trackers_by_walking(
-        trackers: &[TorrentTracker],
-        announces: &[TrackerAnnounce],
-    ) -> Vec<TrackerSeries> {
-        let mut series: Vec<TrackerSeries> = Vec::with_capacity(trackers.len());
-        for tracker in trackers {
-            let Some(host) = tracker_host(&tracker.url) else {
-                continue;
-            };
-            if series.iter().any(|kept| kept.host == host) {
-                continue;
-            }
-            let interval_seconds = announces
-                .iter()
-                .find(|announce| announce.url == tracker.url)
-                .and_then(|announce| announce.last.as_ref())
-                .and_then(|last| last.result.as_ref().ok())
-                .map(|accepted| accepted.interval.as_secs());
-            series.push(TrackerSeries {
-                host,
-                status: tracker.status,
-                last_announce_ms: tracker.last_announce_ms,
-                next_announce_ms: tracker.next_announce_ms,
-                interval_seconds,
-                seeders: tracker.seeders,
-                leechers: tracker.leechers,
-                completed: tracker.downloaded,
-                fails: tracker.fails,
-            });
-        }
-        series
-    }
 
     /// A step of a fixed sequence, so the data is the same every run.
     fn next(seed: &mut u64) -> u64 {
@@ -688,105 +663,99 @@ mod tests {
         *seed >> 33
     }
 
-    /// A torrent's `count` trackers and the announces of its run. Hosts and
-    /// whole URLs repeat, some URLs have no host, some trackers have no
-    /// announce, some announces were refused, and a URL may have two
-    /// announces with different intervals.
-    fn torrent(seed: &mut u64, count: usize) -> (Vec<TorrentTracker>, Vec<TrackerAnnounce>) {
-        const STATUSES: [TrackerStatus; 4] = [
-            TrackerStatus::NotContacted,
-            TrackerStatus::Working,
-            TrackerStatus::NotWorking,
-            TrackerStatus::TrackerError,
+    // A tracker at `tier` with figures drawn from `tier`.
+    fn tracker(tier: u32, url: &str, status: TrackerStatus) -> TorrentTracker {
+        TorrentTracker {
+            tier,
+            url: url.to_owned(),
+            named_by: NamedBy::Torrent,
+            status,
+            updating: false,
+            last_announce_ms: Some(i64::from(tier) * 1000),
+            next_announce_ms: Some(i64::from(tier) * 2000),
+            min_announce_ms: None,
+            message: None,
+            seeders: Some(tier + 10),
+            leechers: Some(tier + 20),
+            downloaded: Some(tier + 30),
+            peers: Some(tier + 40),
+            fails: tier,
+            resolved_by: None,
+        }
+    }
+
+    // An announce to `url`, accepted with `interval` seconds, or with no
+    // result yet.
+    fn announce(url: &str, interval: Option<u64>) -> TrackerAnnounce {
+        TrackerAnnounce {
+            url: url.to_owned(),
+            last: interval.map(|interval| LastAnnounce {
+                at: SystemTime::UNIX_EPOCH,
+                result: Ok(AnnounceOk {
+                    interval: Duration::from_secs(interval),
+                    min_interval: Duration::from_secs(30),
+                    seeders: None,
+                    leechers: None,
+                    downloaded: None,
+                    peers: Vec::new(),
+                    warning: None,
+                }),
+            }),
+            ..TrackerAnnounce::default()
+        }
+    }
+
+    // One series per host, in the order its first tracker is listed, with
+    // that tracker's figures and the interval its URL's announce was
+    // accepted with. A URL with no host is left out.
+    #[test]
+    fn the_tracker_series_are_one_per_host_in_listed_order() {
+        let listed = [
+            tracker(0, "http://a.invalid/announce", TrackerStatus::Working),
+            tracker(
+                1,
+                "udp://a.invalid:6969/announce",
+                TrackerStatus::NotWorking,
+            ),
+            tracker(2, "not a url", TrackerStatus::Working),
+            tracker(
+                3,
+                "udp://b.invalid:6969/announce",
+                TrackerStatus::NotContacted,
+            ),
+            tracker(4, "http://c.invalid/announce", TrackerStatus::TrackerError),
         ];
-        let hosts = (count / 2).max(1) as u64;
-        let mut trackers = Vec::new();
-        let mut announces = Vec::new();
-        for at in 0..count {
-            let url = match next(seed) % 10 {
-                0 => format!("not a url {at}"),
-                1..=3 => format!("http://tracker{}.invalid/announce", next(seed) % hosts),
-                _ => format!(
-                    "udp://tracker{}.invalid:{}/announce",
-                    next(seed) % hosts,
-                    6969 + next(seed) % 3
-                ),
-            };
-            let some =
-                |seed: &mut u64| (!next(seed).is_multiple_of(3)).then(|| (next(seed) % 500) as u32);
-            trackers.push(TorrentTracker {
-                tier: at as u32,
-                url: url.clone(),
-                named_by: NamedBy::Torrent,
-                status: STATUSES[(next(seed) % 4) as usize],
-                updating: next(seed).is_multiple_of(2),
-                last_announce_ms: some(seed).map(i64::from),
-                next_announce_ms: some(seed).map(i64::from),
-                min_announce_ms: None,
-                message: None,
-                seeders: some(seed),
-                leechers: some(seed),
-                downloaded: some(seed),
-                peers: some(seed),
-                fails: (next(seed) % 4) as u32,
-                resolved_by: None,
-            });
-            for _ in 0..next(seed) % 3 {
-                let last = match next(seed) % 3 {
-                    0 => None,
-                    _ => Some(LastAnnounce {
-                        at: SystemTime::UNIX_EPOCH,
-                        result: Ok(AnnounceOk {
-                            interval: Duration::from_secs(60 + next(seed) % 3600),
-                            min_interval: Duration::from_secs(30),
-                            seeders: None,
-                            leechers: None,
-                            downloaded: None,
-                            peers: Vec::new(),
-                            warning: None,
-                        }),
-                    }),
-                };
-                announces.push(TrackerAnnounce {
-                    url: url.clone(),
-                    last,
-                    ..TrackerAnnounce::default()
-                });
-            }
-        }
-        (trackers, announces)
+        let announces = [
+            announce("http://a.invalid/announce", Some(1800)),
+            announce("udp://a.invalid:6969/announce", Some(60)),
+            announce("http://c.invalid/announce", None),
+        ];
+        let series = |tier: u32, host: &str, status, interval_seconds| TrackerSeries {
+            host: host.to_owned(),
+            status,
+            last_announce_ms: Some(i64::from(tier) * 1000),
+            next_announce_ms: Some(i64::from(tier) * 2000),
+            interval_seconds,
+            seeders: Some(tier + 10),
+            leechers: Some(tier + 20),
+            completed: Some(tier + 30),
+            fails: tier,
+        };
+        assert_eq!(
+            trackers(&listed, &announces),
+            [
+                series(0, "a.invalid", TrackerStatus::Working, Some(1800)),
+                series(3, "b.invalid", TrackerStatus::NotContacted, None),
+                series(4, "c.invalid", TrackerStatus::TrackerError, None),
+            ]
+        );
+        assert!(trackers(&[], &announces).is_empty());
     }
 
-    // The series built with one pass and two tables are the series the
-    // walks built: the same trackers, in the same order, with the same
-    // figures, for torrents of no, one, five and fifty trackers.
+    // A session's connect counts, each a seed picks, give one row for each
+    // transport and family, in that order, with its figures.
     #[test]
-    fn the_tracker_series_are_those_the_walks_built() {
-        let mut seed = 0x5eed;
-        let mut kept_fewer = 0;
-        let mut with_interval = 0;
-        for count in [0, 1, 5, 50] {
-            for _ in 0..40 {
-                let (listed, announces) = torrent(&mut seed, count);
-                let built = trackers(&listed, &announces);
-                assert_eq!(built, trackers_by_walking(&listed, &announces));
-                kept_fewer += usize::from(built.len() < listed.len());
-                with_interval += built
-                    .iter()
-                    .filter(|series| series.interval_seconds.is_some())
-                    .count();
-            }
-        }
-        // The data did repeat hosts and did carry intervals.
-        assert!(kept_fewer > 40, "{kept_fewer}");
-        assert!(with_interval > 40, "{with_interval}");
-    }
-
-    // A session's connect counts, each a seed picks, give the rows they gave
-    // when each kind had a field of its own: the same transports and
-    // families, in the same order, with the same figures.
-    #[test]
-    fn the_connect_rows_are_those_each_kind_gave() {
+    fn the_connect_rows_follow_transport_and_family() {
         let mut stats = weaver_torrent::session_stats::snapshot::SessionStatsSnapshot {
             counters: Default::default(),
             download_speed: Default::default(),

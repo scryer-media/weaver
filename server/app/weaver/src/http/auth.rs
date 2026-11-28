@@ -563,7 +563,11 @@ pub(super) async fn enforce_browser_csrf(
         && !matches!(explicit_api_key(request.headers()), Ok(Some(_)))
         && let Err(status) = validate_browser_csrf(&db, &security, request.headers()).await
     {
-        return super::error_response(status, "browser verification required");
+        return super::coded_error_response(
+            status,
+            super::graphql::refusal::BROWSER_VERIFICATION_REQUIRED,
+            "browser verification required",
+        );
     }
     next.run(request).await
 }
@@ -634,12 +638,22 @@ pub(super) async fn login_handler(
         let origin = match canonical_browser_origin(&headers) {
             Ok(origin) => origin,
             Err(status) => {
-                return super::error_response(status, "a single valid Origin is required");
+                return super::coded_error_response(
+                    status,
+                    "INVALID_BROWSER_REQUEST",
+                    "a single valid Origin is required",
+                );
             }
         };
         let secure = match browser_cookie_secure(&security, peer_addr, &headers, &origin) {
             Ok(secure) => secure,
-            Err(status) => return super::error_response(status, "invalid proxy protocol header"),
+            Err(status) => {
+                return super::coded_error_response(
+                    status,
+                    "INVALID_PROXY_PROTOCOL",
+                    "invalid proxy protocol header",
+                );
+            }
         };
         Some((origin, secure))
     } else {
@@ -648,13 +662,20 @@ pub(super) async fn login_handler(
     let creds = match auth_cache.snapshot() {
         Some(creds) => creds,
         None => {
-            return super::error_response(StatusCode::BAD_REQUEST, "login is not enabled");
+            return super::coded_error_response(
+                StatusCode::BAD_REQUEST,
+                "LOGIN_NOT_ENABLED",
+                "login is not enabled",
+            );
         }
     };
     let client_id = login_client_id(&security, &headers, Some(peer_addr));
 
     if login_limiter.too_many_failures(&body.username, &client_id) {
-        return super::error_response(StatusCode::TOO_MANY_REQUESTS, "too many login attempts");
+        return super::status_error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many login attempts",
+        );
     }
 
     let username_matches = body.username == creds.username;
@@ -663,7 +684,7 @@ pub(super) async fn login_handler(
     let password_valid = match verify_password_bounded(password, hash).await {
         Ok(valid) => valid,
         Err(status) => {
-            return super::error_response(
+            return super::status_error_response(
                 status,
                 "Password verification is busy. Try again shortly.",
             );
@@ -672,7 +693,11 @@ pub(super) async fn login_handler(
 
     if !username_matches || !password_valid {
         login_limiter.record_failure(&body.username, &client_id);
-        return super::error_response(StatusCode::UNAUTHORIZED, "invalid credentials");
+        return super::coded_error_response(
+            StatusCode::UNAUTHORIZED,
+            "INVALID_PASSWORD",
+            "invalid credentials",
+        );
     }
 
     login_limiter.record_success(&body.username, &client_id);
@@ -701,7 +726,7 @@ pub(super) async fn login_handler(
             .and_then(Result::ok)
             .is_none()
         {
-            return super::error_response(
+            return super::status_error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "could not create browser session",
             );
@@ -781,7 +806,11 @@ pub(super) async fn setup_handler(
     };
 
     if auth_cache.snapshot().is_some() {
-        return super::error_response(StatusCode::CONFLICT, "setup is already complete");
+        return super::coded_error_response(
+            StatusCode::CONFLICT,
+            "SETUP_COMPLETE",
+            "setup is already complete",
+        );
     }
     if security.authenticated_access_mode() {
         use super::setup_code::SetupCodeError;
@@ -955,17 +984,27 @@ pub(super) async fn setup_handler(
                     );
                 }
             };
-        let secret = jwt::generate_jwt_secret();
+        let Ok(signing_keys) = weaver_server_core::auth::SigningKeys::for_database(&db) else {
+            return failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "SETUP_SAVE_FAILED",
+                "Could not save setup. No changes were committed; check storage and try again.",
+            );
+        };
+        let login = weaver_server_core::auth::CachedLoginAuth::new(
+            username.clone(),
+            password_hash.clone(),
+            &signing_keys,
+        );
         let token = generate_browser_session_secret();
-        let csrf = derive_browser_csrf_token(&token, &secret);
+        let csrf = derive_browser_csrf_token(&token, &login.jwt_secret);
         let now = epoch_seconds();
         let restart_required = bind_address
             .as_deref()
             .is_some_and(|value| value != security.http_bind_address.to_string());
         let setup = InitialAuthenticatedSetup {
-            username: username.clone(),
-            password_hash: password_hash.clone(),
-            jwt_secret: secret,
+            username,
+            password_hash,
             completed_at: now,
             bind_address,
             trusted_networks: (!security.trust_env_pinned).then_some(networks_json),
@@ -1005,11 +1044,7 @@ pub(super) async fn setup_handler(
             }
         }
         challenge.consume();
-        auth_cache.replace(Some(weaver_server_core::auth::CachedLoginAuth::new(
-            username,
-            password_hash,
-            secret,
-        )));
+        auth_cache.replace(Some(login));
         if !security.trust_env_pinned {
             security.set_trusted_cidrs(parsed_networks);
         }
@@ -1036,7 +1071,7 @@ pub(super) async fn setup_handler(
             .into_response();
     }
     if !legacy_setup_available(&security) {
-        return super::error_response(
+        return super::status_error_response(
             StatusCode::CONFLICT,
             "Login recovery requires an explicit WEAVER_RESET_LOGIN override",
         );
@@ -1047,12 +1082,22 @@ pub(super) async fn setup_handler(
         let origin = match canonical_browser_origin(&headers) {
             Ok(origin) => origin,
             Err(status) => {
-                return super::error_response(status, "a single valid Origin is required");
+                return super::coded_error_response(
+                    status,
+                    "INVALID_BROWSER_REQUEST",
+                    "a single valid Origin is required",
+                );
             }
         };
         let secure = match browser_cookie_secure(&security, peer_addr, &headers, &origin) {
             Ok(secure) => secure,
-            Err(status) => return super::error_response(status, "invalid proxy protocol header"),
+            Err(status) => {
+                return super::coded_error_response(
+                    status,
+                    "INVALID_PROXY_PROTOCOL",
+                    "invalid proxy protocol header",
+                );
+            }
         };
         Some((origin, secure))
     } else {
@@ -1066,28 +1111,30 @@ pub(super) async fn setup_handler(
     if !client_ip.is_some_and(ip_is_loopback)
         && !security.is_trusted_client(Some(peer_addr), &headers)
     {
-        return super::error_response(
+        return super::coded_error_response(
             StatusCode::FORBIDDEN,
+            "SETUP_LOCAL_ONLY",
             "setup must be completed from the machine Weaver runs on",
         );
     }
 
     let Some(mode) = AccessMode::parse_setting_value(&body.mode) else {
-        return super::error_response(StatusCode::BAD_REQUEST, "unknown access mode");
+        return super::status_error_response(StatusCode::BAD_REQUEST, "unknown access mode");
     };
     // With the trust list pinned by the environment, the wizard's only real
     // effect is creating credentials. No-login creates none and stores
     // nothing, which would complete setup as a total no-op and leave this
     // browser exactly where it started — refuse it instead of pretending.
     if security.trust_env_pinned && matches!(mode, AccessMode::NoLogin) {
-        return super::error_response(
+        return super::coded_error_response(
             StatusCode::BAD_REQUEST,
+            "ENV_PINNED",
             "WEAVER_TRUSTED_CIDRS pins the browser-access policy in this deployment's \
              environment; choose a login mode",
         );
     }
     if security.authenticated_access_mode() && matches!(mode, AccessMode::NoLogin) {
-        return super::error_response(
+        return super::status_error_response(
             StatusCode::BAD_REQUEST,
             "authenticated access requires administrator credentials",
         );
@@ -1100,19 +1147,23 @@ pub(super) async fn setup_handler(
             let username = body.username.as_deref().unwrap_or("").trim().to_string();
             let password = body.password.clone().unwrap_or_default();
             if username.is_empty() || password.is_empty() {
-                return super::error_response(
+                return super::status_error_response(
                     StatusCode::BAD_REQUEST,
                     "username and password are required for this access mode",
                 );
             }
             if let Err(error) = jwt::check_password_length(&password) {
-                return super::error_response(StatusCode::BAD_REQUEST, &error);
+                return super::coded_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_PASSWORD",
+                    &error,
+                );
             }
             Some((username, password))
         }
         AccessMode::NoLogin => {
             if body.username.is_some() || body.password.is_some() {
-                return super::error_response(
+                return super::status_error_response(
                     StatusCode::BAD_REQUEST,
                     "no-login mode does not take credentials",
                 );
@@ -1132,7 +1183,7 @@ pub(super) async fn setup_handler(
                 .filter(|entry| !entry.is_empty())
                 .collect();
             if cleaned.is_empty() {
-                return super::error_response(
+                return super::status_error_response(
                     StatusCode::BAD_REQUEST,
                     "trusted networks must not be empty for this access mode",
                 );
@@ -1151,7 +1202,11 @@ pub(super) async fn setup_handler(
         match weaver_server_core::security::parse_trusted_networks_json(&networks_json) {
             Ok(parsed) => parsed,
             Err(error) => {
-                return super::error_response(StatusCode::BAD_REQUEST, &error.to_string());
+                return super::coded_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_TRUSTED_NETWORKS",
+                    &error.to_string(),
+                );
             }
         };
 
@@ -1170,7 +1225,11 @@ pub(super) async fn setup_handler(
         Some(value) => match resolve_bind_address(None, Some(value)) {
             Ok(_) => Some(value.to_string()),
             Err(error) => {
-                return super::error_response(StatusCode::BAD_REQUEST, &error.to_string());
+                return super::coded_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_BIND_ADDRESS",
+                    &error.to_string(),
+                );
             }
         },
     };
@@ -1183,10 +1242,10 @@ pub(super) async fn setup_handler(
             match hash_result {
                 Ok(Ok(hash)) => Some((username, hash)),
                 Ok(Err(error)) => {
-                    return super::error_response(StatusCode::INTERNAL_SERVER_ERROR, &error);
+                    return super::status_error_response(StatusCode::INTERNAL_SERVER_ERROR, &error);
                 }
                 Err(error) => {
-                    return super::error_response(
+                    return super::status_error_response(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         &error.to_string(),
                     );
@@ -1207,9 +1266,15 @@ pub(super) async fn setup_handler(
     let mode_value = mode.as_setting_value().to_string();
     let networks_json = networks_json.clone();
     let bind_for_write = bind_to_store.clone();
-    let hashed_for_write = hashed.clone();
+    let hashed_for_write = hashed;
     let store_trusted = matches!(mode, AccessMode::LoginExceptLocal) && !trust_pinned_by_env;
     let write_result = tokio::task::spawn_blocking(move || {
+        // The login's signing key comes from the master key and the new
+        // hash. Without a master key nothing is written.
+        let signing_keys = hashed_for_write
+            .as_ref()
+            .map(|_| weaver_server_core::auth::SigningKeys::for_database(&db_for_write))
+            .transpose()?;
         if !trust_pinned_by_env {
             db_for_write.set_setting(SETTING_ACCESS_MODE, &mode_value)?;
         }
@@ -1225,23 +1290,31 @@ pub(super) async fn setup_handler(
         if let Some(address) = bind_for_write.as_deref() {
             db_for_write.set_setting(SETTING_HTTP_BIND_ADDRESS, address)?;
         }
-        let jwt_secret = match hashed_for_write {
-            Some((username, hash)) => {
+        let login = match (hashed_for_write, signing_keys) {
+            (Some((username, hash)), Some(keys)) => {
                 db_for_write.set_auth_credentials(&username, &hash)?;
-                Some(db_for_write.rotate_jwt_signing_secret()?)
+                Some(weaver_server_core::auth::CachedLoginAuth::new(
+                    username, hash, &keys,
+                ))
             }
-            None => None,
+            _ => None,
         };
-        Ok::<_, weaver_server_core::StateError>(jwt_secret)
+        Ok::<_, weaver_server_core::StateError>(login)
     })
     .await;
-    let jwt_secret = match write_result {
-        Ok(Ok(secret)) => secret,
+    let login = match write_result {
+        Ok(Ok(login)) => login,
         Ok(Err(error)) => {
-            return super::error_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string());
+            return super::status_error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &error.to_string(),
+            );
         }
         Err(error) => {
-            return super::error_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string());
+            return super::status_error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &error.to_string(),
+            );
         }
     };
 
@@ -1268,8 +1341,7 @@ pub(super) async fn setup_handler(
             session_cookie_value(session_token.0.as_str(), &security),
         ));
     }
-    if let (Some((username, hash)), Some(secret)) = (hashed, jwt_secret) {
-        let cached = weaver_server_core::auth::CachedLoginAuth::new(username, hash, secret);
+    if let Some(cached) = login {
         auth_cache.replace(Some(cached.clone()));
         if let Some((origin, secure)) = browser_binding {
             let token = generate_browser_session_secret();
@@ -1294,7 +1366,7 @@ pub(super) async fn setup_handler(
                 .and_then(Result::ok)
                 .is_none()
             {
-                return super::error_response(
+                return super::status_error_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "could not create browser session",
                 );
@@ -1359,7 +1431,11 @@ pub(super) async fn logout_handler(
     headers: HeaderMap,
 ) -> Response {
     if let Err(status) = validate_browser_csrf(&db, &security, &headers).await {
-        return super::error_response(status, "browser verification required");
+        return super::coded_error_response(
+            status,
+            super::graphql::refusal::BROWSER_VERIFICATION_REQUIRED,
+            "browser verification required",
+        );
     }
     let mut revoked = true;
     if security.authenticated_access_mode()
@@ -1422,7 +1498,7 @@ pub(super) async fn require_fresh_admin(
     request_auth: &super::RequestAuthContext,
     peer: Option<SocketAddr>,
     headers: &HeaderMap,
-) -> Result<ResolvedCaller, StatusCode> {
+) -> Result<ResolvedCaller, super::Refused> {
     let caller = resolve_caller(
         &request_auth.db,
         &request_auth.auth_cache,
@@ -1432,9 +1508,10 @@ pub(super) async fn require_fresh_admin(
         BrowserSessionPolicy::TrustedPeer(peer),
         headers,
     )
-    .await?;
+    .await
+    .map_err(super::Refused::Caller)?;
     if !caller.scope.is_admin() {
-        return Err(StatusCode::FORBIDDEN);
+        return Err(super::Refused::Scope);
     }
     if !request_auth.security.authenticated_access_mode()
         || matches!(&caller.identity, CallerIdentity::ApiKey(_))
@@ -1442,10 +1519,10 @@ pub(super) async fn require_fresh_admin(
         return Ok(caller);
     }
     let Some(token) = extract_session_cookie(headers) else {
-        return Err(StatusCode::UNAUTHORIZED);
+        return Err(super::Refused::Caller(StatusCode::UNAUTHORIZED));
     };
     if caller.identity != CallerIdentity::Jwt(hash_api_key(&token)) {
-        return Err(StatusCode::UNAUTHORIZED);
+        return Err(super::Refused::Caller(StatusCode::UNAUTHORIZED));
     }
     let token_hash = hash_to_hex(hash_api_key(&token));
     let db = request_auth.db.clone();
@@ -1454,12 +1531,12 @@ pub(super) async fn require_fresh_admin(
         db.browser_session_password_verified_at(&token_hash, now)
     })
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    .map_err(|_| super::Refused::Caller(StatusCode::INTERNAL_SERVER_ERROR))?
+    .map_err(|_| super::Refused::Caller(StatusCode::INTERNAL_SERVER_ERROR))?;
     if verified_at
         .is_none_or(|verified_at| verified_at > now || now - verified_at >= FRESH_ADMIN_TTL_SECS)
     {
-        return Err(StatusCode::PRECONDITION_REQUIRED);
+        return Err(super::Refused::Caller(StatusCode::PRECONDITION_REQUIRED));
     }
     Ok(caller)
 }
@@ -1480,7 +1557,11 @@ pub(super) async fn verify_password_handler(
         .await
         .is_err()
     {
-        return super::error_response(StatusCode::FORBIDDEN, "browser verification required");
+        return super::coded_error_response(
+            StatusCode::FORBIDDEN,
+            super::graphql::refusal::BROWSER_VERIFICATION_REQUIRED,
+            "browser verification required",
+        );
     }
     let caller = match resolve_caller(
         &request_auth.db,
@@ -1494,17 +1575,21 @@ pub(super) async fn verify_password_handler(
     .await
     {
         Ok(caller) => caller,
-        Err(status) => return status.into_response(),
+        Err(status) => return super::refusal_response(super::Refused::Caller(status), &headers),
     };
     let CallerIdentity::Jwt(_) = caller.identity else {
-        return super::error_response(StatusCode::FORBIDDEN, "browser session required");
+        return super::coded_error_response(
+            StatusCode::FORBIDDEN,
+            super::graphql::refusal::BROWSER_VERIFICATION_REQUIRED,
+            "browser session required",
+        );
     };
     let Some(auth) = request_auth.auth_cache.snapshot() else {
-        return StatusCode::UNAUTHORIZED.into_response();
+        return super::refusal_response(super::Refused::Caller(StatusCode::UNAUTHORIZED), &headers);
     };
     let client_id = login_client_id(&request_auth.security, &headers, Some(peer_addr));
     if login_limiter.too_many_failures(&auth.username, &client_id) {
-        return super::error_response(
+        return super::status_error_response(
             StatusCode::TOO_MANY_REQUESTS,
             "too many verification attempts",
         );
@@ -1512,15 +1597,19 @@ pub(super) async fn verify_password_handler(
     let username = auth.username.clone();
     let valid = match verify_password_bounded(body.password, auth.password_hash).await {
         Ok(valid) => valid,
-        Err(status) => return status.into_response(),
+        Err(status) => return super::coded_status_response(status),
     };
     if !valid {
         login_limiter.record_failure(&username, &client_id);
-        return super::error_response(StatusCode::UNAUTHORIZED, "invalid password");
+        return super::coded_error_response(
+            StatusCode::UNAUTHORIZED,
+            "INVALID_PASSWORD",
+            "invalid password",
+        );
     }
     login_limiter.record_success(&username, &client_id);
     let Some(token) = extract_session_cookie(&headers) else {
-        return StatusCode::UNAUTHORIZED.into_response();
+        return super::refusal_response(super::Refused::Caller(StatusCode::UNAUTHORIZED), &headers);
     };
     let token_hash = hash_to_hex(hash_api_key(&token));
     let db = request_auth.db.clone();
@@ -1532,7 +1621,7 @@ pub(super) async fn verify_password_handler(
     .and_then(Result::ok)
     .is_none()
     {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        return super::coded_status_response(StatusCode::INTERNAL_SERVER_ERROR);
     }
     Json(serde_json::json!({ "ok": true })).into_response()
 }
@@ -1543,8 +1632,14 @@ pub(super) async fn sign_out_all_handler(
     headers: HeaderMap,
 ) -> Response {
     let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
-    if let Err(status) = require_fresh_admin(&request_auth, peer, &headers).await {
-        return super::error_response(status, "recent password verification required");
+    match require_fresh_admin(&request_auth, peer, &headers).await {
+        Ok(_) => {}
+        Err(super::Refused::Caller(
+            status @ (StatusCode::PRECONDITION_REQUIRED | StatusCode::INTERNAL_SERVER_ERROR),
+        )) => {
+            return super::status_error_response(status, "recent password verification required");
+        }
+        Err(refused) => return super::refusal_response(refused, &headers),
     }
     let db = request_auth.db.clone();
     let now = epoch_seconds();
@@ -1567,10 +1662,14 @@ pub(super) async fn csrf_handler(
     headers: HeaderMap,
 ) -> Response {
     if !security.authenticated_access_mode() {
-        return super::error_response(StatusCode::NOT_FOUND, "not available");
+        return super::status_error_response(StatusCode::NOT_FOUND, "not available");
     }
     let Some(token) = extract_session_cookie(&headers) else {
-        return super::error_response(StatusCode::UNAUTHORIZED, "authentication required");
+        return super::coded_error_response(
+            StatusCode::UNAUTHORIZED,
+            super::graphql::refusal::AUTHENTICATION_REQUIRED,
+            "authentication required",
+        );
     };
     let token_hash = hash_to_hex(hash_api_key(&token));
     let session = tokio::task::spawn_blocking(move || {
@@ -1581,20 +1680,36 @@ pub(super) async fn csrf_handler(
     .and_then(Result::ok)
     .flatten();
     let Some(session) = session else {
-        return super::error_response(StatusCode::UNAUTHORIZED, "authentication required");
+        return super::coded_error_response(
+            StatusCode::UNAUTHORIZED,
+            super::graphql::refusal::AUTHENTICATION_REQUIRED,
+            "authentication required",
+        );
     };
     if !browser_session_origin_matches(&headers, &session.origin)
         || (session.remembered && !security.remembered_client_allowed(Some(peer_addr), &headers))
     {
-        return super::error_response(StatusCode::FORBIDDEN, "browser verification required");
+        return super::coded_error_response(
+            StatusCode::FORBIDDEN,
+            super::graphql::refusal::BROWSER_VERIFICATION_REQUIRED,
+            "browser verification required",
+        );
     }
     let Some(auth) = auth_cache.snapshot() else {
-        return super::error_response(StatusCode::UNAUTHORIZED, "authentication required");
+        return super::coded_error_response(
+            StatusCode::UNAUTHORIZED,
+            super::graphql::refusal::AUTHENTICATION_REQUIRED,
+            "authentication required",
+        );
     };
     let csrf = derive_browser_csrf_token(&token, &auth.jwt_secret);
     if !weaver_server_core::auth::service::verify_browser_csrf_token(&csrf, &session.csrf_verifier)
     {
-        return super::error_response(StatusCode::UNAUTHORIZED, "sign in again");
+        return super::coded_error_response(
+            StatusCode::UNAUTHORIZED,
+            super::graphql::refusal::AUTHENTICATION_REQUIRED,
+            "sign in again",
+        );
     }
     (
         [(header::CACHE_CONTROL, "no-store")],
@@ -1668,7 +1783,6 @@ mod tests {
     use weaver_server_core::auth::api_keys::AuthApiKeysQueries;
     use weaver_server_core::auth::repository::AuthRepositoryQueries;
     use weaver_server_core::post_processing::callbacks::PostProcessingCallbacksQueries;
-    use weaver_server_core::settings::queries::SettingsQueries;
 
     fn authenticated_request_context(
         db: Database,
@@ -1713,7 +1827,9 @@ mod tests {
             require_fresh_admin(&request_auth, None, &browser_headers)
                 .await
                 .err(),
-            Some(StatusCode::PRECONDITION_REQUIRED)
+            Some(super::super::Refused::Caller(
+                StatusCode::PRECONDITION_REQUIRED
+            ))
         );
 
         let api_key = "fresh-admin-api-key";
@@ -1735,10 +1851,13 @@ mod tests {
     async fn browser_session_discovery_matches_the_page_origin() {
         let db = Database::open_in_memory().unwrap();
         let cache = LoginAuthCache::default();
-        let secret = [7; 32];
-        cache.replace(Some(weaver_server_core::auth::CachedLoginAuth::new(
-            "admin", "unused", secret,
-        )));
+        let auth = weaver_server_core::auth::CachedLoginAuth::new(
+            "admin",
+            "unused",
+            &weaver_server_core::auth::SigningKeys::for_database(&db).unwrap(),
+        );
+        let secret = auth.jwt_secret;
+        cache.replace(Some(auth));
         let security = RuntimeSecurityConfig::default();
         security.apply_stored_access_policy_revision(None, None, false);
         let token = "browser-session-origin-test";
@@ -1773,7 +1892,7 @@ mod tests {
                 Extension(ApiKeyCache::default()),
                 Extension(cache.clone()),
                 Extension(security.clone()),
-                None,
+                (None, None),
                 Some(Extension(ConnectInfo(peer))),
                 headers.clone(),
             )
@@ -1818,10 +1937,13 @@ mod tests {
     async fn authenticated_policy_rejects_legacy_jwt_and_shared_cookie() {
         let db = Database::open_in_memory().unwrap();
         let cache = LoginAuthCache::default();
-        let secret = [7; 32];
-        cache.replace(Some(weaver_server_core::auth::CachedLoginAuth::new(
-            "admin", "unused", secret,
-        )));
+        let auth = weaver_server_core::auth::CachedLoginAuth::new(
+            "admin",
+            "unused",
+            &weaver_server_core::auth::SigningKeys::for_database(&db).unwrap(),
+        );
+        let secret = auth.jwt_secret;
+        cache.replace(Some(auth));
         let security = RuntimeSecurityConfig::default();
         security.apply_stored_access_policy_revision(None, None, false);
         security.set_trusted_cidrs(vec!["127.0.0.0/8".parse().unwrap()]);
@@ -1898,16 +2020,22 @@ mod tests {
         }
 
         // Nothing else is taken for one: no credential at all, an API key, a
-        // login token signed with the same secret, or a token changed after
-        // it was signed.
-        let secret = db.get_or_create_jwt_signing_secret().unwrap();
-        let login = jwt::create_jwt("admin", &secret, JWT_TTL_SECS);
+        // login token signed with this master key's login key or with its
+        // script-run key, or a token changed after it was signed.
+        let keys = weaver_server_core::auth::SigningKeys::for_database(&db).unwrap();
+        let login = jwt::create_jwt("admin", &keys.login_key("$argon2id$hash"), JWT_TTL_SECS);
+        let login_on_run_key = jwt::create_jwt("admin", keys.script_run_key(), JWT_TTL_SECS);
         db.insert_api_key("admin", &hash_api_key("an-admin-key"), "admin")
             .unwrap();
         let mut tampered = token.clone();
         tampered.push('A');
         assert!(resolve_script_run(&db, &HeaderMap::new()).await.is_none());
-        for other in ["an-admin-key", login.as_str(), tampered.as_str()] {
+        for other in [
+            "an-admin-key",
+            login.as_str(),
+            login_on_run_key.as_str(),
+            tampered.as_str(),
+        ] {
             assert!(
                 resolve_script_run(&db, &bearer(other)).await.is_none(),
                 "{other}"
@@ -1959,18 +2087,17 @@ mod tests {
             );
             headers
         }
-        const SIGNING_SECRET: &str = "auth.jwt_signing_secret";
-
-        // A fresh database has no signing secret until something asks for
-        // one, and asking is the only way into it from here: one still
-        // missing afterwards means nothing was read.
+        // Every statement takes the datastore; a count that does not move
+        // means nothing was read or written.
         let db = Database::open_in_memory().unwrap();
+        let before = db.datastore_takes();
         let login = jwt::create_jwt("admin", &[9; 32], JWT_TTL_SECS);
         assert!(jwt::service::is_signed_token_shape(&login));
         assert!(resolve_script_run(&db, &bearer(&login)).await.is_none());
-        assert_eq!(db.get_setting(SIGNING_SECRET).unwrap(), None);
+        assert_eq!(db.datastore_takes(), before);
 
-        // A run's token is still read and verified.
+        // A run's token is still signed and verified, with the key held in
+        // memory: no statement for it, at the start of the run or after.
         db.set_script_api_url("http://127.0.0.1:6789/graphql");
         let mut identity = RunIdentity {
             run_id: "run-1".into(),
@@ -1982,6 +2109,7 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(caller.identity, CallerIdentity::ScriptRun(run) if run == "run-1"));
+        assert_eq!(db.datastore_takes(), before);
     }
 
     #[tokio::test]
@@ -2229,7 +2357,10 @@ pub(super) async fn auth_status_handler(
     Extension(api_key_cache): Extension<ApiKeyCache>,
     Extension(auth_cache): Extension<LoginAuthCache>,
     Extension(security): Extension<RuntimeSecurityConfig>,
-    challenge: Option<Extension<super::setup_code::SetupChallenge>>,
+    (challenge, appearance): (
+        Option<Extension<super::setup_code::SetupChallenge>>,
+        Option<Extension<weaver_server_api::settings::appearance::AppearanceStore>>,
+    ),
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
 ) -> Response {
@@ -2287,6 +2418,7 @@ pub(super) async fn auth_status_handler(
         "authenticatedAccess": security.authenticated_access_mode(),
         "authenticated": login_authenticated || trusted_peer,
         "setupRequired": setup_required,
+        "appearance": appearance.map(|Extension(store)| store.current()).unwrap_or_default(),
     });
     // Only a browser about to run the first-run wizard is told how this
     // deployment is packaged. This endpoint is unauthenticated, so a

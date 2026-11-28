@@ -255,7 +255,7 @@ fn local_hostname() -> Option<String> {
 }
 
 // Every name the database holds, read once for the table.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct StoredNames {
     pub(super) jobs: BTreeMap<u64, JobNameRecord>,
     // The title and posted file names of each job's persisted NZB.
@@ -412,6 +412,36 @@ pub(super) fn shell_of(component: &Component) -> Component {
         reason: component.reason,
         without_table: component.without_table.clone(),
         partial: None,
+    }
+}
+
+// The package's pass for one log line at a time: the table a package with no
+// field-carrying members builds, applied to a line as the pass applies it to
+// each line of `service-log.txt`, guard included.
+pub(super) struct LineSanitizer(StandIns);
+
+impl LineSanitizer {
+    // Fails only when the table cannot be built. Blocking: run it off the
+    // async runtime.
+    pub(super) fn build(
+        local: &LocalNames,
+        stored: &StoredNames,
+        schema_keys: HashSet<String>,
+        guard: Option<Guard>,
+    ) -> Result<Self, String> {
+        let mut table = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            StandIns::build(&[], local, stored)
+        }))
+        .unwrap_or_else(|_| Err("the stand-in table could not be built".to_string()))?;
+        table.schema_keys = schema_keys;
+        table.guard = guard;
+        Ok(Self(table))
+    }
+
+    // One line, without its line ending, as the package would write it.
+    pub(super) fn line(&self, line: &str) -> String {
+        let line = line.trim_end_matches(['\r', '\n']);
+        String::from_utf8_lossy(&self.0.sanitize_text(line.as_bytes())).into_owned()
     }
 }
 
@@ -1006,9 +1036,9 @@ impl Table {
         self.insert(value, stand_in, Scope::Identity)
     }
 
-    // A DNS server's TLS name is a host name, and a DNS over HTTPS path can
-    // name the operator's account at the service, so each is held as close
-    // as a proxy's host.
+    // A DNS server's TLS name, and a DNS over HTTPS server's name, is a host
+    // name, and a DNS over HTTPS path can name the operator's account at the
+    // service, so each is held as close as a proxy's host.
     fn dns_servers(&mut self, servers: &[ListedServer], stand_in: &str) {
         for (index, server) in servers.iter().enumerate() {
             match &server.wire {
@@ -1018,7 +1048,10 @@ impl Table {
                         self.identity(name, &format!("{stand_in}/dns-{}", index + 1));
                     }
                 }
-                ListedWire::Https { path } => {
+                ListedWire::Https { path, name } => {
+                    if let Some(name) = name {
+                        self.identity(name, &format!("{stand_in}/dns-{}", index + 1));
+                    }
                     let bare = path.split('?').next().unwrap_or(path);
                     for spelling in [path.as_str(), bare] {
                         if spelling != "/" {
@@ -1288,22 +1321,20 @@ impl StandIns {
             }
 
             // The NZB title, the names duplicate detection keeps, and the
-            // title the API derives from each distinct name, parsed once.
+            // titles the API derives from each distinct name, derived once.
             let mut titles: Vec<String> = nzb.title.iter().cloned().collect();
             titles.extend(record.normalized_names.iter().cloned());
             titles.extend(record.keys.iter().cloned());
-            let mut parsed: Vec<&String> = Vec::new();
+            let mut seen: Vec<&String> = Vec::new();
             for name in names.iter().chain(nzb.title.as_ref()) {
-                if parsed.contains(&name) {
+                if seen.contains(&name) {
                     continue;
                 }
-                parsed.push(name);
-                let derived = weaver_server_api::release_display_names(
+                seen.push(name);
+                titles.extend(weaver_server_api::release_display_names(
                     name,
                     &record.metadata,
-                    record.category.as_deref(),
-                );
-                titles.extend(derived);
+                ));
             }
             let mut count = 0;
             for title in &titles {
@@ -2648,7 +2679,7 @@ mod tests {
             "got job-4, job-4. xOlaf.Show.S01E01"
         );
         // The title the API derives from the name is a name too.
-        let title = table.sanitize_str("title Olaf Show");
+        let title = table.sanitize_str("title Olaf Show — S01E01");
         assert!(title.starts_with("title job-4/title-"), "{title}");
     }
 
@@ -3328,8 +3359,9 @@ mod json_log_spellings {
         );
     }
 
-    // A listed DNS server can be named by a TLS name and reached at a DNS
-    // over HTTPS path that names an account. Neither reaches the package,
+    // A listed DNS server can be named by a TLS name or a DNS over HTTPS
+    // host name, and reached at a DNS over HTTPS path that names an
+    // account. None reaches the package,
     // in a URL or on its own, and nor do the list's and profile's names.
     #[test]
     fn a_dns_servers_tls_name_and_path_are_held_like_a_proxys_host() {
@@ -3347,6 +3379,14 @@ mod json_log_spellings {
                     address: "192.0.2.54:443".parse().unwrap(),
                     wire: ListedWire::Https {
                         path: "/acct-7f3k9/dns-query?key=4q8z".into(),
+                        name: None,
+                    },
+                },
+                ListedServer {
+                    address: "192.0.2.55:443".parse().unwrap(),
+                    wire: ListedWire::Https {
+                        path: "/dns-query".into(),
+                        name: Some("doh.private.example".into()),
                     },
                 },
             ],
@@ -3373,11 +3413,13 @@ mod json_log_spellings {
             "WARN routed DNS failed url=https://192.0.2.54/acct-7f3k9/dns-query?key=4q8z",
             "WARN routed DNS failed path=/acct-7f3k9/dns-query?key=4q8z",
             "WARN routed DNS failed path=/acct-7f3k9/dns-query",
+            "WARN routed DNS failed url=https://doh.private.example/dns-query",
             "INFO saved list Quad home for profile Family resolver",
         ] {
             let text = table.sanitize_str(line);
             for value in [
                 "dns.private.example",
+                "doh.private.example",
                 "acct-7f3k9",
                 "4q8z",
                 "Quad home",
@@ -3390,6 +3432,11 @@ mod json_log_spellings {
             table
                 .sanitize_str("tls name dns.private.example")
                 .contains("dns-list-3/dns-1")
+        );
+        assert!(
+            table
+                .sanitize_str("doh name doh.private.example")
+                .contains("dns-list-3/dns-3")
         );
         assert_eq!(
             table.sanitize_str("WARN routed DNS failed path=/acct-7f3k9/dns-query"),

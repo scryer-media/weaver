@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::observability::{spawn_blocking_with, state_error};
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use weaver_server_core::tags::TagsQueries;
@@ -72,6 +74,8 @@ impl JobsSubscription {
             .data::<weaver_server_core::SharedPipelineState>()?
             .clone();
         let prepared_filter = PreparedQueueFilter::new(filter.as_ref());
+        let wants_disk_write = ctx.look_ahead().field("items").field("diskWrite").exists();
+        let wants_torrent = ctx.look_ahead().field("items").field("torrent").exists();
         let throttled = Box::pin(snapshot_triggers(&handle, &db, FULL_SNAPSHOT_PERIOD));
 
         let memo = Arc::new(std::sync::Mutex::new(QueueSnapshotMemo::default()));
@@ -106,6 +110,12 @@ impl JobsSubscription {
                     .iter()
                     .map(queue_item_from_job)
                     .collect();
+                    if wants_disk_write {
+                        crate::jobs::types::attach_disk_writes(&state_handle, &mut items);
+                    }
+                    if wants_torrent {
+                        crate::torrents::QueueTorrentRows::share(&mut items);
+                    }
                     let cached = {
                         let memo = memo.lock().expect("queue snapshot memo poisoned");
                         memo.summaries
@@ -172,13 +182,16 @@ impl JobsSubscription {
         let replay = ctx.data::<crate::jobs::replay::QueueEventReplay>()?.clone();
         let db = ctx.data::<Database>()?.clone();
         let wants = crate::jobs::query::page_wants(ctx);
+        let wants_torrent = ctx.look_ahead().field("items").field("torrent").exists();
         let mut triggers = Box::pin(snapshot_triggers(&handle, &db, PAGE_UPDATE_PERIOD));
         Ok(async_stream::stream! {
             // What a page shows beyond its rows' revision: the live speed in
             // its summary, the global pause its row states read, and the tags
-            // its rows show and its filter reads. A wake that moves none of
-            // it sends nothing.
-            let mut last: Option<(u64, u64, bool, u64)> = None;
+            // its rows show and its filter reads, and which rows wait on
+            // which disk. The disk figures are not here: they move on the
+            // live metrics, not the page. A wake that moves none of it sends
+            // nothing.
+            let mut last: Option<(u64, u64, bool, u64, u64)> = None;
             let mut duplicates = crate::jobs::query::DuplicateSummaryCache::default();
             while triggers.next().await.is_some() {
                 let captured = (
@@ -186,14 +199,19 @@ impl JobsSubscription {
                     handle.get_metrics().current_download_speed,
                     handle.is_globally_paused(),
                     db.tag_revision(),
+                    handle.disk_rows_revision(),
                 );
                 if last == Some(captured) {
                     continue;
                 }
                 last = Some(captured);
-                yield crate::jobs::query::build_queue_page(
+                let mut page = crate::jobs::query::build_queue_page(
                     &handle, &state, &replay, db.clone(), &input, wants, &mut duplicates,
                 ).await;
+                if wants_torrent && let Ok(page) = &mut page {
+                    crate::torrents::QueueTorrentRows::share(&mut page.items);
+                }
+                yield page;
             }
         })
     }
@@ -300,11 +318,11 @@ async fn load_duplicate_summary_infos(
         .iter()
         .map(|item| weaver_server_core::jobs::ids::JobId(item.id))
         .collect::<Vec<_>>();
-    let summaries =
-        tokio::task::spawn_blocking(move || load_duplicate_summaries_chunked(&db, job_ids))
-            .await
-            .map_err(|error| graphql_error("INTERNAL", error.to_string()))?
-            .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
+    let summaries = spawn_blocking_with(
+        move || load_duplicate_summaries_chunked(&db, job_ids),
+        state_error,
+    )
+    .await?;
     Ok(summaries
         .iter()
         .map(|(job_id, summary)| (job_id.0, DuplicateSummaryInfo::from_summary(summary)))
@@ -373,7 +391,8 @@ const FULL_SNAPSHOT_PERIOD: Duration = Duration::from_secs(1);
 const PAGE_UPDATE_PERIOD: Duration = Duration::from_millis(500);
 
 /// What wakes a snapshot subscriber: the published job list moving, the
-/// global pause flipping, the tags changing, or the heartbeat. Everything that moves within one
+/// global pause flipping, the tags changing, which job waits on which disk
+/// changing (not the disk figures), or the heartbeat. Everything that moves within one
 /// `period` folds into one trigger, so a subscriber builds at most one answer
 /// per period however fast the queue publishes. The first trigger fires at
 /// once.
@@ -388,9 +407,11 @@ fn snapshot_triggers(
     let mut changes = handle.subscribe_job_changes();
     let mut events = handle.subscribe_events();
     let mut tags = db.subscribe_tag_changes();
+    let mut disk_rows = handle.subscribe_disk_rows();
     async_stream::stream! {
         changes.borrow_and_update();
         tags.borrow_and_update();
+        disk_rows.borrow_and_update();
         yield SnapshotTrigger::ItemsChanged;
         let mut last_sent = tokio::time::Instant::now();
         let mut heartbeat = tokio::time::interval_at(
@@ -408,6 +429,10 @@ fn snapshot_triggers(
                     Ok(()) => SnapshotTrigger::ItemsChanged,
                     Err(_) => break,
                 },
+                changed = disk_rows.changed() => match changed {
+                    Ok(()) => SnapshotTrigger::ItemsChanged,
+                    Err(_) => break,
+                },
                 event = events.recv() => match event {
                     Ok(PipelineEvent::GlobalPaused | PipelineEvent::GlobalResumed)
                     | Err(RecvError::Lagged(_)) => SnapshotTrigger::ItemsChanged,
@@ -421,6 +446,7 @@ fn snapshot_triggers(
             tokio::time::sleep_until(last_sent + period).await;
             changes.borrow_and_update();
             tags.borrow_and_update();
+            disk_rows.borrow_and_update();
             last_sent = tokio::time::Instant::now();
             yield trigger;
         }

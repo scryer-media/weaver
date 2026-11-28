@@ -322,6 +322,7 @@ fn renders_prometheus_download_observed_limiter_states() {
         speed_limit_in_force: None,
         speed_limit_by_schedule: false,
         schedule_hold_reason: None,
+        disk_volumes: Vec::new(),
     };
     let server_health = vec![sample_server_health()];
 
@@ -961,7 +962,13 @@ fn renders_collected_instrumentation_snapshots() {
     assert!(rendered.contains("weaver_volume_buffered_bytes{volume=\"/mnt/nas\"} 65536"));
     assert!(rendered.contains("weaver_volume_arrived_bytes{volume=\"/mnt/nas\"} 4096"));
     assert!(rendered.contains("weaver_volume_counted_bytes{volume=\"/mnt/nas\"} 69632"));
+    assert!(rendered.contains("weaver_volume_carried_bytes{volume=\"/mnt/nas\"} 32768"));
     assert!(rendered.contains("weaver_volume_counted_peak_bytes{volume=\"/mnt/nas\"} 900000"));
+    // Held bytes in RAM against the hold limit, process-wide.
+    assert!(rendered.contains("\nweaver_holds_resident_bytes 3000\n"));
+    assert!(rendered.contains("\nweaver_holds_resident_limit_bytes 4096\n"));
+    assert!(rendered.contains("\nweaver_holds_resident_peak_bytes 4500\n"));
+    assert!(rendered.contains("\nweaver_holds_resident_past_limit_bytes_total 404\n"));
     // A sized volume carries its limits; one not sized yet carries neither.
     assert!(rendered.contains("weaver_volume_buffer_limit_bytes{volume=\"/mnt/nas\"} 1000000"));
     assert!(rendered.contains("weaver_volume_buffer_soft_limit_bytes{volume=\"/mnt/nas\"} 700000"));
@@ -1000,29 +1007,30 @@ fn renders_collected_instrumentation_snapshots() {
         ("weaver_volume_writer_length_sets_skipped_total", "8"),
         ("weaver_volume_writer_closes_total", "10"),
         ("weaver_volume_writer_close_seconds_total", "0.25"),
+        ("weaver_volume_writer_write_outs_total", "7"),
+        ("weaver_volume_writer_write_out_seconds_total", "1.75"),
     ] {
         let line = format!("{row}{{volume=\"/mnt/nas\"}} {value}");
         assert!(rendered.contains(&line), "{line}");
     }
-    // The loop's waits on a volume, by what it waited for.
-    for (kind, waits, seconds) in [
-        ("read", "1", "0.25"),
-        ("settle", "2", "1.25"),
-        ("budget", "0", "0"),
+    // The loop's waits on a volume, by what it waited for and where the
+    // wait was made from: two settles from two sites are counted apart.
+    for (kind, site, waits, seconds) in [
+        ("read", "leaf_write", "1", "0.25"),
+        ("settle", "leaf_release", "1", "0.5"),
+        ("settle", "tail", "1", "0.75"),
     ] {
-        let line = format!(
-            "weaver_volume_loop_waits_total{{volume=\"/mnt/nas\",kind=\"{kind}\"}} {waits}"
-        );
+        let labels = format!("volume=\"/mnt/nas\",kind=\"{kind}\",site=\"{site}\"");
+        let line = format!("weaver_volume_loop_waits_total{{{labels}}} {waits}");
         assert!(rendered.contains(&line), "{line}");
-        let line = format!(
-            "weaver_volume_loop_wait_seconds_total{{volume=\"/mnt/nas\",kind=\"{kind}\"}} {seconds}"
-        );
+        let line = format!("weaver_volume_loop_wait_seconds_total{{{labels}}} {seconds}");
         assert!(rendered.contains(&line), "{line}");
     }
+    // A kind or site the loop never waited at has no series.
     assert!(
-        rendered
-            .contains("weaver_volume_loop_waits_total{volume=\"/mnt/scratch\",kind=\"settle\"} 0")
+        !rendered.contains("weaver_volume_loop_waits_total{volume=\"/mnt/nas\",kind=\"budget\"")
     );
+    assert!(!rendered.contains("weaver_volume_loop_waits_total{volume=\"/mnt/scratch\""));
     assert!(rendered.contains("weaver_volume_written_bytes_total{volume=\"/mnt/scratch\"} 0"));
     assert!(
         !rendered.contains("weaver_volume_write_rate_bytes_per_second{volume=\"/mnt/scratch\"}")
@@ -1509,6 +1517,36 @@ fn renders_prometheus_metrics_for_torrents_trackers_and_sessions() {
         ),
         format!("weaver_torrent_utp_syn_flood_dropped_total{{{ROUTE}}} 33"),
         format!("weaver_torrent_utp_syn_resets_total{{{ROUTE}}} 34"),
+        format!("weaver_torrent_utp_syns_received_total{{{ROUTE}}} 101"),
+        format!("weaver_torrent_utp_syns_repeated_total{{{ROUTE}}} 102"),
+        format!("weaver_torrent_utp_syns_queued_total{{{ROUTE}}} 103"),
+        format!("weaver_torrent_utp_streams_accepted_total{{{ROUTE}}} 104"),
+        format!("weaver_torrent_utp_unmatched_packets_total{{{ROUTE}}} 105"),
+        format!("weaver_torrent_utp_unknown_stream_resets_total{{{ROUTE}}} 106"),
+        format!(r#"weaver_torrent_utp_remote_close_reasons_total{{{ROUTE},reason="none"}} 0"#),
+        format!(r#"weaver_torrent_utp_remote_close_reasons_total{{{ROUTE},reason="timeout"}} 112"#),
+        format!(
+            r#"weaver_torrent_utp_remote_close_reasons_total{{{ROUTE},reason="too_many_connections"}} 113"#
+        ),
+        format!(
+            r#"weaver_torrent_utp_remote_close_reasons_total{{{ROUTE},reason="protocol_error"}} 114"#
+        ),
+        format!(r#"weaver_torrent_utp_remote_close_reasons_total{{{ROUTE},reason="other"}} 115"#),
+        format!("weaver_torrent_utp_resets_rate_limited_total{{{ROUTE}}} 107"),
+        format!("weaver_torrent_utp_inactivity_timeouts_total{{{ROUTE}}} 108"),
+        format!("weaver_torrent_utp_synack_retransmissions_total{{{ROUTE}}} 109"),
+        format!("weaver_torrent_utp_send_errors_total{{{ROUTE}}} 110"),
+        format!("weaver_torrent_utp_streams_open{{{ROUTE}}} 111"),
+        format!(
+            r#"weaver_torrent_peer_live_ends_total{{{ROUTE},direction="in",peer="seed",reason="peer_closed"}} 120"#
+        ),
+        format!(
+            r#"weaver_torrent_peer_live_seconds_total{{{ROUTE},direction="in",peer="seed"}} 121.5"#
+        ),
+        format!(
+            r#"weaver_torrent_peer_upload_ends_total{{{ROUTE},took="blocks_1_2",ended_by="peer"}} 122"#
+        ),
+        format!("weaver_torrent_peer_upload_busy_seconds_total{{{ROUTE}}} 123.25"),
         format!(
             r#"weaver_torrent_session_tracker_announces_total{{{ROUTE},kind="http",event="started",result="ok"}} 70"#
         ),
@@ -1536,6 +1574,18 @@ fn renders_prometheus_metrics_for_torrents_trackers_and_sessions() {
         ),
         format!(
             r#"weaver_torrent_incoming_connections_total{{{ROUTE},transport="utp",result="session_limit"}} 86"#
+        ),
+        format!(
+            r#"weaver_torrent_incoming_encryption_failures_total{{{ROUTE},transport="tcp",cause="unknown_torrent"}} 88"#
+        ),
+        format!(
+            r#"weaver_torrent_incoming_encryption_failures_total{{{ROUTE},transport="utp",cause="torrent_mismatch"}} 0"#
+        ),
+        format!(
+            r#"weaver_torrent_incoming_already_connected_total{{{ROUTE},transport="utp",held="dialling",ports="ours_higher",from="same"}} 87"#
+        ),
+        format!(
+            r#"weaver_torrent_incoming_already_connected_total{{{ROUTE},transport="tcp",held="theirs",ports="equal",from="other"}} 0"#
         ),
         format!("weaver_torrent_session_unchoke_slots_held{{{ROUTE}}} 87"),
         format!(r#"weaver_torrent_web_seed_requests_total{{{ROUTE},result="ok"}} 88"#),

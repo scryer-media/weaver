@@ -52,6 +52,9 @@ impl Object for Proven {
 }
 
 impl Recovery for Proven {
+    // Its bind is the default, which changes nothing it covers.
+    fn take_newly(&mut self, _: &mut Vec<(MemberId, String)>) {}
+
     fn rebuilds(&self) -> bool {
         true
     }
@@ -65,6 +68,9 @@ impl Recovery for Proven {
     }
 
     fn covers(&self, _: MemberId) -> bool {
+        true
+    }
+    fn covers_some(&self) -> bool {
         true
     }
     fn feed(&mut self, _: MemberId, _: &[Segment]) {}
@@ -217,6 +223,9 @@ impl Object for RefusingSet {
 }
 
 impl Recovery for RefusingSet {
+    // Its bind is the default, which changes nothing it covers.
+    fn take_newly(&mut self, _: &mut Vec<(MemberId, String)>) {}
+
     fn rebuilds(&self) -> bool {
         true
     }
@@ -227,6 +236,9 @@ impl Recovery for RefusingSet {
         false
     }
     fn covers(&self, _: MemberId) -> bool {
+        true
+    }
+    fn covers_some(&self) -> bool {
         true
     }
     fn feed(&mut self, _: MemberId, _: &[Segment]) {}

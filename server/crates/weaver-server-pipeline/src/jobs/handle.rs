@@ -33,6 +33,9 @@ pub struct SharedPipelineState {
     // for, held or not, for every owner of queue items to look again at what
     // it keeps from running.
     starts: tokio::sync::watch::Sender<u64>,
+    // Moves when which job waits on which disk changes, and only then: the
+    // disk figures move without it (`set_disk_limits`).
+    disk_rows: tokio::sync::watch::Sender<u64>,
     // How the global download limit is shared out, as last put in force.
     bandwidth_split: Arc<RwLock<crate::bandwidth::SplitState>>,
     metrics: Arc<PipelineMetrics>,
@@ -78,6 +81,10 @@ pub struct SharedPipelineState {
     // their cached readings and never look at the disk themselves. Held
     // weakly, so the samplers stop with the pipeline that owns them.
     storage_capacity: Arc<RwLock<std::sync::Weak<crate::operations::StorageCapacity>>>,
+    // The pipeline's holds accountant, set once it starts: a metrics scrape
+    // reads its counts under its own lock and never waits on the pipeline.
+    // Held weakly, as the samplers above are.
+    graph_holds: Arc<RwLock<std::sync::Weak<weaver_graph::holds::HoldsAccountant>>>,
 }
 
 // Bounded like the job-level broadcast; a lagging listener drops articles,
@@ -100,6 +107,7 @@ impl SharedPipelineState {
             classes,
             holds: tokio::sync::watch::channel(HoldSet::default()).0,
             starts: tokio::sync::watch::channel(0).0,
+            disk_rows: tokio::sync::watch::channel(0).0,
             bandwidth_split: Arc::new(RwLock::new(crate::bandwidth::SplitState::default())),
             metrics,
             download_block: Arc::new(RwLock::new(DownloadBlockState::default())),
@@ -118,6 +126,7 @@ impl SharedPipelineState {
             segment_events,
             speed_test: Arc::new(std::sync::Mutex::new(None)),
             storage_capacity: Arc::default(),
+            graph_holds: Arc::default(),
         }
     }
 
@@ -386,13 +395,100 @@ impl SharedPipelineState {
 
     pub fn download_block(&self) -> DownloadBlockState {
         let mut state = self.download_block.read().unwrap().clone();
-        state.schedule_hold_reason = self
-            .queue
-            .read(|inner| inner.globals.schedule_hold_reason.clone());
+        let disk_limits;
+        (state.schedule_hold_reason, disk_limits) = self.queue.read(|inner| {
+            (
+                inner.globals.schedule_hold_reason.clone(),
+                Arc::clone(&inner.globals.disk_limits),
+            )
+        });
         if state.schedule_hold_reason.is_some() && state.kind == DownloadBlockKind::None {
             state.kind = DownloadBlockKind::Scheduled;
         }
+        state.disk_volumes = disk_limits.volume_states();
         state
+    }
+
+    // What the disk vote and the job disks last said: the slow volumes,
+    // and the jobs held on one or still writing with nothing left to
+    // fetch, with the volumes' figures as published. One read of the
+    // queue's shared state; a request reads it once and shares it.
+    pub fn disk_limits(&self) -> Arc<crate::pipeline::disk_vote::DiskLimits> {
+        self.queue
+            .read(|inner| Arc::clone(&inner.globals.disk_limits))
+    }
+
+    // Publish what the disk vote and the job disks say. The pipeline calls
+    // this only when it changed. It does not move the queue's revision, so
+    // no queue reader is woken for a figure: the figures reach clients
+    // through the metrics snapshot. When `rows` (which job waits on which
+    // disk) changed too, the disk rows signal moves.
+    pub(crate) fn set_disk_limits(
+        &self,
+        limits: Arc<crate::pipeline::disk_vote::DiskLimits>,
+        rows: bool,
+    ) {
+        self.queue.write(|inner| {
+            inner.globals.disk_limits = limits;
+            Change::unchanged(())
+        });
+        if rows {
+            self.disk_rows
+                .send_modify(|revision| *revision = revision.wrapping_add(1));
+        }
+    }
+
+    // The revision of which job waits on which disk.
+    pub fn disk_rows_revision(&self) -> u64 {
+        *self.disk_rows.borrow()
+    }
+
+    // Wakes when which job waits on which disk changes.
+    pub fn subscribe_disk_rows(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.disk_rows.subscribe()
+    }
+
+    // Publish one volume as the pipeline would, with `held` jobs waiting
+    // on it while it is slow and `draining` jobs that have nothing left to
+    // fetch and writes still out: for the API's tests, which have no
+    // pipeline.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn mark_disk_for_test(
+        &self,
+        label: &str,
+        write_rate_bytes_per_sec: u64,
+        waiting_bytes: u64,
+        slow: bool,
+        held: &[JobId],
+        draining: &[JobId],
+    ) {
+        use crate::pipeline::disk_vote::{JobDiskView, disk_limits};
+        use weaver_server_disk::operations::disk::volume::Volume;
+        let volume = Arc::new(Volume::new(Some(1), label.into()));
+        volume
+            .write_rate
+            .store(write_rate_bytes_per_sec, Ordering::Relaxed);
+        volume.count_for_test(waiting_bytes);
+        volume.buffered_bytes.store(waiting_bytes, Ordering::SeqCst);
+        let slow_volumes = if slow {
+            vec![Arc::clone(&volume)]
+        } else {
+            Vec::new()
+        };
+        let views = held
+            .iter()
+            .map(|job_id| (*job_id, false))
+            .chain(draining.iter().map(|job_id| (*job_id, true)))
+            .map(|(job_id, fetched)| JobDiskView {
+                job_id,
+                volumes: vec![&volume],
+                out: vec![&volume],
+                fetched,
+                working: false,
+            });
+        let next = disk_limits(&slow_volumes, views);
+        let rows = !next.same_rows(&self.disk_limits());
+        self.set_disk_limits(Arc::new(next), rows);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -710,6 +806,33 @@ impl SharedPipelineState {
             .upgrade()
     }
 
+    pub(crate) fn set_graph_holds(&self, holds: &Arc<weaver_graph::holds::HoldsAccountant>) {
+        *self
+            .graph_holds
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::downgrade(holds);
+    }
+
+    // Held bytes in RAM against the hold limit, once the pipeline started.
+    pub fn holds_metrics_snapshot(
+        &self,
+    ) -> Option<weaver_server_base::operations::instrumentation::HoldsMetricsSnapshot> {
+        let holds = self
+            .graph_holds
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .upgrade()?;
+        let usage = holds.usage();
+        Some(
+            weaver_server_base::operations::instrumentation::HoldsMetricsSnapshot {
+                resident_bytes: usage.resident,
+                resident_limit_bytes: holds.budgets().resident_limit,
+                resident_peak_bytes: usage.resident_peak,
+                resident_past_limit_bytes: usage.past_limit_total,
+            },
+        )
+    }
+
     pub fn set_nntp_runtime_activation(&self, activation: NntpRuntimeActivation) {
         self.queue.write(|inner| {
             inner.globals.nntp_active = Some(activation);
@@ -774,22 +897,16 @@ pub fn splice_job_order(
 }
 
 // The job events that take an owner's published jobs from `before` to
-// `after`: a job new to them is created, a job whose figures moved is paused,
-// resumed, or otherwise updated.
+// `after`: a job whose figures moved is paused, resumed, or otherwise
+// updated. A job new to them says nothing: every start publishes each of an
+// owner's jobs again, and only its add creates one (`created_owned_job`).
 fn owned_job_events(before: &[JobInfo], after: &[JobInfo]) -> Vec<PipelineEvent> {
     let before: HashMap<JobId, &JobInfo> = before.iter().map(|job| (job.job_id, job)).collect();
     after
         .iter()
         .filter_map(|job| {
             let job_id = job.job_id;
-            let Some(was) = before.get(&job_id) else {
-                return Some(PipelineEvent::JobCreated {
-                    job_id,
-                    name: job.name.clone(),
-                    total_files: job.total_files,
-                    total_bytes: job.total_bytes,
-                });
-            };
+            let was = before.get(&job_id)?;
             let paused = |job: &JobInfo| job.status == JobStatus::Paused;
             match (paused(was), paused(job)) {
                 _ if *was == job => None,
@@ -1112,6 +1229,17 @@ impl SchedulerHandle {
         }
     }
 
+    // A job a class added is created, once, by its add. A restart that
+    // brings it back only publishes it.
+    pub fn created_owned_job(&self, job: &JobInfo) {
+        let _ = self.event_tx.send(PipelineEvent::JobCreated {
+            job_id: job.job_id,
+            name: job.name.clone(),
+            total_files: job.total_files,
+            total_bytes: job.total_bytes,
+        });
+    }
+
     // A job another owner finished joins the finished jobs, once, and its
     // ending goes out with the history that holds it.
     pub async fn retire_job(&self, info: JobInfo) -> Result<(), SchedulerError> {
@@ -1338,6 +1466,17 @@ impl SchedulerHandle {
         self.state.subscribe_job_changes()
     }
 
+    // The revision of which job waits on which disk; the disk figures move
+    // without it.
+    pub fn disk_rows_revision(&self) -> u64 {
+        self.state.disk_rows_revision()
+    }
+
+    // Wakes when which job waits on which disk changes.
+    pub fn subscribe_disk_rows(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.state.subscribe_disk_rows()
+    }
+
     // Download rate of every transferring job (reads from shared state, no
     // channel round-trip). See [`SharedPipelineState::job_download_rates`].
     pub fn job_download_rates(&self) -> Vec<(JobId, u64)> {
@@ -1433,6 +1572,13 @@ impl SchedulerHandle {
         &self,
     ) -> weaver_server_base::operations::instrumentation::PipelineHistogramsSnapshot {
         self.state.metrics().pipeline_histograms.snapshot()
+    }
+
+    // The holds accountant's counts. Read on demand, under its one lock.
+    pub fn holds_metrics_snapshot(
+        &self,
+    ) -> Option<weaver_server_base::operations::instrumentation::HoldsMetricsSnapshot> {
+        self.state.holds_metrics_snapshot()
     }
 
     // Get a fresh atomics-based metrics snapshot without advancing the shared

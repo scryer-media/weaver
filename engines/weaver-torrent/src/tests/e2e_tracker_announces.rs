@@ -221,12 +221,11 @@ pub(crate) async fn started_port_at(
 async fn test_announced_port_is_the_one_the_session_listens_on() -> anyhow::Result<()> {
     setup_test_logging();
 
-    // No listener: port 0, the engine's "unreachable", never port 1 or any
-    // other made-up one.
+    // No listener: port 1, as libtorrent announces it, never port 0, which
+    // a tracker may refuse.
     let (port, listening) = started_port(tracker_session_opts()?).await?;
     assert_eq!(listening, None);
-    assert_eq!(port, "0");
-    assert_ne!(port, "1");
+    assert_eq!(port, "1");
 
     // A listener: its port.
     let (port, listening) = started_port(SessionOptions {
@@ -1341,6 +1340,15 @@ async fn accept_handshake(peer: &TcpListener) -> anyhow::Result<TcpStream> {
     let mut theirs = [0u8; 68];
     conn.read_exact(&mut theirs).await?;
     Ok(conn)
+}
+
+/// The next connection to `peer` once its handshake is read, or `None` for
+/// one that ends first, as a dial from a run just deleted does. Only the
+/// listener failing is an error.
+async fn next_handshake(peer: &TcpListener) -> anyhow::Result<Option<TcpStream>> {
+    let (mut conn, _) = peer.accept().await?;
+    let mut theirs = [0u8; 68];
+    Ok(conn.read_exact(&mut theirs).await.ok().map(|_| conn))
 }
 
 /// Answers a handshake for `info_hash` with no extension bit set: the peer
@@ -2562,11 +2570,16 @@ async fn test_a_resumed_run_announces_from_its_own_start() -> anyhow::Result<()>
     assert_eq!(param(&query, "uploaded"), Some("0"));
     assert_eq!(param(&query, "corrupt"), Some("0"));
     assert_eq!(param(&query, "left"), Some(file.as_str()));
-    // It wants the second file now, from a seeder it has not met: the first
-    // one it may have let go as a peer it wanted nothing of.
-    handle.set_file_priorities(&[(1, FilePriority::Normal)])?;
+    // The tracker's answer is taken in before the second file is wanted. The
+    // first seeder is dialled again the moment it is, and a torrent that
+    // becomes a seed while its `started` waits for an answer sends
+    // `completed` at the interval that answer sets, as libtorrent does
+    // (`announce_infohash::can_announce` holds an announce to
+    // `next_announce`, seed or not).
     let (_second_seeder, second_addr) = t.seed().await?;
     respond_bytes(conn, &answer_with_peer(second_addr)?).await?;
+    announce_ended(&handle, |l| l.result.is_ok()).await?;
+    handle.set_file_priorities(&[(1, FilePriority::Normal)])?;
 
     // Its second file is all it reports fetching.
     let (conn, query) = read_announce_query(&tracker).await?;
@@ -2659,9 +2672,13 @@ async fn test_a_moved_torrent_announces_on_from_where_it_stood() -> anyhow::Resu
     let (conn, query) = read_announce_query(&tracker).await?;
     assert_eq!(param(&query, "event"), Some("started"));
     assert_eq!(param(&query, "downloaded"), Some("0"));
-    handle.set_file_priorities(&[(1, FilePriority::Normal)])?;
     let (_second_seeder, second_addr) = t.seed().await?;
     respond_bytes(conn, &answer_with_peer(second_addr)?).await?;
+    // The second file is wanted once `started` is answered: a run that
+    // becomes a seed while its `started` is out owes `completed` at the
+    // interval that answer sets, not at once.
+    announce_ended(&handle, |l| l.result.is_ok()).await?;
+    handle.set_file_priorities(&[(1, FilePriority::Normal)])?;
     let (conn, query) = read_announce_query(&tracker).await?;
     assert_eq!(param(&query, "event"), Some("completed"));
     assert_eq!(param(&query, "downloaded"), Some(file.as_str()));
@@ -2949,9 +2966,12 @@ async fn hold_over(
     let handshake = out[..len].to_vec();
     let mut held = Vec::new();
     loop {
-        let mut conn = accept_handshake(&listener).await?;
-        conn.write_all(&handshake).await?;
-        conn.write_all(&bitfield).await?;
+        let Some(mut conn) = next_handshake(&listener).await? else {
+            continue;
+        };
+        if conn.write_all(&handshake).await.is_err() || conn.write_all(&bitfield).await.is_err() {
+            continue;
+        }
         if interested(&mut conn).await {
             let _ = delivered.send(addr);
             held.push(conn);
@@ -3144,8 +3164,12 @@ async fn pex_peer(
     let task = tokio::spawn(async move {
         let mut held = Vec::new();
         loop {
-            let mut conn = accept_handshake(&listener).await?;
-            conn.write_all(&hello).await?;
+            let Some(mut conn) = next_handshake(&listener).await? else {
+                continue;
+            };
+            if conn.write_all(&hello).await.is_err() {
+                continue;
+            }
             // The torrent's extended handshake, then its interest.
             let mut told = false;
             while let Ok(frame) = conn.read_u32().await {

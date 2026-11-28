@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use weaver_graph::{Member, MemberId, NodeId, Sniff, Tree, VolumeIndex, Why, usable_type};
+use weaver_graph::{Member, MemberId, NodeId, Sniff, Tree, VolumeIndex, Why, known_type};
 
 use crate::jobs::model::JobStatus;
 use crate::pipeline::graph::leaf::Leaf;
@@ -173,6 +173,10 @@ pub struct Delivery {
     pub unrepaired: Vec<String>,
     // Given back withheld, with the reason its object refused it.
     pub withheld: Vec<(String, Why)>,
+    // Archives whose object places some members itself and whose run
+    // refused to make the rest: the archive, how many members it left
+    // unmade, and why. Said beside a partial delivery.
+    pub unmade: Vec<(String, usize, Why)>,
     // Left out of the delivery for an unwanted extension
     // (`remove_unwanted`): no file of it, whole or short.
     pub removed: Vec<String>,
@@ -299,12 +303,13 @@ impl Delivery {
     // files alone it is a file the post lacks. The feed giving the post up
     // words a failure and rules nothing: a delivery with a whole usable
     // output and nothing short is complete. A short delivery is partial only
-    // when a whole file is of a type people open and no furniture beside the
-    // payload (`usable_type`), whatever depth it came from; a job whole
-    // files of no usable type alone stand for, an `.nfo` or a `file_id.diz`
-    // among them, fails, and as every failed job publishes nothing, they
-    // stay in its working directory. A file no set describes beside a set that vouched
-    // (`unchecked`) is never short: nothing checked it.
+    // when a whole file is of a type people open (`known_type`), furniture
+    // beside the payload such as an `.nfo` or a `file_id.diz` among them,
+    // whatever depth it came from; a job whole files of no known type alone
+    // stand for, archive volumes, split parts, recovery data or a bare
+    // `.bin`, fails, and as every failed job publishes nothing, they stay in
+    // its working directory. A file no set describes beside a set that
+    // vouched (`unchecked`) is never short: nothing checked it.
     pub fn status(&self, failure: Option<&Failure>) -> JobStatus {
         let short = !(self.damaged.is_empty()
             && self.unrepaired.is_empty()
@@ -314,7 +319,7 @@ impl Delivery {
         if !self.whole.is_empty() && !short && failure.is_none_or(|failure| failure.from_feed) {
             return JobStatus::Complete;
         }
-        if self.whole.iter().any(|name| usable_type(name)) {
+        if self.whole.iter().any(|name| known_type(name)) {
             return JobStatus::Partial;
         }
         let nothing = if self.whole.is_empty() {
@@ -442,10 +447,9 @@ impl Delivery {
     // password opens it with the marker integrations read a password
     // failure by.
     pub(crate) fn partial_error(&self) -> String {
-        let marker = if self
-            .withheld
-            .iter()
-            .any(|(_, why)| matches!(why, Why::Encrypted | Why::EncryptedHeader))
+        let password = |why: &Why| matches!(why, Why::Encrypted | Why::EncryptedHeader);
+        let marker = if self.withheld.iter().any(|(_, why)| password(why))
+            || self.unmade.iter().any(|(_, _, why)| password(why))
         {
             crate::pipeline::extraction::error::PASSWORD_REQUIRED_MARKER
         } else {
@@ -498,6 +502,13 @@ impl Delivery {
         }
         if more > 0 {
             text.push_str(&format!("; and {more} more"));
+        }
+        // Why an archive's run left members unmade, in the words a failed
+        // job gives for the same reason.
+        for (archive, unmade, why) in &self.unmade {
+            let files = if *unmade == 1 { "file" } else { "files" };
+            let reason = withheld_because(archive, *why, self.password_given);
+            text.push_str(&format!("; {unmade} {files} not made: {archive} {reason}"));
         }
         text
     }
@@ -742,12 +753,15 @@ impl<F: Fn(&str) -> bool, R: Fn(NodeId, MemberId) -> Described> Walk<'_, F, R> {
 
     // The member is a volume of an object that refused it and was bound
     // without its set's first volume: a set the release never carried the
-    // head of.
+    // head of. A zip bound as its closing `.zip` alone carried its head.
     fn headless(&self, node: NodeId, member: MemberId) -> bool {
         self.tree
             .refused_by(node, member)
             .and_then(|object| self.tree.volumes(object))
-            .is_some_and(|(_, volumes)| !volumes.contains_key(&VolumeIndex(0)))
+            .is_some_and(|(_, volumes)| {
+                !volumes.contains_key(&VolumeIndex(0))
+                    && volumes.keys().any(|volume| *volume != VolumeIndex::LAST)
+            })
     }
 
     // A leaf whose name and front say an object of some kind reads it: a
@@ -794,6 +808,7 @@ fn withheld_because(name: &str, why: Why, given: bool) -> String {
         Why::Encrypted | Why::EncryptedHeader => "needs a password and none was given",
         Why::Compressed => "is compressed and no engine reads it",
         Why::Unmapped => "never placed every member it named",
+        Why::Unrepairable => "has damage that could not be repaired",
         Why::Unfound { volume } => {
             let lacks = weaver_objects::engine::volume_name(name, volume)
                 .unwrap_or_else(|| format!("volume {}", u64::from(volume) + 1));

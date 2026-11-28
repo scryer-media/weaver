@@ -9,12 +9,12 @@ use super::*;
 use crate::jobs::paging::{PageRead, PageWants, read_row};
 use crate::jobs::types::{
     DuplicateIdentitySnapshotInfo, DuplicateSummaryInfo, PreparedQueueFilter,
-    load_duplicate_summaries_chunked, queue_table_item_from_job,
+    load_duplicate_summaries_chunked, queue_item_from_job,
 };
 use crate::jobs::types::{
     JobOutputSource, OutputFilesCursor, decode_output_files_cursor, encode_output_files_cursor,
 };
-use crate::observability::with_timed_config_read;
+use crate::observability::{join_error, spawn_blocking_with, state_error, with_timed_config_read};
 
 // The most rows `queueItems` and `jobs` return when the caller names a size.
 const QUEUE_LIST_MAX_FIRST: usize = 10_000;
@@ -62,15 +62,24 @@ impl JobsQuery {
         .iter()
         .map(queue_item_from_job)
         .collect();
+        if ctx.look_ahead().field("diskWrite").exists() {
+            crate::jobs::types::attach_disk_writes(
+                ctx.data::<weaver_server_core::SharedPipelineState>()?,
+                &mut items,
+            );
+        }
         if ctx.look_ahead().field("duplicateSummary").exists() {
             attach_duplicate_summaries(ctx.data::<Database>()?.clone(), &mut items).await?;
+        }
+        if ctx.look_ahead().field("torrent").exists() {
+            crate::torrents::QueueTorrentRows::share(&mut items);
         }
         Ok(items)
     }
     /// Server-paginated queue rows for the interactive queue table.
     #[graphql(guard = "ReadGuard")]
     async fn queue_page(&self, ctx: &Context<'_>, input: QueuePageInput) -> Result<QueuePage> {
-        build_queue_page(
+        let mut page = build_queue_page(
             ctx.data::<SchedulerHandle>()?,
             ctx.data::<weaver_server_core::SharedPipelineState>()?,
             ctx.data::<crate::jobs::replay::QueueEventReplay>()?,
@@ -79,7 +88,11 @@ impl JobsQuery {
             page_wants(ctx),
             &mut DuplicateSummaryCache::default(),
         )
-        .await
+        .await?;
+        if ctx.look_ahead().field("items").field("torrent").exists() {
+            crate::torrents::QueueTorrentRows::share(&mut page.items);
+        }
+        Ok(page)
     }
     /// Public queue facade for one active item.
     #[graphql(guard = "ReadGuard")]
@@ -124,6 +137,12 @@ impl JobsQuery {
         .iter()
         .map(queue_item_from_job)
         .collect();
+        if ctx.look_ahead().field("items").field("diskWrite").exists() {
+            crate::jobs::types::attach_disk_writes(
+                ctx.data::<weaver_server_core::SharedPipelineState>()?,
+                &mut items,
+            );
+        }
         if ctx
             .look_ahead()
             .field("items")
@@ -131,6 +150,9 @@ impl JobsQuery {
             .exists()
         {
             attach_duplicate_summaries(ctx.data::<Database>()?.clone(), &mut items).await?;
+        }
+        if ctx.look_ahead().field("items").field("torrent").exists() {
+            crate::torrents::QueueTorrentRows::share(&mut items);
         }
         let metrics = handle.get_metrics();
         let latest_cursor = replay.latest_cursor().await;
@@ -268,7 +290,7 @@ impl JobsQuery {
         match handle.get_job(weaver_server_core::jobs::ids::JobId(id)) {
             Ok(info) => Ok(Some(Job::from(&info))),
             Err(weaver_server_core::SchedulerError::JobNotFound(_)) => Ok(None),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(crate::observability::scheduler_error(e)),
         }
     }
     /// Durable duplicate identity and semantic candidate state for a queue,
@@ -280,21 +302,21 @@ impl JobsQuery {
         id: u64,
     ) -> Result<Option<DuplicateIdentitySnapshotInfo>> {
         let db = ctx.data::<Database>()?.clone();
-        let snapshot = tokio::task::spawn_blocking(move || {
-            db.duplicate_snapshot(weaver_server_core::jobs::ids::JobId(id))
-        })
-        .await
-        .map_err(|e| async_graphql::Error::new(e.to_string()))??;
+        let snapshot = spawn_blocking_with(
+            move || db.duplicate_snapshot(weaver_server_core::jobs::ids::JobId(id)),
+            state_error,
+        )
+        .await?;
         let Some(snapshot) = snapshot else {
             return Ok(None);
         };
 
         let db = ctx.data::<Database>()?.clone();
-        let semantic = tokio::task::spawn_blocking(move || {
-            db.semantic_candidate_snapshot(weaver_server_core::jobs::ids::JobId(id))
-        })
-        .await
-        .map_err(|e| async_graphql::Error::new(e.to_string()))??;
+        let semantic = spawn_blocking_with(
+            move || db.semantic_candidate_snapshot(weaver_server_core::jobs::ids::JobId(id)),
+            state_error,
+        )
+        .await?;
         Ok(Some(DuplicateIdentitySnapshotInfo::from_parts(
             &snapshot,
             semantic.as_ref(),
@@ -324,13 +346,14 @@ impl JobsQuery {
             info.output_dir
         } else {
             let db = ctx.data::<Database>()?.clone();
-            let entry = tokio::task::spawn_blocking(move || {
-                db.list_job_history_file_states(&[id])
-                    .map(|mut states| states.remove(&id))
-            })
-            .await
-            .map_err(|e| async_graphql::Error::new(e.to_string()))?
-            .map_err(|e| async_graphql::Error::new(e.to_string()))?;
+            let entry = spawn_blocking_with(
+                move || {
+                    db.list_job_history_file_states(&[id])
+                        .map(|mut states| states.remove(&id))
+                },
+                state_error,
+            )
+            .await?;
             match entry {
                 Some(entry) if entry.archived_at.is_some() => {
                     let Some(output_dir) = entry.output_dir else {
@@ -344,12 +367,11 @@ impl JobsQuery {
                     if next_cursor.is_some() {
                         let db = ctx.data::<Database>()?.clone();
                         let next = offset.saturating_add(limit) as u64;
-                        let kept = tokio::task::spawn_blocking(move || {
-                            db.has_archived_history_file(job_id, next)
-                        })
-                        .await
-                        .map_err(|e| async_graphql::Error::new(e.to_string()))?
-                        .map_err(|e| async_graphql::Error::new(e.to_string()))?;
+                        let kept = spawn_blocking_with(
+                            move || db.has_archived_history_file(job_id, next),
+                            state_error,
+                        )
+                        .await?;
                         if !kept {
                             next_cursor = None;
                         }
@@ -372,7 +394,7 @@ impl JobsQuery {
                 None => match ctx.data::<SchedulerHandle>()?.get_job(id) {
                     Ok(info) => info.output_dir,
                     Err(weaver_server_core::SchedulerError::JobNotFound(_)) => None,
-                    Err(e) => return Err(e.into()),
+                    Err(e) => return Err(crate::observability::scheduler_error(e)),
                 },
             }
         };
@@ -384,7 +406,7 @@ impl JobsQuery {
         let result =
             tokio::task::spawn_blocking(move || list_output_files(&dir_path, &cursor, limit))
                 .await
-                .map_err(|e| async_graphql::Error::new(e.to_string()))??;
+                .map_err(join_error)??;
         Ok(Some(result))
     }
 }
@@ -417,12 +439,11 @@ impl JobOutputResult {
             } => {
                 let db = ctx.data::<Database>()?.clone();
                 let (job_id, offset, limit) = (*job_id, *offset, *limit);
-                let rows = tokio::task::spawn_blocking(move || {
-                    db.list_archived_history_files(job_id, offset, limit)
-                })
-                .await
-                .map_err(|e| async_graphql::Error::new(e.to_string()))?
-                .map_err(|e| async_graphql::Error::new(e.to_string()))?;
+                let rows = spawn_blocking_with(
+                    move || db.list_archived_history_files(job_id, offset, limit),
+                    state_error,
+                )
+                .await?;
                 let root = PathBuf::from(&self.output_dir);
                 Ok(rows
                     .into_iter()
@@ -480,7 +501,7 @@ fn list_output_files(
         cursor.after.as_ref(),
         limit,
     )
-    .map_err(|e| async_graphql::Error::new(format!("failed to read directory: {e}")))?;
+    .map_err(|e| graphql_error("INTERNAL", format!("failed to read directory: {e}")))?;
     // A next page exists when the walk found a file after this page's last,
     // whatever moved before it since the first page.
     let listing = page.listing;
@@ -517,6 +538,7 @@ pub(crate) fn page_wants(ctx: &Context<'_>) -> PageWants {
     let fields = ctx.look_ahead();
     PageWants {
         rows: fields.field("items").exists() || fields.field("etaThrough").exists(),
+        disk_write: fields.field("items").field("diskWrite").exists(),
     }
 }
 
@@ -553,11 +575,11 @@ impl DuplicateSummaryCache {
         if !missing.is_empty() {
             self.reads += 1;
             let wanted = missing.clone();
-            let summaries =
-                tokio::task::spawn_blocking(move || load_duplicate_summaries_chunked(&db, wanted))
-                    .await
-                    .map_err(|error| graphql_error("INTERNAL", error.to_string()))?
-                    .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
+            let summaries = spawn_blocking_with(
+                move || load_duplicate_summaries_chunked(&db, wanted),
+                state_error,
+            )
+            .await?;
             for id in missing {
                 self.by_id.insert(
                     id.0,
@@ -608,10 +630,10 @@ pub(crate) async fn build_queue_page(
     let summary = walk.summary(&metrics);
     let categories = walk.categories();
     drop(walk);
-    let mut items = rows
-        .iter()
-        .map(queue_table_item_from_job)
-        .collect::<Vec<_>>();
+    let mut items = rows.iter().map(queue_item_from_job).collect::<Vec<_>>();
+    if wants.disk_write {
+        crate::jobs::types::attach_disk_writes(state, &mut items);
+    }
     duplicates.attach(db, revision, &mut items).await?;
 
     Ok(QueuePage {
@@ -635,11 +657,11 @@ async fn attach_duplicate_summaries(db: Database, items: &mut [QueueItem]) -> Re
         .iter()
         .map(|item| weaver_server_core::jobs::ids::JobId(item.id))
         .collect::<Vec<_>>();
-    let summaries =
-        tokio::task::spawn_blocking(move || load_duplicate_summaries_chunked(&db, job_ids))
-            .await
-            .map_err(|error| graphql_error("INTERNAL", error.to_string()))?
-            .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
+    let summaries = spawn_blocking_with(
+        move || load_duplicate_summaries_chunked(&db, job_ids),
+        state_error,
+    )
+    .await?;
     for item in items {
         if let Some(summary) = summaries.get(&weaver_server_core::jobs::ids::JobId(item.id)) {
             item.duplicate_summary = Some(DuplicateSummaryInfo::from_summary(summary));

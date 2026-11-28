@@ -187,9 +187,7 @@ fn rar_recovers(
 
 // Some whole file is one a job can end partial by.
 fn usable<'n>(whole: impl IntoIterator<Item = &'n String>) -> bool {
-    whole
-        .into_iter()
-        .any(|name| weaver_graph::usable_type(name))
+    whole.into_iter().any(|name| weaver_graph::known_type(name))
 }
 
 // What a schedule loses: an article of a volume, or a volume the post never
@@ -490,7 +488,22 @@ pub(in super::super) struct Turns {
     held: Vec<Said>,
     holds_written: bool,
     written: Vec<Said>,
+    catch: Option<Catch>,
 }
+
+// A crash at an unrecorded move still to come, for the move a completion
+// check makes itself: the database as it stood before the check that moved a
+// waiting file, the files that waited then, and what the job held only in
+// memory.
+struct Catch {
+    root: std::path::PathBuf,
+    kept: tempfile::TempDir,
+    caught: Option<Caught>,
+}
+
+// An unrecorded move caught: the files that waited, what the job held only
+// in memory, and where the waiting files lay.
+type Caught = (Waiting, Vec<(u32, u32)>, Lying);
 
 impl Turns {
     pub(in super::super) fn new(answers: Answers) -> Self {
@@ -499,7 +512,71 @@ impl Turns {
             held: Vec::new(),
             holds_written: false,
             written: Vec::new(),
+            catch: None,
         }
+    }
+
+    // A completion check that moves a waiting file is where the process
+    // dies, and the checks after it do not run.
+    fn catching(mut self, root: Option<&std::path::Path>) -> Self {
+        self.catch = root.map(|root| Catch {
+            root: root.to_path_buf(),
+            kept: tempfile::tempdir().unwrap(),
+            caught: None,
+        });
+        self
+    }
+
+    fn caught(&self) -> bool {
+        self.catch
+            .as_ref()
+            .is_some_and(|catch| catch.caught.is_some())
+    }
+
+    // One completion check, and whether the process dies at it: every
+    // queued write is committed and the database kept first when a file
+    // waits, so a check that moves one leaves the move unrecorded there.
+    async fn check(&mut self, pipeline: &mut Pipeline, job: JobId) -> bool {
+        let Some(catch) = self.catch.as_mut().filter(|_| file_waits(pipeline)) else {
+            Box::pin(pipeline.check_job_completion(job)).await;
+            return false;
+        };
+        pipeline.db.flush_write_queue().await.unwrap();
+        let waiting = waiting_files(pipeline);
+        let lying = lying(pipeline);
+        copy_database(&catch.root, catch.kept.path());
+        let in_memory = pipeline
+            .graph_jobs
+            .get(&JOB)
+            .map(|job| job.in_memory())
+            .unwrap_or_default();
+        Box::pin(pipeline.check_job_completion(job)).await;
+        if !moved(pipeline, &lying) {
+            return false;
+        }
+        catch.caught = Some((waiting, in_memory, lying));
+        true
+    }
+
+    // Every completion check a step scheduled runs, and the runtime queues
+    // settle, unless the process dies at a check. A job whose failure has
+    // started, in a check or in the queues, has no crash at a move still to
+    // come: the commits' word kept back is heard before its release waits
+    // for that word, and nothing is kept back from here on.
+    async fn settle(&mut self, pipeline: &mut Pipeline) {
+        while let Some(queued) = pipeline.pending_completion_checks.pop_front() {
+            if Box::pin(self.check(pipeline, queued)).await {
+                return;
+            }
+        }
+        crate::pipeline::tests::pump_pipeline_runtime_work(pipeline).await;
+        if pipeline.pending_graph_terminals.contains_key(&JOB) {
+            self.holds_written = false;
+            for said in std::mem::take(&mut self.written) {
+                pipeline.graph_run_said(said);
+            }
+        }
+        crate::pipeline::tests::settle_failed_releases(pipeline).await;
     }
 
     // A crash at a move comes back to the database as it stood before the
@@ -538,8 +615,10 @@ impl Turns {
                     pipeline.graph_run_said(said);
                 }
             }
-            settle(pipeline).await;
-            if !self.held.is_empty() || !pipeline.graph_jobs.get(&JOB).is_some_and(|job| job.lent())
+            self.settle(pipeline).await;
+            if self.caught()
+                || !self.held.is_empty()
+                || !pipeline.graph_jobs.get(&JOB).is_some_and(|job| job.lent())
             {
                 break;
             }
@@ -557,18 +636,9 @@ impl Turns {
         for said in written.into_iter().chain(std::mem::take(&mut self.held)) {
             pipeline.graph_run_said(said);
         }
-        settle(pipeline).await;
+        self.settle(pipeline).await;
         true
     }
-}
-
-// Every completion check a step scheduled runs, and the runtime queues
-// settle.
-async fn settle(pipeline: &mut Pipeline) {
-    while let Some(queued) = pipeline.pending_completion_checks.pop_front() {
-        pipeline.check_job_completion(queued).await;
-    }
-    pump_pipeline_runtime_queues(pipeline).await;
 }
 
 // What a gate round can change: when none of it moved, nothing will.
@@ -657,6 +727,61 @@ fn file_waits(pipeline: &Pipeline) -> bool {
         .is_some_and(|job| !job.writer().waiting().is_empty())
 }
 
+// The member files of the job that wait to move, and the names they want.
+type Waiting = Vec<(weaver_graph::NodeId, weaver_graph::MemberId, String)>;
+
+fn waiting_files(pipeline: &Pipeline) -> Waiting {
+    pipeline
+        .graph_jobs
+        .get(&JOB)
+        .map(|job| job.writer().waiting())
+        .unwrap_or_default()
+}
+
+// Where the file of each member that waits to move lies.
+type Lying =
+    std::collections::HashMap<(weaver_graph::NodeId, weaver_graph::MemberId), std::path::PathBuf>;
+
+fn lying(pipeline: &Pipeline) -> Lying {
+    let Some(job) = pipeline.graph_jobs.get(&JOB) else {
+        return Lying::new();
+    };
+    let writer = job.writer();
+    let waiting: std::collections::HashSet<_> = writer
+        .waiting()
+        .into_iter()
+        .map(|(node, member, _)| (node, member))
+        .collect();
+    let nodes: std::collections::HashSet<_> = waiting.iter().map(|(node, _)| *node).collect();
+    let mut lying = Lying::new();
+    for node in nodes {
+        for (member, path) in writer.files(node) {
+            if waiting.contains(&(node, member)) {
+                lying.insert((node, member), path.to_path_buf());
+            }
+        }
+    }
+    lying
+}
+
+// Whether a file that waited to move has moved: its member still has a
+// file, and it lies elsewhere than where it waited. A member whose file went
+// did not move it, so a waiting move that ends that way is not this crash.
+fn moved(pipeline: &Pipeline, before: &Lying) -> bool {
+    let Some(job) = pipeline.graph_jobs.get(&JOB) else {
+        return false;
+    };
+    let writer = job.writer();
+    let nodes: std::collections::HashSet<_> = before.keys().map(|(node, _)| *node).collect();
+    nodes.into_iter().any(|node| {
+        writer.files(node).any(|(member, path)| {
+            before
+                .get(&(node, member))
+                .is_some_and(|was| was.as_path() != path)
+        })
+    })
+}
+
 // The database files under `from` replace those under `to`: the main file
 // and its write-ahead log. The shared-memory index goes, and the next open
 // builds it again from the log.
@@ -714,11 +839,58 @@ impl MoveCrash {
         }
     }
 
-    // The process dies the first time a member's file waits to move, with
-    // the move in the schedule's state: the checkpoint naming where the file
-    // goes rolled back, committed with its word unheard, or heard so the file
-    // moved and the checkpoint saying so rolled back. Returns the pipeline
-    // that goes on, and the status the job went down with when it did not
+    // An unrecorded move, if hearing what the job has not heard yet, the
+    // commits' word the turns kept back and the runs' mail, moves a waiting
+    // file now: the files that waited, and what the job held only in memory,
+    // with the database as it stood before any of it was heard kept in
+    // `kept`. When no file moves this is not the point: all of it stays
+    // heard, as the next turn would hear it, a repair's answer the schedule
+    // holds stays held, and the move is still to come.
+    async fn unrecorded(
+        pipeline: &mut Pipeline,
+        root: &std::path::Path,
+        kept: &std::path::Path,
+        turns: &mut Turns,
+    ) -> Option<Caught> {
+        pipeline.db.flush_write_queue().await.unwrap();
+        let mut unheard = std::mem::take(&mut turns.written);
+        unheard.extend(pipeline.graph_runs.waiting());
+        if unheard.is_empty() {
+            return None;
+        }
+        let waiting = waiting_files(pipeline);
+        let lying = lying(pipeline);
+        copy_database(root, kept);
+        let in_memory = pipeline
+            .graph_jobs
+            .get(&JOB)
+            .map(|job| job.in_memory())
+            .unwrap_or_default();
+        let mut held = Vec::new();
+        for said in unheard {
+            if turns.answers == Answers::Held && matches!(said.heard, Heard::Repaired(_)) {
+                held.push(said);
+            } else {
+                pipeline.graph_run_said(said);
+            }
+        }
+        if !moved(pipeline, &lying) {
+            turns.held.extend(held);
+            return None;
+        }
+        // The process dies here, so nothing is held back from it.
+        for said in held {
+            pipeline.graph_run_said(said);
+        }
+        Some((waiting, in_memory, lying))
+    }
+
+    // The process dies at a move in the schedule's state: the first time a
+    // member's file waits, with the checkpoint naming where the file goes
+    // rolled back or committed with its word unheard; or the first time
+    // what the job has not heard moves a waiting file once heard, with the
+    // checkpoint saying so rolled back. Returns the pipeline that
+    // goes on, and the status the job went down with when it did not
     // restore. The commits' word the turns kept back dies with the process,
     // or is heard first when the commit's word is.
     async fn crash(
@@ -728,22 +900,33 @@ impl MoveCrash {
         spec: &JobSpec,
         (run, turns): (&mut Run<'_>, &mut Turns),
     ) -> (Pipeline, Option<Option<JobStatus>>) {
+        if turns.caught() {
+            return Box::pin(self.caught(pipeline, root, spec, (run, turns))).await;
+        }
         let Some(state) = self.state.filter(|_| file_waits(&pipeline)) else {
             return (pipeline, None);
         };
+        let kept = tempfile::tempdir().unwrap();
+        let mut unrecorded = None;
+        if state == MoveState::Unrecorded {
+            unrecorded = Self::unrecorded(&mut pipeline, root.path(), kept.path(), turns).await;
+            if unrecorded.is_none() {
+                return (pipeline, None);
+            }
+        }
         self.state = None;
+        turns.catch = None;
         let written = std::mem::take(&mut turns.written);
         // No crash is still to come, so nothing is kept back from here on:
         // a job that fails on the restore waits for its commits' word
         // before it goes, and a word kept back would never reach it.
         turns.holds_written = false;
         pipeline.db.flush_write_queue().await.unwrap();
-        let waiting = pipeline
-            .graph_jobs
-            .get(&JOB)
-            .map(|job| job.writer().waiting())
-            .unwrap_or_default();
-        let kept = tempfile::tempdir().unwrap();
+        let waiting = match &unrecorded {
+            Some((waiting, _, _)) => waiting.clone(),
+            None => waiting_files(&pipeline),
+        };
+        let mut lying = None;
         let back_to = match state {
             MoveState::Uncommitted => {
                 for article in self.since.drain(..) {
@@ -753,33 +936,83 @@ impl MoveCrash {
             }
             MoveState::Unheard => None,
             MoveState::Unrecorded => {
-                copy_database(root.path(), kept.path());
-                // The job comes back to the database kept here: what it held
-                // only in memory now is not on disk by that database's
-                // account, wherever the steps the commit's word lets run
-                // then write it.
-                if let Some(job) = pipeline.graph_jobs.get(&JOB) {
-                    for article in job.in_memory() {
+                // The job comes back to the database kept before any of it
+                // was heard: what it held only in memory then is not on disk
+                // by that database's account, wherever the steps that ran
+                // since then write it.
+                if let Some((_, in_memory, before)) = unrecorded {
+                    for article in in_memory {
                         run.delivered.remove(&article);
                     }
+                    lying = Some(before);
                 }
                 for said in written {
                     pipeline.graph_run_said(said);
                 }
                 pipeline.hear_graph_runs();
-                let still = pipeline
-                    .graph_jobs
-                    .get(&JOB)
-                    .map(|job| job.writer().waiting())
-                    .unwrap_or_default();
-                assert!(
-                    waiting.iter().any(|file| !still.contains(file)),
-                    "the commit's word moves a waiting file: {waiting:?} still {still:?}: {:?}",
-                    run.trace
-                );
                 Some(kept.path())
             }
         };
+        Box::pin(Self::die(
+            pipeline,
+            root,
+            spec,
+            run,
+            (state, waiting, back_to, lying),
+        ))
+        .await
+    }
+
+    // The process dies at the completion check that moved a waiting file,
+    // if one did: the job comes back to the database kept before that
+    // check, where the move is not recorded.
+    async fn caught(
+        &mut self,
+        pipeline: Pipeline,
+        root: &tempfile::TempDir,
+        spec: &JobSpec,
+        (run, turns): (&mut Run<'_>, &mut Turns),
+    ) -> (Pipeline, Option<Option<JobStatus>>) {
+        let Some(catch) = turns.catch.take_if(|catch| catch.caught.is_some()) else {
+            return (pipeline, None);
+        };
+        self.state = None;
+        turns.holds_written = false;
+        turns.written.clear();
+        let (waiting, in_memory, lying) = catch.caught.unwrap();
+        for article in in_memory {
+            run.delivered.remove(&article);
+        }
+        let died = (
+            MoveState::Unrecorded,
+            waiting,
+            Some(catch.kept.path()),
+            Some(lying),
+        );
+        Box::pin(Self::die(pipeline, root, spec, run, died)).await
+    }
+
+    // A crash at an unrecorded move dies only once a waiting file moved:
+    // `lying` is where the waiting files lay before it.
+    async fn die(
+        pipeline: Pipeline,
+        root: &tempfile::TempDir,
+        spec: &JobSpec,
+        run: &mut Run<'_>,
+        (state, waiting, back_to, lying): (
+            MoveState,
+            Waiting,
+            Option<&std::path::Path>,
+            Option<Lying>,
+        ),
+    ) -> (Pipeline, Option<Option<JobStatus>>) {
+        if let Some(lying) = &lying {
+            assert!(
+                moved(&pipeline, lying),
+                "a crash at an unrecorded move comes after a waiting file moved: {lying:?} {:?}",
+                run.trace
+            );
+        }
         let status = job_status_for_assert(&pipeline, JOB);
         if let Some(job) = pipeline.graph_jobs.get(&JOB) {
             for article in job.in_memory() {
@@ -814,7 +1047,10 @@ async fn drive_graph_schedule(
     (interruption, answers): (Interruption, Answers),
 ) -> GraphOutcome {
     enable_schedule_trace();
-    let mut turns = Turns::new(answers).holding_written(interruption.moving().is_some());
+    let root = tempfile::tempdir().unwrap();
+    let mut turns = Turns::new(answers)
+        .holding_written(interruption.moving().is_some())
+        .catching((interruption.moving() == Some(MoveState::Unrecorded)).then_some(root.path()));
     // Every volume the set is written as: what a recovery set or a listing
     // describes. The run serves the ones the post carries.
     let written = volumes;
@@ -838,7 +1074,6 @@ async fn drive_graph_schedule(
         outcomes: Vec::new(),
         trace: Vec::new(),
     };
-    let root = tempfile::tempdir().unwrap();
     let (mut pipeline, _, complete) = new_direct_pipeline(&root).await;
     let output = complete.join(crate::jobs::working_dir::sanitize_dirname(&spec.name));
     insert_active_job(&mut pipeline, JOB, spec.clone()).await;
@@ -960,7 +1195,15 @@ async fn drive_graph_schedule(
         if retired.is_some() {
             break;
         }
-        if turns.release(&mut pipeline).await {
+        let released = turns.release(&mut pipeline).await;
+        let gone;
+        (pipeline, gone) =
+            Box::pin(moving.caught(pipeline, &root, &spec, (&mut run, &mut turns))).await;
+        if gone.is_some() {
+            retired = gone;
+            break;
+        }
+        if released {
             run.look(&pipeline);
             continue;
         }
@@ -968,8 +1211,15 @@ async fn drive_graph_schedule(
             break;
         }
         let before = fingerprint(&pipeline);
-        if pipeline.jobs.contains_key(&JOB) {
-            pipeline.check_job_completion(JOB).await;
+        if pipeline.jobs.contains_key(&JOB) && Box::pin(turns.check(&mut pipeline, JOB)).await {
+            let gone;
+            (pipeline, gone) =
+                Box::pin(moving.caught(pipeline, &root, &spec, (&mut run, &mut turns))).await;
+            if gone.is_some() {
+                retired = gone;
+                break;
+            }
+            continue;
         }
         pump_pipeline_runtime_queues(&mut pipeline).await;
         run.look(&pipeline);

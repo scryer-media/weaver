@@ -1,10 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { Fragment, memo, type ReactNode } from "react";
+import {
+  Fragment,
+  memo,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Link, NavLink, useLocation } from "react-router";
 import { useQuery } from "urql";
-import { JOB_TAGS_QUERY, SERVERS_QUERY, SYSTEM_INFO_QUERY } from "@/graphql/queries";
+import {
+  JOB_TAGS_QUERY,
+  SERVERS_QUERY,
+  SYSTEM_INFO_QUERY,
+} from "@/graphql/queries";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import type { JobProtocol } from "@/lib/job-types";
 import { cn } from "@/lib/utils";
@@ -21,10 +32,19 @@ import {
 import { sameItems } from "../data/settled";
 import { categoryColor, UNCATEGORISED_COLOR, WV } from "../data/palette";
 import { UNTAGGED } from "../data/tags";
-import { jobIds } from "../testids";
+import { jobIds, testIds } from "../testids";
 import { useNow } from "../data/clock";
-import { formatClock, formatDayClock, formatLatency, splitUptime } from "../data/format";
-import { providerActivityLabel, type ProviderActivity } from "../data/provider-activity";
+import {
+  formatClock,
+  formatDayClock,
+  formatLatency,
+  formatRate,
+  splitUptime,
+} from "../data/format";
+import {
+  providerActivityLabel,
+  type ProviderActivity,
+} from "../data/provider-activity";
 import { countLabel, providerStateLabel } from "../i18n/labels";
 
 /**
@@ -65,12 +85,59 @@ export function providerLoadPercent(provider: ProviderHealth): number {
   return (provider.connectionsActive / max) * 100;
 }
 
+/** How many providers the rail shows before the rest scroll. */
+const PROVIDERS_IN_VIEW = 4;
+
+/** Busiest first: most active connections, then most open, then the daemon's own order. */
+export function providersByActivity(
+  providers: readonly ProviderHealth[],
+): ProviderHealth[] {
+  return [...providers].sort(
+    (a, b) =>
+      b.connectionsActive - a.connectionsActive ||
+      b.connectionsOpen - a.connectionsOpen,
+  );
+}
+
+/**
+ * The height that shows the first `count` children of a list whole, or none
+ * while the list holds no more than that. Rows differ in height (a cause line
+ * comes and goes), so it is measured, and measured again as they change.
+ */
+function useListWindow(count: number) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    const list = ref.current;
+    if (!list) return;
+    const measure = () => {
+      const rows = list.children;
+      if (rows.length <= count) {
+        setHeight(undefined);
+        return;
+      }
+      const last = rows[count - 1] as HTMLElement;
+      setHeight(last.offsetTop + last.offsetHeight);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    for (const row of Array.from(list.children)) observer.observe(row);
+    return () => observer.disconnect();
+  });
+  return { ref, height };
+}
+
 export const ProvidersBlock = memo(function ProvidersBlock() {
   const t = useTranslate();
-  const { providers, providersLoaded } = useNextData("providers", "providersLoaded");
+  const { providers, providersLoaded } = useNextData(
+    "providers",
+    "providersLoaded",
+  );
   // A holdoff counts down in the rail, so the clock has to be a value React
   // knows about; it ticks only while something is actually counting down.
-  const counting = providers.some((provider) => provider.activityUntilEpochMs != null);
+  const counting = providers.some(
+    (provider) => provider.activityUntilEpochMs != null,
+  );
   const now = useNow(1000, counting);
 
   // Server health lists the live pool, and the pool leaves out every server
@@ -84,65 +151,85 @@ export const ProvidersBlock = memo(function ProvidersBlock() {
     pause: !healthEmpty,
   });
   const configured = healthEmpty ? configuredData?.servers : undefined;
+  const ordered = providersByActivity(providers);
+  const list = useListWindow(PROVIDERS_IN_VIEW);
 
   return (
     <RailBlock eyebrow={t("next.rail.providers")} className="gap-3">
       {providers.length === 0 ? (
         <>
           <div className="font-wv-mono text-[11px] text-wv-muted">
-            {configured?.length ? t("next.rail.noneEnabled") : t("next.rail.noneConfigured")}
+            {configured?.length
+              ? t("next.rail.noneEnabled")
+              : t("next.rail.noneConfigured")}
           </div>
           {configured?.length === 0 ? <AddProviderButton /> : null}
         </>
       ) : (
-        providers.map((provider) => {
-          const activity = providerActivityLabel(provider, t, now);
-          const open = connectionPercent(provider.connectionsOpen, provider);
-          const busy = connectionPercent(provider.connectionsBusy, provider);
-          return (
-            <div key={`${provider.host}:${provider.port}`} className="flex flex-col gap-[5px]">
-              <div className="flex items-baseline justify-between gap-2 text-[12.5px]">
-                <span className="truncate text-wv-tertiary">{provider.host}</span>
-                <span
-                  className="flex-none font-wv-mono text-[11px] text-wv-muted"
-                  style={{ color: ACTIVITY_TONE[activity.tone] }}
-                  title={activity.fraction}
-                >
-                  {activity.word}
-                </span>
-              </div>
-              {/* Two readings on one track: the connected sockets underneath,
+        <div
+          ref={list.ref}
+          className={cn(
+            "relative flex flex-col gap-3",
+            list.height !== undefined &&
+              "-mr-3 overflow-y-auto overscroll-contain pr-3",
+          )}
+          style={{ maxHeight: list.height }}
+          data-testid={testIds.shellProviders}
+        >
+          {ordered.map((provider) => {
+            const activity = providerActivityLabel(provider, t, now);
+            const open = connectionPercent(provider.connectionsOpen, provider);
+            const busy = connectionPercent(provider.connectionsBusy, provider);
+            return (
+              <div
+                key={`${provider.host}:${provider.port}`}
+                className="flex flex-col gap-[5px]"
+              >
+                <div className="flex items-baseline justify-between gap-2 text-[12.5px]">
+                  <span className="truncate text-wv-tertiary">
+                    {provider.host}
+                  </span>
+                  <span
+                    className="flex-none font-wv-mono text-[11px] text-wv-muted"
+                    style={{ color: ACTIVITY_TONE[activity.tone] }}
+                    title={activity.fraction}
+                  >
+                    {activity.word}
+                  </span>
+                </div>
+                {/* Two readings on one track: the connected sockets underneath,
                   the ones carrying a request on top. Where the two part company
                   is exactly where "1 / 100" used to look like a fault. */}
-              <div className="relative">
-                <Bar percent={open} color={OPEN_COLOR} height={10} live />
-                <Bar
-                  percent={busy}
-                  color={BUSY_COLOR}
-                  height={10}
-                  live
-                  className="absolute inset-0"
-                  style={{ backgroundImage: "none" }}
-                />
-              </div>
-              {/* The counts never leave: the state word answers "why", and the
+                <div className="relative">
+                  <Bar percent={open} color={OPEN_COLOR} height={10} live />
+                  <Bar
+                    percent={busy}
+                    color={BUSY_COLOR}
+                    height={10}
+                    live
+                    className="absolute inset-0"
+                    style={{ backgroundImage: "none" }}
+                  />
+                </div>
+                {/* The counts never leave: the state word answers "why", and the
                   summary under the bar stays the thing you can check. The cause
                   sits below it in the state word's own colour, so the two read
                   as one statement. */}
-              <div className="text-center font-wv-mono text-[10.5px] leading-[1.35] text-wv-faint">
-                {activity.fraction}
-              </div>
-              {activity.cause ? (
-                <div
-                  className="font-wv-mono text-[10.5px] leading-[1.35] text-wv-muted"
-                  style={{ color: ACTIVITY_TONE[activity.tone] }}
-                >
-                  {activity.cause}
+                <div className="text-center font-wv-mono text-[10.5px] leading-[1.35] text-wv-faint">
+                  {activity.fraction}
                 </div>
-              ) : null}
-            </div>
-          );
-        })
+                {activity.cause ? (
+                  <div
+                    className="font-wv-mono text-[10.5px] leading-[1.35] text-wv-muted"
+                    style={{ color: ACTIVITY_TONE[activity.tone] }}
+                  >
+                    {activity.cause}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
       )}
     </RailBlock>
   );
@@ -195,7 +282,7 @@ export function useAttentionItems(): AttentionItem[] {
 }
 
 function attentionItems(
-  { providers, holdoffs, downloadBlock, isPaused }: NextData,
+  { providers, holdoffs, downloadBlock, diskVolumes, isPaused }: NextData,
   t: Translate,
   now: number,
 ): AttentionItem[] {
@@ -205,7 +292,9 @@ function attentionItems(
     items.push({
       id: `holdoff:${holdoff.label}`,
       text: t("next.attention.overLimit", { server: holdoff.label }),
-      meta: t("next.attention.backingOff", { time: formatClock(holdoff.untilEpochMs) }),
+      meta: t("next.attention.backingOff", {
+        time: formatClock(holdoff.untilEpochMs),
+      }),
       color: WV.warn,
     });
   }
@@ -237,7 +326,10 @@ function attentionItems(
       }),
       // Nothing the failure counters say explains a provider-side refusal, so
       // that one row carries the cause instead.
-      meta: provider.activity === "over_limit" ? (activity.cause ?? failures) : failures,
+      meta:
+        provider.activity === "over_limit"
+          ? (activity.cause ?? failures)
+          : failures,
       color: provider.activity === "disabled" ? WV.error : WV.warn,
     });
   }
@@ -247,7 +339,9 @@ function attentionItems(
       id: "download-block",
       text:
         downloadBlock.kind === "EGRESS_QUOTA"
-          ? t("next.attention.egressQuotaReached", { name: downloadBlock.egressName ?? "" })
+          ? t("next.attention.egressQuotaReached", {
+              name: downloadBlock.egressName ?? "",
+            })
           : downloadBlock.kind === "SERVER_QUOTA"
             ? t("next.attention.quotaReached")
             : t("next.attention.scheduleHold"),
@@ -260,6 +354,22 @@ function attentionItems(
                 : formatClock(downloadBlock.windowEndsAtEpochMs),
           })
         : t("next.monitoring.egressLink"),
+      color: WV.warn,
+    });
+  }
+
+  // One row per volume the daemon finds slow; each goes when its vote clears.
+  for (const volume of diskVolumes) {
+    if (!volume.slow) continue;
+    items.push({
+      id: `slow-disk:${volume.label}`,
+      text:
+        volume.writeRateBytesPerSec > 0
+          ? t("next.attention.slowDisk", {
+              rate: formatRate(volume.writeRateBytesPerSec),
+            })
+          : t("next.attention.slowDiskUnmeasured"),
+      meta: volume.label,
       color: WV.warn,
     });
   }
@@ -277,12 +387,18 @@ export const AttentionBlock = memo(function AttentionBlock() {
   }
 
   return (
-    <RailBlock eyebrow={t("next.attention.title")} position="middle" className="gap-3">
+    <RailBlock
+      eyebrow={t("next.attention.title")}
+      position="middle"
+      className="gap-3"
+    >
       {items.map((item) => (
         <div key={item.id} className="flex gap-[9px]">
           <Square color={item.color} className="mt-[5px]" />
           <div className="flex min-w-0 flex-col gap-1">
-            <div className="text-[12.5px] leading-[1.35] text-wv-secondary">{item.text}</div>
+            <div className="text-[12.5px] leading-[1.35] text-wv-secondary">
+              {item.text}
+            </div>
             <div className="font-wv-mono text-[10.5px] leading-[1.35] text-wv-faint">
               {item.meta}
             </div>
@@ -295,14 +411,20 @@ export const AttentionBlock = memo(function AttentionBlock() {
 
 export const UptimeBlock = memo(function UptimeBlock() {
   const t = useTranslate();
-  const [{ data }] = useQuery<{ systemInfo: { uptimeSeconds: number; version: string } }>({
+  const [{ data }] = useQuery<{
+    systemInfo: { uptimeSeconds: number; version: string };
+  }>({
     query: SYSTEM_INFO_QUERY,
   });
   const uptime = splitUptime(data?.systemInfo?.uptimeSeconds ?? 0);
 
   return (
     <RailBlock eyebrow={t("next.rail.uptime")}>
-      <RailMetric value={uptime.value} unit={uptime.unit} note={t("next.rail.sinceRestart")} />
+      <RailMetric
+        value={uptime.value}
+        unit={uptime.unit}
+        note={t("next.rail.sinceRestart")}
+      />
     </RailBlock>
   );
 });
@@ -332,9 +454,14 @@ export function CategoryListBlock({
 }) {
   const t = useTranslate();
   return (
-    <RailBlock eyebrow={t("categories.title")} position="middle" className="gap-[9px]">
+    <RailBlock
+      eyebrow={t("categories.title")}
+      position="middle"
+      className="gap-[9px]"
+    >
       {items.map((item) => {
-        const isActive = item.key === null ? selected.size === 0 : selected.has(item.key);
+        const isActive =
+          item.key === null ? selected.size === 0 : selected.has(item.key);
         // A facet's colour is the rail's business, not the list's: "all" and
         // "uncategorised" are the absence of a category and share its grey.
         const color =
@@ -382,11 +509,19 @@ export function ProtocolFilterBlock({
   const t = useTranslate();
   const items: { facet: ProtocolFacet; label: string; count: number }[] = [
     { facet: null, label: t("history.filterAll"), count: counts.ALL },
-    { facet: "TORRENT", label: t("next.protocol.torrent"), count: counts.TORRENT },
+    {
+      facet: "TORRENT",
+      label: t("next.protocol.torrent"),
+      count: counts.TORRENT,
+    },
     { facet: "NZB", label: t("next.protocol.usenet"), count: counts.NZB },
   ];
   return (
-    <RailBlock eyebrow={t("next.protocol.type")} position="middle" className="gap-[9px]">
+    <RailBlock
+      eyebrow={t("next.protocol.type")}
+      position="middle"
+      className="gap-[9px]"
+    >
       {items.map((item) => (
         <FacetButton
           key={item.facet ?? "*"}
@@ -425,7 +560,11 @@ export function TagFilterBlock({
     { tag: UNTAGGED, label: t("next.tags.none") },
   ];
   return (
-    <RailBlock eyebrow={t("next.tags.title")} position="middle" className="gap-[9px]">
+    <RailBlock
+      eyebrow={t("next.tags.title")}
+      position="middle"
+      className="gap-[9px]"
+    >
       {items.map((item) => (
         <FacetButton
           key={item.tag ?? "*"}
@@ -466,7 +605,9 @@ function FacetButton({
       aria-pressed={active}
       className={cn(
         "flex items-center gap-[9px] text-left text-[12.5px]",
-        active ? "font-medium text-wv-strong" : "text-wv-fg hover:text-wv-secondary",
+        active
+          ? "font-medium text-wv-strong"
+          : "text-wv-fg hover:text-wv-secondary",
       )}
     >
       {/*
@@ -477,7 +618,9 @@ function FacetButton({
       <Square color={color} hollow={!active} />
       <span className="min-w-0 truncate">{children}</span>
       {count === undefined ? null : (
-        <span className="ml-auto flex-none font-wv-mono text-[11px] text-wv-faint">{count}</span>
+        <span className="ml-auto flex-none font-wv-mono text-[11px] text-wv-faint">
+          {count}
+        </span>
       )}
     </button>
   );
@@ -517,7 +660,9 @@ function PanelRowContent({
         className={cn("h-[14px] w-[3px] flex-none", active && "bg-wv-accent")}
       />
       {/* As wide as an icon, so a nested row's icon starts under its parent's name. */}
-      {nested ? <span aria-hidden="true" className="w-[14px] flex-none" /> : null}
+      {nested ? (
+        <span aria-hidden="true" className="w-[14px] flex-none" />
+      ) : null}
       {item.icon === undefined ? null : (
         <Icon
           name={item.icon}
@@ -560,10 +705,17 @@ export const PanelListBlock = memo(function PanelListBlock({
       to={item.to}
       end
       className={({ isActive }) =>
-        cn(PANEL_ROW, isActive ? "bg-wv-nav-active font-medium text-wv-strong" : "text-wv-fg")
+        cn(
+          PANEL_ROW,
+          isActive
+            ? "bg-wv-nav-active font-medium text-wv-strong"
+            : "text-wv-fg",
+        )
       }
     >
-      {({ isActive }) => <PanelRowContent item={item} active={isActive} nested={nested} />}
+      {({ isActive }) => (
+        <PanelRowContent item={item} active={isActive} nested={nested} />
+      )}
     </NavLink>
   );
   return (
@@ -576,10 +728,20 @@ export const PanelListBlock = memo(function PanelListBlock({
           const open = item.children.some((child) => child.to === pathname);
           return (
             <Fragment key={`group:${item.to}`}>
-              <Link to={item.to} className={cn(PANEL_ROW, open ? "text-wv-strong" : "text-wv-fg")}>
+              <Link
+                to={item.to}
+                className={cn(
+                  PANEL_ROW,
+                  open ? "text-wv-strong" : "text-wv-fg",
+                )}
+              >
                 <PanelRowContent item={item} open={open} />
               </Link>
-              <div role="group" aria-label={item.label} className="flex flex-col">
+              <div
+                role="group"
+                aria-label={item.label}
+                className="flex flex-col"
+              >
                 {item.children.map((child) => row(child, true))}
               </div>
             </Fragment>

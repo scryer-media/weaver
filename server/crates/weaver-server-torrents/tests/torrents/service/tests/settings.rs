@@ -224,6 +224,54 @@ async fn turning_torrents_off_to_finish_downloads_stops_seeding() {
     assert_eq!(kept_wind_down(&rig), None);
 }
 
+// Turning off to finish the seeding stops every torrent still
+// downloading and lets the seeds seed to their limits; once the last ends,
+// torrents are off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turning_torrents_off_to_finish_seeding_stops_downloads() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let seeding = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("seeding", 1))))
+        .await
+        .unwrap();
+    let downloading = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("downloading", 2))))
+        .await
+        .unwrap();
+    complete(&rig, seeding).await;
+    rig.service
+        .wind_down_when_off(Some(WindDown::FinishSeeding))
+        .await;
+    rig.service.set_settings(turned_off(&rig.service)).await;
+    assert_eq!(kept_wind_down(&rig).as_deref(), Some("finish_seeding"));
+
+    let kept = |job_id| {
+        let row = rig.db.get_torrent(job_id).unwrap().unwrap();
+        (row.intent(), row.wound_down())
+    };
+    rig.service.tick().await;
+    rig.service.restored().await;
+    assert_eq!(kept(downloading), (TorrentIntent::Stopped, true));
+    assert_eq!(kept(seeding), (TorrentIntent::Resumed, false));
+    assert!(rig.service.inner.sessions.on());
+    assert_eq!(rig.service.wind_down(), Some(WindDown::FinishSeeding));
+
+    let mut wind_downs = rig.service.wind_downs();
+    rig.service.pause(seeding).await.unwrap();
+    rig.service.tick().await;
+    rig.service.restored().await;
+    wind_downs
+        .wait_for(|wind_down| wind_down.is_none())
+        .await
+        .unwrap();
+    let _turning = rig.service.inner.turning.lock().await;
+    assert!(!rig.service.inner.sessions.on());
+    assert_eq!(kept_wind_down(&rig), None);
+}
+
 // A wind-down asked for with nothing running is over before it starts:
 // torrents are off at once. One asked for while torrents are already off
 // is not taken.
@@ -336,7 +384,7 @@ async fn stop_now_during_a_wind_down_stops_them_at_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn removing_the_last_torrent_ends_a_wind_down() {
     let (rig, job_id) = winding_down(WindDown::Finish).await;
-    rig.service.remove(job_id, false, true).await.unwrap();
+    rig.service.remove(job_id, false).await.unwrap();
     assert!(!rig.service.presence().running);
     let mut wind_downs = rig.service.wind_downs();
     rig.service.tick().await;
@@ -462,10 +510,15 @@ async fn finishing_downloads_stops_many_seeds_in_one_pass_as_one_by_one_did() {
     let now = old.service.inner.clock.unix_ms();
     let landings: Vec<_> = {
         let mut live = old.service.inner.live.lock().await;
-        old_ids
-            .iter()
-            .filter_map(|job_id| old.service.stop_torrent(live.get_mut(job_id).unwrap(), now))
-            .collect()
+        let mut landings = Vec::new();
+        for job_id in &old_ids {
+            landings.extend(
+                old.service
+                    .stop_torrent(live.get_mut(job_id).unwrap(), now)
+                    .await,
+            );
+        }
+        landings
     };
     for landing in landings {
         let _ = old.service.landed(Some(landing)).await;
@@ -531,10 +584,15 @@ async fn seeds_meeting_their_goals_stop_in_one_pass_as_one_by_one_did() {
     let now = old.service.inner.clock.unix_ms();
     let landings: Vec<_> = {
         let mut live = old.service.inner.live.lock().await;
-        old_ids
-            .iter()
-            .filter_map(|job_id| old.service.stop_torrent(live.get_mut(job_id).unwrap(), now))
-            .collect()
+        let mut landings = Vec::new();
+        for job_id in &old_ids {
+            landings.extend(
+                old.service
+                    .stop_torrent(live.get_mut(job_id).unwrap(), now)
+                    .await,
+            );
+        }
+        landings
     };
     for landing in landings {
         let _ = old.service.landed(Some(landing)).await;
@@ -800,7 +858,8 @@ fn unpack_comes_from_the_torrent_then_its_rule_then_its_category_then_the_defaul
         archive_passwords: Default::default(),
         bound: None,
         id: 1,
-        host_pattern: "tracker.test".into(),
+        name: "tracker.test".into(),
+        host_patterns: vec!["tracker.test".into()],
         seeding: None,
         never_pause: false,
         unpack: None,
@@ -832,22 +891,25 @@ fn unpack_comes_from_the_torrent_then_its_rule_then_its_category_then_the_defaul
         torrent: TorrentConfig::default(),
     };
 
-    assert!(settings.unpack(&record, rules.first()));
-    settings.torrent.unpack = false;
     assert!(!settings.unpack(&record, rules.first()));
-    settings.categories.edit(|list| list[0].unpack = Some(true));
+    settings.torrent.unpack = true;
     assert!(settings.unpack(&record, rules.first()));
-    rules[0].unpack = Some(false);
+    settings
+        .categories
+        .edit(|list| list[0].unpack = Some(false));
     assert!(!settings.unpack(&record, rules.first()));
-    record.unpack = Some(true);
+    rules[0].unpack = Some(true);
     assert!(settings.unpack(&record, rules.first()));
+    record.unpack = Some(false);
+    assert!(!settings.unpack(&record, rules.first()));
 }
 
 // Each seeding term resolves on its own over the levels. A torrent's terms
 // kept before terms were leaves read with their mode and action set, so
 // they resolve as they did; terms set now that give only a ratio take the
-// time goal and the mode from the category, and the action from the global
-// terms, and each term names the level it came from.
+// time goal from the category and the action from the global terms, and
+// each term names the level it came from. The mode is never inherited: the
+// torrent sets a goal, so its own mode holds, Any, over the category's All.
 #[test]
 fn each_seeding_term_resolves_over_the_levels_on_its_own() {
     let (mut record, rule, mut settings) = chain();
@@ -892,7 +954,7 @@ fn each_seeding_term_resolves_over_the_levels_on_its_own() {
             ratio_goal: Some(2.0),
             seed_time_goal_minutes: Some(72 * 60),
             inactive_goal_minutes: None,
-            mode: SeedingGoalMode::All,
+            mode: SeedingGoalMode::Any,
             action: SeedingAction::Stop,
         }
     );
@@ -903,11 +965,18 @@ fn each_seeding_term_resolves_over_the_levels_on_its_own() {
             ratio_goal: Level::Torrent,
             seed_time_goal_minutes: Level::Category,
             inactive_goal_minutes: Level::Global,
-            mode: Level::Category,
+            mode: Level::Torrent,
             action: Level::Global,
             upload_cap: Level::Global,
         }
     );
+
+    // A torrent with no goal of its own takes the category's mode with the
+    // category's goals.
+    record.policy_override = None;
+    let (seeding, levels) = settings.seeding(&record, Some(&rule));
+    assert_eq!(seeding.mode, SeedingGoalMode::All);
+    assert_eq!(levels.mode, Level::Category);
 }
 
 // A term switched off at a level drops what the levels above set; one left
@@ -1066,7 +1135,8 @@ fn a_torrents_route_is_its_rules_then_its_categorys_then_the_default() {
         archive_passwords: Default::default(),
         bound: None,
         id: 3,
-        host_pattern: "tracker.test".into(),
+        name: "tracker.test".into(),
+        host_patterns: vec!["tracker.test".into()],
         seeding: None,
         never_pause: false,
         unpack: None,
@@ -1160,7 +1230,8 @@ async fn empty_seeding_terms_inherit_the_chain() {
                 archive_passwords: Default::default(),
                 bound: None,
                 id: 0,
-                host_pattern: "*.test".into(),
+                name: "*.test".into(),
+                host_patterns: vec!["*.test".into()],
                 seeding: Some(ruled),
                 never_pause: false,
                 unpack: None,

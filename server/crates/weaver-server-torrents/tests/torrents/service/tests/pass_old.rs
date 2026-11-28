@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// The tick before the policy pass and the tick after it, run over the same
-// torrents: two rigs set up alike, one ticked by `old_tick` (the bodies of
-// e53173421, in `old_tick.rs`) and one by `tick`, must leave the same
-// sessions, rows, views, script events, checkpoints and stored peers, and
-// their trackers must hear the same announces. Then, against the new tick
-// alone, a seed-mode write the database refuses is undone in memory to what
-// the disk still holds (the old tick left a refused "left seed mode" false
-// in memory), a stop decided in the same pass is kept, the next pass writes
-// it again, and each kind of refused seed-mode row is warned of once per
-// streak.
+// The tick over torrents set up for it: what it leaves in sessions, rows,
+// views, script events, checkpoints and stored peers, and the announces
+// their trackers hear. A seed-mode write the database refuses is undone in
+// memory to what the disk still holds, a stop decided in the same pass is
+// kept, the next pass writes it again, and each kind of refused seed-mode
+// row is warned of once per streak.
 
 use super::pass::{add, done_then, events, written};
 use super::*;
@@ -91,18 +87,10 @@ impl Heard {
     }
 }
 
-// One side of a comparison: its rig, its tracker and what it keeps alive.
+// A run's rig, its tracker and what it keeps alive.
 struct Scene {
     rig: Rig,
     heard: Heard,
-}
-
-#[derive(Clone, Copy)]
-enum Run {
-    // The whole tick.
-    Tick,
-    // The reading alone, writing every ledger now.
-    ReadAtOnce,
 }
 
 // How each torrent stands in its session: none, paused or running.
@@ -225,57 +213,55 @@ impl Scene {
     // announce that brings answered.
     async fn track(&self, jobs: &[(&str, JobId)]) {
         for (name, job_id) in jobs {
-            if self.rig.service.inner.live.lock().await[job_id]
+            let paused = self.rig.service.inner.live.lock().await[job_id]
                 .attached
-                .is_some()
-            {
-                tracked(&self.rig.service, *job_id, &self.heard.url(name).await).await;
+                .as_ref()
+                .map(|attached| attached.handle.is_paused());
+            let Some(paused) = paused else { continue };
+            let from = self.heard.log.borrow().len();
+            tracked(&self.rig.service, *job_id, &self.heard.url(name).await).await;
+            // A running torrent whose run has not begun yet (a restart
+            // still checks it) has no announces to wait on until it does:
+            // its tracker hearing it is what says the run began.
+            if !paused {
+                self.heard
+                    .log
+                    .clone()
+                    .wait_for(|log| log[from..].iter().any(|(heard, _)| heard == name))
+                    .await
+                    .unwrap();
             }
         }
         quiet(&self.rig.service, jobs).await;
     }
 
-    // `run`, the old way or the new, and what it left.
-    async fn run(&self, jobs: &[(&str, JobId)], run: Run, old: bool) -> String {
+    // A tick, and what it left.
+    async fn tick(&self, jobs: &[(&str, JobId)]) -> String {
         quiet(&self.rig.service, jobs).await;
         let events_before = events(&self.rig.db).await;
         let before = standing(&self.rig.service, jobs).await;
         let from = self.heard.log.borrow().len();
-        let service = &self.rig.service;
-        match (run, old) {
-            (Run::Tick, true) => service.old_tick().await,
-            (Run::Tick, false) => service.tick().await,
-            (Run::ReadAtOnce, true) => service.old_read(service.inner.clock.unix_ms(), true).await,
-            (Run::ReadAtOnce, false) => service.read(service.inner.clock.unix_ms(), true).await,
-        }
+        self.rig.service.tick().await;
         self.rig.db.flush_write_queue().await.unwrap();
         announced(self, jobs, &before, from).await;
         left(self, jobs, &events_before, from).await
     }
 }
 
-// Two scenes `make` builds and `setup` sets up alike, one run the old way
-// and one the new: what each leaves, which must be the same.
-async fn compare(
+// A scene `make` builds and `setup` sets up, ticked: what it leaves.
+async fn ticked(
     make: impl Fn() -> Rig,
     setup: impl AsyncFn(&mut Scene) -> Vec<(&'static str, JobId)>,
-    run: Run,
 ) -> String {
-    let mut out = Vec::new();
-    for old in [true, false] {
-        let mut scene = Scene {
-            rig: make(),
-            heard: heard(),
-        };
-        let jobs = setup(&mut scene).await;
-        out.push(scene.run(&jobs, run, old).await);
-        scene.rig.service.stop().await;
-    }
-    let new = out.pop().unwrap();
-    let old = out.pop().unwrap();
-    println!("{new}");
-    assert_eq!(old, new);
-    new
+    let mut scene = Scene {
+        rig: make(),
+        heard: heard(),
+    };
+    let jobs = setup(&mut scene).await;
+    let left = scene.tick(&jobs).await;
+    scene.rig.service.stop().await;
+    println!("{left}");
+    left
 }
 
 // The queue applied as the settle loop would apply it, so that what the
@@ -287,14 +273,13 @@ async fn settled_queue(scene: &Scene) {
 // A torrent still in seed mode after a restart, whose session has checked
 // more pieces than the pass last kept: the pass keeps them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_seed_still_in_seed_mode_keeps_its_checked_pieces_as_before() {
-    let left = compare(
+async fn a_seed_still_in_seed_mode_keeps_its_checked_pieces() {
+    let left = ticked(
         || rig(set_clock()),
         async |scene: &mut Scene| {
             let job_id = restarted_in_seed_mode(scene).await;
             vec![("seed", job_id)]
         },
-        Run::Tick,
     )
     .await;
     assert!(left.contains("seed_verified Some([160])"), "{left}");
@@ -351,10 +336,10 @@ async fn rig_set_verified(rig: &Rig, job_id: JobId, bits: &[u8], count: usize) {
 }
 
 // A torrent with a piece fetched since its last checkpoint: the tick
-// writes its checkpoint, as before.
+// writes its checkpoint.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_checkpoint_due_in_the_tick_is_written_as_before() {
-    let left = compare(
+async fn a_checkpoint_due_in_the_tick_is_written() {
+    let left = ticked(
         || rig(set_clock()),
         async |scene: &mut Scene| {
             let rig = &scene.rig;
@@ -369,18 +354,16 @@ async fn a_checkpoint_due_in_the_tick_is_written_as_before() {
             fetch_pieces(&rig.service, fetching, &[1; 3000], Some(&[0]), |_| {}).await;
             jobs
         },
-        Run::Tick,
     )
     .await;
     assert!(left.contains("== fetching kept_pieces 1"), "{left}");
 }
 
 // One download at a time: the torrent holding the turn meets its goal and
-// is removed, and the one queued behind it starts in the same tick, as
-// before.
+// is removed, and the one queued behind it starts in the same tick.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_removed_turn_holder_lets_the_next_start_as_before() {
-    let left = compare(
+async fn a_removed_turn_holder_lets_the_next_start() {
+    let left = ticked(
         || rig(set_clock()),
         async |scene: &mut Scene| {
             let rig = &scene.rig;
@@ -411,7 +394,6 @@ async fn a_removed_turn_holder_lets_the_next_start_as_before() {
             complete(rig, holder).await;
             jobs
         },
-        Run::Tick,
     )
     .await;
     assert!(
@@ -428,11 +410,10 @@ async fn a_removed_turn_holder_lets_the_next_start_as_before() {
 }
 
 // The schedule holds every torrent; a seed whose tracker rule never pauses
-// runs through it once the tick sees the rule, and the other stays held,
-// as before.
+// runs through it once the tick sees the rule, and the other stays held.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_hold_and_a_never_pause_rule_apply_as_before() {
-    let left = compare(
+async fn a_hold_and_a_never_pause_rule_apply() {
+    let left = ticked(
         || rig(set_clock()),
         async |scene: &mut Scene| {
             let rig = &scene.rig;
@@ -448,7 +429,8 @@ async fn a_hold_and_a_never_pause_rule_apply_as_before() {
                         archive_passwords: Default::default(),
                         bound: None,
                         id: 0,
-                        host_pattern: "never.test".into(),
+                        name: "never.test".into(),
+                        host_patterns: vec!["never.test".into()],
                         seeding: None,
                         never_pause: true,
                         unpack: None,
@@ -465,7 +447,7 @@ async fn a_hold_and_a_never_pause_rule_apply_as_before() {
                     EPOCH_MS,
                 )
                 .unwrap();
-            rig.service.load_rules().unwrap();
+            rig.service.load_rules().await.unwrap();
             let base = || request(AddSource::Metainfo(Vec::new()));
             let kept = add(rig, "kept", 1, base()).await;
             let held = add(rig, "held", 2, base()).await;
@@ -508,7 +490,6 @@ async fn a_hold_and_a_never_pause_rule_apply_as_before() {
                 .rule_id = Some(rule.id);
             jobs
         },
-        Run::Tick,
     )
     .await;
     assert!(announces_of(&left, "kept").contains("started 1 "), "{left}");
@@ -516,9 +497,9 @@ async fn a_hold_and_a_never_pause_rule_apply_as_before() {
 }
 
 // A torrent with bytes to fetch whose turn comes on a disk with no room
-// over the reserve is held from starting by the tick, as before.
+// over the reserve is held from starting by the tick.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_short_disk_holds_a_start_as_before() {
+async fn a_short_disk_holds_a_start() {
     const RESERVE: u64 = 100;
     let roots = tempfile::tempdir().unwrap();
     let capacity = Arc::new(StorageCapacity::with_probe(
@@ -544,7 +525,7 @@ async fn a_short_disk_holds_a_start_as_before() {
             ..JobEnv::unbounded()
         }
     };
-    let left = compare(
+    let left = ticked(
         || rig_with(set_clock(), env()),
         async |scene: &mut Scene| {
             let rig = &scene.rig;
@@ -573,17 +554,16 @@ async fn a_short_disk_holds_a_start_as_before() {
             drop(live);
             jobs
         },
-        Run::Tick,
     )
     .await;
     assert!(left.contains("disk_held Some(Starting)"), "{left}");
 }
 
 // An upload cap set at the global seeding level reaches every torrent's
-// session in the tick, as before.
+// session in the tick.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_upload_cap_from_the_seeding_policy_applies_as_before() {
-    let left = compare(
+async fn an_upload_cap_from_the_seeding_policy_applies() {
+    let left = ticked(
         || rig(set_clock()),
         async |scene: &mut Scene| {
             let rig = &scene.rig;
@@ -605,32 +585,9 @@ async fn an_upload_cap_from_the_seeding_policy_applies_as_before() {
                 .upload_cap = Some(8192);
             jobs
         },
-        Run::Tick,
     )
     .await;
     assert!(left.contains("upload_bps: Bps(8192)"), "{left}");
-}
-
-// A reading told to write every ledger now writes each, as before.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_reading_at_once_writes_every_ledger_as_before() {
-    compare(
-        || rig(set_clock()),
-        async |scene: &mut Scene| {
-            let rig = &scene.rig;
-            on_loopback(&rig.routes);
-            rig.service.open().await.unwrap();
-            let base = || request(AddSource::Metainfo(Vec::new()));
-            let one = add(rig, "one", 1, base()).await;
-            let two = add(rig, "two", 2, base()).await;
-            settled_queue(scene).await;
-            let jobs = vec![("one", one), ("two", two)];
-            scene.track(&jobs).await;
-            jobs
-        },
-        Run::ReadAtOnce,
-    )
-    .await;
 }
 
 // Refuses every write of `torrents.seed_mode` or `torrents.seed_verified`

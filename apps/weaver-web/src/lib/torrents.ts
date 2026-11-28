@@ -117,11 +117,21 @@ export interface TorrentUnpackedFileData {
   length: number;
 }
 
+/** One page of a torrent's files, in file-index order. */
+export interface TorrentFilePageData {
+  items: TorrentFileData[];
+  /** Every file of the torrent, on this page or not. */
+  totalCount: number;
+  /** Where the next page starts; null on the last. */
+  nextCursor: string | null;
+}
+
 /** Who named a tracker: the torrent itself, or the operator who added it. */
 export type TrackerSource = "TORRENT" | "OPERATOR";
 
 /** Where the label for who named a tracker lives in the dictionary. */
-export const trackerSourceKey = (source: TrackerSource) => `next.torrent.trackerSource.${source}`;
+export const trackerSourceKey = (source: TrackerSource) =>
+  `next.torrent.trackerSource.${source}`;
 
 /** Where the label for who resolves a name lives in the dictionary. */
 export const resolvedByKey = (by: ResolvedBy) => `next.resolvedBy.${by}`;
@@ -139,13 +149,15 @@ export interface TorrentTrackerData {
   seeders: number | null;
   leechers: number | null;
   /** The peers its last answer named. */
-  peers: number | null;
+  announcedPeers: number | null;
 }
 
 /** One connection to a peer of a torrent. */
 export interface TorrentPeerData {
   address: string;
   client: string;
+  /** The transport the connection runs over. */
+  connection: "TCP" | "UTP";
   /** The share of the torrent's pieces the peer has, from 0 to 1. */
   progress: number;
   downloadBps: number;
@@ -159,10 +171,52 @@ export interface TorrentSummaryData {
   forced: boolean;
   ratio: number;
   uploadBps: number;
+  /** What is left of its seeding goal; null once met or with no goal. */
+  seedingGoalLeft: string | null;
+  /** Seconds spent complete and seeding, in all. */
+  seedingSeconds: number;
+  /** Seconds of the current unbroken seeding run. */
+  consecutiveSeedingSeconds: number;
+  /** The goals in effect, and which seconds the seed-time goal counts. */
+  seedingPolicy: Pick<
+    SeedingTermsData,
+    "ratioGoal" | "seedTimeGoalMinutes" | "seedTimeCounting"
+  >;
+}
+
+/** How far a seeding torrent is toward each goal it has, in percent; null for a goal it does not have. */
+export interface SeedingGoalProgress {
+  ratio: number | null;
+  seedTime: number | null;
 }
 
 /**
- * A `torrentUpdates` push: every followed torrent with `fullUpdate`, else
+ * How far a torrent is toward its ratio and seed-time goals. The seed time
+ * counts the seconds its terms count: every second seeded, or those of the
+ * current run. A goal of zero is met at once.
+ */
+export function seedingGoalProgress(
+  torrent: TorrentSummaryData,
+): SeedingGoalProgress {
+  const { ratioGoal, seedTimeGoalMinutes, seedTimeCounting } =
+    torrent.seedingPolicy;
+  const toward = (have: number, goal: number) =>
+    goal <= 0 ? 100 : Math.max(0, Math.min(100, (have / goal) * 100));
+  const seeded =
+    seedTimeCounting === "CONSECUTIVE"
+      ? torrent.consecutiveSeedingSeconds
+      : torrent.seedingSeconds;
+  return {
+    ratio: ratioGoal === null ? null : toward(torrent.ratio, ratioGoal),
+    seedTime:
+      seedTimeGoalMinutes === null
+        ? null
+        : toward(seeded, seedTimeGoalMinutes * 60),
+  };
+}
+
+/**
+ * A `torrentRowUpdates` push: every followed torrent with `fullUpdate`, else
  * the torrents that changed or came and the ids of the ones gone.
  */
 export interface TorrentChangesData<T> {
@@ -185,12 +239,13 @@ export function applyTorrentChanges<T extends { id: number }>(
 /** A torrent as its detail reads it. */
 export interface TorrentData extends TorrentSummaryData {
   name: string;
-  infohash: string;
+  /** Null when it has no v1 info hash. */
+  infohashV1: string | null;
   infohashV2: string | null;
   /** Why it is in its state, when the server states the reason itself. */
-  stated: TorrentStatedReason | null;
+  stateReason: TorrentStatedReason | null;
   /** Why it is in its state in the server's free words: an error, a refusal, a route's cause. */
-  detail: string | null;
+  stateDetail: string | null;
   /** Why its route holds it, while its state comes from that hold. */
   routeReason: TorrentRouteReason | null;
   category: string | null;
@@ -202,12 +257,12 @@ export interface TorrentData extends TorrentSummaryData {
   downloadedBytes: number;
   downloadBps: number;
   /** The torrent's own limits in bytes per second; null is unlimited and 0 closed. */
-  uploadLimit: number | null;
-  downloadLimit: number | null;
+  uploadLimitBps: number | null;
+  downloadLimitBps: number | null;
   etaSeconds: number | null;
-  peers: number;
-  seeds: number;
-  leechers: number;
+  connectedPeers: number;
+  connectedSeeds: number;
+  connectedLeechers: number;
   /** The most peers a torrent connects to. */
   maxPeers: number;
   /** The swarm as its trackers last counted it. */
@@ -223,31 +278,33 @@ export interface TorrentData extends TorrentSummaryData {
   downloadAvgBps: number;
   uploadAvgBps: number;
   wastedBytes: number;
-  lastSeenCompleteMs: number | null;
+  /** ISO-8601, as every `DateTime` comes. */
+  lastSeenCompleteAt: string | null;
   pieceCount: number | null;
   pieceSize: number | null;
   piecesHave: number | null;
   createdBy: string | null;
-  createdAtMs: number | null;
+  metainfoCreatedAt: string | null;
   comment: string | null;
-  addedAtMs: number;
-  completedAtMs: number | null;
+  addedAt: string;
+  completedAt: string | null;
   savePath: string | null;
-  seedingLeft: string | null;
   /** The torrent's own terms; null when it inherits every one. */
   seedingOverride: SeedingPolicyData | null;
   /** The terms in effect. */
   seedingPolicy: SeedingTermsData;
-  /** The host pattern of the tracker rule the torrent is under, when it is. */
-  trackerRule: string | null;
+  /** The name of the tracker rule the torrent is under, when it is. */
+  trackerRuleName: string | null;
   /** Whether its archives are extracted. */
   unpack: boolean;
   /** The torrent's own unpack; null inherits. */
   unpackOverride: boolean | null;
   /** How its unpacking came out, once over; null while it runs or with nothing to unpack. */
   unpacking: TorrentUnpackingData | null;
-  route: string | null;
-  files: TorrentFileData[];
+  /** The key of the torrent route it runs on, as `TorrentRoute.key`. */
+  routeKey: string | null;
+  /** The networking route it takes, by consumer key: `torrent:default`, `torrent:category:<id>` or `torrent:tracker:<id>`. */
+  routeConsumer: string;
   /** Whether its pieces are fetched in order. */
   sequential: boolean;
   /** Whether each file's first and last pieces are fetched first. */
@@ -261,7 +318,9 @@ export interface TorrentData extends TorrentSummaryData {
  * "Checking resume data"), or one held because its files were not there
  * (qBittorrent's "Missing Files"). Null for every other state.
  */
-export function torrentStateLabelKey(state: TorrentState | undefined): string | null {
+export function torrentStateLabelKey(
+  state: TorrentState | undefined,
+): string | null {
   switch (state) {
     case "NEEDS_CERTIFICATE":
       return "next.torrent.needsCertificate";
@@ -282,26 +341,24 @@ export function showsSeeding(state: TorrentState): boolean {
 /** As much of a failed GraphQL request as a torrent action reads. */
 export interface TorrentActionError {
   message: string;
-  graphQLErrors: readonly { message: string; extensions?: Record<string, unknown> }[];
+  graphQLErrors: readonly {
+    message: string;
+    extensions?: Record<string, unknown>;
+  }[];
 }
 
-/**
- * How a remove went: done, refused because the torrent has a seeding goal
- * still to meet (asked again only once the operator confirms), or failed.
- * The message is the daemon's own.
- */
+/** How a remove went: done, or failed with the daemon's own message. */
 export type RemoveOutcome =
-  | { kind: "removed" }
-  | { kind: "unmetGoal"; message: string }
-  | { kind: "failed"; message: string };
+  { kind: "removed" } | { kind: "failed"; message: string };
 
-export function removeOutcome(error: TorrentActionError | undefined): RemoveOutcome {
+export function removeOutcome(
+  error: TorrentActionError | undefined,
+): RemoveOutcome {
   if (!error) return { kind: "removed" };
-  const refusal = error.graphQLErrors[0];
-  const message = refusal?.message ?? error.message;
-  return refusal?.extensions?.code === "SEEDING_GOAL_UNMET"
-    ? { kind: "unmetGoal", message }
-    : { kind: "failed", message };
+  return {
+    kind: "failed",
+    message: error.graphQLErrors[0]?.message ?? error.message,
+  };
 }
 
 /** The daemon's own text for a failed torrent action. */
@@ -314,8 +371,8 @@ export interface TorrentExposure {
   resolvedBy: ResolvedBy | null;
   /** The address a tracker sees; none until one is known. */
   address: string | null;
-  /** The port announced; 0 when none is. */
-  announcedPort: number;
+  /** The port announced; null when none is. */
+  announcedPort: number | null;
   inbound: boolean;
   udpTrackers: boolean;
   dht: boolean;
@@ -323,17 +380,35 @@ export interface TorrentExposure {
 }
 
 /** An exposure as label and value pairs, in the order the views show them. */
-export function exposureValues(t: Translate, exposure: TorrentExposure): { label: string; value: string }[] {
+export function exposureValues(
+  t: Translate,
+  exposure: TorrentExposure,
+): { label: string; value: string }[] {
   const yesNo = (on: boolean) => t(on ? "next.common.yes" : "next.common.no");
   return [
     {
       label: t("next.proxies.resolvedBy"),
-      value: exposure.resolvedBy === null ? "\u2014" : t(resolvedByKey(exposure.resolvedBy)),
+      value:
+        exposure.resolvedBy === null
+          ? "\u2014"
+          : t(resolvedByKey(exposure.resolvedBy)),
     },
-    { label: t("next.exposure.address"), value: exposure.address ?? t("next.exposure.unknown") },
-    { label: t("next.exposure.announcedPort"), value: String(exposure.announcedPort) },
+    {
+      label: t("next.exposure.address"),
+      value: exposure.address ?? t("next.exposure.unknown"),
+    },
+    {
+      label: t("next.exposure.announcedPort"),
+      value:
+        exposure.announcedPort === null
+          ? "\u2014"
+          : String(exposure.announcedPort),
+    },
     { label: t("next.exposure.inbound"), value: yesNo(exposure.inbound) },
-    { label: t("next.exposure.udpTrackers"), value: yesNo(exposure.udpTrackers) },
+    {
+      label: t("next.exposure.udpTrackers"),
+      value: yesNo(exposure.udpTrackers),
+    },
     { label: t("next.exposure.dht"), value: yesNo(exposure.dht) },
     { label: t("next.exposure.utp"), value: yesNo(exposure.utp) },
   ];
@@ -369,8 +444,15 @@ export const TORRENT_ROUTE_REASONS = [
 
 export type TorrentRouteReason = (typeof TORRENT_ROUTE_REASONS)[number];
 
-export function routeReasonText(t: Translate, reason: TorrentRouteReason): string {
-  return t(reason.startsWith("TORRENT_ROUTE_") ? `next.refusal.${reason}` : `next.torrents.routeReason.${reason}`);
+export function routeReasonText(
+  t: Translate,
+  reason: TorrentRouteReason,
+): string {
+  return t(
+    reason.startsWith("TORRENT_ROUTE_")
+      ? `next.refusal.${reason}`
+      : `next.torrents.routeReason.${reason}`,
+  );
 }
 
 /** The reasons the server states a torrent's state with, by name. */
@@ -389,7 +471,10 @@ export const TORRENT_STATED_REASONS = [
 
 export type TorrentStatedReason = (typeof TORRENT_STATED_REASONS)[number];
 
-export function statedReasonText(t: Translate, reason: TorrentStatedReason): string {
+export function statedReasonText(
+  t: Translate,
+  reason: TorrentStatedReason,
+): string {
   return t(`next.torrents.stated.${reason}`);
 }
 
@@ -402,5 +487,7 @@ export function routeExposureText(
   route: { resolvedBy: ResolvedBy | null; exposure: TorrentExposure | null },
 ): string {
   if (route.exposure !== null) return exposureText(t, route.exposure);
-  return route.resolvedBy === null ? "\u2014" : `${t("next.proxies.resolvedBy")} ${t(resolvedByKey(route.resolvedBy))}`;
+  return route.resolvedBy === null
+    ? "\u2014"
+    : `${t("next.proxies.resolvedBy")} ${t(resolvedByKey(route.resolvedBy))}`;
 }

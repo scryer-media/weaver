@@ -13,7 +13,8 @@
 
 use std::cmp::Reverse;
 use std::collections::binary_heap::{BinaryHeap, PeekMut};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use weaver_server_disk::operations::disk::volume::LoopSite;
 
 use bytes::Bytes;
 use weaver_graph::recovery::{Recovery, RepairOutcome, SetRuling, ShortSets, Unbound};
@@ -22,9 +23,11 @@ use weaver_graph::{
     RecoveryKind, Restore, Segment, Tree, VolumeIndex,
 };
 
+use super::super::root::source::ArticleMap;
 use super::{
-    Acknowledging, Arrival, HeldWant, Loan, NamespaceWriter, READ_BACK, Returned, Segments, Write,
-    WriteError, absent_from_posts, in_own_file, index,
+    Acknowledging, Apply, Applying, Arrival, HeldWant, LeafError, Loan, NamespaceWriter, READ_BACK,
+    ReturnTail, Returned, Segments, TailStep, Tailed, Write, WriteError, absent_from_posts,
+    in_own_file, index,
 };
 
 // How many times a job waiting for room asked again what its due sets
@@ -47,6 +50,15 @@ pub trait Lender {
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 thread_local! {
     pub static NAMES_KEPT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// For the tests that count the binds a recovery volume's bytes make: past
+// its front, of a volume not yet whole, how many articles there were, and
+// how many of them left their object a bind to do, each of which bound.
+#[cfg(any(test, feature = "pipeline-test-fixtures"))]
+thread_local! {
+    pub static VOLUME_ARTICLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static VOLUME_BINDS_DUE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 // What one set says of the members it covers.
@@ -79,24 +91,280 @@ fn own_set(tree: &Tree, member: MemberId) -> Option<NodeId> {
         .filter(|set| tree.recovers(*set))
 }
 
+// What is still to come, kept between reads: each volume the root still
+// fetches unasked, as its member is, and the payload and per-set counts
+// those make, as of the map's generation of volumes to come and the root
+// namespace's generation of member marks. The job brings it up to date on
+// its mutable paths (`refresh`); a read answers from it only when both
+// generations are the ones it was brought up to, and otherwise the caller
+// walks as before, so a read the job did not bring it up to date for is
+// never wrong, only as slow as the walk. A member's owner is in its row
+// (`MembersMut::own`), so a change of owner marks it. Whether the owner
+// recovers is not: an object out for its work answers no recovery face, and
+// no member is marked as it goes or comes back, so the job names the node
+// (`owner_moved`) and its volumes are classified again.
+#[derive(Debug, Default)]
+pub struct ComingKept {
+    // The two generations it was brought up to; `None` before the first.
+    read: Option<(u64, u64)>,
+    volumes: BTreeMap<VolumeIndex, Is>,
+    payload: usize,
+    sets: BTreeMap<NodeId, usize>,
+    // The volumes to come by the node that owns their member.
+    by_owner: BTreeMap<NodeId, BTreeSet<VolumeIndex>>,
+    // The owners that went out for their work or came back since the last
+    // refresh: the answer is not up to date until their volumes are
+    // classified again.
+    moved: BTreeSet<NodeId>,
+    // For the tests: the volumes a refresh classified, and the reads that
+    // found it behind and walked, by what was read.
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    classified: u64,
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    walked: [std::sync::atomic::AtomicU64; 2],
+}
+
+// What a volume to come is: a member the root does not hold, payload under
+// the node that owns it if one does, or an own volume of a set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Is {
+    Absent,
+    Payload(Option<NodeId>),
+    Own(NodeId),
+}
+
+impl Is {
+    fn owner(self) -> Option<NodeId> {
+        match self {
+            Is::Absent => None,
+            Is::Payload(owner) => owner,
+            Is::Own(set) => Some(set),
+        }
+    }
+}
+
+// Root members are numbered as the volumes they are.
+fn member_of(volume: VolumeIndex) -> MemberId {
+    MemberId(volume.0)
+}
+
+fn classify(tree: &Tree, root: &Namespace, volume: VolumeIndex) -> Is {
+    let member = member_of(volume);
+    if root.get(member).is_none() {
+        return Is::Absent;
+    }
+    let owner = tree.child_of(NodeId::ROOT, member).map(|(owner, _)| owner);
+    match owner {
+        Some(set) if tree.recovers(set) => Is::Own(set),
+        owner => Is::Payload(owner),
+    }
+}
+
+// Which read found the kept answer behind.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ComingRead {
+    Coming = 0,
+    Payload = 1,
+}
+
+impl ComingKept {
+    // The generations the answer would be brought up to now.
+    fn now(tree: &Tree, map: &ArticleMap) -> Option<(u64, u64)> {
+        let root = tree.namespace(NodeId::ROOT)?;
+        Some((map.come_generation(), root.generation()))
+    }
+
+    // Bring the answer up to date with the map and the tree, from the
+    // volumes that entered or left the map's volumes to come and the root
+    // members marked since, of those only the ones to come. A generation
+    // below the one last read is another map or namespace, and the answer is
+    // made again from every volume to come.
+    pub(crate) fn refresh(&mut self, tree: &Tree, map: &ArticleMap) {
+        let Some(root) = tree.namespace(NodeId::ROOT) else {
+            self.clear();
+            self.read = None;
+            return;
+        };
+        let now = (map.come_generation(), root.generation());
+        match self.read {
+            Some(read) if read == now => {}
+            Some((flips, marks)) if now.0 >= flips && now.1 >= marks => {
+                // Each volume is asked once whether it is still to come: a
+                // marked member that is not, and was not, files nothing.
+                let mut again: BTreeSet<VolumeIndex> = map.come_flips_since(flips).collect();
+                again.extend(
+                    root.changed_since(marks)
+                        .map(|member| VolumeIndex(member.0)),
+                );
+                for volume in again {
+                    let is = map
+                        .volume_to_come(volume)
+                        .then(|| self.classify(tree, root, volume));
+                    self.put(volume, is);
+                }
+            }
+            _ => {
+                self.clear();
+                for volume in map.coming() {
+                    let is = self.classify(tree, root, volume);
+                    self.put(volume, Some(is));
+                }
+            }
+        }
+        for node in std::mem::take(&mut self.moved) {
+            let again: Vec<VolumeIndex> = self
+                .by_owner
+                .get(&node)
+                .into_iter()
+                .flatten()
+                .copied()
+                .collect();
+            for volume in again {
+                let is = self.classify(tree, root, volume);
+                self.put(volume, Some(is));
+            }
+        }
+        self.read = Some(now);
+    }
+
+    // The object at `node` went out for its work or came back: whether it
+    // recovers changed with no member marked.
+    pub(crate) fn owner_moved(&mut self, node: NodeId) {
+        if self.read.is_some() {
+            self.moved.insert(node);
+        }
+    }
+
+    fn classify(&mut self, tree: &Tree, root: &Namespace, volume: VolumeIndex) -> Is {
+        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+        {
+            self.classified += 1;
+        }
+        classify(tree, root, volume)
+    }
+
+    fn clear(&mut self) {
+        self.volumes.clear();
+        self.payload = 0;
+        self.sets.clear();
+        self.by_owner.clear();
+        self.moved.clear();
+    }
+
+    // File the volume as `is`, or out when it is no longer to come.
+    fn put(&mut self, volume: VolumeIndex, is: Option<Is>) {
+        let was = match is {
+            Some(is) => self.volumes.insert(volume, is),
+            None => self.volumes.remove(&volume),
+        };
+        if was == is {
+            return;
+        }
+        self.count(was, false);
+        self.count(is, true);
+        if let Some(owner) = was.and_then(Is::owner)
+            && let Some(volumes) = self.by_owner.get_mut(&owner)
+        {
+            volumes.remove(&volume);
+            if volumes.is_empty() {
+                self.by_owner.remove(&owner);
+            }
+        }
+        if let Some(owner) = is.and_then(Is::owner) {
+            self.by_owner.entry(owner).or_default().insert(volume);
+        }
+    }
+
+    fn count(&mut self, is: Option<Is>, add: bool) {
+        match is {
+            Some(Is::Payload(_)) if add => self.payload += 1,
+            Some(Is::Payload(_)) => self.payload -= 1,
+            Some(Is::Own(set)) if add => *self.sets.entry(set).or_default() += 1,
+            Some(Is::Own(set)) => {
+                if let Some(count) = self.sets.get_mut(&set) {
+                    *count -= 1;
+                    if *count == 0 {
+                        self.sets.remove(&set);
+                    }
+                }
+            }
+            Some(Is::Absent) | None => {}
+        }
+    }
+
+    // Whether the answer is up to date with the map and the tree; a read
+    // that finds it behind is counted for the tests.
+    fn fresh(&self, tree: &Tree, map: &ArticleMap, read: ComingRead) -> bool {
+        let fresh =
+            self.moved.is_empty() && self.read.is_some() && self.read == Self::now(tree, map);
+        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+        if !fresh {
+            self.walked[read as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        #[cfg(not(any(test, feature = "pipeline-test-fixtures")))]
+        let _ = read;
+        fresh
+    }
+
+    // What is still to come, when the answer is up to date.
+    pub(crate) fn coming(&self, tree: &Tree, map: &ArticleMap) -> Option<Coming> {
+        if !self.fresh(tree, map, ComingRead::Coming) {
+            return None;
+        }
+        Some(Coming {
+            payload: self.payload > 0,
+            sets: self.sets.keys().copied().collect(),
+        })
+    }
+
+    // Whether payload is still to come, when the answer is up to date.
+    pub(crate) fn payload_coming(&self, tree: &Tree, map: &ArticleMap) -> Option<bool> {
+        if !self.fresh(tree, map, ComingRead::Payload) {
+            return None;
+        }
+        Some(self.payload > 0)
+    }
+
+    // The volumes refreshes classified, and the reads that walked for
+    // `coming` and for payload, for the tests.
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    pub fn counts(&self) -> (u64, u64, u64) {
+        let walked = |read: ComingRead| {
+            self.walked[read as usize].load(std::sync::atomic::Ordering::Relaxed)
+        };
+        (
+            self.classified,
+            walked(ComingRead::Coming),
+            walked(ComingRead::Payload),
+        )
+    }
+}
+
+// What is still to come, from the root members with an article the queue
+// fetches unasked: a member that is a set's own volume names its set, and
+// any other is payload.
+fn walk_coming(tree: &Tree, members: impl Iterator<Item = MemberId>) -> Coming {
+    let mut coming = Coming::default();
+    let Some(root) = tree.namespace(NodeId::ROOT) else {
+        return coming;
+    };
+    for member in members.filter(|member| root.get(*member).is_some()) {
+        match own_set(tree, member) {
+            Some(set) => {
+                coming.sets.insert(set);
+            }
+            None => coming.payload = true,
+        }
+    }
+    coming
+}
+
 impl NamespaceWriter {
     // What is still to come, from the root members with an article the
     // queue fetches unasked: a member that is a set's own volume names its
     // set, and any other is payload.
     pub fn coming(&self, tree: &Tree, members: impl Iterator<Item = MemberId>) -> Coming {
-        let mut coming = Coming::default();
-        let Some(root) = tree.namespace(NodeId::ROOT) else {
-            return coming;
-        };
-        for member in members.filter(|member| root.get(*member).is_some()) {
-            match own_set(tree, member) {
-                Some(set) => {
-                    coming.sets.insert(set);
-                }
-                None => coming.payload = true,
-            }
-        }
-        coming
+        walk_coming(tree, members)
     }
 
     // Whether `coming` would say payload is still to come, stopping at the
@@ -118,11 +386,10 @@ impl NamespaceWriter {
             .into_iter()
             .flat_map(|namespace| {
                 let sets = tree.recovery_nodes(namespace);
-                let aside = Aside::of(tree, &sets);
                 let standing: Vec<NodeId> = sets
                     .iter()
                     .copied()
-                    .filter(|set| !aside.yields(*set))
+                    .filter(|set| !aside(tree, *set))
                     .collect();
                 standing.into_iter().map(move |set| (namespace, set))
             })
@@ -138,10 +405,9 @@ impl NamespaceWriter {
         sets: &'t [NodeId],
         member: MemberId,
     ) -> impl Iterator<Item = NodeId> + 't {
-        let aside = Aside::of(tree, sets);
         sets.iter()
             .copied()
-            .filter(move |set| self.covers(tree, *set, member) && !aside.yields(*set))
+            .filter(move |set| self.covers(tree, *set, member) && !aside(tree, *set))
     }
 
     // Whether the set covers the member: the one place a member is matched
@@ -150,6 +416,15 @@ impl NamespaceWriter {
         tree.recovery(set).map_or_else(
             || tree.lent_covers(set, member),
             |recovery| recovery.covers(member),
+        )
+    }
+
+    // Whether the set covers any member at all. A set out on loan answers
+    // as it left.
+    pub(crate) fn covers_some(&self, tree: &Tree, set: NodeId) -> bool {
+        tree.recovery(set).map_or_else(
+            || tree.lent_covers_any(set),
+            |recovery| recovery.covers_some(),
         )
     }
 
@@ -170,20 +445,31 @@ impl NamespaceWriter {
     // Every set of the namespace has ruled on something other than waiting:
     // nothing a set of it will rebuild is still to come. A set whose repair
     // is out has its ruling still to come, and so has one whose own volume
-    // still has an article coming.
+    // still has an article coming. A set taken back with its return still
+    // being applied, or with that return's tail still standing, has not
+    // ruled either: what it rebuilds is not down yet, and a run told its
+    // volumes are settled would read the bytes still to land as lost.
     pub fn ruled(&self, tree: &Tree, node: NodeId, coming: &Coming) -> bool {
         let sets = tree.recovery_nodes(node);
-        let aside = Aside::of(tree, &sets);
         sets.iter().copied().all(|set| {
-            aside.yields(set)
-                || (!tree.lent(set)
-                    && !coming.sets.contains(&set)
-                    && tree.recovery(set).is_none_or(|recovery| {
-                        recovery
-                            .outcome()
-                            .is_some_and(|outcome| outcome != RepairOutcome::Waiting)
-                    }))
+            !self.returning(set)
+                && (aside(tree, set)
+                    || (!tree.lent(set)
+                        && !coming.sets.contains(&set)
+                        && tree.recovery(set).is_none_or(|recovery| {
+                            recovery
+                                .outcome()
+                                .is_some_and(|outcome| outcome != RepairOutcome::Waiting)
+                        })))
         })
+    }
+
+    // Whether the set's return is still being applied, or its tail stands.
+    fn returning(&self, set: NodeId) -> bool {
+        self.applying
+            .as_ref()
+            .is_some_and(|applying| applying.apply.set == set)
+            || self.tail.as_ref().is_some_and(|tail| tail.set == set)
     }
 
     // Nothing more will come for the namespace's members, not even a
@@ -292,10 +578,9 @@ impl NamespaceWriter {
             return false;
         };
         let sets = tree.recovery_nodes(node);
-        let aside = Aside::of(tree, &sets);
         let due = self.due(tree, node, reading);
         sets.iter().copied().all(|set| {
-            if aside.yields(set) {
+            if aside(tree, set) {
                 return true;
             }
             if tree.lent(set) || coming.sets.contains(&set) || due.contains(&set) {
@@ -382,6 +667,28 @@ impl NamespaceWriter {
         found
     }
 
+    // Every member a set disputes, as its object says once the job is
+    // done: the set, and the member's namespace. Sets that stand aside
+    // are asked too; a set's rulings say what it disputes otherwise.
+    pub(crate) fn disputed(&self, tree: &Tree) -> Vec<(NodeId, NodeId, MemberId)> {
+        let mut found = Vec::new();
+        let mut said = Vec::new();
+        for node in tree.live() {
+            let Some(namespace) = tree.namespace(node) else {
+                continue;
+            };
+            for set in tree.recovery_nodes(node) {
+                let Some(recovery) = tree.recovery(set) else {
+                    continue;
+                };
+                said.clear();
+                recovery.disputed(namespace, &mut said);
+                found.extend(said.drain(..).map(|member| (set, node, member)));
+            }
+        }
+        found
+    }
+
     // What a set is called: what the file that carries it is.
     pub fn set_name<'t>(&self, tree: &'t Tree, set: NodeId) -> Option<&'t str> {
         tree.volumes(set)
@@ -389,14 +696,14 @@ impl NamespaceWriter {
             .map(|record| record.output_name.as_str())
     }
 
-    // The block sizes the namespace's sets fold their evidence at. Bytes its
-    // source cuts at their boundaries prove a slice as they pass, rather
-    // than be read back.
-    pub(crate) fn block_sizes(&self, tree: &Tree, node: NodeId) -> Vec<u64> {
+    // The block sizes the namespace's sets fold the member's evidence at.
+    // Bytes its source cuts at their boundaries prove a slice as they
+    // pass, rather than be read back.
+    pub(crate) fn block_sizes(&self, tree: &Tree, node: NodeId, member: MemberId) -> Vec<u64> {
         let mut sizes = Vec::new();
         for set in tree.recovery_nodes(node) {
             if let Some(recovery) = tree.recovery(set) {
-                recovery.block_sizes(&mut sizes);
+                recovery.block_sizes(member, &mut sizes);
             }
         }
         sizes
@@ -418,6 +725,9 @@ impl NamespaceWriter {
     ) -> Result<(), WriteError> {
         self.announce_absent(tree, builder, segments, (node, reading), out)?;
         let due = self.due(tree, node, reading(node));
+        for &set in &due {
+            self.feed_moved(tree, segments, node, set);
+        }
         self.repair(tree, node, &due, lender)
     }
 
@@ -577,7 +887,6 @@ impl NamespaceWriter {
         // and only once a set is otherwise due, for its own ruling and for
         // every wider set beside it.
         let mut pending: Option<Vec<(NodeId, BTreeSet<MemberId>)>> = None;
-        let aside = Aside::of(tree, &sets);
         sets.iter()
             .copied()
             .filter(|&set| {
@@ -587,7 +896,7 @@ impl NamespaceWriter {
                 else {
                     return false;
                 };
-                if aside.yields(set) {
+                if aside(tree, set) {
                     return false;
                 }
                 if !known
@@ -856,7 +1165,7 @@ impl NamespaceWriter {
         restore: &dyn Restore,
         mut returned: Returned,
         out: &mut Vec<Effect>,
-    ) -> Result<Option<u64>, WriteError> {
+    ) -> Result<Tailed, WriteError> {
         // A repair whose output refused a write failed with it, and nothing
         // it came to is applied. The refusal is the error, whatever removing
         // the output then says.
@@ -868,7 +1177,7 @@ impl NamespaceWriter {
         // A set retracted while it was out has nowhere to rule.
         if !tree.lent(returned.set) {
             returned.repaired.remove()?;
-            return Ok(None);
+            return Ok(Tailed::Done(None));
         }
         // A repair the shutdown stopped is not repaired: what it read was
         // cut short. It is rebuilt as it left, as one the loop moved under
@@ -907,6 +1216,21 @@ impl NamespaceWriter {
                 .volumes(set)
                 .map(|(parent, volumes)| volumes.values().map(|member| (parent, *member)).collect())
                 .unwrap_or_default();
+            // What arrived of the volumes, which `replay_file` reads again.
+            let bytes: u64 = volumes
+                .iter()
+                .filter_map(|&(parent, member)| tree.namespace(parent)?.get(member))
+                .flat_map(|record| record.coverage.runs())
+                .filter(|run| run.provenance.arrived())
+                .map(|run| run.range.len())
+                .sum();
+            tracing::info!(
+                job_id = self.scope,
+                node = set.0,
+                volumes = volumes.len(),
+                bytes,
+                "repair return stale, volumes replayed"
+            );
             for (parent, member) in volumes {
                 self.replay_file(tree, builder, segments, parent, member, None, out)?;
             }
@@ -914,7 +1238,7 @@ impl NamespaceWriter {
             tree.heard_again(set, &mut effects);
             self.apply_all(tree, builder, segments, effects, out)?;
             repaired.remove()?;
-            return Ok(None);
+            return Ok(Tailed::Done(None));
         }
         tree.take_back(set, object, &mut self.placing(builder), &mut effects);
         self.apply_all(tree, builder, segments, effects, out)?;
@@ -922,7 +1246,7 @@ impl NamespaceWriter {
         // came, and nothing it came to is applied.
         if stopped {
             repaired.remove()?;
-            return Ok(None);
+            return Ok(Tailed::Done(None));
         }
         for diagnostic in diagnostics {
             tracing::warn!(
@@ -961,40 +1285,126 @@ impl NamespaceWriter {
             set,
             closed: BTreeSet::new(),
             rereading: false,
+            placing: true,
         });
-        let applied = (|| {
-            let mut rejected = tree.rejected_inputs(node, repaired.members());
-            let mut rewritten = std::collections::BTreeSet::new();
-            let (mut offered, mut landed) = (false, false);
-            let placed = (|| {
-                self.bind_recoveries(tree, builder, segments, node, out)?;
-                // Whether every slice was turned away. A slice lands only
-                // where no repair wrote before it, unless the set outranks
-                // every other set beside it: a set that disagrees with
-                // another's repair loses there to an equal or a higher one,
-                // so no two rewrite each other in turn.
-                let contested = !tree.outranks(node, set);
-                for (member, offset, bytes) in repaired.slices() {
-                    self.below_budget()?;
-                    let bytes = bytes?;
-                    offered = true;
-                    let arrival = Arrival {
-                        node,
-                        member,
-                        offset,
-                        // A repair's output: nothing proved it on the way.
-                        bytes: bytes.into(),
-                        provenance: Provenance::Repaired,
-                    };
-                    let write = Write::new(&arrival);
-                    if self.place_as(tree, builder, segments, (arrival, contested), write, out)? > 0
-                    {
-                        landed = true;
-                        rewritten.insert(member);
-                    }
-                }
-                Ok::<_, WriteError>(())
-            })();
+        let mut apply = Apply {
+            set,
+            node,
+            found,
+            outcome,
+            rejected: tree.rejected_inputs(node, repaired.members()),
+            rewritten: BTreeSet::new(),
+            offered: false,
+            landed: false,
+            contested: false,
+        };
+        let bound = self.bind_recoveries(tree, builder, segments, node, out);
+        // Whether every slice was turned away. A slice lands only where no
+        // repair wrote before it, unless the set outranks every other set
+        // beside it: a set that disagrees with another's repair loses there
+        // to an equal or a higher one, so no two rewrite each other in turn.
+        apply.contested = !tree.outranks(node, set);
+        // With volumes to write to, the slices are read back off the loop
+        // and counted there on the volumes they may land on, a mail each
+        // (`RepairSlice`): the loop places each as it comes and never waits
+        // for a disk. The job hands the output to its reader
+        // (`apply_output`). A return that staged nothing writes nothing, so
+        // it is applied in this step, as a ruling with no slices always is:
+        // the set takes back what it ruled with its ruling, and what arrives
+        // after is heard by the set as it then stands.
+        if self.disk().is_some() && repaired.sizes().next().is_some() {
+            self.placing_return(false);
+            self.applying = Some(Applying {
+                apply,
+                error: bound.err(),
+                output: Some(repaired),
+                said: std::mem::take(out),
+                slices: 0,
+            });
+            return Ok(Tailed::Done(None));
+        }
+        // Here the job has no volumes to wait on, or the return staged no
+        // slices.
+        let placed = bound.and_then(|()| {
+            for (member, offset, bytes) in repaired.slices() {
+                self.place_slice(
+                    tree,
+                    builder,
+                    segments,
+                    &mut apply,
+                    (member, offset, bytes?),
+                    out,
+                )?;
+            }
+            Ok(())
+        });
+        self.applied(tree, builder, segments, apply, (repaired, placed), out)
+    }
+
+    // Place one slice of a repair's return through the one write path, as
+    // repaired bytes. Called with the return's batch open.
+    fn place_slice(
+        &mut self,
+        tree: &mut Tree,
+        builder: &mut dyn Builder,
+        segments: &dyn Segments,
+        apply: &mut Apply,
+        (member, offset, bytes): (MemberId, u64, Bytes),
+        out: &mut Vec<Effect>,
+    ) -> Result<(), WriteError> {
+        apply.offered = true;
+        let arrival = Arrival {
+            node: apply.node,
+            member,
+            offset,
+            // A repair's output: nothing proved it on the way.
+            bytes: bytes.into(),
+            provenance: Provenance::Repaired,
+        };
+        let write = Write::new(&arrival, LoopSite::Repair);
+        if self.place_as(
+            tree,
+            builder,
+            segments,
+            (arrival, apply.contested),
+            write,
+            out,
+        )? > 0
+        {
+            apply.landed = true;
+            apply.rewritten.insert(member);
+        }
+        Ok(())
+    }
+
+    // The tail of a repair's return, whether its slices were placed in one
+    // step or a mail at a time: called with the return's batch open, once
+    // every slice is down or `placed` failed. What it delivers again is
+    // paid piece by piece without the loop standing still for a volume
+    // (`ReturnTail`): it may stand for room and go on when a thread counted it
+    // (`tail_paid`). Done, with the slices a repair applied rebuilt when it
+    // rebuilt any, or standing.
+    fn applied(
+        &mut self,
+        tree: &mut Tree,
+        builder: &mut dyn Builder,
+        segments: &dyn Segments,
+        apply: Apply,
+        (repaired, placed): (super::Repaired, Result<(), WriteError>),
+        out: &mut Vec<Effect>,
+    ) -> Result<Tailed, WriteError> {
+        let Apply {
+            set,
+            node,
+            found,
+            outcome,
+            rejected,
+            rewritten,
+            offered,
+            landed,
+            ..
+        } = apply;
+        let begun = (|| {
             // The staged output goes whether or not its slices landed: one
             // a member had no room for is not left on the disk while the
             // job waits. The repair runs again, so the job waits for all it
@@ -1012,55 +1422,321 @@ impl NamespaceWriter {
                 return Err(error);
             }
             removed?;
-            // An SFV below the root whose namespace came out of volumes a
-            // recovery set above proved makes no claim of damage: every
-            // byte of what it lists is what was posted.
-            let found = if tree.kind(set) == Some(Kind::Sfv) && tree.vouched_above(node) {
-                Vec::new()
-            } else {
-                found
-            };
-            for (member, range) in found {
-                let marked = (node, member, range, Provenance::Refuted);
-                self.redeliver(tree, builder, segments, marked, out)?;
+            Ok::<_, WriteError>(())
+        })();
+        if let Err(error) = begun {
+            self.acknowledging = None;
+            return Err(error);
+        }
+        self.tail = Some(ReturnTail {
+            set,
+            node,
+            outcome,
+            rejected,
+            rewritten,
+            turned_away: offered && !landed,
+            step: TailStep::Found,
+            into: node,
+            ranges: found
+                .into_iter()
+                .map(|(member, range)| (member, range, Provenance::Refuted))
+                .collect(),
+            member: MemberId(0),
+            provenance: Provenance::Refuted,
+            parts: Default::default(),
+            paid: 0,
+            stood: 0,
+            said: Vec::new(),
+            redelivered: (0, 0),
+        });
+        self.tail_on(tree, builder, segments, out)
+    }
+
+    // A thread counted on the job's volumes the piece the standing tail
+    // waits for, and the step hearing it was prepaid with that: the tail
+    // goes on from that piece. A wait the end of a stop cut short leaves the
+    // return unapplied, as the loop's own wait at that end did
+    // (`WriteError::LeftAtStop`).
+    pub(crate) fn tail_paid(
+        &mut self,
+        tree: &mut Tree,
+        builder: &mut dyn Builder,
+        segments: &dyn Segments,
+        out: &mut Vec<Effect>,
+    ) -> Result<Tailed, WriteError> {
+        let Some(tail) = self.tail.as_mut() else {
+            return Ok(Tailed::Done(None));
+        };
+        if self.disk.as_ref().is_some_and(|disk| disk.left_at_stop()) {
+            self.drop_tail();
+            return Err(WriteError::LeftAtStop);
+        }
+        tail.paid = tail.stood;
+        self.placing_return(true);
+        self.tail_on(tree, builder, segments, out)
+    }
+
+    // The job drops a standing tail, as it fails or retires: what it
+    // delivered is not ruled on. Whether one stood.
+    pub(crate) fn drop_tail(&mut self) -> bool {
+        let stood = self.tail.take().is_some();
+        if stood {
+            self.acknowledging = None;
+        }
+        stood
+    }
+
+    // The tail goes on until it is done, fails, or stands for room for its
+    // next piece. Its batch closes as it ends either way.
+    fn tail_on(
+        &mut self,
+        tree: &mut Tree,
+        builder: &mut dyn Builder,
+        segments: &dyn Segments,
+        out: &mut Vec<Effect>,
+    ) -> Result<Tailed, WriteError> {
+        let Some(mut tail) = self.tail.take() else {
+            return Ok(Tailed::Done(None));
+        };
+        let stood = self.tail_steps(tree, builder, segments, &mut tail, out);
+        match stood {
+            Ok(Some(bytes)) => {
+                // Bytes that arrive while it stands are fed as any others.
+                self.placing_return(false);
+                tail.stood = bytes;
+                tail.said.append(out);
+                self.tail = Some(tail);
+                Ok(Tailed::Standing(bytes))
             }
-            // A rebuilt volume can let its object place bytes held behind it;
-            // they go down before the set's proof is read back through the map.
-            self.release_held(tree, builder, segments, out)?;
-            // The ruling as the set stands now: one given before the bind
-            // above changed what it covers is void, and vouches for nothing.
-            if self.stands_proved(tree, set) {
-                rewritten.extend(self.vouched(tree, builder, segments, (node, set), out)?);
+            Ok(None) => {
+                let batch = self
+                    .acknowledging
+                    .take()
+                    .expect("the batch is open while a return is applied");
+                let mut said = std::mem::take(&mut tail.said);
+                said.append(out);
+                *out = said;
+                self.acknowledged(tree, builder, segments, batch, out)?;
+                // A repair none of whose slices landed rewrote nothing, and
+                // is not said to have.
+                Ok(Tailed::Done(match tail.outcome {
+                    Some(RepairOutcome::Repaired { slices }) if !tail.turned_away => Some(slices),
+                    _ => None,
+                }))
             }
-            // Repair or proof delivery can complete a member's checksum
-            // metadata or inverse map. Capture any newly auditable damage
-            // through those changed inputs, alongside the earlier captures.
-            rejected.extend(tree.rejected_inputs(node, rewritten.iter().copied()));
-            for &member in &rewritten {
-                self.reopen(tree, builder, segments, (node, member), out)?;
+            Err(error) => {
+                self.acknowledging = None;
+                Err(error)
             }
-            // A member the set rebuilt or proved whole has its length and
-            // every byte proven: that proof closes it, through the close
-            // its producer's would take, and the batch judges it with every
-            // member it closed.
-            for member in rewritten {
-                if proven_open(tree, node, member) {
-                    self.shut(tree, builder, segments, node, member, out)?;
+        }
+    }
+
+    // The tail's steps from where it stands: what the set found delivered
+    // again, what was held behind it released, what the set vouches for
+    // delivered again, and the rest of the ruling, each released hold paid
+    // as a piece is. `Some` with the bytes of the next piece or span when
+    // the job's volumes have no room for it now; the tail goes on at the
+    // same step.
+    fn tail_steps(
+        &mut self,
+        tree: &mut Tree,
+        builder: &mut dyn Builder,
+        segments: &dyn Segments,
+        tail: &mut ReturnTail,
+        out: &mut Vec<Effect>,
+    ) -> Result<Option<u64>, WriteError> {
+        loop {
+            match tail.step {
+                TailStep::Found | TailStep::Proved => {
+                    if let Some(bytes) = self.redeliver_paid(tree, builder, segments, tail, out)? {
+                        tail.into = tail.node;
+                        return Ok(Some(bytes));
+                    }
+                    tail.step = match tail.step {
+                        TailStep::Found => TailStep::Held,
+                        _ => TailStep::Close,
+                    };
+                }
+                // A rebuilt volume can let its object place bytes held
+                // behind it; they go down before the set's proof is read
+                // back through the map.
+                TailStep::Held => {
+                    let paid = &mut tail.paid;
+                    if let Some((bytes, into)) =
+                        self.release_held_paid(tree, builder, segments, paid, out)?
+                    {
+                        tail.into = into;
+                        return Ok(Some(bytes));
+                    }
+                    // The ruling as the set stands now: one given before the
+                    // bind changed what it covers is void, and vouches for
+                    // nothing.
+                    if self.stands_proved(tree, tail.set) {
+                        let marked = self.vouched(tree, (tail.node, tail.set));
+                        tail.rewritten
+                            .extend(marked.iter().map(|(member, _)| *member));
+                        tail.ranges.extend(
+                            marked
+                                .into_iter()
+                                .map(|(member, range)| (member, range, Provenance::Repaired)),
+                        );
+                    }
+                    tail.step = TailStep::Proved;
+                }
+                TailStep::Close => {
+                    let (ranges, bytes) = tail.redelivered;
+                    tracing::info!(
+                        job_id = self.scope,
+                        node = tail.node.0,
+                        ranges,
+                        bytes,
+                        "repair tail redelivered"
+                    );
+                    self.tail_close(tree, builder, segments, tail, out)?;
+                    tail.step = TailStep::Last;
+                }
+                TailStep::Last => {
+                    let paid = &mut tail.paid;
+                    if let Some((bytes, into)) =
+                        self.release_held_paid(tree, builder, segments, paid, out)?
+                    {
+                        tail.into = into;
+                        return Ok(Some(bytes));
+                    }
+                    return Ok(None);
                 }
             }
-            self.queue_rechecks(rejected);
-            self.release_held(tree, builder, segments, out)?;
-            Ok::<_, WriteError>(offered && !landed)
-        })();
-        let batch = self.acknowledging.take().expect("the batch opened above");
-        let turned_away = applied?;
-        self.acknowledged(tree, builder, segments, batch, out)?;
-        // A repair none of whose slices landed rewrote nothing, and is not
-        // said to have.
-        Ok(match outcome {
-            Some(RepairOutcome::Repaired { slices }) if !turned_away => Some(slices),
-            _ => None,
-        })
+        }
+    }
+
+    // The members the set rewrote or proved are reopened and shut, and the
+    // damage their changed inputs make auditable is queued to be checked.
+    fn tail_close(
+        &mut self,
+        tree: &mut Tree,
+        builder: &mut dyn Builder,
+        segments: &dyn Segments,
+        tail: &mut ReturnTail,
+        out: &mut Vec<Effect>,
+    ) -> Result<(), WriteError> {
+        let node = tail.node;
+        let rewritten = std::mem::take(&mut tail.rewritten);
+        let mut rejected = std::mem::take(&mut tail.rejected);
+        // Repair or proof delivery can complete a member's checksum
+        // metadata or inverse map. Capture any newly auditable damage
+        // through those changed inputs, alongside the earlier captures.
+        rejected.extend(tree.rejected_inputs(node, rewritten.iter().copied()));
+        for &member in &rewritten {
+            self.reopen(tree, builder, segments, (node, member), out)?;
+        }
+        // A member the set rebuilt or proved whole has its length and every
+        // byte proven: that proof closes it, through the close its
+        // producer's would take, and the batch judges it with every member
+        // it closed.
+        for member in rewritten {
+            if proven_open(tree, node, member) {
+                self.shut(tree, builder, segments, node, member, out)?;
+            }
+        }
+        self.queue_rechecks(rejected);
+        Ok(())
+    }
+
+    // How many slices of the return being applied were placed so far.
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    pub fn slices_applied(&self) -> u64 {
+        self.applying.as_ref().map_or(0, |applying| applying.slices)
+    }
+
+    // The staged output of the return whose apply just opened, for the job
+    // to hand its reader, with the set it is of.
+    pub(crate) fn apply_output(&mut self) -> Option<(NodeId, super::Repaired)> {
+        let applying = self.applying.as_mut()?;
+        Some((applying.apply.set, applying.output.take()?))
+    }
+
+    // One slice of the return being applied came back from its reader: it
+    // is placed under the set's ruling, as the slices of a return applied
+    // in one step are, and nothing after a failure is. Whether the reader
+    // may read on.
+    pub(crate) fn repair_slice(
+        &mut self,
+        tree: &mut Tree,
+        builder: &mut dyn Builder,
+        segments: &dyn Segments,
+        slice: super::RepairSlice,
+    ) -> bool {
+        let Some(mut applying) = self.applying.take() else {
+            return false;
+        };
+        if applying.error.is_none() {
+            self.placing_return(true);
+            let placed = slice.bytes.map_err(WriteError::from).and_then(|bytes| {
+                self.place_slice(
+                    tree,
+                    builder,
+                    segments,
+                    &mut applying.apply,
+                    (slice.member, slice.offset, bytes),
+                    &mut applying.said,
+                )
+            });
+            self.placing_return(false);
+            applying.slices += 1;
+            applying.error = placed.err();
+        }
+        let reads_on = applying.error.is_none();
+        self.applying = Some(applying);
+        reads_on
+    }
+
+    // The reader of the return being applied is done: the return's tail
+    // runs, as an apply in one step ends. A reader cut short before the
+    // last slice, at the end of a stop, leaves the return unapplied: the
+    // job stands on bytes that are not written and is left at its last
+    // checkpoint (`WriteError::LeftAtStop`).
+    pub(crate) fn repair_read(
+        &mut self,
+        tree: &mut Tree,
+        builder: &mut dyn Builder,
+        segments: &dyn Segments,
+        read: super::RepairRead,
+        out: &mut Vec<Effect>,
+    ) -> Result<Tailed, WriteError> {
+        let Some(applying) = self.applying.take() else {
+            read.output.remove()?;
+            return Ok(Tailed::Done(None));
+        };
+        let Applying {
+            apply, error, said, ..
+        } = applying;
+        out.extend(said);
+        self.placing_return(true);
+        let placed = match error {
+            Some(error) => Err(error),
+            None if !read.whole => Err(WriteError::LeftAtStop),
+            None => Ok(()),
+        };
+        self.applied(tree, builder, segments, apply, (read.output, placed), out)
+    }
+
+    // Whether the bytes being delivered are the return's own (`placing`).
+    fn placing_return(&mut self, placing: bool) {
+        if let Some(batch) = self.acknowledging.as_mut() {
+            batch.placing = placing;
+        }
+    }
+
+    // The job drops the return being applied, as it fails or retires: what
+    // its slices placed is not ruled on, and its staged output goes. Whether
+    // one was being applied.
+    pub(crate) fn drop_apply(&mut self, output: super::Repaired) -> Result<bool, LeafError> {
+        let applying = self.applying.take().is_some();
+        if applying {
+            self.acknowledging = None;
+        }
+        output.remove()?;
+        Ok(applying)
     }
 
     // The batch is down: each member it closed that is still closed in its
@@ -1095,15 +1771,8 @@ impl NamespaceWriter {
     // went, so those marks say what the set proved; damage past what it
     // proves stays marked, and so does a producer's verdict on a member
     // nothing reads further, which its producer judges again. Returns the
-    // members it delivered again.
-    fn vouched(
-        &mut self,
-        tree: &mut Tree,
-        builder: &mut dyn Builder,
-        segments: &dyn Segments,
-        (node, set): (NodeId, NodeId),
-        out: &mut Vec<Effect>,
-    ) -> Result<Vec<MemberId>, WriteError> {
+    // ranges to deliver again, each member's in order, none overlapping.
+    fn vouched(&self, tree: &Tree, (node, set): (NodeId, NodeId)) -> Vec<(MemberId, ByteRange)> {
         let sets = tree.recovery_nodes(node);
         let mut marked: Vec<(MemberId, ByteRange)> = tree
             .namespace(node)
@@ -1133,12 +1802,7 @@ impl NamespaceWriter {
             }
             overlaps
         });
-        let members: Vec<_> = marked.iter().map(|(member, _)| *member).collect();
-        for (member, range) in marked {
-            let proven = (node, member, range, Provenance::Repaired);
-            self.redeliver(tree, builder, segments, proven, out)?;
-        }
-        Ok(members)
+        marked
     }
 
     // The member's bytes were rewritten or proved: any refusal of it was
@@ -1169,7 +1833,14 @@ impl NamespaceWriter {
             files.unrefuse(*volume);
         }
         self.prune(tree)?;
-        self.apply_each(tree, builder, segments, effects, Write::Again, out)
+        self.apply_each(
+            tree,
+            builder,
+            segments,
+            effects,
+            Write::Again(LoopSite::Reopen),
+            out,
+        )
     }
 
     // Deliver a range of a member again, read back from wherever it went,
@@ -1180,54 +1851,116 @@ impl NamespaceWriter {
     // says were lost may never have come: where none read back the range
     // stays the loss it is, which a repair mends or the set's verdict
     // answers.
+    //
+    // The tail's ranges go a read-back piece at a time, each counted on the
+    // job's volumes before it is read: by the loop when every volume has
+    // room for it now, or else by the thread the job sends to stand for it
+    // (`Some` with its bytes), the piece left where it was until that
+    // credit comes. `None` once every range is down.
+    fn redeliver_paid(
+        &mut self,
+        tree: &mut Tree,
+        builder: &mut dyn Builder,
+        segments: &dyn Segments,
+        tail: &mut ReturnTail,
+        out: &mut Vec<Effect>,
+    ) -> Result<Option<u64>, WriteError> {
+        let node = tail.node;
+        loop {
+            let Some(&(piece, arrived)) = tail.parts.front() else {
+                let Some((member, range, provenance)) = tail.ranges.pop_front() else {
+                    return Ok(None);
+                };
+                tail.member = member;
+                tail.provenance = provenance;
+                tail.redelivered.0 += 1;
+                tail.redelivered.1 += range.len();
+                tail.parts = tree
+                    .namespace(node)
+                    .and_then(|namespace| namespace.get(member))
+                    .map_or_else(
+                        || vec![(range, true)],
+                        |record| record.coverage.by_arrival(range),
+                    )
+                    .into_iter()
+                    .filter(|(piece, _)| piece.start < piece.end)
+                    .collect();
+                continue;
+            };
+            let chunk = ByteRange::new(
+                piece.start,
+                piece.end.min(piece.start.saturating_add(READ_BACK)),
+            );
+            let credit = if std::mem::take(&mut tail.paid) > 0 {
+                None
+            } else {
+                match self.disk.as_ref() {
+                    Some(disk) => match disk.try_reserve(chunk.len()) {
+                        Some(credit) => Some(credit),
+                        None => return Ok(Some(chunk.len())),
+                    },
+                    None => None,
+                }
+            };
+            if chunk.end < piece.end {
+                tail.parts[0].0 = ByteRange::new(chunk.end, piece.end);
+            } else {
+                tail.parts.pop_front();
+            }
+            let at = (node, tail.member, chunk, tail.provenance);
+            self.redeliver(tree, builder, segments, at, arrived, credit, out)?;
+        }
+    }
+
+    // One piece delivered again, paid by `credit` when the loop counted it
+    // itself, as a step that hears a producer's bytes is paid
+    // (`GraphJob::run_said`), or by what the step was prepaid with.
+    #[allow(clippy::too_many_arguments)]
     fn redeliver(
         &mut self,
         tree: &mut Tree,
         builder: &mut dyn Builder,
         segments: &dyn Segments,
-        (node, member, range, provenance): (NodeId, MemberId, ByteRange, Provenance),
+        (node, member, chunk, provenance): (NodeId, MemberId, ByteRange, Provenance),
+        arrived: bool,
+        credit: Option<weaver_server_disk::operations::disk::writer::Credit>,
         out: &mut Vec<Effect>,
     ) -> Result<(), WriteError> {
-        let parts = tree
-            .namespace(node)
-            .and_then(|namespace| namespace.get(member))
-            .map_or_else(
-                || vec![(range, true)],
-                |record| record.coverage.by_arrival(range),
-            );
-        for (piece, arrived) in parts {
-            let mut at = piece.start;
-            while at < piece.end {
-                let chunk = ByteRange::new(at, piece.end.min(at.saturating_add(READ_BACK)));
-                at = chunk.end;
-                self.below_budget()?;
-                let mut bytes = Vec::new();
-                if !self.access(tree).read_at(node, member, chunk, &mut bytes) {
-                    if !arrived {
-                        continue;
-                    }
-                    return Err(WriteError::ProofUnreadable {
-                        node,
-                        member,
-                        range: chunk,
-                    });
-                }
-                let arrival = Arrival {
-                    node,
-                    member,
-                    offset: chunk.start,
-                    // Read back: no evidence comes with it.
-                    bytes: Bytes::from(bytes).into(),
-                    provenance,
-                };
-                let rereading = self.rereading(true);
-                let delivered =
-                    self.arrive(tree, builder, segments, Write::new(&arrival), arrival, out);
-                self.rereading(rereading);
-                delivered?;
+        let mut bytes = Vec::new();
+        if !self
+            .access(tree, LoopSite::Tail)
+            .read_at(node, member, chunk, &mut bytes)
+        {
+            if !arrived {
+                return Ok(());
             }
+            return Err(WriteError::ProofUnreadable {
+                node,
+                member,
+                range: chunk,
+            });
         }
-        Ok(())
+        self.with_credit(tree, node, credit, |writer, tree| {
+            let arrival = Arrival {
+                node,
+                member,
+                offset: chunk.start,
+                // Read back: no evidence comes with it.
+                bytes: Bytes::from(bytes).into(),
+                provenance,
+            };
+            let rereading = writer.rereading(true);
+            let delivered = writer.arrive(
+                tree,
+                builder,
+                segments,
+                Write::new(&arrival, LoopSite::Tail),
+                arrival,
+                out,
+            );
+            writer.rereading(rereading);
+            delivered
+        })
     }
 
     // Mark the bytes being delivered as ones the namespace held already, or
@@ -1283,7 +2016,7 @@ impl NamespaceWriter {
             let mut sizes = Vec::new();
             for set in &covering {
                 if let Some(recovery) = tree.recovery(*set) {
-                    recovery.block_sizes(&mut sizes);
+                    recovery.block_sizes(member, &mut sizes);
                 }
             }
             let cuts = block_cuts(range, &mut sizes);
@@ -1325,14 +2058,38 @@ impl NamespaceWriter {
         // each set read, cut wherever the read back cut them, which a set's
         // fold cannot tell from a change. Only bytes the namespace did not
         // hold, a repair's among them, take a ruling back.
-        for set in covering {
+        for &set in &covering {
             if self
                 .acknowledging
                 .as_ref()
-                .is_some_and(|batch| batch.set == set || batch.rereading)
+                .is_some_and(|batch| (batch.set == set && batch.placing) || batch.rereading)
             {
                 tree.feed_proven(set, member, &self.segments);
             } else {
+                tree.feed(set, member, &self.segments);
+            }
+        }
+        for set in covering {
+            self.feed_moved(tree, segments, arrival.node, set);
+        }
+    }
+
+    // A member a set came to describe after some of its bytes arrived is
+    // said again for that set, as far as the source still keeps its
+    // checksums. A set learns what it describes as its own volumes arrive,
+    // so the namespace asks after a bind, after it feeds the set and before
+    // it rules it: the set reads back only what the source no longer
+    // vouches for.
+    // A set with nothing to ask for is only read, so its row is not marked.
+    fn feed_moved(&mut self, tree: &mut Tree, segments: &dyn Segments, node: NodeId, set: NodeId) {
+        if !tree.recovery(set).is_some_and(|recovery| recovery.moved()) {
+            return;
+        }
+        let mut unfed = Vec::new();
+        tree.with_recovery(set, |recovery, _| recovery.unfed(&mut unfed));
+        for member in unfed {
+            self.early_evidence(tree, segments, node, member);
+            if !self.segments.is_empty() {
                 tree.feed(set, member, &self.segments);
             }
         }
@@ -1380,6 +2137,30 @@ impl NamespaceWriter {
         }
     }
 
+    // The source's checksums of each member the set asks for, as it asks:
+    // whatever is kept of them, once. Nothing is read back for it.
+    fn answer_evidence(
+        &mut self,
+        tree: &mut Tree,
+        segments: &dyn Segments,
+        node: NodeId,
+        sets: &[NodeId],
+        set: NodeId,
+    ) {
+        let mut wanted = Vec::new();
+        if let (Some(recovery), Some(namespace)) = (tree.recovery(set), tree.namespace(node)) {
+            let covered = |member| self.covering(tree, sets, member).next().is_some();
+            recovery.evidence(namespace, &covered, &mut wanted);
+        }
+        for member in wanted {
+            self.early_evidence(tree, segments, node, member);
+            let evidence = &self.segments;
+            tree.with_recovery(set, |recovery, namespace| {
+                recovery.evidenced(namespace, member, evidence);
+            });
+        }
+    }
+
     // Let every set of the namespace match its members again, after the
     // members, their lengths or their first bytes changed. A set that names
     // a member just founded in a namespace bound here, or beside here, moves
@@ -1421,37 +2202,26 @@ impl NamespaceWriter {
         if sets.is_empty() {
             return Ok(());
         }
-        let members: Vec<MemberId> = tree
-            .namespace(node)
-            .map(|namespace| namespace.members().map(|member| member.id).collect())
-            .unwrap_or_default();
         let mut renamed = std::mem::take(&mut self.renamed);
         renamed.clear();
         for &set in sets {
+            self.answer_evidence(tree, segments, node, sets, set);
             let newly = tree
                 .with_recovery(set, |recovery, namespace| {
-                    // A member covered before the bind is not newly
-                    // covered by it, so only the others' names before the
-                    // bind are kept.
-                    let uncovered: Vec<(MemberId, String)> = members
-                        .iter()
-                        .filter(|member| !recovery.covers(**member))
-                        .map(|member| {
-                            #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-                            NAMES_KEPT.with(|kept| kept.set(kept.get() + 1));
-                            let name = namespace
-                                .get(*member)
-                                .map(|record| record.name.clone())
-                                .unwrap_or_default();
-                            (*member, name)
-                        })
-                        .collect();
                     let earlier = renamed.len();
                     recovery.bind(namespace, &mut renamed);
+                    // What the set says its bind newly covered, by the
+                    // names before it, in member order and listed members
+                    // only, as the namespace's members are.
+                    let mut reported = Vec::new();
+                    recovery.take_newly(&mut reported);
+                    reported.retain(|(member, _)| namespace.lists(*member));
+                    reported.sort_by_key(|(member, _)| *member);
+                    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+                    NAMES_KEPT.with(|kept| kept.set(kept.get() + reported.len()));
                     let by_content = &renamed[earlier..];
-                    uncovered
+                    reported
                         .into_iter()
-                        .filter(|(member, _)| recovery.covers(*member))
                         .map(|(member, name)| {
                             let described = namespace
                                 .get(member)
@@ -1489,6 +2259,7 @@ impl NamespaceWriter {
                     tree.with_recovery(set, |recovery, _| recovery.feed(member, evidence));
                 }
             }
+            self.feed_moved(tree, segments, node, set);
         }
         // A member a set renamed in its namespace wants that name now; the
         // tree's ledger places it, and the claims the name makes again,
@@ -1530,17 +2301,25 @@ impl NamespaceWriter {
                 .is_some_and(|files| files.leaves.contains_key(member));
             if let Some(length) = length.filter(|_| has_file) {
                 self.admit_file(tree, node, *member, length, 0)?;
+                let keeps = self.keeps_changes(node, *member);
                 if let Some(leaf) = self
                     .files
                     .get_mut(&node)
                     .and_then(|files| files.leaves.get_mut(member))
                 {
-                    leaf.close(length)?;
+                    leaf.close(LoopSite::BindSets, length, keeps)?;
                 }
             }
         }
         self.renamed = renamed;
-        self.apply_each(tree, builder, segments, claims, Write::Again, out)
+        self.apply_each(
+            tree,
+            builder,
+            segments,
+            claims,
+            Write::Again(LoopSite::BindSets),
+            out,
+        )
     }
 
     // An object found its own recovery data at a range of its volume. The
@@ -1576,7 +2355,7 @@ impl NamespaceWriter {
                     .collect()
             })
             .unwrap_or_default();
-        let access = self.access(tree);
+        let access = self.access(tree, LoopSite::RecoveryAt);
         let mut passed = Vec::new();
         for (piece, provenance) in runs {
             let mut bytes = Vec::new();
@@ -1593,7 +2372,14 @@ impl NamespaceWriter {
             &mut self.placing(builder),
             &mut effects,
         );
-        self.apply_each(tree, builder, segments, effects, Write::Again, out)?;
+        self.apply_each(
+            tree,
+            builder,
+            segments,
+            effects,
+            Write::Again(LoopSite::RecoveryAt),
+            out,
+        )?;
         if let Some(window) = window {
             // The window is the one set of its namespace not yet bound: the
             // others bound when its members last changed, and a window
@@ -1614,9 +2400,8 @@ fn pending_covers(
     namespace: &weaver_graph::Namespace,
     sets: &[NodeId],
 ) -> Vec<(NodeId, BTreeSet<MemberId>)> {
-    let aside = Aside::of(tree, sets);
     sets.iter()
-        .filter(|&&set| !aside.yields(set))
+        .filter(|&&set| !aside(tree, set))
         .filter_map(|&set| {
             let covers: BTreeSet<MemberId> = match tree.recovery(set) {
                 Some(recovery) if recovery.outcome().is_none() => namespace
@@ -1636,49 +2421,12 @@ fn pending_covers(
         .collect()
 }
 
-// A set that only checks, as an SFV listing does, stands aside while a set
-// beside it that rebuilds can rule: one among the namespace's `sets` that
-// knows what each of its sets describes, or, out on a repair, covered a
-// member when it left. Each set says for itself whether it rebuilds. A set
-// carried inside the one member it covers, as a RAR volume's own record
-// is, repairs that member alone, and the listing still rules the others.
-// The listing does not rule, is never lent, and no byte reaches it, so it
-// takes back no ruling and makes no other set rule again. With no such
-// set, as when its index never came or does not read, the listing rules as
-// before.
-//
-// Whether such parity is there is one answer for the whole namespace: it is
-// found the first time a listing asks, and never again in the same pass,
-// however many listings the namespace holds. A namespace with no listing
-// never looks.
-struct Aside<'t> {
-    tree: &'t Tree,
-    sets: &'t [NodeId],
-    parity: std::cell::OnceCell<bool>,
-}
-
-impl<'t> Aside<'t> {
-    fn of(tree: &'t Tree, sets: &'t [NodeId]) -> Self {
-        Self {
-            tree,
-            sets,
-            parity: std::cell::OnceCell::new(),
-        }
-    }
-
-    fn yields(&self, set: NodeId) -> bool {
-        !self.tree.rebuilds(set)
-            && *self.parity.get_or_init(|| {
-                self.sets.iter().any(|&other| {
-                    self.tree.rebuilds(other)
-                        && !self.tree.carried_inside(other)
-                        && match self.tree.recovery(other) {
-                            Some(recovery) => !recovery.undescribed(),
-                            None => self.tree.lent_covers_any(other),
-                        }
-                })
-            })
-    }
+// A set that only checks, as an SFV listing does, always stands aside: it
+// binds, and may name what it lists, but it is never fed, never repairs,
+// never rules, vouches or proves, and never waits a job. Each set says for
+// itself whether it rebuilds.
+fn aside(tree: &Tree, set: NodeId) -> bool {
+    !tree.rebuilds(set)
 }
 
 // How many of the set's own volumes are closed.
@@ -1723,10 +2471,11 @@ fn proven_open(tree: &Tree, node: NodeId, member: MemberId) -> bool {
         })
 }
 
-// Whether the recovery object covers some member of the namespace.
+// Whether the recovery object covers some member of the namespace, as it
+// keeps what it covers.
 fn covers_any(tree: &Tree, node: NodeId, recovery: &dyn Recovery) -> bool {
     tree.namespace(node)
-        .is_some_and(|namespace| namespace.members().any(|member| recovery.covers(member.id)))
+        .is_some_and(|namespace| recovery.covers_any_of(namespace))
 }
 
 // A recovery object is bound in the namespace of the member it names. One

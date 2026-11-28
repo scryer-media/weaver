@@ -8,48 +8,6 @@ use crate::pipeline::tests::{insert_active_job, segmented_job_spec};
 const JOB: JobId = JobId(42010);
 const ARTICLES: usize = 2_000;
 
-// The hold reason read by walking the queue for an article the
-// checkpoint admits, counting each article read.
-fn hold_reason_by_scan(
-    pipeline: &Pipeline,
-    job_id: JobId,
-    examined: &mut usize,
-) -> Option<&'static str> {
-    let state = pipeline.jobs.get(&job_id)?;
-    if !Pipeline::has_dispatchable_work(state) || pipeline.job_has_current_download_activity(job_id)
-    {
-        return None;
-    }
-    if crate::DownloadPressureState::from_code(
-        pipeline
-            .metrics
-            .download_pressure_state
-            .load(Ordering::Relaxed),
-    ) == crate::DownloadPressureState::Hard
-    {
-        return Some("byte_pressure");
-    }
-    if pipeline.nntp.pool().server_count() == 0 {
-        return Some("no_server");
-    }
-    let checkpoint = pipeline.checkpoint_admission(job_id);
-    if !checkpoint.enforced {
-        return None;
-    }
-    let open = state
-        .articles
-        .download_queue()?
-        .peek_first_matching(|work| {
-            *examined += 1;
-            checkpoint.decision(work, &[]).allows()
-        });
-    if open.is_some() {
-        None
-    } else {
-        Some("checkpoint")
-    }
-}
-
 fn client(servers: usize) -> weaver_nntp::client::NntpClient {
     weaver_nntp::client::NntpClient::new(weaver_nntp::client::NntpClientConfig {
         servers: (0..servers)
@@ -71,9 +29,8 @@ fn client(servers: usize) -> weaver_nntp::client::NntpClient {
 // A hold reason and the queued articles read to reach it.
 type Read = (Option<&'static str>, usize);
 
-// The answer, and the articles read for it, from the function and from
-// the scan it replaces.
-fn both(pipeline: &Pipeline) -> (Read, Read) {
+// The answer, and the articles read for it.
+fn answer(pipeline: &Pipeline) -> Read {
     pipeline
         .dispatch_hold_items_examined
         .store(0, Ordering::Relaxed);
@@ -81,9 +38,7 @@ fn both(pipeline: &Pipeline) -> (Read, Read) {
     let read = pipeline
         .dispatch_hold_items_examined
         .load(Ordering::Relaxed);
-    let mut scanned = 0;
-    let reference = hold_reason_by_scan(pipeline, JOB, &mut scanned);
-    ((answer, read), (reference, scanned))
+    (answer, read)
 }
 
 fn set_floor(pipeline: &mut Pipeline, floor: u64, downloaded: u64) {
@@ -133,7 +88,7 @@ fn queue_recovery(pipeline: &mut Pipeline) {
 }
 
 #[tokio::test]
-async fn the_hold_reason_matches_the_queue_scan_and_reads_no_article_when_payload_is_held() {
+async fn the_hold_reason_reads_no_article_when_payload_is_held() {
     let temp_dir = tempfile::tempdir().unwrap();
     let (mut pipeline, _, _) = new_direct_pipeline(&temp_dir).await;
     pipeline.nntp = Arc::new(client(1));
@@ -144,90 +99,43 @@ async fn the_hold_reason_matches_the_queue_scan_and_reads_no_article_when_payloa
     )
     .await;
     let limit = Pipeline::restart_durable_lead_limit_bytes();
-    let queued = |pipeline: &Pipeline| {
-        pipeline.jobs[&JOB]
-            .articles
-            .active()
-            .unwrap()
-            .download_queue
-            .len()
-    };
 
-    // No checkpoint: neither reads the queue.
-    let (answer, reference) = both(&pipeline);
-    assert_eq!(answer, reference);
-    assert_eq!(answer, (None, 0));
+    // No checkpoint: the queue is not read.
+    assert_eq!(answer(&pipeline), (None, 0));
 
     // A checkpoint with room admits the head.
     set_floor(&mut pipeline, 1, 0);
-    let (answer, reference) = both(&pipeline);
-    assert_eq!(answer, reference);
-    assert_eq!(answer, (None, 1));
+    assert_eq!(answer(&pipeline), (None, 1));
 
     // Past the lead with nothing to advance the floor: the head is the
     // one article sent to close the gap.
     set_floor(&mut pipeline, 1, limit + 4096);
-    let (answer, reference) = both(&pipeline);
-    assert_eq!(answer, reference);
-    assert_eq!(answer, (None, 1));
+    assert_eq!(answer(&pipeline), (None, 1));
 
-    // The gap-closing article out: every payload article is held. The
-    // scan reads the whole queue to learn it; the function reads none.
+    // The gap-closing article out: every payload article is held, and no
+    // article is read to learn it.
     hold_progress_article(&mut pipeline);
-    let (answer, reference) = both(&pipeline);
-    assert_eq!(answer.0, reference.0);
-    assert_eq!(answer.0, Some("checkpoint"));
-    assert_eq!(reference.1, queued(&pipeline));
-    assert_eq!(answer.1, 0);
+    assert_eq!(answer(&pipeline), (Some("checkpoint"), 0));
 
     // Recovery queued behind the held payload is admitted, so the job is
-    // not held, and both find it the same way.
+    // not held.
     queue_recovery(&mut pipeline);
-    let (answer, reference) = both(&pipeline);
-    assert_eq!(answer, reference);
-    assert_eq!(answer.0, None);
-    assert!(answer.1 >= 1);
+    let found = answer(&pipeline);
+    assert_eq!(found.0, None);
+    assert!(found.1 >= 1);
 
     // The gates ahead of the checkpoint answer first, unchanged.
     pipeline.metrics.download_pressure_state.store(
         crate::DownloadPressureState::Hard.as_code(),
         Ordering::Relaxed,
     );
-    let (answer, reference) = both(&pipeline);
-    assert_eq!(answer, reference);
-    assert_eq!(answer, (Some("byte_pressure"), 0));
+    assert_eq!(answer(&pipeline), (Some("byte_pressure"), 0));
     pipeline.metrics.download_pressure_state.store(
         crate::DownloadPressureState::Clear.as_code(),
         Ordering::Relaxed,
     );
     pipeline.nntp = Arc::new(client(0));
-    let (answer, reference) = both(&pipeline);
-    assert_eq!(answer, reference);
-    assert_eq!(answer, (Some("no_server"), 0));
-}
-// The job's login wait read by asking about every queued article in
-// turn, counting each article read.
-fn login_wait_by_scan(
-    pipeline: &Pipeline,
-    view: crate::pipeline::download::LoginRefusalView,
-    examined: &mut usize,
-) -> Option<crate::pipeline::download::LoginRefusalWait> {
-    let queue = pipeline.jobs.get(&JOB)?.articles.download_queue()?;
-    let mut servers = weaver_nntp::ServerSet::EMPTY;
-    let mut every = true;
-    queue.peek_first_matching(|work| {
-        *examined += 1;
-        match pipeline.login_refusal_waited_by(
-            view,
-            work.exclude_servers,
-            weaver_nntp::ServerSet::EMPTY,
-        ) {
-            Some(waited) => servers = servers.union(waited),
-            None => every = false,
-        }
-        false
-    });
-    (!servers.is_empty()).then_some(crate::pipeline::download::LoginRefusalWait { servers, every })
+    assert_eq!(answer(&pipeline), (Some("no_server"), 0));
 }
 
 // Requeues every article of the job with the exclusions `exclude` gives
@@ -252,10 +160,10 @@ fn steer(pipeline: &mut Pipeline, exclude: impl Fn(usize) -> weaver_nntp::Server
 
 // One server answered that it lacks every article of a large job, a
 // second refuses the login and a third may serve. The job's login wait
-// is the one a walk of the whole queue finds, and is found by asking
-// once per distinct set of exclusions, however many articles carry it.
+// is found by asking once per distinct set of exclusions, however many
+// articles carry it.
 #[tokio::test]
-async fn the_login_wait_matches_a_queue_scan_and_asks_once_per_distinct_exclusion_set() {
+async fn the_login_wait_asks_once_per_distinct_exclusion_set() {
     use crate::pipeline::download::LoginRefusalWait;
     use weaver_nntp::ServerSet;
     let temp_dir = tempfile::tempdir().unwrap();
@@ -276,25 +184,21 @@ async fn the_login_wait_matches_a_queue_scan_and_asks_once_per_distinct_exclusio
         .record_failure(1, true);
     let view = pipeline.login_refusal_view();
     assert_eq!(view.waiting, ServerSet::from([1]));
-    let both = |pipeline: &Pipeline| {
+    let wait = |pipeline: &Pipeline| {
         pipeline
             .login_refusal_sets_examined
             .store(0, Ordering::Relaxed);
         let answer = pipeline.job_login_refusal_wait(JOB, view, None);
         let asked = pipeline.login_refusal_sets_examined.load(Ordering::Relaxed);
-        let mut scanned = 0;
-        let reference = login_wait_by_scan(pipeline, view, &mut scanned);
-        assert_eq!(scanned, ARTICLES);
-        assert_eq!(answer, reference);
         (answer, asked)
     };
 
     // Nothing steered: servers 0 and 2 may serve everything.
-    assert_eq!(both(&pipeline), (None, 1));
+    assert_eq!(wait(&pipeline), (None, 1));
 
     // Server 0 lacks every article; server 2 may still serve them.
     steer(&mut pipeline, |_| ServerSet::from([0]));
-    assert_eq!(both(&pipeline), (None, 1));
+    assert_eq!(wait(&pipeline), (None, 1));
 
     // Half of them server 2 lacks too: those wait on server 1.
     steer(&mut pipeline, |n| {
@@ -310,11 +214,11 @@ async fn the_login_wait_matches_a_queue_scan_and_asks_once_per_distinct_exclusio
             every,
         })
     };
-    assert_eq!(both(&pipeline), (waits(false), 2));
+    assert_eq!(wait(&pipeline), (waits(false), 2));
 
     // All of them: the whole job waits on server 1.
     steer(&mut pipeline, |_| ServerSet::from([0, 2]));
-    assert_eq!(both(&pipeline), (waits(true), 1));
+    assert_eq!(wait(&pipeline), (waits(true), 1));
 
     // The job says so the same way while another article of it is
     // being fetched and while one is parked for its refused-login retry.

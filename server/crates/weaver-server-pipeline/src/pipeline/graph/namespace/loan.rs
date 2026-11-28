@@ -23,6 +23,7 @@ use std::fs::File;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use weaver_server_disk::operations::disk::volume::LoopSite;
 
 use bytes::Bytes;
 use weaver_graph::holds::Location;
@@ -616,6 +617,15 @@ pub struct Repaired {
     gave_back: u64,
 }
 
+impl std::fmt::Debug for Repaired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Repaired")
+            .field("runs", &self.runs.len())
+            .field("written", &self.written)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Repaired {
     fn new(
         working_dir: &std::path::Path,
@@ -679,10 +689,10 @@ impl Repaired {
             start: self.written,
             end: self.written + bytes.len() as u64,
         };
-        let written = self
-            .output
-            .create_within()
-            .and_then(|()| self.output.write(at.start, bytes, None));
+        let written = self.output.create_within().and_then(|()| {
+            self.output
+                .write(LoopSite::Repair, at.start, bytes, None, false)
+        });
         match written {
             Ok(()) => {
                 self.written = at.end;
@@ -755,7 +765,12 @@ impl Repaired {
                 let mut bytes = Vec::new();
                 let read = self
                     .output
-                    .read(at.start + from, index(to - from), &mut bytes)
+                    .read(
+                        LoopSite::Repair,
+                        at.start + from,
+                        index(to - from),
+                        &mut bytes,
+                    )
                     .map(|()| Bytes::from(bytes));
                 (*member, offset + from, read)
             })
@@ -779,9 +794,11 @@ impl Repaired {
 
 impl NamespaceWriter {
     // Lend the set's object out of the tree with everything its repair
-    // reads. `None` when the node holds no recovery object.
+    // reads. `None` when the node holds no recovery object. From here until
+    // its return is taken back or given up, what it read may be checked, so
+    // members' leaves keep what their writes change (`repair_reads`).
     pub fn lend(
-        &self,
+        &mut self,
         tree: &mut Tree,
         namespace: NodeId,
         set: NodeId,
@@ -859,6 +876,7 @@ impl NamespaceWriter {
         let Some(object) = tree.lend(set) else {
             return Ok(None);
         };
+        self.repair_reads = true;
         Ok(Some(Loan {
             set,
             namespace,
@@ -899,7 +917,12 @@ impl NamespaceWriter {
                                 .and_then(|files| files.leaves.get(&input.member))
                                 .is_none_or(|leaf| {
                                     leaf.path() != path
-                                        || leaf.changed_since(*seen, range.start, range.end)
+                                        || leaf.changed_since(
+                                            *seen,
+                                            range.start,
+                                            range.end,
+                                            self.repair_reads,
+                                        )
                                 })
                         })
                 })

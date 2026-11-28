@@ -45,8 +45,9 @@ pub struct Context<'a> {
     pub now: i64,
     // Reading: the peers are taken now, not once a minute.
     pub at_once: bool,
-    // Goals: torrents are off, winding down to the downloads alone.
-    pub downloads_only: bool,
+    // Goals: torrents are off and winding down, to the downloads or to the
+    // seeds alone. `Finish` lets every torrent run on.
+    pub wind_down: Option<WindDown>,
     // Checkpoint: the torrents whose checkpoints are behind.
     pub unsaved: &'a BTreeSet<JobId>,
     // Turn: each torrent's seat in the queue, as the pass worked it out.
@@ -158,7 +159,8 @@ impl Policy for Checkpoint {
 }
 
 /// A seeding torrent whose goal is met does what its policy says; winding
-/// down to the downloads alone, one done downloading stops.
+/// down to the downloads alone, one done downloading stops, and to the seeds
+/// alone, one still downloading stops.
 pub struct Goals;
 
 impl Policy for Goals {
@@ -170,11 +172,14 @@ impl Policy for Goals {
             .flatten();
         // Winding down to the downloads alone, a torrent done downloading,
         // forced or not, seeding or waiting to, stops: its goal is not met.
-        if met.is_none()
-            && cx.downloads_only
-            && torrent.resumed()
-            && (torrent.complete() || torrent.seeding())
-        {
+        // Winding down to the seeds alone, one not done downloading stops.
+        let done = torrent.complete() || torrent.seeding();
+        let stops = match cx.wind_down {
+            Some(WindDown::FinishDownloads) => done,
+            Some(WindDown::FinishSeeding) => !done,
+            Some(WindDown::Finish) | None => false,
+        };
+        if met.is_none() && stops && torrent.resumed() {
             out.push(Intent::WindDown);
             return;
         }
@@ -238,12 +243,7 @@ pub fn runs(turn: Turn, resumed: bool) -> bool {
 // short, and one held for that, paused or with its download held, is let go
 // once it has room.
 pub fn checks_start(run: bool, starting: bool, disk_held: Option<DiskHeld>) -> bool {
-    run
-        && (starting
-            || matches!(
-                disk_held,
-                Some(DiskHeld::Starting | DiskHeld::Fetching)
-            ))
+    run && (starting || matches!(disk_held, Some(DiskHeld::Starting | DiskHeld::Fetching)))
 }
 
 /// What a session is told of a torrent's run.
@@ -465,6 +465,9 @@ pub(super) struct Gathered {
     // The looks for disks the walks began, which ask one pass between
     // them as the last ends.
     looks: Option<std::sync::Arc<PlaceBatch>>,
+    // By root, whether a torrent the walk gave its turn is still kept by
+    // that root's start wait.
+    start_kept: [bool; 3],
     // The walks made, and the writes queued or made, counted in tests.
     walks: u64,
     writes: u64,
@@ -508,15 +511,15 @@ impl TorrentService {
             holds,
             now,
             at_once: false,
-            downloads_only: false,
+            wind_down: None,
             unsaved: &NO_JOBS,
             seats: &NO_SEATS,
         }
     }
 
-    // Winding down to the downloads alone.
-    fn downloads_only(&self, settings: &TorrentSettings) -> bool {
-        !settings.torrent.enabled && self.wind_down() == Some(WindDown::FinishDownloads)
+    // The wind-down under way: none while torrents are on.
+    fn winding_down(&self, settings: &TorrentSettings) -> Option<WindDown> {
+        self.wind_down().filter(|_| !settings.torrent.enabled)
     }
 
     /// The tick's pass: every torrent read, its checkpoint written when it
@@ -535,7 +538,7 @@ impl TorrentService {
         let holds = self.holds();
         let unsaved = self.inner.signal.take_unsaved();
         let cx = Context {
-            downloads_only: self.downloads_only(&settings),
+            wind_down: self.winding_down(&settings),
             unsaved: unsaved.jobs(),
             ..Self::context(&settings, &rules, &holds, now)
         };
@@ -558,6 +561,7 @@ impl TorrentService {
                 };
                 self.walk(&mut live, None, ON_TURNS, &cx, &mut gathered)
                     .await;
+                self.end_unkept_start_holds(std::mem::take(&mut gathered.start_kept));
             }
         }
         // Their checkpoints were queued with the walk's.
@@ -610,6 +614,7 @@ impl TorrentService {
             ..cx
         };
         self.walk(&mut live, None, then, &cx, &mut gathered).await;
+        self.end_unkept_start_holds(std::mem::take(&mut gathered.start_kept));
         debug_assert!(gathered.taken.is_empty() && gathered.seed.is_empty());
         gathered.walks
     }
@@ -798,7 +803,7 @@ impl TorrentService {
                 let starting = starting || (run && self.start_unjudged(torrent));
                 if checks_start(run, starting, torrent.disk_held) {
                     let looks = gathered.looks.get_or_insert_with(|| PlaceBatch::new(self));
-                    match self.start_hold_in(torrent, Some(looks), false) {
+                    match self.start_hold_in(torrent, Some(looks)) {
                         // One running that holds verified data has its
                         // download held and seeds; one yet to run, or with
                         // nothing to seed, stays paused.
@@ -830,6 +835,9 @@ impl TorrentService {
                 {
                     torrent.disk_held = None;
                     torrent.start_refused = None;
+                }
+                if let Some(at) = Self::start_kept_on(torrent) {
+                    gathered.start_kept[at] = true;
                 }
                 if run && torrent.start_waits_on_move() {
                     return None;
@@ -1037,7 +1045,7 @@ impl TorrentService {
         let rules = self.rules();
         let holds = HoldSet::default();
         let cx = Context {
-            downloads_only: self.downloads_only(&settings),
+            wind_down: self.winding_down(&settings),
             ..Self::context(&settings, &rules, &holds, now)
         };
         let mut gathered = Gathered::default();

@@ -292,10 +292,12 @@ impl TorrentService {
                 i64::MAX
             )));
         }
-        self.with_torrent(job_id, |torrent| {
-            self.inner
-                .db
-                .set_torrent_rate_limits(job_id, upload, download)
+        {
+            self.ensure(&[job_id]).await;
+            let mut live = self.inner.live.lock().await;
+            let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
+            self.db(move |db| db.set_torrent_rate_limits(job_id, upload, download))
+                .await
                 .map_err(|error| ActionError::State(state_error(error)))?;
             let record = &mut torrent.record;
             if let Some(upload) = upload {
@@ -304,9 +306,7 @@ impl TorrentService {
             if let Some(download) = download {
                 record.download_limit = download;
             }
-            Ok(())
-        })
-        .await?;
+        }
         self.apply_limits().await;
         self.publish().await;
         Ok(())
@@ -321,15 +321,15 @@ impl TorrentService {
             policy.validate().map_err(ActionError::Invalid)?;
         }
         let policy = SeedingPolicy::kept(policy);
-        self.with_torrent(job_id, |torrent| {
-            self.inner
-                .db
-                .set_torrent_policy_override(job_id, policy)
+        {
+            self.ensure(&[job_id]).await;
+            let mut live = self.inner.live.lock().await;
+            let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
+            self.db(move |db| db.set_torrent_policy_override(job_id, policy))
+                .await
                 .map_err(|error| ActionError::State(state_error(error)))?;
             torrent.record.policy_override = policy;
-            Ok(())
-        })
-        .await?;
+        }
         // New goals move what the holds and the queue make of the torrent.
         self.apply_queue().await;
         self.publish().await;
@@ -359,9 +359,8 @@ impl TorrentService {
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             let rule = torrent.rule(&rules);
             let before = settings.scope(torrent.record.category_id, rule);
-            self.inner
-                .db
-                .set_torrent_category(job_id, category_id)
+            self.db(move |db| db.set_torrent_category(job_id, category_id))
+                .await
                 .map_err(|error| ActionError::State(state_error(error)))?;
             torrent.record.category_id = category_id;
             let moved = before != settings.scope(category_id, rule);
@@ -382,6 +381,25 @@ impl TorrentService {
 
     /// Read every torrent, keep their ledgers, follow their routes, and
     /// apply what that changes.
+    // The clock for a tick's readings. One that reads earlier than the
+    // tick before has been stepped back: every torrent's durations run
+    // from it, so the time from there on counts again. Nothing else moves
+    // a torrent's instant back, so a pass off the tick that read the clock
+    // before the tick and reached a torrent after it counts no time twice.
+    pub(super) async fn tick_clock(&self) -> i64 {
+        let now = self.inner.clock.unix_ms();
+        let last = self
+            .inner
+            .tick_at_ms
+            .swap(now, std::sync::atomic::Ordering::AcqRel);
+        if now < last {
+            for torrent in self.inner.live.lock().await.values_mut() {
+                torrent.clock_stepped_back(now);
+            }
+        }
+        now
+    }
+
     pub async fn tick(&self) {
         // A load of the stored torrents whose page failed reads it again.
         self.resume_load();
@@ -391,7 +409,7 @@ impl TorrentService {
         self.follow_routes().await;
         // Taken after the routes are followed, whose readings take their
         // own: no reading in the tick runs from before one already kept.
-        let now = self.inner.clock.unix_ms();
+        let now = self.tick_clock().await;
         // Each torrent read, its checkpoint written when it is behind, its
         // goals applied, then its queue turn, picking and limits.
         self.policy_pass(now).await;
@@ -446,7 +464,7 @@ impl TorrentService {
                     .place(torrent.record.pool_member, |key| {
                         load.get(key).copied().unwrap_or(0)
                     });
-                self.pin(torrent, pin);
+                self.pin(torrent, pin).await;
                 if torrent.route.key() != Some(&plan.key) {
                     if let Some(count) = torrent.route.key().and_then(|key| load.get_mut(key)) {
                         *count = count.saturating_sub(1);
@@ -496,7 +514,17 @@ impl TorrentService {
                                 .is_some_and(|open| Arc::ptr_eq(open, &attached.session))
                     })
                 {
-                    self.move_out(torrent).await;
+                    // A new client is a new peer to its trackers: they hear
+                    // the old one stop. Any other change is a move.
+                    let new_client = torrent
+                        .attached
+                        .as_ref()
+                        .is_some_and(|attached| attached.terms.client != terms.client);
+                    if new_client {
+                        self.detach(torrent).await;
+                    } else {
+                        self.move_out(torrent).await;
+                    }
                     // A torrent placed on another route reads as that route
                     // from here, opening, while the torrents before it take
                     // their turn. One whose route's session could not be
@@ -574,97 +602,7 @@ impl TorrentService {
         job_id: JobId,
         priorities: &[(u32, FilePriority)],
     ) -> Result<(), ActionError> {
-        let copy = self
-            .with_torrent(job_id, |torrent| {
-                // A change asked while a copy is out builds on the one
-                // already waiting for it, or on the one under way.
-                let mut levels = torrent
-                    .leveling
-                    .as_ref()
-                    .map(|leveling| leveling.next.as_ref().unwrap_or(&leveling.asked).clone())
-                    .unwrap_or_else(|| torrent.levels.clone());
-                let count = levels.len();
-                for (index, priority) in priorities {
-                    let Some(level) = levels.get_mut(*index as usize) else {
-                        return Err(ActionError::Invalid(format!(
-                            "file {index} is out of range: the torrent has {count} files"
-                        )));
-                    };
-                    *level = *priority;
-                }
-                let padding: Vec<bool> = torrent
-                    .layout
-                    .iter()
-                    .flat_map(|layout| layout.files().map(|file| file.padding))
-                    .collect();
-                // Padding holds Ignored whatever is asked, and is stored as
-                // nothing asked: the metainfo says which files are padding.
-                let asked: Vec<FilePriority> = levels
-                    .iter()
-                    .zip(&padding)
-                    .map(|(level, padding)| {
-                        if *padding {
-                            FilePriority::Normal
-                        } else {
-                            *level
-                        }
-                    })
-                    .collect();
-                if let Some(leveling) = &mut torrent.leveling {
-                    leveling.next = Some(asked);
-                    return Ok(None);
-                }
-                let held: Vec<FilePriority> = asked
-                    .iter()
-                    .zip(&padding)
-                    .map(|(level, padding)| level.held_by(*padding))
-                    .collect();
-                let ignored = ignored_of(&held);
-                if let Some(store) = torrent.store.clone()
-                    && store.needs_copy(&ignored)
-                {
-                    // Stored before the copy, so one that cannot be stored
-                    // changes nothing and is the caller's error. A store
-                    // opened with levels its copy did not reach copies the
-                    // bytes out first (`TorrentStore::with_side`).
-                    let reopened = self
-                        .save_levels(torrent, &asked, &held)
-                        .map_err(|error| ActionError::State(state_error(error)))?;
-                    torrent.leveling = Some(Leveling {
-                        task: None,
-                        asked: asked.clone(),
-                        next: None,
-                        reopened,
-                    });
-                    return Ok(Some((store, asked)));
-                }
-                // No file's bytes to copy: only which files are set aside
-                // changes, in memory. The levels are stored first, so no
-                // file is written in place before a level that wants it is
-                // stored; one the store cannot take is stored back as memory
-                // still holds it, so a change that fails changes nothing.
-                // Should that write fail too, the levels stored want what
-                // memory still sets aside: nothing is written for it in this
-                // run, and the next run downloads what was asked.
-                let reopened = self
-                    .save_levels(torrent, &asked, &held)
-                    .map_err(|error| ActionError::State(state_error(error)))?;
-                if let Some(store) = &torrent.store
-                    && let Err(error) = store.relevel(&ignored)
-                {
-                    // A place stored back out of reach of the database stays
-                    // stored there, so the counter does not hand it out again.
-                    if self.store_back(torrent, reopened.is_some())
-                        && let Some(place) = reopened
-                    {
-                        self.give_back_place(place);
-                    }
-                    return Err(ActionError::State(error.to_string()));
-                }
-                self.take_levels(torrent, held, reopened, self.inner.clock.unix_ms());
-                Ok(None)
-            })
-            .await?;
+        let copy = self.level(job_id, priorities).await?;
         if let Some((store, asked)) = copy {
             self.start_copy(job_id, store, asked).await;
             self.publish().await;
@@ -673,6 +611,107 @@ impl TorrentService {
         self.apply_picking().await;
         self.publish().await;
         Ok(())
+    }
+
+    // `set_file_priorities` on the torrent, under the lock: the copy out of
+    // the side store the change needs, if any.
+    async fn level(
+        &self,
+        job_id: JobId,
+        priorities: &[(u32, FilePriority)],
+    ) -> Result<Option<(Arc<TorrentStore>, Vec<FilePriority>)>, ActionError> {
+        self.ensure(&[job_id]).await;
+        let mut live = self.inner.live.lock().await;
+        let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
+        // A change asked while a copy is out builds on the one
+        // already waiting for it, or on the one under way.
+        let mut levels = torrent
+            .leveling
+            .as_ref()
+            .map(|leveling| leveling.next.as_ref().unwrap_or(&leveling.asked).clone())
+            .unwrap_or_else(|| torrent.levels.clone());
+        let count = levels.len();
+        for (index, priority) in priorities {
+            let Some(level) = levels.get_mut(*index as usize) else {
+                return Err(ActionError::Invalid(format!(
+                    "file {index} is out of range: the torrent has {count} files"
+                )));
+            };
+            *level = *priority;
+        }
+        let padding: Vec<bool> = torrent
+            .layout
+            .iter()
+            .flat_map(|layout| layout.files().map(|file| file.padding))
+            .collect();
+        // Padding holds Ignored whatever is asked, and is stored as
+        // nothing asked: the metainfo says which files are padding.
+        let asked: Vec<FilePriority> = levels
+            .iter()
+            .zip(&padding)
+            .map(|(level, padding)| {
+                if *padding {
+                    FilePriority::Normal
+                } else {
+                    *level
+                }
+            })
+            .collect();
+        if let Some(leveling) = &mut torrent.leveling {
+            leveling.next = Some(asked);
+            return Ok(None);
+        }
+        let held: Vec<FilePriority> = asked
+            .iter()
+            .zip(&padding)
+            .map(|(level, padding)| level.held_by(*padding))
+            .collect();
+        let ignored = ignored_of(&held);
+        if let Some(store) = torrent.store.clone()
+            && store.needs_copy(&ignored)
+        {
+            // Stored before the copy, so one that cannot be stored
+            // changes nothing and is the caller's error. A store
+            // opened with levels its copy did not reach copies the
+            // bytes out first (`TorrentStore::with_side`).
+            let reopened = self
+                .save_levels(job_id, torrent.reopens(&held), &asked)
+                .await
+                .map_err(|error| ActionError::State(state_error(error)))?;
+            torrent.leveling = Some(Leveling {
+                task: None,
+                asked: asked.clone(),
+                next: None,
+                reopened,
+            });
+            return Ok(Some((store, asked)));
+        }
+        // No file's bytes to copy: only which files are set aside
+        // changes, in memory. The levels are stored first, so no
+        // file is written in place before a level that wants it is
+        // stored; one the store cannot take is stored back as memory
+        // still holds it, so a change that fails changes nothing.
+        // Should that write fail too, the levels stored want what
+        // memory still sets aside: nothing is written for it in this
+        // run, and the next run downloads what was asked.
+        let reopened = self
+            .save_levels(job_id, torrent.reopens(&held), &asked)
+            .await
+            .map_err(|error| ActionError::State(state_error(error)))?;
+        if let Some(store) = torrent.store.clone()
+            && let Err(error) = relevel_off(store, ignored).await
+        {
+            // A place stored back out of reach of the database stays
+            // stored there, so the counter does not hand it out again.
+            if self.store_back(torrent, reopened.is_some()).await
+                && let Some(place) = reopened
+            {
+                self.give_back_place(place);
+            }
+            return Err(ActionError::State(error.to_string()));
+        }
+        self.take_levels(torrent, held, reopened, self.inner.clock.unix_ms());
+        Ok(None)
     }
 
     // The copy out of the side store a change of levels needs, started off
@@ -718,95 +757,100 @@ impl TorrentService {
                 .map(|(level, file)| level.held_by(file.padding))
                 .collect();
             let ignored = ignored_of(&held);
-            let copying = Arc::clone(&store);
-            let copied = tokio::task::spawn_blocking(move || copying.relevel(&ignored))
-                .await
-                .unwrap_or_else(|error| Err(std::io::Error::other(error)));
+            let copied = relevel_off(Arc::clone(&store), ignored).await;
             let now = self.inner.clock.unix_ms();
-            let next = self
-                .with_torrent(job_id, |torrent| {
-                    if !torrent
-                        .store
-                        .as_ref()
-                        .is_some_and(|own| Arc::ptr_eq(own, &store))
-                    {
-                        return Ok((None, None));
-                    }
-                    let mut landing = None;
-                    let mut next = None;
-                    let reopened = torrent
-                        .leveling
-                        .as_ref()
-                        .and_then(|leveling| leveling.reopened);
-                    match copied {
-                        Ok(()) => {
-                            // One that completed while its copy was out is
-                            // short of complete again now. The bytes are
-                            // out of the side store whatever is stored, so
-                            // the levels are taken all the same, and one
-                            // that cannot be stored so is still reopened in
-                            // memory: its completion is stored again at its
-                            // next, and a restart before that reopens it
-                            // from its stored levels (`Live::reopens`).
-                            let reopened = match reopened {
-                                Some(place) => Some(place),
-                                None if torrent.reopens(&held) => {
-                                    match self.save_levels(torrent, &asked, &held) {
-                                        Ok(reopened) => reopened,
-                                        Err(error) => {
-                                            tracing::warn!(job_id = job_id.0, error = %error, "could not store a torrent short of complete again");
-                                            Some(torrent.record.queue_position)
-                                        }
-                                    }
-                                }
-                                None => None,
-                            };
-                            self.take_levels(torrent, held, reopened, now);
-                            next = torrent
-                                .leveling
-                                .as_mut()
-                                .and_then(|leveling| leveling.next.take());
-                            // The change asked meanwhile is stored before its
-                            // copy, as the first was; one that cannot be is
-                            // dropped, and the levels stay as they are now.
-                            if let Some(asked) = &next {
-                                let held: Vec<FilePriority> = asked
-                                    .iter()
-                                    .zip(store.layout().files())
-                                    .map(|(level, file)| level.held_by(file.padding))
-                                    .collect();
-                                match self.save_levels(torrent, asked, &held) {
-                                    Ok(reopened) => {
-                                        if let Some(leveling) = &mut torrent.leveling {
-                                            leveling.asked = asked.clone();
-                                            leveling.reopened = reopened;
-                                        }
-                                    }
+            let next = 'next: {
+                self.ensure(&[job_id]).await;
+                let mut live = self.inner.live.lock().await;
+                let Some(torrent) = live.get_mut(&job_id) else {
+                    break 'next (None, None);
+                };
+                if !torrent
+                    .store
+                    .as_ref()
+                    .is_some_and(|own| Arc::ptr_eq(own, &store))
+                {
+                    break 'next (None, None);
+                }
+                let mut landing = None;
+                let mut next = None;
+                let reopened = torrent
+                    .leveling
+                    .as_ref()
+                    .and_then(|leveling| leveling.reopened);
+                match copied {
+                    Ok(()) => {
+                        // One that completed while its copy was out is
+                        // short of complete again now. The bytes are
+                        // out of the side store whatever is stored, so
+                        // the levels are taken all the same, and one
+                        // that cannot be stored so is still reopened in
+                        // memory: its completion is stored again at its
+                        // next, and a restart before that reopens it
+                        // from its stored levels (`Live::reopens`).
+                        let reopened = match reopened {
+                            Some(place) => Some(place),
+                            None if torrent.reopens(&held) => {
+                                match self
+                                    .save_levels(job_id, torrent.reopens(&held), &asked)
+                                    .await
+                                {
+                                    Ok(reopened) => reopened,
                                     Err(error) => {
-                                        tracing::warn!(job_id = job_id.0, error = %error, "could not store a torrent's file levels");
-                                        next = None;
+                                        tracing::warn!(job_id = job_id.0, error = %error, "could not store a torrent short of complete again");
+                                        Some(torrent.record.queue_position)
                                     }
                                 }
                             }
-                        }
-                        Err(error) => {
-                            tracing::warn!(job_id = job_id.0, error = %error, "a file's bytes did not copy out of a torrent's side store");
-                            // The levels were stored before the copy; those
-                            // memory still holds are stored back.
-                            self.store_back(torrent, reopened.is_some());
-                            landing = self.stop_torrent(torrent, now);
-                            torrent.copy_error = Some(format!(
-                                "could not copy a file's bytes out of the side store: {error}"
-                            ));
+                            None => None,
+                        };
+                        self.take_levels(torrent, held, reopened, now);
+                        next = torrent
+                            .leveling
+                            .as_mut()
+                            .and_then(|leveling| leveling.next.take());
+                        // The change asked meanwhile is stored before its
+                        // copy, as the first was; one that cannot be is
+                        // dropped, and the levels stay as they are now.
+                        if let Some(asked) = &next {
+                            let held: Vec<FilePriority> = asked
+                                .iter()
+                                .zip(store.layout().files())
+                                .map(|(level, file)| level.held_by(file.padding))
+                                .collect();
+                            match self
+                                .save_levels(job_id, torrent.reopens(&held), asked)
+                                .await
+                            {
+                                Ok(reopened) => {
+                                    if let Some(leveling) = &mut torrent.leveling {
+                                        leveling.asked = asked.clone();
+                                        leveling.reopened = reopened;
+                                    }
+                                }
+                                Err(error) => {
+                                    tracing::warn!(job_id = job_id.0, error = %error, "could not store a torrent's file levels");
+                                    next = None;
+                                }
+                            }
                         }
                     }
-                    if next.is_none() {
-                        torrent.leveling = None;
+                    Err(error) => {
+                        tracing::warn!(job_id = job_id.0, error = %error, "a file's bytes did not copy out of a torrent's side store");
+                        // The levels were stored before the copy; those
+                        // memory still holds are stored back.
+                        self.store_back(torrent, reopened.is_some()).await;
+                        landing = self.stop_torrent(torrent, now).await;
+                        torrent.copy_error = Some(format!(
+                            "could not copy a file's bytes out of the side store: {error}"
+                        ));
                     }
-                    Ok((next, landing))
-                })
-                .await
-                .unwrap_or((None, None));
+                }
+                if next.is_none() {
+                    torrent.leveling = None;
+                }
+                (next, landing)
+            };
             let (next, landing) = next;
             if landing.is_some() {
                 let _ = self.landed(landing).await;
@@ -833,25 +877,41 @@ impl TorrentService {
     // start one, in this run or after a restart. A write that fails stores
     // nothing, and gives its place back unless another torrent took the
     // next one since.
-    fn save_levels(
+    // `reopens` is `Live::reopens` of the torrent for the levels it is to
+    // hold.
+    async fn save_levels(
         &self,
-        torrent: &super::live::Live,
+        job_id: JobId,
+        reopens: bool,
         asked: &[FilePriority],
-        held: &[FilePriority],
     ) -> Result<Option<i64>, crate::StateError> {
-        let job_id = torrent.record.job_id;
-        if !torrent.reopens(held) {
-            self.inner.db.set_torrent_file_priorities(job_id, asked)?;
+        if !reopens {
+            let asked = asked.to_vec();
+            self.db(move |db| db.set_torrent_file_priorities(job_id, &asked))
+                .await?;
             return Ok(None);
         }
+        self.store_reopened(job_id, asked).await.map(Some)
+    }
+
+    // Store a complete torrent short of complete again, with `asked` as its
+    // levels, at the end of the download queue and its unpacking over, in
+    // one write: the place it is to take, returned. A write that fails
+    // stores nothing, and gives its place back unless another torrent took
+    // the next one since.
+    async fn store_reopened(
+        &self,
+        job_id: JobId,
+        asked: &[FilePriority],
+    ) -> Result<i64, crate::StateError> {
         let place = self
             .inner
             .next_queue_position
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let asked = asked.to_vec();
         if let Err(error) = self
-            .inner
-            .db
-            .set_torrent_levels_and_completion(job_id, asked, None, place, true)
+            .db(move |db| db.set_torrent_levels_and_completion(job_id, &asked, None, place, true))
+            .await
         {
             self.give_back_place(place);
             return Err(error);
@@ -863,7 +923,7 @@ impl TorrentService {
         if self.loading() {
             marks.asked.push(super::Asked::Added(job_id));
         }
-        Ok(Some(place))
+        Ok(place)
     }
 
     // Give back a place taken at the end of the download queue for a change
@@ -877,9 +937,7 @@ impl TorrentService {
     }
 
     // Take `held`, stored by `save_levels`, in memory. One it stored short
-    // of complete again is settled first, so the time up to `now` counts as
-    // what the torrent was doing then, seeding, and none after; it then
-    // downloads, shows so and takes a download slot and rank again.
+    // of complete again is reopened at the place it stored.
     fn take_levels(
         &self,
         torrent: &mut super::live::Live,
@@ -888,11 +946,7 @@ impl TorrentService {
         now: i64,
     ) {
         if let Some(place) = reopened {
-            torrent.settle(now);
-            torrent.record.completed_at_ms = None;
-            torrent.record.queue_position = place;
-            torrent.record.unpack_over = true;
-            self.inner.signal.want_pass();
+            self.reopen(torrent, place, now);
         }
         torrent.levels = held;
         // What it wants changed: so does what its start is promised.
@@ -908,35 +962,63 @@ impl TorrentService {
         }
     }
 
+    // A complete torrent stored short of complete again at `place` takes it
+    // in memory: settled first, so the time up to `now` counts as what it
+    // was doing then, seeding, and none after; it then downloads, shows so
+    // and takes a download slot and rank again.
+    fn reopen(&self, torrent: &mut super::live::Live, place: i64, now: i64) {
+        torrent.settle(now);
+        torrent.record.completed_at_ms = None;
+        torrent.record.queue_position = place;
+        torrent.record.unpack_over = true;
+        self.inner.signal.want_pass();
+    }
+
+    // A complete torrent whose check found a file it wants short
+    // (`Live::reopens`) is stored short of complete again with the levels
+    // it holds, and reopened as a change of its levels reopens it. One that
+    // cannot be stored so is still reopened in memory: its completion is
+    // stored again at its next, and a restart before that reopens it from
+    // its stored pieces.
+    pub(super) async fn reopen_checked(&self, torrent: &mut super::live::Live, now: i64) {
+        let job_id = torrent.record.job_id;
+        let place = match self.store_reopened(job_id, &stored_levels(torrent)).await {
+            Ok(place) => place,
+            Err(error) => {
+                tracing::warn!(job_id = job_id.0, error = %error, "could not store a torrent short of complete again");
+                torrent.record.queue_position
+            }
+        };
+        self.reopen(torrent, place, now);
+    }
+
     // Store again what memory holds of a torrent whose change of levels,
     // stored before its copy, did not land: its levels, and, when that
     // change stored it short of complete, when it completed and its place.
     // Whether it was stored.
-    fn store_back(&self, torrent: &super::live::Live, reopened: bool) -> bool {
+    async fn store_back(&self, torrent: &super::live::Live, reopened: bool) -> bool {
         let job_id = torrent.record.job_id;
-        let asked: Vec<FilePriority> = torrent
-            .levels
-            .iter()
-            .zip(torrent.layout.iter().flat_map(|layout| layout.files()))
-            .map(|(level, file)| {
-                if file.padding {
-                    FilePriority::Normal
+        let asked = stored_levels(torrent);
+        let (completed_at_ms, queue_position, unpack_over) = (
+            torrent.record.completed_at_ms,
+            torrent.record.queue_position,
+            torrent.record.unpack_over,
+        );
+        let stored = self
+            .db(move |db| {
+                if reopened {
+                    db.set_torrent_levels_and_completion(
+                        job_id,
+                        &asked,
+                        completed_at_ms,
+                        queue_position,
+                        unpack_over,
+                    )
                 } else {
-                    *level
+                    db.set_torrent_file_priorities(job_id, &asked)
                 }
             })
-            .collect();
-        let stored = if reopened {
-            self.inner.db.set_torrent_levels_and_completion(
-                job_id,
-                &asked,
-                torrent.record.completed_at_ms,
-                torrent.record.queue_position,
-                torrent.record.unpack_over,
-            )
-        } else {
-            self.inner.db.set_torrent_file_priorities(job_id, &asked)
-        };
+            .await;
         if let Err(error) = stored {
             // The store opens with the levels stored, and copies a file's
             // bytes out of the side store first when they want it
@@ -949,15 +1031,15 @@ impl TorrentService {
 
     /// Whether the torrent's pieces are fetched in order.
     pub async fn set_sequential(&self, job_id: JobId, on: bool) -> Result<(), ActionError> {
-        self.with_torrent(job_id, |torrent| {
-            self.inner
-                .db
-                .set_torrent_sequential(job_id, on)
+        {
+            self.ensure(&[job_id]).await;
+            let mut live = self.inner.live.lock().await;
+            let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
+            self.db(move |db| db.set_torrent_sequential(job_id, on))
+                .await
                 .map_err(|error| ActionError::State(state_error(error)))?;
             torrent.record.sequential = on;
-            Ok(())
-        })
-        .await?;
+        }
         self.apply_picking().await;
         self.publish().await;
         Ok(())
@@ -969,15 +1051,15 @@ impl TorrentService {
         job_id: JobId,
         on: bool,
     ) -> Result<(), ActionError> {
-        self.with_torrent(job_id, |torrent| {
-            self.inner
-                .db
-                .set_torrent_first_last_piece_first(job_id, on)
+        {
+            self.ensure(&[job_id]).await;
+            let mut live = self.inner.live.lock().await;
+            let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
+            self.db(move |db| db.set_torrent_first_last_piece_first(job_id, on))
+                .await
                 .map_err(|error| ActionError::State(state_error(error)))?;
             torrent.record.first_last_piece_first = on;
-            Ok(())
-        })
-        .await?;
+        }
         self.apply_picking().await;
         self.publish().await;
         Ok(())
@@ -993,12 +1075,10 @@ impl TorrentService {
             .filter(|category| category.torrent_route)
             .map(|category| (TorrentScope::Category(category.id), Some(category.name)));
         let rules = self.rules();
-        let rules = rules.iter().filter(|rule| rule.torrent_route).map(|rule| {
-            (
-                TorrentScope::TrackerRule(rule.id),
-                Some(rule.host_pattern.clone()),
-            )
-        });
+        let rules = rules
+            .iter()
+            .filter(|rule| rule.torrent_route)
+            .map(|rule| (TorrentScope::TrackerRule(rule.id), Some(rule.name.clone())));
         std::iter::once((TorrentScope::Default, None))
             .chain(categories)
             .chain(rules)
@@ -1116,6 +1196,17 @@ impl TorrentService {
     }
 }
 
+// `TorrentStore::relevel` off the runtime: it waits on the torrent's reads
+// and writes under way, and copies bytes when there are some to copy.
+pub(super) async fn relevel_off(
+    store: Arc<TorrentStore>,
+    ignored: Vec<bool>,
+) -> std::io::Result<()> {
+    tokio::task::spawn_blocking(move || store.relevel(&ignored))
+        .await
+        .unwrap_or_else(|error| Err(std::io::Error::other(error)))
+}
+
 // Resolves once `reloads` rings after it was last seen; never when nothing
 // reloads the routes, or once what did is gone.
 async fn reloaded(reloads: &mut Option<watch::Receiver<u64>>) {
@@ -1126,6 +1217,23 @@ async fn reloaded(reloads: &mut Option<watch::Receiver<u64>>) {
     }
     *reloads = None;
     std::future::pending().await
+}
+
+// The levels a torrent holds, as stored: a padding file's at the level it
+// is stored with, not the one it is held by.
+fn stored_levels(torrent: &super::live::Live) -> Vec<FilePriority> {
+    torrent
+        .levels
+        .iter()
+        .zip(torrent.layout.iter().flat_map(|layout| layout.files()))
+        .map(|(level, file)| {
+            if file.padding {
+                FilePriority::Normal
+            } else {
+                *level
+            }
+        })
+        .collect()
 }
 
 // A change of a torrent's files' levels under way: the job that copies

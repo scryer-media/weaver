@@ -18,7 +18,7 @@ use weaver_server_core::jobs::{
 use weaver_server_core::operations::metrics::MetricsSnapshot;
 use weaver_server_core::{is_public_history_attribute_key, split_history_metadata};
 
-use super::release_display::{ReleaseDisplayCache, ReleaseDisplayInput, release_display_info};
+use super::release_display::release_display_info;
 use crate::system::types::{DownloadBlock, Metrics};
 
 pub use weaver_server_core::CLIENT_REQUEST_ID_ATTRIBUTE_KEY;
@@ -306,7 +306,7 @@ impl From<weaver_server_core::JobPhaseProgress> for QueuePhaseProgress {
             phase: QueuePhase::from(value.phase),
             completed_bytes: value.completed_bytes as f64,
             total_bytes: value.total_bytes as f64,
-            progress_percent: value.progress_percent as f64,
+            progress_percent: value.progress_percent,
             rate_bps: value.rate_bps.map(|rate| rate as f64),
             estimated_remaining_ms: value.estimated_remaining_ms.map(|value| value as f64),
             started_at_epoch_ms: value.started_at_epoch_ms,
@@ -352,7 +352,6 @@ pub struct QueueItem {
     pub name: String,
     pub display_title: String,
     pub original_title: String,
-    pub parsed_release: ParsedRelease,
     pub state: QueueItemState,
     /// How the job ended, a partial delivery as its own value; null while
     /// it has not ended.
@@ -422,10 +421,79 @@ pub struct QueueItem {
     /// NZB material and credentials, which remain unavailable to GraphQL.
     #[serde(default)]
     pub duplicate_summary: Option<DuplicateSummaryInfo>,
+    /// The job's write to disk as a list read it, from the one read of the
+    /// disk state the list made for all its rows; None when no list did,
+    /// and `disk_write` then reads it for this row alone.
+    #[graphql(skip)]
+    #[serde(skip)]
+    pub disk_write: Option<Option<QueueDiskWrite>>,
+    /// The published torrent rows the list this item came in shares, read
+    /// once for the list when a row's `torrent` is asked for; none when no
+    /// list shared them, and `torrent` then reads this row's alone.
+    #[graphql(skip)]
+    #[serde(skip)]
+    pub torrent_rows: crate::torrents::QueueTorrentRows,
+}
+
+/// A job's write to its destination disk, while the disk is slow or the
+/// job has nothing left to fetch and bytes still waiting in memory to be
+/// written. The disk's figures are on `downloadBlock.diskVolumes`, under the
+/// same label, so a figure change moves no queue row.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SimpleObject)]
+pub struct QueueDiskWrite {
+    /// The disk, by the label `downloadBlock.diskVolumes` gives it.
+    pub volume: String,
+    /// Whether the disk cannot keep up: downloads keep waiting on it.
+    pub slow: bool,
+    /// Whether the job has nothing left to fetch and bytes still waiting in
+    /// memory for the disk.
+    pub draining: bool,
+}
+
+impl QueueDiskWrite {
+    fn of(
+        limits: &weaver_server_core::pipeline::disk_vote::DiskLimits,
+        job_id: u64,
+    ) -> Option<Self> {
+        limits.job(JobId(job_id)).map(|write| Self {
+            volume: write.volume,
+            slow: write.slow,
+            draining: write.draining,
+        })
+    }
+}
+
+/// Give each row of a list its disk write from one read of the disk state,
+/// shared by every row. Nothing is read for an empty list.
+pub(crate) fn attach_disk_writes(
+    state: &weaver_server_core::SharedPipelineState,
+    items: &mut [QueueItem],
+) {
+    if items.is_empty() {
+        return;
+    }
+    let limits = state.disk_limits();
+    for item in items {
+        item.disk_write = Some(QueueDiskWrite::of(&limits, item.id));
+    }
 }
 
 #[async_graphql::ComplexObject]
 impl QueueItem {
+    /// The job's torrent as the torrent list's rows show it; null for an
+    /// NZB job, for a torrent whose row is not yet published, and while the
+    /// torrent client is not running. Its
+    /// files, peer connections and unpacked files are read on
+    /// `torrent(id)`, and asking for them here is refused.
+    async fn torrent(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+    ) -> async_graphql::Result<Option<crate::torrents::types::TorrentGql>> {
+        if self.protocol != ProtocolGql::Torrent {
+            return Ok(None);
+        }
+        crate::torrents::queue_torrent(ctx, &self.torrent_rows, self.id)
+    }
     /// The job's attributes. An RSS job's item link and id are among them
     /// for an admin only.
     async fn attributes(&self, ctx: &async_graphql::Context<'_>) -> Vec<Attribute> {
@@ -435,6 +503,21 @@ impl QueueItem {
     /// The job's tags, in tag order.
     async fn tags(&self, ctx: &async_graphql::Context<'_>) -> async_graphql::Result<Vec<String>> {
         crate::tags::tags_of(ctx, self.id).await
+    }
+
+    /// The job's write to its destination disk while the disk is slow,
+    /// or while the job has nothing left to fetch and bytes still waiting
+    /// to be written; null otherwise. A list reads the disk state once for
+    /// all its rows.
+    async fn disk_write(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+    ) -> async_graphql::Result<Option<QueueDiskWrite>> {
+        if let Some(attached) = &self.disk_write {
+            return Ok(attached.clone());
+        }
+        let state = ctx.data::<weaver_server_core::SharedPipelineState>()?;
+        Ok(QueueDiskWrite::of(&state.disk_limits(), self.id))
     }
 }
 
@@ -484,6 +567,32 @@ impl GlobalQueueState {
             secs => Some(secs.saturating_mul(1000)),
         }
     }
+
+    /// The paused classes whose pause lifts by itself, and when.
+    async fn class_resumes(&self, ctx: &async_graphql::Context<'_>) -> Vec<ClassResume> {
+        let Some(coordinator) = ctx.data_opt::<crate::ScheduledResumeCoordinator>() else {
+            return Vec::new();
+        };
+        let mut resumes = Vec::new();
+        for class in weaver_server_core::jobs::HeldClass::all() {
+            let secs = coordinator.class_resume_at(class).await;
+            if secs > 0 {
+                resumes.push(ClassResume {
+                    class: class.protocol().into(),
+                    resume_at_epoch_ms: secs.saturating_mul(1000),
+                });
+            }
+        }
+        resumes
+    }
+}
+
+/// A class pause that lifts by itself.
+#[derive(Debug, Clone, PartialEq, SimpleObject)]
+pub struct ClassResume {
+    pub class: ProtocolGql,
+    /// When the pause lifts, in epoch milliseconds.
+    pub resume_at_epoch_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, SimpleObject)]
@@ -1277,48 +1386,6 @@ pub struct MetadataInput {
     pub value: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, SimpleObject)]
-pub struct ParsedEpisode {
-    pub season: Option<u32>,
-    pub episode_numbers: Vec<u32>,
-    pub absolute_episode: Option<u32>,
-    pub raw: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, SimpleObject)]
-pub struct ParsedRelease {
-    pub normalized_title: String,
-    pub release_group: Option<String>,
-    pub languages_audio: Vec<String>,
-    pub languages_subtitles: Vec<String>,
-    pub year: Option<u32>,
-    pub quality: Option<String>,
-    pub source: Option<String>,
-    pub video_codec: Option<String>,
-    pub video_encoding: Option<String>,
-    pub audio: Option<String>,
-    pub audio_codecs: Vec<String>,
-    pub audio_channels: Option<String>,
-    pub is_dual_audio: bool,
-    pub is_atmos: bool,
-    pub is_dolby_vision: bool,
-    pub detected_hdr: bool,
-    pub is_hdr10plus: bool,
-    pub is_hlg: bool,
-    pub fps: Option<f32>,
-    pub is_proper_upload: bool,
-    pub is_repack: bool,
-    pub is_remux: bool,
-    pub is_bd_disk: bool,
-    pub is_ai_enhanced: bool,
-    pub is_hardcoded_subs: bool,
-    pub streaming_service: Option<String>,
-    pub edition: Option<String>,
-    pub anime_version: Option<u32>,
-    pub episode: Option<ParsedEpisode>,
-    pub parse_confidence: f32,
-}
-
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(complex)]
 pub struct Job {
@@ -1326,7 +1393,6 @@ pub struct Job {
     pub name: String,
     pub display_title: String,
     pub original_title: String,
-    pub parsed_release: ParsedRelease,
     pub status: JobStatusGql,
     /// How the job ended, a partial delivery as its own value; null while
     /// it has not ended.
@@ -1375,19 +1441,13 @@ impl Job {
 
 impl From<&weaver_server_core::JobInfo> for Job {
     fn from(info: &weaver_server_core::JobInfo) -> Self {
-        let display = release_display_info(ReleaseDisplayInput {
-            job_name: &info.name,
-            metadata: &info.metadata,
-            category: info.category.as_deref(),
-            cache: ReleaseDisplayCache::Queue(info.job_id.0),
-        });
+        let display = release_display_info(&info.name, &info.metadata);
 
         Self {
             id: info.job_id.0,
             name: info.name.clone(),
             display_title: display.display_title,
             original_title: display.original_title,
-            parsed_release: display.parsed_release,
             status: JobStatusGql::from(&info.status),
             outcome: JobOutcome::of(&info.status),
             error: info.error.clone(),
@@ -1620,12 +1680,7 @@ pub fn submit_metadata(
 pub fn queue_item_from_job(info: &weaver_server_core::JobInfo) -> QueueItem {
     let (client_request_id, attributes) = split_attributes(&info.metadata);
     let state = queue_item_state_from_job_info(info);
-    let display = release_display_info(ReleaseDisplayInput {
-        job_name: &info.name,
-        metadata: &info.metadata,
-        category: info.category.as_deref(),
-        cache: ReleaseDisplayCache::Queue(info.job_id.0),
-    });
+    let display = release_display_info(&info.name, &info.metadata);
     queue_item_from_display(
         info,
         client_request_id,
@@ -1633,38 +1688,9 @@ pub fn queue_item_from_job(info: &weaver_server_core::JobInfo) -> QueueItem {
         state,
         display.original_title,
         display.display_title,
-        display.parsed_release,
     )
 }
 
-// Projects just the display data needed by queue tables. Full release parsing
-// stays on detail/snapshot paths, where callers actually render it.
-pub fn queue_table_item_from_job(info: &weaver_server_core::JobInfo) -> QueueItem {
-    let (client_request_id, attributes) = split_attributes(&info.metadata);
-    let state = queue_item_state_from_job_info(info);
-    let (original_title, display_title) = queue_display_titles_from_job(info);
-    queue_item_from_display(
-        info,
-        client_request_id,
-        attributes,
-        state,
-        original_title,
-        display_title,
-        ParsedRelease::default(),
-    )
-}
-
-pub(crate) fn queue_display_titles_from_job(
-    info: &weaver_server_core::JobInfo,
-) -> (String, String) {
-    let original_title =
-        weaver_server_core::ingest::original_release_title(&info.name, &info.metadata);
-    let display_title =
-        weaver_server_core::ingest::derive_release_name(Some(&original_title), Some(&info.name));
-    (original_title, display_title)
-}
-
-#[allow(clippy::too_many_arguments)]
 fn queue_item_from_display(
     info: &weaver_server_core::JobInfo,
     client_request_id: Option<String>,
@@ -1672,7 +1698,6 @@ fn queue_item_from_display(
     state: QueueItemState,
     original_title: String,
     display_title: String,
-    parsed_release: ParsedRelease,
 ) -> QueueItem {
     QueueItem {
         id: info.job_id.0,
@@ -1681,7 +1706,6 @@ fn queue_item_from_display(
         name: info.name.clone(),
         display_title,
         original_title,
-        parsed_release,
         state,
         outcome: JobOutcome::of(&info.status),
         download_state: QueueDownloadState::from(info.download_state),
@@ -1721,6 +1745,8 @@ fn queue_item_from_display(
         created_at: ms_to_datetime(info.created_at_epoch_ms as i64),
         attention: attention_for_live_job(info, state),
         duplicate_summary: None,
+        disk_write: None,
+        torrent_rows: Default::default(),
     }
 }
 
@@ -1728,12 +1754,7 @@ pub fn queue_item_from_submission(
     submitted: &weaver_server_core::ingest::SubmittedJob,
 ) -> QueueItem {
     let (client_request_id, attributes) = split_attributes(&submitted.summary.metadata);
-    let display = release_display_info(ReleaseDisplayInput {
-        job_name: &submitted.summary.name,
-        metadata: &submitted.summary.metadata,
-        category: submitted.summary.category.as_deref(),
-        cache: ReleaseDisplayCache::Queue(submitted.job_id.0),
-    });
+    let display = release_display_info(&submitted.summary.name, &submitted.summary.metadata);
     QueueItem {
         id: submitted.job_id.0,
         protocol: ProtocolGql::Nzb,
@@ -1741,7 +1762,6 @@ pub fn queue_item_from_submission(
         name: submitted.summary.name.clone(),
         display_title: display.display_title,
         original_title: display.original_title,
-        parsed_release: display.parsed_release,
         state: if submitted.paused {
             QueueItemState::Paused
         } else {
@@ -1780,6 +1800,8 @@ pub fn queue_item_from_submission(
         created_at: ms_to_datetime(submitted.created_at_epoch_ms as i64),
         attention: None,
         duplicate_summary: None,
+        disk_write: None,
+        torrent_rows: Default::default(),
     }
 }
 
@@ -2084,7 +2106,7 @@ fn normalize_progress_percent(progress_ratio: f64) -> f64 {
     (progress_ratio * 100.0).clamp(0.0, 100.0)
 }
 
-fn ms_to_datetime(ms: i64) -> DateTime<Utc> {
+pub(crate) fn ms_to_datetime(ms: i64) -> DateTime<Utc> {
     DateTime::from_timestamp_millis(ms).unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
 }
 

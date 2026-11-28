@@ -369,8 +369,7 @@ fn directory_device(_path: &Path) -> Option<u64> {
 }
 
 // Whether two directories lie on one device, each read now. A device that
-// cannot be read counts as one device. The answer base read on the spot,
-// kept for tests to compare the cached answer with.
+// cannot be read counts as one device. Read on the spot, for tests.
 #[cfg(any(test, feature = "test-support"))]
 pub fn same_device_now(a: &Path, b: &Path) -> bool {
     one_device(nearest_device(a), nearest_device(b))
@@ -779,6 +778,9 @@ struct Counts {
     releases: [AtomicU64; LEDGERS],
     // Writers waiting for room on the ledger's root.
     waiters: [AtomicU64; LEDGERS],
+    // What jobs held for a full disk wait for on the ledger's root and have
+    // not been promised: a new start leaves it aside, a write does not.
+    waiting: [AtomicU64; LEDGERS],
     // The filesystem the root's directory lies on as its sampler last found
     // it, plus one: zero while it is not known.
     device: [AtomicU64; LEDGERS],
@@ -1045,6 +1047,7 @@ impl DiskLedger {
                 held: 0,
                 promise: self,
                 need,
+                waiters: true,
             }],
             reserve,
         )
@@ -1081,7 +1084,7 @@ impl DiskLedger {
                 reserve,
                 part.held,
                 need,
-                part.fresh,
+                (part.fresh, part.waiters),
             ) {
                 StartBooking::Booked => {}
                 StartBooking::Short { room, .. } => {
@@ -1114,22 +1117,60 @@ impl DiskLedger {
 
     // The room above `reserve` a start would be judged by now: what a
     // fresh, good reading of `reader` leaves less every promise on the
-    // filesystem and the room `held` beside the ledger there. `None`
+    // filesystem and the room `held` beside the ledger there, and, with
+    // `waiters`, less what jobs held for a full disk there wait for. `None`
     // without one. It reads and books nothing.
     pub fn start_room_now(
         &self,
         reader: &CapacityReader,
         reserve: u64,
         held: u64,
-        fresh: bool,
+        (fresh, waiters): (bool, bool),
     ) -> Option<u64> {
         if !fresh {
             return None;
         }
         let capacity = reader.current();
         capacity.reading().filter(|reading| !reading.stale)?;
+        let held = held.saturating_add(self.waiting_aside(waiters));
         self.free_with(|| capacity)
             .map(|free| free.bytes.saturating_sub(reserve.saturating_add(held)))
+    }
+
+    // What jobs held for a full disk wait for on this ledger's filesystem
+    // and have not been promised: what a start that leaves it aside
+    // subtracts, `waiters`; nothing for one that does not.
+    fn waiting_aside(&self, waiters: bool) -> u64 {
+        if waiters {
+            self.summed(&self.counts.waiting)
+        } else {
+            0
+        }
+    }
+
+    // A job held for a full disk on this ledger's root waits for `bytes`
+    // more: a new start leaves them aside from here.
+    pub fn hold_waiting(&self, bytes: u64) {
+        if bytes > 0 {
+            self.counts.waiting[self.index].fetch_add(bytes, Ordering::AcqRel);
+        }
+    }
+
+    // A job held for a full disk here waits no more for `bytes`: let go,
+    // promised them, paused, or gone. The room rings as a promise given
+    // back does, so a start waiting is judged again.
+    pub fn end_waiting(&self, bytes: u64) {
+        if bytes > 0 {
+            saturating_take(&self.counts.waiting[self.index], bytes);
+            self.counts.releases[self.index].fetch_add(1, Ordering::AcqRel);
+            self.rang();
+        }
+    }
+
+    // What jobs held for a full disk wait for on this ledger's filesystem.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn waiting(&self) -> u64 {
+        self.summed(&self.counts.waiting)
     }
 
     // `bytes` more are promised.
@@ -1339,18 +1380,23 @@ pub struct StartPart<'a> {
     pub held: u64,
     pub promise: &'a DiskLedger,
     pub need: u64,
+    // The start leaves aside what jobs held for a full disk on that disk
+    // wait for: a new start does; a held job's own start again does not,
+    // since it is one of them.
+    pub waiters: bool,
 }
 
 // Whether `need` fits on `ledger` by a fresh, good reading of `reader`:
 // never past the disk's size above `reserve`, and now only in the room the
-// ledger leaves above `reserve` and `held`.
+// ledger leaves above `reserve` and `held`, and, with `waiters`, above what
+// jobs held for a full disk there wait for. Read under the booking lock.
 fn start_room(
     ledger: &DiskLedger,
     reader: &CapacityReader,
     reserve: u64,
     held: u64,
     need: u64,
-    fresh: bool,
+    (fresh, waiters): (bool, bool),
 ) -> StartBooking {
     if !fresh {
         return StartBooking::Unread;
@@ -1370,6 +1416,7 @@ fn start_room(
     let Some(free) = ledger.free_with(|| capacity) else {
         return StartBooking::Unread;
     };
+    let held = held.saturating_add(ledger.waiting_aside(waiters));
     let room = free.bytes.saturating_sub(reserve.saturating_add(held));
     if need > room {
         return StartBooking::Short {
@@ -1469,6 +1516,12 @@ pub struct RootState {
     // of two readings at once, and one of them may have begun before its
     // failure.
     prior: Option<(u64, u64)>,
+    // How many probes have begun to read free space: a probe is counted
+    // here once its device and volume are looked up, as it reads. The read
+    // of the reading now published, and of the one before, by this count.
+    reads_begun: u64,
+    published_read: u64,
+    prior_read: Option<u64>,
     // How many times the root was pointed at another directory.
     retargets: u64,
     // A probe of `path` finished, and why the latest failed while it fails.
@@ -1993,6 +2046,9 @@ impl HeldPath {
             shown: self.free,
             good: self.good,
             prior: self.prior,
+            reads: None,
+            read: None,
+            prior_read: None,
             moved: 0,
         }
     }
@@ -2009,6 +2065,12 @@ pub struct DiskLook {
     pub shown: Option<u64>,
     pub good: bool,
     pub(crate) prior: Option<(u64, u64)>,
+    // A root's count of the probes that had begun to read free space, and
+    // which read took the figure shown and the one before: `None` for a
+    // path, which counts no reads.
+    pub(crate) reads: Option<u64>,
+    pub(crate) read: Option<u64>,
+    pub(crate) prior_read: Option<u64>,
     // How many times the root was pointed at another directory: a job that
     // waits on a root moved since then waits on another disk.
     pub(crate) moved: u64,
@@ -2024,6 +2086,18 @@ impl DiskLook {
             self.prior
                 .filter(|(prior, _)| *prior == probe)
                 .map(|(_, figure)| figure)
+        }
+    }
+
+    // Which read took the figure the probe counted `probe` published, while
+    // it is the latest or the one before: `None` when not known.
+    pub(crate) fn read_of(&self, probe: u64) -> Option<u64> {
+        if self.probe == probe {
+            self.read
+        } else {
+            self.prior
+                .filter(|(prior, _)| *prior == probe)
+                .and(self.prior_read)
         }
     }
 }
@@ -2244,6 +2318,9 @@ impl StorageCapacity {
                         completed_probes: 0,
                         published_probe: 0,
                         prior: None,
+                        reads_begun: 0,
+                        published_read: 0,
+                        prior_read: None,
                         retargets: 0,
                         probed: false,
                         error: None,
@@ -2972,6 +3049,17 @@ impl StorageCapacity {
         slot.ledger.free_with(|| slot.capacity.read())
     }
 
+    // What `root`'s ledger takes off the figure its latest reading shows:
+    // what is promised on its filesystem and what landed since. A wait
+    // judged on the figure shown counts it to be judged as a booking is.
+    // Nothing without a reading.
+    pub fn taken_by_ledger(&self, root: StorageRoot) -> u64 {
+        self.look(root)
+            .shown
+            .zip(self.free(root))
+            .map_or(0, |(shown, free)| shown.saturating_sub(free.bytes))
+    }
+
     // The ledger every writer on `root`'s filesystem spends from.
     pub fn ledger(&self, root: StorageRoot) -> &DiskLedger {
         &self.slot(root).ledger
@@ -2989,6 +3077,7 @@ impl StorageCapacity {
             state.path = path;
             state.retargets += 1;
             state.prior = None;
+            state.prior_read = None;
             state.probed = false;
             state.error = None;
             state.device = None;
@@ -3008,6 +3097,12 @@ impl StorageCapacity {
         self.slot(root).lock().begun_probes
     }
 
+    // How many probes of `root` have begun to read free space.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reads_begun(&self, root: StorageRoot) -> u64 {
+        self.slot(root).lock().reads_begun
+    }
+
     // What `root` shows now of its probes and its free space, for a job
     // that waits on it after a write found it full.
     pub(crate) fn look(&self, root: StorageRoot) -> DiskLook {
@@ -3020,6 +3115,9 @@ impl StorageCapacity {
             shown: reading.map(|reading| reading.available_bytes),
             good: reading.is_some_and(|reading| !reading.stale),
             prior: state.prior,
+            reads: Some(state.reads_begun),
+            read: Some(state.published_read),
+            prior_read: state.prior_read,
             moved: state.retargets,
         }
     }
@@ -3263,6 +3361,13 @@ fn run_root_sampler(
         let kind = wants_kind.then(|| read_storage_kind(&path));
         let mark = slot.ledger.mark();
         let sampler = sampler.as_mut().expect("a sampler for the current path");
+        // Counted as it reads free space: room made after this count was
+        // taken may show in what it reads.
+        let read = {
+            let mut state = slot.lock();
+            state.reads_begun += 1;
+            state.reads_begun
+        };
         let capacity = sampler.refresh();
         // The paths jobs wait on off the roots' disks are read in the same
         // pass: with none listed, this is one look at a count.
@@ -3280,9 +3385,11 @@ fn run_root_sampler(
                 .read()
                 .reading()
                 .map(|reading| (state.published_probe, reading.available_bytes));
+            state.prior_read = state.prior.map(|_| state.published_read);
             slot.capacity.publish(capacity);
             slot.ledger.published(mark, capacity);
             state.published_probe = state.begun_probes;
+            state.published_read = read;
             state.probed = true;
             state.device = Some(device);
             if kind.is_some() {

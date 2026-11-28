@@ -93,7 +93,7 @@ impl std::ops::Deref for Categories {
 ///
 /// | setting                  | torrent | rule | category | global          |
 /// |--------------------------|---------|------|----------|-----------------|
-/// | seeding goals, mode, act | yes     | yes  | yes      | yes             |
+/// | seeding goals, act (3)   | yes     | yes  | yes      | yes             |
 /// | upload cap               | no (1)  | yes  | yes      | yes             |
 /// | unpack                   | yes     | yes  | yes      | yes             |
 /// | DHT, PEX, LSD            | no      | yes  | no       | the session's   |
@@ -107,6 +107,9 @@ impl std::ops::Deref for Categories {
 /// (2) Each of a rule's four transport fields over the global one, the four
 /// then locked as a global save locks them. They govern its torrents'
 /// outgoing dials; what a session listens on is the global setting's.
+///
+/// (3) Each level also holds its own goal mode, which is never inherited:
+/// see [`TorrentSettings::seeding`].
 ///
 /// A tracker rule alone names a client, an SSL identity, whether its
 /// torrents start forced, and whether the schedule may pause them; those
@@ -130,10 +133,9 @@ macro_rules! seeding_field {
     };
 }
 
-pub const RATIO_GOAL: Field<f32> = seeding_field!(ratio_goal);
+pub const RATIO_GOAL: Field<f64> = seeding_field!(ratio_goal);
 pub const SEED_TIME_GOAL: Field<u32> = seeding_field!(seed_time_goal_minutes);
 pub const INACTIVE_GOAL: Field<u32> = seeding_field!(inactive_goal_minutes);
-pub const SEEDING_MODE: Field<SeedingGoalMode> = seeding_field!(mode);
 pub const SEEDING_ACTION: Field<SeedingAction> = seeding_field!(action);
 pub const SEED_TIME_COUNTING: Field<SeedTimeCounting> = seeding_field!(seed_time_counting);
 
@@ -252,33 +254,56 @@ impl TorrentSettings {
     }
 
     /// The seeding terms `record` is held to under `rule`, each resolved
-    /// over its levels, and the level each comes from.
+    /// over its levels, and the level each comes from. A rule that sets a
+    /// goal takes only what is stricter from the levels below it
+    /// ([`Levels::goal`]), under the rule's own mode. The goal mode is
+    /// never inherited: it is the own mode of the most specific level that
+    /// sets a goal ([`SeedingPolicy::mode_in_force`]). Everything that
+    /// shows or applies a torrent's terms reads them here.
     pub fn seeding(
         &self,
         record: &TorrentRecord,
         rule: Option<&TrackerRule>,
     ) -> (Seeding, SeedingLevels) {
-        let ratio = self.of_torrent(&RATIO_GOAL, record, rule);
-        let seed_time = self.of_torrent(&SEED_TIME_GOAL, record, rule);
-        let inactive = self.of_torrent(&INACTIVE_GOAL, record, rule);
-        let mode = self.of_torrent(&SEEDING_MODE, record, rule);
         let action = self.of_torrent(&SEEDING_ACTION, record, rule);
         let counting = self.of_torrent(&SEED_TIME_COUNTING, record, rule);
         let cap = self.of_torrent(&UPLOAD_CAP, record, rule);
+        let ruled = rule.and_then(|rule| rule.seeding);
+        let (in_force, mode_level) = SeedingPolicy::mode_in_force([
+            (Level::Torrent, record.policy_override),
+            (Level::TrackerRule, ruled),
+            (
+                Level::Category,
+                self.category(record.category_id)
+                    .and_then(|category| category.seeding),
+            ),
+            (Level::Global, self.seeding),
+        ]);
+        let rule_sets_goal = ruled.is_some_and(|policy| policy.sets_a_goal());
+        let all = ruled.is_some_and(|policy| policy.own_mode() == SeedingGoalMode::All);
+        let (ratio, ratio_level) = self
+            .of_torrent(&RATIO_GOAL, record, rule)
+            .goal(rule_sets_goal, all);
+        let (seed_time, seed_time_level) = self
+            .of_torrent(&SEED_TIME_GOAL, record, rule)
+            .goal(rule_sets_goal, all);
+        let (inactive, inactive_level) = self
+            .of_torrent(&INACTIVE_GOAL, record, rule)
+            .goal(rule_sets_goal, all);
         (
             Seeding {
-                ratio_goal: ratio.resolve(),
-                seed_time_goal_minutes: seed_time.resolve(),
-                inactive_goal_minutes: inactive.resolve(),
-                mode: mode.resolve().unwrap_or_default(),
+                ratio_goal: ratio,
+                seed_time_goal_minutes: seed_time,
+                inactive_goal_minutes: inactive,
+                mode: in_force,
                 action: action.resolve().unwrap_or_default(),
                 seed_time_counting: counting.resolve().unwrap_or_default(),
             },
             SeedingLevels {
-                ratio_goal: ratio.level(),
-                seed_time_goal_minutes: seed_time.level(),
-                inactive_goal_minutes: inactive.level(),
-                mode: mode.level(),
+                ratio_goal: ratio_level,
+                seed_time_goal_minutes: seed_time_level,
+                inactive_goal_minutes: inactive_level,
+                mode: mode_level,
                 action: action.level(),
                 seed_time_counting: counting.level(),
                 upload_cap: cap.level(),
@@ -335,7 +360,8 @@ impl Default for SeedingLevels {
 /// The torrents the schedule's pause leaves seeding under one tracker rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduleSeeding {
-    pub host_pattern: String,
+    pub rule_id: u32,
+    pub name: String,
     pub torrents: u32,
 }
 
@@ -349,6 +375,9 @@ pub enum WindDown {
     /// Every torrent downloads; a torrent seeding stops; then torrents are
     /// off.
     FinishDownloads,
+    /// Every torrent seeding seeds to its own limits; a torrent still
+    /// downloading stops; then torrents are off.
+    FinishSeeding,
 }
 
 impl WindDown {
@@ -356,6 +385,7 @@ impl WindDown {
         match self {
             Self::Finish => "finish",
             Self::FinishDownloads => "finish_downloads",
+            Self::FinishSeeding => "finish_seeding",
         }
     }
 
@@ -363,6 +393,7 @@ impl WindDown {
         match value {
             "finish" => Some(Self::Finish),
             "finish_downloads" => Some(Self::FinishDownloads),
+            "finish_seeding" => Some(Self::FinishSeeding),
             _ => None,
         }
     }
@@ -401,16 +432,23 @@ impl Presence {
 }
 
 impl TorrentService {
-    /// Take the tracker rules as the database holds them now, match every
-    /// torrent's trackers against them again, and apply what that changes.
+    /// Take the tracker rules as the database holds them now, and apply
+    /// what that changes to the torrents under them. Each torrent is
+    /// matched again against its trackers, as an add matches it: a new rule
+    /// or new hosts take the torrents already here, and one whose rule was
+    /// deleted follows the rule that matches it now, or none. A torrent
+    /// whose rule now names another client goes through its session again
+    /// on the tick this wakes.
     pub async fn reload_tracker_rules(&self) -> Result<(), String> {
-        self.load_rules()?;
+        self.load_rules().await?;
         let rules = self.rules();
         {
             let mut live = self.inner.live.lock().await;
             for torrent in live.values_mut() {
                 let job_id = torrent.record.job_id;
-                torrent.rule_id = self.rule_id(torrent.trackers.iter());
+                torrent.rule_id = rules
+                    .rule_for(torrent.trackers.iter().map(|tracker| tracker.url.as_str()))
+                    .map(|rule| rule.id);
                 // An SSL torrent takes its rule's certificate as it stands:
                 // its new connections and announces present it.
                 let ssl = certificate_of(torrent.rule(&rules));
@@ -430,11 +468,21 @@ impl TorrentService {
         }
         self.apply_queue().await;
         self.publish().await;
+        // The tick follows what changed for each torrent's route and terms.
+        self.inner.settings_changed.notify_one();
         Ok(())
     }
 
-    pub fn load_rules(&self) -> Result<(), String> {
-        let rules = self.inner.db.list_tracker_rules().map_err(state_error)?;
+    /// The tracker rule of id `id`, as the service holds it in memory.
+    pub fn tracker_rule(&self, id: u32) -> Option<crate::settings::model::TrackerRule> {
+        self.rules().of(Some(id)).cloned()
+    }
+
+    pub async fn load_rules(&self) -> Result<(), String> {
+        let rules = self
+            .db(|db| db.list_tracker_rules())
+            .await
+            .map_err(state_error)?;
         *self
             .inner
             .rules
@@ -463,7 +511,8 @@ impl TorrentService {
             .iter()
             .filter_map(|rule| {
                 counts.get(&rule.id).map(|&torrents| ScheduleSeeding {
-                    host_pattern: rule.host_pattern.clone(),
+                    rule_id: rule.id,
+                    name: rule.name.clone(),
                     torrents,
                 })
             })

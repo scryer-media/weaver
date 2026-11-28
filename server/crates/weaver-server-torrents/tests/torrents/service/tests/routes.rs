@@ -170,7 +170,8 @@ async fn a_torrent_url_is_asked_for_as_the_client_its_rule_names() {
             archive_passwords: Default::default(),
             bound: None,
             id: 0,
-            host_pattern: "127.0.0.1".into(),
+            name: "127.0.0.1".into(),
+            host_patterns: vec!["127.0.0.1".into()],
             seeding: None,
             never_pause: false,
             unpack: None,
@@ -533,12 +534,15 @@ async fn url_route(category: Option<&str>, matched: bool) {
                 archive_passwords: Default::default(),
                 bound: None,
                 id: 0,
-                host_pattern: if matched {
-                    "127.0.0.1"
-                } else {
-                    "unmatched.test"
-                }
-                .into(),
+                name: "Route".into(),
+                host_patterns: vec![
+                    if matched {
+                        "127.0.0.1"
+                    } else {
+                        "unmatched.test"
+                    }
+                    .into(),
+                ],
                 seeding: None,
                 never_pause: false,
                 unpack: None,
@@ -1396,7 +1400,7 @@ async fn a_torrent_removed_while_its_new_routes_session_opens_never_joins_it() {
     let service = rig.service.clone();
     let moving = tokio::spawn(async move { service.follow_routes().await });
     asked.wait_for(|asked| *asked > before).await.unwrap();
-    rig.service.remove(job_id, true, false).await.unwrap();
+    rig.service.remove(job_id, true).await.unwrap();
     rig.routes.unanswered.send_replace(false);
     moving.await.unwrap();
 
@@ -1419,7 +1423,7 @@ async fn a_torrent_removed_before_its_new_routes_session_opens_never_joins_it() 
     let (job_id, dir) = with_every_piece(&rig).await;
 
     rig.routes.route(TorrentScope::Default, 2);
-    rig.service.remove(job_id, true, false).await.unwrap();
+    rig.service.remove(job_id, true).await.unwrap();
     rig.service.follow_routes().await;
 
     assert_eq!(files_under(&dir), Vec::<PathBuf>::new());
@@ -1675,7 +1679,7 @@ async fn a_removed_torrent_leaves_its_leg_empty_at_the_next_snapshot() {
     rig.service.tick().await;
     rig.service.restored().await;
 
-    rig.service.remove(job_id, false, false).await.unwrap();
+    rig.service.remove(job_id, false).await.unwrap();
     assert_eq!(default_torrent_leg(&proxies.network), (false, 0, 0));
     rig.service.stop().await;
     sharer.stop().await;
@@ -1716,7 +1720,8 @@ async fn a_tracker_rules_route_carries_its_torrents_ahead_of_their_categorys() {
                 archive_passwords: Default::default(),
                 bound: None,
                 id: 0,
-                host_pattern: "*.test".into(),
+                name: "*.test".into(),
+                host_patterns: vec!["*.test".into()],
                 seeding: None,
                 never_pause: false,
                 unpack: None,

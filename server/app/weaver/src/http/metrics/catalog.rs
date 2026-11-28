@@ -816,6 +816,42 @@ metric_families! {
         ["route"], "Incoming uTP connection requests dropped because too many were waiting, since the session opened.");
     TORRENT_UTP_SYN_RESETS = ("weaver_torrent_utp_syn_resets_total", Counter,
         ["route"], "Incoming uTP connection requests answered with a reset, since the session opened.");
+    TORRENT_UTP_SYNS_RECEIVED = ("weaver_torrent_utp_syns_received_total", Counter,
+        ["route"], "Incoming uTP connection requests that named no open stream, since the session opened; a repeat of one counts again.");
+    TORRENT_UTP_SYNS_REPEATED = ("weaver_torrent_utp_syns_repeated_total", Counter,
+        ["route"], "Incoming uTP connection requests dropped as a repeat of one already taken or waiting, or as clashing with a stream or connect to the same address, since the session opened.");
+    TORRENT_UTP_SYNS_QUEUED = ("weaver_torrent_utp_syns_queued_total", Counter,
+        ["route"], "Incoming uTP connection requests that had to wait because the session was not ready to take one, since the session opened.");
+    TORRENT_UTP_STREAMS_ACCEPTED = ("weaver_torrent_utp_streams_accepted_total", Counter,
+        ["route"], "Incoming uTP streams handed to the session, since the session opened. Each then shows in weaver_torrent_incoming_connections_total under how its handshake ended.");
+    TORRENT_UTP_UNMATCHED_PACKETS = ("weaver_torrent_utp_unmatched_packets_total", Counter,
+        ["route"], "uTP packets, other than connection requests and resets, that named no stream and answered no connect, since the session opened.");
+    TORRENT_UTP_UNKNOWN_STREAM_RESETS = ("weaver_torrent_utp_unknown_stream_resets_total", Counter,
+        ["route"], "Resets sent for uTP packets that named no stream, since the session opened.");
+    TORRENT_UTP_REMOTE_CLOSE_REASONS = ("weaver_torrent_utp_remote_close_reasons_total", Counter,
+        ["route", "reason"], "uTP streams the peer closed saying why, since the session opened, by the reason it gave: each stream once. The reasons are libtorrent's; its protocol errors show as protocol_error and any other value as other. A peer that closes without a reason is not counted.");
+    TORRENT_UTP_RESETS_RATE_LIMITED = ("weaver_torrent_utp_resets_rate_limited_total", Counter,
+        ["route"], "uTP resets left unsent because the reset budget was spent, since the session opened.");
+    TORRENT_UTP_INACTIVITY_TIMEOUTS = ("weaver_torrent_utp_inactivity_timeouts_total", Counter,
+        ["route"], "uTP streams ended because the remote went silent, since the session opened.");
+    TORRENT_UTP_SYNACK_RETRANSMISSIONS = ("weaver_torrent_utp_synack_retransmissions_total", Counter,
+        ["route"], "Answers to an incoming uTP connection request sent again because the remote did not go on, since the session opened. Many of these against few accepted handshakes means our answers do not reach the peers.");
+    TORRENT_UTP_SEND_ERRORS = ("weaver_torrent_utp_send_errors_total", Counter,
+        ["route"], "uTP datagram sends that failed, since the session opened.");
+    TORRENT_UTP_STREAMS_OPEN = ("weaver_torrent_utp_streams_open", Gauge,
+        ["route"], "uTP streams open now, incoming and outgoing.");
+    TORRENT_PEER_LIVE_ENDS = ("weaver_torrent_peer_live_ends_total", Counter,
+        ["route", "direction", "peer", "reason"],
+        "Connections that ended after their handshake, since the session opened, by who opened them (in: the peer), what the peer held as far as it said (seed, partial, or nothing: no piece or it never said) and why they ended. A seed session that mostly meets seeds shows here as peer=seed.");
+    TORRENT_PEER_LIVE_SECONDS = ("weaver_torrent_peer_live_seconds_total", Counter,
+        ["route", "direction", "peer"],
+        "Time the connections of weaver_torrent_peer_live_ends_total were live in all; divided by their count it gives how long such a connection lasts.");
+    TORRENT_PEER_UPLOAD_ENDS = ("weaver_torrent_peer_upload_ends_total", Counter,
+        ["route", "took", "ended_by"],
+        "Connections that ended after their handshake, since the session opened, by what the peer took from us on that connection (not_interested, interested_unserved, or the blocks sent: 1 to 2, 3 to 16, 17 to 256, more) and which side ended it: us, peer, or fault (a timeout or an error).");
+    TORRENT_PEER_UPLOAD_BUSY_SECONDS = ("weaver_torrent_peer_upload_busy_seconds_total", Counter,
+        ["route"],
+        "Time peers' send buffers held blocks of ours, from the first handed to a connection's writer to the last written, summed over connections, since the session opened. Payload bytes sent divided by this is the upload rate while there was something to send.");
     TORRENT_TRACKER_ANNOUNCES = ("weaver_torrent_session_tracker_announces_total", Counter,
         ["route", "kind", "event", "result"],
         "Announces to a tracker that ended since the session opened, by how the tracker is spoken to, the event carried and how it ended: ok, timeout, refused (the tracker's own failure), bad_reply (an answer that does not parse), skipped (no address of a family the session connects over, nothing sent) or error (anything else). An announce over both address families counts once. Every combination is emitted, so the series pre-exist at zero.");
@@ -839,6 +875,12 @@ metric_families! {
     TORRENT_INCOMING_CONNECTIONS = ("weaver_torrent_incoming_connections_total", Counter,
         ["route", "transport", "result"],
         "Connections peers opened to the session since it opened, by transport and how each ended its way in: accepted, or the reason it was turned away (session_limit, filtered, family, banned, privileged_port, tls, encryption, handshake, unknown_torrent, ourselves, not_allowed, not_live, already_connected, torrent_limit, not_wanted, error). One still in its handshake is not counted yet.");
+    TORRENT_INCOMING_ENCRYPTION_FAILURES = ("weaver_torrent_incoming_encryption_failures_total", Counter,
+        ["route", "transport", "cause"],
+        "The connections counted in weaver_torrent_incoming_connections_total as encryption, by cause: unknown_torrent (the encrypted handshake named a torrent the session does not have), closed (the peer closed before the handshake was whole), io (the socket erred), timeout, no_sync (nothing in the padding window marked where the handshake goes on), plaintext_refused (a plaintext connection where encryption is required), no_common_method, malformed (a bad key, verification constant or length) or torrent_mismatch (the BitTorrent handshake greeted another torrent than the encryption handshake named).");
+    TORRENT_INCOMING_ALREADY_CONNECTED = ("weaver_torrent_incoming_already_connected_total", Counter,
+        ["route", "transport", "held", "ports", "from"],
+        "The connections counted in weaver_torrent_incoming_connections_total as already_connected, by the connection we had with the peer (dialling: one we were still making; ours: one we made; theirs: one it made), our listen port against the peer's (ours_lower, ours_higher, equal) and whether the connection came from that peer's very address, port included (same) or another port at it (other). Where two ends connect to each other at once, libtorrent keeps the connection made by the end with the lower port; from=same is turned away whatever the ports.");
     TORRENT_UNCHOKE_SLOTS_HELD = ("weaver_torrent_session_unchoke_slots_held", Gauge,
         ["route"], "Upload slots the session's unchoked peers hold now, across every torrent.");
     TORRENT_WEB_SEED_REQUESTS = ("weaver_torrent_web_seed_requests_total", Counter,
@@ -1012,8 +1054,21 @@ metric_families! {
         "Bytes that arrived for the jobs writing to a volume and are not handed to its writer yet: being decoded.");
     VOLUME_COUNTED_BYTES = ("weaver_volume_counted_bytes", Gauge, ["volume"],
         "Bytes counted against a volume's buffer limit: articles leased to connections for the jobs writing to it and not arrived, at the size the post gives them, what arrived and is being decoded, and what waits for its writer. Never above `weaver_volume_buffer_limit_bytes`, but for one article granted alone to a volume that counted nothing.");
+    VOLUME_CARRIED_BYTES = ("weaver_volume_carried_bytes", Gauge, ["volume"],
+        "Of `weaver_volume_counted_bytes`, the bytes counted for jobs' output held in memory to be written to a volume: held bytes, which only more of that output frees. A volume whose whole count is held bytes still takes one article or one step's results at a time, so it passes its buffer limit by held bytes only.");
     VOLUME_COUNTED_PEAK_BYTES = ("weaver_volume_counted_peak_bytes", Gauge, ["volume"],
         "The most bytes `weaver_volume_counted_bytes` has been since start.");
+    // The usenet pipeline's held bytes in RAM against the hold limit, read
+    // under the holds accountant's lock at scrape time. Conditional: emitted
+    // only once the pipeline has started.
+    HOLDS_RESIDENT_BYTES = ("weaver_holds_resident_bytes", Gauge, [],
+        "Bytes of jobs' output held in RAM now, across every job. Conditional: emitted only once the pipeline has started.");
+    HOLDS_RESIDENT_LIMIT_BYTES = ("weaver_holds_resident_limit_bytes", Gauge, [],
+        "The RAM hold limit: the most bytes `weaver_holds_resident_bytes` takes before held bytes go to scratch, but for bytes no scratch file may take yet (`weaver_holds_resident_past_limit_bytes_total`). Conditional: emitted only once the pipeline has started.");
+    HOLDS_RESIDENT_PEAK_BYTES = ("weaver_holds_resident_peak_bytes", Gauge, [],
+        "The most bytes `weaver_holds_resident_bytes` has been since start. Conditional: emitted only once the pipeline has started.");
+    HOLDS_RESIDENT_PAST_LIMIT_BYTES = ("weaver_holds_resident_past_limit_bytes_total", Counter, [],
+        "Bytes kept in RAM past `weaver_holds_resident_limit_bytes` because no scratch file could take them yet. Conditional: emitted only once the pipeline has started.");
     VOLUME_BUFFER_LIMIT_BYTES = ("weaver_volume_buffer_limit_bytes", Gauge, ["volume"],
         "The most bytes a volume may count (`weaver_volume_counted_bytes`): nothing is leased or queued for it past this many. Conditional: emitted only once the volume has been given its limits.");
     VOLUME_BUFFER_SOFT_LIMIT_BYTES = ("weaver_volume_buffer_soft_limit_bytes", Gauge, ["volume"],
@@ -1026,10 +1081,10 @@ metric_families! {
         "Operations a volume's writer ran that came back with an error.");
     VOLUME_WRITER_ABANDONED_OPERATIONS = ("weaver_volume_writer_abandoned_operations_total", Counter, ["volume"],
         "Operations queued for a volume's writer and never run: their job gave its files up, or an earlier operation of the same job failed.");
-    VOLUME_LOOP_WAITS = ("weaver_volume_loop_waits_total", Counter, ["volume", "kind"],
-        "Times the pipeline loop itself stood still until a volume's writer had caught up, by what it waited for: `read` (a file's bytes after its writes), `settle` (a file's operations to return, for its length or its delivery) or `budget` (the volume's limit, while the loop produced a repair's or a replay's output). Waits of other threads, and of a shutdown, are not counted.");
-    VOLUME_LOOP_WAIT_SECONDS = ("weaver_volume_loop_wait_seconds_total", Counter, ["volume", "kind"],
-        "Time the pipeline loop itself has stood still waiting for a volume's writer, by what it waited for (see `weaver_volume_loop_waits_total`). Waits of other threads, and of a shutdown, are not counted.");
+    VOLUME_LOOP_WAITS = ("weaver_volume_loop_waits_total", Counter, ["volume", "kind", "site"],
+        "Times the pipeline loop itself stood still until a volume's writer had caught up, by what it waited for: `read` (a file's bytes after its writes), `settle` (a file's operations to return, for its length or its delivery) or `budget` (the volume's limit, while the loop produced a repair's or a replay's output); and by `site`, the caller path that made the wait (for example `leaf_write` for an arriving article, `leaf_release` for held bytes released into their leaf, `object_release` for a replay, `tail` for a repair's delivery). Waits of other threads, and of a shutdown, are not counted. Conditional: a kind and site appear once the loop has waited there.");
+    VOLUME_LOOP_WAIT_SECONDS = ("weaver_volume_loop_wait_seconds_total", Counter, ["volume", "kind", "site"],
+        "Time the pipeline loop itself has stood still waiting for a volume's writer, by what it waited for and where the wait was made from (see `weaver_volume_loop_waits_total`). Waits of other threads, and of a shutdown, are not counted. Conditional: a kind and site appear once the loop has waited there.");
     VOLUME_LOOP_READS = ("weaver_volume_loop_reads_total", Counter, ["volume"],
         "Reads the pipeline loop made itself of a file a volume's writer writes, once the file's writes before them had returned.");
     VOLUME_LOOP_READ_SECONDS = ("weaver_volume_loop_read_seconds_total", Counter, ["volume"],
@@ -1064,6 +1119,10 @@ metric_families! {
         "File handles a volume's writer dropped.");
     VOLUME_WRITER_CLOSE_SECONDS = ("weaver_volume_writer_close_seconds_total", Counter, ["volume"],
         "Time a volume's writer spent dropping file handles (see `weaver_volume_writer_closes_total`).");
+    VOLUME_WRITER_WRITE_OUTS = ("weaver_volume_writer_write_outs_total", Counter, ["volume"],
+        "Write-outs a volume's writer started on a network share (Linux only), one after every 32 MiB written to a file.");
+    VOLUME_WRITER_WRITE_OUT_SECONDS = ("weaver_volume_writer_write_out_seconds_total", Counter, ["volume"],
+        "Time a volume's writer spent in write-outs, each of which waits for the write-out the one before started (see `weaver_volume_writer_write_outs_total`).");
     VOLUME_WRITER_THREADS = ("weaver_volume_writer_threads_total", Counter, ["volume"],
         "Writer threads started for a volume, one after another: a volume's thread ends when nothing writes to it and starts again at the next write.");
     VOLUME_WRITER_WOKEN = ("weaver_volume_writer_woken_total", Counter, ["volume"],

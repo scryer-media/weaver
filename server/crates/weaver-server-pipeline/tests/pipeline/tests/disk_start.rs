@@ -269,8 +269,8 @@ async fn a_job_waits_for_the_first_reading_behind_the_start_up_gate() {
 }
 
 // 12. A queue of ten thousand rows with every slot taken: each walk visits
-// one candidate at most, as the walk before the disk rule did, asks the disk
-// nothing itself and reads nothing from the database.
+// one candidate at most, asks the disk nothing itself and reads nothing from
+// the database.
 #[tokio::test]
 async fn a_long_queue_walks_as_before_and_reads_nothing() {
     const LONG: u64 = 10_000;
@@ -592,12 +592,6 @@ async fn a_restored_slot_is_promised_on_the_complete_disk_only_what_it_has_left(
     settle(&mut pipeline).await;
     assert_eq!(started(&pipeline), [1]);
     let left = remaining(&pipeline, 1).unwrap();
-    eprintln!(
-        "DBG left {left} graph {} working {} complete {}",
-        has_graph(&pipeline, 1),
-        promised_here(&pipeline, StorageRoot::Intermediate),
-        promised_here(&pipeline, StorageRoot::Complete)
-    );
     assert!(left > 0);
     assert_eq!(promised_here(&pipeline, StorageRoot::Intermediate), left);
     assert_eq!(

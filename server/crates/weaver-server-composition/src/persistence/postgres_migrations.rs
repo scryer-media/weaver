@@ -12,7 +12,8 @@ use crate::schema_migrations::{
     MigrationMode, egress_quotas_v53, history_release_name_v87, history_retention_v89,
     history_search_key_v88, networking_bandwidth_v94, nzb_tables_v85, proxy_dns_v125,
     proxy_resolver_v64, script_concurrency_v58, script_instances_v55, server_limit_v92,
-    torrent_private_v126, tracker_hosts_v105, unwanted_extensions_v56,
+    torrent_metainfo_outputs_v140, torrent_private_v126, tracker_hosts_v105,
+    unwanted_extensions_v56,
 };
 pub(crate) use runner::max_recorded_migration_version;
 use sqlx::{AssertSqlSafe, PgPool};
@@ -107,6 +108,10 @@ async fn run_postgres_rust_hook(
         torrent_private_v126::HOOK_ID => {
             torrent_private_v126::fill_torrent_private(&mut SqlConn::Postgres(tx)).await
         }
+        torrent_metainfo_outputs_v140::HOOK_ID => {
+            torrent_metainfo_outputs_v140::move_torrent_metainfo_outputs(&mut SqlConn::Postgres(tx))
+                .await
+        }
         other => Err(StateError::Database(format!(
             "PostgreSQL migration hook '{other}' is not implemented"
         ))),
@@ -131,6 +136,7 @@ fn implemented_postgres_rust_hooks() -> &'static [&'static str] {
         tracker_hosts_v105::HOOK_ID,
         proxy_dns_v125::HOOK_ID,
         torrent_private_v126::HOOK_ID,
+        torrent_metainfo_outputs_v140::HOOK_ID,
     ]
 }
 
@@ -582,6 +588,203 @@ mod tests {
                 partial.contains("WHERE (decision = 'waiting'::text)"),
                 "{partial}"
             );
+        })
+        .await;
+    }
+
+    // 0135: signing keys are derived from the master key, so the stored
+    // signing secret goes, whether it was written plain or sealed.
+    #[tokio::test]
+    async fn postgres_0135_deletes_the_stored_signing_secret_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 134, |pool| async move {
+                for (key, value) in [
+                    ("auth.jwt_signing_secret", "enc:v1:sealed-secret"),
+                    ("auth.username", "admin"),
+                ] {
+                    sqlx::query("INSERT INTO settings (key, value) VALUES ($1, $2)")
+                        .bind(key)
+                        .bind(value)
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                }
+                sqlx::query(
+                    "INSERT INTO browser_sessions
+                        (token_hash, csrf_verifier, origin, remembered, created_at, expires_at)
+                     VALUES ('session', 'verifier', 'http://localhost', TRUE, 1, 4102444800)",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+                sqlx::query(
+                    "INSERT INTO browser_session_verifications (token_hash, verified_at)
+                     VALUES ('session', 2)",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let keys: Vec<String> =
+                sqlx::query_scalar("SELECT key FROM settings WHERE key LIKE 'auth.%' ORDER BY key")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(keys, vec!["auth.username".to_string()]);
+            // Every browser session ends, with its verification.
+            for query in [
+                "SELECT COUNT(*) FROM browser_sessions",
+                "SELECT COUNT(*) FROM browser_session_verifications",
+            ] {
+                let rows: i64 = sqlx::query_scalar(query).fetch_one(&pool).await.unwrap();
+                assert_eq!(rows, 0, "{query}");
+            }
+        })
+        .await;
+    }
+
+    // 0137: each rule's pattern becomes its one host and its name, the
+    // pattern without `*.` unless a rule holds that bare host; deleting a
+    // rule deletes its hosts, and names collide whatever their case.
+    #[tokio::test]
+    async fn postgres_0137_names_tracker_rules_and_moves_their_hosts_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 136, |pool| async move {
+                for (id, pattern) in [
+                    (1, "*.iptorrents.com"),
+                    (2, "*.example.org"),
+                    (3, "example.org"),
+                ] {
+                    sqlx::query(
+                        "INSERT INTO tracker_rules (id, host_pattern, created_at_ms, updated_at_ms)
+                         VALUES ($1, $2, 1, 1)",
+                    )
+                    .bind(id)
+                    .bind(pattern)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                }
+            })
+            .await;
+            let rows: Vec<(i64, String, String, i32)> = sqlx::query_as(
+                "SELECT r.id, r.name, h.pattern, h.position
+                   FROM tracker_rules r JOIN tracker_rule_hosts h ON h.rule_id = r.id
+                  ORDER BY r.id",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                rows,
+                vec![
+                    (
+                        1,
+                        "iptorrents.com".to_owned(),
+                        "*.iptorrents.com".to_owned(),
+                        0
+                    ),
+                    (2, "*.example.org".to_owned(), "*.example.org".to_owned(), 0),
+                    (3, "example.org".to_owned(), "example.org".to_owned(), 0),
+                ]
+            );
+            sqlx::query("DELETE FROM tracker_rules WHERE id = 1")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let hosts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracker_rule_hosts")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(hosts, 2);
+            let clash = sqlx::query(
+                "INSERT INTO tracker_rules (id, name, created_at_ms, updated_at_ms)
+                 VALUES (9, 'EXAMPLE.ORG', 1, 1)",
+            )
+            .execute(&pool)
+            .await;
+            assert!(clash.is_err());
+        })
+        .await;
+    }
+
+    // 0140: each torrent's metainfo and placed files leave its row for
+    // tables of their own, across more than one page: a metainfo is copied
+    // byte for byte and a torrent with none takes no row, each placed file
+    // keeps its index as its place, a name listed twice keeps its first, a
+    // list that does not read leaves none, and both columns are gone.
+    #[tokio::test]
+    async fn postgres_0140_moves_metainfo_and_placed_files_when_configured() {
+        let kind = |job_id: i64| job_id % 4;
+        let metainfo =
+            move |job_id: i64| (kind(job_id) != 1).then(|| vec![job_id as u8; 3 + job_id as usize]);
+        let outputs = move |job_id: i64| match kind(job_id) {
+            0 => Some(format!(r#"["{job_id}.mkv","subs/{job_id}.srt"]"#)),
+            1 => None,
+            2 => Some(r#"["a.mkv","b.srt","a.mkv","c.nfo"]"#.to_owned()),
+            _ => Some("not a list".to_owned()),
+        };
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 139, |pool| async move {
+                for job_id in 1..=150_i64 {
+                    sqlx::query(
+                        "INSERT INTO torrents
+                            (job_id, infohash_v1, name, source, added_at_ms, state,
+                             metainfo, outputs)
+                         VALUES ($1, $2, 'moved', 'metainfo', $1, 'queued', $3, $4)",
+                    )
+                    .bind(job_id)
+                    .bind(job_id.to_be_bytes().repeat(3)[..20].to_vec())
+                    .bind(metainfo(job_id))
+                    .bind(outputs(job_id))
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                }
+            })
+            .await;
+            let moved: Vec<(i64, Vec<u8>)> =
+                sqlx::query_as("SELECT job_id, metainfo FROM torrent_metainfo ORDER BY job_id")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                moved,
+                (1..=150_i64)
+                    .filter_map(|job_id| metainfo(job_id).map(|bytes| (job_id, bytes)))
+                    .collect::<Vec<_>>()
+            );
+            let placed: Vec<(i64, i64, String)> = sqlx::query_as(
+                "SELECT job_id, place, name FROM torrent_outputs ORDER BY job_id, place",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            let expected: Vec<(i64, i64, String)> = (1..=150_i64)
+                .flat_map(|job_id| match kind(job_id) {
+                    0 => vec![
+                        (job_id, 0, format!("{job_id}.mkv")),
+                        (job_id, 1, format!("subs/{job_id}.srt")),
+                    ],
+                    2 => vec![
+                        (job_id, 0, "a.mkv".to_owned()),
+                        (job_id, 1, "b.srt".to_owned()),
+                        (job_id, 3, "c.nfo".to_owned()),
+                    ],
+                    _ => Vec::new(),
+                })
+                .collect();
+            assert_eq!(placed, expected);
+            let left: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM information_schema.columns
+                  WHERE table_schema = current_schema() AND table_name = 'torrents'
+                    AND column_name IN ('metainfo', 'outputs')",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(left, 0);
         })
         .await;
     }

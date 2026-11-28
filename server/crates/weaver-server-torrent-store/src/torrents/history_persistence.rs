@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::model::HistoryEnd;
 use super::persistence::{RetiringMark, delete_torrents_tx, stored, update_column_tx};
-use super::queries::{TorrentDatabase, count};
+use super::queries::{TorrentDatabase, count, metainfo_among, outputs_among};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
-use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx, max_rows_for_engine};
 use weaver_server_history::history::persistence::{
     delete_by_job_tx, insert_job_histories_tx, unique_runs,
 };
@@ -108,8 +109,10 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
     }
 
     // Every torrent a removal left retiring, with what of its row finishing
-    // the removal takes, and the history row its job has, if any. One
-    // statement, served by the retiring index.
+    // the removal takes, and the history row its job has, if any. The rows
+    // in one statement, served by the retiring index; their metainfo and
+    // placed files by their tables' keys, a bind-sized chunk of torrents per
+    // statement.
     fn retiring_torrents(&self) -> Result<Vec<RetiringRow>, StateError> {
         #[cfg(any(test, feature = "test-support"))]
         if RETIRING_READ_FAILS.load(std::sync::atomic::Ordering::Relaxed) {
@@ -122,8 +125,8 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
         self.borrow().run_sql_blocking_read(async move {
             let rows = SqlRuntime::fetch_all(
                 datastore.read_exec(),
-                "SELECT t.job_id, t.retiring, t.name, t.infohash_v1, t.infohash_v2, t.metainfo, \
-                        t.storage_dir, t.files_dir, t.outputs, t.adopted, t.added_at_ms, \
+                "SELECT t.job_id, t.retiring, t.name, t.infohash_v1, t.infohash_v2, \
+                        t.storage_dir, t.files_dir, t.adopted, t.added_at_ms, \
                         t.completed_at_ms, h.status AS had_status, \
                         h.error_message AS had_error, h.total_bytes AS had_total, \
                         h.downloaded_bytes AS had_downloaded, h.category AS had_category, \
@@ -133,8 +136,31 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
                 &[],
             )
             .await?;
+            let ids = rows
+                .iter()
+                .map(|row| count(row, "job_id"))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut metainfo = HashMap::new();
+            let mut outputs: HashMap<JobId, Vec<String>> = HashMap::new();
+            for chunk in ids.chunks(max_rows_for_engine(datastore.engine(), 1)) {
+                let among = vec!["{}"; chunk.len()].join(", ");
+                let args: Vec<SqlArg> = chunk.iter().map(|id| SqlArg::I64(*id as i64)).collect();
+                metainfo.extend(metainfo_among(&datastore, &among, &args).await?);
+                for (job_id, name) in outputs_among(&datastore, &among, &args).await? {
+                    outputs.entry(job_id).or_default().push(name);
+                }
+            }
             rows.iter()
-                .map(|row| retiring_row(row, key.as_ref()))
+                .zip(ids)
+                .map(|(row, id)| {
+                    let job_id = JobId(id);
+                    retiring_row(
+                        row,
+                        metainfo.remove(&job_id),
+                        outputs.remove(&job_id).unwrap_or_default(),
+                        key.as_ref(),
+                    )
+                })
                 .collect()
         })
     }
@@ -259,16 +285,19 @@ pub struct RetiringRow {
     pub(crate) metainfo: Option<Vec<u8>>,
     pub(crate) storage_dir: Option<String>,
     pub(crate) files_dir: Option<String>,
-    // None when it does not read.
-    pub(crate) outputs: Option<Vec<String>>,
+    pub(crate) outputs: Vec<String>,
     pub adopted: Option<super::model::Adopted>,
     // Its history row as its torrents row gives it, kept from the one its
     // job has where there is one (a failed finish's status and why).
     pub(crate) history: JobHistoryRow,
 }
 
+// `row` with the metainfo its torrent keeps, sealed as kept, and the files
+// unpacking placed for it.
 fn retiring_row(
     row: &weaver_server_db::persistence::sql_runtime::SqlRow,
+    metainfo: Option<Vec<u8>>,
+    outputs: Vec<String>,
     key: Option<&weaver_server_db::persistence::encryption::EncryptionKey>,
 ) -> Result<RetiringRow, StateError> {
     let job_id = JobId(count(row, "job_id")?);
@@ -324,9 +353,7 @@ fn retiring_row(
         delete_files: RetiringMark::parse(&row.text("retiring")?) == Some(RetiringMark::Deleted),
         // One that does not open keeps its files, as one whose metainfo
         // does not read.
-        metainfo: row
-            .opt_bytes("metainfo")?
-            .and_then(|stored| match super::sealed::open_metainfo(key, stored) {
+        metainfo: metainfo.and_then(|stored| match super::sealed::open_metainfo(key, stored) {
                 Ok(metainfo) => Some(metainfo),
                 Err(error) => {
                     tracing::warn!(job_id = job_id.0, error = %error, "a removed torrent's metainfo does not decrypt; its files stay");
@@ -335,10 +362,7 @@ fn retiring_row(
             }),
         storage_dir,
         files_dir: row.opt_text("files_dir")?,
-        outputs: match row.opt_text("outputs")? {
-            Some(text) => serde_json::from_str(&text).ok(),
-            None => Some(Vec::new()),
-        },
+        outputs,
         // Never written: what was there before is not known, and the
         // start's delete takes none of the torrent's files.
         adopted: match row.opt_text("adopted")? {

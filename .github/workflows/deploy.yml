@@ -143,6 +143,9 @@ jobs:
       - name: Lint
         working-directory: apps/weaver-web
         run: npm run lint
+      - name: Format check
+        working-directory: apps/weaver-web
+        run: npm run format:check
       - name: Build web app
         working-directory: apps/weaver-web
         run: npm run build
@@ -215,7 +218,7 @@ jobs:
     name: rust-clippy
     if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     needs: [changes, verify-release-tag, web-build]
     env:
       RUSTC_WRAPPER: sccache
@@ -266,14 +269,14 @@ jobs:
           path: |
             ~/.cargo/bin/cargo-dylint
             ~/.cargo/bin/dylint-link
-          key: dylint-tools-v1-6.3.2-${{ runner.os }}
+          key: dylint-tools-v1-6.4.0-${{ runner.os }}
       - name: Install the host name lookup lint's nightly
-        run: rustup toolchain install nightly-2026-08-20 --profile minimal --component llvm-tools-preview,rustc-dev
+        run: rustup toolchain install nightly-2026-11-23 --profile minimal --component llvm-tools-preview,rustc-dev
       - name: Install the dylint tools
         if: ${{ steps.dylint-tools.outputs.cache-hit != 'true' }}
         run: |
-          cargo install --locked cargo-dylint --version 6.3.2
-          cargo install --locked dylint-link --version 6.3.2
+          cargo +nightly-2026-11-23 install --locked cargo-dylint --version 6.4.0
+          cargo +nightly-2026-11-23 install --locked dylint-link --version 6.4.0
       - name: Run the host name lookup lint
         env:
           RUSTC_WRAPPER: ""
@@ -558,7 +561,8 @@ jobs:
       # Windows builds use the rustls/aws-lc TLS backend; s2n-tls is a
       # cfg(not(windows)) dependency and is never compiled here.
       CC_x86_64_pc_windows_msvc: clang-cl
-      CXX_x86_64_pc_windows_msvc: clang-cl
+      # C++ builds with MSVC's cl.exe, cc's default: the hosted VS2026 STL
+      # headers refuse the runner's clang-cl, which is older than they need.
     steps:
       - name: Keep checked-out line endings as committed
         shell: bash
@@ -639,7 +643,8 @@ jobs:
       # Windows builds use the rustls/aws-lc TLS backend; s2n-tls is a
       # cfg(not(windows)) dependency and is never compiled here.
       CC_x86_64_pc_windows_msvc: clang-cl
-      CXX_x86_64_pc_windows_msvc: clang-cl
+      # C++ builds with MSVC's cl.exe, cc's default: the hosted VS2026 STL
+      # headers refuse the runner's clang-cl, which is older than they need.
     steps:
       - name: Keep checked-out line endings as committed
         shell: bash
@@ -996,7 +1001,7 @@ jobs:
   rust-package-linux-x86_64-portable:
     name: rust-package-linux-x86_64-portable
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     needs: [changes, verify-release-tag, web-build]
     if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     env:
@@ -1090,8 +1095,10 @@ jobs:
 
   rust-package-linux-arm64-portable:
     name: rust-package-linux-arm64-portable
+    # The standard hosted arm64 runner, for pull requests (the lighter rc
+    # profile) and for releases.
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 120
     needs: [changes, verify-release-tag, web-build]
     if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     env:
@@ -1099,6 +1106,7 @@ jobs:
       AWS_LC_SYS_STATIC: "1"
       AWS_LC_SYS_SMALL: "0"
       AWS_LC_SYS_CMAKE_BUILDER: "0"
+      WEAVER_CARGO_PROFILE: ${{ github.event_name == 'pull_request' && 'rc' || 'release' }}
       # Ubuntu's aarch64 gcc defaults to -moutline-atomics, which drags
       # libgcc's lse-init.o into every link that touches an atomic. That object
       # calls __getauxval, which glibc has and musl does not, so the link fails
@@ -1160,10 +1168,15 @@ jobs:
           export JEMALLOC_SYS_WITH_LG_PAGE=16
           entropy_headers="$(bash .github/scripts/prepare-musl-entropy.sh "$RUNNER_TEMP")"
           export AWS_LC_SYS_CFLAGS="${CFLAGS_aarch64_unknown_linux_musl} -idirafter ${entropy_headers}"
-          mold -run cargo build -p weaver --release --locked --target aarch64-unknown-linux-musl
+          # LLVM schedules its machine outliner on every AArch64 build. It only
+          # outlines minsize functions, which these profiles never make, but it
+          # keeps every compiled function in memory until the end of the module,
+          # which roughly doubles the peak of a fat-LTO final compile.
+          export RUSTFLAGS="${RUSTFLAGS} -C llvm-args=-enable-machine-outliner=never"
+          mold -run cargo build -p weaver --profile "${WEAVER_CARGO_PROFILE}" --locked --target aarch64-unknown-linux-musl
       - name: Verify native libraries are statically bundled
         run: |
-          BINARY="target/aarch64-unknown-linux-musl/release/weaver"
+          BINARY="target/aarch64-unknown-linux-musl/${WEAVER_CARGO_PROFILE}/weaver"
           readelf -d "$BINARY" | tee weaver-linux-arm64-portable-native-linkage.txt
           if grep -q '(NEEDED)' weaver-linux-arm64-portable-native-linkage.txt; then
             echo "release binary has dynamic native dependencies" >&2
@@ -1172,7 +1185,7 @@ jobs:
       - name: Package tarball
         run: |
           mkdir -p dist/package
-          cp target/aarch64-unknown-linux-musl/release/weaver dist/package/weaver
+          cp "target/aarch64-unknown-linux-musl/${WEAVER_CARGO_PROFILE}/weaver" dist/package/weaver
           # Name the binary rather than packing `.`: installed builds refuse the
           # `./` root entry that `.` adds, and the upgrade manifest step fails on it.
           tar -czf weaver-linux-arm64-portable.tar.gz -C dist/package weaver
@@ -1192,7 +1205,7 @@ jobs:
     name: rust-package-darwin-x86_64-portable
     # Intel image: this artifact is built natively, never cross-arch.
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    timeout-minutes: 120
     needs: [changes, verify-release-tag, web-build]
     if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     env:
@@ -1466,7 +1479,7 @@ jobs:
   rust-package-darwin-arm64-portable:
     name: rust-package-darwin-arm64-portable
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 240
     needs: [changes, verify-release-tag, web-build]
     if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     env:
@@ -1476,6 +1489,8 @@ jobs:
       AWS_LC_SYS_CMAKE_BUILDER: "0"
       CFLAGS_aarch64_apple_darwin: "-DNDEBUG -ffunction-sections -fdata-sections -fvisibility=hidden"
       CXXFLAGS_aarch64_apple_darwin: "-DNDEBUG -ffunction-sections -fdata-sections -fvisibility=hidden"
+      # Thin LTO, as on the Intel package.
+      CARGO_PROFILE_RELEASE_LTO: thin
       # Pull requests only prove the tree compiles and links, so they build
       # the fast ci-throwaway profile, as Scryer does. Tags build release.
       WEAVER_CARGO_PROFILE: ${{ github.event_name == 'pull_request' && 'ci-throwaway' || 'release' }}
@@ -1738,7 +1753,7 @@ jobs:
   rust-package-windows-x86_64:
     name: rust-package-windows-x86_64
     runs-on: windows-2025-vs2026
-    timeout-minutes: 90
+    timeout-minutes: 120
     needs: [changes, verify-release-tag, web-build]
     if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     env:
@@ -1753,7 +1768,8 @@ jobs:
       # Windows builds use the rustls/aws-lc TLS backend; s2n-tls is a
       # cfg(not(windows)) dependency and is never compiled here.
       CC_x86_64_pc_windows_msvc: clang-cl
-      CXX_x86_64_pc_windows_msvc: clang-cl
+      # C++ builds with MSVC's cl.exe, cc's default: the hosted VS2026 STL
+      # headers refuse the runner's clang-cl, which is older than they need.
       # Pull requests only prove the tree compiles and links, so they build
       # the fast ci-throwaway profile, as Scryer does. Tags build release.
       WEAVER_CARGO_PROFILE: ${{ github.event_name == 'pull_request' && 'ci-throwaway' || 'release' }}
@@ -1844,7 +1860,6 @@ jobs:
           $ErrorActionPreference = "Stop"
           if ($env:WEAVER_SCCACHE_ENABLED -eq "true") {
             $env:CC_x86_64_pc_windows_msvc = "sccache clang-cl"
-            $env:CXX_x86_64_pc_windows_msvc = "sccache clang-cl"
           }
           cargo build -p weaver --bins --profile ${{ env.WEAVER_CARGO_PROFILE }} --locked --target x86_64-pc-windows-msvc 2>&1 | Tee-Object -FilePath weaver-windows-x86_64-build.log
           if ($LASTEXITCODE -ne 0) {
@@ -2143,7 +2158,7 @@ jobs:
   rust-package-windows-arm64:
     name: rust-package-windows-arm64
     runs-on: windows-11-arm
-    timeout-minutes: 90
+    timeout-minutes: 120
     needs: [changes, verify-release-tag, web-build]
     if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     env:

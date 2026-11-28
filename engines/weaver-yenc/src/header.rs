@@ -284,13 +284,11 @@ fn control_keyword_at(input: &[u8], at: usize, dot_unstuffing: bool) -> Option<u
 //
 // The kernel reaches its line-start state only through a literal `\r\n` (a
 // bare `\n` leaves it mid-line) and then stops at *any* `=y`, not specifically
-// at `=yend`. Scanning for `=yend` lines instead — which is what this used to
-// do — made the whole-buffer path disagree with the streaming and fused paths
-// on three reachable inputs: a `\r\n=y…` line that is not `=yend` (the kernel
-// stops and the article fails; the line scan decoded it as body data), a bare
-// `\n=yend ` (the line scan accepted a trailer the kernel never stops at), and
-// a dot-stuffed `\r\n.=yend ` (the kernel strips the dot, the line scan did
-// not).
+// at `=yend`. Scanning for `=yend` lines instead would make the whole-buffer
+// path disagree with the streaming and fused paths on three reachable inputs:
+// a `\r\n=y…` line that is not `=yend` (the kernel stops and the article
+// fails), a bare `\n=yend ` (a trailer the kernel never stops at), and a
+// dot-stuffed `\r\n.=yend ` (the kernel strips the dot).
 fn find_body_control_line(
     input: &[u8],
     from: usize,

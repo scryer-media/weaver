@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::observability::{spawn_blocking_with, state_error};
+
 use async_graphql::{ComplexObject, Enum, InputObject, SimpleObject};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -14,13 +16,10 @@ use weaver_server_core::{
     split_history_metadata,
 };
 
-use crate::jobs::release_display::{
-    ReleaseDisplayCache, ReleaseDisplayInput, release_display_info,
-};
+use crate::jobs::release_display::release_display_info;
 use crate::jobs::types::{
-    Attribute, DuplicateSummaryInfo, JobOutcome, JobStatusGql, ParsedRelease, PreparedQueueFilter,
-    ProtocolGql, QueueAttention, QueueFilterInput, QueueItemState,
-    matches_attribute_filter_prepared,
+    Attribute, DuplicateSummaryInfo, JobOutcome, JobStatusGql, PreparedQueueFilter, ProtocolGql,
+    QueueAttention, QueueFilterInput, QueueItemState, matches_attribute_filter_prepared,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, SimpleObject)]
@@ -33,7 +32,6 @@ pub struct HistoryItem {
     pub name: String,
     pub display_title: String,
     pub original_title: String,
-    pub parsed_release: ParsedRelease,
     pub state: QueueItemState,
     /// How the job ended, a partial delivery as its own value.
     #[serde(default)]
@@ -347,6 +345,8 @@ pub struct HistoryPageInput {
     /// Keep only rows whose job carries this tag; the empty string keeps rows
     /// whose job carries none.
     pub tag: Option<String>,
+    /// Keep only rows of jobs of this class; absent keeps both.
+    pub protocol: Option<crate::jobs::types::ProtocolGql>,
     pub sort_field: Option<HistorySortField>,
     pub sort_direction: Option<HistorySortDirection>,
     /// Keep only rows that finished at or after this epoch second.
@@ -369,6 +369,13 @@ pub struct HistoryCategoryCount {
     pub count: u32,
 }
 
+/// How many history rows one class of job holds.
+#[derive(Debug, Clone, PartialEq, Eq, SimpleObject)]
+pub struct HistoryProtocolCount {
+    pub protocol: crate::jobs::types::ProtocolGql,
+    pub count: u32,
+}
+
 #[derive(Debug, Clone, SimpleObject)]
 pub struct HistoryPage {
     pub items: Vec<HistoryItem>,
@@ -382,6 +389,10 @@ pub struct HistoryPage {
     /// caller that built its facet list out of `items` instead would watch the
     /// other categories vanish the moment one was picked.
     pub category_counts: Vec<HistoryCategoryCount>,
+    /// Every class of job present in history, with its row count: counted
+    /// under the search and the category filter, before the class and status
+    /// filters, as the categories are counted under the class.
+    pub protocol_counts: Vec<HistoryProtocolCount>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SimpleObject)]
@@ -432,10 +443,7 @@ impl JobDetailSnapshot {
     ) -> async_graphql::Result<u64> {
         let db = ctx.data::<weaver_server_core::Database>()?.clone();
         let job_id = self.job_id;
-        tokio::task::spawn_blocking(move || db.count_job_events(job_id))
-            .await
-            .map_err(|e| async_graphql::Error::new(e.to_string()))?
-            .map_err(|e| async_graphql::Error::new(e.to_string()))
+        spawn_blocking_with(move || db.count_job_events(job_id), state_error).await
     }
 
     /// How the download went: its archive tree, recovery and post. Null
@@ -450,10 +458,8 @@ impl JobDetailSnapshot {
         }
         let db = ctx.data::<weaver_server_core::Database>()?.clone();
         let job_id = weaver_server_core::JobId(self.job_id);
-        let summary = tokio::task::spawn_blocking(move || db.history_download_summary(job_id))
-            .await
-            .map_err(|e| async_graphql::Error::new(e.to_string()))?
-            .map_err(|e| async_graphql::Error::new(e.to_string()))?;
+        let summary =
+            spawn_blocking_with(move || db.history_download_summary(job_id), state_error).await?;
         Ok(summary.map(Into::into))
     }
 }
@@ -529,6 +535,8 @@ pub enum EventKind {
     ArchiveDemoted,
     // A recovery set the job ended with that bound no file.
     RecoverySetUnused,
+    // A file whose CRC32 disagrees with a checksum listing's.
+    SfvMismatch,
     MoveToCompleteStarted,
     MoveToCompleteFinished,
     SegmentRetryScheduled,
@@ -587,6 +595,7 @@ impl std::str::FromStr for EventKind {
             "ExtractionFailed" => Ok(Self::ExtractionFailed),
             "ArchiveDemoted" => Ok(Self::ArchiveDemoted),
             "RecoverySetUnused" => Ok(Self::RecoverySetUnused),
+            "SfvMismatch" => Ok(Self::SfvMismatch),
             "MoveToCompleteStarted" => Ok(Self::MoveToCompleteStarted),
             "MoveToCompleteFinished" => Ok(Self::MoveToCompleteFinished),
             "SegmentRetryScheduled" => Ok(Self::SegmentRetryScheduled),
@@ -725,12 +734,7 @@ pub fn history_item_from_row(
     let metadata_pairs = parse_history_metadata(row.metadata.as_deref());
     let (client_request_id, attributes) = split_attributes(&metadata_pairs);
     let state = history_state_from_row(row);
-    let display = release_display_info(ReleaseDisplayInput {
-        job_name: &row.name,
-        metadata: &metadata_pairs,
-        category: row.category.as_deref(),
-        cache: ReleaseDisplayCache::History(row.job_id),
-    });
+    let display = release_display_info(&row.name, &metadata_pairs);
     history_item_from_display(
         row,
         &metadata_pairs,
@@ -740,38 +744,7 @@ pub fn history_item_from_row(
         state,
         display.original_title,
         display.display_title,
-        display.parsed_release,
     )
-}
-
-// Projects only the fields rendered by the paginated History table. Full
-// release parsing remains available to detail and compatibility facades.
-pub(crate) fn history_table_item_from_row(
-    row: &JobHistoryRow,
-    delete_operation: Option<HistoryDeleteRowState>,
-) -> HistoryItem {
-    let metadata_pairs = parse_history_metadata(row.metadata.as_deref());
-    let (client_request_id, attributes) = split_attributes(&metadata_pairs);
-    let state = history_state_from_row(row);
-    let (original_title, display_title) = history_display_titles(row, &metadata_pairs);
-    history_item_from_display(
-        row,
-        &metadata_pairs,
-        delete_operation,
-        client_request_id,
-        attributes,
-        state,
-        original_title,
-        display_title,
-        ParsedRelease::default(),
-    )
-}
-
-fn history_display_titles(row: &JobHistoryRow, metadata: &[(String, String)]) -> (String, String) {
-    let original_title = weaver_server_core::ingest::original_release_title(&row.name, metadata);
-    let display_title =
-        weaver_server_core::ingest::derive_release_name(Some(&original_title), Some(&row.name));
-    (original_title, display_title)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -784,7 +757,6 @@ fn history_item_from_display(
     state: QueueItemState,
     original_title: String,
     display_title: String,
-    parsed_release: ParsedRelease,
 ) -> HistoryItem {
     let progress_percent = if row.total_bytes == 0 {
         0.0
@@ -798,7 +770,6 @@ fn history_item_from_display(
         name: row.name.clone(),
         display_title,
         original_title,
-        parsed_release,
         state,
         outcome: JobOutcome::of_history(&row.status),
         error: row.error_message.clone(),

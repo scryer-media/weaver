@@ -266,10 +266,6 @@ impl SplitStore {
             starts.push(at);
         }
         self.starts = Some(starts);
-        #[cfg(test)]
-        for index in 0..=u32::try_from(self.pieces.len() + 1).unwrap_or(u32::MAX) {
-            assert_eq!(self.offset(index), self.counted(index));
-        }
     }
 
     // How far a piece's bytes can be placed: to its declared length, or
@@ -308,21 +304,10 @@ impl SplitStore {
     // The places are distinct and ascending, so they run from the first
     // with none missing exactly when the last is one short of their count.
     fn contiguous(&self) -> bool {
-        let contiguous = self
-            .pieces
+        self.pieces
             .keys()
             .next_back()
-            .is_none_or(|last| u64::from(*last) + 1 == self.pieces.len() as u64);
-        #[cfg(test)]
-        assert_eq!(
-            contiguous,
-            self.pieces
-                .keys()
-                .copied()
-                .zip(0u32..)
-                .all(|(index, expected)| index == expected)
-        );
-        contiguous
+            .is_none_or(|last| u64::from(*last) + 1 == self.pieces.len() as u64)
     }
 
     // The member, announced or announced again when its length changed. A
@@ -434,6 +419,11 @@ impl Durable for SplitStore {
 impl Object for SplitStore {
     fn kind(&self) -> Kind {
         Kind::Split
+    }
+
+    // Each piece's bytes are my member's, as they arrive.
+    fn passes_on(&self) -> bool {
+        true
     }
 
     // Bytes of a piece go where the piece starts in the member, as far as

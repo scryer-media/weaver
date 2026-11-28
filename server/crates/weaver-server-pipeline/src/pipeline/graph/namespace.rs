@@ -23,8 +23,10 @@
 // disk. It takes a node everywhere and never assumes the root.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use weaver_server_disk::operations::disk::volume::LoopSite;
 
 use bytes::Bytes;
 use weaver_graph::Posted;
@@ -32,9 +34,11 @@ use weaver_graph::holds::{
     Budget, HoldLedger, HoldsAccountant, HoldsNamespace, Location, Placed, Spans,
 };
 use weaver_graph::member::FIRST_BYTES;
+use weaver_graph::tree::{Prunable, PruneCursor};
 use weaver_graph::{
-    Algorithm, Builder, ByteRange, Coverage, Effect, Emit, Evidenced, Kind, Marked, MemberId,
-    NodeId, Object, ObjectId, Placement, Provenance, Segment, Tree, VolumeIndex, Why,
+    Algorithm, Builder, ByteRange, Coverage, Digest, Effect, Emit, Evidenced, Kind, Marked,
+    MemberId, NodeId, Object, ObjectId, Placement, PlacementMoves, Provenance, Segment, Took, Tree,
+    VolumeIndex, Why,
 };
 
 use super::checkpoint::why_name;
@@ -81,19 +85,33 @@ impl Arrival {
 // sets over every member that takes them, at any depth, once; bytes placed
 // again from where they went reach none twice.
 #[derive(Clone, Copy, Debug)]
+// Each carries the place it was made from (`LoopSite`), which every wait of
+// the loop its writes make counts under.
 pub enum Write {
     // Bytes new to the job, posted as `posting` of the namespace at
     // `entered`: the source's checksums of them are the posting's.
-    New { entered: NodeId, posting: MemberId },
-    Again,
+    New {
+        entered: NodeId,
+        posting: MemberId,
+        site: LoopSite,
+    },
+    Again(LoopSite),
 }
 
 impl Write {
-    // Bytes new to the job, entering where `arrival` puts them.
-    fn new(arrival: &Arrival) -> Self {
+    // Bytes new to the job, entering where `arrival` puts them, from `site`.
+    fn new(arrival: &Arrival, site: LoopSite) -> Self {
         Self::New {
             entered: arrival.node,
             posting: arrival.member,
+            site,
+        }
+    }
+
+    // Where the write was made from.
+    pub(crate) fn site(self) -> LoopSite {
+        match self {
+            Self::New { site, .. } | Self::Again(site) => site,
         }
     }
 }
@@ -123,6 +141,22 @@ pub enum WriteError {
     // queued. It fails nothing: the job goes on from its last checkpoint.
     #[error("the stop ended with a volume still holding the job's writes")]
     LeftAtStop,
+}
+
+// The answers kept of one object: its placement number as a pass last read
+// it, and the held volumes, as (namespace, held volume), whose answers stand
+// under it, by the object's volume each was asked of.
+type Under = (u64, BTreeMap<VolumeIndex, BTreeSet<(NodeId, VolumeIndex)>>);
+
+// What a prune forgets, in the order it forgets it: the namespaces charged
+// that the tree retired or dropped, the shelves of the nodes buried, and by
+// namespace either every file of one gone (`None`) or the members' files
+// whose members went or were buried.
+#[derive(Debug)]
+struct Pruning {
+    accounts: Vec<NodeId>,
+    shelves: Vec<NodeId>,
+    files: Vec<(NodeId, Option<Vec<MemberId>>)>,
 }
 
 // What one namespace has on disk and in hand.
@@ -158,6 +192,14 @@ pub struct Files {
     // member. Those bytes were on scratch or in a spill file, never in the
     // member's own file, whether or not the hold was taken back.
     recorded: BTreeMap<MemberId, Spans>,
+    // The held volumes a pass over the holds asks: each gained its first
+    // hold, or a hold with no answer kept for it, lost the answer kept, had
+    // its member marked, or its object's placement number moved, since a
+    // pass last settled it. Derived: kept nowhere, and a restore starts it
+    // again from every hold it adopts.
+    unsettled: BTreeSet<VolumeIndex>,
+    // The generation of the namespace's marks the passes have read to.
+    marks_read: u64,
     // Which namespace's files these are, distinct from every other made in
     // the process: what was read of `leaves` by their marks is of these
     // files alone, not of another the node had before.
@@ -176,6 +218,8 @@ impl Files {
             spills_empty: BTreeSet::new(),
             refused: BTreeMap::new(),
             recorded: BTreeMap::new(),
+            unsettled: BTreeSet::new(),
+            marks_read: 0,
         }
     }
 
@@ -201,6 +245,139 @@ pub struct Acknowledging {
     // set's verdict: read back, they are the bytes every set over them
     // ruled on, so they take no ruling back.
     pub rereading: bool,
+    // The return's own bytes are being placed: a slice, or its tail. They
+    // are the set's ruling, so they take none back. Bytes that arrive
+    // between two slices of a return applied a slice at a time are fed as
+    // any others are.
+    pub placing: bool,
+}
+
+// What a repair's return being applied has come to so far, slice by slice,
+// until its tail rules on it (`NamespaceWriter::applied`).
+struct Apply {
+    set: NodeId,
+    node: NodeId,
+    found: Vec<(MemberId, ByteRange)>,
+    outcome: Option<weaver_graph::recovery::RepairOutcome>,
+    rejected: Vec<(NodeId, Vec<(weaver_graph::VolumeIndex, ByteRange)>)>,
+    // The members a slice landed in.
+    rewritten: BTreeSet<MemberId>,
+    // Whether a slice was read back, and whether one landed: a return none
+    // of whose slices landed rewrote nothing.
+    offered: bool,
+    landed: bool,
+    // Whether a slice lands only where no repair wrote before it.
+    contested: bool,
+}
+
+// A repair's return applied a slice at a time, as its reader reads the
+// staged output back off the loop and counts each slice on the job's
+// volumes (`RepairSlice`). Between two slices the loop goes on with the
+// job's other mail under the open batch (`acknowledging`): a member that
+// mail closes is judged with the batch at the tail, and a member it refuses
+// is placed again there, as within an apply in one step. Only the return's
+// own bytes are placed under the set's ruling (`Acknowledging::placing`).
+struct Applying {
+    apply: Apply,
+    // The first failure placing a slice: nothing lands after it, and the
+    // reader is told to read no more.
+    error: Option<WriteError>,
+    // The staged output, until the job hands it to its reader.
+    output: Option<loan::Repaired>,
+    // What the slices said, heard once the whole return is down, as an
+    // apply in one step hears it.
+    said: Vec<Effect>,
+    // The slices placed so far.
+    slices: u64,
+}
+
+// The tail of a repair's return (`NamespaceWriter::applied`) while it
+// delivers again what its set ruled on, a read-back piece at a time. Each
+// piece is counted on the job's volumes before it goes: by the loop when
+// they have room now, or else by a thread standing for it while the loop
+// goes on with the job's other mail under the open batch, as between two
+// slices (`Loans::pay`, `Heard::TailPaid`). The loop never stands still for
+// a volume here.
+struct ReturnTail {
+    set: NodeId,
+    node: NodeId,
+    outcome: Option<weaver_graph::recovery::RepairOutcome>,
+    rejected: Vec<(NodeId, Vec<(weaver_graph::VolumeIndex, ByteRange)>)>,
+    rewritten: BTreeSet<MemberId>,
+    // A return none of whose slices landed rewrote nothing.
+    turned_away: bool,
+    // The step the tail is at.
+    step: TailStep,
+    // The namespace the piece it stands for is credited in, once counted.
+    into: NodeId,
+    // The ranges left to deliver again, the next first.
+    ranges: std::collections::VecDeque<(MemberId, ByteRange, Provenance)>,
+    // The range being delivered again: its member, what it is delivered
+    // as, and the parts of it left, each with whether it arrived.
+    member: MemberId,
+    provenance: Provenance,
+    parts: std::collections::VecDeque<(ByteRange, bool)>,
+    // The next piece is paid by what the step that goes on with the tail
+    // was prepaid with: the bytes that covers, zero when nothing was.
+    paid: u64,
+    // The bytes of the piece the tail stands for, which its credit covers.
+    stood: u64,
+    // What the tail said before it stood, heard once it is done.
+    said: Vec<Effect>,
+    // The ranges taken up to deliver again so far, and their bytes: said
+    // once in the log when the tail has delivered them all.
+    redelivered: (u64, u64),
+}
+
+// Where a return's tail is: the ranges its set found delivered again, what
+// was held behind them released, the ranges the set vouches for delivered
+// again, the members it rewrote reopened and shut, and what that left held
+// released. A tail that stood goes on at the same step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TailStep {
+    Found,
+    Held,
+    Proved,
+    Close,
+    Last,
+}
+
+// What one pass over the holds did (`NamespaceWriter::release_placed`).
+#[derive(Debug, PartialEq, Eq)]
+enum Released {
+    Nothing,
+    Some,
+    // A paid pass stands for room for a span of `u64` bytes, credited in
+    // the namespace given when it is counted.
+    Standing(u64, NodeId),
+}
+
+// Where a return's tail stands.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Tailed {
+    // Done, with the slices the repair rebuilt when it rebuilt any.
+    Done(Option<u64>),
+    // Standing for room for its next piece of `bytes` (`Loans::pay`).
+    Standing(u64),
+}
+
+// One slice of a repair's staged output, read back off the loop, with what
+// its reader counted for it on the job's volumes.
+#[derive(Debug)]
+pub struct RepairSlice {
+    pub member: MemberId,
+    pub offset: u64,
+    pub bytes: Result<bytes::Bytes, LeafError>,
+    pub credit: weaver_server_disk::operations::disk::writer::Credit,
+}
+
+// The reader of a repair's staged output is done: every slice it read was
+// said before. `whole` is false when it read no further than a slice it
+// could not count before the end of a stop, or when it was told to stop.
+#[derive(Debug)]
+pub struct RepairRead {
+    pub output: loan::Repaired,
+    pub whole: bool,
 }
 
 // An archive given up on as an archive: its members are delivered or
@@ -246,7 +423,7 @@ pub struct NamespaceWriter {
     // off the loop, before coverage or inverse mappings can be changed.
     rechecks: BTreeMap<NodeId, Vec<(VolumeIndex, ByteRange)>>,
     // Sparse durable obligations, retained until a current verification answers.
-    verifications: BTreeSet<(NodeId, MemberId)>,
+    verifications: verification::Obligations,
     // Whether the job's holds have been paged out for a stop. Only then do
     // the holds on scratch go in the checkpoint. Once rows are written, the
     // bytes they name are kept until a later checkpoint commits, as
@@ -297,12 +474,51 @@ pub struct NamespaceWriter {
     // The set whose repair is being acknowledged: only its certified writes
     // retain its settled ruling.
     pub acknowledging: Option<Acknowledging>,
+    // A repair's return being applied a slice at a time, until its reader
+    // is done.
+    applying: Option<Applying>,
+    // A return's tail standing for room for its next piece.
+    tail: Option<ReturnTail>,
+    // What a release of held bytes outside a tail stands for: the bytes of
+    // the piece a volume had no room for, and the namespace it is credited
+    // in (`release_held`). The job pays it off the loop (`release_paid`).
+    release_owed: Option<(u64, NodeId)>,
+    // Members whose close came while a release was owed, oldest first: a
+    // close says nothing more will arrive, and bytes still held for the
+    // member may yet, so it waits until no release stands
+    // (`close_owed_members`). Each is owed once.
+    closes_owed: std::collections::VecDeque<(NodeId, MemberId)>,
+    closes_owed_set: BTreeSet<(NodeId, MemberId)>,
+    // Owed closes are being made (`close_owed_members`).
+    closing_owed: bool,
+    // Reads `Effect::ReadOn` asked whose bytes have writes still out, oldest
+    // first: the loop does not wait for them. Each keeps what it waits for,
+    // which the job waits for aside (`read_wait`), and is read once that
+    // returned (`reads_waited`). The tree asks one read at a time of a
+    // member, so a member has one here at most.
+    reads_owed: Vec<ReadOwed>,
+    // The credit the loop carries for a run's output it holds (`carried`).
+    carried: carried::Carried,
+    // For each namespace below the root, the root member's child it lies
+    // under, learnt as objects are bound (`note_subtree`); and what each
+    // such child's namespaces hold, carried or not, as their ledgers keep
+    // it (`HoldLedger::tally_into`): what a step that passes bytes down to
+    // that child may release to members' files.
+    subtree_of: BTreeMap<NodeId, NodeId>,
+    held_by_subtree: BTreeMap<NodeId, Arc<std::sync::atomic::AtomicU64>>,
     // Members refused while a repair's return was applied, each read as the
     // first piece of a file once the whole return is down: a later slice of
     // the same return may still rewrite the front of a piece beside it.
     refused_in_batch: BTreeSet<(NodeId, MemberId)>,
     // Archives given up on since the job last asked, for its events.
     given_back: Vec<GivenBack>,
+    // The node whose run's own word, or whose run's retraction, is being
+    // applied: what it retracts is the run's, not its object's.
+    run_speaking: Option<NodeId>,
+    // Members an object retracted of its own accord since the job last
+    // asked, each with whether the tree's record made it the run's as it
+    // went: one its run makes invalidates that run (`GraphJob::step_runs`).
+    retracted: Vec<(NodeId, MemberId, bool)>,
     // Ranges of root members given back that came and are no longer in
     // hand, since the job last asked: the job fetches them again.
     unkept: Vec<(MemberId, ByteRange)>,
@@ -310,6 +526,12 @@ pub struct NamespaceWriter {
     // back (true), or the namespace whose members nothing held (false). One
     // archive is one event however many volumes it had.
     given_up: BTreeSet<(NodeId, bool)>,
+    // Why the run of each object that places members itself last refused
+    // to make the members it makes, until a run of it starts again: what
+    // its container is withheld for (`run_refused`), and how many members
+    // it left unmade. One reason per such object of the job, kept as long
+    // as the job.
+    run_refusals: BTreeMap<NodeId, (Why, usize)>,
     // What a repair or a staging that failed gave back to the disk as it
     // failed, until the job asks: the room it needs to run again.
     gave_back: Option<u64>,
@@ -339,6 +561,24 @@ pub struct NamespaceWriter {
     // last asked where its holds go: while the object says the same number,
     // it places them as it did then, and nothing of them goes down.
     asked: BTreeMap<(NodeId, VolumeIndex), (NodeId, VolumeIndex, u64)>,
+    // The same answers by object: its placement number as the last pass
+    // read it, and the held volumes whose answers stand under it that still
+    // hold bytes, by the object's volume they were asked of. A pass reads
+    // the number of each object the tree marked since the last one; one
+    // that moved unsettles those of the volumes it says moved since, every
+    // one when it cannot say.
+    asked_under: BTreeMap<NodeId, Under>,
+    // The namespaces that hold bytes, which a pass goes over: filed where a
+    // hold comes, is restored, or its namespace's last one goes.
+    holding: BTreeSet<NodeId>,
+    // Where the last prune read the tree up to, and the namespaces' files
+    // and members' files made since: what a prune asks again is what the
+    // tree changed since and what was made since, and nothing else.
+    pruned: PruneCursor,
+    made_files: BTreeSet<NodeId>,
+    made_leaves: BTreeSet<(NodeId, MemberId)>,
+    // The tree's generation the last pass read its node marks at.
+    tree_read: u64,
     // Where the time a member write takes on disk is published, when the
     // job runs in a pipeline.
     metrics: Option<Arc<weaver_server_base::operations::metrics::PipelineMetrics>>,
@@ -362,6 +602,14 @@ pub struct NamespaceWriter {
     // reads none of it from the member's file. Each names the object and
     // the volume of it the bytes went to.
     reached_now: Vec<(NodeId, MemberId, (NodeId, VolumeIndex), ByteRange)>,
+    // A repair's read may still be checked (`moved_since`): set as a repair
+    // is lent, cleared once its return is taken back or given up and no
+    // other is out or kept (`end_repair_reads`). Only then do members'
+    // leaves keep what their writes changed.
+    repair_reads: bool,
+    // The members whose leaves kept a change while a repair's read could be
+    // checked, each once: what `end_repair_reads` empties.
+    changes_kept: BTreeSet<(NodeId, MemberId)>,
     // How many requests are being answered at once, and the most there
     // ever were.
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
@@ -436,7 +684,7 @@ impl NamespaceWriter {
             files: Marked::default(),
             read_backs: 0,
             rechecks: BTreeMap::new(),
-            verifications: BTreeSet::new(),
+            verifications: verification::Obligations::default(),
             stopped: false,
             renamed: Vec::new(),
             moves: moves::Moves::default(),
@@ -450,10 +698,23 @@ impl NamespaceWriter {
             segments: Vec::new(),
             effects: Vec::new(),
             acknowledging: None,
+            applying: None,
+            tail: None,
+            release_owed: None,
+            closes_owed: std::collections::VecDeque::new(),
+            reads_owed: Vec::new(),
+            closes_owed_set: BTreeSet::new(),
+            closing_owed: false,
+            carried: carried::Carried::default(),
+            subtree_of: BTreeMap::new(),
+            held_by_subtree: BTreeMap::new(),
             refused_in_batch: BTreeSet::new(),
             given_back: Vec::new(),
+            run_speaking: None,
+            retracted: Vec::new(),
             unkept: Vec::new(),
             given_up: BTreeSet::new(),
+            run_refusals: BTreeMap::new(),
             gave_back: None,
             left_to_write: None,
             spills_said: BTreeSet::new(),
@@ -467,6 +728,12 @@ impl NamespaceWriter {
             placements: Vec::new(),
             from_file: None,
             asked: BTreeMap::new(),
+            asked_under: BTreeMap::new(),
+            holding: BTreeSet::new(),
+            pruned: PruneCursor::default(),
+            made_files: BTreeSet::new(),
+            made_leaves: BTreeSet::new(),
+            tree_read: 0,
             metrics: None,
             disk: None,
             replaying: BTreeSet::new(),
@@ -474,8 +741,39 @@ impl NamespaceWriter {
             held_want: None,
             withheld_said: BTreeMap::new(),
             reached_now: Vec::new(),
+            repair_reads: false,
+            changes_kept: BTreeSet::new(),
             #[cfg(any(test, feature = "pipeline-test-fixtures"))]
             answering: (0, 0),
+        }
+    }
+
+    // Whether the member's leaf, about to be written, keeps what the write
+    // changes: while a repair's read may be checked it does, and it is
+    // emptied with the rest when none is left (`end_repair_reads`). Noted
+    // before the write, so a write that fails part way is noted too.
+    fn keeps_changes(&mut self, node: NodeId, member: MemberId) -> bool {
+        if self.repair_reads {
+            self.changes_kept.insert((node, member));
+        }
+        self.repair_reads
+    }
+
+    // No repair's read is left to check: the leaves that kept a change for
+    // one forget it, and nothing more is kept until the next is lent. A
+    // leaf gone since is passed over.
+    pub(crate) fn end_repair_reads(&mut self) {
+        self.repair_reads = false;
+        // What a leaf kept for a check is neither recorded nor part of its
+        // file's state: forgetting it marks nothing for a checkpoint.
+        for (node, member) in std::mem::take(&mut self.changes_kept) {
+            if let Some(leaf) = self
+                .files
+                .get_mut_unmarked(&node)
+                .and_then(|files| files.leaves.get_mut_unmarked(&member))
+            {
+                leaf.forget_changes();
+            }
         }
     }
 
@@ -505,16 +803,62 @@ impl NamespaceWriter {
         self.disk = Some(disk);
     }
 
-    // Before the next slice of a repair's or a replay's output is said
-    // again: the loop stands still while a volume the job writes to holds
+    // Before the next piece an object asked for is said again, or the next
+    // slice of a replay's output: the loop stands still while a volume the job writes to holds
     // its budget of bytes (`JobDisk::loop_wait_below`). An error once the
     // end of a stop passed with the budget still held: no further slice is
     // queued.
-    pub(super) fn below_budget(&self) -> Result<(), WriteError> {
+    pub(super) fn below_budget(&self, site: LoopSite) -> Result<(), WriteError> {
         match &self.disk {
-            Some(disk) if !disk.loop_wait_below() => Err(WriteError::LeftAtStop),
+            Some(disk) if !disk.loop_wait_below(site) => Err(WriteError::LeftAtStop),
             _ => Ok(()),
         }
+    }
+
+    // The namespace the slices of the return being applied land in.
+    pub(crate) fn applying_into(&self) -> Option<NodeId> {
+        self.applying.as_ref().map(|applying| applying.apply.node)
+    }
+
+    // The namespace the piece a standing tail waits for is credited in.
+    pub(crate) fn tail_into(&self) -> Option<NodeId> {
+        self.tail.as_ref().map(|tail| tail.into)
+    }
+
+    // The bytes a release of held bytes stands for, and the namespace they
+    // are credited in (`release_held`).
+    pub fn release_owed(&self) -> Option<(u64, NodeId)> {
+        self.release_owed
+    }
+
+    // Whether a member's close waits for a release that stands, or for a
+    // read owed of it (`close`).
+    pub fn closes_owed(&self) -> bool {
+        !self.closes_owed.is_empty()
+    }
+
+    // Whether a read `Effect::ReadOn` asked waits for writes still out.
+    pub fn reads_owed(&self) -> bool {
+        !self.reads_owed.is_empty()
+    }
+
+    // What the oldest read owed waits for, for the job to wait for aside.
+    pub(crate) fn read_wait(
+        &self,
+    ) -> Option<weaver_server_disk::operations::disk::writer::Barrier> {
+        self.reads_owed.first().map(|read| read.waits.clone())
+    }
+
+    // Whether the close of `member`, in any namespace, is owed.
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    pub fn close_owed_of(&self, member: MemberId) -> bool {
+        self.closes_owed_set.iter().any(|(_, owed)| *owed == member)
+    }
+
+    fn read_owed_of(&self, node: NodeId, member: MemberId) -> bool {
+        self.reads_owed
+            .iter()
+            .any(|read| (read.node, read.member) == (node, member))
     }
 
     // The writer of the volume a file under `root` lies on, when the job
@@ -576,6 +920,57 @@ impl NamespaceWriter {
         } else {
             &self.working_dir
         }
+    }
+
+    // The volume the bytes of the posted file `member` land on as the loop
+    // hands them on, and the other volume the same step may write them to:
+    // while its first bytes have not decided its owner, where the article
+    // that decides it may land, and for an object's volume, where that
+    // object's members lie when it passes bytes on to them in the step
+    // (`Object::passes_on`). Bytes an object holds lie under the working
+    // directory, and so do those of a member not yet decided: its owner keeps
+    // them in memory, in
+    // scratch or in spill (`Tree::is_undecided`). A member with a file of its
+    // own lands where that file lies, and any other where its file opens
+    // (`Self::root_for`). A job whose directories lie on one volume lands
+    // everything there. `None` for a job that writes through no writer. A
+    // few lookups by key; nothing is walked.
+    pub(crate) fn landing(
+        &self,
+        tree: &Tree,
+        member: MemberId,
+    ) -> Option<(&Arc<LandingVolume>, Option<OrLanding<'_>>)> {
+        let disk = self.disk.as_ref()?;
+        let working = disk.working().volume();
+        let output = disk.under(&self.output_dir).volume();
+        if Arc::ptr_eq(working, output) {
+            return Some((working, None));
+        }
+        // An archive's volume is the object's: an object that passes its
+        // bytes on to its members in the same step writes them there, to
+        // the delivered files on output, and with them what those members,
+        // and members below them, hold and release once decided.
+        if let Some((child, _)) = tree.child_of(NodeId::ROOT, member) {
+            let below = self
+                .held_by_subtree
+                .get(&child)
+                .map_or(0, |held| held.load(std::sync::atomic::Ordering::Relaxed));
+            let held = self.held_uncarried(NodeId::ROOT, member) + below;
+            return Some((working, tree.passes_on(child).then_some((output, held))));
+        }
+        if tree.is_undecided(NodeId::ROOT, member) {
+            let held = self.held_uncarried(NodeId::ROOT, member);
+            return Some((working, Some((output, held))));
+        }
+        let member = tree
+            .namespace(NodeId::ROOT)
+            .map_or(member, |namespace| namespace.resolve(member));
+        let leaf = self
+            .files
+            .get(&NodeId::ROOT)
+            .and_then(|files| files.leaves.get(&member))
+            .and_then(Leaf::volume);
+        Some((leaf.unwrap_or(output), None))
     }
 
     // The job's extraction budget, which every write, announcement, name
@@ -787,6 +1182,24 @@ impl NamespaceWriter {
         self.caps.rewriting(rewriting);
     }
 
+    // The run at `node` speaks, or is retracted, until `None`: what is
+    // retracted at `node` meanwhile is the run's (`take_retracted`).
+    pub(crate) fn run_speaks(&mut self, node: Option<NodeId>) {
+        self.run_speaking = node;
+    }
+
+    // Members objects retracted of their own accord since the job last
+    // asked, in the order they went, each with whether it was the run's.
+    pub(crate) fn take_retracted(&mut self) -> Vec<(NodeId, MemberId, bool)> {
+        std::mem::take(&mut self.retracted)
+    }
+
+    // The node's run starts over, as behind a repair: the shelf moves on a
+    // generation, and the node is marked so the next step brings it up.
+    pub fn restart_shelf(&mut self, node: NodeId) {
+        self.envelopes.restart(node);
+    }
+
     // What the job waits for on its repairs' behalf, on both disks.
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     pub fn wanted(&self) -> u64 {
@@ -880,10 +1293,55 @@ impl NamespaceWriter {
             .map(|kept| kept.path().to_path_buf())
     }
 
+    // The bytes every object keeps in its envelopes, over every volume.
+    #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
+    pub(crate) fn kept_bytes(&self) -> u64 {
+        self.kept_by_node().map(|(_, kept, _)| kept).sum()
+    }
+
+    // The bytes each object keeps in its envelopes, over every volume, and
+    // the files they lie in, by node.
+    #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
+    pub(crate) fn kept_by_node(&self) -> impl Iterator<Item = (NodeId, u64, Vec<PathBuf>)> + '_ {
+        self.envelopes.nodes().filter_map(|node| {
+            let shelf = self.envelopes.shelf_of(node)?;
+            let state = shelf.lock();
+            let kept = state
+                .kept
+                .values()
+                .map(|kept| kept.coverage.bytes_covered())
+                .sum::<u64>();
+            let files = state
+                .kept
+                .values()
+                .map(|kept| kept.path().to_path_buf())
+                .collect();
+            Some((node, kept, files))
+        })
+    }
+
     // Why the member is a leaf, when an object or the holds budgets refused
     // to own it.
     pub fn refused(&self, node: NodeId, member: MemberId) -> Option<Why> {
         self.files.get(&node)?.refused.get(&member).copied()
+    }
+
+    // Why the run of the object at `node`, which places members itself,
+    // refused to make the members it makes, while no run of it started
+    // since.
+    pub fn run_refused(&self, node: NodeId) -> Option<Why> {
+        self.run_refusals.get(&node).map(|(why, _)| *why)
+    }
+
+    // Each object whose run refused to make members it makes, while no run
+    // of it started since: its archive's name, how many members it left
+    // unmade, and why. One row per such object of the job.
+    pub fn unmade(&self, tree: &Tree) -> Vec<(String, usize, Why)> {
+        self.run_refusals
+            .iter()
+            .filter(|(_, (_, unmade))| *unmade > 0)
+            .map(|(node, (why, unmade))| (archive_name(tree, *node), *unmade, *why))
+            .collect()
     }
 
     // Whether the file system refused the member's name, so no file of it
@@ -914,9 +1372,23 @@ impl NamespaceWriter {
             #[cfg(any(test, feature = "pipeline-test-fixtures"))]
             tree.bound_kinds_recounted().unwrap();
             self.prune(tree)?;
-            self.apply_each(tree, builder, segments, effects, Write::Again, out)?;
+            self.apply_each(
+                tree,
+                builder,
+                segments,
+                effects,
+                Write::Again(LoopSite::Refused),
+                out,
+            )?;
         }
         Ok(())
+    }
+
+    // Whether a pass over the holds counts the member's holds in `node` as
+    // asked of their object's map as it stands.
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    pub fn holds_asked(&self, node: NodeId, member: MemberId) -> bool {
+        self.asked.contains_key(&(node, held_volume(member)))
     }
 
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
@@ -937,7 +1409,7 @@ impl NamespaceWriter {
         arrival: Arrival,
         out: &mut Vec<Effect>,
     ) -> Result<(), WriteError> {
-        let write = Write::new(&arrival);
+        let write = Write::new(&arrival, LoopSite::LeafWrite);
         self.arrive(tree, builder, segments, write, arrival, out)?;
         self.release_held(tree, builder, segments, out)
     }
@@ -1001,7 +1473,11 @@ impl NamespaceWriter {
     }
 
     // Nothing more will arrive for the member. The tree closes it and says
-    // so, and the owning object hears it as a closed volume.
+    // so, and the owning object hears it as a closed volume. While a release
+    // of held bytes stands (`release_owed`), bytes held for the member may
+    // still go down: the close is owed, and is made once no release stands
+    // (`close_owed_members`). Whether the close was made now; false when it
+    // is owed.
     pub fn close(
         &mut self,
         tree: &mut Tree,
@@ -1010,9 +1486,21 @@ impl NamespaceWriter {
         node: NodeId,
         member: MemberId,
         out: &mut Vec<Effect>,
-    ) -> Result<(), WriteError> {
+    ) -> Result<bool, WriteError> {
+        // Behind closes already owed, it is owed too, so they are made in
+        // the order they came.
+        if self.release_owed.is_some()
+            || self.read_owed_of(node, member)
+            || !self.closes_owed.is_empty()
+        {
+            if self.closes_owed_set.insert((node, member)) {
+                self.closes_owed.push_back((node, member));
+            }
+            return Ok(false);
+        }
         self.shut(tree, builder, segments, node, member, out)?;
-        self.release_held(tree, builder, segments, out)
+        self.release_held(tree, builder, segments, out)?;
+        Ok(true)
     }
 
     fn shut(
@@ -1026,7 +1514,14 @@ impl NamespaceWriter {
     ) -> Result<(), WriteError> {
         let mut effects = Vec::new();
         tree.close(node, member, &mut self.placing(builder), &mut effects);
-        self.apply_each(tree, builder, segments, effects, Write::Again, out)
+        self.apply_each(
+            tree,
+            builder,
+            segments,
+            effects,
+            Write::Again(LoopSite::Shut),
+            out,
+        )
     }
 
     // The member's length became known. Recovery objects match by length,
@@ -1060,7 +1555,14 @@ impl NamespaceWriter {
         effects: Vec<Effect>,
         out: &mut Vec<Effect>,
     ) -> Result<(), WriteError> {
-        self.apply_each(tree, builder, segments, effects, Write::Again, out)?;
+        self.apply_each(
+            tree,
+            builder,
+            segments,
+            effects,
+            Write::Again(LoopSite::ApplyAll),
+            out,
+        )?;
         self.release_held(tree, builder, segments, out)
     }
 
@@ -1226,7 +1728,17 @@ impl NamespaceWriter {
         held: &Coverage,
         out: &mut Vec<Effect>,
     ) -> Result<(), WriteError> {
-        self.replay(tree, builder, segments, node, copy, ALL, Some(held), out)?;
+        self.replay(
+            tree,
+            builder,
+            segments,
+            node,
+            copy,
+            ALL,
+            Some(held),
+            None,
+            out,
+        )?;
         self.replay_file(tree, builder, segments, node, copy, Some(held), out)?;
         let files = self.files_mut(node);
         files.unrefuse(copy);
@@ -1255,41 +1767,21 @@ impl NamespaceWriter {
         // lands in it too.
         self.share_file(tree, node, member, None);
         if tree.child_of(node, member).map(|(bound, _)| bound) == Some(child) {
-            self.replay(tree, builder, segments, node, member, ALL, None, out)?;
+            self.replay(tree, builder, segments, node, member, ALL, None, None, out)?;
         }
         self.replay_file(tree, builder, segments, node, member, None, out)?;
         let mut effects = Vec::new();
-        // A recovery volume hears a loss when it is marked, and one marked
-        // before the member was bound reached no object: it hears those
-        // now, with the bytes, before the close, or its walk would wait on
-        // bytes that never come.
-        if tree.recovers(child)
-            && let Some((_, volume)) = tree.child_of(node, member)
-        {
-            let lost: Vec<ByteRange> = tree
-                .namespace(node)
-                .and_then(|namespace| namespace.get(member))
-                .map(|record| {
-                    record
-                        .coverage
-                        .runs()
-                        .filter(|run| run.provenance == Provenance::Lost)
-                        .map(|run| run.range)
-                        .collect()
-                })
-                .unwrap_or_default();
-            for range in lost {
-                tree.volume_lost(
-                    child,
-                    volume,
-                    range,
-                    &mut self.placing(builder),
-                    &mut effects,
-                );
-            }
-        }
+        // A loss marked on the member before the bind comes down from the
+        // tree now, to a data or a recovery volume alike.
         tree.handed_over(node, member, &mut self.placing(builder), &mut effects);
-        self.apply_each(tree, builder, segments, effects, Write::Again, out)?;
+        self.apply_each(
+            tree,
+            builder,
+            segments,
+            effects,
+            Write::Again(LoopSite::HandOver),
+            out,
+        )?;
         if tree.recovers(child) {
             self.bind_recoveries(tree, builder, segments, node, out)?;
         }
@@ -1319,7 +1811,10 @@ impl NamespaceWriter {
         else {
             let mut effects = Vec::new();
             tree.emitted(node, vec![emit], &mut self.placing(builder), &mut effects);
-            return self.apply_all(tree, builder, segments, effects, out);
+            let speaking = self.run_speaking.replace(node);
+            let applied = self.apply_all(tree, builder, segments, effects, out);
+            self.run_speaking = speaking;
+            return applied;
         };
         let arrival = Arrival {
             node,
@@ -1432,11 +1927,13 @@ impl NamespaceWriter {
 
     // The namespace's face toward its members, which reads them wherever
     // their bytes are.
-    pub fn access<'a>(&'a self, tree: &'a Tree) -> Access<'a> {
+    // `site` is where its reads are made from: what their waits count under.
+    pub fn access<'a>(&'a self, tree: &'a Tree, site: LoopSite) -> Access<'a> {
         Access {
             writer: self,
             tree,
             held: true,
+            site,
         }
     }
 
@@ -1449,7 +1946,14 @@ impl NamespaceWriter {
         arrival: Arrival,
         out: &mut Vec<Effect>,
     ) -> Result<(), WriteError> {
-        self.place(tree, builder, segments, arrival, Write::Again, out)
+        self.place(
+            tree,
+            builder,
+            segments,
+            arrival,
+            Write::Again(LoopSite::ObjectRelease),
+            out,
+        )
     }
 
     fn place(
@@ -1507,21 +2011,37 @@ impl NamespaceWriter {
             );
             arrival.range().len()
         };
-        let recovery_volume = tree
+        // A recovery volume's object took the bytes in `deliver` above.
+        let volume_of = tree
             .child_of(node, member)
-            .is_some_and(|(child, _)| tree.recovers(child));
+            .map(|(child, _)| child)
+            .filter(|child| tree.recovers(*child));
         let applied = self.apply_drain(tree, builder, segments, &mut effects, write, out);
         self.effects = effects;
         applied?;
         // The front decides content matches, a finished member has the
-        // length matches need, and a recovery volume's bytes may describe
-        // more of the members.
+        // length matches need, and a recovery volume's bytes bind only when
+        // what its object took, here or as the effects were applied, left a
+        // bind something to do: a set it filed or whose index changed, or a
+        // member a set came to describe. An object on loan for a repair is
+        // not due: a bind cannot reach it, its deliveries are queued and
+        // heard at take-back, and what they leave is then seen by the
+        // return path's bind or by the next arrival's `bind_due`.
         let front = arrival.offset < FIRST_BYTES as u64;
         let complete = tree
             .namespace(node)
             .and_then(|namespace| namespace.get(member))
             .is_some_and(|record| record.is_complete());
-        if recovery_volume || front || complete {
+        let due = volume_of.is_some_and(|child| tree.bind_due(child));
+        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+        if volume_of.is_some() && !front && !complete {
+            use recovery::{VOLUME_ARTICLES, VOLUME_BINDS_DUE};
+            VOLUME_ARTICLES.with(|count| count.set(count.get() + 1));
+            if due {
+                VOLUME_BINDS_DUE.with(|count| count.set(count.get() + 1));
+            }
+        }
+        if due || front || complete {
             self.bind_recoveries(tree, builder, segments, node, out)?;
         }
         Ok(took)
@@ -1529,22 +2049,31 @@ impl NamespaceWriter {
 
     // The bytes a bound member's object kept for no member of its own: its
     // envelopes, and what it could not place yet, which the namespace holds
-    // for the member as it holds any bytes whose place is not known.
+    // for the member as it holds any bytes whose place is not known. Both
+    // are as the object placed the bytes when it took them (`took`): a
+    // later delivery of the same step may have given it its map since, and
+    // bytes it took while it had none are still to be handed to it.
     fn capture(
         &mut self,
         tree: &Tree,
         (child, volume): (NodeId, VolumeIndex),
         arrival: &Arrival,
+        took: &Took,
     ) -> Result<(), WriteError> {
         let mut placements = std::mem::take(&mut self.placements);
         placements.clear();
+        let mut placed = 0;
+        let mut moved = false;
         if tree.child_of(arrival.node, arrival.member) == Some((child, volume)) {
-            tree.locate(child, volume, arrival.range(), &mut placements);
+            // Pieces all into members come as their length alone; only
+            // pieces that are not walk the bytes below.
+            placements.extend_from_slice(&took.pieces);
+            placed = took.covered;
+            moved = tree.placement(child) != took.number;
         }
         // An object that gave the volume back in this delivery places none
         // of it. What no piece covers is held for the member, as any bytes
         // whose place is not known, and goes to its own file with the rest.
-        let placed: u64 = placements.iter().map(Placement::len).sum();
         if placed < arrival.range().len() {
             placements.push(Placement::Held {
                 range: ByteRange::new(arrival.offset + placed, arrival.range().end),
@@ -1577,6 +2106,8 @@ impl NamespaceWriter {
             files
                 .holds
                 .take(held_volume(arrival.member), arrival.range());
+            // What was carried for the bytes taken goes with them.
+            self.uncredit_past_resident(arrival.node, arrival.member);
         }
         let held: Vec<(u64, Evidenced)> = placements
             .iter()
@@ -1593,6 +2124,12 @@ impl NamespaceWriter {
             .collect();
         self.placements = placements;
         kept?;
+        // Held under a map the object has moved on from since: no pass has
+        // asked the new map where these go.
+        if moved && !held.is_empty() {
+            self.forget_asked(arrival.node, held_volume(arrival.member));
+        }
+        self.held_gone(arrival.node, held_volume(arrival.member));
         self.hold_for((arrival.node, arrival.member), held)
     }
 
@@ -1617,10 +2154,13 @@ impl NamespaceWriter {
         while done < range.len() {
             let take = (range.len() - done).min(READ_BACK);
             let mut bytes = Vec::new();
-            if !self
-                .envelopes
-                .read(child, envelope, ByteRange::at(at + done, take), &mut bytes)
-            {
+            if !self.envelopes.read(
+                LoopSite::Unkept,
+                child,
+                envelope,
+                ByteRange::at(at + done, take),
+                &mut bytes,
+            ) {
                 return Ok(());
             }
             let held = vec![(range.start + done, Bytes::from(bytes).into())];
@@ -1649,7 +2189,7 @@ impl NamespaceWriter {
         self.envelopes.shelf(node)
     }
 
-    pub(crate) fn shelf_of(&self, node: NodeId) -> Option<Arc<Shelf>> {
+    pub fn shelf_of(&self, node: NodeId) -> Option<Arc<Shelf>> {
         self.envelopes.shelf_of(node)
     }
 
@@ -1732,19 +2272,30 @@ impl NamespaceWriter {
         // Every effect before it is applied, so the bytes the objects are
         // owed are where the member's records say; read back a piece at a
         // time, as `Effect::Again` is.
+        // A read whose bytes have writes still out is owed instead: the
+        // loop does not wait for the writer, the job waits aside and the
+        // read is made once they returned (`reads_waited`).
         if let Effect::ReadOn {
             node,
             member,
             range,
         } = effect
         {
-            let mut bytes = Vec::new();
-            if !self.access(tree).read_at(node, member, range, &mut bytes) {
-                bytes.clear();
-            }
-            let mut effects = Vec::new();
-            tree.read_on(node, member, range.start, &bytes, &mut effects);
-            return self.apply_each(tree, builder, segments, effects, write, out);
+            let read = ReadOwed {
+                node,
+                member,
+                range,
+                write,
+                waits: match self.read_out(tree, node, member, range) {
+                    Some(waits) => waits,
+                    None => {
+                        return self
+                            .read_on_now(tree, builder, segments, node, member, range, write, out);
+                    }
+                },
+            };
+            self.reads_owed.push(read);
+            return Ok(());
         }
         match &effect {
             Effect::WriteLeaf {
@@ -1771,7 +2322,7 @@ impl NamespaceWriter {
                 // is the set's proof, as on any member.
                 let unproven = *provenance == Provenance::Repaired
                     && self.closed_unproven(tree, *node, *member);
-                self.write_leaf(tree, arrival)?;
+                self.write_leaf(tree, arrival, write.site())?;
                 if unproven {
                     self.judge_closed(tree, builder, segments, (*node, *member), out)?;
                 }
@@ -1785,6 +2336,7 @@ impl NamespaceWriter {
                 offset,
                 bytes,
                 provenance,
+                took,
             } => {
                 let arrival = Arrival {
                     node: *node,
@@ -1798,9 +2350,15 @@ impl NamespaceWriter {
                 // file, where a repair reads its blocks back; any other
                 // object's keeps are captured for it.
                 if tree.recovers(*child) {
-                    return self.write_file(tree, *node, *member, *offset, bytes);
+                    return self.write_file(
+                        tree,
+                        (*node, *member),
+                        *offset,
+                        bytes,
+                        LoopSite::RecoveryVolume,
+                    );
                 }
-                return self.capture(tree, (*child, *volume), &arrival);
+                return self.capture(tree, (*child, *volume), &arrival, took);
             }
             Effect::Announced { node, member } => {
                 self.announce(tree, builder, segments, *node, *member, out)?;
@@ -1815,7 +2373,7 @@ impl NamespaceWriter {
                 // A leaf and a recovery volume live in their own files; a
                 // member another object owns has no file to close.
                 if in_own_file(tree, *node, *member) {
-                    self.close_leaf(tree, *node, *member)?;
+                    self.close_leaf(tree, *node, *member, write.site())?;
                     self.judge_closed(tree, builder, segments, (*node, *member), out)?;
                 }
                 self.bind_recoveries(tree, builder, segments, *node, out)?;
@@ -1828,6 +2386,7 @@ impl NamespaceWriter {
             } => {
                 // Handed what it received before, by `apply_each`.
                 self.bound(tree, *node, *member, *kind, *child);
+                self.note_bound(tree, *node, *child);
             }
             // Handed over as the member's, by `apply_each`.
             Effect::Folded { .. } => {}
@@ -1866,7 +2425,14 @@ impl NamespaceWriter {
                     }
                 }
                 self.prune(tree)?;
-                self.apply_each(tree, builder, segments, effects, Write::Again, out)?;
+                self.apply_each(
+                    tree,
+                    builder,
+                    segments,
+                    effects,
+                    Write::Again(write.site()),
+                    out,
+                )?;
             }
             // Read back into its own file as a refused member is, nothing
             // refused, and then claimed again for the reason its object's
@@ -1882,7 +2448,14 @@ impl NamespaceWriter {
                     &mut effects,
                 );
                 self.prune(tree)?;
-                self.apply_each(tree, builder, segments, effects, Write::Again, out)?;
+                self.apply_each(
+                    tree,
+                    builder,
+                    segments,
+                    effects,
+                    Write::Again(write.site()),
+                    out,
+                )?;
             }
             Effect::GivenBack {
                 node,
@@ -1901,7 +2474,10 @@ impl NamespaceWriter {
             } => {
                 self.unkept((*node, *member, *child), (*range, *envelope, *at))?;
             }
-            Effect::Retracted { node, member } => {
+            Effect::Retracted { node, member, made } => {
+                if self.run_speaking != Some(*node) {
+                    self.retracted.push((*node, *member, *made));
+                }
                 self.retract(tree, *node, *member)?;
                 self.prune(tree)?;
             }
@@ -1940,7 +2516,14 @@ impl NamespaceWriter {
                     &mut self.placing(builder),
                     &mut effects,
                 );
-                self.apply_each(tree, builder, segments, effects, Write::Again, out)?;
+                self.apply_each(
+                    tree,
+                    builder,
+                    segments,
+                    effects,
+                    Write::Again(write.site()),
+                    out,
+                )?;
             }
             // Its `Effect::Damaged` is applied on its own.
             Effect::Lost {
@@ -2031,7 +2614,14 @@ impl NamespaceWriter {
             };
             let mut effects = Vec::new();
             tree.again_closed(node, ranges, &mut self.placing(builder), &mut effects);
-            let closed = self.apply_each(tree, builder, segments, effects, Write::Again, out);
+            let closed = self.apply_each(
+                tree,
+                builder,
+                segments,
+                effects,
+                Write::Again(LoopSite::AnswerAgain),
+                out,
+            );
             tree.again_done();
             if let Err(error) = closed {
                 break Err(error);
@@ -2079,6 +2669,7 @@ impl NamespaceWriter {
             },
         );
         self.gave_back(&staged);
+        self.staged_said(tree, node, ranges, &staged, false);
         let replayed = match staged.failed() {
             Some(error) => Err(WriteError::from(error)),
             None => self.again_staged(
@@ -2093,6 +2684,29 @@ impl NamespaceWriter {
         };
         let removed = staged.discard().map_err(WriteError::from);
         replayed.and(removed).inspect_err(|_| tree.again_done())
+    }
+
+    // What a replay read back and staged, said once per request in the log:
+    // the object, how much it asked for again, and how much the staging
+    // holds. `tail` for a cipher's tail (`read_tail`).
+    fn staged_said(
+        &self,
+        tree: &Tree,
+        node: NodeId,
+        ranges: &[(VolumeIndex, ByteRange)],
+        staged: &loan::Repaired,
+        tail: bool,
+    ) {
+        tracing::info!(
+            job_id = self.scope,
+            node = node.0,
+            kind = %tree.kind(node).map(|kind| kind.to_string()).unwrap_or_default(),
+            ranges = ranges.len(),
+            asked_bytes = ranges.iter().map(|(_, range)| range.len()).sum::<u64>(),
+            staged_bytes = staged.sizes().map(|(_, bytes)| bytes).sum::<u64>(),
+            tail,
+            "replay staged"
+        );
     }
 
     // Each staged piece of an `Effect::Again`, said again in the order it
@@ -2111,7 +2725,7 @@ impl NamespaceWriter {
         // One slice per staged piece: no piece is longer than a slice.
         const _: () = assert!(weaver_graph::AGAIN_PIECE <= READ_BACK);
         for ((volume, offset, bytes), provenance) in staged.slices().zip(sources) {
-            self.below_budget()?;
+            self.below_budget(LoopSite::AgainStaged)?;
             let posted = Posted {
                 offset,
                 bytes: bytes?.into(),
@@ -2126,7 +2740,14 @@ impl NamespaceWriter {
                 &mut self.placing(builder),
                 &mut effects,
             );
-            self.apply_each(tree, builder, segments, effects, Write::Again, out)?;
+            self.apply_each(
+                tree,
+                builder,
+                segments,
+                effects,
+                Write::Again(LoopSite::AgainStaged),
+                out,
+            )?;
         }
         Ok(())
     }
@@ -2154,6 +2775,11 @@ impl NamespaceWriter {
             },
         );
         self.gave_back(&staged);
+        // Every unarrived article bound below the root reads its tail, and
+        // only a cipher's has one: said only when something was staged.
+        if staged.sizes().next().is_some() {
+            self.staged_said(tree, node, ranges, &staged, true);
+        }
         if let Some(error) = staged.failed() {
             tree.again_done();
             let _ = staged.discard();
@@ -2227,8 +2853,9 @@ impl NamespaceWriter {
             } else {
                 let mut retained = kept.coverage.clone();
                 let envelope = kept.into_leaf();
+                let record = self.keeps_changes(node, member);
                 if let Some(leaf) = self.files_mut(node).leaves.get_mut(&member) {
-                    let length = leaf.len()?;
+                    let length = leaf.len(LoopSite::GivenBack)?;
                     // A leaf awaiting replay owns the member's recorded
                     // ranges, including after restore without a CRC fold.
                     // Its allocated length never supplies new coverage.
@@ -2250,13 +2877,22 @@ impl NamespaceWriter {
                         while at < run.range.end {
                             let take = (run.range.end - at).min(READ_BACK);
                             let mut bytes = Vec::new();
-                            envelope.read(at, index(take), &mut bytes)?;
+                            envelope.read(LoopSite::GivenBack, at, index(take), &mut bytes)?;
                             match check {
                                 Some(algorithm) => {
                                     let bytes = Evidenced::from(bytes);
-                                    leaf.write_folding(at, &bytes, algorithm, None)?;
+                                    leaf.write_folding(
+                                        LoopSite::GivenBack,
+                                        at,
+                                        &bytes,
+                                        algorithm,
+                                        None,
+                                        record,
+                                    )?;
                                 }
-                                None => leaf.write(at, &bytes, None)?,
+                                None => {
+                                    leaf.write(LoopSite::GivenBack, at, &bytes, None, record)?
+                                }
                             }
                             at += take;
                         }
@@ -2266,7 +2902,7 @@ impl NamespaceWriter {
                     }
                     self.discard(envelope)?;
                 } else {
-                    self.files_mut(node).leaves.insert(member, envelope);
+                    self.insert_leaf(node, member, envelope);
                 }
                 self.uncover_unkept(tree, (node, member), &retained);
                 self.intend(node, member, &output_name);
@@ -2293,7 +2929,7 @@ impl NamespaceWriter {
         let leaf = files.leaves.remove(&member);
         self.caps.forget(tree, node, member);
         if let Some(leaf) = leaf {
-            self.files_mut(to).leaves.insert(lifted, leaf);
+            self.insert_leaf(to, lifted, leaf);
         }
         let output_name = tree
             .namespace(to)
@@ -2360,7 +2996,10 @@ impl NamespaceWriter {
     // to read back. In the namespace they entered they are the posting's,
     // whose source's checksums go with them.
     fn taken(&mut self, tree: &mut Tree, segments: &dyn Segments, arrival: &Arrival, write: Write) {
-        if let Write::New { entered, posting } = write {
+        if let Write::New {
+            entered, posting, ..
+        } = write
+        {
             let posting = if arrival.node == entered {
                 posting
             } else {
@@ -2370,7 +3009,13 @@ impl NamespaceWriter {
         }
     }
 
-    fn write_leaf(&mut self, tree: &mut Tree, arrival: Arrival) -> Result<(), WriteError> {
+    // `site` is where the write was made from (`Write::site`).
+    fn write_leaf(
+        &mut self,
+        tree: &mut Tree,
+        arrival: Arrival,
+        site: LoopSite,
+    ) -> Result<(), WriteError> {
         let (node, member) = (arrival.node, arrival.member);
         // Bytes whose member is not yet decided wait for it to be.
         if tree.is_undecided(node, member) {
@@ -2381,7 +3026,13 @@ impl NamespaceWriter {
         // (`admit_repaired`), or write over room the post already holds:
         // they do not land as fetched bytes do.
         let lands = node != NodeId::ROOT || arrival.provenance != Provenance::Repaired;
-        let written = self.write_into(tree, (node, member), arrival.offset, &arrival.bytes, lands);
+        let written = self.write_into(
+            tree,
+            (node, member),
+            (arrival.offset, &arrival.bytes),
+            lands,
+            site,
+        );
         self.skip_unnamable(tree, (node, member), written)
     }
 
@@ -2398,16 +3049,38 @@ impl NamespaceWriter {
     ) -> Result<(), WriteError> {
         let free_disk = self.free_disk_bytes();
         let spilled = bytes.clone();
+        let len = bytes.len() as u64;
+        let unasked = !self.asked.contains_key(&(node, held_volume(member)));
         let files = self.files_mut(node);
         // Bytes held over ones the member's file already has leave the
         // tree's coverage as it was, so the hold itself marks the member.
         files.leaves.mark(member);
+        // A volume's first hold, or one no pass has an answer for, is
+        // asked by the next pass.
+        if unasked || !files.holds.holds_any(held_volume(member)) {
+            files.unsettled.insert(held_volume(member));
+        }
         let outcome = files
             .holds
             .hold(held_volume(member), offset, bytes, free_disk);
+        self.file_holding(node);
+        // What a run's output holds in memory is carried for; what the hold
+        // cut over or paged out of memory no longer is.
+        if outcome.placed == Placed::Ram {
+            self.credit_held(node, member, len);
+        }
+        self.uncredit_past_resident(node, member);
         for page_out in &outcome.page_outs {
-            self.scratch(node)?
-                .write(page_out.scratch_offset, &page_out.bytes, None)?;
+            self.uncredit_past_resident(node, held_member(page_out.volume));
+        }
+        for page_out in &outcome.page_outs {
+            self.scratch(node)?.write(
+                LoopSite::Spill,
+                page_out.scratch_offset,
+                &page_out.bytes,
+                None,
+                false,
+            )?;
         }
         if let Placed::Spilled(budget) = outcome.placed {
             self.spill_write(node, member, offset, &spilled)?;
@@ -2448,7 +3121,7 @@ impl NamespaceWriter {
         let files = self.files_mut(node);
         if let std::collections::btree_map::Entry::Vacant(vacant) = files.spills.entry(member) {
             let mut spill = Leaf::at(&dir, &spill_name(node, member)).through(to.as_ref());
-            spill.truncate()?;
+            spill.truncate(false)?;
             vacant.insert(spill);
             files.spills_empty.insert(member);
         }
@@ -2464,7 +3137,10 @@ impl NamespaceWriter {
         offset: u64,
         bytes: &[u8],
     ) -> Result<(), WriteError> {
-        if let Err(error) = self.spill_file(node, member)?.write(offset, bytes, None) {
+        if let Err(error) =
+            self.spill_file(node, member)?
+                .write(LoopSite::Spill, offset, bytes, None, false)
+        {
             // A spill the disk had no room for: the job waits for the room
             // of what was being spilled.
             if let LeafError::Io { source, .. } = &error
@@ -2494,7 +3170,7 @@ impl NamespaceWriter {
             return Ok(());
         };
         // A length that cannot be read keeps the whole file.
-        let written = spill.len().unwrap_or(u64::MAX);
+        let written = spill.len(LoopSite::Spill).unwrap_or(u64::MAX);
         spill.release_handle();
         files.holds.keep_off_file(held_volume(member), written);
         files.spills_empty.insert(member);
@@ -2523,7 +3199,7 @@ impl NamespaceWriter {
                 continue;
             }
             if let Some(spill) = files.spills.get_mut(&member) {
-                spill.truncate()?;
+                spill.truncate(false)?;
                 spill.release_handle();
             }
         }
@@ -2545,7 +3221,14 @@ impl NamespaceWriter {
     ) -> Result<Option<(NodeId, VolumeIndex)>, WriteError> {
         let mut effects = Vec::new();
         tree.settle_leaf(node, member, None, builder, &mut effects);
-        self.apply_each(tree, builder, segments, effects, Write::Again, out)?;
+        self.apply_each(
+            tree,
+            builder,
+            segments,
+            effects,
+            Write::Again(LoopSite::FrontSettle),
+            out,
+        )?;
         let owner = tree.child_of(node, member);
         if owner.is_none() {
             self.release_to_leaf(tree, node, member)?;
@@ -2561,12 +3244,33 @@ impl NamespaceWriter {
         node: NodeId,
         member: MemberId,
     ) -> Result<(), WriteError> {
+        let paid = self.pay_held(tree, node, member);
         for span in self.held_spans(node, member, ALL) {
             for (offset, bytes) in self.take_held(node, member, span)? {
-                self.write_file(tree, node, member, offset, &bytes)?;
+                self.write_file(tree, (node, member), offset, &bytes, LoopSite::LeafRelease)?;
             }
         }
+        self.paid_held(node, member, paid);
         Ok(())
+    }
+
+    // A pass's held volume with no object: a member still undecided, or
+    // one an object is giving up, keeps its bytes held for what decides it
+    // or for the give-up, and a leaf no object owns (`Tree::unowned`), as a
+    // member asked again once a lent sibling is back can be, writes them to
+    // its file. The decision marks the member, which brings the pass here.
+    // Whether any went down.
+    fn release_decided_leaf(
+        &mut self,
+        tree: &mut Tree,
+        node: NodeId,
+        member: MemberId,
+    ) -> Result<bool, WriteError> {
+        if !tree.unowned(node, member) {
+            return Ok(false);
+        }
+        self.release_to_leaf(tree, node, member)?;
+        Ok(true)
     }
 
     // What was held of `range` of the member goes down to its object, each
@@ -2578,6 +3282,16 @@ impl NamespaceWriter {
     // the object has not been handed, so whatever a piece makes of the
     // member, a refusal reading the object back among it, sees the rest
     // still held.
+    //
+    // `pay` counts each span on the job's volumes before it leaves the
+    // ledger (`ReturnTail`, `release_held`): the loop counts the span whole
+    // when every volume has room for it now, and only a span refused whole
+    // is cut a `READ_BACK` at a time, each piece counted as it goes. While
+    // `pay` holds a count, the piece at the head is paid by what the step
+    // was prepaid with, which covers that many bytes, and goes no further
+    // than they do; the count is cleared. `Some` with the bytes of the
+    // first piece a volume has no room for, which is left held; unpaid,
+    // never `Some`.
     #[allow(clippy::too_many_arguments)]
     fn replay(
         &mut self,
@@ -2588,14 +3302,93 @@ impl NamespaceWriter {
         member: MemberId,
         range: ByteRange,
         said: Option<&Coverage>,
+        mut pay: Option<&mut u64>,
         out: &mut Vec<Effect>,
-    ) -> Result<(), WriteError> {
-        for span in self.held_spans(node, member, range) {
-            for piece in self.take_held(node, member, span)? {
-                self.replay_piece(tree, builder, segments, (node, member), piece, said, out)?;
+    ) -> Result<Option<u64>, WriteError> {
+        let cap = |rest: ByteRange, bytes: u64| {
+            ByteRange::new(rest.start, rest.end.min(rest.start.saturating_add(bytes)))
+        };
+        let head = |rest: ByteRange| cap(rest, READ_BACK);
+        let paid = self.pay_held(tree, node, member);
+        let mut stood = None;
+        'spans: for span in self.held_spans(node, member, range) {
+            let mut cut = false;
+            let mut at = span.start;
+            while at < span.end {
+                let rest = ByteRange::new(at, span.end);
+                let (piece, credit) = match pay.as_deref_mut().map(std::mem::take) {
+                    None => (rest, None),
+                    Some(prepaid @ 1..) => (cap(rest, prepaid.min(READ_BACK)), None),
+                    Some(0) => match self.disk.as_ref() {
+                        None => (rest, None),
+                        Some(disk) => {
+                            let piece = if cut { head(rest) } else { rest };
+                            match disk.try_reserve(piece.len()) {
+                                Some(credit) => (piece, Some(credit)),
+                                None if !cut && piece.len() > READ_BACK => {
+                                    cut = true;
+                                    continue;
+                                }
+                                None => {
+                                    stood = Some(piece.len());
+                                    break 'spans;
+                                }
+                            }
+                        }
+                    },
+                };
+                let into = Self::held_into(tree, node, member);
+                self.with_credit(tree, into, credit, |writer, tree| {
+                    for piece in writer.take_held(node, member, piece)? {
+                        writer.replay_piece(
+                            tree,
+                            builder,
+                            segments,
+                            (node, member),
+                            piece,
+                            said,
+                            out,
+                        )?;
+                    }
+                    Ok::<_, WriteError>(())
+                })?;
+                at = piece.end;
             }
         }
-        Ok(())
+        self.paid_held(node, member, paid);
+        Ok(stood)
+    }
+
+    // The namespace a released hold of the member is credited in: its
+    // object's, which the bytes go to, else its own.
+    fn held_into(tree: &Tree, node: NodeId, member: MemberId) -> NodeId {
+        tree.child_of(node, member).map_or(node, |(child, _)| child)
+    }
+
+    // One step the loop counted on the job's volumes itself (`fresh`), as a
+    // step that hears a producer's bytes is paid (`GraphJob::run_said`):
+    // the credit the loop carries joins it, bytes held in `into` from here
+    // are carried for, and what the step did not write is settled as it
+    // ends. Without `fresh` the step is paid by whatever it was prepaid
+    // with.
+    fn with_credit<T>(
+        &mut self,
+        tree: &mut Tree,
+        into: NodeId,
+        fresh: Option<weaver_server_disk::operations::disk::writer::Credit>,
+        step: impl FnOnce(&mut Self, &mut Tree) -> T,
+    ) -> T {
+        let paying = fresh.map(|fresh| {
+            let mut credit = self.take_credit();
+            credit.join(fresh);
+            self.crediting(Some(into));
+            credit.prepay()
+        });
+        let done = step(self, tree);
+        if let Some(paying) = paying {
+            self.settle_credit(tree, paying);
+        }
+        done
     }
 
     // One piece of what was held goes down, run by run of its coverage.
@@ -2683,7 +3476,12 @@ impl NamespaceWriter {
     // stays held. This runs once a call into the writer has done everything
     // else, and never inside one: held bytes never overtake the effects of
     // the bytes before them, and what one release makes placeable goes in
-    // the next pass, not from inside this one.
+    // the next pass, not from inside this one. The loop never stands for a
+    // volume here: each span is counted on the job's volumes before it goes
+    // (`replay`), and the first a volume has no room for stays held, owed
+    // (`release_owed`), until the job pays it off the loop (`release_paid`).
+    // One release at a time: while one is owed, this leaves every hold, and
+    // the closes owed behind it, to `release_paid`, and walks nothing.
     pub fn release_held(
         &mut self,
         tree: &mut Tree,
@@ -2691,9 +3489,215 @@ impl NamespaceWriter {
         segments: &dyn Segments,
         out: &mut Vec<Effect>,
     ) -> Result<(), WriteError> {
-        self.apply_unnamed(tree, builder, segments, out)?;
-        while self.release_placed(tree, builder, segments, out)? {}
+        if self.release_owed.is_some() {
+            return Ok(());
+        }
+        self.release_owed = self.release_held_paid(tree, builder, segments, &mut 0, out)?;
+        self.close_owed_members(tree, builder, segments, out)
+    }
+
+    // The read `Effect::ReadOn` asked, made now, and what it lets the
+    // objects say applied.
+    #[allow(clippy::too_many_arguments)]
+    fn read_on_now(
+        &mut self,
+        tree: &mut Tree,
+        builder: &mut dyn Builder,
+        segments: &dyn Segments,
+        node: NodeId,
+        member: MemberId,
+        range: ByteRange,
+        write: Write,
+        out: &mut Vec<Effect>,
+    ) -> Result<(), WriteError> {
+        let mut bytes = Vec::new();
+        if !self
+            .access(tree, LoopSite::ReadOn)
+            .read_at(node, member, range, &mut bytes)
+        {
+            bytes.clear();
+        }
+        let mut effects = Vec::new();
+        // A read-back that removed a node is pruned as a burial is, before
+        // what it lets the objects say: the node's names went with it, and
+        // so do its files.
+        if tree.read_on(node, member, range.start, &bytes, builder, &mut effects) {
+            self.prune(tree)?;
+        }
+        self.apply_each(tree, builder, segments, effects, write, out)
+    }
+
+    // What a read of the member's range would wait for on the loop, asked
+    // without waiting: the writes still out to the files it reads, its own
+    // where its bytes are not held, and the holds' scratch and spill files
+    // where they are. `None` when it would wait for none.
+    fn read_out(
+        &self,
+        tree: &Tree,
+        node: NodeId,
+        member: MemberId,
+        range: ByteRange,
+    ) -> Option<weaver_server_disk::operations::disk::writer::Barrier> {
+        let (node, member) = tree.member_home((node, member));
+        let files = self.files.get(&node)?;
+        let leaf = |from: u64, to: u64| {
+            (from < to)
+                .then(|| files.leaves.get(&member)?.read_out(from, to))
+                .flatten()
+        };
+        let mut at = range.start;
+        for piece in files.holds.peek(held_volume(member), range) {
+            let held = piece.range;
+            let out = leaf(at, held.start.max(at)).or_else(|| match piece.location {
+                Location::Ram(_) => None,
+                Location::Scratch { offset, len } => files
+                    .scratch
+                    .as_ref()
+                    .and_then(|scratch| scratch.read_out(offset, offset + len)),
+                Location::Spilled => files
+                    .spills
+                    .get(&member)
+                    .and_then(|spill| spill.read_out(held.start, held.end)),
+            });
+            if out.is_some() {
+                return out;
+            }
+            at = at.max(held.end.min(range.end));
+        }
+        leaf(at, range.end)
+    }
+
+    // What the job waited for aside returned: each read owed whose writes
+    // are all back now is made, oldest first, and one that has writes out
+    // again stays owed for those. The closes behind them are made after.
+    pub fn reads_waited(
+        &mut self,
+        tree: &mut Tree,
+        builder: &mut dyn Builder,
+        segments: &dyn Segments,
+        out: &mut Vec<Effect>,
+    ) -> Result<(), WriteError> {
+        let mut left = Vec::new();
+        for mut read in std::mem::take(&mut self.reads_owed) {
+            if let Some(waits) = self.read_out(tree, read.node, read.member, read.range) {
+                read.waits = waits;
+                left.push(read);
+                continue;
+            }
+            let ReadOwed {
+                node,
+                member,
+                range,
+                write,
+                ..
+            } = read;
+            self.read_on_now(tree, builder, segments, node, member, range, write, out)?;
+        }
+        // Reads asked while these were made are younger.
+        left.append(&mut self.reads_owed);
+        self.reads_owed = left;
+        self.close_owed_members(tree, builder, segments, out)
+    }
+
+    // The closes owed while a release stood (`close`), made oldest first
+    // once none stands: each member is shut and what that lets go of is
+    // released, until a release stands again and the rest stay owed. A
+    // close made here that ends in another release does not come back in.
+    fn close_owed_members(
+        &mut self,
+        tree: &mut Tree,
+        builder: &mut dyn Builder,
+        segments: &dyn Segments,
+        out: &mut Vec<Effect>,
+    ) -> Result<(), WriteError> {
+        if self.closing_owed {
+            return Ok(());
+        }
+        self.closing_owed = true;
+        let closed = self.close_owed_in_turn(tree, builder, segments, out);
+        self.closing_owed = false;
+        closed
+    }
+
+    fn close_owed_in_turn(
+        &mut self,
+        tree: &mut Tree,
+        builder: &mut dyn Builder,
+        segments: &dyn Segments,
+        out: &mut Vec<Effect>,
+    ) -> Result<(), WriteError> {
+        while self.release_owed.is_none() {
+            let Some(&(node, member)) = self.closes_owed.front() else {
+                break;
+            };
+            // A read owed of the member is heard before its close, as it
+            // was when the read was made at once; the closes behind it wait
+            // in order.
+            if self.read_owed_of(node, member) {
+                break;
+            }
+            self.closes_owed.pop_front();
+            self.closes_owed_set.remove(&(node, member));
+            self.shut(tree, builder, segments, node, member, out)?;
+            self.release_owed = self.release_held_paid(tree, builder, segments, &mut 0, out)?;
+        }
         Ok(())
+    }
+
+    // A thread counted on the job's volumes what a release stood for
+    // (`release_owed`): the release goes on with that credit, which pays the
+    // piece it stood at, and stands again at the next a volume has no room
+    // for. What the credit did not pay is settled as the step ends. A wait
+    // the end of a stop cut short leaves the bytes held, as a tail's does
+    // (`tail_paid`), and so does a credit short of what was owed: nothing
+    // is written on the loop from it.
+    pub fn release_paid(
+        &mut self,
+        tree: &mut Tree,
+        builder: &mut dyn Builder,
+        segments: &dyn Segments,
+        credit: weaver_server_disk::operations::disk::writer::Credit,
+        out: &mut Vec<Effect>,
+    ) -> Result<(), WriteError> {
+        if self.disk.as_ref().is_some_and(|disk| disk.left_at_stop()) {
+            return Err(WriteError::LeftAtStop);
+        }
+        let Some((bytes, into)) = self.release_owed else {
+            return Ok(());
+        };
+        if !credit.covers(bytes) {
+            return Err(WriteError::LeftAtStop);
+        }
+        self.release_owed = None;
+        let mut prepaid = bytes;
+        self.release_owed = self.with_credit(tree, into, Some(credit), |writer, tree| {
+            writer.release_held_paid(tree, builder, segments, &mut prepaid, out)
+        })?;
+        self.close_owed_members(tree, builder, segments, out)
+    }
+
+    // The same for a return's tail, which never stands the loop still for a
+    // volume: each span is counted on the job's volumes before it goes
+    // (`replay`), paid by what the step was prepaid with while `paid` is
+    // set. `Some` with the bytes of the span, and the namespace it is
+    // credited in, when a volume has no room for it now: what is still held
+    // stays held, and the next call asks it again.
+    pub fn release_held_paid(
+        &mut self,
+        tree: &mut Tree,
+        builder: &mut dyn Builder,
+        segments: &dyn Segments,
+        paid: &mut u64,
+        out: &mut Vec<Effect>,
+    ) -> Result<Option<(u64, NodeId)>, WriteError> {
+        self.apply_unnamed(tree, builder, segments, out)?;
+        loop {
+            match self.release_placed(tree, builder, segments, Some(&mut *paid), out)? {
+                Released::Nothing => return Ok(None),
+                Released::Some => {}
+                Released::Standing(bytes, into) => return Ok(Some((bytes, into))),
+            }
+        }
     }
 
     // The damage `skip_unnamable` marked on a member whose name was
@@ -2711,39 +3715,74 @@ impl NamespaceWriter {
             return Ok(());
         }
         let effects = std::mem::take(&mut self.unnamed_damage);
-        self.apply_each(tree, builder, segments, effects, Write::Again, out)
+        self.apply_each(
+            tree,
+            builder,
+            segments,
+            effects,
+            Write::Again(LoopSite::Unnamed),
+            out,
+        )
     }
 
-    // One pass over every hold, each held volume once in volume order and
-    // nothing else of its namespace: true when any went down.
+    // One pass over the holds: of each namespace that holds bytes, in node
+    // order, each held volume something changed for since a pass settled it
+    // (`Files::unsettled`), once, in volume order, and nothing else of its
+    // namespace: whether any went down, or, paid (`replay`), the pass stands
+    // for room for its next span. A volume left out is one the walk over
+    // every hold would find asked of a map that has not moved since, every
+    // hold of it held there, and would pass by.
     fn release_placed(
         &mut self,
         tree: &mut Tree,
         builder: &mut dyn Builder,
         segments: &dyn Segments,
+        pay: Option<&mut u64>,
         out: &mut Vec<Effect>,
-    ) -> Result<bool, WriteError> {
+    ) -> Result<Released, WriteError> {
+        self.release_unsettled(tree, builder, segments, pay, out)
+    }
+
+    fn release_unsettled(
+        &mut self,
+        tree: &mut Tree,
+        builder: &mut dyn Builder,
+        segments: &dyn Segments,
+        mut pay: Option<&mut u64>,
+        out: &mut Vec<Effect>,
+    ) -> Result<Released, WriteError> {
         #[cfg(any(test, feature = "pipeline-test-fixtures"))]
         let _pass = hooks::ReleasePass::enter();
         let mut released = false;
-        let parents: Vec<NodeId> = self
-            .files
-            .iter()
-            .filter(|(_, files)| files.holds.total_held() > 0)
-            .map(|(node, _)| *node)
-            .collect();
+        let parents: Vec<NodeId> = self.holding.iter().copied().collect();
+        self.unsettle_changed(tree, &parents);
         let mut placements = Vec::new();
-        for parent in parents {
+        for parent in parents.iter().copied() {
             let mut after = None;
-            while let Some(held) = self
-                .files
-                .get(&parent)
-                .and_then(|files| files.holds.next_held_volume(after))
-            {
+            while let Some(held) = self.files.get(&parent).and_then(|files| {
+                let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+                files
+                    .unsettled
+                    .range((from, Bound::Unbounded))
+                    .next()
+                    .copied()
+            }) {
                 after = Some(held);
+                // Settled unless what follows keeps it unsettled.
+                let Some(files) = self.files.get_mut_unmarked(&parent) else {
+                    break;
+                };
+                files.unsettled.remove(&held);
+                if !files.holds.holds_any(held) {
+                    continue;
+                }
+                #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+                hooks::RELEASE_VISITED.with(|visited| visited.set(visited.get() + 1));
                 let member = held_member(held);
                 // A further posting's bytes are its member's: only the
-                // namespace's own members are asked.
+                // namespace's own members are asked. One that becomes the
+                // namespace's own, or gets an object, is marked, and comes
+                // back then.
                 let listed = tree.namespace(parent).is_some_and(|namespace| {
                     namespace.get(member).is_some() && namespace.copy_of(member).is_none()
                 });
@@ -2753,6 +3792,7 @@ impl NamespaceWriter {
                 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
                 hooks::RELEASE_ASKED.with(|asked| asked.set(asked.get() + 1));
                 let Some((child, volume)) = tree.child_of(parent, member) else {
+                    released |= self.release_decided_leaf(tree, parent, member)?;
                     continue;
                 };
                 let ranges = |writer: &Self| {
@@ -2766,26 +3806,29 @@ impl NamespaceWriter {
                 // every hold was held by that same map, at the last pass or
                 // as it came.
                 let placement = tree.placement(child);
-                let unmoved = placement.is_some()
-                    && self.asked.get(&(parent, held)).copied()
-                        == placement.map(|number| (child, volume, number));
+                let unmoved = placement.is_some_and(|number| {
+                    self.asked.get(&(parent, held)).copied() == Some((child, volume, number))
+                        || self.stands(child, volume, (parent, held), number)
+                });
                 if unmoved {
-                    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-                    for range in &ranges(self) {
-                        placements.clear();
-                        tree.locate(child, volume, *range, &mut placements);
-                        assert!(
-                            placements
-                                .iter()
-                                .all(|placement| matches!(placement, Placement::Held { .. })),
-                            "a hold the unmoved map places: {range:?}"
-                        );
+                    // Filed under its object again: an object whose number
+                    // went away and came back unmoved, as one lent out
+                    // does, dropped it from its answers.
+                    if let Some(number) = placement {
+                        self.keep_asked(tree, parent, held, (child, volume, number));
                     }
                     continue;
                 }
-                if let Some(number) = placement {
-                    self.asked.insert((parent, held), (child, volume, number));
+                match placement {
+                    Some(number) => self.keep_asked(tree, parent, held, (child, volume, number)),
+                    // An object that keeps no number is asked every pass.
+                    None => {
+                        if let Some(files) = self.files.get_mut_unmarked(&parent) {
+                            files.unsettled.insert(held);
+                        }
+                    }
                 }
+                let mut replayed = false;
                 for range in ranges(self) {
                     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
                     hooks::RELEASE_LOCATED.with(|located| located.set(located.get() + 1));
@@ -2795,13 +3838,272 @@ impl NamespaceWriter {
                         .iter()
                         .any(|placement| !matches!(placement, Placement::Held { .. }))
                     {
-                        self.replay(tree, builder, segments, parent, member, range, None, out)?;
+                        let pay = pay.as_deref_mut();
+                        let stood = self.replay(
+                            tree, builder, segments, parent, member, range, None, pay, out,
+                        )?;
+                        if let Some(bytes) = stood {
+                            // What is still held was not handed over: the
+                            // next pass asks it again.
+                            if placement.is_some() {
+                                self.forget_asked(parent, held);
+                            }
+                            let into = Self::held_into(tree, parent, member);
+                            return Ok(Released::Standing(bytes, into));
+                        }
                         released = true;
+                        replayed = true;
                     }
+                }
+                // What the replay changed, the volumes after this one in
+                // this pass see, as they see it in the tree.
+                if replayed {
+                    self.unsettle_changed(tree, &parents);
                 }
             }
         }
-        Ok(released)
+        Ok(if released {
+            Released::Some
+        } else {
+            Released::Nothing
+        })
+    }
+
+    // The volumes of each namespace in `parents` that something changed
+    // for since the last pass read it, unsettled: each held volume of an
+    // object whose placement number moved since its answer was kept, and
+    // each one whose member the namespace marked since.
+    fn unsettle_changed(&mut self, tree: &Tree, parents: &[NodeId]) {
+        // Only an object the tree marked since the last read can have moved
+        // its number: every way to change one marks its node.
+        let moved_from = |child: &NodeId, under: &Under| tree.placement(*child) != Some(under.0);
+        let generation = tree.generation();
+        let moved: Vec<NodeId> = if generation < self.tree_read {
+            // Marks of another tree than the one read: every object is
+            // compared.
+            self.asked_under
+                .iter()
+                .filter(|(child, under)| moved_from(child, under))
+                .map(|(child, _)| *child)
+                .collect()
+        } else {
+            tree.changed_since(self.tree_read)
+                .filter(|child| {
+                    self.asked_under
+                        .get(child)
+                        .is_some_and(|under| moved_from(child, under))
+                })
+                .collect()
+        };
+        self.tree_read = generation;
+        for child in moved {
+            self.catch_up(tree, child);
+        }
+        for parent in parents {
+            let Some(namespace) = tree.namespace(*parent) else {
+                continue;
+            };
+            let Some(files) = self.files.get_mut_unmarked(parent) else {
+                continue;
+            };
+            let generation = namespace.generation();
+            if generation < files.marks_read {
+                // Marks of another namespace than the one read: every hold
+                // is asked again.
+                files.marks_read = generation;
+                self.unsettle_all(*parent);
+                continue;
+            }
+            for member in namespace.changed_since(files.marks_read) {
+                let volume = held_volume(member);
+                if files.holds.holds_any(volume) {
+                    files.unsettled.insert(volume);
+                }
+            }
+            files.marks_read = generation;
+        }
+    }
+
+    // A held volume the next pass asks, while it holds anything.
+    fn unsettle(&mut self, parent: NodeId, held: VolumeIndex) {
+        if let Some(files) = self.files.get_mut_unmarked(&parent)
+            && files.holds.holds_any(held)
+        {
+            files.unsettled.insert(held);
+        }
+    }
+
+    // Every held volume of the namespace is asked by the next pass.
+    fn unsettle_all(&mut self, parent: NodeId) {
+        if let Some(files) = self.files.get_mut_unmarked(&parent) {
+            let held: Vec<VolumeIndex> = files
+                .holds
+                .held_volumes()
+                .filter(|volume| files.holds.holds_any(*volume))
+                .collect();
+            files.unsettled.extend(held);
+        }
+    }
+
+    // The answer a pass kept for a held volume, by its object too.
+    fn keep_asked(
+        &mut self,
+        tree: &Tree,
+        parent: NodeId,
+        held: VolumeIndex,
+        answer: (NodeId, VolumeIndex, u64),
+    ) {
+        if let Some((was, at, _)) = self.asked.insert((parent, held), answer) {
+            self.unfile_asked(was, at, (parent, held));
+        }
+        let (child, volume, number) = answer;
+        // Answers kept under a number the object has moved on from since
+        // are asked again, of the volumes it moved.
+        self.catch_up(tree, child);
+        self.asked_under
+            .entry(child)
+            .or_insert_with(|| (number, BTreeMap::new()))
+            .1
+            .entry(volume)
+            .or_default()
+            .insert((parent, held));
+    }
+
+    // Whether the answer kept for a held volume stands under the object's
+    // number `number`: filed under the volume it was asked of, and nothing
+    // moved that volume since.
+    fn stands(
+        &self,
+        child: NodeId,
+        volume: VolumeIndex,
+        key: (NodeId, VolumeIndex),
+        number: u64,
+    ) -> bool {
+        self.asked_under.get(&child).is_some_and(|(read, filed)| {
+            *read == number && filed.get(&volume).is_some_and(|keys| keys.contains(&key))
+        })
+    }
+
+    // The answers kept of an object whose number moved since the pass read
+    // it, brought up to its number: the held volumes asked of a volume it
+    // says moved since are unsettled and leave its answers, every one when
+    // it cannot say, and the rest stand under the number it has now.
+    fn catch_up(&mut self, tree: &Tree, child: NodeId) {
+        let Some((read, _)) = self.asked_under.get(&child) else {
+            return;
+        };
+        let number = tree.placement(child);
+        if number == Some(*read) {
+            return;
+        }
+        let moves = match number {
+            Some(_) => tree.placement_moves(child, *read),
+            None => PlacementMoves::All,
+        };
+        let stale: Vec<(NodeId, VolumeIndex)> = match (moves, number) {
+            (PlacementMoves::Volumes(volumes), Some(number)) => {
+                let Some(under) = self.asked_under.get_mut(&child) else {
+                    return;
+                };
+                under.0 = number;
+                let stale = volumes
+                    .iter()
+                    .filter_map(|volume| under.1.remove(volume))
+                    .flatten()
+                    .collect();
+                if under.1.is_empty() {
+                    self.asked_under.remove(&child);
+                }
+                stale
+            }
+            _ => self
+                .asked_under
+                .remove(&child)
+                .into_iter()
+                .flat_map(|(_, filed)| filed.into_values().flatten())
+                .collect(),
+        };
+        for (parent, volume) in stale {
+            self.unsettle(parent, volume);
+        }
+    }
+
+    // The answer kept for a held volume is gone: the next pass asks it.
+    fn forget_asked(&mut self, parent: NodeId, held: VolumeIndex) {
+        if let Some((child, volume, _)) = self.asked.remove(&(parent, held)) {
+            self.unfile_asked(child, volume, (parent, held));
+        }
+        self.unsettle(parent, held);
+    }
+
+    fn unfile_asked(&mut self, child: NodeId, volume: VolumeIndex, key: (NodeId, VolumeIndex)) {
+        let Some((_, filed)) = self.asked_under.get_mut(&child) else {
+            return;
+        };
+        if let Some(keys) = filed.get_mut(&volume) {
+            keys.remove(&key);
+            if keys.is_empty() {
+                filed.remove(&volume);
+            }
+        }
+        if filed.is_empty() {
+            self.asked_under.remove(&child);
+        }
+    }
+
+    // A held volume that holds nothing now leaves the passes until it holds
+    // bytes again, which unsettles it then.
+    fn held_gone(&mut self, parent: NodeId, held: VolumeIndex) {
+        let Some(files) = self.files.get_mut_unmarked(&parent) else {
+            return;
+        };
+        if files.holds.holds_any(held) {
+            return;
+        }
+        files.unsettled.remove(&held);
+        if let Some((child, volume, _)) = self.asked.remove(&(parent, held)) {
+            self.unfile_asked(child, volume, (parent, held));
+        }
+        self.file_holding(parent);
+    }
+
+    // A namespace gone: the answers kept for its held volumes go with it,
+    // by their objects too.
+    fn forget_namespace_asked(&mut self, parent: NodeId) {
+        let keys: Vec<(NodeId, VolumeIndex)> = self
+            .asked
+            .range((parent, VolumeIndex(0))..=(parent, VolumeIndex(u32::MAX)))
+            .map(|(key, _)| *key)
+            .collect();
+        for key in keys {
+            if let Some((child, volume, _)) = self.asked.remove(&key) {
+                self.unfile_asked(child, volume, key);
+            }
+        }
+    }
+
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    pub fn asked_sizes(&self) -> (usize, usize) {
+        let under = self
+            .asked_under
+            .values()
+            .flat_map(|(_, filed)| filed.values())
+            .map(BTreeSet::len)
+            .sum();
+        (self.asked.len(), under)
+    }
+
+    // Whether the namespace at `node` holds bytes, filed for the passes.
+    pub(super) fn file_holding(&mut self, node: NodeId) {
+        if self
+            .files
+            .get(&node)
+            .is_some_and(|files| files.holds.total_held() > 0)
+        {
+            self.holding.insert(node);
+        } else {
+            self.holding.remove(&node);
+        }
     }
 
     // The spans the held parts of `range` of the member leave the ledger
@@ -2846,6 +4148,8 @@ impl NamespaceWriter {
             // What a checkpoint says of the member's bytes changed.
             files.leaves.mark(member);
         }
+        self.held_gone(node, held_volume(member));
+        self.uncredit_past_resident(node, member);
         self.release_spill(node, member)
     }
 
@@ -2868,13 +4172,19 @@ impl NamespaceWriter {
             // while they were held, and the next one says them again.
             files.leaves.mark(member);
         }
+        self.held_gone(node, held_volume(member));
         let mut held = Vec::with_capacity(taken.len());
         for piece in taken {
             let bytes = match piece.location {
                 Location::Ram(bytes) => bytes,
                 Location::Scratch { offset, len } => {
                     let mut buffer = Vec::new();
-                    self.scratch(node)?.read(offset, index(len), &mut buffer)?;
+                    self.scratch(node)?.read(
+                        LoopSite::TakeHeld,
+                        offset,
+                        index(len),
+                        &mut buffer,
+                    )?;
                     Bytes::from(buffer)
                 }
                 Location::Spilled => {
@@ -2882,6 +4192,7 @@ impl NamespaceWriter {
                     hooks::SPILL_READ_MOST.with(|most| most.set(most.get().max(piece.range.len())));
                     let mut buffer = Vec::new();
                     self.spill_file(node, member)?.read(
+                        LoopSite::TakeHeld,
                         piece.range.start,
                         index(piece.range.len()),
                         &mut buffer,
@@ -2898,12 +4209,12 @@ impl NamespaceWriter {
     pub fn write_file(
         &mut self,
         tree: &mut Tree,
-        node: NodeId,
-        member: MemberId,
+        (node, member): (NodeId, MemberId),
         offset: u64,
         bytes: &Evidenced,
+        site: LoopSite,
     ) -> Result<(), WriteError> {
-        let written = self.write_into(tree, (node, member), offset, bytes, true);
+        let written = self.write_into(tree, (node, member), (offset, bytes), true, site);
         self.skip_unnamable(tree, (node, member), written)
     }
 
@@ -2913,9 +4224,9 @@ impl NamespaceWriter {
         &mut self,
         tree: &Tree,
         (node, member): (NodeId, MemberId),
-        offset: u64,
-        bytes: &Evidenced,
+        (offset, bytes): (u64, &Evidenced),
         lands: bool,
+        site: LoopSite,
     ) -> Result<(), WriteError> {
         let record = tree
             .namespace(node)
@@ -2928,6 +4239,7 @@ impl NamespaceWriter {
             .max(record.length.unwrap_or(0));
         let landing = if lands { bytes.len() as u64 } else { 0 };
         self.admit_file(tree, node, member, end, landing)?;
+        let keeps = self.keeps_changes(node, member);
         let leaf = self.leaf(tree, node, member)?;
         // The leaf folds the digest the member's stated check needs, from
         // the evidence the bytes came with, hashing only bytes no level above
@@ -2940,8 +4252,10 @@ impl NamespaceWriter {
             bytes.proven(algorithm).then_some(algorithm)
         };
         let wrote = match record.check().or_else(proven) {
-            Some(algorithm) => leaf.write_folding(offset, bytes, algorithm, record.length),
-            None => leaf.write(offset, bytes, record.length),
+            Some(algorithm) => {
+                leaf.write_folding(site, offset, bytes, algorithm, record.length, keeps)
+            }
+            None => leaf.write(site, offset, bytes, record.length, keeps),
         };
         if let Err(error) = wrote {
             // A write the disk had no room for: the job waits for the room
@@ -2966,7 +4280,7 @@ impl NamespaceWriter {
         // never cuts the parts after it.
         if let Some(length) = record.length.filter(|_| record.is_complete()) {
             let reached = record.coverage.runs().last().map_or(0, |run| run.range.end);
-            leaf.close(length.max(reached))?;
+            leaf.close(site, length.max(reached), keeps)?;
             self.caps.closed(node, member);
         }
         Ok(())
@@ -2983,8 +4297,9 @@ impl NamespaceWriter {
         tree: &mut Tree,
         node: NodeId,
         member: MemberId,
+        site: LoopSite,
     ) -> Result<(), WriteError> {
-        let closed = self.close_file(tree, node, member);
+        let closed = self.close_file(tree, node, member, site);
         self.skip_unnamable(tree, (node, member), closed)
     }
 
@@ -2993,6 +4308,7 @@ impl NamespaceWriter {
         tree: &Tree,
         node: NodeId,
         member: MemberId,
+        site: LoopSite,
     ) -> Result<(), WriteError> {
         let record = tree
             .namespace(node)
@@ -3007,7 +4323,8 @@ impl NamespaceWriter {
             return Ok(());
         }
         self.admit_file(tree, node, member, length, 0)?;
-        self.leaf(tree, node, member)?.close(length)?;
+        let keeps = self.keeps_changes(node, member);
+        self.leaf(tree, node, member)?.close(site, length, keeps)?;
         self.caps.closed(node, member);
         Ok(())
     }
@@ -3179,7 +4496,17 @@ impl NamespaceWriter {
         }
         let mut effects = Vec::new();
         tree.checksum_failed(node, member, &mut effects);
-        self.apply_each(tree, builder, segments, effects, Write::Again, out)
+        // The object that stated the checksum hears the failure, for a
+        // member it closed with no ruling of its own.
+        tree.member_refuted(node, member, &mut self.placing(builder), &mut effects);
+        self.apply_each(
+            tree,
+            builder,
+            segments,
+            effects,
+            Write::Again(LoopSite::Judge),
+            out,
+        )
     }
 
     // Whether the member's file, every byte of it in and none damaged,
@@ -3211,13 +4538,18 @@ impl NamespaceWriter {
             self.verifications.insert((node, member));
             return Ok(false);
         }
+        // A member its producer checked as it decoded it folds the stated
+        // CRC32 onto what was written of it, once.
         let Some(leaf) = self
             .files
-            .get(&node)
-            .and_then(|files| files.leaves.get(&member))
+            .get_mut(&node)
+            .and_then(|files| files.leaves.get_mut(&member))
         else {
             return Ok(false);
         };
+        if record.checked {
+            leaf.fold_checked(length, Digest::crc32(stated));
+        }
         match leaf.folded(length, Algorithm::Crc32) {
             Some(actual) => {
                 self.verifications.remove(&(node, member));
@@ -3497,21 +4829,31 @@ impl NamespaceWriter {
     // entries and keeps nothing resident. A member lifted away is not
     // gone: its file is the member's it became, and goes there with it
     // (`Effect::Lifted`).
+    //
+    // What a prune asks is only what can have become prunable since the
+    // last one: what the tree changed since (`Tree::prunable_since`), and
+    // the shelves, namespaces' files and members' files made since. A
+    // member's file is asked whether its node is buried only when it is.
     fn prune(&mut self, tree: &Tree) -> Result<(), WriteError> {
-        self.caps.release_gone(tree);
-        let shelved: Vec<NodeId> = self.envelopes.nodes().collect();
-        for node in shelved {
-            if tree.buried(node) {
-                for leaf in self.envelopes.forget(node) {
-                    self.discard(leaf)?;
-                }
+        let changed = tree.prunable_since(&self.pruned);
+        let pruning = match changed.all {
+            true => self.pruning_walked(tree),
+            false => self.pruning_changed(tree, &changed),
+        };
+        self.caps.release_all(&pruning.accounts);
+        for node in pruning.shelves {
+            for leaf in self.envelopes.forget(node) {
+                self.discard(leaf)?;
             }
         }
-        let nodes: Vec<NodeId> = self.files.keys().copied().collect();
-        for node in nodes {
-            let Some(namespace) = tree.namespace(node) else {
-                // Dropping the namespace's holds gives their count back.
+        for (node, gone) in pruning.files {
+            let Some(gone) = gone else {
+                // Dropping the namespace's holds gives their count back,
+                // and what the loop carried for them.
                 if let Some(files) = self.files.remove(&node) {
+                    self.holding.remove(&node);
+                    self.forget_namespace_asked(node);
+                    self.uncredit_node(node);
                     for member in files.leaves.keys() {
                         self.caps.forget(tree, node, *member);
                     }
@@ -3527,14 +4869,6 @@ impl NamespaceWriter {
                 }
                 continue;
             };
-            let gone: Vec<MemberId> = self.files[&node]
-                .leaves
-                .keys()
-                .copied()
-                .filter(|member| {
-                    namespace.get(*member).is_none() || tree.buried_member(node, *member)
-                })
-                .collect();
             for member in gone {
                 self.drop_held(node, member, ALL)?;
                 let files = self.files_mut(node);
@@ -3545,7 +4879,112 @@ impl NamespaceWriter {
                 self.caps.forget(tree, node, member);
             }
         }
+        self.pruned = tree.prune_cursor();
+        self.made_files.clear();
+        self.made_leaves.clear();
+        self.envelopes.clear_made();
         Ok(())
+    }
+
+    // What a prune forgets, asking only what can have become prunable since
+    // the last one.
+    fn pruning_changed(&self, tree: &Tree, changed: &Prunable) -> Pruning {
+        let accounts = self.caps.gone_of(tree, &changed.nodes);
+        let shelves = changed
+            .nodes
+            .union(self.envelopes.made())
+            .copied()
+            .filter(|node| self.envelopes.has_shelf(*node) && tree.buried(*node))
+            .collect();
+        // Each namespace with files to ask, with whether every member's
+        // file is asked once its node is buried, and the members asked
+        // whatever it is.
+        let mut asked: BTreeMap<NodeId, (bool, BTreeSet<MemberId>)> = BTreeMap::new();
+        for node in changed.nodes.iter().chain(&self.made_files) {
+            if self.files.contains_key(node) {
+                let every = changed.nodes.contains(node);
+                asked.entry(*node).or_default().0 |= every;
+            }
+        }
+        for (node, member) in changed.members.iter().chain(&self.made_leaves) {
+            if let Some(files) = self.files.get(node)
+                && files.leaves.contains_key(member)
+            {
+                asked.entry(*node).or_default().1.insert(*member);
+            }
+        }
+        let mut files = Vec::new();
+        for (node, (every, members)) in asked {
+            let Some(namespace) = tree.namespace(node) else {
+                files.push((node, None));
+                continue;
+            };
+            let buried = tree.buried(node);
+            let leaves = &self.files[&node].leaves;
+            let asked: Vec<MemberId> = match every && buried {
+                true => leaves.keys().copied().collect(),
+                false => members.into_iter().collect(),
+            };
+            #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+            hooks::PRUNE_LEAF_CHECKS.set(hooks::PRUNE_LEAF_CHECKS.get() + asked.len());
+            let gone: Vec<MemberId> = asked
+                .into_iter()
+                .filter(|member| {
+                    namespace.get(*member).is_none() || (buried && tree.settled_open(node, *member))
+                })
+                .collect();
+            if !gone.is_empty() {
+                files.push((node, Some(gone)));
+            }
+        }
+        Pruning {
+            accounts,
+            shelves,
+            files,
+        }
+    }
+
+    // What a prune forgets, asking everything: the charged namespaces, the
+    // shelves and every member's file. A prune whose cursor is another
+    // tree's asks this.
+    fn pruning_walked(&self, tree: &Tree) -> Pruning {
+        let shelves = self
+            .envelopes
+            .nodes()
+            .filter(|node| tree.buried(*node))
+            .collect();
+        let mut files = Vec::new();
+        for (node, held) in self.files.iter() {
+            let Some(namespace) = tree.namespace(*node) else {
+                files.push((*node, None));
+                continue;
+            };
+            #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+            hooks::PRUNE_LEAF_CHECKS.set(hooks::PRUNE_LEAF_CHECKS.get() + held.leaves.len());
+            let gone: Vec<MemberId> = held
+                .leaves
+                .keys()
+                .copied()
+                .filter(|member| {
+                    namespace.get(*member).is_none() || tree.buried_member(*node, *member)
+                })
+                .collect();
+            if !gone.is_empty() {
+                files.push((*node, Some(gone)));
+            }
+        }
+        Pruning {
+            accounts: self.caps.gone(tree),
+            shelves,
+            files,
+        }
+    }
+
+    // A member's file, opened or handed to it here: a prune asks it, made
+    // since the last one.
+    fn insert_leaf(&mut self, node: NodeId, member: MemberId, leaf: Leaf) {
+        self.files_mut(node).leaves.insert(member, leaf);
+        self.made_leaves.insert((node, member));
     }
 
     // An object took the member over: the one place a binding is known.
@@ -3558,6 +4997,51 @@ impl NamespaceWriter {
             depth = tree.depth(node),
             "object bound"
         );
+    }
+
+    // The run of an object that places members itself was refused, or
+    // refused to go on: the members it makes and did not close are refused
+    // for that reason, as an object's members are, so what is delivered says
+    // why they are not there. The archive is noted for the job's events with
+    // that reason, once per archive, as one given up is; the object and what
+    // it placed stand.
+    pub(crate) fn refuse_made(&mut self, tree: &Tree, node: NodeId, why: Why) {
+        let open = Self::made_open(tree, node);
+        for &member in &open {
+            self.refuse(tree, node, member, why, false);
+        }
+        self.run_refusals.insert(node, (why, open.len()));
+        if !open.is_empty() && why.gives_back() && self.given_up.insert((node, true)) {
+            self.given_back.push(GivenBack {
+                member: archive_name(tree, node),
+                container: tree
+                    .kind(node)
+                    .map(|kind| kind.to_string())
+                    .unwrap_or_default(),
+                why,
+            });
+        }
+    }
+
+    // A new run makes them again: why the last one did not is forgotten.
+    pub(crate) fn unrefuse_made(&mut self, tree: &Tree, node: NodeId) {
+        self.run_refusals.remove(&node);
+        for member in Self::made_open(tree, node) {
+            self.files_mut(node).unrefuse(member);
+        }
+    }
+
+    // The members the node's run makes, those the tree's record does not
+    // give its object, that it left open.
+    fn made_open(tree: &Tree, node: NodeId) -> Vec<MemberId> {
+        let Some(namespace) = tree.namespace(node) else {
+            return Vec::new();
+        };
+        namespace
+            .members()
+            .filter(|member| !member.own && !member.closed && !member.is_complete())
+            .map(|member| member.id)
+            .collect()
     }
 
     // The member is a leaf because something gave it back or never took
@@ -3607,8 +5091,70 @@ impl NamespaceWriter {
             node,
         };
         let accountant = &self.accountant;
-        self.files
-            .get_or_insert_with(node, || Files::new(namespace, Arc::clone(accountant)))
+        let tally = self
+            .subtree_of
+            .get(&node)
+            .and_then(|top| self.held_by_subtree.get(top));
+        if !self.files.contains_key(&node) {
+            self.made_files.insert(node);
+        }
+        self.files.get_or_insert_with(node, || {
+            let mut files = Files::new(namespace, Arc::clone(accountant));
+            if let Some(tally) = tally {
+                files.holds.tally_into(Arc::clone(tally));
+            }
+            files
+        })
+    }
+
+    // `node`, a namespace below the root, lies under `top`, the root
+    // member's child: its ledger tallies what it holds into `top`'s total
+    // from here, whenever its files were made.
+    fn note_subtree(&mut self, node: NodeId, top: NodeId) {
+        self.subtree_of.insert(node, top);
+        let tally = Arc::clone(self.held_by_subtree.entry(top).or_default());
+        if self
+            .files
+            .get(&node)
+            .is_some_and(|files| !files.holds.tallies_into(&tally))
+            && let Some(files) = self.files.get_mut(&node)
+        {
+            files.holds.tally_into(tally);
+        }
+    }
+
+    // `child`, bound over a member of `node`'s namespace, lies under the
+    // root member's child `node` lies under, or is that child: one step up.
+    fn note_bound(&mut self, tree: &Tree, node: NodeId, child: NodeId) {
+        let top = if node == NodeId::ROOT {
+            Some(child)
+        } else {
+            self.subtree_of
+                .get(&node)
+                .copied()
+                .or_else(|| subtree_top(tree, node))
+        };
+        if let Some(top) = top {
+            self.note_subtree(child, top);
+        }
+    }
+
+    // A restored tree's namespaces, each under the root member's child it
+    // lies under, parents first: what a restore binds again says nothing.
+    pub(crate) fn note_subtrees(&mut self, tree: &Tree) {
+        let mut below: Vec<(NodeId, NodeId)> = tree
+            .namespaces_below(NodeId::ROOT)
+            .into_iter()
+            .map(|child| (child, child))
+            .collect();
+        while let Some((node, top)) = below.pop() {
+            self.note_subtree(node, top);
+            below.extend(
+                tree.namespaces_below(node)
+                    .into_iter()
+                    .map(|child| (child, top)),
+            );
+        }
     }
 
     // The member's file, opened where `new_leaf` says when it has none.
@@ -3634,7 +5180,7 @@ impl NamespaceWriter {
             let leaf = self
                 .new_leaf((node, member), &output_name, held_off, &root)
                 .on(device);
-            self.files_mut(node).leaves.insert(member, leaf);
+            self.insert_leaf(node, member, leaf);
         }
         Ok(self
             .files_mut(node)
@@ -3660,7 +5206,7 @@ impl NamespaceWriter {
         let files = self.files_mut(node);
         if files.scratch.is_none() {
             let mut scratch = Leaf::at(&dir, &scratch_name(node)).through(to.as_ref());
-            scratch.truncate()?;
+            scratch.truncate(false)?;
             files.scratch = Some(scratch);
         }
         Ok(files.scratch.as_mut().expect("created above"))
@@ -3691,7 +5237,7 @@ impl Builder for Placing<'_> {
         else {
             return false;
         };
-        let access = self.writer.access(tree);
+        let access = self.writer.access(tree, LoopSite::ObjectRead);
         let start = into.len();
         let read = read_placed(&access, (parent, member), node, placement, into);
         if !read {
@@ -3912,6 +5458,8 @@ pub struct Access<'a> {
     // Whether bytes still held count as read. A repair reads them; what is
     // on disk, which a restart reads back, does not hold them.
     pub held: bool,
+    // Where the reads are made from.
+    pub site: LoopSite,
 }
 
 // A repair's scratch directory goes with the repair. One left behind by a
@@ -4034,7 +5582,9 @@ impl Source for Probe<'_, '_> {
         written
             && !recorded
             && !held
-            && leaf.len().is_ok_and(|length| length >= range.end)
+            && leaf
+                .len(self.0.site)
+                .is_ok_and(|length| length >= range.end)
             && Self::zeros(into, range.len())
     }
 
@@ -4055,7 +5605,11 @@ impl Source for Probe<'_, '_> {
             .files
             .get(&node)
             .and_then(|files| files.scratch.as_ref())
-            .is_some_and(|scratch| scratch.len().is_ok_and(|length| length >= offset + len))
+            .is_some_and(|scratch| {
+                scratch
+                    .len(self.0.site)
+                    .is_ok_and(|length| length >= offset + len)
+            })
             && Self::zeros(into, len)
     }
 
@@ -4071,7 +5625,11 @@ impl Source for Probe<'_, '_> {
             .files
             .get(&node)
             .and_then(|files| files.spills.get(&member))
-            .is_some_and(|spill| spill.len().is_ok_and(|length| length >= range.end))
+            .is_some_and(|spill| {
+                spill
+                    .len(self.0.site)
+                    .is_ok_and(|length| length >= range.end)
+            })
             && Self::zeros(into, range.len())
     }
 }
@@ -4107,7 +5665,9 @@ impl Source for Access<'_> {
     }
 
     fn envelope(&self, child: NodeId, envelope: u32, range: ByteRange, into: &mut Vec<u8>) -> bool {
-        self.writer.envelopes.read(child, envelope, range, into)
+        self.writer
+            .envelopes
+            .read(self.site, child, envelope, range, into)
     }
 
     // The file is read where the member's coverage tiles the range with
@@ -4133,7 +5693,11 @@ impl Source for Access<'_> {
             .files
             .get(&node)
             .is_some_and(|files| files.holds.holds_in(held_volume(member), range));
-        written && !held && leaf.read(range.start, index(range.len()), into).is_ok()
+        written
+            && !held
+            && leaf
+                .read(self.site, range.start, index(range.len()), into)
+                .is_ok()
     }
 
     fn held(&self, node: NodeId, member: MemberId, range: ByteRange) -> Vec<(ByteRange, Location)> {
@@ -4166,7 +5730,7 @@ impl Source for Access<'_> {
             .files
             .get(&node)
             .and_then(|files| files.scratch.as_ref())
-            .is_some_and(|scratch| scratch.read(offset, index(len), into).is_ok())
+            .is_some_and(|scratch| scratch.read(self.site, offset, index(len), into).is_ok())
     }
 
     fn spilled(
@@ -4180,8 +5744,22 @@ impl Source for Access<'_> {
             .files
             .get(&node)
             .and_then(|files| files.spills.get(&member))
-            .is_some_and(|spill| spill.read(range.start, index(range.len()), into).is_ok())
+            .is_some_and(|spill| {
+                spill
+                    .read(self.site, range.start, index(range.len()), into)
+                    .is_ok()
+            })
     }
+}
+
+// A read `Effect::ReadOn` asked, owed while writes to what it reads are
+// still out, and what it waits for.
+struct ReadOwed {
+    node: NodeId,
+    member: MemberId,
+    range: ByteRange,
+    write: Write,
+    waits: weaver_server_disk::operations::disk::writer::Barrier,
 }
 
 // Holds are kept per namespace, keyed by member, which the ledger calls a
@@ -4197,6 +5775,17 @@ pub const ALL: ByteRange = ByteRange {
 pub const READ_BACK: u64 = 1 << 20;
 
 // The name a member of the namespace carries now.
+// The archive the object at `node` reads, as the namespace it is bound in
+// names its first volume.
+pub(crate) fn archive_name(tree: &Tree, node: NodeId) -> String {
+    tree.volumes(node)
+        .and_then(|(parent, volumes)| {
+            let member = volumes.values().next()?;
+            Some(tree.namespace(parent)?.get(*member)?.name.clone())
+        })
+        .unwrap_or_default()
+}
+
 fn member_name(tree: &Tree, node: NodeId, member: MemberId) -> String {
     tree.namespace(node)
         .and_then(|namespace| namespace.get(member))
@@ -4238,6 +5827,25 @@ fn budget_name(budget: Budget) -> &'static str {
     }
 }
 
+// The root member's child `node` lies under, by the tree's parent links:
+// `None` for the root, or a node the tree no longer binds.
+fn subtree_top(tree: &Tree, mut node: NodeId) -> Option<NodeId> {
+    loop {
+        let (parent, _) = tree.volumes(node)?;
+        if parent == NodeId::ROOT {
+            return Some(node);
+        }
+        node = parent;
+    }
+}
+
+// A volume an article's bytes land on (`NamespaceWriter::landing`).
+type LandingVolume = weaver_server_disk::operations::disk::volume::Volume;
+
+// The other volume a step may write to, and the held bytes it may release
+// there besides its own (`NamespaceWriter::landing`).
+type OrLanding<'a> = (&'a Arc<LandingVolume>, u64);
+
 pub fn held_volume(member: MemberId) -> VolumeIndex {
     VolumeIndex(member.0)
 }
@@ -4256,6 +5864,7 @@ pub fn index(offset: u64) -> usize {
     usize::try_from(offset).expect("an offset fits the address space")
 }
 
+mod carried;
 pub(crate) mod claimed;
 mod durable;
 mod loan;
@@ -4271,7 +5880,7 @@ pub(crate) use verification::{Verification, Verified};
 
 pub(crate) use loan::replay::{Replay, Replayed};
 pub(crate) use loan::rewalk::{RewalkLoan, Rewalked};
-pub use loan::{Loan, Returned};
+pub use loan::{Loan, Repaired, Returned};
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub use moves::TALLY;
 pub use moves::restored_at;
@@ -4304,6 +5913,8 @@ pub mod hooks {
         pub static RELEASE_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         // How many held ranges a pass asked their object to place.
         pub static RELEASE_LOCATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        // How many held volumes the passes over the holds visited.
+        pub static RELEASE_VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         // How many passes over the holds are running, and the most that ran
         // at once.
         pub static RELEASE_DEPTH: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
@@ -4311,6 +5922,12 @@ pub mod hooks {
         pub static SPILL_READ_MOST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
         // The most bytes one read of a lent repair took from a scratch file.
         pub static SCRATCH_READ_MOST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        // How many checksum obligations a sweep of the unmet ones asked
+        // about.
+        pub static SWEEP_ASKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        // How many members' files the prunes asked whether their member
+        // went or was buried.
+        pub static PRUNE_LEAF_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     // One pass over the holds, counted in `RELEASE_DEPTH` while it runs.

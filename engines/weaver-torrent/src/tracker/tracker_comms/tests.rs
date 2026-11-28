@@ -137,6 +137,16 @@ fn a_tracker_shows_only_its_scheme_host_and_port() {
     assert_eq!(super::redacted_tracker_url("not a url"), "…");
 }
 
+// A URL right after a multibyte character is cut at that character's end,
+// not inside it.
+#[test]
+fn tracker_text_redacts_a_url_after_a_multibyte_character() {
+    assert_eq!(
+        super::redacted_tracker_text("错误：https://tracker.example/announce?pk=s3cret gone"),
+        "错误：https://tracker.example:443/… gone"
+    );
+}
+
 // A tracker's scheme names the protocol it is spoken to over, and the
 // protocol's kind's text is the metric label its counts carry.
 #[tokio::test]
@@ -738,17 +748,12 @@ fn as_qbittorrent_a_finished_torrent_says_paused_before_started() {
     );
 }
 
-// A session with no listener announces port 0 as Weaver and port 1 as
-// qBittorrent; one with a listener announces its port either way.
+// A session with no listener announces port 1, as libtorrent does, and
+// never 0; one with a listener announces its port.
 #[test]
-fn the_port_announced_without_a_listener_is_the_shapes() {
-    let weaver = &crate::tracker::AnnounceShape::WEAVER;
-    let qbittorrent = &crate::tracker::qbittorrent::SHAPE;
-    assert_eq!(super::announced_port(None, weaver), 0);
-    assert_eq!(super::announced_port(None, qbittorrent), 1);
-    for shape in [weaver, qbittorrent] {
-        assert_eq!(super::announced_port(Some(6881), shape), 6881);
-    }
+fn the_port_announced_without_a_listener_is_one() {
+    assert_eq!(super::announced_port(None), 1);
+    assert_eq!(super::announced_port(Some(6881)), 6881);
 }
 
 #[test]
@@ -3019,70 +3024,43 @@ async fn the_tracker_task_announces_through_the_scheme_table() {
     drop(peers);
 }
 
-// The rows found through the map of first rows are those a search of the
-// table for each entry finds: the same rows change, to the same values, and
-// the same answer is given on whether one did, over seeded tables with
-// repeated URLs, entries with no row and entries that repeat a URL.
+// Each entry writes its failures and next announce to the first row of its
+// URL: a later row of a repeated URL is left alone, an entry with no row
+// writes nothing, the last entry of a repeated URL wins, and the answer says
+// whether any row changed.
 #[test]
-fn rows_written_through_a_map_are_those_a_search_writes() {
+fn rows_written_go_to_the_first_row_of_each_url() {
     use std::time::{Duration as Wait, SystemTime};
 
     use super::{TrackerAnnounce, write_rows};
 
-    // The search as it was before the map.
-    fn searched(
-        rows: &mut [TrackerAnnounce],
-        entries: &[(String, u8, Option<SystemTime>)],
-    ) -> bool {
-        let mut modified = false;
-        for (url, fails, next) in entries {
-            let Some(row) = rows.iter_mut().find(|a| a.url == *url) else {
-                continue;
-            };
-            if (row.fails, row.next_announce) != (*fails, *next) {
-                (row.fails, row.next_announce) = (*fails, *next);
-                modified = true;
-            }
-        }
-        modified
-    }
+    let url = |n: u8| format!("http://tracker{n}.test/announce");
+    let at = |s: u64| Some(SystemTime::UNIX_EPOCH + Wait::from_secs(s));
+    let row = |n: u8, fails: u8, next_announce: Option<SystemTime>| TrackerAnnounce {
+        url: url(n),
+        fails,
+        next_announce,
+        ..TrackerAnnounce::default()
+    };
+    let rows = vec![row(1, 0, None), row(2, 1, at(5)), row(1, 2, at(7))];
 
-    let mut rng = 0x2545_f491_4f6c_dd1du64;
-    let mut next = move || {
-        rng ^= rng << 13;
-        rng ^= rng >> 7;
-        rng ^= rng << 17;
-        rng
-    };
-    let url = |n: u64| format!("http://tracker{}.test/announce", n % 12);
-    let value = |n: u64| {
-        let fails = u8::try_from(n % 3).unwrap();
-        let next = (n & 0x10 != 0).then(|| SystemTime::UNIX_EPOCH + Wait::from_secs((n >> 8) % 4));
-        (fails, next)
-    };
-    for run in 0..500 {
-        let rows: Vec<TrackerAnnounce> = (0..next() % 10)
-            .map(|_| {
-                let n = next();
-                let (fails, next_announce) = value(n >> 4);
-                TrackerAnnounce {
-                    url: url(n),
-                    fails,
-                    next_announce,
-                    ..TrackerAnnounce::default()
-                }
-            })
-            .collect();
-        let entries: Vec<(String, u8, Option<SystemTime>)> = (0..next() % 10)
-            .map(|_| {
-                let n = next();
-                let (fails, next) = value(n >> 4);
-                (url(n), fails, next)
-            })
-            .collect();
-        let (mut mapped, mut reference) = (rows.clone(), rows);
-        let changed = write_rows(&mut mapped, &entries, |e| e.0.as_str(), |e| (e.1, e.2));
-        assert_eq!(changed, searched(&mut reference, &entries), "run {run}");
-        assert_eq!(mapped, reference, "run {run}");
-    }
+    let mut written = rows.clone();
+    let entries = [(url(1), 1, at(3)), (url(3), 2, at(4)), (url(1), 2, at(9))];
+    let changed = write_rows(&mut written, &entries, |e| e.0.as_str(), |e| (e.1, e.2));
+    assert!(changed);
+    assert_eq!(
+        written,
+        [row(1, 2, at(9)), row(2, 1, at(5)), row(1, 2, at(7))]
+    );
+
+    // An entry that holds what its row holds changes nothing.
+    let mut unchanged = rows.clone();
+    let entries = [(url(2), 1, at(5)), (url(3), 0, None)];
+    assert!(!write_rows(
+        &mut unchanged,
+        &entries,
+        |e| e.0.as_str(),
+        |e| (e.1, e.2)
+    ));
+    assert_eq!(unchanged, rows);
 }

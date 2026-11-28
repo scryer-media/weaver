@@ -176,7 +176,10 @@ pub(crate) fn send_run(
     runs::send(socket.as_raw_fd(), bytes, segment, target)
 }
 
+// The casts here hand the host struct sizes, address families and counts
+// bounded by a fixed array, each far inside the C type it goes to.
 #[cfg(any(target_os = "linux", target_os = "android"))]
+#[allow(clippy::cast_possible_truncation)]
 mod runs {
     use std::{io, mem, os::fd::RawFd};
 
@@ -277,7 +280,10 @@ pub(crate) fn send_many(
     many::send(socket.as_raw_fd(), bytes, parts)
 }
 
+// The casts here hand the host struct sizes, address families and counts
+// bounded by a fixed array, each far inside the C type it goes to.
 #[cfg(any(target_os = "linux", target_os = "android"))]
+#[allow(clippy::cast_possible_truncation)]
 mod many {
     use std::{
         io, mem,
@@ -581,19 +587,19 @@ mod sys {
         set_to(socket, family, 0)
     }
 
+    // The socket's handle, which is pointer sized: a `SOCKET` is a `UINT_PTR`.
+    fn handle(socket: &impl super::AsSocket) -> io::Result<SOCKET> {
+        usize::try_from(socket.as_raw_socket())
+            .map(SOCKET)
+            .map_err(|_| io::Error::other("a socket handle wider than a pointer"))
+    }
+
     fn set_to(socket: &impl super::AsSocket, family: Family, value: i32) -> io::Result<()> {
         let (level, name) = option(family);
         let value = value.to_ne_bytes();
         // SAFETY: the socket is open for as long as `socket` is borrowed, and
         // the option takes an int, which `value` holds.
-        let done = unsafe {
-            setsockopt(
-                SOCKET(socket.as_raw_socket() as usize),
-                level,
-                name,
-                Some(&value),
-            )
-        };
+        let done = unsafe { setsockopt(handle(socket)?, level, name, Some(&value)) };
         if done == 0 { Ok(()) } else { Err(last_error()) }
     }
 
@@ -601,11 +607,11 @@ mod sys {
     pub(super) fn get(socket: &impl super::AsSocket, family: Family) -> io::Result<bool> {
         let (level, name) = option(family);
         let mut value = [0u8; 4];
-        let mut len = value.len() as i32;
+        let mut len = 4_i32;
         // SAFETY: as in `set`; `value` has room for the int the option is.
         let done = unsafe {
             windows::Win32::Networking::WinSock::getsockopt(
-                SOCKET(socket.as_raw_socket() as usize),
+                handle(socket)?,
                 level,
                 name,
                 windows::core::PSTR(value.as_mut_ptr()),

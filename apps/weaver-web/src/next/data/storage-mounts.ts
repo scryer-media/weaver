@@ -21,6 +21,8 @@ export interface StorageVolume {
   path: string;
   error: string | null;
   capacity: { totalBytes: number; usedBytes: number; freeBytes: number } | null;
+  /** The mount path or drive root the path lies on, when the daemon has read it. */
+  drive?: string | null;
 }
 
 export interface StorageMount {
@@ -44,6 +46,10 @@ const MIB = 1024 * 1024;
  * Used bytes are compared to the mebibyte so a sampling skew between two reads
  * of a busy disk does not split it in half; total bytes have to match exactly.
  *
+ * When the daemon names the drive a path lies on, that settles it: every path
+ * on one drive is one disk, nested or not. The fingerprint below is for paths
+ * whose drive is not known yet.
+ *
  * A fingerprint alone cannot tell two identical, equally full disks apart, so
  * it only merges paths that are nested: a path joins a disk when it sits under,
  * or above, a path already on it. Two matching drives mounted side by side stay
@@ -62,7 +68,9 @@ const MIB = 1024 * 1024;
  * mount nested under another reports its own figures, which keeps it apart on
  * the fingerprint, and this pass never looks at a path that reported any.
  */
-export function storageMounts(volumes: readonly StorageVolume[]): StorageMount[] {
+export function storageMounts(
+  volumes: readonly StorageVolume[],
+): StorageMount[] {
   const mounts = new Map<string, StorageMount>();
   const probed: { path: string; key: string }[] = [];
   const unprobed: StorageVolume[] = [];
@@ -70,26 +78,36 @@ export function storageMounts(volumes: readonly StorageVolume[]): StorageMount[]
   // Shallowest first, so a parent is on its disk before the folders under it
   // look for one and two siblings meet through it.
   const byDepth = [...volumes].sort(
-    (left, right) => normalizeSeparators(left.path).length - normalizeSeparators(right.path).length,
+    (left, right) =>
+      normalizeSeparators(left.path).length -
+      normalizeSeparators(right.path).length,
   );
   for (const volume of byDepth) {
     if (!volume.capacity) {
       unprobed.push(volume);
       continue;
     }
-    const fingerprint = `fs:${volume.capacity.totalBytes}:${Math.round(volume.capacity.usedBytes / MIB)}`;
-    const existing = [...mounts.values()].find(
-      (mount) =>
-        mount.key.startsWith(`${fingerprint}#`) &&
-        mount.paths.some((path) => contains(path, volume.path) || contains(volume.path, path)),
-    );
+    const print = fingerprint(volume.capacity);
+    const existing = volume.drive
+      ? mounts.get(`drive:${volume.drive}`)
+      : [...mounts.values()].find(
+          (mount) =>
+            mount.capacity !== null &&
+            fingerprint(mount.capacity) === print &&
+            mount.paths.some(
+              (path) =>
+                contains(path, volume.path) || contains(volume.path, path),
+            ),
+        );
     if (existing) {
       probed.push({ path: volume.path, key: existing.key });
       existing.paths.push(volume.path);
       existing.label = sharedPath(existing.paths);
       continue;
     }
-    const key = `${fingerprint}#${volume.path}`;
+    const key = volume.drive
+      ? `drive:${volume.drive}`
+      : `${print}#${volume.path}`;
     probed.push({ path: volume.path, key });
     mounts.set(key, {
       key,
@@ -124,15 +142,25 @@ export function storageMounts(volumes: readonly StorageVolume[]): StorageMount[]
   // Back in the order the daemon listed the paths.
   const order = new Map(volumes.map((volume, index) => [volume.path, index]));
   const first = (mount: StorageMount) =>
-    Math.min(...mount.paths.map((path) => order.get(path) ?? Number.MAX_SAFE_INTEGER));
+    Math.min(
+      ...mount.paths.map((path) => order.get(path) ?? Number.MAX_SAFE_INTEGER),
+    );
   return [...mounts.values()].sort((left, right) => first(left) - first(right));
+}
+
+/** Two readings of one filesystem match on this, to the mebibyte of used bytes. */
+function fingerprint(capacity: NonNullable<StorageVolume["capacity"]>): string {
+  return `fs:${capacity.totalBytes}:${Math.round(capacity.usedBytes / MIB)}`;
 }
 
 /** Whether `child` sits under `parent`, comparing whole path segments. */
 function contains(parent: string, child: string): boolean {
   const outer = normalizeSeparators(parent);
   const inner = normalizeSeparators(child);
-  return inner.length > outer.length && inner.startsWith(outer.endsWith("/") ? outer : `${outer}/`);
+  return (
+    inner.length > outer.length &&
+    inner.startsWith(outer.endsWith("/") ? outer : `${outer}/`)
+  );
 }
 
 /** Windows paths arrive with backslashes; only the comparison cares. */

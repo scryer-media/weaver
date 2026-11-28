@@ -293,6 +293,11 @@ async fn change_password_correct() {
     assert_no_errors(&resp);
     let old_hash = h.db.get_auth_credentials().unwrap().unwrap().password_hash;
     let old_jwt_secret = h.auth_cache.snapshot().unwrap().jwt_secret;
+    // A login token and a browser's CSRF token issued before the change.
+    use weaver_server_core::auth::service as jwt;
+    let old_login = jwt::create_jwt("admin", &old_jwt_secret, 3_600);
+    let old_csrf = jwt::derive_browser_csrf_token("a-browser-session", &old_jwt_secret);
+    assert!(jwt::verify_jwt(&old_login, &old_jwt_secret).is_ok());
 
     // Change password.
     let resp = h
@@ -307,6 +312,20 @@ async fn change_password_correct() {
     let cached = h.auth_cache.snapshot().unwrap();
     assert_eq!(cached.password_hash, creds.password_hash);
     assert_ne!(cached.jwt_secret, old_jwt_secret);
+    // The key comes from the new hash, as a restart would derive it.
+    let derived = weaver_server_core::auth::SigningKeys::for_database(&h.db)
+        .unwrap()
+        .login_key(&creds.password_hash);
+    assert_eq!(cached.jwt_secret, derived);
+    // Neither token from before the change is taken after it.
+    assert!(matches!(
+        jwt::verify_jwt(&old_login, &cached.jwt_secret),
+        Err(jwt::JwtError::InvalidSignature)
+    ));
+    assert_ne!(
+        jwt::derive_browser_csrf_token("a-browser-session", &cached.jwt_secret),
+        old_csrf
+    );
 }
 
 #[tokio::test]
@@ -569,5 +588,41 @@ async fn control_scope_can_submit() {
     assert_eq!(
         data["submitNzb"]["item"]["state"].as_str().unwrap(),
         "QUEUED"
+    );
+}
+
+#[tokio::test]
+async fn caller_scope_names_the_scope_the_request_runs_with() {
+    let h = TestHarness::new().await;
+    for (scope, expected) in [
+        (CallerScope::Read, "READ"),
+        (CallerScope::Control, "CONTROL"),
+        (CallerScope::Admin, "ADMIN"),
+        (CallerScope::Local, "ADMIN"),
+    ] {
+        let resp = h.execute_as("{ callerScope }", scope).await;
+        assert_no_errors(&resp);
+        assert_eq!(
+            response_data(&resp)["callerScope"],
+            serde_json::json!(expected),
+            "{scope:?}"
+        );
+    }
+
+    // A script run's token reaches only its allowlist.
+    let resp = h
+        .execute_as("{ callerScope }", CallerScope::ScriptRun)
+        .await;
+    assert_has_errors(&resp);
+    assert_eq!(
+        resp.errors[0]
+            .extensions
+            .as_ref()
+            .and_then(|extensions| extensions.get("code"))
+            .and_then(|value| match value {
+                Value::String(code) => Some(code.as_str()),
+                _ => None,
+            }),
+        Some("NOT_ALLOWED_FOR_SCRIPT_RUN")
     );
 }

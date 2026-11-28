@@ -13,6 +13,7 @@ pub mod passwords;
 mod repair;
 pub mod restore;
 mod runs;
+pub use runs::discard_unheard;
 pub mod works;
 
 use std::collections::BTreeMap;
@@ -198,6 +199,18 @@ pub struct GraphJob {
     // A member's file waits to move on a checkpoint the database has not
     // said it committed, and the run mail will say when it has.
     mail_owed: Option<u64>,
+    // A thread is counting on the job's volumes what a release of held bytes
+    // stands for (`pay_release`), and will mail it (`Heard::ReleasePaid`)
+    // under this number; mail under any other is not heard.
+    releasing: Option<u64>,
+    // A thread waits for the writes a read owed waits for
+    // (`NamespaceWriter::read_wait`), and will mail it
+    // (`Heard::ReadSettled`) under this number; mail under any other is not
+    // heard.
+    reading: Option<u64>,
+    // Whole volumes whose member's close waits behind a release: each says
+    // it landed once the close is made (`land_owed`).
+    landed_owed: Vec<VolumeIndex>,
     // A repair the stop ended while a volume's writer still held operations
     // of the job, kept until the stop has given that writer its time.
     stopped_repair: Option<Box<crate::pipeline::graph::namespace::Returned>>,
@@ -226,6 +239,9 @@ pub struct GraphJob {
     moved: u64,
     // The recovery indexes still to come as of a count.
     indexes_kept: Option<(u64, Option<Arc<[u32]>>)>,
+    // What the root still fetches unasked, kept between reads and brought
+    // up to date by `refresh_coming`.
+    coming_kept: super::namespace::recovery::ComingKept,
 }
 
 // Something a step of the job did that the job's events say.
@@ -317,7 +333,7 @@ impl GraphJob {
         }
         // The deadline counts the time the runs and the loans decode.
         let runs = runs.timed(writer.decode_clock());
-        Self {
+        let mut job = Self {
             tree,
             root,
             builder,
@@ -331,6 +347,9 @@ impl GraphJob {
             repair_ended_at: None,
             pending: Pending::default(),
             mail_owed: None,
+            releasing: None,
+            reading: None,
+            landed_owed: Vec::new(),
             stopped_repair: None,
             #[cfg(any(test, feature = "pipeline-test-fixtures"))]
             stopped_repairs_taken_back: 0,
@@ -343,7 +362,11 @@ impl GraphJob {
             one_turn: false,
             moved: 0,
             indexes_kept: None,
-        }
+            coming_kept: Default::default(),
+        };
+        // What the announcements released may stand for room.
+        job.pay_release();
+        job
     }
 
     // The job is about to be borrowed mutably: what was derived from it no
@@ -466,7 +489,7 @@ impl GraphJob {
     }
 
     #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
-    pub(crate) fn blocked(&self) -> std::sync::Arc<tokio::sync::Notify> {
+    pub fn blocked(&self) -> std::sync::Arc<tokio::sync::Notify> {
         self.writer.blocked()
     }
 
@@ -496,12 +519,30 @@ impl GraphJob {
         self.loans.out()
     }
 
-    // Whether an object of the job is out for its work, or a give-up has
-    // volumes left to read back. No checkpoint is taken meanwhile: its facts
-    // as it left hold the work undone, which a restart could not always do
-    // without the tree, and a tree half given up is no state to restore. A
-    // restart gives up again from the checkpoint before.
+    // Whether an object of the job is out for its work, a give-up has
+    // volumes left to read back, or a repair's return is being applied. No
+    // checkpoint is taken meanwhile: its facts as it left hold the work
+    // undone, which a restart could not always do without the tree, and a
+    // tree half given up or half repaired is no state to restore. A restart
+    // gives up or repairs again from the checkpoint before.
     pub fn working(&self) -> bool {
+        self.held_by_work() || self.loans.applying()
+    }
+
+    // Whether no checkpoint may be taken now: an object is out for its
+    // work (`working`), or held bytes a release owes are not down, with the
+    // closes behind them, or a read is owed (`owed_stands`). A checkpoint then would record
+    // a member with every article in hand and its close not made, which a
+    // restore closes again without saying it landed. The checkpoint is owed
+    // (`owe_checkpoint`) and taken by the step that pays the release.
+    pub fn checkpoint_held(&self) -> bool {
+        self.working() || self.owed_stands()
+    }
+
+    // Whether an object of the job is out for its work or a give-up has
+    // volumes left: what the loop takes back before the next article. A
+    // return being applied speaks through the mail as a repair does.
+    pub fn held_by_work(&self) -> bool {
         self.works.working() || self.quieting.is_some()
     }
 
@@ -509,6 +550,15 @@ impl GraphJob {
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     pub fn give_up_in_one_turn(&mut self) {
         self.one_turn = true;
+    }
+
+    // A count for a release stands out, as `pay_release` sends one, under
+    // the number this returns; its mail is the test's to send.
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    pub fn stand_release(&mut self) -> u64 {
+        let serial = self.loans.next_serial();
+        self.releasing = Some(serial);
+        serial
     }
 
     // Every work loan from here on stays in the test's hand.
@@ -561,8 +611,8 @@ impl GraphJob {
         }
     }
 
-    // A checkpoint found an object out for its work and took nothing: the
-    // work stays on the loop until one is recorded.
+    // A checkpoint found the job held (`checkpoint_held`) and took nothing:
+    // no work goes out until one is recorded.
     pub fn owe_checkpoint(&mut self) {
         self.works.owe_checkpoint();
     }
@@ -573,9 +623,14 @@ impl GraphJob {
     }
 
     // Whether something of the job is out on a thread and will speak
-    // through the run mail: a run, or a repair.
+    // through the run mail: a run, a repair, or the count of a release.
     pub fn awaits_mail(&self) -> bool {
-        self.runs.in_flight() || self.loans.out() || self.works.out() || self.mail_owed.is_some()
+        self.runs.in_flight()
+            || self.loans.out()
+            || self.works.out()
+            || self.mail_owed.is_some()
+            || self.releasing.is_some()
+            || self.reading.is_some()
     }
 
     // Whether a stopped job must be kept: mail of it is still to come, or a
@@ -717,7 +772,7 @@ impl GraphJob {
     // Keep ownership until stopped workers report that they ended. A
     // give-up's volumes not yet read back are not: the job goes.
     pub fn request_stop(&mut self) {
-        self.quieting = None;
+        self.end_give_up();
         self.runs.request_stop();
         self.loans.request_stop();
         self.works.request_stop();
@@ -743,9 +798,28 @@ impl GraphJob {
         self.loans.out()
     }
 
+    // Whether a repair's return is being applied a slice at a time.
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    pub fn applying_repair(&self) -> bool {
+        self.loans.applying()
+    }
+
+    // How many slices of the return being applied were placed so far.
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    pub fn slices_applied(&self) -> u64 {
+        self.writer.slices_applied()
+    }
+
     // Seam for status: whether a repair of the job is out on a thread.
     pub fn repair_out(&self) -> bool {
         self.loans.repairing()
+    }
+
+    // The job's next repair stands on its thread, having read nothing,
+    // until the hold is let go.
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    pub fn hold_next_repair(&mut self) -> Arc<loans::RepairHold> {
+        self.loans.hold_next_repair()
     }
 
     // Completion waits for every worker's acknowledgment and for replays
@@ -758,6 +832,59 @@ impl GraphJob {
             || self.writer.rechecks_waiting()
             || self.verifications_due()
             || self.tree.work_due()
+            || self.owed_stands()
+    }
+
+    // Whether the job owes the writer's answer to something it did: held
+    // bytes a release owes are not down yet (one stands for room, or a
+    // thread counts it), a read waits for writes still out (a thread waits
+    // for them), or a close waits behind either.
+    pub(crate) fn owed_stands(&self) -> bool {
+        self.releasing.is_some()
+            || self.writer.release_owed().is_some()
+            || self.reading.is_some()
+            || self.writer.reads_owed()
+            || self.writer.closes_owed()
+    }
+
+    // A read owed waits for writes still out (`NamespaceWriter::read_wait`):
+    // a thread waits for them, off the loop, and the reads are made as its
+    // mail is heard (`Heard::ReadSettled`). One at a time. Once the owner is
+    // stopping, or a wait of the loop was given up at a stop's end, none is
+    // sent: a wait aside would end at once with the writes still out, and
+    // its mail would send the next, round and round. The reads stay owed,
+    // as a release does then (`NamespaceWriter::release_paid`).
+    pub(crate) fn wait_reads(&mut self) {
+        if self.reading.is_some()
+            || self
+                .writer
+                .disk()
+                .is_some_and(|disk| disk.left_at_stop() || disk.stopping())
+        {
+            return;
+        }
+        let Some(waits) = self.writer.read_wait() else {
+            return;
+        };
+        self.reading = Some(self.loans.wait_read(waits));
+    }
+
+    // A release of held bytes stands for room on the job's volumes
+    // (`NamespaceWriter::release_owed`): a thread counts it, off the loop,
+    // and the release goes on as its credit is heard (`Heard::ReleasePaid`).
+    // One at a time; while a return's tail is on, the tail is what goes on,
+    // and what is owed is paid once it ends.
+    pub(crate) fn pay_release(&mut self) {
+        // A read owed is waited for wherever a release is paid.
+        self.wait_reads();
+        if self.releasing.is_some() || self.writer.tail_into().is_some() {
+            return;
+        }
+        let (Some((bytes, _)), Some(disk)) = (self.writer.release_owed(), self.writer.disk())
+        else {
+            return;
+        };
+        self.releasing = Some(self.loans.pay_release(bytes, disk.clone()));
     }
 
     // A checksum obligation something can still meet: one an ended
@@ -775,9 +902,57 @@ impl GraphJob {
         &self.tree
     }
 
+    // Lend the object at `node` out of the tree, as a run takes it: the
+    // caller holds it, and the node answers from the loan's record.
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    pub fn lend_object_for_test(
+        &mut self,
+        node: NodeId,
+    ) -> Option<Box<dyn weaver_graph::object::Object>> {
+        self.coming_kept.owner_moved(node);
+        let lent = self.tree.lend_for_test(node);
+        self.refresh_coming();
+        lent
+    }
+
+    // The object lent by `lend_object_for_test` comes back, as one back
+    // from its work with nothing said: what waited is heard and the runs
+    // are stepped.
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    pub fn take_back_for_test(
+        &mut self,
+        node: NodeId,
+        object: Box<dyn weaver_graph::object::Object>,
+        limit: usize,
+    ) -> Result<(), GraphError> {
+        self.took_back_worked(node, object, Vec::new(), limit)
+    }
+
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     pub fn namespace_mut(&mut self, node: NodeId) -> Option<&mut Namespace> {
         self.tree.namespace_mut(node)
+    }
+
+    // Whether a thread waits aside for the writes an owed read meets.
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    pub fn reads_aside(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    // `bytes` written again over a root member at `offset`, as an article
+    // fetched twice is.
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    pub fn write_again_for_test(&mut self, member: MemberId, offset: u64, bytes: Vec<u8>) {
+        let bytes = weaver_graph::Evidenced::new(bytes.into());
+        self.writer
+            .write_file(
+                &mut self.tree,
+                (NodeId::ROOT, member),
+                offset,
+                &bytes,
+                weaver_server_disk::operations::disk::volume::LoopSite::LeafWrite,
+            )
+            .unwrap();
     }
 
     pub fn writer(&self) -> &NamespaceWriter {
@@ -811,11 +986,13 @@ impl GraphJob {
         if !self.writer.policy_known() {
             return Ok(false);
         }
+        self.refresh_coming();
         let pending = self.work_pending();
         let mut out = Vec::new();
         self.writer
             .rule_known(&mut self.tree, &mut *self.builder, &self.root, &mut out)?;
         self.heard(out)?;
+        self.refresh_coming();
         Ok(!pending && self.work_pending())
     }
 
@@ -871,11 +1048,15 @@ impl GraphJob {
     }
 
     // What the recovery sets are doing: repairing while a repair run is out
-    // over damage a set covers, which a run that only checks is not. With
+    // over damage a set covers, which a run that only checks is not, and
+    // while a repair's return is applied off the loop (its slices read back,
+    // or its tail standing for room): the slices it placed are off the
+    // damage by then, and the repair is not done until it is applied. With
     // nothing else at work, a replay or checksum still to settle, or a
     // worker's answer not yet acknowledged, is verifying what the job holds.
     fn activity(&self) -> Activity {
-        let repairing = self.repair_out() && self.writer.damage_covered(&self.tree);
+        let repairing = self.loans.applying()
+            || (self.loans.repairing() && self.writer.damage_covered(&self.tree));
         match phase::activity(self.writer.outcomes(&self.tree), repairing) {
             Activity::Idle if self.work_pending() => Activity::Verifying,
             activity => activity,
@@ -1038,11 +1219,12 @@ impl GraphJob {
     }
 
     // Seam for the article decoder: the block sizes the root namespace's
-    // sets fold their evidence at. An article leased now has its checksums
-    // cut at their boundaries, so a slice its bytes tile is proven as it
-    // passes rather than read back. Stable.
-    pub(crate) fn block_sizes(&self) -> Vec<u64> {
-        self.writer.block_sizes(&self.tree, NodeId::ROOT)
+    // sets fold the file's evidence at. An article of it leased now has its
+    // checksums cut at their boundaries, so a slice its bytes tile is
+    // proven as it passes rather than read back. Stable.
+    pub(crate) fn block_sizes(&self, file_index: u32) -> Vec<u64> {
+        self.writer
+            .block_sizes(&self.tree, NodeId::ROOT, MemberId(file_index))
     }
 
     // Both recovery formats report progress to the same bootstrap gate.
@@ -1115,6 +1297,7 @@ impl GraphJob {
     // consumed; its adapter releases every handle before returning paths
     // completion may remove. A logical volume close is not an OS close.
     pub fn release_delivery_files(&mut self) -> Result<Vec<PathBuf>, &'static str> {
+        self.refresh_coming();
         if self.work_pending() || self.runs.live() || self.moves_waiting() {
             return Err("graph storage is still in use before delivery");
         }
@@ -1511,7 +1694,7 @@ impl GraphJob {
                 self.tree.reached(NodeId::ROOT, member, end);
             }
             let mut out = Vec::new();
-            self.writer.close(
+            let shut = self.writer.close(
                 &mut self.tree,
                 &mut *self.builder,
                 &self.root,
@@ -1521,10 +1704,33 @@ impl GraphJob {
             )?;
             self.heard(out)?;
             if self.root.map.volume_whole(volume) {
-                self.notes.push(Note::Landed(volume));
+                if shut {
+                    self.notes.push(Note::Landed(volume));
+                } else if !self.landed_owed.contains(&volume) {
+                    // The close waits behind a release: the volume lands
+                    // once it is made (`land_owed`).
+                    self.landed_owed.push(volume);
+                }
             }
         }
         Ok(())
+    }
+
+    // The volumes whose close a release held back say they landed once
+    // their member is closed, each once.
+    fn land_owed(&mut self) {
+        if self.landed_owed.is_empty() {
+            return;
+        }
+        let mut owed = std::mem::take(&mut self.landed_owed);
+        owed.retain(|volume| {
+            let closed = self.closed(MemberId(volume.0));
+            if closed {
+                self.notes.push(Note::Landed(*volume));
+            }
+            !closed
+        });
+        self.landed_owed = owed;
     }
 
     fn closed(&self, member: MemberId) -> bool {
@@ -1541,7 +1747,13 @@ impl GraphJob {
     // out: they hold back only their own set's ruling. Root members are
     // numbered as the volumes they are; a further posting of a member is
     // a volume of its own whose articles are the member's.
+    // Answered from the kept answer when the job brought it up to date
+    // since the map or the root changed (`refresh_coming`), and by the walk
+    // otherwise.
     fn payload_waiting(&self) -> bool {
+        if let Some(payload) = self.coming_kept.payload_coming(&self.tree, &self.root.map) {
+            return payload;
+        }
         self.writer.payload_coming(
             &self.tree,
             self.root.map.coming().map(|volume| MemberId(volume.0)),
@@ -1550,12 +1762,28 @@ impl GraphJob {
 
     // What the root still fetches unasked, payload and the sets whose own
     // volumes are still arriving. Only the volumes with such an article are
-    // asked.
+    // asked. Kept as `payload_waiting` is.
     pub fn coming(&self) -> Coming {
+        if let Some(coming) = self.coming_kept.coming(&self.tree, &self.root.map) {
+            return coming;
+        }
         self.writer.coming(
             &self.tree,
             self.root.map.coming().map(|volume| MemberId(volume.0)),
         )
+    }
+
+    // Bring the kept answer of what is to come up to date with the map and
+    // the tree, as every mutable path does before it reads it.
+    pub(crate) fn refresh_coming(&mut self) {
+        self.coming_kept.refresh(&self.tree, &self.root.map);
+    }
+
+    // The volumes refreshes classified, and the reads of `coming` and of
+    // payload that walked, for the tests.
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    pub fn coming_counts(&self) -> (u64, u64, u64) {
+        self.coming_kept.counts()
     }
 
     // Whether the volume has articles the queue fetches unasked still to
@@ -1645,6 +1873,7 @@ impl GraphJob {
     // Under test every report is held to the long way, so each step of the
     // pipeline tests checks the short way too.
     pub fn phase_change(&mut self) -> Option<RootPhase> {
+        self.refresh_coming();
         #[cfg(any(test, feature = "pipeline-test-fixtures"))]
         let phase = self.checked_phase();
         #[cfg(not(any(test, feature = "pipeline-test-fixtures")))]
@@ -1689,6 +1918,29 @@ impl GraphJob {
         self.heard(out)
     }
 
+    // An object back from its work, on the loop or off it: what it said is
+    // taken back and settled, and the runs are stepped, so an engine it
+    // handed its set to starts here whichever way the work was done.
+    fn took_back_worked(
+        &mut self,
+        node: NodeId,
+        object: Box<dyn weaver_graph::Object>,
+        said: Vec<weaver_graph::Emit>,
+        limit: usize,
+    ) -> Result<(), GraphError> {
+        let mut effects = Vec::new();
+        self.coming_kept.owner_moved(node);
+        self.tree.take_back_worked(
+            node,
+            object,
+            said,
+            &mut self.writer.placing(&mut *self.builder),
+            &mut effects,
+        );
+        self.settle_worked(effects)?;
+        self.step_runs(Vec::new(), limit)
+    }
+
     // What the writer passed on that is the job's to answer: an object that
     // asks for a password is offered one, and what it says back is applied
     // and answered the same way. An offer goes through the writer even when
@@ -1705,6 +1957,8 @@ impl GraphJob {
             }
             if !offered {
                 self.fetch_unkept();
+                self.pay_release();
+                self.land_owed();
                 return Ok(());
             }
             self.writer.apply_all(

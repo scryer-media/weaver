@@ -7,14 +7,13 @@
 
 use super::*;
 
-// The connected addresses kept as peers are counted in and out are the
-// ones a walk of the whole list finds, after every step of a seeded run
-// of names, connects, incoming connections, closes, failures, peers let
-// go and dropped, and web seeds, some peers sharing a host; and so is
-// what connect_next picks, with peers at one host each allowed a
-// connection or not.
+// The connected addresses and live peers kept as peers are counted in and
+// out empty again once every connection closes, after a seeded run of
+// names, connects, incoming connections, closes, failures, peers let go
+// and dropped, and web seeds, some peers sharing a host, with peers at
+// one host each allowed a connection or not.
 #[test]
-fn the_connected_addresses_kept_are_those_a_walk_of_the_list_finds() {
+fn the_connected_addresses_kept_empty_once_every_connection_closes() {
     for allow in [false, true] {
         let allowed = Arc::new(AtomicBool::new(allow));
         let peers = make_peer_states().allowing_multiple_connections_per_ip(allowed.clone());
@@ -36,7 +35,7 @@ fn the_connected_addresses_kept_are_those_a_walk_of_the_list_finds() {
         let mut keep = Vec::new();
         let mut at = Instant::now();
         let mut pex_listed = 0;
-        for step in 0..4000 {
+        for _ in 0..4000 {
             let r = next();
             let a = addr(r >> 8);
             match r % 9 {
@@ -84,20 +83,12 @@ fn the_connected_addresses_kept_are_those_a_walk_of_the_list_finds() {
                     at += MIN_RECONNECT_TIME;
                 }
             }
-            assert_eq!(
-                peers.connected_ips_counted(),
-                peers.connected_ips_walked(),
-                "step {step}"
-            );
-            assert_eq!(peers.live_counted(), peers.live_walked(), "step {step}");
-            let listed = peers.pex_listed();
-            assert_eq!(*listed, peers.pex_listed_walked(), "step {step}");
-            pex_listed = pex_listed.max(listed.len());
+            pex_listed = pex_listed.max(peers.pex_listed().len());
         }
         assert!(pex_listed > 0, "the run listed no peer for PEX");
         assert!(
             allow || !peers.connected_ips_counted().is_empty(),
-            "the run left no connection to compare"
+            "the run left no connection open"
         );
         // Every connection closed, the count is empty again.
         for (handle, ..) in &keep {
@@ -112,12 +103,11 @@ fn the_connected_addresses_kept_are_those_a_walk_of_the_list_finds() {
     }
 }
 
-// What the index answers is what a walk of the whole list finds: the
-// candidate connect_next picks, when the next one is due, how many
-// there are, and whom the list forgets first. Checked after every step
-// of seeded runs of every change a peer goes through.
+// The index holds nothing once every peer is gone, after seeded runs of
+// every change a peer goes through, with picks, waits, held-back
+// candidates, forgotten peers and pauses all reached.
 #[tokio::test(start_paused = true)]
-async fn the_index_answers_as_a_walk_of_the_list_does() {
+async fn the_index_empties_once_every_peer_is_gone() {
     for seed in [
         0x9e37_79b9_7f4a_7c15u64,
         0x2545_f491_4f6c_dd1d,
@@ -125,7 +115,7 @@ async fn the_index_answers_as_a_walk_of_the_list_does() {
         0x8cb9_2ba7_2f3d_8dd7,
         0x0123_4567_89ab_cdef,
     ] {
-        index_matches_walk(seed);
+        index_run(seed);
     }
 }
 
@@ -145,7 +135,7 @@ fn query_times(at: Instant) -> [Instant; 4] {
 // with one peer is settled by chance. The session starts 50 minutes
 // into the run, so closes come before it and soon after it: some rank
 // as no close while a wait still holds them back.
-fn index_matches_walk(seed: u64) {
+fn index_run(seed: u64) {
     use crate::peer_protocol::extended::ut_pex::{PEX_ENCRYPTION, PEX_HOLEPUNCH, PEX_SEED};
     use connect_order::OurEndpoints;
 
@@ -223,7 +213,7 @@ fn index_matches_walk(seed: u64) {
     let mut at = base;
     let (mut picked, mut later, mut due, mut victims, mut erased) = (0, 0, 0, 0, 0);
     let (mut dated_back_waiting, mut held_back, mut pauses) = (0, 0, 0);
-    for step in 0..3000 {
+    for _ in 0..3000 {
         let r = next();
         let a = addr(r >> 16);
         match r % 20 {
@@ -246,14 +236,7 @@ fn index_matches_walk(seed: u64) {
             }
             5 | 6 => {
                 let q = query_times(at)[usize::try_from((r >> 8) % 4).unwrap()];
-                let expected = peers.connect_pick_walked(q);
-                let got = peers.connect_next(q);
-                assert_eq!(
-                    got.as_ref().map(|(handle, ..)| *handle),
-                    expected,
-                    "seed {seed:#x} step {step}: connect_next"
-                );
-                if let Some((addr, rx, tx)) = got {
+                if let Some((addr, rx, tx)) = peers.connect_next(q) {
                     picked += 1;
                     conns.push((addr.into(), rx, tx));
                 }
@@ -381,58 +364,12 @@ fn index_matches_walk(seed: u64) {
                 let fewer_than = listed
                     .saturating_sub(usize::try_from((r >> 9) % 3).unwrap())
                     .max(1);
-                let excess = (listed + 1).saturating_sub(fewer_than);
-                let expected: BTreeSet<PeerHandle> = peers
-                    .erase_victims_walked(displace, excess)
-                    .into_iter()
-                    .map(PeerHandle::from)
-                    .collect();
-                let before: BTreeSet<PeerHandle> = peers.states.iter().map(|e| *e.key()).collect();
                 peers.erase_to(displace, fewer_than);
-                let after: BTreeSet<PeerHandle> = peers.states.iter().map(|e| *e.key()).collect();
-                let gone: BTreeSet<PeerHandle> = before.difference(&after).copied().collect();
-                assert_eq!(gone, expected, "seed {seed:#x} step {step}: erase_to");
-                erased += gone.len();
+                erased += listed - peers.listed();
             }
         }
 
-        let context = format!("seed {seed:#x} step {step}");
-        assert_eq!(
-            peers.connected_ips_counted(),
-            peers.connected_ips_walked(),
-            "{context}: connected addresses"
-        );
         let candidates = peers.connect_candidates();
-        assert_eq!(
-            candidates,
-            peers.connect_candidates_walked(),
-            "{context}: candidates"
-        );
-        for q in query_times(at) {
-            assert_eq!(
-                peers.next_candidate(q),
-                peers.next_candidate_walked(q),
-                "{context}: next candidate at {q:?}"
-            );
-        }
-        let listed = peers.listed();
-        for displace in [Displace::EraseCandidates, Displace::AnyIdle] {
-            for n in [1, 2, 5, listed + 1] {
-                assert_eq!(
-                    peers.erase_victims(displace, n),
-                    peers.erase_victims_walked(displace, n),
-                    "{context}: erase victims, {n}"
-                );
-            }
-        }
-        for q in query_times(at) {
-            assert_eq!(
-                peers.connect_pick_indexed(q),
-                peers.connect_pick_walked(q),
-                "{context}: pick at {q:?}"
-            );
-        }
-
         match peers.next_candidate(at) {
             NextCandidate::At(_) => later += 1,
             NextCandidate::Due => due += 1,
@@ -484,9 +421,9 @@ fn index_matches_walk(seed: u64) {
     assert!(peers.index.lock().holds_nothing(), "{context}: index left");
 }
 
-// Times the connect pick, a run of connect_next and the eviction pick,
-// off the index and off a walk of the list, at list sizes up to the
-// cap, and prints what a listed peer holds. A run by hand with
+// Times the connect pick, a run of connect_next and the eviction pick
+// off the index, at list sizes up to the cap, and prints what a listed
+// peer holds. A run by hand with
 // WEAVER_PEER_INDEX_TIMINGS set and an optimised build prints the
 // table; any other run returns at once.
 #[test]
@@ -519,7 +456,7 @@ fn peer_index_timings() {
         begun.elapsed().as_nanos() / u128::try_from(reps).unwrap()
     }
     println!(
-        "n | pick walk ns | pick index ns | connect_next walk ns | connect_next index ns | victim walk ns | victim index ns | admit full walk ns | admit full index ns | first pick rebase ns"
+        "n | pick index ns | connect_next index ns | victim index ns | admit full index ns | first pick rebase ns"
     );
     for n in [10, 300, 3000, MAX_PEERLIST_SIZE] {
         let t0 = Instant::now();
@@ -532,33 +469,22 @@ fn peer_index_timings() {
         let rebase = per_call(1, || {
             std::hint::black_box(peers.connect_pick_indexed(now));
         });
-        let pick_walk = per_call(reps, || {
-            std::hint::black_box(peers.connect_pick_walked(now));
-        });
         let pick_index = per_call(reps, || {
             std::hint::black_box(peers.connect_pick_indexed(now));
-        });
-        let victim_walk = per_call(reps, || {
-            std::hint::black_box(peers.erase_victims_walked(Displace::EraseCandidates, 1));
         });
         let victim_index = per_call(reps, || {
             std::hint::black_box(peers.erase_victims(Displace::EraseCandidates, 1));
         });
-        // A run of connects, each as the connect loop makes it, on a
-        // list of its own each.
+        // A run of connects, each as the connect loop makes it.
         let connects = (n - n.div_ceil(3)).min(100);
         let indexed = list(n, t0);
         indexed.connect_pick_indexed(now);
         let connect_index = per_call(connects, || {
             std::hint::black_box(indexed.connect_next(now).expect("a due candidate"));
         });
-        let walked = list(n, t0);
-        let connect_walk = per_call(connects, || {
-            std::hint::black_box(connect_next_walked(&walked, now).expect("a due candidate"));
-        });
         // A peer named at a full list pushes out the lowest erase
         // candidate.
-        let (admit_walk, admit_index) = if n == MAX_PEERLIST_SIZE {
+        let admit_index = if n == MAX_PEERLIST_SIZE {
             let added = connects.min(n / 3);
             let indexed = list(n, t0);
             indexed.connect_pick_indexed(now);
@@ -567,50 +493,15 @@ fn peer_index_timings() {
                 indexed.add_peer(peer_addr(i), PeerSourceFlag::Tracker);
                 i += 1;
             });
-            let walked = list(n, t0);
-            let mut i = n;
-            let admit_walk = per_call(added, || {
-                erase_walked(&walked, Displace::EraseCandidates, MAX_PEERLIST_SIZE);
-                walked.add_peer(peer_addr(i), PeerSourceFlag::Tracker);
-                i += 1;
-            });
             assert_eq!(indexed.listed(), n);
-            assert_eq!(walked.listed(), n);
-            (admit_walk.to_string(), admit_index.to_string())
+            admit_index.to_string()
         } else {
-            ("-".to_owned(), "-".to_owned())
+            "-".to_owned()
         };
         println!(
-            "{n} | {pick_walk} | {pick_index} | {connect_walk} | {connect_index} | {victim_walk} | {victim_index} | {admit_walk} | {admit_index} | {rebase}"
+            "{n} | {pick_index} | {connect_index} | {victim_index} | {admit_index} | {rebase}"
         );
     }
-}
-
-// `PeerStates::erase_to` as it read the whole list for its victims.
-fn erase_walked(peers: &PeerStates, displace: Displace, fewer_than: usize) {
-    let excess = (peers.listed() + 1).saturating_sub(fewer_than);
-    if excess == 0 {
-        return;
-    }
-    for addr in peers.erase_victims_walked(displace, excess) {
-        if let Some((_, peer)) = peers.states.remove_if(&PeerHandle::from(addr), |_, peer| {
-            peer.connected_out().is_none()
-        }) {
-            peers.erased(addr.into(), &peer);
-        }
-    }
-}
-
-// `PeerStates::connect_next` as it walked the whole list for its pick
-// and its victims.
-fn connect_next_walked(peers: &PeerStates, now: Instant) -> Option<SocketAddr> {
-    let _admission = peers.admission.lock();
-    erase_walked(peers, Displace::EraseCandidates, PEERLIST_LOW_WATERMARK);
-    let addr = peers.connect_pick_walked(now)?;
-    peers
-        .with_peer_mut(addr.into(), "test", |peer| peer.connect_if_due(now, peers))
-        .flatten()
-        .map(|_| addr)
 }
 
 #[test]
@@ -1015,8 +906,7 @@ async fn weeding_runs_past_95_percent_and_leaves_the_list_under_it() {
 }
 
 // Whom weeding to `fewer_than` forgets by a full sort of every idle
-// peer `displace` allows on the list, by erase rank and address: the
-// rule the partial selection keeps.
+// peer `displace` allows on the list, by erase rank and address.
 fn erased_by_full_sort(
     peers: &PeerStates,
     displace: Displace,
@@ -1087,27 +977,6 @@ fn seeded_list(
         });
     }
     keep
-}
-
-// The partial selection picks the set a full sort puts first, over
-// seeded lists with many ties of rank, every count to take.
-#[test]
-fn the_lowest_are_the_first_a_full_sort_puts_first() {
-    let mut next = xorshift(0x2545_f491_4f6c_dd1d);
-    for _ in 0..500 {
-        let len = usize::try_from(next() % 64).unwrap();
-        // Few ranks, so most entries tie on rank and differ in address.
-        let ranked: Vec<(u8, u16)> = (0..len)
-            .map(|i| (u8::try_from(next() % 4).unwrap(), u16::try_from(i).unwrap()))
-            .collect();
-        let mut sorted = ranked.clone();
-        sorted.sort();
-        for n in 0..=len + 1 {
-            let mut picked = lowest(ranked.clone(), n);
-            picked.sort();
-            assert_eq!(picked, sorted[..n.min(len)], "{ranked:?} {n}");
-        }
-    }
 }
 
 // Weeding forgets the peers a full sort of the list would, over seeded

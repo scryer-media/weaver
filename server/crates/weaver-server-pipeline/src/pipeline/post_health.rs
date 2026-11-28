@@ -773,17 +773,10 @@ pub fn next_failed_bytes(
 }
 
 impl Pipeline {
-    // The first article of each file the post names, its first segment:
-    // lost when every server failed it, settled when the root holds it or
-    // it ended some other way, and otherwise still to come.
-    #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
-    fn first_article(&self, job_id: JobId, index: u32, file: &FileSpec) -> Head {
-        let first = file.segments.iter().map(|segment| segment.ordinal).min();
-        self.first_article_head(job_id, index, first)
-    }
-
     // Where the first article of the file at `index` stands, `first` its
-    // ordinal, `None` for a file with no articles.
+    // ordinal, `None` for a file with no articles: lost when every server
+    // failed it, settled when the root holds it or it ended some other way,
+    // and otherwise still to come.
     fn first_article_head(&self, job_id: JobId, index: u32, first: Option<u32>) -> Head {
         #[cfg(any(test, feature = "pipeline-test-fixtures"))]
         HEADS_READ.with(|read| read.set(read.get() + 1));
@@ -1011,129 +1004,6 @@ impl Pipeline {
             }
             _ => below,
         })
-    }
-
-    // The verdict as it is reached by walking every file of the post: what
-    // the kept sample must always agree with.
-    #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
-    pub(in crate::pipeline) fn post_health_verdict_walked(&self, job_id: JobId) -> Option<String> {
-        if self.post_probes.dead.contains_key(&job_id) {
-            return None;
-        }
-        let state = self.jobs.get(&job_id)?;
-        let spec = &state.spec;
-        let heads: Vec<(u32, &FileSpec, Head)> = spec
-            .files
-            .iter()
-            .zip(0u32..)
-            .map(|(file, index)| (index, file, self.first_article(job_id, index, file)))
-            .collect();
-        let graph = self.graph_jobs.get(&job_id);
-        // A file the names count is weighed by its name, unless its front
-        // said it is no recovery data; any other by what the graph holds it
-        // as.
-        let named = |index: u32, file: &FileSpec| {
-            names_recovery(file) && !graph.is_some_and(|graph| graph.front_refutes_recovery(index))
-        };
-        let gate_recovery = |index: u32, file: &FileSpec| {
-            if named(index, file) {
-                declares_recovery(file)
-            } else {
-                graph.is_some_and(|graph| graph.holds_as_recovery(index))
-            }
-        };
-        let unresolved_at = |index: u32, file: &FileSpec, head: Head| {
-            head == Head::Outstanding
-                && !named(index, file)
-                && !graph.is_some_and(|graph| graph.holds_as_recovery(index))
-        };
-        let payload = heads
-            .iter()
-            .filter(|(index, file, _)| !gate_recovery(*index, file));
-        match first_article_gate(payload.clone().map(|head| head.2)) {
-            Gate::Undecided => return None,
-            Gate::Open => {}
-            Gate::Dead { missing, total } => {
-                let bytes = |file: &FileSpec| -> u64 {
-                    file.segments
-                        .iter()
-                        .map(|segment| u64::from(segment.bytes))
-                        .sum()
-                };
-                let lost: u64 = payload
-                    .clone()
-                    .filter(|(_, _, head)| *head == Head::Lost)
-                    .map(|(_, file, _)| bytes(file))
-                    .sum();
-                let reachable: u64 = heads
-                    .iter()
-                    .filter(|(index, file, head)| {
-                        gate_recovery(*index, file) && *head != Head::Lost
-                    })
-                    .map(|(_, file, _)| bytes(file))
-                    .sum();
-                if lost > reachable {
-                    let unresolved: Vec<(u32, u64)> = heads
-                        .iter()
-                        .filter(|(index, file, head)| unresolved_at(*index, file, *head))
-                        .map(|(index, file, _)| {
-                            (
-                                *index,
-                                bytes(file).saturating_sub(self.file_gone_bytes(job_id, *index)),
-                            )
-                        })
-                        .collect();
-                    let rest = payload
-                        .clone()
-                        .filter(|(index, file, head)| !unresolved_at(*index, file, *head))
-                        .map(|head| head.2);
-                    let reach: u64 = unresolved.iter().map(|(_, reach)| reach).sum();
-                    let reaching = matches!(first_article_gate(rest), Gate::Dead { .. })
-                        && lost > reachable + reach;
-                    if unresolved.is_empty() || reaching {
-                        return Some(first_article_verdict_error(missing, total));
-                    }
-                    return None;
-                }
-            }
-        }
-        let recovery = self.recovery_walked(job_id, spec);
-        let unresolved: Vec<u64> = heads
-            .iter()
-            .filter(|(index, file, head)| unresolved_at(*index, file, *head))
-            .map(|(index, file, _)| {
-                file.segments
-                    .iter()
-                    .map(|segment| u64::from(segment.bytes))
-                    .sum::<u64>()
-                    .saturating_sub(self.file_gone_bytes(job_id, *index))
-            })
-            .collect();
-        let reach = self.reach(job_id, spec, recovery, unresolved.iter().sum());
-        let verdict = self.health_verdict(job_id, spec, recovery);
-        if verdict.is_some()
-            && !unresolved.is_empty()
-            && self.health_verdict(job_id, spec, reach).is_none()
-        {
-            return None;
-        }
-        verdict
-    }
-
-    // The recovery the line is drawn from, by a walk of every posted file.
-    #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
-    fn recovery_walked(&self, job_id: JobId, spec: &JobSpec) -> u64 {
-        let graph = self.graph_jobs.get(&job_id);
-        (0u32..)
-            .zip(&spec.files)
-            .filter(|(index, file)| {
-                let refuted = graph.is_some_and(|graph| graph.front_refutes_recovery(*index));
-                (names_recovery(file) && !refuted)
-                    || graph.is_some_and(|graph| graph.holds_as_recovery(*index))
-            })
-            .flat_map(|(_, file)| file.segments.iter())
-            .map(|segment| u64::from(segment.bytes))
-            .sum()
     }
 
     // The job's sample as the feed keeps it, and as a whole read of the post

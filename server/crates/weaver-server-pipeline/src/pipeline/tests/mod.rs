@@ -830,14 +830,15 @@ pub async fn hear_rewalks(pipeline: &mut Pipeline, job_id: JobId) {
     }
 }
 
-// The checkpoint plan a download lane hands the decoder for `job_id`: the
-// block sizes its graph job's recovery declares.
-fn checkpoint_plan(pipeline: &Pipeline, job_id: JobId) -> weaver_yenc::CheckpointPlan {
+// The checkpoint plan a download lane hands the decoder for a file: the
+// block sizes its graph job's recovery declares for it.
+fn checkpoint_plan(pipeline: &Pipeline, file_id: NzbFileId) -> weaver_yenc::CheckpointPlan {
     pipeline
         .graph_jobs
-        .get(&job_id)
+        .get(&file_id.job_id)
         .map_or(weaver_yenc::CheckpointPlan::None, |graph| {
-            weaver_yenc::CheckpointPlan::from_slice_sizes(graph.block_sizes()).plan
+            weaver_yenc::CheckpointPlan::from_slice_sizes(graph.block_sizes(file_id.file_index))
+                .plan
         })
 }
 
@@ -2195,7 +2196,7 @@ async fn submit_decoded_segment_declaring(
                 expected_file_crc,
                 data: DecodedChunk::from(data.to_vec()),
                 yenc_name: filename.to_string(),
-                checkpoint_plan: checkpoint_plan(pipeline, file_id.job_id),
+                checkpoint_plan: checkpoint_plan(pipeline, file_id),
                 segments,
             },
             SegmentSource {
@@ -2240,6 +2241,15 @@ pub fn drain_job_events(
 }
 
 pub async fn pump_pipeline_runtime_queues(pipeline: &mut Pipeline) {
+    pump_pipeline_runtime_work(pipeline).await;
+    settle_failed_releases(pipeline).await;
+}
+
+// The runtime queues settle up to the failed jobs' releases: completion
+// checks, objects back from their work, and moves to the complete folder.
+// A job whose failure starts here may still wait for its mail in
+// [`settle_failed_releases`].
+pub async fn pump_pipeline_runtime_work(pipeline: &mut Pipeline) {
     pipeline.pump_decode_queue();
     while let Some(queued_job) = pipeline.pending_completion_checks.pop_front() {
         pipeline.check_job_completion(queued_job).await;
@@ -2247,7 +2257,7 @@ pub async fn pump_pipeline_runtime_queues(pipeline: &mut Pipeline) {
     }
     // An object lent out for its work comes back before the next article,
     // as the runtime's loop takes its mail while a lane fetches.
-    while pipeline.graph_jobs.values().any(|job| job.working()) {
+    while pipeline.graph_jobs.values().any(|job| job.held_by_work()) {
         let said = pipeline
             .graph_runs
             .recv()
@@ -2257,7 +2267,6 @@ pub async fn pump_pipeline_runtime_queues(pipeline: &mut Pipeline) {
         pipeline.pump_decode_queue();
     }
     settle_inflight_moves(pipeline).await;
-    settle_failed_releases(pipeline).await;
 }
 
 // Hands the actor every failed job's working-directory release in flight,

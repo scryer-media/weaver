@@ -3257,9 +3257,7 @@ impl RawS2nConfig {
         // amortized is a bare FFI call. s2n's internal multi-record mode
         // reaches the same call shape by assembling through its own buffered
         // plaintext first — extra copy work per byte to economize calls that
-        // cost nothing here. It measured worse for exactly that reason. An
-        // env switch used to offer this as a "try it" knob; it was a trap —
-        // the name promises batching wins the loop above already delivers.
+        // cost nothing here. It measured worse for exactly that reason.
         // Pinned rather than left to the library default so an upstream
         // default change cannot silently reintroduce the copies.
         check_s2n_status("configure multi-record receive", unsafe {

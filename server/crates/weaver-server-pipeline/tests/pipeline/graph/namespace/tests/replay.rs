@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use weaver_server_disk::operations::disk::volume::LoopSite;
 
 const REPAIRED_FRONT: &[u8] = &{
     let mut bytes = [0x71; FIRST_BYTES];
@@ -442,7 +443,7 @@ fn same_path_backing_changes_invalidate_replay_even_without_tree_edits() {
         .leaves
         .get_mut(&MemberId(0))
         .unwrap()
-        .write(11, &[0x29], None)
+        .write(LoopSite::LeafWrite, 11, &[0x29], None, false)
         .unwrap();
     expected[11] = 0x29;
     assert_eq!(job.tree.generation(), before);
@@ -587,7 +588,9 @@ fn whole_hand_over(how: HandOver) -> (HandedOver, Vec<u8>, String, u64) {
 
 // The archive hears every run of the file with the provenance it arrived
 // with, as before, and keeps the same record; only the write of each byte
-// over itself is gone.
+// over itself is gone. Only where a file's number can be read: elsewhere no
+// two files are said to be one, and every byte is written.
+#[cfg(unix)]
 #[test]
 fn a_leaf_handed_to_a_whole_volume_archive_is_not_written_over_itself() {
     let (written_over, volume, effects_over, rewrote) = whole_hand_over(HandOver {
@@ -652,9 +655,10 @@ fn a_hand_over_with_no_second_name_writes_every_byte() {
 }
 
 // The file a test's leaf over `name` in `dir` is, as the file system tells.
+#[cfg(unix)]
 fn file_of(dir: &Path, name: &str) -> crate::pipeline::graph::leaf::FileId {
     Leaf::over(dir, name, true)
-        .file_id()
+        .file_id(LoopSite::LeafWrite)
         .expect("a unix file system")
 }
 
@@ -775,9 +779,9 @@ fn bytes_read_from_a_file_made_anew_after_the_hand_over_are_written() {
     std::fs::write(&from, b"abcdef").unwrap();
     let mut bytes = Vec::new();
     let member = Leaf::over(dir.path(), "archive.7z", true);
-    member.read(0, 6, &mut bytes).unwrap();
+    member.read(LoopSite::LeafWrite, 0, 6, &mut bytes).unwrap();
     let read = Some(InPlace {
-        file: member.file_id().unwrap(),
+        file: member.file_id(LoopSite::LeafWrite).unwrap(),
         offset: 0,
     });
     assert_ne!(read.map(|read| read.file), Some(shared));
