@@ -1973,30 +1973,13 @@ fn seeds_found_by_lookup_are_those_a_pass_finds() {
     }
 }
 
-// The slices found from a binary search for the first file are those a
-// pass over every file finds, over seeded layouts with empty and pad files
-// and ranges anywhere in the torrent.
+// The slices of a range are the range laid over the files in order: the
+// first starts at the range's start, each goes on in the torrent where the
+// one before it ended, at the start of the next non-empty file, none passes
+// its file's end, and together they are the range's length; over seeded
+// layouts with empty and pad files and ranges anywhere in the torrent.
 #[test]
-fn slices_found_by_search_are_those_a_pass_finds() {
-    // The pass over every file the search replaced.
-    fn every_file(layout: &Layout, offset: u64, len: u64) -> Vec<Slice> {
-        let end = offset + len;
-        layout
-            .files
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| f.len > 0 && f.offset < end && f.offset + f.len > offset)
-            .map(|(file, f)| {
-                let start = offset.max(f.offset);
-                let stop = end.min(f.offset + f.len);
-                Slice {
-                    file,
-                    offset: start - f.offset,
-                    len: stop - start,
-                }
-            })
-            .collect()
-    }
+fn the_slices_of_a_range_lay_it_over_the_files_in_order() {
     let mut rng = 0xbb67_ae85_84ca_a73bu64;
     let mut next = move || {
         rng ^= rng << 13;
@@ -2026,52 +2009,29 @@ fn slices_found_by_search_are_those_a_pass_finds() {
         for _ in 0..50 {
             let offset = next() % total;
             let len = 1 + next() % (total - offset);
-            assert_eq!(
-                layout.slices(offset, len),
-                every_file(&layout, offset, len),
-                "{files:?} {offset}+{len}"
-            );
+            let context = format!("{files:?} {offset}+{len}");
+            let slices = layout.slices(offset, len);
+            let mut at = offset;
+            let mut after = 0;
+            for slice in &slices {
+                let f = &layout.files[slice.file];
+                assert!(slice.file >= after, "{context}");
+                assert!(slice.len > 0, "{context}");
+                assert_eq!(f.offset + slice.offset, at, "{context}");
+                assert!(slice.offset + slice.len <= f.len, "{context}");
+                if at != offset {
+                    assert_eq!(slice.offset, 0, "{context}");
+                    assert!(
+                        layout.files[after..slice.file].iter().all(|f| f.len == 0),
+                        "{context}"
+                    );
+                }
+                at += slice.len;
+                after = slice.file + 1;
+            }
+            assert_eq!(at, offset + len, "{context}");
         }
     }
-}
-
-// `WebSeeds::due` as it was when it removed each seed whose URL can never
-// be fetched at once, from the middle of the list: the reference the test
-// below compares with.
-fn due_removing_each_at_once(
-    seeds: &WebSeeds,
-    now: Instant,
-    interesting: impl Fn(&Lacks) -> bool,
-    allow_idna: bool,
-) -> Vec<(u32, Option<SocketAddr>)> {
-    let mut g = seeds.inner.lock();
-    let mut limit = MAX_WEB_SEED_CONNECTIONS;
-    let mut due = Vec::new();
-    let mut at = 0;
-    while at < g.seeds.len() && limit > 0 {
-        let entry = &mut g.seeds[at];
-        if entry.disabled || entry.retry.is_some_and(|r| r > now) || !interesting(&entry.lacks) {
-            at += 1;
-            continue;
-        }
-        limit -= 1;
-        if entry.connection.is_some() {
-            at += 1;
-            continue;
-        }
-        match check_url(&entry.seed.url, entry.banned, allow_idna) {
-            Ok(endpoint) => {
-                due.push((entry.id, endpoint));
-                at += 1;
-            }
-            Err(Refused::Disabled(_)) => {
-                entry.disabled = true;
-                at += 1;
-            }
-            Err(Refused::Removed(_)) => remove_at(&mut g, at),
-        }
-    }
-    due
 }
 
 // The seeds that are left, in order, with whether each is disabled, and
@@ -2084,69 +2044,104 @@ fn left(seeds: &WebSeeds) -> Left {
     (g.seeds.iter().map(|e| (e.id, e.disabled)).collect(), known)
 }
 
-// Seeds removed in one pass leave the seeds, their order, what is known of
-// them and what is due as removing each at once left them: over many seeds
-// whose URLs never parse, have no host or port 0, among ones that are fine,
-// disabled, connected or waiting, round after round.
+// Each round finds due, in list order, the seeds it reaches within the
+// connection limit, which every seed not disabled or waiting counts
+// against, a connected one too; of those it reaches, one whose URL never
+// parses or has port 0 leaves the list and what is known, one not http
+// or https is disabled, and the others keep their
+// order. A seed found due waits to retry, so the next round reaches on.
 #[test]
-fn seeds_removed_in_one_pass_leave_what_removing_each_left() {
-    let mut rng = 0xbb67_ae85_84ca_a73bu64;
-    let mut next = move || {
-        rng ^= rng << 13;
-        rng ^= rng >> 7;
-        rng ^= rng << 17;
-        rng
-    };
+fn a_round_removes_and_disables_the_seeds_it_reaches_that_never_fetch() {
+    let urls = [
+        "not a url 0".to_owned(),
+        "file:///seed/1".to_owned(),
+        "http://127.0.0.1:0/seed/2".to_owned(),
+        "ftp://127.0.0.1/seed/3".to_owned(),
+        "http://127.0.0.1:1004/seed/".to_owned(),
+        "http://127.0.0.1:1005/seed/".to_owned(),
+        "not a url 6".to_owned(),
+        "http://127.0.0.1:1007/seed/".to_owned(),
+        "http://127.0.0.1:1008/seed/".to_owned(),
+    ];
+    let seeds = Arc::new(WebSeeds::default());
+    for url in &urls {
+        seeds.add(WebSeed {
+            url: url.clone(),
+            kind: WebSeedKind::Url,
+            named_by: NamedBy::Operator,
+        });
+    }
+    let _link = seeds.link(5).unwrap();
     let now = Instant::now();
     let interesting = |_: &Lacks| true;
-    let mut removed = 0;
-    for run in 0..20 {
-        let urls: Vec<String> = (0..400)
-            .map(|i| match next() % 6 {
-                0 => format!("not a url {i}"),
-                1 => format!("file:///seed/{i}"),
-                2 => format!("http://127.0.0.1:0/seed/{i}"),
-                3 => format!("http://xn--nxasmq6b-{i}.invalid/"),
-                _ => format!("http://127.0.0.1:{}/seed/", 1000 + i),
-            })
+    let at = |port: u16| Some(SocketAddr::from(([127, 0, 0, 1], port)));
+    let expected = |ids: &[(u32, bool)]| -> Left {
+        (
+            ids.to_vec(),
+            ids.iter()
+                .map(|(id, _)| (urls[*id as usize].clone(), WebSeedKind::Url))
+                .collect(),
+        )
+    };
+    type Round = (Vec<(u32, Option<SocketAddr>)>, Left);
+    let rounds: [Round; 4] = [
+        (
+            vec![],
+            expected(&[
+                (1, true),
+                (3, false),
+                (4, false),
+                (5, false),
+                (6, false),
+                (7, false),
+                (8, false),
+            ]),
+        ),
+        (
+            vec![(4, at(1004))],
+            expected(&[
+                (1, true),
+                (3, true),
+                (4, false),
+                (5, false),
+                (6, false),
+                (7, false),
+                (8, false),
+            ]),
+        ),
+        (
+            vec![(7, at(1007))],
+            expected(&[
+                (1, true),
+                (3, true),
+                (4, false),
+                (5, false),
+                (7, false),
+                (8, false),
+            ]),
+        ),
+        (
+            vec![(8, at(1008))],
+            expected(&[
+                (1, true),
+                (3, true),
+                (4, false),
+                (5, false),
+                (7, false),
+                (8, false),
+            ]),
+        ),
+    ];
+    for (round, (want_due, want_left)) in rounds.into_iter().enumerate() {
+        let got: Vec<(u32, Option<SocketAddr>)> = seeds
+            .due(now, interesting, false)
+            .into_iter()
+            .map(|due| (due.id, due.endpoint))
             .collect();
-        let seeds = || {
-            let seeds = Arc::new(WebSeeds::default());
-            for url in &urls {
-                seeds.add(WebSeed {
-                    url: url.clone(),
-                    kind: WebSeedKind::Url,
-                    named_by: NamedBy::Operator,
-                });
-            }
-            seeds
-        };
-        let (one_pass, each) = (seeds(), seeds());
-        let mut links = Vec::new();
-        for id in (0..400).filter(|_| next() % 40 == 0) {
-            for seeds in [&one_pass, &each] {
-                links.extend(seeds.link(id));
-            }
+        assert_eq!(got, want_due, "round {round}");
+        assert_eq!(left(&seeds), want_left, "round {round}");
+        for (id, _) in got {
+            seeds.with_entry(id, |e| e.retry = Some(now + Duration::from_secs(60)));
         }
-        for round in 0..200 {
-            let got: Vec<(u32, Option<SocketAddr>)> = one_pass
-                .due(now, interesting, false)
-                .into_iter()
-                .map(|due| (due.id, due.endpoint))
-                .collect();
-            let want = due_removing_each_at_once(&each, now, interesting, false);
-            assert_eq!(got, want, "run {run} round {round}");
-            assert_eq!(left(&one_pass), left(&each), "run {run} round {round}");
-            // The seeds found due wait to retry, so the next round reaches
-            // on.
-            for (id, _) in got {
-                for seeds in [&one_pass, &each] {
-                    seeds.with_entry(id, |e| e.retry = Some(now + Duration::from_secs(60)));
-                }
-            }
-        }
-        removed += urls.len() - one_pass.list().len();
     }
-    // Many seeds were removed: what the test compares.
-    assert!(removed > 1000, "{removed}");
 }

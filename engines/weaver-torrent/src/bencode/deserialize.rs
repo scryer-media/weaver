@@ -984,9 +984,8 @@ mod tests {
 
     #[test]
     fn test_nesting_unbalanced_deep_no_overflow() {
-        // A payload of bare 'l' bytes (no terminators): the old parser
-        // recursed before discovering the structure never closes. Must be
-        // a clean error at any size.
+        // A payload of bare 'l' bytes (no terminators), a structure that
+        // never closes: a clean error at any size, with no deep recursion.
         let buf = vec![b'l'; 1 << 20];
         let mut de = BencodeDeserializer::new_from_buf(&buf);
         let r: Result<BencodeValue<ByteBufOwned>, _> = serde::Deserialize::deserialize(&mut de);

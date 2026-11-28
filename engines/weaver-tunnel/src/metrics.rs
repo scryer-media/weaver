@@ -90,7 +90,7 @@ impl DialResult {
     pub fn of<T>(result: &Result<T, DialError>) -> Self {
         match result {
             Ok(_) => Self::Success,
-            // Counted as it was before it had a variant of its own.
+            // A spent session budget is counted as a skipped dial.
             Err(DialError::Skipped(_) | DialError::SessionBudget) => Self::Skipped,
             Err(DialError::AtCapacity(_)) => Self::AtCapacity,
             Err(DialError::Bind(_)) => Self::Bind,

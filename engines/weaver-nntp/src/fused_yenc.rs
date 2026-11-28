@@ -1482,7 +1482,7 @@ mod tests {
 
     // ── Broken-poster corpus, verified at every split point ──────────────
     //
-    // These recoverable articles used to hard-fail in the fused path.
+    // These articles are recoverable, and the fused path recovers them.
     // The every-split-point sweep is the acceptance guard: the
     // fused decoder must agree with the streaming path *and* leave the next
     // pipelined response's bytes in `src` no matter where the chunk boundary
@@ -1763,9 +1763,8 @@ mod tests {
 
     // ── E19: pre-reservation for oversized articles ──────────────────────
 
-    // An article whose declared size exceeds the 16 MiB cap used to get *no*
-    // pre-reservation at all. It must reserve up to the cap and grow from
-    // there.
+    // An article whose declared size exceeds the 16 MiB cap reserves up to
+    // the cap and grows from there.
     #[test]
     fn fused_reserves_output_for_articles_larger_than_the_cap() {
         for size in [OUTPUT_BATCH_TARGET as u64, MAX_ARTICLE_RESERVE as u64 * 2] {
@@ -1793,7 +1792,7 @@ mod tests {
 
     // A truthful header's batch is sized once and never touched again: not
     // mid-article, and not on the finishing call that consumes the trailer,
-    // where the kernel's own reserve used to double it for nothing. The batch
+    // where the kernel's own reserve would double it for nothing. The batch
     // is the whole declared part, past the fixed target too, so the article
     // leaves as one allocation.
     #[test]
