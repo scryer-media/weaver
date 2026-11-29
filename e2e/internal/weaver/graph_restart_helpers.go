@@ -578,6 +578,10 @@ var rustStepReverses = map[string]rustStepReverse{
 	// back. The migration has no Rust step: this names the reverse of those
 	// statements.
 	"forget_signing_secret_v135": {Plan: func(schemaShape) []string { return nil }},
+	// Migration 140 moves each torrent's metainfo and placed files from
+	// torrents into two tables its own SQL step makes. All three were made
+	// after the graph-engine migration, and the rewind drops them.
+	"move_torrent_metainfo_outputs_v140": {Plan: func(schemaShape) []string { return nil }},
 }
 
 // migrationStatement is one SQL statement of one migration, its whitespace

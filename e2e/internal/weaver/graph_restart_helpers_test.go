@@ -540,9 +540,10 @@ var testRustSteps = map[string][]string{
 		`UPDATE settings SET value = replace(value, '"bytes_per_sec":0', '"bytes_per_sec":null') WHERE key = 'schedules'`,
 	},
 	// These tests hold no torrents and no proxies.
-	"fill_tracker_hosts_v105":        nil,
-	"dns_profiles_from_proxies_v125": nil,
-	"fill_torrent_private_v126":      nil,
+	"fill_tracker_hosts_v105":            nil,
+	"dns_profiles_from_proxies_v125":     nil,
+	"fill_torrent_private_v126":          nil,
+	"move_torrent_metainfo_outputs_v140": nil,
 }
 
 func TestEngineStampedRewindAllowsLaterGraphMigrationsToReplay(t *testing.T) {
