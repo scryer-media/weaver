@@ -143,6 +143,16 @@ func nzbFileSubjects(slug string) ([]string, error) {
 	return out, nil
 }
 
+// A server that refused the login is asked again five minutes later. The
+// cases that wait for that probe run the connection plans' timers divided by
+// this, so the wait is five seconds; the empty clock file keeps the real
+// clock.
+const loginRefusalTimeScale = "60"
+
+func loginRefusalTimeEnv() []string {
+	return []string{"WEAVER_E2E_MODE=1", "WEAVER_E2E_CLOCK_FILE=", "WEAVER_E2E_NETWORK_TIME_SCALE=" + loginRefusalTimeScale}
+}
+
 // C1. The news server starts refusing the account mid-job: every BODY asks
 // for authentication again and every AUTHINFO is refused. Until its give-up
 // time a refused login is a wait for the server: the job says it waits on
@@ -159,7 +169,7 @@ func runCredentialsRefusedMidJobSettles(ctx *restartCaseContext) (restartCaseRes
 		return restartCaseResult{}, err
 	}
 	const connections = 8
-	if err := ctx.startWeaverWithOptions("", connections); err != nil {
+	if err := ctx.startWeaverWithOptions("", connections, loginRefusalTimeEnv()...); err != nil {
 		return restartCaseResult{}, err
 	}
 	// Ten bodies come through and then every body is held, so the refusal

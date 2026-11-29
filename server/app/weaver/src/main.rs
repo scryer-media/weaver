@@ -608,6 +608,7 @@ fn install_e2e_network_time_scale() {
         delivery_verdict_interval = ?timing.delivery_verdict_interval,
         shadow_interval = ?timing.shadow_interval,
         shadow_min_pin_age = ?timing.shadow_min_pin_age,
+        login_refusal_cooldown = ?timing.login_refusal_cooldown,
         route_cooldown = ?timing.route_cooldown,
         leg_cooldown_initial = ?timing.leg_cooldown_initial,
         rung_cooldown = ?timing.rung_cooldown,

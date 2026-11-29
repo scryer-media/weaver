@@ -25,6 +25,7 @@ use crate::address_plan::{
     ADDRESS_REPLAN_INTERVAL, DELIVERY_EVIDENCE_AGE, DELIVERY_MIN_WIRE, DELIVERY_VERDICT_INTERVAL,
     FAILED_RACE_HOLDOFF, SHADOW_INTERVAL, SHADOW_MIN_PIN_AGE,
 };
+use crate::health::LOGIN_REFUSAL_COOLDOWN;
 use crate::pool::{OVER_LIMIT_HOLDOFF_INITIAL, OVER_LIMIT_PROBE_WINDOW};
 
 // Shortest any scaled duration may become, so no timer collapses to zero.
@@ -59,6 +60,9 @@ pub struct PlanTiming {
     pub over_limit_holdoff_initial: Duration,
     // How long an over-limit probe owns the right to ask the provider.
     pub over_limit_probe_window: Duration,
+    // How long a server that refused the login is left alone before its
+    // next recovery probe.
+    pub login_refusal_cooldown: Duration,
     // How long a proxy route that failed to connect is skipped.
     pub route_cooldown: Duration,
     // First cooldown of a weighted egress leg that went down. It doubles per
@@ -85,6 +89,7 @@ impl PlanTiming {
         shadow_interval: SHADOW_INTERVAL,
         over_limit_holdoff_initial: OVER_LIMIT_HOLDOFF_INITIAL,
         over_limit_probe_window: OVER_LIMIT_PROBE_WINDOW,
+        login_refusal_cooldown: LOGIN_REFUSAL_COOLDOWN,
         route_cooldown: weaver_tunnel::pipe::PATH_COOLDOWN,
         leg_cooldown_initial: weaver_tunnel::pipe::PATH_COOLDOWN,
         rung_cooldown: weaver_tunnel::pipe::PATH_COOLDOWN,
@@ -109,6 +114,7 @@ impl PlanTiming {
             shadow_interval: s(p.shadow_interval),
             over_limit_holdoff_initial: s(p.over_limit_holdoff_initial),
             over_limit_probe_window: s(p.over_limit_probe_window),
+            login_refusal_cooldown: s(p.login_refusal_cooldown),
             route_cooldown: s(p.route_cooldown),
             leg_cooldown_initial: s(p.leg_cooldown_initial),
             rung_cooldown: s(p.rung_cooldown),
@@ -143,7 +149,7 @@ mod tests {
     use crate::address_plan::{DELIVERY_MIN_SAMPLES, SHADOW_EVERY_CONNECTS, SHADOW_RETRIES};
 
     // The durations scaling divides: everything but the two evidence bounds.
-    fn waiting_fields(t: &PlanTiming) -> [Duration; 12] {
+    fn waiting_fields(t: &PlanTiming) -> [Duration; 13] {
         [
             t.failed_race_holdoff,
             t.delivery_min_wire,
@@ -152,6 +158,7 @@ mod tests {
             t.shadow_interval,
             t.over_limit_holdoff_initial,
             t.over_limit_probe_window,
+            t.login_refusal_cooldown,
             t.route_cooldown,
             t.leg_cooldown_initial,
             t.rung_cooldown,
@@ -177,6 +184,7 @@ mod tests {
         assert_eq!(scaled.delivery_verdict_interval, Duration::from_secs(6));
         assert_eq!(scaled.shadow_interval, Duration::from_secs(3));
         assert_eq!(scaled.rung_cooldown, Duration::from_secs(3));
+        assert_eq!(scaled.login_refusal_cooldown, Duration::from_secs(30));
         assert_eq!(scaled.pool_idle_retire, Duration::from_secs(60));
         assert_eq!(scaled.pool_idle_sweep, Duration::from_secs(3));
     }

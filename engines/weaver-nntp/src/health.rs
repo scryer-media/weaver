@@ -79,6 +79,11 @@ pub enum DisableReason {
     FailureRatio,
 }
 
+// How long a server that refused the login is left alone before its next
+// recovery probe. Production's value: a process runs on
+// `plan_timing::timing().login_refusal_cooldown`.
+pub const LOGIN_REFUSAL_COOLDOWN: Duration = Duration::from_mins(5);
+
 // How long a fill server refusing the login is waited for, by default.
 pub const LOGIN_REFUSAL_GIVE_UP: Duration = Duration::from_hours(1);
 
@@ -119,7 +124,7 @@ impl Default for HealthConfig {
             disable_threshold: 10,
             base_backoff: Duration::from_secs(30),
             max_backoff: Duration::from_secs(60),
-            auth_disable_duration: Duration::from_mins(5),
+            auth_disable_duration: crate::plan_timing::timing().login_refusal_cooldown,
             auth_give_up_after: LOGIN_REFUSAL_GIVE_UP,
             transient_cooldown: Duration::from_secs(10),
             capacity_cooldown: Duration::from_secs(5),
