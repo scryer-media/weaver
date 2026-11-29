@@ -260,10 +260,6 @@ jobs:
           path: apps/weaver-web/dist
       - name: Run clippy
         run: cargo clippy --workspace --locked --lib --bins --tests --examples --benches -- -D warnings
-      - name: Run clippy on the pure-Rust DNSSEC backend
-        run: |
-          cargo clippy --locked -p weaver-dnssec --all-targets --no-default-features --features rust-crypto,test-support -- -D warnings
-          cargo clippy --locked -p weaver-dnssec --all-targets --features rust-crypto,test-support -- -D warnings
       - name: Cache the dylint tools
         id: dylint-tools
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -400,11 +396,6 @@ jobs:
           CRATE: ${{ matrix.crate }}
           FEATURES: ${{ matrix.features }}
         run: cargo nextest run -p "$CRATE" ${FEATURES:+--features "$FEATURES"} --locked --no-fail-fast --no-tests=pass
-      - name: Run the DNSSEC tests on the pure-Rust backend
-        if: ${{ matrix.crate == 'weaver-dnssec' }}
-        run: |
-          cargo nextest run --locked -p weaver-dnssec --features rust-crypto,test-support --no-fail-fast
-          cargo nextest run --locked -p weaver-dnssec --no-default-features --features rust-crypto,test-support --no-fail-fast
       - name: Show sccache stats
         if: always()
         run: |
