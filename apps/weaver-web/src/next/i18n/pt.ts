@@ -2460,6 +2460,17 @@ export const nextPt: LocaleDictionary = {
     "{{open}} abertas · {{opening}} abrindo · meta {{target}} · {{rate}}",
   "next.networking.flow.detailPin": "Destino fixado",
   "next.networking.flow.noSocket": "Nenhum socket aberto",
+  "next.networking.flow.sourceAddress": "Origem {{address}}",
+  "next.networking.flow.publicReported":
+    "Público {{address}} · informado por trackers e pares",
+  "next.networking.flow.publicChecked":
+    "Público {{address}} · verificado agora",
+  "next.networking.flow.publicCheckedVia":
+    "Público {{address}} via {{proxy}} · verificado agora",
+  "next.networking.flow.checkPublic": "Verificar endereço público",
+  "next.networking.flow.checkingPublic": "Verificando endereço público…",
+  "next.networking.flow.publicFailed":
+    "Falha ao verificar o endereço público: {{error}}",
   "next.networking.egress.title": "Interfaces de saída",
   "next.networking.egress.add": "Adicionar saída",
   "next.networking.egress.save": "Salvar saída",

@@ -642,6 +642,55 @@ async fn a_torrent_leg_on_its_own_sockets_shows_the_sessions_peers_in_the_flow()
     runtime.stop_all().await;
 }
 
+// A torrent leg shows the address trackers see its session at, once one
+// is known, and nothing once the session lets the leg go.
+#[tokio::test]
+async fn a_torrent_leg_shows_the_public_address_its_trackers_see() {
+    use weaver_server_core::proxies::{Consumer, LegTenant, SessionTraffic, TorrentScope};
+    struct Seen(Option<std::net::IpAddr>);
+    impl LegTenant for Seen {
+        fn traffic(&self) -> SessionTraffic {
+            SessionTraffic {
+                open: 1,
+                ..SessionTraffic::default()
+            }
+        }
+        fn public_address(&self) -> Option<std::net::IpAddr> {
+            self.0
+        }
+    }
+    let h = harness().await;
+    let runtime = h.handle.proxy_runtime().unwrap();
+    let consumer = Consumer::Torrent(TorrentScope::Default);
+    let public_address = || async {
+        let response = h
+            .execute("{ networkFlow { legs { consumer position publicAddress } } }")
+            .await;
+        assert_no_errors(&response);
+        let legs = response_data(&response)["networkFlow"]["legs"].clone();
+        legs.as_array()
+            .unwrap()
+            .iter()
+            .find(|leg| leg["consumer"] == "torrent:default" && leg["position"] == 0)
+            .unwrap_or_else(|| panic!("no default torrent leg in {legs}"))["publicAddress"]
+            .clone()
+    };
+    assert_eq!(public_address().await, serde_json::Value::Null);
+
+    // One session knows no address yet, another does: the leg shows it.
+    let unknown = runtime.network.tenant_torrent(consumer, 0, Seen(None));
+    let known = runtime.network.tenant_torrent(
+        consumer,
+        0,
+        Seen(Some(std::net::IpAddr::from([198, 51, 100, 7]))),
+    );
+    assert_eq!(public_address().await, "198.51.100.7");
+
+    drop((unknown, known));
+    assert_eq!(public_address().await, serde_json::Value::Null);
+    runtime.stop_all().await;
+}
+
 // A leg a torrent session is being built on reads as opening, as the
 // session's route and its torrents do, until the build lets it go.
 #[tokio::test]

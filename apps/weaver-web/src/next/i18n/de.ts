@@ -2491,6 +2491,17 @@ export const nextDe: LocaleDictionary = {
     "{{open}} offen · {{opening}} im Aufbau · Ziel {{target}} · {{rate}}",
   "next.networking.flow.detailPin": "Ziel fixiert",
   "next.networking.flow.noSocket": "Kein Socket offen",
+  "next.networking.flow.sourceAddress": "Quelle {{address}}",
+  "next.networking.flow.publicReported":
+    "Öffentlich {{address}} · von Trackern und Peers gemeldet",
+  "next.networking.flow.publicChecked":
+    "Öffentlich {{address}} · gerade geprüft",
+  "next.networking.flow.publicCheckedVia":
+    "Öffentlich {{address}} über {{proxy}} · gerade geprüft",
+  "next.networking.flow.checkPublic": "Öffentliche Adresse prüfen",
+  "next.networking.flow.checkingPublic": "Öffentliche Adresse wird geprüft…",
+  "next.networking.flow.publicFailed":
+    "Prüfung der öffentlichen Adresse fehlgeschlagen: {{error}}",
   "next.networking.egress.title": "Egress-Schnittstellen",
   "next.networking.egress.add": "Egress hinzufügen",
   "next.networking.egress.save": "Egress speichern",

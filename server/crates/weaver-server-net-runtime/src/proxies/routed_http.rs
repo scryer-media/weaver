@@ -445,6 +445,121 @@ where
     Err(refused.unwrap_or_else(|| format!("{label} request failed on all permitted routes")))
 }
 
+// The address the internet sees one leg's traffic come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicAddress {
+    pub address: IpAddr,
+    // The proxy the answering path left through, when it left through one.
+    pub proxy_id: Option<u32>,
+}
+
+// The one service a public address lookup asks, and only when the operator
+// asks for a lookup: it answers with the address the request came from.
+const PUBLIC_ADDRESS_URL: &str = "https://one.one.one.one/cdn-cgi/trace";
+// A trace answer is a few hundred bytes.
+const PUBLIC_ADDRESS_BODY_LIMIT: u64 = 4096;
+
+// Asks the lookup service, through leg `position` of the route `consumer`
+// is running, which address the leg's traffic arrives from.
+pub async fn public_address(
+    runtime: &ProxyRuntime,
+    consumer: Consumer,
+    position: usize,
+) -> Result<PublicAddress, String> {
+    let url = PUBLIC_ADDRESS_URL.parse().expect("public address URL");
+    let options = FetchOptions {
+        label: "Public address",
+        timeout: Duration::from_secs(10),
+        redirects: 0,
+        user_agent: "weaver/0.1",
+        https_only: true,
+        allow_private_network: false,
+    };
+    leg_public_address(runtime, consumer, position, &url, &options).await
+}
+
+// GETs `url` on leg `position` of the route `consumer` is running, and on
+// no other leg, and reads the address its answer names. The leg's paths are
+// tried in the order the leg tries them. The route is used as it runs, and
+// no outcome is reported to it: what a lookup service does says nothing
+// about the leg's own traffic.
+pub async fn leg_public_address(
+    runtime: &ProxyRuntime,
+    consumer: Consumer,
+    position: usize,
+    url: &reqwest::Url,
+    options: &FetchOptions,
+) -> Result<PublicAddress, String> {
+    let label = options.label;
+    let status = runtime.route(consumer, Duration::from_secs(30))?;
+    let attempts = runtime
+        .network
+        .leg_fetch_attempts(consumer, position, status)?;
+    let mut failure = None;
+    for attempt in attempts {
+        // A leg the route stopped running carries nothing more.
+        if !attempt.leg_current() {
+            continue;
+        }
+        let path: Arc<dyn FetchPath> = attempt.clone();
+        let answer = async {
+            let response = fetch_on(&path, url, options, &|request, _, _| request).await?;
+            if !response.status().is_success() {
+                return Ok(Err(format!(
+                    "{label} service answered {}",
+                    response.status().as_u16()
+                )));
+            }
+            Ok(read_body(response, PUBLIC_ADDRESS_BODY_LIMIT)
+                .await
+                .and_then(|body| {
+                    traced_address(&body).ok_or_else(|| format!("{label} service named no address"))
+                }))
+        };
+        let result: Result<Result<IpAddr, String>, AttemptError> = tokio::select! {
+            biased;
+            _ = attempt.cancelled() => continue,
+            result = answer => result,
+        };
+        let transport = attempt.take_transport_error();
+        // The setups the lookup rode reached their end; nothing else hears.
+        attempt.request_failed();
+        match result {
+            Ok(answer) => {
+                return answer.map(|address| PublicAddress {
+                    address,
+                    proxy_id: attempt.exit_proxy(),
+                });
+            }
+            Err(AttemptError::Destination(message) | AttemptError::Answered(message)) => {
+                return Err(message);
+            }
+            Err(error) => {
+                failure = Some(match (transport, error) {
+                    (Some(error), _) | (None, AttemptError::Routed(error)) => error.to_string(),
+                    (None, AttemptError::TimedOut { destination }) => {
+                        format!("{label} request to {destination} timed out")
+                    }
+                    (None, AttemptError::Sent { destination, .. }) => {
+                        format!("{label} request to {destination} failed")
+                    }
+                    (None, _) => format!("{label} request could not be routed"),
+                });
+            }
+        }
+    }
+    Err(failure.unwrap_or_else(|| format!("{label} lookup found no path on the leg")))
+}
+
+// The address a trace answer names on its `ip=` line.
+fn traced_address(body: &[u8]) -> Option<IpAddr> {
+    std::str::from_utf8(body)
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("ip="))
+        .and_then(|address| address.trim().parse().ok())
+}
+
 // What one attempt's outcome says about its path.
 #[derive(Debug)]
 pub enum Report {

@@ -2434,6 +2434,16 @@ export const nextJa: LocaleDictionary = {
     "{{open}} 接続中 · {{opening}} 接続処理中 · 目標 {{target}} · {{rate}}",
   "next.networking.flow.detailPin": "宛先の固定",
   "next.networking.flow.noSocket": "ソケットなし",
+  "next.networking.flow.sourceAddress": "送信元 {{address}}",
+  "next.networking.flow.publicReported":
+    "公開 {{address}} · トラッカーとピアの報告",
+  "next.networking.flow.publicChecked": "公開 {{address}} · たった今確認",
+  "next.networking.flow.publicCheckedVia":
+    "公開 {{address}}（{{proxy}} 経由）· たった今確認",
+  "next.networking.flow.checkPublic": "公開アドレスを確認",
+  "next.networking.flow.checkingPublic": "公開アドレスを確認中…",
+  "next.networking.flow.publicFailed":
+    "公開アドレスの確認に失敗しました: {{error}}",
   "next.networking.egress.title": "送信インターフェース",
   "next.networking.egress.add": "送信を追加",
   "next.networking.egress.save": "送信を保存",

@@ -2380,6 +2380,15 @@ export const nextKo: LocaleDictionary = {
     "{{open}}개 열림 · {{opening}}개 여는 중 · 목표 {{target}} · {{rate}}",
   "next.networking.flow.detailPin": "대상 고정",
   "next.networking.flow.noSocket": "열린 소켓 없음",
+  "next.networking.flow.sourceAddress": "소스 {{address}}",
+  "next.networking.flow.publicReported":
+    "공개 {{address}} · 트래커와 피어가 보고함",
+  "next.networking.flow.publicChecked": "공개 {{address}} · 방금 확인함",
+  "next.networking.flow.publicCheckedVia":
+    "공개 {{address}} ({{proxy}} 경유) · 방금 확인함",
+  "next.networking.flow.checkPublic": "공개 주소 확인",
+  "next.networking.flow.checkingPublic": "공개 주소 확인 중…",
+  "next.networking.flow.publicFailed": "공개 주소 확인 실패: {{error}}",
   "next.networking.egress.title": "송신 인터페이스",
   "next.networking.egress.add": "송신 추가",
   "next.networking.egress.save": "송신 저장",
