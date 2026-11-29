@@ -126,12 +126,11 @@ async fn a_tar_gz_torrent_unpacks_beside_its_file_and_seeds_from_it() {
 // of it, beside the archive. It completes and seeds on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_compressed_rar_torrent_holding_an_xz_unpacks_both_layers_and_completes() {
-    let archive = std::fs::read(concat!(
+    let archive = include_bytes!(concat!(
         std::env!("CARGO_MANIFEST_DIR"),
-        "/../../../e2e/testdata/nested-xz-rar/archive.rar"
-    ))
-    .unwrap();
-    unpacks_beside_and_seeds("archive.rar", &archive, 64 * 1024, |dir| {
+        "/../weaver-server-core/tests/fixtures/rar5/rar5_lz_with_xz.rar"
+    ));
+    unpacks_beside_and_seeds("archive.rar", archive, 64 * 1024, |dir| {
         assert!(dir.join("test-media.mkv").is_file());
         assert!(
             std::fs::read_to_string(dir.join("release.nfo"))
