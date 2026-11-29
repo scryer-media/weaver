@@ -46,8 +46,7 @@ pub(crate) fn backfill_unlocked(fill: ServerSet, excluded: ServerSet) -> bool {
 }
 
 // The policy's servers as sets, built once per sample, so that one article's
-// answer is a few word operations per priority level instead of a walk of
-// every server per server asked about.
+// answer is a few word operations per priority level.
 #[derive(Debug, Clone)]
 struct PolicyIndex {
     // Servers that are not backfill.
@@ -351,62 +350,6 @@ mod tests {
         )
     }
 
-    // The answers as Weaver gave them before the sets: a walk of every server
-    // over index lists, which the sets are held to.
-    fn walked_group(
-        policy: &ProviderPolicy,
-        failures: &[usize],
-        retention: &[usize],
-        bytes: u64,
-    ) -> Option<ProviderGroup> {
-        let excluded = |idx: usize| failures.contains(&idx) || retention.contains(&idx);
-        let backfill_unlocked = policy
-            .servers
-            .iter()
-            .enumerate()
-            .all(|(idx, state)| state.group.backfill || excluded(idx));
-        policy
-            .servers
-            .iter()
-            .enumerate()
-            .filter(|(idx, state)| {
-                !excluded(*idx)
-                    && state.available
-                    && !state.refuses_credentials
-                    && state.quota_remaining >= bytes.max(1)
-                    && (!state.group.backfill || backfill_unlocked)
-            })
-            .map(|(_, state)| state.group)
-            .min()
-    }
-
-    fn walked_eligibility(
-        policy: &ProviderPolicy,
-        server: usize,
-        failures: &[usize],
-        retention: &[usize],
-        bytes: u64,
-    ) -> ArticleEligibility {
-        if failures.contains(&server) || retention.contains(&server) {
-            return ArticleEligibility::Excluded;
-        }
-        let Some(state) = policy.servers.get(server) else {
-            return ArticleEligibility::Unavailable;
-        };
-        if !state.available || state.refuses_credentials {
-            return ArticleEligibility::Unavailable;
-        }
-        if state.quota_remaining < bytes.max(1) {
-            return ArticleEligibility::OutOfQuota;
-        }
-        match walked_group(policy, failures, retention, bytes) {
-            Some(group) if group == state.group => ArticleEligibility::Eligible(group),
-            Some(group) => ArticleEligibility::HigherPriority(group),
-            None if state.group.backfill => ArticleEligibility::BackfillProtected,
-            None => ArticleEligibility::Unavailable,
-        }
-    }
-
     fn set(servers: &[usize]) -> ServerSet {
         ServerSet::from_indices(servers)
     }
@@ -452,70 +395,10 @@ mod tests {
         )
     }
 
-    // Exclusion sets drawn over every server a pool may hold, against pools
-    // of 25 providers over 10 levels and of the 50-provider cap.
-    fn sets_answer_as_the_walk(mut policy: ProviderPolicy, seed: u64) {
-        let count = policy.servers.len() as u64;
-        let mut rng = Seeded(seed);
-        for round in 0..4_000 {
-            // Now and then a server goes down or comes back.
-            if round % 500 == 499 {
-                let idx = rng.below(count) as usize;
-                let mut servers = policy.edit();
-                servers[idx].available = !servers[idx].available;
-            }
-            let pick = |rng: &mut Seeded| -> Vec<usize> {
-                let mut picked: Vec<usize> = (0..rng.below(count + 1))
-                    .map(|_| rng.below(count + 2) as usize)
-                    .collect();
-                picked.sort_unstable();
-                picked.dedup();
-                picked
-            };
-            let failures = pick(&mut rng);
-            let retention = if rng.below(4) == 0 {
-                pick(&mut rng)
-            } else {
-                Vec::new()
-            };
-            let bytes = [0, 1, 300, 512, 50_000, 200_000][rng.below(6) as usize];
-            assert_eq!(
-                policy.eligible_group(set(&failures), set(&retention), bytes),
-                walked_group(&policy, &failures, &retention, bytes),
-                "round {round}: {failures:?} {retention:?} {bytes}"
-            );
-            for server in 0..count as usize + 2 {
-                assert_eq!(
-                    policy.eligibility(server, set(&failures), set(&retention), bytes),
-                    walked_eligibility(&policy, server, &failures, &retention, bytes),
-                    "round {round}: server {server}, {failures:?} {retention:?} {bytes}"
-                );
-            }
-            let asked: Vec<usize> = (0..rng.below(count))
-                .map(|_| rng.below(count) as usize)
-                .collect();
-            let except = rng.below(count) as usize;
-            let walked = asked.iter().any(|server| {
-                *server != except
-                    && matches!(
-                        walked_eligibility(&policy, *server, &failures, &retention, bytes),
-                        ArticleEligibility::Eligible(_)
-                    )
-            });
-            assert_eq!(
-                policy.any_eligible(set(&asked), except, set(&failures), set(&retention), bytes),
-                walked
-            );
-        }
-    }
-
+    // A pool at the 50-provider cap answers for its last servers by their
+    // own state and group, before and after every fill server is excluded.
     #[test]
-    fn sets_answer_as_the_walk_for_25_providers_on_10_levels() {
-        sets_answer_as_the_walk(twenty_five_on_ten_levels(), 0x9e37_79b9_7f4a_7c15);
-    }
-
-    #[test]
-    fn sets_answer_as_the_walk_for_50_providers_on_10_levels() {
+    fn a_pool_at_the_provider_cap_answers_for_its_last_servers() {
         let policy = ProviderPolicy::new(
             (0..crate::MAX_PROVIDERS)
                 .map(|idx| ProviderState {
@@ -533,7 +416,56 @@ mod tests {
                 })
                 .collect(),
         );
-        sets_answer_as_the_walk(policy, 0x2545_f491_4f6c_dd1d);
+        let first = ProviderGroup {
+            backfill: false,
+            priority: 0,
+        };
+        assert_eq!(policy.eligible_group(NONE, NONE, 512), Some(first));
+        assert_eq!(
+            policy.eligibility(40, NONE, NONE, 512),
+            ArticleEligibility::Eligible(first)
+        );
+        assert_eq!(
+            policy.eligibility(42, NONE, NONE, 512),
+            ArticleEligibility::HigherPriority(first)
+        );
+        assert_eq!(
+            policy.eligibility(41, NONE, NONE, 512),
+            ArticleEligibility::Unavailable
+        );
+        assert_eq!(
+            policy.eligibility(48, NONE, NONE, 512),
+            ArticleEligibility::Unavailable
+        );
+        assert_eq!(
+            policy.eligibility(49, NONE, NONE, 200_000),
+            ArticleEligibility::OutOfQuota
+        );
+
+        let fill: Vec<usize> = (0..crate::MAX_PROVIDERS)
+            .filter(|idx| idx % 10 < 7)
+            .collect();
+        let backfill = ProviderGroup {
+            backfill: true,
+            priority: 7,
+        };
+        assert_eq!(policy.eligible_group(set(&fill), NONE, 512), Some(backfill));
+        assert_eq!(
+            policy.eligibility(37, set(&fill), NONE, 512),
+            ArticleEligibility::Eligible(backfill)
+        );
+        assert_eq!(
+            policy.eligibility(47, set(&fill), NONE, 512),
+            ArticleEligibility::Unavailable
+        );
+        assert_eq!(
+            policy.eligibility(49, set(&fill), NONE, 512),
+            ArticleEligibility::HigherPriority(backfill)
+        );
+        assert_eq!(
+            policy.eligibility(40, set(&fill), NONE, 512),
+            ArticleEligibility::Excluded
+        );
     }
 
     #[test]

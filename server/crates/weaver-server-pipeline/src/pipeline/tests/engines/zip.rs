@@ -27,11 +27,11 @@ pub fn archive(options: SimpleFileOptions) -> Vec<u8> {
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> u16 {
-    u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap())
+    u16::from_le_bytes(*bytes[at..at + 2].as_array().unwrap())
 }
 
 pub fn u32_at(bytes: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    u32::from_le_bytes(*bytes[at..at + 4].as_array().unwrap())
 }
 
 // One archive as a spanned set of `parts` volumes, `.z01` onward and the
@@ -101,8 +101,8 @@ pub fn spanned_at(single: &[u8], cuts: &[usize]) -> Vec<Post> {
         .chain(std::iter::once(total))
         .collect();
     let volumes: Vec<Post> = bounds
-        .windows(2)
-        .map(|edge| &joined[edge[0]..edge[1]])
+        .array_windows()
+        .map(|&[left, right]| &joined[left..right])
         .enumerate()
         .map(|(index, bytes)| {
             let name = if index + 1 == parts {

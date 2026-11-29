@@ -187,7 +187,7 @@ export function FormRow({
         {help === undefined ? null : (
           <div
             data-testid={helpTestId}
-            className="text-[12px] leading-[1.45] text-pretty text-wv-muted"
+            className="text-[12px] leading-[1.45] text-pretty text-wv-muted [overflow-wrap:anywhere]"
           >
             {help}
           </div>

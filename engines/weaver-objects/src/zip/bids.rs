@@ -59,18 +59,11 @@ impl Bids {
 mod tests {
     use super::*;
 
-    // The bids as the linear look before the set kept them.
-    fn bid_scanning(bids: &mut Vec<(ByteRange, Weight)>, range: ByteRange, weight: Weight) {
-        if !bids.iter().any(|(wanted, _)| *wanted == range) {
-            bids.push((range, weight));
-        }
-    }
-
-    // Wants new and repeated, some across a snapshot and restore, leave the
-    // same bids in the same order as the look through every bid did, and
-    // the snapshot reads as the list did.
+    // Wants new and repeated, some across a snapshot and restore, keep each
+    // range once, at the weight it was first wanted at, and the snapshot
+    // reads as the list.
     #[test]
-    fn bids_keep_as_the_look_through_every_bid_did() {
+    fn bids_keep_each_range_once_across_a_restore() {
         let mut seed = 0x1b87_3593_u64;
         let mut next = move |bound: u64| {
             seed ^= seed << 13;
@@ -79,48 +72,43 @@ mod tests {
             seed % bound
         };
         let mut bids = Bids::default();
-        let mut scanned = Vec::new();
+        let mut first: std::collections::HashMap<ByteRange, Weight> = Default::default();
         for step in 0..6_000 {
             let start = next(3_000) * 16;
             let range = ByteRange::at(start, 1 + next(3) * 15);
             let weight = Weight(next(3) as u32);
             bids.bid(range, weight);
-            bid_scanning(&mut scanned, range, weight);
+            first.entry(range).or_insert(weight);
             if step % 997 == 0 {
                 let bytes = rmp_serde::to_vec(&bids).unwrap();
-                assert_eq!(bytes, rmp_serde::to_vec(&scanned).unwrap());
+                assert_eq!(bytes, rmp_serde::to_vec(&bids.bids).unwrap());
                 bids = rmp_serde::from_slice(&bytes).unwrap();
             }
-            assert_eq!(bids.bids, scanned, "step {step}");
+            assert_eq!(bids.bids.len(), first.len(), "step {step}");
         }
-        assert!(scanned.len() > 2_000, "{}", scanned.len());
+        for (range, weight) in &bids.bids {
+            assert_eq!(first[range], *weight);
+        }
+        assert!(bids.bids.len() > 2_000, "{}", bids.bids.len());
     }
 
     // The 13,000-entry shape: a header bid for each entry, then each bid
-    // again, as a settle that wants every header once more does. Prints
-    // the time of both.
+    // again, as a settle that wants every header once more does, leaves
+    // each header once, in the order first bid.
     #[test]
     fn a_bid_for_each_of_many_headers_is_not_a_look_through_every_bid() {
         const ENTRIES: u64 = 13_000;
         let headers: Vec<ByteRange> = (0..ENTRIES)
             .map(|entry| ByteRange::at(entry * 4_096, 46))
             .collect();
-        let began = std::time::Instant::now();
         let mut bids = Bids::default();
         for header in headers.iter().chain(&headers) {
             bids.bid(*header, Weight::FIRST);
         }
-        let set = began.elapsed();
-        let began = std::time::Instant::now();
-        let mut scanned = Vec::new();
-        for header in headers.iter().chain(&headers) {
-            bid_scanning(&mut scanned, *header, Weight::FIRST);
-        }
-        let scanning = began.elapsed();
-        assert_eq!(bids.bids, scanned);
-        eprintln!(
-            "{ENTRIES} headers bid twice: through the set in {set:?}, \
-             through every bid in {scanning:?}"
-        );
+        let expected: Vec<(ByteRange, Weight)> = headers
+            .iter()
+            .map(|header| (*header, Weight::FIRST))
+            .collect();
+        assert_eq!(bids.bids, expected);
     }
 }

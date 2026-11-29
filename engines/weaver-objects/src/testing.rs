@@ -264,7 +264,7 @@ pub(crate) fn segments(
 ) -> Vec<Segment> {
     let end = offset + bytes.len() as u64;
     let mut cuts: Vec<u64> = (offset..end)
-        .filter(|at| *at > offset && (at % article == 0 || at % block == 0))
+        .filter(|at| *at > offset && (at.is_multiple_of(article) || at.is_multiple_of(block)))
         .collect();
     cuts.push(end);
     let mut start = offset;

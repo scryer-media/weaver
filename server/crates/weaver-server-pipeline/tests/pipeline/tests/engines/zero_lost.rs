@@ -370,8 +370,8 @@ fn strip_member_crcs(archive: &[u8], member: &[u8]) -> Vec<u8> {
     const K_CRC: u8 = 0x0A;
     let crc32 =
         |bytes: &[u8]| crc_turbo::checksum(crc_turbo::CrcAlgorithm::Crc32IsoHdlc, bytes) as u32;
-    let next_header_offset = u64::from_le_bytes(archive[12..20].try_into().unwrap());
-    let next_header_size = u64::from_le_bytes(archive[20..28].try_into().unwrap());
+    let next_header_offset = u64::from_le_bytes(*archive[12..20].as_array().unwrap());
+    let next_header_size = u64::from_le_bytes(*archive[20..28].as_array().unwrap());
     let header_start = (32 + next_header_offset) as usize;
     let header = &archive[header_start..header_start + next_header_size as usize];
     assert_eq!(header.first().copied(), Some(K_HEADER));

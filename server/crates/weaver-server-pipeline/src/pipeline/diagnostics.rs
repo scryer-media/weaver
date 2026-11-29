@@ -431,41 +431,37 @@ impl Pipeline {
             .collect();
         jobs.sort_by_key(|job| job.job_id);
 
-        let pool = self
-            .shared_state
-            .nntp_pool()
-            .map(|pool| {
-                (0..pool.server_count())
-                    .map(|index| {
-                        let (available_permits, configured_connections) = pool.server_load(index);
-                        let sockets = pool.socket_budget_snapshot(index);
-                        let recovery = pool.recovery_snapshot(index);
-                        PoolServerDiagnostics {
-                            server_index: index,
-                            address: pool.server_address(weaver_nntp::ServerId(index)),
-                            configured_connections,
-                            available_permits,
-                            leased_connections: configured_connections
-                                .saturating_sub(available_permits),
-                            over_limit: pool.is_over_limit(weaver_nntp::ServerId(index)),
-                            physical_slots: sockets.physical,
-                            physical_limit: sockets.limit,
-                            dialing_sockets: sockets.dialing,
-                            owned_idle_sockets: sockets.owned_idle,
-                            closing_sockets: sockets.closing,
-                            provider_refusals: sockets.provider_refusals,
-                            local_admission_denials: sockets.local_denials,
-                            recovery_epoch: recovery.epoch,
-                            recovery_probe_id: recovery.probe_id,
-                            recovery_next_attempt_ms: recovery.remaining.map(|remaining| {
-                                remaining.as_millis().try_into().unwrap_or(u64::MAX)
-                            }),
-                            recovery_quarantined: recovery.quarantined,
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let pool = self.shared_state.nntp_pool().map_or_default(|pool| {
+            (0..pool.server_count())
+                .map(|index| {
+                    let (available_permits, configured_connections) = pool.server_load(index);
+                    let sockets = pool.socket_budget_snapshot(index);
+                    let recovery = pool.recovery_snapshot(index);
+                    PoolServerDiagnostics {
+                        server_index: index,
+                        address: pool.server_address(weaver_nntp::ServerId(index)),
+                        configured_connections,
+                        available_permits,
+                        leased_connections: configured_connections
+                            .saturating_sub(available_permits),
+                        over_limit: pool.is_over_limit(weaver_nntp::ServerId(index)),
+                        physical_slots: sockets.physical,
+                        physical_limit: sockets.limit,
+                        dialing_sockets: sockets.dialing,
+                        owned_idle_sockets: sockets.owned_idle,
+                        closing_sockets: sockets.closing,
+                        provider_refusals: sockets.provider_refusals,
+                        local_admission_denials: sockets.local_denials,
+                        recovery_epoch: recovery.epoch,
+                        recovery_probe_id: recovery.probe_id,
+                        recovery_next_attempt_ms: recovery
+                            .remaining
+                            .map(|remaining| remaining.as_millis().try_into().unwrap_or(u64::MAX)),
+                        recovery_quarantined: recovery.quarantined,
+                    }
+                })
+                .collect()
+        });
 
         PipelineDiagnostics {
             captured_at_epoch_ms,

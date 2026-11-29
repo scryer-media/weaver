@@ -185,7 +185,7 @@ fn deprecated_delegations_neither_poison_nor_rescue_accepted_records_in_both_ord
 
 fn key_tag(rdata: &[u8]) -> u16 {
     let sum = rdata.iter().enumerate().fold(0_u32, |sum, (index, byte)| {
-        sum + if index % 2 == 0 {
+        sum + if index.is_multiple_of(2) {
             u32::from(*byte) << 8
         } else {
             u32::from(*byte)

@@ -155,6 +155,15 @@ pub(super) struct EntryFacts {
     // in facts written before they were kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     runs: Option<EntryRuns>,
+    // Whether the store's run makes the member; false in facts written
+    // before a set could be mixed, when no member was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    made: bool,
+    // Whether the slot waits for the member the layout lays there next,
+    // retracted where it stood; false in facts written before a member was
+    // retracted short of the tail.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    waiting: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -272,7 +281,10 @@ fn impossible<'a>(
         return Some("kept header bytes that overlap");
     }
     let placed = entries.iter().all(|entry| {
-        entry.pieces.windows(2).all(|pair| pair[0].at < pair[1].at)
+        entry
+            .pieces
+            .array_windows()
+            .all(|[left, right]| left.at < right.at)
             && entry
                 .pieces
                 .iter()
@@ -325,6 +337,8 @@ pub(super) fn of(store: &RarStore) -> Facts {
                     .map(|(piece, runs)| (*piece, runs.kept()))
                     .collect(),
             }),
+            made: entry.made,
+            waiting: entry.waiting,
         })
         .collect();
     let facts = StoreFacts {
@@ -434,6 +448,8 @@ pub(super) fn restored(facts: &Facts) -> Result<RarStore, RestoreError> {
 
 fn entry(facts: EntryFacts) -> Entry {
     Entry {
+        made: facts.made,
+        waiting: facts.waiting,
         name: facts.name,
         length: facts.length,
         crc: facts.crc,

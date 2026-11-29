@@ -597,7 +597,7 @@ fn replacement_header_custody(spanning: bool) {
         .push_archive_entry(entry, Some(std::io::Cursor::new(payload.clone())))
         .unwrap();
     let archive = archive.finish().unwrap().into_inner();
-    let footer = 32 + u64::from_le_bytes(archive[12..20].try_into().unwrap()) as usize;
+    let footer = 32 + u64::from_le_bytes(*archive[12..20].as_array().unwrap()) as usize;
     assert_eq!(footer, 32 + payload.len());
     replacement_map_custody("archive.7z", archive, payload, 32, footer, spanning);
 }
@@ -708,7 +708,7 @@ fn replacement_zip_directory_does_not_destroy_the_inputs_owned_by_the_previous_m
         .position(|bytes| bytes == payload)
         .unwrap();
     let footer = archive
-        .windows(4)
+        .array_windows::<4>()
         .position(|bytes| bytes == b"PK\x01\x02")
         .unwrap();
     assert_eq!(data_at + payload.len(), footer);

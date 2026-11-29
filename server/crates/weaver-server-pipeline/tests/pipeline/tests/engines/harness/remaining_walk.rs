@@ -255,7 +255,7 @@ async fn data_named_as_recovery_never_runs_progress_back() {
     );
     let back: Vec<_> = walk
         .looks
-        .windows(2)
+        .array_windows::<2>()
         .filter(|pair| pair[1].progress < pair[0].progress)
         .collect();
     assert!(back.is_empty(), "progress ran back: {back:?}");

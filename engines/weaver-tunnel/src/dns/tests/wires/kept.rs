@@ -315,7 +315,7 @@ async fn a_kept_connection_found_gone_then_a_failed_dial_fails_as_a_cold_lookup(
 #[tokio::test(start_paused = true)]
 async fn a_connection_owing_a_reply_is_never_kept() {
     let silent_on_late = |asked: IpAddr, qtype: u16, query: &[u8]| {
-        if query.windows(4).any(|name| name == b"late") {
+        if query.array_windows::<4>().any(|name| name == b"late") {
             return Vec::new();
         }
         answers(asked, qtype, query)
@@ -343,7 +343,7 @@ async fn a_connection_owing_a_reply_is_never_kept() {
 async fn a_dot_connection_given_a_reply_to_another_question_is_not_kept() {
     let answer = |asked: IpAddr, qtype: u16, query: &[u8]| {
         let mut other = query.to_vec();
-        if let Some(at) = other.windows(5).position(|name| name == b"stray") {
+        if let Some(at) = other.array_windows::<5>().position(|name| name == b"stray") {
             other[at + 4] = b'x';
         }
         answers(asked, qtype, &other)

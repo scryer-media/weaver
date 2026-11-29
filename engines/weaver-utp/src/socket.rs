@@ -3,6 +3,7 @@
 // Lifted from librqbit-utp 0.7.0 (Apache-2.0), Copyright (c) the librqbit authors.
 // Modified by the Weaver authors, 2026-11-14.
 
+use std::mem::DropGuard;
 use std::{
     collections::{BTreeMap, VecDeque, btree_map::Entry},
     future::{Future, poll_fn},
@@ -67,7 +68,6 @@ use crate::{
     seq_nr::SeqNr,
     stream_dispatch::{StreamArgs, UtpStreamStarter},
     traits::{Fragmenting, Transport, UtpEnvironment},
-    utils::FnDropGuard,
 };
 use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot};
 use tracing::{debug, debug_span, trace, warn};
@@ -1999,7 +1999,7 @@ impl<T: Transport, Env: UtpEnvironment> UtpSocket<T, Env> {
                 dispatcher.transport = Some(transport);
                 task_with_cancel(span, cancellation, async move {
                     let on_drop = runtime.clone();
-                    let _shutdown = FnDropGuard::new(move || {
+                    let _shutdown = DropGuard::new((), move |()| {
                         if let Some(runtime) = on_drop.upgrade() {
                             runtime.request_shutdown();
                         }
@@ -2210,7 +2210,7 @@ impl<T: Transport, Env: UtpEnvironment> SocketState<T, Env> {
         };
 
         self.stats.accepting.increment(1);
-        let _accepting_guard = FnDropGuard::new(|| self.stats.accepting.decrement(1));
+        let _accepting_guard = DropGuard::new((), |()| self.stats.accepting.decrement(1));
 
         tokio::select! {
             biased;
@@ -2238,11 +2238,11 @@ impl<T: Transport, Env: UtpEnvironment> SocketState<T, Env> {
         self.stats.connection_attempts.increment(1);
         self.stats.connecting.increment(1);
 
-        let mut fail_guard = FnDropGuard::new(|| {
+        let fail_guard = DropGuard::new((), |()| {
             self.stats.connection_failures.increment(1);
         });
 
-        let _connecting_guard = FnDropGuard::new(|| {
+        let _connecting_guard = DropGuard::new((), |()| {
             self.stats.connecting.decrement(1);
         });
 
@@ -2277,7 +2277,7 @@ impl<T: Transport, Env: UtpEnvironment> SocketState<T, Env> {
         .await
         .map_err(|_| Error::ConnectTimedOut)?;
         if stream_or_err.is_ok() {
-            fail_guard.disarm();
+            DropGuard::dismiss(fail_guard);
             self.stats.connection_successes.increment(1);
         }
 

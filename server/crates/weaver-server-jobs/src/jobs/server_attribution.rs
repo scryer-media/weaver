@@ -125,8 +125,7 @@ impl JobServerAttribution {
 // job that no server served.
 pub fn contributions_from_storage(raw: Option<&str>) -> Vec<JobServerContribution> {
     raw.map(JobServerAttribution::from_storage_json)
-        .map(JobServerAttribution::into_contributions)
-        .unwrap_or_default()
+        .map_or_default(JobServerAttribution::into_contributions)
 }
 
 #[cfg(test)]

@@ -153,7 +153,7 @@ fuzz_target!(|bytes: &[u8]| {
     // 3. The article API.
     let mut article = Vec::new();
     encode(data, &mut article, ls, "f.bin").unwrap();
-    let hdr = article.windows(2).position(|w| w == b"\r\n").unwrap() + 2;
+    let hdr = article.array_windows::<2>().position(|w| w == b"\r\n").unwrap() + 2;
     let mut body_only = Vec::new();
     let mut column = 0;
     encode_body_append(ls, &mut column, data, &mut body_only, true).unwrap();

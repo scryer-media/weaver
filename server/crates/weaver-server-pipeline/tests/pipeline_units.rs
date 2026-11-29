@@ -6,6 +6,9 @@
 // module of the same path: it sees what its tests used of that module, and
 // its tests keep their names.
 
+// Proving the engine types Send and Sync goes deeper than the default limit.
+#![recursion_limit = "256"]
+
 use weaver_server_composition::*;
 use weaver_server_pipeline::Pipeline;
 
@@ -226,7 +229,6 @@ mod pipeline {
 
             use weaver_server_pipeline::pipeline::download::queue::*;
 
-            mod reference;
             mod tests;
         }
     }

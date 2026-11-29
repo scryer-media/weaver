@@ -51,7 +51,7 @@ async fn resolve_name(
     provider: &dyn Carrier,
     servers: &[DnsServer],
     host: &str,
-) -> Result<Lookup, Unanswered> {
+) -> Result<Lookup, Box<Unanswered>> {
     let roots = TrustRoots::built_in();
     resolve(provider, roots.wires(), servers, Trust::AsSent, host).await
 }
@@ -63,13 +63,14 @@ async fn resolve(
     servers: &[DnsServer],
     trust: Trust,
     host: &str,
-) -> Result<Lookup, Unanswered> {
+) -> Result<Lookup, Box<Unanswered>> {
     // A naming of its own, as a cold lookup has: it keeps what it leaves
     // for no later lookup here.
     let sessions = DnsSessions::of(wires.clone(), Dnssec::new(None));
     resolve_judged(provider, &sessions, servers, trust, host)
         .await
         .0
+        .map_err(Box::new)
 }
 
 #[cfg(test)]

@@ -1677,7 +1677,7 @@ mod tests {
     // The sidecar list is lower case and sorted, each name once.
     #[test]
     fn the_sidecar_list_is_sorted_lower_case_and_once() {
-        assert!(SIDECARS.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(SIDECARS.array_windows().all(|[left, right]| left < right));
         assert!(
             SIDECARS
                 .iter()
@@ -1747,8 +1747,8 @@ mod tests {
         }
     }
 
-    // `listed` told by lookups answers as the scan it replaced: two-digit
-    // pieces only beside their set, old RAR numbering only beside its `.rar`.
+    // `listed` tells two-digit pieces only beside their set, old RAR
+    // numbering only beside its `.rar`.
     #[test]
     fn a_listing_tells_two_digit_pieces_and_old_numbering_by_what_is_beside() {
         assert_eq!(

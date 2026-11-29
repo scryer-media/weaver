@@ -472,8 +472,9 @@ pub struct CertificateSummary {
 
 // A client a torrent may name itself as, for the trackers that admit only
 // some clients.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Client {
+    #[default]
     Weaver,
     QBittorrent,
 }
@@ -637,7 +638,7 @@ impl TrackerRule {
     pub fn first_host(&self) -> Option<&str> {
         self.host_patterns
             .first()
-            .map(|pattern| pattern.strip_prefix("*.").unwrap_or(pattern))
+            .map(|pattern| pattern.trim_prefix("*."))
     }
 }
 
@@ -651,21 +652,6 @@ fn shared_suffix(domain: &str) -> bool {
         psl::suffix(name.as_bytes()).is_some_and(|suffix| suffix.as_bytes() == name.as_bytes())
     };
     !domain.contains('.') || suffix(domain) || suffix(&format!("wvr-probe.{domain}"))
-}
-
-// How closely `pattern` names `host`, or `None` when it does not: a host
-// closer than any wildcard, and a longer wildcard closer than a shorter one.
-// The linear reading `TrackerRules` answers by lookup.
-#[cfg(test)]
-pub(crate) fn closeness(pattern: &str, host: &str) -> Option<usize> {
-    match pattern.strip_prefix("*.") {
-        Some(domain) => (host == domain
-            || host
-                .strip_suffix(domain)
-                .is_some_and(|rest| rest.ends_with('.')))
-        .then_some(domain.len()),
-        None => (host == pattern).then_some(usize::MAX),
-    }
 }
 
 // The tracker rules, with each pattern looked up by the hosts it can name.
@@ -798,32 +784,6 @@ pub fn tracker_host(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_owned())
 }
 
-// The rule a torrent announcing to `trackers` seeds under, read by walking
-// every rule's every pattern: the reference `TrackerRules::matched` is
-// tested against.
-#[cfg(test)]
-pub(crate) fn linear_rule_for<'r, 't>(
-    rules: &'r [TrackerRule],
-    trackers: impl IntoIterator<Item = &'t str>,
-) -> Option<&'r TrackerRule> {
-    let hosts: Vec<String> = trackers.into_iter().filter_map(tracker_host).collect();
-    rules
-        .iter()
-        .filter_map(|rule| {
-            let closeness = hosts
-                .iter()
-                .flat_map(|host| {
-                    rule.host_patterns
-                        .iter()
-                        .filter_map(|pattern| closeness(pattern, host))
-                })
-                .max()?;
-            Some((rule, closeness))
-        })
-        .min_by_key(|(rule, closeness)| (std::cmp::Reverse(*closeness), rule.id))
-        .map(|(rule, _)| rule)
-}
-
 // The torrent client (`[torrent]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -832,6 +792,11 @@ pub struct TorrentConfig {
     // The first route's listen port; each further route listens on the
     // next port its slot names.
     pub base_port: u16,
+    // Whether the environment pins `base_port` for this run
+    // (`WEAVER_TORRENT_PORT`): the port shown and listened on is the pin,
+    // and the stored port is kept as it is. Never stored.
+    #[serde(skip)]
+    pub base_port_pinned: bool,
     // The port announced to trackers, when it differs from the one listened
     // on (a forwarded port).
     pub announce_port: Option<u16>,
@@ -863,6 +828,13 @@ pub struct TorrentConfig {
     // The DHT's bootstrap nodes, `host:port` separated by commas, as
     // libtorrent's `dht_bootstrap_nodes` reads them.
     pub dht_bootstrap_nodes: String,
+    // Whether the sessions run a DHT node, local service discovery and
+    // peer exchange at all (qBittorrent `DHTEnabled`, `LSDEnabled`,
+    // `PeXEnabled`). Off, no session runs it and no tracker rule turns it
+    // on for its torrents.
+    pub dht: bool,
+    pub lsd: bool,
+    pub pex: bool,
     // Whether the blocklist is applied (qBittorrent `IPFilteringEnabled`).
     pub blocklist_enabled: bool,
     // The list of address ranges no peer is taken from or dialed at: an
@@ -983,6 +955,7 @@ impl Default for TorrentConfig {
         Self {
             enabled: false,
             base_port: 6881,
+            base_port_pinned: false,
             announce_port: None,
             upnp: true,
             encryption: TorrentEncryption::Prefer,
@@ -997,6 +970,9 @@ impl Default for TorrentConfig {
             transports: PeerTransports::default(),
             // The routers the engine bootstraps from when told none.
             dht_bootstrap_nodes: weaver_torrent::dht::DHT_BOOTSTRAP.join(","),
+            dht: true,
+            lsd: true,
+            pex: true,
             blocklist_enabled: false,
             blocklist: None,
             stop_tracker_timeout_secs: 5,

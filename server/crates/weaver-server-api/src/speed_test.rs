@@ -266,7 +266,7 @@ impl SpeedTestInput {
         Ok(core::SpeedTestRequest {
             consumer,
             route: self.route.map(RouteInput::route).transpose()?,
-            overrides: self.overrides.map(Into::into).unwrap_or_default(),
+            overrides: self.overrides.map_or_default(Into::into),
             kind,
         })
     }

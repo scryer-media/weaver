@@ -384,7 +384,13 @@ test("the schedules are one list with one Add, headed only by the groups that ho
       .getByText("fixture hold", { exact: true })
       .waitFor();
     assert.equal(await list.getByRole("region").count(), 1);
-    assert.equal(await list.getByText("Time", { exact: true }).count(), 1);
+    assert.equal(
+      await list
+        .getByText("Time", { exact: true })
+        .filter({ visible: true })
+        .count(),
+      1,
+    );
     assert.equal(await everyAdd.count(), 1);
     assert.equal(await addSchedule(page).count(), 1);
   } finally {

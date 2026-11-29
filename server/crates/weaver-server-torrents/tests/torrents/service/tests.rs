@@ -41,7 +41,7 @@ use crate::torrents::sessions::tests::{
 use crate::torrents::storage::PieceStorage;
 use crate::torrents::storage::Pieces;
 use crate::torrents::{ContentLayout, TorrentSource, TorrentTracker};
-use crate::torrents::{UnpackEnd, UnpackResult};
+use crate::torrents::{UnpackCause, UnpackEnd, UnpackResult};
 use bytes::Bytes;
 use weaver_server_base::clock::{ManualClock, RuntimeClock};
 use weaver_server_settings::categories::CategoryConfig;
@@ -501,7 +501,7 @@ async fn answering_tracker(peer: std::net::SocketAddrV4) -> (String, Answered) {
             tokio::spawn(async move {
                 let mut request = Vec::new();
                 let mut buf = [0u8; 1024];
-                while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+                while !request.array_windows::<4>().any(|end| end == b"\r\n\r\n") {
                     match stream.read(&mut buf).await {
                         Ok(0) | Err(_) => return,
                         Ok(read) => request.extend_from_slice(&buf[..read]),
@@ -907,12 +907,12 @@ async fn heard_request(listener: &tokio::net::TcpListener) -> (tokio::net::TcpSt
     let (mut stream, _) = listener.accept().await.unwrap();
     let mut request = Vec::new();
     let mut buf = [0u8; 1024];
-    while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+    while !request.array_windows::<4>().any(|end| end == b"\r\n\r\n") {
         let read = stream.read(&mut buf).await.unwrap();
         assert!(read > 0, "the announce ended before its request was read");
         request.extend_from_slice(&buf[..read]);
     }
-    (stream, String::from_utf8_lossy(&request).into_owned())
+    (stream, String::from_utf8_lossy_owned(request))
 }
 
 // The torrent's trackers once its session's announce table says `done`.
@@ -940,7 +940,7 @@ async fn heard_event(
     let (mut stream, _) = listener.accept().await.unwrap();
     let mut request = Vec::new();
     let mut buf = [0u8; 1024];
-    while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+    while !request.array_windows::<4>().any(|end| end == b"\r\n\r\n") {
         let read = stream.read(&mut buf).await.unwrap();
         assert!(read > 0, "the announce ended before its request was read");
         request.extend_from_slice(&buf[..read]);
@@ -949,8 +949,7 @@ async fn heard_event(
     let path = request.split(' ').nth(1).unwrap();
     let event = path
         .split_once('?')
-        .map(|(_, query)| query)
-        .unwrap_or_default()
+        .map_or_default(|(_, query)| query)
         .split('&')
         .find_map(|kv| kv.strip_prefix("event="))
         .map(str::to_owned);

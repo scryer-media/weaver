@@ -1210,10 +1210,10 @@ mod tests {
                     categories[(id % 3) as usize],
                     10,
                 );
-                if id % 4 == 0 {
+                if id.is_multiple_of(4) {
                     info.metadata = vec![("tvdbId".to_string(), format!("{}", id % 8))];
                 }
-                if id % 7 == 0 {
+                if id.is_multiple_of(7) {
                     info.metadata.push((
                         weaver_server_core::CLIENT_REQUEST_ID_ATTRIBUTE_KEY.to_string(),
                         format!("request-{id}"),
@@ -1344,7 +1344,7 @@ mod tests {
                 1 => Some("movies"),
                 _ => None,
             };
-            let status = if id % 4 == 0 {
+            let status = if id.is_multiple_of(4) {
                 JobStatus::Paused
             } else {
                 JobStatus::Queued
@@ -1369,7 +1369,7 @@ mod tests {
         let mut expected: Vec<u64> = in_category
             .iter()
             .copied()
-            .filter(|id| id % 4 != 0)
+            .filter(|id| !id.is_multiple_of(4))
             .collect();
         assert_eq!(plan.total_count as usize, expected.len());
         expected.sort_by(|left, right| right.cmp(left));
@@ -1384,7 +1384,7 @@ mod tests {
         };
         assert_eq!(
             count_of("tv"),
-            searched.iter().filter(|id| *id % 3 == 0).count() as u32
+            searched.iter().filter(|id| id.is_multiple_of(3)).count() as u32
         );
         assert_eq!(
             count_of("movies"),
@@ -1401,7 +1401,7 @@ mod tests {
             .map_or(0, |count| count.count);
         assert_eq!(
             paused,
-            in_category.iter().filter(|id| *id % 4 == 0).count() as u32
+            in_category.iter().filter(|id| id.is_multiple_of(4)).count() as u32
         );
     }
 
@@ -1429,12 +1429,12 @@ mod tests {
     fn a_selection_keeps_every_matching_job_in_queue_order() {
         let jobs = (1..=40u64)
             .map(|id| {
-                let status = if id % 2 == 0 {
+                let status = if id.is_multiple_of(2) {
                     JobStatus::Paused
                 } else {
                     JobStatus::Queued
                 };
-                job(id, status, (id % 5 == 0).then_some("tv"), 1)
+                job(id, status, id.is_multiple_of(5).then_some("tv"), 1)
             })
             .collect();
         let state = SharedPipelineState::new(PipelineMetrics::new(), jobs);
@@ -1777,12 +1777,12 @@ mod tests {
     fn totals_allocations(rows: u64) -> u64 {
         let jobs = (1..=rows)
             .map(|id| {
-                let status = if id % 50 == 0 {
+                let status = if id.is_multiple_of(50) {
                     JobStatus::Downloading
                 } else {
                     JobStatus::Queued
                 };
-                job(id, status, (id % 3 == 0).then_some("tv"), 10)
+                job(id, status, id.is_multiple_of(3).then_some("tv"), 10)
             })
             .collect();
         let state = SharedPipelineState::new(PipelineMetrics::new(), jobs);
@@ -1799,7 +1799,7 @@ mod tests {
     fn page_allocations(rows: u64) -> u64 {
         let jobs = (1..=rows)
             .map(|id| {
-                let status = if id % 50 == 0 {
+                let status = if id.is_multiple_of(50) {
                     JobStatus::Downloading
                 } else {
                     JobStatus::Queued

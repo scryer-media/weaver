@@ -259,7 +259,7 @@ fn probe_nearest_disk_space(path: &Path) -> Result<DiskSpace, DiskProbeError> {
     loop {
         match probe_disk_space(candidate) {
             Err(error) if error.is_not_found() => match candidate.parent() {
-                Some(parent) if !parent.as_os_str().is_empty() => candidate = parent,
+                Some(parent) if !parent.is_empty() => candidate = parent,
                 _ => return Err(error),
             },
             result => return result,
@@ -369,8 +369,7 @@ fn directory_device(_path: &Path) -> Option<u64> {
 }
 
 // Whether two directories lie on one device, each read now. A device that
-// cannot be read counts as one device. The answer base read on the spot,
-// kept for tests to compare the cached answer with.
+// cannot be read counts as one device. Read on the spot, for tests.
 #[cfg(any(test, feature = "test-support"))]
 pub fn same_device_now(a: &Path, b: &Path) -> bool {
     one_device(nearest_device(a), nearest_device(b))
@@ -839,7 +838,7 @@ pub struct Free {
 
 fn saturating_take(count: &AtomicU64, bytes: u64) {
     if bytes > 0 {
-        let _ = count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+        let _ = count.try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
             Some(held.saturating_sub(bytes))
         });
     }
@@ -1763,7 +1762,7 @@ enum Unsettled {
 // at a folder.
 fn nearest_existing_ancestor(path: &Path) -> PathBuf {
     path.ancestors()
-        .find(|candidate| !candidate.as_os_str().is_empty() && candidate.is_dir())
+        .find(|candidate| !candidate.is_empty() && candidate.is_dir())
         .unwrap_or(path)
         .to_path_buf()
 }

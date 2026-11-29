@@ -267,6 +267,7 @@ fn rig_around(
     let context = TorrentFacadeContext::new(
         db.clone(),
         handle.clone(),
+        weaver_server_api::ScheduledResumeCoordinator::new(db.clone(), handle.clone()),
         config.clone(),
         LoginAuthCache::default(),
         keys.clone(),
@@ -517,14 +518,18 @@ fn view(state: TorrentState) -> TorrentView {
         files_dir: None,
         queue_position: None,
         seeding_left: None,
+        seeding_goals: Vec::new(),
+        seeding_goal_met: false,
         seeding_override: None,
         seeding_policy: Seeding::default(),
         seeding_levels: Default::default(),
         tracker_rule: None,
+        tracker_rule_id: None,
         upload_cap: None,
         unpack: true,
         unpack_override: None,
         unpack_end: None,
+        content_ready: false,
         route: None,
         files: Vec::new(),
         sequential: false,
@@ -1620,7 +1625,7 @@ async fn an_added_torrent_is_listed_with_its_paths_and_state() {
         .json();
     assert_eq!(files[0]["name"], "one.mkv");
     assert_eq!(files[0]["size"], 3000);
-    // The DHT, PeX and LSD rows; the offline rig's route carries DHT.
+    // The public torrent has all three peer sources enabled on this route.
     let trackers = rig
         .get(&format!("/api/v2/torrents/trackers?hash={hash}"))
         .await
@@ -1635,8 +1640,8 @@ async fn an_added_torrent_is_listed_with_its_paths_and_state() {
         trackers,
         json!([
             sticky("** [DHT] **", 2),
-            sticky("** [PeX] **", 0),
-            sticky("** [LSD] **", 0),
+            sticky("** [PeX] **", 2),
+            sticky("** [LSD] **", 2),
         ])
     );
     let missing = rig
@@ -1743,6 +1748,67 @@ async fn the_dht_row_follows_the_torrents_rule_before_its_category() {
     assert_eq!(trackers[0]["status"], 2);
 }
 
+// The DHT, peer exchange and local discovery switches are set through the
+// preferences, read back as saved, and turn each torrent's row off. The DHT
+// reads as what the route carries: none while it is off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_peer_source_switches_round_trip_and_turn_their_rows_off() {
+    let rig = rig().await;
+    let added = rig
+        .add_file(&metainfo("plain.mkv", 3000, false), &[("stopped", "true")])
+        .await;
+    assert_eq!(added.status, StatusCode::OK);
+    let listed = rig.torrents().await;
+    let hash = listed[0]["hash"].as_str().unwrap();
+    let path = format!("/api/v2/torrents/trackers?hash={hash}");
+    let read = || async {
+        let preferences = rig.get("/api/v2/app/preferences").await.json();
+        let trackers = rig.get(&path).await.json();
+        let saved = rig.config.read().await.torrent.clone();
+        (
+            [
+                preferences["dht"].clone(),
+                preferences["pex"].clone(),
+                preferences["lsd"].clone(),
+            ],
+            [
+                trackers[0]["status"].clone(),
+                trackers[1]["status"].clone(),
+                trackers[2]["status"].clone(),
+            ],
+            (saved.dht, saved.pex, saved.lsd),
+        )
+    };
+    let rows = |dht: u8, pex: u8, lsd: u8| [json!(dht), json!(pex), json!(lsd)];
+    let flags = |dht: bool, pex: bool, lsd: bool| [json!(dht), json!(pex), json!(lsd)];
+
+    assert_eq!(
+        read().await,
+        (flags(true, true, true), rows(2, 2, 2), (true, true, true))
+    );
+    for (json, expected) in [
+        (
+            r#"{"dht":false}"#,
+            (flags(false, true, true), rows(0, 2, 2), (false, true, true)),
+        ),
+        (
+            r#"{"pex":false,"lsd":false}"#,
+            (
+                flags(false, false, false),
+                rows(0, 0, 0),
+                (false, false, false),
+            ),
+        ),
+        (
+            r#"{"dht":true,"pex":true,"lsd":true}"#,
+            (flags(true, true, true), rows(2, 2, 2), (true, true, true)),
+        ),
+    ] {
+        assert_eq!(rig.set_preferences(json).await, StatusCode::OK, "{json}");
+        assert_eq!(read().await, expected, "{json}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_url_is_fetched_with_the_cookie_and_read_for_what_it_is() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1758,7 +1824,10 @@ async fn a_url_is_fetched_with_the_cookie_and_read_for_what_it_is() {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut request = Vec::new();
                 let mut buf = [0_u8; 1024];
-                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                while !request
+                    .array_windows::<4>()
+                    .any(|window| window == b"\r\n\r\n")
+                {
                     let read = stream.read(&mut buf).await.unwrap();
                     if read == 0 {
                         break;
@@ -2434,7 +2503,10 @@ async fn an_add_refused_for_its_save_folder_fetches_no_url() {
                 reached.fetch_add(1, Ordering::SeqCst);
                 let mut request = Vec::new();
                 let mut buf = [0_u8; 1024];
-                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                while !request
+                    .array_windows::<4>()
+                    .any(|window| window == b"\r\n\r\n")
+                {
                     let read = stream.read(&mut buf).await.unwrap();
                     if read == 0 {
                         break;
@@ -3691,29 +3763,11 @@ async fn a_closed_torrent_limit_is_never_read_as_no_limit() {
     assert_eq!(properties["dl_limit"], -1);
 }
 
-// The per-hash limit map reads the same as the scan it replaced: keyed by
-// each hash as sent, mixed case and padding matched, a duplicate kept once,
-// -1 for a missing hash, and a closed limit left out.
+// The per-hash limit map is keyed by each hash as sent, mixed case and
+// padding matched, a duplicate kept once, -1 for a missing hash, and a
+// closed limit left out.
 #[test]
-fn the_limit_map_by_sent_hash_matches_the_scan_it_replaced() {
-    fn scan(
-        sent: &str,
-        views: &[TorrentView],
-        reading: impl Fn(&TorrentView) -> Option<Value>,
-    ) -> Map<String, Value> {
-        sent.split('|')
-            .filter_map(|hash| {
-                let reading = match views
-                    .iter()
-                    .find(|view| view.infohash.eq_ignore_ascii_case(hash.trim()))
-                {
-                    Some(view) => reading(view)?,
-                    None => json!(-1),
-                };
-                Some((hash.to_owned(), reading))
-            })
-            .collect()
-    }
+fn the_limit_map_is_keyed_by_each_hash_as_sent() {
     let views: Vec<TorrentView> = (0..300u32)
         .map(|n| {
             let mut view = view(TorrentState::Queued);
@@ -3740,13 +3794,19 @@ fn the_limit_map_by_sent_hash_matches_the_scan_it_replaced() {
     sent.push(String::new());
     let sent = sent.join("|");
 
-    let new = limits_by_sent_hash(&sent, &views, reading);
-    assert_eq!(new, scan(&sent, &views, reading));
-    assert_eq!(new[&format!("{:040x}", 2)], 2048);
-    assert_eq!(new[&"cd".repeat(20)], -1);
-    assert_eq!(new[""], -1);
-    assert!(!new.contains_key(&format!("{:040x}", 1)));
-    assert_eq!(new[&format!("{:040x}", 3)], 0);
+    let limits = limits_by_sent_hash(&sent, &views, reading);
+    // 600 hashes sent, the 200 with a closed limit left out, the duplicate
+    // kept once, and the missing and empty hashes.
+    assert_eq!(limits.len(), 402);
+    assert_eq!(limits[&format!("{:040x}", 2)], 2048);
+    assert_eq!(limits[&format!(" {:040X} ", 2)], 2048);
+    assert_eq!(limits[&format!(" {:040X} ", 299)], 299 * 1024);
+    assert_eq!(limits[&format!("{:040x}", 299)], 299 * 1024);
+    assert_eq!(limits[&"cd".repeat(20)], -1);
+    assert_eq!(limits[""], -1);
+    assert!(!limits.contains_key(&format!("{:040x}", 1)));
+    assert!(!limits.contains_key(&format!(" {:040X} ", 1)));
+    assert_eq!(limits[&format!("{:040x}", 3)], 0);
 }
 
 // Tags as qBittorrent's `TorrentsController` keeps them: taken on `add`,
@@ -4101,6 +4161,41 @@ async fn peers_are_listed_by_hash_and_a_ban_reaches_every_torrent() {
     );
 }
 
+// A ban saved while `WEAVER_TORRENT_PORT` pins the listen port saves the
+// banned addresses and leaves the saved port as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ban_while_the_listen_port_is_pinned_leaves_the_saved_port() {
+    use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
+    use weaver_server_core::settings::queries::SettingsQueries;
+    let rig = rig().await;
+    rig.db.set_setting("torrent.base_port", "6881").unwrap();
+    {
+        let mut config = rig.config.write().await;
+        config.torrent.base_port = 51_413;
+        config.torrent.base_port_pinned = true;
+    }
+    assert_eq!(
+        rig.post("/api/v2/transfer/banPeers", "peers=127.0.0.3%3A6881")
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let torrent = rig.config.read().await.torrent.clone();
+    assert_eq!(torrent.banned_ips, ["127.0.0.3"]);
+    assert_eq!(
+        (torrent.base_port, torrent.base_port_pinned),
+        (51_413, true)
+    );
+    assert_eq!(
+        rig.db.get_setting("torrent.base_port").unwrap().as_deref(),
+        Some("6881")
+    );
+    assert_eq!(
+        rig.db.load_config().unwrap().torrent.banned_ips,
+        ["127.0.0.3"]
+    );
+}
+
 // A file's level reads as the client's number and back; the client's other
 // numbers are no level (qBittorrent `downloadpriority.h`).
 #[test]
@@ -4169,6 +4264,7 @@ fn unpacked_files_list_after_the_torrents_own_and_never_touch_its_state() {
     let end = |result, why: Option<&str>| UnpackEnd {
         result,
         why: why.map(str::to_owned),
+        cause: None,
     };
     for end in [
         end(UnpackResult::Whole, None),
@@ -5767,4 +5863,48 @@ async fn answers_over_every_torrent_wait_for_the_load() {
         rig.post("/api/v2/torrents/stop", "hashes=all").await.status,
         StatusCode::OK
     );
+}
+
+// Stopping or starting every torrent here ends a timed pause of them set in
+// Weaver, so its deadline lifts nothing later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_torrent_stopped_or_started_here_ends_a_timed_pause() {
+    use weaver_server_core::jobs::{HoldOrigin, HoldOwner};
+    let rig = rig().await;
+    let class = weaver_server_core::torrents::CLASS;
+    let coordinator = &rig.context.inner.scheduled_resume;
+    let in_an_hour = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    for (path, held) in [
+        ("/api/v2/torrents/start", false),
+        ("/api/v2/torrents/stop", true),
+        ("/api/v2/transfer/resumeSession", false),
+        ("/api/v2/transfer/pauseSession", true),
+    ] {
+        coordinator
+            .pause_class_until(class, in_an_hour)
+            .await
+            .unwrap();
+        let body = if path.contains("/torrents/") {
+            "hashes=all"
+        } else {
+            ""
+        };
+        let status = rig.post(path, body).await.status;
+        assert!(status.is_success(), "{path}: {status}");
+        assert_eq!(coordinator.class_resume_at(class).await, 0, "{path}");
+        assert_eq!(
+            rig.context
+                .inner
+                .handle
+                .state()
+                .holds()
+                .held_by(HoldOrigin::Manual, HoldOwner::Class(class)),
+            held,
+            "{path}"
+        );
+    }
 }

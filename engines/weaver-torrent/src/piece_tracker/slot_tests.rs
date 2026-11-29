@@ -301,7 +301,7 @@ fn blocks_marked_under_their_piece_locks_alongside_the_torrent_lock_all_land_onc
                 // In the end game: doubles a block, or finds none free.
                 let _ = g.acquire_piece(ask(who, None));
                 for p in &peers {
-                    let _ = g.release_piece_blocked_by(*p, |_| round % 2 == 0);
+                    let _ = g.release_piece_blocked_by(*p, |_| round.is_multiple_of(2));
                 }
                 g.release_pieces_owned_by(who);
                 drop(g);

@@ -628,8 +628,7 @@ fn requested(handler: &Handler) -> Vec<u32> {
         .requests
         .next()
         .now_or_never()
-        .map(|pieces| pieces.unwrap())
-        .unwrap_or_default()
+        .map_or_default(|pieces| pieces.unwrap())
 }
 
 fn set_of(handler: &Handler) -> Arc<Mutex<super::PieceSet>> {

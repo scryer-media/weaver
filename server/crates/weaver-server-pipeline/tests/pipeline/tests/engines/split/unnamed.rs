@@ -52,7 +52,7 @@ fn halved(bytes: &[u8]) -> Vec<Vec<u8>> {
 fn evenly(parts: usize, make: impl Fn(usize) -> Vec<u8>) -> Vec<Vec<u8>> {
     let bytes = (9000..)
         .map(&make)
-        .find(|bytes| bytes.len() % parts == 0)
+        .find(|bytes| bytes.len().is_multiple_of(parts))
         .expect("a length that cuts evenly");
     let pieces = cut(&bytes, bytes.len() / parts);
     assert_eq!(pieces.len(), parts);

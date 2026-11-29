@@ -1299,6 +1299,10 @@ mod tests {
 
     fn make_stale(path: &Path) {
         let stale_time = SystemTime::now() - CLAIM_STALE_AFTER - Duration::from_secs(1);
-        filetime::set_file_mtime(path, filetime::FileTime::from_system_time(stale_time)).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(stale_time))
+            .unwrap();
     }
 }

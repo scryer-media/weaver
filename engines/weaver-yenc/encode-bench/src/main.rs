@@ -186,8 +186,8 @@ fn stream_pool(kind: usize) -> Paged {
     let mut pool = Paged::new(STREAM_POOL, 0);
     if kind == 0 {
         let mut state = 0x5eed_57ea_0001;
-        for c in pool.bytes().chunks_exact_mut(8) {
-            c.copy_from_slice(&splitmix(&mut state).to_le_bytes());
+        for c in pool.bytes().as_chunks_mut().0 {
+            *c = splitmix(&mut state).to_le_bytes();
         }
     } else {
         const EDGE: [u8; 3] = [223, 246, 4];
@@ -407,7 +407,7 @@ fn time_sides(
     if weaver {
         let w_iters = calibrate(target_ns, &mut *run_w);
         for s in 0..n_samples {
-            if s % 2 == 0 {
+            if s.is_multiple_of(2) {
                 w_ns.push(sample(w_iters, run_w));
                 r_ns.push(sample(r_iters, run_r));
             } else {

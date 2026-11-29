@@ -245,16 +245,20 @@ impl Pipeline {
     }
 
     // The download block names the server quota whenever queued work cannot
-    // move because every normal fill server is out of quota. Queued work is
-    // what the queues hold plus what a quota rejection parked; dispatch never
-    // sends to a blocked server, so most of it never parks at all.
+    // move because every normal fill server is out of quota, and the egress
+    // quota when their routes have no egress left that can download. Queued
+    // work is what the queues hold plus what a quota rejection parked;
+    // dispatch never sends to a server it cannot reach, so most of it never
+    // parks at all.
     pub(in crate::pipeline) fn refresh_server_quota_block_presentation(&self) {
         let queued = !self.server_quota_parked.is_empty()
             || self.metrics.download_queue_depth.load(Ordering::Relaxed) != 0;
         let blocked = queued && self.nntp.all_normal_fill_servers_quota_blocked();
         self.shared_state.set_server_quota_blocked(blocked);
-        self.shared_state
-            .set_egress_quota_block(self.parked_egress_quota_block());
+        self.shared_state.set_egress_quota_block(
+            self.parked_egress_quota_block()
+                .or_else(|| self.queued_egress_quota_block(queued)),
+        );
     }
 
     // The egress quota holding parked work back, if one still is. Work parks
@@ -264,7 +268,6 @@ impl Pipeline {
         if self.egress_quota_parked.is_empty() {
             return None;
         }
-        let policy = self.shared_state.server_transfer_policy()?;
         let mut egress_ids = self
             .egress_quota_parked
             .values()
@@ -272,6 +275,56 @@ impl Pipeline {
             .collect::<Vec<_>>();
         egress_ids.sort_unstable();
         egress_ids.dedup();
+        self.egress_quota_block_of(egress_ids)
+    }
+
+    // The egress quota holding queued work back: no normal fill server can be
+    // dialled or has quota of its own, and an egress out of quota is why one
+    // cannot be dialled. Articles in flight are work that moves, so a queue change made
+    // while downloading asks the servers nothing.
+    fn queued_egress_quota_block(
+        &self,
+        queued: bool,
+    ) -> Option<crate::jobs::handle::EgressQuotaBlock> {
+        if !queued || self.articles_in_flight != 0 {
+            return None;
+        }
+        let pool = self.nntp.pool();
+        let mut unroutable = Vec::new();
+        for (idx, backfill) in pool.server_backfill_flags().iter().copied().enumerate() {
+            let server = weaver_nntp::pool::ServerId(idx);
+            if backfill || pool.server_quota_blocked(server) {
+                continue;
+            }
+            if pool.route_available(idx) {
+                return None;
+            }
+            unroutable.push(server);
+        }
+        if unroutable.is_empty() {
+            return None;
+        }
+        let runtime = self.shared_state.proxy_runtime()?;
+        let mut egress_ids = Vec::new();
+        for server in unroutable {
+            let stable = pool.stable_server_id(server)?;
+            egress_ids.push(
+                runtime
+                    .network
+                    .quota_blocking_egress(crate::proxies::Consumer::Server(stable.0))?,
+            );
+        }
+        egress_ids.sort_unstable();
+        egress_ids.dedup();
+        self.egress_quota_block_of(egress_ids)
+    }
+
+    // What the first of `egress_ids` still out of quota has spent.
+    fn egress_quota_block_of(
+        &self,
+        egress_ids: Vec<u32>,
+    ) -> Option<crate::jobs::handle::EgressQuotaBlock> {
+        let policy = self.shared_state.server_transfer_policy()?;
         let snapshot = egress_ids
             .into_iter()
             .filter_map(|egress_id| policy.egress_snapshot(egress_id))

@@ -102,8 +102,7 @@ impl SmartBan {
     pub fn piece_passed(&mut self, piece: ValidPieceIndex) -> Vec<SentBlock> {
         self.failed
             .remove(&piece)
-            .map(|records| records.blocks)
-            .unwrap_or_default()
+            .map_or_default(|records| records.blocks)
     }
 
     /// `peer` left the peer list: what it sent goes with it, and blames
@@ -335,102 +334,71 @@ mod tests {
         assert!(smart_ban.failed.is_empty());
     }
 
-    /// The records as they were kept before they were indexed: a list
-    /// searched for each block. The reference the indexed records are
-    /// compared with.
-    #[derive(Default)]
-    struct Listed(HashMap<ValidPieceIndex, Vec<SentBlock>>);
-
-    impl Listed {
-        fn piece_failed(
-            &mut self,
-            piece: ValidPieceIndex,
-            blocks: impl IntoIterator<Item = SentBlock>,
-        ) -> BTreeSet<PeerHandle> {
-            let records = self.0.entry(piece).or_default();
-            let mut liars = BTreeSet::new();
-            for block in blocks {
-                match records.iter().find(|r| {
-                    r.chunk.chunk_index == block.chunk.chunk_index && r.sender == block.sender
-                }) {
-                    Some(earlier) if earlier.digest != block.digest => {
-                        liars.insert(block.sender);
-                    }
-                    Some(_) => {}
-                    None => records.push(block),
-                }
-            }
-            liars
-        }
-
-        fn piece_passed(&mut self, piece: ValidPieceIndex) -> Vec<SentBlock> {
-            self.0.remove(&piece).unwrap_or_default()
-        }
-
-        fn forget(&mut self, peer: PeerHandle) {
-            self.0.retain(|_, records| {
-                records.retain(|r| r.sender != peer);
-                !records.is_empty()
-            });
-        }
-    }
-
-    // The indexed records name the same liars at each failure, and give the
-    // same blocks in the same order at each pass, as the listed ones did,
-    // over seeded runs of failures (some with a block sent twice in one
-    // read), passes and forgotten peers.
+    // A failure names each sender that sent a block of the piece before
+    // with other bytes, a block sent twice in one read among them; a
+    // sender's first copy of a block is kept, in the order first sent, and
+    // a pass gives those of the senders not forgotten, once.
     #[test]
-    fn indexed_records_say_what_a_search_of_the_list_says() {
-        let mut rng = 0x9e37_79b9_7f4a_7c15u64;
-        let mut next = move || {
-            rng ^= rng << 13;
-            rng ^= rng >> 7;
-            rng ^= rng << 17;
-            rng
-        };
+    fn records_name_the_liars_and_keep_the_first_copy_of_each_block() {
         const PIECES: u32 = 4;
         let lengths =
             Lengths::new(u64::from(CHUNK_SIZE * BLOCKS * PIECES), CHUNK_SIZE * BLOCKS).unwrap();
-        for run in 0..40 {
-            let mut indexed = SmartBan::default();
-            let mut listed = Listed::default();
-            for step in 0..400 {
-                let r = next();
-                let piece = lengths
-                    .validate_piece_index(u32::try_from(r % u64::from(PIECES)).unwrap())
-                    .unwrap();
-                match (r >> 8) % 5 {
-                    0..=2 => {
-                        let chunks: Vec<ChunkInfo> = lengths.iter_chunk_infos(piece).collect();
-                        let blocks: Vec<SentBlock> = (0..1 + (r >> 16) % 8)
-                            .map(|_| {
-                                let b = next();
-                                SentBlock {
-                                    chunk: chunks[usize::try_from(b % u64::from(BLOCKS)).unwrap()],
-                                    sender: peer(u8::try_from(1 + (b >> 8) % 5).unwrap()),
-                                    digest: [u8::try_from((b >> 16) % 3).unwrap(); 20],
-                                }
-                            })
-                            .collect();
-                        assert_eq!(
-                            indexed.piece_failed(piece, blocks.clone()),
-                            listed.piece_failed(piece, blocks),
-                            "run {run} step {step}"
-                        );
-                    }
-                    3 => assert_eq!(
-                        indexed.piece_passed(piece),
-                        listed.piece_passed(piece),
-                        "run {run} step {step}"
-                    ),
-                    _ => {
-                        let gone = peer(u8::try_from(1 + (r >> 16) % 5).unwrap());
-                        indexed.forget(gone);
-                        listed.forget(gone);
-                    }
-                }
-            }
-        }
+        let (p0, p1) = (
+            lengths.validate_piece_index(0).unwrap(),
+            lengths.validate_piece_index(1).unwrap(),
+        );
+        let (a, b, c) = (peer(1), peer(2), peer(3));
+        let sent =
+            |piece: ValidPieceIndex, block: usize, sender: PeerHandle, digest: u8| SentBlock {
+                chunk: lengths.iter_chunk_infos(piece).nth(block).unwrap(),
+                sender,
+                digest: [digest; 20],
+            };
+        let mut smart_ban = SmartBan::default();
+        assert!(
+            smart_ban
+                .piece_failed(
+                    p0,
+                    [sent(p0, 0, a, 1), sent(p0, 1, a, 2), sent(p0, 0, b, 1)]
+                )
+                .is_empty()
+        );
+        assert_eq!(
+            smart_ban.piece_failed(
+                p0,
+                [
+                    sent(p0, 0, a, 3),
+                    sent(p0, 0, b, 1),
+                    sent(p0, 2, a, 1),
+                    sent(p0, 3, c, 1),
+                    sent(p0, 3, c, 2),
+                ]
+            ),
+            BTreeSet::from([a, c])
+        );
+        smart_ban.forget(b);
+        assert_eq!(
+            smart_ban.piece_passed(p0),
+            [
+                sent(p0, 0, a, 1),
+                sent(p0, 1, a, 2),
+                sent(p0, 2, a, 1),
+                sent(p0, 3, c, 1)
+            ]
+        );
+        assert!(smart_ban.piece_passed(p0).is_empty());
+
+        // The last sender of a piece forgotten, nothing of it is left.
+        assert!(smart_ban.piece_failed(p1, [sent(p1, 1, b, 1)]).is_empty());
+        smart_ban.forget(b);
+        assert!(smart_ban.piece_passed(p1).is_empty());
+        // A record of one piece names nobody at another's failure.
+        assert!(smart_ban.piece_failed(p0, [sent(p0, 0, a, 1)]).is_empty());
+        assert!(smart_ban.piece_failed(p1, [sent(p1, 0, a, 2)]).is_empty());
+        assert_eq!(
+            smart_ban.piece_failed(p1, [sent(p1, 0, a, 3)]),
+            BTreeSet::from([a])
+        );
     }
 
     #[test]

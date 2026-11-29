@@ -162,8 +162,7 @@ pub(crate) fn web_seeds<B: AsRef<[u8]>>(
     multi_file: bool,
 ) -> Vec<WebSeed> {
     let urls = |list: Option<&SeedUrls<B>>, kind: WebSeedKind| {
-        list.map(|list| list.strings())
-            .unwrap_or_default()
+        list.map_or_default(|list| list.strings())
             .into_iter()
             .map(move |url| WebSeed::new(url, kind, multi_file))
             .collect::<Vec<_>>()
@@ -861,7 +860,7 @@ impl<BufType: AsRef<[u8]>> ValidatedTorrentMetaV1Info<BufType> {
                 .map(Id32::new)
                 .map_err(|_| Error::V2InvalidPieceLayer)?;
             let layer = layer
-                .filter(|layer| layer.len() % 32 == 0)
+                .filter(|layer| layer.len().is_multiple_of(32))
                 .ok_or(Error::V2InvalidPieceLayer)?;
             let indexes = unclaimed.remove(&root).ok_or(Error::V2InvalidPieceLayer)?;
             if indexes
@@ -870,10 +869,8 @@ impl<BufType: AsRef<[u8]>> ValidatedTorrentMetaV1Info<BufType> {
             {
                 return Err(Error::V2InvalidPieceLayer);
             }
-            let hashes: Vec<Id32> = layer
-                .chunks_exact(32)
-                .map(|h| Id32::new(h.try_into().unwrap()))
-                .collect();
+            let (hashes, _) = layer.as_chunks::<32>();
+            let hashes: Vec<Id32> = hashes.iter().copied().map(Id32::new).collect();
             if merkle::layer_root(&hashes, piece_length / BLOCK_SIZE) != root {
                 return Err(Error::V2InvalidPieceLayer);
             }
@@ -2203,8 +2200,7 @@ mod tests {
             let layers = meta
                 .piece_layers
                 .as_ref()
-                .map(|l| info.piece_layers(l).unwrap())
-                .unwrap_or_default();
+                .map_or_default(|l| info.piece_layers(l).unwrap());
             assert!(layers.iter().any(Option::is_none) || layers.is_empty());
         }
     }

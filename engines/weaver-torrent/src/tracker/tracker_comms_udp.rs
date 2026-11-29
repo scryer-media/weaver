@@ -843,7 +843,7 @@ mod tests {
         let tracker = async move {
             while let Some((request, to)) = sent_rx.recv().await {
                 let tid = &request[12..16];
-                let action = u32::from_be_bytes(request[8..12].try_into().unwrap());
+                let action = u32::from_be_bytes(*request[8..12].as_array().unwrap());
                 let reply = if action == ACTION_CONNECT {
                     let mut b = ACTION_CONNECT.to_be_bytes().to_vec();
                     b.extend_from_slice(tid);
@@ -913,7 +913,7 @@ mod tests {
         let tracker = async move {
             while let Some((request, to)) = sent_rx.recv().await {
                 let tid = &request[12..16];
-                let action = u32::from_be_bytes(request[8..12].try_into().unwrap());
+                let action = u32::from_be_bytes(*request[8..12].as_array().unwrap());
                 let connect = |id: u64| {
                     let mut b = ACTION_CONNECT.to_be_bytes().to_vec();
                     b.extend_from_slice(tid);

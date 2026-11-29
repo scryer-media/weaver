@@ -64,7 +64,9 @@ pub fn sniff_extension(head: &[u8]) -> Option<&'static str> {
 fn matroska_doc_type(head: &[u8]) -> Option<&'static str> {
     // DocType is element 0x4282 inside the EBML header; its size is a
     // one- to eight-byte variable-length integer.
-    let at = head.windows(2).position(|pair| pair == [0x42, 0x82])?;
+    let at = head
+        .array_windows::<2>()
+        .position(|pair| *pair == [0x42, 0x82])?;
     let rest = &head[at + 2..];
     let first = *rest.first()?;
     let width = first.leading_zeros() as usize + 1;
@@ -76,7 +78,7 @@ fn matroska_doc_type(head: &[u8]) -> Option<&'static str> {
         size = (size << 8) | u64::from(*byte);
     }
     let value = rest.get(width..width + usize::try_from(size).ok()?)?;
-    let value = value.strip_suffix(&[0]).unwrap_or(value);
+    let value = value.trim_suffix(&[0]);
     match value {
         b"matroska" => Some("mkv"),
         b"webm" => Some("webm"),

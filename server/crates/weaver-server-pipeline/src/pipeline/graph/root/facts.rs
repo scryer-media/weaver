@@ -227,7 +227,7 @@ impl Encoded {
         self.volumes
             .get(volume)
             .filter(|volume| volume.read.is_some())
-            .map(|volume| {
+            .map_or_default(|volume| {
                 volume
                     .articles
                     .chunks()
@@ -236,7 +236,6 @@ impl Encoded {
                     .map(|(ordinal, _)| *ordinal)
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     fn facts(&self) -> RootFacts {

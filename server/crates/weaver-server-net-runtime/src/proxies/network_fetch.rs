@@ -58,6 +58,11 @@ impl FetchAttempt {
     pub fn carried(&self) -> bool {
         self.carried.load(std::sync::atomic::Ordering::Acquire)
     }
+    // The proxy the attempt's path leaves through, when it leaves through
+    // one.
+    pub fn exit_proxy(&self) -> Option<u32> {
+        self.selected_proxy
+    }
     // Where the route runs the attempt's leg now, if it still runs it.
     fn place(&self) -> Option<usize> {
         self.route
@@ -330,11 +335,54 @@ impl NetworkRuntime {
             Consumer::Torrent(_) => Purpose::TorrentHttp,
         };
         let route = self.route(consumer, 1, Duration::from_secs(30))?;
+        self.attempts_on(route, consumer, purpose, legacy_status, None)
+    }
+    // The paths one HTTP fetch may take on leg `position` of the route
+    // `consumer` is running, and on no other leg. The route is taken as it
+    // runs: nothing is built or resized for the fetch, so a route that is
+    // not running, or a leg that is down, gives no path. A server's leg
+    // carries such a fetch as any other fetch Weaver makes.
+    pub fn leg_fetch_attempts(
+        &self,
+        consumer: Consumer,
+        position: usize,
+        legacy_status: Arc<ConsumerRoute>,
+    ) -> Result<Vec<Arc<FetchAttempt>>, String> {
+        let purpose = match consumer {
+            Consumer::Rss(feed) => Purpose::Feed { feed },
+            Consumer::Outbound | Consumer::Server(_) => Purpose::Outbound,
+            Consumer::Torrent(_) => Purpose::TorrentHttp,
+        };
+        let route = self
+            .routes
+            .lock()
+            .expect("network routes")
+            .get(&consumer.key())
+            .cloned()
+            .ok_or("the route is not running")?;
+        let attempts = self.attempts_on(route, consumer, purpose, legacy_status, Some(position))?;
+        if attempts.is_empty() {
+            return Err("the leg has no path it may use now".into());
+        }
+        Ok(attempts)
+    }
+    // The attempts of `route`'s legs, or of leg `only` alone.
+    fn attempts_on(
+        &self,
+        route: Arc<LiveNetworkRoute>,
+        consumer: Consumer,
+        purpose: Purpose,
+        legacy_status: Arc<ConsumerRoute>,
+        only: Option<usize>,
+    ) -> Result<Vec<Arc<FetchAttempt>>, String> {
         let config = self.configuration.read().expect("network configuration");
         let legs = route.legs.read().expect("route legs");
         let health = route.weighted.allocations();
         let mut attempts = Vec::new();
         for (position, leg) in legs.iter().enumerate() {
+            if only.is_some_and(|only| only != position) {
+                continue;
+            }
             if !matches!(
                 health[position].health,
                 LegHealthState::Up | LegHealthState::Probing

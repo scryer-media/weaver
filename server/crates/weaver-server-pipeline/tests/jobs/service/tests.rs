@@ -61,7 +61,7 @@ fn a_batch_reads_each_install_what_the_per_job_reads_did() {
     let mut checkpointed = active
         .iter()
         .copied()
-        .filter(|id| id.0 % 3 == 0)
+        .filter(|id| id.0.is_multiple_of(3))
         .collect::<Vec<_>>();
     checkpointed.push(gone);
     for id in &checkpointed {
@@ -81,14 +81,14 @@ fn a_batch_reads_each_install_what_the_per_job_reads_did() {
         })
         .unwrap();
     }
-    for id in active.iter().filter(|id| id.0 % 4 == 0) {
+    for id in active.iter().filter(|id| id.0.is_multiple_of(4)) {
         db.set_active_job_staging_dir(*id, Some(std::path::Path::new(&format!("/stage/{}", id.0))))
             .unwrap();
     }
     db.save_active_server_attribution(
         active
             .iter()
-            .filter(|id| id.0 % 5 == 0)
+            .filter(|id| id.0.is_multiple_of(5))
             .map(|id| (*id, format!("not stored json {}", id.0)))
             .collect(),
     )
@@ -96,12 +96,12 @@ fn a_batch_reads_each_install_what_the_per_job_reads_did() {
     db.save_active_support_facts(
         active
             .iter()
-            .filter(|id| id.0 % 6 == 0)
+            .filter(|id| id.0.is_multiple_of(6))
             .map(|id| (*id, Some(format!("{{\"x\":{}}}", id.0))))
             .collect(),
     )
     .unwrap();
-    for id in active.iter().filter(|id| id.0 % 7 == 0) {
+    for id in active.iter().filter(|id| id.0.is_multiple_of(7)) {
         db.set_setting(
             &crate::jobs::working_dir::rename_journal_key(*id),
             &format!("[\"/a/{0}\",\"/b/{0}\"]", id.0),
@@ -131,7 +131,7 @@ fn a_batch_reads_each_install_what_the_per_job_reads_did() {
 
     let jobs = active
         .iter()
-        .map(|id| (*id, id.0 % 2 == 0))
+        .map(|id| (*id, id.0.is_multiple_of(2)))
         .chain([(gone, true)])
         .collect::<Vec<_>>();
     let mut batch = prefetch_installs(&db, &jobs);
@@ -156,11 +156,9 @@ fn a_batch_reads_each_install_what_the_per_job_reads_did() {
             "{id:?}"
         );
         assert_eq!(
-            rows.facts
-                .server_attribution
-                .as_deref()
-                .map(crate::jobs::server_attribution::JobServerAttribution::from_storage_json)
-                .unwrap_or_default(),
+            rows.facts.server_attribution.as_deref().map_or_default(
+                crate::jobs::server_attribution::JobServerAttribution::from_storage_json
+            ),
             db.load_active_server_attribution(id).unwrap(),
             "{id:?}"
         );

@@ -54,7 +54,7 @@ fn escape_heavy_body() -> Vec<u8> {
 fn dot_stuffed_body() -> Vec<u8> {
     let mut body = Vec::with_capacity(512 * 1024);
     for line in 0..4096usize {
-        if line % 4 == 0 {
+        if line.is_multiple_of(4) {
             body.extend_from_slice(b"..dot-stuffed-line");
         } else {
             body.extend_from_slice(b"ordinary-yenc-line");

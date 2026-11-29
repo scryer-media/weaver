@@ -3,6 +3,9 @@
 
 // Contract coverage for the additive combined network-access query surface.
 
+// Proving the engine types Send and Sync goes deeper than the default limit.
+#![recursion_limit = "256"]
+
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::settings::queries::SettingsQueries;
 mod common;

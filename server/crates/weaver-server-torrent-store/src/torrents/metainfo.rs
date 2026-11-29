@@ -64,10 +64,7 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed, String> {
         .validate()
         .map_err(|error| invalid(&error))?;
     let layout = Arc::new(layout_of(&info).map_err(|error| invalid(&error))?);
-    let name = info
-        .name()
-        .map(|name| name.into_owned())
-        .unwrap_or_default();
+    let name = info.name().map_or_default(|name| name.into_owned());
     let mut trackers: Vec<TrackerEntry> = metainfo
         .announce_list
         .iter()

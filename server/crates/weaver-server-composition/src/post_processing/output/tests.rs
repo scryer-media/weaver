@@ -737,7 +737,10 @@ async fn runs_are_listed_latest_first_whatever_started_them() {
             .collect::<Vec<_>>()
     );
     assert!(all.iter().all(|run| run.output_retained));
-    assert!(all.windows(2).all(|pair| pair[0].seq > pair[1].seq));
+    assert!(
+        all.array_windows()
+            .all(|[left, right]| left.seq > right.seq)
+    );
     // The history row names a finished job. A job still in the queue has
     // no stored name: the API names it from the live queue.
     assert_eq!(all[0].job_name.as_deref(), Some("finished job"));

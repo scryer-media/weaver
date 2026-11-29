@@ -161,11 +161,13 @@ fn cancelled_and_stale_par3_returns_keep_damaged_carriers_repairable() {
             // worker's staged repair before acknowledgment.
             wrong[1700] ^= 0x55;
             job.writer
-                .files_mut(NodeId::ROOT)
-                .leaves
-                .get_mut(&member)
-                .unwrap()
-                .write(LoopSite::LeafWrite, 1700, &wrong[1700..1701], None)
+                .write_file(
+                    &mut job.tree,
+                    (NodeId::ROOT, member),
+                    1700,
+                    &wrong[1700..1701].to_vec().into(),
+                    LoopSite::LeafWrite,
+                )
                 .unwrap();
             assert!(
                 job.file("payload.bin") == wrong,
@@ -195,7 +197,7 @@ fn second_block(volume: &[u8]) -> (u64, u64) {
     let mut at = 0;
     let mut blocks = Vec::new();
     while at + 48 <= volume.len() {
-        let length = u64::from_le_bytes(volume[at + 24..at + 32].try_into().unwrap()) as usize;
+        let length = u64::from_le_bytes(*volume[at + 24..at + 32].as_array().unwrap()) as usize;
         if &volume[at + 40..at + 48] == b"PAR REC\0" {
             blocks.push((at as u64, (at + length) as u64));
         }

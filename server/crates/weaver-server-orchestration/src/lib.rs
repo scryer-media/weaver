@@ -5,6 +5,8 @@
 //! submission, feeds, watch folders, the bandwidth schedule, runtime reload,
 //! the servers service and the history delete queue.
 
+// Proving the engine types Send and Sync goes deeper than the default limit.
+#![recursion_limit = "256"]
 #![deny(clippy::await_holding_lock)]
 
 // The composed Database, the domain code composed over it and the

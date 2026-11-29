@@ -277,8 +277,7 @@ impl JobState {
                 .spec
                 .files
                 .get(file_index)
-                .map(FileSummary::of)
-                .unwrap_or_default(),
+                .map_or_default(FileSummary::of),
         }
     }
 

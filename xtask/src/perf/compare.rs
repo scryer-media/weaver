@@ -270,7 +270,7 @@ pub(crate) fn run(mut options: Options) -> Result<()> {
         "requires BSD or GNU time on macOS/Linux"
     );
     ensure!(
-        !options.seed.as_os_str().is_empty()
+        !options.seed.is_empty()
             && options
                 .seed
                 .components()
@@ -288,7 +288,7 @@ pub(crate) fn run(mut options: Options) -> Result<()> {
     let parent = options
         .output
         .parent()
-        .filter(|p| !p.as_os_str().is_empty())
+        .filter(|p| !p.is_empty())
         .unwrap_or(Path::new("."));
     let output = parent.canonicalize()?.join(output_name);
     ensure!(
@@ -348,7 +348,11 @@ pub(crate) fn run(mut options: Options) -> Result<()> {
         let mut ratios = Vec::new();
         for pair in 0usize..32 {
             let mut elapsed = [0.0; 2];
-            let order = if pair % 2 == 0 { [0, 1] } else { [1, 0] };
+            let order = if pair.is_multiple_of(2) {
+                [0, 1]
+            } else {
+                [1, 0]
+            };
             for side in order {
                 let (binary, name) = if side == 0 {
                     (&options.baseline, "baseline")

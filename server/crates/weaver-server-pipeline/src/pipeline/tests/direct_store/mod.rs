@@ -455,7 +455,7 @@ fn seal_rar4_volume(plain: &[u8], slots: u32, password: &str) -> Vec<u8> {
         let header_end = at + size_at(at);
         let data = match flags & 0x8000 {
             0 => 0,
-            _ => u32::from_le_bytes(plain[at + 7..at + 11].try_into().unwrap()) as usize,
+            _ => u32::from_le_bytes(*plain[at + 7..at + 11].as_array().unwrap()) as usize,
         };
         let (header, area) = match kind {
             0x7a => (

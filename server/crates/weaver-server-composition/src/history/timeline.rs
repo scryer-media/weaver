@@ -97,7 +97,7 @@ mod event_window_tests {
             kinds(&seen.iter().map(|r| r.event.clone()).collect::<Vec<_>>()),
             (0..10).map(|at| format!("K{at}")).collect::<Vec<_>>()
         );
-        assert!(seen.windows(2).all(|pair| pair[0].id < pair[1].id));
+        assert!(seen.array_windows().all(|[left, right]| left.id < right.id));
         assert_eq!(db.count_job_events(1).unwrap(), added as u64);
         assert_eq!(db.count_job_events(2).unwrap(), 10);
         assert_eq!(db.count_job_events(3).unwrap(), 0);

@@ -121,7 +121,7 @@ impl NativePeer {
                 output.len() <= 1024 * 1024,
                 "native diagnostics exceeded limit"
             );
-            Ok(String::from_utf8_lossy(&output).into_owned())
+            Ok(String::from_utf8_lossy_owned(output))
         });
         Ok(Self {
             child,

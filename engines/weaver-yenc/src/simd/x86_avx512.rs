@@ -220,7 +220,7 @@ fn plain_run_avx512(input: &[u8], src: &mut usize, output: &mut [u8], dst: &mut 
         let run = if special == 0 {
             live
         } else {
-            (special & special.wrapping_neg()) - 1
+            special.isolate_lowest_one() - 1
         };
         _mm512_mask_storeu_epi8(
             output.as_mut_ptr().add(*dst) as *mut i8,
@@ -1357,7 +1357,7 @@ pub(super) unsafe fn try_decode_avx512_vbmi2_line(
     };
     if state.state != DecoderState::CrLf
         || line_length < WIDTH
-        || line_length % WIDTH != 0
+        || !line_length.is_multiple_of(WIDTH)
         || line_length / WIDTH > MAX_LINE_CHUNKS
     {
         return Ok(None);

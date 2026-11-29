@@ -110,7 +110,7 @@ impl SigningKey {
             .iter()
             .enumerate()
             .fold(0_u32, |sum, (index, byte)| {
-                sum + if index % 2 == 0 {
+                sum + if index.is_multiple_of(2) {
                     u32::from(*byte) << 8
                 } else {
                     u32::from(*byte)

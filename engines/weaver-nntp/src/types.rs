@@ -177,8 +177,7 @@ impl Capabilities {
             let keyword = parts.next().unwrap_or("").to_uppercase();
             let args: Vec<String> = parts
                 .next()
-                .map(|rest| rest.split_whitespace().map(String::from).collect())
-                .unwrap_or_default();
+                .map_or_default(|rest| rest.split_whitespace().map(String::from).collect());
             raw.insert(keyword, args);
         }
         Capabilities { raw }

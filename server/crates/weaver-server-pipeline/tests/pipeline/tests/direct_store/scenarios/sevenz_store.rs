@@ -35,8 +35,8 @@ fn strip_member_crcs(archive: &[u8], member: &[u8]) -> Vec<u8> {
 
     let mut start = [0u8; 32];
     start.copy_from_slice(&archive[..32]);
-    let next_header_offset = u64::from_le_bytes(start[12..20].try_into().unwrap());
-    let next_header_size = u64::from_le_bytes(start[20..28].try_into().unwrap());
+    let next_header_offset = u64::from_le_bytes(*start[12..20].as_array().unwrap());
+    let next_header_size = u64::from_le_bytes(*start[20..28].as_array().unwrap());
     let header_start = (32 + next_header_offset) as usize;
     let header = &archive[header_start..header_start + next_header_size as usize];
     assert_eq!(

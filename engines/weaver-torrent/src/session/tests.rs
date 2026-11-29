@@ -1349,7 +1349,7 @@ async fn serve_once(head: String, body: Bytes) -> String {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut request = Vec::new();
         let mut buf = [0u8; 1024];
-        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+        while !request.array_windows::<4>().any(|w| w == b"\r\n\r\n") {
             let read = stream.read(&mut buf).await.unwrap();
             if read == 0 {
                 break;

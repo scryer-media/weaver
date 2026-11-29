@@ -17,7 +17,7 @@ use crate::post_processing::settings::PostProcessingSettingsQueries;
 use crate::proxies::TorrentScope;
 use crate::settings::model::TrackerRule;
 use crate::settings::persistence::SettingsPersistenceQueries;
-use crate::settings::{Client, SeedingPolicy, TorrentConfig};
+use crate::settings::{SeedingPolicy, TorrentConfig};
 use crate::tags::TagsQueries;
 use crate::torrents::admission::{Manifest, Refusal};
 use crate::torrents::identity::ClientIdentity;
@@ -57,9 +57,7 @@ use weaver_torrent::{
 // The client a torrent under `rule` claims to be on every surface that
 // names one: the client its tracker rule names, else Weaver.
 pub(super) fn client_of(rule: Option<&TrackerRule>) -> ClientIdentity {
-    rule.and_then(|rule| rule.client)
-        .unwrap_or(Client::Weaver)
-        .name()
+    rule.and_then(|rule| rule.client).unwrap_or_default().name()
 }
 
 /// Where a torrent comes from.
@@ -548,7 +546,7 @@ impl TorrentService {
                 if magnet.trackers.is_empty()
                     && magnet.peers.is_empty()
                     && let Some(session) = self.inner.sessions.running_session(&plan).await
-                    && session.get_dht().is_none()
+                    && !self.inner.sessions.runs_dht(&session)
                 {
                     return Err(AddError::NoNetwork(NEEDS_DHT.into()));
                 }
@@ -670,8 +668,8 @@ impl TorrentService {
 
     async fn duplicate(&self, hashes: InfoHashes) -> Result<(), AddError> {
         let hashes = infohashes(hashes);
-        match self.db(move |db| db.get_torrent_by_infohash(&hashes)).await {
-            Ok(Some(existing)) => Err(self.already(existing.job_id).await),
+        match self.db(move |db| db.torrent_job_by_infohash(&hashes)).await {
+            Ok(Some(existing)) => Err(self.already(existing).await),
             Ok(None) => Ok(()),
             Err(error) => Err(AddError::State(state_error(error))),
         }
@@ -686,6 +684,14 @@ impl TorrentService {
             Ok(false) => AddError::Duplicate(job_id),
             Err(error) => AddError::State(state_error(error)),
         }
+    }
+
+    /// The metadata the torrent of `job_id` was added with, read from its
+    /// row alone: what a duplicate add compares its request with.
+    pub async fn added_metadata(&self, job_id: JobId) -> Result<Vec<(String, String)>, AddError> {
+        self.db(move |db| db.torrent_metadata(job_id))
+            .await
+            .map_err(|error| AddError::State(state_error(error)))
     }
 
     async fn reserve(&self) -> Result<JobId, AddError> {
@@ -982,7 +988,7 @@ impl TorrentService {
             .is_none_or(|tiers| tiers.iter().all(Vec::is_empty))
             && Magnet::parse(&uri)
                 .is_ok_and(|magnet| magnet.trackers.is_empty() && magnet.peers.is_empty());
-        if trackerless && session.get_dht().is_none() {
+        if trackerless && !self.inner.sessions.runs_dht(&session) {
             if self.fetch_ended(job_id).await {
                 self.inner.counters.fetch(FetchOutcome::Failed);
                 self.fail(job_id, NEEDS_DHT.into()).await;
@@ -1305,9 +1311,9 @@ fn mark_storage(db: &Database, dir: &Path, job_id: JobId, existed: bool) {
         || match output_dir_owner(dir) {
             Some(OutputDirOwner::Job(owner)) if owner != job_id => {
                 let in_history = db.history_job_is_torrent(owner).unwrap_or(false);
-                let live = db
+                let live = !db
                     .torrent_job_ids_among(&[owner])
-                    .map_or(true, |live| !live.is_empty());
+                    .is_ok_and(|live| live.is_empty());
                 in_history && !live
             }
             _ => false,

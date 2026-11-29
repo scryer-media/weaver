@@ -5,6 +5,7 @@ use super::*;
 use crate::database::NetDb;
 use crate::proxies::ProxiesPersistenceQueries;
 use crate::servers::queries::ServersQueries;
+use std::mem::DropGuard;
 use std::{
     collections::HashMap,
     sync::{
@@ -375,13 +376,13 @@ impl ProxyRuntime {
         &self,
         consumer: Consumer,
         timeout: Duration,
-    ) -> Result<Arc<ConsumerRoute>, String> {
+    ) -> Result<Arc<ConsumerRoute>, RouteError> {
         let mut routes = self.routes.lock().expect("proxy routes");
         if self.stopped.load(Ordering::Acquire) {
-            return Err("proxy runtime is stopped".into());
+            return Err(RouteError::Stopped);
         }
         if self.changing(consumer) {
-            return Err(ROUTES_CHANGING.into());
+            return Err(RouteError::Changing);
         }
         if !self
             .consumers
@@ -389,14 +390,14 @@ impl ProxyRuntime {
             .expect("proxy consumers")
             .contains(&consumer)
         {
-            return Err("routing consumer no longer exists".into());
+            return Err(RouteError::ConsumerGone);
         }
         if let Some(route) = routes.get(&consumer) {
             return Ok(route.clone());
         }
         let route = self.draft_route(self.policy(consumer), timeout)?;
         if routes.len() >= 4096 {
-            return Err("too many active consumer routes".into());
+            return Err(RouteError::Full);
         }
         routes.insert(consumer, route.clone());
         Ok(route)
@@ -405,7 +406,7 @@ impl ProxyRuntime {
         &self,
         policy: RoutingPolicy,
         timeout: Duration,
-    ) -> Result<Arc<ConsumerRoute>, String> {
+    ) -> Result<Arc<ConsumerRoute>, RouteError> {
         policy.validate()?;
         Ok(Arc::new(ConsumerRoute {
             policy,
@@ -448,14 +449,10 @@ impl ProxyRuntime {
     // Passes until none is asked for that the last one did not cover. The
     // routes read as changing from the first pass until the last ends.
     async fn run_reloads(&self) -> Result<(), String> {
-        struct Running<'a>(&'a ProxyRuntime);
-        impl Drop for Running<'_> {
-            fn drop(&mut self) {
-                self.0.reloads.lock().expect("proxy reloads").running = false;
-                self.0.reloaded.send_replace(());
-            }
-        }
-        let _running = Running(self);
+        let _running = DropGuard::new((), |()| {
+            self.reloads.lock().expect("proxy reloads").running = false;
+            self.reloaded.send_replace(());
+        });
         // Dropped before `_running`: the routes stop changing, and a feed
         // turned away meanwhile is woken, before a waiting reload is told.
         let mut reloading = self.begin_reload()?;

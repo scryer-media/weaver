@@ -318,8 +318,7 @@ fn handed_then_repaired(handed: Why, again: Vec<Emit>) -> (Reopened, Engines, Ve
         kind: tree.kind(holder),
         volumes: tree
             .volumes(holder)
-            .map(|(_, volumes)| volumes.iter().map(|(v, m)| (*v, *m)).collect())
-            .unwrap_or_default(),
+            .map_or_default(|(_, volumes)| volumes.iter().map(|(v, m)| (*v, *m)).collect()),
         adopted: build.adopted.lock().unwrap().clone(),
     };
     (reopened, build, effects)

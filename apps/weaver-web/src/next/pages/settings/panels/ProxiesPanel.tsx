@@ -345,7 +345,7 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
         searchText: `${profile.name} ${proxyLabels[profile.kind]} ${profile.host}`,
         cells: [
           <span key="name" className="flex min-w-0 items-center gap-[10px]">
-            <Square color={profile.enabled ? WV.accent : WV.inert} />
+            <Square color={profile.enabled ? WV.ok : WV.inert} />
             <span className="min-w-0 truncate">{profile.name}</span>
           </span>,
           <Cell key="kind" className="text-wv-secondary">
@@ -676,6 +676,7 @@ export function ProxyEditor({
       mtu: digits(parsed.tunnelMtu, CONFIG_KEYS.mtu) || current.mtu,
       keepaliveSeconds:
         digits(keepalive, CONFIG_KEYS.keepalive) || current.keepaliveSeconds,
+      ...(parsed.natpmp === null ? {} : { natpmp: parsed.natpmp }),
       secrets: {
         ...current.secrets,
         ...(parsed.privateKey ? { privateKey: parsed.privateKey } : {}),
@@ -694,6 +695,11 @@ export function ProxyEditor({
                 fields: parsed.ignored.join(", "),
               }),
             ]
+          : []),
+        ...(parsed.natpmp === true ? [t("next.proxies.configNatpmpOn")] : []),
+        ...(parsed.natpmp === false ? [t("next.proxies.configNatpmpOff")] : []),
+        ...(parsed.moderateNat === true
+          ? [t("next.proxies.configModerateNat")]
           : []),
       ].join(" "),
     );

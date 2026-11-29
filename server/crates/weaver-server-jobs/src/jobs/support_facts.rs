@@ -215,7 +215,7 @@ impl JobSupportFacts {
 
     // Read an optional stored column.
     pub fn from_storage(raw: Option<&str>) -> Self {
-        raw.map(Self::from_storage_json).unwrap_or_default()
+        raw.map_or_default(Self::from_storage_json)
     }
 }
 

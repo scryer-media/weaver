@@ -202,7 +202,7 @@ pub(super) async fn jsonrpc_get_handler(
     axum::extract::RawQuery(query): axum::extract::RawQuery,
 ) -> Response {
     let method = params.get("method").cloned().unwrap_or_default();
-    let params = query.as_deref().map(get_query_params).unwrap_or_default();
+    let params = query.as_deref().map_or_default(get_query_params);
     let params = (!params.is_empty()).then_some(Value::Array(params));
     run_jsonrpc(
         &ctx,
@@ -286,7 +286,7 @@ fn percent_decode(value: &str) -> String {
             index += 1;
         }
     }
-    String::from_utf8_lossy(&decoded).into_owned()
+    String::from_utf8_lossy_owned(decoded)
 }
 
 // NZBGet also takes credentials as a leading path segment:
@@ -300,7 +300,7 @@ pub(super) fn apply_path_credentials(
 ) -> Result<(), StatusCode> {
     let segments = path.split('/').collect::<Vec<_>>();
     let Some(credentials) = segments
-        .windows(2)
+        .array_windows::<2>()
         .find(|pair| matches!(pair[1], "jsonrpc" | "xmlrpc") && pair[0].contains(':'))
         .map(|pair| pair[0])
     else {
@@ -3530,8 +3530,8 @@ async fn sort_groups(
         picked.sort_by(|left, right| compare(left, right).unwrap_or(std::cmp::Ordering::Equal));
     };
     let already_ascending = picked
-        .windows(2)
-        .all(|pair| compare(&pair[0], &pair[1]) != Some(std::cmp::Ordering::Greater));
+        .array_windows()
+        .all(|[left, right]| compare(left, right) != Some(std::cmp::Ordering::Greater));
     ascending_order(&mut picked);
     let descending = match direction {
         SortDirection::Ascending => false,
@@ -4321,12 +4321,12 @@ fn parse_parameter_pairs(value: Option<&Value>) -> Result<Vec<(String, String)>,
                 }
                 return Ok(out);
             }
-            if values.len() % 2 != 0 {
+            let (pairs, []) = values.as_chunks::<2>() else {
                 return Err(RpcError::invalid_parameter(
                     "parameter pairs must contain an even number of values",
                 ));
-            }
-            for pair in values.chunks_exact(2) {
+            };
+            for pair in pairs {
                 let Some(name) = pair[0].as_str() else {
                     return Err(RpcError::invalid_parameter(
                         "parameter pair names must be strings",

@@ -1341,7 +1341,7 @@ impl Drop for DbInFlightGuard<'_> {
         let _ =
             self.metrics
                 .in_flight
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                     Some(current.saturating_sub(1))
                 });
     }

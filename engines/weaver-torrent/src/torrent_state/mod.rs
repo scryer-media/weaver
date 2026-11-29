@@ -633,8 +633,8 @@ impl ManagedTorrent {
     /// padding stays `Ignored`. Every piece's priority is derived anew from
     /// the levels, which undoes any set piece by piece (libtorrent
     /// `torrent::prioritize_files`, `update_piece_priorities`). Refused,
-    /// with nothing changed, if an index names no file, or while the
-    /// initial check runs.
+    /// with nothing changed, if an index names no file. A change made while
+    /// the files are checked holds from the check's end.
     pub fn set_file_priorities(&self, priorities: &[(usize, FilePriority)]) -> anyhow::Result<()> {
         self.prioritize_files(|files, _| {
             let count = files.len();
@@ -694,7 +694,8 @@ impl ManagedTorrent {
         let pieces =
             file_to_piece_priorities(metadata.lengths(), &metadata.file_infos, &files, first_last);
         match &mut g.state {
-            ManagedTorrentState::Initializing(_) => bail!("can't update initializing torrent"),
+            // Taken from here as the check ends.
+            ManagedTorrentState::Initializing(_) => {}
             ManagedTorrentState::Error(_) => {}
             ManagedTorrentState::None => {}
             ManagedTorrentState::Paused(p) => p.prioritize(&files, &pieces),
@@ -723,8 +724,8 @@ impl ManagedTorrent {
     }
 
     /// Set the fetch priority of the given pieces; see [`PiecePriority`]. Pieces not
-    /// named keep theirs. Refused, with nothing changed, if any index is out of range,
-    /// or while the initial check runs.
+    /// named keep theirs. Refused, with nothing changed, if any index is out of range.
+    /// A change made while the files are checked holds from the check's end.
     pub fn set_piece_priorities(&self, priorities: &[(u32, PiecePriority)]) -> anyhow::Result<()> {
         let metadata = self.metadata.load();
         let metadata = metadata.as_ref().context("torrent is not resolved")?;
@@ -732,7 +733,8 @@ impl ManagedTorrent {
 
         let mut g = self.locked.write();
         match &mut g.state {
-            ManagedTorrentState::Initializing(_) => bail!("can't update initializing torrent"),
+            // Taken from here as the check ends.
+            ManagedTorrentState::Initializing(_) => {}
             ManagedTorrentState::Error(_) => {}
             ManagedTorrentState::None => {}
             ManagedTorrentState::Paused(p) => {
@@ -820,9 +822,7 @@ impl ManagedTorrent {
     /// The torrent's connections to peers, by address (libtorrent
     /// `torrent_handle::get_peer_info`); none while it is not live.
     pub fn peers(&self) -> Vec<live::peer::info::PeerInfo> {
-        self.live()
-            .map(|live| live.peer_infos())
-            .unwrap_or_default()
+        self.live().map_or_default(|live| live.peer_infos())
     }
 
     /// Bans each of `ips` on the torrent's peer list: a connection to a
@@ -980,6 +980,9 @@ impl ManagedTorrent {
                                     };
 
                                     paused.peers = checked.take_peers();
+                                    // The levels as they are now: they may
+                                    // have changed since the check began.
+                                    paused.prioritize(&g.files, &g.piece_priorities);
                                     t.shared.completion.checked(
                                         paused.chunk_tracker.bytes_left() == 0,
                                         checked.is_full_check(),
@@ -1156,9 +1159,7 @@ impl ManagedTorrent {
     /// Empty when the torrent has not run with trackers yet. While paused, the
     /// last outcomes stay readable and nothing is in flight.
     pub fn tracker_announces(&self) -> Vec<crate::tracker::TrackerAnnounce> {
-        self.tracker_status()
-            .map(|t| t.announces())
-            .unwrap_or_default()
+        self.tracker_status().map_or_default(|t| t.announces())
     }
 
     /// The torrent's trackers become `tiers`, each kept where, and as
@@ -1583,6 +1584,28 @@ impl ManagedTorrent {
         }
     }
 
+    /// The bytes held of each file of `files` alone, as [`Self::stats`]
+    /// gives them in `file_progress`, copying no other file's: a file the
+    /// torrent does not have reads 0. None when `file_progress` is empty.
+    pub fn file_progress_of(&self, files: std::ops::Range<usize>) -> Option<Vec<u64>> {
+        let of = |every: &[u64]| {
+            (!every.is_empty()).then(|| {
+                files
+                    .map(|file| every.get(file).copied().unwrap_or(0))
+                    .collect()
+            })
+        };
+        match &self.locked.read().state {
+            ManagedTorrentState::Paused(p) => of(p.chunk_tracker.per_file_have_bytes()),
+            ManagedTorrentState::Live(l) => of(l
+                .lock_read("file_progress")
+                .get_chunks()
+                .ok()?
+                .per_file_have_bytes()),
+            _ => None,
+        }
+    }
+
     /// Get stats.
     pub fn stats(&self) -> TorrentStats {
         use stats::TorrentStatsState as S;
@@ -1591,8 +1614,7 @@ impl ManagedTorrent {
                 .metadata
                 .load()
                 .as_ref()
-                .map(|r| r.info.lengths().total_length())
-                .unwrap_or_default(),
+                .map_or_default(|r| r.info.lengths().total_length()),
             file_progress: Vec::new(),
             state: S::Error,
             error: None,
@@ -1647,8 +1669,7 @@ impl ManagedTorrent {
                         .lock_read("file_progress")
                         .get_chunks()
                         .ok()
-                        .map(|c| c.per_file_have_bytes().to_owned())
-                        .unwrap_or_default();
+                        .map_or_default(|c| c.per_file_have_bytes().to_owned());
                     resp.live = Some(live_stats);
                 }
                 ManagedTorrentState::Error(e) => {

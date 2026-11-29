@@ -150,8 +150,7 @@ impl TorrentStateLive {
             .shared
             .session
             .upgrade()
-            .map(|session| session.choker.optimistic(self.shared.id))
-            .unwrap_or_default();
+            .map_or_default(|session| session.choker.optimistic(self.shared.id));
         let total_pieces = self.lengths.total_pieces();
         let mut infos: Vec<PeerInfo> = self
             .peers

@@ -52,9 +52,9 @@
     "test:proxy-fixture": "node --test scripts/proxy-fixture-server.test.mjs scripts/real-network-relay.test.mjs"
   },
   "devDependencies": {
-    "@playwright/test": "1.62.1",
-    "@types/node": "26.6.6",
-    "playwright": "1.62.1",
+    "@playwright/test": "1.65.1",
+    "@types/node": "26.6.11",
+    "playwright": "1.65.1",
     "typescript": "7.0.2"
   }
 }

@@ -364,6 +364,114 @@ async fn a_tracker_rules_dht_pex_and_lsd_each_reach_its_torrents() {
     rig.service.stop().await;
 }
 
+// Each peer source is off for a torrent when its global switch is off or its
+// tracker rule turns it off: a rule cannot turn on what the global switch
+// has off, and one that leaves it unset follows the switch. A save flipping
+// the switches reaches the running torrents at the next tick, through their
+// session again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_global_peer_source_switch_holds_over_every_tracker_rule() {
+    use weaver_server_torrents::torrents::service::trackers::PeerSources;
+
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    rig.db
+        .insert_tracker_rule(
+            &TrackerRule {
+                name: "*.example-tracker.test".into(),
+                host_patterns: vec!["*.example-tracker.test".into()],
+                dht: Some(true),
+                pex: None,
+                lsd: Some(false),
+                ..TrackerRule::default()
+            },
+            EPOCH_MS,
+        )
+        .unwrap();
+    rig.service.reload_tracker_rules().await.unwrap();
+    let paused = |metainfo| AddRequest {
+        paused: true,
+        ..request(AddSource::Metainfo(metainfo))
+    };
+    let ruled = rig
+        .service
+        .add_opened(paused(announcing(
+            &plain("ruled", 1),
+            "http://tracker.example-tracker.test/announce",
+        )))
+        .await
+        .unwrap();
+    let unruled = rig
+        .service
+        .add_opened(paused(plain("unruled", 2)))
+        .await
+        .unwrap();
+    let sources = |dht, pex, lsd| PeerSources { dht, pex, lsd };
+    let held_to = |handle: &ManagedTorrent| {
+        let discovery = handle.discovery();
+        sources(discovery.dht, handle.speaks_pex(), discovery.lsd)
+    };
+
+    // Every switch on: the rule turns local discovery off, and its DHT
+    // and unset peer exchange stay on.
+    let handle = handle_of(&rig.service, ruled).await;
+    let other = handle_of(&rig.service, unruled).await;
+    assert_eq!(held_to(&handle), sources(true, true, false));
+    assert_eq!(held_to(&other), sources(true, true, true));
+    assert_eq!(
+        rig.service.peer_sources(ruled).await.unwrap(),
+        held_to(&handle)
+    );
+    assert_eq!(
+        rig.service.peer_sources(unruled).await.unwrap(),
+        held_to(&other)
+    );
+
+    // The DHT and peer exchange off: off for both, the rule's DHT on
+    // notwithstanding; local discovery stays as each rule has it.
+    let mut settings = rig.service.settings();
+    settings.torrent.dht = false;
+    settings.torrent.pex = false;
+    rig.service.set_settings(settings).await;
+    rig.service.tick().await;
+    rig.service.restored().await;
+    let handle = handle_of(&rig.service, ruled).await;
+    let other = handle_of(&rig.service, unruled).await;
+    assert_eq!(held_to(&handle), sources(false, false, false));
+    assert_eq!(held_to(&other), sources(false, false, true));
+    assert_eq!(
+        rig.service.peer_sources(ruled).await.unwrap(),
+        sources(false, false, false)
+    );
+    assert_eq!(
+        rig.service.peer_sources(unruled).await.unwrap(),
+        sources(false, false, true)
+    );
+
+    // Local discovery off too, and everything on again.
+    let mut settings = rig.service.settings();
+    settings.torrent.lsd = false;
+    rig.service.set_settings(settings).await;
+    rig.service.tick().await;
+    rig.service.restored().await;
+    let other = handle_of(&rig.service, unruled).await;
+    assert_eq!(held_to(&other), sources(false, false, false));
+
+    let mut settings = rig.service.settings();
+    settings.torrent.dht = true;
+    settings.torrent.pex = true;
+    settings.torrent.lsd = true;
+    rig.service.set_settings(settings).await;
+    rig.service.tick().await;
+    rig.service.restored().await;
+    let handle = handle_of(&rig.service, ruled).await;
+    let other = handle_of(&rig.service, unruled).await;
+    assert_eq!(held_to(&handle), sources(true, true, false));
+    assert_eq!(held_to(&other), sources(true, true, true));
+    rig.service.stop().await;
+}
+
 // The stored levels reach the session through the one reconcile, an
 // ignored file stays ignored, and a toggle the session runs against what is
 // stored is put back on the next pass.

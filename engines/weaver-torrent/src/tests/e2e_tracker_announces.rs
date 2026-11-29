@@ -62,7 +62,7 @@ pub(super) async fn read_announce_query(
     let (mut conn, _) = listener.accept().await?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];
-    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+    while !buf.array_windows::<4>().any(|w| w == b"\r\n\r\n") {
         let n = conn.read(&mut chunk).await?;
         anyhow::ensure!(n > 0, "connection closed before the request was read");
         buf.extend_from_slice(&chunk[..n]);

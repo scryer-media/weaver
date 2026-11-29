@@ -32,7 +32,7 @@ async fn a_crc_failure_on_the_first_id_fetches_the_second() {
     // fails its part CRC.
     let mut body = slot_body().to_vec();
     let lines_end = body
-        .windows(2)
+        .array_windows::<2>()
         .enumerate()
         .filter(|(_, pair)| *pair == b"\r\n")
         .nth(1)

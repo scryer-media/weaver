@@ -1081,7 +1081,7 @@ async fn a_rar5_volume_damaged_only_past_what_its_recovery_record_protects_deliv
                     .unwrap()
                     .unwrap();
             let end = layout.record_offset + layout.record_size;
-            (end % article == 0 && end < set[0].1.len() as u64)
+            (end.is_multiple_of(article) && end < set[0].1.len() as u64)
                 .then(|| (body, set, (end / article) as u32))
         })
         .unwrap();
@@ -1566,7 +1566,7 @@ fn middle_volume_lost(lead: Option<&[u8]>, unreadable: bool) -> (Vec<u8>, Scenar
             let layout = unrar_rs::locate_recovery_record(&mut std::io::Cursor::new(volume), None)
                 .unwrap()
                 .unwrap();
-            if layout.record_offset % article != 0 {
+            if !layout.record_offset.is_multiple_of(article) {
                 return None;
             }
             let first = (layout.record_offset / article) as u32;

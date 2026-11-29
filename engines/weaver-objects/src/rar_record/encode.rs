@@ -53,10 +53,12 @@ pub fn rar5(protected: &[u8], parity: u16) -> Vec<u8> {
         let factors: Vec<u16> = (0..nd).map(|d| inverse(((nd + k) ^ d) as u16)).collect();
         let mut row = vec![0u8; unit];
         for (d, bytes) in units.iter().enumerate() {
-            for (word, into) in bytes.chunks_exact(2).zip(row.chunks_exact_mut(2)) {
-                let product = multiply(factors[d], u16::from_le_bytes([word[0], word[1]]));
-                let sum = u16::from_le_bytes([into[0], into[1]]) ^ product;
-                into.copy_from_slice(&sum.to_le_bytes());
+            let (words, _) = bytes.as_chunks::<2>();
+            let (row_words, _) = row.as_chunks_mut::<2>();
+            for (word, into) in words.iter().zip(row_words) {
+                let product = multiply(factors[d], u16::from_le_bytes(*word));
+                let sum = u16::from_le_bytes(*into) ^ product;
+                *into = sum.to_le_bytes();
             }
         }
         for (slice, crcs) in crcs.iter().enumerate() {

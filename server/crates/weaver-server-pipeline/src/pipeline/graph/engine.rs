@@ -691,6 +691,19 @@ impl Runs {
             .map(|(node, _)| *node)
     }
 
+    // The node's object is out on loan, as the run is to start: a run that
+    // has not started gives back its slot and its memory and goes, to be
+    // asked again once the object is back, which marks the node
+    // (`Tree::take_back_worked`). A run that started stands. Returns the
+    // nodes that may start now.
+    pub fn defer(&mut self, node: NodeId, limit: usize) -> Vec<NodeId> {
+        let waits = self
+            .runs
+            .get(&node)
+            .is_some_and(|run| matches!(run.life, Life::Queued | Life::Starved { .. }));
+        self.forget(if waits { vec![node] } else { Vec::new() }, limit)
+    }
+
     // The generation the node's run started under, once it started.
     pub fn generation(&self, node: NodeId) -> Option<u64> {
         match self.runs.get(&node)?.life {
@@ -845,8 +858,7 @@ impl Runs {
         let admissions = run
             .ticket
             .take()
-            .map(|ticket| self.slots.release(ticket))
-            .unwrap_or_default();
+            .map_or_default(|ticket| self.slots.release(ticket));
         Reservation::Starved(self.admit(admissions))
     }
 
@@ -909,8 +921,14 @@ impl Runs {
             // included: the run's volumes outlive it.
             let _turns = LetGo(Arc::clone(&volumes));
             let reader = Arc::clone(&volumes);
+            // The member the run is on. A run starts a member as it announces
+            // it, or, for a member its object announced before the run, as
+            // it says that member's first bytes.
+            let mut on = None;
             let mut sink = |emit: Emit| {
-                if matches!(emit, Emit::Member { .. }) {
+                if let Emit::Member { member, .. } | Emit::Bytes { member, .. } = &emit
+                    && on.replace(*member) != Some(*member)
+                {
                     weaver_server_base::e2e_failpoint::fire(
                         weaver_server_base::e2e_failpoint::EXTRACT_MEMBER_START,
                     );
@@ -971,8 +989,7 @@ impl Runs {
             let admissions = run
                 .ticket
                 .take()
-                .map(|ticket| self.slots.release(ticket))
-                .unwrap_or_default();
+                .map_or_default(|ticket| self.slots.release(ticket));
             self.marks.mark(node);
             admitted.extend(self.admit(admissions));
             admitted.extend(self.queue(node));
@@ -1302,8 +1319,7 @@ impl Runs {
         let admissions = run
             .ticket
             .take()
-            .map(|ticket| self.slots.release(ticket))
-            .unwrap_or_default();
+            .map_or_default(|ticket| self.slots.release(ticket));
         self.admit(admissions)
     }
 

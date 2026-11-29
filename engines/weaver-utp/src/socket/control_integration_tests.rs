@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use std::mem::DropGuard;
 use std::{
     future::poll_fn,
     io::{self, IoSlice},
@@ -152,7 +153,7 @@ impl Transport for ControlledTransport {
         match header.htype {
             Type::Syn => {
                 self.0.active_syn.fetch_add(1, Ordering::Relaxed);
-                let _active = FnDropGuard::new(|| {
+                let _active = DropGuard::new((), |()| {
                     self.0.active_syn.fetch_sub(1, Ordering::Relaxed);
                     self.0.changed.notify_waiters();
                 });
@@ -167,7 +168,7 @@ impl Transport for ControlledTransport {
             Type::Reset => {
                 let active = self.0.active_rst.fetch_add(1, Ordering::Relaxed) + 1;
                 self.0.peak_rst.fetch_max(active, Ordering::Relaxed);
-                let _active = FnDropGuard::new(|| {
+                let _active = DropGuard::new((), |()| {
                     self.0.active_rst.fetch_sub(1, Ordering::Relaxed);
                     self.0.changed.notify_waiters();
                 });
@@ -644,7 +645,7 @@ async fn bounded_rst_outbox_counts_active_sends_and_keeps_the_first_reservations
     for id in 0..96u16 {
         // A fresh reset budget for each sixteen, so the outbox bound is
         // what stops them.
-        if id % 16 == 0 {
+        if id.is_multiple_of(16) {
             tokio::time::advance(super::RESET_INTERVAL).await;
         }
         dispatcher

@@ -559,11 +559,18 @@ fn yenc_lines(body: &[u8], line: usize) -> Vec<Vec<u8>> {
     }
     let mut encoded = Vec::new();
     weaver_yenc::encode(body, &mut encoded, line, "x").unwrap();
-    let start = encoded.windows(2).position(|w| w == b"\r\n").unwrap() + 2;
-    let end = encoded.windows(7).rposition(|w| w == b"\r\n=yend").unwrap();
+    let start = encoded
+        .array_windows::<2>()
+        .position(|w| w == b"\r\n")
+        .unwrap()
+        + 2;
+    let end = encoded
+        .array_windows::<7>()
+        .rposition(|w| w == b"\r\n=yend")
+        .unwrap();
     encoded[start..end]
         .split(|&byte| byte == b'\n')
-        .map(|line| line.strip_suffix(b"\r").unwrap_or(line).to_vec())
+        .map(|line| line.trim_suffix(b"\r").to_vec())
         .collect()
 }
 

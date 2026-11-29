@@ -672,8 +672,8 @@ fn lying_xz(bytes: &[u8], property: u8) -> Vec<u8> {
     let size = (usize::from(xz[start]) + 1) * 4;
     let header = start..start + size - 4;
     let at = xz[header.clone()]
-        .windows(2)
-        .position(|pair| pair == [0x21, 0x01])
+        .array_windows::<2>()
+        .position(|pair| *pair == [0x21, 0x01])
         .expect("an LZMA2 filter")
         + start
         + 2;

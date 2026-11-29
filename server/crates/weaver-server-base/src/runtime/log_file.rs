@@ -381,7 +381,7 @@ fn open_with_clock(
         .into_iter()
         // An interruption before rename can leave an empty exclusive reservation.
         // Preserve it; it has no events to recover and must not become an archive.
-        .filter(|p| fs::symlink_metadata(p).map_or(true, |m| m.len() != 0))
+        .filter(|p| !fs::symlink_metadata(p).is_ok_and(|m| m.len() == 0))
         .map(|p| Job { source: Some(p) })
         .collect();
     if !legacy_files(&path).is_empty() || archives.len() > policy.max_files {
@@ -500,15 +500,14 @@ fn managed_files(path: &Path, extension: &str) -> io::Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
     let parent = path
         .parent()
-        .filter(|p| !p.as_os_str().is_empty())
+        .filter(|p| !p.is_empty())
         .unwrap_or(Path::new("."));
     for entry in fs::read_dir(parent)? {
         let entry = entry?;
         let name = entry.file_name();
         let Some(id) = name
             .as_encoded_bytes()
-            .strip_prefix(prefix.as_encoded_bytes())
-            .and_then(|s| s.strip_suffix(suffix.as_bytes()))
+            .strip_circumfix(prefix.as_encoded_bytes(), suffix.as_bytes())
             .and_then(|s| std::str::from_utf8(s).ok())
         else {
             continue;

@@ -43,6 +43,7 @@ pub(crate) use sockets::{dns_stream_bytes, reserve_of};
 #[cfg(test)]
 #[path = "pipe_tests.rs"]
 mod tests;
+use std::mem::DropGuard;
 use std::{
     cell::Cell,
     io,
@@ -87,13 +88,7 @@ thread_local! {
 // blocking thread, as `spawn_blocking` gives, never one of its workers.
 // `Egress::resolve_blocking` asks listed servers only inside it.
 pub fn blocking<R>(work: impl FnOnce() -> R) -> R {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            MAY_BLOCK.with(|may| may.set(self.0));
-        }
-    }
-    let _restore = Restore(MAY_BLOCK.with(|may| may.replace(true)));
+    let _restore = DropGuard::new(MAY_BLOCK.replace(true), |was| MAY_BLOCK.set(was));
     work()
 }
 

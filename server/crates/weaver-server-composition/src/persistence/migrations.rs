@@ -199,8 +199,16 @@ impl Database {
                     .and_then(|t| t.get("base_port"))
                     .is_some()
             });
+        // While the environment pins the port, none is drawn: the pin is
+        // listened on and no port is stored for it.
         if !names_port {
-            config.torrent.base_port = self.chosen_base_port()?;
+            match self.torrent_port_pin() {
+                Some(pin) => {
+                    config.torrent.base_port = pin;
+                    config.torrent.base_port_pinned = true;
+                }
+                None => config.torrent.base_port = self.chosen_base_port()?,
+            }
         }
 
         self.save_config(&config)?;
@@ -365,7 +373,7 @@ fn read_journal_sync(path: &Path) -> Result<Vec<JournalEntry>, StateError> {
     let mut pos = 0;
 
     while pos + 4 <= data.len() {
-        let payload_len = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
+        let payload_len = u32::from_le_bytes(*data[pos..pos + 4].as_array().unwrap()) as usize;
         pos += 4;
 
         if pos + payload_len + 4 > data.len() {
@@ -375,8 +383,8 @@ fn read_journal_sync(path: &Path) -> Result<Vec<JournalEntry>, StateError> {
 
         let payload = &data[pos..pos + payload_len];
         let stored_crc = u32::from_le_bytes(
-            data[pos + payload_len..pos + payload_len + 4]
-                .try_into()
+            *data[pos + payload_len..pos + payload_len + 4]
+                .as_array()
                 .unwrap(),
         );
         pos += payload_len + 4;

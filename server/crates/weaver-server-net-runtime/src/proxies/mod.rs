@@ -20,6 +20,8 @@ pub use persistence::ProxiesPersistenceQueries;
 pub use weaver_server_net::proxies::pool_stage;
 pub use weaver_server_net::proxies::refusal;
 pub use weaver_server_net::proxies::route_health;
+pub mod route_error;
+pub use route_error::RouteError;
 pub mod routed_http;
 pub mod runtime;
 pub mod socket_ledger;
@@ -37,6 +39,7 @@ pub use routed_http::{AttemptError, fetch_on};
 pub use routed_http::{
     FetchOptions, FetchPath, PathBridge, RoutedBody, read_body, routed_fetch, with_routed_client,
 };
+pub use routed_http::{PublicAddress, leg_public_address, public_address};
 pub use runtime::*;
 pub use socket_ledger::*;
 pub use weaver_server_net::proxies::weighted;

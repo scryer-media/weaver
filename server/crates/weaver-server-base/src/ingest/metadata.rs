@@ -119,9 +119,7 @@ pub fn parse_full_file_names(record: &str) -> Vec<FullFileName> {
 }
 
 pub fn full_file_names(metadata: &[(String, String)]) -> Vec<FullFileName> {
-    full_file_names_record(metadata)
-        .map(parse_full_file_names)
-        .unwrap_or_default()
+    full_file_names_record(metadata).map_or_default(parse_full_file_names)
 }
 
 fn full_file_name(name: &str, full_name: &str) -> Option<FullFileName> {

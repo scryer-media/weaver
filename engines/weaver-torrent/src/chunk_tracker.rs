@@ -69,7 +69,7 @@ fn any_wanted_lacking(pieces: &[u8], wanted: &[u8], have: &[u8]) -> bool {
     };
     let whole = n - n % 8;
     let word = |bytes: &[u8], at: usize| {
-        u64::from_ne_bytes(bytes[at..at + 8].try_into().expect("eight bytes"))
+        u64::from_ne_bytes(*bytes[at..at + 8].as_array().expect("eight bytes"))
     };
     (0..whole)
         .step_by(8)

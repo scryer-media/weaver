@@ -49,7 +49,7 @@ fn fixture() -> (Par2, Vec<u8>, ByteRange, ByteRange) {
     let bytes = files[1].1.clone();
     let mut at = 0;
     let first = loop {
-        let length = u64::from_le_bytes(bytes[at + 8..at + 16].try_into().unwrap()) as usize;
+        let length = u64::from_le_bytes(*bytes[at + 8..at + 16].as_array().unwrap()) as usize;
         if &bytes[at + 48..at + 64] == b"PAR 2.0\0RecvSlic" {
             break ByteRange::at(at as u64, length as u64);
         }

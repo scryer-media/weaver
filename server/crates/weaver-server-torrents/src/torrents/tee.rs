@@ -1924,7 +1924,7 @@ impl Names {
         for relative in found {
             // A folder that is in has every folder above it in.
             for path in relative.ancestors() {
-                if path.as_os_str().is_empty() || !planned.insert(key_of(path)) {
+                if path.is_empty() || !planned.insert(key_of(path)) {
                     break;
                 }
             }

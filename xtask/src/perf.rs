@@ -586,10 +586,10 @@ fn parse_par2_x86_args(args: Vec<String>) -> Result<Par2X86Options> {
         }
     }
 
-    if options.weaver_bin.as_os_str().is_empty() {
+    if options.weaver_bin.is_empty() {
         bail!("--weaver is required");
     }
-    if options.fixture_dir.as_os_str().is_empty() {
+    if options.fixture_dir.is_empty() {
         bail!("--fixture is required");
     }
     Ok(options)
@@ -776,8 +776,7 @@ fn write_par2_metadata(
         options
             .turbo_bin
             .as_ref()
-            .map(|path| path.display().to_string())
-            .unwrap_or_default()
+            .map_or_default(|path| path.display().to_string())
     ));
     meta.push_str(&format!("threads={}\n", options.threads));
     meta.push_str(&format!(

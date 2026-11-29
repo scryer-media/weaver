@@ -92,8 +92,8 @@ fn tag(piece: Option<u32>) -> [u8; TAG as usize] {
 }
 
 fn untag(tag: [u8; TAG as usize]) -> Option<u32> {
-    let piece = u32::from_le_bytes(tag[..4].try_into().ok()?);
-    let magic = u32::from_le_bytes(tag[4..].try_into().ok()?);
+    let piece = u32::from_le_bytes(*tag[..4].as_array()?);
+    let magic = u32::from_le_bytes(*tag[4..].as_array()?);
     (magic == MAGIC && piece > 0).then(|| piece - 1)
 }
 
@@ -451,7 +451,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let odd = sel(&(0..FILES).map(|file| file % 2 == 1).collect::<Vec<_>>());
         let more = sel(&(0..FILES)
-            .map(|file| file % 2 == 1 || file % 3 == 0)
+            .map(|file| file % 2 == 1 || file.is_multiple_of(3))
             .collect::<Vec<_>>());
         let fewer = (0..FILES).map(|file| file % 4 == 1).collect::<Vec<_>>();
         // Each step keeps a piece per two files of a stretch, under one
@@ -473,8 +473,8 @@ mod tests {
                 };
                 for piece in pieces.clone() {
                     let held = piece.to_le_bytes();
-                    // The old path: every piece scanned, as a selection
-                    // never seen before.
+                    // Fresh: every piece kept under a selection never
+                    // seen before, so every piece scans.
                     let aside = if fresh { sel(aside) } else { Arc::clone(aside) };
                     side.keep(piece, &held, &aside).unwrap();
                 }

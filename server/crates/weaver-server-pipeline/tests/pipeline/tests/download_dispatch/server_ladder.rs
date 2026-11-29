@@ -350,9 +350,9 @@ async fn a_dead_post_on_the_field_layout_asks_first_articles_first_and_ends() {
         let asked = run.per_article.get(&head).cloned().unwrap_or_default();
         assert!(
             asked
-                .windows(2)
-                .all(|pair| (levels[pair[0]].1, levels[pair[0]].0)
-                    <= (levels[pair[1]].1, levels[pair[1]].0)),
+                .array_windows()
+                .all(|&[left, right]| (levels[left].1, levels[left].0)
+                    <= (levels[right].1, levels[right].0)),
             "{head} walked the levels out of order: {asked:?}"
         );
     }

@@ -2053,10 +2053,13 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
 
     fn socket_opts_benchmark_delayed_acks(&self) -> bool {
         #[cfg(test)]
-        if self.socket_opts.benchmark_delayed_acks {
-            return true;
+        {
+            self.socket_opts.benchmark_delayed_acks
         }
-        false
+        #[cfg(not(test))]
+        {
+            false
+        }
     }
 
     fn process_incoming_message(

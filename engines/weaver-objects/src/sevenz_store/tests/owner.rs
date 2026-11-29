@@ -317,6 +317,15 @@ impl Owner {
         self.settle();
     }
 
+    // The member's file failed its stated CRC, as the namespace's check of
+    // the file finds it: the store hears it, and what it says is applied.
+    pub fn refuted(&mut self, member: weaver_graph::MemberId) {
+        let mut out = Vec::new();
+        self.object.member_refuted(member, &mut out);
+        self.apply(out);
+        self.settle();
+    }
+
     pub fn held(&self) -> usize {
         self.held.len()
     }
@@ -409,10 +418,8 @@ impl Owner {
     fn again(&mut self, ranges: &[(VolumeIndex, ByteRange)]) {
         let mut read_back = Vec::new();
         for &(volume, range) in ranges {
-            let pieces: Vec<(ByteRange, Provenance)> = self
-                .delivered
-                .get(&volume.0)
-                .map(|coverage| {
+            let pieces: Vec<(ByteRange, Provenance)> =
+                self.delivered.get(&volume.0).map_or_default(|coverage| {
                     coverage
                         .overlapping(range)
                         .filter_map(|run| Some((run.range.intersect(range)?, run.provenance)))
@@ -425,8 +432,7 @@ impl Owner {
                                 })
                         })
                         .collect()
-                })
-                .unwrap_or_default();
+                });
             for (piece, provenance) in pieces {
                 let (members, object) = (&self.members, &self.object);
                 let most = &mut self.again_read_most;

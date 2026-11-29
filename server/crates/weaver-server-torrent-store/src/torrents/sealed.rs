@@ -127,7 +127,7 @@ mod tests {
         let metainfo = format!("d8:announce{}:{url}4:infodee", url.len()).into_bytes();
         let stored = seal_metainfo(Some(&key), &metainfo).unwrap();
         assert!(is_sealed(&stored));
-        assert!(!stored.windows(8).any(|at| at == b"0123abcd"));
+        assert!(!stored.array_windows::<8>().any(|at| at == b"0123abcd"));
         assert_eq!(open_metainfo(Some(&key), stored.clone()).unwrap(), metainfo);
         assert_eq!(
             open_metainfo(Some(&key), metainfo.clone()).unwrap(),

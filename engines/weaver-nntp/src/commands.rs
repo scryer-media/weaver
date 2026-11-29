@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use bytes::{Bytes, BytesMut};
+use std::fmt::NumBuffer;
 
 use crate::types::ArticleId;
 
@@ -27,7 +28,8 @@ fn encode_article_id(buf: &mut BytesMut, id: &ArticleId) {
             }
         }
         ArticleId::Number(number) => {
-            buf.extend_from_slice(number.to_string().as_bytes());
+            let mut digits = NumBuffer::new();
+            buf.extend_from_slice(number.format_into(&mut digits).as_bytes());
         }
     }
 }

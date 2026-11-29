@@ -266,9 +266,8 @@ fn carriers_without_dns(
             let Rung::Chain { ids } = rung else {
                 continue;
             };
-            for pair in ids.windows(2) {
-                let (Some(carrier), Some(carried)) =
-                    (profiles.get(&pair[0]), profiles.get(&pair[1]))
+            for [left, right] in ids.array_windows() {
+                let (Some(carrier), Some(carried)) = (profiles.get(left), profiles.get(right))
                 else {
                     continue;
                 };
@@ -304,10 +303,7 @@ fn wireguard_without_dns(
             let exits: Vec<u32> = match rung {
                 Rung::Proxy { id } => vec![*id],
                 Rung::Chain { ids } => ids.last().copied().into_iter().collect(),
-                Rung::Pool { id } => pools
-                    .get(id)
-                    .map(|pool| pool.member_ids.clone())
-                    .unwrap_or_default(),
+                Rung::Pool { id } => pools.get(id).map_or_default(|pool| pool.member_ids.clone()),
             };
             for id in exits {
                 if profiles.get(&id).is_some_and(|profile| {

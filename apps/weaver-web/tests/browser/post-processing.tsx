@@ -9,6 +9,7 @@ import { TranslateContext } from "@/lib/context/translate-context";
 import en from "@/lib/i18n/locales/en";
 import { PasswordManagersKeptOut } from "@/lib/password-manager";
 import { nextEn } from "@/next/i18n/en";
+import { NextDataContext, type NextData } from "@/next/data/next-data";
 import { JobScriptResults } from "@/next/components/JobScriptResults";
 import {
   ScriptConfigurationPanel,
@@ -1111,7 +1112,11 @@ createRoot(document.getElementById("root")!).render(
         <MemoryRouter>
           <SettingsShellProvider {...shell}>
             <main className="mx-auto flex max-w-[1400px] flex-col p-8">
-              <PasswordManagersKeptOut value>{screen}</PasswordManagersKeptOut>
+              <NextDataContext.Provider value={{ torrents: "on" } as NextData}>
+                <PasswordManagersKeptOut value>
+                  {screen}
+                </PasswordManagersKeptOut>
+              </NextDataContext.Provider>
             </main>
           </SettingsShellProvider>
         </MemoryRouter>

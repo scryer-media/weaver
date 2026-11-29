@@ -27,6 +27,7 @@ import { useFlowDns } from "../features/networking/dns-choices";
 import { FlowPreview } from "../features/networking/FlowPreview";
 import type { FlowTarget } from "../features/networking/NetworkFlow";
 import { ProxyEditorFor } from "../pages/settings/panels/ProxiesPanel";
+import { RailShortcuts } from "./RailShortcuts";
 
 /**
  * The chrome every Next screen shares: a 236px rail, a 56px top bar, the
@@ -127,8 +128,16 @@ export function NextShell({
         setNavOpen(false);
       }
     };
+    const desktop = window.matchMedia("(min-width: 64rem)");
+    const onDesktop = (event: MediaQueryListEvent) => {
+      if (event.matches) setNavOpen(false);
+    };
     document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    desktop.addEventListener("change", onDesktop);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      desktop.removeEventListener("change", onDesktop);
+    };
   }, [navOpen]);
 
   // Not a component: the aside and the drawer must render the same blocks, and
@@ -156,7 +165,7 @@ export function NextShell({
       )}
       <NetworkBlock />
       <ThroughputBlock />
-      <SponsorBlock />
+      {!navOpen || onDismiss ? <RailShortcuts onNavigate={onDismiss} /> : null}
     </>
   );
 
@@ -197,7 +206,15 @@ export function NextShell({
           )}
         </button>
 
-        <div className="flex flex-none">
+        {/*
+         * Below `sm` the sign-out button floats over the right end of the
+         * header's first row instead of taking a column beside it, so the
+         * controls row under the title can run the full width.
+         */}
+        <div
+          className="group/bar relative flex flex-none"
+          data-signout={loginEnabled ? "" : undefined}
+        >
           <div className="min-w-0 flex-1">
             {header ?? (
               /*
@@ -205,10 +222,13 @@ export function NextShell({
                * fixes the resting height, so on a single row the padding changes
                * nothing — it only earns its keep once the controls wrap, where
                * dropping it left the first row flush against the top edge.
+               *
+               * Below `sm` the title row is the drawer button, the title and
+               * sign out, and the controls take a full-width row of their own.
                */
-              <header className="flex min-h-14 flex-none flex-wrap items-center gap-x-4 gap-y-2 border-b border-wv-line-strong bg-wv-chrome py-2 pr-4 pl-12 sm:pr-6 lg:pl-6">
-                <div className="flex min-w-0 items-baseline gap-[10px]">
-                  <h1 className="flex-none font-wv-title text-[15px] font-semibold tracking-[-0.01em]">
+              <header className="flex min-h-14 flex-none flex-wrap items-center gap-x-4 gap-y-2 border-b border-wv-line-strong bg-wv-chrome py-2 pr-4 pl-4 sm:pr-6 sm:pl-12 lg:pl-6">
+                <div className="flex min-w-0 items-baseline gap-[10px] max-sm:h-10 max-sm:w-full max-sm:items-center max-sm:pl-8 max-sm:group-data-[signout]/bar:pr-[44px]">
+                  <h1 className="flex-none font-wv-title text-[15px] font-semibold tracking-[-0.01em] max-sm:min-w-0 max-sm:flex-initial max-sm:truncate">
                     {title}
                   </h1>
                   {titleTag}
@@ -219,7 +239,7 @@ export function NextShell({
                   )}
                 </div>
                 {controls === undefined ? null : (
-                  <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-[10px] gap-y-2">
+                  <div className="flex w-full min-w-0 flex-wrap items-center justify-start gap-x-[10px] gap-y-2 sm:ml-auto sm:w-auto sm:justify-end">
                     {controls}
                   </div>
                 )}
@@ -422,7 +442,7 @@ function SignOutControl() {
   const [failed, setFailed] = useState(false);
   const label = t("next.shell.signOut");
   return (
-    <div className="flex flex-none flex-col border-b border-wv-line-strong bg-wv-chrome pr-4 sm:pr-6">
+    <div className="flex flex-none flex-col border-b border-wv-line-strong bg-wv-chrome pr-4 max-sm:absolute max-sm:top-0 max-sm:right-0 max-sm:h-14 max-sm:border-b-0 sm:pr-6">
       <div className="flex max-h-14 flex-1 items-center gap-3">
         <span
           aria-hidden="true"
@@ -664,8 +684,11 @@ export const NetworkBlock = memo(function NetworkBlock() {
     return null;
   }
   return (
-    // No label and no padding: the drawing is the whole block.
-    <div className="flex flex-none flex-col border-t border-wv-line-strong">
+    // No label and no padding: the drawing is the whole block. It grows with
+    // the servers and routes drawn, so it is held to a share of the rail and
+    // cut off below that: the screen links above it keep their room, and
+    // picking the drawing still shows all of it.
+    <div className="flex max-h-[30%] flex-none flex-col overflow-hidden border-t border-wv-line-strong">
       <FlowPreview
         workspace={{ ...workspace, data }}
         dns={flowDns}
@@ -726,24 +749,6 @@ function RailRates({
     </>
   );
 }
-
-/** The rail's last block: the sponsor link. */
-const SponsorBlock = memo(function SponsorBlock() {
-  const t = useTranslate();
-  return (
-    <div className="flex flex-none flex-col gap-[10px] border-t border-wv-line-strong px-5 py-[12px]">
-      <a
-        href="https://www.scryer.media/weaver/donate/"
-        target="_blank"
-        rel="noreferrer noopener"
-        className="flex items-center justify-center gap-[9px] text-[12.5px] text-wv-muted hover:text-wv-fg"
-      >
-        <Icon name="sponsor" size={14} className="flex-none text-wv-error" />
-        {t("nav.sponsor")}
-      </a>
-    </div>
-  );
-});
 
 /**
  * A rail block: the bordered, padded unit the rail is built from.

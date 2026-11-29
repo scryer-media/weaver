@@ -31,14 +31,14 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_TOOLCHAIN: "1.97.1"
+  RUST_TOOLCHAIN: "1.100.1"
   WEAVER_ENABLE_DIAGNOSTICS: "0"
   WEAVER_LFS_RUST_TEST_INCLUDE: server/crates/weaver-server-core/tests/fixtures/**
 
 jobs:
   archive-matrix-extended-build:
     name: archive-matrix-extended-build-linux-x86_64
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
       RUSTC_WRAPPER: sccache
@@ -63,16 +63,17 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ github.workspace }}/.sccache
-          key: gha-sccache-v1-weaver-rust-test-build-${{ github.run_id }}
+          key: gha-sccache-v1-ubuntu-26.04-weaver-rust-test-build-${{ github.run_id }}
           restore-keys: |
-            gha-sccache-v1-weaver-rust-test-build-
-            gha-sccache-v1-weaver-rust-test-
+            gha-sccache-v1-ubuntu-26.04-weaver-rust-test-build-
+            gha-sccache-v1-ubuntu-26.04-weaver-rust-test-
       - name: Install sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: v0.17.0
+          version: v0.20.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          prefix-key: v0-rust-ubuntu-26.04
           cache-bin: false
           save-if: false
       - uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2
@@ -110,7 +111,7 @@ jobs:
   # `archive-matrix` feature, which no other build turns on; lint them here.
   archive-matrix-clippy:
     name: archive-matrix-clippy-linux-x86_64
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -124,6 +125,7 @@ jobs:
           sudo apt-get install -y nasm
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          prefix-key: v0-rust-ubuntu-26.04
           cache-bin: false
           save-if: false
       - name: Clippy the archive matrix targets
@@ -133,7 +135,7 @@ jobs:
     name: archive-matrix-extended-linux-x86_64-${{ matrix.partition }}
     if: ${{ !cancelled() && needs.archive-matrix-extended-build.result == 'success' }}
     needs: [archive-matrix-extended-build]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 240
     strategy:
       fail-fast: false

@@ -13,6 +13,7 @@
 // the volume of an unknown device at the path's root.
 
 use std::collections::{HashMap, HashSet};
+use std::mem::DropGuard;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -402,20 +403,13 @@ impl Volumes {
     fn read_unread(&self) {
         // A read that panics still marks the thread ended, so a later ask
         // starts another.
-        struct Ended<'a>(&'a Volumes, bool);
-        impl Drop for Ended<'_> {
-            fn drop(&mut self) {
-                if self.1 {
-                    return;
-                }
-                let mut unread = self.0.unread();
-                unread.reading = None;
-                unread.running = false;
-                #[cfg(any(test, feature = "test-support"))]
-                self.0.read.notify_all();
-            }
-        }
-        let mut ended = Ended(self, false);
+        let ended = DropGuard::new((), |()| {
+            let mut unread = self.unread();
+            unread.reading = None;
+            unread.running = false;
+            #[cfg(any(test, feature = "test-support"))]
+            self.read.notify_all();
+        });
         loop {
             let path = {
                 let mut unread = self.unread();
@@ -424,7 +418,7 @@ impl Volumes {
                     // Decided with the queue locked, where an asker queues
                     // a path: none is left behind as the thread goes.
                     unread.running = false;
-                    ended.1 = true;
+                    DropGuard::dismiss(ended);
                     #[cfg(any(test, feature = "test-support"))]
                     self.read.notify_all();
                     return;

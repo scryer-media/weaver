@@ -884,7 +884,7 @@ mod tests {
             let name = format!("disc/ember.{}", extension.to_ascii_uppercase());
             assert!(known_type(&name), "{name}");
         }
-        assert!(BESIDE.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(BESIDE.array_windows().all(|[left, right]| left < right));
         for name in [
             "ember.mkv",
             "ember.apk",
@@ -904,7 +904,10 @@ mod tests {
     fn known_types_are_sorted_lower_case_unique_and_bare() {
         let mut seen = BTreeSet::new();
         for group in KNOWN_TYPES {
-            assert!(group.windows(2).all(|pair| pair[0] < pair[1]), "{group:?}");
+            assert!(
+                group.array_windows().all(|[left, right]| left < right),
+                "{group:?}"
+            );
             for extension in *group {
                 assert_eq!(*extension, extension.to_ascii_lowercase());
                 assert!(

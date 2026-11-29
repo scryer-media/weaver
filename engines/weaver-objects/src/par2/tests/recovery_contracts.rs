@@ -68,21 +68,10 @@ fn equal_content_claimants_remain_ambiguous_and_available_for_verification() {
     let second = job.member("second.bin", &a);
     bind(&mut job);
     assert!(!job.object.covers(first) && !job.object.covers(second));
-    let indexes: Vec<_> = job
-        .object
-        .sets
-        .values()
-        .filter(|set| set.usable().is_some())
-        .collect();
-    let found = super::super::bind::bind_sets(
-        &indexes,
-        &job.namespace,
-        OWN,
-        &mut Default::default(),
-        |_, _| false,
-    );
-    assert!(found.sets.iter().all(|set| set.is_empty()));
-    assert_eq!(found.unnamed.len(), 2);
+    assert!(job.object.sets.values().all(|set| set.members().is_empty()));
+    let unnamed = job.object.claims.unnamed();
+    assert!(unnamed.get(first).is_some() && unnamed.get(second).is_some());
+    assert_eq!(unnamed.list().len(), 2);
 }
 
 #[test]
@@ -100,32 +89,25 @@ fn cross_set_content_identity_outranks_an_earlier_filename_guess() {
             let b_member = job.member("a.bin", &b);
             (job.member("b.bin", &a), b_member)
         };
-        let mut indexes: Vec<_> = job
-            .object
-            .sets
-            .values()
-            .filter(|set| set.usable().is_some())
-            .collect();
-        assert_eq!(indexes.len(), 2);
         for _ in 0..2 {
-            let found = super::super::bind::bind_sets(
-                &indexes,
-                &job.namespace,
-                OWN,
-                &mut Default::default(),
-                |_, _| false,
-            );
-            assert!(found.unnamed.is_empty());
-            for (index, bound) in indexes.iter().zip(found.sets) {
+            bind(&mut job);
+            assert!(job.object.claims.unnamed().list().is_empty());
+            let indexes: Vec<_> = job
+                .object
+                .sets
+                .values()
+                .filter(|set| set.usable().is_some())
+                .collect();
+            assert_eq!(indexes.len(), 2);
+            for index in indexes {
                 let description = index.usable().unwrap().files.values().next().unwrap();
                 let expected = if description.filename == "a.bin" {
                     a_member
                 } else {
                     b_member
                 };
-                assert_eq!(bound.get(&description.file_id), Some(&expected));
+                assert_eq!(index.members().get(&description.file_id), Some(&expected));
             }
-            indexes.reverse();
         }
     }
 }

@@ -102,7 +102,13 @@ impl JobCleanupDirs {
         recorded: Option<&std::path::Path>,
         marked: Vec<PathBuf>,
         destinations: &[PathBuf],
-    ) -> Result<Self, (PathBuf, weaver_server_jobs::jobs::error::SchedulerError)> {
+    ) -> Result<
+        Self,
+        (
+            PathBuf,
+            Box<weaver_server_jobs::jobs::error::SchedulerError>,
+        ),
+    > {
         let mut dirs = Self::default();
         let candidates = recorded
             .and_then(|dir| working_dir_on_record(intermediate_dir, dir, destinations))
@@ -110,7 +116,7 @@ impl JobCleanupDirs {
             .chain(marked);
         for path in candidates {
             if let Err(error) = dirs.admit(intermediate_dir, job_id, path.clone()).await {
-                return Err((path, error));
+                return Err((path, Box::new(error)));
             }
         }
         Ok(dirs)
@@ -653,7 +659,7 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
         let dirs = match planned {
             Ok(dirs) => dirs,
             Err((_, error)) => {
-                refused.insert(job_id, error);
+                refused.insert(job_id, *error);
                 output_dirs.remove(&job_id);
                 continue;
             }
@@ -1076,8 +1082,7 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
                             "'{}' cannot be reached: neither it nor the folder holding it is there; nothing was removed",
                             recorded
                                 .as_deref()
-                                .map(|dir| dir.display().to_string())
-                                .unwrap_or_default()
+                                .map_or_default(|dir| dir.display().to_string())
                         )),
                     ),
                 );
@@ -1093,8 +1098,7 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
                             "could not inspect '{}': {error}; nothing was removed",
                             recorded
                                 .as_deref()
-                                .map(|dir| dir.display().to_string())
-                                .unwrap_or_default()
+                                .map_or_default(|dir| dir.display().to_string())
                         )),
                     ),
                 );

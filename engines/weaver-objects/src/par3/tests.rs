@@ -277,7 +277,7 @@ fn without_packets(bytes: &[u8], kind: &[u8; 8]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut at = 0;
     while at + 48 <= bytes.len() {
-        let length = u64::from_le_bytes(bytes[at + 24..at + 32].try_into().unwrap()) as usize;
+        let length = u64::from_le_bytes(*bytes[at + 24..at + 32].as_array().unwrap()) as usize;
         if bytes[at + 40..at + 48] != kind[..] {
             out.extend_from_slice(&bytes[at..at + length]);
         }
@@ -414,11 +414,11 @@ fn par3_short_of_blocks_is_impossible() {
 // header, whose type is the last eight.
 fn first_block(volume: &[u8]) -> ByteRange {
     let found = volume
-        .windows(8)
+        .array_windows::<8>()
         .position(|window| window == b"PAR REC\x00")
         .expect("the volume carries a recovery block");
     let start = found - 40;
-    let length = u64::from_le_bytes(volume[start + 24..start + 32].try_into().unwrap());
+    let length = u64::from_le_bytes(*volume[start + 24..start + 32].as_array().unwrap());
     let end = start as u64 + length;
     ByteRange::new(end - BLOCK, end)
 }
@@ -624,12 +624,12 @@ fn a_hidden_member_still_arriving_holds_the_set_without_asking_for_recovery() {
 // bytes of its 48-byte header, and its length sits 24 bytes in.
 fn matrix_packets(volume: &[u8]) -> Vec<ByteRange> {
     volume
-        .windows(8)
+        .array_windows::<8>()
         .enumerate()
         .filter(|(_, window)| *window == b"PAR CAU\x00")
         .map(|(found, _)| {
             let start = found - 40;
-            let length = u64::from_le_bytes(volume[start + 24..start + 32].try_into().unwrap());
+            let length = u64::from_le_bytes(*volume[start + 24..start + 32].as_array().unwrap());
             ByteRange::at(start as u64, length)
         })
         .collect()

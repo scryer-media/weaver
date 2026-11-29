@@ -131,24 +131,11 @@ struct Observation {
 // owns a private stdin/stdout stream -- but they all exec one image, compiled
 // once.
 //
-// Building once is what makes this harness deterministic. Each test used to
-// build privately into `<tmp>/weaver-yenc-rapidyenc-oracle-<pid>-<nanos>`, and
-// because the tests all start together, two of them could read the same value
-// from the clock and derive the *same* directory. `create_dir_all` succeeds on
-// an existing directory, so the collision was silent, and the colliding tests
-// then compiled to one `oracle` path and exec'd it while another was still
-// writing it. Whichever test lost that race failed before checking a single
-// case, in one of three ways:
-//
-// * `ETXTBSY` ("Text file busy") -- exec'ing an image a linker still holds
-//   open for writing. This is the ~1-run-in-100 flake seen on Linux.
-// * `ENOENT` -- a colliding test finished first and its cleanup removed the
-//   shared directory out from under a test that had not spawned yet.
-// * "rapidyenc oracle exited before responding" -- a half-linked image ran.
-//
-// The clock's granularity sets the rate: 25ns under Linux, but 1000ns under
-// macOS, where collisions are correspondingly commoner. Nothing about the
-// failure is specific to the test that reports it -- it is whichever one loses.
+// Building once is what makes this harness deterministic. Tests that each
+// build into a directory named from the clock start together, can derive the
+// same directory, and then exec one `oracle` path while another still writes
+// it: `ETXTBSY`, `ENOENT` once a colliding test's cleanup removed the
+// directory, or a half-linked image that exits before responding.
 struct OracleBinary {
     binary: PathBuf,
     temp_dir: PathBuf,
@@ -161,7 +148,7 @@ impl Drop for OracleBinary {
 }
 
 // Weak, so the build is dropped -- and its temp dir removed -- as soon as the
-// last [`Oracle`] using it goes away, exactly as the per-test cleanup did.
+// last [`Oracle`] using it goes away.
 static ORACLE_BINARY: LazyLock<Mutex<Weak<OracleBinary>>> =
     LazyLock::new(|| Mutex::new(Weak::new()));
 
@@ -190,10 +177,10 @@ fn build_oracle_binary(root: &Path) -> Result<OracleBinary, Box<dyn Error>> {
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
-    // The counter above is what actually guarantees uniqueness: the clock alone
-    // did not, and `create_dir_all` accepts an existing directory, which is what
-    // kept the old collision silent. `create_dir` fails on one instead, so if a
-    // name is ever reused again this reports it rather than sharing the path.
+    // The counter above is what guarantees uniqueness: the clock alone does
+    // not, and `create_dir_all` accepts an existing directory, which would
+    // keep a collision silent. `create_dir` fails on one instead, so a reused
+    // name is reported rather than sharing the path.
     std::fs::create_dir(&temp_dir)?;
 
     let source = temp_dir.join("oracle.cc");
@@ -232,8 +219,8 @@ fn build_oracle_binary(root: &Path) -> Result<OracleBinary, Box<dyn Error>> {
 // Start an oracle process, waiting out any writer still holding the image.
 //
 // `execve` reports `ETXTBSY` ("Text file busy") while any process holds the
-// binary open for writing. [`OracleBinary`] describes how a shared output path
-// used to produce that here, and building once removes it: no linker is alive
+// binary open for writing. A shared output path would produce that here (see
+// [`OracleBinary`]), and building once removes it: no linker is alive
 // by the time any test reaches this function.
 //
 // The retry stays as a backstop, because `execve` can also see a writer this
@@ -979,7 +966,7 @@ fn hex_decode(hex: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     }
     assert_eq!(hex.len() % 2, 0, "odd hex length from oracle: {hex}");
     let mut bytes = Vec::with_capacity(hex.len() / 2);
-    for pair in hex.as_bytes().chunks_exact(2) {
+    for pair in hex.as_bytes().as_chunks::<2>().0 {
         let hi = hex_nibble(pair[0])?;
         let lo = hex_nibble(pair[1])?;
         bytes.push((hi << 4) | lo);

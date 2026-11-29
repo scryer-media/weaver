@@ -65,7 +65,7 @@ pub mod embedded {
         set.into_iter()
             .map(|(name, mut bytes)| {
                 let at = bytes
-                    .windows(16)
+                    .array_windows::<16>()
                     .position(|window| window == &body[..16])
                     .expect("the member is stored in the volume");
                 bytes[at + 2 * ARTICLE + 7] ^= 0x5a;

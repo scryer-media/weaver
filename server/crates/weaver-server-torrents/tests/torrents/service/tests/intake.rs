@@ -331,6 +331,54 @@ async fn a_magnet_with_no_trackers_is_turned_away_on_a_route_with_no_dht() {
     rig.service.stop().await;
 }
 
+// The DHT switched off is a route with no DHT for a magnet with no trackers:
+// the same refusal, also while the route's session still runs the node it
+// opened with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_magnet_with_no_trackers_is_turned_away_with_the_dht_switched_off() {
+    let rig = rig(set_clock());
+    unbound_leg(&rig.routes);
+    rig.service.open().await.unwrap();
+    // The node's bootstrap stays on loopback.
+    let mut settings = rig.service.settings();
+    settings.torrent.dht_bootstrap_nodes = "127.0.0.1:9".into();
+    rig.service.set_settings(settings.clone()).await;
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(plain("set", 1)))
+        })
+        .await
+        .unwrap();
+    let session = session_of(&rig.service, job_id).await;
+    assert!(session.get_dht().is_some());
+
+    settings.torrent.dht = false;
+    rig.service.set_settings(settings).await;
+    // Before the tick reopens the route, its session still runs a node.
+    assert!(session.get_dht().is_some());
+    let bare = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+    assert_eq!(
+        rig.service
+            .add(request(AddSource::Magnet(bare.to_owned())))
+            .await,
+        Err(AddError::NoNetwork(NEEDS_DHT.into()))
+    );
+
+    // Reopened without one, the add is still refused.
+    rig.service.tick().await;
+    rig.service.restored().await;
+    let other = "magnet:?xt=urn:btih:89abcdef0123456789abcdef0123456789abcdef";
+    assert_eq!(
+        rig.service
+            .add(request(AddSource::Magnet(other.to_owned())))
+            .await,
+        Err(AddError::NoNetwork(NEEDS_DHT.into()))
+    );
+    rig.service.stop().await;
+}
+
 const V2_ONLY: &[u8] = include_bytes!(concat!(
     std::env!("CARGO_MANIFEST_DIR"),
     "/../../../engines/weaver-torrent/resources/test/libtorrent/v2_only.torrent"
@@ -836,14 +884,14 @@ async fn attached_seeds(service: &TorrentService, job_id: JobId) -> Vec<String> 
     }
 }
 
-// The metainfo column of a torrent's row, as stored.
+// A torrent's metainfo, as stored.
 fn stored_metainfo(db: &Database, job_id: JobId) -> Vec<u8> {
     use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
     let datastore = db.datastore();
     db.run_sql_blocking_read(async move {
         let rows = SqlRuntime::fetch_all(
             datastore.read_exec(),
-            "SELECT metainfo FROM torrents WHERE job_id = {}",
+            "SELECT metainfo FROM torrent_metainfo WHERE job_id = {}",
             &[SqlArg::I64(job_id.0 as i64)],
         )
         .await?;
@@ -911,7 +959,7 @@ async fn a_magnets_web_seeds_are_stored_with_its_metainfo_and_kept_across_a_rest
     // The row holds it sealed: no seed is readable in it.
     let stored = stored_metainfo(&rig.db, job_id);
     assert!(stored.starts_with(b"enc:b1:"));
-    assert!(!stored.windows(11).any(|at| at == b"127.0.0.1:9"));
+    assert!(!stored.array_windows::<11>().any(|at| at == b"127.0.0.1:9"));
 
     rig.service.stop().await;
     let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
@@ -953,13 +1001,13 @@ async fn a_magnets_web_seed_is_asked_once_its_metainfo_is_known_and_after_a_rest
             tokio::spawn(async move {
                 let mut head = Vec::new();
                 let mut buf = [0u8; 1024];
-                while !head.windows(4).any(|end| end == b"\r\n\r\n") {
+                while !head.array_windows::<4>().any(|end| end == b"\r\n\r\n") {
                     match stream.read(&mut buf).await {
                         Ok(read) if read > 0 => head.extend_from_slice(&buf[..read]),
                         _ => return,
                     }
                 }
-                let _ = heads_tx.send(String::from_utf8_lossy(&head).into_owned());
+                let _ = heads_tx.send(String::from_utf8_lossy_owned(head));
                 while matches!(stream.read(&mut buf).await, Ok(read) if read > 0) {}
             });
         }

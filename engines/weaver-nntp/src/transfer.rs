@@ -252,7 +252,7 @@ impl RegistryCapacitySignal {
 
     fn publish(&self) {
         self.revision
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |revision| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |revision| {
                 Some(revision.wrapping_add(1).max(1))
             })
             .expect("registry capacity revision update cannot fail");
@@ -2715,8 +2715,8 @@ mod tests {
             assert!(server.unwrap() < *read);
         }
         // 1000 bytes at 2 bytes a second is 500 seconds a read.
-        for pair in reads.windows(2) {
-            assert_eq!(pair[1].0 - pair[0].0, Duration::from_secs(500));
+        for [left, right] in reads.array_windows() {
+            assert_eq!(right.0 - left.0, Duration::from_secs(500));
         }
     }
 
@@ -2727,8 +2727,8 @@ mod tests {
         for (read, _, server) in &reads {
             assert_eq!(Some(*read), *server);
         }
-        for pair in reads.windows(2) {
-            assert_eq!(pair[1].0 - pair[0].0, Duration::from_secs(500));
+        for [left, right] in reads.array_windows() {
+            assert_eq!(right.0 - left.0, Duration::from_secs(500));
         }
     }
 
@@ -2738,8 +2738,8 @@ mod tests {
             let (egress, server) = paced_pair(2, server_rate);
             let reads = read_deadlines(&egress, &server, &[1_000; 3]);
             reads
-                .windows(2)
-                .map(|pair| pair[1].0 - pair[0].0)
+                .array_windows()
+                .map(|[left, right]| right.0 - left.0)
                 .collect::<Vec<_>>()
         };
         assert_eq!(spacing(4), spacing(4_000));

@@ -103,7 +103,6 @@ pub struct SampleStep {
     pub matches_read: Option<bool>,
     pub gate: Option<&'static str>,
     pub kept: Option<String>,
-    pub walked: Option<String>,
 }
 
 // A small fixed-seed generator, so every run takes the same steps.
@@ -130,8 +129,8 @@ fn gate_name(gate: Gate) -> &'static str {
 // One seeded walk over the post's first articles: each step loses one,
 // abandons one, loses a later article, lands one at the root, sends one
 // back, lays one back as lost by a run before a restart, or drops every
-// loss of the job. After each, the kept sample's verdict is the walked one,
-// and the kept sample is the one a whole read finds.
+// loss of the job. After each, the kept sample and its verdict, and whether
+// the kept sample is the one a whole read finds.
 pub async fn walk(
     scenario: &Scenario,
     seed: u64,
@@ -181,10 +180,9 @@ pub async fn walk(
             }
             _ => pipeline.clear_terminal_segment_failures(JOB),
         }
-        // A post the feed gave up gives no verdict on either path; the walk
-        // goes on weighing it.
+        // A post the feed gave up gives no verdict; the walk goes on
+        // weighing it.
         pipeline.post_probes.dead.remove(&JOB);
-        let walked = pipeline.post_health_verdict_walked(JOB);
         let kept = pipeline.post_health_verdict(JOB);
         let (sample, read) = pipeline.first_articles_kept_and_read(JOB);
         inspect(
@@ -193,7 +191,6 @@ pub async fn walk(
                 matches_read: sample.map(|sample| Some(&sample) == read.as_ref()),
                 gate: read.map(|sample| gate_name(sample.gate())),
                 kept,
-                walked,
             },
         );
     }
@@ -208,14 +205,6 @@ pub fn heads_read() -> usize {
     crate::pipeline::post_health::heads_read()
 }
 
-pub fn walked_verdict(pipeline: &Pipeline) -> Option<String> {
-    pipeline.post_health_verdict_walked(JOB)
-}
-
-pub fn kept_verdict(pipeline: &mut Pipeline) -> Option<String> {
-    pipeline.post_health_verdict(JOB)
-}
-
 // Whether the post's health verdict is held on first articles still to come.
 pub fn verdict_held(pipeline: &Pipeline) -> bool {
     pipeline.post_probes.held.contains(&JOB)
@@ -227,6 +216,5 @@ pub fn files_with_losses(pipeline: &Pipeline) -> Vec<u32> {
     pipeline
         .given_up
         .get(&JOB)
-        .map(|given_up| given_up.missing_files().collect())
-        .unwrap_or_default()
+        .map_or_default(|given_up| given_up.missing_files().collect())
 }

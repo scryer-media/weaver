@@ -152,8 +152,7 @@ impl NamespaceWriter {
             let held = self
                 .files
                 .get(&node)
-                .map(|files| files.holds.held_ranges(super::held_volume(member)))
-                .unwrap_or_default();
+                .map_or_default(|files| files.holds.held_ranges(super::held_volume(member)));
             let record = tree
                 .namespace(node)
                 .and_then(|namespace| namespace.get(member))
@@ -209,8 +208,7 @@ impl NamespaceWriter {
         let held = self
             .files
             .get(&node)
-            .map(|files| files.holds.held_ranges(super::held_volume(member)))
-            .unwrap_or_default();
+            .map_or_default(|files| files.holds.held_ranges(super::held_volume(member)));
         let record = tree
             .namespace(node)
             .and_then(|namespace| namespace.get(member))
@@ -432,7 +430,7 @@ impl NamespaceWriter {
                     self.disk_under(&self.working_dir).as_ref(),
                     0,
                 );
-                self.files_mut(node).leaves.insert(member, leaf);
+                self.insert_leaf(node, member, leaf);
                 self.intend(node, member, output_name);
                 true
             }
@@ -624,8 +622,7 @@ impl NamespaceWriter {
             Placement::Member { member, range } => tree
                 .namespace(retired)
                 .and_then(|namespace| namespace.get(*member))
-                .map(|record| held(&record.coverage, *range))
-                .unwrap_or_default(),
+                .map_or_default(|record| held(&record.coverage, *range)),
             Placement::Envelope { envelope, range } => self
                 .envelopes
                 .shelf_of(retired)
@@ -652,8 +649,7 @@ impl NamespaceWriter {
             }
             let members: Vec<MemberId> = tree
                 .namespace(at)
-                .map(|namespace| namespace.members().map(|member| member.id).collect())
-                .unwrap_or_default();
+                .map_or_default(|namespace| namespace.members().map(|member| member.id).collect());
             for member in members {
                 self.release_to_leaf(tree, at, member)?;
                 pending.extend(tree.child_of(at, member).map(|(child, _)| child));

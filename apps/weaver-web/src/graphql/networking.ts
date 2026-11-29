@@ -18,6 +18,15 @@ export const EGRESS_QUOTAS_QUERY = gql`
     }
   }
 `;
+/** Every egress's own limits and caps, and what each update of it sends back. */
+export const EGRESS_LIMITS_QUERY = gql`
+  query EgressLimits {
+    egressInterfaces {
+      id name bindingKind interfaceName sourceAddress enabled downloadBps uploadBps
+      ${QUOTA_FIELDS}
+    }
+  }
+`;
 /** The limits over every egress together. */
 export const BANDWIDTH_QUERY = gql`
   query Bandwidth {
@@ -92,7 +101,7 @@ export const DRAFT_ROUTE_QUERY = gql`
     }
   }
 `;
-const FLOW_FIELDS = `sampledAt consumers { key id name kind cap route { legs { egressId weight path { kind directFallback rungs { kind proxyId poolId chainIds } } } failover dnsProfileId } } proxies { id name kind enabled host port dnsServers } proxyPools { id name kind memberIds enabled } egresses { ${EGRESS_FIELDS} } legs { consumer position egressId weight target open opening state reason pinnedAddress sourceAddress bytesPerSecond selectedRung selectedProxyId rungStates failingHops { rung proxyId reason code params } path { kind directFallback rungs { kind proxyId poolId chainIds } } }
+const FLOW_FIELDS = `sampledAt consumers { key id name kind cap route { legs { egressId weight path { kind directFallback rungs { kind proxyId poolId chainIds } } } failover dnsProfileId } } proxies { id name kind enabled host port dnsServers } proxyPools { id name kind memberIds enabled } egresses { ${EGRESS_FIELDS} } legs { consumer position egressId weight target open opening state reason pinnedAddress sourceAddress publicAddress bytesPerSecond selectedRung selectedProxyId rungStates failingHops { rung proxyId reason code params } path { kind directFallback rungs { kind proxyId poolId chainIds } } }
   pools { poolId egressId pinnedMember members { id state open opening warmed blocked connectMs bytesPerSecond liveBytesPerSecond samples failures } }`;
 export const NETWORK_FLOW_QUERY = gql`query NetworkFlow { networkFlow { ${FLOW_FIELDS} } }`;
 export const NETWORK_FLOW_SUBSCRIPTION = gql`subscription NetworkFlowUpdates { networkFlow { ${FLOW_FIELDS} } }`;
@@ -156,6 +165,15 @@ export const SAVE_ROUTE = gql`
   ) {
     saveNetworkRoute(kind: $kind, id: $id, input: $input) {
       consumer
+    }
+  }
+`;
+/** Asks once, through one running leg, which address the internet sees it at. */
+export const LEG_PUBLIC_ADDRESS = gql`
+  mutation LegPublicAddress($consumer: String!, $position: Int!) {
+    legPublicAddress(consumer: $consumer, position: $position) {
+      address
+      proxyId
     }
   }
 `;

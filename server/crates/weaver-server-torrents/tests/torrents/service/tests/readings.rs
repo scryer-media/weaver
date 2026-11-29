@@ -163,7 +163,7 @@ async fn the_snapshot_tells_each_follower_what_its_own_reading_would() {
             .collect();
         snapshot.replace_every(&rows);
         for follower in &mut followers {
-            if step < follower.from || (step - follower.from) % follower.every != 0 {
+            if step < follower.from || !(step - follower.from).is_multiple_of(follower.every) {
                 continue;
             }
             let own: Vec<TorrentView> = views
@@ -1307,6 +1307,10 @@ fn a_reading_carries_the_part_of_a_second_to_the_next() {
         let mut now = EPOCH_MS;
         for step in steps {
             now += step;
+            // A step back is the tick's to find.
+            if *step < 0 {
+                timed = timed.stepped_back(now);
+            }
             timed = timed.advanced(now, true, false, &mut counters);
         }
         (counters.active_duration_s, counters.finished_duration_s)
@@ -1318,6 +1322,27 @@ fn a_reading_carries_the_part_of_a_second_to_the_next() {
     // Stepped back 60 s: nothing for that reading, then 7 s from there.
     assert_eq!(run(&[1_000, -60_000]), (1, 0));
     assert_eq!(run(&[1_000, -60_000, 7_000]), (8, 0));
+}
+
+// A reading earlier than the last, with no step back found, credits
+// nothing and leaves the instant where it was: the time up to the later
+// reading is counted once.
+#[test]
+fn a_reading_that_comes_late_counts_no_time_twice() {
+    let mut counters = TorrentCounters::default();
+    let timed = Timed::at(EPOCH_MS)
+        .advanced(EPOCH_MS + 1_800_000, true, true, &mut counters)
+        .advanced(EPOCH_MS, true, true, &mut counters)
+        .advanced(EPOCH_MS + 1_800_000, true, true, &mut counters);
+    assert_eq!(
+        (
+            counters.active_duration_s,
+            counters.finished_duration_s,
+            counters.consecutive_seeding_s
+        ),
+        (1_800, 1_800, 0)
+    );
+    let _ = timed;
 }
 
 // All the seeding there has been keeps running across a break; the current
@@ -1358,6 +1383,10 @@ fn a_gap_between_seeding_readings_restarts_the_run_and_keeps_the_whole() {
         let mut now = EPOCH_MS;
         for step in steps {
             now += step;
+            // A step back is the tick's to find.
+            if *step < 0 {
+                timed = timed.stepped_back(now);
+            }
             timed = timed.advanced(now, true, true, &mut counters);
         }
         (
@@ -1534,7 +1563,7 @@ fn stored_resumed(db: &Database, dir: &Path, count: u64) -> Vec<JobId> {
     for job_id in 1..=count {
         let name = format!("t{job_id}");
         let magnet = job_id % 2 == 1;
-        let paused = job_id % 10 == 0;
+        let paused = job_id.is_multiple_of(10);
         let (infohash_v1, metainfo, storage_dir) = if magnet {
             (Some(Sha1::digest(job_id.to_le_bytes()).into()), None, None)
         } else {
@@ -1700,7 +1729,7 @@ async fn a_recheck_of_many_torrents_is_one_unit() {
     // The torrents with their metainfo, whose jobs the tick has not yet
     // restored.
     let held: Vec<JobId> = (1..=STORED)
-        .filter(|job_id| job_id % 2 == 0)
+        .filter(|job_id| job_id.is_multiple_of(2))
         .map(JobId)
         .collect();
 
@@ -2165,7 +2194,13 @@ async fn removed_as_one_at_a_time(added: u64) {
         .map(|job_id| many.db.get_job_history(job_id.0).unwrap().unwrap().status)
         .collect();
     let expected: Vec<&str> = (1..=added)
-        .map(|n| if n % 2 == 0 { "complete" } else { "cancelled" })
+        .map(|n| {
+            if n.is_multiple_of(2) {
+                "complete"
+            } else {
+                "cancelled"
+            }
+        })
         .collect();
     assert!(removals.iter().any(|(_, files)| *files));
     assert_eq!(statuses, expected);

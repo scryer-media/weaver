@@ -1495,7 +1495,7 @@ async fn a_wireguard_chain_rides_one_tunnel_inside_another() {
         Err(error) => error,
     };
     assert_eq!(
-        error,
+        error.to_string(),
         "WireGuard must be the first hop on an egress or sit directly on another WireGuard hop"
     );
     runtime.shutdown().await;
@@ -1629,7 +1629,7 @@ async fn fetch_through(stage: &Arc<dyn Dialer>) -> Result<String, DialError> {
         .unwrap();
     let mut answer = Vec::new();
     dialed.stream.read_to_end(&mut answer).await.unwrap();
-    Ok(String::from_utf8_lossy(&answer).into_owned())
+    Ok(String::from_utf8_lossy_owned(answer))
 }
 
 // Testing a draft that stacks WireGuard on a live WireGuard session borrows

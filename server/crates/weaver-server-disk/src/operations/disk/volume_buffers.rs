@@ -994,9 +994,21 @@ mod tests {
     #[test]
     fn volume_buffers_a_swinging_rate_moves_no_limit() {
         let patterns: [fn(u32) -> u64; 3] = [
-            |tick| if tick % 2 == 0 { SATA } else { 4 * SATA },
+            |tick| {
+                if tick.is_multiple_of(2) {
+                    SATA
+                } else {
+                    4 * SATA
+                }
+            },
             |tick| if tick / 2 % 2 == 0 { SATA } else { 4 * SATA },
-            |tick| if tick % 2 == 0 { SATA / 2 } else { 2 * SATA },
+            |tick| {
+                if tick.is_multiple_of(2) {
+                    SATA / 2
+                } else {
+                    2 * SATA
+                }
+            },
         ];
         for pattern in patterns {
             let (buffers, volumes, start) = three_joined();
@@ -1050,7 +1062,11 @@ mod tests {
             if tick == 10 {
                 buffers.joined(&second);
             }
-            let live = if tick % 2 == 0 { SATA } else { 4 * SATA };
+            let live = if tick.is_multiple_of(2) {
+                SATA
+            } else {
+                4 * SATA
+            };
             first.write_rate.store(live, Ordering::Relaxed);
             // A lasting change from tick 40 on.
             second

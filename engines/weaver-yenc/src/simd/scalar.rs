@@ -162,7 +162,7 @@ fn decode_none_main_loop<const WIDE_STORE: bool>(
         // does.
         let c = 'byte: {
             if i + 8 <= lim {
-                let word = u64::from_le_bytes(input[i..i + 8].try_into().unwrap());
+                let word = u64::from_le_bytes(*input[i..i + 8].as_array().unwrap());
                 let special = special_bytes(word);
                 if special == 0 || WIDE_STORE {
                     debug_assert!(d + 8 <= output.len());

@@ -22,7 +22,7 @@ use std::{
     io::{self, IoSlice},
     net::{IpAddr, SocketAddr},
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     task::{Context, Poll},
 };
 
@@ -253,11 +253,11 @@ impl NamedBy {
     }
 
     /// Whether a tracker so named may be announced to at `ip`: where it may
-    /// be asked, and, in an e2e build, anywhere, so the e2e rigs can serve
-    /// real trackers on loopback and container networks. Web seeds stay
-    /// under [`NamedBy::may_ask`].
+    /// be asked, and, with local trackers on ([`local_trackers`]), anywhere,
+    /// so the e2e rigs can serve real trackers on loopback and container
+    /// networks. Web seeds stay under [`NamedBy::may_ask`].
     pub fn may_announce_to(self, ip: IpAddr) -> bool {
-        cfg!(feature = "e2e-local-trackers") || self.may_ask(ip)
+        local_trackers() || self.may_ask(ip)
     }
 
     /// Whether an endpoint so named may be asked by the name `host` where
@@ -273,11 +273,44 @@ impl NamedBy {
     }
 
     /// Whether a tracker so named may be announced to by the name `host`
-    /// resolved at the network's exit: where it may be asked by it, and, in
-    /// an e2e build, under any name, as [`NamedBy::may_announce_to`].
+    /// resolved at the network's exit: where it may be asked by it, and,
+    /// with local trackers on, under any name, as
+    /// [`NamedBy::may_announce_to`].
     pub fn may_announce_by_name(self, host: &str) -> bool {
-        cfg!(feature = "e2e-local-trackers") || self.may_ask_by_name(host)
+        local_trackers() || self.may_ask_by_name(host)
     }
+}
+
+/// The environment variable that turns local trackers on for a run of any
+/// build, a release one included: set to `1`, a tracker that came with a
+/// torrent is announced to at any address, under any name and at any path.
+/// It is for test rigs that serve their trackers on loopback or a container
+/// network, and it gives up the rule that keeps a torrent from pointing the
+/// server at the operator's own network. Unset, or any other value, is off.
+pub const LOCAL_TRACKERS_ENV: &str = "WEAVER_E2E_LOCAL_TRACKERS";
+
+/// What a value of [`LOCAL_TRACKERS_ENV`] says: on for `1` only.
+fn local_trackers_of_env_value(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|value| value == "1")
+}
+
+/// Whether a torrent's own trackers may be announced to at local addresses:
+/// in a build with the `e2e-local-trackers` feature, or in a run started
+/// with [`LOCAL_TRACKERS_ENV`] set to `1`. The variable is read once, and
+/// a run it turns on says so in the log.
+pub(crate) fn local_trackers() -> bool {
+    static BY_ENV: OnceLock<bool> = OnceLock::new();
+    cfg!(feature = "e2e-local-trackers")
+        || *BY_ENV.get_or_init(|| {
+            let on = local_trackers_of_env_value(std::env::var_os(LOCAL_TRACKERS_ENV).as_deref());
+            if on {
+                tracing::warn!(
+                    "{LOCAL_TRACKERS_ENV} is set: a torrent's trackers are announced to at \
+                     local addresses; this is for test rigs only"
+                );
+            }
+            on
+        })
 }
 
 /// Whether `host`, a domain name, is plainly one of the local network:
@@ -285,7 +318,7 @@ impl NamedBy {
 /// name under `lan`, `local`, `internal` or `home.arpa`. Case is ignored,
 /// and so is one trailing dot.
 pub(crate) fn is_local_name(host: &str) -> bool {
-    let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    let host = host.trim_suffix('.').to_ascii_lowercase();
     !host.contains('.')
         || ["localhost", "lan", "local", "internal", "home.arpa"]
             .iter()
@@ -671,6 +704,24 @@ mod tests {
         ] {
             assert!(!is_local_name(public), "{public}");
             assert!(NamedBy::Torrent.may_ask_by_name(public), "{public}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod local_trackers_env_tests {
+    use super::local_trackers_of_env_value;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn only_the_value_1_turns_local_trackers_on() {
+        assert!(local_trackers_of_env_value(Some(OsStr::new("1"))));
+        assert!(!local_trackers_of_env_value(None));
+        for off in ["", "0", "true", "yes", "on", " 1", "1 ", "11"] {
+            assert!(
+                !local_trackers_of_env_value(Some(OsStr::new(off))),
+                "{off:?}"
+            );
         }
     }
 }

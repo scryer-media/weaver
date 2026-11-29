@@ -5,6 +5,9 @@
 // carries both the route ban and the writer gate, and the application
 // upgrade's tests, moved here with it, build a plain client for their local
 // test server.
+
+// Proving the engine types Send and Sync goes deeper than the default limit.
+#![recursion_limit = "256"]
 #![cfg_attr(
     test,
     allow(
@@ -33,6 +36,7 @@ pub mod persistence;
 pub mod proxies;
 pub mod support;
 pub use weaver_server_torrents::{speed_test, torrents};
+pub use weaver_torrent::core::torrent_metainfo::MAX_TORRENT_FILE_BYTES;
 pub mod update_check;
 // Transitional, removed in 0.9.1. See the module docs.
 pub mod upgrade_compat;

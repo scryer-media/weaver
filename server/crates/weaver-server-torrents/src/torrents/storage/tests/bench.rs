@@ -80,8 +80,9 @@ fn splitmix(mut z: u64) -> u64 {
 // they sit, so either side makes any block without a file behind it.
 fn fill(offset: u64, into: &mut [u8]) {
     debug_assert!(offset.is_multiple_of(8) && into.len().is_multiple_of(8));
-    for (at, word) in into.chunks_exact_mut(8).enumerate() {
-        word.copy_from_slice(&splitmix((offset / 8 + at as u64) ^ SEED).to_le_bytes());
+    let (words, _) = into.as_chunks_mut::<8>();
+    for (at, word) in words.iter_mut().enumerate() {
+        *word = splitmix((offset / 8 + at as u64) ^ SEED).to_le_bytes();
     }
 }
 
@@ -196,7 +197,7 @@ fn build(shape: Shape) -> (bytes::Bytes, [u8; 20]) {
     }
     info.extend_from_slice(b"e");
     let info_hash: [u8; 20] = if v2 {
-        merkle::hash_block(&info).0[..20].try_into().unwrap()
+        *merkle::hash_block(&info).0[..20].as_array().unwrap()
     } else {
         let mut sha1 = Sha1::new();
         sha1.update(&info);
@@ -678,9 +679,9 @@ async fn seed(stream: TcpStream, info_hash: [u8; 20], shape: Shape, tag: u8) {
     let mut payload = Vec::new();
     while let Ok(id) = message(&mut read, &mut payload).await {
         if id == Some(6) {
-            let piece = u32::from_be_bytes(payload[0..4].try_into().unwrap());
-            let begin = u32::from_be_bytes(payload[4..8].try_into().unwrap());
-            let length = u32::from_be_bytes(payload[8..12].try_into().unwrap());
+            let piece = u32::from_be_bytes(*payload[0..4].as_array().unwrap());
+            let begin = u32::from_be_bytes(*payload[4..8].as_array().unwrap());
+            let length = u32::from_be_bytes(*payload[8..12].as_array().unwrap());
             let at = out.len();
             out.extend_from_slice(&(9 + length).to_be_bytes());
             out.push(7);
@@ -748,8 +749,8 @@ async fn leech(
                 }
                 Some(1) => unchoked = true,
                 Some(7) => {
-                    let piece = u32::from_be_bytes(payload[0..4].try_into().unwrap());
-                    let begin = u32::from_be_bytes(payload[4..8].try_into().unwrap());
+                    let piece = u32::from_be_bytes(*payload[0..4].as_array().unwrap());
+                    let begin = u32::from_be_bytes(*payload[4..8].as_array().unwrap());
                     // A block the session sent as it choked us was given up
                     // for lost: it is taken all the same, and when it was
                     // asked for again meanwhile, the second copy is a

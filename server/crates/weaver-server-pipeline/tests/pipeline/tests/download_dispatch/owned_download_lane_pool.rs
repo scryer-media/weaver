@@ -7,8 +7,9 @@ use std::time::Instant;
 use weaver_nntp::client::{NntpClient, NntpClientConfig};
 use weaver_server_composition::MessageId;
 use weaver_server_composition::proxies::{self, ProxiesNetworkPersistenceQueries};
-use weaver_server_composition::servers::ServerDownloadQuotaPeriod;
+use weaver_server_composition::servers::persistence::ServersPersistenceQueries;
 use weaver_server_composition::servers::transfer_policy::ServerTransferPolicyRegistry;
+use weaver_server_composition::servers::{ServerConfig, ServerDownloadQuotaPeriod};
 use weaver_server_composition::{Database, DownloadBlockKind};
 use weaver_server_composition::{DownloadPressureState, DownloadState};
 use weaver_server_composition::{JobId, JobStatus, NzbFileId, SegmentId};
@@ -2718,6 +2719,149 @@ async fn egress_quota_refusal_parks_when_no_server_has_a_leg_in_quota() {
         pipeline.shared_state().download_block().kind,
         DownloadBlockKind::None
     );
+
+    pipeline.remove_job_and_clear_publication(job_id);
+    runtime.network.shutdown().await;
+}
+
+// Dispatch never sends work to a server whose route has no egress left in
+// quota, so an article that is back on the queue by then never parks. The
+// block still has to name the egress, and to lift when the egress can
+// download again.
+#[tokio::test]
+async fn queued_work_behind_a_spent_egress_shows_the_egress_quota_block() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = DispatchFixture::new(&temp_dir).await;
+    let db = Database::open_in_memory().unwrap();
+    let mut system = db
+        .list_egress_interfaces()
+        .unwrap()
+        .into_iter()
+        .find(|egress| egress.id == proxies::SYSTEM_EGRESS_ID)
+        .expect("the system egress is seeded");
+    system.quota = proxies::EgressQuota {
+        download_bytes: Some(128),
+        period: ServerDownloadQuotaPeriod::OneTime,
+        ..Default::default()
+    };
+    db.update_egress_interface(&system).unwrap();
+    db.insert_server(&ServerConfig {
+        id: 17,
+        host: "spent-egress.example.com".to_string(),
+        port: 119,
+        tls: false,
+        username: None,
+        password: None,
+        connections: 1,
+        active: true,
+        supports_pipelining: false,
+        pipelining_depth: None,
+        tls_name_mismatch_certificate_der: None,
+        priority: 0,
+        backfill: false,
+        retention_days: 0,
+        max_download_speed: 0,
+        download_quota: Default::default(),
+        tls_ca_cert: None,
+    })
+    .unwrap();
+    let policy = std::sync::Arc::new(ServerTransferPolicyRegistry::new(db.clone(), &[]).unwrap());
+    let runtime = proxies::ProxyRuntime::with_quota_policy(
+        db,
+        tokio::runtime::Handle::current(),
+        Some(policy.clone()),
+    )
+    .unwrap();
+    let (events, _) = tokio::sync::broadcast::channel(1);
+    let handle = SchedulerHandle::new(events, pipeline.shared_state().clone());
+    handle.set_proxy_runtime(runtime.clone());
+    pipeline.shared_state().set_server_transfer_policy(policy);
+
+    let dialer = runtime
+        .network
+        .nntp_dialer(17, 1, Duration::from_secs(1))
+        .unwrap();
+    pipeline.set_client(NntpClient::new(NntpClientConfig {
+        servers: vec![weaver_nntp::pool::ServerPoolConfig {
+            server: weaver_nntp::ServerConfig {
+                host: "spent-egress.example.com".to_string(),
+                dialer,
+                ..Default::default()
+            },
+            stable_id: weaver_nntp::transfer::StableServerId(17),
+            transfer_control: None,
+            max_connections: 1,
+            group: 0,
+            backfill: false,
+            retention_days: 0,
+        }],
+        max_idle_age: Duration::from_secs(1),
+        max_retries_per_server: 0,
+        soft_timeout: Duration::from_secs(1),
+    }));
+    let job_id = JobId(21003);
+    pipeline
+        .add_job(
+            job_id,
+            standalone_job_spec("Spent Egress", &[("queued.bin".to_string(), 512u32)]),
+        )
+        .await;
+    let block_kind = |pipeline: &DispatchFixture| {
+        pipeline.update_queue_metrics();
+        pipeline.shared_state().download_block().kind
+    };
+    assert_eq!(block_kind(&pipeline), DownloadBlockKind::None);
+
+    let egress = runtime
+        .network
+        .egress_controls
+        .control(weaver_nntp::transfer::StableServerId(
+            proxies::SYSTEM_EGRESS_ID,
+        ));
+    let mut permit = egress.try_reserve(96).unwrap();
+    permit.record_blocking(96);
+    permit.finish();
+    assert!(egress.try_reserve(128).is_err());
+    runtime.network.refresh_health_if_changed();
+
+    assert!(!pipeline.client().pool().route_available(0));
+    assert_eq!(block_kind(&pipeline), DownloadBlockKind::EgressQuota);
+    assert!(pipeline.no_server_quota_parks());
+    let block = pipeline.shared_state().download_block();
+    assert_eq!(block.egress_id, Some(proxies::SYSTEM_EGRESS_ID));
+    assert_eq!((block.used_bytes, block.limit_bytes), (96, 128));
+
+    // With nothing left queued, the spent egress holds nothing back.
+    let queue = std::mem::replace(
+        &mut pipeline
+            .job_mut(job_id)
+            .articles
+            .active_mut()
+            .unwrap()
+            .download_queue,
+        DownloadQueue::new(),
+    );
+    assert_eq!(block_kind(&pipeline), DownloadBlockKind::None);
+    pipeline
+        .job_mut(job_id)
+        .articles
+        .active_mut()
+        .unwrap()
+        .download_queue = queue;
+    assert_eq!(block_kind(&pipeline), DownloadBlockKind::EgressQuota);
+
+    egress.update_config(weaver_nntp::transfer::ServerTransferConfig {
+        closed: false,
+        rate_bytes_per_sec: 0,
+        quota: Some(weaver_nntp::transfer::QuotaRuntimeConfig {
+            limit_bytes: 256,
+            generation: egress.snapshot().quota_generation,
+            retry_at: None,
+        }),
+    });
+    runtime.network.refresh_health_if_changed();
+    assert!(pipeline.client().pool().route_available(0));
+    assert_eq!(block_kind(&pipeline), DownloadBlockKind::None);
 
     pipeline.remove_job_and_clear_publication(job_id);
     runtime.network.shutdown().await;

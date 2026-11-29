@@ -16,7 +16,7 @@ use infrastructure_retry::InfrastructureRetryQueue;
 fn populated_queue(count: usize) -> InfrastructureRetryQueue<(usize, usize)> {
     let mut queue = InfrastructureRetryQueue::default();
     for index in 0..count {
-        let delay = (index % 2 == 0).then_some(Duration::ZERO);
+        let delay = index.is_multiple_of(2).then_some(Duration::ZERO);
         queue.schedule(delay, (index % 8, index));
     }
     queue

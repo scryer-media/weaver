@@ -792,6 +792,8 @@ export function ScriptListPanel() {
       ),
       columns:
         "minmax(150px, 1.3fr) minmax(100px, 1fr) minmax(84px, 0.9fr) 136px 76px 72px 172px",
+      columnsSm:
+        "minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 0.9fr) 96px 64px 48px 172px",
       headers: [
         t("next.postProcessing.instanceName"),
         t("next.postProcessing.script"),

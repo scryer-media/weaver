@@ -132,8 +132,7 @@ async fn row(name: &str, scenario: Scenario) {
     let (checkpoints, facts, rows) = graph
         .outcome
         .as_ref()
-        .map(|outcome| outcome.graph.checkpoint_counts())
-        .unwrap_or_default();
+        .map_or_default(|outcome| outcome.graph.checkpoint_counts());
     eprintln!(
         "PERF | {name:<14} | {:>10.1} | {:<28} | {:>6} | {:>6} | {:>9} | {:>7}",
         ms(graph.took),

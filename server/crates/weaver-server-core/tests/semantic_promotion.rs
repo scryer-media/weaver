@@ -2,6 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Tests write their own fixtures on raw connections.
+
+// Proving the engine types Send and Sync goes deeper than the default limit.
+#![recursion_limit = "256"]
 #![expect(
     clippy::disallowed_methods,
     reason = "writer gate: tests write their own fixtures on raw connections"
@@ -236,8 +239,7 @@ async fn expired_promotion_owner_cannot_materialize_after_reclaim() {
         semantic_duplicate_lifecycle_metrics_snapshot()
             .into_iter()
             .find(|metric| metric.event == event)
-            .map(|metric| metric.count)
-            .unwrap_or_default()
+            .map_or_default(|metric| metric.count)
     };
     let before_recovery = metric_count("promotion_recovery");
     let before_failure = metric_count("promotion_failure");

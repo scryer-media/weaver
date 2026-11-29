@@ -490,7 +490,11 @@ mod tests {
             .into_iter()
             .map(|text| Name::from_text(text).unwrap())
             .collect::<Vec<_>>();
-        assert!(ordered.windows(2).all(|pair| pair.first() < pair.get(1)));
+        assert!(
+            ordered
+                .array_windows::<2>()
+                .all(|pair| pair.first() < pair.get(1))
+        );
         assert!(Name::from_text("z.a").unwrap() < Name::from_text("a.b").unwrap());
     }
 }

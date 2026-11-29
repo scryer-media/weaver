@@ -861,7 +861,7 @@ fn a_burst_of_unclean_batches_costs_one_rung_and_does_not_pin() {
     );
     for lane in 1..40u64 {
         let at = now + Duration::from_millis(25 * lane);
-        let depth = if lane % 2 == 0 { 8 } else { 4 };
+        let depth = if lane.is_multiple_of(2) { 8 } else { 4 };
         assert_eq!(
             explorer.note_unclean_batch_at(at, depth, true, 0),
             None,
@@ -1618,7 +1618,7 @@ fn a_second_unclean_batch_after_a_dropped_guess_does_not_pin() {
     );
     for lane in 1..16u64 {
         let at = now + Duration::from_millis(100 * lane);
-        let depth = if lane % 2 == 0 { 4 } else { 2 };
+        let depth = if lane.is_multiple_of(2) { 4 } else { 2 };
         assert_eq!(
             explorer.note_unclean_batch_at(at, depth, true, 0),
             None,

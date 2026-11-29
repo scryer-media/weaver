@@ -107,10 +107,17 @@ export type LegFlow = Leg & {
   reason: string | null;
   pinnedAddress: string | null;
   sourceAddress?: string | null;
+  /** On a torrent leg, the address its trackers and peers report seeing it at. */
+  publicAddress?: string | null;
   bytesPerSecond?: number;
   selectedRung?: number | null;
   selectedProxyId?: number | null;
   failingHops?: FailingHop[];
+};
+/** The address the public address service saw one leg's lookup come from. */
+export type LegPublicAddress = {
+  address: string;
+  proxyId: number | null;
 };
 /**
  * The first proxy hop on a ladder rung known to be failing, and what its last

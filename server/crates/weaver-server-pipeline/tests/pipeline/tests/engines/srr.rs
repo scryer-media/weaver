@@ -46,7 +46,7 @@ async fn an_srr_beside_its_rar_set_is_a_plain_file_and_the_set_extracts() {
     let srr = srr_of(&volumes, &beacon);
     assert_eq!(&srr[..3], &[0x69, 0x69, 0x69]);
     assert!(
-        srr.windows(8)
+        srr.array_windows::<8>()
             .any(|window| window == b"Rar!\x1a\x07\x01\x00"),
         "the srr holds the volumes' headers"
     );

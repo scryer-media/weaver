@@ -530,10 +530,6 @@ pub fn clear_job_write_backlog(pipeline: &mut Pipeline, job: JobId) {
     pipeline.clear_job_write_backlog(job);
 }
 
-pub fn clear_job_write_backlog_per_file(pipeline: &mut Pipeline, job: JobId) {
-    pipeline.clear_job_write_backlog_per_file(job);
-}
-
 pub fn refresh_download_pressure(pipeline: &mut Pipeline) {
     pipeline.refresh_download_pressure();
 }

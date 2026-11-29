@@ -646,8 +646,7 @@ fn parity_of(archive: &[u8]) -> Vec<(String, Vec<u8>)> {
 // The names under `dir`, sorted.
 fn listing(dir: &Path) -> Vec<std::ffi::OsString> {
     let mut names: Vec<_> = std::fs::read_dir(dir)
-        .map(|entries| entries.map(|entry| entry.unwrap().file_name()).collect())
-        .unwrap_or_default();
+        .map_or_default(|entries| entries.map(|entry| entry.unwrap().file_name()).collect());
     names.sort();
     names
 }

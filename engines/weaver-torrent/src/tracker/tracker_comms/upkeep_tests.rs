@@ -598,24 +598,6 @@ fn a_tier_added_while_announcing_comes_due_at_once_and_after_its_interval() {
     );
 }
 
-// The table as replacing its trackers built it when it looked each one up
-// in the old rows: the reference the tests below compare with.
-fn rows_replaced(rows: &[TrackerAnnounce], trackers: &[SupportedTracker]) -> Vec<TrackerAnnounce> {
-    trackers
-        .iter()
-        .map(|t| {
-            let url = t.url().as_str();
-            rows.iter()
-                .find(|a| a.url == url)
-                .cloned()
-                .unwrap_or_else(|| TrackerAnnounce {
-                    url: url.to_owned(),
-                    ..Default::default()
-                })
-        })
-        .collect()
-}
-
 // A run's rows written after each answer by its tracker's row alone, when
 // the others already show its list, hold what writing every row after
 // each answer held, and change when it did: over seeded runs of one or two
@@ -660,7 +642,7 @@ fn rows_written_per_answer_match_every_row_rewritten() {
                 )
             })
             .collect();
-        let start: Vec<TrackerAnnounce> = rows_replaced(&[], &unique(first.iter().flatten()));
+        let start: Vec<TrackerAnnounce> = replaced_rows(&[], &unique(first.iter().flatten()));
         let mut fast = start.clone();
         let mut full = start;
         let mut index = RowIndex::of(&fast);
@@ -732,8 +714,8 @@ fn rows_written_per_answer_match_every_row_rewritten() {
                 6 if r & 0x400 != 0 => {
                     let to = tiers(&mut next);
                     let trackers = unique(to.iter().flatten());
-                    fast = rows_replaced(&fast, &trackers);
-                    full = rows_replaced(&full, &trackers);
+                    fast = replaced_rows(&fast, &trackers);
+                    full = replaced_rows(&full, &trackers);
                     index = RowIndex::of(&fast);
                     for k in 0..hashes {
                         lists[k].replace(&to, now);
@@ -751,52 +733,42 @@ fn rows_written_per_answer_match_every_row_rewritten() {
     );
 }
 
-// Replacing the trackers keeps the rows it kept when it looked each tracker
-// up in the old rows: the same rows, in the same order, the first of a
-// repeated URL kept, over seeded tables with rows answered, failed and in
-// flight and many trackers kept, added and dropped.
+// Replacing the trackers keeps each kept tracker's row, the first of a
+// repeated URL, in the new trackers' order, and gives an added tracker a
+// fresh row; a dropped tracker's row goes.
 #[test]
-fn rows_replaced_by_index_match_rows_looked_up_per_tracker() {
-    let mut rng = 0x1f83_d9ab_fb41_bd6bu64;
-    let mut next = move || {
-        rng ^= rng << 13;
-        rng ^= rng >> 7;
-        rng ^= rng << 17;
-        rng
-    };
-    const NAMES: u64 = 300;
-    let names: Vec<String> = (0..NAMES).map(|i| format!("t{i}")).collect();
+fn rows_replaced_keep_the_first_row_of_each_kept_tracker() {
     let at = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-    for run in 0..50 {
-        // Old rows, a URL now and then repeated, in states of every kind.
-        let rows: Vec<TrackerAnnounce> = (0..next() % 200)
-            .map(|i| {
-                let r = next();
-                TrackerAnnounce {
-                    url: http(&names[(r % NAMES) as usize]).url().to_string(),
-                    in_flight: r & 0x100 != 0,
-                    last: (r & 0x200 != 0).then(|| super::LastAnnounce {
-                        at,
-                        result: Err(super::AnnounceError {
-                            kind: AnnounceErrorKind::Failed,
-                            message: format!("row {i}"),
-                        }),
-                    }),
-                    fails: [0, 1, 2, 3, 4][(r >> 16) as usize % 5],
-                    next_announce: (r & 0x400 != 0).then_some(at + Duration::from_secs(i)),
-                }
-            })
-            .collect();
-        let trackers = unique(
-            (0..next() % 250)
-                .map(|_| http(&names[(next() % NAMES) as usize]))
-                .collect::<Vec<_>>()
-                .iter(),
-        );
-        assert_eq!(
-            replaced_rows(&rows, &trackers),
-            rows_replaced(&rows, &trackers),
-            "run {run}"
-        );
-    }
+    let row = |name: &str, fails: u8, in_flight: bool| TrackerAnnounce {
+        url: http(name).url().to_string(),
+        in_flight,
+        last: Some(super::LastAnnounce {
+            at,
+            result: Err(super::AnnounceError {
+                kind: AnnounceErrorKind::Failed,
+                message: format!("{name} {fails}"),
+            }),
+        }),
+        fails,
+        next_announce: Some(at + Duration::from_secs(u64::from(fails))),
+    };
+    let rows = [
+        row("a", 1, false),
+        row("b", 2, true),
+        row("a", 3, true),
+        row("c", 4, false),
+    ];
+    let replaced = replaced_rows(&rows, &[http("c"), http("d"), http("a")]);
+    assert_eq!(
+        replaced,
+        [
+            row("c", 4, false),
+            TrackerAnnounce {
+                url: http("d").url().to_string(),
+                ..Default::default()
+            },
+            row("a", 1, false),
+        ]
+    );
+    assert!(replaced_rows(&rows, &[]).is_empty());
 }

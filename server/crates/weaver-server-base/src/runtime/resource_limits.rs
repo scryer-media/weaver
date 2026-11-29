@@ -83,8 +83,8 @@ mod tests {
         assert_eq!(OPEN_FILE_LIMIT_TARGETS, [65_536, 16_384, 4_096, 1_024]);
         assert!(
             OPEN_FILE_LIMIT_TARGETS
-                .windows(2)
-                .all(|pair| pair[0] > pair[1])
+                .array_windows()
+                .all(|[left, right]| left > right)
         );
     }
 }

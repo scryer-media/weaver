@@ -277,7 +277,7 @@ impl Fixture {
         )
         .unwrap();
         let trailer = body
-            .windows(7)
+            .array_windows::<7>()
             .rposition(|bytes| bytes == b"\r\n=yend")
             .unwrap();
         body.truncate(trailer + 2);
@@ -290,7 +290,7 @@ impl Fixture {
         );
         if matches!(self.protection, Protection::TruncatedCarrier) && file == 5 && article < 2 {
             let start = body
-                .windows(2)
+                .array_windows::<2>()
                 .enumerate()
                 .filter(|(_, bytes)| *bytes == b"\r\n")
                 .nth(1)
@@ -298,7 +298,7 @@ impl Fixture {
                 .0
                 + 2;
             let end = body
-                .windows(7)
+                .array_windows::<7>()
                 .rposition(|bytes| bytes == b"\r\n=yend")
                 .unwrap()
                 + 2;
@@ -326,11 +326,11 @@ fn intact_parity(carriers: &[Post]) {
         while at < carrier.bytes.len() {
             let packet = &carrier.bytes[at..];
             assert!(packet.starts_with(b"PAR2\0PKT"));
-            let length = u64::from_le_bytes(packet[8..16].try_into().unwrap()) as usize;
+            let length = u64::from_le_bytes(*packet[8..16].as_array().unwrap()) as usize;
             assert!(length >= 64 && length <= packet.len());
             assert_eq!(par2_rs::checksum::md5(&packet[32..length]), packet[16..32]);
             if &packet[48..64] == b"PAR 2.0\0RecvSlic" {
-                let exponent = u32::from_le_bytes(packet[64..68].try_into().unwrap());
+                let exponent = u32::from_le_bytes(*packet[64..68].as_array().unwrap());
                 assert!(all.insert(exponent));
                 if file != 1 || at >= 2 * ARTICLE {
                     intact.insert(exponent);
@@ -566,7 +566,7 @@ async fn article_copies(
         }
         raw.extend_from_slice(b".\r\n");
         let mut decoder = weaver_nntp::fused_yenc::FusedYencArticleDecoder::new();
-        decoder.set_checkpoint_plan(checkpoint_plan(pipeline, JOB));
+        decoder.set_checkpoint_plan(checkpoint_plan(pipeline, id.file_id));
         let failed = |error: String| DecodeDone::Failed {
             segment_id: id,
             raw_size: raw.len() as u64,

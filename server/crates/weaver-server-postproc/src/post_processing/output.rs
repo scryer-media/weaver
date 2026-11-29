@@ -65,7 +65,7 @@ pub fn decode_output(bytes: &[u8], ceiling: usize) -> Result<String, StateError>
     if decoded.len() > ceiling {
         return Err(error("script output exceeds its decode ceiling"));
     }
-    Ok(String::from_utf8_lossy(&decoded).into_owned())
+    Ok(String::from_utf8_lossy_owned(decoded))
 }
 
 // Kept output is small and written once, so it is compressed hard.

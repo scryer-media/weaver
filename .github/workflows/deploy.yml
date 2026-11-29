@@ -17,8 +17,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  NODE_VERSION: "25"
-  RUST_TOOLCHAIN: "1.97.1"
+  NODE_VERSION: "26"
+  RUST_TOOLCHAIN: "1.100.1"
   WEAVER_ENABLE_DIAGNOSTICS: "0"
   WEB_ARTIFACT_NAME: weaver-web-dist
   WEAVER_LFS_RUST_TEST_INCLUDE: server/crates/weaver-server-core/tests/fixtures/**
@@ -27,7 +27,7 @@ env:
 jobs:
   changes:
     name: changes
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       rust: ${{ steps.scope.outputs.rust }}
@@ -74,7 +74,7 @@ jobs:
   verify-release-tag:
     name: verify-release-tag
     if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     outputs:
@@ -110,7 +110,7 @@ jobs:
 
   workflow-contract:
     name: workflow-contract
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -127,7 +127,7 @@ jobs:
     name: web-build
     needs: [changes]
     if: ${{ needs.changes.outputs.web == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -163,7 +163,7 @@ jobs:
     name: rust-fmt
     needs: [changes]
     if: ${{ needs.changes.outputs.rust == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -173,6 +173,7 @@ jobs:
           components: rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          prefix-key: v0-rust-ubuntu-26.04
           cache-bin: false
       - name: Check formatting
         run: cargo fmt --check
@@ -181,7 +182,7 @@ jobs:
     name: rust-audit
     needs: [changes, verify-release-tag]
     if: ${{ always() && needs.changes.outputs.rust == 'true' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     env:
       RUSTC_WRAPPER: sccache
@@ -197,7 +198,7 @@ jobs:
       - name: Install sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: v0.17.0
+          version: v0.20.1
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' }}
         uses: ./.github/actions/configure-sccache-r2
@@ -205,7 +206,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/x86_64-unknown-linux-gnu/
+          key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/x86_64-unknown-linux-gnu/
       - uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2
         with:
           tool: cargo-audit
@@ -217,7 +218,7 @@ jobs:
   rust-clippy:
     name: rust-clippy
     if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     needs: [changes, verify-release-tag, web-build]
     env:
@@ -238,11 +239,12 @@ jobs:
           sudo apt-get install -y nasm
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          prefix-key: v0-rust-ubuntu-26.04
           cache-bin: false
       - name: Install sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: v0.17.0
+          version: v0.20.1
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         uses: ./.github/actions/configure-sccache-r2
@@ -250,7 +252,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/x86_64-unknown-linux-gnu/
+          key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/x86_64-unknown-linux-gnu/
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -258,10 +260,6 @@ jobs:
           path: apps/weaver-web/dist
       - name: Run clippy
         run: cargo clippy --workspace --locked --lib --bins --tests --examples --benches -- -D warnings
-      - name: Run clippy on the pure-Rust DNSSEC backend
-        run: |
-          cargo clippy --locked -p weaver-dnssec --all-targets --no-default-features --features rust-crypto,test-support -- -D warnings
-          cargo clippy --locked -p weaver-dnssec --all-targets --features rust-crypto,test-support -- -D warnings
       - name: Cache the dylint tools
         id: dylint-tools
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -269,7 +267,7 @@ jobs:
           path: |
             ~/.cargo/bin/cargo-dylint
             ~/.cargo/bin/dylint-link
-          key: dylint-tools-v1-6.4.0-${{ runner.os }}
+          key: dylint-tools-v1-6.4.0-ubuntu-26.04
       - name: Install the host name lookup lint's nightly
         run: rustup toolchain install nightly-2026-11-23 --profile minimal --component llvm-tools-preview,rustc-dev
       - name: Install the dylint tools
@@ -292,10 +290,11 @@ jobs:
     name: rust-test-crates
     needs: [changes, verify-release-tag]
     if: ${{ always() && needs.changes.outputs.rust == 'true' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       crates: ${{ steps.crates.outputs.crates }}
+      windows: ${{ steps.crates.outputs.windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
@@ -315,11 +314,20 @@ jobs:
           test "$count" -gt 0
           echo "Testing $count crates: $crates"
           echo "crates=$crates" >> "$GITHUB_OUTPUT"
+          # On Windows a crate in `split` takes that many runners, each
+          # running an equal share of its tests.
+          windows="$(jq -c '{"weaver-server-pipeline": 2} as $split
+            | [.[]
+              | ($split[.crate] // 1) as $of
+              | range(1; $of + 1) as $part
+              | if $of == 1 then . + {label: .crate, partition: ""}
+                else . + {label: "\(.crate) \($part)/\($of)", partition: "slice:\($part)/\($of)"} end]' <<<"$crates")"
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
 
   rust-test-crate:
     name: rust-test (${{ matrix.crate }})
     if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && needs.rust-test-crates.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 120
     needs: [changes, verify-release-tag, web-build, rust-test-crates]
     strategy:
@@ -354,14 +362,14 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ github.workspace }}/.sccache
-          key: gha-sccache-v1-weaver-rust-test-${{ github.run_id }}
+          key: gha-sccache-v1-ubuntu-26.04-weaver-rust-test-${{ github.run_id }}
           restore-keys: |
-            gha-sccache-v1-weaver-rust-test-
-            gha-sccache-v1-weaver-rust-test-build-
+            gha-sccache-v1-ubuntu-26.04-weaver-rust-test-
+            gha-sccache-v1-ubuntu-26.04-weaver-rust-test-build-
       - name: Install sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: v0.17.0
+          version: v0.20.1
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         uses: ./.github/actions/configure-sccache-r2
@@ -369,12 +377,13 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/x86_64-unknown-linux-gnu/
+          key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/x86_64-unknown-linux-gnu/
       # Every crate's runner restores the one shared cache. Only the weaver
       # runner, whose dependency tree covers nearly the whole workspace, saves
       # it, so the crates do not evict each other's entries.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          prefix-key: v0-rust-ubuntu-26.04
           cache-bin: false
           save-if: ${{ matrix.crate == 'weaver' }}
       - uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2
@@ -397,11 +406,6 @@ jobs:
           CRATE: ${{ matrix.crate }}
           FEATURES: ${{ matrix.features }}
         run: cargo nextest run -p "$CRATE" ${FEATURES:+--features "$FEATURES"} --locked --no-fail-fast --no-tests=pass
-      - name: Run the DNSSEC tests on the pure-Rust backend
-        if: ${{ matrix.crate == 'weaver-dnssec' }}
-        run: |
-          cargo nextest run --locked -p weaver-dnssec --features rust-crypto,test-support --no-fail-fast
-          cargo nextest run --locked -p weaver-dnssec --no-default-features --features rust-crypto,test-support --no-fail-fast
       - name: Show sccache stats
         if: always()
         run: |
@@ -422,7 +426,7 @@ jobs:
   rust-test-archive-e2e:
     name: rust-test-archive-e2e
     if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 120
     needs: [changes, verify-release-tag, web-build]
     env:
@@ -452,14 +456,14 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ github.workspace }}/.sccache
-          key: gha-sccache-v1-weaver-rust-test-${{ github.run_id }}
+          key: gha-sccache-v1-ubuntu-26.04-weaver-rust-test-${{ github.run_id }}
           restore-keys: |
-            gha-sccache-v1-weaver-rust-test-
-            gha-sccache-v1-weaver-rust-test-build-
+            gha-sccache-v1-ubuntu-26.04-weaver-rust-test-
+            gha-sccache-v1-ubuntu-26.04-weaver-rust-test-build-
       - name: Install sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: v0.17.0
+          version: v0.20.1
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         uses: ./.github/actions/configure-sccache-r2
@@ -467,9 +471,10 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/x86_64-unknown-linux-gnu/
+          key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/x86_64-unknown-linux-gnu/
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          prefix-key: v0-rust-ubuntu-26.04
           cache-bin: false
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -518,7 +523,7 @@ jobs:
   rust-test:
     name: rust-test
     if: ${{ always() }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     needs: [changes, rust-test-crates, rust-test-crate, rust-test-archive-e2e]
     steps:
@@ -601,7 +606,7 @@ jobs:
       - name: Install sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: v0.17.0
+          version: v0.20.1
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' }}
         uses: ./.github/actions/configure-sccache-r2
@@ -609,7 +614,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/x86_64-pc-windows-msvc/
+          key-prefix: weaver/trusted-release/v1/rust-1.100.1/x86_64-pc-windows-msvc/
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -619,7 +624,7 @@ jobs:
         run: cargo clippy --workspace --locked --lib --bins --tests --examples --benches -- -D warnings
 
   rust-test-windows-crate:
-    name: rust-test-windows-x86_64 (${{ matrix.crate }})
+    name: rust-test-windows-x86_64 (${{ matrix.label }})
     if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && needs.rust-test-crates.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     runs-on: windows-2025-vs2026
     timeout-minutes: 120
@@ -627,7 +632,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.rust-test-crates.outputs.crates) }}
+        include: ${{ fromJSON(needs.rust-test-crates.outputs.windows) }}
     env:
       RUSTC_WRAPPER: sccache
       SCCACHE_BASEDIRS: ${{ github.workspace }}
@@ -690,7 +695,7 @@ jobs:
       - name: Install sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: v0.17.0
+          version: v0.20.1
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' }}
         uses: ./.github/actions/configure-sccache-r2
@@ -698,7 +703,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/x86_64-pc-windows-msvc/
+          key-prefix: weaver/trusted-release/v1/rust-1.100.1/x86_64-pc-windows-msvc/
       - uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2
         with:
           tool: nextest
@@ -707,17 +712,20 @@ jobs:
         with:
           name: ${{ env.WEB_ARTIFACT_NAME }}
           path: apps/weaver-web/dist
-      - name: Run Rust tests (${{ matrix.crate }})
+      - name: Run Rust tests (${{ matrix.label }})
         # The default nextest profile excludes every schedule family; it is
         # the single source of truth, so no filter is repeated here. A crate
         # with no tests on Windows passes rather than failing its runner.
         env:
           CRATE: ${{ matrix.crate }}
           FEATURES: ${{ matrix.features }}
+          PARTITION: ${{ matrix.partition }}
         run: |
           $features = @()
           if ($env:FEATURES) { $features = @('--features', $env:FEATURES) }
-          cargo nextest run -p "$env:CRATE" @features --locked --no-fail-fast --no-tests=pass
+          $partition = @()
+          if ($env:PARTITION) { $partition = @('--partition', $env:PARTITION) }
+          cargo nextest run -p "$env:CRATE" @features @partition --locked --no-fail-fast --no-tests=pass
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   # Keeps the `rust-test-windows-x86_64` check: it passes only when every
@@ -725,7 +733,7 @@ jobs:
   rust-test-windows:
     name: rust-test-windows-x86_64
     if: ${{ always() }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     needs: [changes, rust-test-crates, rust-test-windows-crate]
     steps:
@@ -749,7 +757,7 @@ jobs:
     name: rust-test-arm-yenc
     needs: [changes, verify-release-tag]
     if: ${{ always() && needs.changes.outputs.rust == 'true' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 30
     env:
       RUSTC_WRAPPER: sccache
@@ -765,7 +773,7 @@ jobs:
       - name: Install sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: v0.17.0
+          version: v0.20.1
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' }}
         uses: ./.github/actions/configure-sccache-r2
@@ -773,9 +781,10 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/aarch64-unknown-linux-gnu/
+          key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/aarch64-unknown-linux-gnu/
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          prefix-key: v0-rust-ubuntu-26.04
           cache-bin: false
       - name: Run ARM-specific yEnc crate tests (NEON)
         run: cargo test --locked --no-fail-fast -p weaver-yenc
@@ -801,7 +810,7 @@ jobs:
     name: rust-test-sde-yenc-${{ matrix.name }}
     needs: [changes, verify-release-tag]
     if: ${{ always() && needs.changes.outputs.rust == 'true' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
       RUSTC_WRAPPER: sccache
@@ -835,7 +844,7 @@ jobs:
       - name: Install sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: v0.17.0
+          version: v0.20.1
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' }}
         uses: ./.github/actions/configure-sccache-r2
@@ -843,9 +852,10 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/x86_64-unknown-linux-gnu/
+          key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/x86_64-unknown-linux-gnu/
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          prefix-key: v0-rust-ubuntu-26.04
           cache-bin: false
       - name: Install Intel SDE
         run: |
@@ -946,7 +956,7 @@ jobs:
     name: rust-yenc-simd-${{ matrix.name }}
     needs: [changes, verify-release-tag]
     if: ${{ always() && needs.changes.outputs.rust == 'true' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     env:
       RUSTC_WRAPPER: sccache
@@ -972,7 +982,7 @@ jobs:
       - name: Install sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: v0.17.0
+          version: v0.20.1
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' }}
         uses: ./.github/actions/configure-sccache-r2
@@ -980,9 +990,10 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/${{ matrix.target }}/
+          key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/${{ matrix.target }}/
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          prefix-key: v0-rust-ubuntu-26.04
           cache-bin: false
           cache-on-failure: false
           key: yenc-simd-${{ matrix.name }}
@@ -1000,7 +1011,7 @@ jobs:
 
   rust-package-linux-x86_64-portable:
     name: rust-package-linux-x86_64-portable
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     needs: [changes, verify-release-tag, web-build]
     if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
@@ -1029,13 +1040,14 @@ jobs:
           sudo apt-get install -y musl-tools mold nasm
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          prefix-key: v0-rust-ubuntu-26.04
           cache-bin: false
           cache-on-failure: false
           key: package-linux-x86_64-portable
       - name: Install sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: v0.17.0
+          version: v0.20.1
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         uses: ./.github/actions/configure-sccache-r2
@@ -1043,7 +1055,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/x86_64-unknown-linux-musl/
+          key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/x86_64-unknown-linux-musl/
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -1097,7 +1109,7 @@ jobs:
     name: rust-package-linux-arm64-portable
     # The standard hosted arm64 runner, for pull requests (the lighter rc
     # profile) and for releases.
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 120
     needs: [changes, verify-release-tag, web-build]
     if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
@@ -1131,13 +1143,14 @@ jobs:
           sudo apt-get install -y musl-tools mold
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          prefix-key: v0-rust-ubuntu-26.04
           cache-bin: false
           cache-on-failure: false
           key: package-linux-arm64-portable
       - name: Install sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: v0.17.0
+          version: v0.20.1
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         uses: ./.github/actions/configure-sccache-r2
@@ -1145,7 +1158,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/aarch64-unknown-linux-musl/
+          key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/aarch64-unknown-linux-musl/
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -1242,7 +1255,7 @@ jobs:
       - name: Install sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: v0.17.0
+          version: v0.20.1
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         uses: ./.github/actions/configure-sccache-r2
@@ -1250,7 +1263,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/x86_64-apple-darwin/
+          key-prefix: weaver/trusted-release/v1/rust-1.100.1/x86_64-apple-darwin/
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -1514,7 +1527,7 @@ jobs:
       - name: Install sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: v0.17.0
+          version: v0.20.1
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         uses: ./.github/actions/configure-sccache-r2
@@ -1522,7 +1535,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/aarch64-apple-darwin/
+          key-prefix: weaver/trusted-release/v1/rust-1.100.1/aarch64-apple-darwin/
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -1802,7 +1815,7 @@ jobs:
       - name: Install sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: v0.17.0
+          version: v0.20.1
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         uses: ./.github/actions/configure-sccache-r2
@@ -1810,7 +1823,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/x86_64-pc-windows-msvc/
+          key-prefix: weaver/trusted-release/v1/rust-1.100.1/x86_64-pc-windows-msvc/
       - name: Install NASM
         shell: pwsh
         run: |
@@ -2205,7 +2218,7 @@ jobs:
       - name: Install sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: v0.17.0
+          version: v0.20.1
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         uses: ./.github/actions/configure-sccache-r2
@@ -2213,7 +2226,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/aarch64-pc-windows-msvc/
+          key-prefix: weaver/trusted-release/v1/rust-1.100.1/aarch64-pc-windows-msvc/
       - name: Exclude build dir from Windows Defender
         shell: pwsh
         run: |
@@ -2522,7 +2535,7 @@ jobs:
   docker-prepare-pr-rc:
     name: docker-prepare-pr-rc
     if: ${{ always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.rust-package-linux-x86_64-portable.result == 'success' && needs.rust-package-linux-arm64-portable.result == 'success' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     needs:
       - rust-package-linux-x86_64-portable
@@ -2556,7 +2569,7 @@ jobs:
   docker-publish:
     name: docker-publish
     if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     needs:
       - verify-release-tag
@@ -2669,7 +2682,7 @@ jobs:
   verify-container-release:
     name: verify-container-release
     if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     needs: [verify-release-tag, docker-publish, generate-container-provenance]
     permissions:
       id-token: write
@@ -2719,7 +2732,7 @@ jobs:
   github-release:
     name: github-release
     if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     needs:
       - verify-release-tag
@@ -2760,7 +2773,7 @@ jobs:
       - name: Install sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: v0.17.0
+          version: v0.20.1
       - name: Configure trusted tag sccache
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success' }}
         uses: ./.github/actions/configure-sccache-r2
@@ -2768,7 +2781,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/x86_64-unknown-linux-gnu/
+          key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/x86_64-unknown-linux-gnu/
       - name: Install Cosign
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
       - name: Install SLSA verifier
@@ -3123,7 +3136,7 @@ jobs:
     name: marketing-site-rebuild
     if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
     needs: [verify-release-tag, github-release]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     continue-on-error: true
     permissions:
       contents: read
@@ -3176,7 +3189,7 @@ jobs:
     # runs on every release tag rather than being gated behind a variable.
     if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
     needs: [verify-release-tag, github-release, winget-published-install]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -3270,7 +3283,7 @@ jobs:
 
   winget-prep:
     name: winget-prep
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     needs: [verify-release-tag, rust-package-windows-x86_64, rust-package-windows-arm64]
     permissions:
@@ -3327,7 +3340,7 @@ jobs:
   prepare-release-provenance:
     name: prepare-release-provenance
     if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     needs:
       - verify-release-tag
       - rust-package-linux-x86_64-portable

@@ -64,8 +64,7 @@ impl JobsServerAttributionPersistenceInternalQueries for SqlDatabase {
                 .flatten();
             Ok(json
                 .as_deref()
-                .map(JobServerAttribution::from_storage_json)
-                .unwrap_or_default())
+                .map_or_default(JobServerAttribution::from_storage_json))
         })
     }
 }

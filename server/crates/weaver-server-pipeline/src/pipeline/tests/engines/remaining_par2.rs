@@ -83,7 +83,7 @@ pub async fn drive_staged_short_footer(
                 .unwrap();
                 if file == 3 && ordinal as usize == bad_crc {
                     let at = encoded
-                        .windows(7)
+                        .array_windows::<7>()
                         .rposition(|part| part == b"pcrc32=")
                         .unwrap()
                         + 7;

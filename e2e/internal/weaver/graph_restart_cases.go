@@ -229,8 +229,8 @@ func runAdmissionCapKeepsTheRestQueued(ctx *restartCaseContext) (restartCaseResu
 
 // backfillSetup starts Weaver with the primary as its fill server, brings the
 // backup news server up with every article, and adds it as a second server.
-func (ctx *restartCaseContext) backfillSetup(priority int, backfill bool) error {
-	if err := ctx.startWeaverWithOptions("", 8); err != nil {
+func (ctx *restartCaseContext) backfillSetup(priority int, backfill bool, extraEnv ...string) error {
+	if err := ctx.startWeaverWithOptions("", 8, extraEnv...); err != nil {
 		return err
 	}
 	if err := ensureBackupNntpReady(); err != nil {
@@ -299,7 +299,7 @@ func runBackfillServesOnlyWhatTheFillTierLacks(ctx *restartCaseContext) (restart
 // refusal is a wait for the fill server, which serves the job once it takes
 // the login again.
 func runBackfillIsNoBackupForRefusedCredentials(ctx *restartCaseContext) (restartCaseResult, error) {
-	if err := ctx.backfillSetup(0, true); err != nil {
+	if err := ctx.backfillSetup(0, true, loginRefusalTimeEnv()...); err != nil {
 		return restartCaseResult{}, err
 	}
 	// The refusal refuses the harness too, so it is set and cleared over one

@@ -26,7 +26,7 @@ async fn first_user_agent(listener: &TcpListener) -> anyhow::Result<Option<Strin
     let (mut conn, _) = listener.accept().await?;
     let mut head = Vec::new();
     let mut chunk = [0u8; 1024];
-    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+    while !head.array_windows::<4>().any(|w| w == b"\r\n\r\n") {
         let n = conn.read(&mut chunk).await?;
         anyhow::ensure!(n > 0, "connection closed before the request was read");
         head.extend_from_slice(&chunk[..n]);

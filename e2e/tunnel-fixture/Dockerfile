@@ -4,7 +4,7 @@
 # revision and on nothing from the Weaver tree.
 FROM rust:1.96-slim-bookworm@sha256:e18a79fc84dfcfc3ab5ba72290398a644c135c97eaa881447fddc354ee4701a3 AS builder
 # The harness passes the channel Weaver's rust-toolchain.toml pins.
-ARG RUST_TOOLCHAIN=1.97.1
+ARG RUST_TOOLCHAIN=1.100.1
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 RUN rustup toolchain install "${RUST_TOOLCHAIN}" --profile minimal && rustup default "${RUST_TOOLCHAIN}"

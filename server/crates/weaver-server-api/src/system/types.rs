@@ -476,9 +476,7 @@ impl TorrentRates {
     pub(crate) fn of(
         torrents: Option<&weaver_server_core::torrents::service::TorrentService>,
     ) -> Self {
-        let sums = torrents
-            .map(|torrents| torrents.snapshot().sums())
-            .unwrap_or_default();
+        let sums = torrents.map_or_default(|torrents| torrents.snapshot().sums());
         Self {
             download_bps: sums.download_bps,
             upload_bps: sums.upload_bps,
@@ -489,8 +487,9 @@ impl TorrentRates {
 /// Whether torrents are on, and the torrents there are.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, SimpleObject)]
 pub struct TorrentPresence {
-    /// This run of the server has torrents at all: it was started with the
-    /// environment variable `WEAVER_TORRENTS` set to `1` or `true`. While
+    /// This run of the server has torrents at all: it was started without
+    /// the environment variable `WEAVER_TORRENTS`, or with it set to `1` or
+    /// `true`. While
     /// false no torrent runs, none is listed, turning torrents on is
     /// refused, and every other field here is false or null whatever the
     /// settings say.
@@ -515,9 +514,7 @@ impl TorrentPresence {
         torrents: Option<&weaver_server_core::torrents::service::TorrentService>,
     ) -> Self {
         let enabled = availability.on(enabled);
-        let presence = torrents
-            .map(|torrents| torrents.presence())
-            .unwrap_or_default();
+        let presence = torrents.map_or_default(|torrents| torrents.presence());
         // A wind-down taken for a save still on its way is not one yet.
         let wind_down = torrents
             .and_then(|torrents| torrents.wind_down())
@@ -716,10 +713,7 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                     format!("{outcome:?}").to_ascii_lowercase(),
                     latency_ms,
                     if *is_recovery { " recovery" } else { "" },
-                    error
-                        .as_ref()
-                        .map(|value| format!(": {value}"))
-                        .unwrap_or_default()
+                    error.as_ref().map_or_default(|value| format!(": {value}"))
                 ),
             },
             PipelineEvent::ArticleDownloaded {
@@ -968,6 +962,16 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 message: weaver_server_core::events::model::recovery_set_unused_message(
                     set, reason,
                 ),
+            },
+            PipelineEvent::SfvMismatch {
+                job_id,
+                file,
+                listing,
+            } => Self {
+                kind: EventKind::SfvMismatch,
+                job_id: Some(job_id.0),
+                file_id: None,
+                message: weaver_server_core::events::model::sfv_mismatch_message(file, listing),
             },
             PipelineEvent::MoveToCompleteStarted { job_id } => Self {
                 kind: EventKind::MoveToCompleteStarted,
@@ -1441,8 +1445,7 @@ impl SystemInfo {
             .data::<weaver_server_core::SharedPipelineState>()?
             .storage_capacity();
         Ok(storage
-            .map(|storage| storage.volume_snapshots())
-            .unwrap_or_default()
+            .map_or_default(|storage| storage.volume_snapshots())
             .into_iter()
             .map(|volume| StorageVolumeWriteRate {
                 label: volume.label,
@@ -1636,16 +1639,13 @@ impl ServerHealth {
             return Vec::new();
         }
         let consumer = format!("server:{}", config.dialer.server);
-        handle
-            .proxy_runtime()
-            .map(|runtime| {
-                crate::networking::flow(&runtime)
-                    .legs
-                    .into_iter()
-                    .filter(|leg| leg.consumer == consumer)
-                    .collect()
-            })
-            .unwrap_or_default()
+        handle.proxy_runtime().map_or_default(|runtime| {
+            crate::networking::flow(&runtime)
+                .legs
+                .into_iter()
+                .filter(|leg| leg.consumer == consumer)
+                .collect()
+        })
     }
     /// The resolved address new connections to this server dial, once an
     /// address race has picked one. Absent before the first connect and for

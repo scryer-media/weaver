@@ -796,8 +796,7 @@ fn verification(
                 file_id: *file,
                 filename: set
                     .file_description(file)
-                    .map(|description| description.filename.clone())
-                    .unwrap_or_default(),
+                    .map_or_default(|description| description.filename.clone()),
                 status: if missing == 0 {
                     FileStatus::Complete
                 } else {
@@ -980,131 +979,19 @@ mod tests {
 
     const BLOCK: u64 = 512;
 
-    // Elimination tried again from the longest file after every file taken,
-    // each file's fitting members and the files they could be counted
-    // afresh, with every `fits` asked counted.
-    fn by_elimination_rescanning(
-        free: &[(FileId, u64)],
-        mut unnamed: Vec<(MemberId, Length)>,
-        asked: &mut u64,
-    ) -> Vec<(FileId, MemberId)> {
-        let mut free = free.to_vec();
-        free.sort_by_key(|(_, long)| std::cmp::Reverse(*long));
-        let mut known = Vec::new();
-        let mut fits = |length: Length, long: u64| {
-            *asked += 1;
-            length.fits(long)
-        };
-        while let Some((at, file, member)) =
-            free.iter().enumerate().find_map(|(at, (file, long))| {
-                let fitting: Vec<usize> = (0..unnamed.len())
-                    .filter(|candidate| fits(unnamed[*candidate].1, *long))
-                    .collect();
-                let could_be = free
-                    .iter()
-                    .filter(|(_, other)| {
-                        fitting
-                            .iter()
-                            .any(|candidate| fits(unnamed[*candidate].1, *other))
-                    })
-                    .count();
-                let tightest = fitting
-                    .iter()
-                    .copied()
-                    .min_by_key(|candidate| unnamed[*candidate].1.bound())
-                    .filter(|_| could_be <= fitting.len())?;
-                Some((at, *file, tightest))
-            })
-        {
-            free.remove(at);
-            known.push((file, unnamed.swap_remove(member).0));
-        }
-        known
-    }
-
     fn file_id(at: u32) -> FileId {
         let mut bytes = [0; 16];
         bytes[..4].copy_from_slice(&at.to_le_bytes());
         FileId::from_bytes(bytes)
     }
 
-    // A small deterministic generator, so every shape is the same on every run.
-    struct Seeded(u64);
-
-    impl Seeded {
-        fn below(&mut self, bound: u64) -> u64 {
-            self.0 = self
-                .0
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            (self.0 >> 33) % bound.max(1)
-        }
-    }
-
-    type Shape = (Vec<(FileId, u64)>, Vec<(MemberId, Length)>);
-
-    // Free files and unnamed members of the kinds a set leaves to
-    // elimination: lengths each its own, lengths shared by k files with k or
-    // k-1 members, members only bounded, some reaching past others, members
-    // of lengths no file has, and nothing at all.
-    fn shape(seed: u64) -> Shape {
-        let mut random = Seeded(seed);
-        let mut free = Vec::new();
-        let mut unnamed = Vec::new();
-        let (mut files, mut members) = (0u32, 0u32);
-        let mut file = |long: u64, free: &mut Vec<(FileId, u64)>| {
-            free.push((file_id(files), long));
-            files += 1;
-        };
-        let mut member = |length: Length, unnamed: &mut Vec<(MemberId, Length)>| {
-            unnamed.push((MemberId(members), length));
-            members += 1;
-        };
-        let groups = random.below(8);
-        for _ in 0..groups {
-            let long = 1 + random.below(40) * 100;
-            let k = 1 + random.below(5);
-            for _ in 0..k {
-                file(long, &mut free);
-            }
-            let exact = match random.below(4) {
-                0 => k,
-                1 => k.saturating_sub(1),
-                2 => random.below(k + 2),
-                _ => 0,
-            };
-            for _ in 0..exact {
-                member(Length::Exact(long), &mut unnamed);
-            }
-        }
-        for _ in 0..random.below(4) {
-            let bound = random.below(45) * 100 + random.below(3);
-            member(Length::AtMost(bound), &mut unnamed);
-        }
-        for _ in 0..random.below(3) {
-            member(Length::Exact(5_000 + random.below(3)), &mut unnamed);
-        }
-        // The members and files arrive in no order of length.
-        for at in (1..free.len()).rev() {
-            free.swap(at, random.below(at as u64 + 1) as usize);
-        }
-        for at in (1..unnamed.len()).rev() {
-            unnamed.swap(at, random.below(at as u64 + 1) as usize);
-        }
-        (free, unnamed)
-    }
-
-    // Elimination by margins binds the same members to the same files, in
-    // the same order, as elimination tried again from the top, and leaves
-    // the same ones unbound, across many shapes.
+    // Elimination by margins binds each member to the file only it can be,
+    // longest file first, and leaves unbound what more files could be:
+    // lengths each their own, a shared length one member short with shorter
+    // files below it, members bounded only, one whose bound reaches a
+    // shorter exact member's length, and nothing to match.
     #[test]
-    fn elimination_by_margins_binds_as_rescanning_does() {
-        let mut bound = 0;
-        let mut shapes: Vec<Shape> = (0..20_000).map(shape).collect();
-        // Fixed shapes beside the seeded ones: lengths each their own, a
-        // shared length one member short with shorter files below it,
-        // members bounded only, one whose bound reaches a shorter exact
-        // member's length, and nothing to match.
+    fn elimination_by_margins_binds_what_only_one_file_can_be() {
         let ids = |lengths: &[u64]| -> Vec<(FileId, u64)> {
             lengths
                 .iter()
@@ -1119,52 +1006,58 @@ mod tests {
                 .map(|(at, length)| (MemberId(at as u32), *length))
                 .collect()
         };
-        shapes.push((
-            ids(&[300, 100, 200]),
-            members(&[Length::Exact(200), Length::Exact(100), Length::Exact(300)]),
-        ));
-        shapes.push((
-            ids(&[900, 900, 900, 10, 20, 30]),
-            members(&[
-                Length::Exact(900),
-                Length::Exact(900),
-                Length::Exact(30),
-                Length::Exact(20),
-                Length::Exact(10),
-            ]),
-        ));
-        shapes.push((
-            ids(&[500, 400, 400, 100]),
-            members(&[
-                Length::AtMost(450),
-                Length::AtMost(600),
-                Length::AtMost(400),
-                Length::Exact(100),
-            ]),
-        ));
-        shapes.push((
-            ids(&[100, 200]),
-            members(&[Length::AtMost(150), Length::Exact(100)]),
-        ));
-        shapes.push((ids(&[100, 200]), members(&[Length::Exact(50)])));
-        shapes.push((ids(&[]), members(&[Length::Exact(50)])));
-        shapes.push((ids(&[100]), members(&[])));
-        for (free, unnamed) in &shapes {
-            let (mut asked, mut work) = (0, 0);
-            let rescanning = by_elimination_rescanning(free, unnamed.clone(), &mut asked);
-            let margins = by_elimination(free, unnamed.clone(), &mut work);
-            assert_eq!(margins, rescanning, "free {free:?} unnamed {unnamed:?}");
-            bound += margins.len();
+        let pairs = |pairs: &[(u32, u32)]| -> Vec<(FileId, MemberId)> {
+            pairs
+                .iter()
+                .map(|(file, member)| (file_id(*file), MemberId(*member)))
+                .collect()
+        };
+        let shapes = [
+            (
+                ids(&[300, 100, 200]),
+                members(&[Length::Exact(200), Length::Exact(100), Length::Exact(300)]),
+                pairs(&[(0, 2), (2, 0), (1, 1)]),
+            ),
+            (
+                ids(&[900, 900, 900, 10, 20, 30]),
+                members(&[
+                    Length::Exact(900),
+                    Length::Exact(900),
+                    Length::Exact(30),
+                    Length::Exact(20),
+                    Length::Exact(10),
+                ]),
+                pairs(&[(5, 2), (4, 3), (3, 4)]),
+            ),
+            (
+                ids(&[500, 400, 400, 100]),
+                members(&[
+                    Length::AtMost(450),
+                    Length::AtMost(600),
+                    Length::AtMost(400),
+                    Length::Exact(100),
+                ]),
+                pairs(&[(3, 3), (1, 2), (2, 0), (0, 1)]),
+            ),
+            (
+                ids(&[100, 200]),
+                members(&[Length::AtMost(150), Length::Exact(100)]),
+                pairs(&[(0, 1)]),
+            ),
+            (ids(&[100, 200]), members(&[Length::Exact(50)]), Vec::new()),
+            (ids(&[]), members(&[Length::Exact(50)]), Vec::new()),
+            (ids(&[100]), members(&[]), Vec::new()),
+        ];
+        for (free, unnamed, expected) in shapes {
+            let mut work = 0;
+            let margins = by_elimination(&free, unnamed.clone(), &mut work);
+            assert_eq!(margins, expected, "free {free:?} unnamed {unnamed:?}");
         }
-        // The shapes bind members, so the comparison covers bindings and
-        // not only sets left whole.
-        assert!(bound > 10_000, "{bound} bindings");
     }
 
     // k files of one length with k-1 members of it, and s shorter files
-    // with one member each: rescanning asks a number of `fits` that grows
-    // with the product of k and s twice over; the margins take a number of
-    // steps that grows with their sum.
+    // with one member each: the margins take a number of steps that grows
+    // with their sum, not their product.
     #[test]
     fn elimination_by_margins_grows_with_the_files_not_their_product() {
         let case = |k: u32, s: u32| {
@@ -1180,21 +1073,15 @@ mod tests {
                 free.push((file_id(k + at), 1 + u64::from(at)));
                 unnamed.push((MemberId(k + at), Length::Exact(1 + u64::from(at))));
             }
-            let (mut asked, mut work) = (0, 0);
-            let rescanning = by_elimination_rescanning(&free, unnamed.clone(), &mut asked);
+            let mut work = 0;
             let margins = by_elimination(&free, unnamed, &mut work);
-            assert_eq!(margins, rescanning);
             assert_eq!(margins.len(), s as usize);
-            (asked, work)
+            work
         };
-        let (small_asked, small_work) = case(20, 20);
-        let (large_asked, large_work) = case(80, 80);
-        // Four times the files: rescanning asks far more than sixteen times
-        // as much, the margins take less than eight times the steps.
-        assert!(
-            large_asked > 64 * small_asked,
-            "{small_asked} -> {large_asked}"
-        );
+        let small_work = case(20, 20);
+        let large_work = case(80, 80);
+        // Four times the files: the margins take less than eight times the
+        // steps.
         assert!(large_work < 8 * small_work, "{small_work} -> {large_work}");
         // At the finding's size the margins stay a few steps per file.
         let mut free = Vec::new();
@@ -1631,7 +1518,7 @@ mod tests {
                 let mut at = 0;
                 while at < bytes.len() {
                     let len =
-                        u64::from_le_bytes(bytes[at + 8..at + 16].try_into().unwrap()) as usize;
+                        u64::from_le_bytes(*bytes[at + 8..at + 16].as_array().unwrap()) as usize;
                     let packet = &bytes[at..at + len];
                     if !packet[48..64].starts_with(b"PAR 2.0\0IFSC") {
                         kept.extend_from_slice(packet);

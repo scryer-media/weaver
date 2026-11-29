@@ -701,7 +701,7 @@ async fn a_plain_server_after_an_encrypted_one_is_never_asked_under_validate() {
         servers
             .sent()
             .iter()
-            .all(|sent| !sent.windows(7).any(|bytes| bytes == b"\x07example"))
+            .all(|sent| { !sent.array_windows().any(|bytes| bytes == b"\x07example") })
     );
 }
 
@@ -954,7 +954,7 @@ async fn a_silent_family_leaves_the_others_answer_on_every_wire_under_either_tru
 async fn an_alias_is_followed_while_the_other_family_stays_silent_on_every_wire() {
     for silent in [1, 28] {
         let answer = move |_: IpAddr, qtype: u16, query: &[u8]| {
-            let target = query.windows(6).any(|name| name == b"target");
+            let target = query.array_windows::<6>().any(|name| name == b"target");
             match (qtype == silent, target, qtype) {
                 (true, _, _) => Vec::new(),
                 (false, false, _) => {

@@ -422,7 +422,7 @@ impl HashRequest {
 
     fn deserialize(b: [u8; HASH_REQUEST_LEN]) -> Self {
         Self {
-            root: Id32::new(b[..32].try_into().unwrap()),
+            root: Id32::new(*b[..32].as_array().unwrap()),
             base: BE::read_u32(&b[32..36]),
             index: BE::read_u32(&b[36..40]),
             count: BE::read_u32(&b[40..44]),
@@ -441,11 +441,8 @@ pub struct Hashes<B> {
 
 impl<B: AsRef<[u8]>> Hashes<B> {
     pub fn hashes(&self) -> Vec<Id32> {
-        self.hashes
-            .as_ref()
-            .chunks_exact(32)
-            .map(|h| Id32::new(h.try_into().unwrap()))
-            .collect()
+        let (hashes, _) = self.hashes.as_ref().as_chunks::<32>();
+        hashes.iter().copied().map(Id32::new).collect()
     }
 }
 
@@ -916,8 +913,8 @@ impl Handshake {
 
         let h = Handshake {
             reserved: BE::read_u64(&b[20..28]),
-            info_hash: Id20::new(b[28..48].try_into().unwrap()),
-            peer_id: Id20::new(b[48..68].try_into().unwrap()),
+            info_hash: Id20::new(*b[28..48].as_array().unwrap()),
+            peer_id: Id20::new(*b[48..68].as_array().unwrap()),
         };
         Ok((h, LEN))
     }

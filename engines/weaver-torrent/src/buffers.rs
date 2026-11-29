@@ -107,13 +107,8 @@ impl CloneToOwned for ByteBuf<'_> {
     fn clone_to_owned(&self, within_buffer: Option<&Bytes>) -> Self::Target {
         // Try zero-copy from the provided buffer.
         if let Some(within_buffer) = within_buffer {
-            let haystack = within_buffer.as_ptr() as usize;
-            let haystack_end = haystack + within_buffer.len();
-            let needle = self.0.as_ptr() as usize;
-            let needle_end = needle + self.0.len();
-
-            if needle >= haystack && needle_end <= haystack_end {
-                return ByteBufOwned(within_buffer.slice_ref(self.0.as_ref()));
+            if let Some(range) = within_buffer.subslice_range(self.0) {
+                return ByteBufOwned(within_buffer.slice(range));
             } else {
                 #[cfg(debug_assertions)]
                 panic!("bug: broken buffers! not inside within_buffer");

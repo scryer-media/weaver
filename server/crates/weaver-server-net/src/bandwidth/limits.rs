@@ -529,7 +529,7 @@ mod tests {
             for step in 0..STEPS {
                 let usenet = &mut self.tokens[0];
                 *usenet = (*usenet + limits[0] / STEPS).min(limits[0] / 4);
-                if step % 5 == 0 && wants[1] > 0 {
+                if step.is_multiple_of(5) && wants[1] > 0 {
                     let kept = self.tokens[1] + Self::round_quota(limits[1]);
                     self.tokens[1] = if kept / 3 > limits[1] {
                         3 * limits[1]
@@ -577,7 +577,7 @@ mod tests {
         ticks: &[(SplitUse, SplitRates)],
         what: &str,
     ) {
-        for (tick, window) in ticks.windows(5).enumerate() {
+        for (tick, window) in ticks.array_windows::<5>().enumerate() {
             let moved: u64 = window
                 .iter()
                 .map(|(moved, _)| moved.usenet + moved.torrent)
@@ -784,7 +784,7 @@ mod tests {
             // Each time usenet goes idle, the torrents' limit reaches the
             // cap, all but the idle side's probe, within two ticks.
             for start in script
-                .windows(2)
+                .array_windows::<2>()
                 .enumerate()
                 .filter(|(_, pair)| pair[0].usenet == MAX && pair[1].usenet == 0)
                 .map(|(tick, _)| tick + 1)
@@ -842,10 +842,10 @@ mod tests {
             }
         }
         let spent = spent.expect("torrents spend what they kept");
-        let moved = |window: &[(SplitUse, SplitRates)]| -> u64 {
+        let moved = |window: &[(SplitUse, SplitRates); 5]| -> u64 {
             window.iter().map(|(m, _)| m.usenet + m.torrent).sum()
         };
-        let past: Vec<_> = ticks.windows(5).map(moved).collect();
+        let past: Vec<_> = ticks.array_windows().map(moved).collect();
         assert!(
             past[..spent].iter().any(|&m| m * 100 > 5 * cap * 105),
             "no window spent a kept quota: {past:?}"

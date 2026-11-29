@@ -50,7 +50,7 @@ mod tests {
             files: (0..files)
                 .map(|index| OutlineFile {
                     full_name: format!("job{job}.part{index:03}.rar"),
-                    groups: if index % 3 == 0 {
+                    groups: if index.is_multiple_of(3) {
                         vec!["alt.binaries.a".to_string()]
                     } else {
                         vec!["alt.binaries.a".to_string(), format!("alt.binaries.{job}")]

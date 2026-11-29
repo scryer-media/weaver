@@ -140,11 +140,8 @@ async fn build_system_metrics_snapshot(
         (config.bandwidth.download_bps, config.torrent.enabled)
     };
     let pool = handle.nntp_pool();
-    let provider_holdoffs = pool.as_deref().map(provider_holdoffs).unwrap_or_default();
-    let provider_connections = pool
-        .as_deref()
-        .map(provider_connections)
-        .unwrap_or_default();
+    let provider_holdoffs = pool.as_deref().map_or_default(provider_holdoffs);
+    let provider_connections = pool.as_deref().map_or_default(provider_connections);
     // Same read the queue readers make, minus the clone: the job list and the
     // metrics snapshot are both written by the orchestrator's 100 ms tick, so
     // the two figures here are at most one tick apart.

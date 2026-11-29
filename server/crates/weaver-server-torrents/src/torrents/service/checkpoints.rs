@@ -277,7 +277,7 @@ impl TorrentService {
         let landed = self.queue_save(job_id, "torrent_checkpoint", move |db| {
             // The files are looked at here, on the lane's own thread, not
             // the runtime's: one look each, just before the write.
-            let stamps = stamping.map(|stamping| stamping.look()).unwrap_or_default();
+            let stamps = stamping.map_or_default(|stamping| stamping.look());
             db.save_torrent_checkpoint(
                 job_id,
                 pieces.as_ref(),

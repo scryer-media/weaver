@@ -135,6 +135,7 @@ export const nextPt: LocaleDictionary = {
   "next.common.files": "Arquivos",
   "next.common.optional": "opcional",
   "next.common.selectItem": "Selecionar {{name}}",
+  "next.common.moreActions": "Mais ações",
   "next.group.active": "Em andamento",
   "next.group.attention": "Requer atenção",
   "next.group.note.paused": "retome para continuar",
@@ -145,8 +146,8 @@ export const nextPt: LocaleDictionary = {
   "next.status.percentOf.MOVING": "{{percent}} da movimentação",
   "next.status.wait.propagation_delay": "atraso de propagação",
   "next.downloads.search": "Buscar downloads",
-  "next.downloads.resumeAll": "Retomar tudo",
-  "next.downloads.pauseAll": "Pausar tudo",
+  "next.downloads.resumeAll": "Retomar Weaver",
+  "next.downloads.pauseAll": "Pausar Weaver",
   "next.downloads.pauseTorrents": "Pausar torrents",
   "next.downloads.scheduleSeeding": "{{count}} semeando sob {{rule}}",
   "next.downloads.resumeTorrents": "Retomar torrents",
@@ -156,6 +157,7 @@ export const nextPt: LocaleDictionary = {
   "next.downloads.pauseFor2h": "Pausar por 2 h",
   "next.downloads.pauseFor8h": "Pausar por 8 h",
   "next.downloads.resumingIn": "Retoma em {{time}}",
+  "next.downloads.torrentsResumingIn": "Torrents retomam em {{time}}",
   "next.downloads.resumeNow": "Retomar agora",
   "next.downloads.completeIn": "Conclui em",
   "next.downloads.leftToFetch": "faltam {{size}} para baixar",
@@ -225,8 +227,10 @@ export const nextPt: LocaleDictionary = {
   "next.speedLimit.bySchedule":
     "Limite de velocidade definido por um agendamento",
   "next.speedLimit.buttonTitle": "Limite de velocidade de download",
-  "next.speedLimit.title": "Limite de velocidade",
-  "next.speedLimit.note": "mantido após reinícios",
+  "next.speedLimit.title": "Limites",
+  "next.speedLimit.adjustCaps": "Ajustar cotas de largura de banda",
+  "next.speedLimit.perEgress": "Ajustes por saída",
+  "next.speedLimit.global": "Limites globais",
   "next.speedLimit.ceiling": "Velocidade de download",
   "next.speedLimit.ceilingAria":
     "Limite de velocidade em megabytes por segundo",
@@ -237,6 +241,7 @@ export const nextPt: LocaleDictionary = {
   "next.addNzb.title": "Adicionar",
   "next.addNzb.submitOne": "Adicionar download",
   "next.addNzb.submitMany": "Adicionar {{count}} downloads",
+  "next.addNzb.unsupportedFile": "Extensão de arquivo não suportada.",
   "next.addNzb.dropZone":
     "Solte arquivos NZB ou torrent aqui ou clique para escolher",
   "next.addNzb.dropZoneNzb": "Solte arquivos NZB aqui ou clique para escolher",
@@ -835,6 +840,40 @@ export const nextPt: LocaleDictionary = {
     "Um lançamento cujo nome coincide após remover maiúsculas, espaços e tags.",
   "next.general.language": "Idioma",
   "next.general.languageHelp": "Vale apenas para este navegador.",
+  "next.shell.theme": "Tema",
+  "next.shell.docs": "Guias",
+  "next.shell.social": "Comunidade",
+  "next.appearance.title": "Aparência",
+  "next.appearance.weaver": "Weaver",
+  "next.appearance.terminal": "Terminal",
+  "next.appearance.phosphor": "Fósforo",
+  "next.appearance.amber": "Âmbar",
+  "next.appearance.mode": "Modo",
+  "next.appearance.light": "Claro",
+  "next.appearance.dark": "Escuro",
+  "next.appearance.system": "Sistema",
+  "next.appearance.accent": "Cor de destaque",
+  "next.appearance.default": "Cor da paleta",
+  "next.appearance.teal": "Verde-azulado",
+  "next.appearance.blue": "Azul",
+  "next.appearance.green": "Verde",
+  "next.appearance.violet": "Violeta",
+  "next.appearance.rose": "Rosa",
+  "next.appearance.progress": "Cores de progresso",
+  "next.appearance.resetProgress": "Restaurar a paleta",
+  "next.appearance.stage.downloading": "Baixando",
+  "next.appearance.stage.paused": "Pausado",
+  "next.appearance.stage.checking": "Verificar / reparar",
+  "next.appearance.stage.copying": "Copiando",
+  "next.appearance.stage.extracting": "Extraindo",
+  "next.appearance.stage.completed": "Concluído",
+  "next.appearance.stage.failed": "Falhou",
+  "next.appearance.grey": "Cinza",
+  "next.appearance.cyan": "Ciano",
+  "next.appearance.indigo": "Índigo",
+  "next.appearance.magenta": "Magenta",
+  "next.appearance.lime": "Lima",
+  "next.appearance.red": "Vermelho",
   "next.general.interface": "Interface",
   "next.general.updates": "Atualizações",
   "next.general.checkForUpdates": "Verificar atualizações",
@@ -1070,6 +1109,12 @@ export const nextPt: LocaleDictionary = {
     "Ela cita {{count}} pares; só o primeiro foi lido.",
   "next.proxies.configIgnored":
     "{{fields}} ignorado, pois um proxy de túnel não usa isso.",
+  "next.proxies.configNatpmpOn":
+    "O encaminhamento de portas (NAT-PMP) foi ativado, como o arquivo indica.",
+  "next.proxies.configNatpmpOff":
+    "O arquivo foi gerado sem encaminhamento de portas (NAT-PMP), então os torrents neste proxy não aceitam conexões de entrada. Gere-o novamente com NAT-PMP ativado para mudar isso.",
+  "next.proxies.configModerateNat":
+    "O arquivo tem Moderate NAT ativado; o provedor não encaminha nenhuma porta enquanto estiver.",
   "next.proxies.nameRequired": "Um proxy precisa de um nome.",
   "next.proxies.hostRequired": "Um proxy precisa de um host.",
   "next.proxies.name": "Nome",
@@ -1286,6 +1331,9 @@ export const nextPt: LocaleDictionary = {
   "next.security.trustedNetworks": "Redes confiáveis",
   "next.security.trustedNetworksHelp":
     "Um CIDR por linha. Navegadores dentro dessas faixas pulam o login.",
+  "next.security.mcpEnabled": "Permitir o servidor MCP",
+  "next.security.mcpEnabledHelp":
+    "Permite que agentes com uma chave de API executem as operações das skills do operador em /mcp.",
   "next.security.signIn": "Login",
   "next.security.signedInAs": "conectado como {{name}}",
   "next.security.notConfigured": "não configurado",
@@ -2412,6 +2460,17 @@ export const nextPt: LocaleDictionary = {
     "{{open}} abertas · {{opening}} abrindo · meta {{target}} · {{rate}}",
   "next.networking.flow.detailPin": "Destino fixado",
   "next.networking.flow.noSocket": "Nenhum socket aberto",
+  "next.networking.flow.sourceAddress": "Origem {{address}}",
+  "next.networking.flow.publicReported":
+    "Público {{address}} · informado por trackers e pares",
+  "next.networking.flow.publicChecked":
+    "Público {{address}} · verificado agora",
+  "next.networking.flow.publicCheckedVia":
+    "Público {{address}} via {{proxy}} · verificado agora",
+  "next.networking.flow.checkPublic": "Verificar endereço público",
+  "next.networking.flow.checkingPublic": "Verificando endereço público…",
+  "next.networking.flow.publicFailed":
+    "Falha ao verificar o endereço público: {{error}}",
   "next.networking.egress.title": "Interfaces de saída",
   "next.networking.egress.add": "Adicionar saída",
   "next.networking.egress.save": "Salvar saída",
@@ -2471,12 +2530,24 @@ export const nextPt: LocaleDictionary = {
   "next.torrents.finishAllForced":
     "Um torrent forçado, ou sem limite de semeadura, semeia até «Parar agora».",
   "next.torrents.basePort": "Porta base",
+  "next.torrents.basePortPinnedHelp":
+    "Fixada por {{variable}} no ambiente do weaver; altere-a na sua implantação.",
   "next.torrents.announcePort": "Porta anunciada",
   "next.torrents.upnp": "UPnP",
   "next.torrents.sslEnabled": "Torrents SSL",
   "next.torrents.sslPort": "Porta SSL",
   "next.torrents.sslPortRandom": "Aleatória",
   "next.torrents.encryption": "Criptografia",
+  "next.torrents.dht": "DHT",
+  "next.torrents.dhtHelp":
+    "Procura pares na DHT. Desligado, nenhum torrent a usa, diga o que disser a sua regra de tracker.",
+  "next.torrents.pex": "PEX",
+  "next.torrents.pexHelp":
+    "Troca listas de pares com os pares ligados. Desligado, nenhum torrent o usa, diga o que disser a sua regra de tracker.",
+  "next.torrents.lsd": "LSD",
+  "next.torrents.lsdHelp":
+    "Procura pares na rede local. Desligado, nenhum torrent o usa, diga o que disser a sua regra de tracker.",
+  "next.torrents.offGlobally": "Desligado globalmente",
   "next.torrents.encryptionPrefer": "Preferir",
   "next.torrents.encryptionRequire": "Exigir",
   "next.torrents.encryptionDisabled": "Desativada",
@@ -2485,17 +2556,9 @@ export const nextPt: LocaleDictionary = {
   "next.torrents.bittorrent": "BitTorrent",
   "next.torrents.advanced": "Avançado",
   "next.torrents.peerTcp": "TCP",
-  "next.torrents.peerTcpHelp":
-    "Os pares são chamados e aceites por TCP. TCP ou uTP fica ligado.",
   "next.torrents.peerUtp": "uTP",
-  "next.torrents.peerUtpHelp":
-    "Os pares são chamados e aceites por uTP. TCP ou uTP fica ligado.",
   "next.torrents.preferDownloading": "Preferir ao transferir",
-  "next.torrents.preferDownloadingHelp":
-    "O transporte tentado primeiro com cada par enquanto faltam ao torrent peças pretendidas; se falhar, tenta-se o outro.",
   "next.torrents.preferSeeding": "Preferir ao semear",
-  "next.torrents.preferSeedingHelp":
-    "O transporte tentado primeiro com cada par quando o torrent tem todas as peças pretendidas; se falhar, tenta-se o outro.",
   "next.torrents.connectionsLimit": "Conexões globais",
   "next.torrents.unchokeSlots": "Slots de envio",
   "next.torrents.blocklistEnabled": "Filtro de IP",
@@ -2522,7 +2585,7 @@ export const nextPt: LocaleDictionary = {
   "next.torrents.trackerRuleName": "Nome",
   "next.torrents.trackerRuleHosts": "Hosts",
   "next.torrents.trackerRuleHostsNote":
-    "Um torrent segue esta regra quando um dos seus trackers está num host marcado. As alterações valem para torrents adicionados a partir de agora, e para todos após reiniciar o Weaver.",
+    "Um torrent segue esta regra quando um dos seus trackers está num host marcado. As alterações valem de imediato, para os torrents já presentes e para os novos.",
   "next.torrents.trackerRuleHostUnder": "e todos os hosts abaixo dele",
   "next.torrents.trackerRuleHostOnly": "apenas este host",
   "next.torrents.trackerRuleHostLocked":

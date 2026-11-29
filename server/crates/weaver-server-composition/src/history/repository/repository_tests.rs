@@ -351,11 +351,10 @@ fn list_with_large_limit_is_stably_ordered_by_completion_and_id() {
         .unwrap();
 
     assert_eq!(entries.len(), 100);
-    for pair in entries.windows(2) {
+    for [left, right] in entries.array_windows() {
         assert!(
-            pair[0].completed_at > pair[1].completed_at
-                || (pair[0].completed_at == pair[1].completed_at
-                    && pair[0].job_id > pair[1].job_id),
+            left.completed_at > right.completed_at
+                || (left.completed_at == right.completed_at && left.job_id > right.job_id),
             "history rows should be ordered by completed_at desc, job_id desc"
         );
     }
@@ -372,7 +371,7 @@ fn list_filters_by_multiple_statuses_category_ids_and_metadata() {
             3 => "cancelled".to_string(),
             _ => "complete".to_string(),
         };
-        entry.category = Some(if i % 2 == 0 { "tv" } else { "movies" }.to_string());
+        entry.category = Some(if i.is_multiple_of(2) { "tv" } else { "movies" }.to_string());
         entry.metadata = Some(
             serde_json::to_string(&vec![
                 ("scryer_title_id".to_string(), format!("title-{i}")),
@@ -531,7 +530,7 @@ fn id_filters_past_the_parameter_limit_give_the_rows_one_statement_would() {
         db.insert_job_history(&JobHistoryRow {
             job_id: id,
             name: format!("job-{id}.nzb"),
-            category: Some(if id % 3 == 0 { "tv" } else { "movies" }.to_string()),
+            category: Some(if id.is_multiple_of(3) { "tv" } else { "movies" }.to_string()),
             // Ties on the completion time order by id.
             completed_at: 1_700_000_000 + (id as i64 / 2),
             ..sample_history()
@@ -549,7 +548,7 @@ fn id_filters_past_the_parameter_limit_give_the_rows_one_statement_would() {
         ids
     };
     let by_category = |ids: &[u64]| -> Vec<(String, u32)> {
-        let tv = ids.iter().filter(|id| *id % 3 == 0).count() as u32;
+        let tv = ids.iter().filter(|id| id.is_multiple_of(3)).count() as u32;
         let movies = ids.len() as u32 - tv;
         [("movies", movies), ("tv", tv)]
             .into_iter()

@@ -940,7 +940,10 @@ async fn test_via_torrent(
     ctx.data::<weaver_server_core::torrents::TorrentAvailability>()?
         .may_test()
         .map_err(refusal_error)?;
-    route.legs.first().ok_or("the route has no leg")?;
+    route
+        .legs
+        .first()
+        .ok_or_else(|| crate::auth::invalid_input("the route has no leg"))?;
     // Tests point the test torrent at a loopback source.
     let source = ctx
         .data_opt::<weaver_server_core::speed_test::TestTorrentSource>()
@@ -1070,6 +1073,10 @@ pub struct NetworkLegFlow {
     pub path: LegPathGql,
     pub pinned_address: Option<String>,
     pub source_address: Option<String>,
+    /// The address the internet sees the leg's traffic come from, where it
+    /// is known without asking anyone: on a torrent leg, the address its
+    /// trackers see.
+    pub public_address: Option<String>,
     pub bytes_per_second: u64,
     pub selected_rung: Option<usize>,
     pub selected_proxy_id: Option<u32>,
@@ -1087,6 +1094,26 @@ pub struct NetworkFailingHop {
     pub code: String,
     // The values the client's sentence for the code may name.
     pub params: async_graphql::Json<serde_json::Map<String, serde_json::Value>>,
+}
+/// The address the internet sees one leg's traffic come from, as the
+/// public address service answered through that leg.
+#[derive(Clone, PartialEq, SimpleObject)]
+#[graphql(name = "LegPublicAddress")]
+pub struct LegPublicAddressGql {
+    pub address: String,
+    /// The proxy the answering path left through, when it left through one.
+    pub proxy_id: Option<u32>,
+}
+// The consumer a public address lookup may run for: a server's or a
+// torrent scope's route. RSS feeds and Default outbound are refused.
+fn lookup_consumer(key: &str) -> Result<core::Consumer> {
+    match core::Consumer::from_key(key) {
+        Some(consumer @ (core::Consumer::Server(_) | core::Consumer::Torrent(_))) => Ok(consumer),
+        Some(_) => Err(async_graphql::Error::new(
+            "a public address lookup runs only on a server's or a torrent route's leg",
+        )),
+        None => Err(async_graphql::Error::new("unknown routing consumer")),
+    }
 }
 #[derive(Clone, PartialEq, SimpleObject)]
 pub struct NetworkConsumerFlow {
@@ -1266,6 +1293,7 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
                     .and_then(|p| p.snapshot().pinned)
                     .map(|p| p.to_string()),
                 source_address: allocation.source.map(|source| source.to_string()),
+                public_address: None,
                 bytes_per_second: allocation.bytes_per_second,
                 selected_rung: allocation.path.as_ref().and_then(|path| path.rung),
                 selected_proxy_id: allocation
@@ -1316,6 +1344,7 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
             path: RouteLegGql::from(leg.definition).path,
             pinned_address: None,
             source_address: None,
+            public_address: None,
             bytes_per_second: 0,
             selected_rung: None,
             selected_proxy_id: None,
@@ -1336,6 +1365,7 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
             leg.opening = u16::try_from(opening).unwrap_or(u16::MAX);
             leg.bytes_per_second += traffic.bytes_per_second;
             sessions_opening = traffic.sessions_opening;
+            leg.public_address = traffic.public_address.map(|address| address.to_string());
         }
         settle_unused(leg, sessions_opening);
     }
@@ -1584,7 +1614,10 @@ impl NetworkingMutation {
             db.create_egress_interface(&egress)
         })
         .await?;
-        runtime.reload().await.map_err(async_graphql::Error::new)?;
+        runtime
+            .reload()
+            .await
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
         Ok(egress_gql(
             saved,
             &runtime.network.interfaces(),
@@ -1609,15 +1642,17 @@ impl NetworkingMutation {
             .await?
             .into_iter()
             .find(|egress| egress.id == id)
-            .map(|egress| egress.quota)
-            .unwrap_or_default()
+            .map_or_default(|egress| egress.quota)
         };
         let egress = input.egress(id, saved_quota)?;
         let saved = spawn_blocking_db("network.update_egress", move || {
             db.update_egress_interface(&egress)
         })
         .await?;
-        runtime.reload().await.map_err(async_graphql::Error::new)?;
+        runtime
+            .reload()
+            .await
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
         Ok(egress_gql(
             saved,
             &runtime.network.interfaces(),
@@ -1645,7 +1680,10 @@ impl NetworkingMutation {
             db.update_egress_interface(&egress)
         })
         .await?;
-        runtime.reload().await.map_err(async_graphql::Error::new)?;
+        runtime
+            .reload()
+            .await
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
         Ok(egress_gql(
             saved,
             &runtime.network.interfaces(),
@@ -1669,7 +1707,7 @@ impl NetworkingMutation {
                 weaver_server_core::SchedulerError::State(error) => {
                     crate::observability::state_error(error)
                 }
-                error => async_graphql::Error::new(error.to_string()),
+                error => crate::observability::scheduler_error(error),
             })?;
         Ok(bandwidth.into())
     }
@@ -1701,7 +1739,10 @@ impl NetworkingMutation {
             .await?;
         }
         drop(schedules_guard);
-        runtime.reload().await.map_err(async_graphql::Error::new)?;
+        runtime
+            .reload()
+            .await
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
         Ok(true)
     }
     #[graphql(guard = "AdminGuard")]
@@ -1716,7 +1757,10 @@ impl NetworkingMutation {
         let pool = input.pool(1);
         let saved =
             spawn_blocking_db("network.create_pool", move || db.create_proxy_pool(&pool)).await?;
-        runtime.reload().await.map_err(async_graphql::Error::new)?;
+        runtime
+            .reload()
+            .await
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
         Ok(saved.into())
     }
     #[graphql(guard = "AdminGuard")]
@@ -1732,7 +1776,10 @@ impl NetworkingMutation {
         let pool = input.pool(id);
         let saved =
             spawn_blocking_db("network.update_pool", move || db.update_proxy_pool(&pool)).await?;
-        runtime.reload().await.map_err(async_graphql::Error::new)?;
+        runtime
+            .reload()
+            .await
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
         Ok(saved.into())
     }
     #[graphql(guard = "AdminGuard")]
@@ -1741,7 +1788,10 @@ impl NetworkingMutation {
         let _guard = runtime.mutations.lock().await;
         let db = ctx.data::<Database>()?.clone();
         spawn_blocking_db("network.delete_pool", move || db.delete_proxy_pool(id)).await?;
-        runtime.reload().await.map_err(async_graphql::Error::new)?;
+        runtime
+            .reload()
+            .await
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
         Ok(true)
     }
     #[graphql(guard = "AdminGuard")]
@@ -1788,7 +1838,10 @@ impl NetworkingMutation {
             db.proxy_routing_policy(consumer)
         })
         .await?;
-        runtime.reload().await.map_err(async_graphql::Error::new)?;
+        runtime
+            .reload()
+            .await
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
         Ok(NetworkRoute {
             consumer: consumer.key(),
             legs: route.legs.into_iter().map(Into::into).collect(),
@@ -1828,6 +1881,29 @@ impl NetworkingMutation {
         };
         Ok(tests.into_iter().map(Into::into).collect())
     }
+    // Asks the one public address service, through leg `position` of the
+    // route a server or torrent scope is running, which address the
+    // internet sees the leg's traffic come from. Only when asked: nothing
+    // calls this on its own. A route that is not running is refused.
+    #[graphql(guard = "AdminGuard")]
+    async fn leg_public_address(
+        &self,
+        ctx: &Context<'_>,
+        consumer: String,
+        position: i32,
+    ) -> Result<LegPublicAddressGql> {
+        let consumer = lookup_consumer(&consumer)?;
+        let position = usize::try_from(position)
+            .map_err(|_| async_graphql::Error::new("the route has no such leg"))?;
+        let runtime = runtime(ctx)?;
+        let answer = core::public_address(&runtime, consumer, position)
+            .await
+            .map_err(async_graphql::Error::new)?;
+        Ok(LegPublicAddressGql {
+            address: answer.address.to_string(),
+            proxy_id: answer.proxy_id,
+        })
+    }
     #[graphql(
         guard = "AdminGuard",
         deprecation = "Use testVia with a direct route on the egress."
@@ -1853,7 +1929,7 @@ impl NetworkingMutation {
         .into_iter()
         .next()
         .map(Into::into)
-        .ok_or_else(|| "the test tried no path".into())
+        .ok_or_else(|| crate::auth::graphql_error("INTERNAL", "the test tried no path"))
     }
     #[graphql(
         guard = "AdminGuard",
@@ -1873,13 +1949,15 @@ impl NetworkingMutation {
             .await?
             .into_iter()
             .find(|pool| pool.id == id)
-            .ok_or("proxy pool does not exist")?;
+            .ok_or_else(|| crate::auth::not_found("proxy pool does not exist"))?;
         if matches!(
             pool.kind,
             core::ProxyKind::Socks5 | core::ProxyKind::HttpConnect
         ) && (host.is_none() || port.is_none())
         {
-            return Err("host and port are required for a SOCKS5 or HTTP CONNECT pool test".into());
+            return Err(crate::auth::invalid_input(
+                "host and port are required for a SOCKS5 or HTTP CONNECT pool test",
+            ));
         }
         let target = host.zip(port);
         Ok(test_via(

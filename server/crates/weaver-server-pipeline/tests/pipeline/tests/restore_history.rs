@@ -411,8 +411,16 @@ async fn housekeeping_pages_remove_what_the_unpaged_listing_named() {
         let dir = marked_working_dir(&intermediate_dir, &format!("paged-{n}"), job_id).await;
         // Few distinct finish times, so ties cross every page edge; every
         // seventh job finished after the cutoff, every eleventh is partial.
-        let completed_at = if n % 7 == 0 { 500 } else { (n % 3) as i64 };
-        let status = if n % 11 == 0 { "partial" } else { "failed" };
+        let completed_at = if n.is_multiple_of(7) {
+            500
+        } else {
+            (n % 3) as i64
+        };
+        let status = if n.is_multiple_of(11) {
+            "partial"
+        } else {
+            "failed"
+        };
         database(&pipeline)
             .insert_job_history(&history_row_finished_at(
                 job_id,

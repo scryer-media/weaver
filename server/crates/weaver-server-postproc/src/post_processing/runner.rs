@@ -1392,7 +1392,7 @@ fn redaction_patterns(secrets: &[Vec<u8>]) -> Vec<&[u8]> {
             std::iter::once(secret.as_slice()).chain(
                 secret
                     .split(|byte| *byte == b'\n')
-                    .map(|line| line.strip_suffix(b"\r").unwrap_or(line)),
+                    .map(|line| line.trim_suffix(b"\r")),
             )
         })
         .filter(|secret| !secret.is_empty())
@@ -1403,7 +1403,7 @@ fn redaction_patterns(secrets: &[Vec<u8>]) -> Vec<&[u8]> {
 }
 
 fn redact_string(input: &str, secrets: &[Vec<u8>]) -> String {
-    String::from_utf8_lossy(&redact_bytes(input.as_bytes(), secrets)).into_owned()
+    String::from_utf8_lossy_owned(redact_bytes(input.as_bytes(), secrets))
 }
 
 fn redact_runner_error(error: RunnerError, secrets: &[Vec<u8>]) -> RunnerError {

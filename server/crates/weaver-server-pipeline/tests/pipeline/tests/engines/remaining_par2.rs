@@ -75,13 +75,13 @@ fn fixture() -> (Scenario, Vec<u8>, usize, usize) {
         let mut at = 0;
         while at < post.bytes.len() {
             assert_eq!(&post.bytes[at..at + 8], b"PAR2\0PKT");
-            let len = u64::from_le_bytes(post.bytes[at + 8..at + 16].try_into().unwrap()) as usize;
+            let len = u64::from_le_bytes(*post.bytes[at + 8..at + 16].as_array().unwrap()) as usize;
             let packet = &post.bytes[at..at + len];
             let kind = &packet[48..64];
             if kind == b"PAR 2.0\0FileDesc" || kind == b"PAR 2.0\0IFSC\0\0\0\0" {
                 if seen.insert(packet.to_vec()) {
                     descriptions
-                        .entry(packet[64..80].try_into().unwrap())
+                        .entry(*packet[64..80].as_array().unwrap())
                         .or_default()
                         .extend_from_slice(packet);
                 }

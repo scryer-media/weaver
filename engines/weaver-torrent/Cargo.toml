@@ -30,7 +30,6 @@ bstr = { workspace = true }
 byteorder = { workspace = true }
 bytes = { workspace = true }
 chardetng = { workspace = true }
-chrono = { workspace = true, features = ["serde"] }
 dashmap = { workspace = true, features = ["serde"] }
 data-encoding = { workspace = true }
 either = { workspace = true }
@@ -42,7 +41,6 @@ http = { workspace = true }
 httparse = { workspace = true }
 indexmap = { workspace = true }
 memchr = { workspace = true }
-memmap2 = { workspace = true }
 percent-encoding = { workspace = true }
 mime_guess = { workspace = true }
 network-interface = { workspace = true }
@@ -56,7 +54,6 @@ rustls-pki-types = { workspace = true }
 serde = { workspace = true, features = ["rc"] }
 serde_derive = { workspace = true }
 serde_json = { workspace = true }
-serde_urlencoded = { workspace = true }
 socket2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
@@ -66,7 +63,6 @@ tokio-util = { workspace = true, features = ["io", "rt"] }
 tracing = { workspace = true, features = ["attributes"] }
 unicode-normalization = { workspace = true }
 url = { workspace = true, features = ["serde"] }
-uuid = { workspace = true, features = ["v4"] }
 walkdir = { workspace = true }
 x509-parser = { version = "0.18", default-features = false }
 weaver-model = { path = "../../shared/crates/weaver-model", default-features = false }

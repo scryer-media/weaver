@@ -452,7 +452,7 @@ fn sweep_within(dir: &Path, at: &Path, named: &HashSet<String>, within: &HashSet
         let path_key = key(&name.to_string_lossy().replace('\\', "/"));
         let kind = entry.file_type();
         let directory = kind.as_ref().is_ok_and(std::fs::FileType::is_dir);
-        if at.as_os_str().is_empty() && the_directorys(&name) {
+        if at.is_empty() && the_directorys(&name) {
             continue;
         }
         // A named directory stays, but only what is named in it does.

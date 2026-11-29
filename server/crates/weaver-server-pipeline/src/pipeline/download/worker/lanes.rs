@@ -39,7 +39,7 @@ impl Pipeline {
     // `18446744073709551615` because one path lost a transition is worse than
     // one that reads zero.
     fn release_lane_gauge(gauge: &std::sync::atomic::AtomicUsize) {
-        let _ = gauge.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+        let _ = gauge.try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
             Some(count.saturating_sub(1))
         });
     }

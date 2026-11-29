@@ -110,7 +110,7 @@ async fn a_clean_recovery_check_does_not_reopen_an_intrinsically_invalid_archive
     let mut written = single_member_store_set("entry.bin", b"payload", 1);
     let payload = written[0]
         .1
-        .windows(7)
+        .array_windows::<7>()
         .position(|bytes| bytes == b"payload")
         .unwrap();
     written[0].1[payload] ^= 1; // Recovery describes bytes that fail the member's CRC.

@@ -441,28 +441,12 @@ mod tests {
         assert!(!IpRanges::union([]).has(ip("10.0.0.1")));
     }
 
-    // The list as each line read as a string parsed it, before lists were
-    // read a part at a time: the reference the test below compares with.
-    async fn read_by_line(text: &[u8]) -> Result<(Vec<Range<Ipv4Addr>>, Vec<Range<Ipv6Addr>>)> {
-        let mut reader = BufReader::new(Cursor::new(text.to_vec()));
-        let (mut v4, mut v6) = (Vec::new(), Vec::new());
-        let mut line = String::new();
-        while reader.read_line(&mut line).await? > 0 {
-            match parse_ip_range(&line) {
-                Some(IpRange::V4(r)) => v4.push(r),
-                Some(IpRange::V6(r)) => v6.push(r),
-                None => {}
-            }
-            line.clear();
-        }
-        Ok((v4, v6))
-    }
-
-    // A list read a part at a time holds what reading it line by line
-    // gave, over seeded lists of ranges, comments, junk, long lines and a
-    // last line with no newline, at part sizes that split lines anywhere.
+    // A list read a part at a time holds the ranges of its range lines and
+    // nothing of its other lines, over seeded lists of ranges, comments,
+    // junk, long lines and a last line with no newline, at part sizes that
+    // split lines anywhere.
     #[tokio::test]
-    async fn a_list_read_in_parts_holds_what_reading_by_line_gives() {
+    async fn a_list_read_in_parts_holds_the_ranges_of_its_range_lines() {
         let mut rng = 0xa54f_f53a_5f1d_36f1u64;
         let mut next = move || {
             rng ^= rng << 13;
@@ -472,6 +456,7 @@ mod tests {
         };
         for run in 0..60 {
             let mut text = String::new();
+            let (mut v4, mut v6) = (Vec::new(), Vec::new());
             for _ in 0..(next() % 200) {
                 let r = next();
                 match r % 6 {
@@ -482,12 +467,10 @@ mod tests {
                         "x".repeat((r >> 8) as usize % 300)
                     )),
                     3 => {
-                        let v6 = |b: u64| Ipv6Addr::from_bits(u128::from(b) << 64);
-                        text.push_str(&format!(
-                            "v6:{}-{}\n",
-                            v6(r >> 40),
-                            v6((r >> 40) + (r >> 8) % 9)
-                        ));
+                        let v6_at = |b: u64| Ipv6Addr::from_bits(u128::from(b) << 64);
+                        let (a, b) = (v6_at(r >> 40), v6_at((r >> 40) + (r >> 8) % 9));
+                        text.push_str(&format!("v6:{a}-{b}\n"));
+                        v6.push(a..Ipv6Addr::from_bits(b.to_bits() + 1));
                     }
                     _ => {
                         let a = Ipv4Addr::from_bits(u32::try_from(r >> 32).unwrap());
@@ -496,38 +479,32 @@ mod tests {
                                 .saturating_add(u32::try_from((r >> 8) % 1000).unwrap()),
                         );
                         text.push_str(&format!("list {run}:{a}-{b}\n"));
+                        v4.push(a..Ipv4Addr::from_bits(b.to_bits().saturating_add(1)));
                     }
                 }
             }
-            if next() % 2 == 0 {
+            if next().is_multiple_of(2) {
                 text.push_str("last:10.0.0.1-10.0.0.9");
+                v4.push("10.0.0.1".parse().unwrap().."10.0.0.10".parse().unwrap());
             }
-            let (v4, v6) = read_by_line(text.as_bytes()).await.unwrap();
-            let by_line = IpRanges::new(v4, v6);
+            let listed = IpRanges::new(v4, v6);
             for chunk in [1, 7, 64, 4096] {
                 let caps = Caps { chunk, ..CAPS };
                 let parts =
                     IpRanges::parse_capped(&mut Cursor::new(text.clone().into_bytes()), caps)
                         .await
                         .unwrap();
-                assert_eq!(parts.len(), by_line.len(), "run {run} chunk {chunk}");
+                assert_eq!(parts.len(), listed.len(), "run {run} chunk {chunk}");
+                assert_eq!(parts.v4.ranges, listed.v4.ranges, "run {run} chunk {chunk}");
+                assert_eq!(parts.v6.ranges, listed.v6.ranges, "run {run} chunk {chunk}");
                 assert_eq!(
-                    parts.v4.ranges, by_line.v4.ranges,
-                    "run {run} chunk {chunk}"
-                );
-                assert_eq!(
-                    parts.v6.ranges, by_line.v6.ranges,
-                    "run {run} chunk {chunk}"
-                );
-                assert_eq!(
-                    parts.mapped_v4.ranges, by_line.mapped_v4.ranges,
+                    parts.mapped_v4.ranges, listed.mapped_v4.ranges,
                     "run {run} chunk {chunk}"
                 );
             }
         }
-        // Text that is not UTF-8 refuses the list either way.
+        // Text that is not UTF-8 refuses the list.
         let bad = b"a:10.0.0.1-10.0.0.2\n\xff\xfe:1.1.1.1-1.1.1.2\n";
-        assert!(read_by_line(bad).await.is_err());
         assert!(
             IpRanges::parse_capped(&mut Cursor::new(bad.to_vec()), CAPS)
                 .await

@@ -1031,8 +1031,7 @@ pub fn unwanted_extension_reason(relative_path: &str) -> String {
         .rsplit('/')
         .next()
         .and_then(|name| name.rsplit_once('.'))
-        .map(|(_, extension)| extension.to_ascii_lowercase())
-        .unwrap_or_default();
+        .map_or_default(|(_, extension)| extension.to_ascii_lowercase());
     format!("unwanted extension '.{extension}' in '{relative_path}'")
 }
 

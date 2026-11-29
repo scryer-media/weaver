@@ -48,11 +48,18 @@ const BACKEND_SHUTDOWN_GRACE_PERIOD: StdDuration = StdDuration::from_secs(5);
 const LOCAL_AGENT_API_KEY_NAME: &str = "xtask-local-agent";
 const LOCAL_AGENT_API_KEY_SCOPE: &str = "admin";
 const LOCAL_AGENT_API_KEY_FILENAME: &str = "local-agent-api-key";
-const RELEASE_ALLOWED_CARGO_AUDIT_IDS: &[ReleaseAuditAllow] = &[ReleaseAuditAllow {
-    id: "RUSTSEC-2026-0459",
-    expires_on: "2026-12-09",
-    reason: "bundled SQLite before 3.54.0 (CVE-2026-119375); fixed in libsqlite3-sys 0.39, which sqlx 0.9.0, the newest, does not accept (<0.38.0). Needs a crafted database and -wal pair written into Weaver's own data directory.",
-}];
+const RELEASE_ALLOWED_CARGO_AUDIT_IDS: &[ReleaseAuditAllow] = &[
+    ReleaseAuditAllow {
+        id: "RUSTSEC-2026-0459",
+        expires_on: "2026-12-09",
+        reason: "bundled SQLite before 3.54.0 (CVE-2026-119375); fixed in libsqlite3-sys 0.39, which sqlx 0.9.0, the newest, does not accept (<0.38.0). Needs a crafted database and -wal pair written into Weaver's own data directory.",
+    },
+    ReleaseAuditAllow {
+        id: "RUSTSEC-2026-0620",
+        expires_on: "2026-12-29",
+        reason: "curve25519-dalek 4.1.3 AVX-512 scalar multiplication, compiled only by a nightly compiler; Weaver builds with stable, and its one user, x25519-dalek 2.0.1, multiplies x-only, which the advisory names unaffected. Fixed in 5.1.0, which gotatun 0.10.3, the newest, does not accept.",
+    },
+];
 const RELEASE_LOCAL_PATH_TOKENS: &[&str] = &[
     concat!("/", "Users/"),
     concat!("/", "home/"),
@@ -733,7 +740,7 @@ fn run_capture(command: &mut Command) -> Result<String> {
         let stderr = String::from_utf8_lossy(&output.stderr);
         bail!("command failed: {debug}\n{stderr}");
     }
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    Ok(String::from_utf8_lossy_owned(output.stdout))
 }
 
 fn run_output_with_timeout(command: &mut Command, timeout: StdDuration) -> Result<Option<Output>> {
@@ -1009,10 +1016,7 @@ fn release_hygiene_violations(ctx: &TaskContext) -> Result<Vec<String>> {
             continue;
         }
 
-        let relative = path
-            .strip_prefix(&ctx.repo_root)
-            .unwrap_or(path.as_path())
-            .to_path_buf();
+        let relative = path.trim_prefix(&ctx.repo_root).to_path_buf();
         let content = String::from_utf8_lossy(&bytes);
         violations.extend(scan_release_hygiene_content(&relative, &content));
     }
@@ -1617,6 +1621,47 @@ fn write_workspace_version(path: &Path, version: &Version) -> Result<()> {
     Ok(())
 }
 
+const CHART_IMAGE_PREFIX: &str = "      image: ghcr.io/scryer-media/weaver:";
+
+// The Helm chart ships the Weaver release of its own version: its version,
+// its appVersion and the image it names follow the workspace. Every other
+// line is kept as it is. A chart without exactly one of each is refused, so
+// none is left behind.
+fn write_chart_version(path: &Path, version: &Version) -> Result<()> {
+    let chart = fs::read_to_string(path)?;
+    let mut rewritten = chart;
+    for (prefix, line) in [
+        ("version: ", format!("version: {version}")),
+        ("appVersion: ", format!("appVersion: \"{version}\"")),
+        (CHART_IMAGE_PREFIX, format!("{CHART_IMAGE_PREFIX}{version}")),
+    ] {
+        let found = rewritten
+            .lines()
+            .filter(|current| current.starts_with(prefix))
+            .count();
+        if found != 1 {
+            bail!(
+                "{} must have exactly one line starting with `{}`, found {found}",
+                path.display(),
+                prefix.trim()
+            );
+        }
+        rewritten = rewritten
+            .lines()
+            .map(|current| {
+                let kept = if current.starts_with(prefix) {
+                    line.as_str()
+                } else {
+                    current
+                };
+                format!("{kept}\n")
+            })
+            .collect();
+    }
+    fs::write(path, rewritten)?;
+    Ok(())
+}
+
 const WINDOWS_CLIPPY_TARGET: &str = "x86_64-pc-windows-msvc";
 const CI_CLIPPY_ARGS: &[&str] = &[
     "--workspace",
@@ -2206,6 +2251,10 @@ fn run_release(ctx: &TaskContext, args: ReleaseArgs) -> Result<()> {
     write_workspace_version(&cargo_toml, &next_version)?;
     ok(format!("Workspace version updated to {next_version}"));
 
+    let chart_yaml = ctx.path("charts/weaver/Chart.yaml");
+    write_chart_version(&chart_yaml, &next_version)?;
+    ok(format!("Chart version updated to {next_version}"));
+
     sync_release_workspace_lockfile(ctx)?;
 
     if reused_dry_run_cache {
@@ -2222,6 +2271,9 @@ fn run_release(ctx: &TaskContext, args: ReleaseArgs) -> Result<()> {
     let mut changed = Vec::new();
     if changed_file(ctx, &cargo_toml)? {
         changed.push(cargo_toml.clone());
+    }
+    if changed_file(ctx, &chart_yaml)? {
+        changed.push(chart_yaml.clone());
     }
     let cargo_lock = ctx.path("Cargo.lock");
     let npm_lock = ctx.path("apps/weaver-web/package-lock.json");
@@ -3023,10 +3075,7 @@ fn generate_local_agent_api_key() -> Result<String> {
 }
 
 fn write_local_agent_api_key(path: &Path, key: &str) -> Result<()> {
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
+    if let Some(parent) = path.parent().filter(|parent| !parent.is_empty()) {
         fs::create_dir_all(parent).with_context(|| {
             format!(
                 "failed to create local agent API key directory {}",
@@ -3324,9 +3373,7 @@ fn run_serve(ctx: &TaskContext, args: ServeArgs) -> Result<()> {
 
     let encryption_key = ensure_state_encryption_key(&state_key_file, &db_path)?;
     step("Building Weaver backend");
-    let profile_display = cargo_profile
-        .map(|profile| format!(" --profile {profile}"))
-        .unwrap_or_default();
+    let profile_display = cargo_profile.map_or_default(|profile| format!(" --profile {profile}"));
     println!("   Rust build: cargo build --locked -p weaver{profile_display}");
     let mut build = ctx.command_in("cargo", &ctx.repo_root);
     build

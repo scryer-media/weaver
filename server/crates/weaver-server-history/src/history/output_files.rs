@@ -164,12 +164,11 @@ fn walk(root: &Path, dir: &Path, selection: &mut Selection) -> io::Result<()> {
         }
         let name = path
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|name| name.to_string_lossy().into_owned());
         if is_ownership_marker(&name) {
             continue;
         }
-        let rel = path.strip_prefix(root).unwrap_or(&path);
+        let rel = path.trim_prefix(root);
         let key = ListingKey {
             name: name.to_ascii_lowercase(),
             rel_path: rel.to_string_lossy().into_owned(),

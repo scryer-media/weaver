@@ -97,6 +97,9 @@ pub(super) struct TorrentFacadeContext {
 struct Inner {
     db: Database,
     handle: SchedulerHandle,
+    // Every torrent's pause goes through it, so a stop or start here ends a
+    // timed pause set elsewhere.
+    scheduled_resume: weaver_server_api::ScheduledResumeCoordinator,
     config: SharedConfig,
     auth_cache: LoginAuthCache,
     api_key_cache: ApiKeyCache,
@@ -153,6 +156,7 @@ impl TorrentFacadeContext {
     pub(super) fn new(
         db: Database,
         handle: SchedulerHandle,
+        scheduled_resume: weaver_server_api::ScheduledResumeCoordinator,
         config: SharedConfig,
         auth_cache: LoginAuthCache,
         api_key_cache: ApiKeyCache,
@@ -168,6 +172,7 @@ impl TorrentFacadeContext {
             inner: Arc::new(Inner {
                 db,
                 handle,
+                scheduled_resume,
                 config,
                 auth_cache,
                 api_key_cache,
@@ -208,7 +213,7 @@ impl TorrentFacadeContext {
     }
 
     // How many torrents there are: every one of them, or not ready.
-    async fn count(&self) -> Result<usize, Response> {
+    async fn count(&self) -> Result<usize, Box<Response>> {
         match &self.inner.torrents {
             Some(torrents) => {
                 torrents.whole().map_err(not_ready)?;
@@ -244,7 +249,7 @@ impl TorrentFacadeContext {
     }
 
     // Every torrent with its files, which its paths follow.
-    async fn views(&self) -> Result<Vec<TorrentView>, Response> {
+    async fn views(&self) -> Result<Vec<TorrentView>, Box<Response>> {
         let Some(torrents) = &self.inner.torrents else {
             return Ok(Vec::new());
         };
@@ -264,15 +269,18 @@ impl TorrentFacadeContext {
 
     // The torrent of `hash`; a failure to read the table is the answer to
     // give, never none.
-    async fn by_hash(&self, hash: &str) -> Result<Option<TorrentView>, Response> {
+    async fn by_hash(&self, hash: &str) -> Result<Option<TorrentView>, Box<Response>> {
         let Some(torrents) = &self.inner.torrents else {
             return Ok(None);
         };
-        torrents.torrent_by_hash(hash).await.map_err(internal)
+        torrents
+            .torrent_by_hash(hash)
+            .await
+            .map_err(|error| internal(error).into())
     }
 
     // The torrents a `hashes` parameter names: `|`-separated, or `all`.
-    async fn targets(&self, params: &Params) -> Result<Vec<TorrentView>, Response> {
+    async fn targets(&self, params: &Params) -> Result<Vec<TorrentView>, Box<Response>> {
         self.named(params.get("hashes").unwrap_or_default()).await
     }
 
@@ -280,7 +288,7 @@ impl TorrentFacadeContext {
     // (qBittorrent `applyToTorrents`). Their rows' views, with no files or
     // trackers, once the rows are every torrent's; until then, as the
     // table and the torrents read them.
-    async fn named(&self, wanted: &str) -> Result<Vec<TorrentView>, Response> {
+    async fn named(&self, wanted: &str) -> Result<Vec<TorrentView>, Box<Response>> {
         let all = wanted.trim() == "all";
         let hashes: Vec<&str> = wanted.split('|').map(str::trim).collect();
         let pick = Pick {
@@ -309,7 +317,7 @@ impl TorrentFacadeContext {
     }
 
     // Every torrent `pick` keeps, with its files, which its paths follow.
-    async fn picked(&self, pick: Pick<'_>) -> Result<Vec<TorrentView>, Response> {
+    async fn picked(&self, pick: Pick<'_>) -> Result<Vec<TorrentView>, Box<Response>> {
         let Some(torrents) = &self.inner.torrents else {
             return Ok(Vec::new());
         };
@@ -327,7 +335,7 @@ impl TorrentFacadeContext {
         pick: Pick<'_>,
         window: Window,
         files: bool,
-    ) -> Result<Vec<(TorrentView, FileTotals)>, Response> {
+    ) -> Result<Vec<(TorrentView, FileTotals)>, Box<Response>> {
         let Some(torrents) = &self.inner.torrents else {
             return Ok(Vec::new());
         };
@@ -344,14 +352,13 @@ impl TorrentFacadeContext {
         self.inner
             .torrents
             .as_ref()
-            .map(|torrents| torrents.metrics().published)
-            .unwrap_or_default()
+            .map_or_default(|torrents| torrents.metrics().published)
     }
 
     // Every torrent `pick` keeps, its own fields alone: its row's view once
     // the rows are every torrent's, else one built without files, trackers
     // or tags.
-    async fn bare(&self, pick: Pick<'_>) -> Result<Vec<TorrentView>, Response> {
+    async fn bare(&self, pick: Pick<'_>) -> Result<Vec<TorrentView>, Box<Response>> {
         let Some(torrents) = &self.inner.torrents else {
             return Ok(Vec::new());
         };
@@ -545,7 +552,7 @@ impl Params {
         }
     }
 
-    async fn read(request: Request) -> Result<Self, Response> {
+    async fn read(request: Request) -> Result<Self, Box<Response>> {
         let mut params = Params::default();
         if let Ok(Query(query)) = Query::<HashMap<String, String>>::try_from_uri(request.uri()) {
             params.fields.extend(query);
@@ -628,7 +635,7 @@ fn names_all(params: &Params) -> bool {
     params.get("hashes").unwrap_or_default().trim() == "all"
 }
 
-fn held(result: Result<(), weaver_server_core::SchedulerError>) -> Response {
+fn held(result: Result<(), weaver_server_api::ScheduledResumeError>) -> Response {
     match result {
         Ok(()) => ok(),
         Err(error) => internal(error),
@@ -661,11 +668,11 @@ fn not_ready(why: NotReady) -> Response {
 }
 
 // A list of torrents not given.
-fn unlisted(error: ListError) -> Response {
-    match error {
+fn unlisted(error: ListError) -> Box<Response> {
+    Box::new(match error {
         ListError::NotReady(why) => not_ready(why),
         ListError::State(error) => internal(error),
-    }
+    })
 }
 
 // What a read of the torrents found, or, when the table could not be read,
@@ -674,7 +681,7 @@ macro_rules! found {
     ($read:expr) => {
         match $read {
             Ok(found) => found,
-            Err(failed) => return failed,
+            Err(failed) => return failed.into_response(),
         }
     };
 }
@@ -981,7 +988,7 @@ async fn handle(
                 let client_id = login_client_id(&ctx.inner.security, request.headers(), peer);
                 match Params::read(request).await {
                     Ok(params) => login(&ctx, &login_limiter, &client_id, &params).await,
-                    Err(response) => response,
+                    Err(response) => *response,
                 }
             }
             "logout" => {
@@ -1015,7 +1022,7 @@ async fn handle(
     }
     let params = match Params::read(request).await {
         Ok(params) => params,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     match group.as_str() {
         "app" => app(&ctx, &action, &params, scope).await,
@@ -1238,13 +1245,13 @@ async fn torrents(
         // own stop or start standing; named torrents are each stopped.
         "stop" if names_all(params) => held(
             ctx.inner
-                .handle
+                .scheduled_resume
                 .pause_class(weaver_server_core::torrents::CLASS)
                 .await,
         ),
         "start" if names_all(params) => held(
             ctx.inner
-                .handle
+                .scheduled_resume
                 .resume_class(weaver_server_core::torrents::CLASS)
                 .await,
         ),
@@ -1402,13 +1409,13 @@ async fn transfer_action(ctx: &TorrentFacadeContext, action: &str, params: &Para
         "banPeers" => ban_peers(ctx, params).await,
         "pauseSession" => ctx.api().without_result(held(
             ctx.inner
-                .handle
+                .scheduled_resume
                 .pause_class(weaver_server_core::torrents::CLASS)
                 .await,
         )),
         "resumeSession" => ctx.api().without_result(held(
             ctx.inner
-                .handle
+                .scheduled_resume
                 .resume_class(weaver_server_core::torrents::CLASS)
                 .await,
         )),
@@ -2660,14 +2667,22 @@ async fn trackers(ctx: &TorrentFacadeContext, params: &Params, scope: CallerScop
         Err(ActionError::NotFound(_)) => return not_found(),
         Err(error) => return internal(error),
     };
-    let dht = torrents.carries_dht(view.scope).await;
+    // Each source is on for the torrent while the global switch is on and
+    // its tracker rule does not turn it off; the DHT also needs its route
+    // to carry one.
+    let sources = match torrents.peer_sources(view.job_id).await {
+        Ok(sources) => sources,
+        Err(ActionError::NotFound(_)) => return not_found(),
+        Err(error) => return internal(error),
+    };
+    let dht = sources.dht && torrents.carries_dht(view.scope).await;
     let mut list = sticky_trackers(
         view.private,
         &peers,
         [
             ("** [DHT] **", PeerSourceFlag::Dht, dht),
-            ("** [PeX] **", PeerSourceFlag::Pex, PEX),
-            ("** [LSD] **", PeerSourceFlag::Lsd, LSD),
+            ("** [PeX] **", PeerSourceFlag::Pex, sources.pex),
+            ("** [LSD] **", PeerSourceFlag::Lsd, sources.lsd),
         ],
     );
     list.extend(
@@ -2785,7 +2800,7 @@ fn percent_decoded(text: &str) -> String {
             }
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8_lossy_owned(out)
 }
 
 // `torrents/addTrackers` (qBittorrent `addTrackersAction`): one tracker a
@@ -3033,7 +3048,7 @@ async fn add(ctx: &TorrentFacadeContext, params: Params, scope: CallerScope) -> 
     // Off unless asked, as qBittorrent's `isAddTorrentToQueueTop` is.
     let to_top = params.flag_value("addToTopOfQueue").unwrap_or(false);
     // A comma list; empty parts are skipped (qBittorrent `torrents/add`).
-    let tags = params.get("tags").map(split_tags).unwrap_or_default();
+    let tags = params.get("tags").map_or_default(split_tags);
     let mut ids = Vec::new();
     let mut failed = 0usize;
     let mut refusal: Option<String> = None;
@@ -3368,7 +3383,7 @@ async fn made_tags(
 async fn change_tags(
     ctx: &TorrentFacadeContext,
     change: impl FnOnce(&Database) -> Result<(), weaver_server_core::StateError> + Send + 'static,
-) -> Result<(), Response> {
+) -> Result<(), Box<Response>> {
     let db = ctx.inner.db.clone();
     let torrents = ctx.inner.torrents.clone();
     let changed = move || -> Result<(), weaver_server_core::StateError> {
@@ -3380,8 +3395,8 @@ async fn change_tags(
     };
     match tokio::task::spawn_blocking(changed).await {
         Ok(Ok(())) => Ok(()),
-        Ok(Err(error)) => Err(internal(error)),
-        Err(error) => Err(internal(error)),
+        Ok(Err(error)) => Err(internal(error).into()),
+        Err(error) => Err(internal(error).into()),
     }
 }
 
@@ -3421,7 +3436,7 @@ async fn tag_torrents(ctx: &TorrentFacadeContext, action: &str, params: &Params)
     match changed {
         Ok(()) if action == "setTags" => ctx.api().no_result(),
         Ok(()) => ok(),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -3441,7 +3456,7 @@ async fn make_tags(ctx: &TorrentFacadeContext, action: &str, params: &Params) ->
     };
     match changed {
         Ok(()) => ok(),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -3683,13 +3698,10 @@ async fn set_rate_limit(
     .await
 }
 
-// Peer exchange and local discovery are off on every session.
-const PEX: bool = false;
-const LSD: bool = false;
-
-// `dht` is whether any torrent route carries it: a client reads it before
-// handing over a magnet with no trackers, and the route refuses one it
-// cannot serve.
+// `dht` is whether any torrent route carries it now, which none does while
+// the global switch is off: a client reads it before handing over a
+// magnet with no trackers, and the route refuses one it cannot serve. `pex`
+// and `lsd` are the global switches as saved.
 pub(super) fn preferences(config: &Config, dht: bool) -> Value {
     let torrent = &config.torrent;
     let seeding = config.seeding.as_ref();
@@ -3709,8 +3721,8 @@ pub(super) fn preferences(config: &Config, dht: bool) -> Value {
         "max_active_torrents": -1,
         "listen_port": torrent.base_port,
         "upnp": torrent.upnp,
-        "pex": PEX,
-        "lsd": LSD,
+        "pex": torrent.pex,
+        "lsd": torrent.lsd,
         "encryption": match torrent.encryption {
             TorrentEncryption::Prefer => 0,
             TorrentEncryption::Require => 1,
@@ -3831,6 +3843,17 @@ fn torrent_preferences(
             Some(2) => (false, true),
             _ => return Err(out_of_range("bittorrent_protocol")),
         };
+    }
+    // The peer sources' global switches (qBittorrent `DHTEnabled`,
+    // `PeXEnabled`, `LSDEnabled`).
+    if let Some(dht) = flag("dht") {
+        torrent.dht = dht;
+    }
+    if let Some(pex) = flag("pex") {
+        torrent.pex = pex;
+    }
+    if let Some(lsd) = flag("lsd") {
+        torrent.lsd = lsd;
     }
     if let Some(nodes) = changes.get("dht_bootstrap_nodes").and_then(Value::as_str) {
         nodes.clone_into(&mut torrent.dht_bootstrap_nodes);
@@ -4339,7 +4362,7 @@ where
         None => Err(Box::new(others)),
     };
     answer.unwrap_or_else(|others| {
-        let (revision, rows) = snapshot.map(Snapshot::every).unwrap_or_default();
+        let (revision, rows) = snapshot.map_or_default(Snapshot::every);
         let rows = rows.iter().map(|row| maindata_row(row, scope)).collect();
         sync.whole(start, revision, rows, *others, fields)
     })
@@ -4635,11 +4658,11 @@ fn set_cookies(params: &Params) -> Response {
     }
 }
 
-async fn interfaces() -> Result<Vec<DiscoveredInterface>, Response> {
+async fn interfaces() -> Result<Vec<DiscoveredInterface>, Box<Response>> {
     tokio::task::spawn_blocking(|| SystemInterfaceSource.interfaces())
         .await
         .map_err(internal)?
-        .map_err(internal)
+        .map_err(|error| internal(error).into())
 }
 
 // qBittorrent `networkInterfaceListAction`: each interface with an address.
@@ -4653,7 +4676,7 @@ async fn interface_list() -> Response {
                 .collect();
             axum::Json(list).into_response()
         }
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -4674,7 +4697,7 @@ async fn interface_addresses(params: &Params) -> Response {
                 .collect();
             axum::Json(list).into_response()
         }
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -5045,19 +5068,19 @@ fn feed_uid(id: u32) -> String {
     format!("{{00000000-0000-0000-0000-{id:012x}}}")
 }
 
-async fn feeds(ctx: &TorrentFacadeContext) -> Result<Vec<RssFeedRow>, Response> {
+async fn feeds(ctx: &TorrentFacadeContext) -> Result<Vec<RssFeedRow>, Box<Response>> {
     let db = ctx.inner.db.clone();
     match tokio::task::spawn_blocking(move || db.list_rss_feeds()).await {
         Ok(Ok(feeds)) => Ok(feeds),
-        Ok(Err(error)) => Err(internal(error)),
-        Err(error) => Err(internal(error)),
+        Ok(Err(error)) => Err(internal(error).into()),
+        Err(error) => Err(internal(error).into()),
     }
 }
 
 async fn feed_by_name(
     ctx: &TorrentFacadeContext,
     name: &str,
-) -> Result<Option<RssFeedRow>, Response> {
+) -> Result<Option<RssFeedRow>, Box<Response>> {
     Ok(feeds(ctx).await?.into_iter().find(|feed| feed.name == name))
 }
 
@@ -5078,7 +5101,7 @@ fn redacted_article_link(link: &str) -> String {
 async fn rss_items(ctx: &TorrentFacadeContext, with_data: bool, scope: CallerScope) -> Response {
     let feeds = match feeds(ctx).await {
         Ok(feeds) => feeds,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     // Every feed's last articles, read at once.
     let mut seen_by_feed = HashMap::<u32, Vec<_>>::new();
@@ -5120,8 +5143,7 @@ async fn rss_items(ctx: &TorrentFacadeContext, with_data: bool, scope: CallerSco
                         article.published_at.unwrap_or(article.seen_at),
                         0,
                     )
-                    .map(|date| date.to_rfc2822())
-                    .unwrap_or_default();
+                    .map_or_default(|date| date.to_rfc2822());
                     let url = match &article.item_url {
                         Some(url) if scope.is_admin() => url.clone(),
                         Some(url) => redacted_article_link(url),
@@ -5157,7 +5179,7 @@ async fn feeds_changed<T>(
     change: impl FnOnce(&Database) -> Result<Result<T, String>, weaver_server_core::StateError>
     + Send
     + 'static,
-) -> Result<T, Response>
+) -> Result<T, Box<Response>>
 where
     T: Send + 'static,
 {
@@ -5169,9 +5191,9 @@ where
     let db = ctx.inner.db.clone();
     let changed = match tokio::task::spawn_blocking(move || change(&db)).await {
         Ok(Ok(Ok(changed))) => changed,
-        Ok(Ok(Err(refusal))) => return Err(text(StatusCode::CONFLICT, refusal)),
-        Ok(Err(error)) => return Err(internal(error)),
-        Err(error) => return Err(internal(error)),
+        Ok(Ok(Err(refusal))) => return Err(text(StatusCode::CONFLICT, refusal).into()),
+        Ok(Err(error)) => return Err(internal(error).into()),
+        Err(error) => return Err(internal(error).into()),
     };
     if let Some(runtime) = &runtime
         && let Err(error) = runtime.reload().await
@@ -5240,7 +5262,7 @@ async fn add_feed(ctx: &TorrentFacadeContext, url: &str, path: &str, every: &str
     .await;
     match added {
         Ok(()) => ok(),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -5264,7 +5286,7 @@ async fn edit_feed(
     .await;
     match edited {
         Ok(()) => ok(),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -5287,7 +5309,7 @@ async fn remove_feed(ctx: &TorrentFacadeContext, path: &str) -> Response {
     .await;
     match removed {
         Ok(()) => ok(),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -5325,6 +5347,6 @@ async fn move_feed(ctx: &TorrentFacadeContext, from: &str, to: &str) -> Response
     .await;
     match moved {
         Ok(()) => ok(),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }

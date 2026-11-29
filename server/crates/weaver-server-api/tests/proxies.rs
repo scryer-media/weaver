@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+// Proving the engine types Send and Sync goes deeper than the default limit.
+#![recursion_limit = "256"]
+
 use weaver_server_core::proxies::ProxiesDnsPersistenceQueries;
 use weaver_server_core::proxies::ProxiesPersistenceQueries;
 use weaver_server_core::rss::RssQueries;
@@ -771,7 +774,7 @@ fn question(packet: &[u8]) -> Option<(String, u16, usize)> {
         labels.push(std::str::from_utf8(packet.get(at..at + length)?).ok()?);
         at += length;
     }
-    let qtype = u16::from_be_bytes(packet.get(at..at + 4)?[..2].try_into().ok()?);
+    let qtype = u16::from_be_bytes(*packet.get(at..at + 4)?[..2].as_array()?);
     Some((labels.join("."), qtype, at + 4))
 }
 

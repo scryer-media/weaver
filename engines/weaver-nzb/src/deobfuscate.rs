@@ -307,10 +307,7 @@ pub fn is_probably_obfuscated(name: &str) -> bool {
     let Some(first) = base.chars().next() else {
         return true;
     };
-    if first.is_uppercase() && lowerchars > 2 && upperchars as f64 / lowerchars as f64 <= 0.25 {
-        return false;
-    }
-    true
+    !(first.is_uppercase() && lowerchars > 2 && upperchars as f64 / lowerchars as f64 <= 0.25)
 }
 
 // `name` without its extension, as Python's `os.path.splitext` cuts it: at

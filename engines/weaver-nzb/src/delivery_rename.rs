@@ -336,7 +336,7 @@ pub fn plan_content_extensions(
         }
         let parent = parent_of(file.relative_path);
         // A trailing dot is an empty extension, not part of the stem.
-        let base = name.strip_suffix('.').unwrap_or(name);
+        let base = name.trim_suffix('.');
         let stem = allocate_free_stem(base, &suffix, parent, &occupied);
         let to = join_relative(parent, &format!("{stem}{suffix}"));
         occupied.insert(collision_key(&to));

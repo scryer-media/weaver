@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { JobScriptResults } from "@/next/components/JobScriptResults";
 import { Link, useNavigate, useParams } from "react-router";
 import { useClient, useMutation, useQuery, useSubscription } from "urql";
@@ -22,7 +29,7 @@ import {
   REPROCESS_JOB_MUTATION,
   RERUN_POST_PROCESSING_MUTATION,
   RESUME_JOB_MUTATION,
-  SET_TORRENT_CATEGORY_MUTATION,
+  SET_QUEUE_ITEMS_CATEGORY_MUTATION,
   SET_TORRENT_FORCED_MUTATION,
   SET_TORRENT_LOCATION_MUTATION,
 } from "@/graphql/queries";
@@ -39,12 +46,15 @@ import {
   readDownloadErrorMessage,
   saveResponseAsDownload,
 } from "@/lib/download";
+import { refusalMessage } from "@/lib/refusal";
 import {
+  normalizeGraphqlTimestamp,
   normalizeJobData,
   type GraphqlJobData,
   type JobData,
 } from "@/lib/job-types";
 import { statusToken } from "@/lib/status-tokens";
+import { cn } from "@/lib/utils";
 import { torrentStateLabelKey } from "@/lib/torrents";
 import {
   Bar,
@@ -62,6 +72,7 @@ import { RecordEditor } from "../components/RecordEditor";
 import { ArchivePasswordDialog } from "../components/ArchivePassword";
 import { DangerButton, SecondaryButton } from "../components/controls";
 import { Icon } from "../components/icons";
+import { Menu } from "../components/Menu";
 import { TagEditor } from "../components/Tags";
 import { PhaseBars, useJobProgress } from "../components/PhaseBars";
 import { GridRow } from "../components/rows";
@@ -109,6 +120,11 @@ import {
   isFilesMissing,
   stillFilesMissing,
 } from "../features/torrents/FilesMissingDialog";
+import {
+  copySupportReport,
+  downloadSupportReportJson,
+  useJobSupportReport,
+} from "../data/support-report";
 import { TorrentDetail, useTorrent } from "../features/torrents/TorrentDetail";
 import { TorrentRemoveDialog } from "../features/torrents/TorrentRemoveDialog";
 import { DownloadSummaryPanel } from "../components/DownloadSummary";
@@ -154,7 +170,7 @@ const EVENT_COLUMNS = {
 
 const EVENT_TONE_CLASS = {
   bad: "text-wv-error",
-  good: "text-wv-accent",
+  good: "text-wv-ok",
   note: "text-wv-info",
   plain: "text-wv-muted",
 } as const;
@@ -258,6 +274,132 @@ const NO_JOB: Pick<JobData, "id" | "status" | "phaseProgress"> = {
 function sentenceCase(value: string): string {
   const text = value.replace(/_/g, " ").toLowerCase();
   return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** A header action that, below sm, is an entry in the More menu instead of a button. */
+const MORE_BELOW_SM = "hidden sm:flex";
+
+interface MoreAction {
+  label: string;
+  disabled: boolean;
+  onSelect: () => void;
+  testId?: string;
+}
+
+const MORE_MENU_WIDTH = 240;
+
+/**
+ * Below sm the header keeps only the job's main actions as buttons; the rest,
+ * support report included, are entries here. From sm up this draws nothing and
+ * every action is its own button again.
+ */
+function HeaderMoreMenu({
+  jobId,
+  onReport,
+  leading,
+  trailing,
+}: {
+  jobId: number;
+  onReport: (message: string) => void;
+  /** Entries ahead of the support report's two. */
+  leading: MoreAction[];
+  /** Entries after them. */
+  trailing: MoreAction[];
+}) {
+  const t = useTranslate();
+  const [open, setOpen] = useState(false);
+  // The menu opens towards whichever side of the trigger has room for it.
+  const [alignLeft, setAlignLeft] = useState(false);
+  const { busy, fetchReport } = useJobSupportReport(jobId);
+  const close = useCallback(() => setOpen(false), []);
+  const label = t("next.common.moreActions");
+
+  const actions: MoreAction[] = [
+    ...leading,
+    {
+      label: t("next.support.copyReport"),
+      disabled: busy,
+      onSelect: () => {
+        void (async () => {
+          try {
+            const report = await fetchReport();
+            onReport(
+              (await copySupportReport(report))
+                ? t("next.support.copied")
+                : t("next.support.copyBlocked"),
+            );
+          } catch {
+            onReport(t("next.support.failed"));
+          }
+        })();
+      },
+    },
+    {
+      label: t("next.support.downloadJson"),
+      disabled: busy,
+      onSelect: () => {
+        void (async () => {
+          try {
+            downloadSupportReportJson(await fetchReport(), jobId);
+            onReport(t("next.support.saved"));
+          } catch {
+            onReport(t("next.support.failed"));
+          }
+        })();
+      },
+    },
+    ...trailing,
+  ];
+
+  return (
+    <div className="relative sm:hidden">
+      <button
+        type="button"
+        data-wv-menu-trigger=""
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title={label}
+        onClick={(event) => {
+          const rect = event.currentTarget.getBoundingClientRect();
+          setAlignLeft(rect.left + MORE_MENU_WIDTH <= window.innerWidth - 16);
+          setOpen((previous) => !previous);
+        }}
+        className="flex h-8 cursor-pointer items-center justify-center gap-[6px] border border-wv-control bg-wv-button px-3 text-[12.5px] font-medium whitespace-nowrap text-wv-fg hover:border-wv-control-hover hover:bg-wv-button-hover"
+      >
+        {label}
+        <Icon name="dropdown" size={12} className="flex-none" />
+      </button>
+      <Menu
+        open={open}
+        onDismiss={close}
+        label={label}
+        className={cn("top-[36px]", alignLeft ? "left-0" : "right-0")}
+        style={{ width: MORE_MENU_WIDTH }}
+      >
+        {actions.map((action) => (
+          <button
+            key={action.label}
+            type="button"
+            role="menuitem"
+            data-testid={action.testId}
+            disabled={action.disabled}
+            onClick={() => {
+              setOpen(false);
+              action.onSelect();
+            }}
+            className={cn(
+              "flex items-baseline px-3 py-[9px] text-left text-[12.5px]",
+              action.disabled
+                ? "cursor-default text-wv-disabled"
+                : "cursor-pointer text-wv-secondary hover:bg-wv-menu-hover",
+            )}
+          >
+            {action.label}
+          </button>
+        ))}
+      </Menu>
+    </div>
+  );
 }
 
 /** The control under a list that loads its next page. */
@@ -393,7 +535,28 @@ function JobDetailContent() {
   const [, setTorrentForced] = useMutation(SET_TORRENT_FORCED_MUTATION);
   const [, recheckTorrent] = useMutation(RECHECK_TORRENT_MUTATION);
   const [, setTorrentLocation] = useMutation(SET_TORRENT_LOCATION_MUTATION);
-  const [, setTorrentCategory] = useMutation(SET_TORRENT_CATEGORY_MUTATION);
+  const [, setJobsCategory] = useMutation<{
+    setQueueItemsCategory: {
+      refused: { id: number; code: string; message: string }[];
+    };
+  }>(SET_QUEUE_ITEMS_CATEGORY_MUTATION);
+  // A torrent's category is its job's: the empty string takes it out of its
+  // own, and a refusal of the one job is the failure, by its code.
+  const setTorrentCategory = async (id: number, category: string) => {
+    const result = await setJobsCategory({ target: { ids: [id] }, category });
+    const refused = result.data?.setQueueItemsCategory.refused[0];
+    if (result.error || !refused) return result;
+    return {
+      error: {
+        message: refusalMessage(t, {
+          message: refused.message,
+          graphQLErrors: [
+            { message: refused.message, extensions: { code: refused.code } },
+          ],
+        }),
+      },
+    };
+  };
   const [removingTorrent, setRemovingTorrent] = useState(false);
   // The draft of the torrent's location or category while its editor is open.
   const [torrentEdit, setTorrentEdit] = useState<{
@@ -428,7 +591,7 @@ function JobDetailContent() {
   // Posts, articles, providers, PAR2 recovery and NZB duplicate identity
   // belong to a usenet job only; every other kind of job leaves them out.
   const usenet = job !== null && (job.protocol ?? "NZB") === "NZB";
-  const { torrent, refresh: refreshTorrent } = useTorrent(jobId, isTorrent);
+  const { torrent } = useTorrent(jobId, isTorrent);
   // Asked for once the job is known to be usenet: nothing else has one.
   const [{ data: duplicateData }, refetchDuplicate] = useQuery<{
     duplicateSnapshot: DuplicateSnapshot | null;
@@ -647,7 +810,10 @@ function JobDetailContent() {
         ? // A torrent finishes when its last piece checks out and then seeds
           // for days: its own completion date, with no pipeline after it.
           t("next.job.finished", {
-            time: formatDate(torrent?.completedAtMs ?? job.completedAt),
+            time: formatDate(
+              normalizeGraphqlTimestamp(torrent?.completedAt) ??
+                job.completedAt,
+            ),
           })
         : done
           ? [
@@ -797,14 +963,106 @@ function JobDetailContent() {
     });
   };
 
+  // The header's actions that, below sm, move into the More menu: what a phone
+  // reaches for rarely. Each keeps its button at sm and up.
+  const rerunScripts = () => {
+    void run(t("next.job.report.rerunning"), () =>
+      rerunPostProcessing({ jobId: job.id }),
+    );
+  };
+  const toggleForced = () => {
+    const forced = !(torrent?.forced ?? false);
+    void run(t(forced ? "next.torrent.forced" : "next.torrent.unforced"), () =>
+      setTorrentForced({ id: job.id, forced }),
+    );
+  };
+  const leadingMore: MoreAction[] = isTorrent
+    ? []
+    : [
+        {
+          label: t("next.job.downloadNzb"),
+          disabled: busy,
+          onSelect: () => void downloadNzb(),
+        },
+      ];
+  const trailingMore: MoreAction[] =
+    isTorrent && inQueue
+      ? [
+          {
+            label: torrent?.forced
+              ? t("next.torrent.unforce")
+              : t("next.torrent.force"),
+            disabled: busy || torrent === null,
+            testId: torrent?.forced
+              ? torrentIds.jobUnforce
+              : torrentIds.jobForce,
+            onSelect: toggleForced,
+          },
+          {
+            label: t("next.torrent.recheck"),
+            disabled: busy || torrent === null,
+            onSelect: () => setConfirm("recheck"),
+          },
+          {
+            label: t("next.torrent.move"),
+            disabled: busy || torrent === null,
+            onSelect: () =>
+              setTorrentEdit({ kind: "move", value: torrent?.savePath ?? "" }),
+          },
+          {
+            label: t("next.categories.category"),
+            disabled: busy || torrent === null,
+            onSelect: () =>
+              setTorrentEdit({
+                kind: "category",
+                value: torrent?.category ?? "",
+              }),
+          },
+        ]
+      : inQueue && !terminal
+        ? [
+            {
+              label: t("next.completed.rerunScripts"),
+              disabled: busy,
+              onSelect: rerunScripts,
+            },
+          ]
+        : [
+            {
+              label: t("next.completed.rerunScripts"),
+              disabled: busy,
+              onSelect: rerunScripts,
+            },
+            ...(isTorrent
+              ? []
+              : [
+                  {
+                    label: t("next.job.reprocess"),
+                    disabled: busy,
+                    onSelect: () => setRetryAction("reprocess"),
+                  },
+                ]),
+            ...(job.failedForMemory
+              ? [
+                  {
+                    label: t("next.job.retryNoLimit"),
+                    disabled: busy,
+                    onSelect: () => setRetryAction("retryNoLimit"),
+                  },
+                ]
+              : []),
+          ];
+
   return (
     <NextShell
       header={
-        <header className="flex flex-none flex-wrap items-center gap-[14px] border-b border-wv-line-strong bg-wv-chrome py-[11px] pr-4 pl-12 sm:pr-[22px] lg:pl-[22px]">
-          <div className="flex min-w-0 flex-[1_1_260px] items-center gap-[11px]">
+        <header className="flex flex-none flex-wrap items-center gap-[14px] border-b border-wv-line-strong bg-wv-chrome pt-2 pr-4 pb-[11px] pl-4 sm:py-[11px] sm:pr-[22px] sm:pl-12 lg:pl-[22px]">
+          {/* Below sm the back link and the state share the drawer button's
+              row and the title takes the whole line under them. */}
+          <div className="flex min-w-0 flex-[1_1_260px] items-center gap-[11px] max-sm:basis-full max-sm:flex-wrap max-sm:gap-y-1">
             <Link
               to={inQueue ? "/" : "/history"}
-              className="flex flex-none items-center gap-[5px] font-wv-mono text-[11.5px] text-wv-muted hover:text-wv-fg"
+              className="flex flex-none items-center gap-[5px] font-wv-mono text-[11.5px] text-wv-muted hover:text-wv-fg max-sm:h-10 max-sm:pl-8"
             >
               <Icon name="back" size={13} />
               {inQueue ? t("next.nav.downloads") : t("next.nav.history")}
@@ -812,7 +1070,7 @@ function JobDetailContent() {
             <span aria-hidden="true" className="flex-none text-wv-dim">
               /
             </span>
-            <h1 className="min-w-0 truncate font-wv-title text-[15px] font-semibold tracking-[-0.01em]">
+            <h1 className="min-w-0 truncate font-wv-title text-[15px] font-semibold tracking-[-0.01em] max-sm:order-last max-sm:basis-full">
               {job.displayTitle || job.name}
             </h1>
             <StateChip
@@ -832,6 +1090,7 @@ function JobDetailContent() {
                 icon="downloadFile"
                 size="compact"
                 disabled={busy}
+                className={MORE_BELOW_SM}
                 onClick={() => {
                   void downloadNzb();
                 }}
@@ -843,6 +1102,7 @@ function JobDetailContent() {
               jobId={job.id}
               size="compact"
               onReport={setReport}
+              className={MORE_BELOW_SM}
             />
             {/* Only while scripts run: a job waiting for a script slot reports itself as queued. */}
             {job.status === "POST_PROCESSING" ? (
@@ -882,7 +1142,6 @@ function JobDetailContent() {
                           ? resumeJob({ id: job.id })
                           : pauseJob({ id: job.id }),
                     ).then(async () => {
-                      refreshTorrent();
                       if (
                         wasMissing &&
                         (await stillFilesMissing(client, job.id))
@@ -901,17 +1160,8 @@ function JobDetailContent() {
                       ? torrentIds.jobUnforce
                       : torrentIds.jobForce
                   }
-                  onClick={() => {
-                    const forced = !(torrent?.forced ?? false);
-                    void run(
-                      t(
-                        forced
-                          ? "next.torrent.forced"
-                          : "next.torrent.unforced",
-                      ),
-                      () => setTorrentForced({ id: job.id, forced }),
-                    ).then(refreshTorrent);
-                  }}
+                  className={MORE_BELOW_SM}
+                  onClick={toggleForced}
                 >
                   {torrent?.forced
                     ? t("next.torrent.unforce")
@@ -920,6 +1170,7 @@ function JobDetailContent() {
                 <SecondaryButton
                   size="compact"
                   disabled={busy || torrent === null}
+                  className={MORE_BELOW_SM}
                   onClick={() => setConfirm("recheck")}
                 >
                   {t("next.torrent.recheck")}
@@ -927,6 +1178,7 @@ function JobDetailContent() {
                 <SecondaryButton
                   size="compact"
                   disabled={busy || torrent === null}
+                  className={MORE_BELOW_SM}
                   onClick={() =>
                     setTorrentEdit({
                       kind: "move",
@@ -939,6 +1191,7 @@ function JobDetailContent() {
                 <SecondaryButton
                   size="compact"
                   disabled={busy || torrent === null}
+                  className={MORE_BELOW_SM}
                   onClick={() =>
                     setTorrentEdit({
                       kind: "category",
@@ -982,11 +1235,8 @@ function JobDetailContent() {
                   icon="postProcessing"
                   size="compact"
                   disabled={busy}
-                  onClick={() => {
-                    void run(t("next.job.report.rerunning"), () =>
-                      rerunPostProcessing({ jobId: job.id }),
-                    );
-                  }}
+                  className={MORE_BELOW_SM}
+                  onClick={rerunScripts}
                 >
                   {t("next.completed.rerunScripts")}
                 </SecondaryButton>
@@ -1017,11 +1267,8 @@ function JobDetailContent() {
                   icon="postProcessing"
                   size="compact"
                   disabled={busy}
-                  onClick={() => {
-                    void run(t("next.job.report.rerunning"), () =>
-                      rerunPostProcessing({ jobId: job.id }),
-                    );
-                  }}
+                  className={MORE_BELOW_SM}
+                  onClick={rerunScripts}
                 >
                   {t("next.completed.rerunScripts")}
                 </SecondaryButton>
@@ -1030,6 +1277,7 @@ function JobDetailContent() {
                     icon="reprocess"
                     size="compact"
                     disabled={busy}
+                    className={MORE_BELOW_SM}
                     onClick={() => {
                       setRetryAction("reprocess");
                     }}
@@ -1042,6 +1290,7 @@ function JobDetailContent() {
                     icon="reprocess"
                     size="compact"
                     disabled={busy}
+                    className={MORE_BELOW_SM}
                     onClick={() => {
                       setRetryAction("retryNoLimit");
                     }}
@@ -1101,6 +1350,12 @@ function JobDetailContent() {
                 </DangerButton>
               </>
             )}
+            <HeaderMoreMenu
+              jobId={job.id}
+              onReport={setReport}
+              leading={leadingMore}
+              trailing={trailingMore}
+            />
           </div>
         </header>
       }
@@ -1264,7 +1519,7 @@ function JobDetailContent() {
                   ? "text-wv-muted"
                   : job.optionalRecoveryDownloadedBytes > 0
                     ? undefined
-                    : "text-wv-accent"
+                    : "text-wv-ok"
               }
               note={
                 job.optionalRecoveryBytes === 0
@@ -1280,11 +1535,7 @@ function JobDetailContent() {
         </MetricStrip>
 
         {torrent ? (
-          <TorrentDetail
-            torrent={torrent}
-            onChanged={refreshTorrent}
-            onReport={setReport}
-          />
+          <TorrentDetail torrent={torrent} onReport={setReport} />
         ) : null}
 
         {/* The stage waterfall and its wait for the first stage are the
@@ -1832,7 +2083,7 @@ function JobDetailContent() {
           setConfirm(null);
           void run(t("next.torrent.rechecking"), () =>
             recheckTorrent({ id: job.id }),
-          ).then(refreshTorrent);
+          );
         }}
         other={{
           label: t("next.torrent.move"),
@@ -1854,7 +2105,7 @@ function JobDetailContent() {
           setConfirm(null);
           void run(t("next.torrent.rechecking"), () =>
             recheckTorrent({ id: job.id }),
-          ).then(refreshTorrent);
+          );
         }}
       />
       <RecordEditor
@@ -1927,11 +2178,8 @@ function JobDetailContent() {
             () =>
               kind === "move"
                 ? setTorrentLocation({ id: job.id, path: value.trim() })
-                : setTorrentCategory({
-                    id: job.id,
-                    category: value === "" ? null : value,
-                  }),
-          ).then(refreshTorrent);
+                : setTorrentCategory(job.id, value),
+          );
         }}
       />
       <TorrentRemoveDialog

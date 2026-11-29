@@ -105,7 +105,12 @@ impl Object for Trial {
                 });
             }
         }
-        if !self.asked && delivery.bytes.windows(5).any(|window| window == b"CHECK") {
+        if !self.asked
+            && delivery
+                .bytes
+                .array_windows::<5>()
+                .any(|window| window == b"CHECK")
+        {
             self.asked = true;
             out.push(Emit::MemberClosed(MemberId(0)));
             out.push(Emit::Again {
@@ -301,8 +306,7 @@ fn a_loss_beside_damaged_bytes_is_never_said_again_as_bytes() {
     let runs = |tree: &Tree, node: NodeId, member: MemberId| -> Vec<Run> {
         tree.namespace(node)
             .and_then(|namespace| namespace.get(member))
-            .map(|record| record.coverage.runs().copied().collect())
-            .unwrap_or_default()
+            .map_or_default(|record| record.coverage.runs().copied().collect())
     };
     for (node, member) in [(NodeId::ROOT, show), (child, MemberId(0))] {
         let held = runs(&tree, node, member);
@@ -381,7 +385,11 @@ fn a_large_range_asked_for_again_is_read_back_in_bounded_pieces() {
         "{pieces:?}"
     );
     assert_eq!(pieces.first().map(|piece| piece.start), Some(0));
-    assert!(pieces.windows(2).all(|pair| pair[0].end == pair[1].start));
+    assert!(
+        pieces
+            .array_windows()
+            .all(|[left, right]| left.end == right.start)
+    );
     assert_eq!(pieces.last().map(|piece| piece.end), Some(length));
     let record = tree
         .namespace(child)

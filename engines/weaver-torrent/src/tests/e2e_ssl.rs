@@ -563,7 +563,7 @@ async fn test_ssl_torrent_https_tracker_sees_identity_and_ssl_port() -> anyhow::
 
     let mut request = Vec::new();
     let mut chunk = [0u8; 1024];
-    while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+    while !request.array_windows::<4>().any(|w| w == b"\r\n\r\n") {
         let n = stream.read(&mut chunk).await?;
         anyhow::ensure!(n > 0, "connection closed before the request was read");
         request.extend_from_slice(&chunk[..n]);

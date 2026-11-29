@@ -416,8 +416,8 @@ mod tests {
             order.push(next.0);
             open.push(next);
         }
-        for pair in order.windows(2) {
-            assert_ne!(pair[0], pair[1], "{order:?}");
+        for [left, right] in order.array_windows() {
+            assert_ne!(left, right, "{order:?}");
         }
     }
 
@@ -503,8 +503,8 @@ mod tests {
                 "more than 3 in second {second}"
             );
         }
-        for pair in order.windows(2) {
-            assert_ne!(pair[0], pair[1], "{order:?}");
+        for [left, right] in order.array_windows() {
+            assert_ne!(left, right, "{order:?}");
         }
     }
 }

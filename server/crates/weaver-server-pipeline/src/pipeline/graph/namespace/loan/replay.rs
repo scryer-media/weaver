@@ -72,14 +72,13 @@ impl Replay {
                     .access
                     .members
                     .get(&(self.access.namespace, member))
-                    .map(|taken| {
+                    .map_or_default(|taken| {
                         taken
                             .coverage
                             .overlapping(range)
                             .filter_map(|run| Some((run.range.intersect(range)?, run.provenance)))
                             .collect()
-                    })
-                    .unwrap_or_default();
+                    });
                 for (range, source) in runs {
                     let mut at = range.start;
                     while at < range.end {

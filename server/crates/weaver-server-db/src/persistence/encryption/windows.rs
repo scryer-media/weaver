@@ -195,14 +195,7 @@ fn is_desktop_profile(data_dir: Option<&Path>) -> bool {
 mod tests {
     use super::*;
     use crate::persistence::encryption::EncryptionKey;
-
-    struct CredentialCleanup<'a>(&'a WindowsCredentialManager);
-
-    impl Drop for CredentialCleanup<'_> {
-        fn drop(&mut self) {
-            let _ = self.0.delete_key();
-        }
-    }
+    use std::mem::DropGuard;
 
     // The Credential Manager is only reachable from an interactive logon;
     // a service or SSH session has none and every call reports
@@ -231,7 +224,9 @@ mod tests {
         if credential_store_unavailable(&store) {
             return;
         }
-        let _cleanup = CredentialCleanup(&store);
+        let _cleanup = DropGuard::new((), |()| {
+            let _ = store.delete_key();
+        });
         let first = EncryptionKey::generate().to_base64();
         let second = EncryptionKey::generate().to_base64();
         let restored = EncryptionKey::generate().to_base64();
@@ -263,7 +258,9 @@ mod tests {
         if credential_store_unavailable(&store) {
             return;
         }
-        let _cleanup = CredentialCleanup(&store);
+        let _cleanup = DropGuard::new((), |()| {
+            let _ = store.delete_key();
+        });
         store.entry().unwrap().set_password("   ").unwrap();
 
         let replacement = EncryptionKey::generate().to_base64();

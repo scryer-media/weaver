@@ -249,6 +249,17 @@ const DISCOVERY_SWITCHES = [
   },
 ] as const;
 
+/** The peer sources' global switches, in the BitTorrent section. */
+const PEER_SOURCE_SWITCHES = [
+  { key: "dht", label: "next.torrents.dht", keywords: "dht peer discovery" },
+  { key: "pex", label: "next.torrents.pex", keywords: "pex peer exchange" },
+  {
+    key: "lsd",
+    label: "next.torrents.lsd",
+    keywords: "lsd local peer discovery",
+  },
+] as const;
+
 /** A rule's tracker as private or public: two buttons, one pressed. */
 function TrackerTypePicker({
   label,
@@ -949,7 +960,6 @@ interface TorrentRoute {
   key: string;
   scopes: {
     scope: "DEFAULT" | "CATEGORY" | "TRACKER_RULE";
-    id: number | null;
     name: string | null;
   }[];
   open: boolean;
@@ -994,7 +1004,7 @@ function useTorrentRoutes(t: Translate): SettingsBlock {
   const scopeName = (scope: TorrentRoute["scopes"][number]) =>
     scope.scope === "DEFAULT"
       ? t("next.torrents.routeDefault")
-      : (scope.name ?? `#${scope.id ?? ""}`);
+      : (scope.name ?? EM_DASH);
   return {
     kind: "table",
     id: "torrentRoutes",
@@ -1298,7 +1308,7 @@ function useTrackerRules(
       ...DISCOVERY_SWITCHES.map(({ key }): [string, boolean, string] => [
         key,
         form[key] === null,
-        onOff(true),
+        onOff(global[key]),
       ]),
       [
         "encryption",
@@ -1635,6 +1645,31 @@ function useTrackerRules(
                       ...option,
                       label: t(option.label),
                     }));
+                    // Off globally, no rule turns the source on: it shows as off.
+                    if (!global[key]) {
+                      return {
+                        id: key,
+                        label: t(label),
+                        keywords,
+                        control: {
+                          kind: "custom" as const,
+                          control: (
+                            <Locked by={t("next.torrents.offGlobally")}>
+                              <Segmented
+                                value="off"
+                                label={t(label)}
+                                onChange={() => undefined}
+                                options={options.map((option) => ({
+                                  ...option,
+                                  disabled: true,
+                                }))}
+                              />
+                            </Locked>
+                          ),
+                        },
+                        collapsed: privateTracker,
+                      };
+                    }
                     return {
                       ...lockable(key, unpackChoice(form[key]), options, {
                         id: key,
@@ -1981,6 +2016,10 @@ interface TorrentConnection {
   preferDownloading: PeerTransport;
   preferSeeding: PeerTransport;
   dhtBootstrapNodes: string;
+  /** The peer sources' global switches: off, no session runs it and no rule turns it on. */
+  dht: boolean;
+  pex: boolean;
+  lsd: boolean;
   blocklistEnabled: boolean;
   blocklist: string | null;
   stopTrackerTimeoutSecs: number;
@@ -1990,6 +2029,23 @@ interface TorrentConnection {
   sslEnabled: boolean;
   /** Null while the sessions choose one at random and keep it. */
   sslPort: number | null;
+}
+
+/** The torrent settings as read: the form's, and what the daemon reports. */
+interface TorrentSettingsRead extends TorrentConnection {
+  /** Whether WEAVER_TORRENT_PORT pins the base port for this run. */
+  basePortPinned: boolean;
+}
+
+/** The form's part of the torrent settings as read, defaults filled in. */
+function connectionOf(
+  torrent: TorrentSettingsRead | null | undefined,
+): TorrentConnection {
+  if (!torrent) {
+    return { ...DEFAULT_CONNECTION };
+  }
+  const { basePortPinned: _pinned, ...connection } = torrent;
+  return { ...DEFAULT_CONNECTION, ...connection };
 }
 
 interface TorrentForm {
@@ -2017,6 +2073,9 @@ const DEFAULT_CONNECTION: TorrentConnection = {
   preferDownloading: "TCP",
   preferSeeding: "UTP",
   dhtBootstrapNodes: "dht.transmissionbt.com:6881,dht.libtorrent.org:25401",
+  dht: true,
+  pex: true,
+  lsd: true,
   blocklistEnabled: false,
   blocklist: null,
   stopTrackerTimeoutSecs: 5,
@@ -2051,14 +2110,12 @@ const TRANSPORT_PREFERENCES = [
     key: "preferDownloading",
     field: "prefer_downloading",
     label: "next.torrents.preferDownloading",
-    help: "next.torrents.preferDownloadingHelp",
     keywords: "tcp utp transport order dial downloading",
   },
   {
     key: "preferSeeding",
     field: "prefer_seeding",
     label: "next.torrents.preferSeeding",
-    help: "next.torrents.preferSeedingHelp",
     keywords: "tcp utp transport order dial seeding",
   },
 ] as const;
@@ -2103,7 +2160,7 @@ export function TorrentsPanel() {
     settings: {
       seeding: SeedingPolicy | null;
       uploadCap: number | null;
-      torrent: TorrentConnection | null;
+      torrent: TorrentSettingsRead | null;
     };
   }>({ query: TORRENT_SETTINGS_QUERY });
   const [updateState, updateSettings] = useMutation(
@@ -2119,9 +2176,11 @@ export function TorrentsPanel() {
   const [forcing, setForcing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const savedConnection = useMemo<TorrentConnection>(
-    () => ({ ...DEFAULT_CONNECTION, ...(data?.settings?.torrent ?? {}) }),
+    () => connectionOf(data?.settings?.torrent),
     [data?.settings?.torrent],
   );
+  // Set by WEAVER_TORRENT_PORT for this run: shown, not edited.
+  const basePortPinned = data?.settings?.torrent?.basePortPinned ?? false;
   const savedSeeding = useMemo(
     () => seedingAtGlobal(seedingFrom(data?.settings?.seeding ?? null)),
     [data?.settings?.seeding],
@@ -2140,7 +2199,7 @@ export function TorrentsPanel() {
       ? {
           seeding: seedingAtGlobal(seedingFrom(settings.seeding)),
           uploadCap: settings.uploadCap ?? null,
-          torrent: { ...DEFAULT_CONNECTION, ...(settings.torrent ?? {}) },
+          torrent: connectionOf(settings.torrent),
         }
       : null;
   }, [data?.settings]);
@@ -2373,7 +2432,6 @@ export function TorrentsPanel() {
                     id: key,
                     label: t(label),
                     keywords,
-                    help: t(`${label}Help`),
                     control: {
                       kind: "toggle" as const,
                       value: values.torrent[key],
@@ -2382,42 +2440,51 @@ export function TorrentsPanel() {
                     },
                   };
                 }),
-                ...TRANSPORT_PREFERENCES.map(
-                  ({ key, label, help, keywords }) => {
-                    const only = onlyTransport(
-                      values.torrent.peerTcp,
-                      values.torrent.peerUtp,
-                    );
-                    return {
-                      id: key,
-                      label: t(label),
-                      keywords,
-                      help: t(help),
-                      control: {
-                        kind: "segmented" as const,
-                        value: only ?? values.torrent[key],
-                        options: PEER_TRANSPORTS.map((option) => ({
-                          ...option,
-                          disabled: only !== null,
-                        })),
-                        onChange: (prefer: string) =>
-                          patchTorrent({ [key]: prefer as PeerTransport }),
-                      },
-                    };
-                  },
-                ),
+                ...TRANSPORT_PREFERENCES.map(({ key, label, keywords }) => {
+                  const only = onlyTransport(
+                    values.torrent.peerTcp,
+                    values.torrent.peerUtp,
+                  );
+                  return {
+                    id: key,
+                    label: t(label),
+                    keywords,
+                    control: {
+                      kind: "segmented" as const,
+                      value: only ?? values.torrent[key],
+                      options: PEER_TRANSPORTS.map((option) => ({
+                        ...option,
+                        disabled: only !== null,
+                      })),
+                      onChange: (prefer: string) =>
+                        patchTorrent({ [key]: prefer as PeerTransport }),
+                    },
+                  };
+                }),
                 {
                   id: "basePort",
                   label: t("next.torrents.basePort"),
                   keywords: "port listen",
-                  control: {
-                    kind: "number",
-                    value: values.torrent.basePort,
-                    min: 1,
-                    max: 65535,
-                    onChange: (basePort) =>
-                      patchTorrent({ basePort: Math.round(basePort) }),
-                  },
+                  ...(basePortPinned
+                    ? {
+                        help: t("next.torrents.basePortPinnedHelp", {
+                          variable: "WEAVER_TORRENT_PORT",
+                        }),
+                        control: {
+                          kind: "static" as const,
+                          value: values.torrent.basePort,
+                        },
+                      }
+                    : {
+                        control: {
+                          kind: "number" as const,
+                          value: values.torrent.basePort,
+                          min: 1,
+                          max: 65535,
+                          onChange: (basePort: number) =>
+                            patchTorrent({ basePort: Math.round(basePort) }),
+                        },
+                      }),
                 },
                 {
                   id: "announcePort",
@@ -2620,6 +2687,17 @@ export function TorrentsPanel() {
                       }),
                   },
                 },
+                ...PEER_SOURCE_SWITCHES.map(({ key, label, keywords }) => ({
+                  id: `torrent-${key}`,
+                  label: t(label),
+                  help: t(`${label}Help`),
+                  keywords,
+                  control: {
+                    kind: "toggle" as const,
+                    value: values.torrent[key],
+                    onChange: (on: boolean) => patchTorrent({ [key]: on }),
+                  },
+                })),
                 {
                   id: "maxActiveDownloads",
                   label: t("next.torrents.maxActiveDownloads"),

@@ -116,7 +116,7 @@ pub fn default_data_dir_for_config_path(config_path: &Path) -> PathBuf {
     if is_explicit_config_file(config_path) {
         config_path
             .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
+            .filter(|parent| !parent.is_empty())
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf()
     } else {

@@ -201,9 +201,7 @@ pub(super) fn root_query(
     let selection = shape
         .root_selection(field)
         .ok_or_else(|| format!("`{field}` is not a selectable query field"))?;
-    let arguments = arguments
-        .map(|arguments| format!("({arguments})"))
-        .unwrap_or_default();
+    let arguments = arguments.map_or_default(|arguments| format!("({arguments})"));
     Ok(format!(
         "query WeaverDiagnostics {{ {field}{arguments} {selection} }}"
     ))

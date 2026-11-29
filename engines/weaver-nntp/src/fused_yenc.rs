@@ -1271,7 +1271,7 @@ mod tests {
 
         // Keep only the encoded payload between the generated header/trailer.
         let body_start = encoded
-            .windows(2)
+            .array_windows::<2>()
             .position(|window| window == b"\r\n")
             .expect("generated article has a header line")
             + 2;
@@ -1482,7 +1482,7 @@ mod tests {
 
     // ── Broken-poster corpus, verified at every split point ──────────────
     //
-    // These recoverable articles used to hard-fail in the fused path.
+    // These articles are recoverable, and the fused path recovers them.
     // The every-split-point sweep is the acceptance guard: the
     // fused decoder must agree with the streaming path *and* leave the next
     // pipelined response's bytes in `src` no matter where the chunk boundary
@@ -1763,9 +1763,8 @@ mod tests {
 
     // ── E19: pre-reservation for oversized articles ──────────────────────
 
-    // An article whose declared size exceeds the 16 MiB cap used to get *no*
-    // pre-reservation at all. It must reserve up to the cap and grow from
-    // there.
+    // An article whose declared size exceeds the 16 MiB cap reserves up to
+    // the cap and grows from there.
     #[test]
     fn fused_reserves_output_for_articles_larger_than_the_cap() {
         for size in [OUTPUT_BATCH_TARGET as u64, MAX_ARTICLE_RESERVE as u64 * 2] {
@@ -1793,7 +1792,7 @@ mod tests {
 
     // A truthful header's batch is sized once and never touched again: not
     // mid-article, and not on the finishing call that consumes the trailer,
-    // where the kernel's own reserve used to double it for nothing. The batch
+    // where the kernel's own reserve would double it for nothing. The batch
     // is the whole declared part, past the fixed target too, so the article
     // leaves as one allocation.
     #[test]
@@ -2043,7 +2042,7 @@ mod tests {
         // Lines that open with a dot, and escapes on every line.
         let dotted: Vec<u8> = (0..4096usize)
             .map(|idx| {
-                if idx % 128 == 0 {
+                if idx.is_multiple_of(128) {
                     4
                 } else {
                     ((idx * 31) % 250 + 5) as u8
@@ -2561,7 +2560,7 @@ mod tests {
 
         // Splice a line that claims 45 bytes but carries two characters.
         let insert_at = good
-            .windows(2)
+            .array_windows::<2>()
             .position(|w| w == b"\r\n")
             .expect("header line ending")
             + 2;

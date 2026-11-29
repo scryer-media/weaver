@@ -101,12 +101,11 @@ interface ProviderForm {
 }
 
 /**
- * What a save says when the provider's certificate names another host. Saving
- * probes the connection, and the probe's message is fixed English text, so the
- * step recognises it and runs a test, whose result carries the certificate to
- * trust.
+ * The code a save answers with when the provider's certificate names another
+ * host. The step recognises it and runs a test, whose result carries the
+ * certificate to trust.
  */
-const CERTIFICATE_NAME_MISMATCH = "certificate belongs to a different hostname";
+const TLS_NAME_MISMATCH = "TLS_NAME_MISMATCH";
 
 const NEW_PROVIDER: ProviderForm = {
   host: "",
@@ -287,7 +286,7 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
                 <li
                   key={entry}
                   aria-current={entry === step ? "step" : undefined}
-                  className="flex flex-col gap-1.5"
+                  className="flex min-w-0 flex-col gap-1.5"
                 >
                   <span
                     className={cn(
@@ -295,9 +294,10 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
                       position <= index ? "bg-wv-accent" : "bg-wv-control",
                     )}
                   />
+                  {/* A narrow segment cuts its label short rather than letting it run into the next. */}
                   <span
                     className={cn(
-                      "font-wv-title text-[10.5px] font-semibold uppercase tracking-[0.12em]",
+                      "truncate font-wv-title text-[10.5px] font-semibold uppercase tracking-[0.04em] sm:tracking-[0.12em]",
                       entry === step ? "text-wv-fg" : "text-wv-faint",
                     )}
                   >
@@ -498,7 +498,7 @@ function ProviderStep({ onContinue }: { onContinue: () => void }) {
       if (
         form.tls &&
         !form.certificate &&
-        message.includes(CERTIFICATE_NAME_MISMATCH)
+        result.error.graphQLErrors[0]?.extensions?.code === TLS_NAME_MISMATCH
       ) {
         // Show the certificate the way a test does, so it can be trusted here.
         await runTest();

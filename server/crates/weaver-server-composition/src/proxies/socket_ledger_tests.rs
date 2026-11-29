@@ -1260,10 +1260,10 @@ fn what_is_held_never_passes_the_limit() {
                             sockets.reserved() <= sockets.limit(),
                             "handed out past the limit"
                         );
-                        open.push((permit, next() % 2 == 0));
+                        open.push((permit, next().is_multiple_of(2)));
                     }
                     Ok(None) => unreachable!("a budgeted tunnel hands out permits"),
-                    Err(refused) if next() % 4 == 0 => pressing.push(refused),
+                    Err(refused) if next().is_multiple_of(4) => pressing.push(refused),
                     Err(_) => {}
                 }
             }

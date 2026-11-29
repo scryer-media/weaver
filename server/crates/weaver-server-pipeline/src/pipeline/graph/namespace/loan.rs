@@ -452,8 +452,7 @@ impl FileTiming {
         Self {
             name: path
                 .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+                .map_or_default(|name| name.to_string_lossy().into_owned()),
             opens: 0,
             open: Duration::ZERO,
             reads: 0,
@@ -689,10 +688,10 @@ impl Repaired {
             start: self.written,
             end: self.written + bytes.len() as u64,
         };
-        let written = self
-            .output
-            .create_within()
-            .and_then(|()| self.output.write(LoopSite::Repair, at.start, bytes, None));
+        let written = self.output.create_within().and_then(|()| {
+            self.output
+                .write(LoopSite::Repair, at.start, bytes, None, false)
+        });
         match written {
             Ok(()) => {
                 self.written = at.end;
@@ -794,9 +793,11 @@ impl Repaired {
 
 impl NamespaceWriter {
     // Lend the set's object out of the tree with everything its repair
-    // reads. `None` when the node holds no recovery object.
+    // reads. `None` when the node holds no recovery object. From here until
+    // its return is taken back or given up, what it read may be checked, so
+    // members' leaves keep what their writes change (`repair_reads`).
     pub fn lend(
-        &self,
+        &mut self,
         tree: &mut Tree,
         namespace: NodeId,
         set: NodeId,
@@ -874,6 +875,7 @@ impl NamespaceWriter {
         let Some(object) = tree.lend(set) else {
             return Ok(None);
         };
+        self.repair_reads = true;
         Ok(Some(Loan {
             set,
             namespace,
@@ -904,9 +906,9 @@ impl NamespaceWriter {
                 || record.length != input.length
                 || input.read.runs().any(|run| {
                     let range = run.range;
-                    let held = files
-                        .map(|files| files.holds.revisions(held_volume(input.member), range))
-                        .unwrap_or_default();
+                    let held = files.map_or_default(|files| {
+                        files.holds.revisions(held_volume(input.member), range)
+                    });
                     held != clipped(&input.held_basis, range)
                         || !same_runs(&record.coverage, &input.coverage, range)
                         || input.leaf.as_ref().is_some_and(|(path, seen)| {
@@ -914,7 +916,12 @@ impl NamespaceWriter {
                                 .and_then(|files| files.leaves.get(&input.member))
                                 .is_none_or(|leaf| {
                                     leaf.path() != path
-                                        || leaf.changed_since(*seen, range.start, range.end)
+                                        || leaf.changed_since(
+                                            *seen,
+                                            range.start,
+                                            range.end,
+                                            self.repair_reads,
+                                        )
                                 })
                         })
                 })
@@ -939,8 +946,7 @@ impl NamespaceWriter {
         }
         let members: Vec<MemberId> = tree
             .namespace(node)
-            .map(|namespace| namespace.members().map(|member| member.id).collect())
-            .unwrap_or_default();
+            .map_or_default(|namespace| namespace.members().map(|member| member.id).collect());
         for member in members {
             self.take_member(tree, node, member, access, seen);
         }
@@ -1015,8 +1021,7 @@ impl NamespaceWriter {
                     .and_then(|files| files.scratch.as_ref())
                     .map(Leaf::revision),
                 held_basis: files
-                    .map(|files| files.holds.revisions(held_volume(member), ALL))
-                    .unwrap_or_default(),
+                    .map_or_default(|files| files.holds.revisions(held_volume(member), ALL)),
                 held,
                 spill_revision: files
                     .and_then(|files| files.spills.get(&member))

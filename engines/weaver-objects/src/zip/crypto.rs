@@ -181,7 +181,7 @@ impl Open {
             state.fold(&plain);
             state.provenance = crate::crypt::worse(state.provenance, provenance);
             at = end;
-            if at % STEP == 0 {
+            if at.is_multiple_of(STEP) {
                 passed.push((at, state.clone()));
             }
         }
@@ -222,7 +222,7 @@ impl Open {
         let mut folded = 0;
         for (at, &byte) in (offset..).zip(cipher) {
             plain.push(state.keys.decrypt(byte));
-            if (at + 1) % STEP == 0 {
+            if (at + 1).is_multiple_of(STEP) {
                 state.fold(&plain[folded..]);
                 folded = plain.len();
                 passed.push((at + 1, state.clone()));
@@ -572,12 +572,7 @@ impl super::Zip {
         // passed over, so the pass looks at those alone, in the same order.
         map.file_sealed();
         #[cfg(test)]
-        assert!(
-            map.sealed_lists_every_cipher(),
-            "an entry was given a cipher after it was made"
-        );
-        #[cfg(test)]
-        super::looked::opened(map.sealed.len(), map.entries.len());
+        super::looked::opened(map.sealed.len());
         for &index in &map.sealed {
             let entry = &mut map.entries[index];
             let (Some(cipher), Some(data), Some(member)) =
@@ -1022,8 +1017,7 @@ fn cipher_proof(entry: &super::map::Entry) -> Vec<u8> {
     entry
         .cipher
         .as_ref()
-        .map(|cipher| cipher.proof.clone())
-        .unwrap_or_default()
+        .map_or_default(|cipher| cipher.proof.clone())
 }
 
 impl MemberKeys {

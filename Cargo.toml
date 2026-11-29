@@ -38,7 +38,7 @@ exclude = ["fuzz"]
 resolver = "2"
 
 [workspace.package]
-version = "0.17.5"
+version = "0.17.6"
 edition = "2024"
 license-file = "LICENSE"
 repository = "https://github.com/scryer-media/weaver"
@@ -54,12 +54,8 @@ bytes = { version = "1", default-features = false, features = ["std"] }
 http = { version = "1", default-features = false }
 async-graphql = { version = "7.2", default-features = false, features = ["chrono"] }
 crc-turbo = { version = "1.11.1", default-features = false, features = ["std"] }
-md-5 = { version = "0.11", default-features = false, features = ["alloc"] }
 blake3 = { version = "1.8", default-features = false, features = ["std"] }
-blake2s_simd = { version = "1.0", default-features = false, features = ["std"] }
-aes = { version = "0.9", default-features = false }
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "getrandom"] }
-cbc = { version = "0.2", default-features = false, features = ["block-padding"] }
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 sha1 = { version = "0.11", default-features = false, features = ["alloc"] }
 sha2 = { version = "0.11", default-features = false }
@@ -82,7 +78,6 @@ rustls-native-certs = { version = "0.8.5", default-features = false }
 tokio-util = { version = "0.7", default-features = false, features = ["codec"] }
 pin-project-lite = { version = "0.2", default-features = false }
 quick-xml = { version = "0.42", default-features = false }
-crossbeam-queue = { version = "0.3", default-features = false, features = ["std"] }
 bitvec = { version = "1.1", default-features = false, features = ["std"] }
 # The torrent session.
 weaver-torrent = { path = "engines/weaver-torrent" }
@@ -111,10 +106,8 @@ nix = "0.31"
 parking_lot = "0.12"
 percent-encoding = "2"
 serde_derive = "1"
-serde_urlencoded = "0.7"
 tokio-stream = "0.1"
 url = { version = "2", default-features = false }
-uuid = "1"
 walkdir = "2"
 windows = "0.62"
 rmp-serde = { version = "1.3", default-features = false }
@@ -128,17 +121,18 @@ tower = { version = "0.5", default-features = false }
 rust-embed = { version = "8", default-features = false }
 mime_guess = { version = "2", default-features = false }
 async-graphql-axum = { version = "7.2", default-features = false }
+# The MCP endpoint: server side of the streamable HTTP transport only. No
+# client, no auth or child-process transports.
+rmcp = { version = "3.11", default-features = false, features = ["server", "transport-streamable-http-server"] }
 socket2 = { version = "0.6.5", features = ["all"] }
 memchr = { version = "2", default-features = false, features = ["std"] }
-subtle = { version = "2", default-features = false }
 zeroize = { version = "1", default-features = false, features = ["alloc", "derive"] }
 sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "sqlite", "postgres", "chrono", "json", "macros", "migrate"] }
 tempfile = { version = "3", default-features = false, features = ["getrandom"] }
-filetime = { version = "0.2.29", default-features = false }
 memmap2 = { version = "0.9", default-features = false }
 zstd = { version = "0.14", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
-sevenz-turbo = { version = "0.30.4", default-features = false, features = ["aes256", "aws-lc-crypto", "brotli", "bzip2", "deflate", "lz4", "ppmd", "util", "zstd"] }
+sevenz-turbo = { version = "0.31.0", default-features = false, features = ["aes256", "aws-lc-crypto", "brotli", "bzip2", "deflate", "lz4", "ppmd", "util", "zstd"] }
 lzma-turbo = { version = "0.12.1", default-features = false, features = ["std", "asm", "crc", "crypto", "xz"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "gzip", "brotli", "deflate", "zstd", "socks"] }
 semver = { version = "1.0", default-features = false, features = ["serde", "std"] }
@@ -178,7 +172,7 @@ windows-sys = { version = "0.61", default-features = false }
 # Re-enabling means shipping a GPU repair lane again: decide it deliberately,
 # and re-verify with `cargo tree -e features --workspace | grep metal`.
 # Authenticated recovery scanning and source-change handling.
-par2-rs = { version = "=0.13.0", default-features = false, features = ["crypto-aws-lc"] }
+par2-rs = { version = "0.13.2", default-features = false, features = ["crypto-aws-lc"] }
 # Native PAR3 verification and repair; shares CPU arithmetic with PAR2.
 # 0.4.1 is a floor, not just a preference: before it, a session alone on the
 # budget that could not fit its own admitted packets was reported as peer
@@ -194,7 +188,7 @@ par2-rs = { version = "=0.13.0", default-features = false, features = ["crypto-a
 # backup, rather than renaming the rebuilt file over it.
 # 0.8 drops RAR PAR-inside (`inside::rar5`, `RarCipher`), which weaver never
 # used; the ZIP and 7z `inside` it does use are unchanged.
-par3-rs = { version = "=0.8.2", default-features = false }
+par3-rs = { version = "0.8.4", default-features = false }
 # 0.7 is a contract, not just a floor: `RarVolumeFacts::volume_number` is
 # `Option<u32>` there, and volume-facts registration keys on "the header
 # stated a number" versus "the format states none" — a distinction 0.5.x

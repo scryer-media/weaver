@@ -245,7 +245,7 @@ fn kept_servers_past_the_limit_keep_the_first_fifty_in_stored_order() {
 fn a_list_within_the_limit_writes_nothing() {
     for count in [3u32, 50] {
         let servers: Vec<ServerConfig> = (1..=count)
-            .map(|id| placed(id, id % 10, id % 7 == 0, id % 2 == 0))
+            .map(|id| placed(id, id % 10, id.is_multiple_of(7), id.is_multiple_of(2)))
             .collect();
         let db = stored(&servers);
         db.save_schedules(&[rule_for(1)]).unwrap();

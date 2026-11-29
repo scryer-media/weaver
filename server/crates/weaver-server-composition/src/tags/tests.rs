@@ -307,8 +307,7 @@ fn tag_changes_to_many_jobs_end_as_one_statement_per_pair_ended() {
         let expected = sorted_tags(
             model
                 .get(&job.0)
-                .map(|carried| carried.iter().cloned().collect())
-                .unwrap_or_default(),
+                .map_or_default(|carried| carried.iter().cloned().collect()),
         );
         assert_eq!(snapshot.of(*job), expected.as_slice(), "job {}", job.0);
     }

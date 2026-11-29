@@ -7,7 +7,7 @@ license-file.workspace = true
 repository.workspace = true
 
 [features]
-pipeline-test-fixtures = ["test-support", "weaver-graph/test-support", "weaver-objects/test-support", "sevenz-turbo/compress", "lzma-turbo/enc"]
+pipeline-test-fixtures = ["test-support", "weaver-graph/test-support", "sevenz-turbo/compress", "lzma-turbo/enc"]
 # Hooks that let other crates' tests move stored state directly instead of
 # waiting on the wall clock. Never enabled outside dev-dependencies. The
 # tunnel's loopback certificate backs the speed test's HTTPS fixture, and
@@ -51,7 +51,6 @@ weaver-server-net-runtime = { path = "../weaver-server-net-runtime" }
 weaver-tunnel = { path = "../../../engines/weaver-tunnel" }
 async-trait = "0.1"
 weaver-graph = { path = "../../../engines/weaver-graph" }
-weaver-objects = { path = "../../../engines/weaver-objects" }
 weaver-model = { path = "../../../shared/crates/weaver-model", default-features = false }
 weaver-nntp = { path = "../../../engines/weaver-nntp", default-features = false }
 weaver-nzb = { path = "../../../engines/weaver-nzb", default-features = false }
@@ -92,7 +91,6 @@ sha2 = { workspace = true }
 reqwest = { workspace = true }
 regex = { workspace = true }
 quick-xml = { workspace = true }
-notify = { workspace = true }
 zstd = { workspace = true }
 zip = { workspace = true }
 tar = { workspace = true }
@@ -104,7 +102,6 @@ bzip2 = { workspace = true }
 sqlx = { workspace = true }
 rmp-serde = { workspace = true, default-features = false }
 tempfile = { workspace = true }
-filetime = { workspace = true }
 base64 = { workspace = true }
 sevenz-turbo = { workspace = true }
 lzma-turbo = { workspace = true }
@@ -135,7 +132,6 @@ weaver-server-disk = { path = "../weaver-server-disk", features = ["test-support
 weaver-server-db = { path = "../weaver-server-db", features = ["test-support"] }
 weaver-nntp = { path = "../../../engines/weaver-nntp", default-features = false, features = ["test-support"] }
 weaver-graph = { path = "../../../engines/weaver-graph", features = ["test-support"] }
-weaver-objects = { path = "../../../engines/weaver-objects", features = ["test-support"] }
 weaver-tunnel = { path = "../../../engines/weaver-tunnel", features = ["test-support"] }
 serde_json = { workspace = true }
 # `test-util` for the paused clock: the health-probe reclaim tests assert on

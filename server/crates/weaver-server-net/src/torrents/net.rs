@@ -193,16 +193,22 @@ impl Exposure {
         let announced_port = session.announce_port().unwrap_or(0);
         Self {
             resolved_by,
-            address: session
-                .external_ips()
-                .first()
-                .copied()
-                .or_else(|| mappings.iter().find_map(PortMapped::public_ip)),
+            address: Self::address_of(session, mappings),
             announced_port,
             inbound: reachable(announced_port, shape, mappings),
             udp_trackers: shape.datagrams,
             dht: shape.dht,
             utp: session.uses_utp(),
         }
+    }
+
+    /// The address a tracker sees `session` at, with the last report of
+    /// each of its port mappings: as `address` reads.
+    pub fn address_of(session: &Session, mappings: &[PortMapped]) -> Option<IpAddr> {
+        session
+            .external_ips()
+            .first()
+            .copied()
+            .or_else(|| mappings.iter().find_map(PortMapped::public_ip))
     }
 }

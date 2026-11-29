@@ -310,7 +310,7 @@ pub mod lies {
                             true
                         }
                         (Lie::LengthLong | Lie::LengthShort, k) if k == par2_type::FILE_DESC => {
-                            let length = u64::from_le_bytes(body[48..56].try_into().unwrap());
+                            let length = u64::from_le_bytes(*body[48..56].as_array().unwrap());
                             let length = if lie == Lie::LengthLong {
                                 length + ARTICLE as u64
                             } else {
@@ -336,7 +336,7 @@ pub mod lies {
                             true
                         }
                         (Lie::SliceSize, k) if k == par2_type::MAIN => {
-                            let slice = u64::from_le_bytes(body[..8].try_into().unwrap());
+                            let slice = u64::from_le_bytes(*body[..8].as_array().unwrap());
                             body[..8].copy_from_slice(&(slice * 2).to_le_bytes());
                             true
                         }

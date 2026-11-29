@@ -84,6 +84,7 @@ const OverviewFlow = memo(function OverviewFlow({
       onEdit={onEdit}
       traffic
       trace
+      publicLookup
       dns={dns}
     />
   );

@@ -641,17 +641,13 @@ pub(crate) struct ListeningSocket {
 #[cfg(test)]
 impl Socket for ListeningSocket {
     fn recv_from<'a>(&'a self, _: &'a mut [u8]) -> BoxFuture<'a, io::Result<(usize, SocketAddr)>> {
+        use std::mem::DropGuard;
         use std::sync::atomic::Ordering;
 
-        struct Waiting(Arc<std::sync::atomic::AtomicUsize>);
-        impl Drop for Waiting {
-            fn drop(&mut self) {
-                self.0.fetch_sub(1, Ordering::SeqCst);
-            }
-        }
-
         self.listening.fetch_add(1, Ordering::SeqCst);
-        let waiting = Waiting(self.listening.clone());
+        let waiting = DropGuard::new(self.listening.clone(), |listening| {
+            listening.fetch_sub(1, Ordering::SeqCst);
+        });
         Box::pin(async move {
             let _waiting = waiting;
             std::future::pending().await

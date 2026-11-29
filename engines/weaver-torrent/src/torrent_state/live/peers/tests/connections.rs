@@ -25,7 +25,7 @@ async fn each_pex_message_from_the_shared_map_is_the_one_a_fresh_map_gives() {
     use holepunch::is_local;
     let host = |i: u64| -> SocketAddr {
         let i = u8::try_from(i % 120).unwrap();
-        if i % 3 == 0 {
+        if i.is_multiple_of(3) {
             SocketAddr::from(([10, 2, 0, i], 6881))
         } else {
             SocketAddr::from(([203, 0, 113, i], 6881))

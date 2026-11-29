@@ -1328,10 +1328,10 @@ impl<T: InputType> LeafInput<T> {
             (LeafStateGql::Inherit, None) => Ok(Leaf::Inherit),
             (LeafStateGql::Off, None) => Ok(Leaf::Off),
             (LeafStateGql::Set, Some(value)) => Ok(Leaf::Set(value.into())),
-            (LeafStateGql::Set, None) => Err(async_graphql::Error::new(
+            (LeafStateGql::Set, None) => Err(crate::auth::invalid_input(
                 "a setting that is set needs its value",
             )),
-            (_, Some(_)) => Err(async_graphql::Error::new(
+            (_, Some(_)) => Err(crate::auth::invalid_input(
                 "only a setting that is set takes a value",
             )),
         }
@@ -1411,7 +1411,7 @@ impl SeedingPolicyInput {
             action: leaf_of(self.action)?,
             seed_time_counting: leaf_of(self.seed_time_counting)?,
         };
-        policy.validate().map_err(async_graphql::Error::new)?;
+        policy.validate().map_err(crate::auth::invalid_input)?;
         Ok(policy)
     }
 }
@@ -1682,7 +1682,7 @@ impl TrackerRuleInput {
             }),
         }
         .checked()
-        .map_err(async_graphql::Error::new)
+        .map_err(crate::auth::invalid_input)
     }
 }
 
@@ -1774,7 +1774,12 @@ impl From<PeerTransportGql> for weaver_server_core::settings::PeerTransport {
 #[derive(Debug, Clone, PartialEq, Eq, SimpleObject)]
 pub struct TorrentSettings {
     pub enabled: bool,
+    /// The first route's listen port: the one `WEAVER_TORRENT_PORT` pins
+    /// while it is set, else the saved one.
     pub base_port: u16,
+    /// Whether `WEAVER_TORRENT_PORT` pins `basePort` for this run. While it
+    /// does, a save naming another port is refused (`ENV_PINNED`).
+    pub base_port_pinned: bool,
     pub announce_port: Option<u16>,
     pub upnp: bool,
     pub encryption: TorrentEncryptionGql,
@@ -1801,6 +1806,15 @@ pub struct TorrentSettings {
     /// used.
     pub prefer_seeding: PeerTransportGql,
     pub dht_bootstrap_nodes: String,
+    /// Whether the sessions run a DHT node. Off, no torrent uses the DHT,
+    /// whatever its tracker rule says.
+    pub dht: bool,
+    /// Whether the sessions run local service discovery. Off, no torrent
+    /// uses it, whatever its tracker rule says.
+    pub lsd: bool,
+    /// Whether the sessions run peer exchange. Off, no torrent uses it,
+    /// whatever its tracker rule says.
+    pub pex: bool,
     pub blocklist_enabled: bool,
     /// An http, https or file URL, or a path.
     pub blocklist: Option<String>,
@@ -1821,6 +1835,7 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
         Self {
             enabled: value.enabled,
             base_port: value.base_port,
+            base_port_pinned: value.base_port_pinned,
             announce_port: value.announce_port,
             upnp: value.upnp,
             encryption: value.encryption.into(),
@@ -1840,6 +1855,9 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             prefer_downloading: value.transports.prefer_downloading.into(),
             prefer_seeding: value.transports.prefer_seeding.into(),
             dht_bootstrap_nodes: value.dht_bootstrap_nodes.clone(),
+            dht: value.dht,
+            lsd: value.lsd,
+            pex: value.pex,
             blocklist_enabled: value.blocklist_enabled,
             blocklist: value.blocklist.clone(),
             stop_tracker_timeout_secs: value.stop_tracker_timeout_secs,
@@ -1876,6 +1894,9 @@ pub struct TorrentSettingsInput {
     pub prefer_downloading: Option<PeerTransportGql>,
     pub prefer_seeding: Option<PeerTransportGql>,
     pub dht_bootstrap_nodes: Option<String>,
+    pub dht: Option<bool>,
+    pub lsd: Option<bool>,
+    pub pex: Option<bool>,
     pub blocklist_enabled: Option<bool>,
     /// An http, https or file URL, or a path.
     pub blocklist: MaybeUndefined<String>,
@@ -1996,6 +2017,15 @@ impl TorrentSettingsInput {
         }
         if let Some(nodes) = &self.dht_bootstrap_nodes {
             torrent.dht_bootstrap_nodes.clone_from(nodes);
+        }
+        if let Some(dht) = self.dht {
+            torrent.dht = dht;
+        }
+        if let Some(lsd) = self.lsd {
+            torrent.lsd = lsd;
+        }
+        if let Some(pex) = self.pex {
+            torrent.pex = pex;
         }
         if let Some(enabled) = self.blocklist_enabled {
             torrent.blocklist_enabled = enabled;

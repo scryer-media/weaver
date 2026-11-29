@@ -35,7 +35,7 @@ fn whole_blocks(volume: &Post, unlisted: &[u32]) -> u64 {
     let mut whole = 0;
     let mut at = 0;
     while at + HEADER <= bytes.len() {
-        let length = u64::from_le_bytes(bytes[at + 8..at + 16].try_into().unwrap()) as usize;
+        let length = u64::from_le_bytes(*bytes[at + 8..at + 16].as_array().unwrap()) as usize;
         let (first, last) = ((at / ARTICLE) as u32, ((at + length - 1) / ARTICLE) as u32);
         if &bytes[at + 48..at + 64] == RECOVERY
             && !(first..=last).any(|article| unlisted.contains(&article))

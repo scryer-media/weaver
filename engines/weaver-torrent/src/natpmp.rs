@@ -993,7 +993,7 @@ fn parse_route_dump_v6(buf: &[u8], interface_name: impl Fn(u16) -> String) -> Ve
         if sa.len() < 24 || i32::from(sa[1]) != libc::AF_INET6 {
             return None;
         }
-        let mut octets: [u8; 16] = sa[8..24].try_into().ok()?;
+        let mut octets: [u8; 16] = *sa[8..24].as_array()?;
         if Ipv6Addr::from(octets).is_unicast_link_local() {
             octets[2] = 0;
             octets[3] = 0;
@@ -1149,7 +1149,9 @@ fn routes() -> io::Result<Vec<Route>> {
         .collect();
     let count = table[0] as usize;
     Ok(table[1..]
-        .chunks_exact(ROW_WORDS)
+        .as_chunks::<ROW_WORDS>()
+        .0
+        .iter()
         .take(count)
         .map(|row| Route {
             destination: Ipv4Addr::from(row[0].to_ne_bytes()),

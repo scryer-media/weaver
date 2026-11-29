@@ -1415,6 +1415,91 @@ mod tests {
             a_check_stopped_by_a_pause_reads_as_paused("recheck_paused", true).await
         }
 
+        // Levels set while the files are checked hold once the check ends, in
+        // both directions: a file or piece set to be left alone is not
+        // fetched, and one wanted again is. `by_piece` sets every piece of
+        // the file; else the file is set.
+        async fn levels_set_during_a_check_hold_at_its_end(
+            name: &str,
+            by_piece: bool,
+            wanted: bool,
+        ) -> anyhow::Result<()> {
+            use crate::{FilePriority, PiecePriority};
+
+            let t = TestTorrent::new(name, PIECES * 1024, 1024).await?;
+            let out = TempDir::with_prefix(name)?;
+            let session =
+                Session::new_with_opts(out.path().into(), isolated_session_opts(false)).await?;
+            let (reading_tx, mut reading) = tokio::sync::mpsc::unbounded_channel();
+            let door = Door::shut(reading_tx);
+            let storage = ShutStorageFactory {
+                inner: MemoryStorageFactory::holding(vec![vec![0; PIECES * 1024]]),
+                door: door.clone(),
+            };
+            let (before, after) = if wanted {
+                (FilePriority::Ignored, FilePriority::Normal)
+            } else {
+                (FilePriority::Normal, FilePriority::Ignored)
+            };
+            let handle = session
+                .add_torrent(
+                    AddTorrent::from_bytes(t.torrent.clone()),
+                    Some(AddTorrentOptions {
+                        paused: true,
+                        file_priorities: Some(vec![before]),
+                        storage_factory: Some(storage.clone_box()),
+                        ..Default::default()
+                    }),
+                )
+                .await?
+                .into_handle()
+                .context("expected a handle")?;
+            reading.recv().await.context("the check read nothing")?;
+            let set = if by_piece {
+                let level = if wanted {
+                    PiecePriority::Normal
+                } else {
+                    PiecePriority::Skip
+                };
+                let pieces: Vec<_> = (0u32..).take(PIECES).map(|piece| (piece, level)).collect();
+                handle.set_piece_priorities(&pieces)
+            } else {
+                session.set_file_priorities(&handle, &[(0, after)]).await
+            };
+            // The check's reads are let through whatever the answer, so a
+            // refusal ends the test.
+            door.open();
+            set?;
+            handle.wait_until_initialized().await?;
+
+            let needed = handle.with_state(|state| match state {
+                crate::ManagedTorrentState::Paused(paused) => Some(paused.hns().needed_bytes),
+                _ => None,
+            });
+            let expected = if wanted { PIECES as u64 * 1024 } else { 0 };
+            assert_eq!(needed, Some(expected));
+            if !by_piece {
+                assert_eq!(handle.file_priorities(), [after]);
+            }
+            session.stop().await;
+            Ok(())
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_file_ignored_during_a_check_is_not_wanted_after_it() -> anyhow::Result<()> {
+            levels_set_during_a_check_hold_at_its_end("check_ignored", false, false).await
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_file_wanted_during_a_check_is_wanted_after_it() -> anyhow::Result<()> {
+            levels_set_during_a_check_hold_at_its_end("check_wanted", false, true).await
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn pieces_skipped_during_a_check_are_not_wanted_after_it() -> anyhow::Result<()> {
+            levels_set_during_a_check_hold_at_its_end("check_skipped", true, false).await
+        }
+
         // Files that change under a torrent while a check of them is under
         // way are checked from the first piece again: nothing the stopped
         // check read from the files as they were stays had. `paused` leaves

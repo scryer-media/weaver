@@ -140,7 +140,7 @@ pub fn finish_retiring<D: TorrentDatabase + 'static>(
         .iter()
         .filter(|(row, _)| row.delete_files)
         .map(|(_, deletion)| deletion.dir.clone())
-        .filter(|dir| !dir.as_os_str().is_empty())
+        .filter(|dir| !dir.is_empty())
         .collect();
     let held = LiveHeld::under(db, &dirs);
     if let Err(error) = &held {
@@ -189,8 +189,8 @@ fn retiring_deletion(
         },
         _ => None,
     };
-    let mut deletion = match (files, &row.adopted, &row.outputs) {
-        (Some(files), Some(adopted), Some(outputs)) => deletion(&files, adopted, outputs, claimed),
+    let mut deletion = match (files, &row.adopted) {
+        (Some(files), Some(adopted)) => deletion(&files, adopted, &row.outputs, claimed),
         (files, ..) => Deletion {
             dir: files
                 .map(|files| files.dir())
@@ -291,7 +291,7 @@ pub fn resolved(path: &Path) -> PathBuf {
 // rest as given.
 fn under_resolved(path: &Path) -> PathBuf {
     match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => resolved(parent).join(name),
+        (Some(parent), Some(name)) if !parent.is_empty() => resolved(parent).join(name),
         _ => path.to_path_buf(),
     }
 }

@@ -7,6 +7,9 @@
 // Pinned as blanket in the route guard, as the crate's own test build is:
 // one lint carries both the route ban and the writer gate, and these tests
 // write their own rows and dial their own loopback fixtures.
+
+// Proving the engine types Send and Sync goes deeper than the default limit.
+#![recursion_limit = "256"]
 #![allow(
     clippy::disallowed_methods,
     reason = "tests write their own fixture rows and dial their own loopback fixtures"

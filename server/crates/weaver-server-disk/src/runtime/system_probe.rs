@@ -550,7 +550,7 @@ fn cgroup_limit_in_hierarchy(
 fn cgroup_directory(mount: &CgroupMount, cgroup_path: &str) -> Option<PathBuf> {
     let group = Path::new(cgroup_path).strip_prefix("/").ok()?;
     let root = mount.root.strip_prefix("/").ok()?;
-    let relative = if root.as_os_str().is_empty() {
+    let relative = if root.is_empty() {
         group
     } else {
         group.strip_prefix(root).ok()?
@@ -751,11 +751,12 @@ pub fn measure_disk_profile(dir: &Path) -> Option<DiskMeasurement> {
 fn probe_write_buffer() -> Vec<u8> {
     let mut buffer = vec![0u8; PROBE_CHUNK_BYTES];
     let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
-    for word in buffer.chunks_exact_mut(8) {
+    let (words, _) = buffer.as_chunks_mut::<8>();
+    for word in words {
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;
-        word.copy_from_slice(&state.to_le_bytes());
+        *word = state.to_le_bytes();
     }
     buffer
 }

@@ -1120,7 +1120,7 @@ pub(super) unsafe fn try_decode_ssse3_line(
     };
     if state.state != DecoderState::CrLf
         || line_length < WIDTH
-        || line_length % WIDTH != 0
+        || !line_length.is_multiple_of(WIDTH)
         || line_length / WIDTH > MAX_LINE_CHUNKS
     {
         return Ok(None);

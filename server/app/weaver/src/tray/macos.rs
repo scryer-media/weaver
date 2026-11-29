@@ -15,9 +15,8 @@
 //   silently did nothing would be worse than no checkbox.
 
 use std::cell::{Cell, RefCell};
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::io::Write;
-use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -207,7 +206,7 @@ fn run_interactive() -> Result<(), String> {
 
 // Take the single-instance lock, or report that another instance holds it.
 //
-// `flock` is used rather than a pid file because the kernel releases it on
+// A file lock is used rather than a pid file because the kernel releases it on
 // every exit path, including a crash — a stale pid file would leave the user
 // with a wrapper that refuses to start and no way to tell why.
 fn acquire_instance_lock(profile_dir: &Path) -> Result<Option<File>, String> {
@@ -224,19 +223,14 @@ fn acquire_instance_lock(profile_dir: &Path) -> Result<Option<File>, String> {
                 path.display()
             )
         })?;
-    // SAFETY: The descriptor is owned by `file`, which outlives this call.
-    let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if locked == 0 {
-        return Ok(Some(file));
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(format!(
+            "failed to take the Weaver instance lock at {}: {error}",
+            path.display()
+        )),
     }
-    let error = std::io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::EWOULDBLOCK) {
-        return Ok(None);
-    }
-    Err(format!(
-        "failed to take the Weaver instance lock at {}: {error}",
-        path.display()
-    ))
 }
 
 fn post_open_notification() {

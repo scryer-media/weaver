@@ -164,7 +164,7 @@ mod tests {
     fn ten_thousand_retries_are_cancelled_and_released_in_batches() {
         let mut queue = InfrastructureRetryQueue::default();
         for index in 0..10_000_u32 {
-            let delay = (index % 2 == 0).then_some(Duration::ZERO);
+            let delay = index.is_multiple_of(2).then_some(Duration::ZERO);
             queue.schedule(delay, (index % 4, index));
         }
 

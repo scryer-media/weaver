@@ -872,7 +872,7 @@ fn created_by(bytes: &[u8]) -> Option<String> {
         return other();
     };
     let version = rest.split(' ').next().unwrap_or_default();
-    let version_digits = version.strip_prefix(['v', 'V']).unwrap_or(version);
+    let version_digits = version.trim_prefix(['v', 'V']);
     let name_ok = (1..=24).contains(&name.len())
         && name
             .bytes()

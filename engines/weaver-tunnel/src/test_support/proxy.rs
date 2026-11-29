@@ -321,7 +321,7 @@ async fn from_client(relay: &Relay, outbound: &UdpSocket) -> std::io::Result<()>
                 10,
             ),
             [0, 0, 0, 4, ..] if len >= 22 => {
-                let octets: [u8; 16] = buffer[4..20].try_into().unwrap();
+                let octets: [u8; 16] = *buffer[4..20].as_array().unwrap();
                 (
                     SocketAddr::new(
                         IpAddr::from(octets),

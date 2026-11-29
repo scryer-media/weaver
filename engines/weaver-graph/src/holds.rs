@@ -731,20 +731,17 @@ impl HoldLedger {
         if range.is_empty() {
             return Vec::new();
         }
-        self.volumes
-            .get(&volume)
-            .map(|holds| {
-                let start = holds
-                    .range(..=range.start)
-                    .next_back()
-                    .filter(|(_, hold)| hold.range.end > range.start)
-                    .map_or(range.start, |(&start, _)| start);
-                holds
-                    .range(start..range.end)
-                    .filter_map(|(_, hold)| Some((hold.range.intersect(range)?, hold.age)))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.volumes.get(&volume).map_or_default(|holds| {
+            let start = holds
+                .range(..=range.start)
+                .next_back()
+                .filter(|(_, hold)| hold.range.end > range.start)
+                .map_or(range.start, |(&start, _)| start);
+            holds
+                .range(start..range.end)
+                .filter_map(|(_, hold)| Some((hold.range.intersect(range)?, hold.age)))
+                .collect()
+        })
     }
 
     // Hold `bytes` of `volume` at `offset`, replacing any hold they overlap,
@@ -888,27 +885,24 @@ impl HoldLedger {
         if range.is_empty() {
             return Vec::new();
         }
-        self.volumes
-            .get(&volume)
-            .map(|holds| {
-                let start = holds
-                    .range(..=range.start)
-                    .next_back()
-                    .filter(|(_, hold)| hold.range.end > range.start)
-                    .map_or(range.start, |(&start, _)| start);
-                holds
-                    .range(start..range.end)
-                    .filter_map(|(_, hold)| {
-                        let inside = hold.range.intersect(range)?;
-                        Some(Taken {
-                            range: inside,
-                            location: hold.slice(inside),
-                            evidence: hold.evidence_of(inside),
-                        })
+        self.volumes.get(&volume).map_or_default(|holds| {
+            let start = holds
+                .range(..=range.start)
+                .next_back()
+                .filter(|(_, hold)| hold.range.end > range.start)
+                .map_or(range.start, |(&start, _)| start);
+            holds
+                .range(start..range.end)
+                .filter_map(|(_, hold)| {
+                    let inside = hold.range.intersect(range)?;
+                    Some(Taken {
+                        range: inside,
+                        location: hold.slice(inside),
+                        evidence: hold.evidence_of(inside),
                     })
-                    .collect()
-            })
-            .unwrap_or_default()
+                })
+                .collect()
+        })
     }
 
     // Drop every hold, for a namespace that is going away. The caller
@@ -958,6 +952,13 @@ impl HoldLedger {
             .is_some_and(|held| held.all.overlaps(range))
     }
 
+    // Whether `volume` holds anything, as `next_held_volume` counts it.
+    pub fn holds_any(&self, volume: VolumeIndex) -> bool {
+        self.volumes
+            .get(&volume)
+            .is_some_and(|holds| !holds.is_empty())
+    }
+
     // The volumes that hold anything, in volume order.
     pub fn held_volumes(&self) -> impl Iterator<Item = VolumeIndex> + '_ {
         self.volumes.keys().copied()
@@ -968,8 +969,7 @@ impl HoldLedger {
     pub fn held_ranges(&self, volume: VolumeIndex) -> Vec<ByteRange> {
         self.volumes
             .get(&volume)
-            .map(|holds| holds.values().map(|hold| hold.range).collect())
-            .unwrap_or_default()
+            .map_or_default(|holds| holds.values().map(|hold| hold.range).collect())
     }
 
     // The held ranges of `volume` inside `range`, clipped to it, in offset

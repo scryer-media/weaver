@@ -3,7 +3,7 @@
 
 use crate::torrents::model::{
     ContentLayout, FilePriority, Infohash, KeptIntent, TorrentCounters, TorrentRecord,
-    TorrentSource, TrackerEntry, UnpackEnd, UnpackResult,
+    TorrentSource, TrackerEntry, UnpackCause, UnpackEnd, UnpackResult,
 };
 use crate::torrents::model::{parse_file_priorities, parse_named_by};
 use weaver_server_base::jobs::ids::JobId;
@@ -14,11 +14,11 @@ use weaver_server_db::persistence::sql_runtime::{
 };
 use weaver_server_settings::settings::SeedingPolicy;
 
-pub const TORRENT_COLUMNS: &str = "job_id, infohash_v1, infohash_v2, name, source, metainfo, \
+pub const TORRENT_COLUMNS: &str = "job_id, infohash_v1, infohash_v2, name, source, \
      category_id, added_at_ms, state, forced, completed_at_ms, storage_dir, \
      policy_override, unpack, unpack_in_force, metadata, upload_limit, download_limit, \
      sequential, first_last_piece_first, save_path, content_layout, files_dir, seed_mode, move_to, \
-     queue_position, pool_member, private, unpack_over, download_ends, unpack_end, unpack_why";
+     queue_position, pool_member, private, unpack_over, download_ends, unpack_end, unpack_why, unpack_cause";
 
 pub fn corrupt(what: &str, value: impl std::fmt::Display) -> StateError {
     StateError::Database(format!("stored torrent {what} is not valid: {value}"))
@@ -67,30 +67,79 @@ fn opt_u32(row: &SqlRow, column: &str) -> Result<Option<u32>, StateError> {
         .transpose()
 }
 
-pub fn torrent_from_row(
-    row: &SqlRow,
+// A stored metainfo opened, and why it did not open when it did not: the
+// torrent then reads with no metainfo.
+pub fn opened_metainfo(
     key: Option<&EncryptionKey>,
-) -> Result<TorrentRecord, StateError> {
-    let (record, sealed) = torrent_and_seal(row, key)?;
-    if let Some(error) = sealed {
-        tracing::warn!(job_id = record.job_id.0, error = %error, "a torrent's stored metainfo does not decrypt");
+    stored: Vec<u8>,
+) -> (Option<bytes::Bytes>, Option<String>) {
+    match super::sealed::open_metainfo(key, stored) {
+        Ok(metainfo) => (Some(bytes::Bytes::from(metainfo)), None),
+        Err(error) => (None, Some(error)),
     }
-    Ok(record)
 }
 
-// A torrent's row, its metainfo opened, and why it did not open when it
-// did not: the torrent then reads with no metainfo.
-pub fn torrent_and_seal(
-    row: &SqlRow,
+// `record` with its stored metainfo opened; one that does not open is
+// warned of, and the torrent reads with none.
+#[cfg(any(test, feature = "test-support"))]
+fn with_metainfo(
+    mut record: TorrentRecord,
+    stored: Option<Vec<u8>>,
     key: Option<&EncryptionKey>,
-) -> Result<(TorrentRecord, Option<String>), StateError> {
-    let (metainfo, sealed) = match row.opt_bytes("metainfo")? {
-        None => (None, None),
-        Some(stored) => match super::sealed::open_metainfo(key, stored) {
-            Ok(metainfo) => (Some(bytes::Bytes::from(metainfo)), None),
-            Err(error) => (None, Some(error)),
-        },
-    };
+) -> TorrentRecord {
+    if let Some(stored) = stored {
+        let (metainfo, sealed) = opened_metainfo(key, stored);
+        if let Some(error) = sealed {
+            tracing::warn!(job_id = record.job_id.0, error = %error, "a torrent's stored metainfo does not decrypt");
+        }
+        record.metainfo = metainfo;
+    }
+    record
+}
+
+// The stored metainfo of the torrents `among`'s binds `args` name, sealed
+// as kept, by torrent: one read by its table's key. A torrent with none
+// has no row.
+pub async fn metainfo_among(
+    datastore: &weaver_server_db::persistence::sql_runtime::StoreDatastore,
+    among: &str,
+    args: &[SqlArg],
+) -> Result<Vec<(JobId, Vec<u8>)>, StateError> {
+    let rows = SqlRuntime::fetch_all(
+        datastore.read_exec(),
+        &format!("SELECT job_id, metainfo FROM torrent_metainfo WHERE job_id IN ({among})"),
+        args,
+    )
+    .await?;
+    rows.into_iter()
+        .map(|row| Ok((JobId(count(&row, "job_id")?), row.bytes("metainfo")?)))
+        .collect()
+}
+
+// The files unpacking placed for each of the torrents `among`'s binds
+// `args` name, each torrent's in the order they are kept: one read by its
+// table's key. A torrent with none has no row.
+pub async fn outputs_among(
+    datastore: &weaver_server_db::persistence::sql_runtime::StoreDatastore,
+    among: &str,
+    args: &[SqlArg],
+) -> Result<Vec<(JobId, String)>, StateError> {
+    let rows = SqlRuntime::fetch_all(
+        datastore.read_exec(),
+        &format!(
+            "SELECT job_id, name FROM torrent_outputs WHERE job_id IN ({among}) \
+             ORDER BY job_id, place"
+        ),
+        args,
+    )
+    .await?;
+    rows.iter()
+        .map(|row| Ok((JobId(count(row, "job_id")?), row.text("name")?)))
+        .collect()
+}
+
+// A torrent's row, with no metainfo: that is read from its own table.
+pub fn torrent_from_row(row: &SqlRow) -> Result<TorrentRecord, StateError> {
     let source = row.text("source")?;
     let state = row.text("state")?;
     let kept = KeptIntent::parse(&state).ok_or_else(|| corrupt("intent", &state))?;
@@ -104,13 +153,13 @@ pub fn torrent_and_seal(
         .map(|json| serde_json::from_str(&json).map_err(|error| corrupt("metadata", error)))
         .transpose()?
         .unwrap_or_default();
-    let record = TorrentRecord {
+    Ok(TorrentRecord {
         job_id: JobId(count(row, "job_id")?),
         infohash_v1: hash(row, "infohash_v1")?,
         infohash_v2: hash(row, "infohash_v2")?,
         name: row.text("name")?,
         source: TorrentSource::parse(&source).ok_or_else(|| corrupt("source", &source))?,
-        metainfo,
+        metainfo: None,
         category_id: opt_u32(row, "category_id")?,
         added_at_ms: row.i64("added_at_ms")?,
         kept,
@@ -139,8 +188,7 @@ pub fn torrent_and_seal(
         unpack_over: row.bool("unpack_over")?,
         unpack_end: unpack_end_of(row)?,
         download_ends: opt_u64(row, "download_ends")?.unwrap_or_default(),
-    };
-    Ok((record, sealed))
+    })
 }
 
 // How its unpacking came out, as its row keeps it; none while it is not
@@ -153,6 +201,11 @@ fn unpack_end_of(row: &SqlRow) -> Result<Option<UnpackEnd>, StateError> {
     Ok(Some(UnpackEnd {
         result,
         why: row.opt_text("unpack_why")?,
+        // A code it does not know, as from a later release, reads as none.
+        cause: row
+            .opt_text("unpack_cause")?
+            .as_deref()
+            .and_then(UnpackCause::parse),
     }))
 }
 
@@ -709,8 +762,8 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
             let rows = SqlRuntime::fetch_all(
                 datastore.read_exec(),
                 &format!(
-                    "{METAINFO_SIZES} AND job_id > {{}} AND job_id <= {{}} \
-                     ORDER BY job_id LIMIT {{}}"
+                    "{METAINFO_SIZES} AND t.job_id > {{}} AND t.job_id <= {{}} \
+                     ORDER BY t.job_id LIMIT {{}}"
                 ),
                 &args,
             )
@@ -731,7 +784,7 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
                 let rows = SqlRuntime::fetch_all(
                     datastore.read_exec(),
                     &format!(
-                        "{METAINFO_SIZES} AND job_id IN ({}) ORDER BY job_id",
+                        "{METAINFO_SIZES} AND t.job_id IN ({}) ORDER BY t.job_id",
                         binds(chunk.len())
                     ),
                     &args,
@@ -746,13 +799,15 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
     }
 
     // The torrents of `jobs` as a start brings them back, never one a
-    // removal left retiring, by job id. Each comes with its files' levels,
-    // the pieces it checked in seed mode, its trackers, its ledger, saved
-    // peers and kept pieces, and why unpacking left it short: what a boot
-    // reads of a torrent, four statements a page, each by its table's key.
-    // A row that does not read fails the read, as [`Self::list_torrents`]
-    // does; a level, a seed-mode column, a tracker URL or a part of the
-    // ledger that does not read is that torrent's alone.
+    // removal left retiring, by job id. Each comes with its metainfo, its
+    // files' levels, the pieces it checked in seed mode, its trackers, its
+    // ledger, saved peers and kept pieces, and, when its held paths are not
+    // its own, the files unpacking placed: what a boot reads of a torrent,
+    // five statements a page, and a sixth for the page's torrents whose
+    // held paths are not their own, each by its table's key. A row that
+    // does not read fails the read; a metainfo that does not open, a level,
+    // a seed-mode column, a tracker URL or a part of the ledger that does
+    // not read is that torrent's alone.
     fn restored_torrents(&self, jobs: &[JobId]) -> Result<Vec<RestoredTorrent>, StateError> {
         self.torrent_read();
         let key = self.borrow().encryption_key().cloned();
@@ -762,8 +817,7 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
         let reads = self.torrent_read_counter().cloned();
         self.borrow().run_sql_blocking_read(async move {
             let select = format!(
-                "SELECT {TORRENT_COLUMNS}, file_priorities, seed_verified, held_set, \
-                        CASE WHEN held_set THEN NULL ELSE outputs END AS unheld_outputs \
+                "SELECT {TORRENT_COLUMNS}, file_priorities, seed_verified, held_set \
                    FROM torrents WHERE retiring IS NULL"
             );
             let per = max_rows_for_engine(datastore.engine(), 1);
@@ -785,18 +839,13 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
             let mut restored = rows
                 .into_iter()
                 .map(|row| {
-                    // The stored metainfo is given up as it is opened: no
-                    // page holds its torrents' sealed and opened bytes both.
-                    let (record, sealed) = torrent_and_seal(&row, key.as_ref())?;
                     Ok(RestoredTorrent {
-                        record,
-                        sealed,
+                        record: torrent_from_row(&row)?,
+                        sealed: None,
                         levels: file_priorities_from_row(&row),
                         seed_verified: row.opt_bytes("seed_verified"),
                         held_set: row.bool("held_set")?,
-                        unheld_outputs: row
-                            .opt_text("unheld_outputs")?
-                            .map_or(Some(Vec::new()), |text| serde_json::from_str(&text).ok()),
+                        unheld_outputs: Vec::new(),
                         trackers: Ok(Vec::new()),
                         counters: None,
                     })
@@ -819,7 +868,16 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
                 let among = binds(chunk.len());
                 #[cfg(any(test, feature = "test-support"))]
                 if let Some(reads) = &reads {
-                    reads.fetch_add(4, std::sync::atomic::Ordering::Relaxed);
+                    reads.fetch_add(5, std::sync::atomic::Ordering::Relaxed);
+                }
+                // The stored metainfo is given up as it is opened: no page
+                // holds its torrents' sealed and opened bytes both.
+                for (job_id, stored) in metainfo_among(&datastore, &among, &args).await? {
+                    if let Some(&index) = at.get(&job_id.0) {
+                        let (metainfo, sealed) = opened_metainfo(key.as_ref(), stored);
+                        restored[index].record.metainfo = metainfo;
+                        restored[index].sealed = sealed;
+                    }
                 }
                 let rows = SqlRuntime::fetch_all(
                     datastore.read_exec(),
@@ -876,6 +934,25 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
                     }
                 }
             }
+            // What unpacking placed, read only for the torrents whose held
+            // paths are not their own, to write them from.
+            let unheld: Vec<i64> = restored
+                .iter()
+                .filter(|row| !row.held_set)
+                .map(|row| row.record.job_id.0 as i64)
+                .collect();
+            for chunk in unheld.chunks(per) {
+                let args: Vec<SqlArg> = chunk.iter().copied().map(SqlArg::I64).collect();
+                #[cfg(any(test, feature = "test-support"))]
+                if let Some(reads) = &reads {
+                    reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                for (job_id, name) in outputs_among(&datastore, &binds(chunk.len()), &args).await? {
+                    if let Some(&index) = at.get(&job_id.0) {
+                        restored[index].unheld_outputs.push(name);
+                    }
+                }
+            }
             for list in restored
                 .iter_mut()
                 .filter_map(|row| row.trackers.as_mut().ok())
@@ -912,17 +989,14 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
 }
 
 pub trait TorrentsQueries {
+    #[cfg(any(test, feature = "test-support"))]
     fn get_torrent(&self, job_id: JobId) -> Result<Option<TorrentRecord>, StateError>;
-    fn get_torrent_by_infohash(
-        &self,
-        infohashes: &[Infohash],
-    ) -> Result<Option<TorrentRecord>, StateError>;
+    fn torrent_metadata(&self, job_id: JobId) -> Result<Vec<(String, String)>, StateError>;
+    fn torrent_job_by_infohash(&self, infohashes: &[Infohash])
+    -> Result<Option<JobId>, StateError>;
     fn torrent_job_ids(&self) -> Result<Vec<JobId>, StateError>;
+    #[cfg(any(test, feature = "test-support"))]
     fn list_torrents(&self) -> Result<Vec<TorrentRecord>, StateError>;
-    fn list_torrents_by_category(
-        &self,
-        category_id: Option<u32>,
-    ) -> Result<Vec<TorrentRecord>, StateError>;
     fn torrent_file_priorities(&self, job_id: JobId) -> Result<Vec<FilePriority>, StateError>;
     fn list_torrent_trackers(&self, job_id: JobId) -> Result<Vec<TrackerEntry>, StateError>;
     fn list_tracker_hosts(&self) -> Result<Vec<String>, StateError>;
@@ -930,39 +1004,71 @@ pub trait TorrentsQueries {
 }
 
 impl<T: TorrentDatabase> TorrentsQueries for T {
+    // The torrent of `job_id` with its metainfo: its row, then its metainfo
+    // by key.
+    #[cfg(any(test, feature = "test-support"))]
     fn get_torrent(&self, job_id: JobId) -> Result<Option<TorrentRecord>, StateError> {
         let key = self.borrow().encryption_key().cloned();
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking_read(async move {
-            SqlRuntime::fetch_optional(
+            let Some(row) = SqlRuntime::fetch_optional(
                 datastore.read_exec(),
                 &format!("SELECT {TORRENT_COLUMNS} FROM torrents WHERE job_id = {{}}"),
                 &[SqlArg::I64(job_id.0 as i64)],
             )
             .await?
-            .as_ref()
-            .map(|row| torrent_from_row(row, key.as_ref()))
-            .transpose()
+            else {
+                return Ok(None);
+            };
+            let record = torrent_from_row(&row)?;
+            let stored = SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT metainfo FROM torrent_metainfo WHERE job_id = {}",
+                &[SqlArg::I64(job_id.0 as i64)],
+            )
+            .await?
+            .map(|row| row.bytes("metainfo"))
+            .transpose()?;
+            Ok(Some(with_metainfo(record, stored, key.as_ref())))
         })
     }
 
-    // The torrent going by any of `infohashes`.
-    fn get_torrent_by_infohash(
+    // The metadata the torrent of `job_id` was added with, and nothing else
+    // of its row; none for no such torrent. One read by key.
+    fn torrent_metadata(&self, job_id: JobId) -> Result<Vec<(String, String)>, StateError> {
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            let row = SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT metadata FROM torrents WHERE job_id = {}",
+                &[SqlArg::I64(job_id.0 as i64)],
+            )
+            .await?;
+            Ok(row
+                .map(|row| row.opt_text("metadata"))
+                .transpose()?
+                .flatten()
+                .map(|json| serde_json::from_str(&json).map_err(|error| corrupt("metadata", error)))
+                .transpose()?
+                .unwrap_or_default())
+        })
+    }
+
+    // The job of the torrent going by any of `infohashes`, read alone.
+    fn torrent_job_by_infohash(
         &self,
         infohashes: &[Infohash],
-    ) -> Result<Option<TorrentRecord>, StateError> {
-        let key = self.borrow().encryption_key().cloned();
+    ) -> Result<Option<JobId>, StateError> {
         let datastore = self.borrow().datastore();
         let (filter, args) = infohash_filter(infohashes);
         self.borrow().run_sql_blocking_read(async move {
             SqlRuntime::fetch_optional(
                 datastore.read_exec(),
-                &format!("SELECT {TORRENT_COLUMNS} FROM torrents WHERE {filter}"),
+                &format!("SELECT job_id FROM torrents WHERE {filter}"),
                 &args,
             )
             .await?
-            .as_ref()
-            .map(|row| torrent_from_row(row, key.as_ref()))
+            .map(|row| Ok(JobId(count(&row, "job_id")?)))
             .transpose()
         })
     }
@@ -973,7 +1079,9 @@ impl<T: TorrentDatabase> TorrentsQueries for T {
         Ok(self.torrent_rows()?.0)
     }
 
-    // Every torrent, in the order they were added.
+    // Every torrent, in the order they were added, each with its metainfo
+    // read by key in chunks.
+    #[cfg(any(test, feature = "test-support"))]
     fn list_torrents(&self) -> Result<Vec<TorrentRecord>, StateError> {
         self.torrent_read();
         let key = self.borrow().encryption_key().cloned();
@@ -988,48 +1096,26 @@ impl<T: TorrentDatabase> TorrentsQueries for T {
                 &[],
             )
             .await?;
-            rows.iter()
-                .map(|row| torrent_from_row(row, key.as_ref()))
-                .collect()
-        })
-    }
-
-    // The torrents of one category, or with `None` those with no category, in
-    // the order they were added.
-    fn list_torrents_by_category(
-        &self,
-        category_id: Option<u32>,
-    ) -> Result<Vec<TorrentRecord>, StateError> {
-        let key = self.borrow().encryption_key().cloned();
-        let datastore = self.borrow().datastore();
-        self.borrow().run_sql_blocking_read(async move {
-            let rows = match category_id {
-                Some(id) => {
-                    SqlRuntime::fetch_all(
-                        datastore.read_exec(),
-                        &format!(
-                            "SELECT {TORRENT_COLUMNS} FROM torrents WHERE category_id = {{}}
-                              AND retiring IS NULL ORDER BY added_at_ms, job_id"
-                        ),
-                        &[SqlArg::I64(i64::from(id))],
-                    )
-                    .await?
-                }
-                None => {
-                    SqlRuntime::fetch_all(
-                        datastore.read_exec(),
-                        &format!(
-                            "SELECT {TORRENT_COLUMNS} FROM torrents WHERE category_id IS NULL
-                              AND retiring IS NULL ORDER BY added_at_ms, job_id"
-                        ),
-                        &[],
-                    )
-                    .await?
-                }
-            };
-            rows.iter()
-                .map(|row| torrent_from_row(row, key.as_ref()))
-                .collect()
+            let records = rows
+                .iter()
+                .map(torrent_from_row)
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut stored = std::collections::HashMap::new();
+            for chunk in records.chunks(max_rows_for_engine(datastore.engine(), 1)) {
+                let among = vec!["{}"; chunk.len()].join(", ");
+                let args: Vec<SqlArg> = chunk
+                    .iter()
+                    .map(|record| SqlArg::I64(record.job_id.0 as i64))
+                    .collect();
+                stored.extend(metainfo_among(&datastore, &among, &args).await?);
+            }
+            Ok(records
+                .into_iter()
+                .map(|record| {
+                    let held = stored.remove(&record.job_id);
+                    with_metainfo(record, held, key.as_ref())
+                })
+                .collect())
         })
     }
 
@@ -1114,9 +1200,11 @@ impl<T: TorrentDatabase> TorrentsQueries for T {
 }
 
 // The bytes each stored torrent's metainfo takes, read from the value's
-// length alone.
-const METAINFO_SIZES: &str = "SELECT job_id, CAST(COALESCE(length(metainfo), 0) AS BIGINT) AS bytes \
-                                FROM torrents WHERE retiring IS NULL";
+// length alone; none for a torrent with no metainfo.
+pub const METAINFO_SIZES: &str = "SELECT t.job_id AS job_id, \
+                                     CAST(COALESCE(length(m.metainfo), 0) AS BIGINT) AS bytes \
+                                FROM torrents t LEFT JOIN torrent_metainfo m ON m.job_id = t.job_id \
+                               WHERE t.retiring IS NULL";
 
 fn sized(row: &SqlRow) -> Result<(JobId, u64), StateError> {
     Ok((JobId(count(row, "job_id")?), count(row, "bytes")?))
@@ -1130,10 +1218,10 @@ pub struct RestoredTorrent {
     pub levels: Result<Vec<FilePriority>, StateError>,
     pub seed_verified: Result<Option<Vec<u8>>, StateError>,
     // Whether its held paths are its own; when not, what unpacking placed
-    // beside its files, read only for it, to write them from; None when
-    // that list does not read.
+    // beside its files, read only for it, to write them from, in the order
+    // they are kept.
     pub held_set: bool,
-    pub unheld_outputs: Option<Vec<String>>,
+    pub unheld_outputs: Vec<String>,
     // Its trackers, in the order [`Database::list_torrent_trackers`] gives,
     // or why one of its URLs did not decrypt.
     pub trackers: Result<Vec<TrackerEntry>, String>,

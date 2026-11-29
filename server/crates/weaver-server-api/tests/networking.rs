@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+// Proving the engine types Send and Sync goes deeper than the default limit.
+#![recursion_limit = "256"]
+
 use weaver_server_core::proxies::ProxiesDnsPersistenceQueries;
 use weaver_server_core::proxies::ProxiesNetworkPersistenceQueries;
 use weaver_server_core::proxies::ProxiesPersistenceQueries;
@@ -642,6 +645,55 @@ async fn a_torrent_leg_on_its_own_sockets_shows_the_sessions_peers_in_the_flow()
     runtime.stop_all().await;
 }
 
+// A torrent leg shows the address trackers see its session at, once one
+// is known, and nothing once the session lets the leg go.
+#[tokio::test]
+async fn a_torrent_leg_shows_the_public_address_its_trackers_see() {
+    use weaver_server_core::proxies::{Consumer, LegTenant, SessionTraffic, TorrentScope};
+    struct Seen(Option<std::net::IpAddr>);
+    impl LegTenant for Seen {
+        fn traffic(&self) -> SessionTraffic {
+            SessionTraffic {
+                open: 1,
+                ..SessionTraffic::default()
+            }
+        }
+        fn public_address(&self) -> Option<std::net::IpAddr> {
+            self.0
+        }
+    }
+    let h = harness().await;
+    let runtime = h.handle.proxy_runtime().unwrap();
+    let consumer = Consumer::Torrent(TorrentScope::Default);
+    let public_address = || async {
+        let response = h
+            .execute("{ networkFlow { legs { consumer position publicAddress } } }")
+            .await;
+        assert_no_errors(&response);
+        let legs = response_data(&response)["networkFlow"]["legs"].clone();
+        legs.as_array()
+            .unwrap()
+            .iter()
+            .find(|leg| leg["consumer"] == "torrent:default" && leg["position"] == 0)
+            .unwrap_or_else(|| panic!("no default torrent leg in {legs}"))["publicAddress"]
+            .clone()
+    };
+    assert_eq!(public_address().await, serde_json::Value::Null);
+
+    // One session knows no address yet, another does: the leg shows it.
+    let unknown = runtime.network.tenant_torrent(consumer, 0, Seen(None));
+    let known = runtime.network.tenant_torrent(
+        consumer,
+        0,
+        Seen(Some(std::net::IpAddr::from([198, 51, 100, 7]))),
+    );
+    assert_eq!(public_address().await, "198.51.100.7");
+
+    drop((unknown, known));
+    assert_eq!(public_address().await, serde_json::Value::Null);
+    runtime.stop_all().await;
+}
+
 // A leg a torrent session is being built on reads as opening, as the
 // session's route and its torrents do, until the build lets it go.
 #[tokio::test]
@@ -1124,7 +1176,7 @@ fn dns_list(count: usize) -> String {
     (1..=count)
         .map(|n| match n {
             1 => r#"{wire:PLAIN,address:"192.0.2.1"}"#.to_owned(),
-            n if n % 2 == 0 => {
+            n if n.is_multiple_of(2) => {
                 format!(r#"{{wire:TLS,address:"192.0.2.{n}",tlsName:"dns{n}.example"}}"#)
             }
             n => format!(r#"{{wire:HTTPS,address:"",url:"https://192.0.2.{n}/dns-query"}}"#),
@@ -1154,7 +1206,7 @@ async fn a_dns_server_list_is_saved_read_in_order_and_refused_without_storing() 
 
     // Ten servers, the most one list holds, in the order they are asked.
     let save = |id: Option<u64>, servers: String| {
-        let id = id.map(|id| format!("id:{id},")).unwrap_or_default();
+        let id = id.map_or_default(|id| format!("id:{id},"));
         format!(
             r#"mutation{{saveDnsServerList(input:{{{id}name:"Resolvers",servers:[{servers}]}}){{{DNS_LIST_SHAPE}}}}}"#
         )

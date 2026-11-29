@@ -34,7 +34,7 @@ impl YencBenchPattern {
 fn build_multiline_payload(line_count: usize, stuffed_every: usize) -> BytesMut {
     let mut body = Vec::with_capacity(line_count * 96);
     for line_idx in 0..line_count {
-        if stuffed_every != 0 && line_idx % stuffed_every == 0 {
+        if stuffed_every != 0 && line_idx.is_multiple_of(stuffed_every) {
             body.extend_from_slice(b"..profiled-leading-dot-line-");
         } else {
             body.extend_from_slice(b"profiled-plain-line-");
@@ -57,7 +57,7 @@ fn build_yenc_transcript(decoded_size: usize, pattern: YencBenchPattern) -> Byte
                 decoded.push(SOURCE[i % SOURCE.len()]);
             }
             YencBenchPattern::DotStuffed | YencBenchPattern::TerminatorBoundary => {
-                if i % 128 == 0 {
+                if i.is_multiple_of(128) {
                     decoded.push(4);
                 } else {
                     decoded.push(((i.wrapping_mul(31)) % 250 + 5) as u8);

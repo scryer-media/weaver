@@ -81,40 +81,47 @@ fn platform_keystore_disabled_by_env() -> bool {
         })
 }
 
-// Detect the cargo test harness from inside a non-`cfg(test)` build.
-//
-// Integration tests compile this crate as a dependency, so `cfg!(test)` is
-// false there — and those are exactly the binaries that used to reach the
-// real macOS Keychain and pop access prompts. Cargo exposes
-// `CARGO_TARGET_TMPDIR` to integration tests and benches (inherited by child
-// processes), and test binaries live in `deps/` with a trailing metadata
-// hash. Treat that process tree as non-interactive for keystore use.
+// Test binaries can link this crate without `cfg(test)`. Prefer the runner's
+// environment so moving Cargo's build directories cannot expose host secrets.
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn running_under_rust_test_harness() -> bool {
-    if std::env::var_os("CARGO_TARGET_TMPDIR").is_some() {
+    if std::env::var("NEXTEST").as_deref() == Ok("1")
+        || std::env::var_os("CARGO_TARGET_TMPDIR").is_some()
+    {
         return true;
     }
 
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
-    let Some(parent) = exe.parent() else {
-        return false;
-    };
-    if parent.file_name().and_then(|name| name.to_str()) != Some("deps") {
-        return false;
-    }
-
-    exe.file_stem()
-        .and_then(|stem| stem.to_str())
-        .is_some_and(has_rust_test_binary_hash_suffix)
+    std::env::current_exe()
+        .as_deref()
+        .is_ok_and(is_cargo_test_binary_path)
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
-fn has_rust_test_binary_hash_suffix(stem: &str) -> bool {
-    stem.rsplit_once('-').is_some_and(|(_, suffix)| {
-        suffix.len() >= 8 && suffix.chars().all(|ch| ch.is_ascii_hexdigit())
-    })
+fn is_cargo_test_binary_path(exe: &std::path::Path) -> bool {
+    let Some((_, hash)) = exe
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.rsplit_once('-'))
+    else {
+        return false;
+    };
+    if hash.len() < 8 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return false;
+    }
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    if dir.ends_with("deps") {
+        return true;
+    }
+
+    // Cargo 1.100 builds tests under build/<target>/<hash>/out.
+    dir.ends_with("out")
+        && dir.parent().is_some_and(|parent| parent.ends_with(hash))
+        && dir
+            .ancestors()
+            .nth(3)
+            .is_some_and(|parent| parent.ends_with("build"))
 }
 
 #[cfg(target_os = "macos")]
@@ -252,11 +259,20 @@ mod tests {
     }
 
     #[test]
-    fn detects_rust_test_binary_hash_suffix() {
-        assert!(has_rust_test_binary_hash_suffix(
-            "integration_pipeline-a1b2c3d4e5f6"
-        ));
-        assert!(!has_rust_test_binary_hash_suffix("weaver-server"));
-        assert!(!has_rust_test_binary_hash_suffix("not-a-test"));
+    fn detects_cargo_test_binaries_in_both_build_layouts() {
+        use std::path::Path;
+
+        assert!(is_cargo_test_binary_path(Path::new(
+            "target/debug/deps/integration_pipeline-a1b2c3d4e5f6"
+        )));
+        assert!(is_cargo_test_binary_path(Path::new(
+            "target/debug/build/weaver-server-core/a1b2c3d4e5f6/out/weaver_server_core-a1b2c3d4e5f6"
+        )));
+        assert!(!is_cargo_test_binary_path(Path::new(
+            "target/debug/build/weaver-server-core/a1b2c3d4e5f6/out/weaver"
+        )));
+        assert!(!is_cargo_test_binary_path(Path::new(
+            "target/debug/build/weaver-server-core/abcdef012345/out/weaver_server_core-a1b2c3d4e5f6"
+        )));
     }
 }

@@ -596,7 +596,7 @@ pub(crate) async fn respond(
 /// of false, src/settings_pack.cpp:222). `None` when they share none.
 fn select_method(offered: u32, allowed: u32) -> Option<u32> {
     let common = offered & allowed & (CRYPTO_PLAINTEXT | CRYPTO_RC4);
-    (common != 0).then(|| common & common.wrapping_neg())
+    (common != 0).then_some(common.isolate_lowest_one())
 }
 
 /// Upgrade an accepted connection as `incoming` allows: an encrypted

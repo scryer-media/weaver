@@ -84,8 +84,7 @@ impl TunnelProvider for Mapped {
             .unwrap()
             .as_ref()
             .filter(|(pinned, _)| pinned == host)
-            .map(|(_, addresses)| addresses.clone())
-            .unwrap_or_default();
+            .map_or_default(|(_, addresses)| addresses.clone());
         self.dials.lock().unwrap().push((host.to_owned(), pinned));
         let stream = tokio::net::TcpStream::connect(self.origin)
             .await
@@ -112,6 +111,7 @@ async fn origin() -> (SocketAddr, Requests, tokio::task::JoinHandle<()>) {
             match uri.path() {
                 "/to-second" => found("http://second.test/final"),
                 "/to-private" => found("http://127.0.0.1/private"),
+                "/cdn-cgi/trace" => "fl=1\nh=lookup.test\nip=198.51.100.7\nts=1\n".into_response(),
                 _ => "fetched".into_response(),
             }
         }
@@ -1594,6 +1594,234 @@ async fn a_routed_client_fails_closed_when_its_proxies_fail() {
         [("localhost".to_owned(), addr.port())]
     );
     assert!(requests(&log).is_empty());
+    runtime.stop_all().await;
+    task.abort();
+}
+
+// A runtime with news server `id` saved, its route taking `legs`, each
+// proxy of `proxies` a stand-in that is handed every name.
+fn server_standing_in(
+    db: &Database,
+    id: u32,
+    legs: Vec<crate::proxies::RouteLeg>,
+    proxies: &[(u32, &Arc<StandIn>)],
+) -> Arc<ProxyRuntime> {
+    use crate::servers::persistence::ServersPersistenceQueries;
+    db.insert_server(&crate::servers::model::ServerConfig {
+        id,
+        host: format!("news-{id}.test"),
+        port: 563,
+        tls: true,
+        username: None,
+        password: None,
+        connections: 4,
+        active: true,
+        supports_pipelining: true,
+        pipelining_depth: None,
+        tls_name_mismatch_certificate_der: None,
+        priority: 0,
+        backfill: false,
+        retention_days: 0,
+        max_download_speed: 0,
+        download_quota: Default::default(),
+        tls_ca_cert: None,
+    })
+    .unwrap();
+    db.save_proxy_routing_policy(
+        Consumer::Server(id),
+        &crate::proxies::RoutingPolicy {
+            legs,
+            dns_profile_id: Some(proxy_names(db)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let runtime = ProxyRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
+    for (id, stand_in) in proxies {
+        runtime
+            .network
+            .install_fixture(*id, (*stand_in).clone() as Arc<dyn TunnelProvider>);
+    }
+    runtime
+}
+
+// What every leg of `consumer`'s running route shows: its rungs' states,
+// its health and its connection target. Read off the running route, so the
+// reading resizes nothing.
+fn running_legs(
+    runtime: &ProxyRuntime,
+    consumer: Consumer,
+) -> Vec<(Vec<&'static str>, LegHealthState, u16)> {
+    let route = runtime
+        .network
+        .live_routes()
+        .into_iter()
+        .find(|route| route.consumer == consumer)
+        .expect("a running route");
+    let legs = route.legs.read().unwrap();
+    route
+        .weighted
+        .allocations()
+        .into_iter()
+        .map(|allocation| {
+            (
+                legs[allocation.position].rung_states(),
+                allocation.health,
+                allocation.target,
+            )
+        })
+        .collect()
+}
+
+async fn lookup(
+    runtime: &ProxyRuntime,
+    consumer: Consumer,
+    position: usize,
+) -> Result<PublicAddress, String> {
+    let url = "http://lookup.test/cdn-cgi/trace".parse().unwrap();
+    leg_public_address(runtime, consumer, position, &url, &options(true)).await
+}
+
+// A server's running leg carries the lookup, and the address on the
+// answer's `ip=` line is returned with the proxy it left through.
+#[tokio::test]
+async fn public_address_of_a_server_leg_is_the_traced_address() {
+    let (addr, log, task) = origin().await;
+    let exit = StandIn::new(Proxying::To(addr), &[]);
+    let db = with_proxies(&[1]);
+    let runtime = server_standing_in(&db, 1, vec![ladder(100, vec![proxy(1)])], &[(1, &exit)]);
+    runtime
+        .network
+        .route(Consumer::Server(1), 4, Duration::from_secs(30))
+        .unwrap();
+    let answer = lookup(&runtime, Consumer::Server(1), 0).await.unwrap();
+    assert_eq!(
+        answer,
+        PublicAddress {
+            address: IpAddr::from([198, 51, 100, 7]),
+            proxy_id: Some(1),
+        }
+    );
+    assert_eq!(exit.dials(), [("lookup.test".to_owned(), 80)]);
+    assert_eq!(requests(&log), [pair("/cdn-cgi/trace", "lookup.test")]);
+    runtime.stop_all().await;
+    task.abort();
+}
+
+// A server route that is not running is refused: nothing is built for the
+// lookup and nothing is dialled.
+#[tokio::test]
+async fn public_address_of_a_route_not_running_is_refused_undialled() {
+    let (addr, log, task) = origin().await;
+    let exit = StandIn::new(Proxying::To(addr), &[]);
+    let db = with_proxies(&[1]);
+    let runtime = server_standing_in(&db, 1, vec![ladder(100, vec![proxy(1)])], &[(1, &exit)]);
+    let error = lookup(&runtime, Consumer::Server(1), 0).await.unwrap_err();
+    assert_eq!(error, "the route is not running");
+    assert!(
+        runtime
+            .network
+            .live_routes()
+            .iter()
+            .all(|route| route.consumer != Consumer::Server(1))
+    );
+    assert!(exit.dials().is_empty());
+    assert!(requests(&log).is_empty());
+    runtime.stop_all().await;
+    task.abort();
+}
+
+// On a route of two legs, only the leg named carries the lookup.
+#[tokio::test]
+async fn public_address_uses_only_the_named_leg() {
+    let (addr, log, task) = origin().await;
+    let first = StandIn::new(Proxying::To(addr), &[]);
+    let second = StandIn::new(Proxying::To(addr), &[]);
+    let db = with_proxies(&[1, 2]);
+    let runtime = server_standing_in(
+        &db,
+        1,
+        vec![ladder(50, vec![proxy(1)]), ladder(50, vec![proxy(2)])],
+        &[(1, &first), (2, &second)],
+    );
+    runtime
+        .network
+        .route(Consumer::Server(1), 4, Duration::from_secs(30))
+        .unwrap();
+    let answer = lookup(&runtime, Consumer::Server(1), 1).await.unwrap();
+    assert_eq!(answer.proxy_id, Some(2));
+    assert!(first.dials().is_empty());
+    assert_eq!(second.hosts(), ["lookup.test"]);
+    assert_eq!(requests(&log), [pair("/cdn-cgi/trace", "lookup.test")]);
+    runtime.stop_all().await;
+    task.abort();
+}
+
+// A lookup whose proxy cannot be reached fails, and reports nothing to the
+// leg: its rungs' states, its health and its target read as before.
+#[tokio::test]
+async fn public_address_failing_leaves_the_leg_as_it_was() {
+    let exit = StandIn::new(Proxying::Down, &[]);
+    let db = with_proxies(&[1]);
+    let runtime = server_standing_in(&db, 1, vec![ladder(100, vec![proxy(1)])], &[(1, &exit)]);
+    runtime
+        .network
+        .route(Consumer::Server(1), 4, Duration::from_secs(30))
+        .unwrap();
+    let before = running_legs(&runtime, Consumer::Server(1));
+    assert!(lookup(&runtime, Consumer::Server(1), 0).await.is_err());
+    assert_eq!(exit.hosts(), ["lookup.test"]);
+    assert_eq!(running_legs(&runtime, Consumer::Server(1)), before);
+    runtime.stop_all().await;
+}
+
+// A lookup on a server's route leaves the route's size as it was: it does
+// not take the route down to one connection, as a fetch's route would.
+#[tokio::test]
+async fn public_address_keeps_a_server_routes_cap() {
+    let (addr, _log, task) = origin().await;
+    let exit = StandIn::new(Proxying::To(addr), &[]);
+    let db = with_proxies(&[1]);
+    let runtime = server_standing_in(&db, 1, vec![ladder(100, vec![proxy(1)])], &[(1, &exit)]);
+    runtime
+        .network
+        .route(Consumer::Server(1), 4, Duration::from_secs(30))
+        .unwrap();
+    let before = running_legs(&runtime, Consumer::Server(1));
+    assert_eq!(before[0].2, 4);
+    lookup(&runtime, Consumer::Server(1), 0).await.unwrap();
+    assert_eq!(running_legs(&runtime, Consumer::Server(1)), before);
+    runtime.stop_all().await;
+    task.abort();
+}
+
+// A torrent scope's running leg carries the lookup too, as its route runs.
+#[tokio::test]
+async fn public_address_of_a_torrent_leg_is_the_traced_address() {
+    use crate::proxies::TorrentScope;
+    let (addr, log, task) = origin().await;
+    let exit = StandIn::new(Proxying::To(addr), &[]);
+    let db = with_proxies(&[1]);
+    save_torrent(&db, TorrentScope::Default, proxy(1));
+    let runtime = ProxyRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
+    runtime
+        .network
+        .install_fixture(1, exit.clone() as Arc<dyn TunnelProvider>);
+    let consumer = Consumer::Torrent(TorrentScope::Default);
+    runtime
+        .network
+        .route(consumer, 1, Duration::from_secs(30))
+        .unwrap();
+    let answer = lookup(&runtime, consumer, 0).await.unwrap();
+    assert_eq!(
+        answer,
+        PublicAddress {
+            address: IpAddr::from([198, 51, 100, 7]),
+            proxy_id: Some(1),
+        }
+    );
+    assert_eq!(exit.hosts(), ["lookup.test"]);
+    assert_eq!(requests(&log), [pair("/cdn-cgi/trace", "lookup.test")]);
     runtime.stop_all().await;
     task.abort();
 }

@@ -341,7 +341,7 @@ fn real_pool_of(bodies: Vec<(String, Vec<u8>)>) -> RealPool {
             .and_then(|v| v.parse().ok())
             .expect("=ypart end");
         let yend_at = body
-            .windows(7)
+            .array_windows::<7>()
             .rposition(|w| w == b"\r\n=yend")
             .unwrap_or_else(|| panic!("{name}: no =yend"));
         let yend = String::from_utf8_lossy(&body[yend_at + 2..]);
@@ -766,7 +766,7 @@ fn run_real(
         let (mut w_ns, mut r_ns) = (Vec::new(), Vec::new());
         // Each pair of samples swaps which side runs first.
         for s in 0..n_samples {
-            if s % 2 == 0 {
+            if s.is_multiple_of(2) {
                 w_ns.push(sample_real(&mut ws, w_arts, &mut dw));
                 r_ns.push(sample_real(&mut rs, r_arts, &mut dr));
             } else {
@@ -1065,7 +1065,7 @@ fn main() {
                 let (mut w_ns, mut r_ns) = (Vec::new(), Vec::new());
                 // Each pair of samples swaps which side runs first.
                 for s in 0..n_samples {
-                    if s % 2 == 0 {
+                    if s.is_multiple_of(2) {
                         w_ns.push(sample(w_iters, &mut run_w));
                         r_ns.push(sample(r_iters, &mut run_r));
                     } else {
