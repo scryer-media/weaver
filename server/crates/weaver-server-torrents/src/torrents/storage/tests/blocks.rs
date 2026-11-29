@@ -851,6 +851,25 @@ async fn scrambled_seed(
     }
 }
 
+// Until all `limit` of the budget's resident room is free: looked at again
+// each time room is given back.
+async fn whole_again(budget: &HoldsAccountant, limit: u64) {
+    let room = Arc::new(Notify::new());
+    loop {
+        let rung = room.notified();
+        let mut rung = std::pin::pin!(rung);
+        rung.as_mut().enable();
+        let wake = {
+            let room = Arc::clone(&room);
+            Arc::new(move || room.notify_waiters())
+        };
+        if budget.resident_fits_or_wake(limit, Arc::as_ptr(&room) as usize, wake) {
+            return;
+        }
+        rung.await;
+    }
+}
+
 // The jam end to end, on the server's storage with room for exactly one
 // piece: a peer that sends a second piece's blocks while the first is open
 // stops the session for room, which gives the first back, writes its blocks
@@ -921,5 +940,9 @@ async fn an_out_of_order_peer_finishes_every_piece_with_room_for_one() {
     assert!(waits > 0, "the peer's order stopped the session for room");
     leecher.stop().await;
     seeder.abort();
+    // A block of a piece given back is asked for again, and the peer answers
+    // both times: a second copy may still be queued for the disk thread,
+    // holding its room until the thread drops it.
+    whole_again(&budget, PIECE).await;
     assert_eq!(budget.namespace_usage(NAMESPACE).resident, 0);
 }
