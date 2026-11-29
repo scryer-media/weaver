@@ -7,4 +7,4 @@ pub use weaver_server_composition::runtime::*;
 
 pub mod reload;
 
-pub use reload::{rebuild_nntp_from_config, reload_runtime_from_db};
+pub use reload::rebuild_nntp_from_config;

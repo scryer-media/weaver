@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use crate::Database;
-use crate::jobs::{Hold, HoldOrigin, HoldOwner};
-use crate::runtime::load_holds_from_db;
-use crate::settings::service::SettingsServiceQueries;
-use crate::settings::{Config, SharedConfig};
+use crate::settings::SharedConfig;
 use crate::{NntpRuntimeActivation, SchedulerError, SchedulerHandle};
 
 // Pool settings for every active server, in dial order. Startup and every
@@ -171,55 +167,12 @@ pub async fn rebuild_nntp_from_config(
     Ok(activation)
 }
 
-pub async fn reload_runtime_from_db(
-    config: &SharedConfig,
-    handle: &SchedulerHandle,
-    db: &Database,
-) -> Result<Config, String> {
-    let loaded = {
-        let db = db.clone();
-        tokio::task::spawn_blocking(move || db.load_config())
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?
-    };
-
-    if let Err(errors) = loaded.validate() {
-        return Err(errors.join("; "));
-    }
-
-    {
-        let mut cfg = config.write().await;
-        *cfg = loaded.clone();
-    }
-
-    if let Some(proxies) = handle.proxy_runtime() {
-        proxies.reload().await?;
-    }
-    rebuild_nntp_from_config(config, handle)
-        .await
-        .map_err(|error| error.to_string())?;
-    handle
-        .restore_bandwidth(loaded.bandwidth)
-        .await
-        .map_err(|error| error.to_string())?;
-    let holds = load_holds_from_db(db).await?;
-    for (owner, _) in HoldOwner::kept() {
-        if holds.held_by(HoldOrigin::Manual, owner) {
-            handle.pause(Hold::manual(owner)).await
-        } else {
-            handle.resume(HoldOrigin::Manual, owner).await
-        }
-        .map_err(|error| error.to_string())?;
-    }
-
-    Ok(loaded)
-}
-
 #[cfg(test)]
 mod tests {
+    use crate::Database;
     use crate::proxies::ProxiesNetworkPersistenceQueries;
     use crate::servers::persistence::ServersPersistenceQueries;
+    use crate::settings::Config;
     use crate::settings::SettingsSchedulesQueries;
     use crate::settings::service::SettingsServiceQueries;
     use std::sync::Arc;
