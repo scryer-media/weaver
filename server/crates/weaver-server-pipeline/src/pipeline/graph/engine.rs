@@ -922,8 +922,14 @@ impl Runs {
             // included: the run's volumes outlive it.
             let _turns = LetGo(Arc::clone(&volumes));
             let reader = Arc::clone(&volumes);
+            // The member the run is on. A run starts a member as it announces
+            // it, or, for a member its object announced before the run, as
+            // it says that member's first bytes.
+            let mut on = None;
             let mut sink = |emit: Emit| {
-                if matches!(emit, Emit::Member { .. }) {
+                if let Emit::Member { member, .. } | Emit::Bytes { member, .. } = &emit
+                    && on.replace(*member) != Some(*member)
+                {
                     weaver_server_base::e2e_failpoint::fire(
                         weaver_server_base::e2e_failpoint::EXTRACT_MEMBER_START,
                     );
