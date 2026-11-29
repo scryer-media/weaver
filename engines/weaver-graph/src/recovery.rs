@@ -365,6 +365,15 @@ pub trait Recovery {
     // `None`.
     fn outcome(&self) -> Option<RepairOutcome>;
 
+    // The ruling that proves or leaves `member`: the last ruling of the
+    // set that describes it, clean or repaired from one that does when more
+    // than one set describes it. An object that rules set by set answers
+    // from that set alone, so a sibling set ruled short does not void it;
+    // any other object answers with its own outcome.
+    fn ruling_of(&self, _member: MemberId) -> Option<RepairOutcome> {
+        self.outcome()
+    }
+
     // The bytes of a covered member, `length` long, that a clean or repaired
     // ruling proves: what the object's checks reach. Most objects check the
     // whole member; one whose parity covers only part of it proves that
