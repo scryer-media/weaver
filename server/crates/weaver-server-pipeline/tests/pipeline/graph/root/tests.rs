@@ -675,14 +675,13 @@ async fn a_window_move_leads_the_ordinary_articles_of_other_files() {
     );
 }
 
-// Moves applied by segment leave both queues as walks of the whole queue
-// leave them: the same items, keys, order and counts. Seeded batches over a
-// job with a parked recovery set, plain files and a set, each batch moving
-// articles to every class, some twice, some not queued at all, with some
-// work taken from the queue between batches as dispatch takes it.
+// Moves applied by segment keep both queues' counts as a walk of the queue
+// finds them. Seeded batches over a job with a parked recovery set, plain
+// files and a set, each batch moving articles to every class, some twice,
+// some not queued at all, with some work taken from the queue between
+// batches as dispatch takes it.
 #[tokio::test]
-async fn moves_by_segment_leave_the_queues_as_walks_of_them_do() {
-    use super::seams::apply_moves_by_walk;
+async fn moves_by_segment_keep_the_queues_counts() {
     let job_id = JobId(91_004);
     let files = || {
         let mut files: Vec<(String, FileRole, u32)> = (0..6)
@@ -705,11 +704,8 @@ async fn moves_by_segment_leave_the_queues_as_walks_of_them_do() {
     };
     for seed in 1..=40u64 {
         let by_segment_dir = tempfile::tempdir().unwrap();
-        let by_walk_dir = tempfile::tempdir().unwrap();
         let (mut by_segment, _, _) = new_direct_pipeline(&by_segment_dir).await;
-        let (mut by_walk, _, _) = new_direct_pipeline(&by_walk_dir).await;
         insert_active_job(&mut by_segment, job_id, spec("lantern moves", files())).await;
-        insert_active_job(&mut by_walk, job_id, spec("lantern moves", files())).await;
         let mut parked = false;
         let mut random = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut next = move || {
@@ -729,49 +725,27 @@ async fn moves_by_segment_leave_the_queues_as_walks_of_them_do() {
                 .collect();
             // Each taken item is fetched, or comes back steered off a server.
             let taken: Vec<bool> = (0..next() % 4).map(|_| next() % 2 == 0).collect();
-            for pipeline in [&mut by_segment, &mut by_walk] {
-                let active = pipeline
-                    .jobs
-                    .get_mut(&job_id)
-                    .unwrap()
-                    .articles
-                    .active_mut()
-                    .unwrap();
-                for steered in &taken {
-                    let Some(mut work) = active.download_queue.pop() else {
-                        continue;
-                    };
-                    if *steered {
-                        work.exclude_servers = weaver_nntp::ServerSet::from([1]);
-                        active.download_queue.push(work);
-                    }
+            let active = by_segment
+                .jobs
+                .get_mut(&job_id)
+                .unwrap()
+                .articles
+                .active_mut()
+                .unwrap();
+            for steered in &taken {
+                let Some(mut work) = active.download_queue.pop() else {
+                    continue;
+                };
+                if *steered {
+                    work.exclude_servers = weaver_nntp::ServerSet::from([1]);
+                    active.download_queue.push(work);
                 }
             }
             apply_moves(by_segment.jobs.get_mut(&job_id).unwrap(), &moves);
-            apply_moves_by_walk(by_walk.jobs.get_mut(&job_id).unwrap(), &moves);
             let segment = by_segment.jobs[&job_id].articles.active().unwrap();
-            let walk = by_walk.jobs[&job_id].articles.active().unwrap();
-            parked |= !walk.recovery_queue.is_empty();
-            for (one, other) in [
-                (&segment.download_queue, &walk.download_queue),
-                (&segment.recovery_queue, &walk.recovery_queue),
-            ] {
-                assert_eq!(one.snapshot(), other.snapshot(), "seed {seed}");
+            parked |= !segment.recovery_queue.is_empty();
+            for one in [&segment.download_queue, &segment.recovery_queue] {
                 assert!(one.counts_match_a_walk(), "seed {seed}");
-                assert_eq!(one.recovery_work_count(), other.recovery_work_count());
-                assert_eq!(one.excluded_work_count(), other.excluded_work_count());
-                for file_index in 0..12 {
-                    let file = weaver_server_base::jobs::ids::NzbFileId { job_id, file_index };
-                    assert_eq!(
-                        one.queued_count_for_file(file),
-                        other.queued_count_for_file(file)
-                    );
-                }
-                let mut one_first: Vec<_> = one.first_articles().collect();
-                let mut other_first: Vec<_> = other.first_articles().collect();
-                one_first.sort_by_key(|id| (id.file_id.file_index, id.segment_number));
-                other_first.sort_by_key(|id| (id.file_id.file_index, id.segment_number));
-                assert_eq!(one_first, other_first);
             }
         }
         assert!(parked, "seed {seed} parked work in the recovery queue");

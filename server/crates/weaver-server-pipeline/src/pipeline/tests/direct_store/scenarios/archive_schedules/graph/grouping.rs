@@ -189,7 +189,7 @@ fn cell_post(cell: Cell, fixture: Fixture, options: ScheduleOptions) -> Delivera
                     .filter(|(copy, _)| Some(*copy) != withheld)
                     .map(|(_, (name, _))| name.as_str()),
             )
-            || cell.binding.names_real()
+            || cell.binding.names_pieces()
             || left.first().is_some_and(|piece| {
                 piece
                     .as_ref()
@@ -205,7 +205,7 @@ fn cell_post(cell: Cell, fixture: Fixture, options: ScheduleOptions) -> Delivera
                     .then_some((name.as_str(), bytes.as_slice()))
             })
             .collect::<Option<Vec<_>>>();
-        let joined = (!cell.binding.names_real() && names_join)
+        let joined = (!cell.binding.names_pieces() && names_join)
             .then_some(visible)
             .flatten()
             .and_then(crate::pipeline::tests::archive_output_contract::joined_posting)

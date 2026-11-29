@@ -611,9 +611,9 @@ mod selected_decoder_tier_tests {
 //
 // The `is_x86_feature_detected!` chain is cheap but not free (an atomic load
 // plus mask tests per feature), and the two guardrail helpers each issue a raw
-// `CPUID` — a serializing instruction, and on some hypervisors a VM exit. That
-// whole chain used to run on EVERY `decode_kernel` call, i.e. once per decoded
-// chunk. Memoized behind a `OnceLock` (same shape as
+// `CPUID` — a serializing instruction, and on some hypervisors a VM exit. Run
+// on every `decode_kernel` call, that is once per decoded chunk. Memoized
+// behind a `OnceLock` (same shape as
 // [`dispatch_x86_decode_normal_run`]), it runs once and the steady state is a
 // single acquire load plus an indirect call.
 //

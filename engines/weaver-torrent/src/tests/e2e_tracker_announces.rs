@@ -221,12 +221,11 @@ pub(crate) async fn started_port_at(
 async fn test_announced_port_is_the_one_the_session_listens_on() -> anyhow::Result<()> {
     setup_test_logging();
 
-    // No listener: port 0, the engine's "unreachable", never port 1 or any
-    // other made-up one.
+    // No listener: port 1, as libtorrent announces it, never port 0, which
+    // a tracker may refuse.
     let (port, listening) = started_port(tracker_session_opts()?).await?;
     assert_eq!(listening, None);
-    assert_eq!(port, "0");
-    assert_ne!(port, "1");
+    assert_eq!(port, "1");
 
     // A listener: its port.
     let (port, listening) = started_port(SessionOptions {
@@ -2571,11 +2570,16 @@ async fn test_a_resumed_run_announces_from_its_own_start() -> anyhow::Result<()>
     assert_eq!(param(&query, "uploaded"), Some("0"));
     assert_eq!(param(&query, "corrupt"), Some("0"));
     assert_eq!(param(&query, "left"), Some(file.as_str()));
-    // It wants the second file now, from a seeder it has not met: the first
-    // one it may have let go as a peer it wanted nothing of.
-    handle.set_file_priorities(&[(1, FilePriority::Normal)])?;
+    // The tracker's answer is taken in before the second file is wanted. The
+    // first seeder is dialled again the moment it is, and a torrent that
+    // becomes a seed while its `started` waits for an answer sends
+    // `completed` at the interval that answer sets, as libtorrent does
+    // (`announce_infohash::can_announce` holds an announce to
+    // `next_announce`, seed or not).
     let (_second_seeder, second_addr) = t.seed().await?;
     respond_bytes(conn, &answer_with_peer(second_addr)?).await?;
+    announce_ended(&handle, |l| l.result.is_ok()).await?;
+    handle.set_file_priorities(&[(1, FilePriority::Normal)])?;
 
     // Its second file is all it reports fetching.
     let (conn, query) = read_announce_query(&tracker).await?;
@@ -2668,9 +2672,13 @@ async fn test_a_moved_torrent_announces_on_from_where_it_stood() -> anyhow::Resu
     let (conn, query) = read_announce_query(&tracker).await?;
     assert_eq!(param(&query, "event"), Some("started"));
     assert_eq!(param(&query, "downloaded"), Some("0"));
-    handle.set_file_priorities(&[(1, FilePriority::Normal)])?;
     let (_second_seeder, second_addr) = t.seed().await?;
     respond_bytes(conn, &answer_with_peer(second_addr)?).await?;
+    // The second file is wanted once `started` is answered: a run that
+    // becomes a seed while its `started` is out owes `completed` at the
+    // interval that answer sets, not at once.
+    announce_ended(&handle, |l| l.result.is_ok()).await?;
+    handle.set_file_priorities(&[(1, FilePriority::Normal)])?;
     let (conn, query) = read_announce_query(&tracker).await?;
     assert_eq!(param(&query, "event"), Some("completed"));
     assert_eq!(param(&query, "downloaded"), Some(file.as_str()));

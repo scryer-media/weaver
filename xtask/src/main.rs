@@ -1617,6 +1617,47 @@ fn write_workspace_version(path: &Path, version: &Version) -> Result<()> {
     Ok(())
 }
 
+const CHART_IMAGE_PREFIX: &str = "      image: ghcr.io/scryer-media/weaver:";
+
+// The Helm chart ships the Weaver release of its own version: its version,
+// its appVersion and the image it names follow the workspace. Every other
+// line is kept as it is. A chart without exactly one of each is refused, so
+// none is left behind.
+fn write_chart_version(path: &Path, version: &Version) -> Result<()> {
+    let chart = fs::read_to_string(path)?;
+    let mut rewritten = chart;
+    for (prefix, line) in [
+        ("version: ", format!("version: {version}")),
+        ("appVersion: ", format!("appVersion: \"{version}\"")),
+        (CHART_IMAGE_PREFIX, format!("{CHART_IMAGE_PREFIX}{version}")),
+    ] {
+        let found = rewritten
+            .lines()
+            .filter(|current| current.starts_with(prefix))
+            .count();
+        if found != 1 {
+            bail!(
+                "{} must have exactly one line starting with `{}`, found {found}",
+                path.display(),
+                prefix.trim()
+            );
+        }
+        rewritten = rewritten
+            .lines()
+            .map(|current| {
+                let kept = if current.starts_with(prefix) {
+                    line.as_str()
+                } else {
+                    current
+                };
+                format!("{kept}\n")
+            })
+            .collect();
+    }
+    fs::write(path, rewritten)?;
+    Ok(())
+}
+
 const WINDOWS_CLIPPY_TARGET: &str = "x86_64-pc-windows-msvc";
 const CI_CLIPPY_ARGS: &[&str] = &[
     "--workspace",
@@ -1663,19 +1704,12 @@ fn run_clippy_ci(ctx: &TaskContext) -> Result<()> {
 }
 
 const HOST_NAME_LOOKUP_LINT: &str = "lints/host_name_lookup";
-const DYLINT_VERSION: &str = "6.3.2";
+const DYLINT_VERSION: &str = "6.4.0";
 
-// The dylint tools at the version CI pins, and the nightly the lint's own
-// rust-toolchain.toml names, each installed only when missing.
+// The nightly the lint's own rust-toolchain.toml names, and the dylint tools
+// at the version CI pins, each installed only when missing. The tools are
+// built with that nightly: they need a newer compiler than Weaver's own.
 fn install_host_name_lookup_lint(ctx: &TaskContext) -> Result<()> {
-    for tool in ["cargo-dylint", "dylint-link"] {
-        if !command_available(tool)? {
-            warn(format!("{tool} not installed — installing"));
-            let mut install = ctx.command_in("cargo", &ctx.repo_root);
-            install.args(["install", "--locked", tool, "--version", DYLINT_VERSION]);
-            run_checked(&mut install)?;
-        }
-    }
     let path = ctx
         .repo_root
         .join(HOST_NAME_LOOKUP_LINT)
@@ -1704,6 +1738,15 @@ fn install_host_name_lookup_lint(ctx: &TaskContext) -> Result<()> {
             install.args(["--component", &components.join(",")]);
         }
         run_checked(&mut install)?;
+    }
+    for tool in ["cargo-dylint", "dylint-link"] {
+        if !command_available(tool)? {
+            warn(format!("{tool} not installed — installing"));
+            let mut install = ctx.command_in("cargo", &ctx.repo_root);
+            install.arg(format!("+{channel}"));
+            install.args(["install", "--locked", tool, "--version", DYLINT_VERSION]);
+            run_checked(&mut install)?;
+        }
     }
     Ok(())
 }
@@ -2204,6 +2247,10 @@ fn run_release(ctx: &TaskContext, args: ReleaseArgs) -> Result<()> {
     write_workspace_version(&cargo_toml, &next_version)?;
     ok(format!("Workspace version updated to {next_version}"));
 
+    let chart_yaml = ctx.path("charts/weaver/Chart.yaml");
+    write_chart_version(&chart_yaml, &next_version)?;
+    ok(format!("Chart version updated to {next_version}"));
+
     sync_release_workspace_lockfile(ctx)?;
 
     if reused_dry_run_cache {
@@ -2220,6 +2267,9 @@ fn run_release(ctx: &TaskContext, args: ReleaseArgs) -> Result<()> {
     let mut changed = Vec::new();
     if changed_file(ctx, &cargo_toml)? {
         changed.push(cargo_toml.clone());
+    }
+    if changed_file(ctx, &chart_yaml)? {
+        changed.push(chart_yaml.clone());
     }
     let cargo_lock = ctx.path("Cargo.lock");
     let npm_lock = ctx.path("apps/weaver-web/package-lock.json");
@@ -2507,6 +2557,12 @@ fn run_weaver_web_lint(ctx: &TaskContext, prefix: &'static str) -> Result<()> {
     lint.args(["run", "lint"]);
     run_streaming(&mut lint, prefix)?;
     prefixed_ok(prefix, "Web lint passed");
+
+    prefixed_step(prefix, "Running Prettier format check");
+    let mut format_check = ctx.command_in("npm", &web_dir);
+    format_check.args(["run", "format:check"]);
+    run_streaming(&mut format_check, prefix)?;
+    prefixed_ok(prefix, "Web format check passed");
 
     prefixed_step(prefix, "Running GraphQL compatibility checker tests");
     let mut graphql_compat_tests = ctx.command_in("npm", &web_dir);

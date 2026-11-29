@@ -10,6 +10,18 @@ fn bottom() -> Arc<Egress> {
         Duration::from_secs(30),
     ))
 }
+// One connection from both ends: the accept and the dial that answers it.
+// Either side failing ends the wait, since the other then waits for nothing.
+async fn connected<A, B, EA: std::fmt::Debug, EB: std::fmt::Debug>(
+    accept: impl std::future::Future<Output = Result<A, EA>>,
+    dial: impl std::future::Future<Output = Result<B, EB>>,
+) -> (A, B) {
+    tokio::try_join!(
+        async { accept.await.map_err(|error| format!("accept: {error:?}")) },
+        async { dial.await.map_err(|error| format!("dial: {error:?}")) },
+    )
+    .unwrap()
+}
 fn target(address: SocketAddr) -> Target {
     Target {
         host: address.ip().to_string(),
@@ -2602,9 +2614,8 @@ async fn a_wireguard_listener_takes_a_peer_connection_inside_its_tunnel() {
     assert_eq!(local.ip(), IpAddr::V4(TEST_CLIENT_ADDRESS));
     assert_ne!(local.port(), 0);
 
-    let (accepted, peer) = tokio::join!(listener.accept(), near.dial_client(local.port()));
-    let mut accepted = accepted.unwrap();
-    let mut peer = peer.unwrap();
+    let (mut accepted, mut peer) =
+        connected(listener.accept(), near.dial_client(local.port())).await;
     assert_eq!(accepted.path.proxies, vec![1]);
     assert_eq!(accepted.path.egress, 4);
     assert_eq!(accepted.source, Some(local));
@@ -2644,6 +2655,55 @@ async fn a_wireguard_listener_takes_a_peer_connection_inside_its_tunnel() {
     );
 }
 
+// A datagram socket the session binds on a named port is on that port
+// inside the tunnel: what it sends leaves from it, the answer comes back to
+// it, and a second socket on the port is refused while the first lives.
+#[tokio::test]
+async fn a_wireguard_session_binds_a_datagram_socket_on_the_port_named() {
+    use crate::test_support::{
+        TEST_CLIENT_ADDRESS, TEST_PEER_ADDRESS, WireGuardTestPeer, WireGuardTestPeerOptions,
+    };
+    const FORWARDED: u16 = 47001;
+    const RELAY: u16 = 51413;
+    // A peer outside the tunnel, reached through the far side's relay.
+    let outside = crate::test_support::loopback::bind_udp(([127, 0, 0, 1], 0))
+        .await
+        .unwrap();
+    let near = WireGuardTestPeer::start_with(WireGuardTestPeerOptions {
+        udp_forward: Some((RELAY, outside.local_addr().unwrap())),
+        ..Default::default()
+    })
+    .await;
+    let session = listening_session(&near);
+    let inbound = Arc::clone(&session)
+        .inbound()
+        .expect("a WireGuard session takes connections");
+    let socket = inbound.bind_datagrams(FORWARDED).await.unwrap();
+    let local = SocketAddr::new(IpAddr::V4(TEST_CLIENT_ADDRESS), FORWARDED);
+    assert_eq!(socket.local_addr(), Some(local));
+    assert!(inbound.bind_datagrams(FORWARDED).await.is_err());
+
+    let relay = SocketAddr::new(IpAddr::V4(TEST_PEER_ADDRESS), RELAY);
+    socket.send_to(b"syn", relay).await.unwrap();
+    let mut heard = [0u8; 16];
+    let (len, from) = outside.recv_from(&mut heard).await.unwrap();
+    assert_eq!(&heard[..len], b"syn");
+    assert_eq!(
+        near.udp_forwarded().keys().copied().collect::<Vec<_>>(),
+        [local],
+        "it left from the port named"
+    );
+    outside.send_to(b"ack", from).await.unwrap();
+    let (len, from) = socket.recv_from(&mut heard).await.unwrap();
+    assert_eq!((&heard[..len], from), (&b"ack"[..], relay));
+
+    // The socket holds the session up, and gives the port back when dropped.
+    assert!(!session.retire_idle().await);
+    drop(socket);
+    let again = inbound.bind_datagrams(FORWARDED).await.unwrap();
+    assert_eq!(again.local_addr(), Some(local));
+}
+
 // The tunnel is replaced under a listener: its next accept listens again
 // on the same port inside the new tunnel, and a peer reaches it there.
 #[tokio::test]
@@ -2666,14 +2726,13 @@ async fn a_wireguard_listener_listens_again_inside_a_replaced_tunnel() {
     // The accept finds its tunnel stopped and listens in the new one; the
     // peer dials once the new tunnel listens on the port.
     let provider = session.resolver.as_ref().unwrap();
-    let (accepted, peer) = tokio::join!(listener.accept(), async {
+    let (mut accepted, mut peer) = connected(listener.accept(), async {
         while !provider.listens_on(port).await {
             tokio::task::yield_now().await;
         }
         near.dial_client(port).await
-    });
-    let mut accepted = accepted.unwrap();
-    let mut peer = peer.unwrap();
+    })
+    .await;
     assert_eq!(listener.local_addr().port(), port);
     assert_eq!(accepted.source.map(|source| source.port()), Some(port));
     peer.write_all(b"again").await.unwrap();
@@ -2844,14 +2903,13 @@ async fn accept_from(
     port: u16,
 ) -> Dialed {
     let provider = hop.resolver.as_ref().expect("a WireGuard hop");
-    let (accepted, dialed) = tokio::join!(listener.accept(), async {
+    let (mut accepted, mut dialed) = connected(listener.accept(), async {
         while listener.local_addr().port() != port || !provider.listens_on(port).await {
             tokio::task::yield_now().await;
         }
         peer.dial_client(port).await
-    });
-    let mut accepted = accepted.unwrap();
-    let mut dialed = dialed.unwrap();
+    })
+    .await;
     dialed.write_all(b"handshake").await.unwrap();
     let mut heard = [0u8; 9];
     accepted.stream.read_exact(&mut heard).await.unwrap();
@@ -3341,8 +3399,7 @@ async fn kept_from_far(
 ) -> (crate::WgTcpStream, KeptRegistration, FarLink) {
     let mut listener = provider.listen(0, 1).await.unwrap();
     let port = listener.local_addr().port();
-    let (accepted, far) = tokio::join!(listener.accept(), near.dial_client(port));
-    let (stream, far) = (accepted.unwrap(), far.unwrap());
+    let (stream, far) = connected(listener.accept(), near.dial_client(port)).await;
     let permit = sockets
         .take(SocketClass::Reserve, super::dns_stream_bytes())
         .expect("room")
@@ -3443,8 +3500,7 @@ async fn only_a_stream_a_kept_connection_may_ride_can_be_reset() {
     let sockets = super::reserve_of(1);
     let mut listener = provider.listen(0, 1).await.unwrap();
     let port = listener.local_addr().port();
-    let (accepted, far) = tokio::join!(listener.accept(), near.dial_client(port));
-    let stream = accepted.unwrap();
+    let (stream, far) = connected(listener.accept(), near.dial_client(port)).await;
     let mut socket = StreamSocket::new(Some(
         sockets
             .take(SocketClass::Reserve, super::dns_stream_bytes())
@@ -3737,9 +3793,7 @@ async fn an_accepted_streams_bytes_come_back_when_the_tunnel_frees_its_socket() 
         listener_bytes()
     );
     let port = listener.local_addr().port();
-    let (accepted, far) = tokio::join!(listener.accept(), near.dial_client(port));
-    let accepted = accepted.unwrap();
-    let far = far.unwrap();
+    let (accepted, far) = connected(listener.accept(), near.dial_client(port)).await;
     assert_eq!(session.sockets.held(SocketClass::Torrent), stream);
 
     drop(accepted);
@@ -4119,6 +4173,7 @@ fn a_tunnel_resolver_serves_only_plain_servers_on_port_53_taken_as_sent() {
         address: SocketAddr::new(ip, 443),
         wire: crate::dns::Wire::Https {
             path: "/dns-query".into(),
+            name: None,
         },
     };
     assert!(!tunnel_resolver_serves(&[https], Trust::AsSent));
@@ -4467,4 +4522,237 @@ async fn a_direct_usenet_dial_is_not_sized_by_the_profile() {
         )
     };
     assert_eq!(sizes(&usenet), sizes(&plain));
+}
+
+// A rung whose inbound connections arrive through proxy 9, as a forwarded
+// port's peers arrive through a WireGuard session, unnumbered.
+struct Listening(SocketAddr);
+#[async_trait::async_trait]
+impl Dialer for Listening {
+    async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
+        let mut dialed = bottom().dial(target).await?;
+        dialed.path.proxies = vec![9];
+        Ok(dialed)
+    }
+    fn inbound(self: Arc<Self>) -> Option<Arc<dyn Inbound>> {
+        Some(self)
+    }
+    fn budget(&self) -> Duration {
+        Duration::from_secs(1)
+    }
+    fn describe(&self) -> String {
+        "listening".into()
+    }
+}
+#[async_trait::async_trait]
+impl Inbound for Listening {
+    async fn listen(&self, _: u16, _: bool) -> Result<Box<dyn InboundListener>, TunnelError> {
+        Ok(Box::new(Listening(self.0)))
+    }
+    fn forwarding(&self) -> PortForwarding {
+        PortForwarding::None
+    }
+    async fn bind_datagrams(
+        &self,
+        _: u16,
+    ) -> Result<Arc<dyn crate::endpoint::DatagramSocket>, TunnelError> {
+        Err(TunnelError::Engine("no datagrams".into()))
+    }
+}
+#[async_trait::async_trait]
+impl InboundListener for Listening {
+    fn local_addr(&self) -> SocketAddr {
+        self.0
+    }
+    async fn accept(&self) -> Result<Dialed, TunnelError> {
+        let mut accepted = bottom()
+            .dial(&target(self.0))
+            .await
+            .map_err(|error| TunnelError::Engine(error.to_string()))?;
+        accepted.path.proxies = vec![9];
+        Ok(accepted)
+    }
+}
+
+// A peer that connects in through a ladder's rung is that rung's, as one
+// the ladder dials out through it is: a leg that holds both reads one rung
+// whichever came last.
+#[tokio::test]
+async fn an_inbound_peer_rides_the_rung_it_arrived_on() {
+    let peer = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = peer.local_addr().unwrap();
+    let ladder = Arc::new(Fallback::new(vec![Arc::new(Listening(at))]));
+    let dialed = ladder.dial(&target(at)).await.unwrap();
+    assert_eq!(
+        (dialed.path.proxies.clone(), dialed.path.rung),
+        (vec![9], Some(0))
+    );
+    let listener = Arc::clone(&ladder)
+        .inbound()
+        .expect("the rung takes inbound connections")
+        .listen(0, true)
+        .await
+        .unwrap();
+    let accepted = listener.accept().await.unwrap();
+    assert_eq!(
+        (accepted.path.proxies.clone(), accepted.path.rung),
+        (vec![9], Some(0))
+    );
+}
+
+// An HTTP proxy hop that names through two servers asked through itself,
+// as a route's listed servers are, reached through `stage`, with a
+// three-second timeout and a watched failure record.
+fn naming_through_itself(stage: Arc<dyn Dialer>, turns: Arc<Turns>) -> Arc<TransportHop> {
+    Arc::new(TransportHop::new(
+        7,
+        TransportProxy {
+            kind: crate::transport::TransportKind::HttpConnect,
+            host: "192.0.2.1".into(),
+            port: 8080,
+            username: None,
+            password: None,
+        },
+        stage,
+        Duration::from_secs(3),
+        Naming::proxy_servers(
+            vec![
+                DnsServer::plain("192.0.2.53".parse().unwrap()),
+                DnsServer::plain("192.0.2.54".parse().unwrap()),
+            ],
+            Trust::AsSent,
+        ),
+        std::sync::Arc::new(crate::pipe::NamesSlot::new(crate::pipe::Names::new(
+            crate::pipe::DnsChoice::System,
+            None,
+        ))),
+        HopFailure::watched(turns),
+    ))
+}
+
+fn named_usenet() -> Target {
+    Target {
+        host: "news.invalid".into(),
+        port: 119,
+        purpose: Purpose::Nntp {
+            server: 1,
+            leg: 0,
+            probing: false,
+        },
+        addresses: Vec::new(),
+    }
+}
+
+// A proxy that answered once and then keeps quiet for every CONNECT, the
+// lookups' among them. While it answered within `LIVE_WINDOW`, a lookup
+// through it that runs out its window is the name's, as a quiet CONNECT is
+// the destination's: nothing cools and nothing is recorded. Past the window
+// it is the hop's own timeout, which cools the rung and records the hop
+// failing, told once however many of the lookup's dials ran out.
+#[tokio::test(start_paused = true)]
+async fn a_lookup_through_a_proxy_gone_quiet_is_the_hops_once_it_is_not_known_alive() {
+    let stage = Arc::new(Answered {
+        reply: Mutex::new(b"HTTP/1.1 200 Connection established\r\n\r\n"),
+        far: Default::default(),
+    });
+    let turns = Arc::new(Turns::default());
+    let http = naming_through_itself(stage.clone(), turns.clone());
+    let ladder = Fallback::new(vec![http.clone()]);
+    assert!(
+        http.dial(&target("192.0.2.9:119".parse().unwrap()))
+            .await
+            .is_ok()
+    );
+    assert_eq!(turns.taken(), vec![None]);
+    *stage.reply.lock().unwrap() = b"";
+
+    let error = ladder.dial(&named_usenet()).await.err().expect("no answer");
+    assert!(ResolveTimedOut::is(&error), "{error:?}");
+    assert_eq!(
+        error.to_string(),
+        "destination connection failed: name resolution timed out: news.invalid"
+    );
+    assert!(!error.is_path_evidence());
+    assert!(ladder.allows_rung(0, false));
+    assert_eq!(http.failing_hop(), None);
+    assert_eq!(turns.taken(), Vec::new());
+
+    tokio::time::advance(LIVE_WINDOW).await;
+    let error = ladder.dial(&named_usenet()).await.err().expect("no answer");
+    match &error {
+        DialError::Timeout { stage } => assert_eq!(stage, &http.describe()),
+        other => panic!("expected the hop's timeout, got {other:?}"),
+    }
+    assert!(error.is_path_evidence());
+    assert!(!ladder.allows_rung(0, false));
+    assert_eq!(http.failing_hop().map(|hop| hop.proxy), Some(7));
+    let told = turns.taken();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].is_some());
+}
+
+// A proxy quiet from its first CONNECT never answered, so the first lookup
+// through it that runs out its window is already the hop's own timeout.
+#[tokio::test(start_paused = true)]
+async fn a_lookup_through_a_proxy_quiet_from_the_start_is_the_hops() {
+    let stage = Arc::new(Answered {
+        reply: Mutex::new(b""),
+        far: Default::default(),
+    });
+    let turns = Arc::new(Turns::default());
+    let http = naming_through_itself(stage, turns.clone());
+    let ladder = Fallback::new(vec![http.clone()]);
+    let error = ladder.dial(&named_usenet()).await.err().expect("no answer");
+    assert!(
+        matches!(&error, DialError::Timeout { stage } if stage == &http.describe()),
+        "{error:?}"
+    );
+    assert!(!ladder.allows_rung(0, false));
+    assert_eq!(http.failing_hop().map(|hop| hop.proxy), Some(7));
+    let told = turns.taken();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].is_some());
+}
+
+// A stage that never connects.
+struct Unanswering;
+#[async_trait::async_trait]
+impl Dialer for Unanswering {
+    async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
+        std::future::pending().await
+    }
+    fn budget(&self) -> Duration {
+        Duration::from_secs(1)
+    }
+    fn describe(&self) -> String {
+        "unanswering".into()
+    }
+}
+
+// A naming whose servers are asked from an egress, not through the hop,
+// says nothing of the proxy when its lookup runs out its window, even for
+// a proxy that never answered: the error stays the name's.
+#[tokio::test(start_paused = true)]
+async fn a_lookup_asked_past_the_hop_that_runs_out_stays_the_names() {
+    let turns = Arc::new(Turns::default());
+    let http = naming_through_itself(
+        Arc::new(Answered {
+            reply: Mutex::new(b""),
+            far: Default::default(),
+        }),
+        turns.clone(),
+    );
+    let mut http = Arc::into_inner(http).expect("one owner");
+    http.naming = Naming::servers(
+        vec![DnsServer::plain("192.0.2.53".parse().unwrap())],
+        Trust::AsSent,
+        Arc::new(Unanswering),
+    );
+    let http = Arc::new(http);
+    let ladder = Fallback::new(vec![http.clone()]);
+    let error = ladder.dial(&named_usenet()).await.err().expect("no answer");
+    assert!(ResolveTimedOut::is(&error), "{error:?}");
+    assert!(ladder.allows_rung(0, false));
+    assert_eq!(http.failing_hop(), None);
+    assert_eq!(turns.taken(), Vec::new());
 }

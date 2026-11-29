@@ -1517,6 +1517,36 @@ fn renders_prometheus_metrics_for_torrents_trackers_and_sessions() {
         ),
         format!("weaver_torrent_utp_syn_flood_dropped_total{{{ROUTE}}} 33"),
         format!("weaver_torrent_utp_syn_resets_total{{{ROUTE}}} 34"),
+        format!("weaver_torrent_utp_syns_received_total{{{ROUTE}}} 101"),
+        format!("weaver_torrent_utp_syns_repeated_total{{{ROUTE}}} 102"),
+        format!("weaver_torrent_utp_syns_queued_total{{{ROUTE}}} 103"),
+        format!("weaver_torrent_utp_streams_accepted_total{{{ROUTE}}} 104"),
+        format!("weaver_torrent_utp_unmatched_packets_total{{{ROUTE}}} 105"),
+        format!("weaver_torrent_utp_unknown_stream_resets_total{{{ROUTE}}} 106"),
+        format!(r#"weaver_torrent_utp_remote_close_reasons_total{{{ROUTE},reason="none"}} 0"#),
+        format!(r#"weaver_torrent_utp_remote_close_reasons_total{{{ROUTE},reason="timeout"}} 112"#),
+        format!(
+            r#"weaver_torrent_utp_remote_close_reasons_total{{{ROUTE},reason="too_many_connections"}} 113"#
+        ),
+        format!(
+            r#"weaver_torrent_utp_remote_close_reasons_total{{{ROUTE},reason="protocol_error"}} 114"#
+        ),
+        format!(r#"weaver_torrent_utp_remote_close_reasons_total{{{ROUTE},reason="other"}} 115"#),
+        format!("weaver_torrent_utp_resets_rate_limited_total{{{ROUTE}}} 107"),
+        format!("weaver_torrent_utp_inactivity_timeouts_total{{{ROUTE}}} 108"),
+        format!("weaver_torrent_utp_synack_retransmissions_total{{{ROUTE}}} 109"),
+        format!("weaver_torrent_utp_send_errors_total{{{ROUTE}}} 110"),
+        format!("weaver_torrent_utp_streams_open{{{ROUTE}}} 111"),
+        format!(
+            r#"weaver_torrent_peer_live_ends_total{{{ROUTE},direction="in",peer="seed",reason="peer_closed"}} 120"#
+        ),
+        format!(
+            r#"weaver_torrent_peer_live_seconds_total{{{ROUTE},direction="in",peer="seed"}} 121.5"#
+        ),
+        format!(
+            r#"weaver_torrent_peer_upload_ends_total{{{ROUTE},took="blocks_1_2",ended_by="peer"}} 122"#
+        ),
+        format!("weaver_torrent_peer_upload_busy_seconds_total{{{ROUTE}}} 123.25"),
         format!(
             r#"weaver_torrent_session_tracker_announces_total{{{ROUTE},kind="http",event="started",result="ok"}} 70"#
         ),
@@ -1544,6 +1574,18 @@ fn renders_prometheus_metrics_for_torrents_trackers_and_sessions() {
         ),
         format!(
             r#"weaver_torrent_incoming_connections_total{{{ROUTE},transport="utp",result="session_limit"}} 86"#
+        ),
+        format!(
+            r#"weaver_torrent_incoming_encryption_failures_total{{{ROUTE},transport="tcp",cause="unknown_torrent"}} 88"#
+        ),
+        format!(
+            r#"weaver_torrent_incoming_encryption_failures_total{{{ROUTE},transport="utp",cause="torrent_mismatch"}} 0"#
+        ),
+        format!(
+            r#"weaver_torrent_incoming_already_connected_total{{{ROUTE},transport="utp",held="dialling",ports="ours_higher",from="same"}} 87"#
+        ),
+        format!(
+            r#"weaver_torrent_incoming_already_connected_total{{{ROUTE},transport="tcp",held="theirs",ports="equal",from="other"}} 0"#
         ),
         format!("weaver_torrent_session_unchoke_slots_held{{{ROUTE}}} 87"),
         format!(r#"weaver_torrent_web_seed_requests_total{{{ROUTE},result="ok"}} 88"#),

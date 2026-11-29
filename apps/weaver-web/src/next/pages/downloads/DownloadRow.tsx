@@ -4,14 +4,15 @@
 import { memo, useContext, useMemo, useRef } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import { formatJobReleaseName, type JobData } from "@/lib/job-types";
-import type { TorrentSummaryData } from "@/lib/torrents";
+import { seedingGoalProgress, type TorrentSummaryData } from "@/lib/torrents";
 import { isActiveStatus, statusToken } from "@/lib/status-tokens";
-import { Square } from "@/next/components/chrome";
+import { Bar, Square } from "@/next/components/chrome";
 import { CheckBox } from "@/next/components/controls";
 import { PhaseBars, useJobProgress } from "@/next/components/PhaseBars";
+import { RateCounter } from "@/next/components/RateCounter";
 import { ListRow, RowIconButton, ValueCell } from "@/next/components/rows";
 import { TagChips } from "@/next/components/Tags";
-import { EM_DASH, formatRate, formatSize } from "@/next/data/format";
+import { EM_DASH, formatSize } from "@/next/data/format";
 
 import { statusColor, WV } from "@/next/data/palette";
 import { useDownloadRate } from "@/next/data/use-download-rate";
@@ -29,6 +30,7 @@ export const DownloadRow = memo(function DownloadRow({
   job,
   selected,
   onSelect,
+  onOpen,
   picked,
   onPick,
   statusLabel,
@@ -43,6 +45,8 @@ export const DownloadRow = memo(function DownloadRow({
   job: JobData;
   selected: boolean;
   onSelect: (id: number) => void;
+  /** Open the job's own screen; a double click on the row does. */
+  onOpen: (id: number) => void;
   /** Ticked for a bulk action. */
   picked: boolean;
   onPick: (id: number) => void;
@@ -69,18 +73,32 @@ export const DownloadRow = memo(function DownloadRow({
   // A torrent's zero is its swarm gone quiet, so it shows as it comes.
   const rate = useHeldRate(
     held === null ? liveRate : 0,
-    held === null && job.protocol !== "TORRENT" && isActiveStatus(progress.status) ? progress.status : null,
+    held === null &&
+      job.protocol !== "TORRENT" &&
+      isActiveStatus(progress.status)
+      ? progress.status
+      : null,
   );
   const name = formatJobReleaseName(job);
   const isPaused = statusToken(job.status) === "paused";
   // The phase the label names, or failing that the last one with a bar; a
   // phase still settling is not what the row says it is doing.
   const phase =
-    progress.bars.find((bar) => bar.phase === progress.status) ?? progress.bars.at(-1) ?? null;
+    progress.bars.find((bar) => bar.phase === progress.status) ??
+    progress.bars.at(-1) ??
+    null;
   const progressText =
-    phase && progress.status !== "QUEUED" ? `${Math.round(phase.progressPercent)}%` : EM_DASH;
+    phase && progress.status !== "QUEUED"
+      ? `${Math.round(phase.progressPercent)}%`
+      : EM_DASH;
   const lead = useMemo(
-    () => <CheckBox label={t("next.common.selectItem", { name })} checked={picked} onChange={() => onPick(job.id)} />,
+    () => (
+      <CheckBox
+        label={t("next.common.selectItem", { name })}
+        checked={picked}
+        onChange={() => onPick(job.id)}
+      />
+    ),
     [job.id, name, onPick, picked, t],
   );
 
@@ -90,6 +108,7 @@ export const DownloadRow = memo(function DownloadRow({
       selected={selected}
       picked={picked}
       onClick={() => onSelect(job.id)}
+      onDoubleClick={() => onOpen(job.id)}
       title={name}
       testId={torrentIds.queueRow(job.id)}
       lead={lead}
@@ -101,21 +120,26 @@ export const DownloadRow = memo(function DownloadRow({
         <div className="flex min-w-0 flex-[1_1_240px] flex-wrap items-center gap-x-5 gap-y-[9px]">
           <span
             data-testid={torrentIds.queueRowName}
-            className="max-w-full min-w-0 flex-[1_1_auto] text-[13.5px] font-medium tracking-[-0.005em] [overflow-wrap:anywhere] text-wv-fg">
+            className="max-w-full min-w-0 flex-[1_1_auto] text-[13.5px] font-medium tracking-[-0.005em] [overflow-wrap:anywhere] text-wv-fg"
+          >
             {name}
           </span>
           <TagChips tags={job.tags} />
-          <PhaseBars
-            job={job}
-            view={progress}
-            height={10}
-            // 49 whole cells of the 7px period a 10px bar takes, or 28 in a
-            // column that is not yet as wide as that; a cap off that multiple
-            // leaves dead track before the percentage.
-            barClassName="max-w-[343px] min-w-[56px] flex-1"
-            percentClassName="w-[34px] text-[11.5px] text-wv-muted"
-            className="basis-full @6xl:flex-[0_0_242px] @min-[100rem]:flex-[0_0_389px]"
-          />
+          {seeding === null ? (
+            <PhaseBars
+              job={job}
+              view={progress}
+              height={10}
+              // 49 whole cells of the 7px period a 10px bar takes, or 28 in a
+              // column that is not yet as wide as that; a cap off that multiple
+              // leaves dead track before the percentage.
+              barClassName={ROW_BAR}
+              percentClassName={ROW_PERCENT}
+              className={ROW_BARS}
+            />
+          ) : (
+            <SeedingBars torrent={seeding} />
+          )}
         </div>
       }
       right={
@@ -124,12 +148,19 @@ export const DownloadRow = memo(function DownloadRow({
         // sm up the wrapper drops out and they sit in the row's cluster as one line.
         <div className="flex max-w-[calc(100cqw-48px)] flex-wrap items-center justify-end gap-x-5 gap-y-2 sm:contents">
           <span
-            data-testid={torrentIds.queueRowProtocol(job.protocol === "TORRENT" ? "TORRENT" : "NZB")}
+            data-testid={torrentIds.queueRowProtocol(
+              job.protocol === "TORRENT" ? "TORRENT" : "NZB",
+            )}
             className="min-w-[56px] truncate text-[12.5px] text-wv-secondary"
           >
-            {job.protocol === "TORRENT" ? t("next.protocol.torrent") : t("next.protocol.usenet")}
+            {job.protocol === "TORRENT"
+              ? t("next.protocol.torrent")
+              : t("next.protocol.usenet")}
           </span>
-          <div className="flex min-w-[96px] items-center gap-[9px]" title={statusTitle}>
+          <div
+            className="flex min-w-[96px] items-center gap-[9px]"
+            title={statusTitle}
+          >
             <Square color={statusColor(progress.status)} />
             <span className="flex min-w-0 flex-col">
               <span
@@ -146,17 +177,34 @@ export const DownloadRow = memo(function DownloadRow({
                   {hold}
                 </span>
               ) : rate > 0 ? (
-                <span className="truncate font-wv-mono text-[10px] tabular-nums text-wv-muted">
-                  {formatRate(rate)}
-                </span>
+                <RateCounter
+                  arrow="down"
+                  rate={rate}
+                  title={t("next.torrent.downloadSpeed")}
+                  className="justify-start"
+                />
               ) : null}
             </span>
           </div>
           {seedingColumn ? (
-            <ValueCell width={112}>
+            // Fixed in width, ratio and rate each in its own right-aligned slot,
+            // so the columns after it hold still as the numbers change.
+            <ValueCell width={0} className="w-[18ch] flex-none tabular-nums">
               {seeding === null ? null : (
-                <span data-testid={torrentIds.queueRowSeeding} title={t("next.torrent.seedingCell")}>
-                  {`${seeding.ratio.toFixed(2)} · ↑ ${formatRate(seeding.uploadBps)}`}
+                <span
+                  data-testid={torrentIds.queueRowSeeding}
+                  title={t("next.torrent.seedingCell")}
+                  className="inline-flex items-baseline"
+                >
+                  <span className="inline-block w-[6ch] text-right">
+                    {seeding.ratio.toFixed(2)}
+                  </span>
+                  <RateCounter
+                    arrow="up"
+                    rate={seeding.uploadBps}
+                    title={t("next.torrent.uploadSpeed")}
+                    className="ml-[2ch]"
+                  />
                 </span>
               )}
             </ValueCell>
@@ -165,10 +213,106 @@ export const DownloadRow = memo(function DownloadRow({
           <ValueCell>
             <RowWait id={job.id} held={held} fallback={progressText} />
           </ValueCell>
-          <RowActions id={job.id} paused={isPaused} onPause={onPause} onCancel={onCancel} />
+          <RowActions
+            id={job.id}
+            paused={isPaused}
+            onPause={onPause}
+            onCancel={onCancel}
+          />
         </div>
       }
     />
+  );
+});
+
+const ROW_BAR = "max-w-[343px] min-w-[56px] flex-1";
+const ROW_PERCENT = "w-[34px] text-[11.5px] text-wv-muted";
+const ROW_BARS =
+  "basis-full @6xl:flex-[0_0_242px] @min-[100rem]:flex-[0_0_389px]";
+
+/**
+ * A seeding torrent's bars, in place of its download's. The download is done,
+ * so its bar turns gray, and the ratio goal fills over it in blue. A seed-time
+ * goal gets a bar of its own below, counting the seconds its terms count.
+ * The percentage is how far toward each goal, and each goal bar is named;
+ * with no ratio goal the gray bar stays whole and unnamed.
+ */
+const SeedingBars = memo(function SeedingBars({
+  torrent,
+}: {
+  torrent: TorrentSummaryData;
+}) {
+  const t = useTranslate();
+  const goals = seedingGoalProgress(torrent);
+  const lines = [
+    {
+      key: "ratio",
+      percent: goals.ratio,
+      name: t("next.torrentDash.ratio"),
+      label: t("next.seeding.ratioGoal"),
+    },
+    ...(goals.seedTime === null
+      ? []
+      : [
+          {
+            key: "seedTime",
+            percent: goals.seedTime,
+            name: t("next.torrentDash.seedTime"),
+            label: t("next.seeding.seedTimeGoal"),
+          },
+        ]),
+  ];
+  // Every goal bar is named, and the name column is as wide as the longest
+  // name either goal has, so bars end together from row to row.
+  const nameWidth = Math.max(
+    [...t("next.torrentDash.ratio")].length,
+    [...t("next.torrentDash.seedTime")].length,
+  );
+  return (
+    <div
+      data-testid={torrentIds.queueRowSeedingBars}
+      className={`flex min-w-0 flex-col gap-[7px] ${ROW_BARS}`}
+    >
+      {lines.map((line) => (
+        <div key={line.key} className="flex min-w-0 items-center gap-3">
+          <div className={`relative ${ROW_BAR}`}>
+            {line.key === "ratio" ? (
+              <Bar percent={100} color={WV.inert} height={10} />
+            ) : null}
+            {line.percent === null ? null : (
+              <Bar
+                percent={line.percent}
+                color={WV.info}
+                height={10}
+                label={line.label}
+                className={
+                  line.key === "ratio" ? "absolute inset-0" : undefined
+                }
+                // Over the gray bar, only the goal's cells draw; the track is the gray bar's.
+                style={
+                  line.key === "ratio" ? { backgroundImage: "none" } : undefined
+                }
+              />
+            )}
+          </div>
+          <span
+            aria-hidden="true"
+            className={`flex-none font-wv-mono ${ROW_PERCENT}`}
+          >
+            {Math.floor(line.percent ?? 100)}%
+          </span>
+          <span
+            aria-hidden="true"
+            data-testid={torrentIds.queueRowSeedingGoal}
+            className="min-w-0 flex-none truncate font-wv-mono text-[11px] text-wv-faint"
+            style={{ width: `${nameWidth}ch` }}
+          >
+            {/* The gray bar with no ratio goal over it is the download, not a goal. */}
+            {line.percent === null ? "" : line.name}
+          </span>
+        </div>
+      ))}
+    </div>
   );
 });
 
@@ -229,7 +373,10 @@ const RowActions = memo(function RowActions({
  * new status starts from its own rate, never one carried over from the last.
  */
 function useHeldRate(rate: number, activeStatus: string | null): number {
-  const last = useRef<{ status: string | null; rate: number }>({ status: null, rate: 0 });
+  const last = useRef<{ status: string | null; rate: number }>({
+    status: null,
+    rate: 0,
+  });
   if (activeStatus === null) {
     last.current = { status: null, rate: 0 };
     return rate;

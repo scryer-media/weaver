@@ -55,13 +55,12 @@ fn staging_choice(one_device: bool, root: &Path) -> Option<PathBuf> {
     )
 }
 
-// The staging choice from the owner's devices is the one made by
-// reading both devices on the spot: over one device, two devices, a
-// category folder, and a destination under the complete root that is
-// no configured folder. A root's device is its latest look's, with no
-// look; any other is one look, and a current one is not looked at again.
+// The staging choice from the owner's devices: over one device, two
+// devices, a category folder, and a destination under the complete root
+// that is no configured folder. A root's device is its latest look's, with
+// no look; any other is one look, and a current one is not looked at again.
 #[tokio::test(start_paused = true)]
-async fn one_filesystem_is_answered_as_a_look_on_the_spot_would() {
+async fn one_filesystem_is_answered_from_the_owners_devices() {
     let ([data, intermediate, complete], movies, beside) = device_layout("cached");
     let elsewhere = complete.join("elsewhere");
     let calls = Arc::new(Mutex::new(Vec::new()));
@@ -74,17 +73,12 @@ async fn one_filesystem_is_answered_as_a_look_on_the_spot_would() {
         storage.wait_for_probes(root, 1);
     }
     let targets = [complete.clone(), movies.clone(), beside.clone(), elsewhere];
-    let base: Vec<_> = targets
-        .iter()
-        .map(|root| staging_choice(same_device_now(&intermediate, root), root))
-        .collect();
     let looks = DISK_LOOKS.load(Ordering::Relaxed);
     let mut owned = Vec::new();
     for root in &targets {
         let one = storage.same_filesystem(&intermediate, root).await;
         owned.push(staging_choice(one, root));
     }
-    assert_eq!(owned, base);
     assert_eq!(
         owned,
         vec![

@@ -3118,8 +3118,7 @@ impl Pipeline {
             .unwrap_or_default()
             .unwrap_or(crate::post_processing::model::PostProcessingSummary::Interrupted);
         if summary == crate::post_processing::model::PostProcessingSummary::NotRun {
-            // Nothing had started yet, so the job is safe to run from the top —
-            // the same guarantee the durable queue used to provide.
+            // Nothing had started yet, so the job is safe to run from the top.
             info!(
                 job_id = job_id.0,
                 "resuming post-processing for a restored job whose scripts never started"

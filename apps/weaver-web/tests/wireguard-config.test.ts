@@ -4,7 +4,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseWireguardConfig, wireguardConfigProblems } from "../src/lib/wireguard-config.ts";
+import {
+  parseWireguardConfig,
+  wireguardConfigProblems,
+} from "../src/lib/wireguard-config.ts";
 
 const CONFIG = `# provided by the VPN
 [Interface]
@@ -112,30 +115,98 @@ const problems = (text: string) => {
 test("a whole configuration has nothing wrong with it, with or without what is optional", () => {
   assert.deepEqual(problems(WHOLE), []);
   assert.deepEqual(
-    problems(`${WHOLE}PresharedKey = ${KEY("c")}\nPersistentKeepalive = off\n[Interface]\nMTU = 1380\nDNS = 10.6.0.1`),
+    problems(
+      `${WHOLE}PresharedKey = ${KEY("c")}\nPersistentKeepalive = off\n[Interface]\nMTU = 1380\nDNS = 10.6.0.1`,
+    ),
     [],
   );
-  assert.deepEqual(problems(WHOLE.replace("vpn.example.com:51820", "[2001:db8::1]:51820")), []);
+  assert.deepEqual(
+    problems(WHOLE.replace("vpn.example.com:51820", "[2001:db8::1]:51820")),
+    [],
+  );
 });
 
 test("every fault of a configuration is listed at once, by the key at fault", () => {
-  assert.deepEqual(problems("MTU = big\nPersistentKeepalive = often\nPresharedKey = short"), [
-    { kind: "missing", key: "PrivateKey", section: "Interface" },
-    { kind: "missing", key: "Address", section: "Interface" },
-    { kind: "number", key: "MTU" },
-    { kind: "missing", key: "PublicKey", section: "Peer" },
-    { kind: "key", key: "PresharedKey" },
-    { kind: "missing", key: "Endpoint", section: "Peer" },
-    { kind: "number", key: "PersistentKeepalive" },
-  ]);
-  assert.deepEqual(problems(WHOLE.replace(KEY("a"), "cHJpdmF0ZQ==").replace(KEY("b"), "cGVlcg==")), [
-    { kind: "key", key: "PrivateKey" },
-    { kind: "key", key: "PublicKey" },
-  ]);
+  assert.deepEqual(
+    problems("MTU = big\nPersistentKeepalive = often\nPresharedKey = short"),
+    [
+      { kind: "missing", key: "PrivateKey", section: "Interface" },
+      { kind: "missing", key: "Address", section: "Interface" },
+      { kind: "number", key: "MTU" },
+      { kind: "missing", key: "PublicKey", section: "Peer" },
+      { kind: "key", key: "PresharedKey" },
+      { kind: "missing", key: "Endpoint", section: "Peer" },
+      { kind: "number", key: "PersistentKeepalive" },
+    ],
+  );
+  assert.deepEqual(
+    problems(
+      WHOLE.replace(KEY("a"), "cHJpdmF0ZQ==").replace(KEY("b"), "cGVlcg=="),
+    ),
+    [
+      { kind: "key", key: "PrivateKey" },
+      { kind: "key", key: "PublicKey" },
+    ],
+  );
 });
 
 test("an endpoint is a host and a port", () => {
-  for (const endpoint of ["vpn.example.com", "vpn.example.com:0", "vpn.example.com:70000", "vpn.example.com:wg"]) {
-    assert.deepEqual(problems(WHOLE.replace("vpn.example.com:51820", endpoint)), [{ kind: "endpoint" }], endpoint);
+  for (const endpoint of [
+    "vpn.example.com",
+    "vpn.example.com:0",
+    "vpn.example.com:70000",
+    "vpn.example.com:wg",
+  ]) {
+    assert.deepEqual(
+      problems(WHOLE.replace("vpn.example.com:51820", endpoint)),
+      [{ kind: "endpoint" }],
+      endpoint,
+    );
   }
+});
+
+const PROTON = `[Interface]
+# Bouncing = 15
+# NetShield = 1
+# Moderate NAT = off
+# NAT-PMP (Port Forwarding) = on
+# VPN Accelerator = on
+PrivateKey = cHJpdmF0ZQ==
+Address = 10.2.0.2/32
+DNS = 10.2.0.1
+
+[Peer]
+PublicKey = cGVlcg==
+Endpoint = 192.0.2.7:51820
+`;
+
+test("Proton's comment lines say whether the tunnel forwards a port", () => {
+  const parsed = parseWireguardConfig(PROTON);
+  assert.ok(parsed);
+  assert.equal(parsed.natpmp, true);
+  assert.equal(parsed.moderateNat, false);
+  assert.equal(parsed.privateKey, "cHJpdmF0ZQ==");
+  assert.deepEqual(parsed.ignored, []);
+
+  const off = parseWireguardConfig(
+    PROTON.replace("Forwarding) = on", "Forwarding) = off").replace(
+      "NAT = off",
+      "NAT = on",
+    ),
+  );
+  assert.ok(off);
+  assert.equal(off.natpmp, false);
+  assert.equal(off.moderateNat, true);
+});
+
+test("a file that says nothing of port forwarding leaves it unsaid", () => {
+  const parsed = parseWireguardConfig(CONFIG);
+  assert.ok(parsed);
+  assert.equal(parsed.natpmp, null);
+  assert.equal(parsed.moderateNat, null);
+  // Other comments, and a hint with nothing else, are not a configuration.
+  assert.equal(
+    parseWireguardConfig("# NAT-PMP (Port Forwarding) = on\n# hello"),
+    null,
+  );
 });

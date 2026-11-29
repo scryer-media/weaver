@@ -121,15 +121,6 @@ impl Map {
         self.waiting_filed = self.entries.len();
     }
 
-    // Whether every entry holding a cipher is listed, as a test checks at
-    // every pass over the sealed entries.
-    #[cfg(test)]
-    pub(super) fn sealed_lists_every_cipher(&self) -> bool {
-        self.entries.iter().enumerate().all(|(index, entry)| {
-            entry.cipher.is_none() || self.sealed.binary_search(&index).is_ok()
-        })
-    }
-
     pub(super) fn entry(&self, member: MemberId) -> Option<&Entry> {
         self.entries.get(*self.members.get(member.0 as usize)?)
     }

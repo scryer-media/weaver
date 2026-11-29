@@ -1583,13 +1583,12 @@ mod tests {
     // ── B7: line-layer trailer detection vs the SIMD kernel's stop rule ──
     //
     // The kernel stops the body at a literal CRLF (optionally one NNTP-stuffed
-    // `.`) followed by *any* `=y`. The whole-buffer path used to scan for
-    // `=yend ` lines instead, which disagreed with the streaming and fused
-    // decoders on the three inputs below.
+    // `.`) followed by *any* `=y`. The whole-buffer path stops by the same
+    // rule as the streaming and fused decoders on the inputs below.
 
     // A `\r\n=y…` line that is not `=yend`. The kernel stops there, so the
-    // article cannot decode past it — the line scan used to step over the
-    // line, decode it as body data, and carry on to the real `=yend`.
+    // article cannot decode past it: the line scan does not step over the
+    // line as body data to carry on to the real `=yend`.
     #[test]
     fn stray_control_line_in_body_is_rejected_by_every_entry_point() {
         for stray in [
@@ -1630,9 +1629,8 @@ mod tests {
 
     // A bare `\n=yend ` is *not* a trailer: the kernel reaches its line-start
     // state only through a literal CRLF, so the would-be trailer is body data
-    // everywhere. The whole-buffer path used to accept it, decoding 24 bytes
-    // with a verified CRC where the streaming path decoded the trailer text
-    // into the payload.
+    // everywhere, the whole-buffer path included: it decodes the trailer
+    // text into the payload, as the streaming path does.
     #[test]
     fn bare_lf_trailer_is_body_data_in_every_entry_point() {
         let mut article = Vec::new();
@@ -1653,7 +1651,7 @@ mod tests {
 
     // A dot-stuffed trailer (`\r\n.=yend `). The kernel strips the one leading
     // `.` at line start in raw mode before looking for `=y`, so this really is
-    // the trailer; the line scan used to miss it entirely.
+    // the trailer, and the line scan finds it too.
     #[test]
     fn dot_prefixed_trailer_is_found_by_every_entry_point() {
         let base = broken_poster_article(
@@ -1766,8 +1764,8 @@ mod tests {
             healthy_yend,
         );
 
-        // Exactly the trap the docs used to invite: size the destination from
-        // `metadata.size`, which a poster is free to omit entirely.
+        // Sizing the destination from `metadata.size` is a trap: a poster is
+        // free to omit it entirely.
         let mut undeclared = vec![0u8; 0];
         assert!(matches!(
             decode_nntp(&article, &mut undeclared),

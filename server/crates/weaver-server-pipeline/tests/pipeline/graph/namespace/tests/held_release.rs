@@ -279,23 +279,35 @@ fn a_paid_release_with_no_room_stands_and_the_next_pass_asks_again() {
     assert!(run.inside() == run.payload, "the member is whole");
 }
 
+// A paid release that stands for a refused write stands for the bytes it
+// read back, and the pass after it with room writes the member whole.
+#[test]
+fn a_release_that_stands_then_writes_the_member_with_room() {
+    use weaver_server_disk::operations::disk::writer::{Credit, Stand};
+    let mut run = placed_behind();
+    let hard = 64 * 1024;
+    run.volume.set_buffer_limits(hard, hard);
+    let full = Credit::reserve(std::iter::once(&run.submitter), hard, Stand::UntilStop);
+    assert!(full.covers(hard));
+    let mut out = Vec::new();
+    let mut paid = 0;
+    let stood = run.release_paid(&mut paid, &mut out);
+    assert_eq!(
+        stood.map(|(bytes, _)| bytes),
+        Some(READ_BACK),
+        "the first pass stands"
+    );
+    drop(full);
+    run.volume.set_buffer_limits(u64::MAX, u64::MAX);
+    assert_eq!(run.release_paid(&mut paid, &mut out), None);
+    assert!(run.inside() == run.payload, "the member is whole");
+}
+
 // With room, the release the loop runs after a write (`release_held`) and
 // a paid one hand the store the same bytes, in the same order, and say the
-// same, as the release did before it was counted on the job's volumes,
-// over the same holds: the span goes whole, as it did, never cut.
+// same, over the same holds: the span goes whole, never cut.
 #[test]
-fn a_release_with_room_releases_as_the_uncounted_one_did() {
-    let mut before = placed_behind();
-    let mut said_before = Vec::new();
-    before
-        .writer
-        .release_held_uncounted(
-            &mut before.tree,
-            &mut before.objects,
-            &Unsegmented,
-            &mut said_before,
-        )
-        .unwrap();
+fn a_release_with_room_releases_the_span_whole() {
     let mut unpaid = placed_behind();
     let mut said_unpaid = Vec::new();
     unpaid
@@ -312,11 +324,10 @@ fn a_release_with_room_releases_as_the_uncounted_one_did() {
     let mut said_paid = Vec::new();
     let mut prepaid = 0;
     assert_eq!(paid.release_paid(&mut prepaid, &mut said_paid), None);
-    for run in [&before, &unpaid, &paid] {
+    for run in [&unpaid, &paid] {
         assert_eq!(run.writer.held_bytes(NodeId::ROOT), 0);
     }
-    assert_eq!(said_unpaid, said_before);
-    assert_eq!(said_paid, said_before);
+    assert_eq!(said_paid, said_unpaid);
     // What the store's member recorded of the bytes it was handed.
     let coverage = |run: &PlacedBehind| {
         let (child, _) = run.tree.child_of(NodeId::ROOT, run.member).expect("a 7z");
@@ -327,15 +338,12 @@ fn a_release_with_room_releases_as_the_uncounted_one_did() {
             .expect("the store's member");
         format!("{:?}", record.coverage)
     };
-    assert_eq!(coverage(&unpaid), coverage(&before));
-    assert_eq!(coverage(&paid), coverage(&before));
-    let bytes_before = before.inside();
-    assert!(bytes_before == before.payload, "the member is whole");
+    assert_eq!(coverage(&paid), coverage(&unpaid));
+    assert!(unpaid.inside() == unpaid.payload, "the member is whole");
     assert!(
-        unpaid.inside() == bytes_before,
-        "the release's member is the same"
+        paid.inside() == unpaid.payload,
+        "the paid member is the same"
     );
-    assert!(paid.inside() == bytes_before, "the paid member is the same");
 }
 
 // The release the loop runs after a write, onto a volume with no room for
@@ -794,4 +802,131 @@ fn a_step_settled_inside_another_leaves_the_credit_the_members_carry() {
         "the loop carries what the members carry"
     );
     assert_eq!(run.volume.carried_bytes(), held);
+}
+
+// The first `count` volumes of the rarlab set of 64 stored RAR5 volumes,
+// `rar5_stored_sixtyfour`, which hold one 252 000-byte member.
+fn sixty_four(count: usize) -> Vec<(String, Vec<u8>)> {
+    (1..=count)
+        .map(|part| {
+            let name = format!("rar5_stored_sixtyfour.part{part:02}.rar");
+            let bytes = std::fs::read(format!(
+                "{}/../weaver-server-core/tests/fixtures/extraction_profiles/{name}",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap();
+            (name, bytes)
+        })
+        .collect()
+}
+
+// What a download of the set in `order`, each volume in `pieces`
+// deliveries, came to: the held volumes each delivery's passes visited,
+// the bytes held after each volume, and the member's file.
+struct SetRun {
+    visits: Vec<Vec<usize>>,
+    held: Vec<u64>,
+    written: Vec<u8>,
+}
+
+fn set_run(volumes: &[(String, Vec<u8>)], order: &[usize], pieces: usize) -> SetRun {
+    let dir = tempfile::tempdir().unwrap();
+    let mut writer = NamespaceWriter::new(
+        1,
+        dir.path().to_path_buf(),
+        Arc::new(HoldsAccountant::new(PLENTY)),
+        CapacityReader::unknown(),
+    );
+    let mut tree = Tree::new();
+    let mut objects = weaver_objects::Objects::default();
+    let members: Vec<MemberId> = volumes
+        .iter()
+        .map(|(name, bytes)| tree.announce_root(name, Some(bytes.len() as u64), &mut Vec::new()))
+        .collect();
+    for member in &members {
+        writer
+            .announced(
+                &mut tree,
+                &mut objects,
+                &Unsegmented,
+                NodeId::ROOT,
+                *member,
+                &mut Vec::new(),
+            )
+            .unwrap();
+    }
+    let mut visits = Vec::new();
+    let mut held = Vec::new();
+    for &index in order {
+        let bytes = &volumes[index].1;
+        let piece = bytes.len().div_ceil(pieces);
+        let mut each = Vec::new();
+        for (at, chunk) in bytes.chunks(piece).enumerate() {
+            RELEASE_VISITED.set(0);
+            writer
+                .deliver(
+                    &mut tree,
+                    &mut objects,
+                    &Unsegmented,
+                    held_arrival(members[index], at * piece, chunk),
+                    &mut Vec::new(),
+                )
+                .unwrap();
+            each.push(RELEASE_VISITED.get());
+        }
+        visits.push(each);
+        held.push(writer.held_bytes(NodeId::ROOT));
+    }
+    SetRun {
+        visits,
+        held,
+        written: std::fs::read(dir.path().join("stored64.bin")).unwrap_or_default(),
+    }
+}
+
+// The set's first volume, then every one after the second, then the
+// second, each in four deliveries. Each volume after the second is held,
+// waiting on the second, and each of its deliveries moves the store's
+// placement for it alone: the passes visit that one held volume, never
+// the ones held before it. The second volume's last delivery lays every
+// held volume, and the pass visits each once and writes it. So the passes
+// visit 4 (V - 2) + (V - 2) = 5 (V - 2) held volumes: 150 at V = 32 and
+// 310 at V = 64, not a number that grows with the square of V. The first
+// 32 volumes are the set as it stands with its last 32 not yet posted:
+// what they hold of the member is written, and nothing stays held.
+#[test]
+fn held_volumes_of_a_rar_set_arriving_one_by_one_are_visited_linearly() {
+    let member: Vec<u8> = (0..252_000usize)
+        .map(|n| ((n * 31 + n / 97) % 251) as u8)
+        .collect();
+    for (count, total) in [(32usize, 150usize), (64, 310)] {
+        let volumes = sixty_four(count);
+        let order: Vec<usize> = [0].into_iter().chain(2..count).chain([1]).collect();
+        let run = set_run(&volumes, &order, 4);
+        assert_eq!(
+            run.visits[0], [0; 4],
+            "{count}: the first volume holds nothing"
+        );
+        for (at, each) in run.visits[1..count - 1].iter().enumerate() {
+            assert_eq!(each, &[1; 4], "{count}: volume {}", at + 2);
+        }
+        assert_eq!(
+            run.visits[count - 1],
+            [0, 0, 0, count - 2],
+            "{count}: the second volume"
+        );
+        assert_eq!(run.visits.iter().flatten().sum::<usize>(), total, "{count}");
+        assert!(
+            run.held[1..count - 1].is_sorted() && run.held[count - 2] > 0,
+            "{count}: each volume after the second is held"
+        );
+        assert_eq!(*run.held.last().unwrap(), 0, "{count}: nothing stays held");
+        assert!(
+            member.starts_with(&run.written) && !run.written.is_empty(),
+            "{count}: the member as far as the volumes hold it"
+        );
+        if count == 64 {
+            assert!(run.written == member, "the member whole");
+        }
+    }
 }

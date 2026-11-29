@@ -48,6 +48,13 @@ export type WireguardConfigImport = {
   ignored: string[];
   /** How many `[Peer]` sections the file had. Only the first is imported. */
   peerCount: number;
+  /**
+   * What the provider's generator said of the tunnel in comment lines, `null`
+   * where it said nothing. Proton VPN writes `# NAT-PMP (Port Forwarding) = on`
+   * and `# Moderate NAT = off` under `[Interface]`; no other key is read.
+   */
+  natpmp: boolean | null;
+  moderateNat: boolean | null;
 };
 
 /**
@@ -82,7 +89,12 @@ const EMPTY_IMPORT: WireguardConfigImport = {
   tunnelKeepaliveSeconds: "",
   ignored: [],
   peerCount: 0,
+  natpmp: null,
+  moderateNat: null,
 };
+
+/** A whole-line comment of the form `# Key = on` or `# Key = off`. */
+const HINT = /^\s*[#;]\s*(.+?)\s*=\s*(on|off)\s*$/i;
 
 /**
  * Read a pasted or uploaded `wg-quick` configuration.
@@ -93,7 +105,9 @@ const EMPTY_IMPORT: WireguardConfigImport = {
  * Returns `null` when nothing in the text was recognisable, which is how the
  * caller tells "not a WireGuard configuration" from "a sparse one".
  */
-export function parseWireguardConfig(text: string): WireguardConfigImport | null {
+export function parseWireguardConfig(
+  text: string,
+): WireguardConfigImport | null {
   const result: WireguardConfigImport = { ...EMPTY_IMPORT, ignored: [] };
   const addresses: string[] = [];
   const dnsServers: string[] = [];
@@ -102,6 +116,15 @@ export function parseWireguardConfig(text: string): WireguardConfigImport | null
   let inPeer = false;
 
   for (const rawLine of text.split(/\r?\n/)) {
+    const hint = HINT.exec(rawLine);
+    if (hint) {
+      const on = (hint[2] ?? "").toLowerCase() === "on";
+      const name = (hint[1] ?? "").toLowerCase();
+      // A hint alone does not make the text a configuration.
+      if (name === "nat-pmp (port forwarding)") result.natpmp ??= on;
+      if (name === "moderate nat") result.moderateNat ??= on;
+      continue;
+    }
     const line = stripTrailingComment(rawLine).trim();
     if (line === "") {
       continue;
@@ -201,7 +224,10 @@ function joinConfigList(values: readonly string[]): string {
  * multi-line value is a PEM block rather than an assignment, and is returned as
  * it arrived.
  */
-export function stripConfigAssignment(raw: string, keys: readonly string[]): string {
+export function stripConfigAssignment(
+  raw: string,
+  keys: readonly string[],
+): string {
   const trimmed = raw.trim();
   if (trimmed.includes("\n")) {
     return trimmed;
@@ -235,9 +261,16 @@ function validPort(port: string): boolean {
  * field of the form answers to a single pasted line; it is a file handed over
  * whole that has to stand on its own.
  */
-export function wireguardConfigProblems(config: WireguardConfigImport): WireguardConfigProblem[] {
+export function wireguardConfigProblems(
+  config: WireguardConfigImport,
+): WireguardConfigProblem[] {
   const problems: WireguardConfigProblem[] = [];
-  const key = (name: string, section: "Interface" | "Peer", value: string, required: boolean) => {
+  const key = (
+    name: string,
+    section: "Interface" | "Peer",
+    value: string,
+    required: boolean,
+  ) => {
     if (value === "") {
       if (required) problems.push({ kind: "missing", key: name, section });
     } else if (!WIREGUARD_KEY.test(value)) {

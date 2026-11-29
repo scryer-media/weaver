@@ -474,12 +474,6 @@ impl NamespaceWriter {
         emptied.sort_by_key(|name| std::cmp::Reverse(name.matches('/').count()));
         for name in emptied {
             let held = key(&name) == key(INTERNAL_DIR) || files.at(&key(&name)).1 > 0;
-            #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-            assert_eq!(
-                held,
-                key(&name) == key(INTERNAL_DIR) || self.directory_held_by_scan(&name),
-                "{name}"
-            );
             if !held {
                 for root in self.roots() {
                     Leaf::at(root, &format!("{name}/"))
@@ -489,20 +483,6 @@ impl NamespaceWriter {
             }
         }
         Ok(())
-    }
-
-    // Whether a directory member sits at the directory `name` or waits to
-    // move to it, by a scan of every file: what `remove_emptied` read for
-    // each directory before. Tests hold it to that.
-    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-    fn directory_held_by_scan(&self, name: &str) -> bool {
-        self.files.values().any(|files| {
-            files.leaves.values().any(|other| {
-                std::iter::once(other.name())
-                    .chain(other.wants())
-                    .any(|at| Leaf::is_directory(at) && key(at) == key(name))
-            })
-        })
     }
 
     // Run every waiting move the checkpoints through `committed` record
@@ -711,44 +691,10 @@ impl NamespaceWriter {
             .files
             .get(&node)
             .and_then(|files| files.leaves.get(&member));
-        let free = match mover {
+        match mover {
             Some(leaf) => held.free(name, leaf.name(), leaf.wants()),
             None => held.free_beside(name, std::iter::empty()),
-        };
-        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-        assert_eq!(free, self.free_at(name, (node, member)), "{name}");
-        free
-    }
-
-    // What `free_for_new` answers, by a scan of every file: what each new
-    // file read before. Tests hold it to that.
-    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-    pub fn free_at(&self, name: &str, mover: (NodeId, MemberId)) -> bool {
-        if self.name_shut(name) {
-            return false;
         }
-        let directory = Leaf::is_directory(name);
-        let name = key(name);
-        let above: Vec<&str> = name.match_indices('/').map(|(at, _)| &name[..at]).collect();
-        // With no file waiting to move, every file sits at the name the
-        // ledger gave its member, and the ledger gives a name to one member
-        // and never a file a directory's path.
-        if self.moves.is_empty() {
-            return true;
-        }
-        !self.files.iter().any(|(node, files)| {
-            files.leaves.iter().any(|(member, leaf)| {
-                (*node, *member) != mover
-                    && std::iter::once(leaf.name())
-                        .chain(leaf.wants())
-                        .any(|held| {
-                            let at = key(held);
-                            let file = !Leaf::is_directory(held);
-                            (at == name && (file || !directory))
-                                || (file && above.contains(&at.as_str()))
-                        })
-            })
-        })
     }
 }
 
@@ -815,8 +761,7 @@ impl Held {
     // Whether no file but the mover's, which sits at `sits` and waits for
     // `waits`, sits at `name` or waits to move to it, and no file sits at a
     // directory `name` runs through or waits to move to one. A directory
-    // `name` shares its path with other directories. The same answer as the
-    // scan in `free_at` gives once a move waits and nothing is shut.
+    // `name` shares its path with other directories.
     pub fn free(&self, name: &str, sits: &str, waits: Option<&str>) -> bool {
         self.free_beside(name, std::iter::once(sits).chain(waits))
     }

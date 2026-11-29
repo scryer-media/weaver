@@ -52,8 +52,8 @@ const MAX_REVISION_BYTES: usize = 64;
 pub struct TrackerFile {
     pub name: String,
     pub revision: String,
-    // As `TrackerRule::pattern` keeps it.
-    pub host_pattern: String,
+    // The hosts it covers, each as `TrackerRule::pattern` keeps it, once.
+    pub host_patterns: Vec<String>,
     // Values the rule takes and the user may not change while bound.
     pub required: Terms,
     // Values the rule takes until the user changes them.
@@ -70,7 +70,7 @@ impl std::fmt::Debug for TrackerFile {
         f.debug_struct("TrackerFile")
             .field("name", &self.name)
             .field("revision", &self.revision)
-            .field("host_pattern", &self.host_pattern)
+            .field("host_patterns", &self.host_patterns)
             .field("required", &self.required)
             .field("recommended", &self.recommended)
             .field(
@@ -106,7 +106,7 @@ pub struct Terms {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SeedingTerms {
-    pub ratio_goal: Leaf<f32>,
+    pub ratio_goal: Leaf<f64>,
     pub seed_time_goal_minutes: Leaf<u32>,
     pub inactive_goal_minutes: Leaf<u32>,
     pub mode: Leaf<SeedingGoalMode>,
@@ -157,6 +157,10 @@ pub struct Binding {
     pub locked: Vec<String>,
     #[serde(default)]
     pub recommended: Terms,
+    // The hosts the file covers: the rule keeps them while bound, and may
+    // cover more.
+    #[serde(default)]
+    pub host_patterns: Vec<String>,
 }
 
 impl Binding {
@@ -166,17 +170,25 @@ impl Binding {
 }
 
 impl TrackerFile {
-    // The rule this file makes of `rule`, or of no rule when there is none
-    // for its host pattern. A required value overwrites and is locked; a
+    // The rule this file makes of `rule`, or of no rule when none holds one
+    // of its hosts. A new rule takes the file's name, or its first host when
+    // the name is not one a rule may have; a rule that exists keeps its own,
+    // and keeps the hosts it covers besides the file's. A required value overwrites and is locked; a
     // recommended one overwrites only a value still as the last file
     // recommended it, so one the user changed stays. An identity in the
     // file replaces the rule's and is locked; a file without one leaves the
     // rule's as it is.
     pub fn apply(&self, rule: Option<&TrackerRule>, now_ms: i64) -> TrackerRule {
         let mut applied = rule.cloned().unwrap_or_else(|| TrackerRule {
-            host_pattern: self.host_pattern.clone(),
+            name: TrackerRule::name(&truncated(&self.name, TrackerRule::MAX_NAME))
+                .unwrap_or_else(|_| self.host_patterns.first().cloned().unwrap_or_default()),
             ..TrackerRule::default()
         });
+        for pattern in &self.host_patterns {
+            if !applied.host_patterns.contains(pattern) {
+                applied.host_patterns.push(pattern.clone());
+            }
+        }
         let before = rule
             .and_then(|rule| rule.bound.as_ref())
             .map(|bound| bound.recommended)
@@ -226,34 +238,37 @@ impl TrackerFile {
                 .or(*value);
         }
         // Each seeding leaf the file recommends is taken while the rule's
-        // leaf is still what the last file recommended.
-        if let Some(seeding) = recommended.seeding {
-            let before = before.seeding.unwrap_or_default();
-            let mut policy = applied.seeding.unwrap_or_default();
-            recommend_leaf(
+        // leaf is still what the files recommended. A leaf this file leaves
+        // carries the last recommendation forward, so a revision that skips
+        // a goal does not make the goal look set by hand to the next one.
+        let before_seeding = before.seeding.unwrap_or_default();
+        let seeding = recommended.seeding.unwrap_or_default();
+        let mut policy = applied.seeding.unwrap_or_default();
+        let carried = SeedingTerms {
+            ratio_goal: recommend_leaf(
                 &mut policy.ratio_goal,
                 seeding.ratio_goal,
-                before.ratio_goal,
-            );
-            recommend_leaf(
+                before_seeding.ratio_goal,
+            ),
+            seed_time_goal_minutes: recommend_leaf(
                 &mut policy.seed_time_goal_minutes,
                 seeding.seed_time_goal_minutes,
-                before.seed_time_goal_minutes,
-            );
-            recommend_leaf(
+                before_seeding.seed_time_goal_minutes,
+            ),
+            inactive_goal_minutes: recommend_leaf(
                 &mut policy.inactive_goal_minutes,
                 seeding.inactive_goal_minutes,
-                before.inactive_goal_minutes,
-            );
-            recommend_leaf(&mut policy.mode, seeding.mode, before.mode);
-            recommend_leaf(&mut policy.action, seeding.action, before.action);
-            recommend_leaf(
+                before_seeding.inactive_goal_minutes,
+            ),
+            mode: recommend_leaf(&mut policy.mode, seeding.mode, before_seeding.mode),
+            action: recommend_leaf(&mut policy.action, seeding.action, before_seeding.action),
+            seed_time_counting: recommend_leaf(
                 &mut policy.seed_time_counting,
                 seeding.seed_time_counting,
-                before.seed_time_counting,
-            );
-            applied.seeding = SeedingPolicy::kept(Some(policy));
-        }
+                before_seeding.seed_time_counting,
+            ),
+        };
+        applied.seeding = SeedingPolicy::kept(Some(policy));
         if let Some(ssl) = &self.ssl {
             applied.ssl = Some(ssl.clone());
         }
@@ -271,10 +286,40 @@ impl TrackerFile {
             revision: self.revision.clone(),
             imported_at_ms: now_ms,
             locked,
-            recommended: *recommended,
+            recommended: Terms {
+                seeding: (carried != SeedingTerms::default()).then_some(carried),
+                ..*recommended
+            },
+            host_patterns: self.host_patterns.clone(),
         });
         applied
     }
+
+    // The rule among `rules` this file fills: the one that holds one of its
+    // hosts, or none for a new rule. A file whose hosts two rules hold is
+    // refused, naming them.
+    pub fn rule_in<'r>(&self, rules: &'r [TrackerRule]) -> Result<Option<&'r TrackerRule>, String> {
+        let mut held = rules.iter().filter(|rule| {
+            rule.host_patterns
+                .iter()
+                .any(|pattern| self.host_patterns.contains(pattern))
+        });
+        let Some(one) = held.next() else {
+            return Ok(None);
+        };
+        match held.next() {
+            Some(other) => Err(format!(
+                "The tracker file's hosts are covered by two rules, {} and {}; remove the hosts from one of them first.",
+                one.name, other.name
+            )),
+            None => Ok(Some(one)),
+        }
+    }
+}
+
+// The first `max` characters of `text`.
+fn truncated(text: &str, max: usize) -> String {
+    text.trim().chars().take(max).collect()
 }
 
 // The recommendation, when the value is still what the last file recommended
@@ -287,12 +332,24 @@ fn recommend<T: PartialEq + Copy>(
     recommended.filter(|_| current == before)
 }
 
-// A recommended leaf replaces `leaf` while `leaf` is still what the last file
-// recommended.
-fn recommend_leaf<T: PartialEq + Copy>(leaf: &mut Leaf<T>, recommended: Leaf<T>, before: Leaf<T>) {
-    if !recommended.is_inherit() && *leaf == before {
-        *leaf = recommended;
+// A recommended leaf replaces `leaf` while `leaf` is still what the files
+// recommended. Returns what the binding records as recommended for the leaf
+// now: this file's recommendation when taken, the last one when the file
+// leaves the leaf and the user did not change it, and nothing once the user
+// set it by hand.
+fn recommend_leaf<T: PartialEq + Copy>(
+    leaf: &mut Leaf<T>,
+    recommended: Leaf<T>,
+    before: Leaf<T>,
+) -> Leaf<T> {
+    if *leaf != before {
+        return Leaf::Inherit;
     }
+    if !recommended.is_inherit() {
+        *leaf = recommended;
+        return recommended;
+    }
+    before
 }
 
 // Refuses a change `changed` makes to a field the tracker file bound to
@@ -301,11 +358,16 @@ pub fn check_locks(rule: &TrackerRule, changed: &TrackerRule) -> Result<(), Stri
     let Some(bound) = &rule.bound else {
         return Ok(());
     };
-    // The pattern is what the file binds to: a rule whose pattern moved
-    // would no longer be found by the file's next import.
-    if rule.host_pattern != changed.host_pattern {
+    // The file's hosts are what it binds to: a rule without them would no
+    // longer be found by the file's next import. Hosts the user added are
+    // the user's.
+    if let Some(pattern) = bound
+        .host_patterns
+        .iter()
+        .find(|pattern| !changed.host_patterns.contains(pattern))
+    {
         return Err(format!(
-            "host_pattern is locked by {}'s tracker file; unbind the rule to change it.",
+            "{pattern} is locked by {}'s tracker file; unbind the rule to remove it.",
             bound.name
         ));
     }
@@ -349,9 +411,10 @@ pub struct Change {
 pub struct Preview {
     pub name: String,
     pub revision: String,
-    pub host_pattern: String,
-    // The rule the file fills; `None` makes a new one.
+    pub host_patterns: Vec<String>,
+    // The rule the file fills, by its id and name; `None` makes a new one.
     pub rule_id: Option<u32>,
+    pub rule_name: Option<String>,
     pub changes: Vec<Change>,
     pub has_ssl: bool,
     pub ssl: Option<super::model::CertificateSummary>,
@@ -464,7 +527,7 @@ impl TrackerFile {
                 old.seeding.unwrap_or_default(),
                 applied.seeding.unwrap_or_default(),
             );
-            let number = |value: f32| value.to_string();
+            let number = |value: f64| value.to_string();
             let minutes = |value: u32| value.to_string();
             let mode = |mode: SeedingGoalMode| mode.as_str().to_owned();
             let action = |action: SeedingAction| action.as_str().to_owned();
@@ -513,8 +576,9 @@ impl TrackerFile {
         Preview {
             name: self.name.clone(),
             revision: self.revision.clone(),
-            host_pattern: self.host_pattern.clone(),
+            host_patterns: self.host_patterns.clone(),
             rule_id: rule.map(|rule| rule.id),
+            rule_name: rule.map(|rule| rule.name.clone()),
             changes,
             has_ssl: self.ssl.is_some(),
             ssl: self.ssl.as_ref().and_then(TrackerCertificate::summary),
@@ -975,7 +1039,8 @@ fn rar(bytes: &[u8], password: Option<&str>) -> Result<Members, String> {
     let mut members = Members::default();
     let mut entries = 0;
     for (index, member) in metadata.members.iter().enumerate() {
-        if !archive.missing_volumes(&member.name).is_empty() {
+        // The archive knows its members by the names their headers hold.
+        if !archive.missing_volumes(&member.raw_name).is_empty() {
             return Err(MULTI_VOLUME.to_owned());
         }
         let link = member.is_symlink || member.is_hardlink || member.is_file_copy;
@@ -1005,7 +1070,7 @@ const TOP_KEYS: [&str; 8] = [
     "version",
     "name",
     "revision",
-    "host_pattern",
+    "host_patterns",
     "required",
     "recommended",
     "archive_passwords",
@@ -1034,12 +1099,7 @@ fn parse(text: &str, members: &Members) -> Result<TrackerFile, String> {
     }
     let name = text_field(&table, "name", MAX_NAME_BYTES)?;
     let revision = text_field(&table, "revision", MAX_REVISION_BYTES)?;
-    let host_pattern = match table.get("host_pattern") {
-        Some(toml::Value::String(pattern)) => TrackerRule::pattern(pattern)
-            .map_err(|error| format!("host_pattern is refused: {error}."))?,
-        Some(_) => return Err("host_pattern must be text.".to_owned()),
-        None => return Err("The tracker file has no host_pattern.".to_owned()),
-    };
+    let host_patterns = host_patterns(&table)?;
     let required = terms(&table, "required")?;
     let recommended = terms(&table, "recommended")?;
     if let Some(field) = required
@@ -1059,12 +1119,43 @@ fn parse(text: &str, members: &Members) -> Result<TrackerFile, String> {
     Ok(TrackerFile {
         name,
         revision,
-        host_pattern,
+        host_patterns,
         required,
         recommended,
         archive_passwords: archive_passwords(&table)?,
         ssl: ssl(&table, members)?,
     })
+}
+
+// The file's `host_patterns`: a list of hosts and `*.` domains, each kept as
+// a rule keeps it and once, between one and a rule's most.
+fn host_patterns(table: &toml::Table) -> Result<Vec<String>, String> {
+    let listed = match table.get("host_patterns") {
+        Some(toml::Value::Array(listed)) => listed,
+        Some(_) => return Err("host_patterns must be a list of hosts.".to_owned()),
+        None => return Err("The tracker file has no host_patterns.".to_owned()),
+    };
+    if listed.len() > TrackerRule::MAX_PATTERNS {
+        return Err(format!(
+            "host_patterns names {} hosts at most.",
+            TrackerRule::MAX_PATTERNS
+        ));
+    }
+    let mut patterns: Vec<String> = Vec::with_capacity(listed.len());
+    for value in listed {
+        let toml::Value::String(pattern) = value else {
+            return Err("host_patterns must be a list of hosts.".to_owned());
+        };
+        let pattern = TrackerRule::pattern(pattern)
+            .map_err(|error| format!("host_patterns is refused: {error}."))?;
+        if !patterns.contains(&pattern) {
+            patterns.push(pattern);
+        }
+    }
+    if patterns.is_empty() {
+        return Err("host_patterns names no host.".to_owned());
+    }
+    Ok(patterns)
 }
 
 fn not_allowed(key: &str) -> String {
@@ -1185,10 +1276,10 @@ fn seeding(value: &toml::Value, path: &str) -> Result<SeedingTerms, String> {
                 toml::Value::Integer(ratio) => *ratio as f64,
                 _ => f64::NAN,
             };
-            if !ratio.is_finite() || ratio < 0.0 || ratio > f64::from(f32::MAX) {
+            if !ratio.is_finite() || ratio < 0.0 {
                 return Err(format!("{path}.ratio_goal must be a number, zero or more."));
             }
-            Some(ratio as f32)
+            Some(ratio)
         }
     };
     let word = |key: &str| -> Result<Option<&str>, String> {

@@ -40,7 +40,8 @@ export function ConfirmDialog({
   busy?: boolean;
   onConfirm: () => void;
   onDismiss: () => void;
-  alternative?: { label: string; onConfirm: () => void };
+  /** A second way out; red unless `plain`, for one that changes nothing it cannot undo. */
+  alternative?: { label: string; onConfirm: () => void; plain?: boolean };
   /** Fill a lone destructive confirm red, as it is when it sits beside an alternative. */
   solid?: boolean;
   testId?: string;
@@ -56,9 +57,23 @@ export function ConfirmDialog({
       testId={testId}
       footer={
         <>
-          <SecondaryButton onClick={onDismiss} testId={testIds.confirmDismiss}>{dismissLabel ?? t("action.cancel")}</SecondaryButton>
-          {alternative === undefined ? null : (
-            <DangerButton onClick={alternative.onConfirm} disabled={busy} testId={testIds.confirmAlternative}>
+          <SecondaryButton onClick={onDismiss} testId={testIds.confirmDismiss}>
+            {dismissLabel ?? t("action.cancel")}
+          </SecondaryButton>
+          {alternative === undefined ? null : alternative.plain ? (
+            <SecondaryButton
+              onClick={alternative.onConfirm}
+              disabled={busy}
+              testId={testIds.confirmAlternative}
+            >
+              {alternative.label}
+            </SecondaryButton>
+          ) : (
+            <DangerButton
+              onClick={alternative.onConfirm}
+              disabled={busy}
+              testId={testIds.confirmAlternative}
+            >
               {alternative.label}
             </DangerButton>
           )}
@@ -72,7 +87,11 @@ export function ConfirmDialog({
               {confirmLabel ?? t("next.common.remove")}
             </DangerButton>
           ) : (
-            <PrimaryButton onClick={onConfirm} disabled={busy} testId={testIds.confirmAccept}>
+            <PrimaryButton
+              onClick={onConfirm}
+              disabled={busy}
+              testId={testIds.confirmAccept}
+            >
               {confirmLabel ?? t("next.common.remove")}
             </PrimaryButton>
           )}

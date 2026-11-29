@@ -7,6 +7,7 @@
 
 use serde::Serialize;
 pub use weaver_utp::UtpStatsSnapshot;
+pub use weaver_utp::raw::ext_close_reason::LibTorrentCloseReason as UtpCloseReason;
 
 use crate::{
     session_stats::SessionCountersSnapshot,
@@ -106,4 +107,16 @@ struct SerializedUtpStatsSnapshot {
     send_batch_datagrams: u64,
     datagrams_too_long: u64,
     send_batch_errors: u64,
+    syns_received: u64,
+    syns_repeated: u64,
+    syns_queued: u64,
+    unmatched_packets: u64,
+    accepts: u64,
+    unknown_stream_resets: u64,
+    resets_rate_limited: u64,
+    inactivity_timeouts: u64,
+    synack_retransmissions: u64,
+    send_errors: u64,
+    live_virtual_sockets: u64,
+    remote_close_reasons: [u64; UtpCloseReason::BUCKETS],
 }

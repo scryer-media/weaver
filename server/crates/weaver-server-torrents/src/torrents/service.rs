@@ -30,8 +30,8 @@ use crate::persistence::Database;
 use crate::pipeline::ExtractionLimits;
 use crate::pipeline::graph::engine::{DecodePool, Outside, RunMail, Said};
 use crate::pipeline::graph::status::RepairSlots;
-use crate::settings::model::{TrackerCertificate, TrackerRule, tracker_rule_for};
-use crate::settings::{Config, TorrentEncryption, TransportRule};
+use crate::settings::model::{TrackerCertificate, TrackerRule};
+use crate::settings::{Client, Config, TorrentEncryption, TransportRule};
 use crate::torrents::identity::TorrentIdentity;
 use crate::torrents::intake::Heard as IntakeHeard;
 use crate::torrents::layout::PieceLayout;
@@ -58,13 +58,13 @@ pub use scripts::ScriptDirs;
 pub mod batch;
 mod checkpoints;
 mod completion;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use completion::placing_end;
 pub mod disk_room;
 pub mod intake;
 pub mod live;
 pub mod moves;
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub mod old_tick;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod opened;
@@ -91,13 +91,13 @@ use queue::QueueEnd;
 pub(in crate::torrents) use retire::{delete_written, deletion, listed_files};
 pub use settings::{
     Categories, DHT, ENCRYPTION, Field, INACTIVE_GOAL, LSD, PEX, Presence, RATIO_GOAL, SCOPE,
-    SEED_TIME_COUNTING, SEED_TIME_GOAL, SEEDING_ACTION, SEEDING_MODE, ScheduleSeeding,
-    SeedingLevels, TorrentSettings, UNPACK, UPLOAD_CAP, WindDown,
+    SEED_TIME_COUNTING, SEED_TIME_GOAL, SEEDING_ACTION, ScheduleSeeding, SeedingLevels,
+    TorrentSettings, UNPACK, UPLOAD_CAP, WindDown,
 };
 pub use tick::TorrentRoute;
 pub use views::{
-    ClockFields, PeerKinds, RowParts, TorrentLeg, TorrentPieces, TorrentSupport, TorrentView,
-    ViewClock,
+    ClockFields, FilesPage, PeerKinds, RowParts, TorrentLeg, TorrentPieces, TorrentSupport,
+    TorrentView, ViewClock,
 };
 
 // Why a magnet with no trackers is turned away on a route with no DHT.
@@ -148,8 +148,13 @@ pub const CHECKPOINT_PIECES: u32 = 16;
 // exchange, each switch on its own, and the encryption its connections are
 // made under and the transport order they are dialed in, each over the
 // session's. A change of any takes the torrent through its session again.
+// The client it names itself as is one of them: its peers and trackers see
+// its peer id, and a change of client stops the torrent and starts it
+// again, so each tracker hears `stopped` from the old id and `started` from
+// the new.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct PeerTerms {
+    client: Client,
     disable_dht: bool,
     disable_pex: bool,
     disable_lsd: bool,
@@ -164,6 +169,7 @@ impl PeerTerms {
         let off =
             |field: &Field<bool>| settings.levels(field, None, None, rule).resolve() == Some(false);
         Self {
+            client: rule.and_then(|rule| rule.client).unwrap_or_default(),
             disable_dht: off(&DHT),
             disable_pex: off(&PEX),
             disable_lsd: off(&LSD),
@@ -381,12 +387,18 @@ impl TorrentService {
     ) -> Result<Self, String> {
         let routes = NetworkRoutes::new(Arc::clone(proxies), ROUTE_TIMEOUT);
         let sessions = Sessions::new(Arc::new(routes), SessionEnv::of(config), db.clone());
+        // An e2e run may move the wall clock on by an offset; otherwise the
+        // system clock.
+        let clock: Arc<dyn Clock> = match weaver_server_base::e2e_clock::torrent_clock() {
+            Some(offset) => Arc::new(offset),
+            None => Arc::new(SystemClock),
+        };
         let service = Self::new(
             db,
             sessions,
             TorrentSettings::of(config),
             JobEnv::of_pipeline(pipeline, writers, buffers),
-            Arc::new(SystemClock),
+            clock,
         );
         service.wire_to(queue);
         service.park_crashed(crashed);
@@ -920,6 +932,9 @@ pub struct Inner {
     crash_marks: Mutex<weaver_server_base::runtime::panic_trap::CrashMarks>,
     pub signal: Arc<Signal>,
     ticks: watch::Sender<u64>,
+    // The clock as the last tick read it: a tick that reads an earlier one
+    // has found it stepped back.
+    tick_at_ms: AtomicI64,
     // Counts the waits for a route's session to open, begun off an add or
     // an action, that have ended.
     attaches: watch::Sender<u64>,
@@ -1023,6 +1038,10 @@ pub struct Inner {
     // know every fetch a start began has said its end.
     #[cfg(any(test, feature = "test-support"))]
     fetches_ended: watch::Sender<u64>,
+    // How many ends of a check were judged (`rejudge_after_check`): what a
+    // test waits on to know the judgement a check's end makes was made.
+    #[cfg(any(test, feature = "test-support"))]
+    pub checks_judged: watch::Sender<u64>,
     // A test's hold on the sweep of idle sessions, once it has read the
     // routes the torrents use and before it reads the sessions, and how
     // many sweeps reached that hold.
@@ -1068,6 +1087,7 @@ impl TorrentService {
                 crash_marks: Mutex::default(),
                 signal: Arc::new(Signal::default()),
                 ticks: watch::channel(0).0,
+                tick_at_ms: AtomicI64::new(i64::MIN),
                 attaches: watch::channel(0).0,
                 retired: watch::channel(0).0,
                 written: watch::channel(Written::default()).0,
@@ -1111,6 +1131,8 @@ impl TorrentService {
                 settling: AtomicBool::new(false),
                 #[cfg(any(test, feature = "test-support"))]
                 fetches_ended: watch::channel(0).0,
+                #[cfg(any(test, feature = "test-support"))]
+                checks_judged: watch::channel(0).0,
                 #[cfg(any(test, feature = "test-support"))]
                 sweep_held: watch::channel(false).0,
                 #[cfg(any(test, feature = "test-support"))]
@@ -1184,12 +1206,9 @@ impl TorrentService {
 
     // The rule a torrent announcing to `trackers` follows.
     fn rule_id<'t>(&self, trackers: impl IntoIterator<Item = &'t TrackerEntry>) -> Option<u32> {
-        let rules = self.rules();
-        tracker_rule_for(
-            &rules,
-            trackers.into_iter().map(|tracker| tracker.url.as_str()),
-        )
-        .map(|rule| rule.id)
+        self.rules()
+            .rule_for(trackers.into_iter().map(|tracker| tracker.url.as_str()))
+            .map(|rule| rule.id)
     }
 
     // The holds the queue has in force.
@@ -1461,6 +1480,18 @@ impl TorrentService {
         change(torrent)
     }
 
+    // Run `op` against the database off the runtime.
+    pub(super) async fn db<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&Database) -> Result<T, StateError> + Send + 'static,
+    ) -> Result<T, StateError> {
+        let db = self.inner.db.clone();
+        tokio::task::spawn_blocking(move || op(&db))
+            .await
+            .map_err(|error| StateError::Database(error.to_string()))
+            .and_then(|result| result)
+    }
+
     // What the operator asks of the torrent, written under its lock with
     // no other column, and the ledger and peers as they stand beside it.
     pub async fn set_intent(
@@ -1469,15 +1500,15 @@ impl TorrentService {
         intent: TorrentIntent,
     ) -> Result<(), ActionError> {
         let now = self.inner.clock.unix_ms();
-        let landing = self
-            .with_torrent(job_id, |torrent| {
-                self.inner
-                    .db
-                    .update_torrent_intent(job_id, intent)
-                    .map_err(|error| ActionError::State(state_error(error)))?;
-                Ok(self.intend(torrent, intent, now))
-            })
-            .await?;
+        let landing = {
+            self.ensure(&[job_id]).await;
+            let mut live = self.inner.live.lock().await;
+            let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
+            self.db(move |db| db.update_torrent_intent(job_id, intent))
+                .await
+                .map_err(|error| ActionError::State(state_error(error)))?;
+            self.intend(torrent, intent, now)
+        };
         let _ = self.landed(landing).await;
         Ok(())
     }
@@ -1496,14 +1527,13 @@ impl TorrentService {
 
     // Stop the torrent for good, as its goal or a refusal does: its intent
     // is written, and the ledger and peers as they stand, queued.
-    pub fn stop_torrent(&self, torrent: &mut Live, now: i64) -> Option<Landing> {
+    pub async fn stop_torrent(&self, torrent: &mut Live, now: i64) -> Option<Landing> {
         let job_id = torrent.record.job_id;
         torrent.settle(now);
         torrent.record.kept = KeptIntent::Intent(TorrentIntent::Stopped);
         if let Err(error) = self
-            .inner
-            .db
-            .update_torrent_intent(job_id, TorrentIntent::Stopped)
+            .db(move |db| db.update_torrent_intent(job_id, TorrentIntent::Stopped))
+            .await
         {
             tracing::warn!(job_id = job_id.0, error = %error, "could not keep a torrent's stop");
         }
@@ -1596,7 +1626,7 @@ fn downloading(view: &TorrentView, now_ms: i64) -> Option<JobPhaseProgress> {
         phase: JobPhase::Downloading,
         completed_bytes: view.have_bytes,
         total_bytes: view.total_bytes,
-        progress_percent: (view.progress * 100.0) as f32,
+        progress_percent: view.progress * 100.0,
         rate_bps: Some(view.download_bps),
         estimated_remaining_ms: view.eta_seconds.map(|eta| eta.saturating_mul(1000)),
         started_at_epoch_ms: view.added_at_ms as f64,

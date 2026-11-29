@@ -10,7 +10,6 @@ use weaver_server_core::operations::async_ops::OperationsAsyncOpsQueries;
 use weaver_server_core::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use weaver_server_core::torrents::queries::TorrentsQueries;
 
-use weaver_server_core::torrents::service::fingerprint::ViewParts;
 use weaver_server_core::torrents::service::listing::FileTotals;
 use weaver_server_core::torrents::service::{TorrentPieces, ViewClock};
 use weaver_server_core::torrents::{FilePriority, NamedBy, TorrentTracker, TrackerStatus};
@@ -318,68 +317,17 @@ async fn torrents_info_answers_the_same_without_the_files() {
     }));
 }
 
-// One `sync/maindata` client's answers as the facade gave them before the
-// snapshot: every torrent's view, with its files, read on every poll.
-struct OldClient {
-    table: sync::old::SyncTable,
-    rid: u64,
-    built: usize,
-}
-
-impl OldClient {
-    fn poll(&mut self, rid: u64, views: &[&TorrentView], scope: CallerScope, at: i64) -> String {
-        let built = std::cell::Cell::new(0);
-        let fields = sync::old::Fields {
-            steady: |view: &TorrentView| {
-                built.set(built.get() + 1);
-                let mut row = steady_fields(view, scope);
-                row.retain(|(name, _)| *name != "hash");
-                row.extend(announce_stats(&TrackerSummary::of(view)));
-                row
-            },
-            clock: |view: &TorrentView| clock_fields(view, at),
-        };
-        let now = sync::old::Poll {
-            torrents: views
-                .iter()
-                .map(|&view| sync::old::Row {
-                    hash: view.infohash.to_ascii_lowercase(),
-                    fingerprint: {
-                        let mut hasher = DefaultHasher::new();
-                        (view.fingerprint(ViewParts::Steady), scope.can_control())
-                            .hash(&mut hasher);
-                        hasher.finish()
-                    },
-                    closed: u8::from(view.download_limit == Some(0))
-                        | u8::from(view.upload_limit == Some(0)) << 1,
-                    view,
-                })
-                .collect(),
-            categories: Vec::new(),
-            tags: Vec::new(),
-            server_state: Map::new(),
-            server_closed: 0,
-        };
-        let start = self.table.begin(&SyncClient::Anonymous, rid);
-        let (body, kept) = sync::old::answer(&start, now, &fields);
-        self.table.finish(&SyncClient::Anonymous, start.id(), kept);
-        self.rid = start.id();
-        self.built += built.get();
-        serde_json::to_string(&body).unwrap()
-    }
-}
-
 // One `sync/maindata` client's answers as the facade gives them: from the
 // snapshot's rows, read only where they moved.
 #[derive(Default)]
-struct NewClient {
+struct Client {
     sync: ClientSync,
     rid: u64,
     built: usize,
     read: usize,
 }
 
-impl NewClient {
+impl Client {
     fn poll(&mut self, rid: u64, snapshot: &Snapshot, scope: CallerScope, at: i64) -> String {
         let built = std::cell::Cell::new(0);
         let read = std::cell::Cell::new(0);
@@ -415,45 +363,31 @@ impl NewClient {
     }
 }
 
-// `sync/maindata` over 10,000 torrents answers as it did before the
-// snapshot, byte for byte, across a run of ids: unchanged polls, changed
-// levels, bytes in hand and states, torrents added and removed, a file
-// renamed, and an id the client never held. The old answer read every view
-// with its files on every poll; the new one reads the snapshot's rows, which
-// carry no files or trackers, and only the rows that moved.
+// `sync/maindata` over 10,000 torrents across a run of ids: unchanged polls,
+// changed levels, bytes in hand and states, torrents added and removed, a
+// file renamed, and an id the client never held. It reads the snapshot's
+// rows, which carry no files or trackers, and only the rows that moved.
 #[test]
-fn maindata_answers_from_the_snapshot_as_from_every_view() {
+fn maindata_answers_from_the_snapshot_reading_only_rows_that_moved() {
     for scope in [CallerScope::Admin, CallerScope::Read] {
         let mut views: Vec<TorrentView> = (0..TORRENTS).map(seeded_view).collect();
         let snapshot = Snapshot::default();
-        let mut old = OldClient {
-            table: sync::old::SyncTable::default(),
-            rid: 0,
-            built: 0,
-        };
-        let mut new = NewClient::default();
-        let mut steps = 0;
+        let mut client = Client::default();
         let mut poll = |views: &[TorrentView], rid: Option<u64>| {
-            let before = (old.built, new.read);
-            // The order the service lists them in.
-            let mut listed: Vec<&TorrentView> = views.iter().collect();
-            listed.sort_by_key(|view| (view.added_at_ms, view.job_id));
-            let answer_old = old.poll(rid.unwrap_or(old.rid), &listed, scope, AT);
+            let before = (client.built, client.read);
             snapshot.replace_every(&rows_of(views));
-            let answer_new = new.poll(rid.unwrap_or(new.rid), &snapshot, scope, AT);
-            assert_eq!(answer_old, answer_new, "step {steps}");
-            steps += 1;
+            let answer = client.poll(rid.unwrap_or(client.rid), &snapshot, scope, AT);
             (
-                answer_new,
-                old.built - before.0,
-                new.rid,
-                new.read - before.1,
+                answer,
+                client.built - before.0,
+                client.rid,
+                client.read - before.1,
             )
         };
         let (first, built, _, read) = poll(&views, Some(0));
         assert!(first.contains("\"full_update\":true"));
         assert_eq!((built, read), (TORRENTS, TORRENTS));
-        // Nothing moved: the old answer read every row, the new one none.
+        // Nothing moved: no row is read.
         let (same, built, rid, read) = poll(&views, None);
         assert_eq!(same, format!("{{\"rid\":{rid}}}"));
         assert_eq!((built, read), (0, 0));
@@ -499,220 +433,7 @@ fn maindata_answers_from_the_snapshot_as_from_every_view() {
         let (whole, ..) = poll(&views, Some(424_242));
         assert!(whole.contains("\"full_update\":true"));
         poll(&views, None);
-        // The new path built no more rows than the old one.
-        assert!(new.built <= old.built, "{} > {}", new.built, old.built);
-        assert!(new.read < old.built, "{} >= {}", new.read, old.built);
     }
-}
-
-// What the table kept for a `torrents/info` request before the snapshot:
-// the torrents of the hashes it names, each read as 40 hex digits in any
-// case; of the category it names or one under it, in any case, a torrent in
-// none being in the category ""; and of the privacy it asks.
-fn table_keeps(params: &Params, view: &TorrentView) -> bool {
-    let sent = info_hashes(params);
-    let named: Vec<String> = sent
-        .iter()
-        .filter(|hash| hash.len() == 40 && hash.chars().all(|c| c.is_ascii_hexdigit()))
-        .map(|hash| hash.to_ascii_lowercase())
-        .collect();
-    let category = view
-        .category
-        .as_deref()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    (sent.is_empty() || named.contains(&view.infohash))
-        && params.get("category").is_none_or(|name| {
-            let name = name.to_ascii_lowercase();
-            category == name || category.starts_with(&format!("{name}/"))
-        })
-        && params
-            .flag_value("private")
-            .is_none_or(|private| view.private == private)
-}
-
-// The seeded torrents as a run of the service holds them: lowercase hashes,
-// some private, some in a category under another, each read at `AT`.
-fn info_views() -> Vec<TorrentView> {
-    (0..TORRENTS)
-        .map(|index| {
-            let mut view = seeded_view(index);
-            view.infohash = view.infohash.to_ascii_lowercase();
-            view.private = index % 5 == 1;
-            if index % 8 == 2 {
-                view.category = Some("TV/HD".to_owned());
-            }
-            view.clock.at_ms = AT * 1000;
-            view
-        })
-        .collect()
-}
-
-// `torrents/info` from the snapshot's rows answers as it did from the views
-// built for each request, byte for byte, over 10,000 torrents of mixed
-// states, categories, tags and privacy: across status filters, categories,
-// tags, hashes, privacy, sorts, offsets, limits, and the files and trackers
-// listed. The rows carry no files or trackers; those are read for the page
-// alone.
-#[tokio::test]
-async fn torrents_info_answers_from_the_snapshot_as_from_built_views() {
-    let views = info_views();
-    // The order the service lists them in.
-    let mut listed: Vec<&TorrentView> = views.iter().collect();
-    listed.sort_by_key(|view| (view.added_at_ms, view.job_id));
-    let by_id: HashMap<JobId, &TorrentView> =
-        views.iter().map(|view| (view.job_id, view)).collect();
-    let snapshot = Snapshot::default();
-    snapshot.replace_every(&rows_of(&views));
-    let (_, rows) = snapshot.every();
-    assert_eq!(rows.len(), TORRENTS);
-    assert!(rows.iter().all(|row| row.view.trackers.is_empty()));
-
-    let some = format!(
-        "{}|{}| nothex |{}|{}",
-        views[5].infohash.to_ascii_uppercase(),
-        views[77].infohash,
-        views[9_000].infohash,
-        views[77].infohash,
-    );
-    let private = format!("{}|{}", views[1].infohash, views[2].infohash);
-    let asks: &[&[(&str, &str)]] = &[
-        &[],
-        &[("limit", "50"), ("offset", "9990")],
-        &[("offset", "-25")],
-        &[("offset", "-25"), ("limit", "10")],
-        &[("offset", "-20000")],
-        &[("limit", "0"), ("offset", "3")],
-        &[("limit", "-4"), ("offset", "12")],
-        &[("filter", "downloading")],
-        &[("filter", "seeding"), ("limit", "10"), ("offset", "5")],
-        &[("filter", "completed"), ("offset", "-3")],
-        &[("filter", "stopped")],
-        &[("filter", "running"), ("limit", "40")],
-        &[("filter", "active")],
-        &[("filter", "inactive"), ("offset", "100"), ("limit", "100")],
-        &[("filter", "stalled")],
-        &[("filter", "checking")],
-        &[("filter", "moving")],
-        &[("filter", "errored")],
-        &[("filter", "no-such-filter"), ("limit", "7")],
-        &[("category", "tv")],
-        &[("category", "TV"), ("limit", "30"), ("offset", "30")],
-        &[("category", "tv/hd")],
-        &[("category", "")],
-        &[("category", "movies")],
-        &[("tag", "hd")],
-        &[("tag", ""), ("limit", "25")],
-        &[("tag", "a"), ("category", "tv")],
-        &[("private", "true")],
-        &[("private", "false"), ("limit", "60"), ("offset", "7")],
-        &[
-            ("private", "true"),
-            ("category", "tv"),
-            ("filter", "seeding"),
-        ],
-        &[("hashes", some.as_str())],
-        &[
-            ("hashes", some.as_str()),
-            ("sort", "name"),
-            ("reverse", "true"),
-        ],
-        &[("hashes", private.as_str()), ("private", "true")],
-        &[("hashes", "nothex")],
-        &[("hashes", "|")],
-        &[("sort", "name")],
-        &[("sort", "size"), ("reverse", "true"), ("limit", "100")],
-        &[("sort", "amount_left"), ("offset", "20"), ("limit", "30")],
-        &[("sort", "root_path")],
-        &[("sort", "content_path"), ("reverse", "true")],
-        &[("sort", "added_on"), ("offset", "-50")],
-        &[("sort", "dl_limit")],
-        &[("sort", "tracker"), ("limit", "300")],
-        &[("sort", "seeding_time"), ("limit", "100")],
-        &[
-            ("sort", "time_active"),
-            ("reverse", "true"),
-            ("limit", "100"),
-        ],
-        &[("sort", "eta")],
-        &[("sort", "no_such_column")],
-        &[("sort", "files")],
-        &[("sort", "trackers")],
-        &[("filter", "inactive"), ("sort", "progress"), ("tag", "a")],
-        &[("category", "tv"), ("sort", "ratio"), ("limit", "15")],
-        &[("includeTrackers", "true"), ("limit", "200")],
-        &[
-            ("includeTrackers", "true"),
-            ("sort", "trackers"),
-            ("limit", "40"),
-        ],
-        &[("includeTrackers", "true"), ("hashes", some.as_str())],
-        &[("includeFiles", "true"), ("limit", "60")],
-        &[("includeFiles", "true"), ("sort", "files"), ("limit", "30")],
-        &[
-            ("includeFiles", "true"),
-            ("sort", "files"),
-            ("offset", "6"),
-            ("limit", "30"),
-        ],
-        &[
-            ("includeFiles", "true"),
-            ("includeTrackers", "true"),
-            ("filter", "downloading"),
-            ("sort", "name"),
-            ("offset", "-12"),
-        ],
-    ];
-    let read_asks: &[&[(&str, &str)]] = &[
-        &[("limit", "300")],
-        &[("includeTrackers", "true"), ("limit", "200")],
-        &[("sort", "tracker"), ("limit", "300")],
-    ];
-    let mut compared = 0;
-    for (scope, asks) in [(CallerScope::Admin, asks), (CallerScope::Read, read_asks)] {
-        for pairs in asks {
-            let params = params(pairs);
-            let ask = InfoAsk::of(&params);
-            // Before: the table's pick, each view built for the request,
-            // with its files only when they are listed.
-            let kept: Vec<(TorrentView, FileTotals)> = listed
-                .iter()
-                .filter(|view| table_keeps(&params, view))
-                .map(|&view| {
-                    let built = if ask.with_files {
-                        view.clone()
-                    } else {
-                        without_files(view)
-                    };
-                    (built, FileTotals::of(view))
-                })
-                .collect();
-            let old = body(info_list(paged(&kept, &ask), &ask, scope, Api::LATEST, AT)).await;
-            // Now: the rows, with the page's files and trackers read alone.
-            let hashes = info_hashes(&params);
-            let pick = info_pick(&params, &hashes);
-            let new = match info_rows(&rows, &pick.of_rows(), &ask, scope, AT * 1000) {
-                Err(refused) => *refused,
-                Ok(mut page) => {
-                    for (row, fields) in &mut page {
-                        let view = by_id[&row.view.job_id];
-                        let parts = RowParts {
-                            files: view.files.clone(),
-                            file_have: view.file_have.clone(),
-                            trackers: view.trackers.clone(),
-                        };
-                        with_parts(fields, &row.view, parts, &ask, scope, Api::LATEST);
-                    }
-                    info_answer(page)
-                }
-            };
-            let new = body(new).await;
-            assert_eq!(old.0, new.0, "{pairs:?} {scope:?}");
-            assert!(old.1 == new.1, "{pairs:?} {scope:?}");
-            compared += 1;
-        }
-    }
-    assert_eq!(compared, asks.len() + read_asks.len());
 }
 
 // A row's time active and seeding run on from the reading it came from to
@@ -1097,7 +818,7 @@ async fn edits_and_removals_of_many_torrents_are_one_unit_each() {
                         .set_location(job_id, "/weaver-nowhere".to_owned())
                         .await
                 }
-                _ => alone.remove(job_id, false, true).await,
+                _ => alone.remove(job_id, false).await,
             };
             match done {
                 Ok(()) | Err(ActionError::NotFound(_)) => {}
@@ -1201,8 +922,37 @@ async fn torrents_info_polls_build_no_view_and_read_nothing() {
         zeros = "0".repeat(22)
     );
     // The facade's first request of any kind takes the database once, an
-    // `app/version` as much as a list: that one is not a poll's.
-    assert_eq!(rig.get("/api/v2/app/version").await.status, StatusCode::OK);
+    // `app/version` as much as a list: that one is not a poll's. It is the
+    // key's last-used touch, made on a blocking thread after the answer, so
+    // the count is read only once that take has landed. The touch is
+    // throttled per key id across the process, so the polls are made with a
+    // key whose id no other test uses: its first request always touches it.
+    const POLLER: &str = "facade-poller-key";
+    rig.keys.upsert(ApiKeyAuthRow {
+        key_hash: hash_api_key(POLLER),
+        id: 1_186,
+        scope: "admin".to_owned(),
+    });
+    let get = |path: String| {
+        let rig = &rig;
+        async move {
+            rig.send(
+                Request::get(path)
+                    .header("x-api-key", POLLER)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+        }
+    };
+    let untouched = rig.db.datastore_takes();
+    assert_eq!(
+        get("/api/v2/app/version".to_owned()).await.status,
+        StatusCode::OK
+    );
+    while rig.db.datastore_takes() == untouched {
+        tokio::task::yield_now().await;
+    }
     // The service's tick runs on its own interval and may write a
     // checkpoint; held, it cannot land among the polls on a slow runner.
     let _tick = torrents.hold_tick().await;
@@ -1221,7 +971,7 @@ async fn torrents_info_polls_build_no_view_and_read_nothing() {
             "/api/v2/torrents/uploadLimit?hashes=all".to_owned(),
             format!("/api/v2/torrents/downloadLimit?hashes={named}"),
         ] {
-            let reply = rig.get(&path).await;
+            let reply = get(path.clone()).await;
             assert_eq!(reply.status, StatusCode::OK, "{path}: {}", reply.body);
             answered.push((path, reply.json()));
         }

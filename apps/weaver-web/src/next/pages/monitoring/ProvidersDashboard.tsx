@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useMemo } from "react";
+import { PROVIDERS_USAGE_QUERY } from "@/graphql/queries";
 import { useTranslate } from "@/lib/context/translate-context";
 import { SectionHeader, Square } from "../../components/chrome";
 import { Chart, type ChartSeries } from "../../components/Chart";
@@ -27,15 +28,22 @@ import {
 import { useNextData } from "../../data/next-data";
 import { WV } from "../../data/palette";
 import { providerStateLabel } from "../../i18n/labels";
-import { NextShell } from "../../shell/NextShell";
-import { AttentionBlock, UptimeBlock } from "../../shell/rail-blocks";
 import { COLS_CLASS, columnStyle } from "../../components/columns";
-import { DashboardNav } from "./dashboards";
+import { DashboardSlot } from "./shell-slots";
 import { UsageRangeBar, useUsageRange } from "./RangeBar";
 import { useUsageHistory } from "./usage";
 
 // One colour per server line, in row order, wrapping after the last.
-const SERIES_COLORS = [WV.accent, WV.info, WV.violet, WV.gold, WV.green, WV.warn, WV.error, WV.slate];
+const SERIES_COLORS = [
+  WV.accent,
+  WV.info,
+  WV.violet,
+  WV.gold,
+  WV.green,
+  WV.warn,
+  WV.error,
+  WV.slate,
+];
 
 const COLUMNS =
   "minmax(180px, 2fr) repeat(5, minmax(76px, 1fr)) minmax(64px, 0.8fr) minmax(76px, 0.9fr) minmax(64px, 0.8fr) minmax(130px, 1.4fr) minmax(64px, 0.8fr)";
@@ -48,7 +56,8 @@ const TRACKS = columnStyle({
   lg: COLUMNS,
 });
 
-const cell = "truncate text-left font-wv-mono text-[12.5px] text-wv-secondary lg:text-right";
+const cell =
+  "truncate text-left font-wv-mono text-[12.5px] text-wv-secondary lg:text-right";
 
 /** A value's column header, drawn over it only while the row is a card. */
 function CardLabel({ children }: { children: string }) {
@@ -65,7 +74,11 @@ export function ProvidersDashboard() {
   const now = useNow(60_000);
   const today = dayKey(now);
   const rangeState = useUsageRange(now);
-  const { usage, isLoading, error } = useUsageHistory(rangeState.range, "SERVER");
+  const { usage, isLoading, error } = useUsageHistory(
+    PROVIDERS_USAGE_QUERY,
+    rangeState.range,
+    "SERVER",
+  );
 
   const rows = useMemo(
     () => providerRows(providers, usage?.consumers ?? []),
@@ -77,7 +90,11 @@ export function ProvidersDashboard() {
   const series: ChartSeries[] = rows
     .filter((row) => row.usage !== null)
     .map((row, index) => {
-      const values = averageDailySpeed(row.usage!.days, usage?.today ?? today, secondsIntoToday);
+      const values = averageDailySpeed(
+        row.usage!.days,
+        usage?.today ?? today,
+        secondsIntoToday,
+      );
       const last = values[values.length - 1] ?? 0;
       return {
         key: row.key,
@@ -95,15 +112,14 @@ export function ProvidersDashboard() {
   ];
 
   return (
-    <NextShell
-      title={t("next.nav.monitoring")}
-      railMiddle={<AttentionBlock />}
-      railFooter={<UptimeBlock />}
-      beforeContent={<DashboardNav active="providers" />}
-      statusRight={error ?? undefined}
-    >
+    <>
+      {error ? <DashboardSlot slot="status">{error}</DashboardSlot> : null}
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list">
-        <UsageRangeBar state={rangeState} rangeStart={usage?.rangeStart} rangeEnd={usage?.rangeEnd} />
+        <UsageRangeBar
+          state={rangeState}
+          rangeStart={usage?.rangeStart}
+          rangeEnd={usage?.rangeEnd}
+        />
 
         <section className="flex flex-none flex-col">
           <SectionHeader label={t("next.rail.providers")} sticky={false} />
@@ -114,13 +130,21 @@ export function ProvidersDashboard() {
                 style={TRACKS}
               >
                 <span>{t("next.providers.server")}</span>
-                <span className="text-right">{t("next.usage.period.today")}</span>
-                <span className="text-right">{t("next.usage.period.week")}</span>
-                <span className="text-right">{t("next.usage.period.month")}</span>
+                <span className="text-right">
+                  {t("next.usage.period.today")}
+                </span>
+                <span className="text-right">
+                  {t("next.usage.period.week")}
+                </span>
+                <span className="text-right">
+                  {t("next.usage.period.month")}
+                </span>
                 <span className="text-right">{t("next.usage.allTime")}</span>
                 <span className="text-right">{t("next.usage.inRange")}</span>
                 <span className="text-right">{t("next.providers.found")}</span>
-                <span className="text-right">{t("next.monitoring.roundTrip")}</span>
+                <span className="text-right">
+                  {t("next.monitoring.roundTrip")}
+                </span>
                 <span className="text-right">{t("next.providers.inUse")}</span>
                 <span className="text-right">{t("next.providers.state")}</span>
                 <span className="text-right">{t("next.providers.down")}</span>
@@ -135,7 +159,10 @@ export function ProvidersDashboard() {
                   since === null
                     ? null
                     : t("next.providers.since", {
-                        time: since >= startOfDay(now) ? formatClock(since) : formatDayClock(since),
+                        time:
+                          since >= startOfDay(now)
+                            ? formatClock(since)
+                            : formatDayClock(since),
                       });
                 return (
                   <div
@@ -144,7 +171,15 @@ export function ProvidersDashboard() {
                     style={TRACKS}
                   >
                     <span className="col-span-full flex min-w-0 items-center gap-[9px] lg:col-span-1">
-                      <Square color={provider === null ? WV.muted : up ? WV.accent : WV.warn} />
+                      <Square
+                        color={
+                          provider === null
+                            ? WV.muted
+                            : up
+                              ? WV.accent
+                              : WV.warn
+                        }
+                      />
                       <span
                         className={`truncate font-wv-mono text-[12.5px] ${provider === null ? "text-wv-muted" : "text-wv-fg"}`}
                       >
@@ -177,7 +212,9 @@ export function ProvidersDashboard() {
                     </span>
                     <span className={cell}>
                       <CardLabel>{t("next.monitoring.roundTrip")}</CardLabel>
-                      {provider ? formatLatency(provider.measuredLatencyMs) : EM_DASH}
+                      {provider
+                        ? formatLatency(provider.measuredLatencyMs)
+                        : EM_DASH}
                     </span>
                     <span className={cell}>
                       <CardLabel>{t("next.providers.inUse")}</CardLabel>
@@ -190,14 +227,20 @@ export function ProvidersDashboard() {
                       title={sinceText ?? undefined}
                     >
                       <CardLabel>{t("next.providers.state")}</CardLabel>
-                      {provider ? providerStateLabel(t, provider.state) : EM_DASH}
+                      {provider
+                        ? providerStateLabel(t, provider.state)
+                        : EM_DASH}
                       {sinceText ? (
-                        <span className="block text-[11px] text-wv-muted">{sinceText}</span>
+                        <span className="block text-[11px] text-wv-muted">
+                          {sinceText}
+                        </span>
                       ) : null}
                     </span>
                     <span className={cell}>
                       <CardLabel>{t("next.providers.down")}</CardLabel>
-                      {totals ? formatDuration(totals.range.downSeconds) : EM_DASH}
+                      {totals
+                        ? formatDuration(totals.range.downSeconds)
+                        : EM_DASH}
                     </span>
                   </div>
                 );
@@ -216,6 +259,6 @@ export function ProvidersDashboard() {
           />
         </section>
       </div>
-    </NextShell>
+    </>
   );
 }

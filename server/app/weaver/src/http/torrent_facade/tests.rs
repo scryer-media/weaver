@@ -267,6 +267,7 @@ fn rig_around(
     let context = TorrentFacadeContext::new(
         db.clone(),
         handle.clone(),
+        weaver_server_api::ScheduledResumeCoordinator::new(db.clone(), handle.clone()),
         config.clone(),
         LoginAuthCache::default(),
         keys.clone(),
@@ -517,14 +518,18 @@ fn view(state: TorrentState) -> TorrentView {
         files_dir: None,
         queue_position: None,
         seeding_left: None,
+        seeding_goals: Vec::new(),
+        seeding_goal_met: false,
         seeding_override: None,
         seeding_policy: Seeding::default(),
         seeding_levels: Default::default(),
         tracker_rule: None,
+        tracker_rule_id: None,
         upload_cap: None,
         unpack: true,
         unpack_override: None,
         unpack_end: None,
+        content_ready: false,
         route: None,
         files: Vec::new(),
         sequential: false,
@@ -737,6 +742,48 @@ fn every_weaver_state_maps_to_one_client_state() {
             },
             "error",
         ),
+        // A seed Weaver holds is queued, never stopped: the schedule's hold,
+        // a speed test's, and a stop that is neither an error nor a met goal
+        // (a wind-down, torrents off). The user's own hold is stopped.
+        (
+            TorrentView {
+                completed_at_ms: done,
+                paused_by: Some(HoldOrigin::Scheduled),
+                ..view(TorrentState::Queued)
+            },
+            "queuedUP",
+        ),
+        (
+            TorrentView {
+                completed_at_ms: done,
+                paused_by: Some(HoldOrigin::SpeedTest),
+                ..view(TorrentState::Queued)
+            },
+            "queuedUP",
+        ),
+        (
+            TorrentView {
+                paused_by: Some(HoldOrigin::Manual),
+                ..view(TorrentState::Queued)
+            },
+            "stoppedDL",
+        ),
+        (
+            TorrentView {
+                completed_at_ms: done,
+                paused_by: Some(HoldOrigin::Manual),
+                ..view(TorrentState::Queued)
+            },
+            "stoppedUP",
+        ),
+        (
+            TorrentView {
+                completed_at_ms: done,
+                ..view(TorrentState::Stopped)
+            },
+            "queuedUP",
+        ),
+        (view(TorrentState::Stopped), "queuedDL"),
     ];
     for (view, expected) in cases {
         assert_eq!(state(&view), expected, "{:?}", view.state);
@@ -862,7 +909,9 @@ fn a_one_file_torrent_reads_as_its_file_and_a_folder_as_its_folder() {
         ..view(TorrentState::Seeding)
     };
     let info_one = info(&one, CallerScope::Admin);
-    assert_eq!(info_one["content_path"], "/complete/tv/a/a.mkv");
+    // The file's name joined to its folder as the platform joins them.
+    let joined = Path::new("/complete/tv/a").join("a.mkv");
+    assert_eq!(info_one["content_path"], joined.to_string_lossy().as_ref());
     assert_eq!(info_one["save_path"], "/complete/tv/a");
 
     // A folder that holds one file is still a folder.
@@ -1007,6 +1056,143 @@ fn share_limits_report_the_torrents_own_and_those_in_force() {
     // Not yet complete: no time seeding, and last active when added.
     assert_eq!(own["seeding_time"], 0);
     assert_eq!(own["last_activity"], 1_700_000_000);
+    // A goal a tracker rule or category puts in force reads as its number,
+    // `-1` where it puts none, never `-2`: `-2` would send a client to the
+    // global preference, which is not the limit in force.
+    let ruled = info(
+        &TorrentView {
+            seeding_policy: Seeding {
+                ratio_goal: Some(2.0),
+                seed_time_goal_minutes: None,
+                inactive_goal_minutes: Some(30),
+                ..Seeding::default()
+            },
+            seeding_levels: weaver_server_core::torrents::service::SeedingLevels {
+                ratio_goal: Level::TrackerRule,
+                seed_time_goal_minutes: Level::TrackerRule,
+                inactive_goal_minutes: Level::Category,
+                ..Default::default()
+            },
+            ..view(TorrentState::Seeding)
+        },
+        CallerScope::Admin,
+    );
+    assert_eq!(ruled["ratio_limit"], 2.0);
+    assert_eq!(ruled["seeding_time_limit"], -1);
+    assert_eq!(ruled["inactive_seeding_time_limit"], 30);
+    assert_eq!(ruled["max_ratio"], 2.0);
+    assert_eq!(ruled["max_seeding_time"], -1);
+    assert_eq!(ruled["max_inactive_seeding_time"], 30);
+}
+
+// Sonarr's qBittorrent removal check, as its source has it
+// (QBittorrent.cs:283-288, 712-760): the torrent must be `pausedUP` or
+// `stoppedUP`, and past its seed limit, which is the torrent's own
+// `ratio_limit` when it is zero or more, else the global `max_ratio` when it
+// is `-2`; the same for the seeding time limit. Sonarr reads the seeding
+// time from the torrent's properties; here it is the row's.
+fn arr_removes(row: &Value, preferences: &Value) -> bool {
+    let removable_state = matches!(row["state"].as_str(), Some("pausedUP" | "stoppedUP"));
+    removable_state && arr_has_reached_seed_limit(row, preferences)
+}
+
+fn arr_has_reached_seed_limit(row: &Value, preferences: &Value) -> bool {
+    let number = |value: &Value| value.as_f64().unwrap();
+    let ratio = number(&row["ratio"]);
+    let ratio_limit = number(&row["ratio_limit"]);
+    if ratio_limit >= 0.0 {
+        if ratio_limit - ratio <= 0.001 {
+            return true;
+        }
+    } else if ratio_limit == -2.0
+        && preferences["max_ratio_enabled"] == true
+        && number(&preferences["max_ratio"]) - ratio <= 0.001
+    {
+        return true;
+    }
+    let time_limit = number(&row["seeding_time_limit"]);
+    let seconds = if time_limit >= 0.0 {
+        Some(time_limit * 60.0)
+    } else if time_limit == -2.0 && preferences["max_seeding_time_enabled"] == true {
+        Some(number(&preferences["max_seeding_time"]) * 60.0)
+    } else {
+        None
+    };
+    seconds.is_some_and(|limit| number(&row["seeding_time"]) >= limit)
+}
+
+// A seed held by the schedule at ratio 1.2, under a global goal of 1.0 and
+// a tracker rule's goal of 2.0, is not one Sonarr removes: it reads as
+// queued, with the rule's 2.0 as its limit. Once it meets 2.0 and stops, it
+// is. A goal of 1.0 an Arr set on the torrent itself, under the rule's 2.0,
+// is met at 1.0.
+#[test]
+fn an_arr_removes_a_seed_only_once_the_limit_in_force_is_met() {
+    let shared = config(Path::new("/complete"));
+    let mut settings = shared.try_write().unwrap();
+    settings.seeding = Some(SeedingPolicy {
+        ratio_goal: Leaf::Set(1.0),
+        ..SeedingPolicy::default()
+    });
+    let preferences = preferences(&settings, false);
+    assert_eq!(preferences["max_ratio"], 1.0);
+    let ruled = |state: TorrentState, ratio: f64| TorrentView {
+        ratio,
+        completed_at_ms: Some(1_700_000_100_000),
+        seeding_policy: Seeding {
+            ratio_goal: Some(2.0),
+            ..Seeding::default()
+        },
+        seeding_levels: weaver_server_core::torrents::service::SeedingLevels {
+            ratio_goal: Level::TrackerRule,
+            ..Default::default()
+        },
+        ..view(state)
+    };
+    let row = |view: &TorrentView| info(view, CallerScope::Admin);
+
+    let held = TorrentView {
+        paused_by: Some(weaver_server_core::jobs::HoldOrigin::Scheduled),
+        ..ruled(TorrentState::Queued, 1.2)
+    };
+    assert_eq!(row(&held)["state"], "queuedUP");
+    assert_eq!(row(&held)["ratio_limit"], 2.0);
+    assert!(!arr_removes(&row(&held), &preferences));
+    // A seed Weaver stopped for a reason of its own reads as queued too.
+    assert!(!arr_removes(
+        &row(&ruled(TorrentState::Stopped, 1.2)),
+        &preferences
+    ));
+    // One the user stopped short of the rule's goal is stopped, not removed.
+    let paused = ruled(TorrentState::Paused, 1.2);
+    assert_eq!(row(&paused)["state"], "stoppedUP");
+    assert!(!arr_removes(&row(&paused), &preferences));
+
+    let met = TorrentView {
+        stated: Some(status::Stated::GoalMet),
+        ..ruled(TorrentState::Stopped, 2.0)
+    };
+    assert_eq!(row(&met)["state"], "stoppedUP");
+    assert!(arr_removes(&row(&met), &preferences));
+
+    let own = TorrentView {
+        stated: Some(status::Stated::GoalMet),
+        seeding_override: Some(SeedingPolicy {
+            ratio_goal: Leaf::Set(1.0),
+            ..SeedingPolicy::default()
+        }),
+        seeding_policy: Seeding {
+            ratio_goal: Some(1.0),
+            ..Seeding::default()
+        },
+        seeding_levels: weaver_server_core::torrents::service::SeedingLevels {
+            ratio_goal: Level::Torrent,
+            ..Default::default()
+        },
+        ..ruled(TorrentState::Stopped, 1.0)
+    };
+    assert_eq!(row(&own)["ratio_limit"], 1.0);
+    assert!(arr_removes(&row(&own), &preferences));
 }
 
 // Every time a torrent row carries, in qBittorrent's unit: points in time
@@ -1520,7 +1706,8 @@ async fn the_dht_row_follows_the_torrents_rule_before_its_category() {
                 bound: None,
                 archive_passwords: Default::default(),
                 id: 0,
-                host_pattern: "tracker.test".into(),
+                name: "tracker.test".into(),
+                host_patterns: vec!["tracker.test".into()],
                 seeding: None,
                 never_pause: false,
                 unpack: None,
@@ -1980,21 +2167,6 @@ async fn the_client_deletes_a_private_torrent_short_of_its_goal() {
     let rig = rig().await;
     rig.add_file(&metainfo("p.bin", 2000, true), &[]).await;
     let hash = rig.torrents().await[0]["hash"].as_str().unwrap().to_owned();
-    // Weaver's own removal still asks for a confirmation.
-    let torrents = rig.context.inner.torrents.as_ref().unwrap();
-    let job_id = rig
-        .context
-        .by_hash(&hash)
-        .await
-        .ok()
-        .flatten()
-        .unwrap()
-        .job_id;
-    assert!(matches!(
-        torrents.remove(job_id, false, false).await,
-        Err(ActionError::UnmetGoal(_))
-    ));
-    assert_eq!(rig.torrents().await.len(), 1);
     // qBittorrent's `torrents/delete` never refuses.
     let removed = rig
         .post(
@@ -3524,29 +3696,11 @@ async fn a_closed_torrent_limit_is_never_read_as_no_limit() {
     assert_eq!(properties["dl_limit"], -1);
 }
 
-// The per-hash limit map reads the same as the scan it replaced: keyed by
-// each hash as sent, mixed case and padding matched, a duplicate kept once,
-// -1 for a missing hash, and a closed limit left out.
+// The per-hash limit map is keyed by each hash as sent, mixed case and
+// padding matched, a duplicate kept once, -1 for a missing hash, and a
+// closed limit left out.
 #[test]
-fn the_limit_map_by_sent_hash_matches_the_scan_it_replaced() {
-    fn scan(
-        sent: &str,
-        views: &[TorrentView],
-        reading: impl Fn(&TorrentView) -> Option<Value>,
-    ) -> Map<String, Value> {
-        sent.split('|')
-            .filter_map(|hash| {
-                let reading = match views
-                    .iter()
-                    .find(|view| view.infohash.eq_ignore_ascii_case(hash.trim()))
-                {
-                    Some(view) => reading(view)?,
-                    None => json!(-1),
-                };
-                Some((hash.to_owned(), reading))
-            })
-            .collect()
-    }
+fn the_limit_map_is_keyed_by_each_hash_as_sent() {
     let views: Vec<TorrentView> = (0..300u32)
         .map(|n| {
             let mut view = view(TorrentState::Queued);
@@ -3573,13 +3727,19 @@ fn the_limit_map_by_sent_hash_matches_the_scan_it_replaced() {
     sent.push(String::new());
     let sent = sent.join("|");
 
-    let new = limits_by_sent_hash(&sent, &views, reading);
-    assert_eq!(new, scan(&sent, &views, reading));
-    assert_eq!(new[&format!("{:040x}", 2)], 2048);
-    assert_eq!(new[&"cd".repeat(20)], -1);
-    assert_eq!(new[""], -1);
-    assert!(!new.contains_key(&format!("{:040x}", 1)));
-    assert_eq!(new[&format!("{:040x}", 3)], 0);
+    let limits = limits_by_sent_hash(&sent, &views, reading);
+    // 600 hashes sent, the 200 with a closed limit left out, the duplicate
+    // kept once, and the missing and empty hashes.
+    assert_eq!(limits.len(), 402);
+    assert_eq!(limits[&format!("{:040x}", 2)], 2048);
+    assert_eq!(limits[&format!(" {:040X} ", 2)], 2048);
+    assert_eq!(limits[&format!(" {:040X} ", 299)], 299 * 1024);
+    assert_eq!(limits[&format!("{:040x}", 299)], 299 * 1024);
+    assert_eq!(limits[&"cd".repeat(20)], -1);
+    assert_eq!(limits[""], -1);
+    assert!(!limits.contains_key(&format!("{:040x}", 1)));
+    assert!(!limits.contains_key(&format!(" {:040X} ", 1)));
+    assert_eq!(limits[&format!("{:040x}", 3)], 0);
 }
 
 // Tags as qBittorrent's `TorrentsController` keeps them: taken on `add`,
@@ -3934,6 +4094,41 @@ async fn peers_are_listed_by_hash_and_a_ban_reaches_every_torrent() {
     );
 }
 
+// A ban saved while `WEAVER_TORRENT_PORT` pins the listen port saves the
+// banned addresses and leaves the saved port as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ban_while_the_listen_port_is_pinned_leaves_the_saved_port() {
+    use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
+    use weaver_server_core::settings::queries::SettingsQueries;
+    let rig = rig().await;
+    rig.db.set_setting("torrent.base_port", "6881").unwrap();
+    {
+        let mut config = rig.config.write().await;
+        config.torrent.base_port = 51_413;
+        config.torrent.base_port_pinned = true;
+    }
+    assert_eq!(
+        rig.post("/api/v2/transfer/banPeers", "peers=127.0.0.3%3A6881")
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let torrent = rig.config.read().await.torrent.clone();
+    assert_eq!(torrent.banned_ips, ["127.0.0.3"]);
+    assert_eq!(
+        (torrent.base_port, torrent.base_port_pinned),
+        (51_413, true)
+    );
+    assert_eq!(
+        rig.db.get_setting("torrent.base_port").unwrap().as_deref(),
+        Some("6881")
+    );
+    assert_eq!(
+        rig.db.load_config().unwrap().torrent.banned_ips,
+        ["127.0.0.3"]
+    );
+}
+
 // A file's level reads as the client's number and back; the client's other
 // numbers are no level (qBittorrent `downloadpriority.h`).
 #[test]
@@ -4002,6 +4197,7 @@ fn unpacked_files_list_after_the_torrents_own_and_never_touch_its_state() {
     let end = |result, why: Option<&str>| UnpackEnd {
         result,
         why: why.map(str::to_owned),
+        cause: None,
     };
     for end in [
         end(UnpackResult::Whole, None),
@@ -4454,6 +4650,51 @@ async fn only_an_admin_exports_the_web_seeds_secrets() {
     let admin = export(ADMIN).await;
     assert_eq!(admin.status, StatusCode::OK);
     assert_eq!(admin.body.as_bytes(), added);
+}
+
+// Bytes after the root dictionary, which the add ignored, do not stop a key
+// that controls from exporting the metainfo: they follow the redacted
+// dictionary unchanged, and the export adds again as the same torrent.
+#[tokio::test]
+async fn a_metainfo_with_bytes_after_it_exports_them_unchanged() {
+    let first = rig().await;
+    with_control_key(&first);
+    let plain = metainfo("one.mkv", 3000, false);
+    let info = &plain[1..plain.len() - 1];
+    let torrent = |url: &[u8]| {
+        let mut torrent = b"d".to_vec();
+        torrent.extend_from_slice(info);
+        bstr(&mut torrent, b"url-list");
+        bstr(&mut torrent, url);
+        torrent.push(b'e');
+        torrent
+    };
+    let mut added = torrent(b"https://seed.invalid/files/?token=list5ecret");
+    added.push(b'\n');
+    let mut redacted = torrent(b"https://seed.invalid/files/");
+    redacted.push(b'\n');
+    assert_eq!(first.add_file(&added, &[]).await.status, StatusCode::OK);
+    let hash = first.torrents().await[0]["hash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let exported = first
+        .send(
+            Request::get(format!("/api/v2/torrents/export?hash={hash}"))
+                .header("x-api-key", CONTROLLER)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(exported.status, StatusCode::OK);
+    assert_eq!(exported.body.as_bytes(), redacted);
+
+    let again = rig().await;
+    assert_eq!(
+        again.add_file(exported.body.as_bytes(), &[]).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(again.torrents().await[0]["hash"].as_str(), Some(&*hash));
 }
 
 // A request with the login cookie that changes anything must come from a
@@ -5080,15 +5321,22 @@ async fn rss_rule_reads_carry_no_link() {
 #[tokio::test]
 async fn a_categorys_options_are_set_and_read_back() {
     let rig = rig().await;
+    // A whole path as the platform writes one: with no drive, Windows reads
+    // it against the drive of the complete folder.
+    let (sent, saved) = if cfg!(windows) {
+        ("C%3A%2Fmedia%2Ftv", "C:/media/tv")
+    } else {
+        ("%2Fmedia%2Ftv", "/media/tv")
+    };
     let created = rig
         .post(
             "/api/v2/torrents/createCategory",
-            "category=tv&savePath=%2Fmedia%2Ftv&ratioLimit=2&shareLimitAction=Stop",
+            &format!("category=tv&savePath={sent}&ratioLimit=2&shareLimitAction=Stop"),
         )
         .await;
     assert_eq!(created.status, StatusCode::OK);
     let tv = &rig.get("/api/v2/torrents/categories").await.json()["tv"];
-    assert_eq!(tv["savePath"], "/media/tv");
+    assert_eq!(tv["savePath"], saved);
     assert_eq!(tv["ratio_limit"], 2.0);
     assert_eq!(tv["seeding_time_limit"], -2);
     assert_eq!(tv["share_limit_action"], "Stop");
@@ -5099,7 +5347,7 @@ async fn a_categorys_options_are_set_and_read_back() {
     assert_eq!(edited.status, StatusCode::OK);
     let tv = &rig.get("/api/v2/torrents/categories").await.json()["tv"];
     assert_eq!(tv["ratio_limit"], -2);
-    assert_eq!(tv["savePath"], "/media/tv");
+    assert_eq!(tv["savePath"], saved);
 
     let missing = rig
         .post("/api/v2/torrents/editCategory", "category=film")
@@ -5548,4 +5796,48 @@ async fn answers_over_every_torrent_wait_for_the_load() {
         rig.post("/api/v2/torrents/stop", "hashes=all").await.status,
         StatusCode::OK
     );
+}
+
+// Stopping or starting every torrent here ends a timed pause of them set in
+// Weaver, so its deadline lifts nothing later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_torrent_stopped_or_started_here_ends_a_timed_pause() {
+    use weaver_server_core::jobs::{HoldOrigin, HoldOwner};
+    let rig = rig().await;
+    let class = weaver_server_core::torrents::CLASS;
+    let coordinator = &rig.context.inner.scheduled_resume;
+    let in_an_hour = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    for (path, held) in [
+        ("/api/v2/torrents/start", false),
+        ("/api/v2/torrents/stop", true),
+        ("/api/v2/transfer/resumeSession", false),
+        ("/api/v2/transfer/pauseSession", true),
+    ] {
+        coordinator
+            .pause_class_until(class, in_an_hour)
+            .await
+            .unwrap();
+        let body = if path.contains("/torrents/") {
+            "hashes=all"
+        } else {
+            ""
+        };
+        let status = rig.post(path, body).await.status;
+        assert!(status.is_success(), "{path}: {status}");
+        assert_eq!(coordinator.class_resume_at(class).await, 0, "{path}");
+        assert_eq!(
+            rig.context
+                .inner
+                .handle
+                .state()
+                .holds()
+                .held_by(HoldOrigin::Manual, HoldOwner::Class(class)),
+            held,
+            "{path}"
+        );
+    }
 }

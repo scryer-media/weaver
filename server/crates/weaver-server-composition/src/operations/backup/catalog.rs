@@ -64,6 +64,7 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     // Tracker rules are configuration. The torrents that matched one are
     // reset on restore and match the rules again when added.
     table!("tracker_rules", Export, Replace),
+    table!("tracker_rule_hosts", Export, Replace),
     table!("api_keys", Export, RequireEmpty),
     table!("auth_credentials", Export, Replace),
     // Restoring configuration must never resurrect browser authority.
@@ -140,6 +141,8 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("torrent_counters", ResetOnRestore, RequireEmpty),
     table!("torrent_held_paths", ResetOnRestore, RequireEmpty),
     table!("torrent_file_stamps", ResetOnRestore, RequireEmpty),
+    table!("torrent_metainfo", ResetOnRestore, RequireEmpty),
+    table!("torrent_outputs", ResetOnRestore, RequireEmpty),
     // The hosts torrents have announced to outlive the torrents, and a
     // restore brings them back with the tracker rules picked from them.
     table!("tracker_hosts", Export, Replace),
@@ -171,7 +174,9 @@ pub(crate) fn export_query(table: &str, columns: &[String]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     let predicate = match table {
-        "settings" => "key <> 'nzbget.scheduled_resume_at'",
+        "settings" => {
+            "key <> 'nzbget.scheduled_resume_at' AND key NOT LIKE 'scheduled_resume_at.class.%'"
+        }
         "job_history_attributes"
         | "job_events"
         | "job_tags"

@@ -41,7 +41,7 @@ use crate::torrents::sessions::tests::{
 use crate::torrents::storage::PieceStorage;
 use crate::torrents::storage::Pieces;
 use crate::torrents::{ContentLayout, TorrentSource, TorrentTracker};
-use crate::torrents::{UnpackEnd, UnpackResult};
+use crate::torrents::{UnpackCause, UnpackEnd, UnpackResult};
 use bytes::Bytes;
 use weaver_server_base::clock::{ManualClock, RuntimeClock};
 use weaver_server_settings::categories::CategoryConfig;
@@ -72,6 +72,14 @@ mod unpacking;
 mod views;
 
 const EPOCH_MS: i64 = 1_700_000_000_000;
+
+// `text` with the folder `dir` named `<dir>`, plain or with its backslashes
+// doubled, as JSON and `{:?}` write a Windows path.
+fn without_dir(text: &str, dir: &Path) -> String {
+    let dir = dir.to_string_lossy();
+    text.replace(&dir.replace('\\', "\\\\"), "<dir>")
+        .replace(&*dir, "<dir>")
+}
 
 fn job_env() -> JobEnv {
     JobEnv::unbounded()
@@ -212,8 +220,11 @@ fn service_over(
         }]
         .into(),
         seeding: None,
+        // Unpacking is off by default; the rig turns it on for the tests
+        // that exercise it.
         torrent: TorrentConfig {
             enabled: true,
+            unpack: true,
             ..TorrentConfig::default()
         },
     };
@@ -1005,7 +1016,8 @@ fn chain() -> (TorrentRecord, TrackerRule, TorrentSettings) {
     let rule = TrackerRule {
         transports: Default::default(),
         id: 1,
-        host_pattern: "tracker.test".into(),
+        name: "tracker.test".into(),
+        host_patterns: vec!["tracker.test".into()],
         seeding: None,
         never_pause: false,
         unpack: None,

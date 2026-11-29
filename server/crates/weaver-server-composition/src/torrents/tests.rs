@@ -65,14 +65,14 @@ fn a_torrent_round_trips_with_its_files_trackers_and_ledger() {
 
     assert_eq!(db.get_torrent(JobId(7)).unwrap(), Some(record.clone()));
     assert_eq!(
-        db.get_torrent_by_infohash(&[Infohash::V1([1; 20])])
+        db.torrent_job_by_infohash(&[Infohash::V1([1; 20])])
             .unwrap(),
-        Some(record.clone())
+        Some(JobId(7))
     );
     assert_eq!(
-        db.get_torrent_by_infohash(&[Infohash::V2([2; 32])])
+        db.torrent_job_by_infohash(&[Infohash::V2([2; 32])])
             .unwrap(),
-        Some(record)
+        Some(JobId(7))
     );
     assert_eq!(db.list_torrent_trackers(JobId(7)).unwrap(), trackers());
     assert_eq!(
@@ -275,9 +275,8 @@ fn a_hybrid_torrent_is_found_by_either_hash() {
         .unwrap();
 
     assert_eq!(
-        db.get_torrent_by_infohash(&[Infohash::V2([4; 32])])
-            .unwrap()
-            .map(|t| t.job_id),
+        db.torrent_job_by_infohash(&[Infohash::V2([4; 32])])
+            .unwrap(),
         Some(JobId(1))
     );
     // A torrent with no hash at all is refused before it reaches the table.
@@ -373,13 +372,22 @@ fn a_magnets_privacy_is_written_with_its_metainfo() {
 #[test]
 fn deleting_a_torrent_removes_its_rows() {
     let db = Database::open_in_memory().unwrap();
-    db.insert_torrent(&torrent(5, Some([5; 20]), None), &trackers())
-        .unwrap();
+    let mut record = torrent(5, Some([5; 20]), None);
+    record.metainfo = Some(bytes::Bytes::from_static(b"d4:infodee"));
+    db.insert_torrent(&record, &trackers()).unwrap();
+    assert!(
+        db.set_torrent_made(JobId(5), &["a.mkv".to_owned()], None, false)
+            .unwrap()
+    );
+    assert_eq!(rows_of(&db, "torrent_metainfo", 5), 1);
+    assert_eq!(rows_of(&db, "torrent_outputs", 5), 1);
 
     assert!(db.delete_torrent(JobId(5)).unwrap());
     assert_eq!(db.get_torrent(JobId(5)).unwrap(), None);
     assert!(db.list_torrent_trackers(JobId(5)).unwrap().is_empty());
     assert_eq!(db.get_torrent_counters(JobId(5)).unwrap(), None);
+    assert_eq!(rows_of(&db, "torrent_metainfo", 5), 0);
+    assert_eq!(rows_of(&db, "torrent_outputs", 5), 0);
     assert!(!db.delete_torrent(JobId(5)).unwrap());
 
     // The hash is free again once the job is gone.
@@ -390,26 +398,110 @@ fn deleting_a_torrent_removes_its_rows() {
     );
 }
 
+// The files unpacking placed for a torrent: an unpack's end adds its names
+// after those kept, a name it drops goes first so one dropped and named
+// again goes last, a name kept already keeps its place, and a whole write
+// replaces the list, a name listed twice kept once. A page is taken in that
+// order. A torrent with no row takes none.
 #[test]
-fn torrents_list_by_category_in_the_order_added() {
+fn a_torrents_placed_files_are_added_dropped_replaced_and_paged() {
+    use crate::torrents::model::UnpackEnd;
     let db = Database::open_in_memory().unwrap();
-    for (job_id, category) in [(1, Some(2)), (2, None), (3, Some(2)), (4, Some(3))] {
-        let mut record = torrent(job_id, Some([job_id as u8; 20]), None);
-        record.category_id = category;
-        db.insert_torrent(&record, &[]).unwrap();
-    }
-
-    let ids = |category| {
-        db.list_torrents_by_category(category)
-            .unwrap()
-            .into_iter()
-            .map(|t| t.job_id.0)
+    db.insert_torrent(&torrent(1, Some([1; 20]), None), &[])
+        .unwrap();
+    let names = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| (*name).to_owned())
             .collect::<Vec<_>>()
     };
-    assert_eq!(ids(Some(2)), vec![1, 3]);
-    assert_eq!(ids(Some(3)), vec![4]);
-    assert_eq!(ids(None), vec![2]);
-    assert!(ids(Some(9)).is_empty());
+    let end = UnpackEnd::whole();
+
+    db.finish_torrent_unpack(JobId(1), &names(&["a", "b", "c"]), &[], &[], &end)
+        .unwrap();
+    assert_eq!(db.torrent_outputs(JobId(1)).unwrap(), ["a", "b", "c"]);
+    db.finish_torrent_unpack(
+        JobId(1),
+        &names(&["b", "d", "a", "d"]),
+        &names(&["a"]),
+        &[],
+        &end,
+    )
+    .unwrap();
+    assert_eq!(db.torrent_outputs(JobId(1)).unwrap(), ["b", "c", "d", "a"]);
+    assert_eq!(db.torrent_outputs_page(JobId(1), 1, 2).unwrap(), ["c", "d"]);
+    assert_eq!(db.torrent_outputs_page(JobId(1), 3, 10).unwrap(), ["a"]);
+    assert!(db.torrent_outputs_page(JobId(1), 4, 10).unwrap().is_empty());
+
+    assert!(
+        db.set_torrent_made(JobId(1), &names(&["x", "y", "x"]), None, false)
+            .unwrap()
+    );
+    assert_eq!(db.torrent_outputs(JobId(1)).unwrap(), ["x", "y"]);
+    db.record_torrent_files_move(JobId(1), "/data/moved", &names(&["z"]), None, &[], false)
+        .unwrap();
+    assert_eq!(db.torrent_outputs(JobId(1)).unwrap(), ["z"]);
+    assert!(db.set_torrent_made(JobId(1), &[], None, false).unwrap());
+    assert!(db.torrent_outputs(JobId(1)).unwrap().is_empty());
+
+    // No row: nothing is written, and nothing reads.
+    assert!(
+        !db.set_torrent_made(JobId(2), &names(&["a"]), None, false)
+            .unwrap()
+    );
+    db.finish_torrent_unpack(JobId(2), &names(&["a"]), &[], &[], &end)
+        .unwrap();
+    assert!(db.torrent_outputs(JobId(2)).unwrap().is_empty());
+    assert_eq!(rows_of(&db, "torrent_outputs", 2), 0);
+}
+
+// Lists larger than one statement's binds are written, dropped and read
+// whole, in order, a chunk per statement.
+#[test]
+fn a_torrents_placed_files_past_one_statements_binds_keep_their_order() {
+    use crate::persistence::sql_runtime::{SqlEngine, max_rows_for_engine};
+    use crate::torrents::model::UnpackEnd;
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&torrent(1, Some([1; 20]), None), &[])
+        .unwrap();
+    // More names than a statement's binds hold, both to write (three a
+    // name) and to drop (one a name).
+    let many = max_rows_for_engine(SqlEngine::Sqlite, 1) + 7;
+    assert!(many > max_rows_for_engine(SqlEngine::Sqlite, 3));
+    let names: Vec<String> = (0..many).map(|n| format!("f{n:06}")).collect();
+    assert!(db.set_torrent_made(JobId(1), &names, None, false).unwrap());
+    assert_eq!(db.torrent_outputs(JobId(1)).unwrap(), names);
+    assert_eq!(
+        db.torrent_outputs_page(JobId(1), many - 3, 10).unwrap(),
+        names[many - 3..]
+    );
+
+    // Every name but the last two dropped, and as many again added.
+    let more: Vec<String> = (0..many).map(|n| format!("g{n:06}")).collect();
+    db.finish_torrent_unpack(
+        JobId(1),
+        &more,
+        &names[..many - 2],
+        &[],
+        &UnpackEnd::whole(),
+    )
+    .unwrap();
+    let kept: Vec<String> = names[many - 2..].iter().chain(&more).cloned().collect();
+    assert_eq!(db.torrent_outputs(JobId(1)).unwrap(), kept);
+}
+
+// How many rows `table` holds for the torrent of `job_id`.
+fn rows_of(db: &Database, table: &str, job_id: i64) -> i64 {
+    use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    let datastore = db.datastore();
+    let sql = format!("SELECT COUNT(*) AS n FROM {table} WHERE job_id = {{}}");
+    db.run_sql_blocking_read(async move {
+        let row = SqlRuntime::fetch_optional(datastore.read_exec(), &sql, &[SqlArg::I64(job_id)])
+            .await?
+            .expect("a count reads one row");
+        row.i64("n")
+    })
+    .unwrap()
 }
 
 // Each option is its own write: one leaves the others as they are.
@@ -791,12 +883,12 @@ fn raw_secrets(db: &Database) -> RawSecrets {
     db.run_sql_blocking_read(async move {
         let metainfo = SqlRuntime::fetch_all(
             datastore.read_exec(),
-            "SELECT job_id, metainfo FROM torrents WHERE metainfo IS NOT NULL ORDER BY job_id",
+            "SELECT job_id, metainfo FROM torrent_metainfo ORDER BY job_id",
             &[],
         )
         .await?
         .iter()
-        .map(|row| Ok((row.i64("job_id")?, row.opt_bytes("metainfo")?.unwrap())))
+        .map(|row| Ok((row.i64("job_id")?, row.bytes("metainfo")?)))
         .collect::<Result<Vec<_>, crate::StateError>>()?;
         let urls = SqlRuntime::fetch_all(
             datastore.read_exec(),
@@ -929,7 +1021,7 @@ fn unseal(db: &Database, rows: &[(i64, Vec<u8>, String)]) {
             Box::pin(async move {
                 for (job_id, metainfo, url) in rows {
                     tx.execute(
-                        "UPDATE torrents SET metainfo = {} WHERE job_id = {}",
+                        "UPDATE torrent_metainfo SET metainfo = {} WHERE job_id = {}",
                         &[SqlArg::Bytes(metainfo), SqlArg::I64(job_id)],
                     )
                     .await?;
@@ -988,7 +1080,7 @@ fn a_sealing_pass_cut_short_completes_at_the_next_start() {
         db.run_sql_blocking(async move {
             SqlRuntime::execute(
                 datastore.write_exec(),
-                "UPDATE torrents SET metainfo = {} WHERE job_id = 149",
+                "UPDATE torrent_metainfo SET metainfo = {} WHERE job_id = 149",
                 &[SqlArg::Bytes(text.into_bytes())],
             )
             .await?;
@@ -1471,13 +1563,13 @@ fn nothing_is_sealed_under_a_key_held_in_memory_only() {
     );
 }
 
-// Setting what 2,000 torrents hold in one pass leaves the same rows and
-// flags as the per-torrent statements it replaced: each torrent's paths in
-// place of the ones it had, a torrent named twice holding its last entry,
-// an untouched torrent keeping its own, and every named torrent marked set.
+// Setting what 2,000 torrents hold in one pass: each torrent's paths in
+// place of the ones it had, a path named twice held once, a torrent named
+// twice holding its last entry, an untouched torrent keeping its own, and
+// every named torrent marked set.
 #[test]
-fn setting_what_many_torrents_hold_matches_the_per_torrent_statements() {
-    use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+fn setting_what_many_torrents_hold_replaces_each_torrents_paths() {
+    use crate::persistence::sql_runtime::SqlRuntime;
 
     fn seeded() -> Database {
         let db = Database::open_in_memory().unwrap();
@@ -1489,47 +1581,6 @@ fn setting_what_many_torrents_hold_matches_the_per_torrent_statements() {
                 .unwrap();
         }
         db
-    }
-
-    // The statements `set_torrents_held` ran before: per torrent, a DELETE,
-    // its rows, and an UPDATE.
-    fn per_torrent(db: &Database, torrents: &[(JobId, Vec<String>)]) {
-        let torrents: Vec<(i64, Vec<String>)> = torrents
-            .iter()
-            .map(|(id, held)| (id.0 as i64, held.clone()))
-            .collect();
-        let datastore = db.datastore();
-        db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "old_set_torrents_held", |tx| {
-                let torrents = torrents.clone();
-                Box::pin(async move {
-                    for (id, held) in &torrents {
-                        tx.execute(
-                            "DELETE FROM torrent_held_paths WHERE job_id = {}",
-                            &[SqlArg::I64(*id)],
-                        )
-                        .await?;
-                        let held: std::collections::BTreeSet<&String> = held.iter().collect();
-                        for path in held {
-                            tx.execute(
-                                "INSERT INTO torrent_held_paths (job_id, path) VALUES ({}, {}) \
-                                 ON CONFLICT (job_id, path) DO NOTHING",
-                                &[SqlArg::I64(*id), SqlArg::Text(path.clone())],
-                            )
-                            .await?;
-                        }
-                        tx.execute(
-                            "UPDATE torrents SET held_set = {} WHERE job_id = {}",
-                            &[SqlArg::Bool(true), SqlArg::I64(*id)],
-                        )
-                        .await?;
-                    }
-                    Ok(())
-                })
-            })
-            .await
-        })
-        .unwrap();
     }
 
     type HeldRows = Vec<(i64, String)>;
@@ -1579,18 +1630,23 @@ fn setting_what_many_torrents_hold_matches_the_per_torrent_statements() {
         .collect();
     torrents.push((JobId(7), vec!["/last/7".to_string()]));
 
-    let (old, new) = (seeded(), seeded());
-    per_torrent(&old, &torrents);
-    new.set_torrents_held(&torrents).unwrap();
-    let (held, flags) = state(&new);
-    assert_eq!((held.clone(), flags.clone()), state(&old));
-    assert!(held.contains(&(2_001, "/old/2001/a".to_string())));
-    assert!(
-        held.iter()
-            .filter(|(id, _)| *id == 7)
-            .eq([&(7, "/last/7".to_string())])
-    );
-    assert_eq!(flags.iter().filter(|(_, set)| *set).count(), 2_000);
+    let db = seeded();
+    db.set_torrents_held(&torrents).unwrap();
+    let (held, flags) = state(&db);
+    let mut expected: HeldRows = Vec::new();
+    for n in 1..=2_000i64 {
+        if n == 7 {
+            expected.push((7, "/last/7".to_string()));
+        } else if n % 3 != 0 {
+            expected.push((n, format!("/new/{n}/a")));
+            expected.push((n, format!("/new/{n}/z")));
+        }
+    }
+    expected.push((2_001, "/old/2001/a".to_string()));
+    expected.push((2_001, "/old/2001/b".to_string()));
+    assert_eq!(held, expected);
+    let expected_flags: HeldFlags = (1..=2_001i64).map(|n| (n, n <= 2_000)).collect();
+    assert_eq!(flags, expected_flags);
 }
 
 // A start's archive of many retiring torrents at once leaves the history,
