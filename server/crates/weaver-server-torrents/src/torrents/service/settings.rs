@@ -96,7 +96,7 @@ impl std::ops::Deref for Categories {
 /// | seeding goals, act (3)   | yes     | yes  | yes      | yes             |
 /// | upload cap               | no (1)  | yes  | yes      | yes             |
 /// | unpack                   | yes     | yes  | yes      | yes             |
-/// | DHT, PEX, LSD            | no      | yes  | no       | the session's   |
+/// | DHT, PEX, LSD (4)        | no      | off  | no       | yes             |
 /// | encryption               | no      | yes  | no       | the session's   |
 /// | transports (dials) (2)   | no      | yes  | no       | yes             |
 /// | route scope              | no      | yes  | yes      | the default     |
@@ -110,6 +110,11 @@ impl std::ops::Deref for Categories {
 ///
 /// (3) Each level also holds its own goal mode, which is never inherited:
 /// see [`TorrentSettings::seeding`].
+///
+/// (4) The global switch is the session's, as libtorrent's: off, no session
+/// runs the source. A rule can only turn a source off for its torrents, not
+/// on where the global switch has it off. A private torrent runs none of
+/// the three whatever is set.
 ///
 /// A tracker rule alone names a client, an SSL identity, whether its
 /// torrents start forced, and whether the schedule may pause them; those
@@ -153,25 +158,27 @@ pub const UNPACK: Field<bool> = Field {
     global: |settings| Leaf::Set(settings.torrent.unpack),
 };
 
-// The session runs the DHT, local discovery and peer exchange for every
-// torrent it is not turned off for, under its own encryption.
+// The DHT, local discovery and peer exchange run for a torrent while the
+// global switch is on and its rule does not turn them off: a rule can only
+// turn a source off ([`PeerTerms`](super::PeerTerms)). The session runs
+// each under its own encryption.
 pub const DHT: Field<bool> = Field {
     torrent: None,
     rule: Some(|rule| Leaf::of(rule.dht)),
     category: None,
-    global: |_| Leaf::Inherit,
+    global: |settings| Leaf::Set(settings.torrent.dht),
 };
 pub const PEX: Field<bool> = Field {
     torrent: None,
     rule: Some(|rule| Leaf::of(rule.pex)),
     category: None,
-    global: |_| Leaf::Inherit,
+    global: |settings| Leaf::Set(settings.torrent.pex),
 };
 pub const LSD: Field<bool> = Field {
     torrent: None,
     rule: Some(|rule| Leaf::of(rule.lsd)),
     category: None,
-    global: |_| Leaf::Inherit,
+    global: |settings| Leaf::Set(settings.torrent.lsd),
 };
 pub const ENCRYPTION: Field<TorrentEncryption> = Field {
     torrent: None,
@@ -433,10 +440,12 @@ impl Presence {
 
 impl TorrentService {
     /// Take the tracker rules as the database holds them now, and apply
-    /// what that changes to the torrents under them. A torrent keeps the
-    /// rule it was matched to when added or at start-up: one whose rule was
-    /// deleted follows no rule, and a rule's new hosts take the torrents
-    /// added from now on and every torrent after a restart.
+    /// what that changes to the torrents under them. Each torrent is
+    /// matched again against its trackers, as an add matches it: a new rule
+    /// or new hosts take the torrents already here, and one whose rule was
+    /// deleted follows the rule that matches it now, or none. A torrent
+    /// whose rule now names another client goes through its session again
+    /// on the tick this wakes.
     pub async fn reload_tracker_rules(&self) -> Result<(), String> {
         self.load_rules().await?;
         let rules = self.rules();
@@ -444,11 +453,9 @@ impl TorrentService {
             let mut live = self.inner.live.lock().await;
             for torrent in live.values_mut() {
                 let job_id = torrent.record.job_id;
-                // A torrent keeps the rule it matched; one whose rule was
-                // deleted falls under no rule.
-                if rules.of(torrent.rule_id).is_none() {
-                    torrent.rule_id = None;
-                }
+                torrent.rule_id = rules
+                    .rule_for(torrent.trackers.iter().map(|tracker| tracker.url.as_str()))
+                    .map(|rule| rule.id);
                 // An SSL torrent takes its rule's certificate as it stands:
                 // its new connections and announces present it.
                 let ssl = certificate_of(torrent.rule(&rules));
@@ -468,7 +475,14 @@ impl TorrentService {
         }
         self.apply_queue().await;
         self.publish().await;
+        // The tick follows what changed for each torrent's route and terms.
+        self.inner.settings_changed.notify_one();
         Ok(())
+    }
+
+    /// The tracker rule of id `id`, as the service holds it in memory.
+    pub fn tracker_rule(&self, id: u32) -> Option<crate::settings::model::TrackerRule> {
+        self.rules().of(Some(id)).cloned()
     }
 
     pub async fn load_rules(&self) -> Result<(), String> {

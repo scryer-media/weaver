@@ -246,7 +246,7 @@ export function SettingsPage() {
           */}
           <div
             ref={setControlsHost}
-            className="flex items-center gap-[10px] empty:hidden"
+            className="flex flex-wrap items-center gap-[10px] empty:hidden"
           />
           <SecondaryButton
             icon="revert"

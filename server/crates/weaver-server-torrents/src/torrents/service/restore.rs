@@ -2246,16 +2246,14 @@ impl TorrentService {
                 // Kept before its held paths were written: what it holds
                 // by name, from the metainfo the load reads anyway.
                 let unheld = (!row.held_set).then(|| {
-                    let tops = row.unheld_outputs.as_ref().and_then(|outputs| {
-                        held_tops(
-                            parsed
-                                .manifest
-                                .paths
-                                .iter()
-                                .chain(outputs)
-                                .map(String::as_str),
-                        )
-                    });
+                    let tops = held_tops(
+                        parsed
+                            .manifest
+                            .paths
+                            .iter()
+                            .chain(&row.unheld_outputs)
+                            .map(String::as_str),
+                    );
                     held_of(
                         torrent.record.storage_dir.as_deref(),
                         torrent.record.files_dir.as_deref(),

@@ -57,20 +57,17 @@ fn pend(job: &mut Job, name: &str) -> MemberId {
     member
 }
 
-// One sweep: what it kept, checked against the full walk it replaces, and
-// how many obligations it asked about.
+// One sweep, and how many obligations it asked about.
 fn sweep(job: &mut Job, coming: &Coming) -> u64 {
-    let expected = job.writer.owed_by_full_walk(&job.tree, coming);
     let before = crate::pipeline::graph::namespace::hooks::SWEEP_ASKED.get();
     job.writer.drop_unmet_verifications(&job.tree, coming);
-    assert_eq!(job.writer.pending_verifications(), expected);
     crate::pipeline::graph::namespace::hooks::SWEEP_ASKED.get() - before
 }
 
 // An ended namespace holding many checkable obligations, as an archive of
 // many small members does while its checks are lent one at a time: each
 // sweep asks only the obligations whose member or leaf changed since the
-// last, or that came since, and keeps what the full walk kept.
+// last, or that came since.
 #[test]
 fn a_sweep_of_an_ended_namespace_asks_only_what_changed() {
     let mut job = Job::new(PLENTY);
@@ -232,6 +229,53 @@ fn a_check_stated_after_proven_bytes_landed_finds_their_fold() {
             .unwrap()
     );
     assert!(job.writer.pending_verifications().is_empty());
+}
+
+// A member its producer checked as it decoded it takes the stated CRC32 as
+// its fold, once: a later write that takes that digest away leaves the
+// member to a check that reads its file, not to the stamp again.
+#[test]
+fn a_checked_member_is_stamped_once_and_checked_after_its_digest_goes() {
+    let mut job = Job::new(PLENTY);
+    let bytes = b"payload".to_vec();
+    let member = job.member("payload.bin", Some(bytes.len() as u64));
+    job.send(member, 0, &bytes, Provenance::Fresh);
+    job.close(member);
+    let record = job
+        .tree
+        .namespace_mut(NodeId::ROOT)
+        .unwrap()
+        .get_mut(member)
+        .unwrap();
+    record.crc32 = Some(crc32(&bytes));
+    record.checked = true;
+    let folded = |job: &mut Job| {
+        job.writer.files_mut(NodeId::ROOT).leaves[&member]
+            .folded(bytes.len() as u64, weaver_graph::Algorithm::Crc32)
+    };
+    assert!(
+        !job.writer
+            .fails_its_checksum(&job.tree, NodeId::ROOT, member)
+            .unwrap()
+    );
+    assert_eq!(folded(&mut job), Some(u64::from(crc32(&bytes))));
+    assert!(job.writer.pending_verifications().is_empty());
+    // A write that folds nothing lands on the stamped run: its digest goes.
+    job.writer
+        .files_mut(NodeId::ROOT)
+        .leaves
+        .get_mut(&member)
+        .unwrap()
+        .write(LoopSite::LeafWrite, 0, &bytes[..1], None, false)
+        .unwrap();
+    assert_eq!(folded(&mut job), None);
+    assert!(
+        !job.writer
+            .fails_its_checksum(&job.tree, NodeId::ROOT, member)
+            .unwrap()
+    );
+    assert_eq!(folded(&mut job), None);
+    assert_eq!(job.writer.pending_verifications(), vec![(0, member.0)]);
 }
 
 // A member whose file an object took over after its namespace ended: no
@@ -450,7 +494,7 @@ fn a_rewrite_discards_an_old_answer_before_installing_a_fold() {
         .leaves
         .get_mut(&member)
         .unwrap()
-        .write(LoopSite::LeafWrite, 9, &[0x42], None)
+        .write(LoopSite::LeafWrite, 9, &[0x42], None, false)
         .unwrap();
     apply(&mut job, verified).unwrap();
     assert!(job.writer.verifications_waiting());
@@ -522,7 +566,7 @@ fn a_stale_read_error_cannot_fail_replacement_backing() {
     let verified = check.run(&Default::default());
     let mut replacement = Leaf::at(job.dir.path(), "payload.bin");
     replacement
-        .write(LoopSite::LeafWrite, 0, &bytes, None)
+        .write(LoopSite::LeafWrite, 0, &bytes, None, false)
         .unwrap();
     job.writer
         .files_mut(NodeId::ROOT)

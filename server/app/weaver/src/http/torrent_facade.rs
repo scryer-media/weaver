@@ -97,6 +97,9 @@ pub(super) struct TorrentFacadeContext {
 struct Inner {
     db: Database,
     handle: SchedulerHandle,
+    // Every torrent's pause goes through it, so a stop or start here ends a
+    // timed pause set elsewhere.
+    scheduled_resume: weaver_server_api::ScheduledResumeCoordinator,
     config: SharedConfig,
     auth_cache: LoginAuthCache,
     api_key_cache: ApiKeyCache,
@@ -153,6 +156,7 @@ impl TorrentFacadeContext {
     pub(super) fn new(
         db: Database,
         handle: SchedulerHandle,
+        scheduled_resume: weaver_server_api::ScheduledResumeCoordinator,
         config: SharedConfig,
         auth_cache: LoginAuthCache,
         api_key_cache: ApiKeyCache,
@@ -168,6 +172,7 @@ impl TorrentFacadeContext {
             inner: Arc::new(Inner {
                 db,
                 handle,
+                scheduled_resume,
                 config,
                 auth_cache,
                 api_key_cache,
@@ -628,7 +633,7 @@ fn names_all(params: &Params) -> bool {
     params.get("hashes").unwrap_or_default().trim() == "all"
 }
 
-fn held(result: Result<(), weaver_server_core::SchedulerError>) -> Response {
+fn held(result: Result<(), weaver_server_api::ScheduledResumeError>) -> Response {
     match result {
         Ok(()) => ok(),
         Err(error) => internal(error),
@@ -1238,13 +1243,13 @@ async fn torrents(
         // own stop or start standing; named torrents are each stopped.
         "stop" if names_all(params) => held(
             ctx.inner
-                .handle
+                .scheduled_resume
                 .pause_class(weaver_server_core::torrents::CLASS)
                 .await,
         ),
         "start" if names_all(params) => held(
             ctx.inner
-                .handle
+                .scheduled_resume
                 .resume_class(weaver_server_core::torrents::CLASS)
                 .await,
         ),
@@ -1402,13 +1407,13 @@ async fn transfer_action(ctx: &TorrentFacadeContext, action: &str, params: &Para
         "banPeers" => ban_peers(ctx, params).await,
         "pauseSession" => ctx.api().without_result(held(
             ctx.inner
-                .handle
+                .scheduled_resume
                 .pause_class(weaver_server_core::torrents::CLASS)
                 .await,
         )),
         "resumeSession" => ctx.api().without_result(held(
             ctx.inner
-                .handle
+                .scheduled_resume
                 .resume_class(weaver_server_core::torrents::CLASS)
                 .await,
         )),
@@ -2660,14 +2665,22 @@ async fn trackers(ctx: &TorrentFacadeContext, params: &Params, scope: CallerScop
         Err(ActionError::NotFound(_)) => return not_found(),
         Err(error) => return internal(error),
     };
-    let dht = torrents.carries_dht(view.scope).await;
+    // Each source is on for the torrent while the global switch is on and
+    // its tracker rule does not turn it off; the DHT also needs its route
+    // to carry one.
+    let sources = match torrents.peer_sources(view.job_id).await {
+        Ok(sources) => sources,
+        Err(ActionError::NotFound(_)) => return not_found(),
+        Err(error) => return internal(error),
+    };
+    let dht = sources.dht && torrents.carries_dht(view.scope).await;
     let mut list = sticky_trackers(
         view.private,
         &peers,
         [
             ("** [DHT] **", PeerSourceFlag::Dht, dht),
-            ("** [PeX] **", PeerSourceFlag::Pex, PEX),
-            ("** [LSD] **", PeerSourceFlag::Lsd, LSD),
+            ("** [PeX] **", PeerSourceFlag::Pex, sources.pex),
+            ("** [LSD] **", PeerSourceFlag::Lsd, sources.lsd),
         ],
     );
     list.extend(
@@ -3683,13 +3696,10 @@ async fn set_rate_limit(
     .await
 }
 
-// Peer exchange and local discovery are off on every session.
-const PEX: bool = false;
-const LSD: bool = false;
-
-// `dht` is whether any torrent route carries it: a client reads it before
-// handing over a magnet with no trackers, and the route refuses one it
-// cannot serve.
+// `dht` is whether any torrent route carries it now, which none does while
+// the global switch is off: a client reads it before handing over a
+// magnet with no trackers, and the route refuses one it cannot serve. `pex`
+// and `lsd` are the global switches as saved.
 pub(super) fn preferences(config: &Config, dht: bool) -> Value {
     let torrent = &config.torrent;
     let seeding = config.seeding.as_ref();
@@ -3709,8 +3719,8 @@ pub(super) fn preferences(config: &Config, dht: bool) -> Value {
         "max_active_torrents": -1,
         "listen_port": torrent.base_port,
         "upnp": torrent.upnp,
-        "pex": PEX,
-        "lsd": LSD,
+        "pex": torrent.pex,
+        "lsd": torrent.lsd,
         "encryption": match torrent.encryption {
             TorrentEncryption::Prefer => 0,
             TorrentEncryption::Require => 1,
@@ -3831,6 +3841,17 @@ fn torrent_preferences(
             Some(2) => (false, true),
             _ => return Err(out_of_range("bittorrent_protocol")),
         };
+    }
+    // The peer sources' global switches (qBittorrent `DHTEnabled`,
+    // `PeXEnabled`, `LSDEnabled`).
+    if let Some(dht) = flag("dht") {
+        torrent.dht = dht;
+    }
+    if let Some(pex) = flag("pex") {
+        torrent.pex = pex;
+    }
+    if let Some(lsd) = flag("lsd") {
+        torrent.lsd = lsd;
     }
     if let Some(nodes) = changes.get("dht_bootstrap_nodes").and_then(Value::as_str) {
         nodes.clone_into(&mut torrent.dht_bootstrap_nodes);

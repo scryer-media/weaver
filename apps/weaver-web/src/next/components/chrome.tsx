@@ -64,7 +64,7 @@ export function SectionHeader({
       )}
     >
       {lead}
-      <Eyebrow>{label}</Eyebrow>
+      <Eyebrow className="flex-none whitespace-nowrap">{label}</Eyebrow>
       {tag}
       {count === undefined ? null : (
         <span className="font-wv-mono text-[11px] text-wv-note">{count}</span>
@@ -222,7 +222,7 @@ export function StateChip({
         "flex h-[21px] flex-none items-center border px-[9px] font-wv-mono text-[10.5px] tracking-[0.08em] whitespace-nowrap uppercase",
         tone === "bad"
           ? "border-wv-danger-border bg-wv-danger-bg text-wv-error-text"
-          : "border-wv-bulk-line bg-wv-ok-bg text-wv-accent",
+          : "border-wv-ok-line bg-wv-ok-bg text-wv-ok",
       )}
     >
       {label}
@@ -621,7 +621,7 @@ export function Bar({
   return (
     <div
       ref={ref}
-      className={cn("relative", className)}
+      className={cn("wv-meter relative", className)}
       {...(label === undefined
         ? {}
         : {
@@ -633,7 +633,8 @@ export function Bar({
           })}
       style={{
         height,
-        backgroundImage: blockTrack(cell),
+        color,
+        backgroundImage: `var(--wv-meter-track, ${blockTrack(cell)})`,
         // The cells tile from the left and a track is rarely an exact multiple
         // of one, so the ground is cut to the last whole cell. Otherwise a
         // finished meter ends in a few pixels of leftover dashes and reads as
@@ -823,12 +824,13 @@ export function KeyValueRow({
 }) {
   return (
     <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1.5 border-b border-wv-hairline px-4 sm:px-6 py-[11px] hover:bg-wv-cell-hover">
-      <div className="min-w-0 flex-[1_1_260px] text-[13px] text-wv-muted">
+      {/* Below sm the label claims only its own width, so a short value stays on its line. */}
+      <div className="min-w-0 flex-[1_1_260px] text-[13px] text-wv-muted max-sm:basis-auto">
         {label}
       </div>
       <div
         data-testid={testId}
-        className="ml-auto flex-none text-right font-wv-mono text-[12.5px] text-wv-fg"
+        className="ml-auto flex-none text-right font-wv-mono text-[12.5px] text-wv-fg max-sm:max-w-full max-sm:[overflow-wrap:anywhere]"
       >
         {value}
       </div>

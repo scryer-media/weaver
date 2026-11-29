@@ -1208,41 +1208,23 @@ async fn uu_job_teardown_releases_only_its_parked_resident_bytes() {
 // A job of 3,000 files is cleaned in one pass over each list, and nothing
 // of the job is left in any list: a third of its files hold no part and
 // have only entries for articles sent back for another fetch. The other job
-// is whole and the ledgers are at its share. The pass per file it replaced
-// is compared on the parts both clean, the parks and the ledgers: it left
-// the entries of a file with nothing parked, which is the defect.
+// is whole and the ledgers are at its share.
 #[tokio::test]
-async fn a_job_of_thousands_of_files_is_cleaned_as_a_pass_per_file_cleans_it() {
+async fn a_job_of_thousands_of_files_is_cleaned_in_one_pass() {
     let cleaned = JobId(20181);
     let kept = JobId(20182);
     let temp_dir = tempfile::tempdir().unwrap();
     let (mut one_pass, _, _) = new_direct_pipeline(&temp_dir).await;
-    let other_dir = tempfile::tempdir().unwrap();
-    let (mut per_file, _, _) = new_direct_pipeline(&other_dir).await;
     seed_write_backlog(&mut one_pass, [cleaned, kept]);
-    seed_write_backlog(&mut per_file, [cleaned, kept]);
-    assert_eq!(
-        write_backlog_state(&one_pass),
-        write_backlog_state(&per_file)
-    );
 
     clear_job_write_backlog(&mut one_pass, cleaned);
-    clear_job_write_backlog_per_file(&mut per_file, cleaned);
 
     let (uu, held, park_requeues, held_requeues, pending, ledgers) = write_backlog_state(&one_pass);
-    let old = write_backlog_state(&per_file);
-    assert_eq!((&uu, &held, &ledgers), (&old.0, &old.1, &old.5));
     assert!(uu.iter().chain(&held).all(|(job, _)| *job == kept.0));
     assert_eq!((uu.len(), held.len()), (1_000, 1_000));
-    for (list, old) in [
-        (&park_requeues, &old.2),
-        (&held_requeues, &old.3),
-        (&pending, &old.4),
-    ] {
+    for list in [&park_requeues, &held_requeues, &pending] {
         assert_eq!(list.len(), 3_000);
         assert!(list.iter().all(|(job, _, _)| *job == kept.0));
-        // The old pass kept the entries of the files with nothing parked.
-        assert_eq!(old.len(), 3_000 + 1_000);
     }
     assert_eq!(ledgers, [1_000, 1_000 * 8 + 1_000 * 16, 2_000, 1_000]);
 

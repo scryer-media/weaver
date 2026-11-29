@@ -19,7 +19,9 @@
 
 // The e2e carveout lets a torrent make the session announce to local
 // addresses. It builds only with debug assertions on (the dev and e2e
-// profiles), so no release binary can carry it.
+// profiles), so no release binary has it on by default: a release build
+// allows the same only for a run started with `WEAVER_E2E_LOCAL_TRACKERS=1`
+// (`core::net::local_trackers`).
 #[cfg(all(feature = "e2e-local-trackers", not(debug_assertions)))]
 compile_error!(
     "`e2e-local-trackers` is for e2e builds only (--profile e2e or a dev build); \

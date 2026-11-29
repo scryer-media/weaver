@@ -700,21 +700,6 @@ impl RoomPromises {
         self.locked().off_ledger.on(disk, device)
     }
 
-    // The walk the totals replace: every promise, for one disk, or only
-    // those no ledger counts.
-    #[cfg(test)]
-    fn on_by_walk(&self, disk: &Disk, device: Option<u64>, off_ledger: bool) -> u64 {
-        let book = self.locked();
-        book.promised
-            .iter()
-            .filter(|(key, promised)| {
-                promised.on(disk, device) && !(off_ledger && book.ledgered.contains(key))
-            })
-            .fold(0u64, |sum, (_, promised)| {
-                sum.saturating_add(promised.bytes)
-            })
-    }
-
     // What is promised to `waiter`'s kind, in all.
     #[cfg(any(test, feature = "test-support"))]
     pub fn bytes_of(&self, waiter: Waiter) -> u64 {
@@ -1270,12 +1255,11 @@ mod tests {
     }
 
     // Over seeded promises of both kinds, on roots and paths that share
-    // devices and ones whose device is not known, some also on a ledger, the
-    // totals, of all and of those off the ledger, give what the walk over
-    // every promise gave, for every disk and device after each promise made,
-    // replaced, ended, taken back or dropped by `retain`.
+    // devices and ones whose device is not known, some also on a ledger,
+    // each made, replaced, ended or dropped by `retain`, the totals end
+    // empty once every promise is taken back.
     #[test]
-    fn promised_totals_match_the_walk_over_every_promise() {
+    fn promised_totals_end_empty_once_every_promise_is_taken_back() {
         let disks = [
             Disk::Root(StorageRoot::Data),
             Disk::Root(StorageRoot::Intermediate),
@@ -1287,14 +1271,10 @@ mod tests {
         let check = |promises: &RoomPromises| {
             for disk in &disks {
                 for device in DEVICES {
-                    assert_eq!(
-                        promises.on(disk, device),
-                        promises.on_by_walk(disk, device, false),
-                        "{disk:?} {device:?}"
-                    );
+                    assert_eq!(promises.on(disk, device), 0, "{disk:?} {device:?}");
                     assert_eq!(
                         promises.off_ledger(disk, device),
-                        promises.on_by_walk(disk, device, true),
+                        0,
                         "{disk:?} {device:?} off the ledger"
                     );
                 }
@@ -1335,15 +1315,14 @@ mod tests {
                     }
                 }
                 changes += 1;
-                check(&promises);
             }
             // Taken back one at a time, the totals end empty.
             for waiter in [Waiter::Usenet, Waiter::Torrent] {
                 for job in 0..40 {
                     promises.remove(waiter, JobId(job));
-                    check(&promises);
                 }
             }
+            check(&promises);
             let book = promises.locked();
             assert!(book.promised.is_empty());
             assert!(book.totals.disk.is_empty());

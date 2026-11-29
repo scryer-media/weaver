@@ -324,13 +324,7 @@ impl TorrentService {
     // promise there, and is promised that much as it starts, as a usenet
     // job is; its pieces draw on the promise as they land. One promised in
     // this run already, or complete, starts. A disk off the roots' is not
-    // checked. Only the old tick, kept for tests, asks with no batch.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn start_hold(&self, torrent: &mut Live) -> StartHold {
-        self.start_hold_in(torrent, None)
-    }
-
-    // `start_hold`, a look it begins one of `batch`'s when it is one. A
+    // checked. A look it begins is one of `batch`'s when it is one. A
     // torrent restored that downloaded before keeps its place across the
     // restart: it is promised what it has left, unjudged, as a usenet job
     // that held its slot across a restart is. Whichever asks first, its

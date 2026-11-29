@@ -536,20 +536,6 @@ pub(crate) enum IncomingRefused {
     Banned,
 }
 
-// The `n` lowest of `ranked`, in no order: the first `n` a full sort would
-// put first. Each entry holds a peer's address, so no two are equal and the
-// `n` lowest are one set, whichever way ties of rank fall.
-#[cfg(test)]
-fn lowest<T: Ord>(mut ranked: Vec<T>, n: usize) -> Vec<T> {
-    if n == 0 {
-        ranked.clear();
-    } else if n < ranked.len() {
-        ranked.select_nth_unstable(n - 1);
-        ranked.truncate(n);
-    }
-    ranked
-}
-
 // The address a peer at `handle` in `state` counts at among the connected
 // addresses: it has a connection, open or opening, and is at an address
 // (a web seed is at none).
@@ -1134,26 +1120,11 @@ impl PeerStates {
     }
 
     // The addresses of the peers on the list with a connection, open or
-    // opening, web seeds aside, read off the whole list; the test that the
-    // index keeps them compares the two. None when peers at one address may
-    // each have one: no connection then stands in another's way. No other
-    // peer at one of them is connected to (libtorrent's peer list holds one
-    // entry per address, and an entry with a connection is no connect
-    // candidate).
-    #[cfg(test)]
-    pub(crate) fn connected_ips_walked(&self) -> HashSet<IpAddr> {
-        if self
-            .allow_multiple_connections_per_ip
-            .load(Ordering::Relaxed)
-        {
-            return HashSet::new();
-        }
-        self.states
-            .iter()
-            .filter_map(|e| e.value().connected_out().and(e.key().ip()))
-            .collect()
-    }
-
+    // opening, web seeds aside, as the index holds them. None when peers at
+    // one address may each have one: no connection then stands in
+    // another's way. No other peer at one of them is connected to
+    // (libtorrent's peer list holds one entry per address, and an entry
+    // with a connection is no connect candidate).
     #[cfg(test)]
     pub(crate) fn connected_ips_counted(&self) -> HashSet<IpAddr> {
         if self
@@ -1169,19 +1140,6 @@ impl PeerStates {
     /// connection holds back (libtorrent `peer_list::num_connect_candidates`).
     pub fn connect_candidates(&self) -> usize {
         self.index_blocking_now().candidates()
-    }
-
-    /// [`Self::connect_candidates`] counted off the whole list.
-    #[cfg(test)]
-    pub(crate) fn connect_candidates_walked(&self) -> usize {
-        let connected = self.connected_ips_walked();
-        self.states
-            .iter()
-            .filter(|e| {
-                e.value().is_connect_candidate()
-                    && e.key().ip().is_some_and(|ip| !connected.contains(&ip))
-            })
-            .count()
     }
 
     // The index, its connections holding back the candidates at their
@@ -1391,22 +1349,6 @@ impl PeerStates {
             .collect()
     }
 
-    /// [`Self::erase_victims`] read off the whole list.
-    #[cfg(test)]
-    fn erase_victims_walked(&self, displace: Displace, n: usize) -> BTreeSet<SocketAddr> {
-        let ranked = self
-            .states
-            .iter()
-            .filter(|e| e.key().is_listed() && e.value().connected_out().is_none())
-            .filter_map(|e| Some((erase_rank(e.value()), e.key().addr()?)))
-            .filter(|(rank, _)| displace.allows(rank))
-            .collect::<Vec<_>>();
-        lowest(ranked, n)
-            .into_iter()
-            .map(|(_, addr)| addr)
-            .collect()
-    }
-
     // `peer`, at `handle`, left the table: what was counted of it, its
     // place in the index, and the records of what it sent, go with it.
     fn erased(&self, handle: PeerHandle, peer: &Peer) {
@@ -1447,29 +1389,6 @@ impl PeerStates {
     /// time, or none is there.
     pub fn next_candidate(&self, now: Instant) -> NextCandidate {
         self.index_blocking_now().next_candidate(now)
-    }
-
-    /// [`Self::next_candidate`] read off the whole list.
-    #[cfg(test)]
-    pub(crate) fn next_candidate_walked(&self, now: Instant) -> NextCandidate {
-        let connected = self.connected_ips_walked();
-        let mut next = NextCandidate::None;
-        for e in self.states.iter() {
-            let peer = e.value();
-            if !peer.is_connect_candidate() || e.key().ip().is_none_or(|ip| connected.contains(&ip))
-            {
-                continue;
-            }
-            match peer.reconnect_at() {
-                Some(at) if at > now => {
-                    if !matches!(next, NextCandidate::At(sooner) if sooner <= at) {
-                        next = NextCandidate::At(at);
-                    }
-                }
-                _ => return NextCandidate::Due,
-            }
-        }
-        next
     }
 
     /// Returns once a connect candidate is due.
@@ -1540,24 +1459,6 @@ impl PeerStates {
     #[cfg(test)]
     pub(crate) fn connect_pick_indexed(&self, now: Instant) -> Option<SocketAddr> {
         self.connect_pick(now)
-    }
-
-    /// [`Self::connect_pick_indexed`] read off the whole list: the due
-    /// candidate at an address no connection is at that ranks first.
-    #[cfg(test)]
-    pub(crate) fn connect_pick_walked(&self, now: Instant) -> Option<SocketAddr> {
-        let connected = self.connected_ips_walked();
-        let finished = self.is_finished();
-        let order = self.connect_order.now();
-        self.states
-            .iter()
-            .filter_map(|e| {
-                let addr = e.key().addr()?;
-                (e.value().is_due(now) && !connected.contains(&addr.ip()))
-                    .then(|| (e.value().connect_rank(&order, finished), addr))
-            })
-            .min()
-            .map(|(_, addr)| addr)
     }
 
     /// Settles a peer whose connection closed; see [`Peer::connection_closed`].
@@ -1666,22 +1567,6 @@ impl PeerStates {
                 f(handle, e.value_mut());
             }
         }
-    }
-
-    // The live peers read off the whole list, as before the running set;
-    // the test that the set keeps them compares the two.
-    #[cfg(test)]
-    pub(crate) fn live_walked(&self) -> HashSet<PeerHandle> {
-        self.states
-            .iter()
-            .filter(|e| e.value().get_live().is_some())
-            .map(|e| *e.key())
-            .collect()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn live_counted(&self) -> HashSet<PeerHandle> {
-        self.live.lock().iter().copied().collect()
     }
 
     /// The peers our PEX messages list, each where it listens, with what

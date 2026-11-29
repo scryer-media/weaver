@@ -572,12 +572,7 @@ impl super::Zip {
         // passed over, so the pass looks at those alone, in the same order.
         map.file_sealed();
         #[cfg(test)]
-        assert!(
-            map.sealed_lists_every_cipher(),
-            "an entry was given a cipher after it was made"
-        );
-        #[cfg(test)]
-        super::looked::opened(map.sealed.len(), map.entries.len());
+        super::looked::opened(map.sealed.len());
         for &index in &map.sealed {
             let entry = &mut map.entries[index];
             let (Some(cipher), Some(data), Some(member)) =

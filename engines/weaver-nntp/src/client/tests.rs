@@ -2033,8 +2033,9 @@ async fn candidacy_separates_contention_from_having_no_candidate() {
     );
 }
 
-// A held health mutex used to surface as `NoEligibleServer`, which reads
-// as "no server can serve this" and pushed the work off the owned lane.
+// A held health mutex is reported as contention, not as
+// `NoEligibleServer`, which reads as "no server can serve this" and
+// would push the work off the owned lane.
 #[tokio::test]
 async fn contended_health_mutex_reports_contention_not_an_empty_tier() {
     let client = tiered_client(&[false]);

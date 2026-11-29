@@ -889,18 +889,12 @@ fn files_laid_out(lengths: &Lengths, lens: &[u64]) -> Vec<FileInfo> {
 
 // The files of a piece are found by halving. Over layouts of many files,
 // empty ones, ones smaller than a piece and ones of many pieces among them,
-// every piece has the files a walk from the first file finds.
+// every piece has a run of files in order: every file before the run ends
+// before the piece, the first of the run reaches into it, every file of
+// the run starts at or before it, and the file after the run starts past
+// it.
 #[test]
-fn the_files_of_a_piece_found_by_halving_are_those_a_walk_finds() {
-    fn walked(file_infos: &[FileInfo], piece: u32) -> Vec<usize> {
-        file_infos
-            .iter()
-            .enumerate()
-            .skip_while(|(_, fi)| fi.piece_range.end <= piece)
-            .take_while(|(_, fi)| fi.piece_range.start <= piece)
-            .map(|(i, _)| i)
-            .collect()
-    }
+fn the_files_of_a_piece_found_by_halving_are_the_run_that_covers_it() {
     let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
     let mut next = move || {
         seed = seed
@@ -930,10 +924,25 @@ fn the_files_of_a_piece_found_by_halving_are_those_a_walk_finds() {
             let halved: Vec<usize> = files_in_piece(&files, &lengths, piece)
                 .map(|(i, _)| i)
                 .collect();
-            assert_eq!(
-                halved,
-                walked(&files, piece.get()),
-                "piece {piece} of {lens:?} in pieces of {piece_length}"
+            let context = format!("piece {piece} of {lens:?} in pieces of {piece_length}");
+            let p = piece.get();
+            let (first, end) = match (halved.first(), halved.last()) {
+                (Some(&first), Some(&last)) => (first, last + 1),
+                _ => panic!("{context}: no file"),
+            };
+            assert_eq!(halved, (first..end).collect::<Vec<_>>(), "{context}");
+            assert!(
+                files[..first].iter().all(|fi| fi.piece_range.end <= p),
+                "{context}"
+            );
+            assert!(files[first].piece_range.end > p, "{context}");
+            assert!(
+                files[first..end].iter().all(|fi| fi.piece_range.start <= p),
+                "{context}"
+            );
+            assert!(
+                files.get(end).is_none_or(|fi| fi.piece_range.start > p),
+                "{context}"
             );
         }
     }

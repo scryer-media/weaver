@@ -468,7 +468,12 @@ function RunDetail({
   const series = legs.map((leg, index) => ({
     key: `leg-${leg}`,
     label: t("next.networking.speed.legRate", { position: leg + 1 }),
-    color: ["var(--wv-accent)", "#6aa7e8", "#b48ef0", "#d3a43e"][index % 4]!,
+    color: [
+      "var(--wv-accent)",
+      "var(--color-wv-dns)",
+      "var(--color-wv-violet)",
+      "var(--color-wv-warn)",
+    ][index % 4]!,
     values: seconds.map((at) =>
       (result?.samples ?? [])
         .filter((sample) => sample.leg === leg && sample.atMs === at)
@@ -926,6 +931,8 @@ export function SpeedPage({
       title: t("next.networking.speed.runs"),
       columns:
         "20px 84px minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 0.8fr) 48px 88px 88px 80px 80px 104px",
+      columnsSm:
+        "20px 72px minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 0.8fr) 36px minmax(0, 0.9fr) minmax(0, 0.9fr) minmax(0, 0.8fr) minmax(0, 0.8fr) 80px",
       headers: [
         "",
         t("next.networking.speed.started"),

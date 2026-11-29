@@ -344,10 +344,10 @@ fn has_tracker_query(query: &str) -> bool {
 /// asked.
 /// The client picks the address it connects to, so every address must
 /// pass. Only a tracker the operator named reaches it: one that came with
-/// the torrent is never asked at loopback (see [`NamedBy::may_ask`]). An
-/// e2e build asks any path.
+/// the torrent is never asked at loopback (see [`NamedBy::may_ask`]). With
+/// local trackers on, any path is asked.
 fn ssrf_refusal(url: &url::Url, addrs: &[IpAddr]) -> Option<&'static str> {
-    if cfg!(feature = "e2e-local-trackers") {
+    if crate::core::net::local_trackers() {
         return None;
     }
     let loopback = addrs.iter().any(|a| a.to_canonical().is_loopback());

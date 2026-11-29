@@ -632,11 +632,12 @@ mod tests {
         assert_eq!(TrackerRule::name_key(" IpT "), TrackerRule::name_key("ipt"));
     }
 
-    // The lookup picks the rule walking every rule's every pattern picks,
-    // over rules with many patterns, shared domains, ties and hosts no rule
-    // names.
+    // The lookup picks the rule whose pattern names a host most closely, an
+    // exact name before any domain and a longer domain before a shorter, the
+    // lowest id on a tie, over rules with many patterns, shared domains,
+    // ties and hosts no rule names.
     #[test]
-    fn the_pattern_lookup_matches_the_linear_walk() {
+    fn the_pattern_lookup_picks_the_closest_rule() {
         let rules = vec![
             rule_of(
                 7,
@@ -647,44 +648,40 @@ mod tests {
             rule_of(2, &["*.c.b.example.org", "example.com"]),
             rule_of(9, &["*.tracker.example.net"]),
         ];
-        let index = TrackerRules::new(rules.clone());
-        let hosts = [
-            "example.org",
-            "a.example.org",
-            "x.a.example.org",
-            "b.example.org",
-            "z.b.example.org",
-            "c.b.example.org",
-            "d.c.b.example.org",
-            "example.net",
-            "tracker.example.net",
-            "y.tracker.example.net",
-            "example.com",
-            "www.example.com",
-            "cdn.example.com",
-            "e.cdn.example.com",
-            "10.0.0.7",
-            "10.0.0.8",
-            "unrelated.invalid",
+        let index = TrackerRules::new(rules);
+        let url = |host: &str| format!("http://{host}/a");
+        let cases: [(&[&str], Option<u32>); 22] = [
+            (&["example.org"], Some(7)),
+            (&["a.example.org"], Some(3)),
+            (&["x.a.example.org"], Some(7)),
+            (&["b.example.org"], Some(3)),
+            (&["z.b.example.org"], Some(3)),
+            (&["c.b.example.org"], Some(2)),
+            (&["d.c.b.example.org"], Some(2)),
+            (&["example.net"], Some(5)),
+            (&["tracker.example.net"], Some(7)),
+            (&["y.tracker.example.net"], Some(9)),
+            (&["example.com"], Some(2)),
+            (&["www.example.com"], None),
+            (&["cdn.example.com"], Some(7)),
+            (&["e.cdn.example.com"], Some(7)),
+            (&["10.0.0.7"], Some(5)),
+            (&["10.0.0.8"], None),
+            (&["unrelated.invalid"], None),
+            (&["x.a.example.org", "z.b.example.org"], Some(3)),
+            (&["example.net", "tracker.example.net"], Some(7)),
+            (&["a.example.org", "example.com"], Some(2)),
+            (&["www.example.com", "unrelated.invalid"], None),
+            (&["10.0.0.8", "y.tracker.example.net"], Some(9)),
         ];
-        let urls: Vec<String> = hosts
-            .iter()
-            .map(|host| format!("http://{host}/a"))
-            .collect();
-        let mut checked = 0;
-        for first in 0..urls.len() {
-            for second in first..urls.len() {
-                let trackers = [urls[first].as_str(), urls[second].as_str()];
-                let walked = linear_rule_for(&rules, trackers).map(|rule| rule.id);
-                let found = index.matched(trackers);
-                assert_eq!(found.map(|found| found.rule.id), walked, "{trackers:?}");
-                if let Some(found) = found {
-                    assert!(found.rule.host_patterns.iter().any(|p| p == found.pattern));
-                }
-                checked += 1;
+        for (hosts, expected) in cases {
+            let urls: Vec<String> = hosts.iter().map(|host| url(host)).collect();
+            let found = index.matched(urls.iter().map(String::as_str));
+            assert_eq!(found.map(|found| found.rule.id), expected, "{hosts:?}");
+            if let Some(found) = found {
+                assert!(found.rule.host_patterns.iter().any(|p| p == found.pattern));
             }
         }
-        assert_eq!(checked, 153);
         assert_eq!(
             index
                 .matched(["http://y.tracker.example.net/"])
@@ -958,6 +955,7 @@ name = "tv"
         config.torrent = TorrentConfig {
             enabled: true,
             base_port: 51_413,
+            base_port_pinned: false,
             announce_port: Some(40_000),
             upnp: false,
             encryption: TorrentEncryption::Require,
@@ -976,6 +974,9 @@ name = "tv"
                 prefer_seeding: PeerTransport::Tcp,
             },
             dht_bootstrap_nodes: "router.example:6881".to_owned(),
+            dht: false,
+            lsd: false,
+            pex: true,
             blocklist_enabled: true,
             blocklist: Some("https://lists.example/level1.p2p".to_owned()),
             stop_tracker_timeout_secs: 0,
@@ -1033,6 +1034,8 @@ name = "tv"
         assert!(torrent.banned_ips.is_empty());
         assert!(!torrent.block_privileged_ports);
         assert!(!torrent.filter_trackers);
+        // qBittorrent's: the DHT, local discovery and peer exchange on.
+        assert!(torrent.dht && torrent.lsd && torrent.pex);
         assert_eq!(torrent.validate(), Ok(()));
 
         let config: Config = toml::from_str(

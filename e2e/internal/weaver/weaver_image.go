@@ -446,7 +446,7 @@ func hashBuildContext(
 				return err
 			}
 			if ignored {
-				if entry.IsDir() && !ignore.Exclusions() {
+				if entry.IsDir() && !mayHoldExclusion(ignore, relative) {
 					return filepath.SkipDir
 				}
 				return nil
@@ -486,6 +486,39 @@ func hashBuildContext(
 		}
 		return closeErr
 	})
+}
+
+// mayHoldExclusion reports whether an exclusion pattern (`!path`) could name
+// something under the ignored directory dir, so the walk must still descend
+// it. A pattern is followed segment by segment; one with a wildcard on the
+// way down counts as able to match. Without this, a single exclusion anywhere
+// makes the walk read every ignored tree, build folders and worktrees
+// included, and fail when one of them changes underneath it.
+func mayHoldExclusion(ignore *patternmatcher.PatternMatcher, dir string) bool {
+	if !ignore.Exclusions() {
+		return false
+	}
+	at := strings.Split(dir, "/")
+	for _, pattern := range ignore.Patterns() {
+		if !pattern.Exclusion() {
+			continue
+		}
+		named := strings.Split(filepath.ToSlash(pattern.String()), "/")
+		holds := true
+		for i, segment := range at {
+			if i >= len(named) || strings.ContainsAny(named[i], `*?[\`) {
+				break
+			}
+			if named[i] != segment {
+				holds = false
+				break
+			}
+		}
+		if holds {
+			return true
+		}
+	}
+	return false
 }
 
 func writeFingerprintField(digest io.Writer, value string) {

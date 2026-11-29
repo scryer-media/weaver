@@ -1617,6 +1617,47 @@ fn write_workspace_version(path: &Path, version: &Version) -> Result<()> {
     Ok(())
 }
 
+const CHART_IMAGE_PREFIX: &str = "      image: ghcr.io/scryer-media/weaver:";
+
+// The Helm chart ships the Weaver release of its own version: its version,
+// its appVersion and the image it names follow the workspace. Every other
+// line is kept as it is. A chart without exactly one of each is refused, so
+// none is left behind.
+fn write_chart_version(path: &Path, version: &Version) -> Result<()> {
+    let chart = fs::read_to_string(path)?;
+    let mut rewritten = chart;
+    for (prefix, line) in [
+        ("version: ", format!("version: {version}")),
+        ("appVersion: ", format!("appVersion: \"{version}\"")),
+        (CHART_IMAGE_PREFIX, format!("{CHART_IMAGE_PREFIX}{version}")),
+    ] {
+        let found = rewritten
+            .lines()
+            .filter(|current| current.starts_with(prefix))
+            .count();
+        if found != 1 {
+            bail!(
+                "{} must have exactly one line starting with `{}`, found {found}",
+                path.display(),
+                prefix.trim()
+            );
+        }
+        rewritten = rewritten
+            .lines()
+            .map(|current| {
+                let kept = if current.starts_with(prefix) {
+                    line.as_str()
+                } else {
+                    current
+                };
+                format!("{kept}\n")
+            })
+            .collect();
+    }
+    fs::write(path, rewritten)?;
+    Ok(())
+}
+
 const WINDOWS_CLIPPY_TARGET: &str = "x86_64-pc-windows-msvc";
 const CI_CLIPPY_ARGS: &[&str] = &[
     "--workspace",
@@ -2206,6 +2247,10 @@ fn run_release(ctx: &TaskContext, args: ReleaseArgs) -> Result<()> {
     write_workspace_version(&cargo_toml, &next_version)?;
     ok(format!("Workspace version updated to {next_version}"));
 
+    let chart_yaml = ctx.path("charts/weaver/Chart.yaml");
+    write_chart_version(&chart_yaml, &next_version)?;
+    ok(format!("Chart version updated to {next_version}"));
+
     sync_release_workspace_lockfile(ctx)?;
 
     if reused_dry_run_cache {
@@ -2222,6 +2267,9 @@ fn run_release(ctx: &TaskContext, args: ReleaseArgs) -> Result<()> {
     let mut changed = Vec::new();
     if changed_file(ctx, &cargo_toml)? {
         changed.push(cargo_toml.clone());
+    }
+    if changed_file(ctx, &chart_yaml)? {
+        changed.push(chart_yaml.clone());
     }
     let cargo_lock = ctx.path("Cargo.lock");
     let npm_lock = ctx.path("apps/weaver-web/package-lock.json");
