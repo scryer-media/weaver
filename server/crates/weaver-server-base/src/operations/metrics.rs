@@ -551,7 +551,7 @@ impl PipelineMetrics {
     // never counted cannot wrap it.
     pub fn post_state_left(&self, from: crate::jobs::model::PostState) {
         if let Some(gauge) = self.post_state_gauge(from) {
-            let _ = gauge.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+            let _ = gauge.try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
                 count.checked_sub(1)
             });
         }
@@ -702,7 +702,7 @@ impl PipelineMetrics {
     }
 
     fn saturating_sub_u64(counter: &AtomicU64, amount: u64) {
-        let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+        let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
             Some(current.saturating_sub(amount))
         });
     }
@@ -737,7 +737,7 @@ impl PipelineMetrics {
     pub fn note_decode_work_released(&self, raw_bytes: u64) {
         let _ = self
             .decode_pending
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 Some(current.saturating_sub(1))
             });
         Self::saturating_sub_u64(&self.decode_pending_bytes, raw_bytes);
@@ -746,7 +746,7 @@ impl PipelineMetrics {
     pub fn note_decode_task_started(&self, raw_bytes: u64) {
         let _ = self
             .decode_pending
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 Some(current.saturating_sub(1))
             });
         Self::saturating_sub_u64(&self.decode_pending_bytes, raw_bytes);

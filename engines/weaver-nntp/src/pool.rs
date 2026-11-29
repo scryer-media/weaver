@@ -1218,7 +1218,7 @@ impl NntpPool {
                 .try_into()
                 .unwrap_or(u64::MAX),
         );
-        slot.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+        slot.try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
             (current <= now).then_some(next)
         })
         .ok()?;
@@ -2555,10 +2555,10 @@ mod tests {
         let on = |path: &weaver_tunnel::pipe::DialPath| path.egress == 1 && path.proxies == [3];
         let mut closed = Vec::new();
         let mut slots = Vec::new();
-        for idx in 0..2 {
+        for budget in &pool.socket_budgets[..2] {
             let (tx, rx) = std::sync::mpsc::channel::<u64>();
             for _ in 0..20 {
-                let slot = pool.socket_budgets[idx].try_acquire().unwrap();
+                let slot = budget.try_acquire().unwrap();
                 slot.set_path(Some(&tunnel));
                 slot.active();
                 let tx = tx.clone();

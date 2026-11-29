@@ -1878,7 +1878,7 @@ mod tests {
 
         fn hold(self: &Arc<Self>, bytes: u64) -> Option<HeldRoom> {
             self.free
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |free| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |free| {
                     free.checked_sub(bytes)
                 })
                 .ok()?;

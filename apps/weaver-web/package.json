@@ -42,7 +42,7 @@
     "prettier": "3.10.1",
     "tailwindcss": "^4.3.4",
     "typescript": "^7.0.2",
-    "vite": "^8.3.5",
+    "vite": "^8.4.0",
     "vite-plugin-compression2": "^2.5.4"
   },
   "allowScripts": {

@@ -2064,10 +2064,7 @@ fn matches_item_filter_prepared(
     {
         return false;
     }
-    if !matches_attribute_filter_prepared(attributes, filter) {
-        return false;
-    }
-    true
+    matches_attribute_filter_prepared(attributes, filter)
 }
 
 pub(crate) fn matches_attribute_filter_prepared(

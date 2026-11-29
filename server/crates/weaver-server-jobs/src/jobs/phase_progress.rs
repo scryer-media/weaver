@@ -67,7 +67,7 @@ impl PhaseAttemptCounters {
     pub fn rollback(&self) -> u64 {
         let reserved = self.reserved_total_bytes.swap(0, Ordering::Relaxed);
         if reserved > 0 {
-            let _ = self.phase.total_bytes.fetch_update(
+            let _ = self.phase.total_bytes.try_update(
                 Ordering::Relaxed,
                 Ordering::Relaxed,
                 |current| Some(current.saturating_sub(reserved)),
@@ -77,7 +77,7 @@ impl PhaseAttemptCounters {
         if bytes == 0 {
             return 0;
         }
-        let _ = self.phase.completed_bytes.fetch_update(
+        let _ = self.phase.completed_bytes.try_update(
             Ordering::Relaxed,
             Ordering::Relaxed,
             |current| Some(current.saturating_sub(bytes)),

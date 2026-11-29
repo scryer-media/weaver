@@ -12,10 +12,10 @@ description = "SSH and WireGuard endpoints for the Weaver advanced-networking e2
 [workspace]
 
 [dependencies]
-# Keep this rev identical to engines/weaver-tunnel/Cargo.toml.
-proxy-tunnels = { git = "https://github.com/scryer-media/proxy-tunnels.git", rev = "37fac12610462469f36e7053329aa78aa6390022", features = ["test-support"] }
+# Keep this tag identical to engines/weaver-tunnel/Cargo.toml.
+proxy-tunnels = { git = "https://github.com/scryer-media/proxy-tunnels.git", tag = "v0.8.2", features = ["test-support"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
-base64 = "0.22"
+base64 = "0.23"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1.53", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }

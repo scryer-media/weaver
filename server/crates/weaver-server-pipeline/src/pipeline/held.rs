@@ -129,12 +129,11 @@ fn held_part(job_id: JobId, working_dir: &Path, row: &HeldPartRow) -> Option<Hel
 fn held_article(segment_id: SegmentId, row: &HeldArticleRow) -> Option<DecodeResult> {
     let opt_u32 = |value: Option<i64>| value.map(u32::try_from).transpose().ok();
     let opt_u64 = |value: Option<i64>| value.map(u64::try_from).transpose().ok();
-    if !row.crc_segments.len().is_multiple_of(SEGMENT_BYTES) {
+    let (segments, []) = row.crc_segments.as_chunks::<SEGMENT_BYTES>() else {
         return None;
-    }
-    let segments = row
-        .crc_segments
-        .chunks_exact(SEGMENT_BYTES)
+    };
+    let segments = segments
+        .iter()
         .map(|bytes| {
             let (offset, rest) = bytes.split_at(8);
             let (len, crc32) = rest.split_at(8);

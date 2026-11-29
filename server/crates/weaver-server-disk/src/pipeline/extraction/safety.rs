@@ -317,7 +317,7 @@ impl ProcessMemoryBudget {
             .expect("process memory state poisoned");
         let limit = self.admission_limit();
         self.reserved
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 let requested = current.saturating_add(bytes);
                 (requested <= limit).then_some(requested)
             })

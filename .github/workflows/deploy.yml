@@ -17,8 +17,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  NODE_VERSION: "25"
-  RUST_TOOLCHAIN: "1.97.1"
+  NODE_VERSION: "26"
+  RUST_TOOLCHAIN: "1.100.1"
   WEAVER_ENABLE_DIAGNOSTICS: "0"
   WEB_ARTIFACT_NAME: weaver-web-dist
   WEAVER_LFS_RUST_TEST_INCLUDE: server/crates/weaver-server-core/tests/fixtures/**
@@ -205,7 +205,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/x86_64-unknown-linux-gnu/
+          key-prefix: weaver/trusted-release/v1/rust-1.100.1/x86_64-unknown-linux-gnu/
       - uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2
         with:
           tool: cargo-audit
@@ -250,7 +250,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/x86_64-unknown-linux-gnu/
+          key-prefix: weaver/trusted-release/v1/rust-1.100.1/x86_64-unknown-linux-gnu/
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -369,7 +369,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/x86_64-unknown-linux-gnu/
+          key-prefix: weaver/trusted-release/v1/rust-1.100.1/x86_64-unknown-linux-gnu/
       # Every crate's runner restores the one shared cache. Only the weaver
       # runner, whose dependency tree covers nearly the whole workspace, saves
       # it, so the crates do not evict each other's entries.
@@ -467,7 +467,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/x86_64-unknown-linux-gnu/
+          key-prefix: weaver/trusted-release/v1/rust-1.100.1/x86_64-unknown-linux-gnu/
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-bin: false
@@ -609,7 +609,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/x86_64-pc-windows-msvc/
+          key-prefix: weaver/trusted-release/v1/rust-1.100.1/x86_64-pc-windows-msvc/
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -698,7 +698,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/x86_64-pc-windows-msvc/
+          key-prefix: weaver/trusted-release/v1/rust-1.100.1/x86_64-pc-windows-msvc/
       - uses: taiki-e/install-action@b80e2bb2635f28eb98b9fce1e2f0887e1535c6b2 # v2
         with:
           tool: nextest
@@ -773,7 +773,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/aarch64-unknown-linux-gnu/
+          key-prefix: weaver/trusted-release/v1/rust-1.100.1/aarch64-unknown-linux-gnu/
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-bin: false
@@ -843,7 +843,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/x86_64-unknown-linux-gnu/
+          key-prefix: weaver/trusted-release/v1/rust-1.100.1/x86_64-unknown-linux-gnu/
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-bin: false
@@ -980,7 +980,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/${{ matrix.target }}/
+          key-prefix: weaver/trusted-release/v1/rust-1.100.1/${{ matrix.target }}/
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-bin: false
@@ -1043,7 +1043,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/x86_64-unknown-linux-musl/
+          key-prefix: weaver/trusted-release/v1/rust-1.100.1/x86_64-unknown-linux-musl/
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -1145,7 +1145,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/aarch64-unknown-linux-musl/
+          key-prefix: weaver/trusted-release/v1/rust-1.100.1/aarch64-unknown-linux-musl/
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -1250,7 +1250,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/x86_64-apple-darwin/
+          key-prefix: weaver/trusted-release/v1/rust-1.100.1/x86_64-apple-darwin/
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -1522,7 +1522,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/aarch64-apple-darwin/
+          key-prefix: weaver/trusted-release/v1/rust-1.100.1/aarch64-apple-darwin/
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -1810,7 +1810,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/x86_64-pc-windows-msvc/
+          key-prefix: weaver/trusted-release/v1/rust-1.100.1/x86_64-pc-windows-msvc/
       - name: Install NASM
         shell: pwsh
         run: |
@@ -2213,7 +2213,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/aarch64-pc-windows-msvc/
+          key-prefix: weaver/trusted-release/v1/rust-1.100.1/aarch64-pc-windows-msvc/
       - name: Exclude build dir from Windows Defender
         shell: pwsh
         run: |
@@ -2768,7 +2768,7 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/rust-1.97.1/x86_64-unknown-linux-gnu/
+          key-prefix: weaver/trusted-release/v1/rust-1.100.1/x86_64-unknown-linux-gnu/
       - name: Install Cosign
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
       - name: Install SLSA verifier

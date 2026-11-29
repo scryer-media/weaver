@@ -29,7 +29,7 @@ services:
       context: ./tunnel-fixture
       dockerfile: Dockerfile
       args:
-        RUST_TOOLCHAIN: "${E2E_RUST_TOOLCHAIN:-1.97.1}"
+        RUST_TOOLCHAIN: "${E2E_RUST_TOOLCHAIN:-1.100.1}"
     environment:
       TUNNEL_FIXTURE_NNTP: "nntp:119"
       TUNNEL_FIXTURE_HTTP: "proxy-fixture:8089"

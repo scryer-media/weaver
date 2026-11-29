@@ -95,9 +95,13 @@ unsafe fn short(dst: *mut u8, src: *const u8, n: usize) {
 
 #[cfg(all(target_os = "linux", target_env = "musl"))]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn memmove(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+unsafe extern "C" fn memmove(
+    dst: *mut core::ffi::c_void,
+    src: *const core::ffi::c_void,
+    n: usize,
+) -> *mut core::ffi::c_void {
     // SAFETY: memmove's own contract is `move_bytes`'s.
-    unsafe { move_bytes(dst, src, n) }
+    unsafe { move_bytes(dst.cast(), src.cast(), n).cast() }
 }
 
 #[cfg(test)]

@@ -252,7 +252,7 @@ impl RegistryCapacitySignal {
 
     fn publish(&self) {
         self.revision
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |revision| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |revision| {
                 Some(revision.wrapping_add(1).max(1))
             })
             .expect("registry capacity revision update cannot fail");

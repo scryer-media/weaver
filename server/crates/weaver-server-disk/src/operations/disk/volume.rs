@@ -543,7 +543,7 @@ impl Volume {
         };
         let granted =
             self.counted_bytes
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |counted| {
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |counted| {
                     let uncarried =
                         counted.saturating_sub(self.carried_bytes.load(Ordering::SeqCst));
                     (uncarried == 0 || uncarried.saturating_add(bytes) <= limit)
@@ -603,7 +603,7 @@ impl Volume {
         }
         let before = self
             .counted_bytes
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |counted| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |counted| {
                 Some(counted.saturating_sub(bytes))
             })
             .unwrap_or_else(|counted| counted);
@@ -642,7 +642,7 @@ impl Volume {
     pub(super) fn uncarry(&self, bytes: u64) {
         let before = self
             .carried_bytes
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |carried| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |carried| {
                 Some(carried.saturating_sub(bytes))
             })
             .unwrap_or_else(|carried| carried);
@@ -694,7 +694,7 @@ impl Volume {
     pub(crate) fn take_wake(&self) -> u64 {
         let taken = self
             .wake_line
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |ask| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |ask| {
                 (ask != 0 && self.uncarried_bytes() < ask).then_some(0)
             })
             .is_ok();

@@ -171,7 +171,7 @@ async fn diagnostics_refuse_with_a_code() {
         .await
         .err()
         .expect("an unknown key is refused");
-    let (status, payload) = refusal_of(refused).await;
+    let (status, payload) = refusal_of(*refused).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(payload["code"], refusal::INVALID_API_KEY);
 
@@ -185,7 +185,7 @@ async fn diagnostics_refuse_with_a_code() {
     .await
     .err()
     .expect("a read key is refused");
-    let (status, payload) = refusal_of(refused).await;
+    let (status, payload) = refusal_of(*refused).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(payload["code"], refusal::FORBIDDEN);
 }

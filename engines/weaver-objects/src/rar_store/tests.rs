@@ -1866,9 +1866,9 @@ fn many_recovery_headers_in_a_volume_say_one_record() {
                 .collect();
             assert_eq!(said.len(), count, "{version:?} {headers} headers");
             assert_eq!(owner.object.recovery_said.len(), count);
-            for volume in 0..count {
+            for (volume, (_, bytes)) in owner.volumes[..count].iter().enumerate() {
                 let record = vec![0xa5; 40 + volume];
-                let first = find(&owner.volumes[volume].1, &record) as u64;
+                let first = find(bytes, &record) as u64;
                 assert!(
                     said.iter()
                         .any(|(found, range)| *found == volume && range.start == first),

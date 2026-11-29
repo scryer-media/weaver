@@ -870,10 +870,8 @@ impl<BufType: AsRef<[u8]>> ValidatedTorrentMetaV1Info<BufType> {
             {
                 return Err(Error::V2InvalidPieceLayer);
             }
-            let hashes: Vec<Id32> = layer
-                .chunks_exact(32)
-                .map(|h| Id32::new(h.try_into().unwrap()))
-                .collect();
+            let (hashes, _) = layer.as_chunks::<32>();
+            let hashes: Vec<Id32> = hashes.iter().copied().map(Id32::new).collect();
             if merkle::layer_root(&hashes, piece_length / BLOCK_SIZE) != root {
                 return Err(Error::V2InvalidPieceLayer);
             }

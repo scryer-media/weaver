@@ -31,7 +31,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_TOOLCHAIN: "1.97.1"
+  RUST_TOOLCHAIN: "1.100.1"
   WEAVER_ENABLE_DIAGNOSTICS: "0"
   WEAVER_LFS_RUST_TEST_INCLUDE: server/crates/weaver-server-core/tests/fixtures/**
 

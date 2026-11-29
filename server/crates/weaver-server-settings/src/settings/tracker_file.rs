@@ -701,7 +701,7 @@ static DECODING: AtomicUsize = AtomicUsize::new(0);
 impl DecodeSlot {
     fn take() -> Option<Self> {
         DECODING
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |taken| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |taken| {
                 (taken < MAX_DECODING).then_some(taken + 1)
             })
             .ok()

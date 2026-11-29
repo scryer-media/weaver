@@ -122,7 +122,7 @@ async fn spawn_capacity_limited_body_server(
             // attempt never counts as a held session, even while its 502 is
             // still being written.
             let admitted = active_for_server
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |active| {
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |active| {
                     (active < connection_limit).then_some(active + 1)
                 })
                 .is_ok();

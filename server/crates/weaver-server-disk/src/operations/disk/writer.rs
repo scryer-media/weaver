@@ -1391,7 +1391,7 @@ impl Submitter {
         let carried = &self.key.carried;
         carried.fetch_add(more, Ordering::SeqCst);
         let before = carried
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |carried| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |carried| {
                 Some(carried.saturating_sub(less))
             })
             .unwrap_or_else(|carried| carried);

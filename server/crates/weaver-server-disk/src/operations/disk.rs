@@ -838,7 +838,7 @@ pub struct Free {
 
 fn saturating_take(count: &AtomicU64, bytes: u64) {
     if bytes > 0 {
-        let _ = count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+        let _ = count.try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
             Some(held.saturating_sub(bytes))
         });
     }

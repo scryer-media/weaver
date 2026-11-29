@@ -879,10 +879,7 @@ pub(crate) fn matches_history_filter_prepared(
     {
         return false;
     }
-    if !matches_attribute_filter_prepared(&item.attributes, filter) {
-        return false;
-    }
-    true
+    matches_attribute_filter_prepared(&item.attributes, filter)
 }
 
 fn split_attributes(metadata: &[(String, String)]) -> (Option<String>, Vec<Attribute>) {

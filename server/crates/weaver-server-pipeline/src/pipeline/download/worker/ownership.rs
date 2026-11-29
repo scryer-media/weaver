@@ -10,7 +10,7 @@ const UNSIZED_ARTICLE_BYTES: u64 = 1 << 20;
 impl Pipeline {
     pub fn next_download_lane_id() -> u64 {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .expect("download lane identity exhausted")
     }
 

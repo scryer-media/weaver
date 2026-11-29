@@ -80,8 +80,9 @@ fn splitmix(mut z: u64) -> u64 {
 // they sit, so either side makes any block without a file behind it.
 fn fill(offset: u64, into: &mut [u8]) {
     debug_assert!(offset.is_multiple_of(8) && into.len().is_multiple_of(8));
-    for (at, word) in into.chunks_exact_mut(8).enumerate() {
-        word.copy_from_slice(&splitmix((offset / 8 + at as u64) ^ SEED).to_le_bytes());
+    let (words, _) = into.as_chunks_mut::<8>();
+    for (at, word) in words.iter_mut().enumerate() {
+        *word = splitmix((offset / 8 + at as u64) ^ SEED).to_le_bytes();
     }
 }
 

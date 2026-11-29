@@ -1975,7 +1975,7 @@ impl TorrentService {
             {
                 let mut held = self.inner.load_seam.held.subscribe();
                 let _ = held.wait_for(|held| !held).await;
-                let fails = self.inner.load_seam.fail_in.fetch_update(
+                let fails = self.inner.load_seam.fail_in.try_update(
                     Ordering::AcqRel,
                     Ordering::Acquire,
                     |left| left.checked_sub(1),

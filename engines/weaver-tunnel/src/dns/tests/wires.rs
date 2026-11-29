@@ -679,7 +679,7 @@ impl Carrier for Servers {
                         // Past the last reply, the connection closes unanswered
                         // and without saying so before.
                         if replies.as_deref().is_some_and(|left| {
-                            left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                            left.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
                                 left.checked_sub(1)
                             })
                             .is_err()
@@ -934,7 +934,7 @@ async fn framed_replies<S: AsyncRead + AsyncWrite + Unpin>(
             return;
         }
         if replies.is_some_and(|left| {
-            left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+            left.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
                 left.checked_sub(1)
             })
             .is_err()

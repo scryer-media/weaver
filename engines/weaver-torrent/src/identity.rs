@@ -115,7 +115,7 @@ impl Completion {
     pub(crate) fn checked(&self, seed: bool, full: bool) {
         let _ = self
             .0
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |state| match state {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |state| match state {
                 _ if seed && (full || state == UNCHECKED) => Some(SENT),
                 UNCHECKED => Some(UNSENT),
                 _ => None,

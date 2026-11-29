@@ -295,8 +295,9 @@ pub(crate) fn allowed_fast_set(ip: IpAddr, info_hash: Id20, num_pieces: u32, k: 
     // naming pieces already in the set.
     let mut words = 0;
     loop {
-        for word in hash.chunks_exact(4) {
-            let piece = u32::from_be_bytes(word.try_into().unwrap()) % num_pieces;
+        let (hash_words, _) = hash.as_chunks::<4>();
+        for &word in hash_words {
+            let piece = u32::from_be_bytes(word) % num_pieces;
             if !set.contains(&piece) {
                 set.push(piece);
                 if set.len() == k as usize {

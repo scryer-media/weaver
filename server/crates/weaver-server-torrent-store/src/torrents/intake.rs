@@ -291,7 +291,7 @@ impl Room {
         let ledger = Arc::clone(reader.ledger());
         let spent = self
             .in_hand
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |have| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |have| {
                 have.checked_sub(bytes)
             })
             .is_ok();

@@ -4321,12 +4321,12 @@ fn parse_parameter_pairs(value: Option<&Value>) -> Result<Vec<(String, String)>,
                 }
                 return Ok(out);
             }
-            if values.len() % 2 != 0 {
+            let (pairs, []) = values.as_chunks::<2>() else {
                 return Err(RpcError::invalid_parameter(
                     "parameter pairs must contain an even number of values",
                 ));
-            }
-            for pair in values.chunks_exact(2) {
+            };
+            for pair in pairs {
                 let Some(name) = pair[0].as_str() else {
                     return Err(RpcError::invalid_parameter(
                         "parameter pair names must be strings",

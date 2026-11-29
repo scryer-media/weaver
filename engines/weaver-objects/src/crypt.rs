@@ -973,7 +973,9 @@ impl Chain {
                 .is_some()
             {
                 for (block, at) in cipher
-                    .chunks_exact(BLOCK as usize)
+                    .as_chunks::<{ BLOCK as usize }>()
+                    .0
+                    .iter()
                     .zip((start..).step_by(16))
                 {
                     let provenance = seen.came_out(block_at(at)).unwrap_or(Provenance::Damaged);

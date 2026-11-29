@@ -441,11 +441,8 @@ pub struct Hashes<B> {
 
 impl<B: AsRef<[u8]>> Hashes<B> {
     pub fn hashes(&self) -> Vec<Id32> {
-        self.hashes
-            .as_ref()
-            .chunks_exact(32)
-            .map(|h| Id32::new(h.try_into().unwrap()))
-            .collect()
+        let (hashes, _) = self.hashes.as_ref().as_chunks::<32>();
+        hashes.iter().copied().map(Id32::new).collect()
     }
 }
 

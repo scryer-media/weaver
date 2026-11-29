@@ -76,8 +76,9 @@ pub fn hash_pair(left: &Id32, right: &Id32) -> Id32 {
     // and `blocks` is two whole 64-byte blocks, the count passed.
     unsafe { sha256_transform_blocks(state.as_mut_ptr(), blocks.as_ptr(), 2) };
     let mut out = [0u8; 32];
-    for (bytes, word) in out.chunks_exact_mut(4).zip(state) {
-        bytes.copy_from_slice(&word.to_be_bytes());
+    let (words, _) = out.as_chunks_mut::<4>();
+    for (bytes, word) in words.iter_mut().zip(state) {
+        *bytes = word.to_be_bytes();
     }
     Id32::new(out)
 }

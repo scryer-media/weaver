@@ -751,11 +751,12 @@ pub fn measure_disk_profile(dir: &Path) -> Option<DiskMeasurement> {
 fn probe_write_buffer() -> Vec<u8> {
     let mut buffer = vec![0u8; PROBE_CHUNK_BYTES];
     let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
-    for word in buffer.chunks_exact_mut(8) {
+    let (words, _) = buffer.as_chunks_mut::<8>();
+    for word in words {
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;
-        word.copy_from_slice(&state.to_le_bytes());
+        *word = state.to_le_bytes();
     }
     buffer
 }

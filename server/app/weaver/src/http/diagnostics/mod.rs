@@ -146,7 +146,7 @@ pub(super) async fn admin_caller(
     request_auth: &super::RequestAuthContext,
     peer: Option<SocketAddr>,
     headers: &HeaderMap,
-) -> Result<super::auth::ResolvedCaller, Response> {
+) -> Result<super::auth::ResolvedCaller, Box<Response>> {
     let caller = super::auth::resolve_caller(
         &request_auth.db,
         &request_auth.auth_cache,
@@ -159,7 +159,7 @@ pub(super) async fn admin_caller(
     .await
     .map_err(|status| super::refusal_response(super::Refused::Caller(status), headers))?;
     if !caller.scope.is_admin() {
-        return Err(super::refusal_response(super::Refused::Scope, headers));
+        return Err(super::refusal_response(super::Refused::Scope, headers).into());
     }
     Ok(caller)
 }
@@ -187,7 +187,7 @@ pub(super) async fn diagnostics_package_handler(
     .await
     {
         Ok(caller) => caller,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
 
     let generated_at_utc = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);

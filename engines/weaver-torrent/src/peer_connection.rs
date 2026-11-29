@@ -299,7 +299,7 @@ impl AnswerBacklog {
         if bytes == 0 {
             return;
         }
-        let _ = self.bytes.fetch_update(
+        let _ = self.bytes.try_update(
             std::sync::atomic::Ordering::AcqRel,
             std::sync::atomic::Ordering::Acquire,
             |held| Some(held.saturating_sub(bytes)),

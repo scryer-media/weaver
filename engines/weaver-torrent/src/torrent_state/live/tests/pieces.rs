@@ -345,7 +345,7 @@ struct RefusingStorage {
 /// Whether `count` was above zero, taking one off it when it was.
 fn take_one(count: &AtomicU32) -> bool {
     count
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
         .is_ok()
 }
 

@@ -433,6 +433,20 @@ pub(super) fn body_limit(security: &weaver_server_core::security::RuntimeSecurit
         .saturating_add(BODY_FRAMING_BYTES)
 }
 
+pub(super) struct GraphqlErrorResponse(Box<axum::response::Response>);
+
+impl From<axum::response::Response> for GraphqlErrorResponse {
+    fn from(response: axum::response::Response) -> Self {
+        Self(Box::new(response))
+    }
+}
+
+impl IntoResponse for GraphqlErrorResponse {
+    fn into_response(self) -> axum::response::Response {
+        *self.0
+    }
+}
+
 // The GraphQL request in `body`, read up to `limit` bytes. A declared length
 // over the limit is refused before any of the body is read; a body that
 // passes the limit as it arrives is cut off there.
@@ -440,7 +454,7 @@ async fn read_request(
     headers: &HeaderMap,
     body: axum::body::Body,
     limit: u64,
-) -> Result<async_graphql::Request, axum::response::Response> {
+) -> Result<async_graphql::Request, GraphqlErrorResponse> {
     use async_graphql::futures_util::TryStreamExt;
 
     let too_large = || {
@@ -455,7 +469,7 @@ async fn read_request(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok());
     if declared.is_some_and(|declared| declared > limit) {
-        return Err(too_large());
+        return Err(too_large().into());
     }
     let overflowed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut read = 0u64;
@@ -492,8 +506,10 @@ async fn read_request(
     .and_then(async_graphql::BatchRequest::into_single);
     match parsed {
         Ok(request) => Ok(request),
-        Err(_) if overflowed.load(std::sync::atomic::Ordering::Relaxed) => Err(too_large()),
-        Err(error) => Err(async_graphql_axum::rejection::GraphQLRejection(error).into_response()),
+        Err(_) if overflowed.load(std::sync::atomic::Ordering::Relaxed) => Err(too_large().into()),
+        Err(error) => Err(async_graphql_axum::rejection::GraphQLRejection(error)
+            .into_response()
+            .into()),
     }
 }
 
@@ -504,7 +520,7 @@ pub(super) async fn graphql_handler(
     Extension(request_auth): Extension<super::RequestAuthContext>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     req: axum::extract::Request,
-) -> Result<GraphQLResponse, axum::response::Response> {
+) -> Result<GraphQLResponse, GraphqlErrorResponse> {
     let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
     let (parts, body) = req.into_parts();
     let headers = parts.headers;

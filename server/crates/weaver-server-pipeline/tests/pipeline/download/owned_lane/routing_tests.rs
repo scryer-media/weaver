@@ -775,7 +775,7 @@ impl weaver_tunnel::pipe::Dialer for MeteredRoute {
         self.dials.fetch_add(1, SeqCst);
         if self
             .room
-            .fetch_update(SeqCst, SeqCst, |room| room.checked_sub(1))
+            .try_update(SeqCst, SeqCst, |room| room.checked_sub(1))
             .is_err()
         {
             return Err(weaver_tunnel::pipe::DialError::AtCapacity(

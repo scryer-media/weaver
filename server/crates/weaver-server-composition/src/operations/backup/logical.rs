@@ -1584,7 +1584,7 @@ fn read_bounded_line<R: BufRead>(
         }
         let newline = available.iter().position(|byte| *byte == b'\n');
         let take = newline.map_or(available.len(), |index| index + 1);
-        let content = newline.map_or(take, |index| index);
+        let content = newline.unwrap_or(take);
         if line.len().saturating_add(content) > limit {
             return Err(StateError::Database(format!(
                 "backup row exceeds {limit} bytes"

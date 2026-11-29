@@ -163,7 +163,7 @@ impl Pipeline {
             .saturating_sub(state.checkpointed_download_bytes);
         state.downloaded_bytes -= ahead;
         if let Some(category_bytes) = state.category_bytes.as_ref() {
-            let _ = category_bytes.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |bytes| {
+            let _ = category_bytes.try_update(Ordering::Relaxed, Ordering::Relaxed, |bytes| {
                 Some(bytes.saturating_sub(ahead))
             });
         }
