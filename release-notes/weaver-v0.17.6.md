@@ -26,6 +26,10 @@ Everything below is new since 0.17.5.
 - **A pinned listen port.** `WEAVER_TORRENT_PORT` sets the first route's
   listen port. Settings shows it as fixed. The saved port is kept and
   returns when the variable is removed.
+- **DHT, PEX and LSD switches.** Settings > Torrents can turn each peer
+  source off for every torrent, whatever its tracker rule says. All three
+  are on by default. A magnet with no tracker is refused while the DHT is
+  off.
 - **A timed pause.** Downloads can pause all torrents for 30 minutes to 8
   hours, as it can pause Weaver. The timer is kept across a restart.
   Resuming or pausing torrents again ends it.
@@ -96,6 +100,13 @@ Everything below is new since 0.17.5.
 - **Torrent detail** pages its files, and goes quiet while its tab is
   hidden.
 
+## Networking
+
+- **A leg's public address.** A torrent leg shows the address its trackers
+  and peers report. A server's or a torrent route's leg also has **Check
+  public address**, which sends one request through that leg to
+  Cloudflare's trace page. It is sent only when you ask.
+
 ## Helm chart
 
 - The chart is in `charts/weaver`. It runs one pod under Pod Security
@@ -148,7 +159,8 @@ Everything below is new since 0.17.5.
     `updateWebAppearance`.
   - `pauseClass` takes `resumeAfterSecs`, and `classResumes` says when
     each timed pause lifts.
-  - `basePortPinned` on the torrent settings.
+  - `basePortPinned`, `dht`, `lsd` and `pex` on the torrent settings.
+  - `legPublicAddress`, and `publicAddress` on a leg's flow.
   - `QueueItem.torrent`.
   - Batches: `recheckTorrents`, `setTorrentsForced`,
     `setTorrentsRateLimits`, `setTorrentsSeeding` and `removeTorrents`.
@@ -182,7 +194,7 @@ Everything below is new since 0.17.5.
 
 ## Upgrade notes
 
-- **Migration 139** runs automatically on SQLite and Postgres.
+- **Migrations 139 and 140** run automatically on SQLite and Postgres.
 - **Torrents become available** on a server that never set
   `WEAVER_TORRENTS`. To keep them unavailable, set `WEAVER_TORRENTS=0`.
 - **The MCP endpoint is on** after the upgrade. Turn it off in Settings >
