@@ -360,7 +360,10 @@ test("the scripts screen is one table of instances, under a heading for each thi
       "Enabled",
     ]) {
       assert.equal(
-        await table(page).getByText(header, { exact: true }).count(),
+        await table(page)
+          .getByText(header, { exact: true })
+          .filter({ visible: true })
+          .count(),
         1,
         header,
       );
@@ -1967,7 +1970,10 @@ test("the secrets screen is one table of names and who links them, with one way 
     assert.equal(await page.getByRole("region").count(), 1);
     for (const header of ["Name", "Used by", "Updated"]) {
       assert.equal(
-        await secretsTable(page).getByText(header, { exact: true }).count(),
+        await secretsTable(page)
+          .getByText(header, { exact: true })
+          .filter({ visible: true })
+          .count(),
         1,
         header,
       );
@@ -2626,7 +2632,10 @@ test("the runs screen is one table of every run, newest first, with no way to cr
       "Duration",
     ]) {
       assert.equal(
-        await runsTable(page).getByText(header, { exact: true }).count(),
+        await runsTable(page)
+          .getByText(header, { exact: true })
+          .filter({ visible: true })
+          .count(),
         1,
       );
     }

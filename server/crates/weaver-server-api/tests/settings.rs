@@ -1245,7 +1245,11 @@ async fn seeding_and_torrent_settings_default_then_persist_and_clear() {
 async fn the_peer_source_switches_read_on_then_save_and_read_back() {
     let h = TestHarness::new().await;
     let read = |data: &serde_json::Value| {
-        [data["dht"].clone(), data["pex"].clone(), data["lsd"].clone()]
+        [
+            data["dht"].clone(),
+            data["pex"].clone(),
+            data["lsd"].clone(),
+        ]
     };
     let flags = |dht: bool, pex: bool, lsd: bool| {
         [

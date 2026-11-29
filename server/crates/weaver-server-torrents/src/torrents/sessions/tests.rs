@@ -2242,26 +2242,42 @@ fn the_peer_source_switches_turn_each_source_off_on_every_leg() {
             "{name}"
         );
 
-        let no_dht = options(leg, &TorrentConfig { dht: false, ..on.clone() });
+        let no_dht = options(
+            leg,
+            &TorrentConfig {
+                dht: false,
+                ..on.clone()
+            },
+        );
         assert!(no_dht.dht.is_none(), "{name}");
         assert!(!no_dht.disable_pex, "{name}");
         assert_eq!(
-            no_dht.disable_local_service_discovery,
-            all.disable_local_service_discovery,
+            no_dht.disable_local_service_discovery, all.disable_local_service_discovery,
             "{name}"
         );
 
-        let no_lsd = options(leg, &TorrentConfig { lsd: false, ..on.clone() });
+        let no_lsd = options(
+            leg,
+            &TorrentConfig {
+                lsd: false,
+                ..on.clone()
+            },
+        );
         assert!(no_lsd.disable_local_service_discovery, "{name}");
         assert!(no_lsd.dht.is_some(), "{name}");
         assert!(!no_lsd.disable_pex, "{name}");
 
-        let no_pex = options(leg, &TorrentConfig { pex: false, ..on.clone() });
+        let no_pex = options(
+            leg,
+            &TorrentConfig {
+                pex: false,
+                ..on.clone()
+            },
+        );
         assert!(no_pex.disable_pex, "{name}");
         assert!(no_pex.dht.is_some(), "{name}");
         assert_eq!(
-            no_pex.disable_local_service_discovery,
-            all.disable_local_service_discovery,
+            no_pex.disable_local_service_discovery, all.disable_local_service_discovery,
             "{name}"
         );
     }
@@ -2849,10 +2865,16 @@ async fn a_peer_source_switch_reopens_the_route_without_it() {
 
     // This leg's sockets are not its own, so it runs no local discovery:
     // turning it off changes nothing the session runs.
-    sessions.set_config(TorrentConfig { lsd: false, ..on.clone() });
+    sessions.set_config(TorrentConfig {
+        lsd: false,
+        ..on.clone()
+    });
     assert!(sessions.outdated().await.is_empty());
 
-    sessions.set_config(TorrentConfig { pex: false, ..on.clone() });
+    sessions.set_config(TorrentConfig {
+        pex: false,
+        ..on.clone()
+    });
     assert_eq!(
         sessions.outdated().await,
         BTreeSet::from([plan.key.clone()])
@@ -2865,7 +2887,10 @@ async fn a_peer_source_switch_reopens_the_route_without_it() {
 
     // Until its route opens again, the open session's node serves no
     // torrent, and no route reads as carrying a DHT.
-    sessions.set_config(TorrentConfig { dht: false, ..on.clone() });
+    sessions.set_config(TorrentConfig {
+        dht: false,
+        ..on.clone()
+    });
     let open = sessions.running_session(&plan).await.unwrap();
     assert!(open.get_dht().is_some());
     assert!(!sessions.runs_dht(&open));
@@ -2910,9 +2935,30 @@ fn a_session_opens_otherwise_for_each_peer_source_its_leg_carries() {
     for (name, shape, lsd_counts) in [("direct", direct, true), ("proxied", proxied, false)] {
         let opening = Opening::of(&env, &on, shape);
         for (switch, off, counts) in [
-            ("dht", TorrentConfig { dht: false, ..on.clone() }, true),
-            ("pex", TorrentConfig { pex: false, ..on.clone() }, true),
-            ("lsd", TorrentConfig { lsd: false, ..on.clone() }, lsd_counts),
+            (
+                "dht",
+                TorrentConfig {
+                    dht: false,
+                    ..on.clone()
+                },
+                true,
+            ),
+            (
+                "pex",
+                TorrentConfig {
+                    pex: false,
+                    ..on.clone()
+                },
+                true,
+            ),
+            (
+                "lsd",
+                TorrentConfig {
+                    lsd: false,
+                    ..on.clone()
+                },
+                lsd_counts,
+            ),
         ] {
             assert_eq!(
                 Opening::of(&env, &off, shape) != opening,

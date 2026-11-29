@@ -221,7 +221,9 @@ fn the_peer_source_switches_read_on_until_saved_off() {
         }
         db.save_torrent_config(&torrent).unwrap();
         assert_eq!(
-            db.get_setting(&format!("torrent.{key}")).unwrap().as_deref(),
+            db.get_setting(&format!("torrent.{key}"))
+                .unwrap()
+                .as_deref(),
             Some("false")
         );
         let read = db.load_config().unwrap().torrent;

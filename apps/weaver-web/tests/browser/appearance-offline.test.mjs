@@ -55,7 +55,12 @@ let outDir, browser, server, root, appearance;
 const mutations = [];
 
 beforeEach(() => {
-  appearance = { palette: "WEAVER", mode: "SYSTEM", accent: null };
+  appearance = {
+    palette: "WEAVER",
+    mode: "SYSTEM",
+    accent: null,
+    progressColors: [],
+  };
   mutations.length = 0;
 });
 
@@ -193,7 +198,12 @@ test("the installed shell uses its last confirmed appearance offline and the dae
       );
     }, lightBackground);
 
-    appearance = { palette: "AMBER", mode: "SYSTEM", accent: "BLUE" };
+    appearance = {
+      ...appearance,
+      palette: "AMBER",
+      mode: "SYSTEM",
+      accent: "BLUE",
+    };
     await context.setOffline(false);
     const fresh = await page.reload();
     assert.ok((await fresh.text()).includes(appearanceAttributes(appearance)));

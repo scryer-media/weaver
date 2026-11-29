@@ -1625,7 +1625,7 @@ async fn an_added_torrent_is_listed_with_its_paths_and_state() {
         .json();
     assert_eq!(files[0]["name"], "one.mkv");
     assert_eq!(files[0]["size"], 3000);
-    // The DHT, PeX and LSD rows; the offline rig's route carries DHT.
+    // The public torrent has all three peer sources enabled on this route.
     let trackers = rig
         .get(&format!("/api/v2/torrents/trackers?hash={hash}"))
         .await
@@ -1640,8 +1640,8 @@ async fn an_added_torrent_is_listed_with_its_paths_and_state() {
         trackers,
         json!([
             sticky("** [DHT] **", 2),
-            sticky("** [PeX] **", 0),
-            sticky("** [LSD] **", 0),
+            sticky("** [PeX] **", 2),
+            sticky("** [LSD] **", 2),
         ])
     );
     let missing = rig
@@ -1793,7 +1793,11 @@ async fn the_peer_source_switches_round_trip_and_turn_their_rows_off() {
         ),
         (
             r#"{"pex":false,"lsd":false}"#,
-            (flags(false, false, false), rows(0, 0, 0), (false, false, false)),
+            (
+                flags(false, false, false),
+                rows(0, 0, 0),
+                (false, false, false),
+            ),
         ),
         (
             r#"{"dht":true,"pex":true,"lsd":true}"#,

@@ -23,6 +23,7 @@ import type {
   TorrentChangesData,
   TorrentData,
   TorrentFileData,
+  TorrentFilePageData,
   TorrentSummaryData,
   TorrentTrackerData,
 } from "@/lib/torrents";
@@ -46,11 +47,12 @@ const sent: { name: string; variables: Record<string, unknown> }[] = [];
 
 // The torrent the files screen follows. Each mutation changes what the daemon will hold; the change is read,
 // by a follower new or old, only once the test publishes it, so the page can show nothing but what it was sent.
-let held: TorrentData | null = null;
-let pending: TorrentData | null = null;
+type FixtureTorrent = TorrentData & { files: TorrentFileData[] };
+let held: FixtureTorrent | null = null;
+let pending: FixtureTorrent | null = null;
 // A follower stays for the page's life: one the page has stopped following answers for an operation it no
 // longer reads, which changes nothing it shows.
-const followers = new Set<(torrent: TorrentData) => void>();
+const followers = new Set<(torrent: FixtureTorrent) => void>();
 const publish = () => {
   held = pending;
   for (const follower of followers) follower(held!);
@@ -103,6 +105,34 @@ const client = new Client({
           if (operation.kind === "mutation") {
             sent.push({ name, variables });
             holdChange(name, variables);
+          }
+          if (name === "TorrentFileUpdates") {
+            return make<{
+              operation: typeof operation;
+              data: { torrentFileUpdates: TorrentFilePageData };
+              hasNext: boolean;
+            }>((observer) => {
+              const follower = (entry: FixtureTorrent) => {
+                if (entry.id !== variables.id) return;
+                const items = entry.files;
+                observer.next({
+                  operation,
+                  data: {
+                    torrentFileUpdates: {
+                      items,
+                      totalCount: items.length,
+                      nextCursor: null,
+                    },
+                  },
+                  hasNext: true,
+                });
+              };
+              followers.add(follower);
+              queueMicrotask(() =>
+                follower(held ?? torrent(Number(variables.id), "GLOBAL", null)),
+              );
+              return () => followers.delete(follower);
+            });
           }
           if (name === "TorrentUpdates") {
             // A subscription's answers go on while each says another may follow.
@@ -346,14 +376,14 @@ const torrent = (
   id: number,
   level: SettingLevel,
   override: SeedingPolicyData | null,
-): TorrentData => ({
+): FixtureTorrent => ({
   id,
   name: `torrent ${id}`,
-  infohash: "00".repeat(20),
+  infohashV1: "00".repeat(20),
   infohashV2: null,
   state: "SEEDING",
-  stated: null,
-  detail: null,
+  stateReason: null,
+  stateDetail: null,
   routeReason: null,
   category: "movies",
   private: false,
@@ -366,12 +396,12 @@ const torrent = (
   ratio: 0.4,
   downloadBps: 0,
   uploadBps: 0,
-  uploadLimit: null,
-  downloadLimit: null,
+  uploadLimitBps: null,
+  downloadLimitBps: null,
   etaSeconds: null,
-  peers: 9,
-  seeds: 3,
-  leechers: 6,
+  connectedPeers: 9,
+  connectedSeeds: 3,
+  connectedLeechers: 6,
   maxPeers: 50,
   swarmSeeds: 12,
   swarmLeechers: 20,
@@ -382,21 +412,21 @@ const torrent = (
   downloadAvgBps: 0,
   uploadAvgBps: 0,
   wastedBytes: 0,
-  lastSeenCompleteMs: null,
+  lastSeenCompleteAt: null,
   pieceCount: null,
   pieceSize: null,
   piecesHave: null,
   createdBy: null,
-  createdAtMs: null,
+  metainfoCreatedAt: null,
   comment: null,
-  addedAtMs: 0,
-  completedAtMs: null,
+  addedAt: new Date(0).toISOString(),
+  completedAt: null,
   savePath: null,
   unpack: false,
   unpackOverride: null,
-  seedingLeft: null,
+  unpacking: null,
   seedingGoalLeft: null,
-  route: null,
+  routeKey: null,
   routeConsumer: "torrent:default",
   seedingOverride: override,
   seedingPolicy: {

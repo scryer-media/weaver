@@ -377,7 +377,7 @@ test("flow displays route evidence, opens editors, and edits weights without los
       .filter({ hasText: "Feed mirror" })
       .locator("text")
       .allTextContents(),
-    ["Feed mirror", "Up", "127.0.0.1:45130"],
+    ["Feed mirror", "Up", "Source 127.0.0.1:45130"],
   );
   await diagram
     .locator("path[stroke-dasharray]:not([stroke-dasharray='18 30'])")

@@ -61,7 +61,7 @@ const regions = (page) =>
 const egressRows = (page) =>
   page
     .getByRole("region", { name: "Egress interfaces", exact: true })
-    .locator("[role=button][style*='grid-template-columns']");
+    .locator('[role="button"]');
 const names = async (page) =>
   await egressRows(page).locator(":scope > div:first-child").allInnerTexts();
 
