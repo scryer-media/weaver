@@ -133,6 +133,7 @@ export const nextKo: LocaleDictionary = {
   "next.common.files": "파일",
   "next.common.optional": "선택 사항",
   "next.common.selectItem": "{{name}} 선택",
+  "next.common.moreActions": "추가 작업",
   "next.group.active": "진행 중",
   "next.group.attention": "확인 필요",
   "next.group.note.paused": "재개하면 계속됩니다",
@@ -2454,17 +2455,9 @@ export const nextKo: LocaleDictionary = {
   "next.torrents.bittorrent": "BitTorrent",
   "next.torrents.advanced": "고급",
   "next.torrents.peerTcp": "TCP",
-  "next.torrents.peerTcpHelp":
-    "피어 연결과 수락을 TCP로 합니다. TCP와 uTP 중 하나는 켜진 채로 있습니다.",
   "next.torrents.peerUtp": "uTP",
-  "next.torrents.peerUtpHelp":
-    "피어 연결과 수락을 uTP로 합니다. TCP와 uTP 중 하나는 켜진 채로 있습니다.",
   "next.torrents.preferDownloading": "다운로드 중 우선",
-  "next.torrents.preferDownloadingHelp":
-    "토렌트에 원하는 조각이 남아 있는 동안 각 피어에 먼저 시도하는 방식입니다. 실패하면 다른 방식을 시도합니다.",
   "next.torrents.preferSeeding": "시딩 중 우선",
-  "next.torrents.preferSeedingHelp":
-    "토렌트가 원하는 조각을 모두 가진 뒤 각 피어에 먼저 시도하는 방식입니다. 실패하면 다른 방식을 시도합니다.",
   "next.torrents.connectionsLimit": "전체 연결 수",
   "next.torrents.unchokeSlots": "업로드 슬롯",
   "next.torrents.blocklistEnabled": "IP 필터",

@@ -137,6 +137,7 @@ export const nextFr: LocaleDictionary = {
   "next.common.files": "Fichiers",
   "next.common.optional": "facultatif",
   "next.common.selectItem": "Sélectionner {{name}}",
+  "next.common.moreActions": "Plus d'actions",
   "next.group.active": "En cours",
   "next.group.attention": "À vérifier",
   "next.group.note.paused": "reprenez pour continuer",
@@ -2563,17 +2564,9 @@ export const nextFr: LocaleDictionary = {
   "next.torrents.bittorrent": "BitTorrent",
   "next.torrents.advanced": "Avancé",
   "next.torrents.peerTcp": "TCP",
-  "next.torrents.peerTcpHelp":
-    "Les pairs sont appelés et acceptés en TCP. TCP ou uTP reste activé.",
   "next.torrents.peerUtp": "uTP",
-  "next.torrents.peerUtpHelp":
-    "Les pairs sont appelés et acceptés en uTP. TCP ou uTP reste activé.",
   "next.torrents.preferDownloading": "Préférer en téléchargement",
-  "next.torrents.preferDownloadingHelp":
-    "Le transport essayé en premier pour chaque pair tant qu’il manque au torrent des pièces voulues ; l’autre est essayé s’il échoue.",
   "next.torrents.preferSeeding": "Préférer en partage",
-  "next.torrents.preferSeedingHelp":
-    "Le transport essayé en premier pour chaque pair une fois que le torrent a toutes les pièces voulues ; l’autre est essayé s’il échoue.",
   "next.torrents.connectionsLimit": "Connexions globales",
   "next.torrents.unchokeSlots": "Emplacements d'envoi",
   "next.torrents.blocklistEnabled": "Filtre IP",

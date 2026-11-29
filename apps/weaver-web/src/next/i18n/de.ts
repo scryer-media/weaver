@@ -139,6 +139,7 @@ export const nextDe: LocaleDictionary = {
   "next.common.files": "Dateien",
   "next.common.optional": "optional",
   "next.common.selectItem": "{{name}} auswählen",
+  "next.common.moreActions": "Weitere Aktionen",
   "next.group.active": "In Arbeit",
   "next.group.attention": "Braucht Aufmerksamkeit",
   "next.group.note.paused": "zum Weitermachen fortsetzen",
@@ -2566,17 +2567,9 @@ export const nextDe: LocaleDictionary = {
   "next.torrents.bittorrent": "BitTorrent",
   "next.torrents.advanced": "Erweitert",
   "next.torrents.peerTcp": "TCP",
-  "next.torrents.peerTcpHelp":
-    "Peers werden über TCP angewählt und angenommen. TCP oder uTP bleibt an.",
   "next.torrents.peerUtp": "uTP",
-  "next.torrents.peerUtpHelp":
-    "Peers werden über uTP angewählt und angenommen. TCP oder uTP bleibt an.",
   "next.torrents.preferDownloading": "Bevorzugt beim Herunterladen",
-  "next.torrents.preferDownloadingHelp":
-    "Das Protokoll, das für jeden Peer zuerst versucht wird, solange einem Torrent gewünschte Stücke fehlen; scheitert es, wird das andere versucht.",
   "next.torrents.preferSeeding": "Bevorzugt beim Seeden",
-  "next.torrents.preferSeedingHelp":
-    "Das Protokoll, das für jeden Peer zuerst versucht wird, sobald ein Torrent alle gewünschten Stücke hat; scheitert es, wird das andere versucht.",
   "next.torrents.connectionsLimit": "Verbindungen gesamt",
   "next.torrents.unchokeSlots": "Upload-Slots",
   "next.torrents.blocklistEnabled": "IP-Filter",

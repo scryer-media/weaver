@@ -141,6 +141,7 @@ export const nextEn: LocaleDictionary = {
   "next.common.files": "Files",
   "next.common.optional": "optional",
   "next.common.selectItem": "Select {{name}}",
+  "next.common.moreActions": "More actions",
   "next.group.active": "In progress",
   "next.group.attention": "Needs attention",
   "next.group.note.paused": "resume to continue",
@@ -2453,17 +2454,9 @@ export const nextEn: LocaleDictionary = {
   "next.torrents.bittorrent": "BitTorrent",
   "next.torrents.advanced": "Advanced",
   "next.torrents.peerTcp": "TCP",
-  "next.torrents.peerTcpHelp":
-    "Peers are dialed and accepted over TCP. One of TCP and uTP stays on.",
   "next.torrents.peerUtp": "uTP",
-  "next.torrents.peerUtpHelp":
-    "Peers are dialed and accepted over uTP. One of TCP and uTP stays on.",
   "next.torrents.preferDownloading": "Prefer while downloading",
-  "next.torrents.preferDownloadingHelp":
-    "The transport tried first for each peer while a torrent is short of its wanted pieces; the other is tried if it fails.",
   "next.torrents.preferSeeding": "Prefer while seeding",
-  "next.torrents.preferSeedingHelp":
-    "The transport tried first for each peer once a torrent holds every wanted piece; the other is tried if it fails.",
   "next.torrents.connectionsLimit": "Global connections",
   "next.torrents.unchokeSlots": "Upload slots",
   "next.torrents.blocklistEnabled": "IP filter",

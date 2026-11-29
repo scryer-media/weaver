@@ -206,7 +206,15 @@ export function NextShell({
           )}
         </button>
 
-        <div className="flex flex-none">
+        {/*
+         * Below `sm` the sign-out button floats over the right end of the
+         * header's first row instead of taking a column beside it, so the
+         * controls row under the title can run the full width.
+         */}
+        <div
+          className="group/bar relative flex flex-none"
+          data-signout={loginEnabled ? "" : undefined}
+        >
           <div className="min-w-0 flex-1">
             {header ?? (
               /*
@@ -214,10 +222,13 @@ export function NextShell({
                * fixes the resting height, so on a single row the padding changes
                * nothing — it only earns its keep once the controls wrap, where
                * dropping it left the first row flush against the top edge.
+               *
+               * Below `sm` the title row is the drawer button, the title and
+               * sign out, and the controls take a full-width row of their own.
                */
-              <header className="flex min-h-14 flex-none flex-wrap items-center gap-x-4 gap-y-2 border-b border-wv-line-strong bg-wv-chrome py-2 pr-4 pl-12 sm:pr-6 lg:pl-6">
-                <div className="flex min-w-0 items-baseline gap-[10px]">
-                  <h1 className="flex-none font-wv-title text-[15px] font-semibold tracking-[-0.01em]">
+              <header className="flex min-h-14 flex-none flex-wrap items-center gap-x-4 gap-y-2 border-b border-wv-line-strong bg-wv-chrome py-2 pr-4 pl-4 sm:pr-6 sm:pl-12 lg:pl-6">
+                <div className="flex min-w-0 items-baseline gap-[10px] max-sm:h-10 max-sm:w-full max-sm:items-center max-sm:pl-8 max-sm:group-data-[signout]/bar:pr-[44px]">
+                  <h1 className="flex-none font-wv-title text-[15px] font-semibold tracking-[-0.01em] max-sm:min-w-0 max-sm:flex-initial max-sm:truncate">
                     {title}
                   </h1>
                   {titleTag}
@@ -228,7 +239,7 @@ export function NextShell({
                   )}
                 </div>
                 {controls === undefined ? null : (
-                  <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-[10px] gap-y-2">
+                  <div className="flex w-full min-w-0 flex-wrap items-center justify-start gap-x-[10px] gap-y-2 sm:ml-auto sm:w-auto sm:justify-end">
                     {controls}
                   </div>
                 )}
@@ -431,7 +442,7 @@ function SignOutControl() {
   const [failed, setFailed] = useState(false);
   const label = t("next.shell.signOut");
   return (
-    <div className="flex flex-none flex-col border-b border-wv-line-strong bg-wv-chrome pr-4 sm:pr-6">
+    <div className="flex flex-none flex-col border-b border-wv-line-strong bg-wv-chrome pr-4 max-sm:absolute max-sm:top-0 max-sm:right-0 max-sm:h-14 max-sm:border-b-0 sm:pr-6">
       <div className="flex max-h-14 flex-1 items-center gap-3">
         <span
           aria-hidden="true"

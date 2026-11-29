@@ -143,7 +143,10 @@ export const DownloadRow = memo(function DownloadRow({
         </div>
       }
       right={
-        <>
+        // Below sm the figures are wider than a phone's row, so they wrap
+        // inside the list's width with the two buttons kept at the end; from
+        // sm up the wrapper drops out and they sit in the row's cluster as one line.
+        <div className="flex max-w-[calc(100cqw-48px)] flex-wrap items-center justify-end gap-x-5 gap-y-2 sm:contents">
           <span
             data-testid={torrentIds.queueRowProtocol(
               job.protocol === "TORRENT" ? "TORRENT" : "NZB",
@@ -216,7 +219,7 @@ export const DownloadRow = memo(function DownloadRow({
             onPause={onPause}
             onCancel={onCancel}
           />
-        </>
+        </div>
       }
     />
   );

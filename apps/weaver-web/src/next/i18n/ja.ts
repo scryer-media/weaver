@@ -134,6 +134,7 @@ export const nextJa: LocaleDictionary = {
   "next.common.files": "ファイル",
   "next.common.optional": "任意",
   "next.common.selectItem": "{{name}} を選択",
+  "next.common.moreActions": "その他の操作",
   "next.group.active": "進行中",
   "next.group.attention": "要確認",
   "next.group.note.paused": "再開すると続行します",
@@ -2509,17 +2510,9 @@ export const nextJa: LocaleDictionary = {
   "next.torrents.bittorrent": "BitTorrent",
   "next.torrents.advanced": "詳細",
   "next.torrents.peerTcp": "TCP",
-  "next.torrents.peerTcpHelp":
-    "ピアとの接続と受け入れを TCP で行います。TCP と uTP のどちらかはオンのままです。",
   "next.torrents.peerUtp": "uTP",
-  "next.torrents.peerUtpHelp":
-    "ピアとの接続と受け入れを uTP で行います。TCP と uTP のどちらかはオンのままです。",
   "next.torrents.preferDownloading": "ダウンロード中に優先",
-  "next.torrents.preferDownloadingHelp":
-    "トレントに必要なピースが欠けている間、各ピアに最初に試す方式です。失敗したらもう一方を試します。",
   "next.torrents.preferSeeding": "シード中に優先",
-  "next.torrents.preferSeedingHelp":
-    "トレントが必要なピースをすべて持った後、各ピアに最初に試す方式です。失敗したらもう一方を試します。",
   "next.torrents.connectionsLimit": "全体の接続数",
   "next.torrents.unchokeSlots": "アップロードスロット",
   "next.torrents.blocklistEnabled": "IP フィルター",

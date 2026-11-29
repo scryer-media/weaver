@@ -127,6 +127,7 @@ export const nextZh: LocaleDictionary = {
   "next.common.files": "文件",
   "next.common.optional": "可选",
   "next.common.selectItem": "选择 {{name}}",
+  "next.common.moreActions": "更多操作",
   "next.group.active": "进行中",
   "next.group.attention": "需要处理",
   "next.group.note.paused": "恢复后继续",
@@ -2307,17 +2308,9 @@ export const nextZh: LocaleDictionary = {
   "next.torrents.bittorrent": "BitTorrent",
   "next.torrents.advanced": "高级",
   "next.torrents.peerTcp": "TCP",
-  "next.torrents.peerTcpHelp":
-    "通过 TCP 连接和接受对等端。TCP 与 uTP 至少保留一个开启。",
   "next.torrents.peerUtp": "uTP",
-  "next.torrents.peerUtpHelp":
-    "通过 uTP 连接和接受对等端。TCP 与 uTP 至少保留一个开启。",
   "next.torrents.preferDownloading": "下载时优先",
-  "next.torrents.preferDownloadingHelp":
-    "种子仍缺所需分块时，对每个对等端首先尝试的传输方式；失败则尝试另一种。",
   "next.torrents.preferSeeding": "做种时优先",
-  "next.torrents.preferSeedingHelp":
-    "种子拥有全部所需分块后，对每个对等端首先尝试的传输方式；失败则尝试另一种。",
   "next.torrents.connectionsLimit": "全局连接数",
   "next.torrents.unchokeSlots": "上传槽位",
   "next.torrents.blocklistEnabled": "IP 过滤",

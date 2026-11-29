@@ -135,6 +135,7 @@ export const nextPt: LocaleDictionary = {
   "next.common.files": "Arquivos",
   "next.common.optional": "opcional",
   "next.common.selectItem": "Selecionar {{name}}",
+  "next.common.moreActions": "Mais ações",
   "next.group.active": "Em andamento",
   "next.group.attention": "Requer atenção",
   "next.group.note.paused": "retome para continuar",
@@ -2534,17 +2535,9 @@ export const nextPt: LocaleDictionary = {
   "next.torrents.bittorrent": "BitTorrent",
   "next.torrents.advanced": "Avançado",
   "next.torrents.peerTcp": "TCP",
-  "next.torrents.peerTcpHelp":
-    "Os pares são chamados e aceites por TCP. TCP ou uTP fica ligado.",
   "next.torrents.peerUtp": "uTP",
-  "next.torrents.peerUtpHelp":
-    "Os pares são chamados e aceites por uTP. TCP ou uTP fica ligado.",
   "next.torrents.preferDownloading": "Preferir ao transferir",
-  "next.torrents.preferDownloadingHelp":
-    "O transporte tentado primeiro com cada par enquanto faltam ao torrent peças pretendidas; se falhar, tenta-se o outro.",
   "next.torrents.preferSeeding": "Preferir ao semear",
-  "next.torrents.preferSeedingHelp":
-    "O transporte tentado primeiro com cada par quando o torrent tem todas as peças pretendidas; se falhar, tenta-se o outro.",
   "next.torrents.connectionsLimit": "Conexões globais",
   "next.torrents.unchokeSlots": "Slots de envio",
   "next.torrents.blocklistEnabled": "Filtro de IP",
