@@ -66,7 +66,7 @@ jobs:
   # job's first step.
   guard:
     name: guard
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - name: Refuse anything but a run from main
@@ -85,7 +85,7 @@ jobs:
   plan:
     name: plan
     needs: [guard]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     defaults:
       run:
@@ -134,7 +134,7 @@ jobs:
   generate-shared:
     name: generate (shared clips)
     needs: [plan]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 120
     defaults:
       run:
@@ -203,7 +203,7 @@ jobs:
   generate:
     name: generate (${{ matrix.family }})
     needs: [plan, generate-shared]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 120
     strategy:
       # One broken recipe should not hide the state of the other twelve.
@@ -280,7 +280,7 @@ jobs:
   assemble:
     name: assemble
     needs: [generate, generate-shared]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     defaults:
       run:
@@ -358,7 +358,7 @@ jobs:
   publish:
     name: publish
     needs: [assemble]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 120
     # The protected environment holds the R2 secrets and gates the run on its
     # reviewers; the corpus variables live beside it.
