@@ -107,8 +107,9 @@ impl Rc4 {
     /// about 8 cycles. Here `s[i + 3]` is read before the step's two stores,
     /// so it never waits on them, and three steps leave the read time to land
     /// on AMD's cores too; a store that lands on one of the three entries
-    /// read ahead (`j` is `i + 1` to `i + 3`, 3 times in 256) takes a cold
-    /// path that reads them again. That test runs on a counter of its own,
+    /// read ahead (`j` is `i + 1` to `i + 3`, 3 times in 256) takes a branch
+    /// that reads them again. The branch is not marked cold: moved out of
+    /// line it is slower on Zen 4. Its test runs on a counter of its own,
     /// `j` less the round's first `i`, one add a step, so it never lengthens
     /// the chain from one `j` to the next. The round starts where `i + 1` is
     /// a multiple of 16, so every `i` offset is a constant, and the sixteen
@@ -156,7 +157,6 @@ impl Rc4 {
                         t3 = ahead;
                         d = d.wrapping_add(tx);
                         if d.wrapping_sub($n + 1).to_le_bytes()[0] < 3 {
-                            std::hint::cold_path();
                             t1 = s[at($n + 1)];
                             t2 = s[at($n + 2)];
                             t3 = s[at($n + 3)];
