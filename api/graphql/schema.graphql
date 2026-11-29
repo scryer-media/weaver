@@ -4319,7 +4319,7 @@ type QueueItem {
 	The job's torrent as the torrent list's rows show it; null for an
 	NZB job, for a torrent whose row is not yet published, and while the
 	torrent client is not running. Its
-	files, peer connections and unpacked files are read on
+	files, trackers, peer connections and unpacked files are read on
 	`torrent(id)`, and asking for them here is refused.
 	"""
 	torrent: Torrent
@@ -6439,8 +6439,8 @@ type SubscriptionRoot {
 
 	Each torrent's row is read as the service last published it: no
 	files, and a change in the fields that move with the clock alone is
-	told with the next other change. A torrent's files, peer connections
-	and unpacked files are read on `torrent(id)`, and asking for them
+	told with the next other change. A torrent's files, trackers, peer
+	connections and unpacked files are read on `torrent(id)`, and asking for them
 	here is refused. The torrents are followed only once the stored
 	torrents are all read at start: asked before, it is an error with
 	code `TORRENTS_LOADING`.
