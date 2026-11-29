@@ -6915,7 +6915,6 @@ dependencies = [
  "tracing",
  "weaver-server-base",
  "weaver-server-db",
- "weaver-server-settings",
 ]
 
 [[package]]
@@ -6971,7 +6970,6 @@ dependencies = [
  "keyring-core",
  "libc",
  "lzma-turbo",
- "notify",
  "par2-rs",
  "par3-rs",
  "pbkdf2",
@@ -7002,7 +7000,6 @@ dependencies = [
  "weaver-model",
  "weaver-nntp",
  "weaver-nzb",
- "weaver-objects",
  "weaver-server-auth",
  "weaver-server-base",
  "weaver-server-composition",
@@ -7136,7 +7133,6 @@ dependencies = [
  "unicode-normalization",
  "weaver-server-base",
  "weaver-server-db",
- "weaver-server-ingest",
  "weaver-server-jobs",
  "weaver-server-settings",
 ]
@@ -7576,7 +7572,6 @@ dependencies = [
  "byteorder",
  "bytes",
  "chardetng",
- "chrono",
  "dashmap",
  "data-encoding",
  "either",
@@ -7588,7 +7583,6 @@ dependencies = [
  "httparse",
  "indexmap",
  "memchr",
- "memmap2",
  "mime_guess",
  "network-interface",
  "nix 0.31.4",
@@ -7603,7 +7597,6 @@ dependencies = [
  "serde",
  "serde_derive",
  "serde_json",
- "serde_urlencoded",
  "socket2",
  "tempfile",
  "thiserror 2.0.21",
@@ -7615,7 +7608,6 @@ dependencies = [
  "tracing-subscriber",
  "unicode-normalization",
  "url",
- "uuid",
  "walkdir",
  "weaver-model",
  "weaver-tunnel",
@@ -8221,7 +8213,6 @@ dependencies = [
  "sha2",
  "tar",
  "tempfile",
- "toml",
  "toml_edit",
 ]
 
