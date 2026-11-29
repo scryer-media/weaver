@@ -19,18 +19,21 @@ fn bare_schema() -> WeaverSchema {
 
 // Sources over a database and a configuration file in `dir`, whose
 // configuration holds `SECRET` as a key, and an exposition and a log that
-// name `dir`.
+// name `dir`. Each spells `dir` as its own format does, since a Windows
+// path holds backslashes.
 fn seeded_sources(dir: &Path, log: &LogRingBuffer) -> DiagnosticsSources {
     let data_dir = dir.to_str().expect("UTF-8 temp dir");
+    let data_dir_value = toml::Value::from(data_dir);
     std::fs::write(
         dir.join("weaver.toml"),
-        format!("data_dir = \"{data_dir}\"\napi_key = \"{SECRET}\"\n"),
+        format!("data_dir = {data_dir_value}\napi_key = \"{SECRET}\"\n"),
     )
     .expect("write config");
+    let data_dir_label = data_dir.replace('\\', r"\\");
     let exposition: &'static str = Box::leak(
         format!(
             "# HELP weaver_fixture_total Fixture.\n# TYPE weaver_fixture_total counter\n\
-             weaver_fixture_total{{path=\"{data_dir}/incoming\"}} 3\n\
+             weaver_fixture_total{{path=\"{data_dir_label}/incoming\"}} 3\n\
              weaver_other_total 1\n"
         )
         .into_boxed_str(),
@@ -48,9 +51,21 @@ fn seeded_sources(dir: &Path, log: &LogRingBuffer) -> DiagnosticsSources {
 fn read_text(read: &SectionRead) -> String {
     read.files
         .iter()
-        .map(|file| format!("{} {:?} {:?}", file.name, file.value, file.partial))
+        .map(|file| {
+            let value = match &file.value {
+                SectionValue::Json(value) => value.to_string(),
+                SectionValue::Text(text) | SectionValue::Failed(text) => text.clone(),
+            };
+            format!("{} {value} {:?}", file.name, file.partial)
+        })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+// A path as it is, and as JSON, TOML and a metric label escape it.
+fn spellings(path: &Path) -> [String; 2] {
+    let path = path.to_str().expect("UTF-8 path");
+    [path.to_string(), path.replace('\\', r"\\")]
 }
 
 #[test]
@@ -104,10 +119,7 @@ async fn every_section_is_served_redacted_and_names_nothing() {
     let log = LogRingBuffer::new(4);
     let sources = seeded_sources(dir.path(), &log);
     let canonical = std::fs::canonicalize(dir.path()).expect("canonical dir");
-    let spellings = [
-        dir.path().to_string_lossy().into_owned(),
-        canonical.to_string_lossy().into_owned(),
-    ];
+    let spellings = [spellings(dir.path()), spellings(&canonical)].concat();
     for section in DiagnosticsSection::ALL {
         let read = sources
             .read_section(
@@ -163,19 +175,28 @@ async fn service_log_lines_are_sanitized_as_the_package_writes_them() {
     let dir = tempfile::tempdir().expect("temp data dir");
     let mut log = LogRingBuffer::new(4);
     let sources = seeded_sources(dir.path(), &log);
-    let path = dir.path().join("incoming").display().to_string();
-    writeln!(log, "{{\"timestamp\":\"t\",\"level\":\"INFO\",\"target\":\"weaver\",\"fields\":{{\"message\":\"wrote {path}\"}}}}").expect("write log");
+    let path = dir.path().join("incoming");
+    let record = serde_json::json!({
+        "timestamp": "t",
+        "level": "INFO",
+        "target": "weaver",
+        "fields": {"message": format!("wrote {}", path.display())},
+    });
+    writeln!(log, "{record}").expect("write log");
 
     let service_log = sources.service_log().await;
     assert_eq!(service_log.first, 0);
     assert_eq!(service_log.records.len(), 1);
-    let sanitizer = tokio::task::spawn_blocking(move || {
+    let line = tokio::task::spawn_blocking(move || {
         let sanitizer = service_log.sanitizer().expect("table builds");
         let line = weaver_server_core::runtime::log_buffer::text_line(&service_log.records[0]);
         sanitizer.line(&line)
     })
     .await
     .expect("sanitizing task");
-    assert!(!sanitizer.contains(&path), "{sanitizer}");
-    assert!(sanitizer.contains("<data>/incoming"), "{sanitizer}");
+    for spelling in spellings(&path) {
+        assert!(!line.contains(&spelling), "{line}");
+    }
+    let stand_in = Path::new("<data>").join("incoming");
+    assert!(line.contains(stand_in.to_str().expect("UTF-8")), "{line}");
 }
