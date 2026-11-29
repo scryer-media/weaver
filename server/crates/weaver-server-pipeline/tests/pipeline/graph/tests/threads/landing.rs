@@ -986,18 +986,36 @@ async fn stored_run(
             rest.extend((0..articles(&posts, index)).map(|ordinal| (index, ordinal)));
         }
     }
+    // The articles alone keep working within its limit. A run counts what it
+    // makes on its own thread, and a piece larger than the limit is granted
+    // alone: the limit is judged only while the job has started none.
+    let mut ran = pipeline.graph_jobs[&job_id].runs().live();
     for (index, ordinal) in rest {
         take_through(&mut pipeline, job_id, &posts, index, ordinal).await;
+        ran |= pipeline.graph_jobs[&job_id].runs().live();
+        if !ran {
+            within_limit(&working);
+        }
     }
     let disk = pipeline.graph_jobs[&job_id].disk().unwrap().clone();
     settle(&mut pipeline, job_id).await;
+    // What its runs make is part of how the job ends: each is heard to its
+    // end, and then what it left to write.
+    while pipeline.graph_jobs[&job_id].runs().live() {
+        ran = true;
+        let said = pipeline.graph_runs.recv().await.unwrap();
+        pipeline.graph_run_said(said);
+        settle(&mut pipeline, job_id).await;
+    }
     disk.barrier().wait_aside();
     assert!(!disk.barrier().unwritten());
     let delivered = read(&staging_dir.join("inside.mkv"));
     assert_eq!(delivered, member);
     no_budget_waits(&working);
     no_budget_waits(&output);
-    within_limit(&working);
+    if !ran {
+        within_limit(&working);
+    }
     nothing_waits_counted(&pipeline, job_id);
     let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(&staging_dir)
         .unwrap()
@@ -1095,13 +1113,17 @@ async fn a_solid_compressed_archives_volume_does_not_park_on_a_full_output() {
 // A mixed set streams its stored member to output in the step as a stored
 // set does: its volumes' results park for a full output, and once output
 // drains, the job ends as it does with no pressure: the same member, the
-// same delivery and status, the same files. This harness starts no run, so
-// the made member is left to the engines' mixed-set tests.
+// same delivery and status, the same files, the one its run makes with them.
 #[tokio::test]
 async fn a_mixed_archives_volume_parks_for_a_full_output_and_ends_the_same() {
     let pressed = stored_run(JobId(92_964), true, mixed_posts(26)).await;
     let free = stored_run(JobId(92_965), false, mixed_posts(26)).await;
     assert!(free.2.is_some());
+    assert!(
+        free.3
+            .iter()
+            .any(|(name, bytes)| name == "notes.nfo" && *bytes == [0; 65_536])
+    );
     assert_eq!(pressed, free);
 }
 
