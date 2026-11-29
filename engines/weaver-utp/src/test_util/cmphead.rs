@@ -35,7 +35,7 @@ impl std::fmt::Debug for CmpUtpHeader {
         write!(
             f,
             ":payload_len={}",
-            self.payload.as_ref().map(|p| p.len()).unwrap_or_default()
+            self.payload.as_ref().map_or_default(|p| p.len())
         )?;
         w!(payload);
         Ok(())
@@ -66,11 +66,6 @@ impl PartialEq<CmpUtpHeader> for UtpHeader {
 impl PartialEq<CmpUtpHeader> for UtpMessage {
     fn eq(&self, other: &CmpUtpHeader) -> bool {
         self.header == *other
-            && self.payload()
-                == other
-                    .payload
-                    .as_ref()
-                    .map(|p| p.as_bytes())
-                    .unwrap_or_default()
+            && self.payload() == other.payload.as_ref().map_or_default(|p| p.as_bytes())
     }
 }

@@ -550,7 +550,7 @@ fn cgroup_limit_in_hierarchy(
 fn cgroup_directory(mount: &CgroupMount, cgroup_path: &str) -> Option<PathBuf> {
     let group = Path::new(cgroup_path).strip_prefix("/").ok()?;
     let root = mount.root.strip_prefix("/").ok()?;
-    let relative = if root.as_os_str().is_empty() {
+    let relative = if root.is_empty() {
         group
     } else {
         group.strip_prefix(root).ok()?

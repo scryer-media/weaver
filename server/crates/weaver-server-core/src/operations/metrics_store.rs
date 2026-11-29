@@ -607,8 +607,7 @@ fn aggregate_single_counter_rollup(
 ) -> CounterRollupValue {
     let end = points
         .last()
-        .map(|point| point.counter_values[index])
-        .unwrap_or_default();
+        .map_or_default(|point| point.counter_values[index]);
     let avg_rate = if points.len() >= 2 {
         let first = &points[0];
         let last = &points[points.len() - 1];
@@ -623,9 +622,9 @@ fn aggregate_single_counter_rollup(
     };
 
     let mut peak_rate = 0.0_f64;
-    for window in points.windows(2) {
-        let previous = &window[0];
-        let current = &window[1];
+    for [left, right] in points.array_windows() {
+        let previous = left;
+        let current = right;
         let elapsed = (current.timestamp_epoch_sec - previous.timestamp_epoch_sec) as f64;
         if elapsed <= 0.0 {
             continue;
@@ -677,8 +676,7 @@ fn aggregate_counter_rollups_from_rollups(
         CounterRollupValue {
             end: points
                 .last()
-                .map(|point| point.counter_values[index].end)
-                .unwrap_or_default(),
+                .map_or_default(|point| point.counter_values[index].end),
             avg_rate: weighted_mean(points.iter().map(|point| {
                 (
                     point.counter_values[index].avg_rate,

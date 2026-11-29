@@ -2026,10 +2026,9 @@ impl Op {
     // The path the operation is about, to name a failure.
     fn path(&self) -> PathBuf {
         match self {
-            Op::Write { create, .. } => create
-                .as_ref()
-                .map(|create| create.path.clone())
-                .unwrap_or_default(),
+            Op::Write { create, .. } => {
+                create.as_ref().map_or_default(|create| create.path.clone())
+            }
             Op::Truncate { create, .. } | Op::Close { create, .. } => create.path.clone(),
             Op::Run { path, .. } => path.clone(),
             Op::Release { .. } | Op::Forget => PathBuf::new(),
@@ -2988,7 +2987,7 @@ fn perform(state: &LaneState, key: &Key, op: Op, forced: Option<io::Error>, ran:
         // path the operation carries, or the one its file was opened at.
         _ if forced.is_some() => {
             failed_at = op.path();
-            if failed_at.as_os_str().is_empty()
+            if failed_at.is_empty()
                 && let Some(open) = file.and_then(|file| held.open.get(&file))
             {
                 failed_at.clone_from(&open.path);

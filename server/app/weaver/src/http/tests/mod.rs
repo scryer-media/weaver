@@ -660,7 +660,7 @@ fn parse_prometheus_sample(line: &str) -> Result<ParsedSample, String> {
         .strip_prefix(' ')
         .ok_or_else(|| format!("missing value separator in {line:?}"))?;
     let valid_value = matches!(value, "NaN" | "+Inf" | "-Inf") || {
-        let body = value.strip_prefix('-').unwrap_or(value);
+        let body = value.trim_prefix('-');
         let (mantissa, exponent) = match body.split_once(['e', 'E']) {
             Some((mantissa, exponent)) => (mantissa, Some(exponent)),
             None => (body, None),
@@ -668,7 +668,7 @@ fn parse_prometheus_sample(line: &str) -> Result<ParsedSample, String> {
         !mantissa.is_empty()
             && mantissa.chars().all(|c| c.is_ascii_digit() || c == '.')
             && exponent.is_none_or(|exponent| {
-                let digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+                let digits = exponent.trim_prefix(['+', '-']);
                 !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
             })
     };

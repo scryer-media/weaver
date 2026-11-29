@@ -250,7 +250,7 @@ fn a_rar5_header_reads_from_one_delivery_past_a_front_bound_short() {
 #[test]
 fn a_rar3_footer_gives_the_set_and_its_width() {
     let bytes = rev3(4, 250);
-    let footer: [u8; RAR3_FOOTER] = bytes[bytes.len() - RAR3_FOOTER..].try_into().unwrap();
+    let footer: [u8; RAR3_FOOTER] = *bytes[bytes.len() - RAR3_FOOTER..].as_array().unwrap();
     let read = header::rar3(&footer, bytes.len() as u64).expect("a footer");
     assert_eq!((read.data_count, read.rec_count), (4, 1));
     assert_eq!(read.sizes, vec![250; 4]);

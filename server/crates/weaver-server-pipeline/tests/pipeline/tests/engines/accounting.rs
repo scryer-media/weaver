@@ -320,7 +320,7 @@ async fn a_clean_post_ends_its_download_with_nothing_remaining() {
     assert_eq!(report.file_remaining_bytes, report.file_parked_bytes);
     let seen = &graph.graph().remaining;
     assert!(
-        seen.windows(2).all(|pair| pair[1].0 <= pair[0].0),
+        seen.array_windows().all(|[left, right]| right.0 <= left.0),
         "{seen:?}"
     );
 }
@@ -346,7 +346,7 @@ async fn a_loss_grows_remaining_by_the_recovery_it_asks_for() {
     let parked_most = seen.iter().map(|(_, wanted)| *wanted).min().unwrap();
     assert_eq!(report.wanted_bytes - parked_most, fetched, "{seen:?}");
     assert!(
-        seen.windows(2).any(|pair| pair[1].0 > pair[0].0),
+        seen.array_windows().any(|[left, right]| right.0 > left.0),
         "{seen:?}"
     );
 }

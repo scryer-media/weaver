@@ -197,7 +197,7 @@ async fn read_body(mut response: reqwest::Response) -> anyhow::Result<String> {
         }
         body.extend_from_slice(&chunk);
     }
-    Ok(String::from_utf8_lossy(&body).into_owned())
+    Ok(String::from_utf8_lossy_owned(body))
 }
 
 pub fn make_ssdp_search_request(kind: &str) -> String {

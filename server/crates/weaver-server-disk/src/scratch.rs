@@ -598,6 +598,7 @@ impl Drop for Lease {
 mod sys {
     use std::fs::{File, OpenOptions};
     use std::io;
+    use std::mem::DropGuard;
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{FileExt, OpenOptionsExt};
     use std::path::Path;
@@ -650,7 +651,7 @@ mod sys {
                 .open(path)
                 .map_err(|error| (Step::Create, error))?;
             // From here the file is ours, and goes on any failure.
-            let made = Made(path);
+            let made = DropGuard::new(path, remove);
             preallocate(&file, len).map_err(|error| {
                 let step = match unsupported(&error) {
                     true => Step::PreallocateUnsupported,
@@ -668,7 +669,7 @@ mod sys {
                 (step, error)
             })?;
             mapping.probe(&file).map_err(|error| (Step::Probe, error))?;
-            std::mem::forget(made);
+            DropGuard::dismiss(made);
             Ok(mapping)
         }
 
@@ -722,15 +723,6 @@ mod sys {
             unsafe {
                 libc::munmap(self.ptr().cast(), self.len);
             }
-        }
-    }
-
-    // Removes the file at the path unless forgotten.
-    struct Made<'a>(&'a Path);
-
-    impl Drop for Made<'_> {
-        fn drop(&mut self) {
-            remove(self.0);
         }
     }
 

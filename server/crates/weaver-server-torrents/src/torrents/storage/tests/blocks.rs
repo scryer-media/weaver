@@ -792,7 +792,7 @@ async fn scrambled_seed(
             if read.read_exact(&mut payload).await.is_err() {
                 return;
             }
-            let field = |at: usize| u32::from_be_bytes(payload[at..at + 4].try_into().unwrap());
+            let field = |at: usize| u32::from_be_bytes(*payload[at..at + 4].as_array().unwrap());
             match id {
                 6 => {
                     let asked = (field(0), field(4), field(8));

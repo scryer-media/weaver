@@ -12,7 +12,7 @@ fn assert_sorted(order: &[JobId], persisted: &mut HashMap<JobId, i64>, writes: &
     persisted.extend(writes.iter().copied());
     let stored: Vec<i64> = order.iter().map(|id| persisted[id]).collect();
     assert!(
-        stored.windows(2).all(|pair| pair[0] < pair[1]),
+        stored.array_windows().all(|[left, right]| left < right),
         "{stored:?}"
     );
 }
@@ -44,7 +44,7 @@ fn moving_one_job_writes_one_row_once_the_positions_are_spaced() {
     }
 
     // Removing rows and appending one writes only the new row.
-    order.retain(|id| id.0 % 3 != 0);
+    order.retain(|id| !id.0.is_multiple_of(3));
     order.push(JobId(20_000));
     let writes = queue_position_writes(&order, &persisted);
     assert_eq!(writes.len(), 1);

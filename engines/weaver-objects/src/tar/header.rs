@@ -220,7 +220,7 @@ fn pax(mut records: &[u8], extended: &mut Extended) {
             return;
         };
         let record = &records[space + 1..length];
-        let record = record.strip_suffix(b"\n").unwrap_or(record);
+        let record = record.trim_suffix(b"\n");
         if let Some(equals) = record.iter().position(|&byte| byte == b'=') {
             let value = &record[equals + 1..];
             match &record[..equals] {

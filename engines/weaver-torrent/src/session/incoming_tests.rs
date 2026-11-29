@@ -721,7 +721,7 @@ fn v2_torrent(hybrid: bool) -> crate::core::v2_test_torrent::TestTorrent {
 
 // The info hash of a 68-byte handshake answer.
 fn answered_hash(answer: &[u8]) -> Option<super::Id20> {
-    (answer.len() == 68).then(|| super::Id20::new(answer[28..48].try_into().unwrap()))
+    (answer.len() == 68).then(|| super::Id20::new(*answer[28..48].as_array().unwrap()))
 }
 
 #[tokio::test]

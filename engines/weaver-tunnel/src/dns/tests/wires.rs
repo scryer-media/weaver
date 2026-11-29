@@ -709,7 +709,7 @@ impl Carrier for Servers {
                         };
                         let closes = response
                             .to_ascii_lowercase()
-                            .windows(17)
+                            .array_windows::<17>()
                             .any(|bytes| bytes == b"connection: close");
                         if sent.is_err() || closes {
                             return;
@@ -1000,7 +1000,10 @@ fn answers(_: IpAddr, qtype: u16, query: &[u8]) -> Vec<u8> {
 async fn read_request<S: AsyncRead + Unpin>(stream: &mut S) -> Option<Seen> {
     let mut buffer = Vec::new();
     let end = loop {
-        if let Some(at) = buffer.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+        if let Some(at) = buffer
+            .array_windows::<4>()
+            .position(|bytes| bytes == b"\r\n\r\n")
+        {
             break at + 4;
         }
         let mut chunk = [0; 1024];
@@ -1175,7 +1178,7 @@ async fn dot_fails_a_certificate_that_does_not_name_the_address_and_never_asks_i
         kinds.iter().all(|kind| matches!(kind, 0x14..=0x16)),
         "{kinds:?}"
     );
-    assert!(!sent.windows(7).any(|bytes| bytes == b"fixture"));
+    assert!(!sent.array_windows::<7>().any(|bytes| bytes == b"fixture"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1196,7 +1199,7 @@ async fn dot_with_a_name_verifies_against_the_name_and_sends_it() {
     assert_eq!(lookup.addresses, seven());
     // The name rides in the ClientHello as SNI.
     let sent = servers.log.lock().unwrap().sent[0].lock().unwrap().clone();
-    assert!(sent.windows(8).any(|bytes| bytes == b"dns.test"));
+    assert!(sent.array_windows::<8>().any(|bytes| bytes == b"dns.test"));
 
     let resolution = recorded(
         &servers,
@@ -1398,7 +1401,7 @@ async fn a_server_failing_https_is_passed_over_and_the_record_names_the_next() {
 
 // Both families and an alias, three queries in all.
 fn alias(_: IpAddr, qtype: u16, query: &[u8]) -> Vec<u8> {
-    let target = query.windows(6).any(|name| name == b"target");
+    let target = query.array_windows::<6>().any(|name| name == b"target");
     match (qtype, target) {
         (1, false) => respond(query, 0, &[rr(&ASKED, 5, 60, &wire("target.test"))], &[]),
         (1, true) => v4(query, 60),
@@ -1619,7 +1622,7 @@ async fn doh_with_a_name_verifies_against_it_sends_it_as_the_host_and_dials_the_
     }
     // The name rides in the ClientHello as SNI.
     let sent = servers.log.lock().unwrap().sent[0].lock().unwrap().clone();
-    assert!(sent.windows(8).any(|bytes| bytes == b"dns.test"));
+    assert!(sent.array_windows::<8>().any(|bytes| bytes == b"dns.test"));
 
     // Without the name, the same certificate does not name the server.
     let resolution = recorded(
@@ -1978,7 +1981,7 @@ fn leaked(servers: &Servers) -> bool {
     servers
         .sent()
         .iter()
-        .any(|sent| sent.windows(7).any(|bytes| bytes == b"fixture"))
+        .any(|sent| sent.array_windows::<7>().any(|bytes| bytes == b"fixture"))
 }
 
 #[tokio::test(start_paused = true)]
@@ -2508,7 +2511,7 @@ async fn doh_asks_again_over_http_1_1_a_stream_left_on_a_spent_http_2_connection
 #[tokio::test(start_paused = true)]
 async fn doh_over_http_2_grown_wary_sends_a_query_waited_on_beside_one_asked_ahead() {
     let answer = |asked: IpAddr, qtype: u16, query: &[u8]| {
-        if query.windows(6).any(|name| name == b"silent") {
+        if query.array_windows::<6>().any(|name| name == b"silent") {
             return Vec::new();
         }
         seven_then_six(asked, qtype, query)
@@ -2956,7 +2959,7 @@ async fn plain_dns_tells_a_reset_stream_from_one_the_server_closed() {
 #[tokio::test(start_paused = true)]
 async fn dot_sends_a_query_its_connection_goes_with_three_times_then_fails_it() {
     let answer = |asked: IpAddr, qtype: u16, query: &[u8]| {
-        if query.windows(5).any(|name| name == b"stuck") {
+        if query.array_windows::<5>().any(|name| name == b"stuck") {
             return Vec::new();
         }
         seven_then_six(asked, qtype, query)
@@ -3002,7 +3005,7 @@ async fn dot_grown_wary_sends_a_query_waited_on_and_not_one_asked_ahead() {
     let ahead = Arc::new(tokio::sync::Semaphore::new(0));
     let seen = ahead.clone();
     let answer = move |asked: IpAddr, qtype: u16, query: &[u8]| {
-        if query.windows(5).any(|name| name == b"ahead") {
+        if query.array_windows::<5>().any(|name| name == b"ahead") {
             seen.add_permits(1);
             return Vec::new();
         }
@@ -3086,7 +3089,7 @@ async fn dot_writes_queries_given_together_at_once_on_one_connection() {
 #[tokio::test(start_paused = true)]
 async fn doh_over_http_1_1_a_query_waited_on_goes_before_one_asked_ahead() {
     let answer = |asked: IpAddr, qtype: u16, query: &[u8]| {
-        if query.windows(6).any(|name| name == b"silent") {
+        if query.array_windows::<6>().any(|name| name == b"silent") {
             return Vec::new();
         }
         seven_then_six(asked, qtype, query)
@@ -3123,7 +3126,7 @@ async fn doh_over_http_1_1_a_query_waited_on_goes_before_one_asked_ahead() {
     assert!(
         requests
             .iter()
-            .all(|seen| !seen.body.windows(5).any(|name| name == b"ahead"))
+            .all(|seen| !seen.body.array_windows::<5>().any(|name| name == b"ahead"))
     );
 }
 

@@ -51,7 +51,7 @@ fn header_last(pieces: usize, piece: usize) -> HeaderLast {
     let footer = data_at + payload.len();
     assert_eq!(
         footer,
-        data_at + u64::from_le_bytes(archive[12..20].try_into().unwrap()) as usize
+        data_at + u64::from_le_bytes(*archive[12..20].as_array().unwrap()) as usize
     );
     let dir = tempfile::tempdir().unwrap();
     let mut writer = NamespaceWriter::new(

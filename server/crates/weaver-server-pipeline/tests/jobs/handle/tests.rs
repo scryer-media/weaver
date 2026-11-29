@@ -1174,9 +1174,8 @@ fn the_owned_jobs_keep_their_positions_through_each_add_and_removal() {
     let mut rows = crate::jobs::OwnedRows::default();
     let held = |rows: &crate::jobs::OwnedRows, gone: &[JobId]| {
         let jobs = rows.rows();
-        assert!(jobs.windows(2).all(|pair| {
-            (pair[0].created_at_epoch_ms, pair[0].job_id)
-                <= (pair[1].created_at_epoch_ms, pair[1].job_id)
+        assert!(jobs.array_windows().all(|[left, right]| {
+            (left.created_at_epoch_ms, left.job_id) <= (right.created_at_epoch_ms, right.job_id)
         }));
         for (at, job) in jobs.iter().enumerate() {
             assert_eq!(rows.position(job.job_id), Some(at));

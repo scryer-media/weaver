@@ -123,8 +123,7 @@ fn derived_block_crcs_match_par2_rs_over_an_article_tiling() {
         }
 
         let mut segments: Vec<Segment> = Vec::new();
-        for window in bounds.windows(2) {
-            let (start, end) = (window[0], window[1]);
+        for &[start, end] in bounds.array_windows() {
             let mut pass = SegmentedCrc32::new(start as u64, CheckpointPlan::Single(block_size));
             let mut cursor = start;
             while cursor < end {

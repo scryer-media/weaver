@@ -620,11 +620,11 @@ impl PeerHandler {
         let changed = match have {
             None | Some(peers::Have::Known) => false,
             Some(peers::Have::Completed) => true,
-            Some(peers::Have::Gained) => self
+            Some(peers::Have::Gained) => !self
                 .state
                 .lock_read("on_have")
                 .get_chunks()
-                .map_or(true, |chunks| !chunks.is_piece_have(piece)),
+                .is_ok_and(|chunks| chunks.is_piece_have(piece)),
         };
         if changed {
             self.on_bitfield_notify.notify_waiters();

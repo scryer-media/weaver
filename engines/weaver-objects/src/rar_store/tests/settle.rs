@@ -552,7 +552,7 @@ fn looking_only_at_what_changed_settles_every_set() {
         let order: Vec<usize> = (0..count)
             .rev()
             .filter(|at| at % 2 == 1)
-            .chain((0..count).filter(|at| at % 2 == 0))
+            .chain((0..count).filter(|at| at.is_multiple_of(2)))
             .collect();
         for volume in order {
             owner.backwards(volume, 900);

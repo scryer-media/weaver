@@ -303,7 +303,7 @@ pub fn recovery_blocks(post: &Post) -> Vec<Vec<u32>> {
     let mut at = 0;
     while at + HEADER <= bytes.len() {
         assert_eq!(&bytes[at..at + 8], b"PAR2\0PKT", "a packet at {at}");
-        let length = u64::from_le_bytes(bytes[at + 8..at + 16].try_into().unwrap()) as usize;
+        let length = u64::from_le_bytes(*bytes[at + 8..at + 16].as_array().unwrap()) as usize;
         if &bytes[at + 48..at + 64] == RECOVERY {
             // The exponent leads the block.
             let (start, end) = (at + HEADER + 4, at + length);
@@ -323,7 +323,7 @@ pub fn without_slice_checksums(bytes: &[u8]) -> Vec<u8> {
     let mut at = 0;
     while at + HEADER <= bytes.len() {
         assert_eq!(&bytes[at..at + 8], b"PAR2\0PKT", "a packet at {at}");
-        let length = u64::from_le_bytes(bytes[at + 8..at + 16].try_into().unwrap()) as usize;
+        let length = u64::from_le_bytes(*bytes[at + 8..at + 16].as_array().unwrap()) as usize;
         if &bytes[at + 48..at + 64] != SLICE_CHECKSUMS {
             kept.extend_from_slice(&bytes[at..at + length]);
         }
@@ -339,7 +339,7 @@ pub fn recovery_packet(volume: &Post) -> Vec<u8> {
     let bytes = &volume.bytes;
     let mut at = 0;
     while at + HEADER <= bytes.len() {
-        let length = u64::from_le_bytes(bytes[at + 8..at + 16].try_into().unwrap()) as usize;
+        let length = u64::from_le_bytes(*bytes[at + 8..at + 16].as_array().unwrap()) as usize;
         if &bytes[at + 48..at + 64] == RECOVERY {
             return bytes[at..at + length].to_vec();
         }
@@ -2232,10 +2232,7 @@ pub(in crate::pipeline::tests) fn observe(
     view.scratch = view.scratch.max(tree_bytes(&state.working_dir));
     view.shelved = view.shelved.max(job.writer().kept_bytes());
     for (node, kept, files) in job.writer().kept_by_node() {
-        let kind = tree
-            .kind(node)
-            .map(|kind| kind.to_string())
-            .unwrap_or_default();
+        let kind = tree.kind(node).map_or_default(|kind| kind.to_string());
         let entry = view.shelved_by.entry(node).or_insert((kind, 0));
         entry.1 = entry.1.max(kept);
         view.shelf_files.entry(node).or_default().extend(files);

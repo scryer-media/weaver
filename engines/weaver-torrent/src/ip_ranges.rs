@@ -483,7 +483,7 @@ mod tests {
                     }
                 }
             }
-            if next() % 2 == 0 {
+            if next().is_multiple_of(2) {
                 text.push_str("last:10.0.0.1-10.0.0.9");
                 v4.push("10.0.0.1".parse().unwrap().."10.0.0.10".parse().unwrap());
             }

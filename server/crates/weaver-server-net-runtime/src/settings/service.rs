@@ -262,8 +262,7 @@ impl SettingsServiceQueries for SqlDatabase {
         let metrics = MetricsConfig {
             per_job_series: settings
                 .get("metrics.per_job_series")
-                .map(|value| PerJobSeries::from_str_or_default(value))
-                .unwrap_or_default(),
+                .map_or_default(|value| PerJobSeries::from_str_or_default(value)),
         };
 
         let seeding = seeding_policy_from_settings(&settings);

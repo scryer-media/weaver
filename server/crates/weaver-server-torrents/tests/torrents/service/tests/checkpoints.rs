@@ -121,7 +121,7 @@ async fn the_checkpoint_follows_the_verified_pieces_between_ticks() {
             )
             .unwrap();
         let verified = piece + 1;
-        if verified % CHECKPOINT_PIECES == 0 {
+        if verified.is_multiple_of(CHECKPOINT_PIECES) {
             let saves = base + u64::from(verified / CHECKPOINT_PIECES);
             written
                 .wait_for(|written| written.checkpoints >= saves)

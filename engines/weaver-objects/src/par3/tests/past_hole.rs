@@ -42,10 +42,10 @@ fn whole_packet(run: &[u8]) -> (usize, usize) {
     loop {
         let at = from
             + run[from..]
-                .windows(8)
+                .array_windows::<8>()
                 .position(|window| window == MAGIC)
                 .expect("a whole packet past the hole");
-        let length = u64::from_le_bytes(run[at + 24..at + 32].try_into().unwrap()) as usize;
+        let length = u64::from_le_bytes(*run[at + 24..at + 32].as_array().unwrap()) as usize;
         if at + length <= run.len() {
             return (at, length);
         }

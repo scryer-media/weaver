@@ -247,7 +247,7 @@ fn summary(outcome: &Outcome) -> String {
     let names: Vec<&str> = outcome
         .files
         .keys()
-        .map(|name| name.strip_prefix(&format!("{FOLDER}/")).unwrap_or(name))
+        .map(|name| name.trim_prefix(&format!("{FOLDER}/")))
         .collect();
     format!("{status} [{}]", names.join(", "))
 }

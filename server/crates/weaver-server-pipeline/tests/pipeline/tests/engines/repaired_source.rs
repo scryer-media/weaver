@@ -84,7 +84,7 @@ async fn periodic_copy7z_repair_preserves_archive_before_extraction() {
             );
             assert_eq!(
                 par2_rs::checksum::crc32(&rebuilt[12..32]),
-                u32::from_le_bytes(rebuilt[8..12].try_into().unwrap())
+                u32::from_le_bytes(*rebuilt[8..12].as_array().unwrap())
             );
             observed = true;
         })

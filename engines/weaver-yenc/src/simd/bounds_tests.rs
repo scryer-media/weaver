@@ -737,7 +737,7 @@ fn long_end_search_chunks_stay_in_bounds() {
                     // Every eighth length, and the two longest, again with the
                     // input's end, then the output's, 1..=63 bytes before the
                     // guard page.
-                    if len % 8 != 0 && len < MAX - 1 {
+                    if !len.is_multiple_of(8) && len < MAX - 1 {
                         continue;
                     }
                     for gap in 1..64 {

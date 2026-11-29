@@ -1410,7 +1410,7 @@ pub(super) async fn read_request(
     let (conn, _) = listener.accept().await.unwrap();
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];
-    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+    while !buf.array_windows::<4>().any(|w| w == b"\r\n\r\n") {
         conn.readable().await.unwrap();
         match conn.try_read(&mut chunk) {
             Ok(0) => panic!("connection closed before the request was read"),

@@ -60,8 +60,7 @@ fn rewrite_index_html(raw: &[u8], entry: &SpaEntry<'_>) -> Vec<u8> {
         appearance.mode.to_value(),
         appearance
             .accent
-            .map(|accent| accent.to_value().to_string())
-            .unwrap_or_default(),
+            .map_or_default(|accent| accent.to_value().to_string()),
     );
     let html = String::from_utf8_lossy(raw).replacen("data-appearance-root", &attributes, 1);
     let html = if base_url.is_empty() {

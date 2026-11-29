@@ -1118,7 +1118,7 @@ async fn writer_queue_write_and_events_execute_in_enqueue_order() {
     // Enqueue: Write(0), InsertJobEvents(1), Write(2), InsertJobEvents(3), Write(4).
     for i in 0..5u64 {
         let kind = format!("K{i}");
-        if i % 2 == 0 {
+        if i.is_multiple_of(2) {
             db.try_queue_write("order_probe", move |db| {
                 db.insert_job_event(job_id, i as i64, &kind, "w", None)
             })

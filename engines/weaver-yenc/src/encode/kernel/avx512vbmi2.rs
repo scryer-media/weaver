@@ -1848,7 +1848,7 @@ mod tests {
                         5 => r as u8,
                         // Escapes on each block's first and last byte, a
                         // line-edge byte now and then, zeros between.
-                        6 if i % 64 == 0 || i % 64 == 63 => CRIT[(r >> 8) as usize % 4],
+                        6 if i.is_multiple_of(64) || i % 64 == 63 => CRIT[(r >> 8) as usize % 4],
                         6 if r & 7 == 0 => EDGE[(r >> 8) as usize % 3],
                         _ => 0,
                     }

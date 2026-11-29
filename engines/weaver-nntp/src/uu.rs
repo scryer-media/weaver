@@ -559,7 +559,7 @@ impl UuDecoder {
         // See [`UU_MAX_VIRTUAL_PAD_CHARS`] for the bound and why it is three.
         if declared <= UU_MAX_LINE_BYTES
             && minimum - payload.len() <= UU_MAX_VIRTUAL_PAD_CHARS
-            && payload.len() % 4 != 0
+            && !payload.len().is_multiple_of(4)
         {
             self.decode_full_line(declared, payload);
             return;

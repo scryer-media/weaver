@@ -149,8 +149,7 @@ fn every_proxy(policy: &Value, pools: &HashMap<u32, Vec<u32>>) -> Vec<u32> {
         return policy
             .get("proxyIds")
             .and_then(Value::as_array)
-            .map(|ids| ids.iter().filter_map(id).collect())
-            .unwrap_or_default();
+            .map_or_default(|ids| ids.iter().filter_map(id).collect());
     };
     let mut proxies = Vec::new();
     for leg in legs {

@@ -418,10 +418,8 @@ impl Owner {
     fn again(&mut self, ranges: &[(VolumeIndex, ByteRange)]) {
         let mut read_back = Vec::new();
         for &(volume, range) in ranges {
-            let pieces: Vec<(ByteRange, Provenance)> = self
-                .delivered
-                .get(&volume.0)
-                .map(|coverage| {
+            let pieces: Vec<(ByteRange, Provenance)> =
+                self.delivered.get(&volume.0).map_or_default(|coverage| {
                     coverage
                         .overlapping(range)
                         .filter_map(|run| Some((run.range.intersect(range)?, run.provenance)))
@@ -434,8 +432,7 @@ impl Owner {
                                 })
                         })
                         .collect()
-                })
-                .unwrap_or_default();
+                });
             for (piece, provenance) in pieces {
                 let (members, object) = (&self.members, &self.object);
                 let most = &mut self.again_read_most;

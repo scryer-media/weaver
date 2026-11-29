@@ -223,8 +223,7 @@ impl Tree {
         while let Some(at) = nodes.pop() {
             let members: Vec<MemberId> = self
                 .namespace(at)
-                .map(|namespace| namespace.members().map(|record| record.id).collect())
-                .unwrap_or_default();
+                .map_or_default(|namespace| namespace.members().map(|record| record.id).collect());
             for held in members {
                 self.place(at, held, effects);
                 if let Some((below, _)) = self.child_of(at, held)

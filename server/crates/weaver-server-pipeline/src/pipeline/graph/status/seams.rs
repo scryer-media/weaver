@@ -157,8 +157,7 @@ fn note_disputed(pipeline: &mut Pipeline, job_id: JobId) {
     let events = pipeline
         .graph_jobs
         .get(&job_id)
-        .map(|job| disputed_files(job_id, job))
-        .unwrap_or_default();
+        .map_or_default(|job| disputed_files(job_id, job));
     for event in events {
         pipeline.emit_job_event(event);
     }
@@ -329,8 +328,7 @@ fn disputed_files(job_id: JobId, job: &GraphJob) -> Vec<PipelineEvent> {
             let file = tree
                 .namespace(node)
                 .and_then(|namespace| namespace.get(member))
-                .map(|record| record.output_name.clone())
-                .unwrap_or_default();
+                .map_or_default(|record| record.output_name.clone());
             info!(
                 job_id = job_id.0,
                 node = set.0,
@@ -873,8 +871,7 @@ impl Pipeline {
                 let losses = self
                     .given_up
                     .get(&job_id)
-                    .map(|given_up| given_up.file(file_id.file_index))
-                    .unwrap_or_default();
+                    .map_or_default(|given_up| given_up.file(file_id.file_index));
                 row.lost_articles = losses.lost;
                 row.lost_bytes = losses.bytes;
                 row.declared_bytes = file.segments.iter().map(|s| u64::from(s.bytes)).sum();
@@ -1378,9 +1375,7 @@ pub fn stage_events(
     }
     if phase == RootPhase::Done && repair_reported {
         let outcomes = summary.outcomes();
-        let failed = failure(&summary, &outcomes, job)
-            .map(|failure| failure.objects)
-            .unwrap_or_default();
+        let failed = failure(&summary, &outcomes, job).map_or_default(|failure| failure.objects);
         if let Some((damaged, reachable)) =
             summary
                 .sets

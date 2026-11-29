@@ -375,7 +375,7 @@ async fn per_article_exclusions_decide_which_server_a_job_is_blocked_on() {
     // Half the hot job's articles failed on this server, the other half were
     // merely rotated away from it: neither may come back to it.
     pipeline.rewrite_queue(hot, |work| {
-        if work.segment_id.segment_number % 2 == 0 {
+        if work.segment_id.segment_number.is_multiple_of(2) {
             work.exclude_servers = weaver_nntp::ServerSet::from([SERVER_A]);
         } else {
             work.avoid_server = Some(SERVER_A);

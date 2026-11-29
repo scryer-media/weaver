@@ -1533,7 +1533,7 @@ mod split {
         bounds.extend_from_slice(cuts);
         bounds.push(archive.len());
         bounds
-            .windows(2)
+            .array_windows::<2>()
             .zip(1..)
             .map(|(span, number)| {
                 Post::plain(
@@ -2364,7 +2364,7 @@ mod coded_apart {
         ];
         let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
         for (index, (name, bytes)) in files.iter().enumerate() {
-            writer.set_content_methods(if index % 2 == 0 {
+            writer.set_content_methods(if index.is_multiple_of(2) {
                 copy()
             } else {
                 coded.clone()

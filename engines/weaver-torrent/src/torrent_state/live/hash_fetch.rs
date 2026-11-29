@@ -1042,7 +1042,7 @@ mod tests {
                 .collect();
             let peers: Vec<(SocketAddr, Vec<bool>, Duration)> = (0..6u16)
                 .map(|i| {
-                    let has = (0..PIECES).map(|_| next() % 3 == 0).collect();
+                    let has = (0..PIECES).map(|_| next().is_multiple_of(3)).collect();
                     let timeout = Duration::from_millis(1000 + next() % 4000);
                     (SocketAddr::from(([10, 0, 0, 1], 6881 + i)), has, timeout)
                 })

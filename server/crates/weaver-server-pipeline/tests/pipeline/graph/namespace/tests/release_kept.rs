@@ -925,9 +925,7 @@ impl Object for Shelf {
     }
 
     fn claim(&mut self, name: &str, _: Clean<'_>, _: Option<u64>) -> Claim {
-        shelf_volume(name)
-            .map(|volume| vec![volume].into())
-            .unwrap_or_default()
+        shelf_volume(name).map_or_default(|volume| vec![volume].into())
     }
 }
 

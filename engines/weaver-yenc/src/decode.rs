@@ -1447,7 +1447,7 @@ mod tests {
         article.extend_from_slice(format!("\r\n=yend size={}\r\n", original.len()).as_bytes());
 
         let split_at = article
-            .windows(2)
+            .array_windows::<2>()
             .position(|w| w == b"\r\n")
             .map(|idx| idx + 2)
             .unwrap();
@@ -2612,7 +2612,7 @@ mod tests {
 
         // Split right after CRLF.
         let crlf_end = encoded
-            .windows(2)
+            .array_windows::<2>()
             .position(|window| window == b"\r\n")
             .unwrap()
             + 2;
@@ -2715,7 +2715,7 @@ mod tests {
         encoded.extend(yenc_encode_byte(b'B'));
 
         let crlf_end = encoded
-            .windows(2)
+            .array_windows::<2>()
             .position(|window| window == b"\r\n")
             .unwrap()
             + 2;
@@ -3037,7 +3037,7 @@ mod tests {
                     0 => b'=',
                     1 => b'\r',
                     2 => b'\n',
-                    3 if idx % 11 == 0 => b'.',
+                    3 if idx.is_multiple_of(11) => b'.',
                     _ => {
                         let candidate = 33u8.wrapping_add(lcg_next(&mut seed) % 90);
                         if matches!(candidate, b'=' | b'\r' | b'\n') {

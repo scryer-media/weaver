@@ -213,8 +213,8 @@ impl Zip {
         let mut order: Vec<usize> = (0..centrals.len()).collect();
         order.sort_by_key(|index| headers[*index]);
         if order
-            .windows(2)
-            .any(|pair| headers[pair[0]] == headers[pair[1]])
+            .array_windows()
+            .any(|&[left, right]| headers[left] == headers[right])
         {
             return self.give_up(Emit::NeedsEngine(Why::Unsupported), out);
         }

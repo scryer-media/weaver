@@ -1692,7 +1692,7 @@ pub fn build_test_par2_index_for_files(files: &[(&str, &[u8])], slice_size: u64)
             desc_body.extend_from_slice(&hash_16k);
             desc_body.extend_from_slice(&file_length.to_le_bytes());
             desc_body.extend_from_slice(filename.as_bytes());
-            while desc_body.len() % 4 != 0 {
+            while !desc_body.len().is_multiple_of(4) {
                 desc_body.push(0);
             }
 

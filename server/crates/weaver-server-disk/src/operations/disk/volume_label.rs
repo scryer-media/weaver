@@ -49,7 +49,7 @@ fn root_of(path: &Path) -> String {
         .components()
         .take_while(|part| matches!(part, Component::Prefix(_) | Component::RootDir))
         .collect();
-    if root.as_os_str().is_empty() {
+    if root.is_empty() {
         path.display().to_string()
     } else {
         root.display().to_string()

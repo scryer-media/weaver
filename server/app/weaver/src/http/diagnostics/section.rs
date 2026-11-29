@@ -229,8 +229,7 @@ impl DiagnosticsSources {
         let volumes = self
             .disk_space
             .as_ref()
-            .map(|disk_space| disk_space.volume_labels())
-            .unwrap_or_default();
+            .map_or_default(|disk_space| disk_space.volume_labels());
         let local = dirs.local_names(volumes);
         // Memory is read once the collection is in, so a job it names that
         // joined since the stored read is still named.
@@ -284,8 +283,7 @@ impl DiagnosticsSources {
         let volumes = self
             .disk_space
             .as_ref()
-            .map(|disk_space| disk_space.volume_labels())
-            .unwrap_or_default();
+            .map_or_default(|disk_space| disk_space.volume_labels());
         let local = ConfiguredDirs::current(&self.config)
             .await
             .local_names(volumes);
@@ -365,9 +363,7 @@ impl ServiceLog {
     // names alone with every job under the guard, as the package does; an
     // error only when that cannot be built either. Blocking.
     pub(crate) fn sanitizer(&self) -> Result<LogLineSanitizer, String> {
-        let schema_keys = SchemaShape::current()
-            .map(SchemaShape::field_names)
-            .unwrap_or_default();
+        let schema_keys = SchemaShape::current().map_or_default(SchemaShape::field_names);
         sanitize::LineSanitizer::build(
             &self.local,
             &self.names.stored,
@@ -405,7 +401,7 @@ fn section_file(component: Component) -> SectionFile {
             Ok(value) => SectionValue::Json(value),
             Err(_) => SectionValue::Failed("the sanitized file is not JSON".to_string()),
         },
-        Ok(bytes) => SectionValue::Text(String::from_utf8_lossy(&bytes).into_owned()),
+        Ok(bytes) => SectionValue::Text(String::from_utf8_lossy_owned(bytes)),
     };
     SectionFile {
         name: component.name,

@@ -128,7 +128,7 @@ fn seen_items_per_feed_match_one_read_per_feed() {
                 feed_id,
                 item_id: format!("guid-{id:04}"),
                 item_title: format!("Item {feed_id}/{id}"),
-                published_at: (id % 3 == 0).then_some(id as i64),
+                published_at: id.is_multiple_of(3).then_some(id as i64),
                 size_bytes: Some(id as u64 * 1_000),
                 decision: crate::RssSeenDecision::Accepted,
                 seen_at: 10_000 + (item / 10) as i64,

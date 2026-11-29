@@ -23,7 +23,7 @@ fn inner_zip(broken: Option<usize>) -> Vec<u8> {
     let mut damaged = None;
     for index in 0..40 {
         let bytes = payload(3 * ARTICLE + index * 7, 40 + index as u8);
-        let options = if index % 3 == 0 {
+        let options = if index.is_multiple_of(3) {
             SimpleFileOptions::default().compression_method(::zip::CompressionMethod::Deflated)
         } else {
             super::zip::stored()
@@ -41,7 +41,7 @@ fn inner_zip(broken: Option<usize>) -> Vec<u8> {
         return bytes;
     };
     let at = bytes
-        .windows(32)
+        .array_windows::<32>()
         .position(|window| window == &member[..32])
         .expect("the entry's data");
     for byte in &mut bytes[at + member.len() / 2..][..8] {

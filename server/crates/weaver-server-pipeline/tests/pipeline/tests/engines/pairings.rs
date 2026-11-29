@@ -115,8 +115,8 @@ async fn a_stored_rar_inside_a_stored_7z_whose_end_header_is_in_the_last_article
     );
     // The end header is the 7z's tail and the last article holds nothing
     // else.
-    let header = 32 + u64::from_le_bytes(outer[12..20].try_into().unwrap()) as usize;
-    let length = u64::from_le_bytes(outer[20..28].try_into().unwrap()) as usize;
+    let header = 32 + u64::from_le_bytes(*outer[12..20].as_array().unwrap()) as usize;
+    let length = u64::from_le_bytes(*outer[20..28].as_array().unwrap()) as usize;
     assert_eq!(header + length, outer.len());
     assert!(header <= (outer.len() - 1) / ARTICLE * ARTICLE);
     assert!(outer.len() > 4 * ARTICLE, "the 7z spans several articles");

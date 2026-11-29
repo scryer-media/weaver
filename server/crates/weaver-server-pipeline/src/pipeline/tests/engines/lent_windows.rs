@@ -164,15 +164,13 @@ pub fn spare(pipeline: &Pipeline) -> PathBuf {
 
 // The window files under `dir`, by length.
 fn window_files(dir: &Path) -> Vec<u64> {
-    std::fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter_map(|entry| entry.metadata().ok())
-                .map(|meta| meta.len())
-                .collect()
-        })
-        .unwrap_or_default()
+    std::fs::read_dir(dir).map_or_default(|entries| {
+        entries
+            .flatten()
+            .filter_map(|entry| entry.metadata().ok())
+            .map(|meta| meta.len())
+            .collect()
+    })
 }
 
 // `posts` as a job run under `lab`, every word its runs say recorded.
@@ -197,7 +195,7 @@ fn scenario(posts: Vec<Post>, lab: Lab, watch: &Shared) -> Scenario {
         .heard(move |said| {
             let mut watch = lock(&heard);
             let room = watch.pool.as_ref().map(|pool| pool.room());
-            let seen = watch.spare.as_deref().map(window_files).unwrap_or_default();
+            let seen = watch.spare.as_deref().map_or_default(window_files);
             let record = &mut watch.record;
             if let Some(room) = room {
                 record.reserved = record.reserved.max(room.reserved);

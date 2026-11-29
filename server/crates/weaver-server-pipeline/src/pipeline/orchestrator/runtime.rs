@@ -1678,7 +1678,7 @@ impl Pipeline {
                                     direct_write_evictions = snapshot.direct_write_evictions,
                                     articles_not_found,
                                     not_found_answers = snapshot.download_failures_article_not_found,
-                                    health = min_health.map(|h| format!("{:.1}%", h as f64 / 10.0)).unwrap_or_default(),
+                                    health = min_health.map_or_default(|h| format!("{:.1}%", h as f64 / 10.0)),
                                     "pipeline tick"
                                 );
                                 }

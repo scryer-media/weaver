@@ -363,12 +363,8 @@ impl TestHarness {
         let nzb_b64 =
             base64::Engine::encode(&base64::engine::general_purpose::STANDARD, nzb.as_bytes());
 
-        let cat_arg = category
-            .map(|c| format!(r#", category: "{c}""#))
-            .unwrap_or_default();
-        let pwd_arg = password
-            .map(|p| format!(r#", password: "{p}""#))
-            .unwrap_or_default();
+        let cat_arg = category.map_or_default(|c| format!(r#", category: "{c}""#));
+        let pwd_arg = password.map_or_default(|p| format!(r#", password: "{p}""#));
         let meta_arg = if metadata.is_empty() {
             String::new()
         } else {

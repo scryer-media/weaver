@@ -345,11 +345,10 @@ impl PostProcessingSecretsQueries for SqlDatabase {
             Err(error) if is_foreign_key_violation(&error) => Outcome::InUse(
                 self.secret_usages()?
                     .remove(id)
-                    .map(|mut usages| {
+                    .map_or_default(|mut usages| {
                         usages.sort();
                         usages
-                    })
-                    .unwrap_or_default(),
+                    }),
             ),
             Err(error) => return Err(error.into()),
         };

@@ -76,12 +76,12 @@ pub(in super::super) fn recovery_packets(bytes: &[u8]) -> Vec<Range<usize>> {
         let packet = &bytes[at..];
         let (length, recovery) = if packet.starts_with(b"PAR2\0PKT") {
             (
-                u64::from_le_bytes(packet[8..16].try_into().unwrap()) as usize,
+                u64::from_le_bytes(*packet[8..16].as_array().unwrap()) as usize,
                 &packet[48..64] == b"PAR 2.0\0RecvSlic",
             )
         } else if packet.starts_with(b"PAR3\0PKT") {
             (
-                u64::from_le_bytes(packet[24..32].try_into().unwrap()) as usize,
+                u64::from_le_bytes(*packet[24..32].as_array().unwrap()) as usize,
                 &packet[40..48] == b"PAR REC\0",
             )
         } else {
@@ -294,8 +294,8 @@ pub(in super::super) fn all_missing_exact_par2_is_singular(
                 continue;
             }
             exponents.insert(u32::from_le_bytes(
-                posted.bytes[packet.start + 64..packet.start + 68]
-                    .try_into()
+                *posted.bytes[packet.start + 64..packet.start + 68]
+                    .as_array()
                     .unwrap(),
             ));
         }
@@ -554,14 +554,14 @@ pub(in super::super) fn par2_packets(bytes: &[u8]) -> Vec<Par2Packet> {
             at += 4;
             continue;
         }
-        let length = u64::from_le_bytes(packet[8..16].try_into().unwrap()) as usize;
+        let length = u64::from_le_bytes(*packet[8..16].as_array().unwrap()) as usize;
         if length < 64 || at + length > bytes.len() {
             at += 4;
             continue;
         }
         packets.push(Par2Packet {
             range: at..at + length,
-            kind: packet[48..64].try_into().unwrap(),
+            kind: *packet[48..64].as_array().unwrap(),
         });
         at += length;
     }

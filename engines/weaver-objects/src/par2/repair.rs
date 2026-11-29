@@ -796,8 +796,7 @@ fn verification(
                 file_id: *file,
                 filename: set
                     .file_description(file)
-                    .map(|description| description.filename.clone())
-                    .unwrap_or_default(),
+                    .map_or_default(|description| description.filename.clone()),
                 status: if missing == 0 {
                     FileStatus::Complete
                 } else {
@@ -1519,7 +1518,7 @@ mod tests {
                 let mut at = 0;
                 while at < bytes.len() {
                     let len =
-                        u64::from_le_bytes(bytes[at + 8..at + 16].try_into().unwrap()) as usize;
+                        u64::from_le_bytes(*bytes[at + 8..at + 16].as_array().unwrap()) as usize;
                     let packet = &bytes[at..at + len];
                     if !packet[48..64].starts_with(b"PAR 2.0\0IFSC") {
                         kept.extend_from_slice(packet);

@@ -15,11 +15,14 @@ async fn read_request(stream: &mut tokio::net::TcpStream) -> String {
             break;
         }
         request.extend_from_slice(&buf[..read]);
-        if request.windows(4).any(|window| window == b"\r\n\r\n") {
+        if request
+            .array_windows::<4>()
+            .any(|window| window == b"\r\n\r\n")
+        {
             break;
         }
     }
-    String::from_utf8_lossy(&request).into_owned()
+    String::from_utf8_lossy_owned(request)
 }
 
 #[tokio::test]

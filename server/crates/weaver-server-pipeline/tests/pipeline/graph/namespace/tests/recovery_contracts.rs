@@ -197,7 +197,7 @@ fn second_block(volume: &[u8]) -> (u64, u64) {
     let mut at = 0;
     let mut blocks = Vec::new();
     while at + 48 <= volume.len() {
-        let length = u64::from_le_bytes(volume[at + 24..at + 32].try_into().unwrap()) as usize;
+        let length = u64::from_le_bytes(*volume[at + 24..at + 32].as_array().unwrap()) as usize;
         if &volume[at + 40..at + 48] == b"PAR REC\0" {
             blocks.push((at as u64, (at + length) as u64));
         }

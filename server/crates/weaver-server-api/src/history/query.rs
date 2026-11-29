@@ -2003,7 +2003,7 @@ mod tests {
             row.category = categories[(job_id % 6) as usize].map(str::to_string);
             row.total_bytes = 1_000 * (job_id % 9);
             row.health = 100 * (job_id % 4) as u32;
-            if job_id % 13 == 0 {
+            if job_id.is_multiple_of(13) {
                 row.metadata = Some(
                     serde_json::to_string(&vec![(
                         "title".to_string(),
@@ -2011,7 +2011,7 @@ mod tests {
                     )])
                     .unwrap(),
                 );
-            } else if job_id % 7 == 0 {
+            } else if job_id.is_multiple_of(7) {
                 // The stored name is the shortened title; the full release
                 // name the page sorts and searches by is the original title.
                 row.metadata = Some(
@@ -2021,7 +2021,7 @@ mod tests {
                     )])
                     .unwrap(),
                 );
-            } else if job_id % 11 == 0 {
+            } else if job_id.is_multiple_of(11) {
                 row.metadata = Some(
                     serde_json::to_string(&vec![
                         (

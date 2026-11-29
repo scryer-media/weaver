@@ -116,7 +116,7 @@ fn par3_absent_files_grow_with_the_files_and_members_not_their_product() {
             .map(|at| {
                 let unnamed = Unnamed {
                     length: 10 + at,
-                    intact: at % 2 == 0,
+                    intact: at.is_multiple_of(2),
                     complete: true,
                 };
                 (MemberId(at as u32), unnamed)

@@ -488,9 +488,8 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
             rule.ssl = existing.and_then(|other| other.ssl.clone());
         }
         if keeps_passwords {
-            rule.archive_passwords = existing
-                .map(|other| other.archive_passwords.clone())
-                .unwrap_or_default();
+            rule.archive_passwords =
+                existing.map_or_default(|other| other.archive_passwords.clone());
         }
         rule.bound = existing.and_then(|other| other.bound.clone());
         if let Some(existing) = existing

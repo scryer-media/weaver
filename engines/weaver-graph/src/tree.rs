@@ -1165,7 +1165,7 @@ impl Tree {
     fn list_coverage(&mut self, node: NodeId, home: NodeId, left: Option<Covering>) {
         let covering = match self.recovery(node) {
             Some(recovery) => {
-                let mut members = left.map(|left| left.members).unwrap_or_default();
+                let mut members = left.map_or_default(|left| left.members);
                 members.clear();
                 recovery.covered_members(&mut members);
                 Covering {
@@ -1503,15 +1503,14 @@ impl Tree {
         let lost: Vec<ByteRange> = self
             .namespace(node)
             .and_then(|namespace| namespace.get(member))
-            .map(|record| {
+            .map_or_default(|record| {
                 record
                     .coverage
                     .runs()
                     .filter(|run| run.provenance == Provenance::Lost)
                     .map(|run| run.range)
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         // Every loss is told at the root or below it, and refusal from the
         // root waits on every set between: the furthest origin it can have.
         for &range in &lost {
@@ -2622,8 +2621,7 @@ impl Tree {
         let mut prospects = self
             .reading_on
             .get_mut(&(node, member))
-            .map(|reading| std::mem::take(&mut reading.prospects))
-            .unwrap_or_default();
+            .map_or_default(|reading| std::mem::take(&mut reading.prospects));
         if at == 0
             || self.depth(node) >= self.nesting
             || self.member_depth(node, member) >= self.nesting
@@ -2836,16 +2834,14 @@ impl Tree {
             let moved = Unbinding::Disclaimed(Disclaim::Moved);
             return self.unbind(child, moved, builder, effects);
         }
-        let unowned: Vec<(MemberId, (u64, Vec<u8>))> = self
-            .namespace(node)
-            .map(|namespace| {
+        let unowned: Vec<(MemberId, (u64, Vec<u8>))> =
+            self.namespace(node).map_or_default(|namespace| {
                 namespace
                     .members()
                     .filter(|record| self.unowned(node, record.id))
                     .map(|record| (record.id, self.offered(node, record.id)))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         for (member, (at, bytes)) in unowned {
             // A take can take others with it: offer only what is left.
             if self.unowned(node, member) {
@@ -3318,7 +3314,7 @@ impl Tree {
         });
         self.take_carrying(node, member, arrived, builder, effects);
         let ours = std::mem::replace(&mut self.in_take, outer);
-        for range in ours.map(|ours| ours.owed).unwrap_or_default() {
+        for range in ours.map_or_default(|ours| ours.owed) {
             effects.push(Effect::ReadOn {
                 node,
                 member,
@@ -3580,16 +3576,14 @@ impl Tree {
         let namespace = &mut *members.namespace;
         for (offset, bytes) in pieces {
             let piece = ByteRange::at(*offset, bytes.len() as u64);
-            let runs: Vec<(ByteRange, Provenance)> = namespace
-                .get(member)
-                .map(|record| {
+            let runs: Vec<(ByteRange, Provenance)> =
+                namespace.get(member).map_or_default(|record| {
                     record
                         .coverage
                         .overlapping(piece)
                         .filter_map(|run| Some((run.range.intersect(piece)?, run.provenance)))
                         .collect()
-                })
-                .unwrap_or_default();
+                });
             for (range, provenance) in runs {
                 let from = (range.start - offset) as usize;
                 let to = (range.end - offset) as usize;
@@ -3636,42 +3630,38 @@ impl Tree {
         if self.rule_unknown() {
             return;
         }
-        let waiting: BTreeSet<MemberId> = self
-            .nodes
-            .get(&node)
-            .map(|found| {
-                #[cfg(test)]
-                if lost {
+        let waiting: BTreeSet<MemberId> = self.nodes.get(&node).map_or_default(|found| {
+            #[cfg(test)]
+            if lost {
+                LOST_FRONTS.with(|seen| {
+                    let (calls, visits) = seen.get();
+                    seen.set((calls + 1, visits));
+                });
+            }
+            let unowned = lost
+                .then_some(&found.loose)
+                .into_iter()
+                .flatten()
+                .copied()
+                .inspect(|_| {
+                    #[cfg(test)]
                     LOST_FRONTS.with(|seen| {
                         let (calls, visits) = seen.get();
-                        seen.set((calls + 1, visits));
+                        seen.set((calls, visits + 1));
                     });
-                }
-                let unowned = lost
-                    .then_some(&found.loose)
-                    .into_iter()
-                    .flatten()
-                    .copied()
-                    .inspect(|_| {
-                        #[cfg(test)]
-                        LOST_FRONTS.with(|seen| {
-                            let (calls, visits) = seen.get();
-                            seen.set((calls, visits + 1));
-                        });
-                    });
-                found
-                    .fronted
-                    .iter()
-                    .copied()
-                    .chain(unowned)
-                    .filter(|other| {
-                        #[cfg(test)]
-                        FRONT_CANDIDATES.with(|seen| seen.set(seen.get() + 1));
-                        *other != member && !found.namespace.first_bytes(*other).is_empty()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+                });
+            found
+                .fronted
+                .iter()
+                .copied()
+                .chain(unowned)
+                .filter(|other| {
+                    #[cfg(test)]
+                    FRONT_CANDIDATES.with(|seen| seen.set(seen.get() + 1));
+                    *other != member && !found.namespace.first_bytes(*other).is_empty()
+                })
+                .collect()
+        });
         for other in waiting {
             self.identify_again(node, other, builder, effects);
         }
@@ -4009,9 +3999,8 @@ impl Tree {
         builder: &mut dyn Builder,
         effects: &mut Vec<Effect>,
     ) {
-        let revs: Vec<(MemberId, String, Vec<u8>, Option<u64>)> = self
-            .namespace(node)
-            .map(|namespace| {
+        let revs: Vec<(MemberId, String, Vec<u8>, Option<u64>)> =
+            self.namespace(node).map_or_default(|namespace| {
                 namespace
                     .members()
                     .filter(|record| {
@@ -4023,8 +4012,7 @@ impl Tree {
                         (record.id, record.name.clone(), front, record.length)
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         for (member, name, front, length) in revs {
             if self.unowned(node, member) {
                 let kind = Kind::RarRecovery;
@@ -4118,23 +4106,20 @@ impl Tree {
         builder: &mut dyn Builder,
         effects: &mut Vec<Effect>,
     ) {
-        let named: Vec<(MemberId, Kind)> = self
-            .namespace(node)
-            .map(|namespace| {
-                namespace
-                    .members()
-                    .filter(|record| {
-                        #[cfg(test)]
-                        NAMED_CANDIDATES.with(|seen| seen.set(seen.get() + 1));
-                        self.undecided_recovery(node, record.id)
-                            && (self.never_open)(&record.name) == Some(false)
-                    })
-                    .filter_map(|record| {
-                        Some((record.id, crate::sniff::recovery_by_name(&record.name)?))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let named: Vec<(MemberId, Kind)> = self.namespace(node).map_or_default(|namespace| {
+            namespace
+                .members()
+                .filter(|record| {
+                    #[cfg(test)]
+                    NAMED_CANDIDATES.with(|seen| seen.set(seen.get() + 1));
+                    self.undecided_recovery(node, record.id)
+                        && (self.never_open)(&record.name) == Some(false)
+                })
+                .filter_map(|record| {
+                    Some((record.id, crate::sniff::recovery_by_name(&record.name)?))
+                })
+                .collect()
+        });
         for (member, kind) in named {
             if !self.undecided_recovery(node, member) {
                 continue;
@@ -4362,16 +4347,14 @@ impl Tree {
             tree.unowned(node, member)
                 || tree.undecided_named(node, member, crate::sniff::names_claimable)
         };
-        let unowned: Vec<(MemberId, (u64, Vec<u8>))> = self
-            .namespace(node)
-            .map(|namespace| {
+        let unowned: Vec<(MemberId, (u64, Vec<u8>))> =
+            self.namespace(node).map_or_default(|namespace| {
                 namespace
                     .members()
                     .filter(|record| asked(self, record.id))
                     .map(|record| (record.id, self.offered(node, record.id)))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         for (member, (at, bytes)) in unowned {
             // A take can take others with it: offer only what is left.
             if asked(self, member) {
@@ -4628,8 +4611,7 @@ impl Tree {
         let prospects = self
             .reading_on
             .remove(&(node, member))
-            .map(|reading| reading.prospects)
-            .unwrap_or_default();
+            .map_or_default(|reading| reading.prospects);
         if self.behind_a_loan(node, member, objects) {
             return;
         }
@@ -4744,8 +4726,7 @@ impl Tree {
         let kept = self
             .asked
             .get(&(node, member))
-            .map(|asked| asked.tail().to_vec())
-            .unwrap_or_default();
+            .map_or_default(|asked| asked.tail().to_vec());
         let clean = Clean {
             tail: &kept,
             ..clean
@@ -4773,13 +4754,12 @@ impl Tree {
             let answer = found
                 .object
                 .as_mut()
-                .map(|object| match carried {
+                .map_or_default(|object| match carried {
                     Some(carried) => {
                         object.reclaim_told(&name, prefix, clean.tail, length, carried.as_ref())
                     }
                     None => object.claim(&name, clean, length),
-                })
-                .unwrap_or_default();
+                });
             let places = match answer {
                 // No place, and the bytes that would say one: asked for once
                 // no object places the member.
@@ -4979,7 +4959,7 @@ impl Tree {
         let came: Vec<ByteRange> = self
             .namespace(node)
             .and_then(|namespace| namespace.get(member))
-            .map(|record| {
+            .map_or_default(|record| {
                 record
                     .coverage
                     .overlapping(range)
@@ -4987,8 +4967,7 @@ impl Tree {
                     .filter_map(|run| run.range.intersect(range))
                     .filter(|run| !run.is_empty())
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         self.sought.insert((source, node, member));
         self.asked.insert((node, member), Asked::new(range, source));
         // Asked while a take carries the member's bytes, the read-backs
@@ -5253,8 +5232,7 @@ impl Tree {
             }
             let front = self
                 .namespace(node)
-                .map(|namespace| namespace.first_bytes(member).to_vec())
-                .unwrap_or_default();
+                .map_or_default(|namespace| namespace.first_bytes(member).to_vec());
             self.offer(node, member, Clean::start(&front), &[child], None, effects);
         }
     }
@@ -5853,8 +5831,7 @@ impl Tree {
             }
             let front = self
                 .namespace(parent)
-                .map(|namespace| namespace.first_bytes(member).to_vec())
-                .unwrap_or_default();
+                .map_or_default(|namespace| namespace.first_bytes(member).to_vec());
             self.offer(parent, member, Clean::start(&front), &[node], None, effects);
         }
     }
@@ -5886,16 +5863,13 @@ impl Tree {
                     .is_some_and(|namespace| namespace.clean(member).at > 0)
                 && !tree.front_to_come(parent, member)
         };
-        let past: Vec<MemberId> = self
-            .namespace(parent)
-            .map(|namespace| {
-                namespace
-                    .members()
-                    .map(|record| record.id)
-                    .filter(|member| asked(self, *member))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let past: Vec<MemberId> = self.namespace(parent).map_or_default(|namespace| {
+            namespace
+                .members()
+                .map(|record| record.id)
+                .filter(|member| asked(self, *member))
+                .collect()
+        });
         for member in past {
             // A take can take others with it: offer only what is left.
             if asked(self, member) {
@@ -6285,8 +6259,7 @@ impl Tree {
     fn detach(&mut self, node: NodeId, effects: &mut Vec<Effect>) -> Vec<MemberId> {
         self.remove_node(node, effects)
             .and_then(|removed| removed.binding)
-            .map(|binding| binding.volumes.into_values().collect())
-            .unwrap_or_default()
+            .map_or_default(|binding| binding.volumes.into_values().collect())
     }
 
     // A node's subtree goes with it, the objects that refused their volumes
@@ -6626,8 +6599,7 @@ impl Tree {
             .nodes
             .get(&node)
             .and_then(|found| found.binding.as_ref())
-            .map(|binding| binding.volumes.range(first..end).map(|(v, _)| *v).collect())
-            .unwrap_or_default();
+            .map_or_default(|binding| binding.volumes.range(first..end).map(|(v, _)| *v).collect());
         for volume in bound {
             self.damaged(node, volume, range, effects);
         }
@@ -6996,7 +6968,7 @@ impl Tree {
         let runs: Vec<(ByteRange, Provenance)> = self
             .namespace(parent)
             .and_then(|namespace| namespace.get(member))
-            .map(|record| {
+            .map_or_default(|record| {
                 record
                     .coverage
                     .overlapping(within)
@@ -7006,8 +6978,7 @@ impl Tree {
                         (!piece.is_empty()).then(|| (piece.shift(-shift), run.provenance))
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         runs.into_iter()
             .flat_map(|(piece, provenance)| {
                 let sitting = if provenance.is_damaged() {
@@ -7110,7 +7081,7 @@ impl Tree {
                 } => self
                     .namespace(node)
                     .and_then(|namespace| namespace.get(*member))
-                    .map(|record| {
+                    .map_or_default(|record| {
                         record
                             .coverage
                             .overlapping(*within)
@@ -7118,8 +7089,7 @@ impl Tree {
                             .filter_map(|run| run.range.intersect(*within))
                             .map(|part| part.shift(piece.start as i64 - within.start as i64))
                             .collect()
-                    })
-                    .unwrap_or_default(),
+                    }),
                 _ => vec![piece],
             };
             for part in sat.into_iter().filter(|part| !part.is_empty()) {

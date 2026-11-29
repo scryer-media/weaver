@@ -48,8 +48,7 @@ const SCRATCH_SUFFIX: &str = ".txt";
 
 fn is_scratch_name(name: &std::ffi::OsStr) -> bool {
     name.to_str().is_some_and(|name| {
-        name.strip_prefix(SCRATCH_PREFIX)
-            .and_then(|rest| rest.strip_suffix(SCRATCH_SUFFIX))
+        name.strip_circumfix(SCRATCH_PREFIX, SCRATCH_SUFFIX)
             .is_some_and(|letters| {
                 letters.len() == 16 && letters.bytes().all(|byte| byte.is_ascii_hexdigit())
             })
@@ -205,8 +204,7 @@ impl ProbeStore {
         let rows = std::fs::read(&record)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
-            .map(|record| record.volumes)
-            .unwrap_or_default();
+            .map_or_default(|record| record.volumes);
         Arc::new(Self {
             record,
             rows: Mutex::new(rows),

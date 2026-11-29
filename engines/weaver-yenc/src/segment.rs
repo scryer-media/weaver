@@ -1001,8 +1001,7 @@ mod tests {
             let pre_blocksize = rng.below(4) == 0;
 
             let mut all_segments: Vec<Segment> = Vec::new();
-            for window in article_bounds.windows(2) {
-                let (start, end) = (window[0], window[1]);
+            for &[start, end] in article_bounds.array_windows() {
                 let offset = start as u64;
                 let article = &file[start..end];
                 let known = !(pre_blocksize && rng.below(3) == 0);

@@ -104,7 +104,7 @@ pub mod store {
     // The packed streams end where the end header starts, which the signature
     // header names.
     pub fn packed_end(archive: &[u8]) -> usize {
-        32 + u64::from_le_bytes(archive[12..20].try_into().unwrap()) as usize
+        32 + u64::from_le_bytes(*archive[12..20].as_array().unwrap()) as usize
     }
 
     // Articles of 60 bytes: past the 32-byte signature header the third,

@@ -24,14 +24,14 @@ async fn seeded(rig: &Rig, clock: &ManualClock) -> Vec<JobId> {
             &name,
             &[(&format!("{name}/a.bin"), &[(at % 251) as u8; 3000])],
             1024,
-            at % 3 == 0,
+            at.is_multiple_of(3),
         );
         let job_id = rig
             .service
             .add_opened(AddRequest {
                 paused: true,
-                category: (at % 2 == 0).then(|| "tv".to_owned()),
-                tags: if at % 5 == 0 {
+                category: at.is_multiple_of(2).then(|| "tv".to_owned()),
+                tags: if at.is_multiple_of(5) {
                     vec!["hd".to_owned()]
                 } else {
                     Vec::new()
@@ -439,7 +439,7 @@ async fn a_row_reads_the_totals_its_files_give() {
                 .set_file_priorities(job_id, &[(0, Ignored), (2, High)])
                 .await
                 .unwrap();
-        } else if at % 4 == 0 {
+        } else if at.is_multiple_of(4) {
             rig.service
                 .set_file_priorities(job_id, &[(0, Ignored)])
                 .await
@@ -708,7 +708,7 @@ fn picks_are_the_walk_of_every_record(db: &Database) {
         let mut v2 = [0u8; 32];
         v2[..8].copy_from_slice(&job_id.to_be_bytes());
         v2[31] = 7;
-        let v2_only = job_id % 7 == 0;
+        let v2_only = job_id.is_multiple_of(7);
         let record = TorrentRecord {
             unpack_in_force: None,
             unpack_over: false,
@@ -716,11 +716,11 @@ fn picks_are_the_walk_of_every_record(db: &Database) {
             download_ends: 0,
             job_id: JobId(job_id),
             infohash_v1: (!v2_only).then_some(v1),
-            infohash_v2: (v2_only || job_id % 5 == 0).then_some(v2),
+            infohash_v2: (v2_only || job_id.is_multiple_of(5)).then_some(v2),
             name: format!("t{job_id}"),
             source: TorrentSource::Magnet,
             metainfo: (job_id % 3 != 2)
-                .then(|| tiny_metainfo(&format!("t{job_id}"), job_id % 3 == 0).into()),
+                .then(|| tiny_metainfo(&format!("t{job_id}"), job_id.is_multiple_of(3)).into()),
             category_id: [None, Some(1), Some(2), Some(3), Some(9), Some(4)][job_id as usize % 6],
             // Three at each instant, added out of job order.
             added_at_ms: EPOCH_MS + ((SEEDED - job_id) / 3) as i64,
@@ -757,7 +757,7 @@ fn picks_are_the_walk_of_every_record(db: &Database) {
             EPOCH_MS,
         );
         // The privacy is the row's, the one source the list filters on.
-        assert_eq!(torrent.record.private, job_id % 3 == 0);
+        assert_eq!(torrent.record.private, job_id.is_multiple_of(3));
         live.insert(JobId(job_id), torrent);
     }
     let hex = |live: &Live| hashes_of(&live.record).best().as_string();

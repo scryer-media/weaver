@@ -622,9 +622,9 @@ impl Cbc {
     pub fn unseal(key: &[u8], chain: Chain) -> Result<Self, CryptError> {
         let key = Self::new(key, chain.iv, chain.cipher_len, chain.plain_len)?.key;
         let len = chain.cipher_len;
-        let staged = (chain.staged.iter()).all(|(at, _)| at % BLOCK == 0 && at < len);
+        let staged = (chain.staged.iter()).all(|(at, _)| at.is_multiple_of(BLOCK) && at < len);
         let checkpoints = (chain.checkpoints.iter())
-            .all(|(at, block)| at % BLOCK == 0 && *at > 0 && *at <= len && block.full());
+            .all(|(at, block)| at.is_multiple_of(BLOCK) && *at > 0 && *at <= len && block.full());
         if !staged || !checkpoints {
             return Err(CryptError::Chain);
         }

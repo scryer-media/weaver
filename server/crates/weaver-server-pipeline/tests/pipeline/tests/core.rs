@@ -95,7 +95,7 @@ async fn spawn_capacity_limited_body_server(
     let mut encoded = Vec::new();
     weaver_yenc::encode(&payload, &mut encoded, 128, "capacity-recovery.bin").unwrap();
     let header_end = encoded
-        .windows(2)
+        .array_windows::<2>()
         .position(|bytes| bytes == b"\r\n")
         .unwrap()
         + 2;
@@ -166,11 +166,7 @@ async fn spawn_capacity_limited_body_server(
                             // message-id form names an article. An unbracketed
                             // argument is an article-number reference into the
                             // selected group, which answers 430.
-                            let Some(message_id) = argument
-                                .trim()
-                                .strip_prefix('<')
-                                .and_then(|rest| rest.strip_suffix('>'))
-                            else {
+                            let Some(message_id) = argument.trim().strip_circumfix('<', '>') else {
                                 if writer.write_all(b"430 No such article\r\n").await.is_err() {
                                     break;
                                 }

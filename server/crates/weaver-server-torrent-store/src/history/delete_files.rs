@@ -1082,8 +1082,7 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
                             "'{}' cannot be reached: neither it nor the folder holding it is there; nothing was removed",
                             recorded
                                 .as_deref()
-                                .map(|dir| dir.display().to_string())
-                                .unwrap_or_default()
+                                .map_or_default(|dir| dir.display().to_string())
                         )),
                     ),
                 );
@@ -1099,8 +1098,7 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
                             "could not inspect '{}': {error}; nothing was removed",
                             recorded
                                 .as_deref()
-                                .map(|dir| dir.display().to_string())
-                                .unwrap_or_default()
+                                .map_or_default(|dir| dir.display().to_string())
                         )),
                     ),
                 );

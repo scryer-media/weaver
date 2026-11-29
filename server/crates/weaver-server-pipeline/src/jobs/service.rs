@@ -677,8 +677,7 @@ impl Pipeline {
             staging_dir: None,
             category_bytes: Some(category_bytes),
             nzb_password_candidates: nzb_password_candidates
-                .map(std::sync::OnceLock::from)
-                .unwrap_or_default(),
+                .map_or_default(std::sync::OnceLock::from),
         };
         state.refresh_runtime_lanes_from_status();
         self.jobs.insert(job_id, state);
@@ -1422,8 +1421,7 @@ impl Pipeline {
             staging_dir: restored_staging_dir,
             category_bytes: Some(category_bytes),
             nzb_password_candidates: nzb_password_candidates
-                .map(std::sync::OnceLock::from)
-                .unwrap_or_default(),
+                .map_or_default(std::sync::OnceLock::from),
         };
         state.refresh_runtime_lanes_from_status();
         let repeated = if waits_its_turn {
@@ -1809,12 +1807,9 @@ pub(crate) async fn read_install_after(
     );
     let (server_attribution, support_facts) = match &rows {
         Ok(rows) => (
-            Ok(rows
-                .facts
-                .server_attribution
-                .as_deref()
-                .map(crate::jobs::server_attribution::JobServerAttribution::from_storage_json)
-                .unwrap_or_default()),
+            Ok(rows.facts.server_attribution.as_deref().map_or_default(
+                crate::jobs::server_attribution::JobServerAttribution::from_storage_json,
+            )),
             Ok(crate::jobs::support_facts::JobSupportFacts::from_storage(
                 rows.facts.support_facts.as_deref(),
             )),

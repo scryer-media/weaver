@@ -22,7 +22,6 @@ use hyper::{
         ACCEPT, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderMap, TRANSFER_ENCODING,
     },
 };
-use std::convert::Infallible;
 use std::future::{Future, poll_fn};
 use std::net::SocketAddr;
 use std::pin::{Pin, pin};
@@ -595,12 +594,12 @@ pub(super) struct Query(Option<Bytes>);
 
 impl Body for Query {
     type Data = Bytes;
-    type Error = Infallible;
+    type Error = !;
 
     fn poll_frame(
         mut self: Pin<&mut Self>,
         _: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+    ) -> Poll<Option<Result<Frame<Bytes>, !>>> {
         Poll::Ready(self.0.take().map(|packet| Ok(Frame::data(packet))))
     }
     fn is_end_stream(&self) -> bool {

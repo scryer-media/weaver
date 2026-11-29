@@ -296,8 +296,7 @@ impl SystemQuery {
         let live = match fields.field("live").exists() {
             true => ctx
                 .data_opt::<weaver_server_core::torrents::service::TorrentService>()
-                .map(|torrents| TorrentLiveTotals::of(&torrents.metrics().published))
-                .unwrap_or_default(),
+                .map_or_default(|torrents| TorrentLiveTotals::of(&torrents.metrics().published)),
             false => TorrentLiveTotals::default(),
         };
         if !wants.span && !wants.trackers {

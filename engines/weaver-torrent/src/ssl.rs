@@ -304,8 +304,7 @@ fn names_torrent(cert: &CertificateDer<'_>, name: &str) -> bool {
         .get_extension_unique(&OID_X509_EXT_SUBJECT_ALT_NAME)
         .ok()
         .flatten()
-        .map(|ext| dns_names(ext.value))
-        .unwrap_or_default();
+        .map_or_default(|ext| dns_names(ext.value));
     alt_names.into_iter().any(named)
         || cert
             .subject()

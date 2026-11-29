@@ -107,15 +107,11 @@ pub async fn deliver_declared(
     truncation_suspected: bool,
 ) {
     let len = bytes.len() as u64;
-    let yenc_name = pipeline
-        .jobs
-        .get(&file_id.job_id)
-        .map(|state| {
-            state.spec.files[file_id.file_index as usize]
-                .filename
-                .clone()
-        })
-        .unwrap_or_default();
+    let yenc_name = pipeline.jobs.get(&file_id.job_id).map_or_default(|state| {
+        state.spec.files[file_id.file_index as usize]
+            .filename
+            .clone()
+    });
     pipeline
         .handle_decode_success(
             DecodeResult {

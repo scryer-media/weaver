@@ -626,8 +626,7 @@ impl RarRecovery {
         let mut judged = self
             .last
             .as_ref()
-            .map(|last| last.judged.clone())
-            .unwrap_or_default();
+            .map_or_default(|last| last.judged.clone());
         let mut buffer = Vec::new();
         let mut unjudged = false;
         for (&index, &member) in &self.bound {

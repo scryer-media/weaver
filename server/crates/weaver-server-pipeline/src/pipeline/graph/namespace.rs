@@ -2700,7 +2700,7 @@ impl NamespaceWriter {
         tracing::info!(
             job_id = self.scope,
             node = node.0,
-            kind = %tree.kind(node).map(|kind| kind.to_string()).unwrap_or_default(),
+            kind = %tree.kind(node).map_or_default(|kind| kind.to_string()),
             ranges = ranges.len(),
             asked_bytes = ranges.iter().map(|(_, range)| range.len()).sum::<u64>(),
             staged_bytes = staged.sizes().map(|(_, bytes)| bytes).sum::<u64>(),
@@ -3410,13 +3410,12 @@ impl NamespaceWriter {
                     .and_then(|namespace| namespace.get(member))
                     .map(|record| &record.coverage)
             })
-            .map(|coverage| {
+            .map_or_default(|coverage| {
                 coverage
                     .overlapping(range)
                     .filter_map(|run| Some((run.range.intersect(range)?, run.provenance)))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         for (piece, provenance) in runs {
             let start = index(piece.start - offset);
             let end = index(piece.end - offset);
@@ -3444,8 +3443,7 @@ impl NamespaceWriter {
         let mut ranges = self
             .files
             .get(&node)
-            .map(|files| files.holds.held_ranges(held_volume(member)))
-            .unwrap_or_default();
+            .map_or_default(|files| files.holds.held_ranges(held_volume(member)));
         if let Some(owner) = tree.child_of(node, member) {
             ranges.extend(self.reached_by(node, member, owner));
         }
@@ -3799,8 +3797,7 @@ impl NamespaceWriter {
                     writer
                         .files
                         .get(&parent)
-                        .map(|files| files.holds.held_ranges(held))
-                        .unwrap_or_default()
+                        .map_or_default(|files| files.holds.held_ranges(held))
                 };
                 // Asked already, of an object whose map has not moved since:
                 // every hold was held by that same map, at the last pass or
@@ -5014,10 +5011,7 @@ impl NamespaceWriter {
         if !open.is_empty() && why.gives_back() && self.given_up.insert((node, true)) {
             self.given_back.push(GivenBack {
                 member: archive_name(tree, node),
-                container: tree
-                    .kind(node)
-                    .map(|kind| kind.to_string())
-                    .unwrap_or_default(),
+                container: tree.kind(node).map_or_default(|kind| kind.to_string()),
                 why,
             });
         }
@@ -5055,8 +5049,7 @@ impl NamespaceWriter {
         let object = tree.refused_by(node, member);
         let kind = object
             .and_then(|object| tree.kind(object))
-            .map(|kind| kind.to_string())
-            .unwrap_or_default();
+            .map_or_default(|kind| kind.to_string());
         let name = member_name(tree, node, member);
         // Noted whether or not the reason is new: a member handed to an
         // engine already holds the reason the engine gives it back for.
@@ -5704,18 +5697,14 @@ impl Source for Access<'_> {
         if !self.held {
             return Vec::new();
         }
-        self.writer
-            .files
-            .get(&node)
-            .map(|files| {
-                files
-                    .holds
-                    .peek(held_volume(member), range)
-                    .into_iter()
-                    .map(|piece| (piece.range, piece.location))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.writer.files.get(&node).map_or_default(|files| {
+            files
+                .holds
+                .peek(held_volume(member), range)
+                .into_iter()
+                .map(|piece| (piece.range, piece.location))
+                .collect()
+        })
     }
 
     fn scratch(
@@ -5789,8 +5778,7 @@ pub(crate) fn archive_name(tree: &Tree, node: NodeId) -> String {
 fn member_name(tree: &Tree, node: NodeId, member: MemberId) -> String {
     tree.namespace(node)
         .and_then(|namespace| namespace.get(member))
-        .map(|record| record.name.clone())
-        .unwrap_or_default()
+        .map_or_default(|record| record.name.clone())
 }
 
 // Whether the member lives in its own file: a leaf, or a recovery volume.

@@ -352,8 +352,7 @@ impl TorrentFacadeContext {
         self.inner
             .torrents
             .as_ref()
-            .map(|torrents| torrents.metrics().published)
-            .unwrap_or_default()
+            .map_or_default(|torrents| torrents.metrics().published)
     }
 
     // Every torrent `pick` keeps, its own fields alone: its row's view once
@@ -2801,7 +2800,7 @@ fn percent_decoded(text: &str) -> String {
             }
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8_lossy_owned(out)
 }
 
 // `torrents/addTrackers` (qBittorrent `addTrackersAction`): one tracker a
@@ -3049,7 +3048,7 @@ async fn add(ctx: &TorrentFacadeContext, params: Params, scope: CallerScope) -> 
     // Off unless asked, as qBittorrent's `isAddTorrentToQueueTop` is.
     let to_top = params.flag_value("addToTopOfQueue").unwrap_or(false);
     // A comma list; empty parts are skipped (qBittorrent `torrents/add`).
-    let tags = params.get("tags").map(split_tags).unwrap_or_default();
+    let tags = params.get("tags").map_or_default(split_tags);
     let mut ids = Vec::new();
     let mut failed = 0usize;
     let mut refusal: Option<String> = None;
@@ -4363,7 +4362,7 @@ where
         None => Err(Box::new(others)),
     };
     answer.unwrap_or_else(|others| {
-        let (revision, rows) = snapshot.map(Snapshot::every).unwrap_or_default();
+        let (revision, rows) = snapshot.map_or_default(Snapshot::every);
         let rows = rows.iter().map(|row| maindata_row(row, scope)).collect();
         sync.whole(start, revision, rows, *others, fields)
     })
@@ -5144,8 +5143,7 @@ async fn rss_items(ctx: &TorrentFacadeContext, with_data: bool, scope: CallerSco
                         article.published_at.unwrap_or(article.seen_at),
                         0,
                     )
-                    .map(|date| date.to_rfc2822())
-                    .unwrap_or_default();
+                    .map_or_default(|date| date.to_rfc2822());
                     let url = match &article.item_url {
                         Some(url) if scope.is_admin() => url.clone(),
                         Some(url) => redacted_article_link(url),

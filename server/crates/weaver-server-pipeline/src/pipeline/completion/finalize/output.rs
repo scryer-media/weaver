@@ -2355,17 +2355,13 @@ impl Pipeline {
         let naming = self.delivery_naming_plan(job_id, &job_name).await;
         // The consumed inputs the move was told to leave before the restart
         // stay where they are.
-        let left_behind = self
-            .jobs
-            .get(&job_id)
-            .map(|state| {
-                state
-                    .delivery_left_behind
-                    .iter()
-                    .map(|path| working_dir.join(path))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let left_behind = self.jobs.get(&job_id).map_or_default(|state| {
+            state
+                .delivery_left_behind
+                .iter()
+                .map(|path| working_dir.join(path))
+                .collect()
+        });
         self.spawn_final_move(FinalMove {
             job_id,
             working_dir,
@@ -2601,17 +2597,13 @@ impl Pipeline {
                 // claim found no room does. The write names no figure: what
                 // the database needs to take a row is its own to know, so
                 // the job waits for the free figure to rise by the reserve.
-                let left_behind = self
-                    .jobs
-                    .get(&job_id)
-                    .map(|state| {
-                        state
-                            .delivery_left_behind
-                            .iter()
-                            .map(|path| state.working_dir.join(path))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let left_behind = self.jobs.get(&job_id).map_or_default(|state| {
+                    state
+                        .delivery_left_behind
+                        .iter()
+                        .map(|path| state.working_dir.join(path))
+                        .collect()
+                });
                 let data_dir = self.database_dir();
                 self.hold_move_for_full_disk(
                     job_id,
@@ -2825,16 +2817,12 @@ impl Pipeline {
             0
         };
         let delivered = verdict.filter(|_| pipeline_failure_stage.is_none());
-        let (left_behind, source) = self
-            .jobs
-            .get(&job_id)
-            .map(|state| {
-                (
-                    state.delivery_left_behind.clone(),
-                    state.delivery_source.clone(),
-                )
-            })
-            .unwrap_or_default();
+        let (left_behind, source) = self.jobs.get(&job_id).map_or_default(|state| {
+            (
+                state.delivery_left_behind.clone(),
+                state.delivery_source.clone(),
+            )
+        });
         crate::post_processing::model::PostProcessingFacts {
             outcome,
             par_status,
@@ -2887,8 +2875,7 @@ impl Pipeline {
                 (
                     self.intermediate_dir
                         .parent()
-                        .map(std::path::PathBuf::from)
-                        .unwrap_or_default(),
+                        .map_or_default(std::path::PathBuf::from),
                     self.intermediate_dir.clone(),
                     self.complete_dir.clone(),
                 )

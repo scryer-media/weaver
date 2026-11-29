@@ -1059,8 +1059,8 @@ fn raw_named(name: &[u8], flagged: bool) -> Vec<u8> {
     let mut archive = writer.finish().unwrap().into_inner();
     for (signature, flags_at, name_at) in [(records::LOCAL, 6, 30), (records::CENTRAL, 8, 46)] {
         let at = archive
-            .windows(4)
-            .position(|window| window == signature.to_le_bytes())
+            .array_windows::<4>()
+            .position(|window| *window == signature.to_le_bytes())
             .unwrap();
         let flags = records::u16_at(&archive, at + flags_at).unwrap();
         let flags = if flagged { flags | UTF8 } else { flags & !UTF8 };
@@ -1088,8 +1088,8 @@ fn the_store_and_the_engine_name_an_entry_alike_whatever_its_bytes_and_flag() {
             });
         let find = |signature: u32| {
             archive
-                .windows(4)
-                .position(|window| window == signature.to_le_bytes())
+                .array_windows::<4>()
+                .position(|window| *window == signature.to_le_bytes())
                 .unwrap()
         };
         let (central, end) = (find(records::CENTRAL), find(records::END));

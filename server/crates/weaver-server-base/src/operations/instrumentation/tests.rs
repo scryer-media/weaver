@@ -84,7 +84,7 @@ fn every_shipped_bound_set_fits_the_fixed_bucket_array_and_ascends() {
             bounds.len()
         );
         assert!(
-            bounds.windows(2).all(|pair| pair[0] < pair[1]),
+            bounds.array_windows().all(|[left, right]| left < right),
             "bounds must ascend"
         );
     }

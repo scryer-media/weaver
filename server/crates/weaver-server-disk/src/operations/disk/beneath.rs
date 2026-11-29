@@ -177,7 +177,7 @@ fn resolved(root: &Path, name: &Path) -> io::Result<Option<PathBuf>> {
     };
     let mut inside = inside.to_path_buf();
     inside.extend(rest.into_iter().rev());
-    Ok((!inside.as_os_str().is_empty()).then_some(inside))
+    Ok((!inside.is_empty()).then_some(inside))
 }
 
 fn open_in(dir: &Dir, name: &Path, access: Access) -> io::Result<File> {
@@ -189,7 +189,7 @@ fn open_in(dir: &Dir, name: &Path, access: Access) -> io::Result<File> {
             match dir.open_with(name, &options) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     if let Some(parent) = name.parent()
-                        && !parent.as_os_str().is_empty()
+                        && !parent.is_empty()
                     {
                         dir.create_dir_all(parent)?;
                     }

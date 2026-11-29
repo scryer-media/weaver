@@ -1629,7 +1629,7 @@ async fn fetch_through(stage: &Arc<dyn Dialer>) -> Result<String, DialError> {
         .unwrap();
     let mut answer = Vec::new();
     dialed.stream.read_to_end(&mut answer).await.unwrap();
-    Ok(String::from_utf8_lossy(&answer).into_owned())
+    Ok(String::from_utf8_lossy_owned(answer))
 }
 
 // Testing a draft that stacks WireGuard on a live WireGuard session borrows

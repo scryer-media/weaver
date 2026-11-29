@@ -477,8 +477,7 @@ async fn a_panic_in_a_torrents_restore_leaves_its_marker_and_parks_it() {
                 trapped(
                     &trap,
                     std::panic::AssertUnwindSafe(|| {
-                        let _ = again
-                            .tee::<std::convert::Infallible>(job_id, &layout, plan, passwords, Err);
+                        let _ = again.tee::<!>(job_id, &layout, plan, passwords, Err);
                     }),
                 )
             })

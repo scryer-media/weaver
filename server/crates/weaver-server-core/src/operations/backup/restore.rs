@@ -80,7 +80,7 @@ pub(crate) fn normalize_restore_options(
 fn absolute_restore_path(label: &str, value: &str) -> Result<PathBuf, BackupServiceError> {
     let value = value.trim();
     let path = PathBuf::from(value);
-    if path.as_os_str().is_empty() || !path.is_absolute() {
+    if path.is_empty() || !path.is_absolute() {
         return Err(BackupServiceError::Validation(format!(
             "{label} must be an absolute path"
         )));
@@ -223,7 +223,7 @@ fn rewrite_stored_prefix(path: &str, source: &str, target: &Path) -> Option<Path
         return None;
     }
     let remainder = if source == "/" {
-        path.strip_prefix('/').unwrap_or(&path)
+        path.trim_prefix('/')
     } else if path.len() == source.len() {
         ""
     } else if path.as_bytes().get(source.len()) == Some(&b'/') {

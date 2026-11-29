@@ -481,13 +481,12 @@ impl Late {
             .job
             .tree()
             .namespace(engine)
-            .map(|namespace| {
+            .map_or_default(|namespace| {
                 namespace
                     .members()
                     .map(|member| member.name.clone())
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         let files: Vec<Vec<u8>> = self
             .job
             .writer()

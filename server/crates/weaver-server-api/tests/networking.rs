@@ -1173,7 +1173,7 @@ fn dns_list(count: usize) -> String {
     (1..=count)
         .map(|n| match n {
             1 => r#"{wire:PLAIN,address:"192.0.2.1"}"#.to_owned(),
-            n if n % 2 == 0 => {
+            n if n.is_multiple_of(2) => {
                 format!(r#"{{wire:TLS,address:"192.0.2.{n}",tlsName:"dns{n}.example"}}"#)
             }
             n => format!(r#"{{wire:HTTPS,address:"",url:"https://192.0.2.{n}/dns-query"}}"#),
@@ -1203,7 +1203,7 @@ async fn a_dns_server_list_is_saved_read_in_order_and_refused_without_storing() 
 
     // Ten servers, the most one list holds, in the order they are asked.
     let save = |id: Option<u64>, servers: String| {
-        let id = id.map(|id| format!("id:{id},")).unwrap_or_default();
+        let id = id.map_or_default(|id| format!("id:{id},"));
         format!(
             r#"mutation{{saveDnsServerList(input:{{{id}name:"Resolvers",servers:[{servers}]}}){{{DNS_LIST_SHAPE}}}}}"#
         )

@@ -1069,8 +1069,7 @@ fn repaired_header_of_a_made_member(version: Version, headers: bool, warm: bool)
         .object
         .entries
         .get(1)
-        .map(|entry| entry.pieces.iter().map(|piece| piece.data).collect())
-        .unwrap_or_default();
+        .map_or_default(|entry| entry.pieces.iter().map(|piece| piece.data).collect());
 
     // The header comes again repaired, and the rest after it.
     let first = real.iter().zip(&wrong).position(|(a, b)| a != b).unwrap() as u64;
@@ -1166,7 +1165,7 @@ fn turned_stored(after: bool) {
     // beta.mkv's header, its method byte set to a compressed one.
     let mut wrong = real.clone();
     let name = wrong
-        .windows(8)
+        .array_windows::<8>()
         .rposition(|window| window == b"beta.mkv")
         .expect("beta.mkv's header");
     let at = name - 32;
@@ -1177,7 +1176,7 @@ fn turned_stored(after: bool) {
     let crc = (crate::grid::crc32(&wrong[at + 2..at + size]) & 0xffff) as u16;
     wrong[at..at + 2].copy_from_slice(&crc.to_le_bytes());
     let header = weaver_graph::ByteRange::new(at as u64, (at + size) as u64);
-    let packed = u32::from_le_bytes(wrong[at + 7..at + 11].try_into().unwrap()) as u64;
+    let packed = u32::from_le_bytes(*wrong[at + 7..at + 11].as_array().unwrap()) as u64;
     let data = weaver_graph::ByteRange::at(header.end, packed);
 
     let mut owner = Owner::named(store(), vec![real.clone()]);

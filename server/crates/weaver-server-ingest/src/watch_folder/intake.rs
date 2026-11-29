@@ -789,7 +789,7 @@ fn validate_archive_entry_path(raw_name: &str, archive_kind: &str) -> Result<Pat
         }
     }
 
-    if safe.as_os_str().is_empty() {
+    if safe.is_empty() {
         return Err(IntakeError::Permanent(format!(
             "unsafe {archive_kind} entry path: {raw_name}"
         )));
@@ -1009,7 +1009,7 @@ mod tests {
         let mut bytes = zip.finish().unwrap().into_inner();
         // The directory's name for the second entry, not its local header's.
         let central = bytes
-            .windows(7)
+            .array_windows::<7>()
             .rposition(|window| window == b"two.nzb")
             .unwrap();
         bytes[central..central + 7].copy_from_slice(b"t0o.nzb");

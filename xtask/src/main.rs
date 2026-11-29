@@ -733,7 +733,7 @@ fn run_capture(command: &mut Command) -> Result<String> {
         let stderr = String::from_utf8_lossy(&output.stderr);
         bail!("command failed: {debug}\n{stderr}");
     }
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    Ok(String::from_utf8_lossy_owned(output.stdout))
 }
 
 fn run_output_with_timeout(command: &mut Command, timeout: StdDuration) -> Result<Option<Output>> {
@@ -1009,10 +1009,7 @@ fn release_hygiene_violations(ctx: &TaskContext) -> Result<Vec<String>> {
             continue;
         }
 
-        let relative = path
-            .strip_prefix(&ctx.repo_root)
-            .unwrap_or(path.as_path())
-            .to_path_buf();
+        let relative = path.trim_prefix(&ctx.repo_root).to_path_buf();
         let content = String::from_utf8_lossy(&bytes);
         violations.extend(scan_release_hygiene_content(&relative, &content));
     }
@@ -3071,10 +3068,7 @@ fn generate_local_agent_api_key() -> Result<String> {
 }
 
 fn write_local_agent_api_key(path: &Path, key: &str) -> Result<()> {
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
+    if let Some(parent) = path.parent().filter(|parent| !parent.is_empty()) {
         fs::create_dir_all(parent).with_context(|| {
             format!(
                 "failed to create local agent API key directory {}",
@@ -3372,9 +3366,7 @@ fn run_serve(ctx: &TaskContext, args: ServeArgs) -> Result<()> {
 
     let encryption_key = ensure_state_encryption_key(&state_key_file, &db_path)?;
     step("Building Weaver backend");
-    let profile_display = cargo_profile
-        .map(|profile| format!(" --profile {profile}"))
-        .unwrap_or_default();
+    let profile_display = cargo_profile.map_or_default(|profile| format!(" --profile {profile}"));
     println!("   Rust build: cargo build --locked -p weaver{profile_display}");
     let mut build = ctx.command_in("cargo", &ctx.repo_root);
     build

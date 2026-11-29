@@ -215,7 +215,7 @@ impl Walk<'_, '_> {
     }
 
     fn say(&mut self, emit: Emit) -> Result<(), Ended> {
-        (self.sink)(emit).then_some(()).ok_or(None)
+        (self.sink)(emit).ok_or(None)
     }
 }
 

@@ -486,7 +486,7 @@ fn two_entries_of_one_name_are_rejected_before_any_member() {
     cloak(&mut bytes, "gamma.bin", "alpha.bin");
     // Both headers of the second entry say the first's name.
     let local = bytes
-        .windows(9)
+        .array_windows::<9>()
         .position(|window| window == b"gamma.bin")
         .unwrap();
     bytes[local..local + 9].copy_from_slice(b"alpha.bin");
@@ -561,7 +561,7 @@ fn a_member_whose_checksum_fails_is_damaged_at_its_extent() {
     let real = archive();
     let alpha = &files()[0].1;
     let data = real
-        .windows(64)
+        .array_windows::<64>()
         .position(|window| window == &alpha[..64])
         .unwrap() as u64;
     let mut damaged = real.clone();
@@ -905,7 +905,7 @@ fn every_other(body: ByteRange, step: u64) -> Vec<ByteRange> {
     let (first, second): (Vec<_>, Vec<_>) = starts
         .into_iter()
         .enumerate()
-        .partition(|(index, _)| index % 2 == 0);
+        .partition(|(index, _)| index.is_multiple_of(2));
     first
         .into_iter()
         .chain(second)

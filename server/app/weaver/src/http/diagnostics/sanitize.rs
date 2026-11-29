@@ -441,7 +441,7 @@ impl LineSanitizer {
     // One line, without its line ending, as the package would write it.
     pub(super) fn line(&self, line: &str) -> String {
         let line = line.trim_end_matches(['\r', '\n']);
-        String::from_utf8_lossy(&self.0.sanitize_text(line.as_bytes())).into_owned()
+        String::from_utf8_lossy_owned(self.0.sanitize_text(line.as_bytes()))
     }
 }
 
@@ -1165,7 +1165,7 @@ fn escaped_spellings(key: &str) -> Vec<String> {
     let unquote = |quoted: String| quoted[1..quoted.len() - 1].to_string();
     let mut spellings = Vec::new();
     for spelling in [
-        serde_json::to_string(key).map(unquote).unwrap_or_default(),
+        serde_json::to_string(key).map_or_default(unquote),
         unquote(format!("{key:?}")),
     ] {
         if spelling != key && !spellings.contains(&spelling) {
@@ -1663,9 +1663,7 @@ impl StandIns {
     // A whole string outside a name field: a whole-string value it is
     // (`Some("x")` included), or the text pass.
     fn sanitize_string(&self, text: &str) -> String {
-        if let Some(inner) = text
-            .strip_prefix("Some(\"")
-            .and_then(|rest| rest.strip_suffix("\")"))
+        if let Some(inner) = text.strip_circumfix("Some(\"", "\")")
             && let Some(stand_in) = self.table.values.get(&inner.to_ascii_lowercase())
         {
             return format!("Some({stand_in:?})");
@@ -1674,8 +1672,7 @@ impl StandIns {
             Some(stand_in) => stand_in.clone(),
             // A value can carry rendered fields of its own, as a replayed
             // line does: each is rewritten under its key.
-            None => String::from_utf8(self.sanitize_fields_line(text.as_bytes()))
-                .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()),
+            None => String::from_utf8_lossy_owned(self.sanitize_fields_line(text.as_bytes())),
         }
     }
 
@@ -1684,10 +1681,7 @@ impl StandIns {
     // component by component, or `None` when the value is not a name at all
     // (a number, an address, a sentence in a host field).
     fn resolve_field(&self, value: &str, kind: FieldKind) -> Option<String> {
-        if let Some(inner) = value
-            .strip_prefix("Some(")
-            .and_then(|rest| rest.strip_suffix(')'))
-        {
+        if let Some(inner) = value.strip_circumfix("Some(", ')') {
             return self
                 .resolve_field(inner, kind)
                 .map(|inner| format!("Some({inner})"));
@@ -2141,8 +2135,7 @@ impl StandIns {
         // Every substitution replaces whole names with valid UTF-8, and every
         // shape rule matches and replaces ASCII only, so valid UTF-8 stays
         // valid.
-        String::from_utf8(self.sanitize_bytes(text.as_bytes()))
-            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
+        String::from_utf8_lossy_owned(self.sanitize_bytes(text.as_bytes()))
     }
 
     // The text pass: the table, the paths under a drive no directory names,
@@ -2156,8 +2149,7 @@ impl StandIns {
     // strings and paths after a replaced host, as their shape.
     fn shapes(&self, text: &[u8]) -> String {
         let shaped = redact_ips(&redact_macs(&redact_emails(&self.redact_url_parts(text))));
-        String::from_utf8(shaped)
-            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
+        String::from_utf8_lossy_owned(shaped)
     }
 
     // Replaces every name in `text`: the longest at the leftmost place that
@@ -2343,9 +2335,7 @@ impl StandIns {
                 host_start = start + at;
             }
             out.extend_from_slice(&text[host_start..authority_end]);
-            let host = text[host_start..authority_end]
-                .strip_prefix(b"@")
-                .unwrap_or(&text[host_start..authority_end]);
+            let host = text[host_start..authority_end].trim_prefix(b"@");
             if path_end > authority_end + 1 && self.is_replaced_host(host) {
                 out.extend_from_slice(PATH_STAND_IN.as_bytes());
             } else {

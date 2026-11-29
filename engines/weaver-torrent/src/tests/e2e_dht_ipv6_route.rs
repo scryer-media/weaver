@@ -300,7 +300,7 @@ async fn answer(router: &KernelUdp, port: u16, tid: &[u8; 2]) {
         let reply = &buf[..len];
         if from.port() == port
             && reply.windows(marker.len()).any(|w| w == marker)
-            && reply.windows(6).any(|w| w == b"1:y1:r")
+            && reply.array_windows::<6>().any(|w| w == b"1:y1:r")
         {
             return;
         }

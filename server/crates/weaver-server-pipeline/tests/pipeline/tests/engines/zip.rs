@@ -201,9 +201,9 @@ async fn an_aes_zip_no_candidate_opens_keeps_no_more_than_was_posted() {
 fn second_local(bytes: &[u8]) -> usize {
     const LOCAL: [u8; 4] = [0x50, 0x4b, 0x03, 0x04];
     bytes
-        .windows(4)
+        .array_windows::<4>()
         .enumerate()
-        .filter(|(_, window)| *window == LOCAL)
+        .filter(|(_, window)| **window == LOCAL)
         .nth(1)
         .map(|(at, _)| at)
         .unwrap()
@@ -459,7 +459,7 @@ async fn a_single_zip_whose_every_entry_fails_its_crc_fails() {
     let mut bytes = archive(stored());
     for (_, member) in members() {
         let at = bytes
-            .windows(32)
+            .array_windows::<32>()
             .position(|window| window == &member[..32])
             .expect("the entry's data");
         for byte in &mut bytes[at + member.len() / 2..][..16] {
@@ -499,7 +499,7 @@ fn nothing_usable(directory: bool) -> Vec<u8> {
     writer.write_all(ember).unwrap();
     let mut bytes = writer.finish().unwrap().into_inner();
     let at = bytes
-        .windows(32)
+        .array_windows::<32>()
         .position(|window| window == &ember[..32])
         .expect("the entry's data");
     for byte in &mut bytes[at + ember.len() / 2..][..16] {
@@ -565,7 +565,7 @@ fn stored_of(members: &[(&str, &[u8], SimpleFileOptions)]) -> Vec<u8> {
 // Where `bytes` begin in the archive, as the member's data.
 fn data_at(archive: &[u8], bytes: &[u8]) -> usize {
     archive
-        .windows(64)
+        .array_windows::<64>()
         .position(|window| window == &bytes[..64])
         .expect("the member's data is in the archive")
 }

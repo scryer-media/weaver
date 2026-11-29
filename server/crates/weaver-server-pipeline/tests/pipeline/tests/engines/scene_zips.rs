@@ -381,7 +381,7 @@ async fn an_article_lost_on_bytes_a_zip_still_reads_itself_is_repaired_across_a_
         &held_loss_repairable().batched(1),
         &mut |_| {},
         super::restart::Down::Crash,
-        &|nth| nth % 6 == 0,
+        &|nth| nth.is_multiple_of(6),
     )
     .await;
     super::restart::assert_restarted(&restarted, &whole);
@@ -404,7 +404,7 @@ async fn an_article_lost_on_bytes_the_outer_store_still_holds_ends_the_job_acros
         &scenario(),
         &mut |_| {},
         super::restart::Down::Crash,
-        &|nth| nth % 6 == 0,
+        &|nth| nth.is_multiple_of(6),
     )
     .await;
     assert!(restarted.restarts > 0, "the run restarted");
@@ -743,7 +743,7 @@ async fn compressed_volumes_in_zips_with_a_repaired_loss_end_complete_across_a_r
             &compressed_held_loss_repairable().batched(1),
             &mut |_| {},
             down,
-            &|nth| nth % every == 0,
+            &|nth| nth.is_multiple_of(every),
         )
         .await;
         super::restart::assert_restarted(&restarted, &whole);

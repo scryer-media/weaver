@@ -98,7 +98,7 @@ fn delayed_slice_checksums_repair_with_only_the_needed_blocks() {
             let mut kept = Vec::new();
             let mut at = 0;
             while at < bytes.len() {
-                let len = u64::from_le_bytes(bytes[at + 8..at + 16].try_into().unwrap()) as usize;
+                let len = u64::from_le_bytes(*bytes[at + 8..at + 16].as_array().unwrap()) as usize;
                 assert!(len >= 64 && at + len <= bytes.len());
                 let packet = &bytes[at..at + len];
                 if packet[48..64].starts_with(b"PAR 2.0\0IFSC") {
@@ -800,7 +800,7 @@ fn without_packets(bytes: &[u8], kinds: &[&[u8; 16]]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut at = 0;
     while at + 64 <= bytes.len() {
-        let length = u64::from_le_bytes(bytes[at + 8..at + 16].try_into().unwrap()) as usize;
+        let length = u64::from_le_bytes(*bytes[at + 8..at + 16].as_array().unwrap()) as usize;
         if !kinds.iter().any(|kind| bytes[at + 48..at + 64] == kind[..]) {
             out.extend_from_slice(&bytes[at..at + length]);
         }
@@ -1120,7 +1120,7 @@ fn a_lost_article_inside_a_volume_keeps_the_packets_past_it() {
     let mut clear = 0;
     let mut at = 0usize;
     while at + 64 <= bytes.len() {
-        let length = u64::from_le_bytes(bytes[at + 8..at + 16].try_into().expect("8 bytes"));
+        let length = u64::from_le_bytes(*bytes[at + 8..at + 16].as_array().expect("8 bytes"));
         let packet = ByteRange::at(at as u64, length);
         if &bytes[at + 48..at + 64] == b"PAR 2.0\0RecvSlic" && packet.intersect(lost).is_none() {
             clear += 1;
@@ -1519,7 +1519,7 @@ fn a_recovery_packet_failing_its_hash_is_dropped_at_the_scan() {
     let mut files = par2_set("set", &[("payload.bin", &data)], BLOCK, 4, 1);
     let volume = &mut files[1].1;
     let at = volume
-        .windows(16)
+        .array_windows::<16>()
         .position(|window| window == b"PAR 2.0\0RecvSlic")
         .expect("a recovery packet");
     // Past the type and the exponent, inside the payload.
@@ -1794,7 +1794,7 @@ fn packets_of(bytes: &[u8]) -> Vec<(ByteRange, bool)> {
     let mut out = Vec::new();
     let mut at = 0usize;
     while at + 64 <= bytes.len() {
-        let length = u64::from_le_bytes(bytes[at + 8..at + 16].try_into().expect("8 bytes"));
+        let length = u64::from_le_bytes(*bytes[at + 8..at + 16].as_array().expect("8 bytes"));
         let recovery = &bytes[at + 48..at + 64] == b"PAR 2.0\0RecvSlic";
         out.push((ByteRange::at(at as u64, length), recovery));
         at += length as usize;

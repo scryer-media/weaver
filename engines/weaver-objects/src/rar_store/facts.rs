@@ -281,7 +281,10 @@ fn impossible<'a>(
         return Some("kept header bytes that overlap");
     }
     let placed = entries.iter().all(|entry| {
-        entry.pieces.windows(2).all(|pair| pair[0].at < pair[1].at)
+        entry
+            .pieces
+            .array_windows()
+            .all(|[left, right]| left.at < right.at)
             && entry
                 .pieces
                 .iter()

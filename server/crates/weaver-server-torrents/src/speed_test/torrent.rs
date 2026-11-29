@@ -227,8 +227,7 @@ pub(crate) fn pick_torrent(listing: &str) -> Option<String> {
         .skip(1)
         .filter_map(|rest| rest.split('"').next())
         .find(|name| {
-            name.strip_prefix("debian-")
-                .and_then(|rest| rest.strip_suffix("-amd64-netinst.iso.torrent"))
+            name.strip_circumfix("debian-", "-amd64-netinst.iso.torrent")
                 .is_some_and(|version| {
                     !version.is_empty() && version.chars().all(|c| c.is_ascii_digit() || c == '.')
                 })

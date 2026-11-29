@@ -952,7 +952,7 @@ impl TorrentStore {
             .relocate(
                 |_| {
                     self.writes.placed(&to);
-                    Ok::<_, std::convert::Infallible>((to.clone(), ()))
+                    Ok::<_, !>((to.clone(), ()))
                 },
                 |_| false,
             )

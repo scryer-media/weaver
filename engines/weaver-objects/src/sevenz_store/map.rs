@@ -369,8 +369,8 @@ fn mixed(archive: &Archive, seen_coded: &mut Option<Why>) -> Result<Map, Why> {
     // Lookups by container offset walk the packs in order: they must follow
     // one another without overlap.
     if folders
-        .windows(2)
-        .any(|pair| pair[0].pack.end > pair[1].pack.start)
+        .array_windows()
+        .any(|[left, right]| left.pack.end > right.pack.start)
     {
         return Err(Why::Unsupported);
     }

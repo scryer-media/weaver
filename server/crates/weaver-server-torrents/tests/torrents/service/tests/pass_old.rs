@@ -55,18 +55,17 @@ impl Heard {
                 tokio::spawn(async move {
                     let mut request = Vec::new();
                     let mut buf = [0u8; 1024];
-                    while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+                    while !request.array_windows::<4>().any(|end| end == b"\r\n\r\n") {
                         match stream.read(&mut buf).await {
                             Ok(0) | Err(_) => return,
                             Ok(read) => request.extend_from_slice(&buf[..read]),
                         }
                     }
-                    let request = String::from_utf8_lossy(&request).into_owned();
+                    let request = String::from_utf8_lossy_owned(request);
                     let path = request.split(' ').nth(1).unwrap_or_default();
                     let event = path
                         .split_once('?')
-                        .map(|(_, query)| query)
-                        .unwrap_or_default()
+                        .map_or_default(|(_, query)| query)
                         .split('&')
                         .find_map(|pair| pair.strip_prefix("event="))
                         .unwrap_or_default()

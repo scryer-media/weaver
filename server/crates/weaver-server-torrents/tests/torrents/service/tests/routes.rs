@@ -134,7 +134,7 @@ async fn a_torrent_url_is_asked_for_as_the_client_its_rule_names() {
             let (mut stream, _) = site.accept().await.unwrap();
             let mut request = Vec::new();
             let mut buf = [0u8; 1024];
-            while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+            while !request.array_windows::<4>().any(|end| end == b"\r\n\r\n") {
                 let read = stream.read(&mut buf).await.unwrap();
                 assert!(read > 0, "the request ended before it was read");
                 request.extend_from_slice(&buf[..read]);
@@ -591,7 +591,7 @@ async fn url_route(category: Option<&str>, matched: bool) {
         let (mut stream, _) = site.accept().await.unwrap();
         let mut request = Vec::new();
         let mut buf = [0u8; 1024];
-        while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+        while !request.array_windows::<4>().any(|end| end == b"\r\n\r\n") {
             let read = stream.read(&mut buf).await.unwrap();
             assert!(read > 0, "the request ended before it was read");
             request.extend_from_slice(&buf[..read]);

@@ -407,7 +407,7 @@ fn a_stream_short_of_its_end_waits_while_its_volume_is_open() {
 // Where the check of the one block of the xz stream ending at `end` lies:
 // right before the stream's index, whose size the footer gives.
 fn xz_check_byte(bytes: &[u8], end: usize) -> usize {
-    let backward = u32::from_le_bytes(bytes[end - 8..end - 4].try_into().unwrap());
+    let backward = u32::from_le_bytes(*bytes[end - 8..end - 4].as_array().unwrap());
     let index = end - 12 - (backward as usize + 1) * 4;
     index - 1
 }
@@ -595,8 +595,8 @@ fn declaring(mut bytes: Vec<u8>, property: u8) -> Vec<u8> {
     let end = 12 + (usize::from(bytes[12]) + 1) * 4;
     let at = 12
         + bytes[12..end]
-            .windows(3)
-            .position(|filter| filter == [0x21, 0x01, 16])
+            .array_windows::<3>()
+            .position(|filter| *filter == [0x21, 0x01, 16])
             .unwrap()
         + 2;
     bytes[at] = property;

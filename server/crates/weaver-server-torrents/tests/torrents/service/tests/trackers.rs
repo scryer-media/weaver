@@ -1095,7 +1095,7 @@ async fn heard_tracker_naming(
             tokio::spawn(async move {
                 let mut request = Vec::new();
                 let mut buf = [0u8; 1024];
-                while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+                while !request.array_windows::<4>().any(|end| end == b"\r\n\r\n") {
                     match stream.read(&mut buf).await {
                         Ok(0) | Err(_) => return,
                         Ok(read) => request.extend_from_slice(&buf[..read]),

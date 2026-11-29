@@ -637,8 +637,7 @@ impl TunnelProvider for StreamProvider {
             .expect("stream pins")
             .as_ref()
             .filter(|(pinned, _)| pinned == host)
-            .map(|(_, addresses)| addresses.clone())
-            .unwrap_or_default();
+            .map_or_default(|(_, addresses)| addresses.clone());
         let target = Target {
             host: host.into(),
             port,

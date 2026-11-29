@@ -270,7 +270,7 @@ fn per_stage() {
     for r in 0..rounds {
         let n = stages.len();
         for k in 0..n {
-            let idx = if r % 2 == 0 { k } else { n - 1 - k };
+            let idx = if r.is_multiple_of(2) { k } else { n - 1 - k };
             let (_, f, v) = &mut stages[idx];
             f();
             v.push(time(iters, f.as_mut()));
@@ -498,7 +498,7 @@ fn kernels() {
     for r in 0..rounds {
         let n = stages.len();
         for k in 0..n {
-            let idx = if r % 2 == 0 { k } else { n - 1 - k };
+            let idx = if r.is_multiple_of(2) { k } else { n - 1 - k };
             let (_, f, v) = &mut stages[idx];
             f();
             v.push(time(iters, f.as_mut()));

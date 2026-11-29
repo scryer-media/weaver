@@ -858,8 +858,7 @@ impl Runs {
         let admissions = run
             .ticket
             .take()
-            .map(|ticket| self.slots.release(ticket))
-            .unwrap_or_default();
+            .map_or_default(|ticket| self.slots.release(ticket));
         Reservation::Starved(self.admit(admissions))
     }
 
@@ -990,8 +989,7 @@ impl Runs {
             let admissions = run
                 .ticket
                 .take()
-                .map(|ticket| self.slots.release(ticket))
-                .unwrap_or_default();
+                .map_or_default(|ticket| self.slots.release(ticket));
             self.marks.mark(node);
             admitted.extend(self.admit(admissions));
             admitted.extend(self.queue(node));
@@ -1321,8 +1319,7 @@ impl Runs {
         let admissions = run
             .ticket
             .take()
-            .map(|ticket| self.slots.release(ticket))
-            .unwrap_or_default();
+            .map_or_default(|ticket| self.slots.release(ticket));
         self.admit(admissions)
     }
 

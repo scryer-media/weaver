@@ -55,7 +55,10 @@ async fn history_cleanup_surfaces_persistent_failure_after_bounded_backoff() {
     .unwrap_err();
     assert!(error.to_string().contains("after seven attempts"));
     assert_eq!(attempts.len(), 7);
-    let gaps: Vec<_> = attempts.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    let gaps: Vec<_> = attempts
+        .array_windows()
+        .map(|&[left, right]| right - left)
+        .collect();
     assert_eq!(gaps, [1, 2, 4, 8, 16, 32].map(Duration::from_secs));
 }
 

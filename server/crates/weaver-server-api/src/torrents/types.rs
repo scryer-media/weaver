@@ -593,17 +593,16 @@ impl From<TorrentRoute> for TorrentRouteGql {
                 .and_then(|session| session.listen)
                 .map(|addr| addr.to_string()),
             utp: session.as_ref().is_some_and(|session| session.utp),
-            mappings: session
-                .as_ref()
-                .map(|session| session.mappings.iter().cloned().map(Into::into).collect())
-                .unwrap_or_default(),
+            mappings: session.as_ref().map_or_default(|session| {
+                session.mappings.iter().cloned().map(Into::into).collect()
+            }),
             exposure: session
                 .as_ref()
                 .and_then(|session| session.exposure)
                 .map(Into::into),
-            external_addresses: session
-                .map(|session| session.external.iter().map(ToString::to_string).collect())
-                .unwrap_or_default(),
+            external_addresses: session.map_or_default(|session| {
+                session.external.iter().map(ToString::to_string).collect()
+            }),
             reason,
             detail,
             resolved_by: route.names.map(Into::into),

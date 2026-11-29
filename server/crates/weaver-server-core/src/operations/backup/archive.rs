@@ -1210,7 +1210,8 @@ mod bundle_envelope_tests {
         let mut ranges = Vec::new();
         let mut offset = HEADER_SIZE;
         while offset < bytes.len() {
-            let length = u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+            let length =
+                u32::from_be_bytes(*bytes[offset..offset + 4].as_array().unwrap()) as usize;
             let end = offset + 4 + length;
             ranges.push(offset..end);
             offset = end;

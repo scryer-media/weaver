@@ -159,7 +159,7 @@ pub(crate) fn recovery_stem(name: &str) -> Option<String> {
     let lower = name.to_ascii_lowercase();
     let stem = lower.strip_suffix(".rev")?;
     let stem = match (old_style(stem), stem.rfind(".part")) {
-        (Some(set), _) => set.strip_suffix(".part").unwrap_or(set),
+        (Some(set), _) => set.trim_suffix(".part"),
         (None, Some(at)) if stem[at + 5..].parse::<u32>().is_ok() => &stem[..at],
         _ => stem.trim_end_matches(|ch: char| ch.is_ascii_digit()),
     };
@@ -177,7 +177,7 @@ pub(crate) fn recovery_covers(name: &str, stem: &str) -> bool {
     else {
         return false;
     };
-    let number = rest.strip_prefix(".part").unwrap_or(rest);
+    let number = rest.trim_prefix(".part");
     let numbered = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
     numbered || old_style(number).is_some_and(|before| before.is_empty() || before == "_")
 }

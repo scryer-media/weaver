@@ -1271,7 +1271,7 @@ mod tests {
 
         // Keep only the encoded payload between the generated header/trailer.
         let body_start = encoded
-            .windows(2)
+            .array_windows::<2>()
             .position(|window| window == b"\r\n")
             .expect("generated article has a header line")
             + 2;
@@ -2042,7 +2042,7 @@ mod tests {
         // Lines that open with a dot, and escapes on every line.
         let dotted: Vec<u8> = (0..4096usize)
             .map(|idx| {
-                if idx % 128 == 0 {
+                if idx.is_multiple_of(128) {
                     4
                 } else {
                     ((idx * 31) % 250 + 5) as u8
@@ -2560,7 +2560,7 @@ mod tests {
 
         // Splice a line that claims 45 bytes but carries two characters.
         let insert_at = good
-            .windows(2)
+            .array_windows::<2>()
             .position(|w| w == b"\r\n")
             .expect("header line ending")
             + 2;

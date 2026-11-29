@@ -191,8 +191,7 @@ impl TrackerFile {
         }
         let before = rule
             .and_then(|rule| rule.bound.as_ref())
-            .map(|bound| bound.recommended)
-            .unwrap_or_default();
+            .map_or_default(|bound| bound.recommended);
         let (required, recommended) = (&self.required, &self.recommended);
         let take = |value: &mut Option<_>, required: Option<_>, recommended, before| {
             *value = required.or(recommend(*value, recommended, before).or(*value));
@@ -840,8 +839,8 @@ fn sevenz(bytes: &[u8], password: Option<&str>) -> Result<Members, String> {
     let declared_end = bytes
         .get(12..28)
         .map(|header| {
-            let offset = u64::from_le_bytes(header[..8].try_into().unwrap());
-            let size = u64::from_le_bytes(header[8..].try_into().unwrap());
+            let offset = u64::from_le_bytes(*header[..8].as_array().unwrap());
+            let size = u64::from_le_bytes(*header[8..].as_array().unwrap());
             32u64.saturating_add(offset).saturating_add(size)
         })
         .unwrap_or(0);

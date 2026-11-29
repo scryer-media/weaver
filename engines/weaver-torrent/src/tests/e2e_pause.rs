@@ -95,13 +95,13 @@ fn serve(
 ) {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];
-    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+    while !buf.array_windows::<4>().any(|w| w == b"\r\n\r\n") {
         match conn.read(&mut chunk) {
             Ok(0) | Err(_) => return,
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
         }
     }
-    let request = String::from_utf8_lossy(&buf).into_owned();
+    let request = String::from_utf8_lossy_owned(buf);
     let Some(target) = request.split(' ').nth(1) else {
         return;
     };

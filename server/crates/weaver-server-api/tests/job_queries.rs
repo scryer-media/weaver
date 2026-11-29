@@ -2099,7 +2099,7 @@ async fn output_files_page_through_the_folder_on_disk() {
     for n in 0..1_005u64 {
         let folder = dir.path().join(format!("Part{}", n % 3));
         std::fs::create_dir_all(&folder).unwrap();
-        let name = if n % 2 == 0 {
+        let name = if n.is_multiple_of(2) {
             format!("File-{n:04}.bin")
         } else {
             format!("file-{n:04}.BIN")

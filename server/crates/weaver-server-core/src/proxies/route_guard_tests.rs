@@ -778,8 +778,7 @@ fn lock_packages(lock: &str) -> Vec<(String, Vec<String>)> {
             let dependencies = block
                 .split_once("dependencies = [")
                 .and_then(|(_, rest)| rest.split_once(']'))
-                .map(|(list, _)| list)
-                .unwrap_or_default()
+                .map_or_default(|(list, _)| list)
                 .split(',')
                 .filter_map(|entry| entry.trim().trim_matches('"').split(' ').next())
                 .filter(|name| !name.is_empty())

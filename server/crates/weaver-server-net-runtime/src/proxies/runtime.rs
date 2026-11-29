@@ -5,6 +5,7 @@ use super::*;
 use crate::database::NetDb;
 use crate::proxies::ProxiesPersistenceQueries;
 use crate::servers::queries::ServersQueries;
+use std::mem::DropGuard;
 use std::{
     collections::HashMap,
     sync::{
@@ -448,14 +449,10 @@ impl ProxyRuntime {
     // Passes until none is asked for that the last one did not cover. The
     // routes read as changing from the first pass until the last ends.
     async fn run_reloads(&self) -> Result<(), String> {
-        struct Running<'a>(&'a ProxyRuntime);
-        impl Drop for Running<'_> {
-            fn drop(&mut self) {
-                self.0.reloads.lock().expect("proxy reloads").running = false;
-                self.0.reloaded.send_replace(());
-            }
-        }
-        let _running = Running(self);
+        let _running = DropGuard::new((), |()| {
+            self.reloads.lock().expect("proxy reloads").running = false;
+            self.reloaded.send_replace(());
+        });
         // Dropped before `_running`: the routes stop changing, and a feed
         // turned away meanwhile is woken, before a waiting reload is told.
         let mut reloading = self.begin_reload()?;

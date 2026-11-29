@@ -608,10 +608,7 @@ impl SessionSeries {
             lsd: stats.lsd,
             limiter: stats.limiter,
             unchoke_slots_held: stats.unchoke_slots_held as u64,
-            dht_counts: session
-                .get_dht()
-                .map(|dht| dht.counted())
-                .unwrap_or_default(),
+            dht_counts: session.get_dht().map_or_default(|dht| dht.counted()),
         }
     }
 }

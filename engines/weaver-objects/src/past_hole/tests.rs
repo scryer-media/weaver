@@ -20,7 +20,7 @@ impl Packets for Toy {
     const HASHED_FROM: usize = 16;
 
     fn ours(&self, header: &[u8]) -> Option<u64> {
-        let length = u64::from_le_bytes(header[16..24].try_into().ok()?);
+        let length = u64::from_le_bytes(*header[16..24].as_array()?);
         (header[24] == self.set).then_some(length)
     }
 

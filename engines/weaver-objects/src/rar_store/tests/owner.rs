@@ -670,16 +670,13 @@ impl Owner {
     // it, every member it reached is open again, and the bytes come again
     // as they came.
     fn again(&mut self, volume: VolumeIndex, range: ByteRange) {
-        let runs: Vec<(ByteRange, Provenance)> = self
-            .delivered
-            .get(&volume.0)
-            .map(|coverage| {
+        let runs: Vec<(ByteRange, Provenance)> =
+            self.delivered.get(&volume.0).map_or_default(|coverage| {
                 coverage
                     .overlapping(range)
                     .filter_map(|run| Some((run.range.intersect(range)?, run.provenance)))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         let mut read_back = Vec::new();
         for (piece, provenance) in runs {
             let (members, shelves) = (&self.members, &self.shelves);

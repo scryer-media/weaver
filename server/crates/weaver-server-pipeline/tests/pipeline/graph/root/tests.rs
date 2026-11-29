@@ -213,8 +213,7 @@ fn damaged_ranges(job: &GraphJob, member: u32) -> Vec<ByteRange> {
     job.tree()
         .namespace(NodeId::ROOT)
         .and_then(|namespace| namespace.get(MemberId(member)))
-        .map(|member| member.coverage.damaged_ranges().collect())
-        .unwrap_or_default()
+        .map_or_default(|member| member.coverage.damaged_ranges().collect())
 }
 
 // What the member holds as damage, each run with how it came to be held.
@@ -222,7 +221,7 @@ fn held_as_damage(job: &GraphJob, member: u32) -> Vec<(ByteRange, Provenance)> {
     job.tree()
         .namespace(NodeId::ROOT)
         .and_then(|namespace| namespace.get(MemberId(member)))
-        .map(|member| {
+        .map_or_default(|member| {
             member
                 .coverage
                 .runs()
@@ -230,7 +229,6 @@ fn held_as_damage(job: &GraphJob, member: u32) -> Vec<(ByteRange, Provenance)> {
                 .map(|run| (run.range, run.provenance))
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn data_bid(volume: u32, weight: u32, bidder: u32, in_order: bool) -> Ask {
@@ -724,7 +722,7 @@ async fn moves_by_segment_keep_the_queues_counts() {
                 })
                 .collect();
             // Each taken item is fetched, or comes back steered off a server.
-            let taken: Vec<bool> = (0..next() % 4).map(|_| next() % 2 == 0).collect();
+            let taken: Vec<bool> = (0..next() % 4).map(|_| next().is_multiple_of(2)).collect();
             let active = by_segment
                 .jobs
                 .get_mut(&job_id)
@@ -1743,7 +1741,10 @@ fn an_encoding_of_what_changed_is_the_encoding_of_the_whole() {
                 .seek(a, ByteRange::new(2_000, u64::MAX), Some(Class::Parked));
             root.map.queue(a, ByteRange::new(0, 2_000));
         }),
-        Box::new(|root| root.map.arrived_before(|_, ordinal| ordinal % 2 == 0)),
+        Box::new(|root| {
+            root.map
+                .arrived_before(|_, ordinal| ordinal.is_multiple_of(2))
+        }),
     ];
     for (step, change) in steps.iter().enumerate() {
         change(&mut root);

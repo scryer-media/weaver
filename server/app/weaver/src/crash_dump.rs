@@ -122,11 +122,11 @@ fn wide_path(path: &Path) -> Vec<u16> {
 fn dump_directory(log_file: Option<&Path>) -> Option<PathBuf> {
     let log_dir = log_file
         .and_then(Path::parent)
-        .filter(|parent| !parent.as_os_str().is_empty())
+        .filter(|parent| !parent.is_empty())
         .map(Path::to_path_buf);
     log_dir.or_else(|| {
         let temp = std::env::temp_dir();
-        (!temp.as_os_str().is_empty()).then_some(temp)
+        (!temp.is_empty()).then_some(temp)
     })
 }
 

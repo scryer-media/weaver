@@ -115,7 +115,7 @@ fn bytes_in_any_order_decipher_once_their_seed_is_in() {
             &cipher[range.start as usize..range.end as usize],
             Provenance::Fresh,
         );
-        if range.start % BLOCK != 0 {
+        if !range.start.is_multiple_of(BLOCK) {
             kept.insert(block_ceil(range.start));
         }
     }
@@ -697,7 +697,7 @@ fn a_seeded_run_hands_out_and_keeps_what_it_always_did() {
             transcript.extend(&piece.bytes);
             transcript.push(kind(piece.provenance));
         }
-        if step % 7 == 0 {
+        if step.is_multiple_of(7) {
             let start = next(cipher_len);
             let range = ByteRange::new(start, (start + 1 + next(300)).min(cipher_len));
             let mut into = Vec::new();

@@ -472,9 +472,7 @@ async fn sanitize_components(
         manifest: mut table,
         history_total,
     } = names;
-    let schema_keys = SchemaShape::current()
-        .map(SchemaShape::field_names)
-        .unwrap_or_default();
+    let schema_keys = SchemaShape::current().map_or_default(SchemaShape::field_names);
     // The manifest's step errors are database text, sanitized with the rest.
     let errors: Vec<String> = table
         .steps

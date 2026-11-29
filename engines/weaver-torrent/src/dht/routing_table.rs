@@ -1572,7 +1572,7 @@ mod tests {
         for j in 0..128 {
             let (id, addr) = at(2, j);
             table.add_node(id, addr);
-            if j % 2 == 0 {
+            if j.is_multiple_of(2) {
                 table.mark_response(&id, now);
             }
         }

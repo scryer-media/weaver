@@ -1280,7 +1280,7 @@ fn overstating(volumes: usize) -> Vec<Vec<u8>> {
     }
     for volume in &mut set[1..volumes - 1] {
         rewrite_rar4_part(volume, |body| {
-            let size = u32::from_le_bytes(body[4..8].try_into().unwrap());
+            let size = u32::from_le_bytes(*body[4..8].as_array().unwrap());
             body[4..8].copy_from_slice(&(size + 62_609_861).to_le_bytes());
         });
     }
@@ -1839,7 +1839,7 @@ fn restated(volumes: usize, stated: impl Fn(usize, u32) -> u32, crc: Option<u32>
     let mut set = long_set(volumes);
     for (volume, bytes) in set.iter_mut().enumerate() {
         rewrite_rar4_part(bytes, |body| {
-            let size = u32::from_le_bytes(body[4..8].try_into().unwrap());
+            let size = u32::from_le_bytes(*body[4..8].as_array().unwrap());
             body[4..8].copy_from_slice(&stated(volume, size).to_le_bytes());
             if let Some(crc) = crc.filter(|_| volume + 1 == volumes) {
                 body[9..13].copy_from_slice(&crc.to_le_bytes());

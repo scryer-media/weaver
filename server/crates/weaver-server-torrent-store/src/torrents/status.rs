@@ -996,7 +996,7 @@ mod tests {
             .map(|index| TrackerEntry {
                 tier: (index * 7) % 5,
                 url: format!("http://host{}.invalid/announce", index / 2),
-                named_by: if index % 3 == 0 {
+                named_by: if index.is_multiple_of(3) {
                     NamedBy::Operator
                 } else {
                     NamedBy::Torrent

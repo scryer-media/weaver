@@ -1254,8 +1254,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                     extended_handshake_ref
                         .read()
                         .as_ref()
-                        .map(|e| *e)
-                        .unwrap_or_default()
+                        .map_or_default(|e| *e)
                 };
 
                 // A run of blocks longer than the writer's buffer holds is
@@ -2653,7 +2652,7 @@ mod tests {
             let mut sent = Vec::new();
             let mut rejects = Vec::new();
             let word =
-                |body: &[u8], at: usize| u32::from_be_bytes(body[at..at + 4].try_into().unwrap());
+                |body: &[u8], at: usize| u32::from_be_bytes(*body[at..at + 4].as_array().unwrap());
             loop {
                 let mut body = vec![0; theirs.read_u32().await.unwrap() as usize];
                 theirs.read_exact(&mut body).await.unwrap();
@@ -3355,7 +3354,7 @@ mod tests {
         // The two blocks' payloads, as the receiver sees them.
         for piece in 0..2u32 {
             let begin = plain_rc4
-                .windows(9)
+                .array_windows::<9>()
                 .position(|w| w[..5] == [0, 0, 0x40, 9, 7] && w[5..] == piece.to_be_bytes())
                 .unwrap()
                 + 13;

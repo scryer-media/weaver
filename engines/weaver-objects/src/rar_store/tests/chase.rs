@@ -176,7 +176,7 @@ fn orders(count: usize) -> Vec<(&'static str, Vec<usize>)> {
     // a gap before it.
     let gapped: Vec<usize> = (0..count)
         .filter(|v| v % 2 == 1)
-        .chain((0..count).filter(|v| v % 2 == 0))
+        .chain((0..count).filter(|v| v.is_multiple_of(2)))
         .collect();
     vec![
         ("in order", forwards),

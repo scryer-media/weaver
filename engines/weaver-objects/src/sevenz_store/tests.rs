@@ -625,8 +625,8 @@ fn an_encrypted_header_read_on_other_bytes_condemns_the_password_for_those_bytes
 
 // The end header: the last bytes of a container with nothing after it.
 fn end_header(bytes: &[u8]) -> ByteRange {
-    let offset = u64::from_le_bytes(bytes[12..20].try_into().unwrap());
-    let length = u64::from_le_bytes(bytes[20..28].try_into().unwrap());
+    let offset = u64::from_le_bytes(*bytes[12..20].as_array().unwrap());
+    let length = u64::from_le_bytes(*bytes[20..28].as_array().unwrap());
     ByteRange::at(32 + offset, length)
 }
 
@@ -1001,7 +1001,7 @@ fn every_other(body: ByteRange, step: u64) -> Vec<ByteRange> {
     let (first, second): (Vec<_>, Vec<_>) = starts
         .into_iter()
         .enumerate()
-        .partition(|(index, _)| index % 2 == 0);
+        .partition(|(index, _)| index.is_multiple_of(2));
     first
         .into_iter()
         .chain(second)

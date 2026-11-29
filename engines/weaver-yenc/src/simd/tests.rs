@@ -1395,7 +1395,7 @@ fn raw_kernel_span_bound_matches_scalar_at_every_length() {
                 // shape in the kernel (it feeds `min_mask` into the NEXT
                 // window), so it must be live across the sweep.
                 input.extend_from_slice(b"\r\n");
-                if input.len() % 3 == 0 {
+                if input.len().is_multiple_of(3) {
                     input.push(b'.');
                     col = 1;
                 } else {
@@ -2601,7 +2601,7 @@ fn forced_tier_end_search_matches_scalar_at_every_alignment() {
         let spacing = 1 + (next() % 24);
         let body = (0..len)
             .map(|_| {
-                if next() % spacing == 0 {
+                if next().is_multiple_of(spacing) {
                     ALPHABET[(next() % ALPHABET.len() as u64) as usize]
                 } else {
                     b'A' + (next() % 20) as u8

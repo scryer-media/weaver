@@ -750,7 +750,7 @@ fn many_tracker_rows(count: u32) -> Vec<TrackerEntry> {
                 index / 3,
                 1_000 + index
             ),
-            named_by: if index % 2 == 0 {
+            named_by: if index.is_multiple_of(2) {
                 NamedBy::Torrent
             } else {
                 NamedBy::Operator
@@ -810,17 +810,22 @@ fn batched_torrent_columns_end_as_a_statement_per_row_left_them() {
         .collect();
     let categories: Vec<(JobId, Option<u32>)> = (1..=COUNT)
         .step_by(2)
-        .map(|job| (JobId(job), (job % 3 != 0).then_some(job as u32 % 7)))
+        .map(|job| {
+            (
+                JobId(job),
+                (!job.is_multiple_of(3)).then_some(job as u32 % 7),
+            )
+        })
         .chain([(JobId(1), None), (JobId(3), Some(42))])
         .collect();
     let forced: Vec<(JobId, bool)> = (1..=COUNT)
         .step_by(3)
-        .map(|job| (JobId(job), job % 2 == 0))
+        .map(|job| (JobId(job), job.is_multiple_of(2)))
         .chain([(JobId(4), false), (JobId(4), true)])
         .collect();
     let marks: Vec<(JobId, bool)> = (1..=COUNT)
         .step_by(4)
-        .map(|job| (JobId(job), job % 3 == 0))
+        .map(|job| (JobId(job), job.is_multiple_of(3)))
         .chain([(JobId(1), true), (JobId(1), false)])
         .collect();
 
@@ -1616,7 +1621,7 @@ fn setting_what_many_torrents_hold_replaces_each_torrents_paths() {
     // nothing; the rest hold a duplicated path and a new one.
     let mut torrents: Vec<(JobId, Vec<String>)> = (1..=2_000u64)
         .map(|n| {
-            let held = if n % 3 == 0 {
+            let held = if n.is_multiple_of(3) {
                 Vec::new()
             } else {
                 vec![
@@ -1719,14 +1724,16 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
                 job_hash: Some(n.to_be_bytes().to_vec()),
                 name: format!("torrent {n}"),
                 status: statuses[n as usize % statuses.len()].to_owned(),
-                error_message: (n % 3 == 0).then(|| "no space left on device".to_owned()),
+                error_message: n
+                    .is_multiple_of(3)
+                    .then(|| "no space left on device".to_owned()),
                 total_bytes: n * 10,
                 downloaded_bytes: n * 7,
                 optional_recovery_bytes: 0,
                 optional_recovery_downloaded_bytes: 0,
                 failed_bytes: n % 4,
                 health: 1000 - (n % 900) as u32,
-                category: (n % 2 == 0).then(|| "tv".to_owned()),
+                category: n.is_multiple_of(2).then(|| "tv".to_owned()),
                 output_dir: Some(format!("/done/{n}")),
                 nzb_path: None,
                 created_at: n as i64,
@@ -1737,7 +1744,7 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
                 )),
                 server_attribution: None,
                 protocol: crate::jobs::model::Protocol::Torrent,
-                archived_at: (n % 7 == 0).then_some(9),
+                archived_at: n.is_multiple_of(7).then_some(9),
             };
             let files = vec![
                 HistoryFile {

@@ -322,10 +322,7 @@ impl HttpAuthority {
 
         let authority = value.parse::<Authority>().map_err(|_| HttpAuthorityError)?;
         let raw_host = authority.host();
-        let unbracketed = raw_host
-            .strip_prefix('[')
-            .and_then(|host| host.strip_suffix(']'))
-            .unwrap_or(raw_host);
+        let unbracketed = raw_host.strip_circumfix('[', ']').unwrap_or(raw_host);
         let ip = unbracketed.parse::<IpAddr>().ok();
         if unbracketed.contains(':') && ip.is_none() {
             return Err(HttpAuthorityError);
@@ -341,10 +338,7 @@ impl HttpAuthority {
             {
                 return Err(HttpAuthorityError);
             }
-            unbracketed
-                .strip_suffix('.')
-                .unwrap_or(unbracketed)
-                .to_ascii_lowercase()
+            unbracketed.trim_suffix('.').to_ascii_lowercase()
         };
         if host.is_empty() || host.ends_with('.') {
             return Err(HttpAuthorityError);

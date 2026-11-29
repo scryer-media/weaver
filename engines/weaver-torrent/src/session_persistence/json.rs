@@ -162,8 +162,7 @@ impl JsonSessionPersistenceStore {
             .metadata
             .load()
             .as_ref()
-            .map(|i| i.torrent_bytes())
-            .unwrap_or_default();
+            .map_or_default(|i| i.torrent_bytes());
 
         if write_torrent_file && !torrent_bytes.is_empty() {
             let torrent_bytes_file = self.torrent_bytes_filename(&torrent.info_hash());

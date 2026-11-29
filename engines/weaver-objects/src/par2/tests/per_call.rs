@@ -35,7 +35,7 @@ fn checksums_apart(index: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
     let (mut head, mut checksums) = (Vec::new(), Vec::new());
     let mut at = 0;
     while at < index.len() {
-        let len = u64::from_le_bytes(index[at + 8..at + 16].try_into().unwrap()) as usize;
+        let len = u64::from_le_bytes(*index[at + 8..at + 16].as_array().unwrap()) as usize;
         let packet = &index[at..at + len];
         if packet[48..64].starts_with(b"PAR 2.0\0IFSC") {
             checksums.push(packet.to_vec());
@@ -400,7 +400,7 @@ fn packets(index: &[u8]) -> Vec<&[u8]> {
     let mut packets = Vec::new();
     let mut at = 0;
     while at < index.len() {
-        let len = u64::from_le_bytes(index[at + 8..at + 16].try_into().unwrap()) as usize;
+        let len = u64::from_le_bytes(*index[at + 8..at + 16].as_array().unwrap()) as usize;
         packets.push(&index[at..at + len]);
         at += len;
     }

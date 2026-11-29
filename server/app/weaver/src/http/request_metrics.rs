@@ -105,7 +105,7 @@ impl RouteLabel {
     // matched structurally so the job id never reaches a label.
     pub(crate) fn classify(path: &str, base_url: &str) -> Self {
         let path = if !base_url.is_empty() {
-            path.strip_prefix(base_url).unwrap_or(path)
+            path.trim_prefix(base_url)
         } else {
             path
         };

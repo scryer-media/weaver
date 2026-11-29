@@ -38,10 +38,10 @@ fn claims(job: &mut Job<Par2>, bytes: &[u8]) -> bool {
 // Where the first whole packet past the hole starts, and its length.
 fn first_packet(run: &[u8]) -> (usize, usize) {
     let at = run
-        .windows(8)
+        .array_windows::<8>()
         .position(|window| window == b"PAR2\0PKT")
         .expect("a packet past the hole");
-    let length = u64::from_le_bytes(run[at + 8..at + 16].try_into().unwrap()) as usize;
+    let length = u64::from_le_bytes(*run[at + 8..at + 16].as_array().unwrap()) as usize;
     assert!(at + length <= run.len(), "the packet is whole in the run");
     (at, length)
 }

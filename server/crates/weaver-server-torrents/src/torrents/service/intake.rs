@@ -1311,9 +1311,9 @@ fn mark_storage(db: &Database, dir: &Path, job_id: JobId, existed: bool) {
         || match output_dir_owner(dir) {
             Some(OutputDirOwner::Job(owner)) if owner != job_id => {
                 let in_history = db.history_job_is_torrent(owner).unwrap_or(false);
-                let live = db
+                let live = !db
                     .torrent_job_ids_among(&[owner])
-                    .map_or(true, |live| !live.is_empty());
+                    .is_ok_and(|live| live.is_empty());
                 in_history && !live
             }
             _ => false,

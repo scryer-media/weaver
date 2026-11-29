@@ -234,8 +234,7 @@ fn origin_host_matches(origin: &str, host: &weaver_server_core::security::HttpAu
         return false;
     };
     let origin_host = origin_host
-        .strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'))
+        .strip_circumfix('[', ']')
         .map(str::to_string)
         .unwrap_or(origin_host);
     let origin_port = url.port_or_known_default();
@@ -553,11 +552,7 @@ pub(super) async fn enforce_browser_csrf(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    let path = request
-        .uri()
-        .path()
-        .strip_prefix(base_url.0.as_str())
-        .unwrap_or(request.uri().path());
+    let path = request.uri().path().trim_prefix(base_url.0.as_str());
     if !request.method().is_safe()
         && !matches!(path, "/api/login" | "/api/auth/setup")
         && !matches!(explicit_api_key(request.headers()), Ok(Some(_)))
@@ -2418,7 +2413,7 @@ pub(super) async fn auth_status_handler(
         "authenticatedAccess": security.authenticated_access_mode(),
         "authenticated": login_authenticated || trusted_peer,
         "setupRequired": setup_required,
-        "appearance": appearance.map(|Extension(store)| store.current()).unwrap_or_default(),
+        "appearance": appearance.map_or_default(|Extension(store)| store.current()),
     });
     // Only a browser about to run the first-run wizard is told how this
     // deployment is packaged. This endpoint is unauthenticated, so a

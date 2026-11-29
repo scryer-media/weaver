@@ -947,8 +947,7 @@ fn semantic_lifecycle_metrics_are_fixed_cardinality_events() {
     let before = semantic_duplicate_lifecycle_metrics_snapshot()
         .into_iter()
         .find(|metric| metric.event == "promotion_failure")
-        .map(|metric| metric.count)
-        .unwrap_or_default();
+        .map_or_default(|metric| metric.count);
     record_semantic_duplicate_lifecycle_metric(SemanticDuplicateLifecycleEvent::PromotionFailure);
     let metrics = semantic_duplicate_lifecycle_metrics_snapshot();
     assert_eq!(
@@ -1023,8 +1022,7 @@ fn semantic_lifecycle_metrics_record_durable_transitions_without_identity_labels
         semantic_duplicate_lifecycle_metrics_snapshot()
             .into_iter()
             .find(|metric| metric.event == event)
-            .map(|metric| metric.count)
-            .unwrap_or_default()
+            .map_or_default(|metric| metric.count)
     };
     let before_park = metric_count("park");
     let before_supersede = metric_count("supersede");

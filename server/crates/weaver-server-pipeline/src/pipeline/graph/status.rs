@@ -309,8 +309,7 @@ pub fn failure(
             // arrived whole leaves none to name.
             let damaged = Some(damaged)
                 .filter(|names| !names.is_empty())
-                .map(|names| format!(" ({names})"))
-                .unwrap_or_default();
+                .map_or_default(|names| format!(" ({names})"));
             format!(
                 "{name}{damaged}: not repairable: {slices} damaged slices, only {reachable} recovery blocks reachable"
             )

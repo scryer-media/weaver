@@ -584,7 +584,7 @@ mod tests {
                 let r = next();
                 let layer = match layers.last() {
                     // The same content again: the same root and length.
-                    Some(last) if r % 4 == 0 => last.clone(),
+                    Some(last) if r.is_multiple_of(4) => last.clone(),
                     _ => {
                         let pieces = u32::try_from(1 + (r >> 8) % 1100).unwrap();
                         (0..pieces)
@@ -601,7 +601,11 @@ mod tests {
             }
             let v2 = files_of(&files, 16384);
             let mut runs: Vec<_> = v2.missing_chunks().collect();
-            let again: Vec<_> = runs.iter().filter(|_| next() % 3 == 0).copied().collect();
+            let again: Vec<_> = runs
+                .iter()
+                .filter(|_| next().is_multiple_of(3))
+                .copied()
+                .collect();
             runs.extend(again);
             for i in (1..runs.len()).rev() {
                 runs.swap(i, usize::try_from(next()).unwrap() % (i + 1));
@@ -680,7 +684,7 @@ mod tests {
             }
             let span = merkle::num_leafs(r.count.into());
             let top = r.base + (r.proof_layers + 1).max(merkle::num_layers(span));
-            if u64::from(r.index) % span == 0 && top == layers {
+            if u64::from(r.index).is_multiple_of(span) && top == layers {
                 let (nodes, uncles) = got.split_at(r.count as usize);
                 let pad = merkle::pad_hash(1 << r.base, 1);
                 assert_eq!(

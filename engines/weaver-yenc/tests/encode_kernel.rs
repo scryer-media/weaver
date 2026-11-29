@@ -134,7 +134,7 @@ fn round_trip_through_decoder() {
             // No line may start with '.', no line may end in TAB or SPACE,
             // and no bare NUL, CR or LF.
             for line in encoded.split(|&b| b == b'\n') {
-                let line = line.strip_suffix(b"\r").unwrap_or(line);
+                let line = line.trim_suffix(b"\r");
                 assert!(!line.contains(&b'\r') && !line.contains(&0));
                 assert_ne!(line.first(), Some(&b'.'), "{tier} case {case}");
                 assert!(!matches!(line.first(), Some(b'\t' | b' ')));

@@ -406,7 +406,7 @@ fn backup_restores_encrypted_profiles_ordered_routes_and_host_trust() {
     assert!(
         !std::fs::read(backup.path())
             .unwrap()
-            .windows(18)
+            .array_windows::<18>()
             .any(|w| w == b"backup-only-secret")
     );
     let mut target = Database::open_in_memory().unwrap();

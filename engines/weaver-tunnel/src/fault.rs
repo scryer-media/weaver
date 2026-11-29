@@ -570,10 +570,7 @@ fn configuration(text: &str, wait: Duration) -> ProxyFault {
         ProxyFault::SshKeyPassphrase
     } else if let Some(rest) = text.strip_prefix(ED25519_ONLY_PRIVATE_KEY_MESSAGE) {
         ProxyFault::SshKeyNotEd25519 {
-            algorithm: rest
-                .strip_prefix(SSH_KEY_ALGORITHM)
-                .and_then(|rest| rest.strip_suffix(')'))
-                .map(Into::into),
+            algorithm: rest.strip_circumfix(SSH_KEY_ALGORITHM, ')').map(Into::into),
         }
     } else if let Some(detail) = text.strip_prefix(SSH_KEY_UNREADABLE) {
         ProxyFault::SshKeyUnreadable {
@@ -625,7 +622,7 @@ fn wireguard(detail: &str, wait: Duration) -> ProxyFault {
         };
     }
     // A carrier's failure, in its own words.
-    let said = detail.strip_prefix(WIREGUARD_CARRIER).unwrap_or(detail);
+    let said = detail.trim_prefix(WIREGUARD_CARRIER);
     from_text(said, wait).unwrap_or_else(|| ProxyFault::WireGuardFailed {
         detail: detail.into(),
     })

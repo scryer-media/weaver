@@ -235,7 +235,10 @@ async fn serve(body: Vec<u8>) -> String {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut request = Vec::new();
         let mut buf = [0_u8; 1024];
-        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+        while !request
+            .array_windows::<4>()
+            .any(|window| window == b"\r\n\r\n")
+        {
             let read = stream.read(&mut buf).await.unwrap();
             if read == 0 {
                 break;

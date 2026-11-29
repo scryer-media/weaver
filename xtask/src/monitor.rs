@@ -38,8 +38,7 @@ fn find_weaver_pid(ctx: &TaskContext) -> Result<String> {
     let pid = output
         .lines()
         .find(|line| !line.trim().is_empty())
-        .map(str::trim)
-        .unwrap_or_default()
+        .map_or_default(str::trim)
         .to_string();
     if pid.is_empty() {
         bail!("weaver not running");

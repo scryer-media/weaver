@@ -236,8 +236,7 @@ async fn expired_promotion_owner_cannot_materialize_after_reclaim() {
         semantic_duplicate_lifecycle_metrics_snapshot()
             .into_iter()
             .find(|metric| metric.event == event)
-            .map(|metric| metric.count)
-            .unwrap_or_default()
+            .map_or_default(|metric| metric.count)
     };
     let before_recovery = metric_count("promotion_recovery");
     let before_failure = metric_count("promotion_failure");

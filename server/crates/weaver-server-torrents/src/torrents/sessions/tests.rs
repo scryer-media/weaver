@@ -256,12 +256,15 @@ fn slots_freed_by_a_set_of_kept_routes_match_a_walk_of_them() {
             Database::open_in_memory().unwrap(),
             Database::open_in_memory().unwrap(),
         );
-        for key in keys.iter().filter(|_| next() % 3 != 0) {
+        for key in keys.iter().filter(|_| !next().is_multiple_of(3)) {
             port_slot(&walked, key).unwrap();
             port_slot(&by_set, key).unwrap();
         }
-        let existing: BTreeSet<RouteKey> =
-            keys.iter().filter(|_| next() % 2 == 0).cloned().collect();
+        let existing: BTreeSet<RouteKey> = keys
+            .iter()
+            .filter(|_| next().is_multiple_of(2))
+            .cloned()
+            .collect();
         release_slots(&walked, |key: &str| {
             !existing.iter().any(|kept| kept.as_str() == key)
         })
@@ -1199,7 +1202,7 @@ async fn heard_announce(listener: &tokio::net::TcpListener) -> (tokio::net::TcpS
     let (mut stream, _) = listener.accept().await.unwrap();
     let mut request = Vec::new();
     let mut buf = [0u8; 1024];
-    while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+    while !request.array_windows::<4>().any(|end| end == b"\r\n\r\n") {
         let read = stream.read(&mut buf).await.unwrap();
         assert!(read > 0, "the announce ended before its request was read");
         request.extend_from_slice(&buf[..read]);

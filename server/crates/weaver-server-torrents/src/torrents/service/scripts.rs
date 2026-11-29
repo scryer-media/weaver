@@ -70,8 +70,7 @@ pub(crate) fn torrent_event(
     }
     let tracker = view
         .current_tracker()
-        .map(|tracker| tracker.url.clone())
-        .unwrap_or_default();
+        .map_or_default(|tracker| tracker.url.clone());
     for (name, value) in [
         (vars::PROTOCOL, "torrent".to_string()),
         (

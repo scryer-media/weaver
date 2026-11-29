@@ -565,7 +565,7 @@ mod tests {
         for entry in 0..ENTRIES {
             let header = ByteRange::at(entry * STRIDE, HEADER);
             kept.want(header);
-            if entry % 10 != 0 {
+            if !entry.is_multiple_of(10) {
                 kept.absorb(header, &[entry as u8; HEADER as usize], Provenance::Fresh);
             }
         }

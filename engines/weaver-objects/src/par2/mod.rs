@@ -343,8 +343,7 @@ impl Par2 {
         let now: BTreeSet<MemberId> = self
             .sets
             .get(&key)
-            .map(|state| state.unnamed().iter().map(|(member, _)| *member).collect())
-            .unwrap_or_default();
+            .map_or_default(|state| state.unnamed().iter().map(|(member, _)| *member).collect());
         let was: Vec<MemberId> = self
             .held_by
             .range((key, MemberId(0))..=(key, MemberId(u32::MAX)))

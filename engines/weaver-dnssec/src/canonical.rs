@@ -128,7 +128,7 @@ mod tests {
             &smaller.canonical,
             &set.records[2].canonical,
         ] {
-            let length = u16::from_be_bytes(bytes[offset..offset + 2].try_into().unwrap());
+            let length = u16::from_be_bytes(*bytes[offset..offset + 2].as_array().unwrap());
             assert_eq!(usize::from(length), expected.len());
             offset += 2;
             assert_eq!(&bytes[offset..offset + expected.len()], expected);

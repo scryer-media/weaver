@@ -293,8 +293,7 @@ impl Pipeline {
                     .download_dispatch_stall
                     .take()
                     .and_then(|watch| watch.kick)
-                    .map(|(_, bytes)| bytes)
-                    .unwrap_or_default();
+                    .map_or_default(|(_, bytes)| bytes);
                 self.release_download_dispatch_stall(
                     now,
                     stalled_for,
@@ -489,7 +488,7 @@ impl Pipeline {
         eligible_count: usize,
     ) {
         let dispatchable_queue_depth = self.dispatchable_queue_depth();
-        let hot_job_id = self.current_hot_job().map(|id| id.0).unwrap_or_default();
+        let hot_job_id = self.current_hot_job().map_or_default(|id| id.0);
         for job_id in jobs {
             let Some(state) = self.jobs.get(job_id) else {
                 continue;
@@ -591,13 +590,12 @@ impl Pipeline {
         }
 
         self.last_download_dispatch_stall_log_at = Some(now);
-        let hot_job_id = self.current_hot_job().map(|id| id.0).unwrap_or_default();
+        let hot_job_id = self.current_hot_job().map_or_default(|id| id.0);
         // How long until the timed waits behind the stall end; 0 when nothing
         // scheduled explains it, which is the stall the watchdog escalates.
         let explained_wait_ms = self
             .earliest_explained_dispatch_wait(now)
-            .map(|ends| ends.saturating_duration_since(now).as_millis() as u64)
-            .unwrap_or_default();
+            .map_or_default(|ends| ends.saturating_duration_since(now).as_millis() as u64);
         let stall_recovery = self.download_stall_recovery;
         let servers_available = self.dispatchable_server_count();
         // A job its volume holds at the hard limit waits on the disk: that
@@ -642,8 +640,9 @@ impl Pipeline {
             let durable_retry_ms = self
                 .download_restart_durable_lead_retry_after
                 .get(&job_id)
-                .map(|ready_at| ready_at.saturating_duration_since(now).as_millis() as u64)
-                .unwrap_or_default();
+                .map_or_default(|ready_at| {
+                    ready_at.saturating_duration_since(now).as_millis() as u64
+                });
             let backlog = self.download_pipeline_backlog_for_job(job_id);
             warn!(
                 job_id = job_id.0,

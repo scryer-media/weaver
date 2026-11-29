@@ -110,7 +110,10 @@ impl Object for Store {
     ) {
         let engine = delivery.volume == VolumeIndex(0)
             && delivery.offset == 0
-            && delivery.bytes.windows(6).any(|bytes| bytes == b"ENGINE");
+            && delivery
+                .bytes
+                .array_windows::<6>()
+                .any(|bytes| bytes == b"ENGINE");
         if engine {
             out.push(Emit::NeedsEngine(Why::Compressed));
         }

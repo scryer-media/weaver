@@ -2758,7 +2758,7 @@ mod chase {
         let (volume, data) = set.data_of("beta.mkv", None).remove(0);
         let bytes = &mut posted[volume as usize].bytes;
         let name = bytes[..data.start]
-            .windows(8)
+            .array_windows::<8>()
             .rposition(|window| window == b"beta.mkv")
             .expect("beta.mkv's header");
         let header = name - 32;

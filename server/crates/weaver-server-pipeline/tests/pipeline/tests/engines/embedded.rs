@@ -51,11 +51,11 @@ fn par3_blocks(bytes: &[u8]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut at = 0;
     while let Some(found) = bytes[at..]
-        .windows(8)
+        .array_windows::<8>()
         .position(|window| window == b"PAR REC\x00")
     {
         let start = at + found - 40;
-        let length = u64::from_le_bytes(bytes[start + 24..start + 32].try_into().unwrap());
+        let length = u64::from_le_bytes(*bytes[start + 24..start + 32].as_array().unwrap());
         let end = start + length as usize;
         out.push((end - ARTICLE, end));
         at += found + 8;
@@ -253,7 +253,7 @@ async fn a_rar5_volume_changed_before_posting_beside_an_unrelated_par2_set_is_re
 fn changed_in_posting(volume: &mut [u8], body: &[u8]) {
     let at = volume.len() / 2;
     assert!(
-        body.windows(32)
+        body.array_windows::<32>()
             .any(|window| window == &volume[at - 16..at + 16]),
         "the changed byte is member data"
     );

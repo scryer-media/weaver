@@ -638,7 +638,7 @@ impl TrackerRule {
     pub fn first_host(&self) -> Option<&str> {
         self.host_patterns
             .first()
-            .map(|pattern| pattern.strip_prefix("*.").unwrap_or(pattern))
+            .map(|pattern| pattern.trim_prefix("*."))
     }
 }
 

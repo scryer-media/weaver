@@ -344,7 +344,7 @@ pub(super) fn read_stored_names(db: &Database, read: &NameRead) {
 
 fn read_steps(db: &Database, read: &NameRead) -> Option<()> {
     // Before any job is read: the queue in memory.
-    let queue = read.queue.as_ref().map(|queue| queue()).unwrap_or_default();
+    let queue = read.queue.as_ref().map_or_default(|queue| queue());
     read.lock().queue_at_start = queue;
     go(read.one(
         STEP_SERVERS,

@@ -474,10 +474,7 @@ impl Session {
                 let table = fetched.as_ref().map(|task| task.status.clone());
                 let (unable_tx, unable) = tokio::sync::watch::channel(HashSet::new());
                 let (phase_tx, phase) = tokio::sync::watch::channel(FetchPhase::of(
-                    &table
-                        .as_ref()
-                        .map(TrackerStatus::announces)
-                        .unwrap_or_default(),
+                    &table.as_ref().map_or_default(TrackerStatus::announces),
                     &unable.borrow(),
                     discovery,
                 ));

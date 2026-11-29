@@ -1111,8 +1111,7 @@ impl Pending {
         if let Some(restored) = &slot.restored {
             return restored
                 .get(volume)
-                .map(|settled| settled.iter().copied().collect())
-                .unwrap_or_default();
+                .map_or_default(|settled| settled.iter().copied().collect());
         }
         slot.root.settled(volume)
     }

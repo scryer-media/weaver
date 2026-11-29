@@ -226,7 +226,7 @@ impl ProxyProfileInput {
         {
             return Err(refusal_error(NetworkRefusal::ProxySshPasswordUnsupported));
         }
-        let mut secrets = existing.map(|p| p.secrets.clone()).unwrap_or_default();
+        let mut secrets = existing.map_or_default(|p| p.secrets.clone());
         secret_update(&mut secrets.username, self.username);
         secret_update(&mut secrets.password, self.password);
         secret_update(&mut secrets.private_key, self.private_key);
@@ -532,14 +532,13 @@ fn status_for(ctx: &Context<'_>, consumer: Consumer) -> Result<RoutingStatus> {
     let legs = ctx
         .data::<SchedulerHandle>()?
         .proxy_runtime()
-        .map(|runtime| {
+        .map_or_default(|runtime| {
             crate::networking::flow(&runtime)
                 .legs
                 .into_iter()
                 .filter(|leg| leg.consumer == consumer.key())
                 .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+        });
     let status = match ctx.data::<SchedulerHandle>()?.proxy_runtime() {
         Some(runtime) => runtime
             .route(consumer, Duration::from_secs(30))

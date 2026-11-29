@@ -425,7 +425,7 @@ impl GraphJob {
                 tracing::warn!(
                     job_id = self.runs.scope(),
                     node = node.0,
-                    kind = %self.tree.kind(node).map(|kind| kind.to_string()).unwrap_or_default(),
+                    kind = %self.tree.kind(node).map_or_default(|kind| kind.to_string()),
                     archive = %archive_name(&self.tree, node),
                     error = %error,
                     "extraction failed"
@@ -1189,14 +1189,14 @@ impl GraphJob {
     ) -> Result<(), GraphError> {
         self.writer
             .update_shelf(node, |_, state| {
-                Ok::<_, std::convert::Infallible>(
+                Ok::<_, !>(
                     state
                         .kept
                         .get_mut(&volume.0)
                         .is_some_and(|kept| std::mem::take(&mut kept.open)),
                 )
             })
-            .map_err(|never| match never {})
+            .map_err(|never| never)
     }
 }
 

@@ -1398,7 +1398,7 @@ impl SendGuard {
     // Forgets the windows that have closed, when the next one may close,
     // and rests while nothing has been sent since the last one did. Woken
     // by a send, never by a timer while the map is empty.
-    async fn sweep(&self) -> std::convert::Infallible {
+    async fn sweep(&self) -> ! {
         loop {
             let mut sent = std::pin::pin!(self.sent.notified());
             sent.as_mut().enable();
@@ -1759,7 +1759,7 @@ impl DhtState {
     async fn refresh_self(self: Arc<Self>, is_v4: bool) -> crate::dht::Result<()> {
         tokio::select! {
             done = self.clone().refresh_self_rounds(is_v4) => done,
-            never = self.watch_growth(is_v4) => match never {},
+            never = self.watch_growth(is_v4) => never,
         }
     }
 
@@ -1776,7 +1776,7 @@ impl DhtState {
     // table already and only answer. Woken by the table's `entered` and
     // `seeded`, never by a timer while nothing enters, and only the entry
     // count and whether it is seeded are read per wake.
-    async fn watch_growth(&self, is_v4: bool) -> std::convert::Infallible {
+    async fn watch_growth(&self, is_v4: bool) -> ! {
         let (entered, seeded, mut grown, mut was_seeded) = {
             let table = self.table(is_v4).read();
             (

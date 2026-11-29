@@ -111,14 +111,7 @@ impl KeyStore for MacOSKeychain {
 mod tests {
     use super::*;
     use crate::persistence::encryption::EncryptionKey;
-
-    struct KeychainCleanup<'a>(&'a MacOSKeychain);
-
-    impl Drop for KeychainCleanup<'_> {
-        fn drop(&mut self) {
-            let _ = self.0.delete_key();
-        }
-    }
+    use std::mem::DropGuard;
 
     #[test]
     fn manual_keychain_round_trip_is_opt_in() {
@@ -131,7 +124,9 @@ mod tests {
 
         let account = format!("key-test-{}", std::process::id());
         let store = MacOSKeychain::with_identifiers("weaver-test".into(), account);
-        let _cleanup = KeychainCleanup(&store);
+        let _cleanup = DropGuard::new((), |()| {
+            let _ = store.delete_key();
+        });
         let first = EncryptionKey::generate().to_base64();
         let second = EncryptionKey::generate().to_base64();
         let restored = EncryptionKey::generate().to_base64();

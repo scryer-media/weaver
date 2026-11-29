@@ -71,7 +71,11 @@ impl Object for Store {
                 seen.push((delivery.range(), delivery.provenance));
             }
         });
-        if delivery.bytes.windows(7).any(|window| window == b"RETRACT") {
+        if delivery
+            .bytes
+            .array_windows::<7>()
+            .any(|window| window == b"RETRACT")
+        {
             out.push(Emit::Retract(MemberId(0)));
             return;
         }

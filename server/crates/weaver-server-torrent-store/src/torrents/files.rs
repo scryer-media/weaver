@@ -644,7 +644,7 @@ pub fn adopted(dir: &Path, names: &[String]) -> super::model::Adopted {
         }
         for folder in path.ancestors().skip(1) {
             // The folders above one already looked at were looked at too.
-            if folder.as_os_str().is_empty() || !seen.insert(folder.to_path_buf()) {
+            if folder.is_empty() || !seen.insert(folder.to_path_buf()) {
                 break;
             }
             if dir.join(folder).is_dir() {

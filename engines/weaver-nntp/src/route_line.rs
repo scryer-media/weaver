@@ -156,8 +156,7 @@ impl RouteLine {
             }
             line.hearing
                 .as_ref()
-                .map(|hearing| hearing.slots.clone())
-                .unwrap_or_default()
+                .map_or_default(|hearing| hearing.slots.clone())
         };
         let mut unheard = false;
         slots.extend(known.iter().cloned());
@@ -270,8 +269,7 @@ impl RouteLine {
                     let heard = line
                         .hearing
                         .as_ref()
-                        .map(|hearing| hearing.slots.as_slice())
-                        .unwrap_or_default();
+                        .map_or_default(|hearing| hearing.slots.as_slice());
                     more.iter()
                         .any(|slot| !heard.iter().any(|seen| Arc::ptr_eq(seen, slot)))
                 };

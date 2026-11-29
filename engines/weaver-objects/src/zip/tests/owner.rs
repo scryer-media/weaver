@@ -588,16 +588,13 @@ impl Owner {
     ) -> Vec<(VolumeIndex, ByteRange, Provenance, Vec<u8>)> {
         let mut read_back = Vec::new();
         for &(volume, range) in ranges {
-            let runs: Vec<(ByteRange, Provenance)> = self
-                .delivered
-                .get(&volume.0)
-                .map(|coverage| {
+            let runs: Vec<(ByteRange, Provenance)> =
+                self.delivered.get(&volume.0).map_or_default(|coverage| {
                     coverage
                         .overlapping(range)
                         .filter_map(|run| Some((run.range.intersect(range)?, run.provenance)))
                         .collect()
-                })
-                .unwrap_or_default();
+                });
             for (piece, provenance) in runs {
                 let mut bytes = Vec::new();
                 if self.read_posted(volume, piece, &mut bytes) {

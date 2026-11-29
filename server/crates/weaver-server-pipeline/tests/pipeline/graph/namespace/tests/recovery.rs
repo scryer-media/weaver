@@ -796,7 +796,7 @@ fn block_cuts_keep_only_the_distinct_boundaries() {
     let cuts = block_cuts(range, &mut repeated);
     assert_eq!(cuts.len(), (1 << 18) - 1);
     assert_eq!(cuts.capacity(), cuts.len());
-    assert!(cuts.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(cuts.array_windows().all(|[left, right]| left < right));
 
     let mut distinct: Vec<u64> = (1..=4096).rev().map(|at| at * 4).collect();
     let cuts = block_cuts(range, &mut distinct);

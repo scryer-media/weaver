@@ -402,8 +402,7 @@ async fn a_refused_probe_is_cut_again_smaller_at_once() {
     assert_eq!(usize::from(t.vsock.segment_sizes.mss()), payload_of(1000));
     // Each refused send is followed at once by a smaller try of the same
     // sequence number.
-    for pair in peer.tried.windows(2) {
-        let ((seq_nr, len, taken), (next_seq_nr, next_len, _)) = (pair[0], pair[1]);
+    for &[(seq_nr, len, taken), (next_seq_nr, next_len, _)] in peer.tried.array_windows() {
         if !taken {
             assert!(len > payload_of(1000), "{seq_nr}: {len} bytes lost");
             assert_eq!(next_seq_nr, seq_nr, "{seq_nr} cut again at once");
@@ -538,7 +537,7 @@ async fn a_stream_lives_through_its_path_shrinking() {
     assert!(refused.contains(&1452), "a full-size segment was refused");
     // Each refused size is tried once: the next is smaller.
     assert!(
-        refused.windows(2).all(|w| w[1] < w[0]),
+        refused.array_windows().all(|[left, right]| right < left),
         "refused: {refused:?}"
     );
     assert_eq!(usize::from(t.vsock.segment_sizes.mss()), 1000 - 48);

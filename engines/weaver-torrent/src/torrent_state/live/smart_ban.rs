@@ -102,8 +102,7 @@ impl SmartBan {
     pub fn piece_passed(&mut self, piece: ValidPieceIndex) -> Vec<SentBlock> {
         self.failed
             .remove(&piece)
-            .map(|records| records.blocks)
-            .unwrap_or_default()
+            .map_or_default(|records| records.blocks)
     }
 
     /// `peer` left the peer list: what it sent goes with it, and blames

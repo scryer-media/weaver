@@ -84,8 +84,7 @@ impl TunnelProvider for Mapped {
             .unwrap()
             .as_ref()
             .filter(|(pinned, _)| pinned == host)
-            .map(|(_, addresses)| addresses.clone())
-            .unwrap_or_default();
+            .map_or_default(|(_, addresses)| addresses.clone());
         self.dials.lock().unwrap().push((host.to_owned(), pinned));
         let stream = tokio::net::TcpStream::connect(self.origin)
             .await

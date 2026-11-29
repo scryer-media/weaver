@@ -177,7 +177,7 @@ fn package_text(members: &[(String, Vec<u8>)]) -> String {
         .iter()
         .flat_map(|(_, data)| data.iter().copied())
         .collect();
-    String::from_utf8_lossy(&everything).into_owned()
+    String::from_utf8_lossy_owned(everything)
 }
 
 fn from_json<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> T {
@@ -1783,7 +1783,7 @@ fn seeded_instance(active: u64, history: u64, files: u64) -> Database {
         .expect("seed");
     let nzbs = (1..=(active * 2).max(history * 2))
         .filter(|id| {
-            if id % 2 == 0 {
+            if id.is_multiple_of(2) {
                 *id <= active * 2
             } else {
                 *id < history * 2

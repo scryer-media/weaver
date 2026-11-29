@@ -44,6 +44,7 @@ use crate::torrents::tee::{Parts, Plan, Reading, Tee};
 use crate::torrents::{FilePriority, KeptIntent, TorrentCounters, TorrentIntent, TrackerEntry};
 use bytes::Bytes;
 use std::collections::{HashMap, HashSet};
+use std::mem::DropGuard;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -649,7 +650,7 @@ impl TorrentService {
             let service = self.clone();
             tokio::task::spawn_blocking(move || {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    service.store::<std::convert::Infallible>(job_id, made, Err)
+                    service.store::<!>(job_id, made, Err)
                 }))
                 .unwrap_or_else(|_| {
                     Err(Unmade::Fails(
@@ -664,7 +665,7 @@ impl TorrentService {
                 .map_err(|error| error.to_string())?
                 .map_err(|unmade| match unmade {
                     Unmade::Fails(error) => error,
-                    Unmade::Waits(never) => match never {},
+                    Unmade::Waits(never) => never,
                 })?;
         for note in &notes {
             note.say(job_id);
@@ -743,24 +744,12 @@ impl TorrentService {
         if !begin {
             return;
         }
-        // Ended with the service part way, the pass is none again.
-        struct Ends<'a> {
-            restores: &'a watch::Sender<Restores>,
-            armed: bool,
-        }
-        impl Drop for Ends<'_> {
-            fn drop(&mut self) {
-                if self.armed {
-                    self.restores.send_replace(Restores::Idle);
-                }
-            }
-        }
         let service = self.clone();
         self.keep(tokio::spawn(async move {
-            let mut ends = Ends {
-                restores: &service.inner.restores,
-                armed: true,
-            };
+            // Ended with the service part way, the pass is none again.
+            let ends = DropGuard::new(&service.inner.restores, |restores| {
+                restores.send_replace(Restores::Idle);
+            });
             loop {
                 service.restore_jobs().await;
                 let mut again = false;
@@ -773,7 +762,7 @@ impl TorrentService {
                     };
                 });
                 if !again {
-                    ends.armed = false;
+                    DropGuard::dismiss(ends);
                     return;
                 }
             }
@@ -859,19 +848,6 @@ impl TorrentService {
         looks: Option<&Arc<PlaceBatch>>,
     ) -> bool {
         self.ensure(&[job_id]).await;
-        // However the restore ends, even cancelled or with the runtime, its
-        // entry goes: a torrent with its job, or gone, waits for no restore.
-        struct Done<'a>(&'a TorrentService, JobId);
-        impl Drop for Done<'_> {
-            fn drop(&mut self) {
-                self.0
-                    .inner
-                    .restoring
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&self.1);
-            }
-        }
         let this_job = Arc::clone(
             self.inner
                 .restoring
@@ -887,7 +863,15 @@ impl TorrentService {
                 .await
                 .expect("the restore permits are never closed"),
         );
-        let _done = Done(self, job_id);
+        // However the restore ends, even cancelled or with the runtime, its
+        // entry goes: a torrent with its job, or gone, waits for no restore.
+        let _done = DropGuard::new((), |()| {
+            self.inner
+                .restoring
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&job_id);
+        });
         // A torrent whose work crashed the daemon would restore into the
         // same panic: it is kept paused, with why, and its job is not
         // rebuilt until a resume takes its marker.

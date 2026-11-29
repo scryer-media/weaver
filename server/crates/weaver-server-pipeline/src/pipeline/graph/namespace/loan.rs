@@ -452,8 +452,7 @@ impl FileTiming {
         Self {
             name: path
                 .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+                .map_or_default(|name| name.to_string_lossy().into_owned()),
             opens: 0,
             open: Duration::ZERO,
             reads: 0,
@@ -907,9 +906,9 @@ impl NamespaceWriter {
                 || record.length != input.length
                 || input.read.runs().any(|run| {
                     let range = run.range;
-                    let held = files
-                        .map(|files| files.holds.revisions(held_volume(input.member), range))
-                        .unwrap_or_default();
+                    let held = files.map_or_default(|files| {
+                        files.holds.revisions(held_volume(input.member), range)
+                    });
                     held != clipped(&input.held_basis, range)
                         || !same_runs(&record.coverage, &input.coverage, range)
                         || input.leaf.as_ref().is_some_and(|(path, seen)| {
@@ -947,8 +946,7 @@ impl NamespaceWriter {
         }
         let members: Vec<MemberId> = tree
             .namespace(node)
-            .map(|namespace| namespace.members().map(|member| member.id).collect())
-            .unwrap_or_default();
+            .map_or_default(|namespace| namespace.members().map(|member| member.id).collect());
         for member in members {
             self.take_member(tree, node, member, access, seen);
         }
@@ -1023,8 +1021,7 @@ impl NamespaceWriter {
                     .and_then(|files| files.scratch.as_ref())
                     .map(Leaf::revision),
                 held_basis: files
-                    .map(|files| files.holds.revisions(held_volume(member), ALL))
-                    .unwrap_or_default(),
+                    .map_or_default(|files| files.holds.revisions(held_volume(member), ALL)),
                 held,
                 spill_revision: files
                     .and_then(|files| files.spills.get(&member))

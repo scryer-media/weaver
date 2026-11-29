@@ -306,7 +306,7 @@ fn many_renames_examine_each_entry_and_rename_once() {
     let kept = existing
         .iter()
         .enumerate()
-        .filter(|(index, _)| index % 7 != 0)
+        .filter(|(index, _)| !index.is_multiple_of(7))
         .map(|(_, (full, name))| (full.clone(), name.clone()));
     let added = renames
         .iter()

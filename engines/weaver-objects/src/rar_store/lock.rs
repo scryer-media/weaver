@@ -643,8 +643,8 @@ fn rar4_front(
     let main = read(ByteRange::at(RAR4_SIGNATURE, RAR4_BASE))?;
     let at = RAR4_SIGNATURE + u64::from(u16::from_le_bytes([main[5], main[6]]));
     let front = read(ByteRange::at(at, RAR4_SALT + AES_BLOCK as u64))?;
-    let salt: [u8; 8] = front[..8].try_into().ok()?;
-    let block: [u8; AES_BLOCK] = front[8..].try_into().ok()?;
+    let salt: [u8; 8] = *front[..8].as_array()?;
+    let block: [u8; AES_BLOCK] = *front[8..].as_array()?;
     Some((at, salt, block))
 }
 

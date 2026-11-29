@@ -70,7 +70,7 @@ impl<'a> Candidate<'a> {
                 .max()
                 .unwrap_or(0),
             first_bytes,
-            front: kept.map(OnceCell::from).unwrap_or_default(),
+            front: kept.map_or_default(OnceCell::from),
             #[cfg(test)]
             hashed: Cell::new(0),
         }

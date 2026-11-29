@@ -1231,8 +1231,7 @@ impl NntpPool {
     pub fn server_address(&self, server: ServerId) -> String {
         self.configs
             .get(server.0)
-            .map(|config| format!("{}:{}", config.host, config.port))
-            .unwrap_or_default()
+            .map_or_default(|config| format!("{}:{}", config.host, config.port))
     }
 
     // Whether fresh connects to this server are currently held off. One

@@ -7,6 +7,7 @@
 
 use std::collections::VecDeque;
 use std::io::IoSlice;
+use std::mem::DropGuard;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -883,14 +884,10 @@ impl<'a> FileOps<'a> {
     ) -> Checked {
         // The hashers leave once the line is empty and the reader ended,
         // however it ended.
-        struct Ended<'r>(&'r ReadAhead);
-        impl Drop for Ended<'_> {
-            fn drop(&mut self) {
-                self.0.line.lock().ended = true;
-                self.0.read.notify_all();
-            }
-        }
-        let _ended = Ended(ahead);
+        let _ended = DropGuard::new((), |()| {
+            ahead.line.lock().ended = true;
+            ahead.read.notify_all();
+        });
         let memory = ahead.memory;
         let lengths = self.torrent.lengths();
         // On a spinning volume the reader takes its one turn a piece at a
@@ -973,18 +970,14 @@ impl<'a> FileOps<'a> {
         ahead: &ReadAhead,
     ) {
         // The piece's hasher is not left waiting, however the read ends.
-        struct Ended<'s>(&'s Stream);
-        impl Drop for Ended<'_> {
-            fn drop(&mut self) {
-                let mut slices = self.0.slices.lock();
-                if slices.end.is_none() {
-                    slices.end = Some(Ok(false));
-                }
-                drop(slices);
-                self.0.more.notify_all();
+        let _ended = DropGuard::new((), |()| {
+            let mut slices = stream.slices.lock();
+            if slices.end.is_none() {
+                slices.end = Some(Ok(false));
             }
-        }
-        let _ended = Ended(stream);
+            drop(slices);
+            stream.more.notify_all();
+        });
         while from < len {
             let mut bytes = ahead.buffer((len - from).min(ahead.memory.slice), true);
             match reader.read(stream.piece, from, &mut bytes) {
@@ -3934,7 +3927,12 @@ mod tests {
             let spread: Vec<(&str, usize)> = names.iter().map(|n| (n.as_str(), 7)).collect();
             let (m, p) = v1_torrent(&spread, 4096);
             assert!(m.lengths().total_pieces() > 3);
-            gets_the_intact_verdicts("spread", &m, &p, &every_file_damage(&m, |i| i % 97 == 0));
+            gets_the_intact_verdicts(
+                "spread",
+                &m,
+                &p,
+                &every_file_damage(&m, |i| i.is_multiple_of(97)),
+            );
         }
 
         /// The wanted pieces that read back intact, and no others, reach a
@@ -3952,7 +3950,7 @@ mod tests {
                 16384,
             );
             let wanted: Vec<u32> = (0..m.lengths().total_pieces())
-                .filter(|i| i % 2 == 0)
+                .filter(|i| i.is_multiple_of(2))
                 .collect();
             let run = |threads: usize, damage: &dyn Fn(&mut Files)| {
                 let mut files = Files::new(&m, &p);

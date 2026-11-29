@@ -121,8 +121,7 @@ impl TorrentService {
         Ok(self
             .handle_of(job_id)
             .await?
-            .map(|handle| handle.peers())
-            .unwrap_or_default())
+            .map_or_default(|handle| handle.peers()))
     }
 
     /// Ban each of `ips` from the torrent: its connections close now and
@@ -430,10 +429,9 @@ impl TorrentService {
         let mut refused = Ok(());
         {
             let live = self.inner.live.lock().await;
-            let listed: HashSet<&str> = live
-                .get(&job_id)
-                .map(|torrent| torrent.trackers.iter().map(|t| t.url.as_str()).collect())
-                .unwrap_or_default();
+            let listed: HashSet<&str> = live.get(&job_id).map_or_default(|torrent| {
+                torrent.trackers.iter().map(|t| t.url.as_str()).collect()
+            });
             for url in urls {
                 let url = url.trim();
                 if !listed.contains(url) {

@@ -872,17 +872,13 @@ impl PieceTracker {
         if !self.doubled.contains(&piece) {
             return Vec::new();
         }
-        self.slots
-            .lock(piece)
-            .as_deref()
-            .map(|held| {
-                held.duplicates
-                    .iter()
-                    .filter(|(_, p)| *p == peer)
-                    .map(|(block, _)| *block)
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.slots.lock(piece).as_deref().map_or_default(|held| {
+            held.duplicates
+                .iter()
+                .filter(|(_, p)| *p == peer)
+                .map(|(block, _)| *block)
+                .collect()
+        })
     }
 
     /// The chunks of `piece` not yet received. A peer that steals a

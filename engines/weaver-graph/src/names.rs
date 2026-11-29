@@ -393,8 +393,7 @@ impl NameLedger {
         let mut freed: Vec<String> = self
             .left_by
             .remove(&holder)
-            .map(|names| names.into_iter().collect())
-            .unwrap_or_default();
+            .map_or_default(|names| names.into_iter().collect());
         for name in &freed {
             if let Some(at) = self.paths.find(name) {
                 self.leaving.remove(&at);
@@ -1144,11 +1143,7 @@ fn confined_char(c: char) -> char {
 // ledger gives only one of them the name. The writer asks it too, of the
 // names files sit at on disk.
 pub fn key(name: &str) -> String {
-    name.strip_suffix('/')
-        .unwrap_or(name)
-        .nfc()
-        .map(fold_case)
-        .collect()
+    name.trim_suffix('/').nfc().map(fold_case).collect()
 }
 
 // The Unicode simple case folding of one character, which never changes a

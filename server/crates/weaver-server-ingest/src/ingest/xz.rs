@@ -47,8 +47,8 @@ mod tests {
     fn corrupt_xz_index(input: &mut [u8]) {
         let footer_offset = input.len() - 12;
         let backward_size = u32::from_le_bytes(
-            input[footer_offset + 4..footer_offset + 8]
-                .try_into()
+            *input[footer_offset + 4..footer_offset + 8]
+                .as_array()
                 .unwrap(),
         ) as usize;
         let index_offset = footer_offset - (backward_size + 1) * 4;

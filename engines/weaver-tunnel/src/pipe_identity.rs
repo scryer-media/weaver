@@ -417,7 +417,7 @@ mod tests {
             transport: None,
             path: DialPath {
                 egress: 4,
-                proxies: carrier.map(|carrier| vec![carrier.id]).unwrap_or_default(),
+                proxies: carrier.map_or_default(|carrier| vec![carrier.id]),
                 ..Default::default()
             },
             endpoint: None,

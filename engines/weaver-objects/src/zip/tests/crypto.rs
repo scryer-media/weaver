@@ -62,7 +62,7 @@ fn false_password(archive: &[u8]) -> String {
     use zeroize::Zeroizing;
     let header = records::local(archive).unwrap();
     let data = records::local_len(archive).unwrap() as usize;
-    let encrypted_header: [u8; 12] = archive[data..data + 12].try_into().unwrap();
+    let encrypted_header: [u8; 12] = *archive[data..data + 12].as_array().unwrap();
     (0..65_536)
         .map(|index| format!("candidate-{index}"))
         .find(|password| {
@@ -1116,7 +1116,7 @@ fn an_inverse_frontier_is_bound_to_the_candidate_that_produced_it() {
     let wrong = false_password(&archive);
     let data = records::local_len(&archive).unwrap() as usize;
     let mut cipher = super::super::crypto::Cipher::new(&records::local(&archive).unwrap());
-    cipher.header = Some(archive[data..data + 12].try_into().unwrap());
+    cipher.header = Some(*archive[data..data + 12].as_array().unwrap());
     assert!(cipher.unlock(&[Zeroizing::new(wrong.clone())], Provenance::Fresh));
     let wrong_plain = std::sync::Arc::make_mut(cipher.open.as_mut().unwrap())
         .decrypt(
@@ -1214,7 +1214,7 @@ fn repaired_header_preserves_posted_ciphertext(restore: bool) {
         .find(|&check| {
             broken[data - 1] = check;
             let mut cipher = super::super::crypto::Cipher::new(&header_record);
-            cipher.header = Some(broken[header..data].try_into().unwrap());
+            cipher.header = Some(*broken[header..data].as_array().unwrap());
             cipher.unlock(&[Zeroizing::new(PASSWORD.to_owned())], Provenance::Fresh)
         })
         .unwrap();
@@ -2040,8 +2040,8 @@ fn a_walk_without_a_tail_still_gives_an_entry_sized_after_its_data_to_an_engine(
     offer(&mut owner, PASSWORD);
     let beta = owner.volumes[0]
         .1
-        .windows(4)
-        .rposition(|window| window == 0x0403_4b50u32.to_le_bytes())
+        .array_windows::<4>()
+        .rposition(|window| *window == 0x0403_4b50u32.to_le_bytes())
         .unwrap() as u64;
     // The walk reads the second header, then the rest is lost.
     let header = beta + 30 + 8;

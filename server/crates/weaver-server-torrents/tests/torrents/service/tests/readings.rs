@@ -163,7 +163,7 @@ async fn the_snapshot_tells_each_follower_what_its_own_reading_would() {
             .collect();
         snapshot.replace_every(&rows);
         for follower in &mut followers {
-            if step < follower.from || (step - follower.from) % follower.every != 0 {
+            if step < follower.from || !(step - follower.from).is_multiple_of(follower.every) {
                 continue;
             }
             let own: Vec<TorrentView> = views
@@ -1563,7 +1563,7 @@ fn stored_resumed(db: &Database, dir: &Path, count: u64) -> Vec<JobId> {
     for job_id in 1..=count {
         let name = format!("t{job_id}");
         let magnet = job_id % 2 == 1;
-        let paused = job_id % 10 == 0;
+        let paused = job_id.is_multiple_of(10);
         let (infohash_v1, metainfo, storage_dir) = if magnet {
             (Some(Sha1::digest(job_id.to_le_bytes()).into()), None, None)
         } else {
@@ -1729,7 +1729,7 @@ async fn a_recheck_of_many_torrents_is_one_unit() {
     // The torrents with their metainfo, whose jobs the tick has not yet
     // restored.
     let held: Vec<JobId> = (1..=STORED)
-        .filter(|job_id| job_id % 2 == 0)
+        .filter(|job_id| job_id.is_multiple_of(2))
         .map(JobId)
         .collect();
 
@@ -2194,7 +2194,13 @@ async fn removed_as_one_at_a_time(added: u64) {
         .map(|job_id| many.db.get_job_history(job_id.0).unwrap().unwrap().status)
         .collect();
     let expected: Vec<&str> = (1..=added)
-        .map(|n| if n % 2 == 0 { "complete" } else { "cancelled" })
+        .map(|n| {
+            if n.is_multiple_of(2) {
+                "complete"
+            } else {
+                "cancelled"
+            }
+        })
         .collect();
     assert!(removals.iter().any(|(_, files)| *files));
     assert_eq!(statuses, expected);

@@ -1101,15 +1101,13 @@ impl Caps {
     // stop the restore itself, and the job would never be failed for it.
     pub fn restore_members(&mut self, tree: &Tree, kept: Device) {
         for node in tree.live() {
-            let records: Vec<(MemberId, String)> = tree
-                .namespace(node)
-                .map(|namespace| {
+            let records: Vec<(MemberId, String)> =
+                tree.namespace(node).map_or_default(|namespace| {
                     namespace
                         .records()
                         .map(|record| (record.id, record.output_name.clone()))
                         .collect()
-                })
-                .unwrap_or_default();
+                });
             for (member, name) in records {
                 if !Leaf::is_directory(&name) {
                     self.waiting.push(name);

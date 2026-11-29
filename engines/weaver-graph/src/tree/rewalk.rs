@@ -177,8 +177,7 @@ impl Tree {
         }
         let members: BTreeSet<MemberId> = self
             .volumes(node)
-            .map(|(_, volumes)| volumes.values().copied().collect())
-            .unwrap_or_default();
+            .map_or_default(|(_, volumes)| volumes.values().copied().collect());
         self.closed_again(node, members, builder, effects);
         self.heard_again(node, effects);
     }

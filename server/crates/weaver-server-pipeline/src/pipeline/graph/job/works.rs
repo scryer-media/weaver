@@ -114,7 +114,7 @@ impl Works {
     // The loans kept in hand, by node, under their numbers.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn take_held(&mut self) -> Vec<HeldLoan> {
-        self.held.as_mut().map(std::mem::take).unwrap_or_default()
+        self.held.as_mut().map_or_default(std::mem::take)
     }
 
     #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]

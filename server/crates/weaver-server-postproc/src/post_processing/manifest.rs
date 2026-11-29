@@ -62,7 +62,7 @@ pub fn detect_bare_script_adapter(script: &str) -> ScriptAdapter {
 }
 
 fn bare_script_kind_header(script: &str) -> Option<&str> {
-    let script = script.strip_prefix('\u{feff}').unwrap_or(script);
+    let script = script.trim_prefix('\u{feff}');
     let mut inspected_bytes = 0;
     let mut saw_nonblank = false;
     for line in script.lines().take(MAX_LEGACY_PREAMBLE_LINES) {
@@ -101,7 +101,7 @@ fn bare_script_kind_header(script: &str) -> Option<&str> {
 // one space after it. A comment that is not a header line, `//go:build`
 // among them, comes back blank, and the header ends at the first line of code.
 pub fn go_script_header(script: &str) -> String {
-    let script = script.strip_prefix('\u{feff}').unwrap_or(script);
+    let script = script.trim_prefix('\u{feff}');
     let mut header = String::new();
     for line in script.lines() {
         let line = line.trim();
@@ -109,7 +109,7 @@ pub fn go_script_header(script: &str) -> String {
             let Some(comment) = line.strip_prefix("//") else {
                 break;
             };
-            let comment = comment.strip_prefix(' ').unwrap_or(comment);
+            let comment = comment.trim_prefix(' ');
             if comment.starts_with('#') {
                 header.push_str(comment);
             }
@@ -199,8 +199,8 @@ pub fn option_name_suggests_secret(name: &str) -> bool {
     let is_hint = |word: &str| SECRET_NAME_HINTS.contains(&word);
     words.iter().any(|word| is_hint(word))
         || words
-            .windows(2)
-            .any(|pair| is_hint(&format!("{}{}", pair[0], pair[1])))
+            .array_windows()
+            .any(|[left, right]| is_hint(&format!("{}{}", left, right)))
         || words
             .last()
             .is_some_and(|word| word == TRAILING_SECRET_NAME_HINT)

@@ -387,7 +387,11 @@ mod tests {
         let mut body = Vec::new();
         let mut column = 0;
         encode_body_append(128, &mut column, &input, &mut body, true).unwrap();
-        let header_end = article.windows(2).position(|w| w == b"\r\n").unwrap() + 2;
+        let header_end = article
+            .array_windows::<2>()
+            .position(|w| w == b"\r\n")
+            .unwrap()
+            + 2;
         assert_eq!(&article[header_end..header_end + body.len()], &body[..]);
         assert!(article[header_end + body.len()..].starts_with(b"\r\n=yend "));
     }

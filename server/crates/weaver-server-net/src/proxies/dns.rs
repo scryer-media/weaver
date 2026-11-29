@@ -339,7 +339,7 @@ pub fn is_tls_name(name: &str) -> bool {
     if name.is_empty() || name.len() > MAX_TLS_NAME_BYTES {
         return false;
     }
-    let name = name.strip_suffix('.').unwrap_or(name);
+    let name = name.trim_suffix('.');
     !name.is_empty()
         && name.split('.').all(|label| {
             let bytes = label.as_bytes();

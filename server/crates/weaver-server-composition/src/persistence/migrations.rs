@@ -373,7 +373,7 @@ fn read_journal_sync(path: &Path) -> Result<Vec<JournalEntry>, StateError> {
     let mut pos = 0;
 
     while pos + 4 <= data.len() {
-        let payload_len = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
+        let payload_len = u32::from_le_bytes(*data[pos..pos + 4].as_array().unwrap()) as usize;
         pos += 4;
 
         if pos + payload_len + 4 > data.len() {
@@ -383,8 +383,8 @@ fn read_journal_sync(path: &Path) -> Result<Vec<JournalEntry>, StateError> {
 
         let payload = &data[pos..pos + payload_len];
         let stored_crc = u32::from_le_bytes(
-            data[pos + payload_len..pos + payload_len + 4]
-                .try_into()
+            *data[pos + payload_len..pos + payload_len + 4]
+                .as_array()
                 .unwrap(),
         );
         pos += payload_len + 4;

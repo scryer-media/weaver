@@ -118,7 +118,7 @@ impl Drop for Server {
 fn serve(mut conn: TcpStream, respond: &Respond, seen: &Mutex<Vec<Head>>) {
     let mut buf = Vec::new();
     let mut read = [0u8; 4096];
-    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+    while !buf.array_windows::<4>().any(|w| w == b"\r\n\r\n") {
         match conn.read(&mut read) {
             Ok(0) | Err(_) => return,
             Ok(n) => buf.extend_from_slice(&read[..n]),

@@ -363,7 +363,7 @@ fn look(path: &Path) -> Look<impl FnOnce() -> Option<bool>> {
 #[cfg(any(windows, test))]
 fn drive_letter(root: &[u16]) -> Option<u16> {
     let verbatim: Vec<u16> = "\\\\?\\".encode_utf16().collect();
-    let root = root.strip_prefix(verbatim.as_slice()).unwrap_or(root);
+    let root = root.trim_prefix(verbatim.as_slice());
     let end = root
         .iter()
         .position(|&unit| unit == 0)

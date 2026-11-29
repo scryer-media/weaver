@@ -202,7 +202,7 @@ async fn the_login_wait_asks_once_per_distinct_exclusion_set() {
 
     // Half of them server 2 lacks too: those wait on server 1.
     steer(&mut pipeline, |n| {
-        if n % 2 == 0 {
+        if n.is_multiple_of(2) {
             ServerSet::from([0])
         } else {
             ServerSet::from([0, 2])

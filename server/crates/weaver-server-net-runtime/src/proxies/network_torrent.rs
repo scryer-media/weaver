@@ -889,7 +889,7 @@ impl NetworkRuntime {
     pub fn pool_members_down(&self, pool: u32, egress_id: u32) -> HashMap<u32, String> {
         let key = (pool, egress_id);
         let stage = self.pools.lock().expect("network pools").get(&key).cloned();
-        stage.map(|stage| stage.members_down()).unwrap_or_default()
+        stage.map_or_default(|stage| stage.members_down())
     }
 }
 

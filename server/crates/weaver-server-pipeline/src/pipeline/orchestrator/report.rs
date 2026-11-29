@@ -346,13 +346,11 @@ impl Pipeline {
             file_remaining_bytes: self
                 .graph_jobs
                 .get(&state.job_id)
-                .map(super::super::graph::job::GraphJob::waiting_bytes)
-                .unwrap_or_default(),
+                .map_or_default(super::super::graph::job::GraphJob::waiting_bytes),
             file_parked_bytes: self
                 .graph_jobs
                 .get(&state.job_id)
-                .map(super::super::graph::job::GraphJob::parked_bytes)
-                .unwrap_or_default(),
+                .map_or_default(super::super::graph::job::GraphJob::parked_bytes),
             remaining_bytes,
             wanted_bytes,
             remaining_par_files,

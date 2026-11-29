@@ -1824,7 +1824,10 @@ async fn a_url_is_fetched_with_the_cookie_and_read_for_what_it_is() {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut request = Vec::new();
                 let mut buf = [0_u8; 1024];
-                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                while !request
+                    .array_windows::<4>()
+                    .any(|window| window == b"\r\n\r\n")
+                {
                     let read = stream.read(&mut buf).await.unwrap();
                     if read == 0 {
                         break;
@@ -2500,7 +2503,10 @@ async fn an_add_refused_for_its_save_folder_fetches_no_url() {
                 reached.fetch_add(1, Ordering::SeqCst);
                 let mut request = Vec::new();
                 let mut buf = [0_u8; 1024];
-                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                while !request
+                    .array_windows::<4>()
+                    .any(|window| window == b"\r\n\r\n")
+                {
                     let read = stream.read(&mut buf).await.unwrap();
                     if read == 0 {
                         break;

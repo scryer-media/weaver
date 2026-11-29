@@ -132,7 +132,7 @@ fn entries(text: &[u8]) -> Listing {
     let text = String::from_utf8_lossy(text);
     // A listing written on Windows commonly carries a UTF-8 BOM, which
     // would otherwise become part of the first entry's name.
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let text = text.trim_prefix('\u{feff}');
     let mut entries = BTreeMap::new();
     let mut conflicting = BTreeSet::new();
     // `str::lines` splits on `\n` and drops a trailing `\r`, so CRLF

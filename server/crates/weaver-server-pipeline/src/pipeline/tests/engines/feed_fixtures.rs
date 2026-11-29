@@ -216,6 +216,5 @@ pub fn files_with_losses(pipeline: &Pipeline) -> Vec<u32> {
     pipeline
         .given_up
         .get(&JOB)
-        .map(|given_up| given_up.missing_files().collect())
-        .unwrap_or_default()
+        .map_or_default(|given_up| given_up.missing_files().collect())
 }

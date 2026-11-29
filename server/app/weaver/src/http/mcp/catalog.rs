@@ -402,8 +402,8 @@ pub(crate) mod tests {
         assert!(
             catalog
                 .operations()
-                .windows(2)
-                .all(|pair| pair[0].name <= pair[1].name)
+                .array_windows()
+                .all(|[left, right]| left.name <= right.name)
         );
     }
 

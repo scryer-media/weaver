@@ -1225,10 +1225,10 @@ impl NamespaceWriter {
             // Facts keep no bytes of the volumes: the object hears them
             // again from their files, as a restored one hears them again
             // from the articles.
-            let volumes: Vec<(NodeId, MemberId)> = tree
-                .volumes(set)
-                .map(|(parent, volumes)| volumes.values().map(|member| (parent, *member)).collect())
-                .unwrap_or_default();
+            let volumes: Vec<(NodeId, MemberId)> =
+                tree.volumes(set).map_or_default(|(parent, volumes)| {
+                    volumes.values().map(|member| (parent, *member)).collect()
+                });
             // What arrived of the volumes, which `replay_file` reads again.
             let bytes: u64 = volumes
                 .iter()
@@ -1787,9 +1787,8 @@ impl NamespaceWriter {
     // ranges to deliver again, each member's in order, none overlapping.
     fn vouched(&self, tree: &Tree, (node, set): (NodeId, NodeId)) -> Vec<(MemberId, ByteRange)> {
         let sets = tree.recovery_nodes(node);
-        let mut marked: Vec<(MemberId, ByteRange)> = tree
-            .namespace(node)
-            .map(|namespace| {
+        let mut marked: Vec<(MemberId, ByteRange)> =
+            tree.namespace(node).map_or_default(|namespace| {
                 namespace
                     .damaged_ranges()
                     .chain(tree.damaged_below(node))
@@ -1805,8 +1804,7 @@ impl NamespaceWriter {
                         ))
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         // A range marked here and below goes again once.
         marked.sort_by_key(|(member, range)| (*member, range.start));
         marked.dedup_by(|(member, range), (into, merged)| {
@@ -2239,8 +2237,7 @@ impl NamespaceWriter {
                         .map(|(member, name)| {
                             let described = namespace
                                 .get(member)
-                                .map(|record| record.name.clone())
-                                .unwrap_or_default();
+                                .map_or_default(|record| record.name.clone());
                             let by = if by_content.contains(&member) && described != name {
                                 "content"
                             } else {
@@ -2251,10 +2248,7 @@ impl NamespaceWriter {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let kind = tree
-                .kind(set)
-                .map(|kind| kind.to_string())
-                .unwrap_or_default();
+            let kind = tree.kind(set).map_or_default(|kind| kind.to_string());
             let name = self.set_name(tree, set).unwrap_or_default().to_owned();
             for (member, was, described, by) in newly {
                 tracing::info!(
@@ -2361,14 +2355,13 @@ impl NamespaceWriter {
         let runs: Vec<(ByteRange, Provenance)> = tree
             .namespace(parent)
             .and_then(|namespace| namespace.get(member))
-            .map(|record| {
+            .map_or_default(|record| {
                 record
                     .coverage
                     .overlapping(range)
                     .filter_map(|run| Some((run.range.intersect(range)?, run.provenance)))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         let access = self.access(tree, LoopSite::RecoveryAt);
         let mut passed = Vec::new();
         for (piece, provenance) in runs {
@@ -2583,7 +2576,7 @@ pub fn block_cuts(range: ByteRange, sizes: &mut [u64]) -> Vec<u64> {
     let mut rest = BinaryHeap::new();
     let mut last = lead;
     for size in sizes {
-        if size == last || size % lead == 0 {
+        if size == last || size.is_multiple_of(lead) {
             continue;
         }
         last = size;

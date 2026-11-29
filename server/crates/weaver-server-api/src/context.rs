@@ -145,8 +145,7 @@ pub fn build_schema_with_backup(
         let data_dir = context
             .config
             .try_read()
-            .map(|config| std::path::PathBuf::from(&config.data_dir))
-            .unwrap_or_default();
+            .map_or_default(|config| std::path::PathBuf::from(&config.data_dir));
         let script_directory = context
             .db
             .initialize_post_processing_script_directory(&data_dir, None)

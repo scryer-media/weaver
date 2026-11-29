@@ -274,7 +274,7 @@ mod tests {
     fn corrupt_index(input: &mut [u8]) {
         let footer = input.len() - 12;
         let backward =
-            u32::from_le_bytes(input[footer + 4..footer + 8].try_into().unwrap()) as usize;
+            u32::from_le_bytes(*input[footer + 4..footer + 8].as_array().unwrap()) as usize;
         let index = footer - (backward + 1) * 4;
         input[index - 4] ^= 0x80;
     }

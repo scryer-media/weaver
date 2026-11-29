@@ -548,8 +548,7 @@ impl Turns {
         let in_memory = pipeline
             .graph_jobs
             .get(&JOB)
-            .map(|job| job.in_memory())
-            .unwrap_or_default();
+            .map_or_default(|job| job.in_memory());
         Box::pin(pipeline.check_job_completion(job)).await;
         if !moved(pipeline, &lying) {
             return false;
@@ -734,8 +733,7 @@ fn waiting_files(pipeline: &Pipeline) -> Waiting {
     pipeline
         .graph_jobs
         .get(&JOB)
-        .map(|job| job.writer().waiting())
-        .unwrap_or_default()
+        .map_or_default(|job| job.writer().waiting())
 }
 
 // Where the file of each member that waits to move lies.
@@ -829,8 +827,7 @@ impl MoveCrash {
         self.since = pipeline
             .graph_jobs
             .get(&JOB)
-            .map(|job| job.in_memory())
-            .unwrap_or_default();
+            .map_or_default(|job| job.in_memory());
     }
 
     fn served(&mut self, article: (u32, u32)) {
@@ -864,8 +861,7 @@ impl MoveCrash {
         let in_memory = pipeline
             .graph_jobs
             .get(&JOB)
-            .map(|job| job.in_memory())
-            .unwrap_or_default();
+            .map_or_default(|job| job.in_memory());
         let mut held = Vec::new();
         for said in unheard {
             if turns.answers == Answers::Held && matches!(said.heard, Heard::Repaired(_)) {

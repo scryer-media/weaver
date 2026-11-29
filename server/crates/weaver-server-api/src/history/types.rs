@@ -97,8 +97,7 @@ impl HistoryItem {
     async fn full_file_names(&self) -> Vec<FullFileName> {
         self.full_file_names_record
             .as_deref()
-            .map(weaver_server_core::ingest::parse_full_file_names)
-            .unwrap_or_default()
+            .map_or_default(weaver_server_core::ingest::parse_full_file_names)
             .into_iter()
             .map(|file| FullFileName {
                 name: file.name,

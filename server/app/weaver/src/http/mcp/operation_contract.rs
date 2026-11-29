@@ -102,7 +102,7 @@ async fn every_skill_operation_file_validates_against_the_served_schema() {
     for path in &files {
         let document = std::fs::read_to_string(path).expect("read operation file");
         if let Some(messages) = failures(&schema, Request::new(document)).await {
-            let relative = path.strip_prefix(&root).unwrap_or(path);
+            let relative = path.trim_prefix(&root);
             failed.push(format!("{}: {messages}", relative.display()));
         }
     }

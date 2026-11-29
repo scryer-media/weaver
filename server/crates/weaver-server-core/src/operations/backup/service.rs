@@ -155,8 +155,7 @@ impl BackupService {
             .inner
             .config
             .try_read()
-            .map(|config| PathBuf::from(&config.data_dir))
-            .unwrap_or_default();
+            .map_or_default(|config| PathBuf::from(&config.data_dir));
         let pending = pending_restore_status(&current_data_dir);
         let pending_restore = pending.as_ref().map(|pending| pending.restore_id.clone());
         let pending_restore_error = pending.and_then(|pending| pending.error);

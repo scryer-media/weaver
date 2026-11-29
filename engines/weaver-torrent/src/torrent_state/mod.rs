@@ -820,9 +820,7 @@ impl ManagedTorrent {
     /// The torrent's connections to peers, by address (libtorrent
     /// `torrent_handle::get_peer_info`); none while it is not live.
     pub fn peers(&self) -> Vec<live::peer::info::PeerInfo> {
-        self.live()
-            .map(|live| live.peer_infos())
-            .unwrap_or_default()
+        self.live().map_or_default(|live| live.peer_infos())
     }
 
     /// Bans each of `ips` on the torrent's peer list: a connection to a
@@ -1156,9 +1154,7 @@ impl ManagedTorrent {
     /// Empty when the torrent has not run with trackers yet. While paused, the
     /// last outcomes stay readable and nothing is in flight.
     pub fn tracker_announces(&self) -> Vec<crate::tracker::TrackerAnnounce> {
-        self.tracker_status()
-            .map(|t| t.announces())
-            .unwrap_or_default()
+        self.tracker_status().map_or_default(|t| t.announces())
     }
 
     /// The torrent's trackers become `tiers`, each kept where, and as
@@ -1591,8 +1587,7 @@ impl ManagedTorrent {
                 .metadata
                 .load()
                 .as_ref()
-                .map(|r| r.info.lengths().total_length())
-                .unwrap_or_default(),
+                .map_or_default(|r| r.info.lengths().total_length()),
             file_progress: Vec::new(),
             state: S::Error,
             error: None,
@@ -1647,8 +1642,7 @@ impl ManagedTorrent {
                         .lock_read("file_progress")
                         .get_chunks()
                         .ok()
-                        .map(|c| c.per_file_have_bytes().to_owned())
-                        .unwrap_or_default();
+                        .map_or_default(|c| c.per_file_have_bytes().to_owned());
                     resp.live = Some(live_stats);
                 }
                 ManagedTorrentState::Error(e) => {

@@ -3,6 +3,7 @@
 
 // An explicitly owned, revocable loopback bridge for socket-based consumers.
 use crate::{NoopTunnelObserver, TunnelError, TunnelProvider, socks5::Socks5Front};
+use std::mem::DropGuard;
 use std::{
     collections::HashMap,
     net::SocketAddr,
@@ -327,13 +328,7 @@ impl Bridge {
             };
             Ok((streams.track(stream, slot)?, outcome))
         });
-        struct Abort(tokio::task::AbortHandle);
-        impl Drop for Abort {
-            fn drop(&mut self) {
-                self.0.abort();
-            }
-        }
-        let _abort = Abort(task.abort_handle());
+        let _abort = DropGuard::new(task.abort_handle(), |task| task.abort());
         (&mut task).await.map_err(std::io::Error::other)?
     }
 

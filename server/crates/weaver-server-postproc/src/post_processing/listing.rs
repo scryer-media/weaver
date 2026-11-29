@@ -234,5 +234,5 @@ fn read_utf8_prefix(path: &Path, limit: u64) -> Result<String, ListingError> {
             .map_or(0, |i| i + 1);
         bytes.truncate(complete);
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(String::from_utf8_lossy_owned(bytes))
 }

@@ -586,8 +586,7 @@ impl Live {
                 .fetching
                 .as_ref()
                 .and_then(|fetch| fetch.trackers.as_ref())
-                .map(|table| table.announces())
-                .unwrap_or_default(),
+                .map_or_default(|table| table.announces()),
         }
     }
 

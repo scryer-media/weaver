@@ -170,13 +170,13 @@ impl UtpHeader {
         }
         header.htype = Type::from_number(typenum)?;
         let mut next_ext = buffer[1];
-        header.connection_id = u16::from_be_bytes(buffer[2..4].try_into().unwrap()).into();
-        header.timestamp_microseconds = u32::from_be_bytes(buffer[4..8].try_into().unwrap());
+        header.connection_id = u16::from_be_bytes(*buffer[2..4].as_array().unwrap()).into();
+        header.timestamp_microseconds = u32::from_be_bytes(*buffer[4..8].as_array().unwrap());
         header.timestamp_difference_microseconds =
-            u32::from_be_bytes(buffer[8..12].try_into().unwrap());
-        header.wnd_size = u32::from_be_bytes(buffer[12..16].try_into().unwrap());
-        header.seq_nr = u16::from_be_bytes(buffer[16..18].try_into().unwrap()).into();
-        header.ack_nr = u16::from_be_bytes(buffer[18..20].try_into().unwrap()).into();
+            u32::from_be_bytes(*buffer[8..12].as_array().unwrap());
+        header.wnd_size = u32::from_be_bytes(*buffer[12..16].as_array().unwrap());
+        header.seq_nr = u16::from_be_bytes(*buffer[16..18].as_array().unwrap()).into();
+        header.ack_nr = u16::from_be_bytes(*buffer[18..20].as_array().unwrap()).into();
 
         buffer = &buffer[20..];
 

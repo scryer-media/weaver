@@ -1470,7 +1470,7 @@ async fn a_stored_7z_with_a_damaged_member_and_no_par2_refuses_itself_unrepairab
 async fn a_security_invalid_zip_is_never_a_whole_posted_file() {
     let mut archive = super::zip::archive(super::zip::stored());
     let locations: Vec<usize> = archive
-        .windows(9)
+        .array_windows::<9>()
         .enumerate()
         .filter_map(|(at, bytes)| (bytes == b"quill.mkv").then_some(at))
         .collect();

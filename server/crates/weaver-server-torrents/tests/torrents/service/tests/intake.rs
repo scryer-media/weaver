@@ -959,7 +959,7 @@ async fn a_magnets_web_seeds_are_stored_with_its_metainfo_and_kept_across_a_rest
     // The row holds it sealed: no seed is readable in it.
     let stored = stored_metainfo(&rig.db, job_id);
     assert!(stored.starts_with(b"enc:b1:"));
-    assert!(!stored.windows(11).any(|at| at == b"127.0.0.1:9"));
+    assert!(!stored.array_windows::<11>().any(|at| at == b"127.0.0.1:9"));
 
     rig.service.stop().await;
     let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
@@ -1001,13 +1001,13 @@ async fn a_magnets_web_seed_is_asked_once_its_metainfo_is_known_and_after_a_rest
             tokio::spawn(async move {
                 let mut head = Vec::new();
                 let mut buf = [0u8; 1024];
-                while !head.windows(4).any(|end| end == b"\r\n\r\n") {
+                while !head.array_windows::<4>().any(|end| end == b"\r\n\r\n") {
                     match stream.read(&mut buf).await {
                         Ok(read) if read > 0 => head.extend_from_slice(&buf[..read]),
                         _ => return,
                     }
                 }
-                let _ = heads_tx.send(String::from_utf8_lossy(&head).into_owned());
+                let _ = heads_tx.send(String::from_utf8_lossy_owned(head));
                 while matches!(stream.read(&mut buf).await, Ok(read) if read > 0) {}
             });
         }

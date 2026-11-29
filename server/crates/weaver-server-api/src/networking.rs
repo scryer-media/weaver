@@ -1642,8 +1642,7 @@ impl NetworkingMutation {
             .await?
             .into_iter()
             .find(|egress| egress.id == id)
-            .map(|egress| egress.quota)
-            .unwrap_or_default()
+            .map_or_default(|egress| egress.quota)
         };
         let egress = input.egress(id, saved_quota)?;
         let saved = spawn_blocking_db("network.update_egress", move || {

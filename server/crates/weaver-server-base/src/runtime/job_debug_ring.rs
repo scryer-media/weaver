@@ -132,8 +132,7 @@ impl JobDebugRings {
     pub fn take(&self, job_id: u64) -> Vec<DebugLine> {
         self.shard(job_id)
             .remove(&job_id)
-            .map(|ring| Vec::from(ring.lines))
-            .unwrap_or_default()
+            .map_or_default(|ring| Vec::from(ring.lines))
     }
 
     // The lines a stall report made at the job's `progress` should write
@@ -191,10 +190,7 @@ pub fn record(job_id: u64, event: CapturedEvent) {
 
 // Removes and returns the job's ring, oldest line first, without writing it.
 pub fn take(job_id: u64) -> Vec<DebugLine> {
-    RINGS
-        .get()
-        .map(|rings| rings.take(job_id))
-        .unwrap_or_default()
+    RINGS.get().map_or_default(|rings| rings.take(job_id))
 }
 
 // Drops the job's ring without writing it.

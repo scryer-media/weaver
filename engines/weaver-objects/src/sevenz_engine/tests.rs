@@ -559,7 +559,7 @@ fn first_without_a_crc() -> Vec<u8> {
             .unwrap();
     }
     let mut archive = writer.finish().unwrap().into_inner();
-    let header_at = 32 + u64::from_le_bytes(archive[12..20].try_into().unwrap()) as usize;
+    let header_at = 32 + u64::from_le_bytes(*archive[12..20].as_array().unwrap()) as usize;
     assert_eq!(archive[header_at], 0x01, "the header is not encoded");
     // kCRC, all defined, then each file's CRC. Stored bytes pack to
     // themselves, so the packed streams state the same digests first: the

@@ -593,7 +593,7 @@ impl TorrentStateLive {
 
     // If we have all selected pieces but not necessarily all pieces.
     pub(crate) fn is_finished(&self) -> bool {
-        self.get_hns().map(|h| h.finished()).unwrap_or_default()
+        self.get_hns().map_or_default(|h| h.finished())
     }
 
     /// Whether the torrent has every piece, whichever are wanted (libtorrent

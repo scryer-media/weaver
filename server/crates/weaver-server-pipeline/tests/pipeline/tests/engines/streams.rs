@@ -606,7 +606,7 @@ async fn a_single_tar_whose_header_is_damaged_fails() {
 async fn a_single_xz_whose_block_check_fails_fails() {
     let mut bytes = xz(&prose());
     assert_ne!(bytes[7] & 0x0f, 0, "the stream carries a block check");
-    let backward = u32::from_le_bytes(bytes[bytes.len() - 8..bytes.len() - 4].try_into().unwrap());
+    let backward = u32::from_le_bytes(*bytes[bytes.len() - 8..bytes.len() - 4].as_array().unwrap());
     let index = bytes.len() - 12 - (backward as usize + 1) * 4;
     bytes[index - 1] ^= 0x01;
     assert_a_single_damaged_stream_fails("lantern.mkv.xz", bytes).await;

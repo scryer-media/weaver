@@ -80,8 +80,7 @@ impl UsageSources {
         let torrents = self
             .torrents
             .as_ref()
-            .map(|torrents| torrent_readings(&torrents.metrics().published))
-            .unwrap_or_default();
+            .map_or_default(|torrents| torrent_readings(&torrents.metrics().published));
         let mut reading = job_reading(&lifecycle);
         reading.servers = servers;
         reading.categories = lifecycle.bytes_by_category;
@@ -378,8 +377,7 @@ mod tests {
         let find = |kind: UsageConsumerKind, id: &str| {
             rows.iter()
                 .find(|row| row.kind == kind.as_str() && row.consumer_id == id)
-                .map(|row| row.counts)
-                .unwrap_or_default()
+                .map_or_default(|row| row.counts)
         };
         assert_eq!(find(UsageConsumerKind::Job, JOBS_FINISHED).events, 2);
         assert_eq!(find(UsageConsumerKind::Job, JOBS_REPAIRED).events, 1);

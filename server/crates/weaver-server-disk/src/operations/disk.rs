@@ -259,7 +259,7 @@ fn probe_nearest_disk_space(path: &Path) -> Result<DiskSpace, DiskProbeError> {
     loop {
         match probe_disk_space(candidate) {
             Err(error) if error.is_not_found() => match candidate.parent() {
-                Some(parent) if !parent.as_os_str().is_empty() => candidate = parent,
+                Some(parent) if !parent.is_empty() => candidate = parent,
                 _ => return Err(error),
             },
             result => return result,
@@ -1762,7 +1762,7 @@ enum Unsettled {
 // at a folder.
 fn nearest_existing_ancestor(path: &Path) -> PathBuf {
     path.ancestors()
-        .find(|candidate| !candidate.as_os_str().is_empty() && candidate.is_dir())
+        .find(|candidate| !candidate.is_empty() && candidate.is_dir())
         .unwrap_or(path)
         .to_path_buf()
 }

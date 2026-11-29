@@ -992,6 +992,6 @@ async fn torrents_info_polls_build_no_view_and_read_nothing() {
     assert_eq!(limits.1.as_object().unwrap().len(), STORED as usize);
     // The same polls answer the same each time.
     let rounds: Vec<&[(String, Value)]> = answered.chunks(10).collect();
-    assert!(rounds.windows(2).all(|pair| pair[0] == pair[1]));
+    assert!(rounds.array_windows().all(|[left, right]| left == right));
     torrents.stop().await;
 }

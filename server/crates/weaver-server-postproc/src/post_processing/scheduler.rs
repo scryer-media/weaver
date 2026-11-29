@@ -222,7 +222,7 @@ async fn run_scheduled_script<D: PostprocDatabase>(
     };
     let digest = blake3::hash(instance.id.as_bytes());
     let task_id =
-        u64::from_le_bytes(digest.as_bytes()[..8].try_into().expect("eight bytes")).max(1);
+        u64::from_le_bytes(*digest.as_bytes()[..8].as_array().expect("eight bytes")).max(1);
     let config = config.read().await;
     let cwd = PathBuf::from(&config.data_dir);
     let mut context = EventContext {

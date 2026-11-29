@@ -72,7 +72,7 @@ pub fn zipcrypto_descriptor(bytes: &[u8]) -> Vec<u8> {
     writer.start_file(MEMBER, options).unwrap();
     writer.write_all(bytes).unwrap();
     let archive = writer.finish().unwrap().into_inner();
-    let flags = u16::from_le_bytes(archive[6..8].try_into().unwrap());
+    let flags = u16::from_le_bytes(*archive[6..8].as_array().unwrap());
     let sizes = &archive[18..26];
     assert!(
         flags & 0x9 == 0x9,
