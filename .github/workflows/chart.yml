@@ -62,11 +62,13 @@ jobs:
       - name: Test
         run: |
           set -euo pipefail
-          helm test weaver --namespace weaver --timeout 3m --logs
+          # The hook deletes its pod on success before Helm 3 can fetch --logs.
+          helm test weaver --namespace weaver --timeout 3m
 
       - name: Diagnostics
         if: ${{ failure() }}
         run: |
           kubectl --namespace weaver get all,pvc,events || true
           kubectl --namespace weaver describe pods || true
+          kubectl --namespace weaver logs pod/weaver-test-ready --tail=200 || true
           kubectl --namespace weaver logs deploy/weaver --tail=200 || true
