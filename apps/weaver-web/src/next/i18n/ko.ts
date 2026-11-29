@@ -2447,6 +2447,16 @@ export const nextKo: LocaleDictionary = {
   "next.torrents.sslPort": "SSL 포트",
   "next.torrents.sslPortRandom": "무작위",
   "next.torrents.encryption": "암호화",
+  "next.torrents.dht": "DHT",
+  "next.torrents.dhtHelp":
+    "DHT에서 피어를 찾습니다. 끄면 트래커 규칙과 관계없이 어떤 토렌트도 사용하지 않습니다.",
+  "next.torrents.pex": "PEX",
+  "next.torrents.pexHelp":
+    "연결된 피어와 피어 목록을 주고받습니다. 끄면 트래커 규칙과 관계없이 어떤 토렌트도 사용하지 않습니다.",
+  "next.torrents.lsd": "LSD",
+  "next.torrents.lsdHelp":
+    "로컬 네트워크에서 피어를 찾습니다. 끄면 트래커 규칙과 관계없이 어떤 토렌트도 사용하지 않습니다.",
+  "next.torrents.offGlobally": "전역으로 꺼짐",
   "next.torrents.encryptionPrefer": "선호",
   "next.torrents.encryptionRequire": "필수",
   "next.torrents.encryptionDisabled": "사용 안 함",

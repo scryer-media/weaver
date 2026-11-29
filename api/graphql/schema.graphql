@@ -7790,6 +7790,21 @@ type TorrentSettings {
 	"""
 	preferSeeding: PeerTransport!
 	dhtBootstrapNodes: String!
+	"""
+	Whether the sessions run a DHT node. Off, no torrent uses the DHT,
+	whatever its tracker rule says.
+	"""
+	dht: Boolean!
+	"""
+	Whether the sessions run local service discovery. Off, no torrent
+	uses it, whatever its tracker rule says.
+	"""
+	lsd: Boolean!
+	"""
+	Whether the sessions run peer exchange. Off, no torrent uses it,
+	whatever its tracker rule says.
+	"""
+	pex: Boolean!
 	blocklistEnabled: Boolean!
 	"""
 	An http, https or file URL, or a path.
@@ -7842,6 +7857,9 @@ input TorrentSettingsInput {
 	preferDownloading: PeerTransport
 	preferSeeding: PeerTransport
 	dhtBootstrapNodes: String
+	dht: Boolean
+	lsd: Boolean
+	pex: Boolean
 	blocklistEnabled: Boolean
 	"""
 	An http, https or file URL, or a path.

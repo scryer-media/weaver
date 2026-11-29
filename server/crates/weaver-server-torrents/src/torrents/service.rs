@@ -31,7 +31,7 @@ use crate::pipeline::ExtractionLimits;
 use crate::pipeline::graph::engine::{DecodePool, Outside, RunMail, Said};
 use crate::pipeline::graph::status::RepairSlots;
 use crate::settings::model::{TrackerCertificate, TrackerRule};
-use crate::settings::{Client, Config, TorrentEncryption, TransportRule};
+use crate::settings::{Client, Config, Leaf, TorrentEncryption, TransportRule};
 use crate::torrents::identity::TorrentIdentity;
 use crate::torrents::intake::Heard as IntakeHeard;
 use crate::torrents::layout::PieceLayout;
@@ -163,11 +163,14 @@ struct PeerTerms {
 }
 
 impl PeerTerms {
-    // A switch no level sets is the session's, which runs each for every
-    // torrent it is not turned off for.
+    // A source is off for a torrent when the global switch has it off or
+    // its rule turns it off: a rule cannot turn on what the global switch
+    // has off.
     fn of(settings: &TorrentSettings, rule: Option<&TrackerRule>) -> Self {
-        let off =
-            |field: &Field<bool>| settings.levels(field, None, None, rule).resolve() == Some(false);
+        let off = |field: &Field<bool>| {
+            let levels = settings.levels(field, None, None, rule);
+            levels.global == Leaf::Set(false) || levels.rule == Leaf::Set(false)
+        };
         Self {
             client: rule.and_then(|rule| rule.client).unwrap_or_default(),
             disable_dht: off(&DHT),

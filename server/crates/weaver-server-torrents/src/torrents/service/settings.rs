@@ -96,7 +96,7 @@ impl std::ops::Deref for Categories {
 /// | seeding goals, act (3)   | yes     | yes  | yes      | yes             |
 /// | upload cap               | no (1)  | yes  | yes      | yes             |
 /// | unpack                   | yes     | yes  | yes      | yes             |
-/// | DHT, PEX, LSD            | no      | yes  | no       | the session's   |
+/// | DHT, PEX, LSD (4)        | no      | off  | no       | yes             |
 /// | encryption               | no      | yes  | no       | the session's   |
 /// | transports (dials) (2)   | no      | yes  | no       | yes             |
 /// | route scope              | no      | yes  | yes      | the default     |
@@ -110,6 +110,11 @@ impl std::ops::Deref for Categories {
 ///
 /// (3) Each level also holds its own goal mode, which is never inherited:
 /// see [`TorrentSettings::seeding`].
+///
+/// (4) The global switch is the session's, as libtorrent's: off, no session
+/// runs the source. A rule can only turn a source off for its torrents, not
+/// on where the global switch has it off. A private torrent runs none of
+/// the three whatever is set.
 ///
 /// A tracker rule alone names a client, an SSL identity, whether its
 /// torrents start forced, and whether the schedule may pause them; those
@@ -153,25 +158,27 @@ pub const UNPACK: Field<bool> = Field {
     global: |settings| Leaf::Set(settings.torrent.unpack),
 };
 
-// The session runs the DHT, local discovery and peer exchange for every
-// torrent it is not turned off for, under its own encryption.
+// The DHT, local discovery and peer exchange run for a torrent while the
+// global switch is on and its rule does not turn them off: a rule can only
+// turn a source off ([`PeerTerms`](super::PeerTerms)). The session runs
+// each under its own encryption.
 pub const DHT: Field<bool> = Field {
     torrent: None,
     rule: Some(|rule| Leaf::of(rule.dht)),
     category: None,
-    global: |_| Leaf::Inherit,
+    global: |settings| Leaf::Set(settings.torrent.dht),
 };
 pub const PEX: Field<bool> = Field {
     torrent: None,
     rule: Some(|rule| Leaf::of(rule.pex)),
     category: None,
-    global: |_| Leaf::Inherit,
+    global: |settings| Leaf::Set(settings.torrent.pex),
 };
 pub const LSD: Field<bool> = Field {
     torrent: None,
     rule: Some(|rule| Leaf::of(rule.lsd)),
     category: None,
-    global: |_| Leaf::Inherit,
+    global: |settings| Leaf::Set(settings.torrent.lsd),
 };
 pub const ENCRYPTION: Field<TorrentEncryption> = Field {
     torrent: None,

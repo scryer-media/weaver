@@ -2,7 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::{
-    ActionError, TorrentService, in_table_order, state_error, tidy_trackers, tracker_tiers,
+    ActionError, PeerTerms, TorrentService, in_table_order, state_error, tidy_trackers,
+    tracker_tiers,
 };
 use crate::jobs::JobId;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
@@ -12,6 +13,14 @@ use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::time::Duration;
 use weaver_torrent::tracker::redacted_tracker_url;
+
+/// Whether a torrent may use the DHT, peer exchange and local discovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerSources {
+    pub dht: bool,
+    pub pex: bool,
+    pub lsd: bool,
+}
 
 // Refuse an edit naming a tracker that is no URL.
 fn tracker_urls(trackers: &[TrackerEntry]) -> Result<(), ActionError> {
@@ -89,6 +98,25 @@ pub fn named_as_listed(listed: &[TrackerEntry], trackers: Vec<TrackerEntry>) -> 
 impl TorrentService {
     /// The torrent's connections to peers, by address (libtorrent
     /// `torrent_handle::get_peer_info`); none while it is in no session.
+    /// The peer sources beside its trackers the torrent may use now, as
+    /// its session holds it to them: the global switches under its tracker
+    /// rule, which can only turn a source off. A private torrent uses none
+    /// whatever this says.
+    pub async fn peer_sources(&self, job_id: JobId) -> Result<PeerSources, ActionError> {
+        let settings = self.settings();
+        let rules = self.rules();
+        let terms = self
+            .with_torrent(job_id, |torrent| {
+                Ok(PeerTerms::of(&settings, torrent.rule(&rules)))
+            })
+            .await?;
+        Ok(PeerSources {
+            dht: !terms.disable_dht,
+            pex: !terms.disable_pex,
+            lsd: !terms.disable_lsd,
+        })
+    }
+
     pub async fn peers(&self, job_id: JobId) -> Result<Vec<PeerInfo>, ActionError> {
         Ok(self
             .handle_of(job_id)

@@ -2446,6 +2446,16 @@ export const nextEn: LocaleDictionary = {
   "next.torrents.sslPort": "SSL port",
   "next.torrents.sslPortRandom": "Random",
   "next.torrents.encryption": "Encryption",
+  "next.torrents.dht": "DHT",
+  "next.torrents.dhtHelp":
+    "Find peers on the DHT. Off, no torrent uses it, whatever its tracker rule says.",
+  "next.torrents.pex": "PEX",
+  "next.torrents.pexHelp":
+    "Swap peer lists with connected peers. Off, no torrent uses it, whatever its tracker rule says.",
+  "next.torrents.lsd": "LSD",
+  "next.torrents.lsdHelp":
+    "Find peers on the local network. Off, no torrent uses it, whatever its tracker rule says.",
+  "next.torrents.offGlobally": "Off globally",
   "next.torrents.encryptionPrefer": "Prefer",
   "next.torrents.encryptionRequire": "Require",
   "next.torrents.encryptionDisabled": "Disabled",

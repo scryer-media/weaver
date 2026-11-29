@@ -1239,6 +1239,58 @@ async fn seeding_and_torrent_settings_default_then_persist_and_clear() {
     assert_eq!(h.db.load_config().unwrap().seeding, None);
 }
 
+// The DHT, peer exchange and local discovery switches read on until saved,
+// and each is saved and read back on its own.
+#[tokio::test]
+async fn the_peer_source_switches_read_on_then_save_and_read_back() {
+    let h = TestHarness::new().await;
+    let read = |data: &serde_json::Value| {
+        [data["dht"].clone(), data["pex"].clone(), data["lsd"].clone()]
+    };
+    let flags = |dht: bool, pex: bool, lsd: bool| {
+        [
+            serde_json::json!(dht),
+            serde_json::json!(pex),
+            serde_json::json!(lsd),
+        ]
+    };
+    let defaults = h.execute("{ settings { torrent { dht pex lsd } } }").await;
+    assert_no_errors(&defaults);
+    assert_eq!(
+        read(&response_data(&defaults)["settings"]["torrent"]),
+        flags(true, true, true)
+    );
+
+    for (input, expected) in [
+        ("dht: false", (false, true, true)),
+        ("pex: false, lsd: false", (false, false, false)),
+        ("dht: true, lsd: true", (true, false, true)),
+        ("pex: true", (true, true, true)),
+    ] {
+        let saved = h
+            .execute(&format!(
+                "mutation {{ updateSettings(input: {{ torrent: {{ {input} }} }}) {{ torrent {{ dht pex lsd }} }} }}"
+            ))
+            .await;
+        assert_no_errors(&saved);
+        let (dht, pex, lsd) = expected;
+        assert_eq!(
+            read(&response_data(&saved)["updateSettings"]["torrent"]),
+            flags(dht, pex, lsd),
+            "{input}"
+        );
+        let stored = h.db.load_config().unwrap().torrent;
+        assert_eq!((stored.dht, stored.pex, stored.lsd), expected, "{input}");
+        assert_eq!(h.config.read().await.torrent, stored, "{input}");
+        let again = h.execute("{ settings { torrent { dht pex lsd } } }").await;
+        assert_eq!(
+            read(&response_data(&again)["settings"]["torrent"]),
+            flags(dht, pex, lsd),
+            "{input}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse_out_of_range() {
     let h = TestHarness::new().await;

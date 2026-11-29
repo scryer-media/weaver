@@ -331,6 +331,54 @@ async fn a_magnet_with_no_trackers_is_turned_away_on_a_route_with_no_dht() {
     rig.service.stop().await;
 }
 
+// The DHT switched off is a route with no DHT for a magnet with no trackers:
+// the same refusal, also while the route's session still runs the node it
+// opened with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_magnet_with_no_trackers_is_turned_away_with_the_dht_switched_off() {
+    let rig = rig(set_clock());
+    unbound_leg(&rig.routes);
+    rig.service.open().await.unwrap();
+    // The node's bootstrap stays on loopback.
+    let mut settings = rig.service.settings();
+    settings.torrent.dht_bootstrap_nodes = "127.0.0.1:9".into();
+    rig.service.set_settings(settings.clone()).await;
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(plain("set", 1)))
+        })
+        .await
+        .unwrap();
+    let session = session_of(&rig.service, job_id).await;
+    assert!(session.get_dht().is_some());
+
+    settings.torrent.dht = false;
+    rig.service.set_settings(settings).await;
+    // Before the tick reopens the route, its session still runs a node.
+    assert!(session.get_dht().is_some());
+    let bare = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+    assert_eq!(
+        rig.service
+            .add(request(AddSource::Magnet(bare.to_owned())))
+            .await,
+        Err(AddError::NoNetwork(NEEDS_DHT.into()))
+    );
+
+    // Reopened without one, the add is still refused.
+    rig.service.tick().await;
+    rig.service.restored().await;
+    let other = "magnet:?xt=urn:btih:89abcdef0123456789abcdef0123456789abcdef";
+    assert_eq!(
+        rig.service
+            .add(request(AddSource::Magnet(other.to_owned())))
+            .await,
+        Err(AddError::NoNetwork(NEEDS_DHT.into()))
+    );
+    rig.service.stop().await;
+}
+
 const V2_ONLY: &[u8] = include_bytes!(concat!(
     std::env!("CARGO_MANIFEST_DIR"),
     "/../../../engines/weaver-torrent/resources/test/libtorrent/v2_only.torrent"

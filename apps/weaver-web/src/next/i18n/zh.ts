@@ -2300,6 +2300,16 @@ export const nextZh: LocaleDictionary = {
   "next.torrents.sslPort": "SSL 端口",
   "next.torrents.sslPortRandom": "随机",
   "next.torrents.encryption": "加密",
+  "next.torrents.dht": "DHT",
+  "next.torrents.dhtHelp":
+    "在 DHT 上寻找对等端。关闭后，无论 Tracker 规则如何，任何种子都不使用它。",
+  "next.torrents.pex": "PEX",
+  "next.torrents.pexHelp":
+    "与已连接的对等端交换对等端列表。关闭后，无论 Tracker 规则如何，任何种子都不使用它。",
+  "next.torrents.lsd": "LSD",
+  "next.torrents.lsdHelp":
+    "在本地网络上寻找对等端。关闭后，无论 Tracker 规则如何，任何种子都不使用它。",
+  "next.torrents.offGlobally": "全局关闭",
   "next.torrents.encryptionPrefer": "优先",
   "next.torrents.encryptionRequire": "强制",
   "next.torrents.encryptionDisabled": "禁用",

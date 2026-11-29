@@ -2207,6 +2207,66 @@ fn session_options_follow_the_leg() {
     assert!(tunnel.disable_local_service_discovery);
 }
 
+// Each peer source's global switch is session-level, as libtorrent's
+// `enable_dht`, `enable_lsd` and the ut_pex plugin: off, no session runs it,
+// on a direct leg or a proxied one; on, a session runs what its leg carries,
+// as before the switches.
+#[test]
+fn the_peer_source_switches_turn_each_source_off_on_every_leg() {
+    let dir = tempfile::tempdir().unwrap();
+    // A direct leg, and a proxied one whose tunnel carries datagrams.
+    let direct = leg(LegKind::System);
+    let mut proxied = leg(LegKind::Ladder);
+    proxied.shape.dht = true;
+    proxied.shape.datagrams = true;
+    let options = |leg: &OpenLeg, torrent: &TorrentConfig| {
+        session_options(
+            leg,
+            6881,
+            dir.path(),
+            100,
+            torrent,
+            IpFilter::default(),
+            &IDENTITY.identity(),
+        )
+    };
+    let on = TorrentConfig::default();
+    for (name, leg) in [("direct", &direct), ("proxied", &proxied)] {
+        let all = options(leg, &on);
+        assert!(all.dht.is_some(), "{name}");
+        assert!(!all.disable_pex, "{name}");
+        // Local discovery reaches only a network the leg's own sockets do.
+        assert_eq!(
+            all.disable_local_service_discovery,
+            name == "proxied",
+            "{name}"
+        );
+
+        let no_dht = options(leg, &TorrentConfig { dht: false, ..on.clone() });
+        assert!(no_dht.dht.is_none(), "{name}");
+        assert!(!no_dht.disable_pex, "{name}");
+        assert_eq!(
+            no_dht.disable_local_service_discovery,
+            all.disable_local_service_discovery,
+            "{name}"
+        );
+
+        let no_lsd = options(leg, &TorrentConfig { lsd: false, ..on.clone() });
+        assert!(no_lsd.disable_local_service_discovery, "{name}");
+        assert!(no_lsd.dht.is_some(), "{name}");
+        assert!(!no_lsd.disable_pex, "{name}");
+
+        let no_pex = options(leg, &TorrentConfig { pex: false, ..on.clone() });
+        assert!(no_pex.disable_pex, "{name}");
+        assert!(no_pex.dht.is_some(), "{name}");
+        assert_eq!(
+            no_pex.disable_local_service_discovery,
+            all.disable_local_service_discovery,
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn a_peer_may_stay_quiet_for_two_minutes_on_any_leg() {
     let dir = tempfile::tempdir().unwrap();
@@ -2765,6 +2825,102 @@ async fn new_transports_reopen_the_route_with_them() {
         .collect();
     assert_eq!((opened.len(), named), (2, vec![true; 2]), "{opened:?}");
     sessions.stop_all().await;
+}
+
+// A save that turns a peer source off reaches the open session: it is
+// outdated, and its route opens again without the source. Turned on again,
+// the next session runs it. A save that changes nothing a session runs
+// leaves it open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_source_switch_reopens_the_route_without_it() {
+    let dir = tempfile::tempdir().unwrap();
+    // The node's bootstrap stays on loopback.
+    let on = TorrentConfig {
+        dht_bootstrap_nodes: "127.0.0.1:9".into(),
+        ..TorrentConfig::default()
+    };
+    let (routes, sessions) = unbound_sessions(dir.path(), on.clone());
+    let plan = routes.plan(TorrentScope::Default);
+    let first = sessions.session(&plan, &IDENTITY.identity()).await.unwrap();
+    assert!(first.get_dht().is_some());
+    assert!(sessions.runs_dht(&first));
+    assert!(sessions.carries_dht(&plan).await);
+    assert!(sessions.outdated().await.is_empty());
+
+    // This leg's sockets are not its own, so it runs no local discovery:
+    // turning it off changes nothing the session runs.
+    sessions.set_config(TorrentConfig { lsd: false, ..on.clone() });
+    assert!(sessions.outdated().await.is_empty());
+
+    sessions.set_config(TorrentConfig { pex: false, ..on.clone() });
+    assert_eq!(
+        sessions.outdated().await,
+        BTreeSet::from([plan.key.clone()])
+    );
+    sessions.drop_route(&plan.key).await;
+    let no_pex = sessions.session(&plan, &IDENTITY.identity()).await.unwrap();
+    assert!(!Arc::ptr_eq(&first, &no_pex));
+    assert!(sessions.outdated().await.is_empty());
+    drop((first, no_pex));
+
+    // Until its route opens again, the open session's node serves no
+    // torrent, and no route reads as carrying a DHT.
+    sessions.set_config(TorrentConfig { dht: false, ..on.clone() });
+    let open = sessions.running_session(&plan).await.unwrap();
+    assert!(open.get_dht().is_some());
+    assert!(!sessions.runs_dht(&open));
+    assert!(!sessions.carries_dht(&plan).await);
+    assert_eq!(
+        sessions.outdated().await,
+        BTreeSet::from([plan.key.clone()])
+    );
+    drop(open);
+    sessions.drop_route(&plan.key).await;
+    let no_dht = sessions.session(&plan, &IDENTITY.identity()).await.unwrap();
+    assert!(no_dht.get_dht().is_none());
+    assert!(!sessions.carries_dht(&plan).await);
+    assert!(sessions.outdated().await.is_empty());
+    drop(no_dht);
+
+    sessions.set_config(on);
+    assert_eq!(
+        sessions.outdated().await,
+        BTreeSet::from([plan.key.clone()])
+    );
+    sessions.drop_route(&plan.key).await;
+    let again = sessions.session(&plan, &IDENTITY.identity()).await.unwrap();
+    assert!(again.get_dht().is_some());
+    assert!(sessions.carries_dht(&plan).await);
+    drop(again);
+    sessions.stop_all().await;
+}
+
+// What a session opens with follows each peer source's switch as far as
+// its leg carries the source: a leg with sockets of its own reopens for
+// local discovery, a proxied one only for the sources it carries.
+#[test]
+fn a_session_opens_otherwise_for_each_peer_source_its_leg_carries() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env(dir.path());
+    let on = TorrentConfig::default();
+    let direct = leg(LegKind::System).shape;
+    let mut proxied = leg(LegKind::Ladder).shape;
+    proxied.dht = true;
+    proxied.datagrams = true;
+    for (name, shape, lsd_counts) in [("direct", direct, true), ("proxied", proxied, false)] {
+        let opening = Opening::of(&env, &on, shape);
+        for (switch, off, counts) in [
+            ("dht", TorrentConfig { dht: false, ..on.clone() }, true),
+            ("pex", TorrentConfig { pex: false, ..on.clone() }, true),
+            ("lsd", TorrentConfig { lsd: false, ..on.clone() }, lsd_counts),
+        ] {
+            assert_eq!(
+                Opening::of(&env, &off, shape) != opening,
+                counts,
+                "{name} {switch}"
+            );
+        }
+    }
 }
 
 // A session directory given while a route is open is where its next

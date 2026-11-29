@@ -1814,6 +1814,9 @@ const TORRENT_SETTINGS_FIELDS = `
       preferDownloading
       preferSeeding
       dhtBootstrapNodes
+      dht
+      pex
+      lsd
       blocklistEnabled
       blocklist
       stopTrackerTimeoutSecs

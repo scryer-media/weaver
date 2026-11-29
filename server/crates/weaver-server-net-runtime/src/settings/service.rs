@@ -407,6 +407,9 @@ impl SettingsServiceQueries for SqlDatabase {
                 "torrent.filter_trackers",
                 torrent.filter_trackers.to_string(),
             ),
+            ("torrent.dht", torrent.dht.to_string()),
+            ("torrent.lsd", torrent.lsd.to_string()),
+            ("torrent.pex", torrent.pex.to_string()),
         ] {
             self.set_setting(key, &value)?;
         }
@@ -700,6 +703,10 @@ fn torrent_config_from_settings(
             .get("torrent.dht_bootstrap_nodes")
             .cloned()
             .unwrap_or(defaults.dht_bootstrap_nodes),
+        // A database from before the switches has none of the keys: all on.
+        dht: parsed_setting(settings, "torrent.dht").unwrap_or(defaults.dht),
+        lsd: parsed_setting(settings, "torrent.lsd").unwrap_or(defaults.lsd),
+        pex: parsed_setting(settings, "torrent.pex").unwrap_or(defaults.pex),
         blocklist_enabled: parsed_setting(settings, "torrent.blocklist_enabled")
             .unwrap_or(defaults.blocklist_enabled),
         blocklist: settings.get("torrent.blocklist").cloned(),

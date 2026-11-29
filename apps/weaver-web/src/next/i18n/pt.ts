@@ -2527,6 +2527,16 @@ export const nextPt: LocaleDictionary = {
   "next.torrents.sslPort": "Porta SSL",
   "next.torrents.sslPortRandom": "Aleatória",
   "next.torrents.encryption": "Criptografia",
+  "next.torrents.dht": "DHT",
+  "next.torrents.dhtHelp":
+    "Procura pares na DHT. Desligado, nenhum torrent a usa, diga o que disser a sua regra de tracker.",
+  "next.torrents.pex": "PEX",
+  "next.torrents.pexHelp":
+    "Troca listas de pares com os pares ligados. Desligado, nenhum torrent o usa, diga o que disser a sua regra de tracker.",
+  "next.torrents.lsd": "LSD",
+  "next.torrents.lsdHelp":
+    "Procura pares na rede local. Desligado, nenhum torrent o usa, diga o que disser a sua regra de tracker.",
+  "next.torrents.offGlobally": "Desligado globalmente",
   "next.torrents.encryptionPrefer": "Preferir",
   "next.torrents.encryptionRequire": "Exigir",
   "next.torrents.encryptionDisabled": "Desativada",

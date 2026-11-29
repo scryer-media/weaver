@@ -974,6 +974,9 @@ name = "tv"
                 prefer_seeding: PeerTransport::Tcp,
             },
             dht_bootstrap_nodes: "router.example:6881".to_owned(),
+            dht: false,
+            lsd: false,
+            pex: true,
             blocklist_enabled: true,
             blocklist: Some("https://lists.example/level1.p2p".to_owned()),
             stop_tracker_timeout_secs: 0,
@@ -1031,6 +1034,8 @@ name = "tv"
         assert!(torrent.banned_ips.is_empty());
         assert!(!torrent.block_privileged_ports);
         assert!(!torrent.filter_trackers);
+        // qBittorrent's: the DHT, local discovery and peer exchange on.
+        assert!(torrent.dht && torrent.lsd && torrent.pex);
         assert_eq!(torrent.validate(), Ok(()));
 
         let config: Config = toml::from_str(
