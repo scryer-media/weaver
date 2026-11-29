@@ -310,7 +310,7 @@ func (lane *torrentLane) gql(query string, variables map[string]any, out any) er
 // field.
 const torrentListFields = `id name infohashV1 state stateReason stateDetail category private forced progress totalBytes haveBytes
 uploadedBytes downloadedBytes ratio downloadBps uploadBps connectedPeers connectedSeeds connectedLeechers completedAt storageDir
-seedingGoalLeft route seedingPolicy { ratioGoal seedTimeGoalMinutes inactiveGoalMinutes mode action uploadCap levels { ratioGoal } }
+seedingGoalLeft routeKey seedingPolicy { ratioGoal seedTimeGoalMinutes inactiveGoalMinutes mode action uploadCap levels { ratioGoal } }
 seedingOverride { ratioGoal { state value } action { state value } }
 trackers { tier url status message seeders leechers lastAnnounceAt }
 unpacking { result reason }`
@@ -349,7 +349,7 @@ type torrentView struct {
 		Reason *string `json:"reason"`
 	} `json:"unpacking"`
 	SeedingLeft   *string `json:"seedingGoalLeft"`
-	Route         *string `json:"route"`
+	Route         *string `json:"routeKey"`
 	SeedingPolicy struct {
 		RatioGoal *float64 `json:"ratioGoal"`
 		Action    string   `json:"action"`
@@ -409,7 +409,28 @@ type submitOptions struct {
 	Unpack bool
 }
 
+// submitResult is how an add came out: a torrent already added is answered
+// with itself and a status, not an error.
+type submitResult struct {
+	Accepted bool        `json:"accepted"`
+	Status   string      `json:"status"`
+	Torrent  torrentView `json:"torrent"`
+}
+
+// submit adds the fixture's torrent and returns it. An add the server did
+// not accept is the failure.
 func (lane *torrentLane) submit(fixture *torrentFixture, options submitOptions) (*torrentView, error) {
+	result, err := lane.submitTyped(fixture, options)
+	if err != nil {
+		return nil, err
+	}
+	if !result.Accepted || result.Status != "ACCEPTED" {
+		return nil, fmt.Errorf("submit %s: accepted=%t status=%s, want ACCEPTED", fixture.Slug, result.Accepted, result.Status)
+	}
+	return &result.Torrent, nil
+}
+
+func (lane *torrentLane) submitTyped(fixture *torrentFixture, options submitOptions) (*submitResult, error) {
 	input := map[string]any{"paused": options.Paused, "forced": options.Forced}
 	if options.Magnet {
 		input["source"] = map[string]any{"magnet": fixture.Magnet}
@@ -430,16 +451,14 @@ func (lane *torrentLane) submit(fixture *torrentFixture, options submitOptions) 
 		input["unpack"] = true
 	}
 	var out struct {
-		SubmitTorrent struct {
-			Torrent torrentView `json:"torrent"`
-		} `json:"submitTorrent"`
+		SubmitTorrent submitResult `json:"submitTorrent"`
 	}
-	err := lane.gql(`mutation($input: SubmitTorrentInput!) { submitTorrent(input: $input) { torrent { `+torrentFields+` } } }`,
+	err := lane.gql(`mutation($input: SubmitTorrentInput!) { submitTorrent(input: $input) { accepted status torrent { `+torrentFields+` } } }`,
 		map[string]any{"input": input}, &out)
 	if err != nil {
 		return nil, err
 	}
-	return &out.SubmitTorrent.Torrent, nil
+	return &out.SubmitTorrent, nil
 }
 
 func (lane *torrentLane) torrent(id int) (*torrentView, error) {

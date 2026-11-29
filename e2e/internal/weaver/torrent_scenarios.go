@@ -135,7 +135,7 @@ func torrentScenarios() []torrentScenario {
 		{
 			Name: "duplicate",
 			Asserts: []string{
-				"a second add of the same torrent, by metainfo or magnet, refuses with DUPLICATE",
+				"a second add of the same torrent, by metainfo or magnet, is not accepted and answers DUPLICATE with the torrent already added",
 				"exactly one torrent with the infohash is listed",
 			},
 			Run: scenarioDuplicate,
@@ -703,12 +703,15 @@ func scenarioDuplicate(lane *torrentLane, evidence map[string]any) error {
 		return err
 	}
 	defer lane.cleanupTorrent(view.ID, evidence)
-	_, again := lane.submit(fixture, submitOptions{})
-	_, magnet := lane.submit(fixture, submitOptions{Magnet: true})
-	evidence["metainfo_again"] = fmt.Sprint(again)
-	evidence["magnet_again"] = fmt.Sprint(magnet)
-	if graphqlCode(again) != "DUPLICATE" || graphqlCode(magnet) != "DUPLICATE" {
-		return fmt.Errorf("second adds: metainfo %v, magnet %v; want DUPLICATE for both", again, magnet)
+	for name, options := range map[string]submitOptions{"metainfo_again": {}, "magnet_again": {Magnet: true}} {
+		again, err := lane.submitTyped(fixture, options)
+		if err != nil {
+			return fmt.Errorf("%s: %w, want it answered DUPLICATE", name, err)
+		}
+		evidence[name] = map[string]any{"accepted": again.Accepted, "status": again.Status, "id": again.Torrent.ID}
+		if again.Accepted || again.Status != "DUPLICATE" || again.Torrent.ID != view.ID {
+			return fmt.Errorf("%s: accepted=%t status=%s torrent %d, want DUPLICATE of torrent %d", name, again.Accepted, again.Status, again.Torrent.ID, view.ID)
+		}
 	}
 	views, err := lane.torrents()
 	if err != nil {
