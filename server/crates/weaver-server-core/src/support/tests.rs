@@ -632,6 +632,7 @@ fn held_torrent(
         state: TorrentState::Downloading,
         detail: None,
         unpack_end: None,
+        content_ready: false,
         stated: None,
         disk_need_bytes: None,
         disk_free_bytes: None,
@@ -686,6 +687,8 @@ fn held_torrent(
         files_dir: None,
         queue_position: None,
         seeding_left: None,
+        seeding_goals: Vec::new(),
+        seeding_goal_met: false,
         route: Some("0123456789abcdef".into()),
         files: Vec::new(),
         sequential: false,
@@ -721,6 +724,7 @@ fn held_torrent(
             ..SeedingLevels::default()
         },
         tracker_rule: None,
+        tracker_rule_id: None,
         upload_cap: None,
         unpack: true,
         unpack_override: None,
@@ -813,6 +817,7 @@ fn published_metrics() -> crate::torrents::metrics::TorrentMetrics {
             completed: Some(9),
             fails: 2,
         }],
+        tracker_rule: None,
     };
     let mut other = series(32);
     other.state = TorrentState::Seeding;

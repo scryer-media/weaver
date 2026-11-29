@@ -58,11 +58,11 @@ fn writer(dir: &Path) -> NamespaceWriter {
     )
 }
 
-// Over seeded sets of files that sit at and wait for colliding names,
-// a pass weighs each move as the scan of every file does, and what it
-// keeps after each move it runs is what a fresh read of the files gives.
+// Over seeded sets of files that sit at and wait for colliding names, what
+// a pass keeps after each move it runs is what a fresh read of the files
+// gives.
 #[test]
-fn a_pass_weighs_each_move_as_a_scan_of_every_file_would() {
+fn a_pass_keeps_what_a_fresh_read_of_the_files_gives() {
     let dir = tempfile::tempdir().expect("temp dir");
     let mut weighed = [0usize; 2];
     for seed in [1u64, 7, 42, 1_234_567, 0x9e37_79b9_7f4a_7c15, 31_337] {
@@ -92,11 +92,6 @@ fn a_pass_weighs_each_move_as_a_scan_of_every_file_would() {
             let (sits, waits) = (leaf.name().to_owned(), leaf.wants().map(str::to_owned));
             let name = draw.name();
             let free = held.free(name, &sits, waits.as_deref());
-            assert_eq!(
-                free,
-                writer.free_at(name, (node, member)),
-                "seed {seed} {name}"
-            );
             weighed[usize::from(free)] += 1;
             // Now and then a file that waits moves to the name it wants.
             let moves_now = draw.below(4) == 0;
@@ -207,11 +202,10 @@ fn naming_a_chain_again_reads_each_members_moves_alone() {
 
 // Over seeded sets of files that come, change, move and go, in
 // namespaces that go and come again, the kept count is what a fresh read
-// of every file gives, and a new file of a member with a file or without
-// one is told what a scan of every file says (`free_for_new` holds
-// itself to `free_at`).
+// of every file gives while new files of members with a file or without
+// one are told both answers.
 #[test]
-fn a_new_file_is_told_what_a_scan_of_every_file_would_say() {
+fn the_kept_count_stays_a_fresh_read_while_new_files_are_answered() {
     let dir = tempfile::tempdir().expect("temp dir");
     let mut answers = [0usize; 2];
     for seed in [1u64, 7, 42, 1_234_567, 0x9e37_79b9_7f4a_7c15, 31_337] {

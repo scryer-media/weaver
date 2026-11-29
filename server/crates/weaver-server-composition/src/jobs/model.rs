@@ -41,7 +41,7 @@ mod tests {
     }
 
     #[test]
-    fn segment_lookup_matches_a_scan_by_ordinal() {
+    fn segment_lookup_finds_the_segment_of_each_ordinal() {
         let layouts: [&[u32]; 6] = [
             &[0, 1, 2, 3, 4, 5],
             &[0, 2, 3, 7, 9],
@@ -53,19 +53,16 @@ mod tests {
         for ordinals in layouts {
             let mut file = file_with_ordinals(ordinals);
             for ordinal in 0..12 {
-                let scanned = file
-                    .segments
-                    .iter()
-                    .find(|segment| segment.ordinal == ordinal)
-                    .map(|segment| segment.bytes);
+                // Each segment's bytes are ten times its ordinal.
+                let expected = ordinals.contains(&ordinal).then_some(ordinal * 10);
                 assert_eq!(
                     file.segment(ordinal).map(|segment| segment.bytes),
-                    scanned,
+                    expected,
                     "ordinals {ordinals:?}, lookup {ordinal}"
                 );
                 assert_eq!(
                     file.segment_mut(ordinal).map(|segment| segment.bytes),
-                    scanned,
+                    expected,
                     "ordinals {ordinals:?}, mutable lookup {ordinal}"
                 );
             }

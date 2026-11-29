@@ -8,9 +8,9 @@ use weaver_server_history::history::persistence::unique_runs;
 pub use weaver_server_torrent_store::torrents::history_persistence::*;
 pub use weaver_server_torrent_store::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 pub use weaver_server_torrent_store::torrents::persistence::{
-    MadeRead, RetiringMark, TorrentSeedWrites, TorrentSettingRows,
+    MadeRead, RetiringMark, TORRENT_OUTPUTS_PAGE, TorrentSeedWrites, TorrentSettingRows,
     TorrentsPersistenceInsertPlacedTorrentInternalQueries,
-    TorrentsPersistenceLiveHeldPathsInternalQueries, update_column_tx,
+    TorrentsPersistenceLiveHeldPathsInternalQueries, update_column_tx, update_table_column_tx,
 };
 use weaver_server_torrent_store::torrents::persistence::{
     delete_torrent_tx, delete_torrents_tx, stored,

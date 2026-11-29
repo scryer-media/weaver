@@ -26,6 +26,7 @@ The app does what the operator configured, and nothing else. No connection, data
 - **Changes cut over cleanly.** Saving a route change ends the old route's connections and opens before the new route is used. Nothing keeps flowing on the path the operator just removed. A save that changes nothing touches nothing. A DNS profile or server list change ends no connection that carries traffic: it wipes the answer cache and closes the DNS connections kept for the old setting, and every later lookup uses the new setting. A connection to a DNS server kept between lookups belongs to the proxy or tunnel instance that opened it: it closes when that instance is edited, turned off or retired, and a rebuilt instance never uses it.
 - **The setting shown is the setting used.** A route, proxy or naming setting takes effect on every consumer it names: NNTP, RSS and other fetches, updates, trust-root refreshes, speed tests, trackers, DHT, peers and web seeds. A new consumer joins a route before it ships; there is no unrouted default.
 - **Identity is not leaked sideways.** The host's address is never sent to a tracker, peer or proxy exit as a parameter when the route hides it. Local service discovery, UPnP and NAT-PMP act only on the egress the route names.
+- **The MCP endpoint adds no way in or out.** `/mcp` admits API keys only, checks Origin as the GraphQL socket does, caps a request at 1 MiB, and dials, binds and resolves nothing. Tool calls run as GraphQL under the key's scope and the schema's guards. It answers `MCP_DISABLED` when the operator has turned it off.
 
 ### Torrent surface
 
@@ -43,7 +44,8 @@ Torrent files, magnets, trackers, peers, DHT nodes and web seeds are attacker in
   - A redirect from a public address to a local one is refused. Trust granted to an operator-added tracker does not carry across a redirect.
   - Internationalised host names are refused where libtorrent refuses them.
   - TLS certificates are always verified.
-  - A cookie is sent only to the origin it was saved for and does not follow a redirect to another origin.
+  - One switch lifts the address, local-name and loopback-path rules for trackers, for test rigs that serve trackers on loopback or a container network: a run started with `WEAVER_E2E_LOCAL_TRACKERS=1`. It is off unless set to exactly `1`, is read once at start, and a run it turns on logs a warning. Web seeds keep every rule above. Never set it on a server that takes torrents from anyone else.
+  - A cookie is sent only to the host it was saved for, on any port, as a browser scopes a cookie. It does not follow a redirect to another host, and is not sent over http once the fetch began over https.
 - **Credentials stay with their scope.**
   - A tracker URL with its passkey, and an exported `.torrent` that carries one, are shown to an Admin or a Control key, as qBittorrent shows them to any signed-in user. A Read key gets the redacted form, on the API and on the compatibility facades.
   - Web seed, RSS and proxy URL secrets are shown only to an Admin key. Read and Control keys get the redacted form.

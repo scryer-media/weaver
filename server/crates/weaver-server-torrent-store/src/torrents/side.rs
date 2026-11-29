@@ -473,8 +473,8 @@ mod tests {
                 };
                 for piece in pieces.clone() {
                     let held = piece.to_le_bytes();
-                    // The old path: every piece scanned, as a selection
-                    // never seen before.
+                    // Fresh: every piece kept under a selection never
+                    // seen before, so every piece scans.
                     let aside = if fresh { sel(aside) } else { Arc::clone(aside) };
                     side.keep(piece, &held, &aside).unwrap();
                 }

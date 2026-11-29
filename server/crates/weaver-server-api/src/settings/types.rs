@@ -1278,7 +1278,7 @@ pub enum LeafStateGql {
 
 /// One setting at one level.
 #[derive(Debug, Clone, Copy, PartialEq, SimpleObject)]
-#[graphql(concrete(name = "RatioLeaf", params(f32)))]
+#[graphql(concrete(name = "RatioLeaf", params(f64)))]
 #[graphql(concrete(name = "MinutesLeaf", params(u32)))]
 #[graphql(concrete(name = "BpsLeaf", params(u64)))]
 #[graphql(concrete(name = "GoalModeLeaf", params(SeedingGoalModeGql)))]
@@ -1311,7 +1311,7 @@ impl<T: OutputType> LeafGql<T> {
 
 /// One setting at one level; `value` is given with `SET` and only then.
 #[derive(Debug, Clone, Copy, InputObject)]
-#[graphql(concrete(name = "RatioLeafInput", params(f32)))]
+#[graphql(concrete(name = "RatioLeafInput", params(f64)))]
 #[graphql(concrete(name = "MinutesLeafInput", params(u32)))]
 #[graphql(concrete(name = "BpsLeafInput", params(u64)))]
 #[graphql(concrete(name = "GoalModeLeafInput", params(SeedingGoalModeGql)))]
@@ -1328,10 +1328,10 @@ impl<T: InputType> LeafInput<T> {
             (LeafStateGql::Inherit, None) => Ok(Leaf::Inherit),
             (LeafStateGql::Off, None) => Ok(Leaf::Off),
             (LeafStateGql::Set, Some(value)) => Ok(Leaf::Set(value.into())),
-            (LeafStateGql::Set, None) => Err(async_graphql::Error::new(
+            (LeafStateGql::Set, None) => Err(crate::auth::invalid_input(
                 "a setting that is set needs its value",
             )),
-            (_, Some(_)) => Err(async_graphql::Error::new(
+            (_, Some(_)) => Err(crate::auth::invalid_input(
                 "only a setting that is set takes a value",
             )),
         }
@@ -1369,7 +1369,7 @@ impl From<Level> for SettingLevelGql {
 /// Seeding terms at one level: each one inherited, off or set.
 #[derive(Debug, Clone, Copy, PartialEq, SimpleObject)]
 pub struct SeedingPolicySettings {
-    pub ratio_goal: LeafGql<f32>,
+    pub ratio_goal: LeafGql<f64>,
     pub seed_time_goal_minutes: LeafGql<u32>,
     pub inactive_goal_minutes: LeafGql<u32>,
     pub mode: LeafGql<SeedingGoalModeGql>,
@@ -1393,7 +1393,7 @@ impl From<weaver_server_core::settings::SeedingPolicy> for SeedingPolicySettings
 /// Seeding terms at one level; a term left out inherits.
 #[derive(Debug, Clone, Copy, InputObject)]
 pub struct SeedingPolicyInput {
-    pub ratio_goal: Option<LeafInput<f32>>,
+    pub ratio_goal: Option<LeafInput<f64>>,
     pub seed_time_goal_minutes: Option<LeafInput<u32>>,
     pub inactive_goal_minutes: Option<LeafInput<u32>>,
     pub mode: Option<LeafInput<SeedingGoalModeGql>>,
@@ -1411,18 +1411,21 @@ impl SeedingPolicyInput {
             action: leaf_of(self.action)?,
             seed_time_counting: leaf_of(self.seed_time_counting)?,
         };
-        policy.validate().map_err(async_graphql::Error::new)?;
+        policy.validate().map_err(crate::auth::invalid_input)?;
         Ok(policy)
     }
 }
 
-/// Seeding goals for the torrents announcing to a host, and whether the
-/// schedule's pause leaves them seeding until their goal is met.
+/// Seeding goals for the torrents announcing to the hosts it covers, and
+/// whether the schedule's pause leaves them seeding until their goal is met.
 #[derive(Debug, Clone, PartialEq, SimpleObject)]
 pub struct TrackerRule {
     pub id: u32,
-    /// A host, or `*.` and a host for it and every host under it.
-    pub host_pattern: String,
+    /// What the tracker is called; unique whatever its case.
+    pub name: String,
+    /// The hosts it covers, each a host, or `*.` and a domain for it and
+    /// every host under it. A torrent is matched when added and at start-up.
+    pub host_patterns: Vec<String>,
     /// The goals this rule sets; absent leaves them to the category and the
     /// global policy.
     pub seeding: Option<SeedingPolicySettings>,
@@ -1483,6 +1486,8 @@ pub struct TrackerBinding {
     pub imported_at: i64,
     /// The fields the file locked: dht, pex, lsd, encryption, ssl.
     pub locked: Vec<String>,
+    /// The hosts the file covers, which the rule keeps while bound.
+    pub host_patterns: Vec<String>,
 }
 
 impl From<weaver_server_core::settings::tracker_file::Binding> for TrackerBinding {
@@ -1492,6 +1497,7 @@ impl From<weaver_server_core::settings::tracker_file::Binding> for TrackerBindin
             revision: bound.revision,
             imported_at: bound.imported_at_ms,
             locked: bound.locked,
+            host_patterns: bound.host_patterns,
         }
     }
 }
@@ -1501,8 +1507,9 @@ impl From<weaver_server_core::settings::tracker_file::Binding> for TrackerBindin
 pub struct TrackerFilePreview {
     pub name: String,
     pub revision: String,
-    pub host_pattern: String,
+    pub host_patterns: Vec<String>,
     /// The rule the file fills; absent makes a new rule.
+    pub rule_name: Option<String>,
     pub rule_id: Option<u32>,
     pub changes: Vec<TrackerFileChange>,
     pub has_ssl: bool,
@@ -1530,8 +1537,9 @@ impl From<weaver_server_core::settings::tracker_file::Preview> for TrackerFilePr
         Self {
             name: preview.name,
             revision: preview.revision,
-            host_pattern: preview.host_pattern,
+            host_patterns: preview.host_patterns,
             rule_id: preview.rule_id,
+            rule_name: preview.rule_name,
             changes: preview
                 .changes
                 .into_iter()
@@ -1574,7 +1582,8 @@ impl From<weaver_server_core::settings::model::TrackerRule> for TrackerRule {
         let summary = rule.ssl.as_ref().and_then(|ssl| ssl.summary());
         Self {
             id: rule.id,
-            host_pattern: rule.host_pattern,
+            name: rule.name,
+            host_patterns: rule.host_patterns,
             seeding: rule.seeding.map(Into::into),
             never_pause: rule.never_pause,
             unpack: rule.unpack,
@@ -1601,7 +1610,8 @@ impl From<weaver_server_core::settings::model::TrackerRule> for TrackerRule {
 
 #[derive(Debug, Clone, InputObject)]
 pub struct TrackerRuleInput {
-    pub host_pattern: String,
+    pub name: String,
+    pub host_patterns: Vec<String>,
     pub seeding: Option<SeedingPolicyInput>,
     #[graphql(default)]
     pub never_pause: bool,
@@ -1644,7 +1654,8 @@ impl TrackerRuleInput {
             archive_passwords: Default::default(),
             bound: None,
             id,
-            host_pattern: self.host_pattern,
+            name: self.name,
+            host_patterns: self.host_patterns,
             seeding: self
                 .seeding
                 .map(SeedingPolicyInput::into_policy)
@@ -1671,7 +1682,7 @@ impl TrackerRuleInput {
             }),
         }
         .checked()
-        .map_err(async_graphql::Error::new)
+        .map_err(crate::auth::invalid_input)
     }
 }
 
@@ -1763,7 +1774,12 @@ impl From<PeerTransportGql> for weaver_server_core::settings::PeerTransport {
 #[derive(Debug, Clone, PartialEq, Eq, SimpleObject)]
 pub struct TorrentSettings {
     pub enabled: bool,
+    /// The first route's listen port: the one `WEAVER_TORRENT_PORT` pins
+    /// while it is set, else the saved one.
     pub base_port: u16,
+    /// Whether `WEAVER_TORRENT_PORT` pins `basePort` for this run. While it
+    /// does, a save naming another port is refused (`ENV_PINNED`).
+    pub base_port_pinned: bool,
     pub announce_port: Option<u16>,
     pub upnp: bool,
     pub encryption: TorrentEncryptionGql,
@@ -1810,6 +1826,7 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
         Self {
             enabled: value.enabled,
             base_port: value.base_port,
+            base_port_pinned: value.base_port_pinned,
             announce_port: value.announce_port,
             upnp: value.upnp,
             encryption: value.encryption.into(),

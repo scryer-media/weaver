@@ -51,15 +51,6 @@ fn a_key_delete_seeks_each_key_in_every_table() {
     assert_seeks::<HeldPartRow>(&db, &[(1, 2), (3, 4), (5, 6)]);
 }
 
-// The statement the key delete replaced: the job's id once, outside the
-// terms.
-fn job_outside_terms_sql(keys: usize) -> String {
-    format!(
-        "DELETE FROM graph_facts_parts WHERE job_id = {{}} AND ({})",
-        vec!["(node_id = {} AND part = {})"; keys].join(" OR ")
-    )
-}
-
 fn seeded() -> Database {
     let db = Database::open_in_memory().unwrap();
     let datastore = db.datastore();
@@ -121,30 +112,35 @@ fn run_delete(db: &Database, sql: String, args: Vec<SqlArg>) -> u64 {
     .unwrap()
 }
 
-// The key delete removes exactly the rows the statement it replaced did,
+// The key delete removes exactly the rows of its job that its keys name,
 // on seeded rows of three jobs, with keys that match, keys of other jobs'
 // rows and keys no row has.
 #[test]
-fn a_key_delete_removes_what_the_job_wide_delete_did() {
+fn a_key_delete_removes_only_the_rows_its_keys_name() {
     let keys: Vec<(i64, i64)> = (0..64_i64)
         .map(|index| ((index * 7) % 45, (index * 13) % 55))
         .collect();
-    let old = seeded();
-    let new = seeded();
-    assert_eq!(parts(&old), parts(&new));
+    let db = seeded();
+    let before = parts(&db);
+    // Job 2's rows the keys name: nodes below 40 and parts below 50.
+    let named: std::collections::HashSet<(i64, i64)> = keys
+        .iter()
+        .copied()
+        .filter(|&(node, part)| node < 40 && part < 50)
+        .collect();
 
-    let mut old_args = vec![SqlArg::I64(2)];
-    old_args.extend(keys.iter().flat_map(PartRow::key_args));
-    let old_deleted = run_delete(&old, job_outside_terms_sql(keys.len()), old_args);
-
-    let mut new_args = Vec::new();
+    let mut args = Vec::new();
     for key in &keys {
-        new_args.push(SqlArg::I64(2));
-        new_args.extend(PartRow::key_args(key));
+        args.push(SqlArg::I64(2));
+        args.extend(PartRow::key_args(key));
     }
-    let new_deleted = run_delete(&new, delete_keys_sql::<PartRow>(keys.len()), new_args);
+    let deleted = run_delete(&db, delete_keys_sql::<PartRow>(keys.len()), args);
 
-    assert!(old_deleted > 0, "the keys matched nothing");
-    assert_eq!(old_deleted, new_deleted);
-    assert_eq!(parts(&old), parts(&new));
+    assert!(!named.is_empty(), "the keys name no row");
+    assert_eq!(deleted, named.len() as u64);
+    let kept: Vec<_> = before
+        .into_iter()
+        .filter(|(job, node, part, _)| !(*job == 2 && named.contains(&(*node, *part))))
+        .collect();
+    assert_eq!(parts(&db), kept);
 }

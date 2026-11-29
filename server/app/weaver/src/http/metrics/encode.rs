@@ -3,13 +3,9 @@
 
 // Prometheus text-exposition encoder.
 //
-// The exporter used to be a long run of `push_str` calls that interleaved
-// `# HELP`/`# TYPE` comments with samples by hand. That shape let a missing
-// newline swallow a whole metric family, and it let new samples ship with no
-// descriptor at all. Here a sample can only be written *through* its
-// [`MetricFamily`], and the encoder emits the descriptor the first time it
-// sees one — so "sample without HELP/TYPE" and "duplicate HELP/TYPE" are both
-// unrepresentable.
+// A sample can only be written *through* its [`MetricFamily`], and the
+// encoder emits the descriptor the first time it sees one — so "sample
+// without HELP/TYPE" and "duplicate HELP/TYPE" are both unrepresentable.
 //
 // Each family's lines are kept in a text of their own and joined, in the
 // order the families were first seen, when the page is finished. A renderer

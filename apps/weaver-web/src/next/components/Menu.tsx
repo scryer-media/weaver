@@ -42,8 +42,11 @@ export function Menu({
       // The trigger lives outside the menu, so a pointerdown on it would both
       // dismiss here and toggle there, leaving the menu shut on every click.
       // Ignoring the trigger's own subtree keeps the toggle authoritative.
-      if (node && !node.contains(event.target as Node)
-        && !(event.target as HTMLElement).closest?.("[data-wv-menu-trigger]")) {
+      if (
+        node &&
+        !node.contains(event.target as Node) &&
+        !(event.target as HTMLElement).closest?.("[data-wv-menu-trigger]")
+      ) {
         onDismiss();
       }
     };
@@ -90,19 +93,22 @@ export function MenuItem({
   children,
   className,
   testId,
+  action = false,
 }: {
   selected?: boolean;
   onSelect: () => void;
   children: ReactNode;
   className?: string;
   testId?: string;
+  /** A command rather than a choice: a plain `menuitem` that is never checked. */
+  action?: boolean;
 }) {
   return (
     <button
       type="button"
-      role="menuitemradio"
+      role={action ? "menuitem" : "menuitemradio"}
       data-testid={testId}
-      aria-checked={selected}
+      aria-checked={action ? undefined : selected}
       onClick={onSelect}
       className={cn(
         "flex cursor-pointer items-baseline gap-5 px-3 py-[9px] text-left text-[12.5px] hover:bg-wv-menu-hover",
@@ -148,7 +154,10 @@ export function MenuCheckItem({
     >
       <span
         aria-hidden="true"
-        className={cn("size-3.5 flex-none border", checked ? "!border-wv-accent bg-wv-accent" : "!border-wv-faint")}
+        className={cn(
+          "size-3.5 flex-none border",
+          checked ? "!border-wv-accent bg-wv-accent" : "!border-wv-faint",
+        )}
       />
       {children}
     </button>

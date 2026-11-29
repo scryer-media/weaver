@@ -534,6 +534,46 @@ fn porcelain_status_paths_follow_renames_and_unquote() {
 }
 
 #[test]
+fn chart_version_follows_the_release_and_keeps_every_other_line() {
+    let committed = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../charts/weaver/Chart.yaml"),
+    )
+    .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("Chart.yaml");
+    fs::write(&path, &committed).unwrap();
+    write_chart_version(&path, &Version::parse("91.2.3").unwrap()).unwrap();
+    let written = fs::read_to_string(&path).unwrap();
+
+    let changed: Vec<&str> = committed
+        .lines()
+        .zip(written.lines())
+        .filter(|(before, after)| before != after)
+        .map(|(_, after)| after)
+        .collect();
+    assert_eq!(committed.lines().count(), written.lines().count());
+    assert_eq!(
+        changed,
+        [
+            "version: 91.2.3",
+            "appVersion: \"91.2.3\"",
+            "      image: ghcr.io/scryer-media/weaver:91.2.3",
+        ]
+    );
+}
+
+#[test]
+fn chart_version_refuses_a_chart_missing_a_line_it_writes() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("Chart.yaml");
+    let chart = "version: 1.0.0\nappVersion: \"1.0.0\"\n";
+    fs::write(&path, chart).unwrap();
+    let error = write_chart_version(&path, &Version::parse("1.2.3").unwrap()).unwrap_err();
+    assert!(format!("{error:#}").contains("image: ghcr.io"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), chart);
+}
+
+#[test]
 fn release_notes_validation_requires_the_release_heading() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("notes.md");

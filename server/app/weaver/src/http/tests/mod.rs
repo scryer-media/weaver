@@ -1657,8 +1657,9 @@ fn sample_speed_tests() -> weaver_server_core::speed_test::SpeedTestMetricsSnaps
 /// A session's connection counts with a figure of its own in each family.
 fn sample_swarm() -> weaver_server_core::torrents::metrics::swarm::SwarmSnapshot {
     use weaver_server_core::torrents::metrics::swarm::{
-        BlockArrival, ByteKind, ClosePhase, CloseReason, Direction, Encryption, MessageKind,
-        PeerSource, PieceCheck, PiecePick, RequestEvent, SwarmSnapshot, Transport, Waste,
+        BlockArrival, ByteKind, ClosePhase, CloseReason, Direction, Encryption, Ender, MessageKind,
+        PeerHad, PeerSource, PieceCheck, PiecePick, RequestEvent, SwarmSnapshot, Transport,
+        UploadTaken, Waste,
     };
     let mut swarm = SwarmSnapshot::default();
     swarm.messages[Direction::In as usize][MessageKind::Have as usize] = 410;
@@ -1678,6 +1679,11 @@ fn sample_swarm() -> weaver_server_core::torrents::metrics::swarm::SwarmSnapshot
     swarm.wasted_bytes[Waste::CutShort as usize] = 60;
     swarm.peers_named[PeerSource::Dht as usize] = 61;
     swarm.pex_encrypted_skipped = 62;
+    swarm.live_ends[Direction::In as usize][PeerHad::Seed as usize]
+        [CloseReason::PeerClosed as usize] = 120;
+    swarm.live_millis[Direction::In as usize][PeerHad::Seed as usize] = 121_500;
+    swarm.upload_ends[UploadTaken::Blocks1To2 as usize][Ender::Peer as usize] = 122;
+    swarm.upload_busy_micros = 123_250_000;
     swarm
 }
 
@@ -1696,12 +1702,21 @@ fn sample_trackers() -> weaver_server_core::torrents::metrics::tracker::TrackerS
 }
 
 fn sample_incoming() -> weaver_server_core::torrents::metrics::incoming::IncomingSnapshot {
-    use weaver_server_core::torrents::metrics::incoming::{IncomingEnd, IncomingSnapshot};
+    use weaver_server_core::torrents::metrics::incoming::{
+        Already, EncryptionEnd, FromAddress, Held, IncomingEnd, IncomingSnapshot, PortOrder,
+    };
     use weaver_server_core::torrents::metrics::swarm::Transport;
 
     let mut incoming = IncomingSnapshot::default();
     incoming.ends[Transport::Tcp as usize][IncomingEnd::Accepted as usize] = 85;
     incoming.ends[Transport::Utp as usize][IncomingEnd::SessionLimit as usize] = 86;
+    let crossed = Already {
+        held: Held::Dialling,
+        ports: PortOrder::OursHigher,
+        from: FromAddress::Same,
+    };
+    incoming.already[Transport::Utp as usize][crossed.index()] = 87;
+    incoming.encryption[Transport::Tcp as usize][EncryptionEnd::UnknownTorrent as usize] = 88;
     incoming
 }
 
@@ -1733,7 +1748,7 @@ fn sample_dht_counts() -> weaver_server_core::torrents::metrics::dht::DhtSnapsho
 fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMetrics {
     use weaver_server_core::torrents::metrics::{
         FetchOutcome, Published, SeedingGoal, SeedingSeries, SessionSeries, TorrentEvent,
-        TorrentMetrics, TorrentSeries, TrackerSeries, UtpStatsSnapshot,
+        TorrentMetrics, TorrentSeries, TrackerSeries, UtpCloseReason, UtpStatsSnapshot,
     };
     use weaver_server_core::torrents::service::TorrentPieces;
     use weaver_server_core::torrents::{FetchPhase, TorrentState, TrackerStatus};
@@ -1797,6 +1812,7 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
                 fails: 4,
             },
         ],
+        tracker_rule: None,
     };
     let magnet = TorrentSeries {
         job_id: JobId(8),
@@ -1824,6 +1840,7 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
         fetch: Some(FetchPhase::Discovery),
         seeding: SeedingSeries::default(),
         trackers: Vec::new(),
+        tracker_rule: None,
     };
     let open = SessionSeries {
         route: "00aa11bb22cc33dd".into(),
@@ -1878,6 +1895,25 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
             send_batches: 45,
             send_batch_datagrams: 46,
             datagrams_too_long: 47,
+            syns_received: 101,
+            syns_repeated: 102,
+            syns_queued: 103,
+            accepts: 104,
+            unmatched_packets: 105,
+            unknown_stream_resets: 106,
+            resets_rate_limited: 107,
+            inactivity_timeouts: 108,
+            synack_retransmissions: 109,
+            send_errors: 110,
+            live_virtual_sockets: 111,
+            remote_close_reasons: {
+                let mut reasons = [0; UtpCloseReason::BUCKETS];
+                reasons[8] = 112;
+                reasons[15] = 113;
+                reasons[17] = 114;
+                reasons[18] = 115;
+                reasons
+            },
             send_batch_errors: 48,
         },
         peers: vec![
@@ -2075,6 +2111,7 @@ fn compress_request_body(encoding: &str, payload: &[u8]) -> Vec<u8> {
 mod graphql_handler_tests;
 mod graphql_socket_tests;
 mod nzbget_version_uses_jsonrpc;
+mod refusal_tests;
 mod renders_prometheus_metrics_for;
 mod restart_handler_tests;
 mod setup_handler_tests;
@@ -2123,12 +2160,13 @@ async fn stored_backup_create_challenges_only_expired_administrators() {
     };
     let unauthenticated = router.clone().oneshot(request(None, None)).await.unwrap();
     assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
-    assert!(
-        to_bytes(unauthenticated.into_body(), usize::MAX)
+    let payload: serde_json::Value = serde_json::from_slice(
+        &to_bytes(unauthenticated.into_body(), usize::MAX)
             .await
-            .unwrap()
-            .is_empty()
-    );
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(payload["code"], "AUTHENTICATION_REQUIRED", "{payload}");
 
     db.insert_api_key(
         "fixture-readonly",
@@ -2142,12 +2180,9 @@ async fn stored_backup_create_challenges_only_expired_administrators() {
         .await
         .unwrap();
     assert_eq!(readonly.status(), StatusCode::FORBIDDEN);
-    assert!(
-        to_bytes(readonly.into_body(), usize::MAX)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    let payload: serde_json::Value =
+        serde_json::from_slice(&to_bytes(readonly.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(payload["code"], "FORBIDDEN", "{payload}");
 
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

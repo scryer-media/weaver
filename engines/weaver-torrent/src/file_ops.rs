@@ -2167,48 +2167,12 @@ mod tests {
             .collect()
     }
 
-    // A downloaded piece read back from its files hashes the same bytes in
-    // the same order as a walk from the torrent's first file did: over
-    // empty files at the start, in the middle, at a piece's start and at
-    // the end, a piece across three files and more, and padding, in a v1
-    // torrent and a hybrid.
+    // A downloaded piece read back from its files hashes the torrent's
+    // bytes at its place, in order: over empty files at the start, in the
+    // middle, at a piece's start and at the end, a piece across three
+    // files and more, and padding, in a v1 torrent and a hybrid.
     #[test]
-    fn a_piece_hashed_from_its_files_hashes_what_a_walk_of_the_files_did() {
-        // The walk hash_from_files made before it found the first file by
-        // halving.
-        fn walked(ops: &FileOps<'_>, piece: ValidPieceIndex) -> PieceDigest {
-            let mut h = ops.digest(piece);
-            let piece_length = ops.torrent.lengths().piece_length(piece);
-            let mut absolute_offset = ops.torrent.lengths().piece_offset(piece);
-            let mut buf = vec![0u8; std::cmp::min(65536, piece_length as usize)];
-            let mut remaining = piece_length as usize;
-            for (file_idx, fi) in ops.file_infos.iter().enumerate() {
-                if absolute_offset > fi.len {
-                    absolute_offset -= fi.len;
-                    continue;
-                }
-                let to_read: usize = std::cmp::min(fi.len - absolute_offset, remaining as u64)
-                    .try_into()
-                    .unwrap();
-                update_hash_from_file(
-                    file_idx,
-                    fi,
-                    absolute_offset,
-                    ops.files,
-                    &mut h,
-                    &mut buf,
-                    to_read,
-                )
-                .unwrap();
-                remaining -= to_read;
-                if remaining == 0 {
-                    break;
-                }
-                absolute_offset = 0;
-            }
-            h
-        }
-
+    fn a_piece_hashed_from_its_files_hashes_the_torrents_bytes_at_its_place() {
         let v1 = v1_torrent(
             &[
                 ("a", 0),
@@ -2250,7 +2214,11 @@ mod tests {
                 across_three |= holding >= 3;
                 let mut found = ops.digest(piece);
                 ops.hash_from_files(piece, &mut found).unwrap();
-                let (found, expected) = (found.finish(), walked(&ops, piece).finish());
+                let mut expected = ops.digest(piece);
+                expected.update(
+                    &payload[usize::try_from(start).unwrap()..usize::try_from(end).unwrap()],
+                );
+                let (found, expected) = (found.finish(), expected.finish());
                 assert_eq!(found, expected, "piece {piece}");
                 assert!(found.0.is_some() || found.1.is_some(), "piece {piece}");
             }
@@ -2259,31 +2227,29 @@ mod tests {
     }
 
     // Over many files, empty ones and padding among them, the file found
-    // for an offset is the one a walk from the first file finds, and every
-    // block reads the torrent's bytes at its place, alone or in a run.
+    // for an offset is the non-empty file that holds it, at the offset's
+    // place in that file, and past the end no file; and every block reads
+    // the torrent's bytes at its place, alone or in a run.
     #[test]
-    fn the_file_of_an_offset_is_the_one_a_walk_of_the_files_finds() {
+    fn the_file_of_an_offset_is_the_file_that_holds_it() {
         let t = checking_torrent();
         let metadata = metadata(&t.torrent_bytes());
         let payload = t.v1_payload();
         let files = Files::new(&metadata, &payload);
         let ops = FileOps::new(&metadata, &files, false);
-        let walked = |offset: u64| {
-            let mut file_start = 0;
-            for (file, fi) in metadata.file_infos.iter().enumerate() {
-                if offset - file_start < fi.len {
-                    return (file, offset - file_start);
-                }
-                file_start += fi.len;
-            }
-            (metadata.file_infos.len(), 0)
-        };
         assert!(metadata.file_infos.len() > 40);
         let total = payload.len() as u64;
         for fi in metadata.file_infos.iter() {
             for offset in [fi.offset_in_torrent, fi.offset_in_torrent + fi.len] {
                 for offset in offset.saturating_sub(1)..=(offset + 1).min(total) {
-                    assert_eq!(ops.file_at(offset), walked(offset), "{offset}");
+                    let (file, within) = ops.file_at(offset);
+                    if offset == total {
+                        assert_eq!((file, within), (metadata.file_infos.len(), 0));
+                        continue;
+                    }
+                    let holder = &metadata.file_infos[file];
+                    assert!(within < holder.len, "{offset}");
+                    assert_eq!(holder.offset_in_torrent + within, offset, "{offset}");
                 }
             }
         }
@@ -2496,12 +2462,12 @@ mod tests {
             ops.read_chunk(peer(), chunk, &mut block).unwrap();
             assert_eq!(*got, block);
         }
-        // The old way fails no later.
+        // Read with no piece held, it fails no later.
         let mut bufs: Vec<&mut [u8]> = read.iter_mut().map(Vec::as_mut_slice).collect();
-        let (old_first, _) = ops
+        let (unheld_first, _) = ops
             .read_chunks(peer(), &chunks, &mut bufs, None)
             .unwrap_err();
-        assert!(old_first <= first, "{old_first} {first}");
+        assert!(unheld_first <= first, "{unheld_first} {first}");
     }
 
     /// The blocks one after another in one file are read in one go, a block
@@ -3015,136 +2981,75 @@ mod tests {
         assert_eq!(check_all(&metadata, &data, true), vec![Verdict::Passed; 3]);
     }
 
-    /// The check as it ran with every thread reading: each takes the next
-    /// piece no thread has taken, reads it 64 KiB at a time and hashes it
-    /// as it reads. Kept to hold the check to its results.
-    fn check_reading_on_every_thread(
-        ops: &FileOps<'_>,
-        threads: usize,
-        progress: &AtomicU64,
-        pause_requested: &AtomicBool,
-    ) -> anyhow::Result<CheckOutcome> {
-        use std::sync::atomic::AtomicUsize;
-        let lengths = ops.torrent.lengths();
-        let total = lengths.total_pieces() as usize;
-        let mut have_pieces =
-            BF::from_boxed_slice(vec![0u8; lengths.piece_bitfield_bytes()].into());
-        let next = AtomicUsize::new(0);
-        let broken: Vec<AtomicU64> = ops
-            .file_infos
-            .iter()
-            .map(|_| AtomicU64::new(u64::MAX))
-            .collect();
-        let has_piece = |piece: ValidPieceIndex,
-                         buf: &mut [u8],
-                         mut whole: Option<&mut [u8]>|
-         -> anyhow::Result<bool> {
-            let start = lengths.piece_offset(piece);
-            let mut pos = start;
-            let mut remaining = u64::from(lengths.piece_length(piece));
-            let mut digest = ops.digest(piece);
-            let first = ops
-                .file_infos
-                .partition_point(|fi| fi.offset_in_torrent + fi.len <= pos);
-            for (file, fi) in ops.file_infos.iter().enumerate().skip(first) {
-                if remaining == 0 {
-                    break;
-                }
-                if fi.len == 0 {
-                    continue;
-                }
-                let at = pos - fi.offset_in_torrent;
-                let take = remaining.min(fi.len - at);
-                if at >= broken[file].load(Ordering::Relaxed) {
-                    return Ok(false);
-                }
-                let into = match whole.as_deref_mut() {
-                    Some(whole) => {
-                        let from = usize::try_from(pos - start)?;
-                        &mut whole[from..from + usize::try_from(take)?]
-                    }
-                    None => &mut *buf,
-                };
-                if let Err(err) = update_hash_from_file(
-                    file,
-                    fi,
-                    at,
-                    ops.files,
-                    &mut digest,
-                    into,
-                    take.try_into()?,
-                ) {
-                    if ends_the_file(&err) {
-                        broken[file].fetch_min(at, Ordering::Relaxed);
-                    }
-                    return Ok(false);
-                }
-                pos += take;
-                remaining -= take;
-            }
-            anyhow::ensure!(remaining == 0, "broken torrent metadata");
-            let (v1, v2) = ops.hashes_match(piece, digest);
-            match Verdict::of(v1, v2.filter(|_| v1 != Some(false))) {
-                Verdict::Passed => Ok(true),
-                Verdict::Failed | Verdict::Unknown => Ok(false),
-                Verdict::Inconsistent => Err(inconsistent_hashes(piece)),
-            }
+    /// Whether each piece of `metadata` reads back from `files` as the
+    /// torrent's bytes in `payload`: every byte of each file other than
+    /// padding that the piece covers is held, handed out and unchanged.
+    /// The hashes of these torrents describe `payload`, so this is the
+    /// verdict a check reaches.
+    fn intact(metadata: &TorrentMetadata, payload: &[u8], files: &Files) -> Vec<bool> {
+        let lengths = metadata.lengths();
+        lengths
+            .iter_piece_infos()
+            .map(|info| {
+                let start = lengths.piece_offset(info.piece_index);
+                let end = start + u64::from(lengths.piece_length(info.piece_index));
+                metadata
+                    .file_infos
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, fi)| {
+                        !fi.attrs.padding
+                            && fi.offset_in_torrent < end
+                            && fi.offset_in_torrent + fi.len > start
+                    })
+                    .all(|(file, fi)| {
+                        let from = start.max(fi.offset_in_torrent) - fi.offset_in_torrent;
+                        let to = end.min(fi.offset_in_torrent + fi.len) - fi.offset_in_torrent;
+                        let handed = !files
+                            .3
+                            .iter()
+                            .any(|(f, hole)| *f == file && hole.start < to && from < hole.end);
+                        let at = |o: u64| usize::try_from(o).unwrap();
+                        handed
+                            && files.0[file].get(at(from)..at(to))
+                                == Some(
+                                    &payload[at(fi.offset_in_torrent + from)
+                                        ..at(fi.offset_in_torrent + to)],
+                                )
+                    })
+            })
+            .collect()
+    }
+
+    /// What a whole check of `payload` over files `damage` changed leaves
+    /// behind: see [`left_having`], the intact pieces had.
+    fn expected_left(
+        metadata: &TorrentMetadata,
+        payload: &[u8],
+        damage: &dyn Fn(&mut Files),
+    ) -> Left {
+        let mut files = Files::new(metadata, payload);
+        damage(&mut files);
+        left_having(metadata, intact(metadata, payload, &files))
+    }
+
+    /// What a whole check that found `have` leaves behind: the pieces not
+    /// had told failed and the others told found, each in piece order, and
+    /// every piece's length counted.
+    fn left_having(metadata: &TorrentMetadata, have: Vec<bool>) -> Left {
+        let told = |had: bool| {
+            (0..)
+                .zip(&have)
+                .filter(|(_, h)| **h == had)
+                .map(|(piece, _)| piece)
+                .collect()
         };
-        let worker = || {
-            let mut buf = vec![0u8; 65536];
-            let mut checked = Vec::new();
-            while !pause_requested.load(Ordering::Relaxed) {
-                let taken = next.fetch_add(1, Ordering::Relaxed);
-                let Some(piece) = u32::try_from(taken)
-                    .ok()
-                    .and_then(|p| lengths.validate_piece_index(p))
-                else {
-                    break;
-                };
-                progress.fetch_add(lengths.piece_length(piece).into(), Ordering::Relaxed);
-                let mut whole = ops
-                    .files
-                    .wants_hashed_piece(piece)
-                    .then(|| vec![0u8; lengths.piece_length(piece) as usize]);
-                let had = has_piece(piece, &mut buf, whole.as_deref_mut());
-                if let (Ok(true), Some(whole)) = (&had, whole) {
-                    ops.files.on_piece_hashed(piece, whole.into());
-                }
-                if had.is_err() {
-                    next.fetch_max(total, Ordering::Relaxed);
-                }
-                checked.push((piece, had));
-            }
-            checked
-        };
-        let mut checked = std::thread::scope(|s| {
-            let others: Vec<_> = (1..threads.clamp(1, total.max(1)))
-                .map(|_| s.spawn(worker))
-                .collect();
-            let mut checked = worker();
-            for other in others {
-                checked.extend(other.join().unwrap());
-            }
-            checked
-        });
-        checked.sort_unstable_by_key(|(piece, _)| piece.get());
-        let done = checked.len();
-        for (piece, had) in checked {
-            let had = had?;
-            if had {
-                ops.files.on_piece_checked(piece)?;
-            } else {
-                ops.files.on_piece_hash_failed(piece)?;
-            }
-            have_pieces.set(piece.get() as usize, had);
-        }
-        if done < total {
-            return Ok(CheckOutcome::Paused(CheckedSoFar {
-                next: done,
-                have: have_pieces,
-            }));
-        }
-        Ok(CheckOutcome::Done(have_pieces))
+        (
+            have.clone(),
+            told(false),
+            told(true),
+            metadata.lengths().total_length(),
+        )
     }
 
     /// A v1 torrent of `files` laid end to end, so a piece can span two.
@@ -3192,13 +3097,13 @@ mod tests {
         )
     }
 
-    /// The check with one reader finds what the check with every thread
-    /// reading found, and tells the storage the same, in the same order:
+    /// The check has the pieces that read back intact and no other, and
+    /// tells the storage of each in piece order, on any number of threads:
     /// over one file, files a piece spans, a short last piece, a damaged
     /// piece, a file cut short, a missing file, a range the storage does
     /// not hand out, a hybrid and a v1 torrent.
     #[test]
-    fn one_reader_finds_what_every_thread_reading_found() {
+    fn the_check_has_the_intact_pieces_and_tells_them_in_order() {
         let hybrid_t = checking_torrent();
         let hybrid_m = metadata(&hybrid_t.torrent_bytes());
         let hybrid_p = hybrid_t.v1_payload();
@@ -3252,24 +3157,9 @@ mod tests {
         for (t, (metadata, payload)) in torrents.iter().enumerate() {
             for (d, damage) in damages.iter().enumerate() {
                 for disable_v1_hashes in [true, false] {
-                    let reference = {
-                        let mut files = Files::new(metadata, payload);
-                        damage(&mut files);
-                        let progress = AtomicU64::new(0);
-                        let outcome = check_reading_on_every_thread(
-                            &FileOps::new(metadata, &files, disable_v1_hashes),
-                            4,
-                            &progress,
-                            &AtomicBool::new(false),
-                        )
-                        .unwrap();
-                        let CheckOutcome::Done(have) = outcome else {
-                            panic!("paused");
-                        };
-                        left(metadata, &files, have, &progress)
-                    };
+                    let expected = expected_left(metadata, payload, damage);
                     if d > 0 {
-                        assert!(reference.0.contains(&false), "torrent {t} damage {d}");
+                        assert!(expected.0.contains(&false), "torrent {t} damage {d}");
                     }
                     for threads in [1, 2, 4, 9] {
                         let mut files = Files::new(metadata, payload);
@@ -3280,7 +3170,7 @@ mod tests {
                             .unwrap();
                         assert_eq!(
                             left(metadata, &files, have, &progress),
-                            reference,
+                            expected,
                             "torrent {t} damage {d} threads {threads} v1 off {disable_v1_hashes}"
                         );
                     }
@@ -3289,11 +3179,11 @@ mod tests {
         }
     }
 
-    /// A hybrid whose hashes disagree ends the check with one reader as it
-    /// ended it with every thread reading: in the same error, the storage
-    /// told of the same pieces before it.
+    /// A hybrid whose hashes disagree on every piece ends the check on the
+    /// first piece's error, on any number of threads, the storage told of
+    /// no piece.
     #[test]
-    fn one_reader_ends_on_the_error_every_thread_reading_ended_on() {
+    fn a_check_of_disagreeing_hashes_ends_on_the_first_pieces_error() {
         let (real, other) = two_hybrids();
         let metadata = hybrid(&real, &other);
         let payload = real.v1_payload();
@@ -3303,21 +3193,17 @@ mod tests {
                 std::mem::take(&mut *files.4.lock().unwrap()),
             )
         };
-        let files = Files::new(&metadata, &payload);
-        let reference = check_reading_on_every_thread(
-            &FileOps::new(&metadata, &files, false),
-            1,
-            &AtomicU64::new(0),
-            &AtomicBool::new(false),
-        )
-        .unwrap_err();
-        let reference = (format!("{reference:#}"), told(&files));
+        let first = metadata.lengths().validate_piece_index(0).unwrap();
+        let expected = (
+            format!("{:#}", inconsistent_hashes(first)),
+            (Vec::new(), Vec::new()),
+        );
         for threads in [1, 2, 4] {
             let files = Files::new(&metadata, &payload);
             let err = FileOps::new(&metadata, &files, false)
                 .initial_check(threads, &AtomicU64::new(0), &AtomicBool::new(false))
                 .unwrap_err();
-            assert_eq!((format!("{err:#}"), told(&files)), reference, "{threads}");
+            assert_eq!((format!("{err:#}"), told(&files)), expected, "{threads}");
         }
     }
 
@@ -3936,29 +3822,7 @@ mod tests {
             out
         }
 
-        fn reference(
-            metadata: &TorrentMetadata,
-            payload: &[u8],
-            damage: &dyn Fn(&mut Files),
-            threads: usize,
-        ) -> Left {
-            let mut files = Files::new(metadata, payload);
-            damage(&mut files);
-            let progress = AtomicU64::new(0);
-            let outcome = check_reading_on_every_thread(
-                &FileOps::new(metadata, &files, true),
-                threads,
-                &progress,
-                &AtomicBool::new(false),
-            )
-            .unwrap();
-            let CheckOutcome::Done(have) = outcome else {
-                panic!("paused");
-            };
-            left(metadata, &files, have, &progress)
-        }
-
-        fn same_as_reference(
+        fn gets_the_intact_verdicts(
             label: &str,
             metadata: &TorrentMetadata,
             payload: &[u8],
@@ -3966,12 +3830,7 @@ mod tests {
         ) {
             let whole: Damage = ("whole".into(), Box::new(|_: &mut Files| {}));
             for (name, damage) in std::iter::once(&whole).chain(damages) {
-                let want = reference(metadata, payload, damage, 1);
-                assert_eq!(
-                    reference(metadata, payload, damage, 4),
-                    want,
-                    "{label} {name}: reference not stable"
-                );
+                let want = expected_left(metadata, payload, damage);
                 if name != "whole" && !name.starts_with("pad") {
                     assert!(want.0.contains(&false), "{label} {name}: damage not seen");
                 }
@@ -4005,7 +3864,7 @@ mod tests {
         }
 
         #[test]
-        fn adversary_padding_files_get_the_old_verdicts() {
+        fn adversary_padding_files_get_the_intact_verdicts() {
             let (m, p) = padded_v1(
                 &[
                     ("a", 100, false),
@@ -4029,17 +3888,17 @@ mod tests {
                     Box::new(move |f: &mut Files| f.0[pad].clear()),
                 ));
             }
-            same_as_reference("padding", &m, &p, &damages);
+            gets_the_intact_verdicts("padding", &m, &p, &damages);
         }
 
         #[test]
-        fn adversary_file_boundaries_on_piece_boundaries_get_the_old_verdicts() {
+        fn adversary_file_boundaries_on_piece_boundaries_get_the_intact_verdicts() {
             let (m, p) = v1_torrent(&[("a", 16384), ("b", 32768), ("c", 16389)], 16384);
-            same_as_reference("boundary", &m, &p, &every_file_damage(&m, |_| true));
+            gets_the_intact_verdicts("boundary", &m, &p, &every_file_damage(&m, |_| true));
         }
 
         #[test]
-        fn adversary_zero_length_files_get_the_old_verdicts() {
+        fn adversary_zero_length_files_get_the_intact_verdicts() {
             let (m, p) = v1_torrent(
                 &[
                     ("z0", 0),
@@ -4051,11 +3910,11 @@ mod tests {
                 ],
                 16384,
             );
-            same_as_reference("zero", &m, &p, &every_file_damage(&m, |_| true));
+            gets_the_intact_verdicts("zero", &m, &p, &every_file_damage(&m, |_| true));
         }
 
         #[test]
-        fn adversary_thousands_of_tiny_files_in_one_piece_get_the_old_verdicts() {
+        fn adversary_thousands_of_tiny_files_in_one_piece_get_the_intact_verdicts() {
             let names: Vec<String> = (0..2000).map(|i| format!("t{i:04}")).collect();
             let mut files: Vec<(&str, usize)> = names.iter().map(|n| (n.as_str(), 8)).collect();
             files.push(("big", 30000));
@@ -4070,18 +3929,19 @@ mod tests {
                     f.0[1500].clear();
                 }),
             ));
-            same_as_reference("tiny", &m, &p, &damages);
+            gets_the_intact_verdicts("tiny", &m, &p, &damages);
             // And tiny files spread over several pieces.
             let spread: Vec<(&str, usize)> = names.iter().map(|n| (n.as_str(), 7)).collect();
             let (m, p) = v1_torrent(&spread, 4096);
             assert!(m.lengths().total_pieces() > 3);
-            same_as_reference("spread", &m, &p, &every_file_damage(&m, |i| i % 97 == 0));
+            gets_the_intact_verdicts("spread", &m, &p, &every_file_damage(&m, |i| i % 97 == 0));
         }
 
-        /// The pieces a storage wants as hashed reach it with the bytes the
-        /// old check handed it, whatever else is wrong.
+        /// The wanted pieces that read back intact, and no others, reach a
+        /// storage that wants them as hashed, with the torrent's bytes,
+        /// padding as zeros, whatever else is wrong.
         #[test]
-        fn adversary_wanted_pieces_reach_the_storage_as_before() {
+        fn adversary_wanted_intact_pieces_reach_the_storage_with_their_bytes() {
             let (m, p) = padded_v1(
                 &[
                     ("a", 100, false),
@@ -4094,7 +3954,7 @@ mod tests {
             let wanted: Vec<u32> = (0..m.lengths().total_pieces())
                 .filter(|i| i % 2 == 0)
                 .collect();
-            let run = |new: bool, threads: usize, damage: &dyn Fn(&mut Files)| {
+            let run = |threads: usize, damage: &dyn Fn(&mut Files)| {
                 let mut files = Files::new(&m, &p);
                 damage(&mut files);
                 let storage = Wanting {
@@ -4103,29 +3963,37 @@ mod tests {
                     hashed: Default::default(),
                 };
                 let ops = FileOps::new(&m, &storage, true);
-                if new {
-                    ops.initial_check(threads, &AtomicU64::new(0), &AtomicBool::new(false))
-                        .unwrap();
-                } else {
-                    check_reading_on_every_thread(
-                        &ops,
-                        threads,
-                        &AtomicU64::new(0),
-                        &AtomicBool::new(false),
-                    )
+                ops.initial_check(threads, &AtomicU64::new(0), &AtomicBool::new(false))
                     .unwrap();
-                }
                 let mut hashed = storage.hashed.into_inner().unwrap();
                 hashed.sort_by_key(|(piece, _)| *piece);
                 hashed
             };
+            let lengths = m.lengths();
             let none = |_: &mut Files| {};
             let flip = |f: &mut Files| f.0[2][20000] ^= 1;
             let cut = |f: &mut Files| f.0[2].truncate(30000);
             for damage in [&none as &dyn Fn(&mut Files), &flip, &cut] {
-                let want = run(false, 1, damage);
+                let mut files = Files::new(&m, &p);
+                damage(&mut files);
+                let have = intact(&m, &p, &files);
+                let want: Vec<(u32, bytes::Bytes)> = wanted
+                    .iter()
+                    .copied()
+                    .filter(|&piece| have[piece as usize])
+                    .map(|piece| {
+                        let piece = lengths.validate_piece_index(piece).unwrap();
+                        let start = usize::try_from(lengths.piece_offset(piece)).unwrap();
+                        let len = lengths.piece_length(piece) as usize;
+                        (
+                            piece.get(),
+                            bytes::Bytes::copy_from_slice(&p[start..start + len]),
+                        )
+                    })
+                    .collect();
+                assert!(!want.is_empty());
                 for threads in [1, 2, 4, 9] {
-                    assert_eq!(run(true, threads, damage), want, "threads {threads}");
+                    assert_eq!(run(threads, damage), want, "threads {threads}");
                 }
             }
         }
@@ -4347,8 +4215,8 @@ mod tests {
             }
 
             /// Wanted pieces larger than the whole read-ahead, mixed with
-            /// unwanted ones of the same size: no hang, the verdicts of the
-            /// old check, and the bytes held.
+            /// unwanted ones of the same size: no hang, the damaged pieces
+            /// failed and the others had, and the bytes held.
             #[test]
             fn adversary2_wanted_pieces_larger_than_the_memory_mixed_with_others() {
                 const PIECE: usize = 16384;
@@ -4361,8 +4229,11 @@ mod tests {
                 damaged[4 * PIECE + 3] ^= 1;
                 damaged[10 * PIECE + 3] ^= 1;
                 let mut seen = Vec::new();
-                for payload in [&payload, &damaged] {
-                    let want = reference(&metadata, payload, &|_: &mut Files| {}, 1);
+                for (payload, failed) in [(&payload, &[][..]), (&damaged, &[4, 10][..])] {
+                    let want = left_having(
+                        &metadata,
+                        (0..20).map(|piece| !failed.contains(&piece)).collect(),
+                    );
                     for threads in [1, 2, 4, 9] {
                         let mut storage = Recording::new(Files::new(&metadata, payload));
                         storage.wants_in = Some((3..6, u32::try_from(PIECE).unwrap()));
@@ -4391,10 +4262,10 @@ mod tests {
 
             /// Every damage of every file, slices and read-aheads smaller
             /// than, equal to and larger than a piece, read-ahead below one
-            /// slice, the storage wanting none or all: the old check's
-            /// verdicts, and no hang.
+            /// slice, the storage wanting none or all: the intact pieces had
+            /// and no other, and no hang.
             #[test]
-            fn adversary2_every_damage_over_odd_memories_gets_the_old_verdicts() {
+            fn adversary2_every_damage_over_odd_memories_gets_the_intact_verdicts() {
                 let (metadata, payload) =
                     v1_torrent(&[("a", 100), ("b", 9 * 16384 + 5), ("c", 30_000)], 16384);
                 let whole: Damage = ("whole".into(), Box::new(|_: &mut Files| {}));
@@ -4424,7 +4295,7 @@ mod tests {
                 ];
                 let mut runs = 0;
                 for (name, damage) in std::iter::once(&whole).chain(&damages) {
-                    let want = reference(&metadata, &payload, damage, 1);
+                    let want = expected_left(&metadata, &payload, damage);
                     for memory in memories {
                         for threads in [1, 2, 3, 5, 9] {
                             for wants in [false, true] {
@@ -4465,7 +4336,7 @@ mod tests {
                     slice: 5000,
                     ahead: 15_000,
                 };
-                let want = reference(&metadata, &payload, &|_: &mut Files| {}, 1).0;
+                let want: Vec<bool> = (0..20).map(|piece| piece != 2 && piece != 15).collect();
                 for threads in [1, 2, 4] {
                     let pause = std::sync::Arc::new(AtomicBool::new(false));
                     let mut storage = Recording::new(Files::new(&metadata, &payload));
@@ -4494,10 +4365,10 @@ mod tests {
 
             /// A pure v2 piece whose file's piece layer is not held reads
             /// whole and good, and the single-piece check calls it Unknown:
-            /// validate_fastresume (initializing.rs) now takes only Passed,
-            /// so resume data naming it sends the torrent to a full check,
+            /// validate_fastresume (initializing.rs) takes only Passed, so
+            /// resume data naming it sends the torrent to a full check,
             /// which then marks the piece needed (`had` maps Unknown to
-            /// false). Before 67a459e30 the same resume data was kept.
+            /// false).
             #[test]
             fn adversary2_a_good_v2_piece_without_its_layer_is_not_passed_by_the_spot_check() {
                 let mut t = two_files();
@@ -4509,10 +4380,7 @@ mod tests {
                 let piece = metadata.lengths().validate_piece_index(1).unwrap();
                 let verdict = ops.check_piece_whole(piece).unwrap();
                 assert_eq!(verdict, Verdict::Unknown);
-                assert!(
-                    ops.check_piece_whole(piece).is_ok(),
-                    "the old test passed it"
-                );
+                assert!(ops.check_piece_whole(piece).is_ok());
                 assert!(!matches!(ops.check_piece_whole(piece), Ok(Verdict::Passed)));
             }
 

@@ -816,6 +816,42 @@ metric_families! {
         ["route"], "Incoming uTP connection requests dropped because too many were waiting, since the session opened.");
     TORRENT_UTP_SYN_RESETS = ("weaver_torrent_utp_syn_resets_total", Counter,
         ["route"], "Incoming uTP connection requests answered with a reset, since the session opened.");
+    TORRENT_UTP_SYNS_RECEIVED = ("weaver_torrent_utp_syns_received_total", Counter,
+        ["route"], "Incoming uTP connection requests that named no open stream, since the session opened; a repeat of one counts again.");
+    TORRENT_UTP_SYNS_REPEATED = ("weaver_torrent_utp_syns_repeated_total", Counter,
+        ["route"], "Incoming uTP connection requests dropped as a repeat of one already taken or waiting, or as clashing with a stream or connect to the same address, since the session opened.");
+    TORRENT_UTP_SYNS_QUEUED = ("weaver_torrent_utp_syns_queued_total", Counter,
+        ["route"], "Incoming uTP connection requests that had to wait because the session was not ready to take one, since the session opened.");
+    TORRENT_UTP_STREAMS_ACCEPTED = ("weaver_torrent_utp_streams_accepted_total", Counter,
+        ["route"], "Incoming uTP streams handed to the session, since the session opened. Each then shows in weaver_torrent_incoming_connections_total under how its handshake ended.");
+    TORRENT_UTP_UNMATCHED_PACKETS = ("weaver_torrent_utp_unmatched_packets_total", Counter,
+        ["route"], "uTP packets, other than connection requests and resets, that named no stream and answered no connect, since the session opened.");
+    TORRENT_UTP_UNKNOWN_STREAM_RESETS = ("weaver_torrent_utp_unknown_stream_resets_total", Counter,
+        ["route"], "Resets sent for uTP packets that named no stream, since the session opened.");
+    TORRENT_UTP_REMOTE_CLOSE_REASONS = ("weaver_torrent_utp_remote_close_reasons_total", Counter,
+        ["route", "reason"], "uTP streams the peer closed saying why, since the session opened, by the reason it gave: each stream once. The reasons are libtorrent's; its protocol errors show as protocol_error and any other value as other. A peer that closes without a reason is not counted.");
+    TORRENT_UTP_RESETS_RATE_LIMITED = ("weaver_torrent_utp_resets_rate_limited_total", Counter,
+        ["route"], "uTP resets left unsent because the reset budget was spent, since the session opened.");
+    TORRENT_UTP_INACTIVITY_TIMEOUTS = ("weaver_torrent_utp_inactivity_timeouts_total", Counter,
+        ["route"], "uTP streams ended because the remote went silent, since the session opened.");
+    TORRENT_UTP_SYNACK_RETRANSMISSIONS = ("weaver_torrent_utp_synack_retransmissions_total", Counter,
+        ["route"], "Answers to an incoming uTP connection request sent again because the remote did not go on, since the session opened. Many of these against few accepted handshakes means our answers do not reach the peers.");
+    TORRENT_UTP_SEND_ERRORS = ("weaver_torrent_utp_send_errors_total", Counter,
+        ["route"], "uTP datagram sends that failed, since the session opened.");
+    TORRENT_UTP_STREAMS_OPEN = ("weaver_torrent_utp_streams_open", Gauge,
+        ["route"], "uTP streams open now, incoming and outgoing.");
+    TORRENT_PEER_LIVE_ENDS = ("weaver_torrent_peer_live_ends_total", Counter,
+        ["route", "direction", "peer", "reason"],
+        "Connections that ended after their handshake, since the session opened, by who opened them (in: the peer), what the peer held as far as it said (seed, partial, or nothing: no piece or it never said) and why they ended. A seed session that mostly meets seeds shows here as peer=seed.");
+    TORRENT_PEER_LIVE_SECONDS = ("weaver_torrent_peer_live_seconds_total", Counter,
+        ["route", "direction", "peer"],
+        "Time the connections of weaver_torrent_peer_live_ends_total were live in all; divided by their count it gives how long such a connection lasts.");
+    TORRENT_PEER_UPLOAD_ENDS = ("weaver_torrent_peer_upload_ends_total", Counter,
+        ["route", "took", "ended_by"],
+        "Connections that ended after their handshake, since the session opened, by what the peer took from us on that connection (not_interested, interested_unserved, or the blocks sent: 1 to 2, 3 to 16, 17 to 256, more) and which side ended it: us, peer, or fault (a timeout or an error).");
+    TORRENT_PEER_UPLOAD_BUSY_SECONDS = ("weaver_torrent_peer_upload_busy_seconds_total", Counter,
+        ["route"],
+        "Time peers' send buffers held blocks of ours, from the first handed to a connection's writer to the last written, summed over connections, since the session opened. Payload bytes sent divided by this is the upload rate while there was something to send.");
     TORRENT_TRACKER_ANNOUNCES = ("weaver_torrent_session_tracker_announces_total", Counter,
         ["route", "kind", "event", "result"],
         "Announces to a tracker that ended since the session opened, by how the tracker is spoken to, the event carried and how it ended: ok, timeout, refused (the tracker's own failure), bad_reply (an answer that does not parse), skipped (no address of a family the session connects over, nothing sent) or error (anything else). An announce over both address families counts once. Every combination is emitted, so the series pre-exist at zero.");
@@ -839,6 +875,12 @@ metric_families! {
     TORRENT_INCOMING_CONNECTIONS = ("weaver_torrent_incoming_connections_total", Counter,
         ["route", "transport", "result"],
         "Connections peers opened to the session since it opened, by transport and how each ended its way in: accepted, or the reason it was turned away (session_limit, filtered, family, banned, privileged_port, tls, encryption, handshake, unknown_torrent, ourselves, not_allowed, not_live, already_connected, torrent_limit, not_wanted, error). One still in its handshake is not counted yet.");
+    TORRENT_INCOMING_ENCRYPTION_FAILURES = ("weaver_torrent_incoming_encryption_failures_total", Counter,
+        ["route", "transport", "cause"],
+        "The connections counted in weaver_torrent_incoming_connections_total as encryption, by cause: unknown_torrent (the encrypted handshake named a torrent the session does not have), closed (the peer closed before the handshake was whole), io (the socket erred), timeout, no_sync (nothing in the padding window marked where the handshake goes on), plaintext_refused (a plaintext connection where encryption is required), no_common_method, malformed (a bad key, verification constant or length) or torrent_mismatch (the BitTorrent handshake greeted another torrent than the encryption handshake named).");
+    TORRENT_INCOMING_ALREADY_CONNECTED = ("weaver_torrent_incoming_already_connected_total", Counter,
+        ["route", "transport", "held", "ports", "from"],
+        "The connections counted in weaver_torrent_incoming_connections_total as already_connected, by the connection we had with the peer (dialling: one we were still making; ours: one we made; theirs: one it made), our listen port against the peer's (ours_lower, ours_higher, equal) and whether the connection came from that peer's very address, port included (same) or another port at it (other). Where two ends connect to each other at once, libtorrent keeps the connection made by the end with the lower port; from=same is turned away whatever the ports.");
     TORRENT_UNCHOKE_SLOTS_HELD = ("weaver_torrent_session_unchoke_slots_held", Gauge,
         ["route"], "Upload slots the session's unchoked peers hold now, across every torrent.");
     TORRENT_WEB_SEED_REQUESTS = ("weaver_torrent_web_seed_requests_total", Counter,

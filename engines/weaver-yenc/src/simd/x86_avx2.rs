@@ -188,13 +188,13 @@ unsafe fn decode_kernel_avx2_raw<const SEARCH_END: bool>(
         // Oracle loop shape (`for(i = -len; i; i += 64)`, decoder_avx2_base.h:84):
         // one negative induction variable counting up to zero, so the back edge
         // is `add`+`jne` with no separate bound compare and no second cursor.
-        // The previous `while src + WIDTH <= simd_limit` form compiled to
-        // lea/sub/cmp/mov/ja — three extra µops on every window. `src` is only
-        // read at the SEARCH_END break and after the loop, so it is derived from
-        // `i` there instead of maintained per window.
+        // A `while src + WIDTH <= simd_limit` form compiles to lea/sub/cmp/mov/ja,
+        // three extra µops on every window. `src` is only read at the
+        // SEARCH_END break and after the loop, so it is derived from `i` there
+        // instead of maintained per window.
         //
-        // `span` is the number of bytes the old bound admitted: iteration `k`
-        // ran when `64k + 64 <= simd_limit`, i.e. `k < simd_limit / 64`.
+        // `span` is the bytes the windows cover: iteration `k` runs when
+        // `64k + 64 <= simd_limit`, i.e. `k < simd_limit / 64`.
         let span = (simd_limit / WIDTH) * WIDTH;
         let sp = input.as_ptr().add(span);
         let mut i: isize = -(span as isize);
@@ -1240,8 +1240,7 @@ pub(super) unsafe fn decode_raw_bounded_avx2(
 
 // 2×2-lane LUT compaction + store for one 64-byte window, in the oracle's
 // exact addressing shape (rapidyenc `decoder_avx2_base.h:556-600`, the
-// `PLATFORM_AMD64` arm). Byte-for-byte identical output to the previous
-// open-coded form; only the index/cursor arithmetic changed:
+// `PLATFORM_AMD64` arm). The index and cursor arithmetic:
 //
 //   * table offsets are computed as **byte** offsets, not element indices, so
 //     each lane costs one shift + one AND instead of shift + AND + scale
@@ -1254,10 +1253,6 @@ pub(super) unsafe fn decode_raw_bounded_avx2(
 //   * the four `+16` lane advances fold into one `+64` at the end, and the
 //     cursor is a running pointer instead of a `(base, offset)` pair, which
 //     also stops the output base from being spilled and reloaded per window.
-//
-// Measured on Haswell (E5-2666 v3) the old form cost 29 scalar µops here
-// against the oracle's 27; combined with the loop-induction fix this closes
-// the specials-path µop gap (see `yenc-avx2-lever` notes).
 //
 // `out` must have 64 writable bytes; the returned pointer is
 // `out + 64 - popcount(skip)`.

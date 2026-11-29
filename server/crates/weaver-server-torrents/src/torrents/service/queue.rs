@@ -5,7 +5,6 @@ use super::disk_room::DiskHeld;
 use super::intake::Resolving;
 use super::intake::{AddError, AddRequest};
 use super::live::Live;
-use super::scripts::StoppedSeeding;
 use super::{ActionError, Asked, Inner, TorrentService, locked, state_error};
 use crate::SchedulerError;
 use crate::jobs::JobId;
@@ -16,7 +15,6 @@ use crate::jobs::handle::{CancellationOrigin, QueueAction, QueueMoveTarget, Sche
 use crate::jobs::model::Protocol;
 use crate::jobs::model::{FieldUpdate, JobUpdate, PRIORITY_ATTRIBUTE_KEY};
 use crate::torrents::admission::Refusal;
-use crate::torrents::metrics::FetchOutcome;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::{TorrentIntent, status};
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -62,7 +60,7 @@ impl TorrentService {
     /// tick starts then, the torrents read so far run, and each tick reads
     /// that page again until the load ends.
     pub async fn start_seated(&self) -> Result<(), String> {
-        let through = self.begin()?;
+        let through = self.begin().await?;
         if let Some(queue) = self.queue() {
             queue.state().classes().seat(self.class());
         }
@@ -120,29 +118,14 @@ impl TorrentService {
             .clone()
     }
 
+    // The pause of one torrent is the pause of many: its intent and the end
+    // of a magnet's fetch land under one hold of the torrents, so a resume
+    // comes before both or after both.
     pub async fn pause(&self, job_id: JobId) -> Result<(), ActionError> {
-        let stopped = self
-            .with_torrent(job_id, |torrent| {
-                Ok(self.seeding_stopped(torrent, StoppedSeeding::Paused))
-            })
-            .await?;
-        self.set_intent(job_id, TorrentIntent::Paused).await?;
-        self.queue_script_event(stopped);
-        self.with_torrent(job_id, |torrent| {
-            if let Some(Resolving::Fetching(fetch)) = &torrent.resolving {
-                fetch.abort();
-                self.inner.counters.fetch(FetchOutcome::Cancelled);
-                torrent.resolving = Some(Resolving::Paused);
-                // A paused magnet shows no fetch's table, as one paused
-                // before its fetch began.
-                torrent.fetching = None;
-            }
-            Ok(())
-        })
-        .await?;
-        self.apply_queue().await;
-        self.publish().await;
-        Ok(())
+        self.pause_many(&[job_id])
+            .await
+            .remove(&job_id)
+            .unwrap_or(Err(ActionError::NotFound(job_id)))
     }
 
     /// Resume a paused torrent, or one its seeding goal stopped.
@@ -210,15 +193,15 @@ impl TorrentService {
     }
 
     pub async fn set_forced(&self, job_id: JobId, forced: bool) -> Result<(), ActionError> {
-        self.with_torrent(job_id, |torrent| {
-            self.inner
-                .db
-                .set_torrent_forced(job_id, forced)
+        {
+            self.ensure(&[job_id]).await;
+            let mut live = self.inner.live.lock().await;
+            let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
+            self.db(move |db| db.set_torrent_forced(job_id, forced))
+                .await
                 .map_err(|error| ActionError::State(state_error(error)))?;
             torrent.record.forced = forced;
-            Ok(())
-        })
-        .await?;
+        }
         self.apply_queue().await;
         self.publish().await;
         Ok(())
@@ -233,8 +216,15 @@ impl TorrentService {
             QueueAction::Resume => self.resume(job_id).await,
             QueueAction::Cancel(origin) => {
                 let delete_files = origin != CancellationOrigin::UserKeepingFiles;
-                self.remove_as(job_id, delete_files, false, super::scripts::Ending::Asked)
-                    .await
+                // A cancel the caller asked for is never refused for a
+                // seeding goal still to meet; one Weaver decides on is.
+                self.remove_as(
+                    job_id,
+                    delete_files,
+                    origin.is_user(),
+                    super::scripts::Ending::Asked,
+                )
+                .await
             }
             QueueAction::Update(update) => self.update(job_id, update).await,
             QueueAction::Move(target) => self.reorder(&[job_id], target).await,
@@ -313,10 +303,16 @@ impl TorrentService {
             if moved.is_empty() {
                 return Ok(false);
             }
-            self.inner
-                .db
-                .set_torrent_queue_positions(&moved)
-                .map_err(|error| ActionError::State(state_error(error)))?;
+            // The write runs off the runtime; the list stays held, so no
+            // other change of these torrents lands between it and theirs.
+            let db = self.inner.db.clone();
+            let moved = tokio::task::spawn_blocking(move || {
+                db.set_torrent_queue_positions(&moved).map(|()| moved)
+            })
+            .await
+            .map_err(|error| crate::StateError::Database(error.to_string()))
+            .and_then(|result| result)
+            .map_err(|error| ActionError::State(state_error(error)))?;
             for (job_id, place) in moved {
                 if let Some(torrent) = live.get_mut(&job_id) {
                     torrent.record.queue_position = place;

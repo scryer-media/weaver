@@ -1973,30 +1973,13 @@ fn seeds_found_by_lookup_are_those_a_pass_finds() {
     }
 }
 
-// The slices found from a binary search for the first file are those a
-// pass over every file finds, over seeded layouts with empty and pad files
-// and ranges anywhere in the torrent.
+// The slices of a range are the range laid over the files in order: the
+// first starts at the range's start, each goes on in the torrent where the
+// one before it ended, at the start of the next non-empty file, none passes
+// its file's end, and together they are the range's length; over seeded
+// layouts with empty and pad files and ranges anywhere in the torrent.
 #[test]
-fn slices_found_by_search_are_those_a_pass_finds() {
-    // The pass over every file the search replaced.
-    fn every_file(layout: &Layout, offset: u64, len: u64) -> Vec<Slice> {
-        let end = offset + len;
-        layout
-            .files
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| f.len > 0 && f.offset < end && f.offset + f.len > offset)
-            .map(|(file, f)| {
-                let start = offset.max(f.offset);
-                let stop = end.min(f.offset + f.len);
-                Slice {
-                    file,
-                    offset: start - f.offset,
-                    len: stop - start,
-                }
-            })
-            .collect()
-    }
+fn the_slices_of_a_range_lay_it_over_the_files_in_order() {
     let mut rng = 0xbb67_ae85_84ca_a73bu64;
     let mut next = move || {
         rng ^= rng << 13;
@@ -2026,11 +2009,139 @@ fn slices_found_by_search_are_those_a_pass_finds() {
         for _ in 0..50 {
             let offset = next() % total;
             let len = 1 + next() % (total - offset);
-            assert_eq!(
-                layout.slices(offset, len),
-                every_file(&layout, offset, len),
-                "{files:?} {offset}+{len}"
-            );
+            let context = format!("{files:?} {offset}+{len}");
+            let slices = layout.slices(offset, len);
+            let mut at = offset;
+            let mut after = 0;
+            for slice in &slices {
+                let f = &layout.files[slice.file];
+                assert!(slice.file >= after, "{context}");
+                assert!(slice.len > 0, "{context}");
+                assert_eq!(f.offset + slice.offset, at, "{context}");
+                assert!(slice.offset + slice.len <= f.len, "{context}");
+                if at != offset {
+                    assert_eq!(slice.offset, 0, "{context}");
+                    assert!(
+                        layout.files[after..slice.file].iter().all(|f| f.len == 0),
+                        "{context}"
+                    );
+                }
+                at += slice.len;
+                after = slice.file + 1;
+            }
+            assert_eq!(at, offset + len, "{context}");
+        }
+    }
+}
+
+// The seeds that are left, in order, with whether each is disabled, and
+// what `known` holds.
+type Left = (Vec<(u32, bool)>, HashSet<(String, WebSeedKind)>);
+
+fn left(seeds: &WebSeeds) -> Left {
+    let g = seeds.inner.lock();
+    let known = g.known.clone();
+    (g.seeds.iter().map(|e| (e.id, e.disabled)).collect(), known)
+}
+
+// Each round finds due, in list order, the seeds it reaches within the
+// connection limit, which every seed not disabled or waiting counts
+// against, a connected one too; of those it reaches, one whose URL never
+// parses or has port 0 leaves the list and what is known, one not http
+// or https is disabled, and the others keep their
+// order. A seed found due waits to retry, so the next round reaches on.
+#[test]
+fn a_round_removes_and_disables_the_seeds_it_reaches_that_never_fetch() {
+    let urls = [
+        "not a url 0".to_owned(),
+        "file:///seed/1".to_owned(),
+        "http://127.0.0.1:0/seed/2".to_owned(),
+        "ftp://127.0.0.1/seed/3".to_owned(),
+        "http://127.0.0.1:1004/seed/".to_owned(),
+        "http://127.0.0.1:1005/seed/".to_owned(),
+        "not a url 6".to_owned(),
+        "http://127.0.0.1:1007/seed/".to_owned(),
+        "http://127.0.0.1:1008/seed/".to_owned(),
+    ];
+    let seeds = Arc::new(WebSeeds::default());
+    for url in &urls {
+        seeds.add(WebSeed {
+            url: url.clone(),
+            kind: WebSeedKind::Url,
+            named_by: NamedBy::Operator,
+        });
+    }
+    let _link = seeds.link(5).unwrap();
+    let now = Instant::now();
+    let interesting = |_: &Lacks| true;
+    let at = |port: u16| Some(SocketAddr::from(([127, 0, 0, 1], port)));
+    let expected = |ids: &[(u32, bool)]| -> Left {
+        (
+            ids.to_vec(),
+            ids.iter()
+                .map(|(id, _)| (urls[*id as usize].clone(), WebSeedKind::Url))
+                .collect(),
+        )
+    };
+    type Round = (Vec<(u32, Option<SocketAddr>)>, Left);
+    let rounds: [Round; 4] = [
+        (
+            vec![],
+            expected(&[
+                (1, true),
+                (3, false),
+                (4, false),
+                (5, false),
+                (6, false),
+                (7, false),
+                (8, false),
+            ]),
+        ),
+        (
+            vec![(4, at(1004))],
+            expected(&[
+                (1, true),
+                (3, true),
+                (4, false),
+                (5, false),
+                (6, false),
+                (7, false),
+                (8, false),
+            ]),
+        ),
+        (
+            vec![(7, at(1007))],
+            expected(&[
+                (1, true),
+                (3, true),
+                (4, false),
+                (5, false),
+                (7, false),
+                (8, false),
+            ]),
+        ),
+        (
+            vec![(8, at(1008))],
+            expected(&[
+                (1, true),
+                (3, true),
+                (4, false),
+                (5, false),
+                (7, false),
+                (8, false),
+            ]),
+        ),
+    ];
+    for (round, (want_due, want_left)) in rounds.into_iter().enumerate() {
+        let got: Vec<(u32, Option<SocketAddr>)> = seeds
+            .due(now, interesting, false)
+            .into_iter()
+            .map(|due| (due.id, due.endpoint))
+            .collect();
+        assert_eq!(got, want_due, "round {round}");
+        assert_eq!(left(&seeds), want_left, "round {round}");
+        for (id, _) in got {
+            seeds.with_entry(id, |e| e.retry = Some(now + Duration::from_secs(60)));
         }
     }
 }

@@ -2083,7 +2083,7 @@ fn tcp_peer_closed_sees_a_server_side_close_on_an_idle_socket() {
         !tcp_peer_closed(&client),
         "an open idle socket is not closed"
     );
-    // A terminal response followed by FIN used to hide EOF indefinitely.
+    // A terminal response followed by FIN does not hide the EOF.
     {
         use std::io::Write;
         (&server).write_all(b"400 idle timeout\r\n").unwrap();

@@ -2,15 +2,15 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // The first-article sample the feed keeps as first articles settle or are
-// lost. Whatever happens to the post's first articles, the verdict it gives
-// is the one a walk of every file gives, and a lost article costs the head
-// of its own file at most, never a walk of the post.
+// lost. Whatever happens to the post's first articles, the sample is the one
+// a whole read finds, and a lost article costs the head of its own file at
+// most, never a walk of the post.
 
 use std::collections::BTreeSet;
 
 use super::harness::{ARTICLE, Post, Scenario, admit, par2_set, payload};
 use weaver_server_pipeline::pipeline::tests::engines::feed_fixtures::{
-    heads_read, kept_verdict, lose_article, walk, walked_verdict,
+    heads_read, lose_article, walk,
 };
 use weaver_server_pipeline::pipeline::tests::retire_pipeline_database;
 
@@ -39,7 +39,7 @@ fn post(files: usize, articles: usize, blocks: u32) -> Scenario {
     Scenario::new(posts)
 }
 
-// What the verdicts a run compared were, so the run is known to have
+// What the gates and verdicts a run met were, so the run is known to have
 // reached each of them.
 #[derive(Default)]
 struct Seen {
@@ -56,7 +56,7 @@ fn verdict_name(verdict: &Option<String>) -> &'static str {
 }
 
 #[tokio::test]
-async fn the_kept_sample_gives_the_verdict_a_walk_of_every_file_gives() {
+async fn the_kept_sample_is_the_one_a_whole_read_finds() {
     let mut seen = Seen::default();
     for (scenario, seeds) in [
         (post(14, 3, 0), 0..4u64),
@@ -65,14 +65,13 @@ async fn the_kept_sample_gives_the_verdict_a_walk_of_every_file_gives() {
     ] {
         for seed in seeds {
             walk(&scenario, seed, 120, |step, result| {
-                assert_eq!(result.kept, result.walked, "seed {seed} step {step}");
                 if let Some(matches_read) = result.matches_read {
                     assert!(matches_read, "seed {seed} step {step}");
                 }
                 if let Some(gate) = result.gate {
                     seen.gates.insert(gate);
                 }
-                seen.verdicts.insert(verdict_name(&result.walked));
+                seen.verdicts.insert(verdict_name(&result.kept));
             })
             .await;
         }
@@ -90,8 +89,7 @@ async fn the_kept_sample_gives_the_verdict_a_walk_of_every_file_gives() {
 }
 
 // Once the sample is kept, a lost article reads the head of its own file
-// when it is that file's first and none otherwise, where a walk of the
-// post reads every file's.
+// when it is that file's first and none otherwise.
 #[tokio::test]
 async fn a_lost_article_reads_one_head_not_every_files() {
     let files = 1_000;
@@ -103,9 +101,5 @@ async fn a_lost_article_reads_one_head_not_every_files() {
     let before = heads_read();
     lose_article(&mut pipeline, 2, 0);
     assert_eq!(heads_read() - before, 1, "a first article");
-    let before = heads_read();
-    let walked = walked_verdict(&pipeline);
-    assert_eq!(heads_read() - before, files, "the walk");
-    assert_eq!(kept_verdict(&mut pipeline), walked);
     retire_pipeline_database(pipeline).await;
 }

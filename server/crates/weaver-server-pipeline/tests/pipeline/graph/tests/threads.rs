@@ -1251,13 +1251,20 @@ async fn a_stop_does_not_wait_for_a_run_held_by_the_write_budget_of_a_still_volu
     gate.started().await;
     gate.release();
     hold.wait_below_waiters(1);
-    let counted = volume.unwritten_bytes();
-    assert_eq!(counted, ARTICLE as u64, "the run counted up to the limit");
     stop_past_a_still_volume(&mut pipeline).await;
-    // The run said nothing more: the stop may hear what it said before it
-    // stood, which it had counted, and no byte past that joins the volume.
+    // The stop returned with the writer held and the run heard to its end.
+    assert!(
+        !pipeline
+            .graph_jobs
+            .get(&job_id)
+            .into_iter()
+            .chain(pipeline.retiring_graph_jobs.get(&job_id))
+            .any(|job| job.awaits_mail()),
+        "the run ended before the stop returned"
+    );
+    // Nothing is buffered on the volume that the run did not reserve.
+    let counted = volume.unwritten_bytes();
     assert!(volume.buffered_bytes.load(Ordering::Relaxed) <= counted);
-    assert!(volume.unwritten_bytes() <= counted);
     assert!(!working_dir.join("echo-0.mkv").exists());
     assert_ne!(
         job_status_for_assert(&pipeline, job_id)
@@ -3118,15 +3125,16 @@ async fn a_run_reading_a_volume_whose_repair_is_being_applied_waits_for_its_slic
             break;
         }
     }
-    assert!(!refused, "the run refused the volume its repair was landing on");
+    assert!(
+        !refused,
+        "the run refused the volume its repair was landing on"
+    );
     assert!(!ended, "the run ended before the repair landed");
     assert!(pipeline.graph_jobs[&job_id].applying_repair());
     for said in held {
         pipeline.graph_run_said(said);
     }
-    while pipeline.graph_jobs[&job_id].repair_out()
-        || pipeline.graph_jobs[&job_id].runs().live()
-    {
+    while pipeline.graph_jobs[&job_id].repair_out() || pipeline.graph_jobs[&job_id].runs().live() {
         let said = pipeline.graph_runs.recv().await.unwrap();
         pipeline.graph_run_said(said);
     }

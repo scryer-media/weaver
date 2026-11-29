@@ -59,7 +59,14 @@ async fn a_metainfo_becomes_a_job_and_its_duplicate_is_refused() {
     assert_eq!(stored.source, TorrentSource::Metainfo);
     assert_eq!(
         stored.storage_dir.as_deref(),
-        Some(rig.dir.path().join("complete/set").to_str().unwrap())
+        Some(
+            rig.dir
+                .path()
+                .join("complete")
+                .join("set")
+                .to_str()
+                .unwrap()
+        )
     );
     let view = rig.service.torrent(job_id).await.unwrap();
     assert_eq!(view.total_bytes, 3000);
@@ -162,20 +169,13 @@ async fn admission_leaves_out_unwanted_files_even_all_of_them_and_refuses_execut
     rig.service.stop().await;
 }
 
-// The magnet of `job_id` once its fetch has ended and left it held: a fetch
-// publishes as it ends.
+// The magnet of `job_id`, the service's first, once its fetch has ended and
+// left it held. A fetch's end rings after the hold is set; the published
+// figures do not move for a torrent no publish of every torrent has placed.
 async fn magnet_held(service: &TorrentService, job_id: JobId) {
-    let mut published = service.inner.published.subscribe();
-    loop {
-        published.borrow_and_update();
-        {
-            let live = service.inner.live.lock().await;
-            if live[&job_id].held.is_some() && live[&job_id].resolving.is_none() {
-                return;
-            }
-        }
-        published.changed().await.unwrap();
-    }
+    service.fetches_ended(1).await;
+    let live = service.inner.live.lock().await;
+    assert!(live[&job_id].held.is_some() && live[&job_id].resolving.is_none());
 }
 
 // A magnet is added whatever its route's state (libtorrent
@@ -230,6 +230,66 @@ async fn a_magnets_add_is_answered_before_its_routes_session_opens() {
         rig.service.inner.live.lock().await[&job_id].resolving,
         Some(Resolving::Fetching(_))
     ));
+    rig.service.stop().await;
+}
+
+// A pause and a resume of a magnet whose metainfo is fetched, the resume
+// asked while the pause waits its turn at the torrents: the pause's intent
+// and the end of its fetch land together, before the resume, which finds
+// the fetch ended and starts it again. The magnet ends fetching, resumed.
+// The test holds the torrents while both are asked, so the pause comes
+// first and the resume waits behind it.
+#[tokio::test]
+async fn a_resume_asked_while_a_magnets_pause_lands_leaves_it_fetching() {
+    use crate::torrents::{KeptIntent, TorrentIntent};
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    rig.routes.unanswered.send_replace(true);
+    let mut asked = rig.routes.asked.subscribe();
+    let before = *asked.borrow_and_update();
+    let hash = "1123456789abcdef0123456789abcdef01234567";
+    let magnet = format!("magnet:?xt=urn:btih:{hash}&tr=http%3A%2F%2F127.0.0.1%3A9%2Fannounce");
+    let job_id = rig
+        .service
+        .add(request(AddSource::Magnet(magnet)))
+        .await
+        .unwrap();
+    asked.wait_for(|asked| *asked > before).await.unwrap();
+    assert!(matches!(
+        rig.service.inner.live.lock().await[&job_id].resolving,
+        Some(Resolving::Fetching(_))
+    ));
+
+    // Both are asked while the torrents are held: on this one thread each
+    // runs until it waits for them, the pause first.
+    let held = rig.service.inner.live.lock().await;
+    let pause = tokio::spawn({
+        let service = rig.service.clone();
+        async move { service.pause(job_id).await }
+    });
+    let resume = tokio::spawn({
+        let service = rig.service.clone();
+        async move { service.resume(job_id).await }
+    });
+    tokio::task::yield_now().await;
+    drop(held);
+    pause.await.unwrap().unwrap();
+    resume.await.unwrap().unwrap();
+
+    let live = rig.service.inner.live.lock().await;
+    assert_eq!(
+        live[&job_id].record.kept,
+        KeptIntent::Intent(TorrentIntent::Resumed)
+    );
+    assert!(
+        matches!(live[&job_id].resolving, Some(Resolving::Fetching(_))),
+        "the resumed magnet does not fetch"
+    );
+    drop(live);
+    assert_eq!(
+        rig.db.get_torrent(job_id).unwrap().unwrap().kept,
+        KeptIntent::Intent(TorrentIntent::Resumed)
+    );
     rig.service.stop().await;
 }
 
@@ -400,7 +460,12 @@ async fn torrents_with_one_name_get_their_own_directories() {
     }
     assert_eq!(
         dirs[0],
-        rig.dir.path().join("complete/set").to_str().unwrap()
+        rig.dir
+            .path()
+            .join("complete")
+            .join("set")
+            .to_str()
+            .unwrap()
     );
     assert_ne!(dirs[0], dirs[1]);
 }
@@ -771,14 +836,14 @@ async fn attached_seeds(service: &TorrentService, job_id: JobId) -> Vec<String> 
     }
 }
 
-// The metainfo column of a torrent's row, as stored.
+// A torrent's metainfo, as stored.
 fn stored_metainfo(db: &Database, job_id: JobId) -> Vec<u8> {
     use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
     let datastore = db.datastore();
     db.run_sql_blocking_read(async move {
         let rows = SqlRuntime::fetch_all(
             datastore.read_exec(),
-            "SELECT metainfo FROM torrents WHERE job_id = {}",
+            "SELECT metainfo FROM torrent_metainfo WHERE job_id = {}",
             &[SqlArg::I64(job_id.0 as i64)],
         )
         .await?;
@@ -1135,7 +1200,15 @@ async fn an_add_in_a_category_there_is_none_of_makes_it() {
             .unwrap()
             .storage_dir
             .as_deref(),
-        Some(rig.dir.path().join("complete/films/set").to_str().unwrap())
+        Some(
+            rig.dir
+                .path()
+                .join("complete")
+                .join("films")
+                .join("set")
+                .to_str()
+                .unwrap()
+        )
     );
     rig.service.stop().await;
 }

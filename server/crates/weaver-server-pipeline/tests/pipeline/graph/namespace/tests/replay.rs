@@ -443,7 +443,7 @@ fn same_path_backing_changes_invalidate_replay_even_without_tree_edits() {
         .leaves
         .get_mut(&MemberId(0))
         .unwrap()
-        .write(LoopSite::LeafWrite, 11, &[0x29], None)
+        .write(LoopSite::LeafWrite, 11, &[0x29], None, false)
         .unwrap();
     expected[11] = 0x29;
     assert_eq!(job.tree.generation(), before);
@@ -588,7 +588,9 @@ fn whole_hand_over(how: HandOver) -> (HandedOver, Vec<u8>, String, u64) {
 
 // The archive hears every run of the file with the provenance it arrived
 // with, as before, and keeps the same record; only the write of each byte
-// over itself is gone.
+// over itself is gone. Only where a file's number can be read: elsewhere no
+// two files are said to be one, and every byte is written.
+#[cfg(unix)]
 #[test]
 fn a_leaf_handed_to_a_whole_volume_archive_is_not_written_over_itself() {
     let (written_over, volume, effects_over, rewrote) = whole_hand_over(HandOver {
@@ -653,6 +655,7 @@ fn a_hand_over_with_no_second_name_writes_every_byte() {
 }
 
 // The file a test's leaf over `name` in `dir` is, as the file system tells.
+#[cfg(unix)]
 fn file_of(dir: &Path, name: &str) -> crate::pipeline::graph::leaf::FileId {
     Leaf::over(dir, name, true)
         .file_id(LoopSite::LeafWrite)
