@@ -47,6 +47,9 @@ Everything below is new since 0.17.5.
 - **Compressed torrents and magnets.** An uploaded `.torrent` or `.magnet`
   file may be compressed, as an NZB may. The add dialog offers `.gz`,
   `.xz` and `.zst`.
+- **Priorities stick during a recheck.** You can change file and piece
+  priorities while a torrent is checking its files. The changes apply
+  before it resumes downloading.
 
 ## Archives and repair
 
@@ -72,6 +75,8 @@ Everything below is new since 0.17.5.
 - **RAR4 volumes with no useful name** are placed from their end record,
   which is fetched early. With encrypted headers, the job's password
   reads it.
+- **Tracker lists in split RARs.** Weaver finds the member's remaining
+  volumes using the filename recorded in the archive header.
 
 ## Agents and API keys
 
@@ -98,7 +103,12 @@ Everything below is new since 0.17.5.
 - **Rail.** Links to the docs, Reddit and Discord. Providers are listed
   busiest first, four in view, and the list scrolls past that.
 - **Torrent detail** pages its files, and goes quiet while its tab is
-  hidden.
+  hidden. Timed-pause countdowns also stop ticking in a hidden tab and
+  refresh when you return.
+- **Phone and tablet layouts.** Settings, job details, and the provider
+  dashboard fit better on narrow screens.
+- **Torrent rate limits.** The detail page saves edits in order so an
+  earlier response cannot replace a newer setting.
 
 ## Networking
 
@@ -106,6 +116,9 @@ Everything below is new since 0.17.5.
   and peers report. A server's or a torrent route's leg also has **Check
   public address**, which sends one request through that leg to
   Cloudflare's trace page. It is sent only when you ask.
+- **WireGuard imports.** Pasting a Proton WireGuard config uses its
+  port-forwarding comments to set NAT-PMP and show whether port
+  forwarding is enabled.
 
 ## Helm chart
 
@@ -139,6 +152,9 @@ Everything below is new since 0.17.5.
   name of a file that was itself moving.
 - **`updateServer` keeps the username** when it is left out, as it keeps
   the password. An empty one clears it.
+- **Egress quota messages cover queued downloads.** Weaver shows the
+  quota holding downloads back even when their articles are still queued.
+- **DNS over HTTPS.** A malformed chunked reply is reported as invalid.
 
 ## Faster
 
@@ -148,7 +164,7 @@ Everything below is new since 0.17.5.
   all of a job's volumes, files or sets.
 - **Smaller API reads.** `jobDetailSnapshot`, `systemInfo` and
   `torrentHistory` read only what a query selects. A torrent's files are
-  read a page at a time.
+  read a page at a time, including their live progress.
 
 ## API changes
 
@@ -176,6 +192,8 @@ Everything below is new since 0.17.5.
     `SubmitTorrentResult`, and a torrent already added is answered as
     `DUPLICATE` or `IDEMPOTENT_REPLAY` instead of refused.
   - Torrent actions return the `Torrent`; `removeTorrent` returns its id.
+  - Read `trackers` on `torrent(id)`. Selecting it on
+    `QueueItem.torrent` or `torrentRowUpdates` returns `INVALID_INPUT`.
   - `setTorrentRateLimits` takes `uploadBps` and `downloadBps` and sets
     both. Left out or null is no limit.
   - Fields are renamed, among them `infohash` to `infohashV1` (now
@@ -203,8 +221,10 @@ Everything below is new since 0.17.5.
 
 ## Dependencies
 
-- **Updated:** sevenz-turbo 0.30.4 to 0.31.0.
-- **New:** rmcp, server side only, for the MCP endpoint.
+- **Archive and repair:** sevenz-turbo 0.31.0, unrar-rs 0.16.9, ZIP
+  9.9.0, par2-rs 0.13.2, and par3-rs 0.8.4.
+- **HTTP and database:** Hyper 1.13.0 and SQLx 0.9.1.
+- **New:** rmcp 3.12.0, server side only, for the MCP endpoint.
 
 ## Tests and build
 
@@ -215,3 +235,4 @@ Everything below is new since 0.17.5.
   and install it on a kind cluster.
 - **Regression cases** cover mixed 7z and RAR sets, PAR2 repair across two
   slice sizes, and a job with 34 PAR2 sets of different slice sizes.
+- **Build tools:** Rust 1.100.1, Node.js 26, and Vite 8.4.0.
