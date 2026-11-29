@@ -33,8 +33,9 @@ useful; never parse it.
 | `NOT_FOUND` | Id does not exist | Re-read ids from a list query. Never guess ids. |
 | `CURSOR_INVALID`, `CURSOR_EXPIRED` | A paging cursor is not one Weaver issued, or is too old | Start the listing again from the first page. |
 | `CONFLICT` | The item already exists, changed underneath, or a batch selection no longer matches the confirmed count (`matched`) | Re-read, show the new state or count, get a new yes. |
-| `DUPLICATE` | An add matched a download Weaver already has | Report; the operator decides. |
+| `DUPLICATE` | An add that takes an NZB or a torrent matched a torrent Weaver already has. `submitTorrent` answers `status` `DUPLICATE` instead | Report; the operator decides. |
 | `NAME_TAKEN` | A name already exists | Pick another name. |
+| `ENV_PINNED` | An environment variable on the host sets this value, so it cannot be saved | Host setting; report and stop. |
 | `SECRET_IN_USE` | A stored secret is still used | Report what uses it. |
 | `BATCH_TOO_LARGE` | Too many items in one call | Split the call. |
 

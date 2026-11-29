@@ -81,13 +81,16 @@ means writes wait for buffered data to reach disk.
 | Kind | Meaning | Look at |
 |---|---|---|
 | `NONE` | Nothing holds downloads | |
-| `MANUAL_PAUSE` | The operator paused all | `resumeAtEpochMs` |
+| `MANUAL_PAUSE` | The operator paused Weaver (web label **Pause Weaver**) | `resumeAtEpochMs` |
 | `SPEED_TEST` | A speed test runs | |
 | `SCHEDULED` | The schedule holds or limits | `scheduleHoldReason`, `speedLimitInForce` |
 | `EGRESS_QUOTA` | A network route's data quota is spent | `egressName`, `usedBytes`, `limitBytes`, `windowEndsAtEpochMs` |
 | `SERVER_QUOTA` | A news server's data quota is spent | same |
 
 `pausedClasses` lists the job classes (`NZB`, `TORRENT`) paused on their own.
+`classResumes` gives the ones whose pause lifts by itself, and when
+(`resumeAtEpochMs`); one not in it waits to be
+resumed, or for the schedule that paused it.
 
 ## News servers (`ServerHealth`)
 
@@ -116,6 +119,7 @@ The ones that explain a failure:
 | `EXTRACTION_FAILED`, `EXTRACTION_MEMBER_FAILED` | Unpack failed, whole or one member |
 | `ARCHIVE_DEMOTED` | An archive was set aside |
 | `RECOVERY_SET_UNUSED` | A recovery set was not used |
+| `SFV_MISMATCH` | A delivered file does not match its CRC32 in an SFV. A note only: it changes no status and fails no job |
 | `SCRIPT_ERROR`, `SCRIPT_WARNING` | A post-processing script complained |
 | `JOB_FAILED` | The final failure |
 
@@ -125,7 +129,9 @@ The ones that explain a failure:
 - Node `givenUp` true with `reason` (e.g. `encrypted`, `compressed`): Weaver
   stopped trying that archive. `passwordNeeded` true: it needs a password.
 - Recovery `kind`: `par2`, `par3`, `sfv`, `rar_recovery`, `rar_record`.
-  `outcome`: `clean`, `repaired`, `impossible`, `waiting`, `unread`.
+  `outcome`: `clean`, `repaired`, `impossible`, `waiting`, `unread`, or null.
+  An SFV never rules: its `outcome` is null (jobs that ended before 0.17.6
+  may show one), and it fails or vouches for nothing.
 - `post.missingArticles`, `post.failedArticles`: article losses in the
   posting.
 
@@ -159,7 +165,9 @@ Tracker `status`: `NOT_CONTACTED`, `WORKING`, `NOT_WORKING`,
 `UNREACHABLE`, `DISABLED`. `fails` counts failures in a row.
 
 A private torrent uses its trackers only: no DHT, no peer exchange, no local
-discovery.
+discovery. For the others, Settings → Torrents has a **DHT**, **PEX** and
+**LSD** switch; one that is off is off for every torrent, whatever its
+tracker rule says. `exposure.dht` says whether a route runs the DHT.
 
 Route `reason` (`TorrentRouteReason`, on a torrent as `routeReason`):
 

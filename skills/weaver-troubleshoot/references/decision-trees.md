@@ -9,7 +9,7 @@ Shared first step for every tree:
 
 ```sh
 sh "$G" "$O"/QueueState.graphql > state.json
-jq '.data.globalQueueState | {isPaused, pausedClasses, block: .downloadBlock.kind,
+jq '.data.globalQueueState | {isPaused, pausedClasses, classResumes, block: .downloadBlock.kind,
   hold: .downloadBlock.scheduleHoldReason, slow: [.downloadBlock.diskVolumes[] | select(.slow) | .label]}' state.json
 ```
 
@@ -90,6 +90,7 @@ its own. Report it and stop.
    - A node `givenUp` with `passwordNeeded` → needs a password.
    - `givenUp` with `reason` `encrypted` or `compressed` → Weaver cannot read
      that archive.
+   - `SFV_MISMATCH` events → a note, never the cause of a failure.
    - `EXTRACTION_FAILED` / `EXTRACTION_MEMBER_FAILED` events → unpack
      failed; quote the event message.
    - `SCRIPT_ERROR` events → a post-processing script failed.
@@ -198,6 +199,9 @@ decides.
      may serve the metadata.
    - Every tracker `NOT_WORKING`, `UNREACHABLE` or `TRACKER_ERROR` → quote
      the tracker `message`. A private torrent has no other peer source.
+   - No tracker and `exposure.dht` false on its route → a public torrent has
+     no peer source from the DHT; the operator checks the **DHT** switch in
+     Settings → Torrents and the route.
    - Trackers `WORKING` but `swarmSeeds` 0 → no seeder exists. Not a Weaver
      fault.
    - Trackers `WORKING`, seeders exist, `connectedPeers` 0, route `exposure.inbound`

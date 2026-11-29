@@ -70,7 +70,7 @@ Each file's leading comment gives its purpose and a variables example.
      os: .data.systemInfo.operatingSystem, deploy: .data.systemInfo.deployment,
      update: .data.updateStatus.updateAvailable}' facts.json
    sh "$G" "$S"/operations/QueueState.graphql > state.json
-   jq '.data.globalQueueState | {isPaused, pausedClasses, block: .downloadBlock.kind}' state.json
+   jq '.data.globalQueueState | {isPaused, pausedClasses, classResumes, block: .downloadBlock.kind}' state.json
    ```
 
 3. **Walk the decision tree.** Load `references/decision-trees.md`; follow

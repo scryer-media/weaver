@@ -7,6 +7,10 @@ query QueueState {
     pausedClasses
     speedLimitBytesPerSec
     resumeAtEpochMs
+    classResumes {
+      class
+      resumeAtEpochMs
+    }
     downloadBlock {
       kind
       egressName
