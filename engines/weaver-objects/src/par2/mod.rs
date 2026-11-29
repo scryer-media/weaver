@@ -1754,6 +1754,26 @@ impl Recovery for Par2 {
         self.outcome_of_sets()
     }
 
+    fn ruling_of(&self, member: MemberId) -> Option<RepairOutcome> {
+        let mut ruled = None;
+        for key in self.covered.sets(member) {
+            let Some(state) = self.sets.get(key) else {
+                continue;
+            };
+            // As `rulings` says the set's ruling: short on what was
+            // refused, otherwise its last repair, none since a bind voided it.
+            let outcome = self
+                .refused_short(key)
+                .or(state.last.map(|last| last.outcome));
+            match outcome {
+                Some(RepairOutcome::Clean | RepairOutcome::Repaired { .. }) => return outcome,
+                Some(_) if ruled.is_none() => ruled = outcome,
+                _ => {}
+            }
+        }
+        ruled
+    }
+
     // PAR2 ranks above every other format, for now: where a PAR2 set and
     // another set disagree on a member, the PAR2 set's bytes are kept.
     fn precedence(&self) -> u8 {

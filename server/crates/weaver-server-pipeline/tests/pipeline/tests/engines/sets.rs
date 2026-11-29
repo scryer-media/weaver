@@ -421,3 +421,79 @@ async fn a_name_the_set_spells_another_way_moves_nothing() {
     assert_eq!(graph.files.len(), 1, "{:?}", graph.files.keys());
     assert_eq!(namespace_move_counts().0, 0);
 }
+
+// Two stored RAR archives under one PAR2 object of two sets of different
+// slice sizes, each posted with two slices of its member zeroed, so every
+// article decodes and only the sets and the members' checksums see the
+// damage. The primary set repairs its two slices; the secondary set is one
+// block short of its two. The short set does not void the repair beside it:
+// the primary member is delivered whole, the job is Partial, and the failure
+// names only the secondary archive.
+#[tokio::test]
+async fn a_short_set_does_not_void_the_repair_of_a_sibling_set() {
+    use crate::jobs::model::JobStatus;
+    use weaver_server_pipeline::pipeline::tests::engines::depth::{articles_inside, rar};
+
+    // `archive` with `ARTICLE * 2` bytes zeroed from article `from`.
+    fn zeroed(archive: &[u8], from: u32) -> Vec<u8> {
+        let mut bytes = archive.to_vec();
+        let at = from as usize * ARTICLE;
+        bytes[at..at + 2 * ARTICLE].fill(0);
+        bytes
+    }
+
+    let feature = payload(8 * ARTICLE, 71);
+    let bonus = payload(8 * ARTICLE, 72);
+    let primary = rar(&[("feature.mkv", feature.clone())]);
+    let secondary = rar(&[("bonus.mkv", bonus.clone())]);
+    // One article a slice: two slices damaged, four blocks to mend them.
+    let primary_from = articles_inside(&primary, &feature)[1];
+    // Two articles a slice, damage from an odd article: two slices damaged,
+    // one block.
+    let secondary_from = articles_inside(&secondary, &bonus)
+        .into_iter()
+        .find(|ordinal| ordinal % 2 == 1)
+        .unwrap();
+    let mut posts = vec![
+        Post::plain("primary.rar", zeroed(&primary, primary_from)),
+        Post::plain("secondary.rar", zeroed(&secondary, secondary_from)),
+    ];
+    posts.extend(par2_volumes_sliced(
+        "primary.rar",
+        &[("primary.rar", &primary)],
+        ARTICLE as u64,
+        4,
+        1,
+    ));
+    posts.extend(par2_volumes_sliced(
+        "secondary.rar",
+        &[("secondary.rar", &secondary)],
+        2 * ARTICLE as u64,
+        1,
+        1,
+    ));
+    let graph = run(&Scenario::new(posts)).await;
+    let summary = format!(
+        "{:?} {:?} {:?} {:?} {:?}",
+        graph.status,
+        graph.history_error,
+        graph.graph().rulings,
+        graph.graph().delivery,
+        graph.files.keys()
+    );
+    assert_eq!(graph.status, Some(JobStatus::Partial), "{summary}");
+    assert_eq!(
+        delivered(&graph, "feature.mkv"),
+        Some(feature.as_slice()),
+        "{summary}"
+    );
+    assert_eq!(delivered(&graph, "bonus.mkv"), None, "{summary}");
+    assert_eq!(
+        graph.graph().delivery.unrepaired,
+        ["secondary.rar"],
+        "{summary}"
+    );
+    let failure = graph.history_error.as_deref().unwrap_or_default();
+    assert!(failure.contains("secondary.rar"), "{summary}");
+    assert!(!failure.contains("primary.rar"), "{summary}");
+}

@@ -517,22 +517,35 @@ impl NamespaceWriter {
             return false;
         }
         let mut covering = self.covering(tree, sets, member).peekable();
-        covering.peek().is_some() && covering.all(|set| self.stands_proved(tree, set))
+        covering.peek().is_some() && covering.all(|set| self.proves(tree, set, member))
     }
 
-    // The set is home and last ruled clean or repaired: it proves what it
-    // covers.
+    // The set is home and some set of it last ruled clean or repaired: it
+    // proves what that set covers. An object with no sets of its own to
+    // name stands by its own outcome.
     pub(crate) fn stands_proved(&self, tree: &Tree, set: NodeId) -> bool {
+        if tree.lent(set) {
+            return false;
+        }
+        let Some(recovery) = tree.recovery(set) else {
+            return false;
+        };
+        let mut rulings = Vec::new();
+        recovery.sets(&mut rulings);
+        if rulings.is_empty() {
+            return proving(recovery.outcome());
+        }
+        rulings.iter().any(|ruling| proving(ruling.outcome))
+    }
+
+    // The set is home and the set of it that describes the member last
+    // ruled clean or repaired: it proves the member, whatever a sibling set
+    // of the same object ruled.
+    pub(crate) fn proves(&self, tree: &Tree, set: NodeId, member: MemberId) -> bool {
         !tree.lent(set)
             && tree
                 .recovery(set)
-                .and_then(|recovery| recovery.outcome())
-                .is_some_and(|outcome| {
-                    matches!(
-                        outcome,
-                        RepairOutcome::Clean | RepairOutcome::Repaired { .. }
-                    )
-                })
+                .is_some_and(|recovery| proving(recovery.ruling_of(member)))
     }
 
     // Every set of every namespace has ruled on something other than
@@ -1568,9 +1581,9 @@ impl NamespaceWriter {
                         tail.into = into;
                         return Ok(Some(bytes));
                     }
-                    // The ruling as the set stands now: one given before the
+                    // The rulings as the sets stand now: one given before the
                     // bind changed what it covers is void, and vouches for
-                    // nothing.
+                    // nothing. Each set vouches for its own members only.
                     if self.stands_proved(tree, tail.set) {
                         let marked = self.vouched(tree, (tail.node, tail.set));
                         tail.rewritten
@@ -1783,6 +1796,7 @@ impl NamespaceWriter {
                     .filter(|(member, _)| {
                         self.covering(tree, &sets, *member)
                             .any(|covering| covering == set)
+                            && self.proves(tree, set, *member)
                     })
                     .filter_map(|(member, range)| {
                         Some((
@@ -2455,6 +2469,14 @@ fn closed_in(tree: &Tree, node: NodeId, member: MemberId) -> bool {
     tree.namespace(node)
         .and_then(|namespace| namespace.get(member))
         .is_some_and(|record| record.closed)
+}
+
+// A ruling that proves what it covers: clean or repaired.
+fn proving(outcome: Option<RepairOutcome>) -> bool {
+    matches!(
+        outcome,
+        Some(RepairOutcome::Clean | RepairOutcome::Repaired { .. })
+    )
 }
 
 // Still open, though every byte of its stated length is in and none is

@@ -265,7 +265,7 @@ fn log_set_rulings(job_id: JobId, job: &GraphJob) {
                 job_id = job_id.0,
                 node = object.node.0,
                 kind = %object.kind,
-                set = %object.name,
+                set = %ruling.name.as_deref().unwrap_or(&object.name),
                 recovery_set_id = %ruling.id,
                 slice_size = ruling.slice_size,
                 blocks_reachable = ruling.blocks_reachable,
