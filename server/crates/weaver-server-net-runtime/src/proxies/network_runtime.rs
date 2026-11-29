@@ -800,6 +800,31 @@ impl NetworkRuntime {
     // dial anything until a quota resets.
     pub fn has_leg_in_quota(&self, consumer: Consumer) -> bool {
         let quota_blocked = self.quota_blocked_egresses();
+        let (route, cap) = self.saved_route(consumer);
+        route_has_leg_in_quota(&route, cap, &quota_blocked)
+    }
+    // The egress out of quota that keeps `consumer`'s route from dialling,
+    // the lowest id first. None while the route still gives connections to a
+    // leg that has quota.
+    pub fn quota_blocking_egress(&self, consumer: Consumer) -> Option<u32> {
+        let quota_blocked = self.quota_blocked_egresses();
+        if quota_blocked.is_empty() {
+            return None;
+        }
+        let (route, cap) = self.saved_route(consumer);
+        if route_has_leg_in_quota(&route, cap, &quota_blocked) {
+            return None;
+        }
+        route
+            .legs
+            .iter()
+            .map(|leg| leg.egress_id)
+            .filter(|egress_id| quota_blocked.contains(egress_id))
+            .min()
+    }
+    // The route `consumer` is configured for, and the connection cap of its
+    // live route when it has one.
+    fn saved_route(&self, consumer: Consumer) -> (Route, Option<u16>) {
         let config = self.configuration.read().expect("network configuration");
         let route = config
             .policies
@@ -813,7 +838,7 @@ impl NetworkRuntime {
             .expect("network routes")
             .get(&consumer.key())
             .map(|live| live.cap.load(std::sync::atomic::Ordering::Acquire));
-        route_has_leg_in_quota(&route, cap, &quota_blocked)
+        (route, cap)
     }
     // The live download-quota usage of one egress, when this runtime
     // enforces download policies.
