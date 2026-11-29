@@ -399,14 +399,31 @@ async fn call(
     Ok((reply, !close))
 }
 
-// What a hyper error says of the exchange: a response that does not parse is
-// invalid, anything else a reply cut short.
+// What a hyper error says of the exchange: a response whose head does not
+// parse, or whose chunks do not, is invalid, anything else a reply cut short.
 fn failed(error: hyper::Error) -> Exchanged {
-    if error.is_parse() {
+    if error.is_parse() || misframed(&error) {
         Exchanged::Invalid
     } else {
         Exchanged::Cut
     }
+}
+
+// Whether `error` is hyper's refusal of a body's chunks, which it states as
+// an IO error of its own. An end of stream inside a chunk is another kind,
+// and the connection's own errors hold a TLS error or none.
+fn misframed(error: &hyper::Error) -> bool {
+    use std::io::{Error, ErrorKind};
+    std::error::Error::source(error)
+        .and_then(|cause| cause.downcast_ref::<Error>())
+        .is_some_and(|cause| {
+            matches!(
+                cause.kind(),
+                ErrorKind::InvalidInput | ErrorKind::InvalidData
+            ) && cause
+                .get_ref()
+                .is_some_and(|inner| !inner.is::<tokio_rustls::rustls::Error>())
+        })
 }
 
 // What a hyper error says of an HTTP/2 exchange, by the h2 error beneath

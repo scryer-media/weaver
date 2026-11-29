@@ -1803,6 +1803,37 @@ async fn doh_fails_a_chunked_body_over_the_size_cap() {
     .await;
 }
 
+fn chunked_body(headers: &[&str], body: &[u8]) -> Vec<u8> {
+    let mut all = vec![
+        "content-type: application/dns-message",
+        "transfer-encoding: chunked",
+    ];
+    all.extend(headers);
+    http("200 OK", &all, body)
+}
+
+#[tokio::test(start_paused = true)]
+async fn doh_fails_chunks_that_do_not_parse_as_invalid() {
+    // A size that is no number, one past 64 bits, and a chunk longer than
+    // its size says.
+    for body in ["xyz\r\n", "fffffffffffffffff\r\n", "1\r\nab\r\n"] {
+        refused_as_invalid(move |_, _| chunked_body(&[], body.as_bytes())).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn doh_fails_a_connection_closed_inside_a_chunk_as_cut_short() {
+    let (servers, wires) = doh_servers(|_, _| chunked_body(&["connection: close"], b"20\r\npart"));
+    let resolution = doh_lookup(&servers, &wires, Trust::AsSent).await;
+    assert_eq!(
+        resolution.error,
+        Some(failure(
+            LookupFailure::NoReply,
+            "192.0.2.53: the connection closed part way through a reply",
+        ))
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn doh_fails_a_body_it_cannot_delimit() {
     // Both length headers, neither, and codings other than chunked alone.
