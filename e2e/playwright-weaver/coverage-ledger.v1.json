@@ -788,6 +788,12 @@
       "oracle": "api-metrics"
     },
     {
+      "name": "legPublicAddress",
+      "owner": "advanced-networking-routes",
+      "oracle": "unit-only",
+      "rationale": "The lookup asks one fixed service on the public internet, which a release-gate stack does not reach; the named-leg-only dial, the refusal for a route not running and the address read from the answer are covered by weaver-server-composition routed_http tests and weaver-server-api networking tests."
+    },
+    {
       "name": "startSpeedTest",
       "owner": "speed-test",
       "oracle": "browser"

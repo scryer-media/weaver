@@ -430,14 +430,16 @@ func (lane *torrentLane) submit(fixture *torrentFixture, options submitOptions) 
 		input["unpack"] = true
 	}
 	var out struct {
-		SubmitTorrent torrentView `json:"submitTorrent"`
+		SubmitTorrent struct {
+			Torrent torrentView `json:"torrent"`
+		} `json:"submitTorrent"`
 	}
-	err := lane.gql(`mutation($input: SubmitTorrentInput!) { submitTorrent(input: $input) { `+torrentFields+` } }`,
+	err := lane.gql(`mutation($input: SubmitTorrentInput!) { submitTorrent(input: $input) { torrent { `+torrentFields+` } } }`,
 		map[string]any{"input": input}, &out)
 	if err != nil {
 		return nil, err
 	}
-	return &out.SubmitTorrent, nil
+	return &out.SubmitTorrent.Torrent, nil
 }
 
 func (lane *torrentLane) torrent(id int) (*torrentView, error) {
