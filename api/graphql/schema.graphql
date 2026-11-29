@@ -2206,6 +2206,18 @@ enum LegPathKind {
 	LADDER
 }
 
+"""
+The address the internet sees one leg's traffic come from, as the
+public address service answered through that leg.
+"""
+type LegPublicAddress {
+	address: String!
+	"""
+	The proxy the answering path left through, when it left through one.
+	"""
+	proxyId: Int
+}
+
 type LegResult {
 	position: Int!
 	bytes: Float!
@@ -2553,6 +2565,7 @@ type MutationRoot {
 	deleteProxyPool(id: Int!): Boolean!
 	saveNetworkRoute(kind: NetworkConsumerKind!, id: Int!, input: RouteInput!): NetworkRoute!
 	testVia(route: RouteInput!, subject: TestSubjectInput, target: TestTargetInput, torrent: Boolean! = false): [PathTestResult!]!
+	legPublicAddress(consumer: String!, position: Int!): LegPublicAddress!
 	testEgressInterface(id: Int!, proxyId: Int, host: String!, port: Int!): EgressTestResult! @deprecated(reason: "Use testVia with a direct route on the egress.")
 	testProxyPool(id: Int!, egressId: Int!, host: String, port: Int): [EgressTestResult!]! @deprecated(reason: "Use testVia with a direct route on the egress.")
 	saveProxyProfile(id: Int, input: ProxyProfileInput!): ProxyProfile!
@@ -3325,6 +3338,12 @@ type NetworkLegFlow {
 	path: LegPath!
 	pinnedAddress: String
 	sourceAddress: String
+	"""
+	The address the internet sees the leg's traffic come from, where it
+	is known without asking anyone: on a torrent leg, the address its
+	trackers see.
+	"""
+	publicAddress: String
 	bytesPerSecond: Int!
 	selectedRung: Int
 	selectedProxyId: Int
