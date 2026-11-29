@@ -5,6 +5,9 @@
 // and which combinations the server refuses outright rather than storing a
 // setting the next start will reject.
 
+// Proving the engine types Send and Sync goes deeper than the default limit.
+#![recursion_limit = "256"]
+
 mod common;
 
 use common::{TestHarness, assert_has_errors, assert_no_errors, response_data};

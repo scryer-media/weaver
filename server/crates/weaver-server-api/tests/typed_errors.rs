@@ -3,6 +3,9 @@
 
 // Each refusal carries the code of its kind beside an unchanged sentence.
 
+// Proving the engine types Send and Sync goes deeper than the default limit.
+#![recursion_limit = "256"]
+
 mod common;
 
 use async_graphql::Value;

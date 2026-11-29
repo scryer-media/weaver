@@ -15,6 +15,8 @@
 //! a facade that works with simple serializable types.
 //!
 
+// Proving the engine types Send and Sync goes deeper than the default limit.
+#![recursion_limit = "256"]
 #![warn(clippy::cast_possible_truncation)]
 
 // The e2e carveout lets a torrent make the session announce to local

@@ -5,6 +5,9 @@
 // URL, a magnet link or an infohash, and an upload is an NZB, torrent or
 // magnet file whatever its name.
 
+// Proving the engine types Send and Sync goes deeper than the default limit.
+#![recursion_limit = "256"]
+
 use weaver_server_core::torrents::queries::TorrentsQueries;
 mod common;
 

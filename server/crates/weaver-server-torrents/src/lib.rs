@@ -8,6 +8,9 @@
 // carries both the route ban and the writer gate, and the tests moved here
 // with the torrent client and its speed test write their own rows and dial
 // their own loopback fixtures.
+
+// Proving the engine types Send and Sync goes deeper than the default limit.
+#![recursion_limit = "256"]
 #![cfg_attr(
     test,
     allow(

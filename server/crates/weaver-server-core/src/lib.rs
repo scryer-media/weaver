@@ -5,6 +5,9 @@
 // carries both the route ban and the writer gate, and the application
 // upgrade's tests, moved here with it, build a plain client for their local
 // test server.
+
+// Proving the engine types Send and Sync goes deeper than the default limit.
+#![recursion_limit = "256"]
 #![cfg_attr(
     test,
     allow(

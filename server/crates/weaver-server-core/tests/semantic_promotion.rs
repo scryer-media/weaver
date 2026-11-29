@@ -2,6 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Tests write their own fixtures on raw connections.
+
+// Proving the engine types Send and Sync goes deeper than the default limit.
+#![recursion_limit = "256"]
 #![expect(
     clippy::disallowed_methods,
     reason = "writer gate: tests write their own fixtures on raw connections"
