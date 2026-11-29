@@ -3,6 +3,7 @@
 
 use super::*;
 use weaver_server_disk::operations::disk::volume::LoopSite;
+use weaver_server_disk::pipeline::graph::sparse;
 
 struct Unsegmented;
 
@@ -893,7 +894,9 @@ fn set_run(volumes: &[(String, Vec<u8>)], order: &[usize], pieces: usize) -> Set
 // visit 4 (V - 2) + (V - 2) = 5 (V - 2) held volumes: 150 at V = 32 and
 // 310 at V = 64, not a number that grows with the square of V. The first
 // 32 volumes are the set as it stands with its last 32 not yet posted:
-// what they hold of the member is written, and nothing stays held.
+// what they hold of the member is written, and nothing stays held. A file
+// given its declared length when it was made reads as zeroes past what was
+// written to it, and holds the same bytes otherwise.
 #[test]
 fn held_volumes_of_a_rar_set_arriving_one_by_one_are_visited_linearly() {
     let member: Vec<u8> = (0..252_000usize)
@@ -902,7 +905,16 @@ fn held_volumes_of_a_rar_set_arriving_one_by_one_are_visited_linearly() {
     for (count, total) in [(32usize, 150usize), (64, 310)] {
         let volumes = sixty_four(count);
         let order: Vec<usize> = [0].into_iter().chain(2..count).chain([1]).collect();
-        let run = set_run(&volumes, &order, 4);
+        let sized = {
+            let _sized = sparse::sizing::always();
+            set_run(&volumes, &order, 4)
+        };
+        let run = {
+            let _grown = sparse::sizing::never();
+            set_run(&volumes, &order, 4)
+        };
+        assert_eq!(sized.visits, run.visits, "{count}: sized or grown");
+        assert_eq!(sized.held, run.held, "{count}: sized or grown");
         assert_eq!(
             run.visits[0], [0; 4],
             "{count}: the first volume holds nothing"
@@ -924,6 +936,12 @@ fn held_volumes_of_a_rar_set_arriving_one_by_one_are_visited_linearly() {
         assert!(
             member.starts_with(&run.written) && !run.written.is_empty(),
             "{count}: the member as far as the volumes hold it"
+        );
+        let mut whole = run.written.clone();
+        whole.resize(member.len(), 0);
+        assert!(
+            sized.written == whole,
+            "{count}: the same bytes in a file of its declared length"
         );
         if count == 64 {
             assert!(run.written == member, "the member whole");
