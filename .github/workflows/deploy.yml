@@ -294,6 +294,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       crates: ${{ steps.crates.outputs.crates }}
+      windows: ${{ steps.crates.outputs.windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
@@ -313,6 +314,15 @@ jobs:
           test "$count" -gt 0
           echo "Testing $count crates: $crates"
           echo "crates=$crates" >> "$GITHUB_OUTPUT"
+          # On Windows a crate in `split` takes that many runners, each
+          # running an equal share of its tests.
+          windows="$(jq -c '{"weaver-server-pipeline": 2} as $split
+            | [.[]
+              | ($split[.crate] // 1) as $of
+              | range(1; $of + 1) as $part
+              | if $of == 1 then . + {label: .crate, partition: ""}
+                else . + {label: "\(.crate) \($part)/\($of)", partition: "slice:\($part)/\($of)"} end]' <<<"$crates")"
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
 
   rust-test-crate:
     name: rust-test (${{ matrix.crate }})
@@ -614,7 +624,7 @@ jobs:
         run: cargo clippy --workspace --locked --lib --bins --tests --examples --benches -- -D warnings
 
   rust-test-windows-crate:
-    name: rust-test-windows-x86_64 (${{ matrix.crate }})
+    name: rust-test-windows-x86_64 (${{ matrix.label }})
     if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && needs.rust-test-crates.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     runs-on: windows-2025-vs2026
     timeout-minutes: 120
@@ -622,7 +632,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.rust-test-crates.outputs.crates) }}
+        include: ${{ fromJSON(needs.rust-test-crates.outputs.windows) }}
     env:
       RUSTC_WRAPPER: sccache
       SCCACHE_BASEDIRS: ${{ github.workspace }}
@@ -702,17 +712,20 @@ jobs:
         with:
           name: ${{ env.WEB_ARTIFACT_NAME }}
           path: apps/weaver-web/dist
-      - name: Run Rust tests (${{ matrix.crate }})
+      - name: Run Rust tests (${{ matrix.label }})
         # The default nextest profile excludes every schedule family; it is
         # the single source of truth, so no filter is repeated here. A crate
         # with no tests on Windows passes rather than failing its runner.
         env:
           CRATE: ${{ matrix.crate }}
           FEATURES: ${{ matrix.features }}
+          PARTITION: ${{ matrix.partition }}
         run: |
           $features = @()
           if ($env:FEATURES) { $features = @('--features', $env:FEATURES) }
-          cargo nextest run -p "$env:CRATE" @features --locked --no-fail-fast --no-tests=pass
+          $partition = @()
+          if ($env:PARTITION) { $partition = @('--partition', $env:PARTITION) }
+          cargo nextest run -p "$env:CRATE" @features @partition --locked --no-fail-fast --no-tests=pass
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   # Keeps the `rust-test-windows-x86_64` check: it passes only when every
