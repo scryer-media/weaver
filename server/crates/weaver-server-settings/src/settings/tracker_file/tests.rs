@@ -118,6 +118,17 @@ fn zip(entries: &[(&str, &[u8])], password: Option<&str>) -> Vec<u8> {
 // when one is given, written here because the workspace has no RAR writer.
 // `volume` marks it the first volume of several.
 fn rar(entries: &[(&str, &[u8])], password: Option<&str>, volume: bool) -> Vec<u8> {
+    rar_with(entries, password, volume, false)
+}
+
+// As `rar`; `split` marks each member continued in a next volume, which the
+// archive itself does not say it has.
+fn rar_with(
+    entries: &[(&str, &[u8])],
+    password: Option<&str>,
+    volume: bool,
+    split: bool,
+) -> Vec<u8> {
     let crc =
         |bytes: &[u8]| crc_turbo::checksum(crc_turbo::CrcAlgorithm::Crc32IsoHdlc, bytes) as u32;
     let block = |kind: u8, flags: u16, body: &[u8]| {
@@ -147,7 +158,7 @@ fn rar(entries: &[(&str, &[u8])], password: Option<&str>, volume: bool) -> Vec<u
         if password.is_some() {
             flags |= 0x0004 | 0x0400;
         }
-        if volume {
+        if volume || split {
             flags |= 0x0002;
         }
         let mut body = Vec::new();
@@ -661,6 +672,19 @@ fn a_tracker_archive_is_one_volume() {
     spanned.extend(zip(&entries, None));
     assert_eq!(refused(&spanned, None), MULTI_VOLUME);
     assert_eq!(refused(&rar(&entries, None, true), None), MULTI_VOLUME);
+}
+
+// A RAR member continued in a volume the archive lacks is refused as one
+// volume of several, also when its name is one the reader writes otherwise:
+// a RAR 2.9 name from Windows separates its folders with a backslash.
+#[test]
+fn a_rar_member_split_into_a_missing_volume_is_refused_whatever_its_name() {
+    let toml = MINIMAL.as_bytes();
+    for name in ["tracker.toml", "sub\\tracker.toml"] {
+        let bytes = rar_with(&[(name, toml)], None, false, true);
+        let refusal = read(&bytes, None).err();
+        assert_eq!(refusal.as_deref(), Some(MULTI_VOLUME), "{name}");
+    }
 }
 
 // No more than two archives decode at once; a plain file needs no place.
