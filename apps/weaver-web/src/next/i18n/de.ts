@@ -1128,6 +1128,12 @@ export const nextDe: LocaleDictionary = {
     "Sie nennt {{count}} Peers; nur der erste wurde gelesen.",
   "next.proxies.configIgnored":
     "{{fields}} ignoriert, da ein Tunnel-Proxy das nicht nutzt.",
+  "next.proxies.configNatpmpOn":
+    "Portweiterleitung (NAT-PMP) wurde eingeschaltet, wie die Datei es angibt.",
+  "next.proxies.configNatpmpOff":
+    "Die Datei wurde ohne Portweiterleitung (NAT-PMP) erstellt, daher nehmen Torrents über diesen Proxy keine eingehenden Verbindungen an. Erzeuge sie mit eingeschaltetem NAT-PMP neu, um das zu ändern.",
+  "next.proxies.configModerateNat":
+    "In der Datei ist Moderate NAT eingeschaltet; solange das so ist, leitet der Anbieter keinen Port weiter.",
   "next.proxies.nameRequired": "Ein Proxy braucht einen Namen.",
   "next.proxies.hostRequired": "Ein Proxy braucht einen Host.",
   "next.proxies.name": "Name",

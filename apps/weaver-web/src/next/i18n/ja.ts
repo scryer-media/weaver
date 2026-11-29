@@ -1088,6 +1088,12 @@ export const nextJa: LocaleDictionary = {
     "ピアが {{count}} 件ありますが、読み込んだのは最初の 1 件だけです。",
   "next.proxies.configIgnored":
     "トンネルプロキシでは使わない {{fields}} を無視しました。",
+  "next.proxies.configNatpmpOn":
+    "ファイルの指定どおり、ポート転送 (NAT-PMP) をオンにしました。",
+  "next.proxies.configNatpmpOff":
+    "このファイルはポート転送 (NAT-PMP) なしで作成されているため、このプロキシのトレントは着信接続を受け付けません。変更するには、NAT-PMP をオンにしてファイルを作り直してください。",
+  "next.proxies.configModerateNat":
+    "ファイルで Moderate NAT がオンになっています。オンの間、プロバイダーはポートを転送しません。",
   "next.proxies.nameRequired": "プロキシには名前が必要です。",
   "next.proxies.hostRequired": "プロキシにはホストが必要です。",
   "next.proxies.name": "名前",

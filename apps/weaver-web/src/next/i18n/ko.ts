@@ -1067,6 +1067,12 @@ export const nextKo: LocaleDictionary = {
   "next.proxies.configPeers": "피어가 {{count}}개 있지만 첫 번째만 읽었습니다.",
   "next.proxies.configIgnored":
     "터널 프록시가 사용하지 않는 {{fields}} 항목을 무시했습니다.",
+  "next.proxies.configNatpmpOn":
+    "파일에 적힌 대로 포트 포워딩(NAT-PMP)을 켰습니다.",
+  "next.proxies.configNatpmpOff":
+    "이 파일은 포트 포워딩(NAT-PMP) 없이 만들어져, 이 프록시의 토렌트는 들어오는 연결을 받지 않습니다. 바꾸려면 NAT-PMP를 켜고 파일을 다시 만드세요.",
+  "next.proxies.configModerateNat":
+    "파일에 Moderate NAT이 켜져 있습니다. 켜져 있는 동안 제공업체는 포트를 포워딩하지 않습니다.",
   "next.proxies.nameRequired": "프록시에는 이름이 필요합니다.",
   "next.proxies.hostRequired": "프록시에는 호스트가 필요합니다.",
   "next.proxies.name": "이름",

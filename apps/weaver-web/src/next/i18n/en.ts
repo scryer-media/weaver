@@ -1078,6 +1078,12 @@ export const nextEn: LocaleDictionary = {
     "It names {{count}} peers; only the first was read.",
   "next.proxies.configIgnored":
     "Ignored {{fields}}, which a tunnel proxy does not use.",
+  "next.proxies.configNatpmpOn":
+    "Port forwarding (NAT-PMP) was turned on, as the file says.",
+  "next.proxies.configNatpmpOff":
+    "The file was made without port forwarding (NAT-PMP), so torrents on this proxy take no incoming connections. Generate it again with NAT-PMP on to change that.",
+  "next.proxies.configModerateNat":
+    "The file has Moderate NAT on; the provider forwards no port while it is.",
   "next.proxies.nameRequired": "A proxy needs a name.",
   "next.proxies.hostRequired": "A proxy needs a host.",
   "next.proxies.name": "Name",

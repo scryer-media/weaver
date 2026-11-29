@@ -676,6 +676,7 @@ export function ProxyEditor({
       mtu: digits(parsed.tunnelMtu, CONFIG_KEYS.mtu) || current.mtu,
       keepaliveSeconds:
         digits(keepalive, CONFIG_KEYS.keepalive) || current.keepaliveSeconds,
+      ...(parsed.natpmp === null ? {} : { natpmp: parsed.natpmp }),
       secrets: {
         ...current.secrets,
         ...(parsed.privateKey ? { privateKey: parsed.privateKey } : {}),
@@ -694,6 +695,11 @@ export function ProxyEditor({
                 fields: parsed.ignored.join(", "),
               }),
             ]
+          : []),
+        ...(parsed.natpmp === true ? [t("next.proxies.configNatpmpOn")] : []),
+        ...(parsed.natpmp === false ? [t("next.proxies.configNatpmpOff")] : []),
+        ...(parsed.moderateNat === true
+          ? [t("next.proxies.configModerateNat")]
           : []),
       ].join(" "),
     );

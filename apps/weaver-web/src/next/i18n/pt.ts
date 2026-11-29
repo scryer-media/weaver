@@ -1108,6 +1108,12 @@ export const nextPt: LocaleDictionary = {
     "Ela cita {{count}} pares; só o primeiro foi lido.",
   "next.proxies.configIgnored":
     "{{fields}} ignorado, pois um proxy de túnel não usa isso.",
+  "next.proxies.configNatpmpOn":
+    "O encaminhamento de portas (NAT-PMP) foi ativado, como o arquivo indica.",
+  "next.proxies.configNatpmpOff":
+    "O arquivo foi gerado sem encaminhamento de portas (NAT-PMP), então os torrents neste proxy não aceitam conexões de entrada. Gere-o novamente com NAT-PMP ativado para mudar isso.",
+  "next.proxies.configModerateNat":
+    "O arquivo tem Moderate NAT ativado; o provedor não encaminha nenhuma porta enquanto estiver.",
   "next.proxies.nameRequired": "Um proxy precisa de um nome.",
   "next.proxies.hostRequired": "Um proxy precisa de um host.",
   "next.proxies.name": "Nome",
