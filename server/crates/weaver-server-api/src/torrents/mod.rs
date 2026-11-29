@@ -103,7 +103,7 @@ pub(crate) fn queue_torrent(
     rows: &QueueTorrentRows,
     id: u64,
 ) -> Result<Option<TorrentGql>> {
-    refuse_detail_only(&ctx.look_ahead(), "QueueItem.torrent")?;
+    refuse_off_row(&ctx.look_ahead(), "QueueItem.torrent")?;
     let Some(service) = ctx.data_opt::<TorrentService>() else {
         return Ok(None);
     };
@@ -137,14 +137,27 @@ async fn changed_torrent(ctx: &Context<'_>, id: u64) -> Result<TorrentGql> {
 // list: `field` is the selection of one of its torrents. Asked before any
 // read.
 fn refuse_detail_only(field: &Lookahead<'_>, under: &str) -> Result<()> {
-    let found = [
-        ("files", field.field("files").exists()),
-        ("peerConnections", field.field("peerConnections").exists()),
-        (
-            "unpacking.files",
-            field.field("unpacking").field("files").exists(),
-        ),
-    ];
+    refuse(
+        &[
+            ("files", field.field("files").exists()),
+            ("peerConnections", field.field("peerConnections").exists()),
+            (
+                "unpacking.files",
+                field.field("unpacking").field("files").exists(),
+            ),
+        ],
+        under,
+    )
+}
+
+// As `refuse_detail_only`, for a torrent read from its published row, which
+// holds no trackers either: they are refused too, never shown as none.
+fn refuse_off_row(field: &Lookahead<'_>, under: &str) -> Result<()> {
+    refuse_detail_only(field, under)?;
+    refuse(&[("trackers", field.field("trackers").exists())], under)
+}
+
+fn refuse(found: &[(&str, bool)], under: &str) -> Result<()> {
     match found.iter().find(|(_, exists)| *exists) {
         Some((name, _)) => Err(invalid_input(format!(
             "{name} is read on torrent(id), not under {under}"

@@ -1579,6 +1579,28 @@ impl ManagedTorrent {
         }
     }
 
+    /// The bytes held of each file of `files` alone, as [`Self::stats`]
+    /// gives them in `file_progress`, copying no other file's: a file the
+    /// torrent does not have reads 0. None when `file_progress` is empty.
+    pub fn file_progress_of(&self, files: std::ops::Range<usize>) -> Option<Vec<u64>> {
+        let of = |every: &[u64]| {
+            (!every.is_empty()).then(|| {
+                files
+                    .map(|file| every.get(file).copied().unwrap_or(0))
+                    .collect()
+            })
+        };
+        match &self.locked.read().state {
+            ManagedTorrentState::Paused(p) => of(p.chunk_tracker.per_file_have_bytes()),
+            ManagedTorrentState::Live(l) => of(l
+                .lock_read("file_progress")
+                .get_chunks()
+                .ok()?
+                .per_file_have_bytes()),
+            _ => None,
+        }
+    }
+
     /// Get stats.
     pub fn stats(&self) -> TorrentStats {
         use stats::TorrentStatsState as S;

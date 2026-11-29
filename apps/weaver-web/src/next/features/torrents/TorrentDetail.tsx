@@ -73,6 +73,10 @@ import {
   type PeerSort,
   type PeerSortKey,
 } from "@/next/features/torrents/peers";
+import {
+  rateLimitEdits,
+  type RateLimits,
+} from "@/next/features/torrents/rate-limits";
 import { rereadOnChange } from "@/next/features/torrents/reread";
 import { countLabel } from "@/next/i18n/labels";
 import { testIds, torrentIds } from "@/next/testids";
@@ -487,35 +491,30 @@ function LimitsBlock({
       downloadLimitBps: number | null;
     };
   }>(SET_TORRENT_RATE_LIMITS_MUTATION);
-  // Both limits go in every change, so the one not changed is sent as it
-  // last stood: as the torrent pushed it, as this page sent it, or as the
-  // server answered, whichever came last.
-  const latest = useRef({
-    uploadBps: torrent.uploadLimitBps,
-    downloadBps: torrent.downloadLimitBps,
-  });
-  useEffect(() => {
-    latest.current = {
+  const [edits] = useState(() =>
+    rateLimitEdits({
       uploadBps: torrent.uploadLimitBps,
       downloadBps: torrent.downloadLimitBps,
-    };
-  }, [torrent.uploadLimitBps, torrent.downloadLimitBps]);
-  const send = (change: Partial<typeof latest.current>) => {
-    const limits = { ...latest.current, ...change };
-    latest.current = limits;
-    void setLimits({ id: torrent.id, ...limits }).then((result) => {
-      if (result.error) {
-        onReport(torrentErrorText(result.error));
-        return;
-      }
-      const answer = result.data?.setTorrentRateLimits;
-      if (answer)
-        latest.current = {
-          uploadBps: answer.uploadLimitBps,
-          downloadBps: answer.downloadLimitBps,
-        };
+    }),
+  );
+  useEffect(() => {
+    edits.pushed({
+      uploadBps: torrent.uploadLimitBps,
+      downloadBps: torrent.downloadLimitBps,
     });
-  };
+  }, [edits, torrent.uploadLimitBps, torrent.downloadLimitBps]);
+  const send = (change: Partial<RateLimits>) =>
+    edits.edit(change, async (limits) => {
+      const result = await setLimits({ id: torrent.id, ...limits });
+      if (result.error) onReport(torrentErrorText(result.error));
+      const answer = result.error ? null : result.data?.setTorrentRateLimits;
+      return answer
+        ? {
+            uploadBps: answer.uploadLimitBps,
+            downloadBps: answer.downloadLimitBps,
+          }
+        : null;
+    });
   const rows = [
     {
       label: t("next.torrent.downloadLimit"),
@@ -1398,7 +1397,7 @@ export function TorrentDetail({
         <GeneralGrid fields={transferFields(t, torrent)} />
       </DetailBlock>
 
-      <LimitsBlock torrent={torrent} onReport={onReport} />
+      <LimitsBlock key={torrent.id} torrent={torrent} onReport={onReport} />
 
       <DetailBlock id="information" title={t("next.torrent.information")}>
         <GeneralGrid fields={informationFields(t, torrent)} />

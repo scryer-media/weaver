@@ -483,7 +483,7 @@ impl QueueItem {
     /// The job's torrent as the torrent list's rows show it; null for an
     /// NZB job, for a torrent whose row is not yet published, and while the
     /// torrent client is not running. Its
-    /// files, peer connections and unpacked files are read on
+    /// files, trackers, peer connections and unpacked files are read on
     /// `torrent(id)`, and asking for them here is refused.
     async fn torrent(
         &self,

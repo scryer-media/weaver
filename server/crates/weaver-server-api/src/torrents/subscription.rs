@@ -9,7 +9,7 @@ use weaver_server_core::torrents::service::updates::{Follow, FollowError, MAX_FO
 use super::types::{
     DEFAULT_FILE_PAGE, MAX_FILE_PAGE, TorrentChangesGql, TorrentFilePageGql, TorrentGql, page_args,
 };
-use super::{refuse_detail_only, service, shown_of};
+use super::{refuse_off_row, service, shown_of};
 use crate::auth::{ReadGuard, invalid_input, not_found};
 
 #[derive(Default)]
@@ -52,8 +52,8 @@ impl TorrentsSubscription {
     ///
     /// Each torrent's row is read as the service last published it: no
     /// files, and a change in the fields that move with the clock alone is
-    /// told with the next other change. A torrent's files, peer connections
-    /// and unpacked files are read on `torrent(id)`, and asking for them
+    /// told with the next other change. A torrent's files, trackers, peer
+    /// connections and unpacked files are read on `torrent(id)`, and asking for them
     /// here is refused. The torrents are followed only once the stored
     /// torrents are all read at start: asked before, it is an error with
     /// code `TORRENTS_LOADING`.
@@ -63,7 +63,7 @@ impl TorrentsSubscription {
         ctx: &Context<'_>,
         ids: Vec<u64>,
     ) -> Result<impl Stream<Item = TorrentChangesGql>> {
-        refuse_detail_only(&ctx.look_ahead().field("torrents"), "torrentRowUpdates")?;
+        refuse_off_row(&ctx.look_ahead().field("torrents"), "torrentRowUpdates")?;
         if ids.len() > MAX_FOLLOWED {
             return Err(invalid_input(format!("at most {MAX_FOLLOWED} ids")));
         }

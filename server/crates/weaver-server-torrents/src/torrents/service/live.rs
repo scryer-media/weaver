@@ -620,9 +620,8 @@ impl Live {
         file_have
     }
 
-    // `file_have_now` for the files in `files` alone, the same values. Off
-    // a session it reads only those files; in one, the session's figures
-    // for every file are copied once by `stats`, and only these are kept.
+    // `file_have_now` for the files in `files` alone, the same values,
+    // reading only those files' figures.
     pub(super) fn file_have_page(&self, files: std::ops::Range<usize>) -> Vec<u64> {
         let kept = |files: std::ops::Range<usize>| -> Vec<u64> {
             files
@@ -632,11 +631,8 @@ impl Live {
         let Some(attached) = &self.attached else {
             return kept(files);
         };
-        let reported = attached.handle.stats().file_progress;
-        if !reported.is_empty() {
-            return files
-                .map(|file| reported.get(file).copied().unwrap_or(0))
-                .collect();
+        if let Some(reported) = attached.handle.file_progress_of(files.clone()) {
+            return reported;
         }
         match self.store.as_deref() {
             Some(store) => store.file_have_of(files),

@@ -2526,6 +2526,26 @@ async fn a_page_of_files_is_the_window_of_the_whole_list() {
     handle.wait_until_initialized().await.unwrap();
     let after = compare().await;
     assert!(after.iter().any(|(_, share)| *share > 0.0), "{after:?}");
+
+    // The session's own read of a range is that window of its whole
+    // figures, 0 past the last file, live or paused.
+    let windows = || {
+        let every = handle.stats().file_progress;
+        assert_eq!(every.len(), 5);
+        assert!(every.iter().any(|have| *have > 0), "{every:?}");
+        for start in 0..=every.len() + 1 {
+            for end in start..=every.len() + 2 {
+                let window: Vec<u64> = (start..end)
+                    .map(|file| every.get(file).copied().unwrap_or(0))
+                    .collect();
+                assert_eq!(handle.file_progress_of(start..end), Some(window));
+            }
+        }
+    };
+    windows();
+    rig.service.pause(job_id).await.unwrap();
+    assert!(handle.is_paused());
+    windows();
     rig.service.stop().await;
 }
 

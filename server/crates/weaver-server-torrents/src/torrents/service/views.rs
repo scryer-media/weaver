@@ -929,9 +929,7 @@ impl TorrentService {
     /// One page of the torrent's files in index order: at most `limit`
     /// after the first `offset`, each with the share of it in hand, and how
     /// many files the torrent has. Only the page's files are built and
-    /// their bytes in hand read; a torrent in a session copies its figures
-    /// for every file once, in the session's `stats`. None when there is no
-    /// such torrent.
+    /// their bytes in hand read. None when there is no such torrent.
     pub async fn torrent_files(
         &self,
         job_id: JobId,

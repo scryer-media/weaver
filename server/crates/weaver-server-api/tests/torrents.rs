@@ -539,7 +539,8 @@ async fn torrent_file_updates_give_a_page_of_the_files() {
 
 // A torrent's files, peer connections and unpacked files are read on
 // `torrent(id)` alone: a list or a row follower that asks for one is
-// refused before anything is read, naming the field.
+// refused before anything is read, naming the field. A row follower, whose
+// rows hold no trackers, refuses those too, which the list reads.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_list_refuses_the_fields_read_on_one_torrent() {
     use tokio_stream::StreamExt;
@@ -556,16 +557,21 @@ async fn a_list_refuses_the_fields_read_on_one_torrent() {
         ("files", "files { items { path } }"),
         ("peerConnections", "peerConnections { address }"),
         ("unpacking.files", "unpacking { files { items { path } } }"),
+        ("trackers", "trackers { url }"),
     ] {
         let listed = rig
             .execute(&format!("{{ torrents {{ items {{ id {selection} }} }} }}"))
             .await;
-        assert_eq!(code(&listed).as_deref(), Some("INVALID_INPUT"), "{field}");
-        let message = &listed.errors[0].message;
-        assert!(
-            message.contains(field) && message.contains("torrent(id)"),
-            "{message}"
-        );
+        if field == "trackers" {
+            assert!(listed.errors.is_empty(), "{:?}", listed.errors);
+        } else {
+            assert_eq!(code(&listed).as_deref(), Some("INVALID_INPUT"), "{field}");
+            let message = &listed.errors[0].message;
+            assert!(
+                message.contains(field) && message.contains("torrent(id)"),
+                "{message}"
+            );
+        }
         let request = Request::new(format!(
             "subscription {{ torrentRowUpdates(ids: [{id}]) {{ torrents {{ id {selection} }} }} }}"
         ))
@@ -3652,6 +3658,7 @@ async fn a_queue_items_torrent_is_read_once_per_list_and_only_when_asked() {
         "files { items { path } }",
         "peerConnections { address }",
         "unpacking { files { items { path } } }",
+        "trackers { url }",
     ] {
         let refused = rig
             .execute(&format!("{{ queueItems {{ torrent {{ {selection} }} }} }}"))
