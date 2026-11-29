@@ -126,16 +126,32 @@ fn maybe_hold_until_shutdown(name: &str) {
     }
 
     tracing::warn!(hook = name, "holding e2e delay hook until shutdown");
-    let mut signalled = SHUTDOWN_SIGNALLED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    while !*signalled {
-        signalled = SHUTDOWN_WAKE
-            .wait(signalled)
+    off_the_runtime(|| {
+        let mut signalled = SHUTDOWN_SIGNALLED
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-    }
-    drop(signalled);
+        while !*signalled {
+            signalled = SHUTDOWN_WAKE
+                .wait(signalled)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    });
     tracing::warn!(hook = name, "releasing e2e delay hook for shutdown");
+}
+
+// Runs a wait that blocks its thread. A hook can sit on a runtime worker, the
+// pipeline's loop among them, and a worker blocked outright strands the task
+// it woke last, which no other worker can take: the database writer, say,
+// which the shutdown that would end the hold then waits on. So the worker
+// gives its tasks to another thread first.
+fn off_the_runtime<T>(wait: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(wait)
+        }
+        _ => wait(),
+    }
 }
 
 // A named delay hook: sleeps once for `WEAVER_E2E_DELAY=<name>=<millis>`, or
@@ -162,7 +178,7 @@ pub fn maybe_delay(name: &str) {
         hook = name,
         "tripping e2e delay hook"
     );
-    std::thread::sleep(std::time::Duration::from_millis(configured.millis));
+    off_the_runtime(|| std::thread::sleep(std::time::Duration::from_millis(configured.millis)));
 }
 
 // Whether a delay, a hold or a failpoint names `name` and has yet to fire,
@@ -253,5 +269,19 @@ mod tests {
             EXTRACT_AFTER_RENAME_BEFORE_RECORD,
             "lantern.bin"
         ));
+    }
+
+    // A task spawned from a worker goes to that worker's own slot, which no
+    // other worker takes from. The wait ends only when that task runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_wait_on_a_worker_strands_no_task_of_that_worker() {
+        let holder = tokio::spawn(async {
+            let (ran, wait) = std::sync::mpsc::channel::<()>();
+            tokio::spawn(async move {
+                ran.send(()).expect("the holder waits");
+            });
+            off_the_runtime(|| wait.recv()).expect("the spawned task ran");
+        });
+        holder.await.expect("holder");
     }
 }
