@@ -305,7 +305,7 @@ func (plan weaverImagePlan) dockerfile() string {
 FROM %s AS builder
 RUN apt-get update && apt-get install -y --no-install-recommends \
     make pkg-config libssl-dev curl ca-certificates gnupg && \
-    curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && \
+    curl -fsSL https://deb.nodesource.com/setup_26.x | bash - && \
     apt-get install -y --no-install-recommends nodejs && \
     rm -rf /var/lib/apt/lists/*
 WORKDIR %s
