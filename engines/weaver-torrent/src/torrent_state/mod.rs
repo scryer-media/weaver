@@ -633,8 +633,8 @@ impl ManagedTorrent {
     /// padding stays `Ignored`. Every piece's priority is derived anew from
     /// the levels, which undoes any set piece by piece (libtorrent
     /// `torrent::prioritize_files`, `update_piece_priorities`). Refused,
-    /// with nothing changed, if an index names no file, or while the
-    /// initial check runs.
+    /// with nothing changed, if an index names no file. A change made while
+    /// the files are checked holds from the check's end.
     pub fn set_file_priorities(&self, priorities: &[(usize, FilePriority)]) -> anyhow::Result<()> {
         self.prioritize_files(|files, _| {
             let count = files.len();
@@ -694,7 +694,8 @@ impl ManagedTorrent {
         let pieces =
             file_to_piece_priorities(metadata.lengths(), &metadata.file_infos, &files, first_last);
         match &mut g.state {
-            ManagedTorrentState::Initializing(_) => bail!("can't update initializing torrent"),
+            // Taken from here as the check ends.
+            ManagedTorrentState::Initializing(_) => {}
             ManagedTorrentState::Error(_) => {}
             ManagedTorrentState::None => {}
             ManagedTorrentState::Paused(p) => p.prioritize(&files, &pieces),
@@ -723,8 +724,8 @@ impl ManagedTorrent {
     }
 
     /// Set the fetch priority of the given pieces; see [`PiecePriority`]. Pieces not
-    /// named keep theirs. Refused, with nothing changed, if any index is out of range,
-    /// or while the initial check runs.
+    /// named keep theirs. Refused, with nothing changed, if any index is out of range.
+    /// A change made while the files are checked holds from the check's end.
     pub fn set_piece_priorities(&self, priorities: &[(u32, PiecePriority)]) -> anyhow::Result<()> {
         let metadata = self.metadata.load();
         let metadata = metadata.as_ref().context("torrent is not resolved")?;
@@ -732,7 +733,8 @@ impl ManagedTorrent {
 
         let mut g = self.locked.write();
         match &mut g.state {
-            ManagedTorrentState::Initializing(_) => bail!("can't update initializing torrent"),
+            // Taken from here as the check ends.
+            ManagedTorrentState::Initializing(_) => {}
             ManagedTorrentState::Error(_) => {}
             ManagedTorrentState::None => {}
             ManagedTorrentState::Paused(p) => {
@@ -978,6 +980,9 @@ impl ManagedTorrent {
                                     };
 
                                     paused.peers = checked.take_peers();
+                                    // The levels as they are now: they may
+                                    // have changed since the check began.
+                                    paused.prioritize(&g.files, &g.piece_priorities);
                                     t.shared.completion.checked(
                                         paused.chunk_tracker.bytes_left() == 0,
                                         checked.is_full_check(),
