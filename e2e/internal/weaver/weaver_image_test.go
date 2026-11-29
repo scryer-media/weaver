@@ -179,8 +179,8 @@ func TestWeaverImagePlanDockerfilePublishedShape(t *testing.T) {
 	if !found || !strings.Contains(builder, "make pkg-config") || strings.Contains(runtime, "make pkg-config") {
 		t.Fatalf("jemalloc requires make in the builder only:\n%s", dockerfile)
 	}
-	if !strings.Contains(dockerfile, "cargo build --locked -p weaver") {
-		t.Fatalf("published dockerfile must restore --locked:\n%s", dockerfile)
+	if !strings.Contains(dockerfile, "cargo build --locked -p weaver --features e2e-local-trackers") {
+		t.Fatalf("published dockerfile must restore --locked and let torrents announce to the compose tracker:\n%s", dockerfile)
 	}
 	if strings.Contains(dockerfile, "--release") || strings.Contains(dockerfile, "unknown-linux-musl") {
 		t.Fatalf("the e2e image must stay a glibc debug build:\n%s", dockerfile)
@@ -369,6 +369,44 @@ func TestWeaverComposeDeclaresTheServiceHostnameOnTheAllowlist(t *testing.T) {
 	const mapping = `WEAVER_HTTP_ALLOWED_HOSTS: "${E2E_WEAVER_ALLOWED_HOSTS:-weaver}"`
 	if !strings.Contains(string(body), mapping) {
 		t.Fatalf("Weaver Compose service is missing the Host allowlist mapping %q; in-network clients get 421", mapping)
+	}
+}
+
+// One exclusion in the ignore file must not make the fingerprint read every
+// ignored tree: a build folder or a worktree changes underneath a walk, and
+// what is ignored is no part of the image.
+func TestWeaverImageFingerprintLeavesIgnoredTreesUnreadBesideAnExclusion(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, ".dockerignore"), "**/.worktrees\ntarget\ndocs\n!docs/img/logo.svg\n")
+	writeFile(t, filepath.Join(root, "src", "main.rs"), "fn main() {}\n")
+	writeFile(t, filepath.Join(root, "docs", "img", "logo.svg"), "<svg/>")
+	writeFile(t, filepath.Join(root, "docs", "notes.txt"), "notes")
+	plan := weaverImagePlan{Toolchain: "1.97.1"}
+	before := fingerprintForTest(t, root, plan)
+
+	// A folder that cannot be listed fails any walk that enters it.
+	for _, sealed := range []string{
+		filepath.Join(root, ".worktrees", "other", "target", "debug"),
+		filepath.Join(root, "target", "debug"),
+	} {
+		writeFile(t, filepath.Join(sealed, "artifact"), "bytes")
+		if err := os.Chmod(sealed, 0); err != nil {
+			t.Fatalf("chmod %s: %v", sealed, err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(sealed, 0o755) })
+	}
+	if after := fingerprintForTest(t, root, plan); after != before {
+		t.Fatalf("ignored trees changed the fingerprint: %s then %s", before, after)
+	}
+
+	// The ignored folder an exclusion reaches into is still read.
+	writeFile(t, filepath.Join(root, "docs", "notes.txt"), "other notes")
+	if after := fingerprintForTest(t, root, plan); after != before {
+		t.Fatalf("an ignored file changed the fingerprint: %s then %s", before, after)
+	}
+	writeFile(t, filepath.Join(root, "docs", "img", "logo.svg"), "<svg></svg>")
+	if after := fingerprintForTest(t, root, plan); after == before {
+		t.Fatal("a file the exclusion keeps did not change the fingerprint")
 	}
 }
 

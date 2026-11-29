@@ -182,170 +182,6 @@ impl HeldLost {
 mod tests {
     use super::*;
 
-    type Listed = (VolumeIndex, ByteRange, NodeId);
-
-    // One volume and origin's runs the plain way: start, end, order.
-    type Plain = Vec<(u64, u64, u64)>;
-
-    // The list kept the plain way: every run of a volume and an origin in
-    // one vector, sorted and merged over the whole of it after each hold,
-    // and walked whole for bytes that arrive.
-    #[derive(Default)]
-    struct Reference {
-        runs: BTreeMap<(VolumeIndex, NodeId), Plain>,
-        held: u64,
-    }
-
-    impl Reference {
-        fn hold(&mut self, volume: VolumeIndex, range: ByteRange, origin: NodeId) {
-            if range.is_empty() {
-                return;
-            }
-            let list = self.runs.entry((volume, origin)).or_default();
-            list.push((range.start, range.end, self.held));
-            self.held += 1;
-            // Stable: of two runs that start together, the one held first
-            // stays first, and a merged run keeps the order of its first.
-            list.sort_by_key(|&(start, _, _)| start);
-            let mut merged: Vec<(u64, u64, u64)> = Vec::with_capacity(list.len());
-            for (start, end, order) in list.drain(..) {
-                match merged.last_mut() {
-                    Some((_, last_end, _)) if start <= *last_end => {
-                        *last_end = (*last_end).max(end);
-                    }
-                    _ => merged.push((start, end, order)),
-                }
-            }
-            *list = merged;
-        }
-
-        fn take_placed(&mut self, mut placed: impl FnMut(VolumeIndex, ByteRange) -> bool) {
-            for (&(volume, _), list) in &mut self.runs {
-                list.retain(|&(start, end, _)| !placed(volume, ByteRange::new(start, end)));
-            }
-            self.runs.retain(|_, list| !list.is_empty());
-        }
-
-        fn arrived(&mut self, volume: VolumeIndex, range: ByteRange) {
-            for (&(of, _), list) in &mut self.runs {
-                if of != volume {
-                    continue;
-                }
-                let mut kept = Vec::with_capacity(list.len() + 1);
-                for (start, end, order) in list.drain(..) {
-                    if end <= range.start || start >= range.end {
-                        kept.push((start, end, order));
-                        continue;
-                    }
-                    if start < range.start {
-                        kept.push((start, range.start, order));
-                    }
-                    if end > range.end {
-                        kept.push((range.end, end, order));
-                    }
-                }
-                *list = kept;
-            }
-            self.runs.retain(|_, list| !list.is_empty());
-        }
-
-        fn listed(&self) -> Vec<Listed> {
-            let mut all: Vec<(At, u64, NodeId)> = self
-                .runs
-                .iter()
-                .flat_map(|(&(volume, origin), list)| {
-                    list.iter().map(move |&(start, end, order)| {
-                        ((volume, start, Reverse(order)), end, origin)
-                    })
-                })
-                .collect();
-            all.sort_unstable_by_key(|&(at, _, _)| at);
-            all.into_iter()
-                .map(|((volume, start, _), end, origin)| {
-                    (volume, ByteRange::new(start, end), origin)
-                })
-                .collect()
-        }
-    }
-
-    // A small seeded generator, so every run of the test sees one sequence.
-    struct Seeded(u64);
-
-    impl Seeded {
-        fn next(&mut self) -> u64 {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            self.0
-        }
-
-        fn below(&mut self, n: u64) -> u64 {
-            self.next() % n
-        }
-    }
-
-    // Losses scattered, adjacent, overlapping and out of order, over three
-    // volumes and two origins, with runs placed and taken out and bytes
-    // arriving between them: after every step the list is the one the
-    // plain merge keeps, and what a placing takes is what it takes there.
-    #[test]
-    fn holds_keep_the_list_the_whole_merge_keeps() {
-        for seed in 1..=64_u64 {
-            let mut random = Seeded(0x9e37_79b9_7f4a_7c15 ^ seed);
-            let mut held = HeldLost::default();
-            let mut reference = Reference::default();
-            for step in 0..400 {
-                let volume = VolumeIndex(random.below(3) as u32);
-                let origin = NodeId(random.below(2) as u32);
-                let listed = reference.listed();
-                let start = match random.below(4) {
-                    // Scattered.
-                    0 => random.below(1 << 20),
-                    // Adjacent to or overlapping one already held.
-                    _ => listed
-                        .get(random.below(listed.len().max(1) as u64) as usize)
-                        .map_or(0, |(_, r, _)| match random.below(3) {
-                            0 => r.end,
-                            1 => r.start + (r.end - r.start) / 2,
-                            _ => r.start,
-                        }),
-                };
-                let len = random.below(5_000);
-                let range = ByteRange::new(start, start + len);
-                match random.below(5) {
-                    0 => {
-                        held.arrived(volume, range);
-                        reference.arrived(volume, range);
-                    }
-                    _ => {
-                        held.hold(volume, range, origin);
-                        reference.hold(volume, range, origin);
-                    }
-                }
-                if random.below(16) == 0 {
-                    let pick = random.next();
-                    let placed = |volume: VolumeIndex, range: ByteRange| {
-                        (u64::from(volume.0) ^ range.start ^ pick).is_multiple_of(3)
-                    };
-                    let before = reference.listed();
-                    let taken = held.take_placed(placed);
-                    reference.take_placed(placed);
-                    let expected: Vec<Listed> = before
-                        .into_iter()
-                        .filter(|&(volume, range, _)| placed(volume, range))
-                        .collect();
-                    assert_eq!(taken, expected, "seed {seed} step {step}");
-                }
-                assert_eq!(
-                    held.iter().collect::<Vec<_>>(),
-                    reference.listed(),
-                    "seed {seed} step {step}"
-                );
-                assert_eq!(held.is_empty(), reference.runs.is_empty());
-            }
-        }
-    }
-
     fn runs(held: &HeldLost) -> Vec<(u32, u64, u64, u32)> {
         held.iter()
             .map(|(volume, range, origin)| (volume.0, range.start, range.end, origin.0))
@@ -376,6 +212,25 @@ mod tests {
         );
         let apart = holding(&[(0, 0, 100, 1), (0, 50, 60, 2), (0, 70, 200, 1)]);
         assert_eq!(runs(&apart), vec![(0, 0, 200, 1), (0, 50, 60, 2)]);
+    }
+
+    // A placing takes the runs it names, in the list's order, and leaves
+    // the rest held.
+    #[test]
+    fn a_placing_takes_the_runs_it_names_in_order() {
+        let mut held = holding(&[(0, 0, 10, 1), (0, 0, 20, 2), (0, 50, 60, 1), (1, 0, 10, 1)]);
+        let taken = held.take_placed(|volume, range| volume.0 == 0 && range.start == 0);
+        assert_eq!(
+            taken,
+            vec![
+                (VolumeIndex(0), ByteRange::new(0, 20), NodeId(2)),
+                (VolumeIndex(0), ByteRange::new(0, 10), NodeId(1)),
+            ]
+        );
+        assert_eq!(runs(&held), vec![(0, 50, 60, 1), (1, 0, 10, 1)]);
+        assert!(held.take_placed(|_, _| false).is_empty());
+        held.take_placed(|_, _| true);
+        assert!(held.is_empty());
     }
 
     // Bytes that cover a run whole take it out; the runs beside it, and

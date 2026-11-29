@@ -44,7 +44,16 @@ async fn one_view() -> TorrentView {
 fn copy(view: &TorrentView, id: u64) -> TorrentView {
     TorrentView {
         job_id: JobId(id),
-        name: format!("t{id}"),
+        // Every third is one file named as the torrent is, which a row's
+        // totals alone say.
+        name: match view.files.first() {
+            Some(file) if id.is_multiple_of(3) => file.path.clone(),
+            _ => format!("t{id}"),
+        },
+        files: match id % 3 {
+            0 => view.files.iter().take(1).cloned().collect(),
+            _ => view.files.clone(),
+        },
         ratio: (id % 13) as f64,
         ..view.clone()
     }
@@ -146,10 +155,11 @@ async fn the_snapshot_tells_each_follower_what_its_own_reading_would() {
         .collect();
     assert!(followers.iter().all(|follower| follower.ids.len() <= 500));
     let mut moved_told = 0;
+    let mut one_file_told = 0;
     for (step, views) in steps.iter().enumerate() {
         let rows: Vec<(TorrentView, FileTotals)> = views
             .iter()
-            .map(|view| (view.clone(), FileTotals::default()))
+            .map(|view| (view.clone(), FileTotals::of(view)))
             .collect();
         snapshot.replace_every(&rows);
         for follower in &mut followers {
@@ -165,6 +175,8 @@ async fn the_snapshot_tells_each_follower_what_its_own_reading_would() {
             let new = updates::changes_of_rows(&mut follower.new, &snapshot.rows_of(&follower.ids));
             assert_eq!(new, old, "step {step}, every {}", follower.every);
             if let Some(changes) = &new {
+                one_file_told += changes.one_file.iter().filter(|one| **one).count();
+                assert!(changes.one_file.iter().any(|one| !one) || changes.torrents.is_empty());
                 follower.told += 1;
                 moved_told += usize::from(!changes.full_update);
             }
@@ -172,6 +184,7 @@ async fn the_snapshot_tells_each_follower_what_its_own_reading_would() {
     }
     assert!(followers.iter().all(|follower| follower.told > 1));
     assert!(moved_told > 10);
+    assert!(one_file_told > 10);
 }
 
 // Twenty followers of a few torrents hear one tag change, read from the
@@ -735,9 +748,18 @@ async fn a_complete_torrent_seeds_after_a_restart_without_fetching_again() {
     seeding.stop().await;
 }
 
+// The download average a view reads: its bytes over the seconds active and
+// not seeding, as qBittorrent's properties read it; 0 with none.
+fn download_average(view: &TorrentView) -> u64 {
+    view.downloaded_bytes
+        .checked_div(view.active_seconds.saturating_sub(view.seeding_seconds))
+        .unwrap_or(0)
+}
+
 // A torrent's averages run over the seconds it reads as active, a second
 // begun counting whole: its first second reads its bytes as its rate, not
-// 0, and past it the bytes over the seconds is the average.
+// 0, and past it the bytes over the seconds is the average. The download
+// average leaves out the seconds spent seeding.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_torrents_first_second_reads_a_rate() {
     let seeded = seeded().await;
@@ -745,14 +767,22 @@ async fn a_torrents_first_second_reads_a_rate() {
     let view = seeded.view().await;
     assert!(view.downloaded_bytes > 0);
     assert_eq!(
-        (view.active_seconds, view.download_avg_bps),
-        (1, view.downloaded_bytes)
+        (
+            view.active_seconds,
+            view.download_avg_bps,
+            view.upload_avg_bps
+        ),
+        (1, view.downloaded_bytes, view.uploaded_bytes)
     );
     seeded.advance(3_443);
     let view = seeded.view().await;
     assert_eq!(
-        (view.active_seconds, view.download_avg_bps),
-        (4, view.downloaded_bytes / 4)
+        (
+            view.active_seconds,
+            view.download_avg_bps,
+            view.upload_avg_bps
+        ),
+        (4, download_average(&view), view.uploaded_bytes / 4)
     );
     seeded.stop().await;
 }
@@ -789,7 +819,7 @@ async fn a_torrents_active_time_reads_as_of_now_between_ticks() {
     assert_eq!(
         (later.download_avg_bps, later.upload_avg_bps),
         (
-            later.downloaded_bytes / later.active_seconds,
+            download_average(&later),
             later.uploaded_bytes / later.active_seconds,
         )
     );
@@ -1277,6 +1307,10 @@ fn a_reading_carries_the_part_of_a_second_to_the_next() {
         let mut now = EPOCH_MS;
         for step in steps {
             now += step;
+            // A step back is the tick's to find.
+            if *step < 0 {
+                timed = timed.stepped_back(now);
+            }
             timed = timed.advanced(now, true, false, &mut counters);
         }
         (counters.active_duration_s, counters.finished_duration_s)
@@ -1288,6 +1322,27 @@ fn a_reading_carries_the_part_of_a_second_to_the_next() {
     // Stepped back 60 s: nothing for that reading, then 7 s from there.
     assert_eq!(run(&[1_000, -60_000]), (1, 0));
     assert_eq!(run(&[1_000, -60_000, 7_000]), (8, 0));
+}
+
+// A reading earlier than the last, with no step back found, credits
+// nothing and leaves the instant where it was: the time up to the later
+// reading is counted once.
+#[test]
+fn a_reading_that_comes_late_counts_no_time_twice() {
+    let mut counters = TorrentCounters::default();
+    let timed = Timed::at(EPOCH_MS)
+        .advanced(EPOCH_MS + 1_800_000, true, true, &mut counters)
+        .advanced(EPOCH_MS, true, true, &mut counters)
+        .advanced(EPOCH_MS + 1_800_000, true, true, &mut counters);
+    assert_eq!(
+        (
+            counters.active_duration_s,
+            counters.finished_duration_s,
+            counters.consecutive_seeding_s
+        ),
+        (1_800, 1_800, 0)
+    );
+    let _ = timed;
 }
 
 // All the seeding there has been keeps running across a break; the current
@@ -1328,6 +1383,10 @@ fn a_gap_between_seeding_readings_restarts_the_run_and_keeps_the_whole() {
         let mut now = EPOCH_MS;
         for step in steps {
             now += step;
+            // A step back is the tick's to find.
+            if *step < 0 {
+                timed = timed.stepped_back(now);
+            }
             timed = timed.advanced(now, true, true, &mut counters);
         }
         (
@@ -2011,12 +2070,8 @@ async fn removal_left(
     state: &crate::jobs::SharedPipelineState,
     ids: &[JobId],
 ) -> Vec<String> {
-    let dir = rig.dir.path().to_string_lossy().into_owned();
-    let real = std::fs::canonicalize(rig.dir.path())
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-    let plain = |text: String| text.replace(&real, "<dir>").replace(&dir, "<dir>");
+    let real = std::fs::canonicalize(rig.dir.path()).unwrap();
+    let plain = |text: String| without_dir(&without_dir(&text, &real), rig.dir.path());
     rig.db.admitted_so_far().await;
     let mut left = Vec::new();
     for job_id in ids {
@@ -2345,4 +2400,64 @@ async fn a_batch_history_transaction_refused_for_room_goes_on_row_by_row() {
     assert!(many.db.kept_archive_jobs().is_empty());
     many.service.stop().await;
     alone.service.stop().await;
+}
+
+// The job events a torrent's queue raised so far that create `job_id`.
+fn creations(
+    events: &mut tokio::sync::broadcast::Receiver<weaver_server_base::events::model::PipelineEvent>,
+    job_id: JobId,
+) -> usize {
+    let mut created = 0;
+    loop {
+        match events.try_recv() {
+            Ok(weaver_server_base::events::model::PipelineEvent::JobCreated {
+                job_id: id, ..
+            }) if id == job_id => created += 1,
+            Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(_) => return created,
+        }
+    }
+}
+
+// A torrent's job is created by its add, once. A restart brings the job
+// back into the queue and says nothing of creating it: each start that did
+// left one more creation in the job's event log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_does_not_create_a_torrents_job_again() {
+    let data: Vec<u8> = (0..16_384u32).map(|at| (at % 251) as u8).collect();
+    let files = [("set/a.bin", data.as_slice())];
+    let bytes = metainfo("set", &files, 16_384, false);
+
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    let handle = queue();
+    let mut events = handle.subscribe_events();
+    rig.service.publish_to(handle.clone());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(bytes)))
+        .await
+        .unwrap();
+    assert_eq!(creations(&mut events, job_id), 1, "the add creates the job");
+    rig.service.stop().await;
+    rig.db.prune_orphan_active_state(JobId(u64::MAX)).unwrap();
+
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    let handle = queue();
+    let mut events = handle.subscribe_events();
+    again.publish_to(handle.clone());
+    again.open().await.unwrap();
+    again.tick().await;
+    again.restored().await;
+    assert!(
+        handle.get_job(job_id).is_ok(),
+        "the restart publishes the job again"
+    );
+    assert_eq!(
+        creations(&mut events, job_id),
+        0,
+        "a restart creates nothing"
+    );
+    again.stop().await;
 }

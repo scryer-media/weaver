@@ -189,8 +189,8 @@ fn retiring_deletion(
         },
         _ => None,
     };
-    let mut deletion = match (files, &row.adopted, &row.outputs) {
-        (Some(files), Some(adopted), Some(outputs)) => deletion(&files, adopted, outputs, claimed),
+    let mut deletion = match (files, &row.adopted) {
+        (Some(files), Some(adopted)) => deletion(&files, adopted, &row.outputs, claimed),
         (files, ..) => Deletion {
             dir: files
                 .map(|files| files.dir())

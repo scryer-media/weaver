@@ -226,7 +226,6 @@ mod pipeline {
 
             use weaver_server_pipeline::pipeline::download::queue::*;
 
-            mod reference;
             mod tests;
         }
     }

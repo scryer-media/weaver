@@ -1481,7 +1481,7 @@ mod tests {
     }
 
     // TCP first, the default: a peer that takes both sees TCP's connect
-    // first, whatever its record says of uTP, as before the order existed.
+    // first, whatever its record says of uTP.
     #[tokio::test]
     async fn tcp_first_dials_tcp_first_whatever_the_record_says() {
         for transports in [

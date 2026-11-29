@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useMemo } from "react";
+import { PROVIDERS_USAGE_QUERY } from "@/graphql/queries";
 import { useTranslate } from "@/lib/context/translate-context";
 import { SectionHeader, Square } from "../../components/chrome";
 import { Chart, type ChartSeries } from "../../components/Chart";
@@ -27,19 +28,45 @@ import {
 import { useNextData } from "../../data/next-data";
 import { WV } from "../../data/palette";
 import { providerStateLabel } from "../../i18n/labels";
-import { NextShell } from "../../shell/NextShell";
-import { AttentionBlock, UptimeBlock } from "../../shell/rail-blocks";
-import { DashboardNav } from "./dashboards";
+import { COLS_CLASS, columnStyle } from "../../components/columns";
+import { DashboardSlot } from "./shell-slots";
 import { UsageRangeBar, useUsageRange } from "./RangeBar";
 import { useUsageHistory } from "./usage";
 
 // One colour per server line, in row order, wrapping after the last.
-const SERIES_COLORS = [WV.accent, WV.info, WV.violet, WV.gold, WV.green, WV.warn, WV.error, WV.slate];
+const SERIES_COLORS = [
+  WV.accent,
+  WV.info,
+  WV.violet,
+  WV.gold,
+  WV.green,
+  WV.warn,
+  WV.error,
+  WV.slate,
+];
 
 const COLUMNS =
   "minmax(180px, 2fr) repeat(5, minmax(76px, 1fr)) minmax(64px, 0.8fr) minmax(76px, 0.9fr) minmax(64px, 0.8fr) minmax(130px, 1.4fr) minmax(64px, 0.8fr)";
 
-const cell = "truncate text-right font-wv-mono text-[12.5px] text-wv-secondary";
+// Below 1024px a server is a card: its name across the top, then each column
+// as a label over its value, two to a line on a phone and four from 640px.
+const TRACKS = columnStyle({
+  base: "repeat(2, minmax(0, 1fr))",
+  sm: "repeat(4, minmax(0, 1fr))",
+  lg: COLUMNS,
+});
+
+const cell =
+  "truncate text-left font-wv-mono text-[12.5px] text-wv-secondary lg:text-right";
+
+/** A value's column header, drawn over it only while the row is a card. */
+function CardLabel({ children }: { children: string }) {
+  return (
+    <span className="mb-1 block truncate font-wv-title text-[9.5px] uppercase tracking-[0.12em] text-wv-faint lg:hidden">
+      {children}
+    </span>
+  );
+}
 
 export function ProvidersDashboard() {
   const t = useTranslate();
@@ -47,7 +74,11 @@ export function ProvidersDashboard() {
   const now = useNow(60_000);
   const today = dayKey(now);
   const rangeState = useUsageRange(now);
-  const { usage, isLoading, error } = useUsageHistory(rangeState.range, "SERVER");
+  const { usage, isLoading, error } = useUsageHistory(
+    PROVIDERS_USAGE_QUERY,
+    rangeState.range,
+    "SERVER",
+  );
 
   const rows = useMemo(
     () => providerRows(providers, usage?.consumers ?? []),
@@ -59,7 +90,11 @@ export function ProvidersDashboard() {
   const series: ChartSeries[] = rows
     .filter((row) => row.usage !== null)
     .map((row, index) => {
-      const values = averageDailySpeed(row.usage!.days, usage?.today ?? today, secondsIntoToday);
+      const values = averageDailySpeed(
+        row.usage!.days,
+        usage?.today ?? today,
+        secondsIntoToday,
+      );
       const last = values[values.length - 1] ?? 0;
       return {
         key: row.key,
@@ -77,32 +112,39 @@ export function ProvidersDashboard() {
   ];
 
   return (
-    <NextShell
-      title={t("next.nav.monitoring")}
-      railMiddle={<AttentionBlock />}
-      railFooter={<UptimeBlock />}
-      beforeContent={<DashboardNav active="providers" />}
-      statusRight={error ?? undefined}
-    >
+    <>
+      {error ? <DashboardSlot slot="status">{error}</DashboardSlot> : null}
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list">
-        <UsageRangeBar state={rangeState} rangeStart={usage?.rangeStart} rangeEnd={usage?.rangeEnd} />
+        <UsageRangeBar
+          state={rangeState}
+          rangeStart={usage?.rangeStart}
+          rangeEnd={usage?.rangeEnd}
+        />
 
         <section className="flex flex-none flex-col">
           <SectionHeader label={t("next.rail.providers")} sticky={false} />
           <div className="overflow-x-auto">
-            <div className="min-w-[1040px]">
+            <div className="lg:min-w-[1040px]">
               <div
-                className="grid items-center gap-x-4 border-b border-wv-hairline px-4 py-2 text-[10.5px] uppercase tracking-[0.12em] text-wv-faint sm:px-6"
-                style={{ gridTemplateColumns: COLUMNS }}
+                className={`${COLS_CLASS} hidden items-center gap-x-4 border-b border-wv-hairline px-4 py-2 text-[10.5px] uppercase tracking-[0.12em] text-wv-faint sm:px-6 lg:grid`}
+                style={TRACKS}
               >
                 <span>{t("next.providers.server")}</span>
-                <span className="text-right">{t("next.usage.period.today")}</span>
-                <span className="text-right">{t("next.usage.period.week")}</span>
-                <span className="text-right">{t("next.usage.period.month")}</span>
+                <span className="text-right">
+                  {t("next.usage.period.today")}
+                </span>
+                <span className="text-right">
+                  {t("next.usage.period.week")}
+                </span>
+                <span className="text-right">
+                  {t("next.usage.period.month")}
+                </span>
                 <span className="text-right">{t("next.usage.allTime")}</span>
                 <span className="text-right">{t("next.usage.inRange")}</span>
                 <span className="text-right">{t("next.providers.found")}</span>
-                <span className="text-right">{t("next.monitoring.roundTrip")}</span>
+                <span className="text-right">
+                  {t("next.monitoring.roundTrip")}
+                </span>
                 <span className="text-right">{t("next.providers.inUse")}</span>
                 <span className="text-right">{t("next.providers.state")}</span>
                 <span className="text-right">{t("next.providers.down")}</span>
@@ -117,32 +159,65 @@ export function ProvidersDashboard() {
                   since === null
                     ? null
                     : t("next.providers.since", {
-                        time: since >= startOfDay(now) ? formatClock(since) : formatDayClock(since),
+                        time:
+                          since >= startOfDay(now)
+                            ? formatClock(since)
+                            : formatDayClock(since),
                       });
                 return (
                   <div
                     key={row.key}
-                    className="grid items-center gap-x-4 border-b border-wv-hairline px-4 py-3 hover:bg-wv-cell-hover sm:px-6"
-                    style={{ gridTemplateColumns: COLUMNS }}
+                    className={`${COLS_CLASS} grid items-center gap-x-4 gap-y-3 border-b border-wv-hairline px-4 py-3 hover:bg-wv-cell-hover sm:px-6 lg:gap-y-0`}
+                    style={TRACKS}
                   >
-                    <span className="flex min-w-0 items-center gap-[9px]">
-                      <Square color={provider === null ? WV.muted : up ? WV.accent : WV.warn} />
+                    <span className="col-span-full flex min-w-0 items-center gap-[9px] lg:col-span-1">
+                      <Square
+                        color={
+                          provider === null
+                            ? WV.muted
+                            : up
+                              ? WV.accent
+                              : WV.warn
+                        }
+                      />
                       <span
                         className={`truncate font-wv-mono text-[12.5px] ${provider === null ? "text-wv-muted" : "text-wv-fg"}`}
                       >
                         {providerRowName(row, removed)}
                       </span>
                     </span>
-                    <span className={cell}>{totals ? formatSize(totals.today.bytes) : EM_DASH}</span>
-                    <span className={cell}>{totals ? formatSize(totals.week.bytes) : EM_DASH}</span>
-                    <span className={cell}>{totals ? formatSize(totals.month.bytes) : EM_DASH}</span>
-                    <span className={cell}>{totals ? formatSize(totals.allTime.bytes) : EM_DASH}</span>
+                    <span className={cell}>
+                      <CardLabel>{t("next.usage.period.today")}</CardLabel>
+                      {totals ? formatSize(totals.today.bytes) : EM_DASH}
+                    </span>
+                    <span className={cell}>
+                      <CardLabel>{t("next.usage.period.week")}</CardLabel>
+                      {totals ? formatSize(totals.week.bytes) : EM_DASH}
+                    </span>
+                    <span className={cell}>
+                      <CardLabel>{t("next.usage.period.month")}</CardLabel>
+                      {totals ? formatSize(totals.month.bytes) : EM_DASH}
+                    </span>
+                    <span className={cell}>
+                      <CardLabel>{t("next.usage.allTime")}</CardLabel>
+                      {totals ? formatSize(totals.allTime.bytes) : EM_DASH}
+                    </span>
                     <span className={`${cell} text-wv-fg`}>
+                      <CardLabel>{t("next.usage.inRange")}</CardLabel>
                       {totals ? formatSize(totals.range.bytes) : EM_DASH}
                     </span>
-                    <span className={cell}>{found === null ? EM_DASH : `${found.toFixed(1)}%`}</span>
-                    <span className={cell}>{provider ? formatLatency(provider.measuredLatencyMs) : EM_DASH}</span>
                     <span className={cell}>
+                      <CardLabel>{t("next.providers.found")}</CardLabel>
+                      {found === null ? EM_DASH : `${found.toFixed(1)}%`}
+                    </span>
+                    <span className={cell}>
+                      <CardLabel>{t("next.monitoring.roundTrip")}</CardLabel>
+                      {provider
+                        ? formatLatency(provider.measuredLatencyMs)
+                        : EM_DASH}
+                    </span>
+                    <span className={cell}>
+                      <CardLabel>{t("next.providers.inUse")}</CardLabel>
                       {provider
                         ? `${provider.connectionsActive} / ${provider.connectionsConfigured}`
                         : EM_DASH}
@@ -151,13 +226,21 @@ export function ProvidersDashboard() {
                       className={`${cell} ${provider && !up ? "text-wv-warn" : ""}`}
                       title={sinceText ?? undefined}
                     >
-                      {provider ? providerStateLabel(t, provider.state) : EM_DASH}
+                      <CardLabel>{t("next.providers.state")}</CardLabel>
+                      {provider
+                        ? providerStateLabel(t, provider.state)
+                        : EM_DASH}
                       {sinceText ? (
-                        <span className="block text-[11px] text-wv-muted">{sinceText}</span>
+                        <span className="block text-[11px] text-wv-muted">
+                          {sinceText}
+                        </span>
                       ) : null}
                     </span>
                     <span className={cell}>
-                      {totals ? formatDuration(totals.range.downSeconds) : EM_DASH}
+                      <CardLabel>{t("next.providers.down")}</CardLabel>
+                      {totals
+                        ? formatDuration(totals.range.downSeconds)
+                        : EM_DASH}
                     </span>
                   </div>
                 );
@@ -176,6 +259,6 @@ export function ProvidersDashboard() {
           />
         </section>
       </div>
-    </NextShell>
+    </>
   );
 }

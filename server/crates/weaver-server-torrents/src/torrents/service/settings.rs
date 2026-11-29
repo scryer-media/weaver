@@ -138,7 +138,7 @@ macro_rules! seeding_field {
     };
 }
 
-pub const RATIO_GOAL: Field<f32> = seeding_field!(ratio_goal);
+pub const RATIO_GOAL: Field<f64> = seeding_field!(ratio_goal);
 pub const SEED_TIME_GOAL: Field<u32> = seeding_field!(seed_time_goal_minutes);
 pub const INACTIVE_GOAL: Field<u32> = seeding_field!(inactive_goal_minutes);
 pub const SEEDING_ACTION: Field<SeedingAction> = seeding_field!(action);
@@ -288,12 +288,15 @@ impl TorrentSettings {
         ]);
         let rule_sets_goal = ruled.is_some_and(|policy| policy.sets_a_goal());
         let all = ruled.is_some_and(|policy| policy.own_mode() == SeedingGoalMode::All);
-        let (ratio, ratio_level) =
-            self.of_torrent(&RATIO_GOAL, record, rule).goal(rule_sets_goal, all);
-        let (seed_time, seed_time_level) =
-            self.of_torrent(&SEED_TIME_GOAL, record, rule).goal(rule_sets_goal, all);
-        let (inactive, inactive_level) =
-            self.of_torrent(&INACTIVE_GOAL, record, rule).goal(rule_sets_goal, all);
+        let (ratio, ratio_level) = self
+            .of_torrent(&RATIO_GOAL, record, rule)
+            .goal(rule_sets_goal, all);
+        let (seed_time, seed_time_level) = self
+            .of_torrent(&SEED_TIME_GOAL, record, rule)
+            .goal(rule_sets_goal, all);
+        let (inactive, inactive_level) = self
+            .of_torrent(&INACTIVE_GOAL, record, rule)
+            .goal(rule_sets_goal, all);
         (
             Seeding {
                 ratio_goal: ratio,
@@ -364,7 +367,8 @@ impl Default for SeedingLevels {
 /// The torrents the schedule's pause leaves seeding under one tracker rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduleSeeding {
-    pub host_pattern: String,
+    pub rule_id: u32,
+    pub name: String,
     pub torrents: u32,
 }
 
@@ -435,16 +439,23 @@ impl Presence {
 }
 
 impl TorrentService {
-    /// Take the tracker rules as the database holds them now, match every
-    /// torrent's trackers against them again, and apply what that changes.
+    /// Take the tracker rules as the database holds them now, and apply
+    /// what that changes to the torrents under them. Each torrent is
+    /// matched again against its trackers, as an add matches it: a new rule
+    /// or new hosts take the torrents already here, and one whose rule was
+    /// deleted follows the rule that matches it now, or none. A torrent
+    /// whose rule now names another client goes through its session again
+    /// on the tick this wakes.
     pub async fn reload_tracker_rules(&self) -> Result<(), String> {
-        self.load_rules()?;
+        self.load_rules().await?;
         let rules = self.rules();
         {
             let mut live = self.inner.live.lock().await;
             for torrent in live.values_mut() {
                 let job_id = torrent.record.job_id;
-                torrent.rule_id = self.rule_id(torrent.trackers.iter());
+                torrent.rule_id = rules
+                    .rule_for(torrent.trackers.iter().map(|tracker| tracker.url.as_str()))
+                    .map(|rule| rule.id);
                 // An SSL torrent takes its rule's certificate as it stands:
                 // its new connections and announces present it.
                 let ssl = certificate_of(torrent.rule(&rules));
@@ -464,11 +475,21 @@ impl TorrentService {
         }
         self.apply_queue().await;
         self.publish().await;
+        // The tick follows what changed for each torrent's route and terms.
+        self.inner.settings_changed.notify_one();
         Ok(())
     }
 
-    pub fn load_rules(&self) -> Result<(), String> {
-        let rules = self.inner.db.list_tracker_rules().map_err(state_error)?;
+    /// The tracker rule of id `id`, as the service holds it in memory.
+    pub fn tracker_rule(&self, id: u32) -> Option<crate::settings::model::TrackerRule> {
+        self.rules().of(Some(id)).cloned()
+    }
+
+    pub async fn load_rules(&self) -> Result<(), String> {
+        let rules = self
+            .db(|db| db.list_tracker_rules())
+            .await
+            .map_err(state_error)?;
         *self
             .inner
             .rules
@@ -497,7 +518,8 @@ impl TorrentService {
             .iter()
             .filter_map(|rule| {
                 counts.get(&rule.id).map(|&torrents| ScheduleSeeding {
-                    host_pattern: rule.host_pattern.clone(),
+                    rule_id: rule.id,
+                    name: rule.name.clone(),
                     torrents,
                 })
             })

@@ -1168,8 +1168,7 @@ impl Sessions {
         let (db, table) = (self.db.clone(), Arc::clone(&self.port_slots));
         let released = tokio::task::spawn_blocking(move || {
             let _table = table.lock().unwrap_or_else(PoisonError::into_inner);
-            let gone = |key: &str| !existing.iter().any(|kept| kept.as_str() == key);
-            release_slots(&db, gone)
+            release_slots(&db, gone_routes(&existing))
         })
         .await;
         match released {
@@ -2338,8 +2337,9 @@ pub fn port_slot(db: &Database, key: &RouteKey) -> Result<u16, StateError> {
     if let Some(slot) = slots.get(key.as_str()) {
         return Ok(*slot);
     }
+    let taken: std::collections::HashSet<u16> = slots.values().copied().collect();
     let slot = (0u16..)
-        .find(|slot| !slots.values().any(|taken| taken == slot))
+        .find(|slot| !taken.contains(slot))
         .expect("fewer slots than ports");
     slots.insert(key.as_str().to_owned(), slot);
     save_slots(db, &slots)?;
@@ -2360,6 +2360,13 @@ pub fn chosen_ssl_port(db: &Database) -> Result<u16, StateError> {
     let port = random_port(SSL_PORTS)?;
     db.set_setting(CHOSEN_SSL_PORT_KEY, &port.to_string())?;
     Ok(port)
+}
+
+// Whether a saved slot's route is gone: not one of `existing`, looked up
+// in a set built once.
+fn gone_routes(existing: &BTreeSet<RouteKey>) -> impl Fn(&str) -> bool + '_ {
+    let kept: std::collections::HashSet<&str> = existing.iter().map(RouteKey::as_str).collect();
+    move |key| !kept.contains(key)
 }
 
 // Free the slots of the routes `gone` names.

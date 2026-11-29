@@ -165,6 +165,7 @@ fn a_downloading_torrent_carries_its_speed_and_eta_to_the_queue() {
         state: TorrentState::Downloading,
         detail: None,
         unpack_end: None,
+        content_ready: false,
         stated: None,
         disk_need_bytes: None,
         disk_free_bytes: None,
@@ -215,6 +216,8 @@ fn a_downloading_torrent_carries_its_speed_and_eta_to_the_queue() {
         files_dir: None,
         queue_position: None,
         seeding_left: None,
+        seeding_goals: Vec::new(),
+        seeding_goal_met: false,
         route: None,
         files: Vec::new(),
         sequential: false,
@@ -228,6 +231,7 @@ fn a_downloading_torrent_carries_its_speed_and_eta_to_the_queue() {
         seeding_policy: Seeding::default(),
         seeding_levels: SeedingLevels::default(),
         tracker_rule: None,
+        tracker_rule_id: None,
         upload_cap: None,
         unpack: true,
         unpack_override: None,
@@ -483,7 +487,8 @@ async fn a_never_pause_rule_keeps_its_torrents_seeding_through_the_schedule() {
                 archive_passwords: Default::default(),
                 bound: None,
                 id: 0,
-                host_pattern: "*.test".into(),
+                name: "*.test".into(),
+                host_patterns: vec!["*.test".into()],
                 seeding: Some(SeedingPolicy {
                     ratio_goal: Leaf::Set(2.0),
                     ..SeedingPolicy::default()
@@ -572,7 +577,8 @@ async fn a_never_pause_rule_keeps_its_torrents_seeding_through_the_schedule() {
         assert_eq!(
             rig.service.schedule_seeding().await,
             [ScheduleSeeding {
-                host_pattern: "*.test".into(),
+                rule_id: rule.id,
+                name: "*.test".into(),
                 torrents: 1,
             }]
         );

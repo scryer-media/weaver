@@ -13,6 +13,7 @@ import {
   useMemo,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -33,6 +34,7 @@ import {
   Toggle,
 } from "@/next/components/controls";
 import { FormRow } from "@/next/components/rows";
+import { COLS_CLASS, columnStyle } from "@/next/components/columns";
 import type { IconName } from "@/next/components/icons";
 import { cn } from "@/lib/utils";
 import { testIds } from "@/next/testids";
@@ -134,6 +136,8 @@ export type FieldControl =
       placeholder?: string;
       /** Keep password managers out, for key material. */
       secret?: boolean;
+      /** The text, when the field is left. */
+      onCommit?: (value: string) => void;
     }
   | { kind: "time"; value: string; onChange: (next: string) => void }
   | {
@@ -163,6 +167,8 @@ export interface FieldSpec {
   collapsed?: boolean;
   /** The control alone, centered across the row, with no label beside it; the label still names it for search. */
   wide?: boolean;
+  /** The control under the label and help at full width, for one too wide to sit beside them. */
+  stacked?: boolean;
   /** A short line under the control, such as what an inherited value gives. */
   under?: string;
 }
@@ -274,6 +280,11 @@ export function FieldControlView({ spec }: { spec: FieldSpec }) {
         <TextArea
           value={control.value}
           onChange={control.onChange}
+          onBlur={
+            control.onCommit
+              ? () => control.onCommit?.(control.value)
+              : undefined
+          }
           label={spec.label}
           rows={control.rows}
           placeholder={control.placeholder}
@@ -305,7 +316,10 @@ export function FieldControlView({ spec }: { spec: FieldSpec }) {
       );
     case "static":
       return (
-        <div data-testid={testId} className="max-w-[380px] text-right font-wv-mono text-[12px] break-all text-wv-muted">
+        <div
+          data-testid={testId}
+          className="max-w-[380px] text-right font-wv-mono text-[12px] break-all text-wv-muted"
+        >
           {control.value}
         </div>
       );
@@ -332,13 +346,20 @@ const FieldRow = memo(function FieldRow({ field }: { field: FieldSpec }) {
       <FieldControlView spec={field} />
     </div>
   ) : (
-    <FormRow label={field.label} help={field.help} helpTestId={testIds.fieldHelp(field.id)}>
+    <FormRow
+      label={field.label}
+      help={field.help}
+      helpTestId={testIds.fieldHelp(field.id)}
+      stacked={field.stacked}
+    >
       {field.under === undefined ? (
         <FieldControlView spec={field} />
       ) : (
         <div className="flex min-w-0 flex-col items-start gap-[6px] sm:items-end">
           <FieldControlView spec={field} />
-          <div className="font-wv-mono text-[11.5px] text-wv-muted">{field.under}</div>
+          <div className="font-wv-mono text-[11.5px] text-wv-muted">
+            {field.under}
+          </div>
         </div>
       )}
     </FormRow>
@@ -355,7 +376,13 @@ const FieldRow = memo(function FieldRow({ field }: { field: FieldSpec }) {
  * slides it to its real height without measuring it; `inert` keeps a shut
  * fold out of the tab order and away from assistive technology.
  */
-export function Fold({ open, children }: { open: boolean; children: ReactNode }) {
+export function Fold({
+  open,
+  children,
+}: {
+  open: boolean;
+  children: ReactNode;
+}) {
   return (
     <div
       inert={!open}
@@ -417,6 +444,11 @@ export interface SettingsTableModel {
   note?: ReactNode;
   /** Raw `grid-template-columns`, so panels keep the handoff's exact tracks. */
   columns: string;
+  /**
+   * Narrower tracks from 640px up to 1024px, for a table whose `columns`
+   * need more than a tablet's width. `columns` takes over at 1024px.
+   */
+  columnsSm?: string;
   headers: ReactNode[];
   /** The columns whose header and cells sit centred, such as a lone toggle. */
   centered?: number[];
@@ -508,7 +540,13 @@ export const SettingsBlocks = memo(function SettingsBlocks({
   }
 
   if (loading) {
-    return <EmptyState loading title={t("next.common.loading")} body={t("next.settings.loadingBody")} />;
+    return (
+      <EmptyState
+        loading
+        title={t("next.common.loading")}
+        body={t("next.settings.loadingBody")}
+      />
+    );
   }
 
   if (visible.length === 0) {
@@ -568,11 +606,18 @@ function BlockList({ blocks }: { blocks: readonly SettingsBlock[] }) {
 /** One block; a block a panel kept from its last render is not drawn again. */
 const BlockView = memo(function BlockView({ block }: { block: SettingsBlock }) {
   return (
-    <section aria-label={block.title} data-testid={testIds.section(block.id)} className="flex flex-none flex-col">
-      <SectionHeader label={block.title} tag={block.tag} note={block.note} noteTestId={testIds.sectionNote(block.id)} />
-      {block.kind === "section" ? (
-        <FieldRows fields={block.fields} />
-      ) : null}
+    <section
+      aria-label={block.title}
+      data-testid={testIds.section(block.id)}
+      className="flex flex-none flex-col"
+    >
+      <SectionHeader
+        label={block.title}
+        tag={block.tag}
+        note={block.note}
+        noteTestId={testIds.sectionNote(block.id)}
+      />
+      {block.kind === "section" ? <FieldRows fields={block.fields} /> : null}
       {block.kind === "custom" ? block.body : null}
       {block.kind === "table" ? <SettingsTable block={block} /> : null}
     </section>
@@ -580,18 +625,31 @@ const BlockView = memo(function BlockView({ block }: { block: SettingsBlock }) {
 });
 
 /**
- * A settings table scrolls sideways rather than folding.
+ * A settings table: columns from 640px up, a stack of cards below it.
  *
  * These tables are five columns of machine values — host, connections, transport,
  * role, actions — and the widest of them wants about 640px before its tracks
  * start lying about what they hold. Dropping columns would hide configuration
- * the panel exists to edit, so the table keeps them all and takes its own
- * scroller instead of pushing the page sideways. The scrollbar stays visible
- * here, unlike the tab strips: a table has no other cue that there is more.
+ * the panel exists to edit, so from 640px the table keeps them all and takes
+ * its own scroller instead of pushing the page sideways. The scrollbar stays
+ * visible there, unlike the tab strips: a table has no other cue that there is
+ * more.
+ *
+ * Below 640px the same rows fold to one column, each cell on its own line
+ * behind its header as a label, and a cell with no header (the actions) last
+ * and to the right. It is one DOM switched by CSS: the tracks sit on `wv-cols`
+ * with a single column at the base width, the labels hide from 640px, and a
+ * cell's span applies only from 640px, so it cannot open implicit columns in
+ * the stack.
  */
 function SettingsTable({ block }: { block: SettingsTableModel }) {
   const t = useTranslate();
   const groups = (block.groups ?? []).filter((group) => group.rows.length > 0);
+  const tracks = columnStyle({
+    base: "minmax(0, 1fr)",
+    sm: block.columnsSm ?? block.columns,
+    ...(block.columnsSm === undefined ? {} : { lg: block.columns }),
+  });
   const row = (entry: SettingsTableRowModel) => {
     const onRowClick = block.onRowClick;
     const interactive = typeof onRowClick === "function";
@@ -609,35 +667,69 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
               role: "button",
               tabIndex: 0,
               ...(disclosure
-                ? { "aria-expanded": entry.expanded, "aria-controls": entry.expanded ? detailId : undefined }
+                ? {
+                    "aria-expanded": entry.expanded,
+                    "aria-controls": entry.expanded ? detailId : undefined,
+                  }
                 : {}),
               onClick: () => onRowClick?.(entry.id),
               onKeyDown: (event: React.KeyboardEvent) => {
                 if (event.target !== event.currentTarget && disclosure) {
                   return;
                 }
-                if (event.key === "Enter" || (disclosure && event.key === " ")) {
+                if (
+                  event.key === "Enter" ||
+                  (disclosure && event.key === " ")
+                ) {
                   event.preventDefault();
                   onRowClick?.(entry.id);
                 }
               },
             }
           : {})}
-        className={`grid items-center gap-5 border-b border-wv-hairline px-4 sm:px-6 py-3 text-[12.5px] text-wv-fg hover:bg-wv-cell-hover${
+        className={`${COLS_CLASS} grid items-center gap-x-5 gap-y-2 sm:gap-y-5 border-b border-wv-hairline px-4 sm:px-6 py-3 text-[12.5px] text-wv-fg hover:bg-wv-cell-hover${
           interactive ? " cursor-pointer" : ""
         }`}
-        style={{ gridTemplateColumns: block.columns }}
+        style={tracks}
       >
         {entry.cells.map((cell, index) => {
           const span = entry.spans?.[index] ?? 1;
+          // A spanning cell starts at the column whose header labels it.
+          const column = entry.cells
+            .slice(0, index)
+            .reduce<number>(
+              (sum, _, before) => sum + (entry.spans?.[before] ?? 1),
+              0,
+            );
+          const header = block.headers[column];
+          const labelled =
+            header !== undefined && header !== null && header !== "";
+          const centered = block.centered?.includes(index) ?? false;
           return (
             <div
               key={index}
-              className={`flex min-w-0 items-center${
-                block.centered?.includes(index) ? " justify-center" : ""
-              }`}
-              style={span > 1 ? { gridColumn: `span ${span}` } : undefined}
+              className={cn(
+                "flex min-w-0 items-center gap-3",
+                !labelled && "order-last justify-end sm:order-none",
+                centered
+                  ? "sm:justify-center"
+                  : !labelled && "sm:justify-start",
+                span > 1 && "sm:[grid-column:var(--wv-span)]",
+              )}
+              style={
+                span > 1
+                  ? ({ "--wv-span": `span ${span}` } as CSSProperties)
+                  : undefined
+              }
             >
+              {labelled ? (
+                <Eyebrow
+                  tone="rail"
+                  className="w-[104px] flex-none truncate text-[9.5px] sm:hidden"
+                >
+                  {header}
+                </Eyebrow>
+              ) : null}
               {cell}
             </div>
           );
@@ -651,7 +743,10 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
       <Fragment key={entry.id}>
         {line}
         {entry.expanded ? (
-          <div id={detailId} className="border-b border-wv-hairline px-4 sm:px-6 pt-1 pb-4">
+          <div
+            id={detailId}
+            className="border-b border-wv-hairline px-4 sm:px-6 pt-1 pb-4"
+          >
             {entry.detail}
           </div>
         ) : null}
@@ -661,10 +756,10 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
   return (
     <>
       <div className="min-w-0 overflow-x-auto">
-        <div className="min-w-[640px]">
+        <div className="sm:min-w-[640px]">
           <div
-            className="grid items-center gap-5 border-b border-wv-hairline px-4 sm:px-6 py-2"
-            style={{ gridTemplateColumns: block.columns }}
+            className={`${COLS_CLASS} hidden items-center gap-5 border-b border-wv-hairline px-4 sm:grid sm:px-6 py-2`}
+            style={tracks}
           >
             {block.headers.map((header, index) => (
               <Eyebrow
@@ -676,7 +771,9 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
               </Eyebrow>
             ))}
           </div>
-          {block.rows.length === 0 && groups.length === 0 && block.failure !== undefined ? (
+          {block.rows.length === 0 &&
+          groups.length === 0 &&
+          block.failure !== undefined ? (
             <div
               role="alert"
               data-testid={testIds.tableEmpty(block.id)}
@@ -685,7 +782,11 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
               }`}
             >
               <span className="min-w-0">{block.failure.message}</span>
-              <SecondaryButton size="compact" icon="reset" onClick={block.failure.retry.onClick}>
+              <SecondaryButton
+                size="compact"
+                icon="reset"
+                onClick={block.failure.retry.onClick}
+              >
                 {block.failure.retry.label}
               </SecondaryButton>
             </div>
@@ -702,11 +803,17 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
             <>
               {block.rows.map(row)}
               {groups.map((group) => (
-                <section key={group.id} aria-label={group.title} data-testid={testIds.rowGroup(block.id, group.id)}>
+                <section
+                  key={group.id}
+                  aria-label={group.title}
+                  data-testid={testIds.rowGroup(block.id, group.id)}
+                >
                   <div className="flex items-center gap-[10px] border-b border-wv-hairline px-4 sm:px-6 pb-2 pt-4">
                     <Eyebrow>{group.title}</Eyebrow>
                     {group.note === undefined ? null : (
-                      <span className="ml-auto truncate font-wv-mono text-[11px] text-wv-note">{group.note}</span>
+                      <span className="ml-auto truncate font-wv-mono text-[11px] text-wv-note">
+                        {group.note}
+                      </span>
                     )}
                   </div>
                   {group.rows.map(row)}
@@ -724,14 +831,23 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
       {/* Outside the scroller, so it centres on the width in view and not on the table's. */}
       {block.add === undefined ? null : (
         <div className="flex flex-none justify-center px-4 sm:px-6 py-3">
-          <PrimaryButton icon="add" onClick={block.add.onClick} disabled={block.add.disabled} testId={testIds.tableAdd(block.id)}>
+          <PrimaryButton
+            icon="add"
+            onClick={block.add.onClick}
+            disabled={block.add.disabled}
+            testId={testIds.tableAdd(block.id)}
+          >
             {block.add.label}
           </PrimaryButton>
         </div>
       )}
       {block.action === undefined ? null : (
         <div className="flex flex-none justify-center px-4 sm:px-6 py-3">
-          <PrimaryButton icon={block.action.icon} onClick={block.action.onClick} testId={testIds.tableAction(block.id)}>
+          <PrimaryButton
+            icon={block.action.icon}
+            onClick={block.action.onClick}
+            testId={testIds.tableAction(block.id)}
+          >
             {block.action.label}
           </PrimaryButton>
         </div>
@@ -780,7 +896,11 @@ export function SettingsShellProvider({
   controlsHost,
   registry,
   children,
-}: ShellApi & { search: string; controlsHost: HTMLElement | null; children: ReactNode }) {
+}: ShellApi & {
+  search: string;
+  controlsHost: HTMLElement | null;
+  children: ReactNode;
+}) {
   const value = useMemo<ShellApi>(
     () => ({ actionsRef, setFlags, registry }),
     [actionsRef, registry, setFlags],
@@ -789,7 +909,9 @@ export function SettingsShellProvider({
     <ShellContext.Provider value={value}>
       <SearchContext.Provider value={search}>
         <SearchingContext.Provider value={search.trim() !== ""}>
-          <ControlsHostContext.Provider value={controlsHost}>{children}</ControlsHostContext.Provider>
+          <ControlsHostContext.Provider value={controlsHost}>
+            {children}
+          </ControlsHostContext.Provider>
         </SearchingContext.Provider>
       </SearchContext.Provider>
     </ShellContext.Provider>
@@ -862,7 +984,10 @@ export function SettingsPanelScope({
   const { registry } = useShell();
   const searching = useContext(SearchingContext);
   const [resultsHost, setResultsHost] = useState<HTMLElement | null>(null);
-  const found = useSyncExternalStore(registry.subscribe, () => registry.panel(slug).count);
+  const found = useSyncExternalStore(
+    registry.subscribe,
+    () => registry.panel(slug).count,
+  );
   const scope = useMemo<PanelScope>(() => ({ slug, active }), [active, slug]);
   const shown = searching && found > 0;
 
@@ -870,21 +995,33 @@ export function SettingsPanelScope({
     <PanelScopeContext.Provider value={scope}>
       {/* Matches draw there only while searching, so its arrival on mount draws nothing else. */}
       <ResultsHostContext.Provider value={searching ? resultsHost : null}>
-        <section aria-label={title} hidden={!shown} className="flex flex-none flex-col">
+        <section
+          aria-label={title}
+          hidden={!shown}
+          className="flex flex-none flex-col"
+        >
           <div className="flex items-center gap-[10px] border-b border-wv-hairline bg-wv-list px-4 pt-5 pb-2 sm:px-6">
             {active ? (
-              <span className="text-[13px] font-medium text-wv-fg">{title}</span>
+              <span className="text-[13px] font-medium text-wv-fg">
+                {title}
+              </span>
             ) : (
               <button
                 type="button"
                 onClick={onOpen}
-                aria-label={t("next.settings.searchOpenPanel", { panel: title })}
+                aria-label={t("next.settings.searchOpenPanel", {
+                  panel: title,
+                })}
                 className="cursor-pointer text-[13px] font-medium text-wv-fg underline-offset-4 hover:underline"
               >
                 {title}
               </button>
             )}
-            {active ? <Eyebrow className="ml-auto">{t("next.settings.searchOpenNow")}</Eyebrow> : null}
+            {active ? (
+              <Eyebrow className="ml-auto">
+                {t("next.settings.searchOpenNow")}
+              </Eyebrow>
+            ) : null}
           </div>
           {/*
             Another panel's matches are a preview: its Save and Revert are not
@@ -896,7 +1033,11 @@ export function SettingsPanelScope({
             onClick={active ? undefined : onOpen}
             className={active ? undefined : "cursor-pointer opacity-80"}
           >
-            <div ref={setResultsHost} inert={!active} className="flex flex-col" />
+            <div
+              ref={setResultsHost}
+              inert={!active}
+              className="flex flex-col"
+            />
           </div>
         </section>
         <div className={searching ? "hidden" : "contents"}>{children}</div>

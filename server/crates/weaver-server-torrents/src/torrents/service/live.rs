@@ -26,42 +26,9 @@ use std::sync::atomic::Ordering;
 use weaver_torrent::{ResumePeers, TorrentTotals, TrackerAnnounce};
 
 /// The tracker rules in force, in their order, with each one's place by
-/// its id (the first of an id kept): a torrent's settings read its rule for
-/// each field, and a publish reads every torrent's.
-#[derive(Debug, Default)]
-pub struct Rules {
-    list: Vec<TrackerRule>,
-    at: std::collections::HashMap<u32, usize>,
-}
-
-impl Rules {
-    pub fn new(list: Vec<TrackerRule>) -> Self {
-        let mut at = std::collections::HashMap::with_capacity(list.len());
-        for (place, rule) in list.iter().enumerate() {
-            at.entry(rule.id).or_insert(place);
-        }
-        Self { list, at }
-    }
-
-    /// The rule of id `id`, while it stands.
-    pub fn of(&self, id: Option<u32>) -> Option<&TrackerRule> {
-        self.list.get(*self.at.get(&id?)?)
-    }
-}
-
-impl From<Vec<TrackerRule>> for Rules {
-    fn from(list: Vec<TrackerRule>) -> Self {
-        Self::new(list)
-    }
-}
-
-impl std::ops::Deref for Rules {
-    type Target = [TrackerRule];
-
-    fn deref(&self) -> &[TrackerRule] {
-        &self.list
-    }
-}
+/// its id and each pattern by the hosts it names: a torrent's settings read
+/// its rule for each field, and a publish reads every torrent's.
+pub use crate::settings::model::TrackerRules as Rules;
 
 /// How many torrents read as each route, shared by every torrent's
 /// `RouteSlot` and kept by it as its route changes and as it goes: placing
@@ -205,6 +172,15 @@ pub struct Live {
     // made: it is in no session, its pieces kept, until a start, a recheck
     // or a move looks again. Found again at each load, never kept.
     pub(super) files_missing: bool,
+    // A recheck let go of every piece while it was in no session: the end
+    // of the check the session it joins makes is judged as a recheck's is
+    // (`rejudge_after_check`). Taken by that join.
+    pub(super) check_owed: bool,
+    // The run whose check of every piece a recheck began, from then until
+    // the check's end is judged (`rejudge_after_check`): a run that goes
+    // on, whose refused start holds only its download, as that judgement
+    // holds it.
+    pub(super) rechecked: Option<Arc<weaver_torrent::ManagedTorrent>>,
     // Waits for room on its disk, and how: the service's wait for it is in
     // `Inner::disk_waits`.
     pub disk_held: Option<DiskHeld>,
@@ -230,6 +206,11 @@ pub struct Live {
     // (`start_waits_on_move`): the move's end makes one pass over the
     // queue for it, and none otherwise.
     pub(super) start_held: bool,
+    // Read from the database at start, and its start not judged yet in
+    // this run: one that downloaded before is promised what it has left,
+    // unjudged, whether its join or a pass judges it first. False for one
+    // added in this run, and once its start is judged.
+    pub restored_unjudged: bool,
     // A removal has begun writing its mark: no move starts, and a failure
     // leaves the torrent to the removal (`remove_as`).
     pub(super) removing: bool,
@@ -329,6 +310,8 @@ impl Live {
             restore_held: None,
             sealed: None,
             files_missing: false,
+            check_owed: false,
+            rechecked: None,
             disk_held: None,
             start_refused: None,
             queued: false,
@@ -339,6 +322,7 @@ impl Live {
             peers: (0, 0, 0),
             moving: None,
             start_held: false,
+            restored_unjudged: false,
             removing: false,
             failed_removing: None,
             leveling: None,
@@ -439,9 +423,15 @@ impl Live {
     // and run its durations to `now`: taken before anything changes what
     // the torrent is doing, so what came before the change counts as what
     // the torrent was doing then.
-    pub(super) fn settle(&mut self, now: i64) {
+    pub fn settle(&mut self, now: i64) {
         let reading = self.reading(now);
         self.keep(reading);
+    }
+
+    // The tick found the clock stepped back to `now`: its durations run
+    // from there.
+    pub(super) fn clock_stepped_back(&mut self, now: i64) {
+        self.timed = self.timed.stepped_back(now);
     }
 
     // Keep each file's bytes in hand, and their sum.
@@ -631,6 +621,30 @@ impl Live {
         file_have
     }
 
+    // `file_have_now` for the files in `files` alone, the same values. Off
+    // a session it reads only those files; in one, the session's figures
+    // for every file are copied once by `stats`, and only these are kept.
+    pub(super) fn file_have_page(&self, files: std::ops::Range<usize>) -> Vec<u64> {
+        let kept = |files: std::ops::Range<usize>| -> Vec<u64> {
+            files
+                .map(|file| self.file_have.get(file).copied().unwrap_or(0))
+                .collect()
+        };
+        let Some(attached) = &self.attached else {
+            return kept(files);
+        };
+        let reported = attached.handle.stats().file_progress;
+        if !reported.is_empty() {
+            return files
+                .map(|file| reported.get(file).copied().unwrap_or(0))
+                .collect();
+        }
+        match self.store.as_deref() {
+            Some(store) => store.file_have_of(files),
+            None => kept(files),
+        }
+    }
+
     // The session's figures for the torrent now, over what was kept of it,
     // with its durations as last kept.
     fn sampled(&self, now: i64) -> Reading {
@@ -816,6 +830,17 @@ impl Timed {
         }
     }
 
+    // The clock was stepped back to `now`: the durations run from there,
+    // and the time the clock lost is credited to nothing. Only the tick,
+    // which reads the clock in turn, can tell a step back from a reading
+    // that came late.
+    pub fn stepped_back(self, now: i64) -> Self {
+        Self {
+            at_ms: now.min(self.at_ms),
+            ..self
+        }
+    }
+
     // The milliseconds each duration ran past its whole seconds: the time
     // active, the time seeding and the current seeding run.
     pub(super) fn parts(&self) -> [u64; 3] {
@@ -825,8 +850,10 @@ impl Timed {
     // Run on to `now`: the time since runs into the active duration while
     // `active`, and into the finished one and the current seeding run while
     // `seeding`; a reading that is not `seeding` ends the run, and it starts
-    // again from zero. A clock stepped back credits nothing for that
-    // reading, and the next runs from `now`. Readings further apart than
+    // again from zero. A reading earlier than the last credits nothing and
+    // leaves the instant where it was: a pass that read the clock before
+    // it had the torrent may come after one that read it later, and the
+    // time between the two is counted once. Readings further apart than
     // `SEEDING_RUN_GAP_MS` (the machine slept, or the process stood still)
     // end the run as a restart does: it starts again from zero at `now`,
     // while the active and finished durations take the whole time.
@@ -848,7 +875,7 @@ impl Timed {
             ms % 1000
         };
         Self {
-            at_ms: now,
+            at_ms: now.max(self.at_ms),
             active_ms: run(self.active_ms, active, &mut counters.active_duration_s),
             finished_ms: run(self.finished_ms, seeding, &mut counters.finished_duration_s),
             consecutive_ms: if seeding && !gap {

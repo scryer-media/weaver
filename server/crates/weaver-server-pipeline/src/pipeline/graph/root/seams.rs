@@ -453,6 +453,10 @@ impl Pipeline {
         }
         let limit = self.graph_job_slot_limit(job_id);
         let Some(graph) = self.graph_jobs.get_mut(&job_id) else {
+            // A job outside the pipeline, such as a torrent's unpacking, is
+            // never admitted as an NZB: it gets the pipeline's slots, and
+            // holds back its own runs while it is paused or stopped.
+            let limit = self.graph_slot_limit();
             if let Some(unheard) = self.graph_outside.deliver(said, limit) {
                 crate::pipeline::graph::job::discard_unheard(unheard);
             }
@@ -470,8 +474,21 @@ impl Pipeline {
                 | Heard::Worked(_)
         ) || matches!(&said.heard, Heard::Rewalked(rewalked) if rewalked.piece.is_none());
         let moving = graph.moves_waiting();
-        let result = graph.run_said(said, &mut self.graph_status.repairs, limit);
+        // A recovery object back from reading its volumes again has not yet
+        // been asked what it wants, and nothing of what it deferred before
+        // the restart was kept. It is asked before it is lent again: the
+        // end of its reading is heard as by a job that may not run, the
+        // round the step brings asks it, and the job goes on from there. A
+        // set lent to be checked first would leave its recovery volumes
+        // undeferred while it is out, and they would be fetched unasked.
+        let reread = matches!(&said.heard, Heard::Rewalked(rewalked) if rewalked.piece.is_none());
+        let heard_under = if reread { 0 } else { limit };
+        let result = graph.run_said(said, &mut self.graph_status.repairs, heard_under);
         self.after_graph_result(job_id, result);
+        if reread {
+            self.resume_graph_work(job_id);
+            self.lend_graph_repairs(job_id);
+        }
         // The last file to move is where the delivery takes it from now.
         let moved = moving
             && !self
@@ -974,10 +991,6 @@ impl Pipeline {
 // move brings parked work back to the main queue, since a moved article is
 // wanted. A class change re-queues the work under its new flags; a window
 // rank re-keys it in place, ranked ahead of everything else at its priority.
-// A queue is walked only when the round holds a kind of move that can change
-// it: the download queue once for a park, once for a raise and once for a
-// window rank, the recovery queue for any move. Each walk reads the whole
-// queue, so a round costs a pass per kind of move it holds, not one per move.
 pub fn apply_moves(state: &mut JobState, moves: &[Move]) {
     if moves.is_empty() {
         return;
@@ -1067,71 +1080,6 @@ pub(super) fn rank_volumes(state: &mut JobState, ranks: &[(VolumeIndex, u32)]) {
             crate::pipeline::graph::NEUTRAL_PRIORITY,
             rank,
         );
-    }
-}
-
-// The moves applied by walks of the whole queue, which `apply_moves` must
-// match on every state.
-#[cfg(any(test, feature = "pipeline-test-fixtures"))]
-pub fn apply_moves_by_walk(state: &mut JobState, moves: &[Move]) {
-    if moves.is_empty() {
-        return;
-    }
-    let job_id = state.job_id;
-    let Some(state) = state.articles.active_mut() else {
-        return;
-    };
-    let classes: BTreeMap<(u32, u32), Class> = moves
-        .iter()
-        .map(|found| ((found.volume.0, found.ordinal), found.class))
-        .collect();
-    let class_of = |id: SegmentId| {
-        (id.file_id.job_id == job_id)
-            .then(|| classes.get(&(id.file_id.file_index, id.segment_number)))
-            .flatten()
-            .copied()
-    };
-    let any = |pick: fn(Class) -> bool| classes.values().any(|class| pick(*class));
-    for (&(volume, ordinal), class) in &classes {
-        if *class == Class::FirstArticle {
-            state
-                .download_queue
-                .note_first_article(segment(job_id, VolumeIndex(volume), ordinal));
-        }
-    }
-    let parked = |work: &crate::pipeline::download::QueuedWork<'_>| {
-        class_of(work.segment_id) == Some(Class::Parked)
-    };
-    if any(|class| class == Class::Parked) {
-        for work in state.download_queue.extract_matching(parked) {
-            state.recovery_queue.push(work);
-        }
-    }
-    let mut taken = state.recovery_queue.extract_matching(|work| {
-        class_of(work.segment_id).is_some_and(|class| class != Class::Parked)
-    });
-    let raised = |class: Class| class < Class::Ordinary && !matches!(class, Class::Window(_));
-    if any(raised) {
-        taken.extend(
-            state
-                .download_queue
-                .extract_matching(|work| class_of(work.segment_id).is_some_and(raised)),
-        );
-    }
-    taken.sort_by_key(|work| class_of(work.segment_id));
-    for mut work in taken {
-        if let Some(class) = class_of(work.segment_id) {
-            classify_item(&mut work, class);
-        }
-        state.download_queue.push(work);
-    }
-    if any(|class| matches!(class, Class::Window(_))) {
-        state
-            .download_queue
-            .reprioritize_matching_with_rank(|work| match class_of(work.segment_id) {
-                Some(Class::Window(rank)) => Some((WINDOW_PRIORITY, Some(rank))),
-                _ => None,
-            });
     }
 }
 

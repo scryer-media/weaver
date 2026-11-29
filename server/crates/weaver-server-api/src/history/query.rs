@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::observability::{spawn_blocking_with, state_error};
+
 #[cfg(test)]
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -12,7 +14,7 @@ use weaver_server_core::operations::async_ops::OperationsAsyncOpsQueries;
 use weaver_server_core::tags::TagsQueries;
 
 use super::*;
-use crate::history::types::{history_delete_row_state_from_core, history_table_item_from_row};
+use crate::history::types::history_delete_row_state_from_core;
 use crate::jobs::types::load_duplicate_summaries_chunked;
 
 enum HistoryQueryPlan {
@@ -66,50 +68,51 @@ impl HistoryQuery {
         };
         let want_delete_states = ctx.look_ahead().field("deleteOperation").exists();
         let want_duplicates = ctx.look_ahead().field("duplicateSummary").exists();
-        let items = tokio::task::spawn_blocking(move || {
-            // Live rows are left out in SQL, before the page is cut, so a page
-            // comes back full and the cursor's offset counts only rows that are
-            // history.
-            let live_in_history = live_jobs_in_history(&db, &live_jobs)?;
-            if !live_in_history.is_empty() {
-                let mut ids: Vec<u64> = live_in_history.into_iter().collect();
-                ids.sort_unstable();
-                history_filter.item_ids_not_in = Some(ids);
-            }
-            let rows = db.list_job_history(&history_filter)?;
-            let delete_states = if want_delete_states {
-                load_history_delete_states(&db, rows.iter().map(|row| row.job_id))?
-            } else {
-                HashMap::new()
-            };
-            let duplicate_summaries = if want_duplicates {
-                load_duplicate_summaries_chunked(
-                    &db,
-                    rows.iter()
-                        .map(|row| weaver_server_core::jobs::ids::JobId(row.job_id)),
-                )?
-            } else {
-                Default::default()
-            };
-            Ok::<_, weaver_server_core::StateError>(
-                rows.into_iter()
-                    .map(|row| {
-                        let delete_state = delete_states
-                            .get(&row.job_id)
-                            .cloned()
-                            .map(history_delete_row_state_from_core);
-                        let mut item = history_item_from_row(&row, delete_state);
-                        item.duplicate_summary = duplicate_summaries
-                            .get(&weaver_server_core::jobs::ids::JobId(row.job_id))
-                            .map(crate::jobs::types::DuplicateSummaryInfo::from_summary);
-                        item
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .await
-        .map_err(|e| graphql_error("INTERNAL", e.to_string()))?
-        .map_err(|e| graphql_error("INTERNAL", e.to_string()))?;
+        let items = spawn_blocking_with(
+            move || {
+                // Live rows are left out in SQL, before the page is cut, so a page
+                // comes back full and the cursor's offset counts only rows that are
+                // history.
+                let live_in_history = live_jobs_in_history(&db, &live_jobs)?;
+                if !live_in_history.is_empty() {
+                    let mut ids: Vec<u64> = live_in_history.into_iter().collect();
+                    ids.sort_unstable();
+                    history_filter.item_ids_not_in = Some(ids);
+                }
+                let rows = db.list_job_history(&history_filter)?;
+                let delete_states = if want_delete_states {
+                    load_history_delete_states(&db, rows.iter().map(|row| row.job_id))?
+                } else {
+                    HashMap::new()
+                };
+                let duplicate_summaries = if want_duplicates {
+                    load_duplicate_summaries_chunked(
+                        &db,
+                        rows.iter()
+                            .map(|row| weaver_server_core::jobs::ids::JobId(row.job_id)),
+                    )?
+                } else {
+                    Default::default()
+                };
+                Ok::<_, weaver_server_core::StateError>(
+                    rows.into_iter()
+                        .map(|row| {
+                            let delete_state = delete_states
+                                .get(&row.job_id)
+                                .cloned()
+                                .map(history_delete_row_state_from_core);
+                            let mut item = history_item_from_row(&row, delete_state);
+                            item.duplicate_summary = duplicate_summaries
+                                .get(&weaver_server_core::jobs::ids::JobId(row.job_id))
+                                .map(crate::jobs::types::DuplicateSummaryInfo::from_summary);
+                            item
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            },
+            state_error,
+        )
+        .await?;
         Ok(items)
     }
     /// Server-backed history table page with search, counts, sorting, and pagination.
@@ -131,20 +134,21 @@ impl HistoryQuery {
             return Ok(None);
         }
         let db = ctx.data::<Database>()?.clone();
-        let row = tokio::task::spawn_blocking(move || {
-            let row = db.get_job_history_profiled(id, "db.get_job_history.api_history_item")?;
-            let delete_states =
-                load_history_delete_states(&db, row.iter().map(|entry| entry.job_id))?;
-            let duplicate_summaries = load_duplicate_summaries_chunked(
-                &db,
-                row.iter()
-                    .map(|entry| weaver_server_core::jobs::ids::JobId(entry.job_id)),
-            )?;
-            Ok::<_, weaver_server_core::StateError>((row, delete_states, duplicate_summaries))
-        })
-        .await
-        .map_err(|e| graphql_error("INTERNAL", e.to_string()))?
-        .map_err(|e| graphql_error("INTERNAL", e.to_string()))?;
+        let row = spawn_blocking_with(
+            move || {
+                let row = db.get_job_history_profiled(id, "db.get_job_history.api_history_item")?;
+                let delete_states =
+                    load_history_delete_states(&db, row.iter().map(|entry| entry.job_id))?;
+                let duplicate_summaries = load_duplicate_summaries_chunked(
+                    &db,
+                    row.iter()
+                        .map(|entry| weaver_server_core::jobs::ids::JobId(entry.job_id)),
+                )?;
+                Ok::<_, weaver_server_core::StateError>((row, delete_states, duplicate_summaries))
+            },
+            state_error,
+        )
+        .await?;
         Ok(row.0.as_ref().map(|history_row| {
             let mut item = history_item_from_row(
                 history_row,
@@ -175,14 +179,15 @@ impl HistoryQuery {
         };
         // The count answers for the same rows the list returns, so the rows the
         // list excludes as still-live are taken off it too.
-        let count = tokio::task::spawn_blocking(move || {
-            let counted = db.count_job_history(&history_filter)?;
-            let live = count_live_rows_matching(&db, &history_filter, &live_jobs)?;
-            Ok::<_, weaver_server_core::StateError>(counted.saturating_sub(live))
-        })
-        .await
-        .map_err(|e| graphql_error("INTERNAL", e.to_string()))?
-        .map_err(|e| graphql_error("INTERNAL", e.to_string()))?;
+        let count = spawn_blocking_with(
+            move || {
+                let counted = db.count_job_history(&history_filter)?;
+                let live = count_live_rows_matching(&db, &history_filter, &live_jobs)?;
+                Ok::<_, weaver_server_core::StateError>(counted.saturating_sub(live))
+            },
+            state_error,
+        )
+        .await?;
         Ok(count)
     }
     /// Compatibility facade for recent queue lifecycle history.
@@ -217,7 +222,8 @@ impl HistoryQuery {
         let handle = ctx.data::<SchedulerHandle>()?.clone();
         let db = ctx.data::<weaver_server_core::Database>()?.clone();
         let server_hosts = server_hosts_by_id(ctx.data::<SharedConfig>()?).await;
-        load_job_detail_snapshot(handle, db, job_id, server_hosts).await
+        let event_read = JobDetailEventRead::for_selection(ctx.look_ahead());
+        load_job_detail_snapshot(handle, db, job_id, server_hosts, event_read).await
     }
     /// Active or recent background history delete operations.
     #[graphql(guard = "ReadGuard")]
@@ -227,16 +233,17 @@ impl HistoryQuery {
         #[graphql(default = true)] active_only: bool,
     ) -> Result<Vec<crate::history::types::HistoryDeleteOperation>> {
         let db = ctx.data::<Database>()?.clone();
-        tokio::task::spawn_blocking(move || db.list_history_delete_operations(active_only))
-            .await
-            .map_err(|error| graphql_error("INTERNAL", error.to_string()))?
-            .map_err(|error| graphql_error("INTERNAL", error.to_string()))
-            .map(|operations| {
-                operations
-                    .into_iter()
-                    .map(crate::history::types::history_delete_operation_from_core)
-                    .collect()
-            })
+        spawn_blocking_with(
+            move || db.list_history_delete_operations(active_only),
+            state_error,
+        )
+        .await
+        .map(|operations| {
+            operations
+                .into_iter()
+                .map(crate::history::types::history_delete_operation_from_core)
+                .collect()
+        })
     }
     /// Get synthesized waterfall/timeline data for a job.
     #[graphql(guard = "ReadGuard")]
@@ -247,25 +254,28 @@ impl HistoryQuery {
         let live_job = match handle.get_job(JobId(job_id)) {
             Ok(info) => Some(info),
             Err(weaver_server_core::SchedulerError::JobNotFound(_)) => None,
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(crate::observability::scheduler_error(e)),
         };
         let live_only = live_job.is_some();
 
-        let (events, history) = tokio::task::spawn_blocking(move || {
-            // Every event the timeline acts on, however old: a newest-N
-            // window would drop the early stage and member boundaries.
-            let events =
-                db.get_job_events_of_kinds(job_id, crate::history::timeline::TIMELINE_EVENT_KINDS)?;
-            let history = if live_only {
-                None
-            } else {
-                db.get_job_history_profiled(job_id, "db.get_job_history.api_history_events")?
-            };
-            Ok::<_, weaver_server_core::StateError>((events, history))
-        })
-        .await
-        .map_err(|e| async_graphql::Error::new(e.to_string()))?
-        .map_err(|e| async_graphql::Error::new(e.to_string()))?;
+        let (events, history) = spawn_blocking_with(
+            move || {
+                // Every event the timeline acts on, however old: a newest-N
+                // window would drop the early stage and member boundaries.
+                let events = db.get_job_events_of_kinds(
+                    job_id,
+                    crate::history::timeline::TIMELINE_EVENT_KINDS,
+                )?;
+                let history = if live_only {
+                    None
+                } else {
+                    db.get_job_history_profiled(job_id, "db.get_job_history.api_history_events")?
+                };
+                Ok::<_, weaver_server_core::StateError>((events, history))
+            },
+            state_error,
+        )
+        .await?;
 
         let Some(job) = live_job.or_else(|| history.as_ref().map(job_info_from_history_row)) else {
             return Ok(None);
@@ -297,12 +307,11 @@ impl HistoryQuery {
             .unwrap_or(JOB_EVENTS_DEFAULT_LIMIT)
             .min(JOB_DETAIL_EVENT_CAP);
         let offset = offset.unwrap_or(0);
-        let events = tokio::task::spawn_blocking(move || {
-            db.get_job_event_records_window(job_id, limit, offset, before)
-        })
-        .await
-        .map_err(|e| async_graphql::Error::new(e.to_string()))?
-        .map_err(|e| async_graphql::Error::new(e.to_string()))?;
+        let events = spawn_blocking_with(
+            move || db.get_job_event_records_window(job_id, limit, offset, before),
+            state_error,
+        )
+        .await?;
         Ok(events
             .into_iter()
             .filter_map(crate::history::types::job_event_from_record)
@@ -326,40 +335,107 @@ pub(crate) async fn server_hosts_by_id(config: &SharedConfig) -> HashMap<u32, St
     .await
 }
 
+// How much of a job's event log a detail snapshot reads: nothing when the
+// query selects neither `jobTimeline` nor `jobEvents`, only the page's newest
+// window when it selects `jobEvents` alone, and the timeline's wider tail
+// when it selects `jobTimeline`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JobDetailEventRead {
+    Nothing,
+    Window,
+    Timeline,
+}
+
+impl JobDetailEventRead {
+    pub(crate) fn for_selection(selection: async_graphql::Lookahead<'_>) -> Self {
+        if selection.field("jobTimeline").exists() {
+            Self::Timeline
+        } else if selection.field("jobEvents").exists() {
+            Self::Window
+        } else {
+            Self::Nothing
+        }
+    }
+
+    // The newest rows to read, or `None` for no read.
+    fn rows(self) -> Option<u32> {
+        match self {
+            Self::Nothing => None,
+            Self::Window => Some(JOB_DETAIL_EVENT_WINDOW as u32),
+            Self::Timeline => Some(JOB_DETAIL_EVENT_CAP),
+        }
+    }
+}
+
+type JobEventRecords = Vec<weaver_server_core::history::timeline::JobEventRecord>;
+
 pub(crate) async fn load_job_detail_snapshot(
     handle: SchedulerHandle,
     db: weaver_server_core::Database,
     job_id: u64,
     server_hosts: HashMap<u32, String>,
+    event_read: JobDetailEventRead,
+) -> Result<JobDetailSnapshot> {
+    load_job_detail_snapshot_with(
+        handle,
+        db,
+        job_id,
+        server_hosts,
+        event_read,
+        |db, job_id, rows| db.get_job_event_records_window(job_id, rows, 0, None),
+    )
+    .await
+}
+
+// `load_job_detail_snapshot` with the event read passed in, so a test can
+// see which read a selection makes.
+async fn load_job_detail_snapshot_with(
+    handle: SchedulerHandle,
+    db: weaver_server_core::Database,
+    job_id: u64,
+    server_hosts: HashMap<u32, String>,
+    event_read: JobDetailEventRead,
+    read_events: impl FnOnce(
+        &weaver_server_core::Database,
+        u64,
+        u32,
+    ) -> Result<JobEventRecords, weaver_server_core::StateError>
+    + Send
+    + 'static,
 ) -> Result<JobDetailSnapshot> {
     let snapshot_started = Instant::now();
     let live_job = match handle.get_job(JobId(job_id)) {
         Ok(info) => Some(info),
         Err(weaver_server_core::SchedulerError::JobNotFound(_)) => None,
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(crate::observability::scheduler_error(error)),
     };
     let live_only = live_job.is_some();
 
-    let (events, history, delete_states) = tokio::task::spawn_blocking(move || {
-        // The detail view is a read-only, high-frequency poll (heartbeat + event
-        // triggers, up to a few Hz per open tab). Large RAR jobs write thousands
-        // of event rows, so read only the newest slice instead of scanning the
-        // whole log.
-        let events = db.get_job_event_records_window(job_id, JOB_DETAIL_EVENT_CAP, 0, None)?;
-        let history = if live_only {
-            None
-        } else {
-            db.get_job_history_profiled(
-                job_id,
-                "db.get_job_history.api_history_integration_events",
-            )?
-        };
-        let delete_states = load_history_delete_states(&db, history.iter().map(|row| row.job_id))?;
-        Ok::<_, weaver_server_core::StateError>((events, history, delete_states))
-    })
-    .await
-    .map_err(|error| async_graphql::Error::new(error.to_string()))?
-    .map_err(|error| async_graphql::Error::new(error.to_string()))?;
+    let (events, history, delete_states) = spawn_blocking_with(
+        move || {
+            // The detail view is a read-only, high-frequency poll (heartbeat + event
+            // triggers, up to a few Hz per open tab). Large RAR jobs write thousands
+            // of event rows, so read only the newest slice instead of scanning the
+            // whole log, and only as much of it as the selection shows.
+            let events = match event_read.rows() {
+                Some(rows) => read_events(&db, job_id, rows)?,
+                None => Vec::new(),
+            };
+            let history = if live_only {
+                None
+            } else {
+                db.get_job_history_profiled(
+                    job_id,
+                    "db.get_job_history.api_history_integration_events",
+                )?
+            };
+            let delete_states =
+                load_history_delete_states(&db, history.iter().map(|row| row.job_id))?;
+            Ok::<_, weaver_server_core::StateError>((events, history, delete_states))
+        },
+        state_error,
+    )
+    .await?;
 
     // Prefer the live counters while the job is still resident; once it has been
     // archived they only exist in the history row. Both are already aggregated
@@ -396,10 +472,15 @@ pub(crate) async fn load_job_detail_snapshot(
                 .map(history_delete_row_state_from_core),
         )
     });
-    let job_timeline = live_job
-        .as_ref()
-        .cloned()
-        .or_else(|| history.as_ref().map(job_info_from_history_row))
+    // Built only when selected: it is the one part that reads the wide tail.
+    let job_timeline = (event_read == JobDetailEventRead::Timeline)
+        .then(|| {
+            live_job
+                .as_ref()
+                .cloned()
+                .or_else(|| history.as_ref().map(job_info_from_history_row))
+        })
+        .flatten()
         .map(|job| {
             let events = events
                 .iter()
@@ -449,6 +530,7 @@ struct HistoryPageFields {
     total_count: bool,
     counts: bool,
     category_counts: bool,
+    protocol_counts: bool,
     delete_operation: bool,
     duplicate_summary: bool,
 }
@@ -459,6 +541,7 @@ impl HistoryPageFields {
         total_count: true,
         counts: true,
         category_counts: true,
+        protocol_counts: true,
         delete_operation: true,
         duplicate_summary: true,
     };
@@ -470,6 +553,7 @@ impl HistoryPageFields {
             total_count: page.field("totalCount").exists(),
             counts: page.field("counts").exists(),
             category_counts: page.field("categoryCounts").exists(),
+            protocol_counts: page.field("protocolCounts").exists(),
             delete_operation: items.field("deleteOperation").exists(),
             duplicate_summary: items.field("duplicateSummary").exists(),
         }
@@ -482,24 +566,25 @@ async fn load_history_page(
     input: HistoryPageInput,
     fields: HistoryPageFields,
 ) -> Result<HistoryPage> {
-    tokio::task::spawn_blocking(move || {
-        // Rows for jobs the scheduler still owns are not history. They are
-        // excluded before counting and pagination, on whichever path builds the
-        // page, so `total_count` and the bucket counts describe exactly the
-        // rows the page draws from. The overlap is normally empty and costs one
-        // indexed lookup over the live ids; when it is not, the SQL path still
-        // pages in SQL with a `NOT IN` over that handful of ids.
-        let live_in_history = live_jobs_in_history(&db, &live_jobs)?;
-        // The search, the status and category filters, the order, the counts
-        // and LIMIT/OFFSET all run in the database, each order served by its
-        // own index.
-        let plan = HistoryPageSqlPlan::for_input(&input);
-        let page = build_history_page_sql(&db, plan, &live_in_history, fields)?;
-        attach_history_page_badges(&db, page, fields)
-    })
+    spawn_blocking_with(
+        move || {
+            // Rows for jobs the scheduler still owns are not history. They are
+            // excluded before counting and pagination, on whichever path builds the
+            // page, so `total_count` and the bucket counts describe exactly the
+            // rows the page draws from. The overlap is normally empty and costs one
+            // indexed lookup over the live ids; when it is not, the SQL path still
+            // pages in SQL with a `NOT IN` over that handful of ids.
+            let live_in_history = live_jobs_in_history(&db, &live_jobs)?;
+            // The search, the status and category filters, the order, the counts
+            // and LIMIT/OFFSET all run in the database, each order served by its
+            // own index.
+            let plan = HistoryPageSqlPlan::for_input(&input);
+            let page = build_history_page_sql(&db, plan, &live_in_history, fields)?;
+            attach_history_page_badges(&db, page, fields)
+        },
+        state_error,
+    )
     .await
-    .map_err(|error| graphql_error("INTERNAL", error.to_string()))?
-    .map_err(|error| graphql_error("INTERNAL", error.to_string()))
 }
 
 // The page built in Rust over every history row, for a request the
@@ -571,6 +656,7 @@ struct HistoryPageSqlPlan {
     // narrows the counts as well as the page.
     tag: Option<String>,
     categories: Option<Vec<String>>,
+    protocol: Option<weaver_server_core::Protocol>,
     order: weaver_server_core::HistoryOrder,
     // A finish-time floor: rows completed at or after it, paused rows left
     // out, as the Overview's finished count counts.
@@ -596,6 +682,7 @@ impl HistoryPageSqlPlan {
             // A category is the row's own column, compared exactly, with a row
             // that has none matching the empty string.
             categories: normalize_history_categories(input.categories.clone()),
+            protocol: input.protocol.map(Into::into),
             order: weaver_server_core::HistoryOrder { key, descending },
             completed_since: input.completed_since_epoch_sec,
             page_index: input.page_index as usize,
@@ -669,10 +756,19 @@ fn build_history_page_sql(
         filter
     };
     // The bucket counts, the total and the page keep only the selected
-    // categories.
-    let in_categories = |mut filter: weaver_server_core::HistoryFilter| {
+    // categories and class of job. Each facet is counted under the other, as
+    // the queue counts them.
+    let in_protocol = |mut filter: weaver_server_core::HistoryFilter| {
+        filter.protocol = plan.protocol;
+        searched(filter)
+    };
+    let in_categories_only = |mut filter: weaver_server_core::HistoryFilter| {
         filter.categories_any = plan.categories.clone();
         searched(filter)
+    };
+    let in_categories = |mut filter: weaver_server_core::HistoryFilter| {
+        filter.categories_any = plan.categories.clone();
+        in_protocol(filter)
     };
 
     // Counts are computed over the category-filtered set before the status
@@ -712,14 +808,29 @@ fn build_history_page_sql(
     // category filter: a facet's count has to survive that facet's rivals
     // being selected.
     let mut category_counts: Vec<HistoryCategoryCount> = if fields.category_counts {
-        db.count_job_history_by_category(&searched(weaver_server_core::HistoryFilter::default()))?
-            .into_iter()
-            .map(|(category, count)| HistoryCategoryCount { category, count })
-            .collect()
+        db.count_job_history_by_category(
+            &in_protocol(weaver_server_core::HistoryFilter::default()),
+        )?
+        .into_iter()
+        .map(|(category, count)| HistoryCategoryCount { category, count })
+        .collect()
     } else {
         Vec::new()
     };
     category_counts.sort_by(|left, right| left.category.cmp(&right.category));
+    let protocol_counts: Vec<HistoryProtocolCount> = if fields.protocol_counts {
+        db.count_job_history_by_protocol(&in_categories_only(
+            weaver_server_core::HistoryFilter::default(),
+        ))?
+        .into_iter()
+        .map(|(protocol, count)| HistoryProtocolCount {
+            protocol: protocol.into(),
+            count,
+        })
+        .collect()
+    } else {
+        Vec::new()
+    };
 
     items_filter.order = plan.order;
     items_filter.limit = Some(plan.page_size as u32);
@@ -728,7 +839,7 @@ fn build_history_page_sql(
     let rows = db.list_job_history(&items_filter)?;
     let items = rows
         .into_iter()
-        .map(|row| history_table_item_from_row(&row, None))
+        .map(|row| history_item_from_row(&row, None))
         .collect();
 
     Ok(HistoryPage {
@@ -736,6 +847,7 @@ fn build_history_page_sql(
         total_count,
         counts,
         category_counts,
+        protocol_counts,
     })
 }
 
@@ -903,6 +1015,7 @@ fn build_history_page(rows: Vec<JobHistoryRow>, input: HistoryPageInput) -> Hist
     let sort_field = input.sort_field.unwrap_or(HistorySortField::CompletedAt);
     let sort_direction = input.sort_direction.unwrap_or(HistorySortDirection::Desc);
     let completed_since = input.completed_since_epoch_sec;
+    let protocol = input.protocol;
     let matched_search: Vec<HistoryItem> = rows
         .into_iter()
         // "Finished since" lists what the Overview's finished count counts: a
@@ -912,7 +1025,7 @@ fn build_history_page(rows: Vec<JobHistoryRow>, input: HistoryPageInput) -> Hist
                 row.completed_at >= since && !row.status.eq_ignore_ascii_case("paused")
             })
         })
-        .map(|row| history_table_item_from_row(&row, None))
+        .map(|row| history_item_from_row(&row, None))
         .filter(|item| {
             search
                 .as_deref()
@@ -920,12 +1033,27 @@ fn build_history_page(rows: Vec<JobHistoryRow>, input: HistoryPageInput) -> Hist
         })
         .collect();
 
-    let category_counts =
-        count_history_categories(matched_search.iter().map(|item| item.category.as_deref()));
+    let in_protocol =
+        |item: &HistoryItem| protocol.is_none_or(|protocol| item.protocol == protocol);
+    let in_categories = |item: &HistoryItem| {
+        history_category_selected(item.category.as_deref(), categories.as_deref())
+    };
+    let category_counts = count_history_categories(
+        matched_search
+            .iter()
+            .filter(|item| in_protocol(item))
+            .map(|item| item.category.as_deref()),
+    );
+    let protocol_counts = count_history_protocols(
+        matched_search
+            .iter()
+            .filter(|item| in_categories(item))
+            .map(|item| item.protocol),
+    );
 
     let filtered_by_search: Vec<HistoryItem> = matched_search
         .into_iter()
-        .filter(|item| history_category_selected(item.category.as_deref(), categories.as_deref()))
+        .filter(|item| in_protocol(item) && in_categories(item))
         .collect();
 
     let counts = HistoryPageCounts {
@@ -959,7 +1087,28 @@ fn build_history_page(rows: Vec<JobHistoryRow>, input: HistoryPageInput) -> Hist
         total_count,
         counts,
         category_counts,
+        protocol_counts,
     }
+}
+
+// Tally the rows per class of job, in the classes' own order.
+#[cfg(test)]
+fn count_history_protocols(
+    protocols: impl Iterator<Item = crate::jobs::types::ProtocolGql>,
+) -> Vec<HistoryProtocolCount> {
+    let mut counts = [0u32; weaver_server_core::Protocol::COUNT];
+    for protocol in protocols {
+        counts[weaver_server_core::Protocol::from(protocol).index()] += 1;
+    }
+    weaver_server_core::Protocol::ALL
+        .iter()
+        .zip(counts)
+        .filter(|(_, count)| *count > 0)
+        .map(|(protocol, count)| HistoryProtocolCount {
+            protocol: (*protocol).into(),
+            count,
+        })
+        .collect()
 }
 
 // Tally the rows per category, ordered by category so the response does not
@@ -1265,6 +1414,7 @@ mod tests {
             status,
             categories: None,
             tag: None,
+            protocol: None,
             sort_field: None,
             sort_direction: None,
             completed_since_epoch_sec: None,
@@ -1301,6 +1451,10 @@ mod tests {
         assert_eq!(
             sql.category_counts, rust.category_counts,
             "category counts mismatch"
+        );
+        assert_eq!(
+            sql.protocol_counts, rust.protocol_counts,
+            "protocol counts mismatch"
         );
         let sql_ids: Vec<u64> = sql.items.iter().map(|item| item.id).collect();
         let rust_ids: Vec<u64> = rust.items.iter().map(|item| item.id).collect();
@@ -1383,6 +1537,89 @@ mod tests {
         );
     }
 
+    // The class of job filters the page and the category counts, and its own
+    // counts follow the category filter, as on the queue. The SQL path, with
+    // its index, gives what the reference path gives.
+    #[test]
+    fn protocol_filter_and_counts_match_the_reference_path() {
+        let db = Database::open_in_memory().unwrap();
+        let mut rows = [
+            history_row(1, "complete", 1_000),
+            history_row(2, "failed", 1_100),
+            history_row(3, "complete", 1_200),
+            history_row(4, "complete", 1_300),
+            history_row(5, "failed", 1_400),
+        ];
+        rows[1].protocol = weaver_server_core::Protocol::Torrent;
+        rows[3].protocol = weaver_server_core::Protocol::Torrent;
+        rows[0].category = Some("tv".to_string());
+        rows[1].category = Some("tv".to_string());
+        rows[3].category = Some("movie".to_string());
+        for row in &rows {
+            db.insert_job_history(row).unwrap();
+        }
+
+        let mut input = page_input(0, 25, None);
+        input.protocol = Some(crate::jobs::types::ProtocolGql::Torrent);
+        let plan = HistoryPageSqlPlan::for_input(&input);
+        let page =
+            build_history_page_sql(&db, plan, &HashSet::new(), HistoryPageFields::ALL).unwrap();
+        assert_eq!(
+            page.items.iter().map(|item| item.id).collect::<Vec<_>>(),
+            vec![4, 2]
+        );
+        assert_eq!(page.total_count, 2);
+        assert_eq!(
+            page.protocol_counts,
+            vec![
+                HistoryProtocolCount {
+                    protocol: crate::jobs::types::ProtocolGql::Nzb,
+                    count: 3
+                },
+                HistoryProtocolCount {
+                    protocol: crate::jobs::types::ProtocolGql::Torrent,
+                    count: 2
+                },
+            ]
+        );
+        assert_eq!(
+            page.category_counts,
+            vec![
+                HistoryCategoryCount {
+                    category: "movie".to_string(),
+                    count: 1
+                },
+                HistoryCategoryCount {
+                    category: "tv".to_string(),
+                    count: 1
+                },
+            ]
+        );
+
+        for protocol in [
+            None,
+            Some(crate::jobs::types::ProtocolGql::Nzb),
+            Some(crate::jobs::types::ProtocolGql::Torrent),
+        ] {
+            for categories in [
+                None,
+                Some(vec!["tv".to_string()]),
+                Some(vec![String::new()]),
+            ] {
+                for status in [
+                    None,
+                    Some(HistoryStatusFilter::Success),
+                    Some(HistoryStatusFilter::Failure),
+                ] {
+                    let mut input = page_input(0, 25, status);
+                    input.protocol = protocol;
+                    input.categories = categories.clone();
+                    assert_parity(&db, input);
+                }
+            }
+        }
+    }
+
     // A search is the one filter the counts do follow: it changes which rows
     // are on offer at all, so a facet's number has to answer for the search
     // the person typed.
@@ -1442,6 +1679,7 @@ mod tests {
             total_count: false,
             counts: false,
             category_counts: false,
+            protocol_counts: false,
             delete_operation: false,
             duplicate_summary: false,
         };
@@ -1897,6 +2135,7 @@ mod tests {
                                         sort_field: Some(field),
                                         sort_direction: Some(direction),
                                         tag: None,
+                                        protocol: None,
                                         completed_since_epoch_sec: None,
                                     };
                                     let label = format!("{input:?} live={live:?}");
@@ -2102,5 +2341,136 @@ mod tests {
         };
         assert_eq!(page(0), vec![7, 5, 3]);
         assert_eq!(page(3), vec![2, 1]);
+    }
+
+    // An archived job with more events than the page's window, and more
+    // than one kind, so the timeline has stages to build.
+    fn seed_job_with_events(db: &Database, job_id: u64) {
+        use weaver_server_core::history::timeline::HistoryTimelineQueries;
+        db.insert_job_history(&history_row(job_id, "complete", 5_000))
+            .unwrap();
+        let events = (0..(JOB_DETAIL_EVENT_WINDOW as i64 + 50))
+            .map(|index| weaver_server_core::JobEvent {
+                job_id,
+                timestamp: 4_000 + index,
+                kind: match index {
+                    0 => "JobCreated",
+                    149 => "JobCompleted",
+                    _ => "ExtractionMemberFinished",
+                }
+                .to_string(),
+                message: format!("fixture event {index}"),
+                file_id: None,
+            })
+            .collect::<Vec<_>>();
+        db.insert_job_events(&events).unwrap();
+    }
+
+    // The snapshot for `event_read`, with the limits of every event read it
+    // made.
+    async fn snapshot_reading(
+        db: &Database,
+        job_id: u64,
+        event_read: JobDetailEventRead,
+    ) -> (serde_json::Value, Vec<u32>) {
+        let reads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = std::sync::Arc::clone(&reads);
+        let snapshot = load_job_detail_snapshot_with(
+            scheduler_with_jobs(Vec::new()),
+            db.clone(),
+            job_id,
+            HashMap::new(),
+            event_read,
+            move |db, job_id, rows| {
+                recorded.lock().unwrap().push(rows);
+                db.get_job_event_records_window(job_id, rows, 0, None)
+            },
+        )
+        .await
+        .unwrap();
+        let reads = reads.lock().unwrap().clone();
+        (serde_json::to_value(snapshot).unwrap(), reads)
+    }
+
+    // Each selection gives the fields it selects as the full path does, and
+    // reads no more of the event log than they show.
+    #[tokio::test]
+    async fn a_job_detail_snapshot_reads_only_the_events_its_selection_shows() {
+        let db = Database::open_in_memory().unwrap();
+        seed_job_with_events(&db, 7);
+
+        let (full, reads) = snapshot_reading(&db, 7, JobDetailEventRead::Timeline).await;
+        assert_eq!(reads, vec![JOB_DETAIL_EVENT_CAP]);
+        assert!(full["job_timeline"].is_object(), "{full}");
+        assert_eq!(
+            full["job_events"].as_array().unwrap().len(),
+            JOB_DETAIL_EVENT_WINDOW
+        );
+
+        let (window, reads) = snapshot_reading(&db, 7, JobDetailEventRead::Window).await;
+        assert_eq!(reads, vec![JOB_DETAIL_EVENT_WINDOW as u32]);
+        assert_eq!(window["job_events"], full["job_events"]);
+
+        let (nothing, reads) = snapshot_reading(&db, 7, JobDetailEventRead::Nothing).await;
+        assert!(reads.is_empty(), "{reads:?}");
+        for field in ["queue_item", "history_item", "server_attribution"] {
+            assert_eq!(nothing[field], full[field], "{field}");
+            assert_eq!(window[field], full[field], "{field}");
+        }
+        assert!(full["history_item"].is_object(), "{full}");
+    }
+
+    // The read follows the fields the query names, through fragments too.
+    #[tokio::test]
+    async fn the_event_read_follows_the_selected_fields() {
+        type Seen = std::sync::Arc<std::sync::Mutex<Vec<JobDetailEventRead>>>;
+        struct Probe;
+        #[async_graphql::Object]
+        impl Probe {
+            async fn snapshot(&self, ctx: &Context<'_>) -> JobDetailSnapshot {
+                ctx.data_unchecked::<Seen>()
+                    .lock()
+                    .unwrap()
+                    .push(JobDetailEventRead::for_selection(ctx.look_ahead()));
+                JobDetailSnapshot {
+                    queue_item: None,
+                    history_item: None,
+                    job_timeline: None,
+                    job_events: Vec::new(),
+                    server_attribution: Vec::new(),
+                    job_id: 0,
+                }
+            }
+        }
+        let seen = Seen::default();
+        let schema = async_graphql::Schema::build(
+            Probe,
+            async_graphql::EmptyMutation,
+            async_graphql::EmptySubscription,
+        )
+        .data(seen.clone())
+        .finish();
+        for (query, want) in [
+            (
+                "{ snapshot { serverAttribution { serverId } } }",
+                JobDetailEventRead::Nothing,
+            ),
+            (
+                "{ snapshot { jobEvents { message } } }",
+                JobDetailEventRead::Window,
+            ),
+            (
+                "{ snapshot { jobEvents { message } jobTimeline { startedAt } } }",
+                JobDetailEventRead::Timeline,
+            ),
+            (
+                "{ snapshot { ...F } } fragment F on JobDetailSnapshot { jobTimeline { startedAt } }",
+                JobDetailEventRead::Timeline,
+            ),
+        ] {
+            let response = schema.execute(query).await;
+            assert!(response.errors.is_empty(), "{query}: {:?}", response.errors);
+            assert_eq!(seen.lock().unwrap().pop(), Some(want), "{query}");
+        }
     }
 }

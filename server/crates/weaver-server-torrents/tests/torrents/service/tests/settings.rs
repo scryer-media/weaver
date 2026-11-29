@@ -510,10 +510,15 @@ async fn finishing_downloads_stops_many_seeds_in_one_pass_as_one_by_one_did() {
     let now = old.service.inner.clock.unix_ms();
     let landings: Vec<_> = {
         let mut live = old.service.inner.live.lock().await;
-        old_ids
-            .iter()
-            .filter_map(|job_id| old.service.stop_torrent(live.get_mut(job_id).unwrap(), now))
-            .collect()
+        let mut landings = Vec::new();
+        for job_id in &old_ids {
+            landings.extend(
+                old.service
+                    .stop_torrent(live.get_mut(job_id).unwrap(), now)
+                    .await,
+            );
+        }
+        landings
     };
     for landing in landings {
         let _ = old.service.landed(Some(landing)).await;
@@ -579,10 +584,15 @@ async fn seeds_meeting_their_goals_stop_in_one_pass_as_one_by_one_did() {
     let now = old.service.inner.clock.unix_ms();
     let landings: Vec<_> = {
         let mut live = old.service.inner.live.lock().await;
-        old_ids
-            .iter()
-            .filter_map(|job_id| old.service.stop_torrent(live.get_mut(job_id).unwrap(), now))
-            .collect()
+        let mut landings = Vec::new();
+        for job_id in &old_ids {
+            landings.extend(
+                old.service
+                    .stop_torrent(live.get_mut(job_id).unwrap(), now)
+                    .await,
+            );
+        }
+        landings
     };
     for landing in landings {
         let _ = old.service.landed(Some(landing)).await;
@@ -848,7 +858,8 @@ fn unpack_comes_from_the_torrent_then_its_rule_then_its_category_then_the_defaul
         archive_passwords: Default::default(),
         bound: None,
         id: 1,
-        host_pattern: "tracker.test".into(),
+        name: "tracker.test".into(),
+        host_patterns: vec!["tracker.test".into()],
         seeding: None,
         never_pause: false,
         unpack: None,
@@ -880,15 +891,17 @@ fn unpack_comes_from_the_torrent_then_its_rule_then_its_category_then_the_defaul
         torrent: TorrentConfig::default(),
     };
 
-    assert!(settings.unpack(&record, rules.first()));
-    settings.torrent.unpack = false;
     assert!(!settings.unpack(&record, rules.first()));
-    settings.categories.edit(|list| list[0].unpack = Some(true));
+    settings.torrent.unpack = true;
     assert!(settings.unpack(&record, rules.first()));
-    rules[0].unpack = Some(false);
+    settings
+        .categories
+        .edit(|list| list[0].unpack = Some(false));
     assert!(!settings.unpack(&record, rules.first()));
-    record.unpack = Some(true);
+    rules[0].unpack = Some(true);
     assert!(settings.unpack(&record, rules.first()));
+    record.unpack = Some(false);
+    assert!(!settings.unpack(&record, rules.first()));
 }
 
 // Each seeding term resolves on its own over the levels. A torrent's terms
@@ -1122,7 +1135,8 @@ fn a_torrents_route_is_its_rules_then_its_categorys_then_the_default() {
         archive_passwords: Default::default(),
         bound: None,
         id: 3,
-        host_pattern: "tracker.test".into(),
+        name: "tracker.test".into(),
+        host_patterns: vec!["tracker.test".into()],
         seeding: None,
         never_pause: false,
         unpack: None,
@@ -1216,7 +1230,8 @@ async fn empty_seeding_terms_inherit_the_chain() {
                 archive_passwords: Default::default(),
                 bound: None,
                 id: 0,
-                host_pattern: "*.test".into(),
+                name: "*.test".into(),
+                host_patterns: vec!["*.test".into()],
                 seeding: Some(ruled),
                 never_pause: false,
                 unpack: None,

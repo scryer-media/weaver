@@ -170,7 +170,8 @@ async fn a_tracker_rules_privacy_terms_reach_its_torrents() {
                 archive_passwords: Default::default(),
                 bound: None,
                 id: 0,
-                host_pattern: "*.example-tracker.test".into(),
+                name: "*.example-tracker.test".into(),
+                host_patterns: vec!["*.example-tracker.test".into()],
                 seeding: None,
                 never_pause: false,
                 unpack: None,
@@ -301,7 +302,8 @@ async fn a_tracker_rules_dht_pex_and_lsd_each_reach_its_torrents() {
         .db
         .insert_tracker_rule(
             &TrackerRule {
-                host_pattern: "*.example-tracker.test".into(),
+                name: "*.example-tracker.test".into(),
+                host_patterns: vec!["*.example-tracker.test".into()],
                 dht: Some(false),
                 pex: Some(false),
                 lsd: None,
@@ -377,7 +379,8 @@ async fn a_global_peer_source_switch_holds_over_every_tracker_rule() {
     rig.db
         .insert_tracker_rule(
             &TrackerRule {
-                host_pattern: "*.example-tracker.test".into(),
+                name: "*.example-tracker.test".into(),
+                host_patterns: vec!["*.example-tracker.test".into()],
                 dht: Some(true),
                 pex: None,
                 lsd: Some(false),
@@ -1146,19 +1149,21 @@ async fn completes_again(service: &TorrentService, db: &Database, job_id: JobId,
     service.inner.signal.look(job_id);
     // The settle that wrote the completion is over, with what it raises
     // after the write: the row is written mid-settle, and the wait looks at
-    // it at once as well as at each settle's end.
+    // it at once as well as at each settle's end. The row is read first: a
+    // settle that began after a look at `settling` could write the row
+    // before the row was read, and the wait would end ahead of what that
+    // settle raises.
     settles
         .wait_for(|_| {
-            !service
-                .inner
-                .settling
-                .load(std::sync::atomic::Ordering::SeqCst)
-                && db
-                    .get_torrent(job_id)
-                    .unwrap()
-                    .unwrap()
-                    .completed_at_ms
-                    .is_some()
+            db.get_torrent(job_id)
+                .unwrap()
+                .unwrap()
+                .completed_at_ms
+                .is_some()
+                && !service
+                    .inner
+                    .settling
+                    .load(std::sync::atomic::Ordering::SeqCst)
         })
         .await
         .unwrap();

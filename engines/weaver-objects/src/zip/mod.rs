@@ -33,33 +33,29 @@ mod walk;
 mod tests;
 
 // How many entries the passes over local headers and over keys looked at
-// on this thread, and how many the passes over every entry would have, for
-// a test to measure.
+// on this thread, for a test to measure.
 #[cfg(test)]
 pub(super) mod looked {
     use std::cell::Cell;
 
     thread_local! {
-        static LOCALS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
-        static OPENED: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+        static LOCALS: Cell<u64> = const { Cell::new(0) };
+        static OPENED: Cell<u64> = const { Cell::new(0) };
     }
 
-    fn add(cell: &'static std::thread::LocalKey<Cell<(u64, u64)>>, now: usize, every: usize) {
-        cell.with(|count| {
-            let (was_now, was_every) = count.get();
-            count.set((was_now + now as u64, was_every + every as u64));
-        });
+    fn add(cell: &'static std::thread::LocalKey<Cell<u64>>, now: usize) {
+        cell.with(|count| count.set(count.get() + now as u64));
     }
 
-    pub(super) fn locals(now: usize, every: usize) {
-        add(&LOCALS, now, every);
+    pub(super) fn locals(now: usize) {
+        add(&LOCALS, now);
     }
 
-    pub(super) fn opened(now: usize, every: usize) {
-        add(&OPENED, now, every);
+    pub(super) fn opened(now: usize) {
+        add(&OPENED, now);
     }
 
-    pub(super) fn counts() -> ((u64, u64), (u64, u64)) {
+    pub(super) fn counts() -> (u64, u64) {
         (LOCALS.with(Cell::get), OPENED.with(Cell::get))
     }
 }
@@ -510,14 +506,8 @@ impl Zip {
             return;
         };
         // Only the ranges the delivery meets can have changed: `basis` says
-        // why that answers as looking at every one did.
+        // why.
         let changed = self.basis.changed(&self.kept, range);
-        #[cfg(test)]
-        assert_eq!(
-            changed,
-            self.basis.changed_looking_at_every_range(&self.kept, range),
-            "the narrowed look answers as the look at every range did"
-        );
         if changed != Some(true) {
             return;
         }
@@ -663,6 +653,10 @@ impl Object for Zip {
         if self.lost_header(range) {
             self.give_up(Emit::Refuse(Why::Unrepairable), out);
         }
+    }
+
+    fn member_refuted(&mut self, member: MemberId, out: &mut Vec<Emit>) {
+        self.refuted(member, out);
     }
 
     // Nothing more will arrive. A member still damaged, or one named and

@@ -13,10 +13,21 @@ import { testIds } from "@/next/testids";
 import { upgradesInApp } from "@/next/features/updates/application-upgrade";
 import { useApplicationUpgradeStatus } from "@/next/features/updates/use-application-upgrade";
 import { useNextData, useNextDataSelector } from "../data/next-data";
+import { useTorrentsEnabled } from "../data/use-torrents-shown";
 import { splitSpeed } from "../data/format";
 import { Eyebrow } from "../components/chrome";
 import { Icon, type IconName } from "../components/icons";
-import { useSpeedLimitDialog, useSpeedLimitInForce } from "../features/SpeedLimitDialog";
+import { RateCounter } from "../components/RateCounter";
+import {
+  useSpeedLimitDialog,
+  useSpeedLimitInForce,
+} from "../features/SpeedLimitDialog";
+import { useNetworkingWorkspace } from "../features/networking/data";
+import { useFlowDns } from "../features/networking/dns-choices";
+import { FlowPreview } from "../features/networking/FlowPreview";
+import type { FlowTarget } from "../features/networking/NetworkFlow";
+import { ProxyEditorFor } from "../pages/settings/panels/ProxiesPanel";
+import { RailShortcuts } from "./RailShortcuts";
 
 /**
  * The chrome every Next screen shares: a 236px rail, a 56px top bar, the
@@ -94,7 +105,9 @@ export function NextShell({
     "historyCount",
     "connection",
   );
-  const downloadCount = useNextDataSelector((data) => data.queue.summary.totalItems);
+  const downloadCount = useNextDataSelector(
+    (data) => data.queue.summary.totalItems,
+  );
   const upgradeInApp = upgradesInApp(useApplicationUpgradeStatus());
   const [navOpen, setNavOpen] = useState(false);
   const closeNav = useCallback(() => setNavOpen(false), []);
@@ -115,8 +128,16 @@ export function NextShell({
         setNavOpen(false);
       }
     };
+    const desktop = window.matchMedia("(min-width: 64rem)");
+    const onDesktop = (event: MediaQueryListEvent) => {
+      if (event.matches) setNavOpen(false);
+    };
     document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    desktop.addEventListener("change", onDesktop);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      desktop.removeEventListener("change", onDesktop);
+    };
   }, [navOpen]);
 
   // Not a component: the aside and the drawer must render the same blocks, and
@@ -142,8 +163,9 @@ export function NextShell({
           onNavigate={onDismiss}
         />
       )}
+      <NetworkBlock />
       <ThroughputBlock />
-      <SponsorBlock />
+      {!navOpen || onDismiss ? <RailShortcuts onNavigate={onDismiss} /> : null}
     </>
   );
 
@@ -177,11 +199,22 @@ export function NextShell({
           <Icon name="menu" size={17} />
           {update === undefined ? null : (
             // The drawer is where the release notice lives; the dot says there is one to open it for.
-            <span aria-hidden="true" className="absolute top-[17px] right-[11px] size-[7px] bg-wv-accent" />
+            <span
+              aria-hidden="true"
+              className="absolute top-[17px] right-[11px] size-[7px] bg-wv-accent"
+            />
           )}
         </button>
 
-        <div className="flex flex-none">
+        {/*
+         * Below `sm` the sign-out button floats over the right end of the
+         * header's first row instead of taking a column beside it, so the
+         * controls row under the title can run the full width.
+         */}
+        <div
+          className="group/bar relative flex flex-none"
+          data-signout={loginEnabled ? "" : undefined}
+        >
           <div className="min-w-0 flex-1">
             {header ?? (
               /*
@@ -189,10 +222,13 @@ export function NextShell({
                * fixes the resting height, so on a single row the padding changes
                * nothing — it only earns its keep once the controls wrap, where
                * dropping it left the first row flush against the top edge.
+               *
+               * Below `sm` the title row is the drawer button, the title and
+               * sign out, and the controls take a full-width row of their own.
                */
-              <header className="flex min-h-14 flex-none flex-wrap items-center gap-x-4 gap-y-2 border-b border-wv-line-strong bg-wv-chrome py-2 pr-4 pl-12 sm:pr-6 lg:pl-6">
-                <div className="flex min-w-0 items-baseline gap-[10px]">
-                  <h1 className="flex-none font-wv-title text-[15px] font-semibold tracking-[-0.01em]">
+              <header className="flex min-h-14 flex-none flex-wrap items-center gap-x-4 gap-y-2 border-b border-wv-line-strong bg-wv-chrome py-2 pr-4 pl-4 sm:pr-6 sm:pl-12 lg:pl-6">
+                <div className="flex min-w-0 items-baseline gap-[10px] max-sm:h-10 max-sm:w-full max-sm:items-center max-sm:pl-8 max-sm:group-data-[signout]/bar:pr-[44px]">
+                  <h1 className="flex-none font-wv-title text-[15px] font-semibold tracking-[-0.01em] max-sm:min-w-0 max-sm:flex-initial max-sm:truncate">
                     {title}
                   </h1>
                   {titleTag}
@@ -203,7 +239,9 @@ export function NextShell({
                   )}
                 </div>
                 {controls === undefined ? null : (
-                  <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-[10px] gap-y-2">{controls}</div>
+                  <div className="flex w-full min-w-0 flex-wrap items-center justify-start gap-x-[10px] gap-y-2 sm:ml-auto sm:w-auto sm:justify-end">
+                    {controls}
+                  </div>
                 )}
               </header>
             )}
@@ -213,16 +251,28 @@ export function NextShell({
 
         {beforeContent}
 
-        <main className={cn("flex min-h-0 flex-1", contentClassName)}>{children}</main>
+        <main className={cn("flex min-h-0 flex-1", contentClassName)}>
+          {children}
+        </main>
 
         {afterContent}
 
-        <footer data-testid={testIds.shellFooter} className="flex h-[34px] flex-none items-center gap-3 border-t border-wv-line-strong bg-wv-chrome px-4 font-wv-mono text-[11px] text-wv-muted sm:gap-4 sm:px-6">
-          <span data-testid={testIds.shellConnection} className="flex flex-none items-center gap-[7px] whitespace-nowrap">
+        <footer
+          data-testid={testIds.shellFooter}
+          className="flex h-[34px] flex-none items-center gap-3 border-t border-wv-line-strong bg-wv-chrome px-4 font-wv-mono text-[11px] text-wv-muted sm:gap-4 sm:px-6"
+        >
+          <span
+            data-testid={testIds.shellConnection}
+            className="flex flex-none items-center gap-[7px] whitespace-nowrap"
+          >
             <span
               aria-hidden="true"
               data-testid={testIds.shellConnectionState(
-                connection.isDisconnected ? (connection.isPolling ? "polling" : "reconnecting") : "connected",
+                connection.isDisconnected
+                  ? connection.isPolling
+                    ? "polling"
+                    : "reconnecting"
+                  : "connected",
               )}
               className={cn(
                 "size-1.5 flex-none",
@@ -239,7 +289,10 @@ export function NextShell({
             // The note is the first thing to go: on a phone the connection chip
             // and the right-hand figure are the two that have to survive.
             <>
-              <span aria-hidden="true" className="hidden flex-none text-wv-inert md:inline">
+              <span
+                aria-hidden="true"
+                className="hidden flex-none text-wv-inert md:inline"
+              >
                 |
               </span>
               <span className="hidden min-w-0 truncate whitespace-nowrap md:inline">
@@ -248,7 +301,12 @@ export function NextShell({
             </>
           )}
           {statusRight === undefined ? null : (
-            <span data-testid={testIds.shellStatus} className="ml-auto truncate whitespace-nowrap text-right">{statusRight}</span>
+            <span
+              data-testid={testIds.shellStatus}
+              className="ml-auto truncate whitespace-nowrap text-right"
+            >
+              {statusRight}
+            </span>
           )}
         </footer>
       </div>
@@ -278,12 +336,27 @@ const RailHead = memo(function RailHead({
   // different subsets. In the product the list is always whole — otherwise
   // Monitoring is unreachable from Downloads.
   const nav: NavEntry[] = [
-    { to: "/", label: t("next.nav.downloads"), icon: "downloads", count: downloadCount, end: false },
-    { to: "/history", label: t("next.nav.history"), icon: "history", count: historyCount },
+    {
+      to: "/",
+      label: t("next.nav.downloads"),
+      icon: "downloads",
+      count: downloadCount,
+      end: false,
+    },
+    {
+      to: "/history",
+      label: t("next.nav.history"),
+      icon: "history",
+      count: historyCount,
+    },
     { to: "/monitoring", label: t("next.nav.monitoring"), icon: "monitoring" },
     { to: "/system-info", label: t("next.nav.systemInfo"), icon: "systemInfo" },
     { to: "/logs", label: t("next.nav.logs"), icon: "logs" },
-    { to: "/tools/analyzer", label: t("next.nav.analyzer"), icon: "inspectFile" },
+    {
+      to: "/tools/analyzer",
+      label: t("next.nav.analyzer"),
+      icon: "inspectFile",
+    },
     { to: "/settings", label: t("nav.settings"), icon: "settings" },
   ];
 
@@ -291,7 +364,9 @@ const RailHead = memo(function RailHead({
     <>
       <div className="flex h-14 flex-none items-center gap-[9px] border-b border-wv-line-strong px-[18px]">
         <BrandLockup className="h-[16px] w-auto flex-none" />
-        <span className="ml-auto font-wv-mono text-[10px] text-wv-faint">{version || "—"}</span>
+        <span className="ml-auto font-wv-mono text-[10px] text-wv-faint">
+          {version || "—"}
+        </span>
         {onDismiss === undefined ? null : (
           <button
             type="button"
@@ -304,7 +379,10 @@ const RailHead = memo(function RailHead({
         )}
       </div>
 
-      <nav data-testid={testIds.shellNav} className="flex flex-col gap-0.5 px-[10px] py-[14px]">
+      <nav
+        data-testid={testIds.shellNav}
+        className="flex flex-col gap-0.5 px-[10px] py-[14px]"
+      >
         {nav.map((entry) => (
           <NavLink
             key={entry.to}
@@ -314,7 +392,9 @@ const RailHead = memo(function RailHead({
             className={({ isActive }) =>
               cn(
                 "flex h-8 items-center gap-[10px] px-[10px] text-[13.5px] hover:bg-wv-nav-hover",
-                isActive ? "bg-wv-nav-active font-medium text-wv-strong" : "text-wv-fg",
+                isActive
+                  ? "bg-wv-nav-active font-medium text-wv-strong"
+                  : "text-wv-fg",
               )
             }
           >
@@ -322,12 +402,18 @@ const RailHead = memo(function RailHead({
               <>
                 <span
                   aria-hidden="true"
-                  className={cn("h-[14px] w-[3px] flex-none", isActive && "bg-wv-accent")}
+                  className={cn(
+                    "h-[14px] w-[3px] flex-none",
+                    isActive && "bg-wv-accent",
+                  )}
                 />
                 <Icon
                   name={entry.icon}
                   size={16}
-                  className={cn("-ml-[1px] flex-none", isActive ? "text-wv-accent" : "text-wv-faint")}
+                  className={cn(
+                    "-ml-[1px] flex-none",
+                    isActive ? "text-wv-accent" : "text-wv-faint",
+                  )}
                 />
                 <span className="truncate">{entry.label}</span>
                 {entry.count === undefined ? null : (
@@ -356,11 +442,17 @@ function SignOutControl() {
   const [failed, setFailed] = useState(false);
   const label = t("next.shell.signOut");
   return (
-    <div className="flex flex-none flex-col border-b border-wv-line-strong bg-wv-chrome pr-4 sm:pr-6">
+    <div className="flex flex-none flex-col border-b border-wv-line-strong bg-wv-chrome pr-4 max-sm:absolute max-sm:top-0 max-sm:right-0 max-sm:h-14 max-sm:border-b-0 sm:pr-6">
       <div className="flex max-h-14 flex-1 items-center gap-3">
-        <span aria-hidden="true" className="hidden h-5 w-px bg-wv-line-strong sm:block" />
+        <span
+          aria-hidden="true"
+          className="hidden h-5 w-px bg-wv-line-strong sm:block"
+        />
         {failed ? (
-          <span role="alert" className="font-wv-mono text-[11px] whitespace-nowrap text-wv-error">
+          <span
+            role="alert"
+            className="font-wv-mono text-[11px] whitespace-nowrap text-wv-error"
+          >
             {t("next.shell.signOutFailed")}
           </span>
         ) : null}
@@ -374,10 +466,12 @@ function SignOutControl() {
             setBusy(true);
             setFailed(false);
             // Success leaves the page for the sign-in screen; only a refusal returns here.
-            signOut(document.baseURI, fetch, undefined, authHeaders()).catch(() => {
-              setBusy(false);
-              setFailed(true);
-            });
+            signOut(document.baseURI, fetch, undefined, authHeaders()).catch(
+              () => {
+                setBusy(false);
+                setFailed(true);
+              },
+            );
           }}
           className={cn(
             "flex h-8 items-center justify-center gap-[7px] border !border-wv-error bg-wv-danger-bg px-[9px] text-[12.5px] font-medium whitespace-nowrap sm:px-3",
@@ -432,7 +526,9 @@ const UpdateBlock = memo(function UpdateBlock({
           {t("next.shell.updateVersion", { version })}
         </span>
       </span>
-      {inApp ? null : <Icon name="external" size={15} className="ml-auto flex-none" />}
+      {inApp ? null : (
+        <Icon name="external" size={15} className="ml-auto flex-none" />
+      )}
     </>
   );
   return (
@@ -462,20 +558,95 @@ const UpdateBlock = memo(function UpdateBlock({
 });
 
 /**
- * The download speed, with the speed limit a click away. A limit in force turns
- * the button amber and adds a line under the peak, so a slow queue that is only
+ * The speeds, with the speed limit a click away. A limit in force turns the
+ * button amber and adds a line under the figures, so a slow queue that is only
  * doing as it was told says so.
+ *
+ * Without torrents it is the one download speed and its peak. While they are
+ * switched on it is a line for Usenet and one for torrents, each with what it
+ * downloads and what it uploads.
  */
 const ThroughputBlock = memo(function ThroughputBlock() {
   const t = useTranslate();
-  const { speed, peakSpeed, isPaused } = useNextData("speed", "peakSpeed", "isPaused");
+  const { speed, peakSpeed, isPaused, torrentDownSpeed, torrentUpSpeed } =
+    useNextData(
+      "speed",
+      "peakSpeed",
+      "isPaused",
+      "torrentDownSpeed",
+      "torrentUpSpeed",
+    );
+  // The torrent rates only while torrents are switched on, not for jobs left after.
+  const torrentsShown = useTorrentsEnabled();
   const { inForce, bySchedule } = useSpeedLimitInForce();
   const { openDialog, dialog } = useSpeedLimitDialog();
   // Held, nothing moves: 0 at once, not once the daemon's rate window drains.
-  const now = splitSpeed(isPaused ? 0 : speed);
+  const usenet = isPaused ? 0 : speed;
+  const now = splitSpeed(usenet);
   const peak = splitSpeed(peakSpeed);
   const limit = splitSpeed(inForce ?? 0);
-  const title = bySchedule ? t("next.speedLimit.bySchedule") : t("next.speedLimit.buttonTitle");
+  const title = bySchedule
+    ? t("next.speedLimit.bySchedule")
+    : t("next.speedLimit.buttonTitle");
+  const limitLine =
+    inForce !== null ? (
+      <div
+        className={cn(
+          "font-wv-mono text-[11px] text-wv-warn",
+          torrentsShown ? null : "-mt-[4px]",
+        )}
+      >
+        {t(bySchedule ? "next.shell.scheduledLimit" : "next.shell.limit", {
+          value: limit.value,
+          unit: limit.unit,
+        })}
+      </div>
+    ) : null;
+  const button = (
+    <button
+      type="button"
+      onClick={openDialog}
+      title={title}
+      aria-label={title}
+      className={cn(
+        "flex size-9 flex-none cursor-pointer items-center justify-center border bg-wv-button hover:bg-wv-button-hover",
+        inForce !== null
+          ? "border-wv-warn/60 text-wv-warn hover:border-wv-warn"
+          : "border-wv-control text-wv-fg hover:border-wv-control-hover",
+      )}
+    >
+      <Icon name="bandwidth" size={16} />
+    </button>
+  );
+  if (torrentsShown) {
+    return (
+      <RailBlock>
+        <div className="flex items-center justify-between gap-3">
+          <Eyebrow tone="rail">{t("next.shell.throughput")}</Eyebrow>
+          {button}
+        </div>
+        <dl
+          className="m-0 grid grid-cols-[auto_1fr_auto] items-baseline gap-x-[10px] gap-y-[6px]"
+          data-testid={testIds.shellThroughputRates}
+        >
+          <RailRates
+            label={t("next.protocol.usenet")}
+            down={{ rate: usenet, title: t("next.shell.usenetDown") }}
+          />
+          <RailRates
+            label={t("next.protocol.torrent")}
+            down={{
+              rate: torrentDownSpeed,
+              title: t("next.shell.torrentDown"),
+            }}
+            up={{ rate: torrentUpSpeed, title: t("next.shell.torrentUp") }}
+          />
+        </dl>
+        {limitLine}
+        {dialog}
+      </RailBlock>
+    );
+  }
   return (
     <RailBlock>
       <div className="flex items-center justify-between gap-3">
@@ -490,52 +661,94 @@ const ThroughputBlock = memo(function ThroughputBlock() {
                 : t("next.shell.noTraffic")
             }
           />
-          {inForce !== null ? (
-            <div className="-mt-[4px] font-wv-mono text-[11px] text-wv-warn">
-              {t(bySchedule ? "next.shell.scheduledLimit" : "next.shell.limit", {
-                value: limit.value,
-                unit: limit.unit,
-              })}
-            </div>
-          ) : null}
+          {limitLine}
         </div>
-        <button
-          type="button"
-          onClick={openDialog}
-          title={title}
-          aria-label={title}
-          className={cn(
-            "flex size-9 flex-none cursor-pointer items-center justify-center border bg-wv-button hover:bg-wv-button-hover",
-            inForce !== null
-              ? "border-wv-warn/60 text-wv-warn hover:border-wv-warn"
-              : "border-wv-control text-wv-fg hover:border-wv-control-hover",
-          )}
-        >
-          <Icon name="bandwidth" size={16} />
-        </button>
+        {button}
       </div>
       {dialog}
     </RailBlock>
   );
 });
 
-/** The rail's last block: the sponsor link. */
-const SponsorBlock = memo(function SponsorBlock() {
-  const t = useTranslate();
+/**
+ * The live connection flow of every route, drawn small above the speeds and
+ * full size once picked, as a job's network panel draws its own. A reader who
+ * may not see the networking settings gets no block.
+ */
+export const NetworkBlock = memo(function NetworkBlock() {
+  const workspace = useNetworkingWorkspace("overview");
+  const { data, error, flow, consumers, message, failed } = workspace;
+  const flowDns = useFlowDns(!data);
+  const [editing, setEditing] = useState<FlowTarget | null>(null);
+  if (error || !data || consumers.length === 0) {
+    return null;
+  }
   return (
-    <div className="flex flex-none flex-col gap-[10px] border-t border-wv-line-strong px-5 py-[12px]">
-      <a
-        href="https://www.scryer.media/weaver/donate/"
-        target="_blank"
-        rel="noreferrer noopener"
-        className="flex items-center justify-center gap-[9px] text-[12.5px] text-wv-muted hover:text-wv-fg"
-      >
-        <Icon name="sponsor" size={14} className="flex-none text-wv-error" />
-        {t("nav.sponsor")}
-      </a>
+    // No label and no padding: the drawing is the whole block. It grows with
+    // the servers and routes drawn, so it is held to a share of the rail and
+    // cut off below that: the screen links above it keep their room, and
+    // picking the drawing still shows all of it.
+    <div className="flex max-h-[30%] flex-none flex-col overflow-hidden border-t border-wv-line-strong">
+      <FlowPreview
+        workspace={{ ...workspace, data }}
+        dns={flowDns}
+        flow={flow}
+        consumers={consumers}
+        editing={editing}
+        onEdit={setEditing}
+        proxyEditor={(id, onClose, onChanged) => (
+          <ProxyEditorFor
+            key={id}
+            id={id}
+            onClose={onClose}
+            onChanged={onChanged}
+          />
+        )}
+        className="min-w-0 cursor-zoom-in hover:bg-wv-cell-hover"
+      />
+      {/* An edit made from the drawing that the daemon refused; a saved one says nothing here. */}
+      {failed && message !== null ? (
+        <div className="px-5 pb-2 font-wv-mono text-[11px] text-wv-warn">
+          {message}
+        </div>
+      ) : null}
     </div>
   );
 });
+
+/**
+ * One class's rates on a line: what it downloads, then what it uploads. Each
+ * counter keeps three places and a fixed width, so the columns hold still as the
+ * figures change. Usenet uploads nothing, so its upload column is a dash.
+ */
+function RailRates({
+  label,
+  down,
+  up,
+}: {
+  label: string;
+  down: { rate: number; title: string };
+  up?: { rate: number; title: string };
+}) {
+  return (
+    <>
+      <dt className="whitespace-nowrap font-wv-mono text-[10.5px] text-wv-muted">
+        {label}
+      </dt>
+      <RateCounter as="dd" arrow="down" {...down} />
+      {up ? (
+        <RateCounter as="dd" arrow="up" {...up} />
+      ) : (
+        <dd
+          className="m-0 text-right font-wv-mono text-[11px] text-wv-faint"
+          aria-hidden
+        >
+          —
+        </dd>
+      )}
+    </>
+  );
+}
 
 /**
  * A rail block: the bordered, padded unit the rail is built from.

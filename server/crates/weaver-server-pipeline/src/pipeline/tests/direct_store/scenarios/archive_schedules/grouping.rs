@@ -491,6 +491,12 @@ impl Binding {
         matches!(self, Self::Par2RealFirst | Self::Par2RealLast)
     }
 
+    // Whether the job learns what the pieces it holds are called: a PAR2
+    // set under the real names, or an SFV, which names each whole piece.
+    pub(super) fn names_pieces(self) -> bool {
+        self.names_real() || self == Self::Sfv
+    }
+
     // How the schedule is driven, and the names any listing carries.
     pub(super) fn drive(self, fixture: &Fixture) -> (ScheduleOptions, Option<Vec<String>>) {
         let matrix = ScheduleOptions::MATRIX;

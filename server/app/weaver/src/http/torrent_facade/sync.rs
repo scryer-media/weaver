@@ -25,9 +25,6 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value};
 
-#[cfg(test)]
-pub(super) mod old;
-
 // The clients whose state is kept; the one longest unheard from goes first,
 // and its next request is answered whole.
 const CLIENTS: usize = 16;

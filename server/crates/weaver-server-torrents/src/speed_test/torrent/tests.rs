@@ -88,7 +88,8 @@ fn the_listing_names_the_netinst_torrent() {
 
 // Fetched, announced, dialled and one piece verified; a leg whose listener
 // announces no port takes no peer in, and says what it showed. The tracker
-// then hears `stopped`, and never heard a port the session cannot answer.
+// then hears `stopped`, and heard port 1, the port of a session that takes
+// no connections.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_rung_passes_against_a_loopback_tracker_and_seeder() {
     let fixture = TorrentFixture::start(true).await;
@@ -146,7 +147,8 @@ async fn every_rung_passes_against_a_loopback_tracker_and_seeder() {
         .unwrap()
         .clone();
     assert_eq!(announces[0].event.as_deref(), Some("started"));
-    assert_eq!(announces[0].port, 0);
+    // As libtorrent announces it: a tracker may refuse port 0.
+    assert_eq!(announces[0].port, 1);
     fixture.stop().await;
 }
 
@@ -435,11 +437,14 @@ async fn the_probe_opens_with_a_routes_options_on_every_kind_of_leg() {
         ..quiet()
     };
     for kind in [
-        LegKind::System,
-        LegKind::Interface(crate::torrents::net::LOOPBACK_DEVICE.into()),
-        source_address(),
-        LegKind::Ladder,
-    ] {
+        Some(LegKind::System),
+        crate::torrents::net::loopback_device_leg(),
+        Some(source_address()),
+        Some(LegKind::Ladder),
+    ]
+    .into_iter()
+    .flatten()
+    {
         let path = P2pPath::open(P2pLeg {
             torrent: settings.clone(),
             ip_filter: sessions.ip_filter(&settings).await,
