@@ -42,6 +42,8 @@ import {
   type JobProtocol,
 } from "@/lib/job-types";
 import { cn } from "@/lib/utils";
+import { usePageVisible } from "@/lib/page-visible";
+import { useNow } from "../data/clock";
 import {
   formatEtaFromRemainingBytes,
   useStableEtaSpeed,
@@ -353,11 +355,8 @@ function TimedResumeButton({
   onResume: () => void;
 }) {
   const t = useTranslate();
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
+  // The countdown stops ticking while the tab is hidden.
+  const now = useNow(1000, usePageVisible());
   const countdown = t(countdownKey, {
     time: formatResumeCountdown(resumeAt - now),
   });
