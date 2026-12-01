@@ -4,38 +4,161 @@
 // Adopting already-downloaded files from an existing directory for an NZB job.
 //
 // When a job is submitted with an `existing_dir`, the activation worker scans
-// that directory off the async runtime before the job's articles are queued to
-// NNTP. Any `.par2` files in the directory are parsed first; files matching a
-// PAR2 `FileDescription` are verified by exact length and full MD5. When no
-// PAR2 description covers a file, it falls back to filename + expected size.
+// that directory off the async runtime (confirming the canonicalized path still
+// resolves to itself and recording regular files only). Check files found on
+// disk are never trusted as a reference for the job. Instead, before any other
+// payload articles are fetched:
 //
-// Verified files are never modified or deleted in `existing_dir`. Their
-// segments are withheld from NNTP download and streamed read-only from disk
-// into `Pipeline::graph_article_decoded` through a bounded channel, so the
-// streaming graph, extraction, PAR2 repair, checkpoints and final delivery
-// behave identically to freshly downloaded articles.
+//   1. If the NZB carries a PAR2 or PAR3 index, fetch those index files first
+//      over NNTP and adopt a disk file only when its exact length and full hash
+//      (MD5 for PAR2, BLAKE3 fingerprint for PAR3) match the NZB's index.
+//   2. Otherwise, if the NZB carries an `.sfv`, fetch it over NNTP and adopt a
+//      disk file only when its CRC32 matches the NZB's `.sfv`.
+//   3. Otherwise, fetch each matched file's last article and one other at
+//      random over NNTP, decode them, and compare the decoded bytes against the
+//      file on disk at each article's stated offset (and exact end for the last
+//      article). Sampled articles are used only for this comparison and never
+//      enter assembly or the graph.
+//
+// All other articles are held until verification finishes. Verified files are
+// streamed read-only from disk into `Pipeline::graph_article_decoded` through a
+// bounded channel; files that fail verification are fetched whole over NNTP.
+//
+// Each file comes wholly from disk or wholly from NNTP: whenever any adopted
+// article of a file must be fetched again (read failure, refuted placement,
+// recovery read-back, or pausing mid-stream before a file finishes), every
+// delivered adopted article of that file is sent back via `GraphJob::send_back`
+// and the whole file is queued for NNTP.
 
-use std::collections::HashMap;
-use std::io::Read;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use bytes::Bytes;
 use par2_rs::packet::{HEADER_SIZE, MAGIC, PacketHeader, PacketType};
-use par2_rs::{FileHashState, Packet, Par2FileSet, parse_packet};
+use par2_rs::{FileHashState, Packet as Par2Packet, Par2FileSet, parse_packet};
+use par3_rs::Fingerprint;
+use par3_rs::hash::FingerprintHasher;
+use par3_rs::layout::BlockLayout;
+use par3_rs::runtime::ExecutionOptions;
+use par3_rs::{Par3Set, ScanLimits};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
+use weaver_graph::VolumeIndex;
 
-use super::{DecodedChunk, Pipeline};
-use crate::jobs::model::{FileSpec, JobArticles};
+use super::graph::metadata::RecoveryFormat;
+use super::{DecodeResult, DecodedChunk, Pipeline};
+use crate::jobs::model::JobArticles;
 use weaver_server_base::jobs::ids::{JobId, NzbFileId, SegmentId};
 
-// Bound directory scanning and PAR2 index reads so a hostile or huge directory
-// cannot exhaust memory or stall activation.
+// Bound directory scanning and check-file buffering so a hostile or huge
+// directory or check file cannot exhaust memory or stall activation.
 const MAX_SCAN_ENTRIES: usize = 50_000;
-const MAX_PAR2_FILE_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_PAR2_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_CHECK_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_SFV_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PAR2_METADATA_BODY: u64 = 16 * 1024 * 1024;
+const MAX_PAR3_SETS: usize = 64;
 const HASH_BUFFER_BYTES: usize = 64 * 1024;
+const PAR2_PREFIX_BYTES: usize = 16 * 1024;
+
+// Deterministic gate for pausing the adopted reader between chunks in tests.
+#[cfg(any(test, feature = "pipeline-test-fixtures"))]
+#[derive(Default)]
+pub struct AdoptionGate {
+    state: std::sync::Mutex<(bool, bool)>,
+    changed: std::sync::Condvar,
+}
+
+#[cfg(any(test, feature = "pipeline-test-fixtures"))]
+impl AdoptionGate {
+    pub fn pass(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.0 = true;
+        self.changed.notify_all();
+        while !state.1 {
+            state = self.changed.wait(state).unwrap();
+        }
+    }
+
+    pub fn open(&self) {
+        self.state.lock().unwrap().1 = true;
+        self.changed.notify_all();
+    }
+
+    pub async fn reached(self: &Arc<Self>) {
+        let gate = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            let mut state = gate.state.lock().unwrap();
+            while !state.0 {
+                state = gate.changed.wait(state).unwrap();
+            }
+        })
+        .await
+        .unwrap();
+    }
+}
+
+// Deterministic test hook for observing adopted disk reads and gating the
+// reader between chunks without sleeps.
+#[cfg(any(test, feature = "pipeline-test-fixtures"))]
+#[derive(Clone)]
+pub struct AdoptionTestHook {
+    pub chunks_read: Arc<std::sync::atomic::AtomicUsize>,
+    pub pause_after_chunk: Option<(usize, Arc<AdoptionGate>)>,
+    pub fail_after_chunk: Option<(u32, usize)>,
+}
+
+// Regular files found in `existing_dir` during activation.
+#[derive(Debug, Clone)]
+pub(crate) struct DiskEntry {
+    pub(crate) path: PathBuf,
+    pub(crate) name: String,
+    pub(crate) len: u64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct DiskInventory {
+    pub(crate) dir: PathBuf,
+    pub(crate) entries: Vec<DiskEntry>,
+    exact: HashMap<String, usize>,
+    lower: HashMap<String, Option<usize>>,
+}
+
+impl DiskInventory {
+    pub(crate) fn from_entries(dir: PathBuf, entries: Vec<DiskEntry>) -> Self {
+        let mut exact = HashMap::with_capacity(entries.len());
+        let mut lower: HashMap<String, Option<usize>> = HashMap::with_capacity(entries.len());
+        for (idx, entry) in entries.iter().enumerate() {
+            exact.insert(entry.name.clone(), idx);
+            let key = entry.name.to_ascii_lowercase();
+            lower
+                .entry(key)
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(idx));
+        }
+        Self {
+            dir,
+            entries,
+            exact,
+            lower,
+        }
+    }
+
+    // Match exact filename first, falling back to a case-insensitive match
+    // only when it is unambiguous.
+    pub(crate) fn find_by_name(&self, name: &str) -> Option<&DiskEntry> {
+        if let Some(&idx) = self.exact.get(name) {
+            return self.entries.get(idx);
+        }
+        let key = name.to_ascii_lowercase();
+        if let Some(Some(idx)) = self.lower.get(&key) {
+            return self.entries.get(*idx);
+        }
+        None
+    }
+}
 
 // A verified file on disk in `existing_dir` that will be streamed into the
 // job's graph instead of fetched over NNTP.
@@ -54,38 +177,210 @@ pub(crate) struct AdoptedChunk {
     pub(crate) segment_id: SegmentId,
     pub(crate) offset: u64,
     pub(crate) data: DecodedChunk,
-    pub(crate) length: u64,
     pub(crate) declared_end: u64,
     pub(crate) segment: weaver_yenc::Segment,
     pub(crate) filename: String,
 }
 
 pub(crate) enum AdoptedMessage {
+    VerifyDone {
+        job_id: JobId,
+        activation: u64,
+        adopted: Vec<AdoptedFile>,
+    },
     Chunk(AdoptedChunk),
     ReadFailed {
         job_id: JobId,
         activation: u64,
         file_index: u32,
-        remaining_ordinals: Vec<u32>,
         error: String,
+    },
+    Finished {
+        job_id: JobId,
+        activation: u64,
     },
 }
 
-// Scan `dir` for complete files matching `files`, verifying MD5 against any
-// `.par2` files present in `dir` and falling back to filename + expected size
-// otherwise. Runs synchronously on a blocking thread.
-pub(crate) fn scan_existing_dir(dir: &Path, files: &[FileSpec]) -> Vec<AdoptedFile> {
+// Accumulated chunks of a check file (PAR2/PAR3 index or `.sfv`) fetched over
+// NNTP before disk verification runs.
+struct CheckFileBuffer {
+    format: CheckFileFormat,
+    chunks: BTreeMap<u64, Bytes>,
+    total_bytes: u64,
+    failed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CheckFileFormat {
+    Par2,
+    Par3,
+    Sfv,
+}
+
+impl CheckFileBuffer {
+    fn new(format: CheckFileFormat) -> Self {
+        Self {
+            format,
+            chunks: BTreeMap::new(),
+            total_bytes: 0,
+            failed: false,
+        }
+    }
+
+    fn max_bytes(&self) -> u64 {
+        match self.format {
+            CheckFileFormat::Par2 | CheckFileFormat::Par3 => MAX_CHECK_FILE_BYTES,
+            CheckFileFormat::Sfv => MAX_SFV_FILE_BYTES,
+        }
+    }
+
+    fn push(&mut self, offset: u64, bytes: Bytes) {
+        if self.failed {
+            return;
+        }
+        let end = offset.saturating_add(bytes.len() as u64);
+        if end > self.max_bytes()
+            || self.total_bytes.saturating_add(bytes.len() as u64) > self.max_bytes()
+        {
+            self.failed = true;
+            self.chunks.clear();
+            return;
+        }
+        self.total_bytes = self.total_bytes.saturating_add(bytes.len() as u64);
+        self.chunks.insert(offset, bytes);
+    }
+
+    fn assemble(&self) -> Option<Vec<u8>> {
+        if self.failed || self.chunks.is_empty() {
+            return None;
+        }
+        let end = self
+            .chunks
+            .iter()
+            .map(|(&off, bytes)| off.saturating_add(bytes.len() as u64))
+            .max()?;
+        if end == 0 || end > self.max_bytes() {
+            return None;
+        }
+        let mut out = vec![0u8; end as usize];
+        let mut covered = 0u64;
+        for (&off, bytes) in &self.chunks {
+            if off > covered {
+                // Gap in check file: incomplete.
+                return None;
+            }
+            let start = off as usize;
+            let stop = start + bytes.len();
+            out[start..stop].copy_from_slice(bytes);
+            covered = covered.max(stop as u64);
+        }
+        Some(out)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SampledArticle {
+    offset: u64,
+    bytes: Bytes,
+    is_last: bool,
+}
+
+struct SampleCandidate {
+    file_index: u32,
+    filename: String,
+    disk_path: PathBuf,
+    disk_len: u64,
+    ordinals: Vec<u32>,
+    required: usize,
+    samples: Vec<SampledArticle>,
+    failed: bool,
+}
+
+enum PendingMode {
+    ParIndex {
+        files: HashMap<u32, CheckFileBuffer>,
+    },
+    Sfv {
+        files: HashMap<u32, CheckFileBuffer>,
+    },
+    ArticleSample {
+        // Maps each sampled SegmentId to (candidate_index, is_last).
+        sample_targets: HashMap<SegmentId, (usize, bool)>,
+        candidates: Vec<SampleCandidate>,
+    },
+}
+
+// Per-job state while waiting for the NZB's check files or sampled articles to
+// finish downloading and for the blocking disk verification task to complete.
+pub(crate) struct AdoptionPending {
+    activation: u64,
+    cancel: Arc<AtomicBool>,
+    inventory: DiskInventory,
+    // Segments still awaited over NNTP before verification starts.
+    waiting_segments: HashSet<SegmentId>,
+    // All segments withheld from NNTP until verification completes.
+    held_segments: Vec<SegmentId>,
+    // Sampled segments (ArticleSample mode) that were never delivered to the
+    // graph and must be queued for NNTP if their file fails verification.
+    sampled_segments: Vec<SegmentId>,
+    mode: PendingMode,
+    verifying: bool,
+}
+
+// Per-job state while adopted files are streaming or active in the graph.
+pub(crate) struct AdoptedReaderState {
+    activation: u64,
+    cancel: Arc<AtomicBool>,
+    streaming: bool,
+    // Files currently owned by disk adoption (never mixed with NNTP).
+    adopted_files: HashSet<u32>,
+    // Expected total ordinals per adopted file (to know when a file finished).
+    expected_ordinals: HashMap<u32, usize>,
+    // Ordinals already delivered to the graph for each adopted file.
+    delivered_ordinals: HashMap<u32, Vec<u32>>,
+    // Files already reverted to NNTP so any late in-flight chunks are dropped.
+    reverted_files: HashSet<u32>,
+}
+
+enum VerifyInput {
+    ParIndex {
+        par2_buffers: Vec<Vec<u8>>,
+        par3_buffers: Vec<Vec<u8>>,
+        skip_file_indices: HashSet<u32>,
+    },
+    Sfv {
+        sfv_buffers: Vec<Vec<u8>>,
+        skip_file_indices: HashSet<u32>,
+    },
+    ArticleSample {
+        candidates: Vec<SampleVerifyCandidate>,
+    },
+}
+
+struct SampleVerifyCandidate {
+    file_index: u32,
+    filename: String,
+    disk_path: PathBuf,
+    disk_len: u64,
+    ordinals: Vec<u32>,
+    samples: Vec<SampledArticle>,
+}
+
+// Verify `dir` still resolves to itself (no symlink swap or deletion) and list
+// regular files directly inside it. Runs on a blocking thread.
+pub(crate) fn scan_disk_inventory(dir: &Path) -> Option<DiskInventory> {
+    if !dir_resolves_to_itself(dir) {
+        return None;
+    }
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) => {
             warn!(dir = %dir.display(), %error, "could not read existing directory for NZB adoption");
-            return Vec::new();
+            return None;
         }
     };
 
-    // Only regular files directly inside `dir` (no symlinks).
-    let mut disk_files: HashMap<String, (PathBuf, u64)> = HashMap::new();
-    let mut par2_paths: Vec<(PathBuf, u64)> = Vec::new();
+    let mut files = Vec::new();
     for (count, entry) in entries.enumerate() {
         if count >= MAX_SCAN_ENTRIES {
             warn!(dir = %dir.display(), limit = MAX_SCAN_ENTRIES, "existing directory exceeded scan entry limit");
@@ -104,129 +399,37 @@ pub(crate) fn scan_existing_dir(dir: &Path, files: &[FileSpec]) -> Vec<AdoptedFi
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        let len = meta.len();
-        if name.to_ascii_lowercase().ends_with(".par2") {
-            par2_paths.push((path.clone(), len));
-        }
-        disk_files.insert(name.to_ascii_lowercase(), (path, len));
-    }
-
-    if disk_files.is_empty() {
-        return Vec::new();
-    }
-
-    let par2_expected = load_par2_expectations(&par2_paths);
-    // Keep track of small `.par2` index files on disk (which other clients
-    // sometimes rename with a CRC/set-id suffix like `Name.9C29AEFB.par2`).
-    let mut par2_index_candidates: Vec<(PathBuf, u64)> = par2_paths
-        .iter()
-        .filter(|(path, _)| {
-            path.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| !n.to_ascii_lowercase().contains(".vol"))
-        })
-        .cloned()
-        .collect();
-    par2_index_candidates.sort_by_key(|(_, len)| *len);
-    let mut adopted = Vec::new();
-
-    for (index, file) in files.iter().enumerate() {
-        if file.segments.is_empty() || !is_safe_filename(&file.filename) {
-            continue;
-        }
-        let key = file.filename.to_ascii_lowercase();
-        let matched = disk_files.get(&key).cloned().or_else(|| {
-            // If this is a PAR2 index file and exact name wasn't found, match a
-            // single non-vol `.par2` index file in `dir` whose size fits.
-            if matches!(
-                file.role,
-                weaver_model::files::FileRole::Par2 { is_index: true, .. }
-            ) {
-                par2_index_candidates
-                    .iter()
-                    .find(|(_, len)| fallback_size_matches(file, *len))
-                    .cloned()
-            } else {
-                None
-            }
+        files.push(DiskEntry {
+            path,
+            name,
+            len: meta.len(),
         });
-        let Some((path, disk_len)) = matched else {
-            continue;
-        };
-
-        // Re-check symlink_metadata right before reading.
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if !meta.file_type().is_file() || meta.len() != disk_len {
-            continue;
-        }
-
-        let verified = if let Some(&(expected_len, expected_md5)) = par2_expected.get(&key) {
-            if disk_len != expected_len {
-                debug!(
-                    filename = %file.filename,
-                    disk_len,
-                    expected_len,
-                    "skipping existing file: length does not match PAR2 description"
-                );
-                false
-            } else {
-                match hash_file_md5(&path, expected_len) {
-                    Ok(actual_md5) if actual_md5 == expected_md5 => true,
-                    Ok(_) => {
-                        debug!(
-                            filename = %file.filename,
-                            "skipping existing file: MD5 does not match PAR2 description"
-                        );
-                        false
-                    }
-                    Err(error) => {
-                        warn!(path = %path.display(), %error, "failed to hash existing file for PAR2 verification");
-                        false
-                    }
-                }
-            }
-        } else {
-            fallback_size_matches(file, disk_len)
-        };
-
-        if verified {
-            adopted.push(AdoptedFile {
-                file_index: index as u32,
-                path,
-                filename: file.filename.clone(),
-                length: disk_len,
-                ordinals: file.segments.iter().map(|seg| seg.ordinal).collect(),
-            });
-        }
     }
 
-    // Stream `.par2` index files first so the graph knows the recovery set
-    // geometry before the larger archive volumes finish streaming.
-    adopted.sort_by_key(|item| {
-        let is_par2_index = files.get(item.file_index as usize).is_some_and(|file| {
-            matches!(
-                file.role,
-                weaver_model::files::FileRole::Par2 { is_index: true, .. }
-            )
-        });
-        (!is_par2_index, item.file_index)
-    });
+    if files.is_empty() {
+        return None;
+    }
+    Some(DiskInventory::from_entries(dir.to_path_buf(), files))
+}
 
-    if !adopted.is_empty() {
-        let total_bytes: u64 = adopted.iter().map(|file| file.length).sum();
-        info!(
+fn dir_resolves_to_itself(dir: &Path) -> bool {
+    let Ok(resolved) = std::fs::canonicalize(dir) else {
+        warn!(dir = %dir.display(), "existing directory no longer exists or cannot be resolved");
+        return false;
+    };
+    if resolved != dir {
+        warn!(
             dir = %dir.display(),
-            adopted_files = adopted.len(),
-            total_files = files.len(),
-            adopted_bytes = total_bytes,
-            par2_descriptions = par2_expected.len(),
-            "adopted existing files for NZB job"
+            resolved = %resolved.display(),
+            "refusing existing directory: folder no longer resolves to stored path"
         );
+        return false;
     }
-
-    adopted
+    if !std::fs::metadata(&resolved).is_ok_and(|meta| meta.is_dir()) {
+        warn!(dir = %dir.display(), "refusing existing directory: path is not a directory");
+        return false;
+    }
+    true
 }
 
 fn is_safe_filename(name: &str) -> bool {
@@ -238,77 +441,208 @@ fn is_safe_filename(name: &str) -> bool {
         && name != ".."
 }
 
-// Fallback size check when no PAR2 description in `existing_dir` covers `file`.
-// NZB segment byte counts are wire/encoded sizes (typically 100-105% of decoded
-// size for yEnc, plus ~150-300 bytes of header/footer per segment).
-fn fallback_size_matches(file: &FileSpec, disk_len: u64) -> bool {
-    if disk_len == 0 {
-        return false;
+fn is_sfv_filename(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".sfv")
+}
+
+fn last_component(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+// Pick a random index in `0..upper` using OS randomness.
+fn random_index(upper: usize) -> usize {
+    if upper <= 1 {
+        return 0;
     }
-    let encoded_total: u64 = file.segments.iter().map(|seg| u64::from(seg.bytes)).sum();
-    if encoded_total == 0 {
-        return false;
+    let mut buf = [0u8; 8];
+    if getrandom::fill(&mut buf).is_err() {
+        return 0;
     }
-    if disk_len > encoded_total {
-        return false;
+    (u64::from_le_bytes(buf) as usize) % upper
+}
+
+// Lookup map that prefers exact filename matches and falls back to an
+// unambiguous case-insensitive match.
+struct NameLookup<V> {
+    exact: HashMap<String, V>,
+    lower: HashMap<String, Option<V>>,
+}
+
+impl<V: Clone> NameLookup<V> {
+    fn new() -> Self {
+        Self {
+            exact: HashMap::new(),
+            lower: HashMap::new(),
+        }
     }
-    // For tiny files (e.g. single-segment small .nfo/.par2), yEnc headers can be
-    // a noticeable fraction of `encoded_total`, so any positive size up to
-    // `encoded_total` is plausible. For larger files, require at least 90% of
-    // encoded bytes so truncated half-downloaded volumes are rejected.
-    if encoded_total < 8192 {
-        true
-    } else {
-        disk_len >= encoded_total.saturating_mul(90) / 100
+
+    fn insert(&mut self, name: &str, value: V) {
+        self.exact.insert(name.to_owned(), value.clone());
+        let key = name.to_ascii_lowercase();
+        self.lower
+            .entry(key)
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some(value));
+    }
+
+    fn get(&self, name: &str) -> Option<&V> {
+        if let Some(val) = self.exact.get(name) {
+            return Some(val);
+        }
+        let key = name.to_ascii_lowercase();
+        self.lower.get(&key).and_then(Option::as_ref)
     }
 }
 
-fn load_par2_expectations(par2_paths: &[(PathBuf, u64)]) -> HashMap<String, (u64, [u8; 16])> {
-    let mut packets: Vec<Packet> = Vec::new();
-    let mut total_read: u64 = 0;
+#[derive(Clone, Copy)]
+struct Par2Expectation {
+    length: u64,
+    hash_16k: [u8; 16],
+    hash_full: [u8; 16],
+}
 
-    // Sort smaller `.par2` files first so the index `.par2` is always read even
-    // if large recovery volumes hit the total cap.
-    let mut sorted = par2_paths.to_vec();
-    sorted.sort_by_key(|(_, len)| *len);
+#[derive(Clone, Copy)]
+struct Par3Expectation {
+    length: u64,
+    fingerprint: Fingerprint,
+}
 
-    for (path, len) in sorted {
-        if len == 0 || len > MAX_PAR2_FILE_BYTES {
-            continue;
-        }
-        if total_read.saturating_add(len) > MAX_PAR2_TOTAL_BYTES {
-            break;
-        }
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
-        total_read = total_read.saturating_add(bytes.len() as u64);
-        collect_par2_metadata_packets(&bytes, &mut packets);
+fn parse_par2_expectations(buffers: &[Vec<u8>]) -> NameLookup<Par2Expectation> {
+    let mut packets: Vec<Par2Packet> = Vec::new();
+    for buf in buffers {
+        collect_par2_metadata_packets(buf, &mut packets);
     }
-
+    let mut lookup = NameLookup::new();
     if packets.is_empty() {
-        return HashMap::new();
+        return lookup;
     }
-
     let Ok(set) = Par2FileSet::from_packets(packets) else {
-        return HashMap::new();
+        return lookup;
     };
-
-    let mut map = HashMap::with_capacity(set.files.len());
     for desc in set.files.values() {
-        if is_safe_filename(&desc.filename) {
-            map.insert(
-                desc.filename.to_ascii_lowercase(),
-                (desc.length, desc.hash_full),
+        let base = last_component(&desc.filename);
+        if is_safe_filename(base) {
+            lookup.insert(
+                base,
+                Par2Expectation {
+                    length: desc.length,
+                    hash_16k: desc.hash_16k,
+                    hash_full: desc.hash_full,
+                },
             );
         }
     }
-    map
+    lookup
+}
+
+fn parse_par3_expectations(buffers: &[Vec<u8>]) -> NameLookup<Par3Expectation> {
+    let mut packets = Vec::new();
+    let limits = ScanLimits::default();
+    for buf in buffers {
+        if let Ok(found) = par3_rs::scan_packets_with_limits(buf, &limits) {
+            packets.extend(found.into_iter().map(|(_, packet)| packet));
+        }
+    }
+    let mut lookup = NameLookup::new();
+    if packets.is_empty() {
+        return lookup;
+    }
+    let Ok(sets) = Par3Set::from_packets(packets) else {
+        return lookup;
+    };
+    if sets.len() > MAX_PAR3_SETS {
+        return lookup;
+    }
+    let options = ExecutionOptions::default();
+    for set in &sets {
+        let Ok(layout) = BlockLayout::new(set, &options) else {
+            continue;
+        };
+        for file in layout.files() {
+            let base = last_component(&file.path);
+            if is_safe_filename(base) {
+                lookup.insert(
+                    base,
+                    Par3Expectation {
+                        length: file.len,
+                        fingerprint: file.fingerprint,
+                    },
+                );
+            }
+        }
+    }
+    lookup
+}
+
+fn parse_sfv_expectations(buffers: &[Vec<u8>]) -> NameLookup<u32> {
+    let mut exact: HashMap<String, u32> = HashMap::new();
+    let mut exact_conflict: HashSet<String> = HashSet::new();
+    let mut lower: HashMap<String, u32> = HashMap::new();
+    let mut lower_conflict: BTreeSet<String> = BTreeSet::new();
+
+    for buf in buffers {
+        let text = String::from_utf8_lossy(buf);
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        for raw_line in text.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with(';') {
+                continue;
+            }
+            let Some((name, checksum)) = line.rsplit_once(char::is_whitespace) else {
+                continue;
+            };
+            let name = name.trim_end();
+            if name.is_empty()
+                || checksum.is_empty()
+                || checksum.len() > 8
+                || !checksum.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                continue;
+            }
+            let Ok(crc32) = u32::from_str_radix(checksum, 16) else {
+                continue;
+            };
+            let base = last_component(name);
+            if !is_safe_filename(base) {
+                continue;
+            }
+            if !exact_conflict.contains(base) {
+                match exact.get(base) {
+                    Some(&existing) if existing != crc32 => {
+                        exact.remove(base);
+                        exact_conflict.insert(base.to_owned());
+                    }
+                    Some(_) => {}
+                    None => {
+                        exact.insert(base.to_owned(), crc32);
+                    }
+                }
+            }
+            let key = base.to_ascii_lowercase();
+            if !lower_conflict.contains(&key) {
+                match lower.get(&key) {
+                    Some(&existing) if existing != crc32 => {
+                        lower.remove(&key);
+                        lower_conflict.insert(key);
+                    }
+                    Some(_) => {}
+                    None => {
+                        lower.insert(key, crc32);
+                    }
+                }
+            }
+        }
+    }
+
+    NameLookup {
+        exact,
+        lower: lower.into_iter().map(|(k, v)| (k, Some(v))).collect(),
+    }
 }
 
 // Scan a `.par2` buffer for valid metadata packets (skipping recovery slice
 // payloads so we don't allocate megabytes of recovery data).
-fn collect_par2_metadata_packets(bytes: &[u8], out: &mut Vec<Packet>) {
+fn collect_par2_metadata_packets(bytes: &[u8], out: &mut Vec<Par2Packet>) {
     let mut pos = 0usize;
     while pos + HEADER_SIZE <= bytes.len() {
         if &bytes[pos..pos + 8] != MAGIC {
@@ -345,6 +679,19 @@ fn collect_par2_metadata_packets(bytes: &[u8], out: &mut Vec<Packet>) {
     }
 }
 
+fn is_unchanged_regular_file(path: &Path, expected_len: u64) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.file_type().is_file() && meta.len() == expected_len)
+}
+
+fn hash_file_md5_16k(path: &Path, expected_len: u64) -> std::io::Result<[u8; 16]> {
+    let mut file = std::fs::File::open(path)?;
+    let want = (expected_len as usize).min(PAR2_PREFIX_BYTES);
+    let mut buf = vec![0u8; want];
+    file.read_exact(&mut buf)?;
+    Ok(par2_rs::checksum::md5(&buf))
+}
+
 fn hash_file_md5(path: &Path, expected_len: u64) -> std::io::Result<[u8; 16]> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = FileHashState::new();
@@ -362,7 +709,6 @@ fn hash_file_md5(path: &Path, expected_len: u64) -> std::io::Result<[u8; 16]> {
         hasher.update(&buf[..read]);
         remaining -= read as u64;
     }
-    // Ensure file did not grow past expected_len.
     if file.read(&mut buf[..1])? != 0 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -372,16 +718,335 @@ fn hash_file_md5(path: &Path, expected_len: u64) -> std::io::Result<[u8; 16]> {
     Ok(hasher.finalize())
 }
 
+fn hash_file_par3_fingerprint(path: &Path, expected_len: u64) -> std::io::Result<Fingerprint> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = FingerprintHasher::new();
+    let mut buf = vec![0u8; HASH_BUFFER_BYTES];
+    let mut remaining = expected_len;
+    while remaining > 0 {
+        let want = (remaining as usize).min(buf.len());
+        let read = file.read(&mut buf[..want])?;
+        if read == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "existing file was truncated while hashing",
+            ));
+        }
+        hasher.update(&buf[..read]);
+        remaining -= read as u64;
+    }
+    if file.read(&mut buf[..1])? != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "existing file grew past expected length while hashing",
+        ));
+    }
+    Ok(hasher.finalize())
+}
+
+fn hash_file_crc32(path: &Path, expected_len: u64) -> std::io::Result<u32> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = crc_turbo::Digest::new(crc_turbo::CrcAlgorithm::Crc32IsoHdlc);
+    let mut buf = vec![0u8; HASH_BUFFER_BYTES];
+    let mut remaining = expected_len;
+    while remaining > 0 {
+        let want = (remaining as usize).min(buf.len());
+        let read = file.read(&mut buf[..want])?;
+        if read == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "existing file was truncated while hashing",
+            ));
+        }
+        hasher.update(&buf[..read]);
+        remaining -= read as u64;
+    }
+    if file.read(&mut buf[..1])? != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "existing file grew past expected length while hashing",
+        ));
+    }
+    Ok(hasher.finalize() as u32)
+}
+
+fn verify_samples_on_disk(candidate: &SampleVerifyCandidate) -> bool {
+    if candidate.disk_len == 0 || candidate.samples.is_empty() {
+        return false;
+    }
+    if !is_unchanged_regular_file(&candidate.disk_path, candidate.disk_len) {
+        return false;
+    }
+    let Ok(mut file) = std::fs::File::open(&candidate.disk_path) else {
+        return false;
+    };
+    for sample in &candidate.samples {
+        let Some(end) = sample.offset.checked_add(sample.bytes.len() as u64) else {
+            return false;
+        };
+        if end > candidate.disk_len {
+            return false;
+        }
+        if sample.is_last && end != candidate.disk_len {
+            return false;
+        }
+        if file.seek(SeekFrom::Start(sample.offset)).is_err() {
+            return false;
+        }
+        let mut buf = vec![0u8; sample.bytes.len()];
+        if file.read_exact(&mut buf).is_err() {
+            return false;
+        }
+        if buf != sample.bytes.as_ref() {
+            return false;
+        }
+    }
+    true
+}
+
+fn verify_candidates_blocking(
+    inventory: &DiskInventory,
+    file_specs: &[(u32, String, Vec<u32>)],
+    input: VerifyInput,
+    cancel: &AtomicBool,
+) -> Vec<AdoptedFile> {
+    if cancel.load(Ordering::Acquire) || !dir_resolves_to_itself(&inventory.dir) {
+        return Vec::new();
+    }
+
+    let mut adopted = Vec::new();
+    match input {
+        VerifyInput::ParIndex {
+            par2_buffers,
+            par3_buffers,
+            skip_file_indices,
+        } => {
+            let par2 = parse_par2_expectations(&par2_buffers);
+            let par3 = parse_par3_expectations(&par3_buffers);
+
+            // Group disk entries by length for optional obfuscated-name lookup.
+            let mut by_length: HashMap<u64, Vec<usize>> = HashMap::new();
+            for (idx, entry) in inventory.entries.iter().enumerate() {
+                if entry.len > 0 {
+                    by_length.entry(entry.len).or_default().push(idx);
+                }
+            }
+            let mut cached_md5_16k: HashMap<usize, Option<[u8; 16]>> = HashMap::new();
+
+            for (file_index, filename, ordinals) in file_specs {
+                if cancel.load(Ordering::Acquire) {
+                    return Vec::new();
+                }
+                if skip_file_indices.contains(file_index)
+                    || ordinals.is_empty()
+                    || !is_safe_filename(filename)
+                {
+                    continue;
+                }
+
+                if let Some(&exp) = par2.get(filename) {
+                    if exp.length == 0 {
+                        continue;
+                    }
+                    let mut matched_path: Option<PathBuf> = None;
+
+                    // 1. Try matching by name first (exact, then unambiguous case-insensitive).
+                    if let Some(entry) = inventory.find_by_name(filename)
+                        && entry.len == exp.length
+                        && is_unchanged_regular_file(&entry.path, exp.length)
+                        && hash_file_md5_16k(&entry.path, exp.length)
+                            .is_ok_and(|h| h == exp.hash_16k)
+                        && hash_file_md5(&entry.path, exp.length).is_ok_and(|h| h == exp.hash_full)
+                    {
+                        matched_path = Some(entry.path.clone());
+                    }
+
+                    // 2. Fallback: match by exact length and 16 KiB hash (handles obfuscated names).
+                    if matched_path.is_none()
+                        && let Some(indices) = by_length.get(&exp.length)
+                    {
+                        for &entry_idx in indices {
+                            if cancel.load(Ordering::Acquire) {
+                                return Vec::new();
+                            }
+                            let entry = &inventory.entries[entry_idx];
+                            if !is_unchanged_regular_file(&entry.path, exp.length) {
+                                continue;
+                            }
+                            let h16 = *cached_md5_16k
+                                .entry(entry_idx)
+                                .or_insert_with(|| hash_file_md5_16k(&entry.path, exp.length).ok());
+                            if h16 == Some(exp.hash_16k)
+                                && hash_file_md5(&entry.path, exp.length)
+                                    .is_ok_and(|h| h == exp.hash_full)
+                            {
+                                matched_path = Some(entry.path.clone());
+                                break;
+                            }
+                        }
+                    }
+
+                    if let Some(path) = matched_path {
+                        adopted.push(AdoptedFile {
+                            file_index: *file_index,
+                            path,
+                            filename: filename.clone(),
+                            length: exp.length,
+                            ordinals: ordinals.clone(),
+                        });
+                    }
+                    continue;
+                }
+
+                if let Some(&exp) = par3.get(filename) {
+                    if exp.length == 0 {
+                        continue;
+                    }
+                    let mut matched_path: Option<PathBuf> = None;
+
+                    if let Some(entry) = inventory.find_by_name(filename)
+                        && entry.len == exp.length
+                        && is_unchanged_regular_file(&entry.path, exp.length)
+                        && hash_file_par3_fingerprint(&entry.path, exp.length)
+                            .is_ok_and(|fp| fp == exp.fingerprint)
+                    {
+                        matched_path = Some(entry.path.clone());
+                    }
+
+                    if matched_path.is_none()
+                        && let Some(indices) = by_length.get(&exp.length)
+                    {
+                        for &entry_idx in indices {
+                            if cancel.load(Ordering::Acquire) {
+                                return Vec::new();
+                            }
+                            let entry = &inventory.entries[entry_idx];
+                            if !is_unchanged_regular_file(&entry.path, exp.length) {
+                                continue;
+                            }
+                            if hash_file_par3_fingerprint(&entry.path, exp.length)
+                                .is_ok_and(|fp| fp == exp.fingerprint)
+                            {
+                                matched_path = Some(entry.path.clone());
+                                break;
+                            }
+                        }
+                    }
+
+                    if let Some(path) = matched_path {
+                        adopted.push(AdoptedFile {
+                            file_index: *file_index,
+                            path,
+                            filename: filename.clone(),
+                            length: exp.length,
+                            ordinals: ordinals.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        VerifyInput::Sfv {
+            sfv_buffers,
+            skip_file_indices,
+        } => {
+            let sfv = parse_sfv_expectations(&sfv_buffers);
+            for (file_index, filename, ordinals) in file_specs {
+                if cancel.load(Ordering::Acquire) {
+                    return Vec::new();
+                }
+                if skip_file_indices.contains(file_index)
+                    || ordinals.is_empty()
+                    || !is_safe_filename(filename)
+                {
+                    continue;
+                }
+                let Some(&expected_crc) = sfv.get(filename) else {
+                    continue;
+                };
+                let Some(entry) = inventory.find_by_name(filename) else {
+                    continue;
+                };
+                if entry.len == 0 || !is_unchanged_regular_file(&entry.path, entry.len) {
+                    continue;
+                }
+                match hash_file_crc32(&entry.path, entry.len) {
+                    Ok(actual_crc) if actual_crc == expected_crc => {
+                        adopted.push(AdoptedFile {
+                            file_index: *file_index,
+                            path: entry.path.clone(),
+                            filename: filename.clone(),
+                            length: entry.len,
+                            ordinals: ordinals.clone(),
+                        });
+                    }
+                    Ok(_) => {
+                        debug!(
+                            filename = %filename,
+                            "skipping existing file: CRC32 does not match NZB SFV"
+                        );
+                    }
+                    Err(error) => {
+                        warn!(path = %entry.path.display(), %error, "failed to hash existing file for SFV verification");
+                    }
+                }
+            }
+        }
+        VerifyInput::ArticleSample { candidates } => {
+            for candidate in candidates {
+                if cancel.load(Ordering::Acquire) {
+                    return Vec::new();
+                }
+                if verify_samples_on_disk(&candidate) {
+                    adopted.push(AdoptedFile {
+                        file_index: candidate.file_index,
+                        path: candidate.disk_path,
+                        filename: candidate.filename,
+                        length: candidate.disk_len,
+                        ordinals: candidate.ordinals,
+                    });
+                } else {
+                    debug!(
+                        filename = %candidate.filename,
+                        "skipping existing file: sampled NNTP articles did not match bytes on disk"
+                    );
+                }
+            }
+        }
+    }
+
+    if !adopted.is_empty() {
+        let total_bytes: u64 = adopted.iter().map(|file| file.length).sum();
+        info!(
+            dir = %inventory.dir.display(),
+            adopted_files = adopted.len(),
+            total_files = file_specs.len(),
+            adopted_bytes = total_bytes,
+            "verified and adopted existing files for NZB job"
+        );
+    }
+
+    adopted
+}
+
 // Stream all adopted files from disk into `tx` on a blocking thread, sliced
-// across each file's NZB segment ordinals.
+// across each file's NZB segment ordinals. Stops between chunks when `cancel`
+// is set.
 pub(crate) fn spawn_adopted_reader(
     job_id: JobId,
     activation: u64,
+    cancel: Arc<AtomicBool>,
     adopted: Vec<AdoptedFile>,
     tx: mpsc::Sender<AdoptedMessage>,
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))] hook: Option<AdoptionTestHook>,
 ) {
     tokio::task::spawn_blocking(move || {
+        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+        let mut total_chunks_sent = 0usize;
+
         for file in adopted {
+            if cancel.load(Ordering::Acquire) {
+                return;
+            }
             let n = file.ordinals.len() as u64;
             if n == 0 {
                 continue;
@@ -393,7 +1058,6 @@ pub(crate) fn spawn_adopted_reader(
                         job_id,
                         activation,
                         file_index: file.file_index,
-                        remaining_ordinals: file.ordinals,
                         error: error.to_string(),
                     });
                     continue;
@@ -403,6 +1067,21 @@ pub(crate) fn spawn_adopted_reader(
             let rem = file.length % n;
             let mut offset = 0u64;
             for (idx, &ordinal) in file.ordinals.iter().enumerate() {
+                if cancel.load(Ordering::Acquire) {
+                    return;
+                }
+                #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+                if let Some(ref hook) = hook
+                    && hook.fail_after_chunk == Some((file.file_index, idx))
+                {
+                    let _ = tx.blocking_send(AdoptedMessage::ReadFailed {
+                        job_id,
+                        activation,
+                        file_index: file.file_index,
+                        error: "injected adoption read failure".to_string(),
+                    });
+                    break;
+                }
                 let chunk_len = base + u64::from((idx as u64) < rem);
                 let mut buf = vec![0u8; chunk_len as usize];
                 if chunk_len > 0
@@ -412,10 +1091,13 @@ pub(crate) fn spawn_adopted_reader(
                         job_id,
                         activation,
                         file_index: file.file_index,
-                        remaining_ordinals: file.ordinals[idx..].to_vec(),
                         error: error.to_string(),
                     });
                     break;
+                }
+                #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+                if let Some(ref hook) = hook {
+                    hook.chunks_read.fetch_add(1, Ordering::AcqRel);
                 }
                 let crc32 = crc_turbo::checksum(crc_turbo::CrcAlgorithm::Crc32IsoHdlc, &buf) as u32;
                 let declared_end = offset + chunk_len;
@@ -435,8 +1117,7 @@ pub(crate) fn spawn_adopted_reader(
                         segment_number: ordinal,
                     },
                     offset,
-                    data: DecodedChunk::Contiguous(bytes::Bytes::from(buf)),
-                    length: file.length,
+                    data: DecodedChunk::Contiguous(Bytes::from(buf)),
                     declared_end,
                     segment,
                     filename: file.filename.clone(),
@@ -445,60 +1126,704 @@ pub(crate) fn spawn_adopted_reader(
                     return;
                 }
                 offset = declared_end;
+
+                #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+                {
+                    total_chunks_sent += 1;
+                    if let Some(ref hook) = hook
+                        && let Some((after, ref gate)) = hook.pause_after_chunk
+                        && total_chunks_sent == after
+                    {
+                        gate.pass();
+                    }
+                }
             }
+        }
+
+        if !cancel.load(Ordering::Acquire) {
+            let _ = tx.blocking_send(AdoptedMessage::Finished { job_id, activation });
         }
     });
 }
 
 impl Pipeline {
+    // Prepare the verification phase for a newly activated job that has a
+    // valid `existing_dir` inventory. Returns the set of segments that must be
+    // withheld from NNTP until the check finishes.
+    pub(crate) fn begin_adoption_check(
+        &mut self,
+        job_id: JobId,
+        activation: u64,
+        inventory: DiskInventory,
+        skip: &HashSet<SegmentId>,
+    ) -> HashSet<SegmentId> {
+        let Some(state) = self.jobs.get(&job_id) else {
+            return HashSet::new();
+        };
+        let files = &state.spec.files;
+
+        // 1. Prefer PAR2 / PAR3 index files declared in the NZB.
+        let mut par_indices: Vec<(u32, CheckFileFormat)> = Vec::new();
+        for (idx, file) in files.iter().enumerate() {
+            if file.segments.is_empty() {
+                continue;
+            }
+            if let Some(fmt) = RecoveryFormat::declared_index(&file.role) {
+                let cf = match fmt {
+                    RecoveryFormat::Par2 => CheckFileFormat::Par2,
+                    RecoveryFormat::Par3 => CheckFileFormat::Par3,
+                };
+                par_indices.push((idx as u32, cf));
+            }
+        }
+
+        let mut waiting_segments = HashSet::new();
+        let mut held_segments = Vec::new();
+        let mut sampled_segments = Vec::new();
+
+        let mode = if !par_indices.is_empty() {
+            let par_set: HashSet<u32> = par_indices.iter().map(|(idx, _)| *idx).collect();
+            let mut buffers = HashMap::with_capacity(par_indices.len());
+            for (idx, fmt) in par_indices {
+                buffers.insert(idx, CheckFileBuffer::new(fmt));
+            }
+            for (idx, file) in files.iter().enumerate() {
+                let file_index = idx as u32;
+                let file_id = NzbFileId { job_id, file_index };
+                for seg in &file.segments {
+                    let seg_id = SegmentId {
+                        file_id,
+                        segment_number: seg.ordinal,
+                    };
+                    if skip.contains(&seg_id) {
+                        continue;
+                    }
+                    if par_set.contains(&file_index) {
+                        waiting_segments.insert(seg_id);
+                    } else {
+                        held_segments.push(seg_id);
+                    }
+                }
+            }
+            PendingMode::ParIndex { files: buffers }
+        } else {
+            // 2. Otherwise, prefer `.sfv` files in the NZB.
+            let sfv_indices: Vec<u32> = files
+                .iter()
+                .enumerate()
+                .filter(|(_, file)| !file.segments.is_empty() && is_sfv_filename(&file.filename))
+                .map(|(idx, _)| idx as u32)
+                .collect();
+
+            if !sfv_indices.is_empty() {
+                let sfv_set: HashSet<u32> = sfv_indices.iter().copied().collect();
+                let mut buffers = HashMap::with_capacity(sfv_indices.len());
+                for idx in sfv_indices {
+                    buffers.insert(idx, CheckFileBuffer::new(CheckFileFormat::Sfv));
+                }
+                for (idx, file) in files.iter().enumerate() {
+                    let file_index = idx as u32;
+                    let file_id = NzbFileId { job_id, file_index };
+                    for seg in &file.segments {
+                        let seg_id = SegmentId {
+                            file_id,
+                            segment_number: seg.ordinal,
+                        };
+                        if skip.contains(&seg_id) {
+                            continue;
+                        }
+                        if sfv_set.contains(&file_index) {
+                            waiting_segments.insert(seg_id);
+                        } else {
+                            held_segments.push(seg_id);
+                        }
+                    }
+                }
+                PendingMode::Sfv { files: buffers }
+            } else {
+                // 3. Otherwise, sample the last article and one random other
+                //    article of each name-matched file.
+                let mut sample_targets: HashMap<SegmentId, (usize, bool)> = HashMap::new();
+                let mut candidates: Vec<SampleCandidate> = Vec::new();
+
+                for (idx, file) in files.iter().enumerate() {
+                    let file_index = idx as u32;
+                    let file_id = NzbFileId { job_id, file_index };
+                    let matched = (!file.segments.is_empty() && is_safe_filename(&file.filename))
+                        .then(|| inventory.find_by_name(&file.filename))
+                        .flatten()
+                        .filter(|entry| entry.len > 0);
+
+                    if let Some(entry) = matched {
+                        let last_idx = file.segments.len() - 1;
+                        let last_ord = file.segments[last_idx].ordinal;
+                        let other_ord = (file.segments.len() > 1)
+                            .then(|| file.segments[random_index(last_idx)].ordinal);
+
+                        let cand_idx = candidates.len();
+                        let mut required = 0usize;
+                        let last_seg = SegmentId {
+                            file_id,
+                            segment_number: last_ord,
+                        };
+                        if !skip.contains(&last_seg) {
+                            waiting_segments.insert(last_seg);
+                            sampled_segments.push(last_seg);
+                            sample_targets.insert(last_seg, (cand_idx, true));
+                            required += 1;
+                        }
+                        if let Some(other_ord) = other_ord {
+                            let other_seg = SegmentId {
+                                file_id,
+                                segment_number: other_ord,
+                            };
+                            if !skip.contains(&other_seg) {
+                                waiting_segments.insert(other_seg);
+                                sampled_segments.push(other_seg);
+                                sample_targets.insert(other_seg, (cand_idx, false));
+                                required += 1;
+                            }
+                        }
+
+                        if required > 0 {
+                            candidates.push(SampleCandidate {
+                                file_index,
+                                filename: file.filename.clone(),
+                                disk_path: entry.path.clone(),
+                                disk_len: entry.len,
+                                ordinals: file.segments.iter().map(|s| s.ordinal).collect(),
+                                required,
+                                samples: Vec::with_capacity(required),
+                                failed: false,
+                            });
+                        }
+                    }
+
+                    for seg in &file.segments {
+                        let seg_id = SegmentId {
+                            file_id,
+                            segment_number: seg.ordinal,
+                        };
+                        if skip.contains(&seg_id) || waiting_segments.contains(&seg_id) {
+                            continue;
+                        }
+                        held_segments.push(seg_id);
+                    }
+                }
+
+                if candidates.is_empty() {
+                    // Nothing in `existing_dir` matched any file in the NZB.
+                    return HashSet::new();
+                }
+
+                PendingMode::ArticleSample {
+                    sample_targets,
+                    candidates,
+                }
+            }
+        };
+
+        if waiting_segments.is_empty() {
+            return HashSet::new();
+        }
+
+        let held_set: HashSet<SegmentId> = held_segments.iter().copied().collect();
+        self.adoption_pending.insert(
+            job_id,
+            AdoptionPending {
+                activation,
+                cancel: Arc::new(AtomicBool::new(false)),
+                inventory,
+                waiting_segments,
+                held_segments,
+                sampled_segments,
+                mode,
+                verifying: false,
+            },
+        );
+        held_set
+    }
+
+    // Whether the adoption check or reader prevents finishing the download pass.
+    pub(crate) fn adoption_blocks_pass_finish(&self, job_id: JobId) -> bool {
+        self.adoption_pending.contains_key(&job_id)
+            || self
+                .adopted_readers
+                .get(&job_id)
+                .is_some_and(|reader| reader.streaming)
+    }
+
+    // Cancel any active adoption verification task or disk reader when the job
+    // leaves the pipeline, pauses, is removed, or is held for a full disk.
+    pub(crate) fn cancel_adoption(&mut self, job_id: JobId) {
+        if let Some(pending) = self.adoption_pending.remove(&job_id) {
+            pending.cancel.store(true, Ordering::Release);
+        }
+        if let Some(reader) = self.adopted_readers.remove(&job_id) {
+            reader.cancel.store(true, Ordering::Release);
+        }
+    }
+
+    // Before checkpointing a paused job, send back every delivered adopted
+    // article of any adopted file that has not yet finished streaming so a
+    // resumed run never mixes disk slices with NNTP articles in the same file.
+    pub(crate) fn send_back_incomplete_adopted_files(&mut self, job_id: JobId) {
+        let incomplete: Vec<(u32, Vec<u32>)> = {
+            let Some(reader) = self.adopted_readers.get(&job_id) else {
+                return;
+            };
+            reader
+                .adopted_files
+                .iter()
+                .filter_map(|&file_index| {
+                    let expected = reader
+                        .expected_ordinals
+                        .get(&file_index)
+                        .copied()
+                        .unwrap_or(0);
+                    let delivered = reader
+                        .delivered_ordinals
+                        .get(&file_index)
+                        .cloned()
+                        .unwrap_or_default();
+                    (delivered.len() < expected && !delivered.is_empty())
+                        .then_some((file_index, delivered))
+                })
+                .collect()
+        };
+
+        if incomplete.is_empty() {
+            return;
+        }
+        let limit = self.graph_job_slot_limit(job_id);
+        for (file_index, ordinals) in incomplete {
+            let file_id = NzbFileId { job_id, file_index };
+            if let Some(file) = self
+                .jobs
+                .get_mut(&job_id)
+                .and_then(|state| state.articles.assembly_mut()?.file_mut(file_id))
+            {
+                for &ordinal in &ordinals {
+                    file.withdraw_placement(ordinal);
+                }
+            }
+            for ordinal in ordinals {
+                if let Some(graph) = self.graph_jobs.get_mut(&job_id)
+                    && let Err(error) = graph.send_back(VolumeIndex(file_index), ordinal, limit)
+                {
+                    self.after_graph_result(job_id, Err(error));
+                }
+            }
+        }
+    }
+
+    // Intercept a decoded article in `ArticleSample` mode: sampled articles
+    // are used only for byte comparison against disk and never enter assembly
+    // or the graph. Returns true when the result was consumed.
+    pub(crate) fn try_handle_adoption_sample_success(&mut self, result: &DecodeResult) -> bool {
+        let segment_id = result.segment_id;
+        let job_id = segment_id.file_id.job_id;
+        let Some(pending) = self.adoption_pending.get_mut(&job_id) else {
+            return false;
+        };
+        let PendingMode::ArticleSample {
+            sample_targets,
+            candidates,
+        } = &mut pending.mode
+        else {
+            return false;
+        };
+        let Some(&(cand_idx, is_last)) = sample_targets.get(&segment_id) else {
+            return false;
+        };
+        if !pending.waiting_segments.remove(&segment_id) {
+            return true;
+        }
+
+        let candidate = &mut candidates[cand_idx];
+        let offset = if result.encoding.is_uu() || !result.crc_valid || result.truncation_suspected
+        {
+            None
+        } else if let Some(begin) = result.yenc_layout.begin {
+            begin.checked_sub(1)
+        } else if result.yenc_layout.part.is_none() {
+            Some(0)
+        } else {
+            None
+        };
+
+        if let Some(offset) = offset {
+            candidate.samples.push(SampledArticle {
+                offset,
+                bytes: result.data.to_bytes(),
+                is_last,
+            });
+        } else {
+            candidate.failed = true;
+        }
+
+        if pending.waiting_segments.is_empty() && !pending.verifying {
+            self.start_adoption_verify(job_id);
+        }
+        true
+    }
+
+    // Intercept a permanent download failure (e.g. 430 on all servers) for a
+    // sampled article in `ArticleSample` mode so it does not mark the segment
+    // terminal before the whole file is fetched over NNTP.
+    pub(crate) fn try_handle_adoption_sample_failed(&mut self, segment_id: SegmentId) -> bool {
+        let job_id = segment_id.file_id.job_id;
+        let Some(pending) = self.adoption_pending.get_mut(&job_id) else {
+            return false;
+        };
+        let PendingMode::ArticleSample {
+            sample_targets,
+            candidates,
+        } = &mut pending.mode
+        else {
+            return false;
+        };
+        let Some(&(cand_idx, _)) = sample_targets.get(&segment_id) else {
+            return false;
+        };
+        pending.waiting_segments.remove(&segment_id);
+        candidates[cand_idx].failed = true;
+        if pending.waiting_segments.is_empty() && !pending.verifying {
+            self.start_adoption_verify(job_id);
+        }
+        true
+    }
+
+    // Whether `place_decoded` should copy this chunk's bytes for a pending
+    // PAR2/PAR3 index or `.sfv` check file.
+    pub(crate) fn needs_adoption_check_chunk(&self, segment_id: SegmentId) -> bool {
+        let Some(pending) = self.adoption_pending.get(&segment_id.file_id.job_id) else {
+            return false;
+        };
+        matches!(
+            pending.mode,
+            PendingMode::ParIndex { .. } | PendingMode::Sfv { .. }
+        ) && pending.waiting_segments.contains(&segment_id)
+    }
+
+    // Record a decoded chunk of a PAR2/PAR3 index or `.sfv` check file.
+    pub(crate) fn note_adoption_check_chunk(
+        &mut self,
+        segment_id: SegmentId,
+        offset: u64,
+        bytes: Bytes,
+        intact: bool,
+    ) {
+        let job_id = segment_id.file_id.job_id;
+        let ready = {
+            let Some(pending) = self.adoption_pending.get_mut(&job_id) else {
+                return;
+            };
+            if !pending.waiting_segments.remove(&segment_id) {
+                return;
+            }
+            let files = match &mut pending.mode {
+                PendingMode::ParIndex { files } | PendingMode::Sfv { files } => files,
+                PendingMode::ArticleSample { .. } => return,
+            };
+            if let Some(buf) = files.get_mut(&segment_id.file_id.file_index) {
+                if intact {
+                    buf.push(offset, bytes);
+                } else {
+                    buf.failed = true;
+                }
+            }
+            pending.waiting_segments.is_empty() && !pending.verifying
+        };
+        if ready {
+            self.start_adoption_verify(job_id);
+        }
+    }
+
+    // Record a permanent failure of a PAR2/PAR3 index or `.sfv` check-file
+    // segment so verification can still proceed once all check files settle.
+    pub(crate) fn note_adoption_check_segment_failed(&mut self, segment_id: SegmentId) {
+        let job_id = segment_id.file_id.job_id;
+        let ready = {
+            let Some(pending) = self.adoption_pending.get_mut(&job_id) else {
+                return;
+            };
+            if !pending.waiting_segments.remove(&segment_id) {
+                return;
+            }
+            let files = match &mut pending.mode {
+                PendingMode::ParIndex { files } | PendingMode::Sfv { files } => files,
+                PendingMode::ArticleSample { .. } => return,
+            };
+            if let Some(buf) = files.get_mut(&segment_id.file_id.file_index) {
+                buf.failed = true;
+            }
+            pending.waiting_segments.is_empty() && !pending.verifying
+        };
+        if ready {
+            self.start_adoption_verify(job_id);
+        }
+    }
+
+    fn start_adoption_verify(&mut self, job_id: JobId) {
+        let Some(state) = self.jobs.get(&job_id) else {
+            return;
+        };
+        let file_specs: Vec<(u32, String, Vec<u32>)> = state
+            .spec
+            .files
+            .iter()
+            .enumerate()
+            .map(|(idx, file)| {
+                (
+                    idx as u32,
+                    file.filename.clone(),
+                    file.segments.iter().map(|s| s.ordinal).collect(),
+                )
+            })
+            .collect();
+
+        let Some(pending) = self.adoption_pending.get_mut(&job_id) else {
+            return;
+        };
+        pending.verifying = true;
+        let activation = pending.activation;
+        let cancel = Arc::clone(&pending.cancel);
+        let inventory = pending.inventory.clone();
+
+        let verify_input = match &mut pending.mode {
+            PendingMode::ParIndex { files } => {
+                let mut par2_buffers = Vec::new();
+                let mut par3_buffers = Vec::new();
+                let skip_file_indices: HashSet<u32> = files.keys().copied().collect();
+                for buf in files.values() {
+                    if let Some(bytes) = buf.assemble() {
+                        match buf.format {
+                            CheckFileFormat::Par2 => par2_buffers.push(bytes),
+                            CheckFileFormat::Par3 => par3_buffers.push(bytes),
+                            CheckFileFormat::Sfv => {}
+                        }
+                    }
+                }
+                VerifyInput::ParIndex {
+                    par2_buffers,
+                    par3_buffers,
+                    skip_file_indices,
+                }
+            }
+            PendingMode::Sfv { files } => {
+                let mut sfv_buffers = Vec::new();
+                let skip_file_indices: HashSet<u32> = files.keys().copied().collect();
+                for buf in files.values() {
+                    if let Some(bytes) = buf.assemble() {
+                        sfv_buffers.push(bytes);
+                    }
+                }
+                VerifyInput::Sfv {
+                    sfv_buffers,
+                    skip_file_indices,
+                }
+            }
+            PendingMode::ArticleSample { candidates, .. } => {
+                let ready = candidates
+                    .drain(..)
+                    .filter(|c| !c.failed && c.samples.len() == c.required)
+                    .map(|c| SampleVerifyCandidate {
+                        file_index: c.file_index,
+                        filename: c.filename,
+                        disk_path: c.disk_path,
+                        disk_len: c.disk_len,
+                        ordinals: c.ordinals,
+                        samples: c.samples,
+                    })
+                    .collect();
+                VerifyInput::ArticleSample { candidates: ready }
+            }
+        };
+
+        let tx = self.adopted_tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let adopted =
+                verify_candidates_blocking(&inventory, &file_specs, verify_input, &cancel);
+            if !cancel.load(Ordering::Acquire) {
+                let _ = tx.blocking_send(AdoptedMessage::VerifyDone {
+                    job_id,
+                    activation,
+                    adopted,
+                });
+            }
+        });
+    }
+
+    // Revert an adopted file completely back to NNTP: send back every
+    // delivered adopted article via `GraphJob::send_back`, withdraw all
+    // placements in assembly, and queue every ordinal of the file for NNTP.
+    // Returns true if `file_index` was an adopted file.
+    pub(crate) fn revert_adopted_file_to_nntp(&mut self, job_id: JobId, file_index: u32) -> bool {
+        let delivered = {
+            let Some(reader) = self.adopted_readers.get_mut(&job_id) else {
+                return false;
+            };
+            if !reader.adopted_files.remove(&file_index) {
+                return false;
+            }
+            reader.reverted_files.insert(file_index);
+            reader.expected_ordinals.remove(&file_index);
+            reader
+                .delivered_ordinals
+                .remove(&file_index)
+                .unwrap_or_default()
+        };
+
+        let file_id = NzbFileId { job_id, file_index };
+        let all_ordinals: Vec<u32> = match self
+            .jobs
+            .get(&job_id)
+            .and_then(|state| state.spec.files.get(file_index as usize))
+        {
+            Some(spec) => spec.segments.iter().map(|seg| seg.ordinal).collect(),
+            None => return true,
+        };
+
+        if let Some(file) = self
+            .jobs
+            .get_mut(&job_id)
+            .and_then(|state| state.articles.assembly_mut()?.file_mut(file_id))
+        {
+            for &ordinal in &all_ordinals {
+                file.withdraw_placement(ordinal);
+            }
+        }
+
+        let limit = self.graph_job_slot_limit(job_id);
+        for ordinal in delivered {
+            if let Some(graph) = self.graph_jobs.get_mut(&job_id)
+                && let Err(error) = graph.send_back(VolumeIndex(file_index), ordinal, limit)
+            {
+                self.after_graph_result(job_id, Err(error));
+            }
+        }
+
+        for ordinal in all_ordinals {
+            self.push_requeued_segment(SegmentId {
+                file_id,
+                segment_number: ordinal,
+            });
+        }
+        self.download_dispatch_wake = true;
+        true
+    }
+
     pub(crate) fn handle_adopted_message(&mut self, msg: AdoptedMessage) {
         match msg {
+            AdoptedMessage::VerifyDone {
+                job_id,
+                activation,
+                adopted,
+            } => self.handle_adoption_verify_done(job_id, activation, adopted),
             AdoptedMessage::Chunk(chunk) => self.handle_adopted_chunk(chunk),
             AdoptedMessage::ReadFailed {
                 job_id,
                 activation,
                 file_index,
-                remaining_ordinals,
                 error,
             } => {
-                if self.adopted_activations.get(&job_id) != Some(&activation) {
+                if self
+                    .adopted_readers
+                    .get(&job_id)
+                    .is_none_or(|reader| reader.activation != activation)
+                {
                     return;
                 }
                 warn!(
                     job_id = job_id.0,
                     file_index,
-                    remaining = remaining_ordinals.len(),
                     %error,
-                    "failed to read adopted file from disk; re-queuing remaining segments for NNTP download"
+                    "failed to read adopted file from disk; sending back adopted slices and re-queuing whole file for NNTP"
                 );
-                let Some(state) = self.jobs.get_mut(&job_id) else {
-                    return;
-                };
-                let Some(file_spec) = state.spec.files.get(file_index as usize) else {
-                    return;
-                };
-                let groups: std::sync::Arc<[String]> =
-                    std::sync::Arc::from(file_spec.groups.as_slice());
-                let file_id = NzbFileId { job_id, file_index };
-                if let Some(active) = state.articles.active_mut() {
-                    for ordinal in remaining_ordinals {
-                        let bytes = file_spec
-                            .segment(ordinal)
-                            .map_or(0, |segment| segment.bytes);
-                        active.download_queue.push_article(
-                            SegmentId {
-                                file_id,
-                                segment_number: ordinal,
-                            },
-                            &groups,
-                            crate::pipeline::graph::NEUTRAL_PRIORITY,
-                            bytes,
-                        );
-                    }
+                self.revert_adopted_file_to_nntp(job_id, file_index);
+            }
+            AdoptedMessage::Finished { job_id, activation } => {
+                if let Some(reader) = self.adopted_readers.get_mut(&job_id)
+                    && reader.activation == activation
+                {
+                    reader.streaming = false;
                 }
-                self.download_dispatch_wake = true;
+                self.maybe_finish_download_pass(job_id);
             }
         }
+    }
+
+    fn handle_adoption_verify_done(
+        &mut self,
+        job_id: JobId,
+        activation: u64,
+        adopted: Vec<AdoptedFile>,
+    ) {
+        let Some(pending) = self.adoption_pending.get(&job_id) else {
+            return;
+        };
+        if pending.activation != activation {
+            return;
+        }
+        let pending = self.adoption_pending.remove(&job_id).unwrap();
+
+        if self
+            .jobs
+            .get(&job_id)
+            .is_none_or(|state| !matches!(state.articles, JobArticles::Active(_)))
+            || !self.graph_jobs.contains_key(&job_id)
+        {
+            return;
+        }
+
+        let adopted_files: HashSet<u32> = adopted.iter().map(|f| f.file_index).collect();
+
+        // Release every held segment and every sampled segment belonging to
+        // files that were NOT adopted so they are fetched whole over NNTP.
+        for seg_id in pending
+            .sampled_segments
+            .into_iter()
+            .chain(pending.held_segments)
+        {
+            if adopted_files.contains(&seg_id.file_id.file_index) {
+                continue;
+            }
+            self.push_requeued_segment(seg_id);
+        }
+
+        if !adopted.is_empty() {
+            let cancel = Arc::new(AtomicBool::new(false));
+            let expected_ordinals: HashMap<u32, usize> = adopted
+                .iter()
+                .map(|file| (file.file_index, file.ordinals.len()))
+                .collect();
+            self.adopted_readers.insert(
+                job_id,
+                AdoptedReaderState {
+                    activation,
+                    cancel: Arc::clone(&cancel),
+                    streaming: true,
+                    adopted_files,
+                    expected_ordinals,
+                    delivered_ordinals: HashMap::new(),
+                    reverted_files: HashSet::new(),
+                },
+            );
+            spawn_adopted_reader(
+                job_id,
+                activation,
+                cancel,
+                adopted,
+                self.adopted_tx.clone(),
+                #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+                self.adoption_test_hook.clone(),
+            );
+        }
+
+        self.download_dispatch_wake = true;
+        self.report_job_soon(job_id);
+        self.maybe_finish_download_pass(job_id);
     }
 
     fn handle_adopted_chunk(&mut self, chunk: AdoptedChunk) {
@@ -508,14 +1833,22 @@ impl Pipeline {
             segment_id,
             offset,
             data,
-            length,
             declared_end,
             segment,
             filename,
         } = chunk;
 
-        if self.adopted_activations.get(&job_id) != Some(&activation) {
-            return;
+        {
+            let Some(reader) = self.adopted_readers.get(&job_id) else {
+                return;
+            };
+            if reader.activation != activation
+                || reader
+                    .reverted_files
+                    .contains(&segment_id.file_id.file_index)
+            {
+                return;
+            }
         }
         let Some(state) = self.jobs.get_mut(&job_id) else {
             return;
@@ -534,13 +1867,14 @@ impl Pipeline {
             file.record_placement(segment_id.segment_number, offset, decoded_size);
         }
 
+        // Do not pass `length` from the size on disk (pass 0 so Decoded.length is None).
         self.graph_article_decoded(
             segment_id,
             offset,
             data,
             true,
             true,
-            length,
+            0,
             Some(declared_end),
             vec![segment],
             &filename,
@@ -548,11 +1882,19 @@ impl Pipeline {
         if self.held_for_full_disk(job_id) {
             return;
         }
+        if let Some(reader) = self.adopted_readers.get_mut(&job_id)
+            && reader.activation == activation
+        {
+            reader
+                .delivered_ordinals
+                .entry(segment_id.file_id.file_index)
+                .or_default()
+                .push(segment_id.segment_number);
+        }
+        // Count adopted bytes in `downloaded_bytes` (matching checkpoint-restored
+        // bytes), but not in the per-category download counter.
         if let Some(state) = self.jobs.get_mut(&job_id) {
             state.downloaded_bytes += u64::from(decoded_size);
-            if let Some(category_bytes) = state.category_bytes.as_ref() {
-                category_bytes.fetch_add(u64::from(decoded_size), Ordering::Relaxed);
-            }
         }
         self.report_job_soon(job_id);
     }
@@ -561,27 +1903,6 @@ impl Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::jobs::model::{MessageIds, SegmentSpec};
-    use weaver_model::files::FileRole;
-
-    fn make_spec(filename: &str, segment_bytes: &[u32]) -> FileSpec {
-        FileSpec {
-            filename: filename.to_string(),
-            role: FileRole::from_filename(filename),
-            groups: vec!["alt.binaries.test".to_string()],
-            posted_at_epoch: None,
-            segments: segment_bytes
-                .iter()
-                .enumerate()
-                .map(|(i, &bytes)| SegmentSpec {
-                    ordinal: i as u32,
-                    article_number: (i + 1) as u32,
-                    bytes,
-                    message_ids: MessageIds::new(vec![format!("msg-{filename}-{i}@test")]),
-                })
-                .collect(),
-        }
-    }
 
     fn make_par2_index(files: &[(&str, &[u8])]) -> Vec<u8> {
         let slice_size = 4096u64;
@@ -600,7 +1921,6 @@ mod tests {
         }
         file_ids.sort();
 
-        // Build Main packet body: slice_size (8) + count (4) + sorted file_ids
         let mut main_body = Vec::new();
         main_body.extend_from_slice(&slice_size.to_le_bytes());
         main_body.extend_from_slice(&(file_ids.len() as u32).to_le_bytes());
@@ -640,81 +1960,164 @@ mod tests {
     }
 
     #[test]
-    fn scan_verifies_md5_against_par2_and_rejects_corrupt_or_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        let good_data = vec![0x42u8; 12_000];
-        let bad_data_expected = vec![0x99u8; 12_000];
-        let mut bad_data_on_disk = bad_data_expected.clone();
-        bad_data_on_disk[500] ^= 0xFF;
+    fn exact_name_match_prefers_exact_and_rejects_ambiguous_case() {
+        let dir = PathBuf::from("/tmp/test");
+        let inv = DiskInventory::from_entries(
+            dir,
+            vec![
+                DiskEntry {
+                    path: PathBuf::from("/tmp/test/File.rar"),
+                    name: "File.rar".to_string(),
+                    len: 100,
+                },
+                DiskEntry {
+                    path: PathBuf::from("/tmp/test/file.rar"),
+                    name: "file.rar".to_string(),
+                    len: 200,
+                },
+                DiskEntry {
+                    path: PathBuf::from("/tmp/test/Unique.RAR"),
+                    name: "Unique.RAR".to_string(),
+                    len: 300,
+                },
+            ],
+        );
 
+        assert_eq!(inv.find_by_name("File.rar").unwrap().len, 100);
+        assert_eq!(inv.find_by_name("file.rar").unwrap().len, 200);
+        // Ambiguous case-insensitive lookup returns None.
+        assert!(inv.find_by_name("FILE.RAR").is_none());
+        // Unambiguous case-insensitive lookup succeeds.
+        assert_eq!(inv.find_by_name("unique.rar").unwrap().len, 300);
+    }
+
+    #[test]
+    fn par2_verify_matches_by_name_and_by_length_and_16k_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let canonical = std::fs::canonicalize(dir.path()).unwrap();
+        let good_data = vec![0x42u8; 20_000];
+        let obf_data = vec![0x77u8; 20_000];
+        let mut bad_data = vec![0x99u8; 20_000];
         let par2 = make_par2_index(&[
             ("part01.rar", &good_data),
-            ("part02.rar", &bad_data_expected),
-            ("part03.rar", &good_data),
+            ("part02.rar", &bad_data),
+            ("part03.rar", &obf_data),
         ]);
-        std::fs::write(dir.path().join("set.par2"), &par2).unwrap();
-        std::fs::write(dir.path().join("part01.rar"), &good_data).unwrap();
-        std::fs::write(dir.path().join("part02.rar"), &bad_data_on_disk).unwrap();
-        // part03.rar intentionally missing
+        bad_data[500] ^= 0xFF;
 
+        std::fs::write(canonical.join("part01.rar"), &good_data).unwrap();
+        std::fs::write(canonical.join("part02.rar"), &bad_data).unwrap();
+        // Obfuscated filename on disk for part03.rar:
+        std::fs::write(canonical.join("a8f3b29c.bin"), &obf_data).unwrap();
+
+        let inv = scan_disk_inventory(&canonical).unwrap();
         let specs = vec![
-            make_spec("part01.rar", &[6_200, 6_200]),
-            make_spec("part02.rar", &[6_200, 6_200]),
-            make_spec("part03.rar", &[6_200, 6_200]),
+            (0, "part01.rar".to_string(), vec![0, 1]),
+            (1, "part02.rar".to_string(), vec![0, 1]),
+            (2, "part03.rar".to_string(), vec![0, 1]),
         ];
-        let adopted = scan_existing_dir(dir.path(), &specs);
+        let adopted = verify_candidates_blocking(
+            &inv,
+            &specs,
+            VerifyInput::ParIndex {
+                par2_buffers: vec![par2],
+                par3_buffers: Vec::new(),
+                skip_file_indices: HashSet::new(),
+            },
+            &AtomicBool::new(false),
+        );
+        assert_eq!(adopted.len(), 2);
+        assert_eq!(adopted[0].file_index, 0);
+        assert_eq!(adopted[1].file_index, 2);
+        assert_eq!(adopted[1].path, canonical.join("a8f3b29c.bin"));
+    }
+
+    #[test]
+    fn par3_verify_adopts_only_matching_fingerprint() {
+        let dir = tempfile::tempdir().unwrap();
+        let canonical = std::fs::canonicalize(dir.path()).unwrap();
+        let src_dir = tempfile::tempdir().unwrap();
+        let good_data = vec![0x33u8; 12_000];
+        let bad_expected = vec![0x55u8; 12_000];
+        let mut bad_disk = bad_expected.clone();
+        bad_disk[100] ^= 0xFF;
+
+        std::fs::write(src_dir.path().join("a.bin"), &good_data).unwrap();
+        std::fs::write(src_dir.path().join("b.bin"), &bad_expected).unwrap();
+        let names = vec![PathBuf::from("a.bin"), PathBuf::from("b.bin")];
+        let out_dir = tempfile::tempdir().unwrap();
+        let out_base = out_dir.path().join("set.par3");
+        let _report = par3_rs::create(
+            &par3_rs::InputSpec::new(src_dir.path(), &names),
+            &out_base,
+            &par3_rs::CreateOptions::default().with_recovery(par3_rs::RecoveryAmount::Blocks(0)),
+        )
+        .unwrap();
+        let par3_bytes = std::fs::read(&out_base).unwrap();
+
+        std::fs::write(canonical.join("a.bin"), &good_data).unwrap();
+        std::fs::write(canonical.join("b.bin"), &bad_disk).unwrap();
+
+        let inv = scan_disk_inventory(&canonical).unwrap();
+        let specs = vec![
+            (0, "a.bin".to_string(), vec![0, 1]),
+            (1, "b.bin".to_string(), vec![0, 1]),
+        ];
+        let adopted = verify_candidates_blocking(
+            &inv,
+            &specs,
+            VerifyInput::ParIndex {
+                par2_buffers: Vec::new(),
+                par3_buffers: vec![par3_bytes],
+                skip_file_indices: HashSet::new(),
+            },
+            &AtomicBool::new(false),
+        );
         assert_eq!(adopted.len(), 1);
         assert_eq!(adopted[0].file_index, 0);
-        assert_eq!(adopted[0].filename, "part01.rar");
-        assert_eq!(adopted[0].length, 12_000);
-        assert_eq!(adopted[0].ordinals, vec![0, 1]);
+        assert_eq!(adopted[0].filename, "a.bin");
     }
 
     #[test]
-    fn scan_falls_back_to_size_without_par2_and_rejects_truncated() {
+    fn sfv_verify_adopts_only_matching_crc32() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("part01.rar"), vec![1u8; 20_000]).unwrap();
-        // Truncated (only 10_000 of ~20_400)
-        std::fs::write(dir.path().join("part02.rar"), vec![2u8; 10_000]).unwrap();
+        let canonical = std::fs::canonicalize(dir.path()).unwrap();
+        let good = vec![0x11u8; 9_000];
+        let bad = vec![0x22u8; 9_000];
+        let good_crc = crc_turbo::checksum(crc_turbo::CrcAlgorithm::Crc32IsoHdlc, &good) as u32;
+        let bad_expected_crc =
+            crc_turbo::checksum(crc_turbo::CrcAlgorithm::Crc32IsoHdlc, &bad) as u32 ^ 0xFFFF_FFFF;
+        let sfv = format!("good.bin {good_crc:08x}\r\nbad.bin {bad_expected_crc:08x}\r\n");
 
+        std::fs::write(canonical.join("good.bin"), &good).unwrap();
+        std::fs::write(canonical.join("bad.bin"), &bad).unwrap();
+
+        let inv = scan_disk_inventory(&canonical).unwrap();
         let specs = vec![
-            make_spec("part01.rar", &[10_200, 10_200]),
-            make_spec("part02.rar", &[10_200, 10_200]),
+            (0, "good.bin".to_string(), vec![0]),
+            (1, "bad.bin".to_string(), vec![0]),
         ];
-        let adopted = scan_existing_dir(dir.path(), &specs);
+        let adopted = verify_candidates_blocking(
+            &inv,
+            &specs,
+            VerifyInput::Sfv {
+                sfv_buffers: vec![sfv.into_bytes()],
+                skip_file_indices: HashSet::new(),
+            },
+            &AtomicBool::new(false),
+        );
         assert_eq!(adopted.len(), 1);
-        assert_eq!(adopted[0].filename, "part01.rar");
+        assert_eq!(adopted[0].file_index, 0);
     }
 
     #[test]
-    fn scan_rejects_unsafe_filenames() {
+    fn scan_refuses_folder_that_does_not_resolve_to_stored_path() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("ok.rar"), vec![1u8; 10_000]).unwrap();
-        let specs = vec![make_spec("../ok.rar", &[10_000])];
-        let adopted = scan_existing_dir(dir.path(), &specs);
-        assert!(adopted.is_empty());
-    }
-
-    #[test]
-    fn scan_adopts_renamed_par2_index_and_sorts_it_first() {
-        let dir = tempfile::tempdir().unwrap();
-        let rar_data = vec![0x55u8; 12_000];
-        let par2 = make_par2_index(&[("archive.part01.rar", &rar_data)]);
-        // Other clients often append a CRC/set-id suffix to the index `.par2`.
-        std::fs::write(dir.path().join("archive.9C29AEFB.par2"), &par2).unwrap();
-        std::fs::write(dir.path().join("archive.part01.rar"), &rar_data).unwrap();
-
-        let specs = vec![
-            make_spec("archive.part01.rar", &[6_200, 6_200]),
-            make_spec("archive.par2", &[par2.len() as u32 + 256]),
-        ];
-        let adopted = scan_existing_dir(dir.path(), &specs);
-        assert_eq!(adopted.len(), 2);
-        // The PAR2 index must be streamed first so the graph learns the set
-        // geometry before larger archive volumes finish streaming.
-        assert_eq!(adopted[0].filename, "archive.par2");
-        assert_eq!(adopted[0].file_index, 1);
-        assert_eq!(adopted[1].filename, "archive.part01.rar");
-        assert_eq!(adopted[1].file_index, 0);
+        std::fs::write(dir.path().join("file.bin"), b"hello").unwrap();
+        // A path with a `.` component does not equal its canonicalized form.
+        let non_canonical = dir.path().join(".");
+        assert!(scan_disk_inventory(&non_canonical).is_none());
+        let canonical = std::fs::canonicalize(dir.path()).unwrap();
+        assert!(scan_disk_inventory(&canonical).is_some());
     }
 }

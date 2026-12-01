@@ -462,7 +462,10 @@ impl Pipeline {
             job_activated_rx,
             adopted_tx,
             adopted_rx,
-            adopted_activations: HashMap::new(),
+            adoption_pending: HashMap::new(),
+            adopted_readers: HashMap::new(),
+            #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+            adoption_test_hook: None,
             db_reply_tx,
             db_reply_rx,
             move_done_tx,

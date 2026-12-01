@@ -274,6 +274,9 @@ impl Pipeline {
     // by its neighbours, is sent back to the root for another copy.
     pub(in crate::pipeline) fn graph_article_sent_back(&mut self, segment_id: SegmentId) {
         let job_id = segment_id.file_id.job_id;
+        if self.revert_adopted_file_to_nntp(job_id, segment_id.file_id.file_index) {
+            return;
+        }
         let limit = self.graph_job_slot_limit(job_id);
         if let Some(graph) = self.graph_jobs.get_mut(&job_id)
             && let Err(error) = graph.send_back(

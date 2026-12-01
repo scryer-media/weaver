@@ -46,6 +46,7 @@ macro_rules! segment_spec {
     };
 }
 
+pub mod adoption_fixture;
 pub mod archive_output_contract;
 #[path = "download_dispatch/bandwidth_fixture.rs"]
 pub mod bandwidth_fixture;

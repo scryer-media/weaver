@@ -5,7 +5,7 @@ use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::jobs::queries::JobsQueries;
 use crate::settings::archive_passwords::SettingsArchivePasswordsInternalQueries;
 pub mod activation;
-pub(crate) mod adoption;
+pub mod adoption;
 pub(crate) use activation::read_stored_spec_and_passwords;
 pub(crate) use completion::finalize::{ActiveRuntimeValues, RestoredPostProcessing};
 pub mod archive;
@@ -1567,6 +1567,14 @@ impl DecodedChunk {
         }
     }
 
+    pub(super) fn to_bytes(&self) -> Bytes {
+        match self {
+            Self::Contiguous(bytes) => bytes.clone(),
+            Self::Shared(body) => body.data.to_bytes(),
+            Self::Batches { .. } => self.joined(),
+        }
+    }
+
     fn joined(&self) -> Bytes {
         let mut bytes = bytes::BytesMut::with_capacity(self.len_bytes());
         self.for_each_slice(|slice| bytes.extend_from_slice(slice));
@@ -2070,8 +2078,12 @@ pub struct Pipeline {
     // Channel for local files adopted from an existing directory.
     pub(super) adopted_tx: mpsc::Sender<adoption::AdoptedMessage>,
     pub(super) adopted_rx: mpsc::Receiver<adoption::AdoptedMessage>,
-    // Active activation id per job currently receiving adopted chunks.
-    pub(super) adopted_activations: HashMap<JobId, u64>,
+    // Pending check-file / sampled-article verification before disk adoption.
+    pub(super) adoption_pending: HashMap<JobId, adoption::AdoptionPending>,
+    // Active disk readers and adopted-file ownership per job.
+    pub(super) adopted_readers: HashMap<JobId, adoption::AdoptedReaderState>,
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    pub adoption_test_hook: Option<adoption::AdoptionTestHook>,
     pub(super) move_done_tx: mpsc::Sender<MoveToCompleteDone>,
     pub move_done_rx: mpsc::Receiver<MoveToCompleteDone>,
     // Channel for failed jobs whose working directory was released.

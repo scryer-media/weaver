@@ -1455,4 +1455,27 @@ async fn submit_nzb_existing_dir_enforces_path_and_scope() {
     assert_no_errors(&ok);
     let data = ok.data.into_json().unwrap();
     assert_eq!(data["submitNzb"]["accepted"], true);
+
+    // A symlink inside the configured complete folder pointing outside must
+    // still be refused for a Control key after canonicalization.
+    #[cfg(unix)]
+    {
+        let complete_dir = std::path::PathBuf::from(h.config.read().await.complete_dir());
+        std::fs::create_dir_all(&complete_dir).unwrap();
+        let escape_link = complete_dir.join("escape-link");
+        std::os::unix::fs::symlink(outside.path(), &escape_link).unwrap();
+        let link_str = escape_link.display().to_string();
+        let forbidden_link = h
+            .execute_as(&submit_with_dir(&link_str), CallerScope::Control)
+            .await;
+        assert_has_errors(&forbidden_link);
+        assert!(
+            forbidden_link
+                .errors
+                .iter()
+                .any(|err| err.message.contains("outside the allowed download folders")),
+            "{:?}",
+            forbidden_link.errors
+        );
+    }
 }

@@ -1666,10 +1666,10 @@ async fn submit_from_facade_input(
     .await
 }
 
-// Validate `existing_dir` against caller scope (Admin/Local may name any
-// absolute path with no `..`; Control keys are restricted to under the
-// configured complete/category folders) and confirm it is an existing
-// directory off the async runtime.
+// Resolve `existing_dir` off the async runtime, check the resolved path
+// against caller scope (Admin/Local may name any absolute path with no `..`;
+// Control keys are restricted to under the configured complete/category
+// folders), and return the canonical path to store on the job.
 async fn resolve_existing_dir(ctx: &Context<'_>, raw: Option<&str>) -> Result<Option<String>> {
     let Some(trimmed) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
@@ -1693,26 +1693,50 @@ async fn resolve_existing_dir(ctx: &Context<'_>, raw: Option<&str>) -> Result<Op
             config.categories.clone(),
         )
     };
-    if !weaver_server_core::categories::model::may_place(caller, &path, &complete_dir, &categories)
-    {
+    let (resolved, resolved_complete, resolved_categories) =
+        tokio::task::spawn_blocking(move || {
+            let canonical = std::fs::canonicalize(&path).ok()?;
+            if !std::fs::metadata(&canonical).is_ok_and(|meta| meta.is_dir()) {
+                return None;
+            }
+            let resolved_complete = std::fs::canonicalize(&complete_dir).unwrap_or(complete_dir);
+            let resolved_categories = categories
+                .into_iter()
+                .map(|mut cat| {
+                    if let Some(dest) = cat.dest_dir.as_deref().filter(|dir| !dir.is_empty())
+                        && let Ok(canon) = std::fs::canonicalize(dest)
+                        && let Some(canon_str) = canon.to_str()
+                    {
+                        cat.dest_dir = Some(canon_str.to_owned());
+                    }
+                    cat
+                })
+                .collect::<Vec<_>>();
+            Some((canonical, resolved_complete, resolved_categories))
+        })
+        .await
+        .map_err(|error| graphql_error("INTERNAL", format!("existingDir check failed: {error}")))?
+        .ok_or_else(|| {
+            graphql_error(
+                "INVALID_INPUT",
+                "existingDir does not exist or is not a directory",
+            )
+        })?;
+    if !weaver_server_core::categories::model::may_place(
+        caller,
+        &resolved,
+        &resolved_complete,
+        &resolved_categories,
+    ) {
         return Err(graphql_error(
             "FORBIDDEN",
             "existingDir is outside the allowed download folders",
         ));
     }
-    let check_path = path.clone();
-    let is_dir = tokio::task::spawn_blocking(move || {
-        std::fs::metadata(&check_path).is_ok_and(|meta| meta.is_dir())
-    })
-    .await
-    .map_err(|error| graphql_error("INTERNAL", format!("existingDir check failed: {error}")))?;
-    if !is_dir {
-        return Err(graphql_error(
-            "INVALID_INPUT",
-            "existingDir does not exist or is not a directory",
-        ));
-    }
-    Ok(Some(trimmed.to_string()))
+    let resolved_str = resolved
+        .to_str()
+        .ok_or_else(|| graphql_error("INVALID_INPUT", "existingDir path must be valid UTF-8"))?;
+    Ok(Some(resolved_str.to_owned()))
 }
 
 // An NZB to submit: its bytes in hand, or an upload parsed as it is read.
