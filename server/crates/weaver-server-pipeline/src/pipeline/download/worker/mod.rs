@@ -678,6 +678,9 @@ impl Pipeline {
     }
 
     pub(crate) fn maybe_finish_download_pass(&mut self, job_id: JobId) {
+        if self.adoption_blocks_pass_finish(job_id) {
+            return;
+        }
         let in_flight = self
             .articles_in_flight_by_job
             .get(&job_id)

@@ -182,6 +182,14 @@ impl JobsMutation {
                 ));
             }
         };
+        let mut metadata = Vec::new();
+        if let Some(existing_dir) = resolve_existing_dir(ctx, input.existing_dir.as_deref()).await?
+        {
+            metadata.push((
+                weaver_server_core::history::attributes::EXISTING_DIR_ATTRIBUTE_KEY.to_string(),
+                existing_dir,
+            ));
+        }
         submit_nzb_source(
             ctx,
             NzbSubmission {
@@ -190,7 +198,7 @@ impl JobsMutation {
                 source_url,
                 password: input.password,
                 category,
-                metadata: Vec::new(),
+                metadata,
                 options,
                 client_request_id: None,
             },
@@ -301,8 +309,15 @@ impl JobsMutation {
         let manager = ctx.data::<StagedUploadManager>()?;
         let caller_identity = caller_identity(ctx)?;
         let client_request_id = input.client_request_id.clone();
-        let metadata = submit_metadata(input.attributes, client_request_id.clone())
+        let mut metadata = submit_metadata(input.attributes, client_request_id.clone())
             .map_err(|message| graphql_error("INVALID_INPUT", message))?;
+        if let Some(existing_dir) = resolve_existing_dir(ctx, input.existing_dir.as_deref()).await?
+        {
+            metadata.push((
+                weaver_server_core::history::attributes::EXISTING_DIR_ATTRIBUTE_KEY.to_string(),
+                existing_dir,
+            ));
+        }
         let category = input.category.clone();
         let password = input.password.clone();
         let idempotency_key = input.idempotency_key.clone();
@@ -1623,8 +1638,14 @@ async fn submit_from_facade_input(
     );
     options.supplied_password_candidates = supplied_password_candidates;
     options.tags = input.tags;
-    let metadata = submit_metadata(input.attributes, input.client_request_id.clone())
+    let mut metadata = submit_metadata(input.attributes, input.client_request_id.clone())
         .map_err(|message| graphql_error("INVALID_INPUT", message))?;
+    if let Some(existing_dir) = resolve_existing_dir(ctx, input.existing_dir.as_deref()).await? {
+        metadata.push((
+            weaver_server_core::history::attributes::EXISTING_DIR_ATTRIBUTE_KEY.to_string(),
+            existing_dir,
+        ));
+    }
     let source = match (nzb_bytes, upload) {
         (_, Some(upload)) => NzbSource::Upload(upload),
         (bytes, None) => NzbSource::Bytes(bytes.expect("nzb bytes should be present")),
@@ -1643,6 +1664,79 @@ async fn submit_from_facade_input(
         },
     )
     .await
+}
+
+// Resolve `existing_dir` off the async runtime, check the resolved path
+// against caller scope (Admin/Local may name any absolute path with no `..`;
+// Control keys are restricted to under the configured complete/category
+// folders), and return the canonical path to store on the job.
+async fn resolve_existing_dir(ctx: &Context<'_>, raw: Option<&str>) -> Result<Option<String>> {
+    let Some(trimmed) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let path = std::path::PathBuf::from(trimmed);
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(graphql_error(
+            "INVALID_INPUT",
+            "existingDir must be an absolute path with no '..'",
+        ));
+    }
+    let caller = *ctx.data::<weaver_server_core::auth::CallerScope>()?;
+    let (complete_dir, categories) = {
+        let config = ctx.data::<SharedConfig>()?.read().await;
+        (
+            std::path::PathBuf::from(config.complete_dir()),
+            config.categories.clone(),
+        )
+    };
+    let (resolved, resolved_complete, resolved_categories) =
+        tokio::task::spawn_blocking(move || {
+            let canonical = std::fs::canonicalize(&path).ok()?;
+            if !std::fs::metadata(&canonical).is_ok_and(|meta| meta.is_dir()) {
+                return None;
+            }
+            let resolved_complete = std::fs::canonicalize(&complete_dir).unwrap_or(complete_dir);
+            let resolved_categories = categories
+                .into_iter()
+                .map(|mut cat| {
+                    if let Some(dest) = cat.dest_dir.as_deref().filter(|dir| !dir.is_empty())
+                        && let Ok(canon) = std::fs::canonicalize(dest)
+                        && let Some(canon_str) = canon.to_str()
+                    {
+                        cat.dest_dir = Some(canon_str.to_owned());
+                    }
+                    cat
+                })
+                .collect::<Vec<_>>();
+            Some((canonical, resolved_complete, resolved_categories))
+        })
+        .await
+        .map_err(|error| graphql_error("INTERNAL", format!("existingDir check failed: {error}")))?
+        .ok_or_else(|| {
+            graphql_error(
+                "INVALID_INPUT",
+                "existingDir does not exist or is not a directory",
+            )
+        })?;
+    if !weaver_server_core::categories::model::may_place(
+        caller,
+        &resolved,
+        &resolved_complete,
+        &resolved_categories,
+    ) {
+        return Err(graphql_error(
+            "FORBIDDEN",
+            "existingDir is outside the allowed download folders",
+        ));
+    }
+    let resolved_str = resolved
+        .to_str()
+        .ok_or_else(|| graphql_error("INVALID_INPUT", "existingDir path must be valid UTF-8"))?;
+    Ok(Some(resolved_str.to_owned()))
 }
 
 // An NZB to submit: its bytes in hand, or an upload parsed as it is read.

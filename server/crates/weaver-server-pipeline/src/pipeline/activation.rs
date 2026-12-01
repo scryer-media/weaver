@@ -167,6 +167,9 @@ pub(crate) struct ReadArticles {
     // That staging directory, when it is not the one the job had: made by
     // this read, and the job's to lose should the job leave first.
     made_staging: Option<PathBuf>,
+    // Regular files scanned from `existing_dir` on first activation, awaiting
+    // verification against the NZB's own check files or sampled articles.
+    adoption_inventory: Option<crate::pipeline::adoption::DiskInventory>,
 }
 
 #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
@@ -755,9 +758,16 @@ impl Pipeline {
                     }
                     None => (None, HashSet::new(), Vec::new()),
                 };
+                let held_for_adoption = match (graph.is_none(), read.adoption_inventory) {
+                    (true, Some(inventory)) => {
+                        self.begin_adoption_check(job_id, activation, inventory, &skip)
+                    }
+                    _ => HashSet::new(),
+                };
                 self.activate_job_articles(
                     job_id,
                     &skip,
+                    &held_for_adoption,
                     graph,
                     read.repeated,
                     held,
@@ -779,10 +789,12 @@ impl Pipeline {
     // parts its checkpoint names, and its repeated-article index. Everything
     // built is charged, never refused, and held until the job pauses or
     // leaves the pipeline.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn activate_job_articles(
         &mut self,
         job_id: JobId,
         skip: &HashSet<SegmentId>,
+        adopted: &HashSet<SegmentId>,
         graph: Option<crate::pipeline::graph::job::GraphJob>,
         repeated: Option<Arc<RepeatedArticles>>,
         held_parts: Vec<HeldPart>,
@@ -796,8 +808,10 @@ impl Pipeline {
         };
         let mut held = Self::held_parts(&self.uu_files, &self.unanchored_parked, job_id);
         held.extend(held_parts.iter().map(HeldPart::segment_id));
+        held.extend(adopted.iter().copied());
         let (mut assembly, download_queue) =
             Self::build_job_assembly(job_id, &state.spec, skip, &held);
+        let recovery_queue = DownloadQueue::new();
         // A graph root brought back holds the articles it placed. Each one's
         // placement is recorded again, so an article that arrives now is
         // checked against its neighbours exactly as it would have been
@@ -817,7 +831,7 @@ impl Pipeline {
         state.articles = JobArticles::Active(Box::new(ActiveArticles {
             assembly,
             download_queue,
-            recovery_queue: DownloadQueue::new(),
+            recovery_queue,
         }));
         if let Some(cache) = repeated {
             self.repeated_articles.insert(job_id, cache);
@@ -828,7 +842,7 @@ impl Pipeline {
                 self.install_graph_job(job_id, graph, held_parts);
                 self.post_restored(job_id);
             }
-            None => self.admit_graph_job(job_id, volumes),
+            None => self.admit_graph_job(job_id, volumes, adopted),
         }
         self.abandon_dead_files(job_id);
     }
@@ -841,6 +855,7 @@ impl Pipeline {
     // park holds, as its next activation would, and a read of its articles
     // still out is disowned. The caller removes a job that leaves.
     pub(crate) fn release_job_articles(&mut self, job_id: JobId) {
+        self.cancel_adoption(job_id);
         let graph = self.graph_jobs.get(&job_id);
         if let (Some(graph), Some(state)) = (graph, self.jobs.get(&job_id)) {
             let figures = Self::graph_remaining(graph, &state.spec);
@@ -962,6 +977,7 @@ impl Pipeline {
         {
             warn!(job_id = job_id.0, %error, "could not page graph holds out for a pause");
         }
+        self.send_back_incomplete_adopted_files(job_id);
         self.checkpoint_graph_job(job_id);
         self.release_job_articles(job_id);
         self.segment_terminal_states
@@ -1217,6 +1233,12 @@ fn read_job_articles(
         Err(GraphRestoreError::NoCheckpoint(_)) => None,
         Err(error) => return Err(error.to_string()),
     };
+    let adoption_inventory = if restored.is_none() {
+        crate::history::attributes::existing_dir(&spec.metadata)
+            .and_then(|dir| crate::pipeline::adoption::scan_disk_inventory(Path::new(dir)))
+    } else {
+        None
+    };
     let lists = spec.files.into_iter().map(|file| file.segments).collect();
     Ok(ReadArticles {
         lists,
@@ -1225,6 +1247,7 @@ fn read_job_articles(
         staging: None,
         volumes: Vec::new(),
         made_staging: None,
+        adoption_inventory,
     })
 }
 
