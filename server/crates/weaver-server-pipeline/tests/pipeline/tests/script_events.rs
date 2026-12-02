@@ -159,19 +159,48 @@ async fn a_late_queue_event_leaves_a_job_that_moved_on_alone() {
     let (mut pipeline, _, _) = new_direct_pipeline(&temp).await;
     let job_id = JobId(170);
     insert_active_job(&mut pipeline, job_id, standalone_job_spec("moved-on", &[])).await;
-    set_job_status_for_test(&mut pipeline, job_id, JobStatus::Verifying);
+    // Failed while it waited, as a job marked bad is.
+    let failed = JobStatus::Failed {
+        error: "FAILURE/BAD: marked bad by script".into(),
+    };
+    set_job_status_for_test(&mut pipeline, job_id, failed.clone());
     mark_queue_script_waiting(&mut pipeline, job_id);
     queue_scripts_admitted(&mut pipeline, job_id);
-    assert_eq!(
-        installed_status(&pipeline, job_id),
-        Some(&JobStatus::Verifying)
-    );
+    assert_eq!(installed_status(&pipeline, job_id), Some(&failed));
     queue_scripts_done(&mut pipeline, job_id, Ok(())).await;
-    assert_eq!(
-        installed_status(&pipeline, job_id),
-        Some(&JobStatus::Verifying)
-    );
+    assert_eq!(installed_status(&pipeline, job_id), Some(&failed));
     assert!(!queue_script_completed(&pipeline, job_id));
+}
+
+// A job with recovery sets is verifying, repairing or extracting when it
+// reaches the queue-script barrier, and the barrier's events act on it there.
+#[tokio::test]
+async fn a_verifying_job_waits_for_queue_scripts_and_carries_on() {
+    for status in [
+        JobStatus::Verifying,
+        JobStatus::Repairing,
+        JobStatus::Extracting,
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut pipeline, _, _) = new_direct_pipeline(&temp).await;
+        let job_id = JobId(172);
+        insert_active_job(&mut pipeline, job_id, standalone_job_spec("verifying", &[])).await;
+        set_job_status_for_test(&mut pipeline, job_id, status.clone());
+        mark_queue_script_waiting(&mut pipeline, job_id);
+        queue_scripts_admitted(&mut pipeline, job_id);
+        assert_eq!(
+            installed_status(&pipeline, job_id),
+            Some(&JobStatus::AwaitingQueueScripts),
+            "{status:?}"
+        );
+        queue_scripts_done(&mut pipeline, job_id, Ok(())).await;
+        assert!(queue_script_completed(&pipeline, job_id), "{status:?}");
+        assert_ne!(
+            installed_status(&pipeline, job_id),
+            Some(&JobStatus::AwaitingQueueScripts),
+            "{status:?}"
+        );
+    }
 }
 
 // An instance that blocks on a job's arrival, on NZB_ADDED or on JOB_ADDED,

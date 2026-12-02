@@ -540,6 +540,60 @@ async fn install_scripts(
     scripts
 }
 
+// A queue script that listens only for a torrent event still raises the
+// barrier for a download. A job with recovery sets reaches it verifying, and
+// is delivered once the barrier lets it on rather than left verifying.
+#[tokio::test]
+async fn a_verifying_download_is_delivered_past_a_torrent_only_queue_script() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut pipeline, _, complete_dir) = new_direct_pipeline(&temp).await;
+    let scripts = database(&pipeline)
+        .initialize_post_processing_script_directory(temp.path(), None)
+        .unwrap();
+    std::fs::write(
+        scripts.join("queue.sh"),
+        "#!/bin/sh\n### NZBGET QUEUE SCRIPT ###\nexit 0\n",
+    )
+    .unwrap();
+    database(&pipeline)
+        .save_post_processing_settings(&PostProcessingSettings {
+            execution_enabled: true,
+            ..Default::default()
+        })
+        .unwrap();
+    database(&pipeline)
+        .create_script_instance(ScriptInstanceDraft::new(
+            ScriptName::new("queue.sh").unwrap(),
+            InstanceTrigger::Queue(QueueEvent::SeedingFinished),
+        ))
+        .unwrap();
+
+    let job_id = JobId(10073);
+    let job_name = "Copper Lantern Verified";
+    let payload = b"verified payload".to_vec();
+    let working_dir =
+        insert_delivered_job(&mut pipeline, job_id, job_name, "payload.bin", &payload).await;
+    set_installed_status(&mut pipeline, job_id, JobStatus::Verifying);
+    check_completion(&mut pipeline, job_id).await;
+    let Some((id, result)) = receive_queue_done(&mut pipeline).await else {
+        panic!("no queue script is admitted");
+    };
+    assert_eq!(id, job_id);
+    queue_scripts_done(&mut pipeline, id, result).await;
+    pump_pipeline_runtime_queues(&mut pipeline).await;
+    settle_moves(&mut pipeline).await;
+
+    assert_ne!(
+        installed_status(&pipeline, job_id),
+        Some(&JobStatus::Verifying)
+    );
+    assert!(!working_dir.exists());
+    let delivered = complete_dir
+        .join(sanitize_dirname(job_name))
+        .join("payload.bin");
+    assert_eq!(std::fs::read(delivered).unwrap(), payload);
+}
+
 // A restart after the final move but before the first script started must
 // resume the scripts against the delivered output. The move already emptied
 // the working directory, so finalizing the job again can only fail it with
