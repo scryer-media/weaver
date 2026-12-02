@@ -243,11 +243,14 @@ async fn the_efficient_profile_holds_a_repair_to_its_cap() {
     let balanced = profile_grant(&pipeline);
     // Twelve cores, every one but one for repair, held to the balanced
     // profile's six extract threads; an eighth of 8 GiB is 1 GiB, held to
-    // the 512 MiB ceiling.
+    // the 512 MiB ceiling and then fitted into the memory plan with the
+    // other repairs that may run beside it.
+    let balanced_repair = tuner(&pipeline).profile_tuning().repair_memory_bytes;
+    assert!(balanced_repair <= 512 * 1024 * 1024);
     assert_eq!(
         *balanced.repair(),
         Budget {
-            memory_bytes: Some(512 * 1024 * 1024),
+            memory_bytes: Some(balanced_repair),
             window_bytes: None,
             window_reserved: false,
             threads: 6,

@@ -158,11 +158,7 @@ impl Grant {
                 lender: None,
             },
             repair: Budget {
-                memory_bytes: Some(
-                    tuning
-                        .par3_memory
-                        .of(HardwareProfile::effective_memory_bytes(probe)),
-                ),
+                memory_bytes: Some(tuning.repair_memory_bytes),
                 window_bytes: None,
                 window_reserved: false,
                 threads: repair_threads,

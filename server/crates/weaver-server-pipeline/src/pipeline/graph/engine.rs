@@ -50,7 +50,7 @@ const MAIL_CAPACITY: usize = 64;
 // window is a decoder's dictionary alone, so this is added to every
 // reservation, fixed, so the whole is known before the run starts and never
 // grows after.
-pub const RUN_OVERHEAD: u64 = 4 << 20;
+pub const RUN_OVERHEAD: u64 = weaver_server_base::runtime::memory_plan::RUN_OVERHEAD_BYTES;
 
 // What a run said, addressed to its job, its node, and the generation it
 // runs under.

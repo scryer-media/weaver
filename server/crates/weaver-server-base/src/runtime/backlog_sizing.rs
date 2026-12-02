@@ -9,7 +9,10 @@
 // The memory is placed in a tier, and the tier gives a base size and that
 // count. The pipeline sizes both byte limits from the base size and the
 // machine's memory (`compute_write_backlog_budget_bytes` and
-// `compute_decode_backlog_budget_bytes`).
+// `compute_decode_backlog_budget_bytes`, which ask the functions below).
+
+use crate::runtime::system_profile::{StorageClass, SystemProfile};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BacklogSizing {
     // The tier's base size, in bytes: the least the write backlog limit
@@ -61,6 +64,70 @@ impl BacklogSizing {
             pending_writes_per_file,
         }
     }
+}
+
+// The memory both backlog limits and the volume buffers are carved from:
+// available memory with a 256 MiB floor, capped by the container's limit
+// when there is one.
+pub fn backlog_memory_ceiling_bytes(profile: &SystemProfile) -> usize {
+    let available_bytes = profile.memory.available_bytes.max(256 * 1024 * 1024);
+    match profile.memory.cgroup_limit {
+        Some(cgroup_limit) => available_bytes.min(cgroup_limit) as usize,
+        None => available_bytes as usize,
+    }
+}
+
+// The decoded bytes that may be parked in memory outside the volume writers
+// on storage of `storage_class`, from the memory ceiling and the tier's base
+// size.
+//
+// The write backlog stays anchored to the tier's base size: growing it with
+// memory only defers flushing into a larger end-of-job drain tail (measured
+// as added wall variance), while decode-side scaling is what prevents
+// pressure latch cycles during download waves.
+pub fn write_backlog_bytes(
+    storage_class: &StorageClass,
+    memory_ceiling_bytes: usize,
+    backlog_base_bytes: usize,
+) -> usize {
+    let base = backlog_base_bytes
+        .max(64 * 1024 * 1024)
+        .min((memory_ceiling_bytes / 8).max(64 * 1024 * 1024));
+
+    match storage_class {
+        StorageClass::Ssd => base,
+        StorageClass::Hdd => (base.saturating_mul(2)).min((memory_ceiling_bytes / 4).max(base)),
+        StorageClass::Network | StorageClass::Unknown => {
+            (base.saturating_mul(3) / 2).min((memory_ceiling_bytes / 5).max(base))
+        }
+    }
+}
+
+// The bytes that may wait to be decoded, from the memory ceiling, the tier's
+// base size and the write backlog limit.
+pub fn decode_backlog_bytes(
+    memory_ceiling_bytes: usize,
+    backlog_base_bytes: usize,
+    write_backlog_bytes: usize,
+) -> usize {
+    const DECODE_BACKLOG_BASE_MULTIPLIER: usize = 3;
+    const DECODE_BACKLOG_MEMORY_FRACTION: usize = 8;
+    const DECODE_BACKLOG_MAX_BYTES: usize = 4 * 1024 * 1024 * 1024;
+
+    // A full download wave (every lane's leased runway decoding at once) must
+    // fit under the soft limit on machines with memory to spare, or the
+    // pressure latch cycles on every wave; scale the budget with available
+    // memory instead of pinning it to the tier's base size alone.
+    let scaled = memory_ceiling_bytes / 12;
+    let memory_cap = (memory_ceiling_bytes / DECODE_BACKLOG_MEMORY_FRACTION)
+        .max(write_backlog_bytes)
+        .min(DECODE_BACKLOG_MAX_BYTES);
+    let target = backlog_base_bytes
+        .saturating_mul(DECODE_BACKLOG_BASE_MULTIPLIER)
+        .max(scaled)
+        .max(write_backlog_bytes);
+
+    target.min(memory_cap).max(1)
 }
 
 #[cfg(test)]
