@@ -74,6 +74,11 @@ pub trait HistoryQueries {
         limit: usize,
     ) -> Result<Vec<(String, u64)>, StateError>;
     fn has_archived_history_file(&self, job_id: u64, ordinal: u64) -> Result<bool, StateError>;
+    fn incomplete_history_files_among(
+        &self,
+        job_id: u64,
+        paths: Vec<String>,
+    ) -> Result<std::collections::HashSet<String>, StateError>;
     fn list_job_history(&self, filter: &HistoryFilter) -> Result<Vec<JobHistoryRow>, StateError>;
     fn count_job_history(&self, filter: &HistoryFilter) -> Result<u32, StateError>;
     fn count_job_history_by_category(
@@ -292,6 +297,45 @@ impl<D: HistoryDatabase> HistoryQueries for D {
             )
             .await?;
             Ok(row.is_some())
+        })
+    }
+
+    // Which of `paths`, relative to the job's output folder, the job left
+    // not whole. Bind-sized chunks of primary-key lookups; a page of paths
+    // fits one.
+    fn incomplete_history_files_among(
+        &self,
+        job_id: u64,
+        paths: Vec<String>,
+    ) -> Result<std::collections::HashSet<String>, StateError> {
+        if paths.is_empty() {
+            return Ok(std::collections::HashSet::new());
+        }
+        let datastore = self.borrow().datastore();
+        let per = max_rows_for_engine(datastore.engine(), 1)
+            .saturating_sub(1)
+            .max(1);
+        self.borrow().run_sql_blocking_read(async move {
+            let mut found = std::collections::HashSet::new();
+            for chunk in paths.chunks(per) {
+                let placeholders = vec!["{}"; chunk.len()].join(", ");
+                let mut args = Vec::with_capacity(chunk.len() + 1);
+                args.push(SqlArg::I64(job_id as i64));
+                args.extend(chunk.iter().cloned().map(SqlArg::Text));
+                let rows = SqlRuntime::fetch_all(
+                    datastore.read_exec(),
+                    &format!(
+                        "SELECT path FROM job_history_incomplete_files
+                          WHERE job_id = {{}} AND path IN ({placeholders})"
+                    ),
+                    &args,
+                )
+                .await?;
+                for row in rows {
+                    found.insert(row.text("path")?);
+                }
+            }
+            Ok(found)
         })
     }
 

@@ -588,6 +588,7 @@ impl Pipeline {
             deferred_moves: HashSet::new(),
             moves_awaiting_disk: HashMap::new(),
             reserved_complete_destinations: HashMap::new(),
+            delivery_renames: HashMap::new(),
             shared_state,
             db,
             fire_and_forget_tasks: Arc::new(std::sync::Mutex::new(tokio::task::JoinSet::new())),

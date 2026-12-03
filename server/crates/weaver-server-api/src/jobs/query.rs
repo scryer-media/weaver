@@ -8,11 +8,12 @@ use weaver_server_core::jobs::duplicate_persistence::JobsDuplicatePersistenceAdm
 use super::*;
 use crate::jobs::paging::{PageRead, PageWants, read_row};
 use crate::jobs::types::{
-    DuplicateIdentitySnapshotInfo, DuplicateSummaryInfo, PreparedQueueFilter,
-    load_duplicate_summaries_chunked, queue_item_from_job,
+    CompletedFile, CompletedFilesPage, JobOutcome, JobOutputSource, OutputFilesCursor,
+    decode_output_files_cursor, encode_output_files_cursor,
 };
 use crate::jobs::types::{
-    JobOutputSource, OutputFilesCursor, decode_output_files_cursor, encode_output_files_cursor,
+    DuplicateIdentitySnapshotInfo, DuplicateSummaryInfo, PreparedQueueFilter,
+    load_duplicate_summaries_chunked, queue_item_from_job,
 };
 use crate::observability::{join_error, spawn_blocking_with, state_error, with_timed_config_read};
 
@@ -409,12 +410,118 @@ impl JobsQuery {
                 .map_err(join_error)??;
         Ok(Some(result))
     }
+    /// One page of the files a finished job delivered whole, in path order:
+    /// every file in its output folder except those it left damaged,
+    /// unrepaired, withheld or unchecked. A complete job lists every file,
+    /// a partial one the files it delivered whole, a failed one none; a
+    /// seeding torrent lists its files. Null while the job has not finished
+    /// or is not known. Once the entry was archived, or its folder is gone,
+    /// the page is empty.
+    #[graphql(guard = "ReadGuard")]
+    async fn completed_files(
+        &self,
+        ctx: &Context<'_>,
+        job_id: u64,
+        #[graphql(desc = "Files per page: 1000 when absent, at most 5000.")] first: Option<u32>,
+        #[graphql(desc = "The `nextCursor` of the page before.")] after: Option<String>,
+    ) -> Result<Option<CompletedFilesPage>> {
+        let limit = first
+            .unwrap_or(COMPLETED_FILES_DEFAULT_FIRST)
+            .min(COMPLETED_FILES_MAX_FIRST) as usize;
+        let id = weaver_server_core::jobs::ids::JobId(job_id);
+        let state = ctx.data::<weaver_server_core::SharedPipelineState>()?;
+        // A job still in the queue has finished nothing, but a torrent that
+        // seeds holds every file it downloaded.
+        let (output_dir, outcome, recorded) = if let Some(info) = read_row(state, id) {
+            if !matches!(info.status, weaver_server_core::JobStatus::Seeding) {
+                return Ok(None);
+            }
+            let Some(output_dir) = info.output_dir else {
+                return Ok(None);
+            };
+            (output_dir, JobOutcome::Complete, false)
+        } else {
+            let db = ctx.data::<Database>()?.clone();
+            let Some(entry) =
+                spawn_blocking_with(move || db.get_job_history(job_id), state_error).await?
+            else {
+                return Ok(None);
+            };
+            let Some(outcome) = JobOutcome::of_history(&entry.status) else {
+                return Ok(None);
+            };
+            let Some(output_dir) = entry.output_dir else {
+                return Ok(None);
+            };
+            if outcome == JobOutcome::Failed || entry.archived_at.is_some() {
+                return Ok(Some(CompletedFilesPage {
+                    output_dir,
+                    outcome,
+                    files: Vec::new(),
+                    next_cursor: None,
+                }));
+            }
+            (output_dir, outcome, true)
+        };
+        let db = ctx.data::<Database>()?.clone();
+        let root = PathBuf::from(&output_dir);
+        let page = tokio::task::spawn_blocking(move || {
+            weaver_server_core::history::completed_files::completed_files_page(
+                &root,
+                after.as_deref(),
+                limit,
+                |batch| {
+                    // Only a finished job's history lists what it left
+                    // not whole.
+                    if !recorded {
+                        return Ok(Default::default());
+                    }
+                    db.incomplete_history_files_among(job_id, batch)
+                        .map_err(std::io::Error::other)
+                },
+            )
+        })
+        .await
+        .map_err(join_error)?
+        .map_err(|e| graphql_error("INTERNAL", format!("failed to read directory: {e}")))?;
+        let next_cursor = page
+            .more
+            .then(|| page.files.last().map(|file| file.rel_path.clone()))
+            .flatten();
+        let root = PathBuf::from(&output_dir);
+        let files = page
+            .files
+            .into_iter()
+            .map(|file| {
+                let path = root.join(&file.rel_path);
+                CompletedFile {
+                    name: path
+                        .file_name()
+                        .map_or_default(|name| name.to_string_lossy().into_owned()),
+                    path: path.to_string_lossy().into_owned(),
+                    relative_path: file.rel_path,
+                    size_bytes: file.size_bytes,
+                }
+            })
+            .collect();
+        Ok(Some(CompletedFilesPage {
+            output_dir,
+            outcome,
+            files,
+            next_cursor,
+        }))
+    }
 }
 
 // The page `jobOutputFiles` returns when the caller names no size, and the
 // largest it returns when one does.
 const JOB_OUTPUT_FILES_DEFAULT_FIRST: u32 = 100;
 const JOB_OUTPUT_FILES_MAX_FIRST: u32 = 1000;
+
+// The page `completedFiles` returns when the caller names no size, and the
+// largest it returns when one does.
+const COMPLETED_FILES_DEFAULT_FIRST: u32 = 1000;
+const COMPLETED_FILES_MAX_FIRST: u32 = 5000;
 
 fn next_output_cursor(offset: usize, limit: usize, total: u64) -> Option<String> {
     let next = offset.saturating_add(limit);

@@ -2569,3 +2569,104 @@ async fn delete_mutations_read_delete_states_only_when_selected() {
         .await;
     assert!(ids(&response, "deleteAllHistory").is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// Completed files
+// ---------------------------------------------------------------------------
+
+async fn completed_files_page(h: &TestHarness, job_id: u64, args: &str) -> serde_json::Value {
+    let resp = h
+        .execute(&format!(
+            "{{ completedFiles(jobId: {job_id}{args}) {{ outputDir outcome nextCursor files {{ name relativePath path sizeBytes }} }} }}"
+        ))
+        .await;
+    assert_no_errors(&resp);
+    response_data(&resp)["completedFiles"].clone()
+}
+
+fn completed_paths(page: &serde_json::Value) -> Vec<String> {
+    page["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["relativePath"].as_str().unwrap().to_string())
+        .collect()
+}
+
+// A partial job lists, page by page in path order, every file of its folder
+// but those it left not whole; a complete one lists them all.
+#[tokio::test]
+async fn completed_files_leave_out_what_the_job_left_not_whole() {
+    let h = TestHarness::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    for (rel, bytes) in [
+        ("Show.S01E01.mkv", 4),
+        ("Show.S01E02.mkv", 5),
+        ("Sub/Show.S01E03.mkv", 6),
+        ("Sub/Show.S01E03.srt", 1),
+        ("show.nfo", 2),
+    ] {
+        let path = dir.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, vec![0u8; bytes]).unwrap();
+    }
+    let mut row = sample_history_row(7_201, "Show", "partial", 1_700_000_000);
+    row.output_dir = Some(dir.path().to_string_lossy().into_owned());
+    h.insert_history_row(&row);
+    weaver_server_core::pipeline::test_support::put_history_incomplete_files(
+        &h.db,
+        weaver_server_core::JobId(7_201),
+        &["Show.S01E02.mkv", "Sub/Show.S01E03.mkv"],
+    );
+
+    let first = completed_files_page(&h, 7_201, ", first: 2").await;
+    assert_eq!(first["outcome"].as_str(), Some("PARTIAL"));
+    assert_eq!(
+        first["outputDir"].as_str(),
+        Some(dir.path().to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        completed_paths(&first),
+        ["Show.S01E01.mkv", "Sub/Show.S01E03.srt"]
+    );
+    assert_eq!(first["files"][1]["name"].as_str(), Some("Show.S01E03.srt"));
+    assert_eq!(
+        first["files"][1]["path"].as_str(),
+        Some(
+            dir.path()
+                .join("Sub/Show.S01E03.srt")
+                .to_string_lossy()
+                .as_ref()
+        )
+    );
+    assert_eq!(first["files"][0]["sizeBytes"].as_u64(), Some(4));
+    let after = first["nextCursor"].as_str().unwrap().to_string();
+    let second = completed_files_page(&h, 7_201, &format!(", first: 2, after: \"{after}\"")).await;
+    assert_eq!(completed_paths(&second), ["show.nfo"]);
+    assert!(second["nextCursor"].is_null());
+
+    let mut row = sample_history_row(7_202, "Whole", "complete", 1_700_000_000);
+    row.output_dir = Some(dir.path().to_string_lossy().into_owned());
+    h.insert_history_row(&row);
+    let whole = completed_files_page(&h, 7_202, "").await;
+    assert_eq!(whole["outcome"].as_str(), Some("COMPLETE"));
+    assert_eq!(completed_paths(&whole).len(), 5);
+}
+
+// A failed job delivered nothing; a job not known has no answer.
+#[tokio::test]
+async fn completed_files_of_a_failed_or_unknown_job() {
+    let h = TestHarness::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.rar"), b"x").unwrap();
+    let mut row = sample_history_row(7_203, "Failed", "failed", 1_700_000_000);
+    row.output_dir = Some(dir.path().to_string_lossy().into_owned());
+    h.insert_history_row(&row);
+    let failed = completed_files_page(&h, 7_203, "").await;
+    assert_eq!(failed["outcome"].as_str(), Some("FAILED"));
+    assert!(completed_paths(&failed).is_empty());
+    assert!(failed["nextCursor"].is_null());
+
+    let unknown = completed_files_page(&h, 7_299, "").await;
+    assert!(unknown.is_null());
+}

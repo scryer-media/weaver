@@ -1401,3 +1401,55 @@ fn the_credential_reads_find_what_the_table_reads_did() {
         assert_eq!(indexed, fetch_column(&db, through, vec![], column), "{sql}");
     }
 }
+
+// Moving a job into history writes the files it left not whole beside its
+// row; finishing again replaces the list, and deleting the entry removes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_files_a_job_left_not_whole_go_with_its_history_row() {
+    let db = Database::open_in_memory().unwrap();
+    let archive = |row: &JobHistoryRow, incomplete: &[&str]| {
+        db.create_active_job(&sample_job(7)).unwrap();
+        db.try_queue_delivered_archive(
+            JobId(7),
+            row.clone(),
+            None,
+            None,
+            incomplete.iter().map(|path| path.to_string()).collect(),
+        )
+        .unwrap()
+    };
+    let among = |paths: &[&str]| {
+        let mut found: Vec<String> = db
+            .incomplete_history_files_among(7, paths.iter().map(|path| path.to_string()).collect())
+            .unwrap()
+            .into_iter()
+            .collect();
+        found.sort();
+        found
+    };
+    let asked = ["E01.mkv", "E02.mkv", "Sub/E03.mkv", "E04.mkv"];
+    let stored = || {
+        fetch_i64(
+            &db,
+            "SELECT COUNT(*) FROM job_history_incomplete_files WHERE job_id = {}",
+            vec![SqlArg::I64(7)],
+        )
+    };
+
+    let mut partial = finished(7);
+    partial.status = "partial".to_string();
+    archive(&partial, &["E02.mkv", "Sub/E03.mkv", "E02.mkv"])
+        .await
+        .unwrap();
+    assert_eq!(among(&asked), ["E02.mkv", "Sub/E03.mkv"]);
+    assert_eq!(stored(), 2);
+
+    // Finished again, whole this time.
+    archive(&finished(7), &[]).await.unwrap();
+    assert!(among(&asked).is_empty());
+
+    archive(&partial, &["E04.mkv"]).await.unwrap();
+    assert_eq!(among(&asked), ["E04.mkv"]);
+    assert!(db.delete_job_history(7).unwrap());
+    assert_eq!(stored(), 0);
+}

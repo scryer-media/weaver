@@ -2054,3 +2054,20 @@ kind = "sql"
 file = "migrations/0140_torrent_metainfo_outputs/postgres_drop.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 141
+description = "list the files a finished job left that are not whole"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0141_job_history_incomplete_files/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0141_job_history_incomplete_files/postgres.sql"
+engine = "postgres"
+scope = "all"

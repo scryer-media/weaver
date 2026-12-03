@@ -1589,6 +1589,20 @@ async fn a_delivery_with_a_damaged_member_settles_to_partial() {
         (row.status.as_str(), row.error_message.as_deref()),
         ("partial", Some("delivered in part; damaged: lantern.dat"))
     );
+    // The damaged file is listed beside the row; the whole ones are not.
+    let listed = pipeline
+        .db
+        .incomplete_history_files_among(
+            job_id.0,
+            ["echo-0.mkv", "echo-1.mkv", "lantern.dat"]
+                .map(str::to_string)
+                .to_vec(),
+        )
+        .unwrap();
+    assert_eq!(
+        listed,
+        std::collections::HashSet::from(["lantern.dat".to_string()])
+    );
     let states = pipeline.db.nzbget_history_states(&[job_id.0]).unwrap();
     assert_eq!(
         states[&job_id.0].failure_kind,

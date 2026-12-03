@@ -98,6 +98,9 @@ enum DbWriteCommand {
         history: Box<crate::history::JobHistoryRow>,
         typed_terminal_cause: Option<crate::jobs::SemanticTerminalCause>,
         failure_kind: Option<crate::history::HistoryFailureKind>,
+        // The files the job left in its output that are not whole, relative
+        // to the output folder.
+        incomplete_files: Arc<[String]>,
         // Fired once the archive transaction has committed and the row has
         // been re-cached, so callers can hold a terminal event until the
         // history row is queryable through the read paths.
@@ -205,7 +208,9 @@ struct KeptArchive {
 // removes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ArchiveOf {
-    ActiveJob,
+    ActiveJob {
+        incomplete_files: Arc<[String]>,
+    },
     Torrent {
         retires: bool,
         files: Arc<[crate::torrents::persistence::HistoryFile]>,
@@ -314,11 +319,12 @@ fn archive_one(
     // a no-op, rather than resurrecting the just-deleted row.
     let observed_generation = writer.job_history_cache_generation();
     let archived = match of {
-        ArchiveOf::ActiveJob => writer.archive_job_with_terminal_cause(
+        ArchiveOf::ActiveJob { incomplete_files } => writer.archive_job_with_terminal_cause(
             job_id,
             history,
             *typed_terminal_cause,
             *failure_kind,
+            Arc::clone(incomplete_files),
         ),
         ArchiveOf::Torrent { retires, files } => writer
             .write_torrent_history(history, *retires, files)
@@ -439,6 +445,7 @@ async fn execute_write_command(
             history,
             typed_terminal_cause,
             failure_kind,
+            incomplete_files,
             committed,
         } => {
             let blocking = writer.clone();
@@ -450,7 +457,7 @@ async fn execute_write_command(
                     typed_terminal_cause,
                     failure_kind,
                     committed,
-                    of: ArchiveOf::ActiveJob,
+                    of: ArchiveOf::ActiveJob { incomplete_files },
                 };
                 archive_kept(&blocking, &failures, &mut archive, false)
                     .err()
@@ -527,6 +534,7 @@ async fn execute_write_command(
                         &history,
                         None,
                         failure_kind,
+                        Default::default(),
                     ) {
                         Ok(Some(row)) => writer.cache_job_history_at(row, observed_generation),
                         Ok(None) => {}
@@ -1275,6 +1283,7 @@ impl Database {
             history: Box::new(history),
             typed_terminal_cause: None,
             failure_kind: None,
+            incomplete_files: Arc::default(),
             committed: None,
         };
         self.try_send_with_retry(command, "archive")
@@ -1291,6 +1300,26 @@ impl Database {
         typed_terminal_cause: Option<crate::jobs::SemanticTerminalCause>,
         failure_kind: Option<crate::history::HistoryFailureKind>,
     ) -> Result<oneshot::Receiver<()>, StateError> {
+        self.try_queue_delivered_archive(
+            job_id,
+            history,
+            typed_terminal_cause,
+            failure_kind,
+            Arc::default(),
+        )
+    }
+
+    // As `try_queue_archive_job_with_terminal_cause`, with the files the job
+    // left in its output that are not whole, relative to the output folder,
+    // written with its history row.
+    pub fn try_queue_delivered_archive(
+        &self,
+        job_id: weaver_server_base::jobs::ids::JobId,
+        history: crate::history::JobHistoryRow,
+        typed_terminal_cause: Option<crate::jobs::SemanticTerminalCause>,
+        failure_kind: Option<crate::history::HistoryFailureKind>,
+        incomplete_files: Arc<[String]>,
+    ) -> Result<oneshot::Receiver<()>, StateError> {
         let (committed_tx, committed_rx) = oneshot::channel();
         self.try_send_with_retry(
             DbWriteCommand::ArchiveJob {
@@ -1298,6 +1327,7 @@ impl Database {
                 history: Box::new(history),
                 typed_terminal_cause,
                 failure_kind,
+                incomplete_files,
                 committed: Some(committed_tx),
             },
             "archive",

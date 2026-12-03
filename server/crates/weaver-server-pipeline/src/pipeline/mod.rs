@@ -2410,6 +2410,10 @@ pub struct Pipeline {
     pub moves_awaiting_disk: HashMap<JobId, crate::pipeline::graph::disk::JobBarrier>,
     // Complete destinations reserved for in-flight moves so concurrent jobs do not collide.
     pub(super) reserved_complete_destinations: HashMap<JobId, PathBuf>,
+    // The renames the final move made in a job's delivery, kept until its
+    // history row is written: the files it left not whole are listed under
+    // the names they have.
+    pub(super) delivery_renames: HashMap<JobId, Vec<crate::ingest::FileRename>>,
     // Shared state for control plane reads (API handlers read without channel round-trip).
     pub shared_state: SharedPipelineState,
     // SQLite database for durable history.
