@@ -2,6 +2,7 @@
 members = [
     "xtask",
     "shared/crates/weaver-model",
+    "shared/crates/weaver-log-throttle",
     "server/app/weaver",
     "server/crates/weaver-server-base",
     "server/crates/weaver-server-disk",
@@ -82,6 +83,7 @@ bitvec = { version = "1.1", default-features = false, features = ["std"] }
 # The torrent session.
 weaver-torrent = { path = "engines/weaver-torrent" }
 weaver-utp = { path = "engines/weaver-utp" }
+weaver-log-throttle = { path = "shared/crates/weaver-log-throttle" }
 anyhow = "1"
 arc-swap = "1.9"
 arrayvec = "0.7"

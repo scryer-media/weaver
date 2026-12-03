@@ -168,12 +168,10 @@ mod pipeline {
             pub(crate) use weaver_server_pipeline::pipeline::download::units::queued_files_may_pass;
 
             use std::collections::HashMap;
-            use std::time::{Duration, Instant};
+            use std::time::Duration;
             use weaver_server_base::jobs::ids::JobId;
             use weaver_server_pipeline::pipeline::Pipeline;
-            use weaver_server_pipeline::pipeline::download::units::worker::*;
 
-            mod job_log_throttle_tests;
             mod eligibility {
                 use super::*;
                 use std::sync::Arc;

@@ -45,6 +45,7 @@ tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+weaver-log-throttle = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true }

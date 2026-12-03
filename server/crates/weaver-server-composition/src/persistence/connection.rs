@@ -816,12 +816,16 @@ async fn retry_kept_archives(from: usize, writer: &DatabaseWriterExecutor, write
         let lost = in_pass.iter().map(|job_id| (*job_id, false)).collect();
         (Vec::new(), lost)
     });
-    tracing::info!(
-        written = let_go.iter().filter(|(_, written)| *written).count(),
-        failed = let_go.iter().filter(|(_, written)| !*written).count(),
-        still_kept = again.len(),
-        "kept history archives were tried again"
-    );
+    // A pass where every archive was refused again changed nothing, and
+    // the next ring tries them again: it says nothing.
+    if !let_go.is_empty() {
+        tracing::info!(
+            written = let_go.iter().filter(|(_, written)| *written).count(),
+            failed = let_go.iter().filter(|(_, written)| !*written).count(),
+            still_kept = again.len(),
+            "kept history archives were tried again"
+        );
+    }
     let next = from + again.len();
     let more = {
         let mut list = kept.list();

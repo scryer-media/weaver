@@ -16,6 +16,7 @@ test-support = ["weaver-tunnel/test-support"]
 [dependencies]
 async-trait = "0.1"
 weaver-tunnel = { path = "../weaver-tunnel" }
+weaver-log-throttle = { workspace = true }
 weaver-yenc = { path = "../weaver-yenc", default-features = false }
 tokio = { workspace = true }
 tokio-rustls = { workspace = true }

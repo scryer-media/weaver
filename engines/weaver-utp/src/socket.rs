@@ -826,7 +826,10 @@ fn poll_outgoing<T: Transport, E: UtpEnvironment>(
                 None | Some(Poll::Pending) => {
                     if sent.is_some() {
                         socket.stats.send_poll_pending.increment(1);
-                        debug_every_ms!(5000, "UDP socket full, could not send packet");
+                        weaver_log_throttle::debug_throttled!(
+                            every = std::time::Duration::from_millis(5000),
+                            "UDP socket full, could not send packet"
+                        );
                     }
                     outbox.stall();
                     outbox.set_sent(outgoing.sent);
@@ -2352,7 +2355,10 @@ impl<T: Transport, Env: UtpEnvironment> SocketState<T, Env> {
             }
             None => {
                 self.stats.send_poll_pending.increment(1);
-                debug_every_ms!(5000, "UDP socket full, could not send packet");
+                weaver_log_throttle::debug_throttled!(
+                    every = std::time::Duration::from_millis(5000),
+                    "UDP socket full, could not send packet"
+                );
                 self.wait_for_wake(gate, epoch, cx);
                 true
             }
@@ -2417,7 +2423,10 @@ impl<T: Transport, Env: UtpEnvironment> SocketState<T, Env> {
             }
             Poll::Pending => {
                 self.stats.send_poll_pending.increment(1);
-                debug_every_ms!(5000, "UDP socket full, could not send packet");
+                weaver_log_throttle::debug_throttled!(
+                    every = std::time::Duration::from_millis(5000),
+                    "UDP socket full, could not send packet"
+                );
                 return Ok(true);
             }
         }
@@ -2489,7 +2498,10 @@ impl<T: Transport, Env: UtpEnvironment> SocketState<T, Env> {
             }
             Poll::Pending => {
                 self.stats.send_poll_pending.increment(1);
-                debug_every_ms!(5000, "UDP socket full, could not send packet");
+                weaver_log_throttle::debug_throttled!(
+                    every = std::time::Duration::from_millis(5000),
+                    "UDP socket full, could not send packet"
+                );
                 return Ok(true);
             }
         }

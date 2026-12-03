@@ -1240,7 +1240,10 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
         {
             if remaining_cwnd < item.payload_size() {
                 self.socket.stats.send_window_exhausted.increment(1);
-                trace_every_ms!(100, "remote recv window exhausted");
+                weaver_log_throttle::trace_throttled!(
+                    every = std::time::Duration::from_millis(100),
+                    "remote recv window exhausted"
+                );
                 break;
             }
             if !self.pacer.allows(item.payload_size()) {
@@ -2382,18 +2385,18 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                         } else {
                             self.socket.stats.out_of_order_packets.increment(1);
                             self.reordered_unacked = self.reordered_unacked.saturating_add(1);
-                            debug_every_ms!(500, header=%hdr.short_repr(), offset, ?self.last_consumed_remote_seq_nr, "out of order");
+                            weaver_log_throttle::debug_throttled!(every = std::time::Duration::from_millis(500), header=%hdr.short_repr(), offset, ?self.last_consumed_remote_seq_nr, "out of order");
                         }
 
                         self.restart_remote_inactivity_timer();
                         self.last_consumed_remote_seq_nr += sequence_numbers as u16;
                     }
                     AssemblerAddRemoveResult::Unavailable => {
-                        debug_every_ms!(500, header=%hdr.short_repr(), offset,
+                        weaver_log_throttle::debug_throttled!(every = std::time::Duration::from_millis(500), header=%hdr.short_repr(), offset,
                             ?self.last_consumed_remote_seq_nr, "cannot reassemble message, ignoring it");
                     }
                     AssemblerAddRemoveResult::AlreadyPresent => {
-                        debug_every_ms!(500, header=%hdr.short_repr(), offset,
+                        weaver_log_throttle::debug_throttled!(every = std::time::Duration::from_millis(500), header=%hdr.short_repr(), offset,
                             ?self.last_consumed_remote_seq_nr, "already present in assembler");
                     }
                 }

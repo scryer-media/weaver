@@ -366,6 +366,21 @@ fn log_scan_report(source: &str, report: &WatchFolderScanReport) {
     {
         return;
     }
+    // A scan that queued or refused something is told each time. One that
+    // only found files it will try again (still being written, or failing
+    // for a while) finds them on every scan: it is told once a while.
+    if report.queued_nzbs.is_empty() && report.permanent_errors.is_empty() {
+        weaver_log_throttle::info_throttled!(
+            every = std::time::Duration::from_secs(600),
+            source,
+            discovered = report.discovered_files.len(),
+            skipped = report.skipped_inputs.len(),
+            transient_errors = report.transient_errors.len(),
+            markers = report.marker_renamed_sources.len(),
+            "watch folder scan completed"
+        );
+        return;
+    }
     info!(
         source,
         discovered = report.discovered_files.len(),

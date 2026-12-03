@@ -67,6 +67,7 @@ walkdir = { workspace = true }
 x509-parser = { version = "0.18", default-features = false }
 weaver-model = { path = "../../shared/crates/weaver-model", default-features = false }
 weaver-utp = { workspace = true }
+weaver-log-throttle = { workspace = true }
 weaver-tunnel = { path = "../weaver-tunnel" }
 
 [target.'cfg(windows)'.dependencies]

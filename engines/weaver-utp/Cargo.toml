@@ -11,6 +11,7 @@ repository.workspace = true
 bitvec = { workspace = true }
 libc = { workspace = true }
 parking_lot = { workspace = true }
+weaver-log-throttle = { workspace = true }
 rand = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }

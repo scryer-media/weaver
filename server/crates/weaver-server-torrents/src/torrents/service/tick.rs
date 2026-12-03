@@ -213,7 +213,7 @@ impl TorrentService {
                 }
             });
             if let Err(error) = stepped {
-                tracing::warn!(job_id = job_id.0, error = %error, "a torrent's unpacking step failed");
+                weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, error = %error, "a torrent's unpacking step failed");
             }
             if let Some(error) = tee.refusal() {
                 // A checkpoint the tee let go for it ends, on the torrent's
@@ -797,7 +797,7 @@ impl TorrentService {
                                 {
                                     Ok(reopened) => reopened,
                                     Err(error) => {
-                                        tracing::warn!(job_id = job_id.0, error = %error, "could not store a torrent short of complete again");
+                                        weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, error = %error, "could not store a torrent short of complete again");
                                         Some(torrent.record.queue_position)
                                     }
                                 }
@@ -829,14 +829,14 @@ impl TorrentService {
                                     }
                                 }
                                 Err(error) => {
-                                    tracing::warn!(job_id = job_id.0, error = %error, "could not store a torrent's file levels");
+                                    weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, error = %error, "could not store a torrent's file levels");
                                     next = None;
                                 }
                             }
                         }
                     }
                     Err(error) => {
-                        tracing::warn!(job_id = job_id.0, error = %error, "a file's bytes did not copy out of a torrent's side store");
+                        weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, error = %error, "a file's bytes did not copy out of a torrent's side store");
                         // The levels were stored before the copy; those
                         // memory still holds are stored back.
                         self.store_back(torrent, reopened.is_some()).await;
@@ -985,7 +985,7 @@ impl TorrentService {
         let place = match self.store_reopened(job_id, &stored_levels(torrent)).await {
             Ok(place) => place,
             Err(error) => {
-                tracing::warn!(job_id = job_id.0, error = %error, "could not store a torrent short of complete again");
+                weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, error = %error, "could not store a torrent short of complete again");
                 torrent.record.queue_position
             }
         };
@@ -1023,7 +1023,7 @@ impl TorrentService {
             // The store opens with the levels stored, and copies a file's
             // bytes out of the side store first when they want it
             // (`TorrentStore::with_side`).
-            tracing::warn!(job_id = job_id.0, error = %error, "could not store a torrent's file levels back");
+            weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, error = %error, "could not store a torrent's file levels back");
             return false;
         }
         true

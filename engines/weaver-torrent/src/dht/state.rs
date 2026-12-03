@@ -38,7 +38,7 @@ use futures::{FutureExt, Stream, StreamExt, future::BoxFuture, stream::FuturesUn
 use crate::core::{
     compact_ip::{CompactSerialize, CompactSerializeFixedLen},
     hash_id::Id20,
-    net::{DatagramSocket, NoNames, Resolved, Resolver},
+    net::{DatagramSocket, NoNames, Resolved, Resolver, is_datagram_error},
     peer_id::try_decode_peer_id,
     spawn_utils::{spawn, spawn_with_cancel},
 };
@@ -2592,25 +2592,6 @@ struct DhtWorker {
     socket: Arc<dyn DatagramSocket>,
     resolver: Arc<dyn Resolver>,
     dht: Arc<DhtState>,
-}
-
-// Windows fails recv_from on a UDP socket with these for a single datagram, and the socket keeps
-// working afterwards:
-// - WSAEMSGSIZE: the datagram was longer than the buffer and got truncated.
-// - WSAENETRESET: an earlier send_to got an ICMP time exceeded back.
-// - WSAECONNRESET: an earlier send_to got an ICMP port unreachable back.
-// A socket carried through a tunnel fails it with InvalidData for a datagram
-// longer than the buffer, and also keeps working.
-fn is_datagram_error(e: &std::io::Error) -> bool {
-    const WSAEMSGSIZE: i32 = 10040;
-    const WSAENETRESET: i32 = 10052;
-    const WSAECONNRESET: i32 = 10054;
-    e.kind() == std::io::ErrorKind::InvalidData
-        || cfg!(windows)
-            && matches!(
-                e.raw_os_error(),
-                Some(WSAEMSGSIZE | WSAENETRESET | WSAECONNRESET)
-            )
 }
 
 impl DhtWorker {

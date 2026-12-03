@@ -581,6 +581,7 @@ impl Pipeline {
             no_eligible_server_warn_throttle: Default::default(),
             body_lane_capacity_log_throttle: Default::default(),
             body_fetch_failure_log_throttle: Default::default(),
+            article_warning_log_throttle: Default::default(),
             inflight_moves: HashSet::new(),
             releasing_failed_jobs: HashSet::new(),
             pending_graph_terminals: HashMap::new(),

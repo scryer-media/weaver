@@ -519,7 +519,10 @@ impl UserRx {
 
         while let Some(len) = self.ooq.send_front_if_fits(remaining_rx_window, |msg| {
             if g.reader_dropped {
-                debug_every_ms!(5000, "reader is dead, could not send UtpMesage to it");
+                weaver_log_throttle::debug_throttled!(
+                    every = std::time::Duration::from_millis(5000),
+                    "reader is dead, could not send UtpMesage to it"
+                );
                 return Err(msg);
             }
             g.queue.try_push_back(msg).unwrap();

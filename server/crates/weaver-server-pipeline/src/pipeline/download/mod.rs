@@ -21,6 +21,10 @@ pub use retention::LoginRefusalView;
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub use retention::LoginRefusalWait;
 pub(super) use worker::HeldDownloadRefill;
+pub(crate) use worker::{
+    ARTICLE_WARNING_LOG_INTERVAL, ArticleWarning, DOWNLOAD_STALL_RECOVERY_ENV, DispatchStallWatch,
+    JobLogThrottle, download_stall_recovery_from_env_value,
+};
 #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
 pub(in crate::pipeline) use worker::{DISPATCH_INELIGIBLE_LOG_INTERVAL, DownloadPressure};
 #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
@@ -30,10 +34,6 @@ pub(in crate::pipeline) use worker::{
 #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
 pub(in crate::pipeline) use worker::{
     DOWNLOAD_DISPATCH_STALL_LOG_INTERVAL, DOWNLOAD_RETRY_STORM_THRESHOLD,
-};
-pub(crate) use worker::{
-    DOWNLOAD_STALL_RECOVERY_ENV, DispatchStallWatch, JobLogThrottle, KeyedLogThrottle,
-    download_stall_recovery_from_env_value,
 };
 
 pub use queue::{DownloadQueue, DownloadWork, QueueItem, QueuedWork};

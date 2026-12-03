@@ -15,6 +15,10 @@ use weaver_server_disk::operations::room_wait::{
 };
 use weaver_server_disk::operations::start_rule::{StartRefused, StartRule};
 
+// How often one torrent may say it holds for or wakes on disk room: a disk
+// that hovers at the line holds and wakes it over and over.
+const DISK_ROOM_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
 // How a torrent waits for room on the disk its folder lies on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiskHeld {
@@ -241,7 +245,8 @@ impl TorrentService {
                     service.wake_disk_waits(&capacity).await;
                 }
                 if service.release_start_holds(&capacity) {
-                    tracing::info!(
+                    weaver_log_throttle::info_throttled!(
+                        every = DISK_ROOM_LOG_INTERVAL,
                         "room was made on the disk; torrents with bytes to fetch may start"
                     );
                     service.inner.signal.want_pass();
@@ -415,7 +420,9 @@ impl TorrentService {
         wait.kept(capacity, self.start_rule(root), refused);
         drop(held);
         if !was {
-            tracing::info!(
+            weaver_log_throttle::info_throttled!(
+                every = DISK_ROOM_LOG_INTERVAL,
+                per = (torrent.record.job_id.0, 1u8),
                 job_id = torrent.record.job_id.0,
                 "the disk has no room for a torrent's bytes to fetch; it waits to start"
             );
@@ -605,7 +612,9 @@ impl TorrentService {
         }
         self.end_room_promise(torrent.record.job_id);
         if torrent.disk_held != Some(DiskHeld::Fetching) {
-            tracing::info!(
+            weaver_log_throttle::info_throttled!(
+                every = DISK_ROOM_LOG_INTERVAL,
+                per = (torrent.record.job_id.0, 2u8),
                 job_id = torrent.record.job_id.0,
                 "the disk has no room for what a torrent has left to fetch; it seeds and waits for room"
             );
@@ -634,7 +643,9 @@ impl TorrentService {
             .as_ref()
             .and_then(|attached| attached.handle.live())
         {
-            tracing::info!(
+            weaver_log_throttle::info_throttled!(
+                every = DISK_ROOM_LOG_INTERVAL,
+                per = (torrent.record.job_id.0, 3u8),
                 job_id = torrent.record.job_id.0,
                 "room was made on the disk; the torrent fetches again"
             );
@@ -899,7 +910,9 @@ impl TorrentService {
             }
         }
         self.end_room_promise(job_id);
-        tracing::info!(
+        weaver_log_throttle::info_throttled!(
+            every = DISK_ROOM_LOG_INTERVAL,
+            per = (job_id.0, 4u8),
             job_id = job_id.0,
             "a torrent's write found no room; it seeds and waits for room on the disk"
         );
@@ -1135,7 +1148,9 @@ impl TorrentService {
                     }
                 };
                 if go {
-                    tracing::info!(
+                    weaver_log_throttle::info_throttled!(
+                        every = DISK_ROOM_LOG_INTERVAL,
+                        per = (job_id.0, 5u8),
                         job_id = job_id.0,
                         "room was made on the disk; the torrent fetches again"
                     );

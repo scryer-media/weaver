@@ -2236,7 +2236,7 @@ pub struct Pipeline {
     pub(super) dispatch_ineligible_log_throttle: download::JobLogThrottle,
     // Rate limiter for the one warning about jobs waiting for a slot while
     // no job holding one downloads.
-    pub(super) dispatch_slot_wait_log_throttle: download::KeyedLogThrottle<()>,
+    pub(super) dispatch_slot_wait_log_throttle: weaver_log_throttle::KeyedThrottle<()>,
     // Last time an owned blocking lane failed to be acquired at all, warned
     // about or not. The under-cap report below is gated on it: lanes below
     // their cap are only a fault when a lane actually failed to open.
@@ -2391,6 +2391,9 @@ pub struct Pipeline {
     // Rate limiter, per job, for representative NNTP BODY fetch failures at
     // info level.
     pub(super) body_fetch_failure_log_throttle: download::JobLogThrottle,
+    // Rate limiter, per job and kind, for the warnings one article raises.
+    pub(super) article_warning_log_throttle:
+        weaver_log_throttle::KeyedThrottle<(JobId, download::ArticleWarning)>,
     // Jobs currently performing their final move into the complete directory.
     pub inflight_moves: HashSet<JobId>,
     // Failed jobs whose working directory is being released; each records

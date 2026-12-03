@@ -32,6 +32,25 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + Sync + 'a>>;
 
 pub use weaver_utp::{DatagramSend, Departure, DepartureSlot, Fragmenting, RecordsDeparture};
 
+// Windows fails recv_from on a UDP socket with these for a single datagram, and the socket keeps
+// working afterwards:
+// - WSAEMSGSIZE: the datagram was longer than the buffer and got truncated.
+// - WSAENETRESET: an earlier send_to got an ICMP time exceeded back.
+// - WSAECONNRESET: an earlier send_to got an ICMP port unreachable back.
+// A socket carried through a tunnel fails it with InvalidData for a datagram
+// longer than the buffer, and also keeps working.
+pub(crate) fn is_datagram_error(e: &std::io::Error) -> bool {
+    const WSAEMSGSIZE: i32 = 10040;
+    const WSAENETRESET: i32 = 10052;
+    const WSAECONNRESET: i32 = 10054;
+    e.kind() == std::io::ErrorKind::InvalidData
+        || cfg!(windows)
+            && matches!(
+                e.raw_os_error(),
+                Some(WSAEMSGSIZE | WSAENETRESET | WSAECONNRESET)
+            )
+}
+
 /// An unconnected, message-oriented socket: the shape of a UDP socket, without
 /// requiring it to be one.
 ///

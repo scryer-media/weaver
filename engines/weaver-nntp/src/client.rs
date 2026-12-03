@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use rand::distr::weighted::WeightedIndex;
 use rand::prelude::*;
-use tracing::{debug, warn};
 use weaver_yenc::YencError;
 
 use crate::ServerSet;
@@ -799,39 +798,26 @@ impl NntpClient {
                     // keeps running — slowly, on a fraction of its lanes, with
                     // nothing above debug to say why. A full route is told as
                     // one: the dial never left this machine.
+                    let admitted = self.pool.note_blocking_connect_warning(server);
                     if error.is_route_capacity() {
-                        debug!(
+                        weaver_log_throttle::event_throttled!(
+                            admitted,
+                            WARN,
                             server = server.0,
+                            address = %self.pool.server_address(server),
                             error = %error,
-                            "blocking BODY lane not opened: the server's network route is full"
+                            "blocking BODY lane not opened: the server's network route is full; the work waits for room"
                         );
                     } else {
-                        debug!(
+                        weaver_log_throttle::event_throttled!(
+                            admitted,
+                            WARN,
                             server = server.0,
+                            address = %self.pool.server_address(server),
                             error = %error,
                             elapsed_ms = started.elapsed().as_millis(),
                             "blocking BODY lane connect failed"
                         );
-                    }
-                    if let Some(suppressed) = self.pool.note_blocking_connect_warning(server) {
-                        if error.is_route_capacity() {
-                            warn!(
-                                server = server.0,
-                                address = %self.pool.server_address(server),
-                                error = %error,
-                                refusals_since_last_warning = suppressed,
-                                "blocking BODY lane not opened: the server's network route is full; the work waits for room"
-                            );
-                        } else {
-                            warn!(
-                                server = server.0,
-                                address = %self.pool.server_address(server),
-                                error = %error,
-                                elapsed_ms = started.elapsed().as_millis(),
-                                failures_since_last_warning = suppressed,
-                                "blocking BODY lane connect failed"
-                            );
-                        }
                     }
                     match BlockingBodyLaneAcquireError::from_connect_error(server, error) {
                         BlockingBodyLaneAcquireError::ProviderCapacity(error) => {
