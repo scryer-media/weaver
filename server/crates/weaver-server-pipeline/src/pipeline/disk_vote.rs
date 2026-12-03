@@ -6,14 +6,18 @@
 // which jobs still have bytes on their way to disk once nothing is left to
 // fetch.
 //
-// A volume is slow when dispatch was held for its write buffer in at least
+// A volume is slow when dispatch was held on its disk in at least
 // [`VOTE_NEEDED`] of the last [`VOTE_WINDOWS`] one-second windows, and
-// stops being slow by the same count. Dispatch marks a volume as it holds a
-// job for it (`Pipeline::ask_room_wake`) and leaves the article that did
-// not fit with the vote. A held dispatch is not tried again until a room
-// wake, so the hold is kept as state: each count marks the window again
-// for every volume where that article still does not fit, and forgets it
-// once it would. The metrics tick counts the vote. It lives in memory
+// stops being slow by the same count. A hold is on the disk when at least
+// half of what the volume counts waits for its writer; a buffer filled
+// mostly by bytes reserved ahead (articles leased and still on the wire)
+// holds dispatch too, and says nothing of the disk. Dispatch tells the
+// vote as it holds a job for a volume (`Pipeline::ask_room_wake`) and
+// leaves the article that did not fit with it. A held dispatch is not
+// tried again until a room wake, so the hold is kept as state: each count
+// marks the window for every volume where that article still does not fit
+// and the hold is on the disk, and forgets the hold once the article
+// would fit. The metrics tick counts the vote. It lives in memory
 // only: a few words per volume that held dispatch in the last windows, and
 // nothing at all once none has. Nothing here writes to the database, and
 // an idle vote is one flag read per tick.
@@ -90,10 +94,17 @@ fn waiting(volume: &Volume) -> u64 {
 }
 
 // Whether an article of `need` bytes still does not fit below `volume`'s
-// lease limit for what waits for its writer: dispatch stays held on the
-// disk, not on bytes reserved ahead.
+// lease limit, measured as the volume grants (`Volume::uncarried_bytes`):
+// dispatch stays held.
 fn still_holds(volume: &Volume, need: u64) -> bool {
-    waiting(volume).saturating_add(need) > volume.lease_limit()
+    volume.uncarried_bytes().saturating_add(need) > volume.lease_limit()
+}
+
+// Whether what `volume` counts is mostly its disk's to clear: at least half
+// of it waits for the writer. The rest is reserved ahead of its writes,
+// which the network clears, not the disk.
+fn on_disk(volume: &Volume) -> bool {
+    waiting(volume).saturating_mul(2) >= volume.uncarried_bytes()
 }
 
 // The vote of every volume, kept from `epoch`.
@@ -140,19 +151,21 @@ impl DiskVote {
     }
 
     // Dispatch was held for `volume`'s write buffer at `at`: an article of
-    // `need` bytes did not fit.
+    // `need` bytes did not fit. The window is marked only when the hold is
+    // on the disk; the hold is kept either way, for the counts that follow.
     pub fn note_held(&self, volume: &Arc<Volume>, need: u64, at: Instant) {
         let second = self.second(at);
+        let mark = u32::from(on_disk(volume));
         let mut rows = self.rows();
         match rows.iter_mut().find(|row| Arc::ptr_eq(&row.volume, volume)) {
             Some(row) => {
                 row.advance(second);
-                row.held |= 1;
+                row.held |= mark;
                 row.need = Some(row.need.map_or(need, |kept| kept.max(need)));
             }
             None => rows.push(Row {
                 volume: Arc::clone(volume),
-                held: 1,
+                held: mark,
                 second,
                 need: Some(need),
                 slow: false,
@@ -162,10 +175,10 @@ impl DiskVote {
     }
 
     // Count the vote of every volume at `at`. A volume where the article
-    // dispatch was held on still does not fit is held in this window too;
-    // one where it would fit is released. Whether a volume became slow or
-    // stopped being slow. A volume with no mark left in the windows and no
-    // hold is forgotten.
+    // dispatch was held on still does not fit keeps its hold, and is held
+    // in this window too when the hold is on the disk; one where it would
+    // fit is released. Whether a volume became slow or stopped being slow.
+    // A volume with no mark left in the windows and no hold is forgotten.
     pub fn tally(&self, at: Instant) -> bool {
         if !self.any.load(Ordering::Relaxed) {
             return false;
@@ -176,7 +189,9 @@ impl DiskVote {
         for row in rows.iter_mut() {
             row.advance(second);
             match row.need {
-                Some(need) if still_holds(&row.volume, need) => row.held |= 1,
+                Some(need) if still_holds(&row.volume, need) => {
+                    row.held |= u32::from(on_disk(&row.volume));
+                }
                 Some(_) => row.need = None,
                 None => {}
             }
@@ -672,13 +687,16 @@ mod tests {
         epoch + Duration::from_secs(seconds) + Duration::from_millis(millis)
     }
 
-    // Mark `volume` held in each of the windows `seconds`.
+    // Mark `volume` held in each of the windows `seconds`, on a byte that
+    // waits for its writer.
     fn hold(
         vote: &DiskVote,
         epoch: Instant,
         volume: &Arc<Volume>,
         seconds: impl Iterator<Item = u64>,
     ) {
+        volume.count_for_test(1);
+        volume.buffered_bytes.store(1, Ordering::SeqCst);
         for second in seconds {
             vote.note_held(volume, 1, at(epoch, second, 500));
         }
@@ -1005,8 +1023,8 @@ mod tests {
     }
 
     // Bytes counted on the volume that are not waiting in memory, credit
-    // reserved ahead for articles still on their way, neither hold the vote
-    // nor are shown as waiting.
+    // reserved ahead for articles still on their way, mark no window and
+    // are not shown as waiting.
     #[test]
     fn only_bytes_waiting_in_memory_hold_or_show() {
         let epoch = Instant::now();
@@ -1017,10 +1035,40 @@ mod tests {
         vote.note_held(&nas, 1 << 20, at(epoch, 0, 100));
         vote.tally(at(epoch, 0, 900));
         vote.tally(at(epoch, 5, 900));
-        assert_eq!(vote.rows()[0].held.count_ones(), 1);
+        assert_eq!(vote.rows()[0].held.count_ones(), 0);
         assert_eq!(volume_state(&nas, false).waiting_bytes, 0);
         let limits = disk_limits(&[], [view(1, vec![&nas], true, false)]);
         assert!(limits.is_empty());
+    }
+
+    // A buffer kept full by articles leased and still on the wire holds
+    // dispatch in every window, again and again, on a disk that writes all
+    // it is given at once: the volume is never slow. Once those bytes have
+    // arrived and wait for the writer, the same hold is on the disk, and
+    // the volume is slow by the vote.
+    #[test]
+    fn holds_on_bytes_reserved_ahead_never_make_a_volume_slow() {
+        let epoch = Instant::now();
+        let vote = DiskVote::new(epoch);
+        let nas = volume("/mnt/nas");
+        nas.set_buffer_limits(32 << 20, 64 << 20);
+        // 60 MiB leased ahead, 2 MiB waiting for the writer.
+        nas.count_for_test(62 << 20);
+        nas.buffered_bytes.store(2 << 20, Ordering::SeqCst);
+        for second in 0..40 {
+            vote.note_held(&nas, 1 << 20, at(epoch, second, 100));
+            assert!(!vote.tally(at(epoch, second, 900)), "second {second}");
+        }
+        assert!(labels(&vote).is_empty());
+        assert_eq!(vote.rows()[0].held, 0);
+        // The articles arrive and the disk does not take them: dispatch is
+        // not tried again, and the hold kept marks each window from here.
+        nas.buffered_bytes.store(62 << 20, Ordering::SeqCst);
+        for second in 40..51 {
+            assert!(!vote.tally(at(epoch, second, 900)), "second {second}");
+        }
+        assert!(vote.tally(at(epoch, 51, 900)));
+        assert_eq!(labels(&vote), ["/mnt/nas"]);
     }
 
     // A job on a slow volume is listed on it; a job with nothing left to
