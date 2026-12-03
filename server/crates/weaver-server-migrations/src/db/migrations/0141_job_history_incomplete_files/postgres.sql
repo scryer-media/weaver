@@ -9,3 +9,8 @@ CREATE TABLE job_history_incomplete_files (
     path   TEXT NOT NULL,
     PRIMARY KEY (job_id, path)
 );
+
+-- Whether the job's history row came with that list. A partial job without
+-- one, finished before the list was kept or archived at start-up from its
+-- active row alone, cannot say which of its files are whole.
+ALTER TABLE job_history ADD COLUMN incomplete_files_recorded BOOLEAN NOT NULL DEFAULT FALSE;

@@ -120,21 +120,19 @@ impl Pipeline {
         let completed = matches!(state.status, JobStatus::Complete | JobStatus::Partial);
         // What a delivered graph job left in its output that is not whole,
         // under the names the final move gave it: every other file there is
-        // a completed file.
-        let incomplete_files: std::sync::Arc<[String]> = if completed {
-            self.graph_delivery(job_id)
-                .map(|delivery| {
-                    incomplete_output_files(
-                        &delivery,
-                        self.delivery_renames
-                            .get(&job_id)
-                            .map_or(&[][..], Vec::as_slice),
-                    )
-                })
-                .unwrap_or_default()
+        // a completed file. `None` when no delivery says.
+        let incomplete_files: Option<std::sync::Arc<[String]>> = if completed {
+            self.graph_delivery(job_id).map(|delivery| {
+                incomplete_output_files(
+                    &delivery,
+                    self.delivery_renames
+                        .get(&job_id)
+                        .map_or(&[][..], Vec::as_slice),
+                )
                 .into()
+            })
         } else {
-            std::sync::Arc::default()
+            None
         };
 
         // Low-frequency: one observation per job reaching a terminal status.

@@ -3932,8 +3932,9 @@ type QueryRoot {
 	unrepaired, withheld or unchecked. A complete job lists every file,
 	a partial one the files it delivered whole, a failed one none; a
 	seeding torrent lists its files. Null while the job has not finished
-	or is not known. Once the entry was archived, or its folder is gone,
-	the page is empty.
+	or is not known, and for a partial job whose history does not record
+	which files it left not whole. Once the entry was archived, or its
+	folder is gone, the page is empty.
 	"""
 	completedFiles(		jobId: Int!,
 		"""

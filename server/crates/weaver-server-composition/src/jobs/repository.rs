@@ -36,7 +36,7 @@ impl DatabaseWriterExecutor {
         history: &history::JobHistoryRow,
         typed_terminal_cause: Option<crate::jobs::SemanticTerminalCause>,
         failure_kind: Option<history::HistoryFailureKind>,
-        incomplete_files: std::sync::Arc<[String]>,
+        incomplete_files: Option<std::sync::Arc<[String]>>,
     ) -> Result<Option<history::JobHistoryRow>, StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking(archive_job_sql(

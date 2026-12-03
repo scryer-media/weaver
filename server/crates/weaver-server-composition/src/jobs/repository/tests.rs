@@ -1407,14 +1407,14 @@ fn the_credential_reads_find_what_the_table_reads_did() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_files_a_job_left_not_whole_go_with_its_history_row() {
     let db = Database::open_in_memory().unwrap();
-    let archive = |row: &JobHistoryRow, incomplete: &[&str]| {
+    let archive = |row: &JobHistoryRow, incomplete: Option<&[&str]>| {
         db.create_active_job(&sample_job(7)).unwrap();
         db.try_queue_delivered_archive(
             JobId(7),
             row.clone(),
             None,
             None,
-            incomplete.iter().map(|path| path.to_string()).collect(),
+            incomplete.map(|paths| paths.iter().map(|path| path.to_string()).collect()),
         )
         .unwrap()
     };
@@ -1438,17 +1438,26 @@ async fn the_files_a_job_left_not_whole_go_with_its_history_row() {
 
     let mut partial = finished(7);
     partial.status = "partial".to_string();
-    archive(&partial, &["E02.mkv", "Sub/E03.mkv", "E02.mkv"])
+    archive(&partial, Some(&["E02.mkv", "Sub/E03.mkv", "E02.mkv"]))
         .await
         .unwrap();
     assert_eq!(among(&asked), ["E02.mkv", "Sub/E03.mkv"]);
     assert_eq!(stored(), 2);
+    assert!(db.history_incomplete_files_recorded(7).unwrap());
 
     // Finished again, whole this time.
-    archive(&finished(7), &[]).await.unwrap();
+    archive(&finished(7), Some(&[])).await.unwrap();
     assert!(among(&asked).is_empty());
+    assert!(db.history_incomplete_files_recorded(7).unwrap());
 
-    archive(&partial, &["E04.mkv"]).await.unwrap();
+    // Archived with nothing to say which files are whole: the old list goes
+    // and the entry says it has none.
+    archive(&partial, Some(&["E01.mkv"])).await.unwrap();
+    archive(&partial, None).await.unwrap();
+    assert_eq!(stored(), 0);
+    assert!(!db.history_incomplete_files_recorded(7).unwrap());
+
+    archive(&partial, Some(&["E04.mkv"])).await.unwrap();
     assert_eq!(among(&asked), ["E04.mkv"]);
     assert!(db.delete_job_history(7).unwrap());
     assert_eq!(stored(), 0);

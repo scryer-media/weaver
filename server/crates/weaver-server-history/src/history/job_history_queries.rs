@@ -79,6 +79,7 @@ pub trait HistoryQueries {
         job_id: u64,
         paths: Vec<String>,
     ) -> Result<std::collections::HashSet<String>, StateError>;
+    fn history_incomplete_files_recorded(&self, job_id: u64) -> Result<bool, StateError>;
     fn list_job_history(&self, filter: &HistoryFilter) -> Result<Vec<JobHistoryRow>, StateError>;
     fn count_job_history(&self, filter: &HistoryFilter) -> Result<u32, StateError>;
     fn count_job_history_by_category(
@@ -336,6 +337,21 @@ impl<D: HistoryDatabase> HistoryQueries for D {
                 }
             }
             Ok(found)
+        })
+    }
+
+    // Whether the history entry came with the list of files its job left
+    // not whole; false for an entry that is not there.
+    fn history_incomplete_files_recorded(&self, job_id: u64) -> Result<bool, StateError> {
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            let row = SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT incomplete_files_recorded FROM job_history WHERE job_id = {}",
+                &[SqlArg::I64(job_id as i64)],
+            )
+            .await?;
+            row.map_or(Ok(false), |row| row.bool("incomplete_files_recorded"))
         })
     }
 

@@ -786,19 +786,25 @@ pub async fn clear_archived_history_files_tx(
 }
 
 // The files `job_id` left in its output that are not whole, relative to the
-// output folder, in place of any list before. In bind-sized chunks, each one
-// statement. A path listed twice is one row.
+// output folder, in place of any list before, and whether its history row
+// has that list: `None` when nothing could say. In bind-sized chunks, each
+// one statement. A path listed twice is one row.
 pub async fn replace_job_history_incomplete_files_tx(
     tx: &mut SqlTx<'_>,
     job_id: i64,
-    paths: &[String],
+    paths: Option<&[String]>,
 ) -> Result<(), StateError> {
     tx.execute(
         "DELETE FROM job_history_incomplete_files WHERE job_id = {}",
         &[SqlArg::I64(job_id)],
     )
     .await?;
-    let mut paths: Vec<&String> = paths.iter().collect();
+    tx.execute(
+        "UPDATE job_history SET incomplete_files_recorded = {} WHERE job_id = {}",
+        &[SqlArg::Bool(paths.is_some()), SqlArg::I64(job_id)],
+    )
+    .await?;
+    let mut paths: Vec<&String> = paths.unwrap_or_default().iter().collect();
     paths.sort_unstable();
     paths.dedup();
     let rows = max_rows_for_tx(tx, 2);

@@ -2669,4 +2669,11 @@ async fn completed_files_of_a_failed_or_unknown_job() {
 
     let unknown = completed_files_page(&h, 7_299, "").await;
     assert!(unknown.is_null());
+
+    // A partial job whose history does not record what it left not whole
+    // cannot list its whole files.
+    let mut row = sample_history_row(7_204, "Unrecorded", "partial", 1_700_000_000);
+    row.output_dir = Some(dir.path().to_string_lossy().into_owned());
+    h.insert_history_row(&row);
+    assert!(completed_files_page(&h, 7_204, "").await.is_null());
 }

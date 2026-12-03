@@ -191,7 +191,7 @@ pub fn put_history_incomplete_files(db: &crate::Database, job_id: crate::JobId, 
                 crate::history::persistence::replace_job_history_incomplete_files_tx(
                     tx,
                     job_id.0 as i64,
-                    &paths,
+                    Some(&paths),
                 )
                 .await
             })

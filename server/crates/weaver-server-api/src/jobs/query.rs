@@ -415,8 +415,9 @@ impl JobsQuery {
     /// unrepaired, withheld or unchecked. A complete job lists every file,
     /// a partial one the files it delivered whole, a failed one none; a
     /// seeding torrent lists its files. Null while the job has not finished
-    /// or is not known. Once the entry was archived, or its folder is gone,
-    /// the page is empty.
+    /// or is not known, and for a partial job whose history does not record
+    /// which files it left not whole. Once the entry was archived, or its
+    /// folder is gone, the page is empty.
     #[graphql(guard = "ReadGuard")]
     async fn completed_files(
         &self,
@@ -460,6 +461,19 @@ impl JobsQuery {
                     files: Vec::new(),
                     next_cursor: None,
                 }));
+            }
+            // A partial job archived without the list, or before it was
+            // kept, cannot tell its whole files from the rest.
+            if outcome == JobOutcome::Partial {
+                let db = ctx.data::<Database>()?.clone();
+                let recorded = spawn_blocking_with(
+                    move || db.history_incomplete_files_recorded(job_id),
+                    state_error,
+                )
+                .await?;
+                if !recorded {
+                    return Ok(None);
+                }
             }
             (output_dir, outcome, true)
         };
