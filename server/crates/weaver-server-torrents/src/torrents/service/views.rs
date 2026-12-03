@@ -413,6 +413,22 @@ pub struct FilesPage {
     pub total: usize,
 }
 
+/// One page of the files a finished torrent holds whole
+/// (`TorrentService::completed_files`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletedPage {
+    /// The directory its files are in.
+    pub root: std::path::PathBuf,
+    /// Each file's place in the list, its path under `root`, and its length.
+    pub files: Vec<(u64, String, u64)>,
+    /// The place the next page follows, when files may follow this one.
+    pub next: Option<u64>,
+}
+
+// How many of a torrent's files one look at its figures takes while a page
+// of its completed files is gathered.
+const COMPLETED_CHUNK: usize = 4096;
+
 // What the exporter reads of a torrent beside its view.
 struct Unviewed {
     wanted_bytes: u64,
@@ -970,6 +986,98 @@ impl TorrentService {
             })
             .collect();
         Some(FilesPage { files, total })
+    }
+
+    /// One page of the files a finished torrent holds whole, from the
+    /// `from`th on: the files it wants and has, in index order, then what
+    /// its unpacking placed beside them, each by its path under the
+    /// directory its files are in. At most `limit`, each with its place in
+    /// that list. A file of its own is not looked at on disk; one its
+    /// unpacking placed is, off the runtime, and left out when it is gone.
+    /// None while it is not complete or still unpacking; `NotFound` when
+    /// there is no such torrent.
+    pub async fn completed_files(
+        &self,
+        job_id: JobId,
+        from: u64,
+        limit: usize,
+    ) -> Result<Option<CompletedPage>, ActionError> {
+        self.ensure(&[job_id]).await;
+        let (root, mut files, count, unpacked) = {
+            let live = self.inner.live.lock().await;
+            let torrent = live.get(&job_id).ok_or(ActionError::NotFound(job_id))?;
+            if !torrent.complete() || torrent.unpacking() {
+                return Ok(None);
+            }
+            let root = super::files_dir(torrent);
+            let Some(layout) = torrent.layout.as_deref() else {
+                return Ok(Some(CompletedPage {
+                    root,
+                    files: Vec::new(),
+                    next: None,
+                }));
+            };
+            let count = layout.file_count();
+            let mut files = Vec::new();
+            let mut at = usize::try_from(from).unwrap_or(usize::MAX).min(count);
+            // One past the page tells whether more follow.
+            while at < count && files.len() <= limit {
+                let chunk = at..at.saturating_add(COMPLETED_CHUNK).min(count);
+                at = chunk.end;
+                for index in torrent.whole_wanted(chunk) {
+                    let Some(file) = layout.file(index) else {
+                        continue;
+                    };
+                    files.push((index as u64, file.name.clone(), file.length));
+                    if files.len() > limit {
+                        break;
+                    }
+                }
+            }
+            (
+                root,
+                files,
+                count as u64,
+                torrent.record.unpack_end.is_some(),
+            )
+        };
+        let mut next = None;
+        if files.len() <= limit && unpacked {
+            let offset = from.saturating_sub(count);
+            let want = limit + 1 - files.len();
+            let db = self.inner.db.clone();
+            let dir = root.clone();
+            let outputs = tokio::task::spawn_blocking(move || {
+                let names = db
+                    .torrent_outputs_page(job_id, offset as usize, want)
+                    .map_err(|error| ActionError::State(error.to_string()))?;
+                let more = names.len() == want;
+                let mut found = Vec::with_capacity(names.len());
+                for (at, name) in names.into_iter().enumerate() {
+                    let Ok(meta) = std::fs::metadata(dir.join(&name)) else {
+                        continue;
+                    };
+                    if meta.is_file() {
+                        found.push((count + offset + at as u64, name, meta.len()));
+                    }
+                }
+                Ok::<_, ActionError>((found, more))
+            })
+            .await
+            .map_err(|error| ActionError::State(error.to_string()))??;
+            let (found, full) = outputs;
+            files.extend(found);
+            // A name gone from the disk leaves the page short of one past
+            // it: a full read says more may follow its last name.
+            if full {
+                next = Some(count + offset + want as u64 - 1);
+            }
+        }
+        if files.len() > limit {
+            files.truncate(limit);
+            next = files.last().map(|file| file.0);
+        }
+        Ok(Some(CompletedPage { root, files, next }))
     }
 
     /// One page of the files the torrent's unpacking placed beside its own,

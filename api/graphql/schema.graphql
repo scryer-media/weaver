@@ -3930,11 +3930,15 @@ type QueryRoot {
 	One page of the files a finished job delivered whole, in path order:
 	every file in its output folder except those it left damaged,
 	unrepaired, withheld or unchecked. A complete job lists every file,
-	a partial one the files it delivered whole, a failed one none; a
-	seeding torrent lists its files. Null while the job has not finished
-	or is not known, and for a partial job whose history does not record
-	which files it left not whole. Once the entry was archived, or its
-	folder is gone, the page is empty.
+	a partial one the files it delivered whole, a failed one none. A
+	torrent lists, from its own file list, the files it wanted and has
+	whole and what its unpacking placed beside them, under the folder its
+	files are in, in the order the torrent lists them; its cursor is a
+	place in that list. Null while the job has not finished or is not
+	known, for a partial job whose history does not record which files
+	it left not whole, and for a torrent whose history does not record
+	its files. Once the entry was archived, or its folder is gone, the
+	page is empty.
 	"""
 	completedFiles(		jobId: Int!,
 		"""

@@ -126,6 +126,8 @@ enum DbWriteCommand {
         retires: bool,
         // The files the torrent's job wrote, listed with its row.
         files: Arc<[crate::torrents::persistence::HistoryFile]>,
+        // The files it held whole, from its own file list.
+        completed: Option<Arc<crate::torrents::persistence::CompletedList>>,
         committed: oneshot::Sender<()>,
         kept: oneshot::Sender<()>,
     },
@@ -176,6 +178,7 @@ struct TorrentArchive {
     history: Box<crate::history::JobHistoryRow>,
     retires: bool,
     files: Arc<[crate::torrents::persistence::HistoryFile]>,
+    completed: Option<Arc<crate::torrents::persistence::CompletedList>>,
     committed: oneshot::Sender<()>,
     kept: oneshot::Sender<()>,
 }
@@ -214,6 +217,7 @@ enum ArchiveOf {
     Torrent {
         retires: bool,
         files: Arc<[crate::torrents::persistence::HistoryFile]>,
+        completed: Option<Arc<crate::torrents::persistence::CompletedList>>,
     },
 }
 
@@ -326,8 +330,12 @@ fn archive_one(
             *failure_kind,
             incomplete_files.clone(),
         ),
-        ArchiveOf::Torrent { retires, files } => writer
-            .write_torrent_history(history, *retires, files)
+        ArchiveOf::Torrent {
+            retires,
+            files,
+            completed,
+        } => writer
+            .write_torrent_history(history, *retires, files, completed.as_ref())
             .map(|()| Some((**history).clone())),
     };
     let archived = archived.inspect_err(|error| {
@@ -483,6 +491,7 @@ async fn execute_write_command(
             history,
             retires,
             files,
+            completed,
             committed,
             kept,
         } => {
@@ -491,6 +500,7 @@ async fn execute_write_command(
                 history,
                 retires,
                 files,
+                completed,
                 committed,
                 kept,
             };
@@ -667,6 +677,7 @@ async fn archive_torrent(
         history,
         retires,
         files,
+        completed,
         committed,
         kept,
     } = archive;
@@ -679,7 +690,11 @@ async fn archive_torrent(
             typed_terminal_cause: None,
             failure_kind: None,
             committed: Some(committed),
-            of: ArchiveOf::Torrent { retires, files },
+            of: ArchiveOf::Torrent {
+                retires,
+                files,
+                completed,
+            },
         };
         archive_kept(&blocking, &failures, &mut archive, false)
             .err()
@@ -726,6 +741,7 @@ fn archive_torrents_at_once(
                 (*archive.history).clone(),
                 archive.retires,
                 Arc::clone(&archive.files),
+                archive.completed.clone(),
             )
         })
         .collect();
@@ -1332,7 +1348,8 @@ impl Database {
     // Queue a torrent's job's history row through the writer's archives:
     // written in its turn, or, refused for want of room, kept and tried
     // again as an NZB job's archive is. `retires` removes the torrent in the
-    // same transaction. The first receiver fires once the row is written;
+    // same transaction. `completed` lists the files it held whole, or is
+    // none when that is not known. The first receiver fires once the row is written;
     // the second once it is kept. A row lost any other way drops both.
     pub fn queue_torrent_history(
         &self,
@@ -1340,6 +1357,7 @@ impl Database {
         history: crate::history::JobHistoryRow,
         retires: bool,
         files: Vec<crate::torrents::persistence::HistoryFile>,
+        completed: Option<crate::torrents::persistence::CompletedList>,
     ) -> Result<(oneshot::Receiver<()>, oneshot::Receiver<()>), StateError> {
         let (committed, written) = oneshot::channel();
         let (kept, held) = oneshot::channel();
@@ -1349,6 +1367,7 @@ impl Database {
                 history: Box::new(history),
                 retires,
                 files: files.into(),
+                completed: completed.map(Arc::new),
                 committed,
                 kept,
             },
@@ -1367,11 +1386,12 @@ impl Database {
             crate::history::JobHistoryRow,
             bool,
             Vec<crate::torrents::persistence::HistoryFile>,
+            Option<crate::torrents::persistence::CompletedList>,
         )>,
     ) -> Result<Vec<HistoryWaits>, StateError> {
         let mut archives = Vec::with_capacity(rows.len());
         let mut waits = Vec::with_capacity(rows.len());
-        for (job_id, history, retires, files) in rows {
+        for (job_id, history, retires, files, completed) in rows {
             let (committed, written) = oneshot::channel();
             let (kept, held) = oneshot::channel();
             archives.push(TorrentArchive {
@@ -1379,6 +1399,7 @@ impl Database {
                 history: Box::new(history),
                 retires,
                 files: files.into(),
+                completed: completed.map(Arc::new),
                 committed,
                 kept,
             });

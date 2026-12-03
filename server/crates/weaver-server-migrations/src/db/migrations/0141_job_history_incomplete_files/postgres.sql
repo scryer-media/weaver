@@ -14,3 +14,20 @@ CREATE TABLE job_history_incomplete_files (
 -- one, finished before the list was kept or archived at start-up from its
 -- active row alone, cannot say which of its files are whole.
 ALTER TABLE job_history ADD COLUMN incomplete_files_recorded BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- The files a torrent's job held whole as it went to history, from the
+-- torrent's own file list: the files it wanted and had, in the order the
+-- torrent lists them, then what its unpacking placed beside them. Each is a
+-- path relative to `job_history.completed_files_root`. Written with the
+-- history row, in place of any earlier list, and deleted with it. Pages are
+-- read by the primary key.
+CREATE TABLE job_history_completed_files (
+    job_id  BIGINT NOT NULL,
+    ordinal BIGINT NOT NULL,
+    path    TEXT NOT NULL,
+    PRIMARY KEY (job_id, ordinal)
+);
+
+-- The folder a torrent's completed files are listed under; set only when
+-- its history row came with that list.
+ALTER TABLE job_history ADD COLUMN completed_files_root TEXT;

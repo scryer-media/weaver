@@ -243,12 +243,14 @@ mod tests {
     async fn history_without_nzbs(pool: &SqlitePool) -> Vec<(i64, String)> {
         let columns: Vec<String> = sqlx::query_scalar(
             // `release_name`, `search_key`, the archive columns, the download
-            // summary, the swept stamp and the protocol are added after 85
-            // and filled by their own steps.
+            // summary, the swept stamp, the protocol, the incomplete files'
+            // mark and the completed files' root are added after 85 and filled
+            // by their own steps.
             "SELECT name FROM pragma_table_info('job_history')
               WHERE name NOT IN ('nzb_zstd', 'release_name', 'search_key', 'archived_at',
                                  'archived_file_count', 'archived_file_bytes',
-                                 'download_summary', 'files_swept_at', 'protocol')
+                                 'download_summary', 'files_swept_at', 'protocol',
+                                 'incomplete_files_recorded', 'completed_files_root')
               ORDER BY cid",
         )
         .fetch_all(pool)

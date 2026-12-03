@@ -2677,3 +2677,91 @@ async fn completed_files_of_a_failed_or_unknown_job() {
     h.insert_history_row(&row);
     assert!(completed_files_page(&h, 7_204, "").await.is_null());
 }
+
+// A torrent's history lists its completed files from the torrent's own file
+// list, under the folder its files are in, page by page in the order the
+// torrent listed them: a file gone from the disk is left out, and a file of
+// the folder the list does not name is never listed.
+#[tokio::test]
+async fn completed_files_of_a_torrent_come_from_its_list() {
+    let h = TestHarness::new().await;
+    let shared = tempfile::tempdir().unwrap();
+    for (rel, bytes) in [
+        ("Movie.mkv", 7),
+        ("Extras/Featurette.mkv", 3),
+        ("Movie.nfo", 2),
+        // A file of the folder the torrent never named, such as one it
+        // ignored or another job's.
+        ("Ignored.sample.mkv", 9),
+    ] {
+        let path = shared.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, vec![0u8; bytes]).unwrap();
+    }
+    let mut row = sample_history_row(7_301, "Movie", "complete", 1_700_000_000);
+    row.protocol = weaver_server_core::Protocol::Torrent;
+    // The folder claimed for it, which an unfoldered torrent's files are
+    // not in.
+    row.output_dir = Some(shared.path().join("Movie").to_string_lossy().into_owned());
+    let list = weaver_server_core::torrents::persistence::CompletedList {
+        root: shared.path().to_string_lossy().into_owned(),
+        files: [
+            "Movie.mkv",
+            "Gone.mkv",
+            "Extras/Featurette.mkv",
+            "Movie.nfo",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    };
+    let (written, _) =
+        h.db.queue_torrent_history(
+            weaver_server_core::JobId(7_301),
+            row,
+            false,
+            Vec::new(),
+            Some(list),
+        )
+        .unwrap();
+    written.await.unwrap();
+
+    let first = completed_files_page(&h, 7_301, ", first: 2").await;
+    assert_eq!(first["outcome"].as_str(), Some("COMPLETE"));
+    assert_eq!(
+        first["outputDir"].as_str(),
+        Some(shared.path().to_string_lossy().as_ref())
+    );
+    assert_eq!(completed_paths(&first), ["Movie.mkv"]);
+    assert_eq!(first["files"][0]["sizeBytes"].as_u64(), Some(7));
+    let after = first["nextCursor"].as_str().unwrap().to_string();
+    let second = completed_files_page(&h, 7_301, &format!(", first: 2, after: \"{after}\"")).await;
+    assert_eq!(
+        completed_paths(&second),
+        ["Extras/Featurette.mkv", "Movie.nfo"]
+    );
+    assert_eq!(second["files"][0]["name"].as_str(), Some("Featurette.mkv"));
+    assert!(second["nextCursor"].is_null());
+
+    // A torrent's history written without its list cannot say which files
+    // it held whole.
+    let mut row = sample_history_row(7_302, "Unlisted", "complete", 1_700_000_000);
+    row.protocol = weaver_server_core::Protocol::Torrent;
+    row.output_dir = Some(shared.path().to_string_lossy().into_owned());
+    h.insert_history_row(&row);
+    assert!(completed_files_page(&h, 7_302, "").await.is_null());
+
+    // A row written again without the list no longer has the one before.
+    let mut row = sample_history_row(7_301, "Movie", "complete", 1_700_000_000);
+    row.protocol = weaver_server_core::Protocol::Torrent;
+    let (written, _) =
+        h.db.queue_torrent_history(
+            weaver_server_core::JobId(7_301),
+            row,
+            false,
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+    written.await.unwrap();
+    assert!(completed_files_page(&h, 7_301, "").await.is_null());
+}

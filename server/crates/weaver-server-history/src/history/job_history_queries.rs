@@ -42,6 +42,15 @@ const JOB_HISTORY_SELECT_ALIASED: &str =
 #[cfg(any(test, feature = "test-support"))]
 pub const JOB_HISTORY_SELECTS: [&str; 2] = [JOB_HISTORY_SELECT, JOB_HISTORY_SELECT_ALIASED];
 
+/// A page of the files a torrent's history entry lists as held whole: the
+/// folder they are under, and each file's place in the list with its path
+/// relative to that folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryCompletedFiles {
+    pub root: String,
+    pub files: Vec<(u64, String)>,
+}
+
 pub trait HistoryQueries {
     fn get_job_history(&self, job_id: u64) -> Result<Option<JobHistoryRow>, StateError>;
     fn get_job_history_profiled(
@@ -80,6 +89,12 @@ pub trait HistoryQueries {
         paths: Vec<String>,
     ) -> Result<std::collections::HashSet<String>, StateError>;
     fn history_incomplete_files_recorded(&self, job_id: u64) -> Result<bool, StateError>;
+    fn history_completed_files_page(
+        &self,
+        job_id: u64,
+        from: u64,
+        limit: usize,
+    ) -> Result<Option<HistoryCompletedFiles>, StateError>;
     fn list_job_history(&self, filter: &HistoryFilter) -> Result<Vec<JobHistoryRow>, StateError>;
     fn count_job_history(&self, filter: &HistoryFilter) -> Result<u32, StateError>;
     fn count_job_history_by_category(
@@ -352,6 +367,50 @@ impl<D: HistoryDatabase> HistoryQueries for D {
             )
             .await?;
             row.map_or(Ok(false), |row| row.bool("incomplete_files_recorded"))
+        })
+    }
+
+    // The files a torrent's history entry lists as held whole, from the
+    // `from`th on, at most `limit` of them, and the folder they are under;
+    // `None` when the entry is not there or came without that list. One
+    // read of the entry by its key and one range of the list's.
+    fn history_completed_files_page(
+        &self,
+        job_id: u64,
+        from: u64,
+        limit: usize,
+    ) -> Result<Option<HistoryCompletedFiles>, StateError> {
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            let Some(row) = SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT completed_files_root FROM job_history WHERE job_id = {}",
+                &[SqlArg::I64(job_id as i64)],
+            )
+            .await?
+            else {
+                return Ok(None);
+            };
+            let Some(root) = row.opt_text("completed_files_root")? else {
+                return Ok(None);
+            };
+            let rows = SqlRuntime::fetch_all(
+                datastore.read_exec(),
+                "SELECT ordinal, path FROM job_history_completed_files
+                  WHERE job_id = {} AND ordinal >= {}
+                  ORDER BY ordinal LIMIT {}",
+                &[
+                    SqlArg::I64(job_id as i64),
+                    SqlArg::I64(from.min(i64::MAX as u64) as i64),
+                    SqlArg::I64(limit.min(i64::MAX as usize) as i64),
+                ],
+            )
+            .await?;
+            let files = rows
+                .iter()
+                .map(|row| Ok((row.i64("ordinal")?.max(0) as u64, row.text("path")?)))
+                .collect::<Result<Vec<_>, StateError>>()?;
+            Ok(Some(HistoryCompletedFiles { root, files }))
         })
     }
 

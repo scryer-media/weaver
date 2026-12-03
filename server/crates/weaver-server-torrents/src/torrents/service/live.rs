@@ -640,6 +640,40 @@ impl Live {
         }
     }
 
+    // Of the files in `files`, by index, those it wants and holds whole:
+    // padding is none of them. What it holds is its store's, as its
+    // completion reads it (`completes`, `reopens`), else its session's, or,
+    // before either, the pieces it kept; one that kept none, or is in seed
+    // mode, holds every file as `reopens` takes it to. Reads only those
+    // files' figures.
+    pub(super) fn whole_wanted(&self, files: std::ops::Range<usize>) -> Vec<usize> {
+        let Some(layout) = self.layout.as_deref() else {
+            return Vec::new();
+        };
+        let files = files.start.min(layout.file_count())..files.end.min(layout.file_count());
+        let have = match (self.store.as_deref(), &self.attached) {
+            (Some(store), _) => Some(store.file_have_of(files.clone())),
+            (None, Some(_)) => Some(self.file_have_page(files.clone())),
+            (None, None)
+                if !self.record.seed_mode && matches!(self.kept_at_boot, Some(Some(_))) =>
+            {
+                Some(self.file_have_page(files.clone()))
+            }
+            (None, None) => None,
+        };
+        files
+            .enumerate()
+            .filter_map(|(at, index)| {
+                let file = layout.file(index)?;
+                let wanted = self.levels.get(index).copied().unwrap_or_default().wanted();
+                let whole = have
+                    .as_ref()
+                    .is_none_or(|have| have.get(at).copied().unwrap_or(0) >= file.length);
+                (!file.padding && wanted && whole).then_some(index)
+            })
+            .collect()
+    }
+
     // The session's figures for the torrent now, over what was kept of it,
     // with its durations as last kept.
     fn sampled(&self, now: i64) -> Reading {
