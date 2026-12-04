@@ -233,6 +233,8 @@ pub(super) fn repair_set(
     let Ok(layout) = BlockLayout::new(set, &options).map(Arc::new) else {
         return failed(0, 0, &proven, access);
     };
+    let memory = budget.memory_or(super::REPAIR_MEMORY_LIMIT);
+    let window = verify_window(memory);
     // The extents the members proved, by fingerprint and length, and those
     // they did not, with the member each would go back into.
     let mut held = BTreeMap::new();
@@ -243,7 +245,8 @@ pub(super) fn repair_set(
             return failed(0, 0, &proven, access);
         };
         let member = bound.get(file.path()).copied();
-        let evidence = member.and_then(|member| evidence(&layout, index, member, &options, access));
+        let evidence =
+            member.and_then(|member| evidence(&layout, index, member, &options, window, access));
         if let (Some(member), Some(evidence)) = (member, &evidence) {
             for extent in verdicted(shape, evidence, ExtentVerdict::Intact) {
                 if let Some(key) = sum(&extent) {
@@ -297,7 +300,6 @@ pub(super) fn repair_set(
     if writes > 0 {
         access.will_write(writes.saturating_mul(2));
     }
-    let memory = budget.memory_or(super::REPAIR_MEMORY_LIMIT);
     let copied = copy_held(&held, &unproven, memory.max(READ), access);
     proven.retain(|(member, range)| !copied.contains(&(*member, range.start, range.end)));
     let lost: BTreeSet<u64> = unproven
@@ -451,17 +453,34 @@ fn copy_held(
     copied
 }
 
-// What the member's bytes prove against its description, read a piece at a
-// time, each piece by the runs of it that arrived. A set's blocks are judged
-// over the described range alone, so bytes a member carries past it are not
-// read; a hole leaves unknown only the extents it touches, and a run that
-// does not read back leaves those it holds unknown, and the reading carries
-// on past it.
+// How much of a member one verification read takes: inside a pool, as much
+// as lets the verifier spread its hashing over every thread of it, par3-rs's
+// `POOL_HASH_BYTES` for each, up to the memory granted; outside one, `READ`.
+fn verify_window(memory: u64) -> u64 {
+    if rayon::current_thread_index().is_none() {
+        return READ;
+    }
+    let threads = rayon::current_num_threads() as u64;
+    (par3_rs::POOL_HASH_BYTES as u64)
+        .saturating_mul(threads)
+        .min(memory)
+        .max(READ)
+}
+
+// What the member's bytes prove against its description, read `window`
+// bytes at a time, each piece by the runs of it that arrived. A set's
+// blocks are judged over the described range alone, so bytes a member
+// carries past it are not read; a hole leaves unknown only the extents it
+// touches, and a run that does not read back leaves those it holds unknown,
+// and the reading carries on past it. Inside a pool the verifier hashes on
+// it: a repair runs inside the pool granted to repairs, never on the async
+// runtime.
 fn evidence(
     layout: &Arc<BlockLayout>,
     file: usize,
     member: MemberId,
     options: &ExecutionOptions,
+    window: u64,
     access: &mut dyn MemberAccess,
 ) -> Option<FileEvidence> {
     let described = layout.files().get(file)?.len;
@@ -470,11 +489,12 @@ fn evidence(
     let source = SourceId(u64::from(member.0));
     let mut verifier =
         StreamingVerifier::new(Arc::clone(layout), file, source, snapshot, options.clone()).ok()?;
+    verifier.set_pool_hashing(rayon::current_thread_index().is_some());
     let mut bytes = Vec::new();
     let mut runs = Vec::new();
     let mut offset = 0;
     while offset < len {
-        let end = len.min(offset.saturating_add(READ));
+        let end = len.min(offset.saturating_add(window));
         runs.clear();
         access.arrived(member, ByteRange::new(offset, end), &mut runs);
         for run in &runs {

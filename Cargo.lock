@@ -6889,6 +6889,7 @@ dependencies = [
  "lzma-turbo",
  "par2-rs",
  "par3-rs",
+ "rayon",
  "rmp-serde",
  "serde",
  "sevenz-turbo",

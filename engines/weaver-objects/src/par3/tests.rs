@@ -132,6 +132,44 @@ fn par3_repairs_one_damaged_member() {
     assert!(job.store.members[&second] == two);
 }
 
+// Inside a pool of four, a member is verified in reads of a mebibyte for
+// each thread, its hashing spread over the pool; outside one, a mebibyte
+// at a time. Either way the same bytes are read back and the member
+// repairs alike.
+#[test]
+fn a_member_verified_inside_a_pool_reads_wider_and_repairs_alike() {
+    const MIB: usize = 1 << 20;
+    let one = payload(17, 6 * MIB + 3000);
+    let files = par3_set("set", &[("one.bin", &one)], 64 * BLOCK, 2);
+    let mut wrong = one.clone();
+    wrong[5 * MIB + 17] ^= 0x42;
+    let repaired = |pool: Option<&rayon::ThreadPool>| {
+        let mut job = job(&files);
+        let member = job.member("one.bin", &wrong);
+        bind(&mut job);
+        let mut repair = || {
+            job.object
+                .repair(&mut job.store, weaver_graph::Budget::default())
+        };
+        let outcome = match pool {
+            Some(pool) => pool.install(repair),
+            None => repair(),
+        };
+        assert!(job.store.members[&member] == one);
+        (outcome, job.store.reads, job.store.read_bytes)
+    };
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    let (alone, alone_reads, alone_bytes) = repaired(None);
+    let (pooled, pooled_reads, pooled_bytes) = repaired(Some(&pool));
+    assert!(matches!(alone, RepairOutcome::Repaired { .. }), "{alone:?}");
+    assert_eq!(pooled, alone);
+    assert_eq!(pooled_bytes, alone_bytes);
+    assert!(pooled_reads < alone_reads, "{pooled_reads} {alone_reads}");
+}
+
 // A member none of whose bytes came, booked at more than the described
 // length for the articles it lost, is rebuilt at the described length and
 // takes it, keeping its name.

@@ -21,6 +21,7 @@ flate2 = { workspace = true }
 lzma-turbo = { workspace = true }
 par2-rs = { workspace = true }
 par3-rs = { workspace = true }
+rayon = { workspace = true }
 rmp-serde = { workspace = true }
 serde = { workspace = true }
 sevenz-turbo = { workspace = true }
