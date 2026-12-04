@@ -21,11 +21,14 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use par3_rs::ingest::{IngestedPacket, PacketScanner, PayloadKind, PayloadRef, ScanEvent};
+use par3_rs::mount::MountKind;
 use par3_rs::runtime::{ExecutionOptions, MemoryBudget, ScanWorkBudget};
 use par3_rs::source::{SourceAccess, SourceId, SourceSnapshot};
 use par3_rs::{Fingerprint, InputSetId, Packet, Par3Set, ScanLimits};
 use weaver_graph::recovery::MemberAccess;
 use weaver_graph::{ByteRange, VolumeIndex};
+
+use super::columns::Relay;
 
 // The least one read of a volume through the namespace takes while a scan
 // reads it, so a span is read in pieces of this, not a header at a time.
@@ -46,6 +49,9 @@ pub(super) struct Row {
 pub(super) struct Payloads {
     pub(super) recovery: Vec<Row>,
     pub(super) data: Vec<(u64, PayloadRef)>,
+    // Every packet of the set the scan admitted, once each, for a repair
+    // session to admit in turn.
+    pub(super) packets: Vec<IngestedPacket>,
 }
 
 // The sets the volumes describe, each with what it carries, and the reader
@@ -61,6 +67,9 @@ pub(super) struct Read {
 pub(super) struct Volumes {
     spans: Vec<(VolumeIndex, ByteRange)>,
     window: Mutex<Window>,
+    // While a repair session reads from a thread of its own, the way its
+    // reads go back to the repair's thread.
+    relay: Mutex<Option<Relay>>,
 }
 
 // The piece held, and the read the last call found it does not hold.
@@ -77,6 +86,7 @@ impl Volumes {
         Self {
             spans,
             window: Mutex::new(Window::default()),
+            relay: Mutex::new(None),
         }
     }
 
@@ -87,6 +97,10 @@ impl Volumes {
 
     fn window(&self) -> std::sync::MutexGuard<'_, Window> {
         self.window.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn relayed(&self) -> std::sync::MutexGuard<'_, Option<Relay>> {
+        self.relay.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     // Hold the piece the last read missed, read through the namespace at
@@ -192,7 +206,8 @@ impl SourceAccess for Volumes {
     }
 
     // A read is answered whole from the piece held, or not at all, and the
-    // read is noted for `fill`.
+    // read is noted for `fill`; from a repair session's thread, whole
+    // through the relay or not at all.
     fn read_at(&self, source: SourceId, offset: u64, out: &mut [u8]) -> io::Result<usize> {
         let Some(span) = self.span(source) else {
             return Ok(0);
@@ -200,6 +215,11 @@ impl SourceAccess for Volumes {
         let want = span.len().saturating_sub(offset).min(out.len() as u64);
         if want == 0 {
             return Ok(0);
+        }
+        let relay = self.relayed().clone();
+        if let Some(relay) = relay {
+            let volume = self.spans[source.0 as usize].0;
+            return relay.read_volume(volume, ByteRange::at(span.start + offset, want), out);
         }
         let mut window = self.window();
         let held = window.source == Some(source)
@@ -222,6 +242,21 @@ impl SourceAccess for Volumes {
             .map(|span| span.len())
             .filter(|len| offset < *len)
             .map(|len| offset..len))
+    }
+
+    // A volume is read through the namespace on the repair's thread, a
+    // piece at a time, so none is read side by side or ahead.
+    fn positioned_reads(&self, _source: SourceId) -> bool {
+        false
+    }
+
+    fn advise(&self, _source: SourceId, _offset: u64, _len: u64) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    // The namespace's storage is not a mount par3-rs probes.
+    fn mount_kind(&self, _source: SourceId) -> MountKind {
+        MountKind::Unknown
     }
 }
 
@@ -252,6 +287,7 @@ pub(super) fn read(
     let mut seen: HashSet<Fingerprint> = HashSet::new();
     let mut metadata: Vec<Packet> = Vec::new();
     let mut carried: BTreeMap<InputSetId, Vec<PayloadRef>> = BTreeMap::new();
+    let mut kept: BTreeMap<InputSetId, Vec<IngestedPacket>> = BTreeMap::new();
     for at in 0..volumes.spans.len() {
         let id = SourceId(at as u64);
         let Some(found) = volumes.scan(&source, id, &options, limits, access) else {
@@ -269,6 +305,7 @@ pub(super) fn read(
                     .or_default()
                     .push(payload.clone());
             }
+            kept.entry(packet.input_set_id()).or_default().push(packet);
         }
     }
     let empty = |volumes| Read {
@@ -285,7 +322,12 @@ pub(super) fn read(
     }
     let payloads = sets
         .iter()
-        .map(|set| payloads(set, carried.remove(&set.input_set_id()).unwrap_or_default()))
+        .map(|set| {
+            let id = set.input_set_id();
+            let mut payloads = payloads(set, carried.remove(&id).unwrap_or_default());
+            payloads.packets = kept.remove(&id).unwrap_or_default();
+            payloads
+        })
         .collect();
     Read {
         sets,
@@ -338,5 +380,9 @@ fn payloads(set: &Par3Set, found: Vec<PayloadRef>) -> Payloads {
     if run > 1 {
         recovery.truncate(recovery.len() - run);
     }
-    Payloads { recovery, data }
+    Payloads {
+        recovery,
+        data,
+        packets: Vec::new(),
+    }
 }

@@ -19,6 +19,7 @@
 // identifies it, and the next bind gives it the described name. A described
 // file no member is is announced absent, and the repair writes it whole.
 
+mod columns;
 pub(crate) mod facts;
 mod identity;
 mod rebuild;
@@ -1417,6 +1418,7 @@ impl Recovery for Par3 {
                 rebuild::repair_set(
                     (&set, &payloads, &volumes),
                     &self.bound,
+                    &self.input,
                     coming,
                     weaver_graph::Budget {
                         memory_bytes: Some(self.workspace(&budget)),

@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 mod bounded;
+mod columns;
 mod elimination;
 mod facts;
 mod indexes;

@@ -32,6 +32,7 @@ use par3_rs::{
 use weaver_graph::recovery::{MemberAccess, RepairOutcome, SharedRead};
 use weaver_graph::{Budget, ByteRange, MemberId, Storage};
 
+use super::columns;
 use super::volumes::{Payloads, Row, Volumes};
 
 // How much of a member one verification read takes.
@@ -205,6 +206,7 @@ fn vouched(
 pub(super) fn repair_set(
     (set, payloads, volumes): (&Par3Set, &Payloads, &Volumes),
     bound: &BTreeMap<String, MemberId>,
+    grid: &crate::grid::Grid,
     coming: bool,
     budget: Budget,
     access: &mut dyn MemberAccess,
@@ -334,6 +336,49 @@ pub(super) fn repair_set(
         || matrix
             .as_ref()
             .is_some_and(|(_, matrix)| matrix.rebuilds(&lost, &available));
+    // By columns where the plan prices them cheaper, or where they need no
+    // more blocks than the set holds and whole blocks need more.
+    if withheld.is_empty() && !lost.is_empty() && !columns::whole_only() {
+        let plan = columns::Plan {
+            set,
+            packets: &payloads.packets,
+            volumes,
+            files: set
+                .files()
+                .iter()
+                .zip(&members)
+                .enumerate()
+                .map(|(index, (file, &member))| {
+                    let len = member.and_then(|member| access.length(member));
+                    let source = columns::source(member, index);
+                    (
+                        file.path().to_owned(),
+                        source,
+                        columns::File { member, len },
+                    )
+                })
+                .collect(),
+            damage: located_damage(&unproven, &copied, grid),
+            rebuilds,
+            memory,
+            workers: budget.threads(),
+        };
+        match columns::repair(&plan, access) {
+            columns::Columns::Repaired(_) => {
+                return SetRepair {
+                    outcome: RepairOutcome::Repaired { slices: rebuilt },
+                    lost: count,
+                };
+            }
+            columns::Columns::Short(need) if !rebuilds && coming => {
+                return SetRepair {
+                    outcome: RepairOutcome::Waiting,
+                    lost: need.min(count),
+                };
+            }
+            _ => {}
+        }
+    }
     if !rebuilds {
         if coming {
             return SetRepair {
@@ -402,6 +447,33 @@ pub(super) fn repair_set(
         outcome: RepairOutcome::Repaired { slices: rebuilt },
         lost: count,
     }
+}
+
+// The damage the articles located in the extents of members not proven and
+// not copied: what of each no article vouched for.
+fn located_damage(
+    unproven: &[(Option<MemberId>, FileExtent)],
+    copied: &BTreeSet<(MemberId, u64, u64)>,
+    grid: &crate::grid::Grid,
+) -> par3_rs::session::DamageMap {
+    let mut damage = par3_rs::session::DamageMap::new();
+    let mut vouched: BTreeMap<MemberId, Vec<ByteRange>> = BTreeMap::new();
+    for (member, extent) in unproven {
+        let Some(member) = *member else {
+            continue;
+        };
+        if copied.contains(&(member, extent.range.start, extent.range.end)) {
+            continue;
+        }
+        let runs = vouched.entry(member).or_insert_with(|| {
+            let mut runs = Vec::new();
+            grid.vouched(member, crate::grid::WHOLE, 0, &mut runs);
+            runs
+        });
+        let source = columns::source(Some(member), 0);
+        columns::locate(&mut damage, source, extent.range.clone(), runs);
+    }
+    damage
 }
 
 // An extent's fingerprint and length, which name its bytes.
