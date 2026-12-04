@@ -237,32 +237,87 @@ async fn carried_utp_mtu_rejection_accounts_for_each_ip_family_before_acceptance
     }
 }
 
-#[tokio::test]
-async fn carried_utp_deferred_socket_wide_error_is_a_sticky_terminal_socket_fault() {
-    for failure in [
-        weaver_torrent::network::message_size_error(),
-        io::Error::other("the carrier stopped"),
-    ] {
+// A send that fails on a socket still open, as a host ENOBUFS or EPERM on
+// the relay does, loses its packet; the socket rests before its next send,
+// doubling from 100 ms, and carries on. A send that succeeds ends the run of
+// failures.
+#[tokio::test(start_paused = true)]
+async fn carried_utp_a_send_error_on_an_open_socket_rests_and_carries_on() {
+    // Queues `bytes` and waits for the worker to hand it to the tunnel; when
+    // it did.
+    async fn handed(
+        carried: &Carried,
+        observed: &mut Observed,
+        bytes: &[u8],
+    ) -> tokio::time::Instant {
+        let target: SocketAddr = PEER.into();
+        accepted(carried, bytes, target);
+        assert_eq!(observed.recv().await.unwrap(), (bytes.to_vec(), target));
+        tokio::time::Instant::now()
+    }
+    let failures: [fn() -> io::Error; 2] = [
+        || io::Error::other("no buffer space available"),
+        weaver_torrent::network::message_size_error,
+    ];
+    for failure in failures {
         let (socket, mut observed, results) = controlled(Some(1280));
         let carried = Carried::new(socket, ([0, 0, 0, 0], 0).into(), true);
-        let target = ([198, 51, 100, 1], 7001).into();
-        accepted(&carried, b"first", target);
-        observed.recv().await.unwrap();
-        accepted(&carried, b"queued", target);
-        results.send(Err(failure)).unwrap();
-        let receive_error = carried.recv_from(&mut [0; 1]).await.unwrap_err();
-        assert_eq!(receive_error.kind(), io::ErrorKind::BrokenPipe);
-        for _ in 0..2 {
-            let error = carried.send_to(b"later", target).await.unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
-            assert_eq!(error.raw_os_error(), None);
-        }
-        assert!(
-            observed.try_recv().is_err(),
-            "queued packets cannot bypass a failed carrier"
+        let first = handed(&carried, &mut observed, b"one").await;
+        results.send(Err(failure())).unwrap();
+        let second = handed(&carried, &mut observed, b"two").await;
+        assert_eq!(second - first, std::time::Duration::from_millis(100));
+        results.send(Err(failure())).unwrap();
+        let third = handed(&carried, &mut observed, b"three").await;
+        assert_eq!(third - second, std::time::Duration::from_millis(200));
+        results.send(Ok(())).unwrap();
+        let fourth = handed(&carried, &mut observed, b"four").await;
+        assert_eq!(fourth, third, "no rest after a send that succeeded");
+        results.send(Err(failure())).unwrap();
+        let fifth = handed(&carried, &mut observed, b"five").await;
+        assert_eq!(
+            fifth - fourth,
+            std::time::Duration::from_millis(100),
+            "the rest starts again from the first"
         );
+        results.send(Ok(())).unwrap();
+        {
+            let sends = carried.sends.as_ref().unwrap();
+            assert!(!sends.pending.lock().unwrap().stopped);
+            assert!(!*sends.terminal.borrow());
+        }
         carried.shutdown().await.unwrap();
     }
+}
+
+#[test]
+fn carried_send_rests_double_from_the_first_to_the_most() {
+    let rests: Vec<u64> = (1..=8)
+        .map(|failures| carried_send_rest(failures).as_millis() as u64)
+        .collect();
+    assert_eq!(rests, [100, 200, 400, 800, 1600, 3200, 5000, 5000]);
+}
+
+// A send that fails on a closed socket with no rebind ends the socket, as
+// before: every later send and receive fails, and nothing queued leaves.
+#[tokio::test]
+async fn carried_utp_a_send_error_on_a_closed_socket_with_no_rebind_ends_it() {
+    let mut first = tunnel_end(6881);
+    let carried = Carried::new(first.end.clone(), ([0, 0, 0, 0], 6881).into(), true);
+    let peer: SocketAddr = PEER.into();
+    first.end.stopped.send_replace(true);
+    accepted(&carried, b"lost", peer);
+    accepted(&carried, b"queued", peer);
+    let sends = carried.sends.as_ref().unwrap();
+    let _ = sends.terminal.subscribe().wait_for(|ended| *ended).await;
+    assert!(sends.pending.lock().unwrap().stopped);
+    let receive_error = carried.recv_from(&mut [0; 1]).await.unwrap_err();
+    assert_eq!(receive_error.kind(), io::ErrorKind::BrokenPipe);
+    for _ in 0..2 {
+        let error = carried.send_to(b"later", peer).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    }
+    assert!(first.sent.try_recv().is_err(), "nothing left the socket");
+    carried.shutdown().await.unwrap();
 }
 
 #[tokio::test]

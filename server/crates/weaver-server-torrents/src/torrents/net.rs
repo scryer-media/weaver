@@ -529,6 +529,17 @@ fn rebind_retry_wait(failures: u32) -> std::time::Duration {
         .min(REBIND_RETRY_MAX)
 }
 
+const CARRIED_SEND_REST_FIRST: std::time::Duration = std::time::Duration::from_millis(100);
+const CARRIED_SEND_REST_MAX: std::time::Duration = std::time::Duration::from_secs(5);
+
+// The rest after the `failures`th send in a row to fail on a socket that is
+// still open: doubling from the first, up to the most.
+fn carried_send_rest(failures: u32) -> std::time::Duration {
+    CARRIED_SEND_REST_FIRST
+        .saturating_mul(1u32 << failures.saturating_sub(1).min(16))
+        .min(CARRIED_SEND_REST_MAX)
+}
+
 // What a carried socket is while its tunnel is being replaced: a link that
 // is down. A packet sent is lost, nothing arrives, and it holds none of the
 // tunnel's bytes, so the old socket's go back before the new one takes its
@@ -684,6 +695,8 @@ impl CarriedSends {
         let Some(mut socket) = placed.borrow_and_update().clone() else {
             return;
         };
+        // Sends in a row that failed on a socket still open.
+        let mut failures = 0u32;
         loop {
             let ready = self.ready.notified();
             tokio::pin!(ready);
@@ -727,19 +740,35 @@ impl CarriedSends {
                 departure.left(handed_off);
             }
             let mut replaced = false;
-            if let Err(error) = sent
-                && !fails_only_its_target(&error)
-            {
-                if self.rebinds.load(Ordering::Relaxed) && socket.is_closed() {
-                    // The tunnel stopped under the packet, which is lost
-                    // with it. The socket carries on inside its replacement.
-                    replaced = true;
-                } else {
-                    // A deferred error belongs to the accepted packet, not to
-                    // a later MTU probe. End this socket instead of
-                    // misattributing it.
-                    self.stop(Some(format!("the tunnel datagram send failed: {error}")));
-                    return;
+            let mut rest = None;
+            match sent {
+                Ok(()) => failures = 0,
+                Err(error) if fails_only_its_target(&error) => {}
+                Err(error) if socket.is_closed() => {
+                    if self.rebinds.load(Ordering::Relaxed) {
+                        // The tunnel stopped under the packet, which is lost
+                        // with it. The socket carries on inside its
+                        // replacement.
+                        replaced = true;
+                    } else {
+                        self.stop(Some(format!("the tunnel datagram send failed: {error}")));
+                        return;
+                    }
+                }
+                Err(error) => {
+                    // The socket is open: the packet is lost, and the socket
+                    // rests before its next send and carries on, as its
+                    // receive does after an error on an open socket.
+                    failures = failures.saturating_add(1);
+                    let wait = carried_send_rest(failures);
+                    weaver_log_throttle::warn_throttled!(
+                        every = std::time::Duration::from_secs(60),
+                        failures,
+                        rest_ms = wait.as_millis() as u64,
+                        %error,
+                        "a torrent datagram send through the tunnel failed; the packet is lost and the socket rests before its next send"
+                    );
+                    rest = Some(wait);
                 }
             }
             let waiters = {
@@ -753,6 +782,15 @@ impl CarriedSends {
             };
             for waker in waiters {
                 waker.wake();
+            }
+            if let Some(wait) = rest {
+                // Senders meanwhile wait on the queue's own bound. A stop
+                // ends the rest.
+                let mut terminal = self.terminal.subscribe();
+                tokio::select! {
+                    () = tokio::time::sleep(wait) => {}
+                    _ = terminal.wait_for(|stopped| *stopped) => return,
+                }
             }
             if replaced {
                 // Nothing more is handed to the closed socket: the next
