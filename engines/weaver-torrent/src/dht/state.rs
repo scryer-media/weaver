@@ -38,7 +38,7 @@ use futures::{FutureExt, Stream, StreamExt, future::BoxFuture, stream::FuturesUn
 use crate::core::{
     compact_ip::{CompactSerialize, CompactSerializeFixedLen},
     hash_id::Id20,
-    net::{DatagramSocket, NoNames, Resolved, Resolver, is_datagram_error},
+    net::{DatagramSocket, NoNames, Resolved, Resolver, is_closed_socket_error, is_datagram_error},
     peer_id::try_decode_peer_id,
     spawn_utils::{spawn, spawn_with_cancel},
 };
@@ -163,6 +163,18 @@ const GROWTH_SPACING: Duration = BOOTSTRAP_RETRY_MIN;
 // per tick
 // (node.cpp:664-673, dht_tracker.cpp:268-283, v2.0.15).
 const REFRESH_SPACING: Duration = BOOTSTRAP_RETRY_MIN;
+
+// The rest after a failed read on the DHT's socket: doubling from the first,
+// up to the most, back to the first once a datagram arrives.
+const DHT_RECV_RETRY_FIRST: Duration = Duration::from_millis(100);
+const DHT_RECV_RETRY_MAX: Duration = Duration::from_secs(5);
+
+// The rest after the `failures`th read in a row to fail.
+fn dht_recv_retry_wait(failures: u32) -> Duration {
+    DHT_RECV_RETRY_FIRST
+        .saturating_mul(1u32 << failures.saturating_sub(1).min(16))
+        .min(DHT_RECV_RETRY_MAX)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CandidateState {
@@ -2755,20 +2767,39 @@ impl DhtWorker {
             }
             Err(Error::DhtDead)
         };
+        // Only a closed socket ends the reader. Any other failed read rests
+        // the reader before the next one, so an error the socket keeps
+        // returning neither spins nor ends the DHT; the writer sends on
+        // meanwhile.
         let reader = async {
             let mut buf = vec![0u8; 16384];
+            let mut failures = 0u32;
             loop {
                 let (size, addr) = match socket.recv_from(&mut buf).await {
-                    Ok(r) => r,
+                    Ok(r) => {
+                        failures = 0;
+                        r
+                    }
                     Err(e) if is_datagram_error(&e) => {
                         debug!("ignoring UDP receive error: {e:#}");
                         continue;
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {
+                    Err(e) if is_closed_socket_error(&e) => {
                         debug!("the DHT's socket has closed: {e:#}");
                         return Err(Error::SocketClosed);
                     }
-                    Err(e) => return Err(Error::Recv(e)),
+                    Err(e) => {
+                        failures = failures.saturating_add(1);
+                        let wait = dht_recv_retry_wait(failures);
+                        weaver_log_throttle::warn_throttled!(
+                            every = Duration::from_secs(60),
+                            failures,
+                            retry_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+                            "receiving on the DHT's socket failed; trying again: {e:#}"
+                        );
+                        tokio::time::sleep(wait).await;
+                        continue;
+                    }
                 };
                 // A dual-stack socket reports an IPv4 source written as
                 // IPv6; it is the IPv4 node it is, which our requests to it

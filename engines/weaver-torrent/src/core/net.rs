@@ -51,6 +51,15 @@ pub(crate) fn is_datagram_error(e: &std::io::Error) -> bool {
             )
 }
 
+// The read errors of a socket that will never read again: a tunnel that has
+// stopped, or a shared socket whose session closed.
+pub(crate) fn is_closed_socket_error(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::NotConnected
+    )
+}
+
 /// An unconnected, message-oriented socket: the shape of a UDP socket, without
 /// requiring it to be one.
 ///

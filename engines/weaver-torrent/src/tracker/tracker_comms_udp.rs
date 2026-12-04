@@ -15,7 +15,7 @@ use std::{
 
 use crate::core::{
     hash_id::Id20,
-    net::{DatagramSocket, NoNames, Resolver, is_datagram_error},
+    net::{DatagramSocket, NoNames, Resolver, is_closed_socket_error, is_datagram_error},
     spawn_utils::spawn_with_cancel,
 };
 use anyhow::{Context, bail};
@@ -582,14 +582,6 @@ impl UdpTrackerClient {
             other => bail!("unexpected response {other:?}, expected announce"),
         }
     }
-}
-
-// The read errors of a socket that will never read again.
-fn is_closed_socket_error(e: &std::io::Error) -> bool {
-    matches!(
-        e.kind(),
-        std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::NotConnected
-    )
 }
 
 const RECV_RETRY_FIRST: Duration = Duration::from_millis(100);
