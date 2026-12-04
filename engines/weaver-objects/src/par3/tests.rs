@@ -5,6 +5,8 @@ mod bounded;
 mod elimination;
 mod facts;
 mod indexes;
+#[cfg(unix)]
+mod measure;
 mod past_hole;
 mod readback;
 mod rebuild_absent;

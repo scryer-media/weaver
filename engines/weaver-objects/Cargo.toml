@@ -37,3 +37,4 @@ weaver-graph = { path = "../weaver-graph", features = ["test-support"] }
 lzma-turbo = { workspace = true, features = ["enc"] }
 sevenz-turbo = { workspace = true, features = ["compress"] }
 tempfile = { workspace = true }
+libc = { workspace = true }

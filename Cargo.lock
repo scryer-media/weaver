@@ -6886,6 +6886,7 @@ dependencies = [
  "bzip2",
  "crc-turbo",
  "flate2",
+ "libc",
  "lzma-turbo",
  "par2-rs",
  "par3-rs",
