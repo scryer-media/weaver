@@ -332,7 +332,11 @@ pub(super) fn repair_set(
     // block that does not authenticate is left out and the repair tried
     // again with the blocks left; only by whole blocks, so the session's
     // repair by columns runs once. Every copy is checked up front only when
-    // the set is short and settling left out blocks whose copies conflict.
+    // the set is short and settling left out blocks whose copies conflict,
+    // or its repair by columns failed with a copy not yet authenticated: the
+    // session was handed the first copy of each block, and a further copy
+    // may be the block. Where a copy then fails, the columns are repaired
+    // once more, from the copies that passed.
     let mut by_columns = withheld.is_empty() && !columns::whole_only();
     let mut checked = false;
     // The blocks left out one at a time, each by the rebuild that spent it.
@@ -349,6 +353,7 @@ pub(super) fn repair_set(
         }
         let mut forgot = None;
         let mut passed = HashSet::new();
+        let mut again = false;
         let ruled = 'attempt: {
             let payloads = &*payloads;
             let carried = carried(set, &layout, (payloads, volumes), access);
@@ -404,6 +409,10 @@ pub(super) fn repair_set(
                             outcome: RepairOutcome::Waiting,
                             lost: need.min(count),
                         });
+                    }
+                    columns::Columns::Failed if !rebuilds && !checked && payloads.unproven() => {
+                        again = true;
+                        break 'attempt None;
                     }
                     _ => {}
                 }
@@ -494,7 +503,8 @@ pub(super) fn repair_set(
             left_out += 1;
         } else {
             checked = true;
-            payloads.check(volumes, held_whole(memory), access);
+            let failed = payloads.check(volumes, held_whole(memory), access);
+            by_columns = again && failed;
         }
     }
 }

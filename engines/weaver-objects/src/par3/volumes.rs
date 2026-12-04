@@ -89,6 +89,13 @@ impl Payloads {
         payload.is_checked() || self.passed.contains(&payload.packet_hash())
     }
 
+    // Whether a copy of a recovery block is yet to be authenticated.
+    pub(super) fn unproven(&self) -> bool {
+        self.copies
+            .iter()
+            .any(|(row, _)| !self.passed(&row.payload))
+    }
+
     // Each packet the repair authenticated as it read it.
     pub(super) fn note_passed(&mut self, passed: impl IntoIterator<Item = Fingerprint>) {
         self.passed.extend(passed);
@@ -189,24 +196,36 @@ impl Payloads {
     // no longer than `whole` is read whole in one read through the
     // namespace and hashed from that piece. Only a set short of blocks whose copies conflict needs this:
     // otherwise a repair authenticates each block it spends as it reads it.
-    pub(super) fn check(&mut self, volumes: &Volumes, whole: u64, access: &mut dyn MemberAccess) {
+    // Whether a copy did not authenticate.
+    pub(super) fn check(
+        &mut self,
+        volumes: &Volumes,
+        whole: u64,
+        access: &mut dyn MemberAccess,
+    ) -> bool {
         let options = ExecutionOptions::default();
         let mut passed = HashSet::new();
+        let mut failed = false;
         let kept: Vec<bool> = self
             .copies
             .iter()
             .map(|(row, _)| {
                 let payload = &row.payload;
                 let hash = payload.packet_hash();
-                !passed.contains(&hash)
-                    && (self.passed(payload) || volumes.validate(payload, &options, whole, access))
-                    && passed.insert(hash)
+                if passed.contains(&hash) {
+                    return false;
+                }
+                let sound =
+                    self.passed(payload) || volumes.validate(payload, &options, whole, access);
+                failed |= !sound;
+                sound && passed.insert(hash)
             })
             .collect();
         let mut kept = kept.into_iter();
         self.copies.retain(|_| kept.next().unwrap_or(false));
         self.passed.extend(passed);
         self.rechoose();
+        failed
     }
 }
 

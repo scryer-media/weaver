@@ -36,9 +36,19 @@ fn lost_articles(
     flipped: &[u64],
 ) -> (Job<Par3>, MemberId, Vec<u8>) {
     let data = payload(73, (blocks * BLOCK) as usize);
-    let length = data.len() as u64;
     let files = par3_set("set", &[("payload.bin", &data)], BLOCK, recovery);
-    let mut job = job(&files);
+    lost_articles_of(data, &files, lost, flipped)
+}
+
+// `lost_articles` of the payload `data`, with the volumes `files` in hand.
+fn lost_articles_of(
+    data: Vec<u8>,
+    files: &[(String, Vec<u8>)],
+    lost: &[u64],
+    flipped: &[u64],
+) -> (Job<Par3>, MemberId, Vec<u8>) {
+    let length = data.len() as u64;
+    let mut job = job(files);
     let member = job.namespace.announce("payload.bin", Some(length));
     let mut held = data.clone();
     for at in flipped {
@@ -314,6 +324,43 @@ fn many_blocks_that_do_not_authenticate_are_left_out_together() {
     );
     assert_eq!(job.store.members[&member], data);
     assert!(settled < 16, "{settled} for {spoiled} bad blocks");
+}
+
+// One recovery block is enough only by columns, and it was posted twice: the
+// copy the repair by columns is handed does not authenticate, so the copies
+// are authenticated and the columns repaired from the one that does,
+// whichever of the two it is.
+#[test]
+fn columns_are_repaired_from_the_copy_of_a_block_that_authenticates() {
+    for bad in 0..2 {
+        let data = payload(73, (8 * BLOCK) as usize);
+        let mut files = par3_set("set", &[("payload.bin", &data)], BLOCK, 1);
+        let again: Vec<(String, Vec<u8>)> = files
+            .iter()
+            .filter(|(_, bytes)| bytes.windows(8).any(|window| window == b"PAR REC\0"))
+            .map(|(name, bytes)| (format!("again.{name}"), bytes.clone()))
+            .collect();
+        files.extend(again);
+        let (mut job, member, data) = lost_articles_of(data, &files, &[2], &[]);
+        let mut places = Vec::new();
+        for (volume, bytes) in &job.store.volumes {
+            let found = bytes
+                .windows(8)
+                .position(|window| window == b"PAR REC\0")
+                .map(|at| (*volume, at - 40));
+            places.extend(found);
+        }
+        assert_eq!(places.len(), 2);
+        let (volume, at) = places[bad];
+        job.store.volumes.get_mut(&volume).unwrap()[at + 48 + 64 + 300] ^= 0x5A;
+        let repaired = repair(&mut job, None, false);
+        assert!(
+            matches!(repaired.outcome, RepairOutcome::Repaired { .. }),
+            "copy {bad} bad: {repaired:?}"
+        );
+        assert!(repaired.columns, "copy {bad} bad: {repaired:?}");
+        assert_eq!(job.store.members[&member], data, "copy {bad} bad");
+    }
 }
 
 // A member that changed after the plan was made is planned again, and the
