@@ -1748,6 +1748,7 @@ impl Recovery for Par2 {
         budget: weaver_graph::Budget,
     ) -> RepairOutcome {
         // Its threads are the pool's it runs inside.
+        let storage = budget.storage;
         let memory_limit = self.workspace(budget);
         if self.sets.is_empty() && self.unread_through() {
             self.seeking = true;
@@ -1762,7 +1763,7 @@ impl Recovery for Par2 {
         // move passes a set that gave the member up, or returns it to the
         // first once every set has, so the passes end.
         loop {
-            let outcome = self.repair_pass(access, memory_limit);
+            let outcome = self.repair_pass(access, memory_limit, storage);
             if !self.settle_short(self.order.clone()) {
                 return outcome;
             }
@@ -1835,7 +1836,12 @@ impl Recovery for Par2 {
 
 impl Par2 {
     // One ruling of every set, in order, folded as `repair` reports it.
-    fn repair_pass(&mut self, access: &mut dyn MemberAccess, memory_limit: usize) -> RepairOutcome {
+    fn repair_pass(
+        &mut self,
+        access: &mut dyn MemberAccess,
+        memory_limit: usize,
+        storage: weaver_graph::Storage,
+    ) -> RepairOutcome {
         let damage = self.undescribed_damage();
         let mut outcome = RepairOutcome::Unread;
         for at in 0..self.order.len() {
@@ -1874,7 +1880,8 @@ impl Par2 {
                 // the set to it.
                 None => {
                     let before = (!state.unnamed().is_empty()).then(|| state.members().clone());
-                    let result = repair_set(state, &self.grid, coming, memory_limit, access);
+                    let result =
+                        repair_set(state, &self.grid, coming, memory_limit, storage, access);
                     state.last = Some(result);
                     if let Some(before) = before
                         && before != *state.members()

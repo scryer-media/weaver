@@ -371,7 +371,13 @@ fn an_unfed_clean_member_is_read_back_and_found_clean() {
             .repair(&mut job.store, weaver_graph::Budget::default()),
         RepairOutcome::Clean
     );
-    assert!(job.store.reads > 0);
+    // Read through the namespace or through a handle it lent.
+    let shared = job
+        .store
+        .shared
+        .0
+        .load(std::sync::atomic::Ordering::Relaxed);
+    assert!(job.store.reads + shared > 0);
     assert_eq!(job.store.writes, 0);
 }
 

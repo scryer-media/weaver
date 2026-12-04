@@ -2,27 +2,29 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Repairing one set through the namespace. Slices the grid proved are taken
-// as they are; slices it could not prove are read back one at a time and
-// checked against their CRC32 and MD5, and those that pass are kept, within
-// the repair memory limit, as the repair's input; recovery packets are read
-// from the volumes the namespace kept, their hashes checked again, and spent
-// through par2-rs under the repair memory limit. Nothing here touches a
-// file: every byte goes through the namespace's access.
+// as they are; slices it could not prove are read back and checked by
+// par2-rs against the set's own slice checksums, and those that pass are
+// kept, within the repair memory limit, as the repair's input; recovery
+// packets are read from the volumes the namespace kept, their hashes checked
+// again, and spent through par2-rs under the repair memory limit. Nothing
+// here touches a file: every byte goes through the namespace's access, or
+// through a handle it lends.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io;
+use std::sync::{Mutex, PoisonError};
 
 use par2_rs::packet::{HEADER_SIZE, MAGIC, PacketHeader, PacketType};
-use par2_rs::verify::FileAccess;
+use par2_rs::verify::{FileAccess, verify_selected_file_ids_parallel_with_options};
 use par2_rs::{
-    FileHashState, FileId, FileStatus, FileVerification, Par2Error, Par2FileSet,
+    FileHashState, FileId, FileStatus, FileVerification, Par2Error, Par2FileSet, ReadStrategy,
     RecoveryBlockCheck, RecoverySlice, RecoverySliceData, RepairOptions, Repairability,
-    SliceChecksumState, VerificationResult, execute_repair_with_options,
-    plan_repair_with_memory_limit,
+    SliceChecksumState, VerificationResult, VerifyOptions, execute_repair_with_options,
+    plan_repair_with_memory_limit, verify_selected_file_ids_with_options,
 };
-use weaver_graph::recovery::{MemberAccess, RepairOutcome};
-use weaver_graph::{ByteRange, MemberId, SliceVerdict};
+use weaver_graph::recovery::{MemberAccess, RepairOutcome, SharedRead};
+use weaver_graph::{ByteRange, MemberId, SliceVerdict, Storage};
 
 use super::evidence::Evidence;
 use super::sets::{Length, Location, SetState};
@@ -92,6 +94,7 @@ pub(super) fn repair_set(
     grid: &Grid,
     coming: u64,
     memory_limit: usize,
+    storage: Storage,
     access: &mut dyn MemberAccess,
 ) -> SetRepair {
     let mut read = false;
@@ -123,6 +126,7 @@ pub(super) fn repair_set(
                 read: &mut read,
                 proven: &mut proven,
                 kept: &mut kept,
+                storage,
             };
             (
                 *file,
@@ -409,6 +413,11 @@ fn described_slice(index: &Par2FileSet, file: FileId, slice: u64) -> Option<Byte
 // carries: every slice is good when it matches, and none is known good
 // otherwise, so the set rebuilds them all. What the reads prove good is
 // kept for the repair to take as its input.
+//
+// The slices left to read are checked by par2-rs, told which the evidence
+// proved intact, so it reads only the rest, hashing as the set's own index
+// says to. A slice the evidence proved damaged stays damaged and is never
+// read.
 fn slice_validity(
     index: &Par2FileSet,
     state: &SetState,
@@ -421,6 +430,7 @@ fn slice_validity(
         read,
         proven,
         kept,
+        storage,
     } = reading;
     let count = index.file_description(&file).map_or(0, |description| {
         index.slice_count_for_file(description.length)
@@ -451,21 +461,41 @@ fn slice_validity(
         return vec![true; count];
     }
     let verdicts: Vec<SliceVerdict> = evidence.vetoed().collect();
-    let mut buffer = Vec::new();
-    (0..count)
-        .map(|slice| {
-            let good = match verdicts.get(slice) {
+    let checked = if index
+        .file_checksums(&file)
+        .is_some_and(|checksums| checksums.len() == count)
+    {
+        check_slices(index, file, member, &verdicts, *storage, *access, kept)
+    } else {
+        // A file short of a checksum for every slice is read a slice at a
+        // time: those without one cannot be proven either way.
+        let mut buffer = Vec::new();
+        (0..count)
+            .map(|slice| match verdicts.get(slice) {
                 Some(SliceVerdict::Intact) => Some(true),
                 Some(SliceVerdict::Damaged) => Some(false),
                 _ => {
-                    **read = true;
                     let good = read_slice(index, file, member, slice, *access, &mut buffer);
                     if good == Some(true) {
                         kept.keep(file, slice as u64, std::mem::take(&mut buffer));
                     }
                     good
                 }
-            };
+            })
+            .collect()
+    };
+    if (0..count).any(|slice| {
+        !matches!(
+            verdicts.get(slice),
+            Some(SliceVerdict::Intact | SliceVerdict::Damaged)
+        )
+    }) {
+        **read = true;
+    }
+    checked
+        .into_iter()
+        .enumerate()
+        .map(|(slice, good)| {
             if good == Some(false)
                 && let Some(range) = slice_range(index, file, slice, access.length(member))
             {
@@ -608,6 +638,8 @@ struct Reading<'a> {
     read: &'a mut bool,
     proven: &'a mut Vec<(MemberId, ByteRange)>,
     kept: &'a mut Kept,
+    // What the members sit on, which says how par2-rs reads them.
+    storage: Storage,
 }
 
 // The slices the verification read back and proved good, by file and
@@ -698,6 +730,319 @@ fn read_slice(
     state.update(buffer);
     let (crc32, md5) = state.finalize(Some(block));
     Some(crc32 == expected.crc32 && md5 == expected.md5)
+}
+
+// Check the slices of `file` its verdicts left open, through par2-rs: per
+// slice, whether it is good, or `None` for one that could not be read, which
+// proves nothing. The intact slices are attested to par2-rs and not read; the
+// damaged ones stay damaged and are not read either: par2-rs is handed zeros
+// for them, and its verdict on them is set aside. A member whose open slices
+// all arrived is lent as a shared handle and read from the threads of the
+// pool the repair runs in, in file order by one reader at a time on rotating
+// storage; any other is read through the namespace, in order. Open slices
+// read whole and found good are kept, as far as the store holds them.
+fn check_slices(
+    index: &Par2FileSet,
+    file: FileId,
+    member: MemberId,
+    verdicts: &[SliceVerdict],
+    storage: Storage,
+    access: &mut dyn MemberAccess,
+    kept: &mut Kept,
+) -> Vec<Option<bool>> {
+    let Some(length) = index
+        .file_description(&file)
+        .map(|description| description.length)
+    else {
+        return Vec::new();
+    };
+    let size = index.slice_size.max(1);
+    let count = index.slice_count_for_file(length) as usize;
+    let intact: Vec<bool> = (0..count)
+        .map(|slice| matches!(verdicts.get(slice), Some(SliceVerdict::Intact)))
+        .collect();
+    let damaged: Vec<bool> = (0..count)
+        .map(|slice| matches!(verdicts.get(slice), Some(SliceVerdict::Damaged)))
+        .collect();
+    let mut open: Vec<ByteRange> = Vec::new();
+    for slice in (0..count).filter(|&slice| !intact[slice] && !damaged[slice]) {
+        let range = ByteRange::new(slice as u64 * size, ((slice as u64 + 1) * size).min(length));
+        match open.last_mut() {
+            Some(last) if last.end == range.start => last.end = range.end,
+            _ => open.push(range),
+        }
+    }
+    let settled = |slice: usize| {
+        if intact[slice] {
+            Some(true)
+        } else if damaged[slice] {
+            Some(false)
+        } else {
+            None
+        }
+    };
+    if open.is_empty() {
+        return (0..count).map(settled).collect();
+    }
+    let mut options = VerifyOptions::default();
+    options.proven_slices = HashMap::from([(file, intact.clone())]);
+    options.read_strategy = match storage {
+        Storage::Rotating => ReadStrategy::prefetch(),
+        _ => ReadStrategy::positioned(),
+    };
+    let room = kept.limit;
+    let (result, failed, captured) = match access.shared(member, &open) {
+        Some(handle) => {
+            let checking = Checking::new(file, length, size, &damaged, room, handle);
+            let result =
+                verify_selected_file_ids_parallel_with_options(index, &checking, &[file], &options);
+            (result, checking.failed, checking.captured)
+        }
+        None => {
+            let through = Through {
+                access: RefCell::new(access),
+                member,
+                buffer: RefCell::default(),
+            };
+            let checking = Checking::new(file, length, size, &damaged, room, through);
+            let result = verify_selected_file_ids_with_options(index, &checking, &[file], &options);
+            (result, checking.failed, checking.captured)
+        }
+    };
+    let failed = failed.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let mut captured = captured
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
+    let valid = result
+        .files
+        .into_iter()
+        .find(|verified| verified.file_id == file)
+        .map(|verified| verified.valid_slices)
+        .filter(|valid| valid.len() == count);
+    (0..count)
+        .map(|slice| {
+            if intact[slice] || damaged[slice] {
+                return settled(slice);
+            }
+            let range =
+                ByteRange::new(slice as u64 * size, ((slice as u64 + 1) * size).min(length));
+            if failed.iter().any(|gone| gone.intersect(range).is_some()) {
+                return None;
+            }
+            let good = valid.as_ref()?[slice];
+            if good && let Some(bytes) = captured.slices.remove(&(file, slice as u64)) {
+                kept.keep(file, slice as u64, bytes);
+            }
+            Some(good)
+        })
+        .collect()
+}
+
+// Where `Checking` reads a member's bytes: a handle the namespace lent, from
+// any thread, or the namespace itself, from this one.
+trait ReadAt {
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> bool;
+    // Whether it reads from several threads at once.
+    fn positioned(&self) -> bool;
+}
+
+impl ReadAt for Box<dyn SharedRead> {
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> bool {
+        (**self).read_at(offset, into)
+    }
+
+    fn positioned(&self) -> bool {
+        true
+    }
+}
+
+struct Through<'a> {
+    access: RefCell<&'a mut dyn MemberAccess>,
+    member: MemberId,
+    buffer: RefCell<Vec<u8>>,
+}
+
+impl ReadAt for Through<'_> {
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> bool {
+        let mut buffer = self.buffer.borrow_mut();
+        buffer.clear();
+        let range = ByteRange::at(offset, into.len() as u64);
+        let read = self
+            .access
+            .borrow_mut()
+            .read(self.member, range, &mut buffer)
+            && buffer.len() == into.len();
+        if read {
+            into.copy_from_slice(&buffer);
+        }
+        read
+    }
+
+    fn positioned(&self) -> bool {
+        false
+    }
+}
+
+// par2-rs's view of one member while its slices are checked: the described
+// file, read through `reader`, with the damaged slices zeros that are never
+// read. What did not read is noted, and what read as whole slices is held, at
+// most as much as the store keeps, for the repair to keep if par2-rs finds it
+// good.
+struct Checking<'a, R> {
+    file: FileId,
+    length: u64,
+    size: u64,
+    damaged: &'a [bool],
+    reader: R,
+    failed: Mutex<Vec<ByteRange>>,
+    captured: Mutex<Kept>,
+}
+
+impl<'a, R: ReadAt> Checking<'a, R> {
+    fn new(
+        file: FileId,
+        length: u64,
+        size: u64,
+        damaged: &'a [bool],
+        room: usize,
+        reader: R,
+    ) -> Self {
+        Self {
+            file,
+            length,
+            size,
+            damaged,
+            reader,
+            failed: Mutex::default(),
+            captured: Mutex::new(Kept::new(room)),
+        }
+    }
+
+    fn damaged(&self, at: u64) -> bool {
+        self.damaged
+            .get((at / self.size) as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    // Fill `into` with the file's bytes from `offset`: a run of slices alike
+    // at a time, the damaged as zeros. A run that does not read is read a
+    // slice at a time, so each slice that does read is judged by its bytes;
+    // one that does not is zeros, and noted.
+    fn fill(&self, offset: u64, into: &mut [u8]) {
+        let end = offset + into.len() as u64;
+        let mut at = offset;
+        while at < end {
+            let damaged = self.damaged(at);
+            let mut until = ((at / self.size + 1) * self.size).min(end);
+            while until < end && self.damaged(until) == damaged {
+                until = (until + self.size).min(end);
+            }
+            let piece = &mut into[(at - offset) as usize..(until - offset) as usize];
+            if damaged {
+                piece.fill(0);
+            } else if self.reader.read_at(at, piece) {
+                self.capture(at, piece);
+            } else if (until - 1) / self.size > at / self.size {
+                let mut from = at;
+                while from < until {
+                    let to = ((from / self.size + 1) * self.size).min(until);
+                    let slice = &mut into[(from - offset) as usize..(to - offset) as usize];
+                    if self.reader.read_at(from, slice) {
+                        self.capture(from, slice);
+                    } else {
+                        slice.fill(0);
+                        self.lost(ByteRange::new(from, to));
+                    }
+                    from = to;
+                }
+            } else {
+                piece.fill(0);
+                self.lost(ByteRange::new(at, until));
+            }
+            at = until;
+        }
+    }
+
+    fn lost(&self, range: ByteRange) {
+        self.failed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(range);
+    }
+
+    // Hold each whole slice `bytes` read, as the store keeps them: past its
+    // bound the earliest held go first.
+    fn capture(&self, offset: u64, bytes: &[u8]) {
+        let end = offset + bytes.len() as u64;
+        let mut start = offset.div_ceil(self.size) * self.size;
+        while start < end {
+            let stop = (start + self.size).min(self.length);
+            if stop > end {
+                return;
+            }
+            let whole = &bytes[(start - offset) as usize..(stop - offset) as usize];
+            self.captured
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .keep(self.file, start / self.size, whole.to_vec());
+            start = stop;
+        }
+    }
+}
+
+impl<R: ReadAt> FileAccess for Checking<'_, R> {
+    fn read_file_range(&self, _file: &FileId, offset: u64, len: u64) -> io::Result<Vec<u8>> {
+        let end = offset.saturating_add(len).min(self.length);
+        let mut bytes = vec![0; end.saturating_sub(offset) as usize];
+        self.fill(offset, &mut bytes);
+        Ok(bytes)
+    }
+
+    fn read_file_range_into(
+        &self,
+        _file: &FileId,
+        offset: u64,
+        dst: &mut [u8],
+    ) -> io::Result<usize> {
+        let take = self.length.saturating_sub(offset).min(dst.len() as u64) as usize;
+        self.fill(offset, &mut dst[..take]);
+        Ok(take)
+    }
+
+    fn positioned_reads(&self, _file: &FileId) -> bool {
+        self.reader.positioned()
+    }
+
+    fn file_exists(&self, _file: &FileId) -> bool {
+        true
+    }
+
+    fn file_length(&self, _file: &FileId) -> Option<u64> {
+        Some(self.length)
+    }
+
+    fn read_file(&self, _file: &FileId) -> io::Result<Vec<u8>> {
+        Err(io::Error::other(
+            "a check reads members one slice at a time",
+        ))
+    }
+
+    fn write_file_range(&mut self, _file: &FileId, _offset: u64, _data: &[u8]) -> io::Result<()> {
+        Err(io::Error::other("a check writes nothing"))
+    }
+
+    fn read_recovery_range_into(
+        &self,
+        exponent: u32,
+        _offset: u64,
+        _dst: &mut [u8],
+    ) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("a check reads no recovery block, not {exponent}"),
+        ))
+    }
 }
 
 // Check recovery packets again in the volumes, in exponent order, until
@@ -1314,6 +1659,7 @@ mod tests {
                 read: &mut read,
                 proven: &mut proven,
                 kept: &mut kept,
+                storage: Storage::Unknown,
             };
             let valid = slice_validity(&index, state, &job.object.grid, file, &mut reading);
             assert_eq!(valid, [true, false, false]);
@@ -1716,6 +2062,7 @@ mod tests {
                     read: &mut read,
                     proven: &mut proven,
                     kept: &mut kept,
+                    storage: Storage::Unknown,
                 };
                 let valid =
                     slice_validity(&index, state, &post.job.object.grid, *file, &mut reading);
@@ -2241,7 +2588,14 @@ mod tests {
             let payloads: Vec<_> = (0..3).map(|block| payload_of(state, block)).collect();
             let mut access = Watched::over(std::mem::take(&mut job.store));
             access.refused = payloads[..lost as usize].to_vec();
-            let result = repair_set(state, &job.object.grid, 0, 1 << 20, &mut access);
+            let result = repair_set(
+                state,
+                &job.object.grid,
+                0,
+                1 << 20,
+                Storage::Unknown,
+                &mut access,
+            );
             assert_eq!(result.outcome, RepairOutcome::Repaired { slices: 1 });
             assert!(access.store.members[&member] == data);
             let left: Vec<u32> = state.recovery.keys().copied().collect();
@@ -2280,7 +2634,14 @@ mod tests {
             let state = job.object.sets.values_mut().next().unwrap();
             let mut access = Watched::over(std::mem::take(&mut job.store));
             access.refused = vec![payload_of(state, 0)];
-            let result = repair_set(state, &job.object.grid, coming, 1 << 20, &mut access);
+            let result = repair_set(
+                state,
+                &job.object.grid,
+                coming,
+                1 << 20,
+                Storage::Unknown,
+                &mut access,
+            );
             assert_eq!(result.outcome, expected);
             assert_eq!(result.damaged, 1);
             assert!(state.recovery.is_empty());
@@ -2299,7 +2660,14 @@ mod tests {
         let first = state.recovery[&0];
         spoil(state, &mut job.store);
         let mut access = Watched::over(std::mem::take(&mut job.store));
-        let result = repair_set(state, &job.object.grid, 0, 1 << 20, &mut access);
+        let result = repair_set(
+            state,
+            &job.object.grid,
+            0,
+            1 << 20,
+            Storage::Unknown,
+            &mut access,
+        );
         assert_eq!(result.outcome, RepairOutcome::Repaired { slices: 1 });
         assert!(access.store.members[&member] == data);
         assert_eq!(state.recovery.keys().copied().collect::<Vec<_>>(), [1, 2]);
@@ -2493,7 +2861,14 @@ mod tests {
         ] {
             let (mut job, member, data) = indexed_job(indexed, spoil);
             let state = job.object.sets.values_mut().next().unwrap();
-            let result = repair_set(state, &job.object.grid, 0, 1 << 20, &mut job.store);
+            let result = repair_set(
+                state,
+                &job.object.grid,
+                0,
+                1 << 20,
+                Storage::Unknown,
+                &mut job.store,
+            );
             assert_eq!(result.outcome, RepairOutcome::Repaired { slices: 1 });
             assert!(job.store.members[&member] == data);
         }
@@ -2527,7 +2902,14 @@ mod tests {
             let (mut job, member, data) = one_bad_slice(SLICE, SLICES, 2);
             let state = job.object.sets.values_mut().next().unwrap();
             let mut access = Watched::over(std::mem::take(&mut job.store));
-            let result = repair_set(state, &job.object.grid, 0, limit as usize, &mut access);
+            let result = repair_set(
+                state,
+                &job.object.grid,
+                0,
+                limit as usize,
+                Storage::Unknown,
+                &mut access,
+            );
             assert_eq!(result.outcome, RepairOutcome::Repaired { slices: 1 });
             assert!(access.store.members[&member] == data);
             // The verification read every slice once. One the repair did
@@ -2580,6 +2962,192 @@ mod tests {
                 post.written[index].len() as u64,
                 "{member:?} read {reads:?}"
             );
+        }
+    }
+
+    // A store that notes every member range read, through the namespace or
+    // through a handle it lends, and lends one only when `lend` says so.
+    struct Logged {
+        store: Store,
+        lend: bool,
+        reads: std::sync::Arc<Mutex<Vec<ByteRange>>>,
+    }
+
+    struct LoggedHandle(Box<dyn SharedRead>, std::sync::Arc<Mutex<Vec<ByteRange>>>);
+
+    impl SharedRead for LoggedHandle {
+        fn read_at(&self, offset: u64, into: &mut [u8]) -> bool {
+            self.1
+                .lock()
+                .unwrap()
+                .push(ByteRange::at(offset, into.len() as u64));
+            self.0.read_at(offset, into)
+        }
+    }
+
+    impl MemberAccess for Logged {
+        fn shared(
+            &mut self,
+            member: MemberId,
+            ranges: &[ByteRange],
+        ) -> Option<Box<dyn SharedRead>> {
+            if !self.lend {
+                return None;
+            }
+            let handle = self.store.shared(member, ranges)?;
+            Some(Box::new(LoggedHandle(
+                handle,
+                std::sync::Arc::clone(&self.reads),
+            )))
+        }
+        fn read(&mut self, member: MemberId, range: ByteRange, into: &mut Vec<u8>) -> bool {
+            self.reads.lock().unwrap().push(range);
+            self.store.read(member, range, into)
+        }
+        fn write_repaired(&mut self, member: MemberId, offset: u64, bytes: &[u8]) {
+            self.store.write_repaired(member, offset, bytes);
+        }
+        fn length(&self, member: MemberId) -> Option<u64> {
+            self.store.length(member)
+        }
+        fn arrived(&self, member: MemberId, range: ByteRange, out: &mut Vec<ByteRange>) {
+            self.store.arrived(member, range, out);
+        }
+        fn read_volume(
+            &mut self,
+            volume: VolumeIndex,
+            range: ByteRange,
+            into: &mut Vec<u8>,
+        ) -> bool {
+            self.store.read_volume(volume, range, into)
+        }
+    }
+
+    // The slices par2-rs checks come to what reading each back against its
+    // own checksums came to, slice for slice, and leave the same slices
+    // kept: through a lent handle on every storage, inside a pool, and
+    // through the namespace. Only the open slices are read, each once when
+    // all of them read; the intact and the damaged never are, a damaged one
+    // whose bytes are good included. A slice that does not read proves
+    // nothing, either way.
+    #[test]
+    fn par2_rs_checks_the_open_slices_as_reading_each_back_did() {
+        use SliceVerdict::{Damaged, Intact, Unknown};
+        const SLICES: u64 = 24;
+        let data = payload(97, (SLICES * BLOCK - 100) as usize);
+        let files = par2_set("set", &[("payload.bin", &data)], BLOCK, 2, 1);
+        let mut wrong = data.clone();
+        for slice in [2, 9, 15] {
+            wrong[(slice * BLOCK + 5) as usize] ^= 0x33;
+        }
+        let verdicts: Vec<SliceVerdict> = (0..SLICES)
+            .map(|slice| match slice {
+                0 | 1 | 5 | 6 | 20 => Intact,
+                7 | 15 => Damaged,
+                _ => Unknown,
+            })
+            .collect();
+        let open: Vec<u64> = (0..SLICES)
+            .filter(|&slice| verdicts[slice as usize] == Unknown)
+            .collect();
+        let touched = |reads: &[ByteRange]| {
+            let mut slices: Vec<u64> = reads
+                .iter()
+                .flat_map(|range| range.start / BLOCK..range.end.div_ceil(BLOCK))
+                .collect();
+            slices.sort_unstable();
+            slices
+        };
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        // With the fixture's hole over slice 2, and without it.
+        for hole in [true, false] {
+            let access = |lend: bool| {
+                let (mut job, member) = fixture(&files, &wrong);
+                if !hole {
+                    job.store.holes.clear();
+                }
+                let index = job
+                    .object
+                    .sets
+                    .values()
+                    .next()
+                    .unwrap()
+                    .usable()
+                    .unwrap()
+                    .clone();
+                let logged = Logged {
+                    store: std::mem::take(&mut job.store),
+                    lend,
+                    reads: std::sync::Arc::default(),
+                };
+                (index, member, logged)
+            };
+
+            // One slice at a time, as the repair read them back before.
+            let (index, member, mut before) = access(false);
+            let file = index.recovery_file_ids[0];
+            let mut kept_before = Kept::new(usize::MAX);
+            let mut buffer = Vec::new();
+            let old: Vec<Option<bool>> = (0..SLICES as usize)
+                .map(|slice| match verdicts[slice] {
+                    Intact => Some(true),
+                    Damaged => Some(false),
+                    Unknown => {
+                        let good =
+                            read_slice(&index, file, member, slice, &mut before, &mut buffer);
+                        if good == Some(true) {
+                            kept_before.keep(file, slice as u64, std::mem::take(&mut buffer));
+                        }
+                        good
+                    }
+                })
+                .collect();
+            let old_reads = before.reads.lock().unwrap().clone();
+            assert_eq!(touched(&old_reads), open, "hole {hole}");
+            assert_eq!(old[2], if hole { None } else { Some(false) });
+            assert_eq!(
+                (old[7], old[9], old[15]),
+                (Some(false), Some(false), Some(false))
+            );
+
+            for (lend, storage) in [
+                (true, Storage::Flash),
+                (true, Storage::Rotating),
+                (false, Storage::Unknown),
+            ] {
+                let (index, member, mut after) = access(lend);
+                let mut kept = Kept::new(usize::MAX);
+                let new = pool.install(|| {
+                    check_slices(
+                        &index, file, member, &verdicts, storage, &mut after, &mut kept,
+                    )
+                });
+                let case = format!("hole {hole}, lend {lend}, {storage:?}");
+                assert_eq!(new, old, "{case}");
+                assert_eq!(kept.slices, kept_before.slices, "{case}");
+                let reads = after.reads.lock().unwrap().clone();
+                let slices = touched(&reads);
+                assert!(
+                    slices.iter().all(|slice| open.contains(slice)),
+                    "{case}: {reads:?}"
+                );
+                if !hole {
+                    // Every open slice read once, in no more reads than
+                    // reading each back took.
+                    assert_eq!(slices, open, "{case}: {reads:?}");
+                    assert!(reads.len() <= old_reads.len(), "{case}: {reads:?}");
+                }
+                // A lent handle is taken where every open slice arrived.
+                let shared = after
+                    .store
+                    .shared
+                    .0
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                assert_eq!(shared > 0, lend && !hole, "{case}");
+            }
         }
     }
 }
