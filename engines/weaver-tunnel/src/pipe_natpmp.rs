@@ -27,6 +27,8 @@ const LIFETIME: u32 = 60;
 // nine attempts in all.
 const FIRST_WAIT: Duration = Duration::from_millis(250);
 const ATTEMPTS: u32 = 9;
+// The pause before asking again after the first failed request in a row.
+const RETRY_FIRST: Duration = Duration::from_secs(5);
 
 /// Where peers reach a tunnel from outside, as its gateway last said.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -164,12 +166,24 @@ pub(super) fn renewal(lifetime: Duration) -> Duration {
     (lifetime * 3 / 4).max(Duration::from_secs(1))
 }
 
+// The pause before asking again after `failures` failed requests in a row:
+// five seconds, doubling, up to the lifetime asked for.
+pub(super) fn retry_after(failures: u32) -> Duration {
+    RETRY_FIRST
+        .saturating_mul(1u32 << failures.saturating_sub(1).min(16))
+        .min(Duration::from_secs(LIFETIME.into()))
+}
+
 /// Keeps a port forwarded through `transport` by `gateway`, publishing each
 /// outcome to `published`, until every receiver is gone. It asks at once,
-/// renews at three quarters of the lifetime granted, and asks again after
-/// the lifetime it asked for when a request failed. A socket that closes,
-/// as one does when the tunnel is rebuilt, is opened again inside the
-/// tunnel's replacement and the port asked for again at once.
+/// and renews at three quarters of the lifetime granted. A request that
+/// failed is published with no port, and asked again after a pause of five
+/// seconds that doubles with each failure in a row up to the lifetime it
+/// asks for; a success starts the pauses again. A failure keeps the port it
+/// held, so the next request names that port, and a gateway that cannot
+/// forward it names another. A socket that closes, as one does when the
+/// tunnel is rebuilt, is opened again inside the tunnel's replacement and
+/// the port asked for again at once.
 pub(super) async fn keep(
     transport: Arc<dyn DatagramTransport>,
     gateway: SocketAddr,
@@ -178,6 +192,7 @@ pub(super) async fn keep(
     let mut socket: Option<Arc<dyn DatagramSocket>> = None;
     let mut held: Option<Lease> = None;
     let mut wait = Duration::ZERO;
+    let mut failures = 0u32;
     loop {
         let open = socket.clone();
         tokio::select! {
@@ -200,6 +215,7 @@ pub(super) async fn keep(
         match outcome {
             Ok((lease, address)) => {
                 held = Some(lease);
+                failures = 0;
                 wait = renewal(lease.lifetime);
                 published.send_replace(PortMapping {
                     external_port: Some(lease.port),
@@ -210,8 +226,8 @@ pub(super) async fn keep(
             Err(error) => {
                 // A socket that failed is opened again for the next try.
                 socket = None;
-                held = None;
-                wait = Duration::from_secs(LIFETIME.into());
+                failures = failures.saturating_add(1);
+                wait = retry_after(failures);
                 published.send_replace(PortMapping {
                     external_port: None,
                     external_ip: None,
@@ -482,10 +498,10 @@ mod tests {
         assert_eq!(*mapping.borrow_and_update(), mapped(52000));
     }
 
-    // A refusal is published, and the keeper asks afresh for any port after
-    // the lifetime it asks for, on a socket opened again.
+    // A refusal is published, and the keeper asks again after five seconds,
+    // on a socket opened again, for any port while it holds none.
     #[tokio::test(start_paused = true)]
-    async fn a_refusal_is_published_and_asked_again_after_a_minute() {
+    async fn a_refusal_is_published_and_asked_again_after_five_seconds() {
         let gateway = Gateway::new(41234, 60);
         gateway.script(|script| script.result = 2);
         let started = tokio::time::Instant::now();
@@ -502,10 +518,79 @@ mod tests {
         gateway.script(|script| script.result = 0);
         mapping.changed().await.unwrap();
         assert_eq!(*mapping.borrow_and_update(), mapped(41234));
-        assert_eq!(started.elapsed(), Duration::from_secs(60));
+        assert_eq!(started.elapsed(), Duration::from_secs(5));
         assert_eq!(gateway.binds.load(Ordering::SeqCst), 2);
         let heard = gateway.heard();
         assert_eq!(request(&heard[heard.len() - 1]), (2, 0, 1));
+    }
+
+    #[test]
+    fn the_retry_pause_doubles_from_five_seconds_up_to_the_lifetime() {
+        let pauses: Vec<_> = (1..=7)
+            .map(|failures| retry_after(failures).as_secs())
+            .collect();
+        assert_eq!(pauses, [5, 10, 20, 40, 60, 60, 60]);
+        assert_eq!(retry_after(u32::MAX), Duration::from_secs(60));
+    }
+
+    // A renewal that fails publishes no port but keeps the one held: the
+    // next request names it.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_renewal_asks_again_for_the_port_it_held() {
+        let gateway = Gateway::new(41234, 60);
+        let (_task, mut mapping) = keeper(&gateway);
+        mapping.changed().await.unwrap();
+        assert_eq!(*mapping.borrow_and_update(), mapped(41234));
+
+        gateway.script(|script| script.result = 2);
+        mapping.changed().await.unwrap();
+        assert_eq!(mapping.borrow_and_update().external_port, None);
+        let failed = gateway.heard().len();
+
+        gateway.script(|script| script.result = 0);
+        mapping.changed().await.unwrap();
+        assert_eq!(*mapping.borrow_and_update(), mapped(41234));
+        let heard = gateway.heard();
+        assert_eq!(heard.len(), failed + 3);
+        assert_eq!(request(&heard[failed + 1]), (1, 41234, 41234));
+        assert_eq!(request(&heard[failed + 2]), (2, 41234, 41234));
+    }
+
+    // Failed requests in a row are asked again after 5, 10, 20, 40, 60 and
+    // 60 seconds. A success starts the pauses again.
+    #[tokio::test(start_paused = true)]
+    async fn failed_requests_are_asked_again_after_growing_pauses_until_one_succeeds() {
+        let gateway = Gateway::new(41234, 60);
+        gateway.script(|script| script.result = 2);
+        let (_task, mut mapping) = keeper(&gateway);
+        mapping.changed().await.unwrap();
+        assert_eq!(mapping.borrow_and_update().external_port, None);
+
+        let mut last = tokio::time::Instant::now();
+        let mut pauses = Vec::new();
+        for _ in 0..6 {
+            mapping.changed().await.unwrap();
+            assert_eq!(mapping.borrow_and_update().external_port, None);
+            pauses.push(last.elapsed().as_secs());
+            last = tokio::time::Instant::now();
+        }
+        assert_eq!(pauses, [5, 10, 20, 40, 60, 60]);
+
+        gateway.script(|script| script.result = 0);
+        mapping.changed().await.unwrap();
+        assert_eq!(*mapping.borrow_and_update(), mapped(41234));
+        assert_eq!(last.elapsed(), Duration::from_secs(60));
+
+        // The renewal fails, then the next request is asked five seconds
+        // later.
+        gateway.script(|script| script.result = 2);
+        last = tokio::time::Instant::now();
+        mapping.changed().await.unwrap();
+        assert_eq!(mapping.borrow_and_update().external_port, None);
+        assert_eq!(last.elapsed(), Duration::from_secs(45));
+        last = tokio::time::Instant::now();
+        mapping.changed().await.unwrap();
+        assert_eq!(last.elapsed(), Duration::from_secs(5));
     }
 
     // TCP and UDP must be forwarded on the same port.
