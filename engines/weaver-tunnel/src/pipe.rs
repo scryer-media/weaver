@@ -1918,8 +1918,8 @@ impl Dialer for SessionHop {
                 crate::metrics::record_session_retirement(kind);
             }
             self.provider.retire().await;
-            self.capacity.release();
             identity::release(self);
+            self.capacity.release();
             true
         } else {
             false
@@ -2221,8 +2221,8 @@ impl Dialer for SessionHop {
     async fn shutdown(&self) {
         self.sockets.keeper().cut();
         self.provider.shutdown().await;
-        self.capacity.release();
         identity::release(self);
+        self.capacity.release();
     }
     fn session_activity(&self) -> Option<Arc<tokio::sync::RwLock<()>>> {
         Some(self.activity.clone())
