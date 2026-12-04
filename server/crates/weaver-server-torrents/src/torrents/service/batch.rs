@@ -631,8 +631,6 @@ impl TorrentService {
         let now = self.inner.clock.unix_ms();
         let mut outcome = Outcome::new();
         let mut begun = Vec::new();
-        // Those with files, whose rows say what they made.
-        let mut stored = Vec::new();
         {
             let mut live = self.inner.live.lock().await;
             for (job_id, delete_files, _) in &gated {
@@ -640,14 +638,8 @@ impl TorrentService {
                     outcome.insert(*job_id, Err(ActionError::NotFound(*job_id)));
                     continue;
                 };
-                let has_store = torrent.store.is_some();
                 match self.begin_removal(torrent, &settings, now, confirm_unmet_goal) {
-                    Ok(()) => {
-                        begun.push((*job_id, *delete_files));
-                        if has_store {
-                            stored.push(*job_id);
-                        }
-                    }
+                    Ok(()) => begun.push((*job_id, *delete_files)),
                     Err(error) => {
                         outcome.insert(*job_id, Err(error));
                     }
@@ -672,11 +664,13 @@ impl TorrentService {
             }
         }
         // What each made, read for all of them in a few statements, not two
-        // reads a torrent.
+        // reads a torrent. One without files still lists what its unpacking
+        // placed.
         let db = self.inner.db.clone();
-        let mut made = match stored.is_empty() {
+        let ids: Vec<JobId> = begun.iter().map(|(job_id, _)| *job_id).collect();
+        let mut made = match ids.is_empty() {
             true => HashMap::new(),
-            false => tokio::task::spawn_blocking(move || db.torrents_made(&stored))
+            false => tokio::task::spawn_blocking(move || db.torrents_made(&ids))
                 .await
                 .unwrap_or_default(),
         };
