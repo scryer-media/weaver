@@ -15,73 +15,28 @@ use crate::endpoint::{DatagramSocket, DatagramTransport};
 // One leg's sockets and streams. Revocation also cancels in-flight opens.
 pub struct Revocable {
     inner: Arc<dyn Dialer>,
-    sockets: crate::revocation::SocketRegistry,
-    streams: Arc<crate::direct::Streams>,
-    slots: Arc<tokio::sync::Semaphore>,
-    outcomes: Mutex<Vec<Weak<ConnectionOutcome>>>,
+    held: Arc<LegHeld>,
     // The names the leg dials and resolves with. A reload swaps the slot,
     // or the names in it, without touching anything the leg holds.
     names: Mutex<Option<Arc<NamesSlot>>>,
 }
 
-impl Revocable {
-    pub fn new(inner: Arc<dyn Dialer>) -> Self {
-        Self {
-            inner,
-            sockets: Default::default(),
-            streams: Default::default(),
-            slots: Arc::new(tokio::sync::Semaphore::new(16384)),
-            outcomes: Mutex::new(Vec::new()),
-            names: Mutex::new(None),
-        }
-    }
-    // A leg that dials and resolves with the names in `slot`.
-    pub fn named(inner: Arc<dyn Dialer>, slot: Arc<NamesSlot>) -> Self {
-        let leg = Self::new(inner);
-        leg.set_names(slot);
-        leg
-    }
-    // Dial and resolve with the names in `slot` from now on. Nothing the
-    // leg holds is ended.
-    pub fn set_names(&self, slot: Arc<NamesSlot>) {
-        *self.names.lock().expect("leg names") = Some(slot);
-    }
-    // The slot this leg reads its names from, if it has one.
-    pub fn names_slot(&self) -> Option<Arc<NamesSlot>> {
-        self.names.lock().expect("leg names").clone()
-    }
-    // The names this leg dials with now: those of the dial in scope, which
-    // a caller dialling through a shared leg for a route of its own sets,
-    // else the leg's.
-    pub fn names(&self) -> Option<Names> {
-        Names::current().or_else(|| {
-            self.names
-                .lock()
-                .expect("leg names")
-                .as_ref()
-                .and_then(|slot| slot.get())
-        })
-    }
-    pub async fn cancelled(&self) {
-        self.streams.cancelled().await;
-    }
-    pub fn is_revoked(&self) -> bool {
+// The connections a leg handed out, dialled or accepted, which end when it
+// is revoked. Shared with the leg's handles, which never keep the leg itself.
+struct LegHeld {
+    sockets: crate::revocation::SocketRegistry,
+    streams: Arc<crate::direct::Streams>,
+    slots: Arc<tokio::sync::Semaphore>,
+    outcomes: Mutex<Vec<Weak<ConnectionOutcome>>>,
+}
+
+impl LegHeld {
+    fn is_revoked(&self) -> bool {
         self.sockets.check().is_err()
     }
-    pub async fn dial_using(
-        &self,
-        inner: &dyn Dialer,
-        target: &Target,
-    ) -> Result<Dialed, DialError> {
-        let _pending = self
-            .streams
-            .begin_dial()
-            .map_err(|e| DialError::Skipped(e.to_string()))?;
-        let mut dialed = tokio::select! {
-            biased;
-            _ = self.streams.cancelled() => return Err(DialError::Skipped("leg revoked".into())),
-            result = Names::scope(self.names(), inner.dial(target)) => result?,
-        };
+    // `dialed` as the leg's own, ended when the leg is revoked; refused when
+    // the leg was revoked first, or holds as many streams as it may.
+    fn hold(&self, mut dialed: Dialed) -> Result<Dialed, DialError> {
         dialed.stream = match dialed.stream {
             DialedStream::Socket(socket) => {
                 let owned = self
@@ -115,7 +70,7 @@ impl Revocable {
         outcomes.push(Arc::downgrade(&dialed.outcome));
         Ok(dialed)
     }
-    pub fn revoke(&self) {
+    fn revoke(&self) {
         if !self.is_revoked() {
             crate::metrics::record_revocation();
         }
@@ -126,6 +81,74 @@ impl Revocable {
         for outcome in outcomes.into_iter().filter_map(|o| o.upgrade()) {
             outcome.closed();
         }
+    }
+}
+
+impl Revocable {
+    pub fn new(inner: Arc<dyn Dialer>) -> Self {
+        Self {
+            inner,
+            held: Arc::new(LegHeld {
+                sockets: Default::default(),
+                streams: Default::default(),
+                slots: Arc::new(tokio::sync::Semaphore::new(16384)),
+                outcomes: Mutex::new(Vec::new()),
+            }),
+            names: Mutex::new(None),
+        }
+    }
+    // A leg that dials and resolves with the names in `slot`.
+    pub fn named(inner: Arc<dyn Dialer>, slot: Arc<NamesSlot>) -> Self {
+        let leg = Self::new(inner);
+        leg.set_names(slot);
+        leg
+    }
+    // Dial and resolve with the names in `slot` from now on. Nothing the
+    // leg holds is ended.
+    pub fn set_names(&self, slot: Arc<NamesSlot>) {
+        *self.names.lock().expect("leg names") = Some(slot);
+    }
+    // The slot this leg reads its names from, if it has one.
+    pub fn names_slot(&self) -> Option<Arc<NamesSlot>> {
+        self.names.lock().expect("leg names").clone()
+    }
+    // The names this leg dials with now: those of the dial in scope, which
+    // a caller dialling through a shared leg for a route of its own sets,
+    // else the leg's.
+    pub fn names(&self) -> Option<Names> {
+        Names::current().or_else(|| {
+            self.names
+                .lock()
+                .expect("leg names")
+                .as_ref()
+                .and_then(|slot| slot.get())
+        })
+    }
+    pub async fn cancelled(&self) {
+        self.held.streams.cancelled().await;
+    }
+    pub fn is_revoked(&self) -> bool {
+        self.held.is_revoked()
+    }
+    pub async fn dial_using(
+        &self,
+        inner: &dyn Dialer,
+        target: &Target,
+    ) -> Result<Dialed, DialError> {
+        let _pending = self
+            .held
+            .streams
+            .begin_dial()
+            .map_err(|e| DialError::Skipped(e.to_string()))?;
+        let dialed = tokio::select! {
+            biased;
+            _ = self.held.streams.cancelled() => return Err(DialError::Skipped("leg revoked".into())),
+            result = Names::scope(self.names(), inner.dial(target)) => result?,
+        };
+        self.held.hold(dialed)
+    }
+    pub fn revoke(&self) {
+        self.held.revoke();
     }
 }
 impl Drop for Revocable {
@@ -143,7 +166,8 @@ impl Dialer for Revocable {
         self.dial_using(self.inner.as_ref(), target).await
     }
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
-        self.sockets
+        self.held
+            .sockets
             .check()
             .map_err(|e| DialError::Skipped(e.to_string()))?;
         Names::scope(self.names(), self.inner.resolve(host)).await
@@ -163,7 +187,7 @@ impl Dialer for Revocable {
         let inner = Arc::clone(&self.inner).datagrams()?;
         Some(Arc::new(RevocableDatagrams {
             inner,
-            streams: Arc::clone(&self.streams),
+            streams: Arc::clone(&self.held.streams),
         }))
     }
     // The leg's inbound connections, while it is not revoked. What they open
@@ -175,7 +199,7 @@ impl Dialer for Revocable {
         let inner = Arc::clone(&self.inner).inbound()?;
         Some(Arc::new(RevocableInbound {
             inner,
-            streams: Arc::clone(&self.streams),
+            held: Arc::clone(&self.held),
         }))
     }
     // The leg's own datagram socket, while it is not revoked.
@@ -210,7 +234,7 @@ impl Dialer for Revocable {
     }
     async fn shutdown(&self) {
         self.revoke();
-        self.streams.wait_drained().await;
+        self.held.streams.wait_drained().await;
         self.inner.shutdown().await;
     }
     fn describe(&self) -> String {
@@ -349,7 +373,7 @@ impl DatagramSocket for RevocableSocket {
 // the leg is revoked, and every listener and socket they opened ends with it.
 struct RevocableInbound {
     inner: Arc<dyn super::Inbound>,
-    streams: Arc<crate::direct::Streams>,
+    held: Arc<LegHeld>,
 }
 
 #[async_trait::async_trait]
@@ -359,35 +383,36 @@ impl super::Inbound for RevocableInbound {
         port: u16,
         forwarded: bool,
     ) -> Result<Box<dyn super::InboundListener>, TunnelError> {
-        if self.streams.is_revoked() {
+        if self.held.streams.is_revoked() {
             return Err(revoked_open());
         }
         let listener = self.inner.listen(port, forwarded).await?;
-        if self.streams.is_revoked() {
+        if self.held.streams.is_revoked() {
             return Err(revoked_open());
         }
         Ok(Box::new(RevocableListener {
             inner: listener,
-            streams: Arc::clone(&self.streams),
+            held: Arc::clone(&self.held),
         }))
     }
     fn forwarding(&self) -> super::PortForwarding {
         self.inner.forwarding()
     }
     async fn bind_datagrams(&self, port: u16) -> Result<Arc<dyn DatagramSocket>, TunnelError> {
-        if self.streams.is_revoked() {
+        if self.held.streams.is_revoked() {
             return Err(revoked_open());
         }
         let socket = self.inner.bind_datagrams(port).await?;
-        RevocableSocket::of(socket, &self.streams)
+        RevocableSocket::of(socket, &self.held.streams)
     }
 }
 
-// A listener a leg opened. Once the leg is revoked its accept ends with an
-// error, and it hands on no connection.
+// A listener a leg opened. Every connection it accepts is the leg's, and
+// ends when the leg is revoked, as one the leg dialled does. Once the leg is
+// revoked its accept ends with an error, and it hands on no connection.
 struct RevocableListener {
     inner: Box<dyn super::InboundListener>,
-    streams: Arc<crate::direct::Streams>,
+    held: Arc<LegHeld>,
 }
 
 #[async_trait::async_trait]
@@ -396,18 +421,23 @@ impl super::InboundListener for RevocableListener {
         self.inner.local_addr()
     }
     async fn accept(&self) -> Result<Dialed, TunnelError> {
-        if self.streams.is_revoked() {
-            return Err(revoked_open());
+        loop {
+            if self.held.streams.is_revoked() {
+                return Err(revoked_open());
+            }
+            let accepted = tokio::select! {
+                biased;
+                () = self.held.streams.cancelled() => return Err(revoked_open()),
+                accepted = self.inner.accept() => accepted?,
+            };
+            match self.held.hold(accepted) {
+                Ok(accepted) => return Ok(accepted),
+                Err(_) if self.held.is_revoked() => return Err(revoked_open()),
+                // One past the leg's stream limit is dropped, closing it, and
+                // the listener takes the next.
+                Err(_) => {}
+            }
         }
-        let accepted = tokio::select! {
-            biased;
-            () = self.streams.cancelled() => return Err(revoked_open()),
-            accepted = self.inner.accept() => accepted?,
-        };
-        if self.streams.is_revoked() {
-            return Err(revoked_open());
-        }
-        Ok(accepted)
     }
     fn mapping(&self) -> Option<tokio::sync::watch::Receiver<super::PortMapping>> {
         self.inner.mapping()
@@ -610,5 +640,106 @@ mod tests {
             *stage.bound.lock().unwrap()[0].sent.lock().unwrap(),
             [b"one".to_vec(), b"two".to_vec()]
         );
+    }
+
+    // A listener that hands over one connection, then no more.
+    struct Arriving(Mutex<Option<Dialed>>);
+    #[async_trait::async_trait]
+    impl InboundListener for Arriving {
+        fn local_addr(&self) -> SocketAddr {
+            ([10, 2, 0, 2], 6881).into()
+        }
+        async fn accept(&self) -> Result<Dialed, TunnelError> {
+            let next = self.0.lock().unwrap().take();
+            match next {
+                Some(dialed) => Ok(dialed),
+                None => std::future::pending().await,
+            }
+        }
+    }
+    struct Taking(Mutex<Option<Dialed>>);
+    #[async_trait::async_trait]
+    impl Inbound for Taking {
+        async fn listen(&self, _: u16, _: bool) -> Result<Box<dyn InboundListener>, TunnelError> {
+            Ok(Box::new(Arriving(Mutex::new(
+                self.0.lock().unwrap().take(),
+            ))))
+        }
+        fn forwarding(&self) -> PortForwarding {
+            PortForwarding::None
+        }
+        async fn bind_datagrams(&self, _: u16) -> Result<Arc<dyn DatagramSocket>, TunnelError> {
+            Err(TunnelError::Engine("no datagrams".into()))
+        }
+    }
+    struct Listening(Arc<Taking>);
+    #[async_trait::async_trait]
+    impl Dialer for Listening {
+        async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
+            Err(DialError::Skipped("takes connections only".into()))
+        }
+        fn inbound(self: Arc<Self>) -> Option<Arc<dyn Inbound>> {
+            Some(Arc::clone(&self.0) as Arc<dyn Inbound>)
+        }
+        fn budget(&self) -> Duration {
+            Duration::from_secs(1)
+        }
+        fn describe(&self) -> String {
+            "listening".into()
+        }
+    }
+
+    // A connection a leg accepted before it was revoked ends with it, as one
+    // it dialled does: it reads and writes no more, its peer sees it end, its
+    // outcome is closed, and the leg's stream slot comes back.
+    #[tokio::test]
+    async fn a_connection_accepted_before_the_revoke_ends_with_the_leg() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (near, mut peer) = tokio::io::duplex(64);
+        let outcome = Arc::new(ConnectionOutcome::default());
+        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            let closed = Arc::clone(&closed);
+            outcome.on_close(move || closed.store(true, std::sync::atomic::Ordering::Release));
+        }
+        let arriving = Dialed {
+            stream: DialedStream::Tunnel(Box::new(near)),
+            outcome,
+            path: Default::default(),
+            peer: Some(PEER.into()),
+            source: None,
+            setup: None,
+        };
+        let leg = Arc::new(Revocable::new(Arc::new(Listening(Arc::new(Taking(
+            Mutex::new(Some(arriving)),
+        ))))));
+        let inbound = Arc::clone(&leg).inbound().unwrap();
+        let listener = inbound.listen(6881, false).await.unwrap();
+        let DialedStream::Tunnel(mut accepted) = listener.accept().await.unwrap().stream else {
+            panic!("an accepted connection is a tunnel stream");
+        };
+        accepted.write_all(b"before").await.unwrap();
+        let mut seen = [0u8; 6];
+        peer.read_exact(&mut seen).await.unwrap();
+        assert_eq!(&seen, b"before");
+        assert_eq!(leg.held.slots.available_permits(), 16383);
+
+        leg.revoke();
+
+        assert_eq!(
+            accepted.write_all(b"after").await.unwrap_err().kind(),
+            io::ErrorKind::ConnectionAborted
+        );
+        assert_eq!(
+            accepted.read(&mut [0u8; 8]).await.unwrap_err().kind(),
+            io::ErrorKind::ConnectionAborted
+        );
+        // The peer reads the end of the connection, and nothing sent after.
+        assert_eq!(peer.read(&mut [0u8; 8]).await.unwrap(), 0);
+        assert!(closed.load(std::sync::atomic::Ordering::Acquire));
+        drop(accepted);
+        assert!(listener.accept().await.is_err());
+        // The slot was given back; the closed semaphore lends no more.
+        assert_eq!(leg.held.slots.available_permits(), 16384);
     }
 }
