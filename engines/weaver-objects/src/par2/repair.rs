@@ -1060,6 +1060,7 @@ impl Open {
     ) -> Vec<Option<bool>> {
         let count = self.intact.len();
         let valid = valid.filter(|valid| valid.len() == count);
+        let failed = merged(failed);
         (0..count)
             .map(|slice| {
                 if let Some(settled) = self.settled(slice) {
@@ -1067,7 +1068,7 @@ impl Open {
                 }
                 let start = slice as u64 * self.size;
                 let range = ByteRange::new(start, (start + self.size).min(self.length));
-                if failed.iter().any(|gone| gone.intersect(range).is_some()) {
+                if touches(&failed, range) {
                     return None;
                 }
                 let good = valid.as_ref()?[slice];
@@ -1078,6 +1079,34 @@ impl Open {
             })
             .collect()
     }
+}
+
+// `ranges` in order with those that overlap or touch joined, the empty ones
+// left out: a member's failed reads, one a slice, made ready for `touches`.
+fn merged(ranges: &[ByteRange]) -> Vec<ByteRange> {
+    let mut sorted: Vec<ByteRange> = ranges
+        .iter()
+        .copied()
+        .filter(|range| range.start < range.end)
+        .collect();
+    sorted.sort_unstable_by_key(|range| (range.start, range.end));
+    let mut joined: Vec<ByteRange> = Vec::with_capacity(sorted.len());
+    for range in sorted {
+        match joined.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => joined.push(range),
+        }
+    }
+    joined
+}
+
+// Whether `range` shares a byte with one of `merged`'s ranges, found without
+// walking them: every slice of a member is asked about.
+fn touches(merged: &[ByteRange], range: ByteRange) -> bool {
+    let at = merged.partition_point(|gone| gone.end <= range.start);
+    merged
+        .get(at)
+        .is_some_and(|gone| gone.intersect(range).is_some())
 }
 
 // How par2-rs reads a member on `storage`: ahead, in order, on a spinning
@@ -4054,6 +4083,37 @@ mod tests {
             let (kept, handed) = HANDED.with(std::cell::Cell::get).unwrap();
             assert!(kept > 0 && kept <= limit / 2, "{limit}: kept {kept}");
             assert_eq!(kept + handed, limit, "{limit}");
+        }
+    }
+
+    // The merged failed ranges answer for a slice as a walk of every failed
+    // range did, over ranges that touch, overlap, nest, are empty and leave
+    // gaps, given in any order.
+    #[test]
+    fn merged_failed_ranges_answer_as_a_walk_of_every_range_does() {
+        let sets: [&[(u64, u64)]; 5] = [
+            &[],
+            &[(0, 8), (8, 16), (24, 32)],
+            &[(24, 32), (0, 8), (40, 48)],
+            &[(0, 32), (4, 8), (30, 40)],
+            &[(5, 5), (5, 9), (2, 6), (20, 21)],
+        ];
+        for set in sets {
+            let failed: Vec<ByteRange> = set
+                .iter()
+                .map(|&(start, end)| ByteRange::new(start, end))
+                .collect();
+            let merged = super::merged(&failed);
+            for start in 0..50 {
+                for end in start..50 {
+                    let range = ByteRange::new(start, end);
+                    assert_eq!(
+                        super::touches(&merged, range),
+                        failed.iter().any(|gone| gone.intersect(range).is_some()),
+                        "{set:?} {start}..{end}"
+                    );
+                }
+            }
         }
     }
 }
