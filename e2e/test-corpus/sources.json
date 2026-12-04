@@ -6247,6 +6247,57 @@
       }
     },
     {
+      "path": "testdata/par2-column-repair/test-media.mkv",
+      "size": 85923101,
+      "blake3": "8139650c53be5684ab9cf20e34996fcfb510f118ee652ad7b949c32e8cb8b08a",
+      "format": "mkv",
+      "source": {
+        "kind": "generated",
+        "generator": "fixturegen",
+        "toolchains": [
+          "ffmpeg-7.1-ubuntu2404",
+          "par2cmdline-turbo-1.4.0"
+        ],
+        "inputs": [
+          "testdata/single-mkv/test-media.mkv"
+        ]
+      }
+    },
+    {
+      "path": "testdata/par2-column-repair/test-media.mkv.par2",
+      "size": 2056,
+      "blake3": "14b7495c267fbeb594653b376153f9a93f1b6f44ab7c145a64cf01fa1b3a8fb8",
+      "format": "par2",
+      "source": {
+        "kind": "generated",
+        "generator": "fixturegen",
+        "toolchains": [
+          "ffmpeg-7.1-ubuntu2404",
+          "par2cmdline-turbo-1.4.0"
+        ],
+        "inputs": [
+          "testdata/single-mkv/test-media.mkv"
+        ]
+      }
+    },
+    {
+      "path": "testdata/par2-column-repair/test-media.mkv.vol0+2.par2",
+      "size": 2101292,
+      "blake3": "ae782688a8dbc3b86a88540d3e1b0aaae5ae0fce0f6ac9388378f6fcb3b405b0",
+      "format": "par2",
+      "source": {
+        "kind": "generated",
+        "generator": "fixturegen",
+        "toolchains": [
+          "ffmpeg-7.1-ubuntu2404",
+          "par2cmdline-turbo-1.4.0"
+        ],
+        "inputs": [
+          "testdata/single-mkv/test-media.mkv"
+        ]
+      }
+    },
+    {
       "path": "testdata/par2-describes-unposted/ember.bin.xz",
       "size": 131136,
       "blake3": "993853e8b3990280ee6710f28527df11718dfec2db62cfa1998d9993c5409f23",
