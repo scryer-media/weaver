@@ -680,11 +680,25 @@ impl Drop for StreamOpen {
 pub struct StreamSocket {
     permit: Option<SocketPermit>,
     open: Option<StreamOpen>,
+    // The stream is watched for a far end that has gone: see `watched`.
+    watched: bool,
 }
 
 impl StreamSocket {
     pub fn new(permit: Option<SocketPermit>) -> Self {
-        Self { permit, open: None }
+        Self {
+            permit,
+            open: None,
+            watched: false,
+        }
+    }
+
+    // The stream's tunnel socket probes a silent far end and ends the stream
+    // when it stops answering. For a stream that carries nothing once it is
+    // open, which would otherwise never learn its far end went.
+    pub(crate) fn watched(mut self) -> Self {
+        self.watched = true;
+        self
     }
 
     // `stream`'s socket holds these bytes: its tunnel holds the permit
@@ -692,6 +706,9 @@ impl StreamSocket {
     // reclaimable, keeps what resets the socket; no other makes one. Taking
     // the tunnel's stack lock here, this holds no lock of the ledger's.
     pub fn hold_in(&mut self, stream: &WgTcpStream) {
+        if self.watched {
+            stream.set_keepalive(true);
+        }
         if let Some(permit) = self.permit.take() {
             if let Some(end) = &permit.stream {
                 end.aborter.get_or_init(|| stream.aborter());

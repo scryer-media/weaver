@@ -1966,6 +1966,19 @@ impl Dialer for SessionHop {
         let class = SocketClass::of(&target.purpose);
         let mut socket =
             StreamSocket::new(self.take_socket(&sockets, class, stream_bytes(buffers))?);
+        // The control connection of a proxy's datagram association carries
+        // nothing once it is made, so only the tunnel's probes notice a proxy
+        // that went without a word, as the host's keepalive does for one
+        // dialled from the host.
+        if matches!(
+            target.purpose,
+            Purpose::ProxyEndpoint {
+                carrying: Some(SocketClass::TorrentSession),
+                ..
+            }
+        ) {
+            socket = socket.watched();
+        }
         let outcome = Arc::new(ConnectionOutcome::default());
         // What a DNS dial's socket reserved, and in whose share: a connection
         // kept after it is reclaimed at exactly these bytes. Only a DNS
