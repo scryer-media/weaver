@@ -24,6 +24,9 @@ pub struct ConnectionOutcome {
     // The bytes the connection's sockets reserved, in each session's share
     // they are in.
     reserved: Mutex<Vec<crate::pipe::Reservation>>,
+    // The connection ended because its route went away under it, not
+    // because the far side ended it. Kept for the connection's life.
+    route_lost: AtomicBool,
 }
 #[derive(Default)]
 struct OutcomeCallbacks {
@@ -194,6 +197,17 @@ impl ConnectionOutcome {
         for callback in callbacks {
             callback();
         }
+    }
+    // The route beneath the connection went away: the tunnel it rode
+    // stopped, or Weaver aborted or revoked it. The far side said nothing,
+    // so the connection's failure is no word about the server it reached.
+    pub fn route_lost(&self) {
+        self.route_lost.store(true, Ordering::Release);
+    }
+    // Whether the connection's route went away under it; see
+    // [`Self::route_lost`].
+    pub fn lost_route(&self) -> bool {
+        self.route_lost.load(Ordering::Acquire)
     }
     // The socket owner reports closure independently of failure evidence.
     pub fn closed(&self) {

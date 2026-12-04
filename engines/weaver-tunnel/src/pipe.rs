@@ -1596,6 +1596,11 @@ struct OutcomeStream {
     _session: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
     _capacity: Option<Arc<SessionPermit>>,
     _socket: StreamSocket,
+    // The stream is a session's own socket: an abort on it is its route
+    // going away (the tunnel stopped, or Weaver aborted or revoked it), and
+    // is told to the outcome as such. A server's reset is a reset and its
+    // close an end of stream, so neither reads as one.
+    tells_route_loss: bool,
 }
 impl OutcomeStream {
     fn new(
@@ -1611,12 +1616,39 @@ impl OutcomeStream {
             _session: session,
             _capacity: capacity,
             _socket: StreamSocket::default(),
+            tells_route_loss: false,
         }
     }
     // The stream holds `socket` of its session's share while it lives.
     fn holding(mut self, socket: StreamSocket) -> Self {
         self._socket = socket;
         self
+    }
+    // The stream is a session's own socket; see `tells_route_loss`.
+    fn telling_route_loss(mut self) -> Self {
+        self.tells_route_loss = true;
+        self
+    }
+    fn note_route_loss(&self, error: &io::Error) {
+        if self.tells_route_loss && error.kind() == io::ErrorKind::ConnectionAborted {
+            self.outcome.route_lost();
+        }
+    }
+    // Why a write failed. A write after the tunnel stopped fails as a write
+    // the far side closed does, so only a read tells them apart: one read,
+    // never waited on, that answers an abort when the route went away. The
+    // stream has already failed, so a byte this read takes and the waker it
+    // replaces are of no further use to anyone.
+    fn note_route_loss_behind_write(&mut self) {
+        if !self.tells_route_loss || self.outcome.lost_route() {
+            return;
+        }
+        let mut byte = [0u8; 1];
+        let mut buf = ReadBuf::new(&mut byte);
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        if let Poll::Ready(Err(error)) = Pin::new(&mut *self.stream).poll_read(&mut cx, &mut buf) {
+            self.note_route_loss(&error);
+        }
     }
 }
 impl Drop for OutcomeStream {
@@ -1639,7 +1671,8 @@ impl AsyncRead for OutcomeStream {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let result = Pin::new(&mut *self.stream).poll_read(cx, buf);
-        if matches!(result, Poll::Ready(Err(_))) {
+        if let Poll::Ready(Err(error)) = &result {
+            self.note_route_loss(error);
             self.outcome.failed();
         }
         result
@@ -1652,16 +1685,29 @@ impl AsyncWrite for OutcomeStream {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let result = Pin::new(&mut *self.stream).poll_write(cx, buf);
-        if matches!(result, Poll::Ready(Err(_))) {
+        if let Poll::Ready(Err(error)) = &result {
+            if error.kind() == io::ErrorKind::ConnectionAborted {
+                self.note_route_loss(error);
+            } else {
+                self.note_route_loss_behind_write();
+            }
             self.outcome.failed();
         }
         result
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut *self.stream).poll_flush(cx)
+        let result = Pin::new(&mut *self.stream).poll_flush(cx);
+        if let Poll::Ready(Err(error)) = &result {
+            self.note_route_loss(error);
+        }
+        result
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut *self.stream).poll_shutdown(cx)
+        let result = Pin::new(&mut *self.stream).poll_shutdown(cx);
+        if let Poll::Ready(Err(error)) = &result {
+            self.note_route_loss(error);
+        }
+        result
     }
 }
 
@@ -2011,7 +2057,8 @@ impl Dialer for SessionHop {
                     Some(activity),
                     capacity,
                 )
-                .holding(socket),
+                .holding(socket)
+                .telling_route_loss(),
             )),
             outcome,
             path,

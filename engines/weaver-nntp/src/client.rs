@@ -320,6 +320,10 @@ pub enum FetchAttemptOutcome {
     GroupSelectionRequired,
     TransientFailure,
     PermanentFailure,
+    // The connection's route went away under it (its tunnel stopped, or
+    // Weaver aborted or revoked it). The server said nothing, so this is
+    // neither a success nor a failure of the server.
+    RouteLost,
 }
 
 impl FetchAttemptOutcome {
@@ -1010,7 +1014,8 @@ impl NntpClient {
                 | FetchAttemptOutcome::QuotaBlocked
                 | FetchAttemptOutcome::QuotaUnrequested
                 | FetchAttemptOutcome::GroupSelectionRequired
-                | FetchAttemptOutcome::PermanentFailure => {}
+                | FetchAttemptOutcome::PermanentFailure
+                | FetchAttemptOutcome::RouteLost => {}
             }
         }
     }

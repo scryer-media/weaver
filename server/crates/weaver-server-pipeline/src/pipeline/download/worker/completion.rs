@@ -1015,28 +1015,32 @@ impl Pipeline {
                 // lock, no clock read, no map lookup.
                 let metric_outcome = match attempt.outcome {
                     FetchAttemptOutcome::Success => {
-                        weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::Success
+                        Some(weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::Success)
                     }
                     FetchAttemptOutcome::NotFound => {
-                        weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::NotFound
+                        Some(weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::NotFound)
                     }
                     FetchAttemptOutcome::AuthenticationFailure => {
-                        weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::AuthFailure
+                        Some(weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::AuthFailure)
                     }
                     FetchAttemptOutcome::TransientFailure
                     | FetchAttemptOutcome::GroupSelectionRequired => {
-                        weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::TransientFailure
+                        Some(weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::TransientFailure)
                     }
                     FetchAttemptOutcome::PermanentFailure => {
-                        weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::PermanentFailure
+                        Some(weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::PermanentFailure)
                     }
                     FetchAttemptOutcome::QuotaBlocked | FetchAttemptOutcome::QuotaUnrequested => {
-                        weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::QuotaBlocked
+                        Some(weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::QuotaBlocked)
                     }
+                    // The route went away under the connection: the server
+                    // said nothing, so nothing is booked against it.
+                    FetchAttemptOutcome::RouteLost => None,
                 };
-                if let Some(counters) = attribute_to_servers
-                    .then(|| self.server_counters.get(attempt.server_idx))
-                    .flatten()
+                if let Some(metric_outcome) = metric_outcome
+                    && let Some(counters) = attribute_to_servers
+                        .then(|| self.server_counters.get(attempt.server_idx))
+                        .flatten()
                 {
                     counters.note_attempt(metric_outcome, is_recovery);
                     // A quota block never reached the wire, so its `elapsed` is
@@ -1047,7 +1051,9 @@ impl Pipeline {
                 }
 
                 let outcome = match attempt.outcome {
-                    FetchAttemptOutcome::QuotaBlocked | FetchAttemptOutcome::QuotaUnrequested => {
+                    FetchAttemptOutcome::QuotaBlocked
+                    | FetchAttemptOutcome::QuotaUnrequested
+                    | FetchAttemptOutcome::RouteLost => {
                         continue;
                     }
                     FetchAttemptOutcome::Success => {
