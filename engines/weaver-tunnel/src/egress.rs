@@ -1101,7 +1101,7 @@ fn native_address_flags(name: &str, address: IpAddr) -> Option<(bool, bool)> {
         }
         Some((
             row.DadState == 3 || row.PreferredLifetime == 0,
-            row.DadState < 3 || row.SkipAsSource,
+            row.DadState < 3 || row.SkipAsSource != 0,
         ))
     });
     // SAFETY: table came from GetUnicastIpAddressTable and has not been freed.
