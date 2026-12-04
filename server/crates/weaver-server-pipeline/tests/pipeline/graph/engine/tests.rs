@@ -537,6 +537,43 @@ fn a_repair_behind_what_the_run_read_stops_its_reads() {
     assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
 }
 
+// A run whose read found damaged bytes lost ended on them, having read up
+// to their first byte and no further. A repair that starts at exactly that
+// byte, as a repair of only the damaged bytes does, is not behind what the
+// run read, yet the run read on only by starting over: the repair stops it,
+// and a run started again reads the repaired bytes. A repair past the lost
+// byte leaves it lost and the run where it is.
+#[test]
+fn a_repair_of_the_bytes_a_run_ended_on_as_lost_starts_it_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut envelopes, shelf) = shelved(dir.path());
+    envelopes
+        .keep(NODE, 0, 0, b"front", Provenance::Fresh)
+        .unwrap();
+    envelopes
+        .keep(NODE, 0, 5, b"-xnd-back", Provenance::Damaged)
+        .unwrap();
+    close(&shelf, 0, 14, true);
+    let volumes = reader(&shelf);
+    assert_eq!(read(&volumes, 0, 8).unwrap(), b"front");
+    assert!(Lost::of(&read(&volumes, 5, 3).unwrap_err()).is_some());
+    assert_eq!(shelf.reached(), Some((FIRST, 5)));
+    envelopes
+        .keep(NODE, 0, 9, b"-back", Provenance::Repaired)
+        .unwrap();
+    assert!(volumes.current(), "the lost byte is still lost");
+    envelopes
+        .keep(NODE, 0, 5, b"-and", Provenance::Repaired)
+        .unwrap();
+    assert!(
+        !volumes.current(),
+        "the run that ended on the bytes is stopped"
+    );
+    let again = reader(&shelf);
+    assert_eq!(read(&again, 0, 14).unwrap(), b"front-and-back");
+    assert!(again.current());
+}
+
 #[test]
 fn releasing_envelope_handles_stops_old_readers_without_changing_bytes_or_facts() {
     let dir = tempfile::tempdir().unwrap();
