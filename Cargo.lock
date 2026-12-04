@@ -821,6 +821,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "blake3-scryer-media"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "725b2d8e7f1ab8b90dd60b2f486c893d9189b331dbdce47171c38be79d0ed97e"
+dependencies = [
+ "blake3",
+ "rayon",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2535,6 +2545,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hostmem-scryer-media"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35d73364978bc2f7871f6a85c8dd19c3a25dbb3ebf5c2e2ce4d330c6a5eb7bb9"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "html-escape"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3821,13 +3840,16 @@ dependencies = [
 
 [[package]]
 name = "par2-rs"
-version = "0.13.2"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "305fb538d08d447a33e8e6b4c5c1d634dc58919ec8808de4853b36b468ab0d0a"
+checksum = "5d5aaf40565edb142574c5aa4920ef53e3dff843ed22c92730ca29a1b19029f4"
 dependencies = [
+ "blake3",
+ "blake3-scryer-media",
  "bytes",
  "cap-std",
  "crc-turbo",
+ "hostmem-scryer-media",
  "libc",
  "md-5",
  "memmap2",
@@ -3839,13 +3861,15 @@ dependencies = [
 
 [[package]]
 name = "par3-rs"
-version = "0.8.4"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c869093014ca2fae91a538b234eab1ad55b6946c5538916f876f0a0294a90172"
+checksum = "6b8b54b19a69c7f5df211f618e35a7941d66c070dbce7a2f3568de1aedbe12aa"
 dependencies = [
  "blake3",
+ "blake3-scryer-media",
  "cap-std",
  "crc-turbo",
+ "hostmem-scryer-media",
  "libc",
  "rayon",
  "reedsolomon-rs",
@@ -4487,9 +4511,9 @@ dependencies = [
 
 [[package]]
 name = "reedsolomon-rs"
-version = "0.4.12"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf1e4e028b1a313a24f4fb7155a7ce374a53fb2d2d0ab7b4de38cb2d2c6ab12a"
+checksum = "394afb354f883a85e1e8085280eb38be85cc04016e33a39cfc1a239de7ec853a"
 dependencies = [
  "memmap2",
  "rayon",
@@ -6475,9 +6499,9 @@ dependencies = [
 
 [[package]]
 name = "unrar-rs"
-version = "0.16.9"
+version = "0.16.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "436d9eea5ddce42bba3eb37f6d7d7103e42703a75e133a48d7d9d9686fa5afb7"
+checksum = "e152293453b33823c73c2b2b1160bf9e86ae968d9352a4ada3e4c490f745c9f0"
 dependencies = [
  "aws-lc-rs",
  "blake2s_simd",
