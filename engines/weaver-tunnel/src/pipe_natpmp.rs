@@ -177,13 +177,18 @@ pub(super) fn retry_after(failures: u32) -> Duration {
 /// Keeps a port forwarded through `transport` by `gateway`, publishing each
 /// outcome to `published`, until every receiver is gone. It asks at once,
 /// and renews at three quarters of the lifetime granted. A request that
-/// failed is published with no port, and asked again after a pause of five
-/// seconds that doubles with each failure in a row up to the lifetime it
-/// asks for; a success starts the pauses again. A failure keeps the port it
-/// held, so the next request names that port, and a gateway that cannot
-/// forward it names another. A socket that closes, as one does when the
-/// tunnel is rebuilt, is opened again inside the tunnel's replacement and
-/// the port asked for again at once.
+/// failed is asked again after a pause of five seconds that doubles with
+/// each failure in a row up to the lifetime it asks for; a success starts
+/// the pauses again. The gateway granted the lease it holds for a lifetime,
+/// and the lease stands until that lifetime from its grant runs out: a
+/// request that fails before then is published with the held port and the
+/// last public address, the error set, and one that fails after it, or
+/// with no lease held, is published with no port. A success publishes its
+/// lease and restarts the lifetime. A failure keeps the port it held, so
+/// the next request names that port, and a gateway that cannot forward it
+/// names another. A socket that closes, as one does when the tunnel is
+/// rebuilt, is opened again inside the tunnel's replacement and the port
+/// asked for again at once.
 pub(super) async fn keep(
     transport: Arc<dyn DatagramTransport>,
     gateway: SocketAddr,
@@ -191,6 +196,9 @@ pub(super) async fn keep(
 ) {
     let mut socket: Option<Arc<dyn DatagramSocket>> = None;
     let mut held: Option<Lease> = None;
+    // When the gateway last granted `held`, counted from the ask, and the
+    // public address it gave then.
+    let mut granted: Option<(tokio::time::Instant, Ipv4Addr)> = None;
     let mut wait = Duration::ZERO;
     let mut failures = 0u32;
     loop {
@@ -208,6 +216,10 @@ pub(super) async fn keep(
         if socket.as_ref().is_none_or(|socket| socket.is_closed()) {
             socket = transport.bind(gateway).await.ok();
         }
+        // The gateway grants a lease no earlier than it is asked: the
+        // lifetime is counted from the ask, so a lease is never held past
+        // the gateway's own end of it.
+        let asked = tokio::time::Instant::now();
         let outcome = match &socket {
             Some(socket) => map(&**socket, gateway, held.map(|lease| lease.port)).await,
             None => Err("could not open a socket inside the tunnel".into()),
@@ -215,6 +227,7 @@ pub(super) async fn keep(
         match outcome {
             Ok((lease, address)) => {
                 held = Some(lease);
+                granted = Some((asked, address));
                 failures = 0;
                 wait = renewal(lease.lifetime);
                 published.send_replace(PortMapping {
@@ -228,9 +241,14 @@ pub(super) async fn keep(
                 socket = None;
                 failures = failures.saturating_add(1);
                 wait = retry_after(failures);
+                // The held lease stands until its lifetime from its grant
+                // runs out.
+                let standing = held.zip(granted).filter(|(lease, (at, _))| {
+                    tokio::time::Instant::now().duration_since(*at) < lease.lifetime
+                });
                 published.send_replace(PortMapping {
-                    external_port: None,
-                    external_ip: None,
+                    external_port: standing.map(|(lease, _)| lease.port),
+                    external_ip: standing.map(|(_, (_, address))| IpAddr::V4(address)),
                     error: Some(error),
                 });
             }
@@ -533,8 +551,7 @@ mod tests {
         assert_eq!(retry_after(u32::MAX), Duration::from_secs(60));
     }
 
-    // A renewal that fails publishes no port but keeps the one held: the
-    // next request names it.
+    // A renewal that fails keeps the port held: the next request names it.
     #[tokio::test(start_paused = true)]
     async fn a_failed_renewal_asks_again_for_the_port_it_held() {
         let gateway = Gateway::new(41234, 60);
@@ -544,7 +561,7 @@ mod tests {
 
         gateway.script(|script| script.result = 2);
         mapping.changed().await.unwrap();
-        assert_eq!(mapping.borrow_and_update().external_port, None);
+        assert_eq!(mapping.borrow_and_update().external_port, Some(41234));
         let failed = gateway.heard().len();
 
         gateway.script(|script| script.result = 0);
@@ -586,11 +603,70 @@ mod tests {
         gateway.script(|script| script.result = 2);
         last = tokio::time::Instant::now();
         mapping.changed().await.unwrap();
-        assert_eq!(mapping.borrow_and_update().external_port, None);
+        assert_eq!(mapping.borrow_and_update().external_port, Some(41234));
         assert_eq!(last.elapsed(), Duration::from_secs(45));
         last = tokio::time::Instant::now();
         mapping.changed().await.unwrap();
         assert_eq!(last.elapsed(), Duration::from_secs(5));
+    }
+
+    // The gateway granted the lease for a lifetime: a request that fails
+    // within that lifetime from the grant publishes the held port and
+    // address with the error, and one after it publishes no port. A success
+    // in between restarts the lifetime.
+    #[tokio::test(start_paused = true)]
+    async fn a_held_lease_is_published_through_failures_until_its_lifetime_runs_out() {
+        let gateway = Gateway::new(41234, 60);
+        let started = tokio::time::Instant::now();
+        let (_task, mut mapping) = keeper(&gateway);
+        mapping.changed().await.unwrap();
+        assert_eq!(*mapping.borrow_and_update(), mapped(41234));
+
+        let refused = Some("the gateway refused with result code 2");
+        let standing = PortMapping {
+            error: refused.map(str::to_owned),
+            ..mapped(41234)
+        };
+        let lapsed = PortMapping {
+            external_port: None,
+            external_ip: None,
+            error: refused.map(str::to_owned),
+        };
+        // The next mapping published.
+        async fn next(mapping: &mut watch::Receiver<PortMapping>) -> PortMapping {
+            mapping.changed().await.unwrap();
+            mapping.borrow_and_update().clone()
+        }
+
+        gateway.script(|script| script.result = 2);
+        // Renewal at 45 s and the retry at 50 s fall within the lifetime.
+        for at in [45, 50] {
+            let now = next(&mut mapping).await;
+            assert_eq!(now, standing, "at {at} s");
+            assert_eq!(started.elapsed(), Duration::from_secs(at));
+        }
+        // The retry at 60 s succeeds: the lifetime starts again.
+        gateway.script(|script| script.result = 0);
+        let now = next(&mut mapping).await;
+        assert_eq!(now, mapped(41234));
+        assert_eq!(started.elapsed(), Duration::from_secs(60));
+
+        gateway.script(|script| script.result = 2);
+        // Renewal at 105 s and the retry at 110 s stand on the lease granted
+        // at 60 s.
+        for at in [105, 110] {
+            let now = next(&mut mapping).await;
+            assert_eq!(now, standing, "at {at} s");
+            assert_eq!(started.elapsed(), Duration::from_secs(at));
+        }
+        // The retry at 120 s is a full lifetime after that grant.
+        let now = next(&mut mapping).await;
+        assert_eq!(now, lapsed);
+        assert_eq!(started.elapsed(), Duration::from_secs(120));
+        // And the next, at 140 s.
+        let now = next(&mut mapping).await;
+        assert_eq!(now, lapsed);
+        assert_eq!(started.elapsed(), Duration::from_secs(140));
     }
 
     // TCP and UDP must be forwarded on the same port.

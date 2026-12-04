@@ -244,17 +244,25 @@ async fn test_announced_port_is_the_one_the_session_listens_on() -> anyhow::Resu
 
 /// A transport that forwards a port to the session's peer listener, and
 /// tells the listener so with the reports it was made with; every other
-/// listener and dial is a plain loopback socket.
-struct Forwarding(std::sync::Mutex<Option<crate::upnp::PortMapReceiver>>);
+/// listener and dial is a plain loopback socket. With an address, the peer
+/// listener shows that address as its own, as one on an interface the
+/// session announces from does; it still listens on loopback.
+struct Forwarding(
+    std::sync::Mutex<Option<crate::upnp::PortMapReceiver>>,
+    Option<std::net::IpAddr>,
+);
 
 struct ForwardedListener {
     listener: TcpListener,
     reports: std::sync::Mutex<Option<crate::upnp::PortMapReceiver>>,
+    shown: Option<std::net::IpAddr>,
 }
 
 impl crate::network::StreamListener for ForwardedListener {
     fn local_addr(&self) -> SocketAddr {
-        self.listener.local_addr().unwrap()
+        let local = self.listener.local_addr().unwrap();
+        self.shown
+            .map_or(local, |ip| SocketAddr::new(ip, local.port()))
     }
 
     fn accept<'a>(
@@ -287,6 +295,7 @@ impl Forwarding {
     fn listener(
         reports: Option<crate::upnp::PortMapReceiver>,
         addr: SocketAddr,
+        shown: Option<std::net::IpAddr>,
     ) -> crate::network::BoxFuture<'static, std::io::Result<Box<dyn crate::network::StreamListener>>>
     {
         Box::pin(async move {
@@ -295,6 +304,7 @@ impl Forwarding {
             Ok(Box::new(ForwardedListener {
                 listener,
                 reports: std::sync::Mutex::new(reports),
+                shown,
             }) as Box<dyn crate::network::StreamListener>)
         })
     }
@@ -319,7 +329,7 @@ impl crate::network::SocketFactory for Forwarding {
         addr: SocketAddr,
     ) -> crate::network::BoxFuture<'a, std::io::Result<Box<dyn crate::network::StreamListener>>>
     {
-        Self::listener(None, addr)
+        Self::listener(None, addr, None)
     }
 
     fn listen_peers_tcp<'a>(
@@ -327,7 +337,7 @@ impl crate::network::SocketFactory for Forwarding {
         addr: SocketAddr,
     ) -> crate::network::BoxFuture<'a, std::io::Result<Box<dyn crate::network::StreamListener>>>
     {
-        Self::listener(self.0.lock().unwrap().take(), addr)
+        Self::listener(self.0.lock().unwrap().take(), addr, self.1)
     }
 
     fn bind_udp<'a>(
@@ -374,7 +384,10 @@ async fn test_a_set_announce_port_is_told_over_a_port_the_transport_forwards() -
             announce_port: Some(CONFIGURED),
             ..Default::default()
         }),
-        socket_factory: std::sync::Arc::new(Forwarding(std::sync::Mutex::new(Some(received)))),
+        socket_factory: std::sync::Arc::new(Forwarding(
+            std::sync::Mutex::new(Some(received)),
+            None,
+        )),
         port_map_events: Some(forward),
         ..tracker_session_opts()?
     };
@@ -419,6 +432,92 @@ async fn test_a_set_announce_port_is_told_over_a_port_the_transport_forwards() -
     assert_eq!(report.external_port, None);
     assert_eq!(session.external_port_of(false, false), listening);
     assert_eq!(session.announce_port(), Some(CONFIGURED));
+    Ok(())
+}
+
+/// A mapper report that keeps the port it reported and carries an error,
+/// as a tunnel's NAT-PMP keeper sends while the gateway's lease stands
+/// through a failed renewal, leaves the port trackers are told as it is
+/// and brings no early announce. The next announce goes out on a port that
+/// does change, and carries it.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_failed_renewal_that_keeps_its_port_brings_no_early_announce() -> anyhow::Result<()>
+{
+    use crate::upnp::{PortMapped, PortmapProtocol, PortmapTransport};
+    setup_test_logging();
+    const FORWARDED: u16 = 50002;
+    const MOVED: u16 = 50003;
+    let report = |port: u16, error: Option<&str>| PortMapped {
+        transport: PortmapTransport::NatPmp,
+        protocol: PortmapProtocol::Tcp,
+        local_port: port,
+        external_port: Some(port),
+        external_ip: Some(Ipv4Addr::new(198, 51, 100, 7).into()),
+        error: error.map(str::to_owned),
+    };
+    let (reports, received) = tokio::sync::mpsc::unbounded_channel();
+    let (forward, mut forwarded) = tokio::sync::mpsc::unbounded_channel();
+    reports.send(report(FORWARDED, None))?;
+    let opts = SessionOptions {
+        listen: Some(ListenerOptions {
+            mode: ListenerMode::TcpOnly,
+            listen_addr: (Ipv4Addr::UNSPECIFIED, 0).into(),
+            ..Default::default()
+        }),
+        // A listener on every interface announces its port.
+        socket_factory: std::sync::Arc::new(Forwarding(
+            std::sync::Mutex::new(Some(received)),
+            Some(Ipv4Addr::UNSPECIFIED.into()),
+        )),
+        port_map_events: Some(forward),
+        ..tracker_session_opts()?
+    };
+    let t = TestTorrent::new("test_failed_renewal_port", 2048, 1024).await?;
+    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let url = format!("http://{}/announce", tracker.local_addr()?);
+    let out = TempDir::with_prefix("test_failed_renewal_port_out")?;
+    let session = Session::new_with_opts(out.path().into(), opts).await?;
+    forwarded.recv().await.context("no forwarded port")?;
+    assert_eq!(session.announce_port(), Some(FORWARDED));
+    session
+        .add_torrent(
+            AddTorrent::from_bytes(t.torrent.clone()),
+            Some(AddTorrentOptions {
+                storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+                trackers: Some(vec![url]),
+                ..Default::default()
+            }),
+        )
+        .await?
+        .into_handle()
+        .context("expected a handle")?;
+    let (conn, query) = read_announce_query(&tracker).await?;
+    assert_eq!(param(&query, "event"), Some("started"));
+    assert_eq!(param(&query, "port"), Some(FORWARDED.to_string().as_str()));
+    respond(conn, "d8:intervali1800e5:peers0:e").await?;
+
+    // The failed renewal is heard: the told port does not move, so the
+    // announce loop, which wakes on a change of it, is not woken.
+    let mut told = session.announce_port_changes();
+    told.borrow_and_update();
+    reports.send(report(
+        FORWARDED,
+        Some("the gateway did not answer NAT-PMP"),
+    ))?;
+    let heard = forwarded.recv().await.context("no failure report")?;
+    assert_eq!(heard.external_port, Some(FORWARDED));
+    assert!(heard.error.is_some());
+    assert!(!told.has_changed()?, "the told port did not change");
+    assert_eq!(session.announce_port(), Some(FORWARDED));
+
+    // A port that does move brings the next announce, before the 1800 s
+    // interval: it is the first since `started`, and carries the new port.
+    reports.send(report(MOVED, None))?;
+    forwarded.recv().await.context("no moved port")?;
+    let (conn, query) = read_announce_query(&tracker).await?;
+    assert_eq!(param(&query, "event"), None);
+    assert_eq!(param(&query, "port"), Some(MOVED.to_string().as_str()));
+    respond(conn, "d8:intervali1800e5:peers0:e").await?;
     Ok(())
 }
 
