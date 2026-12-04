@@ -182,7 +182,7 @@ windows-sys = { version = "0.61", default-features = false }
 # authenticates the index packet, and the verifiers and repairer take the
 # caller's `ReadStrategy`. `blake3` is named because `default-features = false`
 # leaves it off; it builds no GPU code. `wgpu` and `crypto-rust` stay off.
-par2-rs ={ version = "0.15.0", default-features = false, features = ["crypto-aws-lc", "blake3"] }
+par2-rs = { version = "0.15.0", default-features = false, features = ["crypto-aws-lc", "blake3"] }
 # Native PAR3 verification and repair; shares CPU arithmetic with PAR2.
 # 0.4.1 is a floor, not just a preference: before it, a session alone on the
 # budget that could not fit its own admitted packets was reported as peer
@@ -202,7 +202,7 @@ par2-rs ={ version = "0.15.0", default-features = false, features = ["crypto-aws
 # `ReadStrategy` for verification reads, and adds
 # `StreamingVerifier::set_pool_hashing`, which hashes a fed piece of
 # `POOL_HASH_BYTES` or more beside its blocks on the caller's Rayon pool.
-par3-rs ={ version = "0.9.0", default-features = false }
+par3-rs = { version = "0.9.0", default-features = false }
 # 0.7 is a contract, not just a floor: `RarVolumeFacts::volume_number` is
 # `Option<u32>` there, and volume-facts registration keys on "the header
 # stated a number" versus "the format states none" — a distinction 0.5.x
@@ -243,7 +243,7 @@ par3-rs ={ version = "0.9.0", default-features = false }
 # 0.16.9 verifies RAR5 BLAKE2sp with wider vector rotates on AVX-512VL and
 # SVE2. 0.16.11 shares reedsolomon-rs 0.6 with par2-rs and par3-rs, so the
 # graph holds one copy, and needs Rust 1.97.1, below the pinned toolchain.
-unrar-rs ={ version = "0.16.11", default-features = false, features = ["crypto-aws-lc"] }
+unrar-rs = { version = "0.16.11", default-features = false, features = ["crypto-aws-lc"] }
 
 [profile.release]
 lto = "fat"
