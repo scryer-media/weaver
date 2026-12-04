@@ -37,7 +37,16 @@ pub(crate) fn is_slow_statement(metadata: &Metadata<'_>) -> bool {
         && *metadata.level() <= Level::WARN
 }
 
-pub(crate) struct SlowStatementLayer;
+// How many slow statements may wait for the reporting thread; one past that
+// is dropped, as the throttle would have held it back.
+const SLOW_STATEMENT_QUEUE: usize = 64;
+
+pub(crate) struct SlowStatementLayer {
+    // To the thread that writes the short warning. An event raised inside a
+    // subscriber's callback is not always dispatched, so the warning is never
+    // raised from `on_event` itself.
+    out: std::sync::mpsc::SyncSender<SlowStatement>,
+}
 
 pub(crate) struct SlowStatementFilter;
 
@@ -64,22 +73,40 @@ pub(crate) fn layer<S>() -> Filtered<SlowStatementLayer, SlowStatementFilter, S>
 where
     S: Subscriber + for<'lookup> tracing_subscriber::registry::LookupSpan<'lookup>,
 {
-    SlowStatementLayer.with_filter(SlowStatementFilter)
+    let (out, slow) = std::sync::mpsc::sync_channel::<SlowStatement>(SLOW_STATEMENT_QUEUE);
+    // Without its thread the layer drops what it sees.
+    let _ = std::thread::Builder::new()
+        .name("slow-statements".to_owned())
+        .spawn(move || {
+            for statement in slow {
+                statement.report();
+            }
+        });
+    SlowStatementLayer { out }.with_filter(SlowStatementFilter)
 }
 
 impl<S: Subscriber> Layer<S> for SlowStatementLayer {
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
         let mut statement = SlowStatement::default();
         event.record(&mut statement);
-        let SlowStatement {
+        // The queue holds the short text, not the whole statement.
+        statement.text = cut(statement.text.trim(), STATEMENT_CHARS).into_owned();
+        // Never blocks the statement's task: a full queue drops this one.
+        let _ = self.out.try_send(statement);
+    }
+}
+
+impl SlowStatement {
+    // The short warning, throttled, raised on the reporting thread.
+    fn report(self) {
+        let Self {
             summary,
             text,
             elapsed_secs,
             rows_affected,
             rows_returned,
-        } = statement;
+        } = self;
         let elapsed_ms = (elapsed_secs * 1000.0) as u64;
-        let text = cut(text.trim(), STATEMENT_CHARS);
         weaver_log_throttle::warn_throttled!(
             every = SLOW_STATEMENT_LOG_INTERVAL,
             elapsed_ms,
@@ -174,5 +201,64 @@ mod tests {
         assert!(is_slow_statement(meta!("sqlx::query", Level::WARN)));
         assert!(!is_slow_statement(meta!("sqlx::query", Level::DEBUG)));
         assert!(!is_slow_statement(meta!("weaver", Level::WARN)));
+    }
+
+    // The outputs' view of events: each event's message, sent on.
+    struct Messages(std::sync::Mutex<std::sync::mpsc::Sender<(String, String)>>);
+
+    #[derive(Default)]
+    struct Seen {
+        message: String,
+        statement: String,
+    }
+
+    impl Visit for Seen {
+        fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+            match field.name() {
+                "message" => self.message = format!("{value:?}"),
+                "statement" => self.statement = format!("{value:?}"),
+                _ => {}
+            }
+        }
+    }
+
+    impl<S: Subscriber> Layer<S> for Messages {
+        fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
+            let mut seen = Seen::default();
+            event.record(&mut seen);
+            let _ = self.0.lock().unwrap().send((seen.message, seen.statement));
+        }
+    }
+
+    // The subscriber as `main` builds it: sqlx's own warning is kept from the
+    // outputs, and the short one written in its place reaches them.
+    #[test]
+    fn a_slow_statement_reaches_the_outputs_as_the_short_warning() {
+        use tracing_subscriber::layer::SubscriberExt;
+        use tracing_subscriber::util::SubscriberInitExt;
+
+        let (out, outputs) = std::sync::mpsc::channel();
+        let not_slow_statement =
+            tracing_subscriber::filter::filter_fn(|metadata| !is_slow_statement(metadata));
+        tracing_subscriber::registry()
+            .with(Messages(std::sync::Mutex::new(out)).with_filter(not_slow_statement))
+            .with(layer())
+            .init();
+
+        let long = "SELECT 1 ".repeat(STATEMENT_CHARS);
+        tracing::warn!(
+            target: "sqlx::query",
+            summary = "SELECT 1 …",
+            db.statement = long.as_str(),
+            rows_affected = 0_u64,
+            rows_returned = 1_u64,
+            elapsed_secs = 2.5_f64,
+            "slow statement: execution time exceeded alert threshold"
+        );
+
+        let (message, statement) = outputs.recv().expect("an output record");
+        assert_eq!(message, "slow database statement");
+        assert!(statement.ends_with(" …"), "{statement}");
+        assert_eq!(statement.chars().count(), STATEMENT_CHARS + 2);
     }
 }
