@@ -17,6 +17,7 @@ mod pipeline {
                 zip,
             };
             mod binding_order;
+            mod lost_across_slices;
             mod misstated_sizes;
             mod nested_rar4;
             mod nested_rar4_damage;

@@ -31,25 +31,38 @@ fn lost_articles(
     flipped: &[u64],
 ) -> (Job<Par2>, MemberId, Vec<u8>) {
     let data = payload(71, (slices * BLOCK) as usize);
-    let length = data.len() as u64;
     let files = par2_set("set", &[("payload.bin", &data)], BLOCK, recovery, 1);
-    let mut job = job(&files);
-    let member = job.namespace.announce("payload.bin", Some(length));
-    let mut held = data.clone();
+    let (job, member) = holed(&data, &files, "payload.bin", BLOCK, ARTICLE, lost, flipped);
+    (job, member, data)
+}
+
+// `data` under the PAR2 `files`, posted as `article`-byte articles in
+// slices of `block` bytes, with the articles `lost` never come.
+fn holed(
+    data: &[u8],
+    files: &[(String, Vec<u8>)],
+    name: &str,
+    block: u64,
+    article: u64,
+    lost: &[u64],
+    flipped: &[u64],
+) -> (Job<Par2>, MemberId) {
+    let length = data.len() as u64;
+    let mut job = job(files);
+    let member = job.namespace.announce(name, Some(length));
+    let mut held = data.to_vec();
     for at in flipped {
         held[*at as usize] ^= 0x5A;
     }
-    let holes: Vec<ByteRange> = lost
-        .iter()
-        .map(|article| ByteRange::new(article * ARTICLE, ((article + 1) * ARTICLE).min(length)))
-        .collect();
+    let range = |index: u64| ByteRange::new(index * article, ((index + 1) * article).min(length));
+    let holes: Vec<ByteRange> = lost.iter().map(|index| range(*index)).collect();
     for hole in &holes {
         held[hole.start as usize..hole.end as usize].fill(0);
     }
     job.store.members.insert(member, held.clone());
-    let arrived: Vec<ByteRange> = (0..length.div_ceil(ARTICLE))
-        .filter(|article| !lost.contains(article))
-        .map(|article| ByteRange::new(article * ARTICLE, ((article + 1) * ARTICLE).min(length)))
+    let arrived: Vec<ByteRange> = (0..length.div_ceil(article))
+        .filter(|index| !lost.contains(index))
+        .map(range)
         .collect();
     for range in &arrived {
         let bytes = &held[range.start as usize..range.end as usize];
@@ -59,13 +72,13 @@ fn lost_articles(
     for range in &arrived {
         let bytes = &held[range.start as usize..range.end as usize];
         job.object
-            .feed(member, &segments(range.start, bytes, ARTICLE, BLOCK, true));
+            .feed(member, &segments(range.start, bytes, article, block, true));
     }
     job.store.holes.insert(member, holes);
     job.store.reads = 0;
     job.store.read_bytes = 0;
     job.store.writes = 0;
-    (job, member, data)
+    (job, member)
 }
 
 fn repair(job: &mut Job<Par2>, memory: Option<u64>, whole: bool) -> Repair {
@@ -177,4 +190,93 @@ fn columns_rebuild_exactly_under_a_small_grant() {
         assert!(repaired.columns, "{memory}");
         assert_eq!(job.store.members[&member], data, "{memory}");
     }
+}
+
+// The par2-column-repair e2e fixture at 1/1024 scale: 700-byte articles
+// over 1 KiB slices, articles 10 and 40 lost. Each straddles a slice
+// boundary, so four slices are damaged, but no column is damaged in more
+// than two of them: the set's two blocks rebuild them by columns, and whole
+// slices cannot.
+#[test]
+fn two_blocks_rebuild_four_slices_lost_across_their_boundaries() {
+    const SLICE: u64 = 1024;
+    let data = payload(73, 83_909);
+    let files = par2_set("set", &[("test-media.mkv", &data)], SLICE, 2, 1);
+    let lost = [10, 40];
+
+    let (mut job, member) = holed(&data, &files, "test-media.mkv", SLICE, 700, &lost, &[]);
+    let repaired = repair(&mut job, None, false);
+    assert_eq!(repaired.outcome, RepairOutcome::Repaired { slices: 4 });
+    assert!(repaired.columns);
+    assert_eq!(job.store.members[&member], data);
+
+    let (mut job, _) = holed(&data, &files, "test-media.mkv", SLICE, 700, &lost, &[]);
+    let whole = repair(&mut job, None, true);
+    assert_eq!(
+        whole.outcome,
+        RepairOutcome::Impossible {
+            damaged: 4,
+            reachable: 2
+        }
+    );
+    assert!(!whole.columns);
+}
+
+// The same on the fixture's own bytes: a directory holding the clean
+// test-media.mkv and its PAR2 set as fixturegen writes them, named by
+// WEAVER_PAR2_COLUMN_FIXTURE.
+#[test]
+#[ignore = "needs the par2-column-repair fixture"]
+fn the_column_repair_fixture_needs_columns() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("WEAVER_PAR2_COLUMN_FIXTURE").expect("WEAVER_PAR2_COLUMN_FIXTURE"),
+    );
+    let read = |name: &str| std::fs::read(dir.join(name)).expect(name);
+    let data = read("test-media.mkv");
+    let files: Vec<(String, Vec<u8>)> = ["test-media.mkv.par2", "test-media.mkv.vol0+2.par2"]
+        .into_iter()
+        .map(|name| (name.to_owned(), read(name)))
+        .collect();
+    let lost = [10, 40];
+
+    let (mut job, member) = holed(
+        &data,
+        &files,
+        "test-media.mkv",
+        1 << 20,
+        716_800,
+        &lost,
+        &[],
+    );
+    let repaired = repair(&mut job, None, false);
+    eprintln!(
+        "by plan: {:?}, columns {}, writes {}",
+        repaired.outcome, repaired.columns, repaired.writes
+    );
+    assert_eq!(repaired.outcome, RepairOutcome::Repaired { slices: 4 });
+    assert!(repaired.columns);
+    assert!(job.store.members[&member] == data);
+    eprintln!("delivered bytes equal the original: true");
+
+    let (mut job, _) = holed(
+        &data,
+        &files,
+        "test-media.mkv",
+        1 << 20,
+        716_800,
+        &lost,
+        &[],
+    );
+    let whole = repair(&mut job, None, true);
+    eprintln!(
+        "whole slices only: {:?}, columns {}",
+        whole.outcome, whole.columns
+    );
+    assert_eq!(
+        whole.outcome,
+        RepairOutcome::Impossible {
+            damaged: 4,
+            reachable: 2
+        }
+    );
 }
