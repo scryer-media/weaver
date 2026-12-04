@@ -1482,13 +1482,43 @@ impl Source for Lent {
     }
 }
 
+// The ranges a shared file was lent for, indexed once so a read is checked
+// without walking them: a file is lent a range for every chunk of it, and is
+// read once a chunk. Kept by start, each with the furthest end of the ranges
+// that start at or before it; a read lies inside one range exactly when the
+// furthest end at or before its start reaches its end.
+struct LentRanges(Vec<(u64, u64)>);
+
+impl LentRanges {
+    fn of(ranges: &[ByteRange]) -> Self {
+        let mut by_start: Vec<(u64, u64)> = ranges
+            .iter()
+            .map(|range| (range.start, range.end))
+            .collect();
+        by_start.sort_unstable();
+        let mut furthest = 0;
+        for (_, end) in &mut by_start {
+            furthest = furthest.max(*end);
+            *end = furthest;
+        }
+        Self(by_start)
+    }
+
+    // Whether one of the ranges holds all of `wanted`.
+    fn covers(&self, wanted: ByteRange) -> bool {
+        let at = self.0.partition_point(|(start, _)| *start <= wanted.start);
+        at.checked_sub(1)
+            .is_some_and(|last| self.0[last].1 >= wanted.end)
+    }
+}
+
 // A member's file as `Lent::shared` hands it out: positioned reads of the
 // ranges it was lent for, from any thread, each in a turn of the file's
 // volume. Once the loan is stopped, or the pipeline shuts down, it reads
 // nothing more.
 struct SharedFile {
     file: File,
-    ranges: Vec<ByteRange>,
+    ranges: LentRanges,
     volume: Option<Arc<Volume>>,
     stop: Arc<TurnStop>,
     shutdown: Shutdown,
@@ -1501,10 +1531,7 @@ impl SharedRead for SharedFile {
             return false;
         };
         let wanted = ByteRange::new(offset, end);
-        if !self.ranges.iter().any(|range| range.covers(wanted))
-            || self.stop.raised()
-            || self.shutdown.started()
-        {
+        if !self.ranges.covers(wanted) || self.stop.raised() || self.shutdown.started() {
             return false;
         }
         self.reads.fetch_add(1, Ordering::Relaxed);
@@ -1520,7 +1547,7 @@ impl SharedRead for SharedFile {
 
     fn advise(&self, offset: u64, len: u64) -> bool {
         let wanted = ByteRange::new(offset, offset.saturating_add(len));
-        self.ranges.iter().any(|range| range.covers(wanted))
+        self.ranges.covers(wanted)
             && !self.stop.raised()
             && weaver_server_disk::runtime::file_cache::advise_will_need(&self.file, offset, len)
     }
@@ -1647,7 +1674,7 @@ impl MemberAccess for Lent {
         self.reading.get_mut().let_go();
         Some(Box::new(SharedFile {
             file,
-            ranges: ranges.to_vec(),
+            ranges: LentRanges::of(ranges),
             volume,
             stop: Arc::clone(&self.stop),
             shutdown: self.shutdown.clone(),
@@ -1724,5 +1751,40 @@ impl Lent {
         asked.reads += 1;
         asked.read_bytes += len;
         asked.read += began.elapsed();
+    }
+}
+
+#[cfg(test)]
+mod lent_ranges_tests {
+    use super::{ByteRange, LentRanges};
+
+    // The index answers as the walk of every range it replaced did, over
+    // ranges that touch, overlap, nest and leave gaps, given in any order.
+    #[test]
+    fn the_index_answers_as_a_walk_of_every_range_does() {
+        let sets: [&[(u64, u64)]; 5] = [
+            &[],
+            &[(0, 8), (8, 16), (16, 24)],
+            &[(16, 24), (0, 8), (40, 48)],
+            &[(0, 32), (4, 8), (30, 40)],
+            &[(5, 5), (5, 9), (2, 6), (20, 21)],
+        ];
+        for set in sets {
+            let ranges: Vec<ByteRange> = set
+                .iter()
+                .map(|&(start, end)| ByteRange::new(start, end))
+                .collect();
+            let index = LentRanges::of(&ranges);
+            for start in 0..50 {
+                for end in start..50 {
+                    let wanted = ByteRange::new(start, end);
+                    assert_eq!(
+                        index.covers(wanted),
+                        ranges.iter().any(|range| range.covers(wanted)),
+                        "{set:?} {start}..{end}"
+                    );
+                }
+            }
+        }
     }
 }
