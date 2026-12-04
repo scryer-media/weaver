@@ -35,6 +35,9 @@ pub struct CompletedFilesPage {
     pub more: bool,
 }
 
+// The fewest paths the walk gathers before it asks which were left not whole.
+const LOOKAHEAD_BATCH: usize = 256;
+
 /// The completed files under `root` after the relative path `after`, at most
 /// `limit` of them. `incomplete` answers which of the paths it is given the
 /// job left not whole; it is asked once per batch the walk gathers, about
@@ -50,13 +53,19 @@ pub fn completed_files_page(
     };
     let mut files = Vec::with_capacity(limit.min(1024) + 1);
     while files.len() <= limit {
-        let want = limit + 1 - files.len();
+        // Never fewer than a batch's worth: a run of files left not whole
+        // after a full page is asked about a batch at a time, not one each.
+        let want = (limit + 1 - files.len()).max(LOOKAHEAD_BATCH);
         let batch: Vec<String> = walk.by_ref().take(want).collect();
         if batch.is_empty() {
             break;
         }
         let left_out = incomplete(batch.clone())?;
         for rel_path in batch {
+            // One past the page is all the page needs to know more follow.
+            if files.len() > limit {
+                break;
+            }
             if left_out.contains(&rel_path) {
                 continue;
             }
@@ -310,9 +319,33 @@ mod tests {
         .unwrap();
         assert_eq!(paths(&page), ["a.nfo", "b.mkv", "z/last.mkv"]);
         assert!(!page.more);
-        // The page and one past it, then the one file left to replace the
-        // two left out.
-        assert_eq!(asked, [4, 1]);
+        // The whole folder fits one batch: it is asked about once.
+        assert_eq!(asked, [5]);
+    }
+
+    // A full page followed by a long run of files left not whole asks about
+    // them a batch at a time, never one each.
+    #[test]
+    fn a_run_of_files_left_not_whole_is_asked_about_in_batches() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.mkv"), b"x").unwrap();
+        let run = 4 * LOOKAHEAD_BATCH + 1;
+        for at in 0..run {
+            std::fs::write(dir.path().join(format!("b{at:05}.part")), b"x").unwrap();
+        }
+        let mut asked = Vec::new();
+        let page = completed_files_page(dir.path(), None, 1, |batch| {
+            asked.push(batch.len());
+            Ok(batch
+                .into_iter()
+                .filter(|path| path.ends_with(".part"))
+                .collect())
+        })
+        .unwrap();
+        assert_eq!(paths(&page), ["a.mkv"]);
+        assert!(!page.more);
+        assert_eq!(asked.iter().sum::<usize>(), run + 1);
+        assert_eq!(asked.len(), (run + 1).div_ceil(LOOKAHEAD_BATCH));
     }
 
     #[test]
