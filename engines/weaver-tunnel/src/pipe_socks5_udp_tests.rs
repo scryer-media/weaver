@@ -215,6 +215,101 @@ async fn a_fragmented_datagram_from_the_relay_is_dropped() {
     assert_eq!(from, address);
 }
 
+const RELAY: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
+
+// A relay socket the test drives. Its own `closed` never resolves, so the
+// association task never learns that it stopped: only its sends and
+// receives see it.
+#[derive(Default)]
+struct Scripted {
+    closed: std::sync::atomic::AtomicBool,
+    send_error: std::sync::Mutex<Option<io::ErrorKind>>,
+    replies: std::sync::Mutex<std::collections::VecDeque<io::Result<Vec<u8>>>>,
+    // When each receive was asked for.
+    receives: watch::Sender<Vec<tokio::time::Instant>>,
+}
+
+#[async_trait::async_trait]
+impl DatagramSocket for Scripted {
+    async fn send_to(&self, _data: &[u8], _target: SocketAddr) -> io::Result<()> {
+        if self.is_closed() {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "the tunnel has stopped",
+            ));
+        }
+        match *self.send_error.lock().unwrap() {
+            Some(kind) => Err(io::Error::new(kind, "send")),
+            None => Ok(()),
+        }
+    }
+    async fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        self.receives
+            .send_modify(|receives| receives.push(tokio::time::Instant::now()));
+        let reply = self.replies.lock().unwrap().pop_front();
+        match reply {
+            Some(Ok(packet)) => {
+                buffer[..packet.len()].copy_from_slice(&packet);
+                Ok((packet.len(), RELAY))
+            }
+            Some(Err(error)) => Err(error),
+            None => std::future::pending().await,
+        }
+    }
+    fn local_addr(&self) -> Option<SocketAddr> {
+        None
+    }
+    fn link_mtu(&self) -> Option<u16> {
+        None
+    }
+    fn is_closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    async fn closed(&self) {
+        std::future::pending().await
+    }
+}
+
+// A socket whose association is up on `relay`, held by a task that never
+// changes its state.
+fn riding(relay: Arc<Scripted>) -> Socks5Socket {
+    let relayed = Arc::new(Relayed {
+        socket: relay,
+        relay: RELAY,
+    });
+    let (states, watching) = watch::channel(State::Up(relayed));
+    Socks5Socket {
+        states: watching,
+        task: tokio::spawn(async move {
+            let _states = states;
+            std::future::pending().await
+        }),
+        link_mtu: None,
+    }
+}
+
+// A send in the moment between the relay socket stopping and the
+// association task seeing it fails as a send with no association does, not
+// with the stopped socket's own error. Any other failure is passed on.
+#[tokio::test]
+async fn a_send_on_a_stopped_relay_socket_fails_as_the_association_being_down() {
+    let relay = Arc::new(Scripted::default());
+    let socket = riding(relay.clone());
+    let peer: SocketAddr = "192.0.2.1:6881".parse().unwrap();
+
+    *relay.send_error.lock().unwrap() = Some(io::ErrorKind::Other);
+    let error = socket.send_to(b"x", peer).await.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+
+    relay
+        .closed
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let error = socket.send_to(b"x", peer).await.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NetworkUnreachable);
+    assert_eq!(error.to_string(), down().to_string());
+    assert!(is_up(&socket.states().borrow()));
+}
+
 #[test]
 fn the_pause_grows_with_failures_in_a_row() {
     assert_eq!(pause_after(0), Duration::from_secs(5));

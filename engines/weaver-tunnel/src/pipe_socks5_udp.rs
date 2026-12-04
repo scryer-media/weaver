@@ -413,10 +413,17 @@ impl DatagramSocket for Socks5Socket {
         let State::Up(relayed) = self.states.borrow().clone() else {
             return Err(down());
         };
-        relayed
+        let sent = relayed
             .socket
             .send_to(&wrap(target, data), relayed.relay)
-            .await
+            .await;
+        // A relay socket that has stopped ends this association, not the
+        // socket: its error is the association's being down, as it is once
+        // the association task has seen it, and never the stopped socket's.
+        match sent {
+            Err(_) if relayed.socket.is_closed() => Err(down()),
+            sent => sent,
+        }
     }
 
     async fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
