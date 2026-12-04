@@ -335,7 +335,18 @@ pub(super) fn repair_set(
     // the set is short and settling left out blocks whose copies conflict.
     let mut by_columns = withheld.is_empty() && !columns::whole_only();
     let mut checked = false;
+    // The blocks left out one at a time, each by the rebuild that spent it.
+    // Past `ONE_AT_A_TIME` of them, the blocks a rebuild would spend are
+    // authenticated ahead of it, and those that fail left out together.
+    let mut left_out = 0;
     loop {
+        if left_out >= ONE_AT_A_TIME {
+            let need = match Matrix::of(set) {
+                Some((_, Matrix::Cauchy)) => Some(lost.len()),
+                _ => None,
+            };
+            authenticate_ahead(set, payloads, volumes, need, held_whole(memory), access);
+        }
         let mut forgot = None;
         let mut passed = HashSet::new();
         let ruled = 'attempt: {
@@ -479,10 +490,64 @@ pub(super) fn repair_set(
             return ruled;
         }
         // A copy that is not there to forget is settled by checking them all.
-        if !forgot.is_some_and(|hash| payloads.forget(hash)) {
+        if forgot.is_some_and(|hash| payloads.forget(hash)) {
+            left_out += 1;
+        } else {
             checked = true;
             payloads.check(volumes, held_whole(memory), access);
         }
+    }
+}
+
+// How many recovery blocks a repair leaves out one at a time, each costing
+// a rebuild begun again and the set's blocks settled again, before it
+// authenticates ahead.
+const ONE_AT_A_TIME: u32 = 8;
+
+// Authenticate the recovery blocks a rebuild would spend before it spends
+// them: the first `need` usable ones that authenticate, or every usable one.
+// The blocks that fail are left out together and the set's blocks settled
+// once, and the blocks that took their place authenticated in turn, so a
+// set with many damaged blocks settles as often as a block has copies, not
+// once per damaged block.
+fn authenticate_ahead(
+    set: &Par3Set,
+    payloads: &mut Payloads,
+    volumes: &Volumes,
+    need: Option<usize>,
+    whole: u64,
+    access: &mut dyn MemberAccess,
+) {
+    let Some((matrix, _)) = Matrix::of(set) else {
+        return;
+    };
+    let options = ExecutionOptions::default();
+    loop {
+        let mut passed = HashSet::new();
+        let mut failed = HashSet::new();
+        let mut sound = 0;
+        for row in &payloads.recovery {
+            if need.is_some_and(|need| sound >= need) {
+                break;
+            }
+            if row.matrix != matrix || !row.present || row.payload.len() != set.block_size() {
+                continue;
+            }
+            let hash = row.payload.packet_hash();
+            if payloads.passed(&row.payload)
+                || volumes.validate(&row.payload, &options, whole, access)
+            {
+                passed.insert(hash);
+                sound += 1;
+            } else {
+                failed.insert(hash);
+            }
+        }
+        payloads.note_passed(passed);
+        if failed.is_empty() {
+            return;
+        }
+        payloads.forget_all(&failed);
     }
 }
 
@@ -1019,10 +1084,13 @@ impl Solve<'_> {
     // The recovery block a row names, of the set's block size: a set may
     // carry two copies of one block.
     fn recovery(&self, row: u64) -> Option<&Row> {
-        self.payloads
-            .recovery
+        // The blocks lie in the order of their rows.
+        let blocks = &self.payloads.recovery;
+        let from = blocks.partition_point(|block| block.index < row);
+        blocks[from..]
             .iter()
-            .find(|block| block.index == row && block.payload.len() == self.set.block_size())
+            .take_while(|block| block.index == row)
+            .find(|block| block.payload.len() == self.set.block_size())
     }
 
     // The decoder holds two buffers per lost block and the matrix over them,

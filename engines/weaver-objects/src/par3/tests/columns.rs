@@ -281,6 +281,41 @@ fn a_spent_block_that_does_not_authenticate_is_replaced() {
     assert!(reads <= 2 + spoiled, "{reads} reads, {spoiled} spoiled");
 }
 
+// A set most of whose recovery blocks changed after the scan admitted them
+// rebuilds exactly from the few that did not, as one with a single bad
+// block does, and settles its blocks a bounded number of times: not once
+// for each bad block.
+#[test]
+fn many_blocks_that_do_not_authenticate_are_left_out_together() {
+    use crate::par3::volumes::SETTLED;
+    let (mut job, member, data) = lost_articles(24, 40, &[2], &[]);
+    // Every recovery block but the last two, in the order the volumes hold
+    // them.
+    let mut places = Vec::new();
+    for (volume, bytes) in &job.store.volumes {
+        let found = bytes
+            .windows(8)
+            .enumerate()
+            .filter(|(_, window)| *window == b"PAR REC\0")
+            .map(|(at, _)| (*volume, at - 40));
+        places.extend(found);
+    }
+    assert_eq!(places.len(), 40);
+    let spoiled = places.len() - 2;
+    for (volume, at) in &places[..spoiled] {
+        job.store.volumes.get_mut(volume).unwrap()[at + 48 + 64 + 300] ^= 0x5A;
+    }
+    let before = SETTLED.with(std::cell::Cell::get);
+    let repaired = repair(&mut job, None, true);
+    let settled = SETTLED.with(std::cell::Cell::get) - before;
+    assert!(
+        matches!(repaired.outcome, RepairOutcome::Repaired { .. }),
+        "{repaired:?}"
+    );
+    assert_eq!(job.store.members[&member], data);
+    assert!(settled < 16, "{settled} for {spoiled} bad blocks");
+}
+
 // A member that changed after the plan was made is planned again, and the
 // second plan rebuilds it.
 #[test]

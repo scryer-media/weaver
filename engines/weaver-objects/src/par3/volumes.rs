@@ -33,6 +33,12 @@ use weaver_graph::{ByteRange, VolumeIndex};
 
 use super::columns::{Relay, served};
 
+#[cfg(test)]
+thread_local! {
+    // How often a set's recovery blocks were settled again.
+    pub(super) static SETTLED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 // The most one read of a volume through the namespace takes: the scanner's
 // own read size.
 pub(super) const PIECE: u64 = 1 << 20;
@@ -105,6 +111,15 @@ impl Payloads {
         true
     }
 
+    // `forget` for every block `hashes` names, the blocks settled again
+    // once for all of them.
+    pub(super) fn forget_all(&mut self, hashes: &HashSet<Fingerprint>) {
+        let mut left = hashes.clone();
+        self.copies
+            .retain(|(row, _)| !left.remove(&row.payload.packet_hash()));
+        self.rechoose();
+    }
+
     // The deferred packets handed to a repair session, each as the copy of
     // its block the set keeps, and none for a block it keeps no copy of.
     fn rechoose(&mut self) {
@@ -132,6 +147,8 @@ impl Payloads {
     // The first copy of each block, by index then matrix, with every block
     // left out that shares its row of its matrix with another.
     fn settle(&mut self) {
+        #[cfg(test)]
+        SETTLED.with(|settled| settled.set(settled.get() + 1));
         let mut first = HashSet::new();
         let mut rows: Vec<Row> = self
             .copies
