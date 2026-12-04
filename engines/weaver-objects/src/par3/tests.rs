@@ -542,6 +542,44 @@ fn a_repair_larger_than_the_memory_limit_rebuilds_a_stripe_at_a_time() {
     ));
 }
 
+// The memory a repair is granted is its one limit, above the object's own
+// allowance as well as below it, as for PAR2: the allowance is what it
+// holds to only when it is granted none.
+#[test]
+fn a_repair_holds_to_the_memory_it_was_granted_not_the_objects_own() {
+    let one = payload(16, 9000);
+    let files = par3_set("set", &[("one.bin", &one)], BLOCK, 3);
+    let mut wrong = one.clone();
+    for at in [1500, 6500] {
+        wrong[at] ^= 0x42;
+    }
+    let repaired = |own: u64, granted: Option<u64>| {
+        let mut job = job(&files);
+        job.object.memory_limit = own;
+        let member = job.member("one.bin", &wrong);
+        bind(&mut job);
+        let budget = weaver_graph::Budget {
+            memory_bytes: granted,
+            threads: 1,
+            ..Default::default()
+        };
+        let outcome = job.object.repair(&mut job.store, budget);
+        (outcome, job.store.members[&member] == one)
+    };
+    assert_eq!(
+        repaired(4, Some(1024)),
+        (RepairOutcome::Repaired { slices: 2 }, true)
+    );
+    assert!(matches!(
+        repaired(1 << 30, Some(4)).0,
+        RepairOutcome::Impossible { damaged: 2, .. }
+    ));
+    assert!(matches!(
+        repaired(4, None).0,
+        RepairOutcome::Impossible { damaged: 2, .. }
+    ));
+}
+
 // Bind, repair, then bind again, as the namespace does once a repair has
 // read its members back; what the second bind renamed.
 fn identify(job: &mut Job<Par3>) -> (RepairOutcome, Vec<MemberId>) {
