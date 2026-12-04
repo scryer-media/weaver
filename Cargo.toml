@@ -107,7 +107,7 @@ governor = "0.10"
 httparse = "1"
 indexmap = "2"
 network-interface = "2"
-nix = "0.31"
+nix = "0.32"
 parking_lot = "0.12"
 percent-encoding = "2"
 serde_derive = "1"
@@ -119,7 +119,7 @@ rmp-serde = { version = "1.3", default-features = false }
 clap = { version = "4", default-features = false, features = ["std", "color", "help", "usage", "error-context", "suggestions", "derive"] }
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse", "display"] }
 dotenvy = "0.15.7"
-notify = "8.2"
+notify = "9.0"
 axum = { version = "0.8", default-features = false, features = ["form", "http1", "json", "query", "tokio"] }
 tower-http = { version = "0.7", default-features = false, features = ["cors", "limit", "compression-gzip", "compression-br", "compression-zstd", "compression-deflate", "decompression-gzip", "decompression-br", "decompression-zstd", "decompression-deflate"] }
 tower = { version = "0.5", default-features = false }
