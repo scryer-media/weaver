@@ -340,7 +340,7 @@ pub fn seconds(wait: Duration) -> u64 {
 }
 
 // What the SSH engine says.
-const SSH_KEY_REQUIRED: &str = "SSH tunnels require an Ed25519 private key";
+const SSH_KEY_REQUIRED: &str = "SSH tunnels require an Ed25519";
 const SSH_KEY_PASSPHRASE: &str = "the private key is passphrase-protected";
 const SSH_KEY_UNREADABLE: &str = "the private key could not be read: ";
 const SSH_KEY_ALGORITHM: &str = " (this key is ";

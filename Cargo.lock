@@ -58,7 +58,6 @@ dependencies = [
  "ctr",
  "ctutils",
  "ghash",
- "zeroize",
 ]
 
 [[package]]
@@ -1062,10 +1061,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
 dependencies = [
  "cfg-if",
- "cipher 0.5.2",
  "cpufeatures 0.3.1",
  "rand_core 0.10.1",
- "zeroize",
 ]
 
 [[package]]
@@ -1077,7 +1074,7 @@ dependencies = [
  "aead 0.5.2",
  "chacha20 0.9.1",
  "cipher 0.4.4",
- "poly1305 0.8.0",
+ "poly1305",
  "zeroize",
 ]
 
@@ -1153,7 +1150,6 @@ dependencies = [
  "block-buffer 0.12.1",
  "crypto-common 0.2.2",
  "inout 0.2.6",
- "zeroize",
 ]
 
 [[package]]
@@ -1531,10 +1527,8 @@ dependencies = [
  "curve25519-dalek-derive",
  "digest 0.11.3",
  "fiat-crypto 0.3.0",
- "rand_core 0.10.1",
  "rustc_version",
  "subtle",
- "zeroize",
 ]
 
 [[package]]
@@ -1696,15 +1690,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 
 [[package]]
-name = "des"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "916a94e407b54f9034d71dd748234cd1e516ced6284009906ae246f177eafe5a"
-dependencies = [
- "cipher 0.5.2",
-]
-
-[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1793,7 +1778,6 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29fcf32e6c73d1079f83ab4d782de2d81620346a5f38c6237a86a22f8368980a"
 dependencies = [
- "pkcs8",
  "signature",
 ]
 
@@ -1805,12 +1789,8 @@ checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
 dependencies = [
  "curve25519-dalek 5.1.0",
  "ed25519",
- "rand_core 0.10.1",
- "serde",
  "sha2",
- "signature",
  "subtle",
- "zeroize",
 ]
 
 [[package]]
@@ -2274,7 +2254,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
 dependencies = [
  "polyval",
- "zeroize",
 ]
 
 [[package]]
@@ -2398,7 +2377,7 @@ dependencies = [
 [[package]]
 name = "h3"
 version = "0.0.8"
-source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.8.2#055b2ca1281aa686e1cae48f6b608c48e3a6c8ee"
+source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.8.4#5b0abc9305f270b0e9cb600be396987fa2fb55e0"
 dependencies = [
  "bytes",
  "fastrand",
@@ -2411,7 +2390,7 @@ dependencies = [
 [[package]]
 name = "h3-quinn"
 version = "0.0.10"
-source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.8.2#055b2ca1281aa686e1cae48f6b608c48e3a6c8ee"
+source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.8.4#5b0abc9305f270b0e9cb600be396987fa2fb55e0"
 dependencies = [
  "bytes",
  "futures",
@@ -3803,7 +3782,7 @@ dependencies = [
 [[package]]
 name = "pageant"
 version = "0.2.5"
-source = "git+https://github.com/NZBMan/russh.git?tag=v0.65.3-algorithm-gates.1#e19ae4ba2e51a40e191ade549ff96e58358a3dd5"
+source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.1#a77b591770fcefcc011e1028753b08fc002872ba"
 dependencies = [
  "base16ct",
  "byteorder",
@@ -4012,31 +3991,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "pkcs5"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63d440a804ec8d6fafbb6b84471e013286658d373248927692ab3366686220ca"
-dependencies = [
- "aes",
- "aes-gcm",
- "cbc",
- "der",
- "pbkdf2",
- "rand_core 0.10.1",
- "scrypt",
- "sha2",
- "spki",
-]
-
-[[package]]
 name = "pkcs8"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "451913da69c775a56034ea8d9003d27ee8948e12443eae7c038ba100a4f21cb7"
 dependencies = [
  "der",
- "pkcs5",
- "rand_core 0.10.1",
  "spki",
 ]
 
@@ -4100,17 +4060,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "poly1305"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e2d0073b297041425c7c3df6eb4792d598a15323fe63346852b092eca02904c"
-dependencies = [
- "cpufeatures 0.3.1",
- "universal-hash 0.6.1",
- "zeroize",
-]
-
-[[package]]
 name = "polyval"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4119,7 +4068,6 @@ dependencies = [
  "cpubits",
  "cpufeatures 0.3.1",
  "universal-hash 0.6.1",
- "zeroize",
 ]
 
 [[package]]
@@ -4212,8 +4160,8 @@ dependencies = [
 
 [[package]]
 name = "proxy-tunnels"
-version = "0.8.2"
-source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.8.2#055b2ca1281aa686e1cae48f6b608c48e3a6c8ee"
+version = "0.8.4"
+source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.8.4#5b0abc9305f270b0e9cb600be396987fa2fb55e0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4684,61 +4632,36 @@ dependencies = [
 
 [[package]]
 name = "russh"
-version = "0.65.3"
-source = "git+https://github.com/NZBMan/russh.git?tag=v0.65.3-algorithm-gates.1#e19ae4ba2e51a40e191ade549ff96e58358a3dd5"
+version = "0.66.0"
+source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.1#a77b591770fcefcc011e1028753b08fc002872ba"
 dependencies = [
- "aes",
  "aws-lc-rs",
+ "aws-lc-sys",
  "bitflags 2.13.2",
- "block-padding",
  "byteorder",
  "bytes",
- "cbc",
- "cipher 0.5.2",
- "ctr",
- "curve25519-dalek 5.1.0",
  "data-encoding",
  "delegate",
- "der",
- "digest 0.11.3",
- "ed25519-dalek",
  "enum_dispatch",
  "futures",
- "getrandom 0.4.3",
- "ghash",
  "hex-literal",
- "hmac 0.13.0",
- "inout 0.2.6",
  "log",
  "pageant",
- "pbkdf2",
- "pkcs5",
- "pkcs8",
- "polyval",
- "rand 0.10.4",
  "rand_core 0.10.1",
  "russh-cryptovec",
+ "russh-ssh-key",
  "russh-util",
- "salsa20",
- "scrypt",
- "sha1 0.11.0",
- "sha2",
  "signature",
- "spki",
  "ssh-encoding",
- "ssh-key",
- "subtle",
  "thiserror 2.0.21",
  "tokio",
- "typenum",
- "universal-hash 0.6.1",
  "zeroize",
 ]
 
 [[package]]
 name = "russh-cryptovec"
 version = "0.62.0"
-source = "git+https://github.com/NZBMan/russh.git?tag=v0.65.3-algorithm-gates.1#e19ae4ba2e51a40e191ade549ff96e58358a3dd5"
+source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.1#a77b591770fcefcc011e1028753b08fc002872ba"
 dependencies = [
  "log",
  "nix 0.31.4",
@@ -4747,9 +4670,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "russh-ssh-key"
+version = "0.7.0-rc.12"
+source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.1#a77b591770fcefcc011e1028753b08fc002872ba"
+dependencies = [
+ "argon2",
+ "aws-lc-rs",
+ "aws-lc-sys",
+ "bcrypt-pbkdf",
+ "ctutils",
+ "rand_core 0.10.1",
+ "sha2",
+ "signature",
+ "ssh-encoding",
+ "zeroize",
+]
+
+[[package]]
 name = "russh-util"
 version = "0.52.0"
-source = "git+https://github.com/NZBMan/russh.git?tag=v0.65.3-algorithm-gates.1#e19ae4ba2e51a40e191ade549ff96e58358a3dd5"
+source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.1#a77b591770fcefcc011e1028753b08fc002872ba"
 dependencies = [
  "tokio",
  "wasm-bindgen",
@@ -4972,16 +4912,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "salsa20"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f874456e72520ff1375a06c588eaf074b0f01f9e9e1aada45bd9b7954a6e42c"
-dependencies = [
- "cfg-if",
- "cipher 0.5.2",
-]
-
-[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5029,18 +4959,6 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
-
-[[package]]
-name = "scrypt"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d87af57419b594aa23fa95f09f0e06d80d84ba01c26148c43844cad6ff4485f0"
-dependencies = [
- "cfg-if",
- "pbkdf2",
- "salsa20",
- "sha2",
-]
 
 [[package]]
 name = "sec1"
@@ -5654,24 +5572,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ssh-cipher"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d801accda99469cde6d73da741422610fdf6508a72d9a69d1b55cb241c720597"
-dependencies = [
- "aead 0.6.1",
- "aes",
- "aes-gcm",
- "chacha20 0.10.2",
- "cipher 0.5.2",
- "ctutils",
- "des",
- "poly1305 0.9.1",
- "ssh-encoding",
- "zeroize",
-]
-
-[[package]]
 name = "ssh-encoding"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5682,28 +5582,6 @@ dependencies = [
  "ctutils",
  "digest 0.11.3",
  "pem-rfc7468",
- "zeroize",
-]
-
-[[package]]
-name = "ssh-key"
-version = "0.7.0-rc.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0701b552e6bd8f13a6e07bde25307c32d7daad80a79b65832d110c0416e7b638"
-dependencies = [
- "argon2",
- "bcrypt-pbkdf",
- "ctutils",
- "ed25519-dalek",
- "hex",
- "hmac 0.13.0",
- "rand_core 0.10.1",
- "sec1",
- "sha1 0.11.0",
- "sha2",
- "signature",
- "ssh-cipher",
- "ssh-encoding",
  "zeroize",
 ]
 
