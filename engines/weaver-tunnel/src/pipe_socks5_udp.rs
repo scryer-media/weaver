@@ -232,6 +232,7 @@ impl Association {
         })
         .await
         .map_err(|_| Failure::Failed("the proxy did not answer in time".into()))??;
+        watch_control(&dialed.stream);
         let relay = match named {
             Named::Address(relay) if !relay.ip().is_unspecified() => relay,
             // The proxy's own address.
@@ -332,6 +333,25 @@ async fn ask(stream: &mut super::DialedStream) -> Result<Named, Failure> {
         Some(ip) => Named::Address(SocketAddr::new(ip, port)),
         None => Named::Name(port),
     })
+}
+
+// How long a control connection from the host is silent before it is probed,
+// and how often after: libtorrent's values for the same connection. The
+// proxy sends nothing on it, so only the probes notice a proxy that went
+// without a word, and the association is made again.
+const CONTROL_KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
+const CONTROL_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(1);
+
+// Best-effort, as the egress's own keepalive is. A control connection
+// carried inside a tunnel has no host socket to set it on.
+fn watch_control(stream: &super::DialedStream) {
+    if let super::DialedStream::Socket(socket) = stream {
+        let _ = socket2::SockRef::from(socket).set_tcp_keepalive(
+            &socket2::TcpKeepalive::new()
+                .with_time(CONTROL_KEEPALIVE_IDLE)
+                .with_interval(CONTROL_KEEPALIVE_INTERVAL),
+        );
+    }
 }
 
 // Resolves when the control connection ends. The proxy sends nothing on it.

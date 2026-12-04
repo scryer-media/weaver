@@ -114,6 +114,35 @@ async fn a_datagram_goes_through_the_relay_and_its_answer_comes_back_unwrapped()
     round_trip(&socket, &double, &peer).await;
 }
 
+// A proxy that goes without a word is noticed as libtorrent notices it: the
+// control connection from the host is probed after 30 s of silence, then
+// every second.
+#[tokio::test]
+async fn a_control_connection_from_the_host_is_probed_as_libtorrents_is() {
+    let double = ProxyServerDouble::start_udp(None, false).await;
+    let association = Association {
+        hop: hop(TransportKind::Socks5, double.addr, None, bottom()),
+        relay: Arc::new(EgressDatagrams(bottom())),
+        pause: Held::new(),
+    };
+    let Ok((dialed, _relayed)) = association.associate().await else {
+        panic!("no association");
+    };
+    let crate::pipe::DialedStream::Socket(control) = &dialed.stream else {
+        panic!("the control connection is not a host socket");
+    };
+    let control = socket2::SockRef::from(control);
+    assert!(control.keepalive().unwrap());
+    assert_eq!(
+        control.tcp_keepalive_time().unwrap(),
+        Duration::from_secs(30)
+    );
+    assert_eq!(
+        control.tcp_keepalive_interval().unwrap(),
+        Duration::from_secs(1)
+    );
+}
+
 #[tokio::test]
 async fn an_association_signs_in_with_the_proxys_credentials() {
     let double = ProxyServerDouble::start_udp(Some(("user".into(), "secret".into())), false).await;
