@@ -13,6 +13,7 @@ mod past_hole;
 mod per_call;
 mod range_names;
 mod recovery_contracts;
+mod side_by_side;
 
 use weaver_graph::recovery::RepairOutcome;
 use weaver_graph::{

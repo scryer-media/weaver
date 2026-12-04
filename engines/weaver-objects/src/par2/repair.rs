@@ -102,6 +102,8 @@ thread_local! {
     pub(super) static WHOLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     // Column repairs the last repair on this thread ran, whatever came of them.
     pub(super) static TRIED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    // Members the last repair on this thread checked side by side.
+    pub(super) static SIDE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 // Whether a test asked for whole-slice repair only.
@@ -146,6 +148,8 @@ pub(super) fn repair_set(
     let mut kept = Kept::new(memory_limit / 2);
     let checking = memory_limit - kept.limit;
     let began = std::time::Instant::now();
+    let mut side_by_side =
+        check_side_by_side(index, state, grid, (storage, checking), access, &mut kept);
     let mut validity: Vec<(FileId, Vec<bool>)> = index
         .recovery_file_ids
         .iter()
@@ -157,6 +161,7 @@ pub(super) fn repair_set(
                 kept: &mut kept,
                 storage,
                 checking,
+                checked: &mut side_by_side,
             };
             (
                 *file,
@@ -575,6 +580,7 @@ fn slice_validity(
         kept,
         storage,
         checking,
+        checked,
     } = reading;
     let count = index.file_description(&file).map_or(0, |description| {
         index.slice_count_for_file(description.length)
@@ -605,7 +611,9 @@ fn slice_validity(
         return vec![true; count];
     }
     let verdicts: Vec<SliceVerdict> = evidence.vetoed().collect();
-    let checked = if index
+    let checked = if let Some(found) = checked.remove(&file) {
+        found
+    } else if index
         .file_checksums(&file)
         .is_some_and(|checksums| checksums.len() == count)
     {
@@ -782,6 +790,8 @@ struct Reading<'a> {
     // The memory a check may work in beside what is kept: the limit less
     // the most the kept slices may hold.
     checking: usize,
+    // What a check of the members side by side already found, by file.
+    checked: &'a mut BTreeMap<FileId, Vec<Option<bool>>>,
 }
 
 // The slices the verification read back and proved good, by file and
@@ -948,6 +958,109 @@ fn one_slice_at_a_time(
         .collect()
 }
 
+// A file's slices as its verdicts left them: the intact and the damaged
+// settled, and the runs of the rest open to a check.
+struct Open {
+    file: FileId,
+    member: MemberId,
+    length: u64,
+    size: u64,
+    intact: Vec<bool>,
+    damaged: Vec<bool>,
+    runs: Vec<ByteRange>,
+}
+
+impl Open {
+    fn of(
+        index: &Par2FileSet,
+        file: FileId,
+        member: MemberId,
+        verdicts: &[SliceVerdict],
+    ) -> Option<Self> {
+        let length = index.file_description(&file)?.length;
+        let size = index.slice_size.max(1);
+        let count = index.slice_count_for_file(length) as usize;
+        let intact: Vec<bool> = (0..count)
+            .map(|slice| matches!(verdicts.get(slice), Some(SliceVerdict::Intact)))
+            .collect();
+        let damaged: Vec<bool> = (0..count)
+            .map(|slice| matches!(verdicts.get(slice), Some(SliceVerdict::Damaged)))
+            .collect();
+        let mut runs: Vec<ByteRange> = Vec::new();
+        for slice in (0..count).filter(|&slice| !intact[slice] && !damaged[slice]) {
+            let range =
+                ByteRange::new(slice as u64 * size, ((slice as u64 + 1) * size).min(length));
+            match runs.last_mut() {
+                Some(last) if last.end == range.start => last.end = range.end,
+                _ => runs.push(range),
+            }
+        }
+        Some(Self {
+            file,
+            member,
+            length,
+            size,
+            intact,
+            damaged,
+            runs,
+        })
+    }
+
+    fn settled(&self, slice: usize) -> Option<bool> {
+        if self.intact[slice] {
+            Some(true)
+        } else if self.damaged[slice] {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    fn attested(&self) -> bool {
+        self.intact.contains(&true)
+    }
+
+    // Per slice, whether it is good once par2-rs found the open ones `valid`:
+    // `None` for one a read failed on. The good ones read whole are kept.
+    fn conclude(
+        &self,
+        valid: Option<Vec<bool>>,
+        failed: &[ByteRange],
+        captured: &mut Kept,
+        kept: &mut Kept,
+    ) -> Vec<Option<bool>> {
+        let count = self.intact.len();
+        let valid = valid.filter(|valid| valid.len() == count);
+        (0..count)
+            .map(|slice| {
+                if let Some(settled) = self.settled(slice) {
+                    return Some(settled);
+                }
+                let start = slice as u64 * self.size;
+                let range = ByteRange::new(start, (start + self.size).min(self.length));
+                if failed.iter().any(|gone| gone.intersect(range).is_some()) {
+                    return None;
+                }
+                let good = valid.as_ref()?[slice];
+                if good && let Some(bytes) = captured.slices.remove(&(self.file, slice as u64)) {
+                    kept.keep(self.file, slice as u64, bytes);
+                }
+                Some(good)
+            })
+            .collect()
+    }
+}
+
+// How par2-rs reads a member on `storage`: ahead, in order, on a spinning
+// disk; at its positions, from several threads at once, anywhere else, and
+// where the kind is not known.
+fn read_strategy(storage: Storage) -> ReadStrategy {
+    match storage {
+        Storage::Rotating => ReadStrategy::prefetch(),
+        _ => ReadStrategy::positioned(),
+    }
+}
+
 // Check the slices of `file` its verdicts left open, through par2-rs: per
 // slice, whether it is good, or `None` for one that could not be read, which
 // proves nothing. The intact slices are attested to par2-rs and not read; the
@@ -969,45 +1082,19 @@ fn check_slices(
     access: &mut dyn MemberAccess,
     kept: &mut Kept,
 ) -> Vec<Option<bool>> {
-    let Some(length) = index
-        .file_description(&file)
-        .map(|description| description.length)
-    else {
+    let Some(open) = Open::of(index, file, member, verdicts) else {
         return Vec::new();
     };
-    let size = index.slice_size.max(1);
-    let count = index.slice_count_for_file(length) as usize;
-    let intact: Vec<bool> = (0..count)
-        .map(|slice| matches!(verdicts.get(slice), Some(SliceVerdict::Intact)))
-        .collect();
-    let damaged: Vec<bool> = (0..count)
-        .map(|slice| matches!(verdicts.get(slice), Some(SliceVerdict::Damaged)))
-        .collect();
-    let mut open: Vec<ByteRange> = Vec::new();
-    for slice in (0..count).filter(|&slice| !intact[slice] && !damaged[slice]) {
-        let range = ByteRange::new(slice as u64 * size, ((slice as u64 + 1) * size).min(length));
-        match open.last_mut() {
-            Some(last) if last.end == range.start => last.end = range.end,
-            _ => open.push(range),
-        }
+    if open.runs.is_empty() {
+        return (0..open.intact.len())
+            .map(|slice| open.settled(slice))
+            .collect();
     }
-    let settled = |slice: usize| {
-        if intact[slice] {
-            Some(true)
-        } else if damaged[slice] {
-            Some(false)
-        } else {
-            None
-        }
-    };
-    if open.is_empty() {
-        return (0..count).map(settled).collect();
-    }
-    let attested = intact.contains(&true);
+    let attested = open.attested();
     let workers = rayon::current_num_threads();
     let mut shape = check_shape(room, workers, attested);
     let shared = match shape {
-        Shape::SideBySide { .. } => access.shared(member, &open),
+        Shape::SideBySide { .. } => access.shared(member, &open.runs),
         _ => None,
     };
     if shared.is_none() && matches!(shape, Shape::SideBySide { .. }) {
@@ -1020,14 +1107,12 @@ fn check_slices(
         }
     };
     let mut options = VerifyOptions::default();
-    options.proven_slices = HashMap::from([(file, intact.clone())]);
-    options.read_strategy = match storage {
-        Storage::Rotating => ReadStrategy::prefetch(),
-        _ => ReadStrategy::positioned(),
-    };
+    options.proven_slices = HashMap::from([(file, open.intact.clone())]);
+    options.read_strategy = read_strategy(storage);
+    let (length, size) = (open.length, open.size);
     let (result, failed, captured) = match shared {
         Some(handle) => {
-            let checking = Checking::new(file, length, size, &damaged, capture, handle);
+            let checking = Checking::new(file, length, size, &open.damaged, capture, handle);
             let result =
                 verify_selected_file_ids_parallel_with_options(index, &checking, &[file], &options);
             (result, checking.failed, checking.captured)
@@ -1038,7 +1123,7 @@ fn check_slices(
                 member,
                 buffer: RefCell::default(),
             };
-            let checking = Checking::new(file, length, size, &damaged, capture, through);
+            let checking = Checking::new(file, length, size, &open.damaged, capture, through);
             let result = verify_selected_file_ids_with_options(index, &checking, &[file], &options);
             (result, checking.failed, checking.captured)
         }
@@ -1051,25 +1136,197 @@ fn check_slices(
         .files
         .into_iter()
         .find(|verified| verified.file_id == file)
-        .map(|verified| verified.valid_slices)
-        .filter(|valid| valid.len() == count);
-    (0..count)
-        .map(|slice| {
-            if intact[slice] || damaged[slice] {
-                return settled(slice);
-            }
-            let range =
-                ByteRange::new(slice as u64 * size, ((slice as u64 + 1) * size).min(length));
-            if failed.iter().any(|gone| gone.intersect(range).is_some()) {
-                return None;
-            }
-            let good = valid.as_ref()?[slice];
-            if good && let Some(bytes) = captured.slices.remove(&(file, slice as u64)) {
-                kept.keep(file, slice as u64, bytes);
-            }
-            Some(good)
-        })
-        .collect()
+        .map(|verified| verified.valid_slices);
+    open.conclude(valid, &failed, &mut captured, kept)
+}
+
+// On flash, inside a pool of more than one thread, the members of the set
+// whose open slices all arrived are checked side by side: par2-rs takes a
+// file to a worker, each read through the handle the namespace lent, as
+// many at once as the pool has threads and `room` holds their staging. Per
+// file, what `check_slices` would find; a file left out is checked on its
+// own as before. Every member's open slices are read once either way.
+fn check_side_by_side(
+    index: &Par2FileSet,
+    state: &SetState,
+    grid: &Grid,
+    (storage, room): (Storage, usize),
+    access: &mut dyn MemberAccess,
+    kept: &mut Kept,
+) -> BTreeMap<FileId, Vec<Option<bool>>> {
+    let mut checked = BTreeMap::new();
+    if storage != Storage::Flash
+        || rayon::current_thread_index().is_none()
+        || rayon::current_num_threads() < 2
+    {
+        return checked;
+    }
+    let mut opens = Vec::new();
+    for &file in &index.recovery_file_ids {
+        let Some(member) = state.members().get(&file).copied() else {
+            continue;
+        };
+        let count = index.file_description(&file).map_or(0, |description| {
+            index.slice_count_for_file(description.length)
+        }) as usize;
+        if !index
+            .file_checksums(&file)
+            .is_some_and(|checksums| checksums.len() == count)
+        {
+            continue;
+        }
+        let evidence = Evidence::of(
+            grid,
+            index,
+            state.whole(file),
+            file,
+            member,
+            access.length(member),
+        );
+        if evidence.is_proven() {
+            continue;
+        }
+        let verdicts: Vec<SliceVerdict> = evidence.vetoed().collect();
+        if let Some(open) = Open::of(index, file, member, &verdicts)
+            && !open.runs.is_empty()
+        {
+            opens.push(open);
+        }
+    }
+    let staged = if opens.iter().any(Open::attested) {
+        STAGED_ATTESTED
+    } else {
+        STAGED_SPANS
+    };
+    let workers = rayon::current_num_threads().min(opens.len());
+    let side = workers.saturating_mul(staged);
+    if opens.len() < 2 || side > room / 2 {
+        return checked;
+    }
+    // Only now is a handle asked for, so none is opened for nothing.
+    let mut lent = Vec::with_capacity(opens.len());
+    for open in opens {
+        if let Some(handle) = access.shared(open.member, &open.runs) {
+            lent.push((open, handle));
+        }
+    }
+    if lent.is_empty() {
+        return checked;
+    }
+    let capture = (room - side) / lent.len();
+    let mut options = VerifyOptions::default();
+    options.proven_slices = lent
+        .iter()
+        .map(|(open, _)| (open.file, open.intact.clone()))
+        .collect();
+    options.read_strategy = read_strategy(storage);
+    let (opens, handles): (Vec<Open>, Vec<Box<dyn SharedRead>>) = lent.into_iter().unzip();
+    let several = Several(
+        opens
+            .iter()
+            .zip(handles)
+            .map(|(open, handle)| {
+                let checking = Checking::new(
+                    open.file,
+                    open.length,
+                    open.size,
+                    &open.damaged,
+                    capture,
+                    handle,
+                );
+                (open.file, checking)
+            })
+            .collect(),
+    );
+    let ids: Vec<FileId> = opens.iter().map(|open| open.file).collect();
+    #[cfg(test)]
+    SIDE.with(|side| side.set(ids.len()));
+    let result = verify_selected_file_ids_parallel_with_options(index, &several, &ids, &options);
+    let mut valid: HashMap<FileId, Vec<bool>> = result
+        .files
+        .into_iter()
+        .map(|verified| (verified.file_id, verified.valid_slices))
+        .collect();
+    let Several(mut checkings) = several;
+    for open in &opens {
+        let Some(checking) = checkings.remove(&open.file) else {
+            continue;
+        };
+        let failed = checking
+            .failed
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut captured = checking
+            .captured
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        let verdict = open.conclude(valid.remove(&open.file), &failed, &mut captured, kept);
+        checked.insert(open.file, verdict);
+    }
+    checked
+}
+
+// Several members' checks as one access, each file read through its own.
+struct Several<'a>(BTreeMap<FileId, Checking<'a, Box<dyn SharedRead>>>);
+
+impl Several<'_> {
+    fn of(&self, file: &FileId) -> io::Result<&Checking<'_, Box<dyn SharedRead>>> {
+        self.0
+            .get(file)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "a file not checked here"))
+    }
+}
+
+impl FileAccess for Several<'_> {
+    fn read_file_range(&self, file: &FileId, offset: u64, len: u64) -> io::Result<Vec<u8>> {
+        self.of(file)?.read_file_range(file, offset, len)
+    }
+
+    fn read_file_range_into(
+        &self,
+        file: &FileId,
+        offset: u64,
+        dst: &mut [u8],
+    ) -> io::Result<usize> {
+        self.of(file)?.read_file_range_into(file, offset, dst)
+    }
+
+    fn positioned_reads(&self, file: &FileId) -> bool {
+        self.of(file)
+            .is_ok_and(|checking| checking.positioned_reads(file))
+    }
+
+    fn advise(&self, _file: &FileId, _offset: u64, _len: u64) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    fn file_exists(&self, file: &FileId) -> bool {
+        self.0.contains_key(file)
+    }
+
+    fn file_length(&self, file: &FileId) -> Option<u64> {
+        self.of(file).ok()?.file_length(file)
+    }
+
+    fn read_file(&self, file: &FileId) -> io::Result<Vec<u8>> {
+        self.of(file)?.read_file(file)
+    }
+
+    fn write_file_range(&mut self, _file: &FileId, _offset: u64, _data: &[u8]) -> io::Result<()> {
+        Err(io::Error::other("a check writes nothing"))
+    }
+
+    fn read_recovery_range_into(
+        &self,
+        exponent: u32,
+        _offset: u64,
+        _dst: &mut [u8],
+    ) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("a check reads no recovery block, not {exponent}"),
+        ))
+    }
 }
 
 // Where `Checking` reads a member's bytes: a handle the namespace lent, from
@@ -1246,6 +1503,10 @@ impl<R: ReadAt> FileAccess for Checking<'_, R> {
 
     fn positioned_reads(&self, _file: &FileId) -> bool {
         self.reader.positioned()
+    }
+
+    fn advise(&self, _file: &FileId, _offset: u64, _len: u64) -> io::Result<bool> {
+        Ok(false)
     }
 
     fn file_exists(&self, _file: &FileId) -> bool {
@@ -1983,6 +2244,7 @@ mod tests {
                 kept: &mut kept,
                 storage: Storage::Unknown,
                 checking: usize::MAX,
+                checked: &mut BTreeMap::new(),
             };
             let valid = slice_validity(&index, state, &job.object.grid, file, &mut reading);
             assert_eq!(valid, [true, false, false]);
@@ -2387,6 +2649,7 @@ mod tests {
                     kept: &mut kept,
                     storage: Storage::Unknown,
                     checking: limit,
+                    checked: &mut BTreeMap::new(),
                 };
                 let valid =
                     slice_validity(&index, state, &post.job.object.grid, *file, &mut reading);
