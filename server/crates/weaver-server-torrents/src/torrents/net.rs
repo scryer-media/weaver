@@ -744,6 +744,9 @@ impl CarriedSends {
             match sent {
                 Ok(()) => failures = 0,
                 Err(error) if fails_only_its_target(&error) => {}
+                // A datagram the path refuses for its size is that packet's
+                // loss alone: a smaller one still leaves, so nothing rests.
+                Err(error) if weaver_torrent::network::is_message_size_error(&error) => {}
                 Err(error) if socket.is_closed() => {
                     if self.rebinds.load(Ordering::Relaxed) {
                         // The tunnel stopped under the packet, which is lost

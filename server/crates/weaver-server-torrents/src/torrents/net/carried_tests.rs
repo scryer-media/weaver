@@ -257,7 +257,7 @@ async fn carried_utp_a_send_error_on_an_open_socket_rests_and_carries_on() {
     }
     let failures: [fn() -> io::Error; 2] = [
         || io::Error::other("no buffer space available"),
-        weaver_torrent::network::message_size_error,
+        || io::Error::new(io::ErrorKind::PermissionDenied, "operation not permitted"),
     ];
     for failure in failures {
         let (socket, mut observed, results) = controlled(Some(1280));
@@ -330,6 +330,8 @@ async fn carried_utp_deferred_target_error_fails_only_that_packet() {
         io::Error::new(io::ErrorKind::AddrNotAvailable, "unaddressable"),
         io::Error::new(io::ErrorKind::HostUnreachable, "unreachable"),
         io::Error::new(io::ErrorKind::NetworkUnreachable, "unreachable"),
+        // Too large for the path: the next packet leaves at once.
+        weaver_torrent::network::message_size_error(),
     ] {
         let (socket, mut observed, results) = controlled(Some(1280));
         let carried = Carried::new(socket, ([0, 0, 0, 0], 0).into(), true);
