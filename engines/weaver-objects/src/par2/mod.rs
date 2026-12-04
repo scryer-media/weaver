@@ -529,14 +529,21 @@ impl Par2 {
         let index = self.sets[key].usable()?;
         let slice = index.slice_size;
         let mut damage = DamageMap::new();
+        // Each member's refused ranges in order, joined, made once: a slice
+        // is asked only about the ranges that reach it.
+        let mut ranges: BTreeMap<MemberId, Vec<ByteRange>> = BTreeMap::new();
         for &(file, at, member) in refused {
             let length = index.file_description(&file)?.length;
             let within = ByteRange::new(at * slice, ((at + 1) * slice).min(length));
-            for range in self.shown.refusals.get(&member)? {
-                if let Some(bad) = range.intersect(within).filter(|bad| !bad.is_empty()) {
-                    damage.add_range(file, bad.start..bad.end);
+            let joined = match ranges.entry(member) {
+                std::collections::btree_map::Entry::Occupied(joined) => joined.into_mut(),
+                std::collections::btree_map::Entry::Vacant(none) => {
+                    none.insert(repair::merged(self.shown.refusals.get(&member)?))
                 }
-            }
+            };
+            repair::covered(joined, within, |bad| {
+                damage.add_range(file, bad.start..bad.end);
+            });
         }
         let need = column_repair_need(index, &damage).ok()?;
         Some(u64::from(need.recovery_blocks))

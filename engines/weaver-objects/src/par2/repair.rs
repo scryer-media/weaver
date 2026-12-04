@@ -1083,7 +1083,7 @@ impl Open {
 
 // `ranges` in order with those that overlap or touch joined, the empty ones
 // left out: a member's failed reads, one a slice, made ready for `touches`.
-fn merged(ranges: &[ByteRange]) -> Vec<ByteRange> {
+pub(super) fn merged(ranges: &[ByteRange]) -> Vec<ByteRange> {
     let mut sorted: Vec<ByteRange> = ranges
         .iter()
         .copied()
@@ -1107,6 +1107,20 @@ fn touches(merged: &[ByteRange], range: ByteRange) -> bool {
     merged
         .get(at)
         .is_some_and(|gone| gone.intersect(range).is_some())
+}
+
+// Each part of `within` one of `merged`'s ranges covers, in order, found
+// without walking them: every refused slice of a member is asked about.
+pub(super) fn covered(merged: &[ByteRange], within: ByteRange, mut each: impl FnMut(ByteRange)) {
+    let from = merged.partition_point(|range| range.end <= within.start);
+    for range in &merged[from..] {
+        if range.start >= within.end {
+            break;
+        }
+        if let Some(part) = range.intersect(within).filter(|part| !part.is_empty()) {
+            each(part);
+        }
+    }
 }
 
 // How par2-rs reads a member on `storage`: ahead, in order, on a spinning
@@ -4112,6 +4126,45 @@ mod tests {
                         failed.iter().any(|gone| gone.intersect(range).is_some()),
                         "{set:?} {start}..{end}"
                     );
+                }
+            }
+        }
+    }
+
+    // The bytes of a slice the merged ranges cover are those a walk of every
+    // range found in it, over the same ranges.
+    #[test]
+    fn merged_ranges_cover_in_a_slice_what_a_walk_of_every_range_found() {
+        let sets: [&[(u64, u64)]; 5] = [
+            &[],
+            &[(0, 8), (8, 16), (24, 32)],
+            &[(24, 32), (0, 8), (40, 48)],
+            &[(0, 32), (4, 8), (30, 40)],
+            &[(5, 5), (5, 9), (2, 6), (20, 21)],
+        ];
+        for set in sets {
+            let refused: Vec<ByteRange> = set
+                .iter()
+                .map(|&(start, end)| ByteRange::new(start, end))
+                .collect();
+            let merged = super::merged(&refused);
+            for start in 0..50 {
+                for end in start + 1..50 {
+                    let within = ByteRange::new(start, end);
+                    let mut walked = std::collections::BTreeSet::new();
+                    for range in &refused {
+                        if let Some(part) = range.intersect(within) {
+                            walked.extend(part.start..part.end);
+                        }
+                    }
+                    let mut found = std::collections::BTreeSet::new();
+                    let mut last = start;
+                    super::covered(&merged, within, |part| {
+                        assert!(part.start >= last && part.start < part.end);
+                        last = part.end;
+                        found.extend(part.start..part.end);
+                    });
+                    assert_eq!(found, walked, "{set:?} {start}..{end}");
                 }
             }
         }
