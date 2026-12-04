@@ -171,7 +171,8 @@ async fn a_dropped_control_connection_drops_datagrams_until_the_next_association
     let error = socket.send_to(b"lost", address).await.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::NetworkUnreachable);
 
-    // After an association that held, the first pause is five seconds.
+    // After one association that ended within its first minute, the first
+    // pause is five seconds.
     pause
         .asked
         .subscribe()
@@ -308,6 +309,138 @@ async fn a_send_on_a_stopped_relay_socket_fails_as_the_association_being_down() 
     assert_eq!(error.kind(), io::ErrorKind::NetworkUnreachable);
     assert_eq!(error.to_string(), down().to_string());
     assert!(is_up(&socket.states().borrow()));
+}
+
+// A receive the relay socket fails without stopping rests a second before
+// the next one, rather than asking again at once.
+#[tokio::test(start_paused = true)]
+async fn a_failed_receive_on_a_relay_socket_that_has_not_stopped_rests_before_the_next() {
+    let relay = Arc::new(Scripted::default());
+    let peer: SocketAddr = "192.0.2.1:6881".parse().unwrap();
+    relay
+        .replies
+        .lock()
+        .unwrap()
+        .extend([Err(io::Error::other("receive")), Ok(wrap(peer, b"after"))]);
+    let socket = riding(relay.clone());
+
+    let mut buffer = [0; 64];
+    let (len, from) = socket.recv_from(&mut buffer).await.unwrap();
+    assert_eq!((&buffer[..len], from), (&b"after"[..], peer));
+    let receives = relay.receives.borrow().clone();
+    assert_eq!(receives.len(), 2);
+    assert_eq!(receives[1] - receives[0], RECEIVE_REST);
+}
+
+// A stage whose dials reach an in-memory SOCKS5 proxy that grants each
+// association on relay `RELAY`, then hangs it up at once while `at_once`
+// holds, or else when the test bumps `hang_up`.
+struct Granting {
+    at_once: std::sync::atomic::AtomicBool,
+    hang_up: watch::Sender<u64>,
+    associations: watch::Sender<usize>,
+}
+
+impl Granting {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            at_once: std::sync::atomic::AtomicBool::new(true),
+            hang_up: watch::channel(0).0,
+            associations: watch::channel(0).0,
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl Dialer for Granting {
+    async fn dial(&self, _: &Target) -> Result<Dialed, super::super::DialError> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (near, mut far) = tokio::io::duplex(1024);
+        let at_once = self.at_once.load(std::sync::atomic::Ordering::Relaxed);
+        let mut hang_up = self.hang_up.subscribe();
+        let associations = self.associations.clone();
+        tokio::spawn(async move {
+            let mut greeting = [0; 3];
+            far.read_exact(&mut greeting).await.unwrap();
+            far.write_all(&[5, 0]).await.unwrap();
+            let mut request = [0; 10];
+            far.read_exact(&mut request).await.unwrap();
+            let mut reply = vec![5, 0, 0, ATYP_IPV4, 127, 0, 0, 1];
+            reply.extend_from_slice(&RELAY.port().to_be_bytes());
+            far.write_all(&reply).await.unwrap();
+            associations.send_modify(|count| *count += 1);
+            if !at_once {
+                let _ = hang_up.changed().await;
+            }
+        });
+        Ok(Dialed {
+            stream: super::super::DialedStream::Tunnel(Box::new(near)),
+            outcome: Default::default(),
+            path: Default::default(),
+            peer: None,
+            source: None,
+            setup: None,
+        })
+    }
+    fn budget(&self) -> Duration {
+        Duration::from_secs(1)
+    }
+    fn describe(&self) -> String {
+        "granting".into()
+    }
+}
+
+// A relay transport whose sockets are scripted ones.
+struct ScriptedRelays;
+
+#[async_trait::async_trait]
+impl DatagramTransport for ScriptedRelays {
+    async fn resolve(&self, _host: &str) -> Result<Vec<IpAddr>, TunnelError> {
+        Ok(Vec::new())
+    }
+    async fn bind(&self, _peer: SocketAddr) -> Result<Arc<dyn DatagramSocket>, TunnelError> {
+        Ok(Arc::new(Scripted::default()))
+    }
+}
+
+// An association that ends soon after it came up is a failure: a proxy
+// that grants and hangs up at once is asked again after growing pauses. One
+// that held a minute starts the count again.
+#[tokio::test(start_paused = true)]
+async fn an_association_that_ends_at_once_counts_as_a_failure() {
+    let proxy = Granting::new();
+    let pause = Held::new();
+    let endpoint: SocketAddr = "192.0.2.1:1080".parse().unwrap();
+    let hop = hop(TransportKind::Socks5, endpoint, None, proxy.clone());
+    let socket = Socks5Datagrams::pausing(hop, Arc::new(ScriptedRelays), pause.clone())
+        .open()
+        .await;
+    let mut asked = pause.asked.subscribe();
+    let mut associations = proxy.associations.subscribe();
+
+    for count in 1..=3 {
+        asked.wait_for(|asked| asked.len() == count).await.unwrap();
+        pause.release.add_permits(1);
+    }
+    asked.wait_for(|asked| asked.len() == 4).await.unwrap();
+    assert_eq!(
+        *asked.borrow(),
+        [5, 7, 9, 13].map(Duration::from_secs),
+        "pauses after 1, 2, 3 and 4 failures in a row"
+    );
+
+    // The next association holds a minute, then ends.
+    proxy
+        .at_once
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    pause.release.add_permits(1);
+    associations.wait_for(|count| *count == 5).await.unwrap();
+    let mut states = socket.states();
+    states.wait_for(is_up).await.unwrap();
+    tokio::time::advance(HELD).await;
+    proxy.hang_up.send_modify(|generation| *generation += 1);
+    asked.wait_for(|asked| asked.len() == 5).await.unwrap();
+    assert_eq!(asked.borrow()[4], pause_after(0));
 }
 
 #[test]

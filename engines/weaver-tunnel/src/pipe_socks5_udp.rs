@@ -11,7 +11,8 @@
 // no association is up, a send fails and the datagram is lost.
 //
 // When the control connection ends, so does the association. Another is
-// asked for after a pause that grows with each failure in a row. A proxy that
+// asked for after a pause that grows with each failure in a row; one that
+// ended within a minute of coming up counts as a failure. A proxy that
 // refuses, by its answer rather than by failing, is not asked again.
 use std::{
     io,
@@ -53,6 +54,12 @@ impl Pause for Sleep {
         tokio::time::sleep(pause).await;
     }
 }
+
+// How long an association stays up to count as one that held.
+const HELD: Duration = Duration::from_secs(60);
+// How long a receive rests after its relay socket failed one without
+// stopping, before it asks again.
+const RECEIVE_REST: Duration = Duration::from_secs(1);
 
 // The pause before asking again after `failures` failures in a row: five
 // seconds, growing to two minutes more than that.
@@ -162,12 +169,20 @@ impl Association {
         loop {
             match self.associate().await {
                 Ok((mut dialed, relayed)) => {
-                    failures = 0;
                     let relayed = Arc::new(relayed);
                     states.send_replace(State::Up(Arc::clone(&relayed)));
+                    let up = tokio::time::Instant::now();
                     tokio::select! {
                         () = hung_up(&mut dialed) => {}
                         () = relayed.socket.closed() => {}
+                    }
+                    // One that ended soon after it came up failed as surely
+                    // as one never made, or a proxy that hangs up at once
+                    // would be asked again at the shortest pause for good.
+                    if up.elapsed() < HELD {
+                        failures = failures.saturating_add(1);
+                    } else {
+                        failures = 0;
                     }
                     tracing::debug!(proxy = self.hop.id, "SOCKS5 UDP association ended");
                 }
@@ -438,6 +453,14 @@ impl DatagramSocket for Socks5Socket {
                     let Ok((len, from)) = received else {
                         if relayed.socket.is_closed() {
                             states.changed().await.map_err(|_| down())?;
+                        } else {
+                            // A socket that keeps failing would otherwise
+                            // be asked again at once, for good. A new
+                            // association ends the rest early.
+                            tokio::select! {
+                                () = tokio::time::sleep(RECEIVE_REST) => {}
+                                changed = states.changed() => changed.map_err(|_| down())?,
+                            }
                         }
                         continue;
                     };
