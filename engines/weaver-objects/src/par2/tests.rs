@@ -4,6 +4,7 @@
 mod bind_due;
 mod bind_members;
 mod carriers;
+mod columns;
 mod countless_names;
 mod cross_sets;
 mod early_refusals;

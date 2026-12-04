@@ -7,9 +7,11 @@
 
 use super::*;
 
-// Ten slices; two articles of the payload, slices 2 to 5, never come.
+// Ten slices; three articles of the payload, slices 2 to 6, never come.
+// The first and last overlap at some columns, so a repair needs five
+// blocks by columns as by whole slices.
 const LENGTH: usize = 5000;
-const LOST: [ByteRange; 2] = [
+const LOST: [ByteRange; 3] = [
     ByteRange {
         start: 2 * ARTICLE,
         end: 3 * ARTICLE,
@@ -17,6 +19,10 @@ const LOST: [ByteRange; 2] = [
     ByteRange {
         start: 3 * ARTICLE,
         end: 4 * ARTICLE,
+    },
+    ByteRange {
+        start: 4 * ARTICLE,
+        end: 5 * ARTICLE,
     },
 ];
 
@@ -56,7 +62,7 @@ fn downloading(
     job.store.members.insert(member, held);
     let arrived = [
         ByteRange::new(0, LOST[0].start),
-        ByteRange::new(LOST[1].end, data.len() as u64),
+        ByteRange::new(LOST[2].end, data.len() as u64),
     ];
     for range in arrived {
         let bytes = &data[range.as_range().start as usize..range.end as usize];
@@ -79,7 +85,7 @@ fn now(object: &Par2) -> Vec<weaver_graph::VolumeIndex> {
         .collect()
 }
 
-// The refused articles ask for the volumes their four slices need while the
+// The refused articles ask for the volumes their five slices need while the
 // payload still comes, the same volumes a first repair short of them asked
 // for before; with those in hand, one repair rebuilds the payload, and a
 // set that rebuilt asks for nothing more.
@@ -107,7 +113,7 @@ fn refused_articles_ask_for_their_blocks_before_the_first_repair() {
     for lost in LOST {
         Recovery::refused(&mut job.object, member, lost);
     }
-    assert_eq!(job.object.needs_seen(&job.object.order[0]), (0, 4));
+    assert_eq!(job.object.needs_seen(&job.object.order[0]), (0, 5));
     let early = now(&job.object);
     assert_eq!(
         early, after_repair,
@@ -125,7 +131,7 @@ fn refused_articles_ask_for_their_blocks_before_the_first_repair() {
     assert_eq!(
         job.object
             .repair(&mut job.store, weaver_graph::Budget::default()),
-        RepairOutcome::Repaired { slices: 4 }
+        RepairOutcome::Repaired { slices: 5 }
     );
     assert_eq!(job.store.members[&member], data);
     assert!(
@@ -200,7 +206,7 @@ fn a_loss_beyond_recovery_rules_impossible_and_asks_for_nothing() {
     assert_eq!(
         job.object.outcome(),
         Some(RepairOutcome::Impossible {
-            damaged: 4,
+            damaged: 5,
             reachable: 3
         })
     );

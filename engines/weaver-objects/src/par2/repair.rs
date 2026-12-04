@@ -18,9 +18,10 @@ use std::sync::{Mutex, PoisonError};
 use par2_rs::packet::{HEADER_SIZE, MAGIC, PacketHeader, PacketType};
 use par2_rs::verify::{FileAccess, verify_selected_file_ids_parallel_with_options};
 use par2_rs::{
-    FileHashState, FileId, FileStatus, FileVerification, Par2Error, Par2FileSet, ReadStrategy,
-    RecoveryBlockCheck, RecoverySlice, RecoverySliceData, RepairOptions, Repairability,
-    SliceChecksumState, VerificationResult, VerifyOptions, execute_repair_with_options,
+    DamageMap, FileHashState, FileId, FileStatus, FileVerification, Par2Error, Par2FileSet,
+    ReadStrategy, RecoveryBlockCheck, RecoverySlice, RecoverySliceData, RepairOptions,
+    Repairability, SliceChecksumState, VerificationResult, VerifyOptions, column_repair_need,
+    execute_column_repair, execute_repair_with_options, plan_column_repair,
     plan_repair_with_memory_limit, verify_selected_file_ids_with_options,
 };
 use weaver_graph::recovery::{MemberAccess, RepairOutcome, SharedRead};
@@ -94,6 +95,24 @@ thread_local! {
     // What the last repair on this thread kept and handed par2-rs to
     // rebuild in.
     static HANDED: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
+    // How the last repair on this thread rebuilt: by columns, with the
+    // writes and source slice reads it made, or `None` by whole slices.
+    pub(super) static COLUMNS: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
+    // Rebuild whole slices only, for comparing the two.
+    pub(super) static WHOLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // Column repairs the last repair on this thread ran, whatever came of them.
+    pub(super) static TRIED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+// Whether a test asked for whole-slice repair only.
+#[cfg(test)]
+fn whole_only() -> bool {
+    WHOLE.with(Cell::get)
+}
+
+#[cfg(not(test))]
+fn whole_only() -> bool {
+    false
 }
 
 pub(super) fn repair_set(
@@ -192,9 +211,135 @@ pub(super) fn repair_set(
         };
     }
     let damaged: u64 = validity.iter().map(|(_, valid)| invalid(valid)).sum();
+    let Some(index) = state.usable() else {
+        return SetRepair::clean(read);
+    };
+    let mut set = Par2FileSet {
+        recovery_slices: BTreeMap::new(),
+        ..index.clone()
+    };
+    let members: BTreeMap<FileId, MemberId> = state.members().clone();
+    let options = RepairOptions {
+        memory_limit: Some(working),
+        ..Default::default()
+    };
+    let mut spending = std::time::Duration::ZERO;
+    let mut planning = std::time::Duration::ZERO;
+    let mut told = false;
+    #[cfg(test)]
+    COLUMNS.with(|columns| columns.set(None));
+    #[cfg(test)]
+    TRIED.with(|tried| tried.set(0));
+    // The damage located to the bytes the articles did not vouch for is
+    // rebuilt by columns where that needs fewer blocks than the slices it
+    // spans, or costs less than rebuilding them whole: par2-rs plans both
+    // and says which. A column repair writes nothing unless every slice it
+    // rebuilds checks, so one that cannot finish leaves the slices to the
+    // whole-slice repair below.
+    let damage = located_damage(&set, &members, grid, &validity);
+    let column_need = column_repair_need(&set, &damage)
+        .ok()
+        .map(|need| u64::from(need.recovery_blocks))
+        .filter(|need| *need > 0);
+    let mut by_columns = column_need.filter(|_| !whole_only());
+    let mut missed = false;
+    while let Some(need) = by_columns.take() {
+        let began = std::time::Instant::now();
+        spend(state, &mut set, need, access);
+        spending += began.elapsed();
+        if (set.recovery_slices.len() as u64) < need {
+            break;
+        }
+        let began = std::time::Instant::now();
+        let planned = plan_column_repair(&set, &damage, Some(working));
+        planning += began.elapsed();
+        let plan = match planned {
+            Ok(plan) => plan,
+            Err(Par2Error::InsufficientRecoveryData { deficit, .. }) => {
+                by_columns = Some(set.recovery_slices.len() as u64 + u64::from(deficit));
+                continue;
+            }
+            Err(error) => {
+                access.repair_error(
+                    "plan column repair",
+                    &format!("{:02x?}", set.recovery_set_id),
+                    &error,
+                );
+                break;
+            }
+        };
+        // Whole slices only where the plan prices them no dearer and the
+        // set holds a block for every damaged slice.
+        if plan.cost_estimate(Some(working)).ordinary_cheaper
+            && state.recovery.len() as u64 >= damaged
+        {
+            break;
+        }
+        if !told {
+            told = true;
+            access.planned(&[
+                ("bind", bound),
+                ("verify", verified),
+                ("copy", copying),
+                ("spend", spending),
+                ("plan", planning),
+            ]);
+        }
+        let mut files = Files {
+            access: RefCell::new(&mut *access),
+            members: &members,
+            set: &set,
+            donors: &donors,
+            kept: &kept,
+            recovery: &state.recovery,
+            piece: RefCell::new(Vec::new()),
+            unread: Cell::new(None),
+        };
+        #[cfg(test)]
+        TRIED.with(|tried| tried.set(tried.get() + 1));
+        let error = match execute_column_repair(&plan, &set, &mut files, &options) {
+            Ok(_outcome) => {
+                #[cfg(test)]
+                COLUMNS.with(|columns| {
+                    columns.set(Some((_outcome.writes, _outcome.source_slices_read)));
+                });
+                return SetRepair {
+                    outcome: RepairOutcome::Repaired {
+                        slices: damaged + copied.len() as u64,
+                    },
+                    damaged,
+                    read,
+                    needed: 0,
+                };
+            }
+            Err(error) => error,
+        };
+        let unread = files.unread.take();
+        access.repair_error(
+            "execute column repair",
+            &format!("{:02x?}", set.recovery_set_id),
+            &error,
+        );
+        // A block that did not read is forgotten and the columns planned
+        // again from the rest; damage the map missed, or anything else,
+        // goes to the whole-slice repair.
+        if let Some(exponent) = unread {
+            state.recovery.remove(&exponent);
+            set.recovery_slices.remove(&exponent);
+            by_columns = Some(need);
+        } else {
+            missed = true;
+        }
+    }
     // Short with every block it holds read, or with enough that would not
-    // rebuild: another has to come before it is worth trying again.
-    let needed = damaged.max(state.recovery.len() as u64 + 1);
+    // rebuild: another has to come before it is worth trying again. A
+    // repair by columns may need fewer blocks than slices are damaged,
+    // unless one has already failed on this damage.
+    let needed = column_need
+        .filter(|_| !missed)
+        .unwrap_or(damaged)
+        .min(damaged)
+        .max(state.recovery.len() as u64 + 1);
     let short = |reachable: u64, access: &mut dyn MemberAccess| {
         if coming > 0 {
             return SetRepair {
@@ -214,27 +359,12 @@ pub(super) fn repair_set(
             needed,
         }
     };
-    let Some(index) = state.usable() else {
-        return SetRepair::clean(read);
-    };
-    let mut set = Par2FileSet {
-        recovery_slices: BTreeMap::new(),
-        ..index.clone()
-    };
     // As many blocks as slices are damaged, and more while those read do
-    // not solve for them: not every choice of blocks does.
+    // not solve for them: not every choice of blocks does. A block whose
+    // payload does not read while the repair spends it is forgotten, as one
+    // that fails its check is, and the plan made again from the blocks
+    // left: each time round there is one block fewer.
     let mut wanted = damaged;
-    let members: BTreeMap<FileId, MemberId> = state.members().clone();
-    let options = RepairOptions {
-        memory_limit: Some(working),
-        ..Default::default()
-    };
-    // A block whose payload does not read while the repair spends it is
-    // forgotten, as one that fails its check is, and the plan made again
-    // from the blocks left: each time round there is one block fewer.
-    let mut spending = std::time::Duration::ZERO;
-    let mut planning = std::time::Duration::ZERO;
-    let mut told = false;
     loop {
         let plan = loop {
             let began = std::time::Instant::now();
@@ -1236,6 +1366,58 @@ fn recovery_passes(
     check.is_some_and(RecoveryBlockCheck::matches)
 }
 
+// The damage of every slice the verification left invalid, located as
+// closely as the articles allow: in a bound member, the bytes of the slice
+// no article's own checksum vouched for, or the whole slice when every
+// byte of it was vouched for and it still failed; a file no member is bound
+// to is missing whole. Bytes an article vouched for are on the member as
+// they arrived, so naming the rest never under-reports what the articles
+// know; damage they did not see, the column repair's own check finds.
+fn located_damage(
+    set: &Par2FileSet,
+    members: &BTreeMap<FileId, MemberId>,
+    grid: &Grid,
+    validity: &[(FileId, Vec<bool>)],
+) -> DamageMap {
+    let size = set.slice_size;
+    let mut damage = DamageMap::new();
+    let mut vouched = Vec::new();
+    for (file, valid) in validity {
+        let Some(&member) = members.get(file) else {
+            if valid.iter().any(|valid| !*valid) {
+                damage.add_missing_file(*file);
+            }
+            continue;
+        };
+        let length = set
+            .file_description(file)
+            .map_or(0, |description| description.length);
+        for slice in (0..valid.len()).filter(|slice| !valid[*slice]) {
+            let start = slice as u64 * size;
+            let end = start.saturating_add(size).min(length);
+            vouched.clear();
+            grid.vouched(member, size, slice as u64, &mut vouched);
+            let (mut at, mut located) = (start, false);
+            for run in &vouched {
+                let from = run.start.clamp(at, end);
+                if from > at {
+                    damage.add_range(*file, at..from);
+                    located = true;
+                }
+                at = at.max(run.end.min(end));
+            }
+            if at < end {
+                damage.add_range(*file, at..end);
+                located = true;
+            }
+            if !located {
+                damage.add_slice(*file, slice as u32);
+            }
+        }
+    }
+    damage
+}
+
 fn verification(
     set: &Par2FileSet,
     validity: &[(FileId, Vec<bool>)],
@@ -1305,6 +1487,45 @@ impl Files<'_> {
     }
 }
 
+// Reads `range` of `member` onto `bytes`. A repair by columns reads a
+// damaged slice whole to check it once rebuilt, holes and all: the bytes
+// that never came are damage the repair names and rebuilds, so they read
+// as zeros, and the runs that came are read as they are. Ranges that
+// arrived whole read in one call, as before.
+fn read_arrived(
+    access: &mut dyn MemberAccess,
+    member: MemberId,
+    range: ByteRange,
+    bytes: &mut Vec<u8>,
+) -> bool {
+    let before = bytes.len();
+    if access.read(member, range, bytes) && bytes.len() - before == range.len() as usize {
+        return true;
+    }
+    bytes.truncate(before);
+    let mut arrived = Vec::new();
+    access.arrived(member, range, &mut arrived);
+    if arrived.first() == Some(&range) {
+        return false;
+    }
+    for run in arrived {
+        let run = ByteRange::new(
+            run.start.clamp(range.start, range.end),
+            run.end.clamp(range.start, range.end),
+        );
+        bytes.resize(before + (run.start - range.start) as usize, 0);
+        let at = bytes.len();
+        if !run.is_empty()
+            && (!access.read(member, run, bytes) || bytes.len() - at != run.len() as usize)
+        {
+            bytes.truncate(before);
+            return false;
+        }
+    }
+    bytes.resize(before + range.len() as usize, 0);
+    true
+}
+
 impl FileAccess for Files<'_> {
     fn read_file_range(&self, file: &FileId, offset: u64, len: u64) -> io::Result<Vec<u8>> {
         let member = self.member(file)?;
@@ -1318,10 +1539,7 @@ impl FileAccess for Files<'_> {
         let mut access = self.access.borrow_mut();
         let mut append = |bytes: &mut Vec<u8>, source, range: ByteRange, length| {
             let before = bytes.len();
-            if !range.is_empty()
-                && (!access.read(source, range, bytes)
-                    || bytes.len() - before != range.len() as usize)
-            {
+            if !range.is_empty() && !read_arrived(&mut **access, source, range, bytes) {
                 return Err(io::Error::other("the namespace could not read the member"));
             }
             bytes.resize(before + length as usize, 0);
@@ -2192,11 +2410,10 @@ mod tests {
     }
 
     // An ordinary post with one article lost: the verification reads back
-    // nothing the decoder evidence settled, and the repair reads each good
-    // slice of every volume once, so every posted byte is sealed again once,
-    // with at most a block of lead-in per read.
+    // nothing the decoder evidence settled, and the repair seals again only
+    // the bytes it reads, with at most a block of lead-in per read.
     #[test]
-    fn one_lost_article_reseals_each_good_slice_once() {
+    fn one_lost_article_seals_only_what_the_repair_reads() {
         use encrypted::{ARTICLE, Fault, Post};
         let lost = Fault::Lost {
             volume: 2,
@@ -2230,11 +2447,16 @@ mod tests {
             "{outcome:?}"
         );
         assert_eq!(post.repaired(), post.written);
+        // The lost article straddles two slices, so par2-rs rebuilds it by
+        // columns, reading every source at the columns of each slice it
+        // touches: what it reads is sealed once, with at most a block of
+        // lead-in per read.
+        assert!(COLUMNS.with(std::cell::Cell::get).is_some());
         let reads = post.access.reads.len() as u64;
+        let asked: u64 = post.access.reads.iter().map(|(_, range)| range.len()).sum();
         assert!(
-            sealed <= post.total() + reads * crate::crypt::BLOCK,
-            "sealed {sealed} of {} posted bytes over {reads} reads",
-            post.total()
+            sealed <= asked + reads * crate::crypt::BLOCK,
+            "sealed {sealed} of {asked} bytes read over {reads} reads"
         );
     }
 
