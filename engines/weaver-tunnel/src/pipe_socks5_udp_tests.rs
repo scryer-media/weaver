@@ -133,14 +133,18 @@ async fn a_control_connection_from_the_host_is_probed_as_libtorrents_is() {
     };
     let control = socket2::SockRef::from(control);
     assert!(control.keepalive().unwrap());
-    assert_eq!(
-        control.tcp_keepalive_time().unwrap(),
-        Duration::from_secs(30)
-    );
-    assert_eq!(
-        control.tcp_keepalive_interval().unwrap(),
-        Duration::from_secs(1)
-    );
+    // Windows takes the two times and has no call that reads them back.
+    #[cfg(not(windows))]
+    {
+        assert_eq!(
+            control.tcp_keepalive_time().unwrap(),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            control.tcp_keepalive_interval().unwrap(),
+            Duration::from_secs(1)
+        );
+    }
 }
 
 #[tokio::test]
