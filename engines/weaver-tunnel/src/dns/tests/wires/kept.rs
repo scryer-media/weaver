@@ -658,6 +658,8 @@ async fn a_proxy_edited_closes_what_its_old_hop_kept_and_dials_on_the_new() {
         assert_eq!(servers.open_now(), 1, "{wire}");
 
         let new = session_hop(&servers, None);
+        // Kept, the connection holds the old session busy no longer.
+        assert!(old.activity.try_write().is_ok(), "{wire}");
         assert!(old.retire_idle().await, "{wire}");
         assert_eq!(servers.open_now(), 0, "{wire}");
         assert_eq!(sessions(&naming).kept().len(), 0, "{wire}");
@@ -704,6 +706,202 @@ async fn a_proxy_turned_off_closes_what_was_kept_and_on_again_dials_afresh() {
     }
 }
 
+// A session someone else's stream holds busy is not retired, and keeps
+// what it keeps open for later: once the stream is done, the next lookup
+// asks on the kept connection.
+#[tokio::test(start_paused = true)]
+async fn a_busy_session_keeps_its_kept_connection_through_a_retire_it_refuses() {
+    for (wire, servers, authority, listed, cold) in encrypted(answers) {
+        let servers = Arc::new(servers);
+        let naming = proxy_servers_trusting(vec![listed], Trust::AsSent, &authority.roots());
+        let hop = session_hop(&servers, None);
+        through_hop(&naming, &hop, "a.test").await;
+        let busy = hop.activity.clone().read_owned().await;
+
+        assert!(!hop.retire_idle().await, "{wire}");
+        assert_eq!(servers.open_now(), 1, "{wire}");
+        assert_eq!(sessions(&naming).kept().len(), 1, "{wire}");
+        drop(busy);
+
+        let resolution = through_hop(&naming, &hop, "b.test").await;
+        assert_eq!(resolution.addresses, seven(), "{wire}");
+        assert_eq!(servers.dials().len(), cold, "{wire}");
+    }
+}
+
+// A lookup taking a kept connection while its session retires loses to the
+// retire: the connection is closed, not handed out on a session going down.
+#[tokio::test(start_paused = true)]
+async fn a_take_during_a_retire_closes_the_kept_connection() {
+    for (wire, servers, authority, listed, cold) in encrypted(answers) {
+        let servers = Arc::new(servers);
+        let naming =
+            proxy_servers_trusting(vec![listed.clone()], Trust::AsSent, &authority.roots());
+        let hop = session_hop(&servers, None);
+        through_hop(&naming, &hop, "a.test").await;
+        let retiring = hop.activity.try_write().expect("the session is idle");
+
+        let through = hop.keepers();
+        let taken = sessions(&naming).kept().take_held(&listed, through.first());
+        assert!(taken.is_none(), "{wire}");
+        assert_eq!(sessions(&naming).kept().len(), 0, "{wire}");
+        servers
+            .ended
+            .acquire_many(cold as u32)
+            .await
+            .unwrap()
+            .forget();
+        drop(retiring);
+    }
+}
+
+// A kept connection a lookup took holds its session busy again: a retire
+// then fails and leaves the connection open.
+#[tokio::test(start_paused = true)]
+async fn a_taken_connection_holds_its_session_through_a_retire() {
+    for (wire, servers, authority, listed, _) in encrypted(answers) {
+        let servers = Arc::new(servers);
+        let naming =
+            proxy_servers_trusting(vec![listed.clone()], Trust::AsSent, &authority.roots());
+        let hop = session_hop(&servers, None);
+        through_hop(&naming, &hop, "a.test").await;
+
+        let through = hop.keepers();
+        let taken = sessions(&naming).kept().take_held(&listed, through.first());
+        assert!(taken.is_some(), "{wire}");
+        assert!(!hop.retire_idle().await, "{wire}");
+        assert_eq!(servers.open_now(), 1, "{wire}");
+        drop(taken);
+        assert!(hop.activity.try_write().is_ok(), "{wire}");
+    }
+}
+
+// A dialled stream dropped lets the session's activity go, even while the
+// hold it recorded on its outcome is still reachable.
+#[tokio::test(start_paused = true)]
+async fn a_dropped_stream_lets_its_session_go_while_its_hold_lives() {
+    let servers =
+        Arc::new(Servers::new(Speaks::Dot { close_after: None }, answers).plain_at("192.0.2.53"));
+    let hop = session_hop(&servers, None);
+    let ip: IpAddr = "192.0.2.53".parse().unwrap();
+    let dialed = hop
+        .dial(&crate::pipe::Target {
+            host: ip.to_string(),
+            port: 53,
+            purpose: crate::pipe::Purpose::Dns,
+            addresses: vec![ip],
+        })
+        .await
+        .expect("a dial");
+    let hold = dialed.outcome.hold().expect("a hold on the outcome");
+    assert!(hop.activity.try_write().is_err());
+
+    drop(dialed);
+    assert!(hop.activity.try_write().is_ok());
+    drop(hold);
+}
+
+// An HTTP CONNECT proxy reached through a session, relaying each tunnel it
+// is asked for to `servers`. Any other dial goes to `servers` itself.
+struct Relaying(Arc<Servers>);
+
+#[async_trait::async_trait]
+impl crate::TunnelProvider for Relaying {
+    async fn dial(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> Result<Box<dyn crate::TunnelStream>, TunnelError> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        if port != RELAY_PORT {
+            return Forward(self.0.clone()).dial(host, port).await;
+        }
+        let (client, mut relay) = tokio::io::duplex(65536);
+        let servers = self.0.clone();
+        tokio::spawn(async move {
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let Ok(byte) = relay.read_u8().await else {
+                    return;
+                };
+                head.push(byte);
+            }
+            let head = String::from_utf8_lossy(&head).into_owned();
+            let Some(address) = head
+                .split(' ')
+                .nth(1)
+                .and_then(|address| address.parse::<SocketAddr>().ok())
+            else {
+                return;
+            };
+            let server = DnsServer {
+                address,
+                wire: Wire::Plain,
+            };
+            let Ok(mut far) = servers.open(&server).await else {
+                return;
+            };
+            if relay
+                .write_all(b"HTTP/1.1 200 Connected\r\n\r\n")
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let _ = tokio::io::copy_bidirectional(&mut relay, &mut far).await;
+        });
+        Ok(Box::new(client))
+    }
+    fn describe(&self) -> String {
+        "relaying".into()
+    }
+}
+
+const RELAY_PORT: u16 = 3128;
+
+// A connection kept through an HTTP CONNECT proxy over a session lets the
+// session's activity go while it is kept, so the otherwise idle session
+// retires at once, and the connection closes with it.
+#[tokio::test(start_paused = true)]
+async fn a_connection_kept_through_a_proxy_over_a_session_lets_it_retire() {
+    for (wire, servers, authority, listed, cold) in encrypted(answers) {
+        let servers = Arc::new(servers);
+        let naming = proxy_servers_trusting(vec![listed], Trust::AsSent, &authority.roots());
+        let mut beneath = session_hop(&servers, None);
+        beneath.provider = Arc::new(Relaying(servers.clone()));
+        let beneath = Arc::new(beneath);
+        let above = crate::pipe::TransportHop::new(
+            PROXY + 1,
+            crate::transport::TransportProxy {
+                kind: crate::transport::TransportKind::HttpConnect,
+                host: "192.0.2.80".into(),
+                port: RELAY_PORT,
+                username: None,
+                password: None,
+            },
+            beneath.clone(),
+            Duration::from_secs(30),
+            Naming::Proxy,
+            Arc::new(NamesSlot::new(Names::new(DnsChoice::System, None))),
+            Default::default(),
+        );
+        let resolution = through_hop(&naming, &above, "a.test").await;
+        assert_eq!(resolution.addresses, seven(), "{wire}");
+        assert_eq!(sessions(&naming).kept().len(), 1, "{wire}");
+        assert_eq!(beneath.sockets.keeper().holding(), 1, "{wire}");
+
+        assert!(beneath.activity.try_write().is_ok(), "{wire}");
+        assert!(beneath.retire_idle().await, "{wire}");
+        assert_eq!(sessions(&naming).kept().len(), 0, "{wire}");
+        servers
+            .ended
+            .acquire_many(cold as u32)
+            .await
+            .unwrap()
+            .forget();
+    }
+}
+
 // The session's reserve holds one DNS stream's bytes, and a kept connection
 // holds them: a claim of the reserve closes the kept connection, and takes
 // its bytes once they are back, here at once, since the fixture's stream
@@ -727,8 +925,8 @@ async fn a_claim_on_a_full_share_closes_a_kept_connection_and_succeeds() {
     assert_eq!(hop.sockets.held(SocketClass::Reserve), one);
     // It is registered at exactly the bytes its dial reserved.
     assert_eq!(hop.sockets.keeper().held(), [(SocketClass::Reserve, one)]);
-    // The kept stream holds the session busy as well as its bytes.
-    assert!(hop.activity.try_write().is_err());
+    // The kept stream holds its bytes, but lets the session's activity go.
+    assert!(hop.activity.try_write().is_ok());
 
     let claim = hop.sockets.take(SocketClass::Reserve, one);
     assert!(matches!(claim, Ok(Some(_))));

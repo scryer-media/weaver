@@ -16,7 +16,7 @@ mod inbound;
 #[path = "pipe_keepers.rs"]
 mod keepers;
 pub(crate) use keepers::Registration as KeptRegistration;
-pub(crate) use keepers::{Held, Reservation};
+pub(crate) use keepers::{ActivityHold, Held, Reservation};
 pub use keepers::{Keeper, KeeperRef};
 #[path = "pipe_names.rs"]
 mod names;
@@ -1593,7 +1593,9 @@ struct OutcomeStream {
     // from a task it spawns when dropped, so it is dropped inside that
     // runtime wherever the drop happens, a blocking lane thread included.
     runtime: Option<tokio::runtime::Handle>,
-    _session: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
+    // The session's activity, let go while the connection is kept for
+    // later, and for good when the stream drops.
+    session: Option<Arc<ActivityHold>>,
     _capacity: Option<Arc<SessionPermit>>,
     _socket: StreamSocket,
     // The stream is a session's own socket: an abort on it is its route
@@ -1613,7 +1615,7 @@ impl OutcomeStream {
             stream: std::mem::ManuallyDrop::new(stream),
             outcome,
             runtime: tokio::runtime::Handle::try_current().ok(),
-            _session: session,
+            session: session.map(|guard| Arc::new(ActivityHold::new(guard))),
             _capacity: capacity,
             _socket: StreamSocket::default(),
             tells_route_loss: false,
@@ -1623,6 +1625,10 @@ impl OutcomeStream {
     fn holding(mut self, socket: StreamSocket) -> Self {
         self._socket = socket;
         self
+    }
+    // The session's activity the stream holds, if it holds one.
+    fn session(&self) -> Option<Arc<ActivityHold>> {
+        self.session.clone()
     }
     // The stream is a session's own socket; see `tells_route_loss`.
     fn telling_route_loss(mut self) -> Self {
@@ -1662,6 +1668,11 @@ impl Drop for OutcomeStream {
         // them.
         drop(std::mem::take(&mut self._socket));
         self.outcome.closed();
+        // Taken out of the hold, so a clone of it left elsewhere holds the
+        // session busy no longer.
+        if let Some(session) = &self.session {
+            session.park();
+        }
     }
 }
 impl AsyncRead for OutcomeStream {
@@ -1908,12 +1919,13 @@ impl Dialer for SessionHop {
         // may retire it only when every channel on the canonical path is idle.
         self.retire_idle().await;
     }
-    // What the session keeps open for later is not activity: it closes
-    // first, so it never holds a session up that would otherwise retire,
-    // nor its share of the WireGuard budget.
+    // What the session keeps open for later is not activity: a kept
+    // connection lets the session's activity go while it is kept, so it never
+    // holds up a session that would otherwise retire. It is closed only when
+    // the session does retire, under the write, so a busy session keeps it.
     async fn retire_idle(&self) -> bool {
-        self.sockets.keeper().cut();
         if let Ok(_activity) = self.activity.try_write() {
+            self.sockets.keeper().cut();
             if let Some(kind) = self.provider.kind() {
                 crate::metrics::record_session_retirement(kind);
             }
@@ -2049,17 +2061,22 @@ impl Dialer for SessionHop {
         if let Some(connected) = socket.connected_signal() {
             outcome.on_connected(connected);
         }
+        let stream = OutcomeStream::new(
+            DialedStream::Tunnel(stream),
+            outcome.clone(),
+            Some(activity),
+            capacity,
+        )
+        .holding(socket)
+        .telling_route_loss();
+        // Reachable from the outcome, so a connection kept for later lets
+        // the session's activity go while it is kept, wherever it was dialled
+        // from: through a proxy over the session too.
+        if let Some(session) = stream.session() {
+            outcome.holding(session);
+        }
         Ok(Dialed {
-            stream: DialedStream::Tunnel(Box::new(
-                OutcomeStream::new(
-                    DialedStream::Tunnel(stream),
-                    outcome.clone(),
-                    Some(activity),
-                    capacity,
-                )
-                .holding(socket)
-                .telling_route_loss(),
-            )),
+            stream: DialedStream::Tunnel(Box::new(stream)),
             outcome,
             path,
             peer,

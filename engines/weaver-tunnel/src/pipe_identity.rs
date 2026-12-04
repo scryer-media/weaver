@@ -267,15 +267,14 @@ impl Claim {
     // Stops the session's tunnel when nothing uses the session. A probe's
     // runs for a bounded time, so it is waited out; anyone else's busy
     // session is left up. What the session keeps open for later (a DNS
-    // connection) is not use: it is closed first, as `retire_idle` does, so
-    // it never keeps the old session up beside the new one.
+    // connection) is not use: a kept connection lets the session's activity
+    // go while it is kept, so it never keeps the old session up beside the
+    // new one. It is closed once the session is found idle, as `retire_idle`
+    // does, so a busy session left up keeps it.
     async fn retire(&self) {
         let Some(activity) = self.activity.upgrade() else {
             return;
         };
-        if let Some(sockets) = self.sockets.upgrade() {
-            sockets.keeper().cut();
-        }
         let _idle = if self.probe {
             activity.write_owned().await
         } else {
@@ -284,6 +283,9 @@ impl Claim {
                 Err(_) => return,
             }
         };
+        if let Some(sockets) = self.sockets.upgrade() {
+            sockets.keeper().cut();
+        }
         let Some(provider) = self.provider.upgrade() else {
             return;
         };
@@ -502,10 +504,13 @@ mod tests {
         let old = session("old", 1, 2, None, &events);
         let new = session("new", 1, 2, None, &events);
         old.prepare().await.unwrap();
-        // A kept connection: it holds the session's activity, as a kept DNS
-        // stream does, and its far end sees it end when it is closed.
+        // A kept connection: it let the session's activity go when it was
+        // kept, as a kept DNS stream does, and its far end sees it end when
+        // it is closed.
         let (kept, mut far) = tokio::io::duplex(64);
-        let riding = Mutex::new(Some((old.activity.clone().read_owned().await, kept)));
+        let hold = crate::pipe::ActivityHold::new(old.activity.clone().read_owned().await);
+        hold.park();
+        let riding = Mutex::new(Some((hold, kept)));
         let riding = Arc::new(riding);
         let closing = riding.clone();
         let _registration = old
@@ -530,6 +535,38 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    // A busy session a rival leaves up keeps what it keeps open for later:
+    // its kept connection is closed only when the session does retire.
+    #[tokio::test]
+    async fn a_busy_session_a_rival_leaves_up_keeps_its_kept_connection() {
+        let events = Events::default();
+        let old = session("old", 1, 2, None, &events);
+        let new = session("new", 1, 2, None, &events);
+        old.prepare().await.unwrap();
+        let (kept, _far) = tokio::io::duplex(64);
+        let hold = crate::pipe::ActivityHold::new(old.activity.clone().read_owned().await);
+        hold.park();
+        let riding = Arc::new(Mutex::new(Some((hold, kept))));
+        let closing = riding.clone();
+        let _registration = old
+            .sockets
+            .keeper()
+            .handle()
+            .hold(
+                None,
+                Box::new(move || closing.lock().unwrap().take().is_some()),
+            )
+            .unwrap();
+        // Someone else's stream holds the session busy.
+        let stream = old.activity.clone().read_owned().await;
+
+        new.prepare().await.unwrap();
+        assert_eq!(taken(&events), ["up old", "up new"]);
+        assert_eq!(old.sockets.keeper().holding(), 1);
+        assert!(riding.lock().unwrap().is_some());
+        drop(stream);
     }
 
     // A session the old one carries holds it busy, so the carried session is

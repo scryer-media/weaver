@@ -24,6 +24,9 @@ pub struct ConnectionOutcome {
     // The bytes the connection's sockets reserved, in each session's share
     // they are in.
     reserved: Mutex<Vec<crate::pipe::Reservation>>,
+    // The activity of the session whose dial made the connection, which its
+    // stream holds busy, let go while the connection is kept for later.
+    hold: OnceLock<Arc<crate::pipe::ActivityHold>>,
     // The connection ended because its route went away under it, not
     // because the far side ended it. Kept for the connection's life.
     route_lost: AtomicBool,
@@ -58,6 +61,15 @@ impl ConnectionOutcome {
     // The bytes the connection's sockets reserved, by share.
     pub(crate) fn reservations(&self) -> Vec<crate::pipe::Reservation> {
         self.reserved.lock().expect("connection outcome").clone()
+    }
+    // The connection's stream holds its session busy through `hold`. Set
+    // once, by the session's dial that made the connection.
+    pub(crate) fn holding(&self, hold: Arc<crate::pipe::ActivityHold>) {
+        let _ = self.hold.set(hold);
+    }
+    // The activity of the session the connection's stream holds busy.
+    pub(crate) fn hold(&self) -> Option<Arc<crate::pipe::ActivityHold>> {
+        self.hold.get().cloned()
     }
     // Recall an idle socket now, or a busy socket at its next article boundary.
     pub fn on_retire(&self, callback: impl Fn() + Send + Sync + 'static) {

@@ -58,6 +58,8 @@ pub(in crate::dns::exchange) struct Connection {
     http: Http,
     // The bytes the connection's sockets reserved, by share.
     reserved: Vec<crate::pipe::Reservation>,
+    // The activity its stream holds in the session it was dialled through.
+    holds: Vec<Arc<crate::pipe::ActivityHold>>,
     read: Arc<AtomicUsize>,
     overran: bool,
 }
@@ -84,6 +86,7 @@ impl Connection {
     pub(super) async fn new(stream: Tls) -> Result<Self, Exchanged> {
         let two = stream.get_ref().1.alpn_protocol() == Some(b"h2");
         let reserved = stream.get_ref().0.reserved.clone();
+        let holds = stream.get_ref().0.holds.clone();
         let read = Arc::new(AtomicUsize::new(0));
         let io = Io {
             stream,
@@ -123,6 +126,7 @@ impl Connection {
         Ok(Self {
             http,
             reserved,
+            holds,
             read,
             overran: false,
         })
@@ -227,6 +231,11 @@ impl Connection {
     // The bytes the connection's sockets reserved, by share.
     pub(in crate::dns::exchange) fn reserved(&self) -> &[crate::pipe::Reservation] {
         &self.reserved
+    }
+
+    // The activity its stream holds in the session it was dialled through.
+    pub(in crate::dns::exchange) fn holds(&self) -> &[Arc<crate::pipe::ActivityHold>] {
+        &self.holds
     }
 
     pub(super) fn multiplexes(&self) -> bool {

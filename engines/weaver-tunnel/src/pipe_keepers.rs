@@ -48,6 +48,46 @@ pub(crate) struct Reservation {
     pub(crate) socket: Reclaimable,
 }
 
+// A session's activity, as one stream through it holds it: let go while the
+// stream is kept for later, so a kept connection never holds a session busy
+// that would otherwise retire, and taken again when a lookup uses it.
+pub(crate) struct ActivityHold {
+    activity: Arc<tokio::sync::RwLock<()>>,
+    guard: Mutex<Option<tokio::sync::OwnedRwLockReadGuard<()>>>,
+}
+
+impl ActivityHold {
+    pub(crate) fn new(guard: tokio::sync::OwnedRwLockReadGuard<()>) -> Self {
+        Self {
+            activity: Arc::clone(tokio::sync::OwnedRwLockReadGuard::rwlock(&guard)),
+            guard: Mutex::new(Some(guard)),
+        }
+    }
+
+    // Lets the session's activity go: the stream is kept, or has ended.
+    pub(crate) fn park(&self) {
+        let guard = self
+            .guard
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        drop(guard);
+    }
+
+    // Holds the session's activity again, without waiting, and says whether
+    // it could: not while a retire holds the session, or waits for it.
+    pub(crate) fn resume(&self) -> bool {
+        let mut guard = self.guard.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.is_none() {
+            match Arc::clone(&self.activity).try_read_owned() {
+                Ok(read) => *guard = Some(read),
+                Err(_) => return false,
+            }
+        }
+        true
+    }
+}
+
 #[derive(Default)]
 struct Holders {
     next: u64,
