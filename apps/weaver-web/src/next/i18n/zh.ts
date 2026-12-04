@@ -1178,7 +1178,8 @@ export const nextZh: LocaleDictionary = {
   "next.proxies.forwardedPort": "转发端口",
   "next.proxies.username": "用户名",
   "next.proxies.password": "密码",
-  "next.proxies.sshKeyHelp": "仅支持 Ed25519 密钥。",
+  "next.proxies.sshKeyHelp":
+    "支持 Ed25519 或 ML-DSA (ssh-mldsa44-ed25519) 密钥。",
   "next.proxies.passphrase": "密钥口令",
   "next.proxies.connection": "连接",
   "next.proxies.tunnel": "隧道",
@@ -2084,9 +2085,9 @@ export const nextZh: LocaleDictionary = {
   "next.refusal.PROXY_DNS_SERVER_COUNT": "最多可列出 {{limit}} 个 DNS 服务器。",
   "next.refusal.PROXY_CREDENTIAL_TOO_LARGE": "凭据过大。",
   "next.refusal.PROXY_SSH_USERNAME_REQUIRED": "SSH 需要用户名。",
-  "next.refusal.PROXY_SSH_KEY_REQUIRED": "SSH 需要 Ed25519 私钥。",
+  "next.refusal.PROXY_SSH_KEY_REQUIRED": "SSH 需要 Ed25519 或 ML-DSA 私钥。",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
-    "SSH 使用 Ed25519 私钥，而不是密码。",
+    "SSH 使用 Ed25519 或 ML-DSA 私钥，而不是密码。",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "SOCKS5 密码需要用户名。",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":
@@ -2838,10 +2839,10 @@ export const nextZh: LocaleDictionary = {
   "next.proxyFault.DESTINATION_TIMED_OUT": "{{target}} 未及时应答。",
   "next.proxyFault.DESTINATION_FORBIDDEN":
     "代理的规则不允许连接到 {{target}}。",
-  "next.proxyFault.SSH_KEY_MISSING": "SSH 需要 Ed25519 私钥。",
+  "next.proxyFault.SSH_KEY_MISSING": "SSH 需要 Ed25519 或 ML-DSA 私钥。",
   "next.proxyFault.SSH_KEY_PASSPHRASE": "私钥受口令保护。请输入其口令。",
   "next.proxyFault.SSH_KEY_NOT_ED25519":
-    "私钥不是 Ed25519 密钥。请用 ssh-keygen -t ed25519 生成一个。",
+    "私钥既不是 Ed25519 也不是 ML-DSA 密钥。请用 ssh-keygen -t mldsa44-ed25519（OpenSSH 10.6 或更高版本）或 ssh-keygen -t ed25519 生成一个。",
   "next.proxyFault.SSH_KEY_UNREADABLE":
     "无法读取私钥。请粘贴完整的密钥，包括 BEGIN 和 END 行。",
   "next.proxyFault.SSH_HOST_KEY_CHANGED":

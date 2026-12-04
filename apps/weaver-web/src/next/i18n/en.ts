@@ -1244,7 +1244,7 @@ export const nextEn: LocaleDictionary = {
   "next.proxies.forwardedPort": "Forwarded port",
   "next.proxies.username": "Username",
   "next.proxies.password": "Password",
-  "next.proxies.sshKeyHelp": "Ed25519 keys only.",
+  "next.proxies.sshKeyHelp": "Ed25519 or ML-DSA (ssh-mldsa44-ed25519) keys.",
   "next.proxies.passphrase": "Key passphrase",
   "next.proxies.connection": "Connection",
   "next.proxies.tunnel": "Tunnel",
@@ -2205,9 +2205,10 @@ export const nextEn: LocaleDictionary = {
   "next.refusal.PROXY_DNS_SERVER_COUNT": "List at most {{limit}} DNS servers.",
   "next.refusal.PROXY_CREDENTIAL_TOO_LARGE": "The credential is too large.",
   "next.refusal.PROXY_SSH_USERNAME_REQUIRED": "SSH needs a username.",
-  "next.refusal.PROXY_SSH_KEY_REQUIRED": "SSH needs an Ed25519 private key.",
+  "next.refusal.PROXY_SSH_KEY_REQUIRED":
+    "SSH needs an Ed25519 or ML-DSA private key.",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
-    "SSH takes an Ed25519 private key, not a password.",
+    "SSH takes an Ed25519 or ML-DSA private key, not a password.",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "A SOCKS5 password needs a username.",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":
@@ -3010,11 +3011,12 @@ export const nextEn: LocaleDictionary = {
   "next.proxyFault.DESTINATION_TIMED_OUT": "{{target}} did not answer in time.",
   "next.proxyFault.DESTINATION_FORBIDDEN":
     "The proxy's rules do not allow connections to {{target}}.",
-  "next.proxyFault.SSH_KEY_MISSING": "SSH needs an Ed25519 private key.",
+  "next.proxyFault.SSH_KEY_MISSING":
+    "SSH needs an Ed25519 or ML-DSA private key.",
   "next.proxyFault.SSH_KEY_PASSPHRASE":
     "The private key is passphrase-protected. Enter its passphrase.",
   "next.proxyFault.SSH_KEY_NOT_ED25519":
-    "The private key is not Ed25519. Generate one with ssh-keygen -t ed25519.",
+    "The private key is not Ed25519 or ML-DSA. Generate one with ssh-keygen -t mldsa44-ed25519 (OpenSSH 10.6 or newer) or ssh-keygen -t ed25519.",
   "next.proxyFault.SSH_KEY_UNREADABLE":
     "The private key could not be read. Paste the whole key, including its BEGIN and END lines.",
   "next.proxyFault.SSH_HOST_KEY_CHANGED":

@@ -498,7 +498,7 @@ async fn an_ssh_profile_is_refused_a_password() {
     assert!(
         result.errors[0]
             .message
-            .contains("SSH requires an Ed25519 private key and takes no password")
+            .contains("SSH requires an Ed25519 or ML-DSA private key and takes no password")
     );
     assert!(h.db.list_proxy_profiles().unwrap().is_empty());
     h.handle.proxy_runtime().unwrap().stop_all().await;

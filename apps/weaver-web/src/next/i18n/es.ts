@@ -1274,7 +1274,7 @@ export const nextEs: LocaleDictionary = {
   "next.proxies.forwardedPort": "Puerto reenviado",
   "next.proxies.username": "Usuario",
   "next.proxies.password": "Contraseña",
-  "next.proxies.sshKeyHelp": "Solo claves Ed25519.",
+  "next.proxies.sshKeyHelp": "Claves Ed25519 o ML-DSA (ssh-mldsa44-ed25519).",
   "next.proxies.passphrase": "Frase de paso de la clave",
   "next.proxies.connection": "Conexión",
   "next.proxies.tunnel": "Túnel",
@@ -2280,9 +2280,9 @@ export const nextEs: LocaleDictionary = {
   "next.refusal.PROXY_SSH_USERNAME_REQUIRED":
     "SSH necesita un nombre de usuario.",
   "next.refusal.PROXY_SSH_KEY_REQUIRED":
-    "SSH necesita una clave privada Ed25519.",
+    "SSH necesita una clave privada Ed25519 o ML-DSA.",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
-    "SSH usa una clave privada Ed25519, no una contraseña.",
+    "SSH usa una clave privada Ed25519 o ML-DSA, no una contraseña.",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "Una contraseña SOCKS5 necesita un nombre de usuario.",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":
@@ -3111,11 +3111,12 @@ export const nextEs: LocaleDictionary = {
   "next.proxyFault.DESTINATION_TIMED_OUT": "{{target}} no respondió a tiempo.",
   "next.proxyFault.DESTINATION_FORBIDDEN":
     "Las reglas del proxy no permiten conexiones a {{target}}.",
-  "next.proxyFault.SSH_KEY_MISSING": "SSH necesita una clave privada Ed25519.",
+  "next.proxyFault.SSH_KEY_MISSING":
+    "SSH necesita una clave privada Ed25519 o ML-DSA.",
   "next.proxyFault.SSH_KEY_PASSPHRASE":
     "La clave privada está protegida con una frase de paso. Introdúcela.",
   "next.proxyFault.SSH_KEY_NOT_ED25519":
-    "La clave privada no es Ed25519. Genera una con ssh-keygen -t ed25519.",
+    "La clave privada no es Ed25519 ni ML-DSA. Genera una con ssh-keygen -t mldsa44-ed25519 (OpenSSH 10.6 o posterior) o ssh-keygen -t ed25519.",
   "next.proxyFault.SSH_KEY_UNREADABLE":
     "No se pudo leer la clave privada. Pega la clave completa, incluidas sus líneas BEGIN y END.",
   "next.proxyFault.SSH_HOST_KEY_CHANGED":

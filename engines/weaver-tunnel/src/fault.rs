@@ -59,6 +59,8 @@ pub enum ProxyFault {
     // SSH.
     SshKeyMissing,
     SshKeyPassphrase,
+    // Neither Ed25519 nor ssh-mldsa44-ed25519. The name predates ML-DSA and
+    // stays, as its code is released.
     SshKeyNotEd25519 { algorithm: Option<String> },
     SshKeyUnreadable { detail: String },
     SshHostKeyChanged { expected: String, actual: String },
@@ -265,12 +267,12 @@ impl fmt::Display for ProxyFault {
                 f,
                 "The proxy's rules do not allow connections to {target}."
             ),
-            Self::SshKeyMissing => f.write_str("SSH needs an Ed25519 private key."),
+            Self::SshKeyMissing => f.write_str("SSH needs an Ed25519 or ML-DSA private key."),
             Self::SshKeyPassphrase => {
                 f.write_str("The private key is passphrase-protected. Enter its passphrase.")
             }
             Self::SshKeyNotEd25519 { .. } => f.write_str(
-                "The private key is not Ed25519. Generate one with ssh-keygen -t ed25519.",
+                "The private key is not Ed25519 or ML-DSA. Generate one with ssh-keygen -t mldsa44-ed25519 (OpenSSH 10.6 or newer) or ssh-keygen -t ed25519.",
             ),
             Self::SshKeyUnreadable { .. } => f.write_str(
                 "The private key could not be read. Paste the whole key, including its BEGIN and END lines.",

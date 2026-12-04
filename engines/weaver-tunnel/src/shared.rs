@@ -180,4 +180,30 @@ mod tests {
         assert!(server.forwarded_targets().is_empty());
         provider.shutdown().await;
     }
+
+    #[tokio::test]
+    async fn an_mldsa_client_key_signs_in_and_forwards() {
+        use crate::test_support::CLIENT_MLDSA_PEM;
+        let server = SshServerDouble::start(SshServerOptions {
+            password: None,
+            authorized_key_pem: Some(CLIENT_MLDSA_PEM.as_str()),
+            ..SshServerOptions::default()
+        })
+        .await;
+        let origin = TunnelledOrigin::start("fixture").await;
+        let mut spec = spec_for("mldsa-client", &server.host(), server.port());
+        spec.private_key_pem = CLIENT_MLDSA_PEM.clone();
+        let provider = crate::SshTunnelProvider::new(spec, Arc::new(Trust::default()));
+        let stream = provider
+            .dial("127.0.0.1", origin.addr().port())
+            .await
+            .expect("an ML-DSA client key signs in");
+        drop(stream);
+        assert_eq!(server.accepted_auth(), vec!["publickey"]);
+        assert_eq!(
+            server.forwarded_targets(),
+            vec![("127.0.0.1".to_string(), origin.addr().port())]
+        );
+        provider.shutdown().await;
+    }
 }
