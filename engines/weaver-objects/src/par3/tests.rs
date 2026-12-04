@@ -265,6 +265,41 @@ fn members_verified_side_by_side_on_flash_repair_as_one_at_a_time() {
     }
 }
 
+// On a rotating disk a member verified one window at a time has the storage
+// asked to read each next window ahead, through the file its reads opened;
+// anywhere else none is asked. The outcome and the reads are the same.
+#[test]
+fn a_rotating_disk_reads_each_next_window_ahead() {
+    const KIB: usize = 1 << 10;
+    let data = payload(35, 3 * 1024 * KIB + 900);
+    let run = |storage: weaver_graph::Storage| {
+        let files = par3_set("set", &[("one.bin", &data)], 64 * BLOCK, 2);
+        let mut job = job(&files);
+        job.member("one.bin", &data);
+        bind(&mut job);
+        let budget = weaver_graph::Budget {
+            storage,
+            ..weaver_graph::Budget::default()
+        };
+        // Outside a pool a window is one read of 1 MiB.
+        let outcome = job.object.repair(&mut job.store, budget);
+        let advised = job.store.advised.load(std::sync::atomic::Ordering::Relaxed);
+        (outcome, job.store.reads, job.store.read_bytes, advised)
+    };
+    let rotating = run(weaver_graph::Storage::Rotating);
+    assert_eq!(rotating.0, RepairOutcome::Clean);
+    // Four windows, the last three asked for ahead.
+    assert_eq!(rotating.3, 3);
+    for storage in [weaver_graph::Storage::Flash, weaver_graph::Storage::Unknown] {
+        let other = run(storage);
+        assert_eq!(other.3, 0);
+        assert_eq!(
+            (other.0, other.1, other.2),
+            (rotating.0, rotating.1, rotating.2)
+        );
+    }
+}
+
 // A member none of whose bytes came, booked at more than the described
 // length for the articles it lost, is rebuilt at the described length and
 // takes it, keeping its name.

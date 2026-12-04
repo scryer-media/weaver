@@ -14,6 +14,9 @@
 // as that resolution kept them: in the order they were found, the first
 // copy of each, and a recovery block only under its own set's root, with
 // every block that contradicts another for one row of one matrix left out.
+// A recovery block is admitted on its header alone; once a repair needs
+// the blocks they are hashed whole, falling back to a later copy when the
+// first does not hash, and those that hash are what the set has.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
@@ -23,19 +26,27 @@ use std::sync::{Arc, Mutex, PoisonError};
 use par3_rs::ingest::{IngestedPacket, PacketScanner, PayloadKind, PayloadRef, ScanEvent};
 use par3_rs::mount::MountKind;
 use par3_rs::runtime::{ExecutionOptions, MemoryBudget, ScanWorkBudget};
-use par3_rs::source::{SourceAccess, SourceId, SourceSnapshot};
+use par3_rs::source::{SourceAccess, SourceFile, SourceId, SourceSnapshot};
 use par3_rs::{Fingerprint, InputSetId, Packet, Par3Set, ScanLimits};
 use weaver_graph::recovery::MemberAccess;
 use weaver_graph::{ByteRange, VolumeIndex};
 
 use super::columns::Relay;
 
-// The least one read of a volume through the namespace takes while a scan
-// reads it, so a span is read in pieces of this, not a header at a time.
+// The most one read of a volume through the namespace takes: the scanner's
+// own read size.
 pub(super) const PIECE: u64 = 1 << 20;
+
+// The first read a scan takes at an offset it did not just read up to. A
+// scan that keeps reading on from a piece reads twice the last piece each
+// time, up to `PIECE`: a packet's body streams in a few reads, and the step
+// over a recovery block, which reads on only to the next small packet,
+// reads no more than this.
+const SCAN_PIECE: u64 = 64 * 1024;
 
 // One recovery block of a set: the row of the matrix it is, whether the
 // set carries that matrix, and where its bytes lie.
+#[derive(Clone)]
 pub(super) struct Row {
     pub(super) index: u64,
     pub(super) matrix: Fingerprint,
@@ -52,6 +63,134 @@ pub(super) struct Payloads {
     // Every packet of the set the scan admitted, once each, for a repair
     // session to admit in turn.
     pub(super) packets: Vec<IngestedPacket>,
+    // Every copy found of each recovery block under the set's root, a
+    // checked copy of a block before an unchecked one: what `recovery` is
+    // settled from.
+    copies: Vec<(Row, IngestedPacket)>,
+    // The packets of copies the scan admitted unchecked that authenticated
+    // since, as a repair read them.
+    passed: HashSet<Fingerprint>,
+    // Whether settling left out a block that shared its row of its matrix
+    // with another copy that differs: authenticating the copies may tell
+    // which of them is the block.
+    pub(super) conflicted: bool,
+}
+
+impl Payloads {
+    // Whether the packet of `payload` is known to hash as it says: the scan
+    // hashed it, or a read since did.
+    pub(super) fn passed(&self, payload: &PayloadRef) -> bool {
+        payload.is_checked() || self.passed.contains(&payload.packet_hash())
+    }
+
+    // Each packet the repair authenticated as it read it.
+    pub(super) fn note_passed(&mut self, passed: impl IntoIterator<Item = Fingerprint>) {
+        self.passed.extend(passed);
+    }
+
+    // The copy of the block `hash` names that the set spends did not
+    // authenticate, or did not read: it is left out, and the blocks settled
+    // again, so a further copy of the block, or another block, takes its
+    // place. Whether there was such a copy.
+    pub(super) fn forget(&mut self, hash: Fingerprint) -> bool {
+        let Some(at) = self
+            .copies
+            .iter()
+            .position(|(row, _)| row.payload.packet_hash() == hash)
+        else {
+            return false;
+        };
+        self.copies.remove(at);
+        self.rechoose();
+        true
+    }
+
+    // The deferred packets handed to a repair session, each as the copy of
+    // its block the set keeps, and none for a block it keeps no copy of.
+    fn rechoose(&mut self) {
+        let chosen: BTreeMap<Fingerprint, &IngestedPacket> = self
+            .copies
+            .iter()
+            .rev()
+            .map(|(row, packet)| (row.payload.packet_hash(), packet))
+            .collect();
+        let deferred = |packet: &IngestedPacket| {
+            packet
+                .payload()
+                .is_some_and(|payload| !payload.is_checked())
+        };
+        self.packets = std::mem::take(&mut self.packets)
+            .into_iter()
+            .filter_map(|packet| match deferred(&packet) {
+                true => chosen.get(&packet.hash()).map(|&chosen| chosen.clone()),
+                false => Some(packet),
+            })
+            .collect();
+        self.settle();
+    }
+
+    // The first copy of each block, by index then matrix, with every block
+    // left out that shares its row of its matrix with another.
+    fn settle(&mut self) {
+        let mut first = HashSet::new();
+        let mut rows: Vec<Row> = self
+            .copies
+            .iter()
+            .filter(|(row, _)| first.insert(row.payload.packet_hash()))
+            .map(|(row, _)| row.clone())
+            .collect();
+        rows.sort_by_key(|row| (row.index, row.matrix));
+        let mut recovery: Vec<Row> = Vec::with_capacity(rows.len());
+        // How many rows at the end of `recovery` share one key.
+        let mut run = 0;
+        let mut conflicted = false;
+        for row in rows {
+            let same = recovery
+                .last()
+                .is_some_and(|last| (last.index, last.matrix) == (row.index, row.matrix));
+            if !same {
+                if run > 1 {
+                    recovery.truncate(recovery.len() - run);
+                    conflicted = true;
+                }
+                run = 0;
+            }
+            recovery.push(row);
+            run += 1;
+        }
+        if run > 1 {
+            recovery.truncate(recovery.len() - run);
+            conflicted = true;
+        }
+        self.recovery = recovery;
+        self.conflicted = conflicted;
+    }
+
+    // Authenticate every recovery block the scan admitted on its header
+    // alone and no read has authenticated since, a copy at a time until one
+    // passes, and settle the blocks again from those that did. Each packet
+    // is read whole in one read through the namespace and hashed from that
+    // piece. Only a set short of blocks whose copies conflict needs this:
+    // otherwise a repair authenticates each block it spends as it reads it.
+    pub(super) fn check(&mut self, volumes: &Volumes, access: &mut dyn MemberAccess) {
+        let options = ExecutionOptions::default();
+        let mut passed = HashSet::new();
+        let kept: Vec<bool> = self
+            .copies
+            .iter()
+            .map(|(row, _)| {
+                let payload = &row.payload;
+                let hash = payload.packet_hash();
+                !passed.contains(&hash)
+                    && (self.passed(payload) || volumes.validate(payload, &options, access))
+                    && passed.insert(hash)
+            })
+            .collect();
+        let mut kept = kept.into_iter();
+        self.copies.retain(|_| kept.next().unwrap_or(false));
+        self.passed.extend(passed);
+        self.rechoose();
+    }
 }
 
 // The sets the volumes describe, each with what it carries, and the reader
@@ -72,13 +211,52 @@ pub(super) struct Volumes {
     relay: Mutex<Option<Relay>>,
 }
 
-// The piece held, and the read the last call found it does not hold.
+// The piece held, and the read the last call found it does not hold. A
+// scan also keeps the piece before: stepping over a recovery block reads
+// its header and the bytes past its end in one poll, two pieces apart.
 #[derive(Default)]
 struct Window {
     source: Option<SourceId>,
     start: u64,
     bytes: Vec<u8>,
+    before: Option<(SourceId, u64, Vec<u8>)>,
     missed: Option<(SourceId, u64, u64)>,
+    // While a scan reads, a read is answered with what a piece holds from
+    // its offset on, short: the scanner reads ahead as far as it can and
+    // asks for the rest, rather than for a piece already held again.
+    scanning: bool,
+}
+
+impl Window {
+    // The held bytes of `want` from `offset` of `source`, if either piece
+    // holds them whole; while scanning, as many as a piece holds from
+    // `offset` on.
+    fn held(&self, source: SourceId, offset: u64, want: u64) -> Option<&[u8]> {
+        let current = self
+            .source
+            .map(|held| (held, self.start, self.bytes.as_slice()));
+        let before = self
+            .before
+            .as_ref()
+            .map(|(held, start, bytes)| (*held, *start, bytes.as_slice()));
+        [current, before]
+            .into_iter()
+            .flatten()
+            .find(|&(held, start, bytes)| {
+                let end = start + bytes.len() as u64;
+                held == source
+                    && start <= offset
+                    && if self.scanning {
+                        offset < end
+                    } else {
+                        offset + want <= end
+                    }
+            })
+            .map(|(_, start, bytes)| {
+                let from = (offset - start) as usize;
+                &bytes[from..from + (bytes.len() - from).min(want as usize)]
+            })
+    }
 }
 
 impl Volumes {
@@ -105,17 +283,39 @@ impl Volumes {
 
     // Hold the piece the last read missed, read through the namespace at
     // least `least` wide; only that read's own range when the wider one
-    // does not read. Which read it held, or `None` once the bytes do not
-    // read back.
-    fn fill(&self, least: u64, access: &mut dyn MemberAccess) -> Option<(SourceId, u64, u64)> {
+    // does not read. With `keep`, the piece held so far is kept beside it.
+    // Which read it held, or `None` once the bytes do not read back.
+    fn fill(
+        &self,
+        least: u64,
+        keep: bool,
+        access: &mut dyn MemberAccess,
+    ) -> Option<(SourceId, u64, u64)> {
         let mut window = self.window();
         let missed = window.missed.take()?;
-        let (source, offset, want) = missed;
+        let (source, offset, mut want) = missed;
+        if window.scanning {
+            let on =
+                window.source == Some(source) && window.start + window.bytes.len() as u64 == offset;
+            let most = match on {
+                true => (2 * window.bytes.len() as u64).clamp(SCAN_PIECE, PIECE),
+                false => SCAN_PIECE,
+            };
+            want = want.min(most);
+        }
         let at = usize::try_from(source.0).ok()?;
         let &(volume, span) = self.spans.get(at)?;
         let wide = want.max(least).min(span.len().saturating_sub(offset));
-        let mut bytes = std::mem::take(&mut window.bytes);
-        window.source = None;
+        let spare = window.before.take().map(|(_, _, bytes)| bytes);
+        let mut bytes = match (keep, window.source.take()) {
+            (true, Some(held)) => {
+                let start = window.start;
+                let kept = std::mem::replace(&mut window.bytes, spare.unwrap_or_default());
+                window.before = Some((held, start, kept));
+                std::mem::take(&mut window.bytes)
+            }
+            _ => std::mem::take(&mut window.bytes),
+        };
         for len in [wide, want] {
             bytes.clear();
             let range = ByteRange::at(span.start + offset, len);
@@ -152,7 +352,7 @@ impl Volumes {
                     if missed.is_none() || missed == last {
                         return false;
                     }
-                    last = self.fill(0, access);
+                    last = self.fill(0, false, access);
                     if last.is_none() {
                         return false;
                     }
@@ -161,10 +361,48 @@ impl Volumes {
         }
     }
 
+    // Whether `payload`'s packet authenticates, read whole in one read
+    // through the namespace: a first read of the payload finds where it
+    // lies, and the hash reads from the piece that holds the packet, which
+    // is held after, so a read of the payload that follows reads nothing.
+    pub(super) fn validate(
+        &self,
+        payload: &PayloadRef,
+        options: &ExecutionOptions,
+        access: &mut dyn MemberAccess,
+    ) -> bool {
+        {
+            // Nothing held answers the first read, so it names the payload's
+            // place.
+            let mut window = self.window();
+            window.missed = None;
+            window.source = None;
+            window.before = None;
+        }
+        if payload.read_at(0, &mut [0; 1]).is_ok_and(|read| read > 0) {
+            return false;
+        }
+        let mut window = self.window();
+        let Some((source, data, _)) = window.missed else {
+            return false;
+        };
+        let prefix = payload.packet_length() - payload.len();
+        let Some(packet) = data.checked_sub(prefix) else {
+            return false;
+        };
+        window.missed = Some((source, packet, payload.packet_length()));
+        drop(window);
+        self.fill(0, false, access).is_some() && payload.validate(options).is_ok()
+    }
+
     // The packets of one span in order, or `None` when the span does not
     // read back whole or the scan fails: such a span contributes nothing.
     // A packet that authenticates and does not parse is stepped past, as
-    // the scanner does.
+    // the scanner does. A recovery block is admitted on its header alone,
+    // unchecked, and its bytes are not read: each read is the one the
+    // scanner asks for, so stepping over a block reads only the next
+    // packet's header. `Payloads::check` authenticates the blocks once a
+    // repair needs them.
     fn scan(
         &self,
         source: &Arc<dyn SourceAccess>,
@@ -173,22 +411,47 @@ impl Volumes {
         limits: ScanLimits,
         access: &mut dyn MemberAccess,
     ) -> Option<Vec<IngestedPacket>> {
-        let mut scanner =
-            PacketScanner::new(Arc::clone(source), id, options.clone(), limits).ok()?;
+        self.window().scanning = true;
+        let found = self.scanned(source, id, options, limits, access);
+        self.window().scanning = false;
+        found
+    }
+
+    fn scanned(
+        &self,
+        source: &Arc<dyn SourceAccess>,
+        id: SourceId,
+        options: &ExecutionOptions,
+        limits: ScanLimits,
+        access: &mut dyn MemberAccess,
+    ) -> Option<Vec<IngestedPacket>> {
+        let mut scanner = PacketScanner::new(Arc::clone(source), id, options.clone(), limits)
+            .ok()?
+            .defer_recovery_payloads();
         let mut found = Vec::new();
-        let mut last = None;
+        // The reads filled since the scan last moved: asked again, the
+        // pieces held cannot answer it, and the span does not read back.
+        let mut filled = Vec::new();
+        let mut was = scanner.position();
         loop {
             self.window().missed = None;
             let at = scanner.position();
+            if at != was {
+                was = at;
+                filled.clear();
+            }
             match scanner.poll() {
-                Ok(ScanEvent::Packet(packet)) => found.push(packet),
+                Ok(ScanEvent::Packet(packet)) => {
+                    found.push(packet);
+                    filled.clear();
+                }
                 Ok(ScanEvent::End) => return Some(found),
                 Ok(ScanEvent::NeedData { .. }) => {
-                    let missed = self.window().missed;
-                    if missed.is_none() || missed == last {
+                    let missed = self.window().missed?;
+                    if filled.contains(&missed) {
                         return None;
                     }
-                    last = Some(self.fill(PIECE, access)?);
+                    filled.push(self.fill(0, true, access)?);
                 }
                 Err(_) if scanner.position() != at => {}
                 Err(_) => return None,
@@ -206,7 +469,8 @@ impl SourceAccess for Volumes {
     }
 
     // A read is answered whole from the piece held, or not at all, and the
-    // read is noted for `fill`; from a repair session's thread, whole
+    // read is noted for `fill` (while scanning, with what a piece holds from
+    // the offset on, short); from a repair session's thread, whole
     // through the relay or not at all.
     fn read_at(&self, source: SourceId, offset: u64, out: &mut [u8]) -> io::Result<usize> {
         let Some(span) = self.span(source) else {
@@ -222,17 +486,12 @@ impl SourceAccess for Volumes {
             return relay.read_volume(volume, ByteRange::at(span.start + offset, want), out);
         }
         let mut window = self.window();
-        let held = window.source == Some(source)
-            && window.start <= offset
-            && offset + want <= window.start + window.bytes.len() as u64;
-        if !held {
+        let Some(held) = window.held(source, offset, want) else {
             window.missed = Some((source, offset, want));
             return Ok(0);
-        }
-        let from = (offset - window.start) as usize;
-        let want = want as usize;
-        out[..want].copy_from_slice(&window.bytes[from..from + want]);
-        Ok(want)
+        };
+        out[..held.len()].copy_from_slice(held);
+        Ok(held.len())
     }
 
     // Every byte of a readable span arrived.
@@ -242,6 +501,24 @@ impl SourceAccess for Volumes {
             .map(|span| span.len())
             .filter(|len| offset < *len)
             .map(|len| offset..len))
+    }
+
+    // The pieces held do not change while a scanner reads them.
+    fn pin(
+        &self,
+        _source: SourceId,
+        _options: &ExecutionOptions,
+    ) -> io::Result<Option<Arc<dyn SourceAccess>>> {
+        Ok(None)
+    }
+
+    fn open_sequential(&self, _source: SourceId) -> io::Result<Option<Box<dyn io::Read + Send>>> {
+        Ok(None)
+    }
+
+    // No volume is a local file a repair could clone.
+    fn open_file(&self, _source: SourceId) -> io::Result<Option<SourceFile>> {
+        Ok(None)
     }
 
     // A volume is read through the namespace on the repair's thread, a
@@ -286,7 +563,7 @@ pub(super) fn read(
     let options = options();
     let mut seen: HashSet<Fingerprint> = HashSet::new();
     let mut metadata: Vec<Packet> = Vec::new();
-    let mut carried: BTreeMap<InputSetId, Vec<PayloadRef>> = BTreeMap::new();
+    let mut carried: BTreeMap<InputSetId, Vec<IngestedPacket>> = BTreeMap::new();
     let mut kept: BTreeMap<InputSetId, Vec<IngestedPacket>> = BTreeMap::new();
     for at in 0..volumes.spans.len() {
         let id = SourceId(at as u64);
@@ -294,18 +571,26 @@ pub(super) fn read(
             continue;
         };
         for packet in found {
-            if !seen.insert(packet.hash()) {
+            // Every copy of a recovery block is kept, for its check to fall
+            // back on when the first copy does not hash as its packet says.
+            let first = seen.insert(packet.hash());
+            let recovery = packet
+                .payload()
+                .is_some_and(|payload| matches!(payload.kind(), PayloadKind::Recovery { .. }));
+            if !first && !recovery {
                 continue;
             }
             if let Some(packet) = packet.metadata() {
                 metadata.push(packet.clone());
-            } else if let Some(payload) = packet.payload() {
+            } else if packet.payload().is_some() {
                 carried
-                    .entry(payload.input_set_id())
+                    .entry(packet.input_set_id())
                     .or_default()
-                    .push(payload.clone());
+                    .push(packet.clone());
             }
-            kept.entry(packet.input_set_id()).or_default().push(packet);
+            if first {
+                kept.entry(packet.input_set_id()).or_default().push(packet);
+            }
         }
     }
     let empty = |volumes| Read {
@@ -340,49 +625,40 @@ pub(super) fn read(
 // order found: data blocks as they are, and recovery blocks under its own
 // root, by index then matrix, with every block left out that shares its
 // row of its matrix with another.
-fn payloads(set: &Par3Set, found: Vec<PayloadRef>) -> Payloads {
+fn payloads(set: &Par3Set, found: Vec<IngestedPacket>) -> Payloads {
     let matrices: HashSet<Fingerprint> = set.matrix_packets().iter().map(Packet::hash).collect();
-    let mut rows = Vec::new();
+    let mut copies = Vec::new();
     let mut data = Vec::new();
-    for payload in found {
+    for packet in found {
+        let Some(payload) = packet.payload().cloned() else {
+            continue;
+        };
         match payload.kind() {
             PayloadKind::Data { index } => data.push((index, payload)),
             PayloadKind::Recovery {
                 root,
                 matrix,
                 index,
-            } if root == set.root_hash() => rows.push(Row {
-                index,
-                matrix,
-                present: matrices.contains(&matrix),
-                payload,
-            }),
+            } if root == set.root_hash() => copies.push((
+                Row {
+                    index,
+                    matrix,
+                    present: matrices.contains(&matrix),
+                    payload,
+                },
+                packet,
+            )),
             PayloadKind::Recovery { .. } => {}
         }
     }
-    rows.sort_by_key(|row| (row.index, row.matrix));
-    let mut recovery: Vec<Row> = Vec::with_capacity(rows.len());
-    // How many rows at the end of `recovery` share one key.
-    let mut run = 0;
-    for row in rows {
-        let same = recovery
-            .last()
-            .is_some_and(|last| (last.index, last.matrix) == (row.index, row.matrix));
-        if !same {
-            if run > 1 {
-                recovery.truncate(recovery.len() - run);
-            }
-            run = 0;
-        }
-        recovery.push(row);
-        run += 1;
-    }
-    if run > 1 {
-        recovery.truncate(recovery.len() - run);
-    }
-    Payloads {
-        recovery,
+    copies.sort_by_key(|(row, _)| !row.payload.is_checked());
+    let mut payloads = Payloads {
+        recovery: Vec::new(),
         data,
         packets: Vec::new(),
-    }
+        copies,
+        ..Payloads::default()
+    };
+    payloads.settle();
+    payloads
 }

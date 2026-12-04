@@ -94,13 +94,17 @@ fn bytes(volumes: &Volumes, payload: &PayloadRef, access: &mut dyn MemberAccess)
     out
 }
 
-// The sets as the repair reads them, a piece at a time.
+// The sets as the repair reads them, a piece at a time, with the recovery
+// blocks checked as a repair checks them before it spends any.
 fn pieces(
     store: &mut Store,
     spans: &[(VolumeIndex, ByteRange)],
     limits: ScanLimits,
 ) -> Vec<Inventory> {
-    let read = volumes::read(spans.to_vec(), limits, MAX_SETS, store);
+    let mut read = volumes::read(spans.to_vec(), limits, MAX_SETS, store);
+    for payloads in &mut read.payloads {
+        payloads.check(&read.volumes, store);
+    }
     read.sets
         .iter()
         .zip(&read.payloads)
@@ -253,6 +257,7 @@ fn a_span_past_the_retained_limit_is_used() {
 struct Measured {
     store: Store,
     longest: u64,
+    volume_bytes: u64,
 }
 
 impl MemberAccess for Measured {
@@ -270,6 +275,7 @@ impl MemberAccess for Measured {
     }
     fn read_volume(&mut self, volume: VolumeIndex, range: ByteRange, into: &mut Vec<u8>) -> bool {
         self.longest = self.longest.max(range.len());
+        self.volume_bytes += range.len();
         self.store.read_volume(volume, range, into)
     }
 }
@@ -296,6 +302,7 @@ fn a_volume_longer_than_a_piece_is_read_in_pieces() {
     let mut measured = Measured {
         store: std::mem::take(&mut job.store),
         longest: 0,
+        volume_bytes: 0,
     };
     let outcome = job.object.repair(&mut measured, Budget::default());
     assert!(
@@ -308,6 +315,54 @@ fn a_volume_longer_than_a_piece_is_read_in_pieces() {
         "{}",
         measured.longest
     );
+}
+
+// A set that verifies clean reads the headers of its recovery blocks and
+// not their bytes; one with a lost block reads the one block it spends, and
+// none of the other seven, and rebuilds it.
+#[test]
+fn recovery_blocks_are_read_only_once_a_block_is_lost() {
+    let block = 1 << 20;
+    let body = payload(71, 8 * block as usize + 99);
+    let files = par3_set("lazy", &[("lazy.bin", &body)], block, 8);
+    let recovery = 8 * block;
+    for damaged in [false, true] {
+        let mut job = Job::new(Par3::new(OWN), OWN);
+        for (name, bytes) in &files {
+            job.volume(name, bytes, 64 * 1024, false);
+        }
+        let mut arrived = body.clone();
+        if damaged {
+            arrived[2 * block as usize + 5] ^= 0x42;
+        }
+        let member = job.member("lazy.bin", &arrived);
+        job.object.bind(&mut job.namespace, &mut Vec::new());
+        let mut measured = Measured {
+            store: std::mem::take(&mut job.store),
+            longest: 0,
+            volume_bytes: 0,
+        };
+        let outcome = job.object.repair(&mut measured, Budget::default());
+        assert_eq!(measured.store.members[&member], body);
+        if damaged {
+            assert!(
+                matches!(outcome, RepairOutcome::Repaired { slices: 1 }),
+                "{outcome:?}"
+            );
+            assert!(
+                (block..2 * block).contains(&measured.volume_bytes),
+                "{}",
+                measured.volume_bytes
+            );
+        } else {
+            assert_eq!(outcome, RepairOutcome::Clean);
+            assert!(
+                measured.volume_bytes < recovery / 4,
+                "{}",
+                measured.volume_bytes
+            );
+        }
+    }
 }
 
 // A lost block the set carries as data is written from the volume.

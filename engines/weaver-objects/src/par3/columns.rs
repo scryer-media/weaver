@@ -26,7 +26,7 @@ use par3_rs::ingest::IngestedPacket;
 use par3_rs::mount::MountKind;
 use par3_rs::runtime::{EngineError, ExecutionOptions, MemoryBudget};
 use par3_rs::session::{ColumnRepairOutcome, DamageMap};
-use par3_rs::source::{SourceAccess, SourceId, SourceSnapshot};
+use par3_rs::source::{SourceAccess, SourceFile, SourceId, SourceSnapshot};
 use par3_rs::{Par3RepairSession, Par3Set, ScanLimits};
 use weaver_graph::recovery::MemberAccess;
 use weaver_graph::{ByteRange, MemberId, VolumeIndex};
@@ -99,6 +99,7 @@ pub(super) struct Plan<'a> {
     pub(super) rebuilds: bool,
     pub(super) memory: u64,
     pub(super) workers: usize,
+    pub(super) read_strategy: par3_rs::runtime::ReadStrategy,
 }
 
 // The source a file's member is read through: the member's own number, or
@@ -152,7 +153,7 @@ enum Ask {
 
 enum Message {
     Ask(Ask, mpsc::SyncSender<Option<Vec<u8>>>),
-    Done(Columns, u32),
+    Done,
 }
 
 // The way back to the repair's thread.
@@ -252,6 +253,24 @@ impl SourceAccess for Members {
             .map(|len| offset..len))
     }
 
+    // The members change only through the session's own writes.
+    fn pin(
+        &self,
+        _source: SourceId,
+        _options: &ExecutionOptions,
+    ) -> io::Result<Option<Arc<dyn SourceAccess>>> {
+        Ok(None)
+    }
+
+    fn open_sequential(&self, _source: SourceId) -> io::Result<Option<Box<dyn io::Read + Send>>> {
+        Ok(None)
+    }
+
+    // No member is a local file the session could clone.
+    fn open_file(&self, _source: SourceId) -> io::Result<Option<SourceFile>> {
+        Ok(None)
+    }
+
     // Each read goes through the namespace on the repair's thread, one at a
     // time, so none is read side by side or ahead.
     fn positioned_reads(&self, _source: SourceId) -> bool {
@@ -274,36 +293,11 @@ pub(super) fn repair(plan: &Plan<'_>, access: &mut dyn MemberAccess) -> Columns 
     #[cfg(test)]
     TRIED.with(|tried| tried.set(tried.get() + 1));
     let stale = stale_once();
-    let (sender, receiver) = mpsc::channel();
-    let relay = Relay(sender);
-    let (columns, plans) = std::thread::scope(|scope| {
-        let worker = {
-            let relay = relay.clone();
-            scope.spawn(move || {
-                let done = relay.clone();
-                let (columns, plans) = {
-                    let _relayed = plan.volumes.relay(relay.clone());
-                    session(plan, relay, stale)
-                };
-                let _ = done.0.send(Message::Done(columns, plans));
-            })
-        };
-        drop(relay);
-        let mut finished = (Columns::Failed, 0);
-        while let Ok(message) = receiver.recv() {
-            match message {
-                Message::Ask(ask, answer) => {
-                    let _ = answer.send(serve(ask, access));
-                }
-                Message::Done(columns, plans) => {
-                    finished = (columns, plans);
-                    break;
-                }
-            }
-        }
-        let _ = worker.join();
-        finished
-    });
+    let (columns, plans) = served(access, |relay| {
+        let _relayed = plan.volumes.relay(relay.clone());
+        session(plan, relay, stale)
+    })
+    .unwrap_or((Columns::Failed, 0));
     #[cfg(test)]
     {
         PLANS.with(|counted| counted.set(counted.get() + plans));
@@ -313,6 +307,38 @@ pub(super) fn repair(plan: &Plan<'_>, access: &mut dyn MemberAccess) -> Columns 
     }
     let _ = plans;
     columns
+}
+
+// Run `work` on a thread of its own, serving the reads and writes it asks
+// through its relay with `access` on this one, until it ends. What it came
+// to, or `None` when it panicked.
+pub(super) fn served<R: Send>(
+    access: &mut dyn MemberAccess,
+    work: impl FnOnce(Relay) -> R + Send,
+) -> Option<R> {
+    let (sender, receiver) = mpsc::channel();
+    let relay = Relay(sender);
+    std::thread::scope(|scope| {
+        let worker = {
+            let relay = relay.clone();
+            scope.spawn(move || {
+                let done = relay.clone();
+                let result = work(relay);
+                let _ = done.0.send(Message::Done);
+                result
+            })
+        };
+        drop(relay);
+        while let Ok(message) = receiver.recv() {
+            match message {
+                Message::Ask(ask, answer) => {
+                    let _ = answer.send(serve(ask, access));
+                }
+                Message::Done => break,
+            }
+        }
+        worker.join().ok()
+    })
 }
 
 fn serve(ask: Ask, access: &mut dyn MemberAccess) -> Option<Vec<u8>> {
@@ -345,6 +371,7 @@ fn session(plan: &Plan<'_>, relay: Relay, stale: bool) -> (Columns, u32) {
     let mut options = ExecutionOptions::default();
     options.memory = MemoryBudget::new(usize::try_from(plan.memory).unwrap_or(usize::MAX));
     options.workers = plan.workers.max(1);
+    options.read_strategy = plan.read_strategy;
     options.retained_bytes =
         usize::try_from(ScanLimits::DEFAULT_MAX_RETAINED_BYTES).unwrap_or(usize::MAX);
     let access: Arc<dyn SourceAccess> = members.clone();
@@ -395,14 +422,14 @@ fn session(plan: &Plan<'_>, relay: Relay, stale: bool) -> (Columns, u32) {
 
 impl Volumes {
     // Read through `relay` while the guard stands, from the session's thread.
-    fn relay(&self, relay: Relay) -> Relayed<'_> {
+    pub(super) fn relay(&self, relay: Relay) -> Relayed<'_> {
         *self.relayed() = Some(relay);
         Relayed(self)
     }
 }
 
 // Reads of the volumes go through the relay until this drops.
-struct Relayed<'a>(&'a Volumes);
+pub(super) struct Relayed<'a>(&'a Volumes);
 
 impl Drop for Relayed<'_> {
     fn drop(&mut self) {

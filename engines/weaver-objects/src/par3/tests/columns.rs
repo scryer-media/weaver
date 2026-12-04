@@ -211,6 +211,76 @@ fn columns_rebuild_exactly_under_a_small_grant() {
     }
 }
 
+// What a repair of a lost article reads of the volumes beyond what the scan
+// of the same set reads when nothing is lost: the reads, and their bytes.
+fn spent(recovery: u64, whole: bool) -> (Repair, usize, u64) {
+    let (mut job, _, _) = lost_articles(24, recovery, &[], &[]);
+    assert_eq!(repair(&mut job, None, false).outcome, RepairOutcome::Clean);
+    let scan = (job.store.volume_reads, job.store.volume_read_bytes);
+    let (mut job, member, data) = lost_articles(24, recovery, &[2], &[]);
+    let repaired = repair(&mut job, None, whole);
+    assert!(
+        matches!(repaired.outcome, RepairOutcome::Repaired { .. }),
+        "{repaired:?}"
+    );
+    assert_eq!(job.store.members[&member], data);
+    let reads = job.store.volume_reads - scan.0;
+    let bytes = job.store.volume_read_bytes - scan.1;
+    (repaired, reads, bytes)
+}
+
+// The recovery blocks are read back only as a repair spends them, each once,
+// by the read that authenticates it: with eight in hand and the two blocks
+// a lost article touches to rebuild whole, the repair reads two packets and
+// nothing of the other six.
+#[test]
+fn only_the_spent_recovery_blocks_are_read() {
+    for whole in [true, false] {
+        let (repaired, reads, bytes) = spent(8, whole);
+        assert!(!repaired.columns, "{repaired:?}");
+        assert_eq!(reads, 2, "{repaired:?}");
+        // Two whole packets: each a block and its header.
+        assert_eq!(bytes % 2, 0);
+        assert!((BLOCK + 1..BLOCK + 256).contains(&(bytes / 2)), "{bytes}");
+    }
+}
+
+// A recovery block whose bytes changed in the volume after the scan admitted
+// it fails the read that authenticates it as the repair spends it: the set
+// leaves it out, spends another in its place, and rebuilds exactly. The one
+// bad read is the only read beyond the blocks spent.
+#[test]
+fn a_spent_block_that_does_not_authenticate_is_replaced() {
+    let scan_reads = {
+        let (mut job, _, _) = lost_articles(24, 8, &[], &[]);
+        repair(&mut job, None, true);
+        job.store.volume_reads
+    };
+    let (mut job, member, data) = lost_articles(24, 8, &[2], &[]);
+    let mut spoiled = 0;
+    for bytes in job.store.volumes.values_mut() {
+        let at = bytes
+            .windows(8)
+            .position(|window| window == b"PAR REC\0")
+            .map(|at| at - 40);
+        if let Some(at) = at {
+            // Well inside the block's bytes, past the packet's fields.
+            bytes[at + 48 + 64 + 300] ^= 0x5A;
+            spoiled += 1;
+        }
+    }
+    assert!(spoiled > 0);
+    let repaired = repair(&mut job, None, true);
+    assert!(
+        matches!(repaired.outcome, RepairOutcome::Repaired { .. }),
+        "{repaired:?}"
+    );
+    assert_eq!(job.store.members[&member], data);
+    let reads = job.store.volume_reads - scan_reads;
+    assert!(reads > 2, "a bad block was spent and replaced: {reads}");
+    assert!(reads <= 2 + spoiled, "{reads} reads, {spoiled} spoiled");
+}
+
 // A member that changed after the plan was made is planned again, and the
 // second plan rebuilds it.
 #[test]

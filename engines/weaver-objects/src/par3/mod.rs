@@ -1391,7 +1391,7 @@ impl Recovery for Par3 {
         let mut waiting = 0;
         self.ruled.clear();
         let arriving = self.arriving();
-        for (set, payloads) in sets.into_iter().zip(payloads) {
+        for (set, mut payloads) in sets.into_iter().zip(payloads) {
             // The digest of the set's root packet, which its recovery packets
             // name it by.
             let id: String = set
@@ -1416,7 +1416,7 @@ impl Recovery for Par3 {
                 }
             } else {
                 rebuild::repair_set(
-                    (&set, &payloads, &volumes),
+                    (&set, &mut payloads, &volumes),
                     &self.bound,
                     &self.input,
                     coming,
