@@ -960,10 +960,20 @@ fn revalidate_logical_pending(
 }
 
 pub(crate) fn file_checksum(path: &Path) -> Result<String, BackupServiceError> {
+    use std::io::Read;
     let mut file = std::fs::File::open(path).map_err(io_err)?;
-    let mut hasher = blake3::Hasher::new();
-    std::io::copy(&mut file, &mut hasher).map_err(io_err)?;
-    Ok(hasher.finalize().to_hex().to_string())
+    let mut hasher = blake3_scryer_media::Hasher::new();
+    let mut buffer = vec![0_u8; 1 << 20];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => return Ok(hasher.finalize().to_hex().to_string()),
+            Ok(read) => {
+                hasher.update(&buffer[..read]);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(io_err(error)),
+        }
+    }
 }
 
 fn copy_tree(source: &Path, destination: &Path) -> Result<(), BackupServiceError> {

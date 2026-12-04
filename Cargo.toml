@@ -56,6 +56,9 @@ http = { version = "1", default-features = false }
 async-graphql = { version = "7.2", default-features = false, features = ["chrono"] }
 crc-turbo = { version = "1.11.1", default-features = false, features = ["std"] }
 blake3 = { version = "1.8", default-features = false, features = ["std"] }
+# Bulk BLAKE3 (files, articles, NZBs): the kernels par2-rs and par3-rs use.
+# `blake3` stays for keyed hashes, derived keys and short inputs.
+blake3-scryer-media = "0.1.0"
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "getrandom"] }
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 sha1 = { version = "0.11", default-features = false, features = ["alloc"] }

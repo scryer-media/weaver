@@ -74,6 +74,7 @@ unrar-rs = { workspace = true, features = [
 ] }
 serde = { workspace = true }
 blake3 = { workspace = true }
+blake3-scryer-media = { workspace = true }
 crc-turbo = { workspace = true }
 thiserror = { workspace = true }
 bytes = { workspace = true }

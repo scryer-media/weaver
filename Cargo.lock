@@ -6990,6 +6990,7 @@ dependencies = [
  "base64 0.23.1",
  "bitvec",
  "blake3",
+ "blake3-scryer-media",
  "brotli",
  "bytes",
  "bzip2",
@@ -7070,6 +7071,7 @@ dependencies = [
  "artifact-trust",
  "axum",
  "blake3",
+ "blake3-scryer-media",
  "chrono",
  "criterion",
  "flate2",
@@ -7178,7 +7180,7 @@ dependencies = [
 name = "weaver-server-ingest"
 version = "0.17.6"
 dependencies = [
- "blake3",
+ "blake3-scryer-media",
  "brotli",
  "bzip2",
  "flate2",
@@ -7358,6 +7360,7 @@ dependencies = [
  "base64 0.23.1",
  "bitvec",
  "blake3",
+ "blake3-scryer-media",
  "brotli",
  "bytes",
  "bzip2",
@@ -8242,7 +8245,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
- "blake3",
+ "blake3-scryer-media",
  "chrono",
  "clap",
  "flate2",

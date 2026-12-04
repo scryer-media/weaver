@@ -26,6 +26,7 @@ artifact-trust = { git = "https://github.com/scryer-media/artifact-trust", tag =
 ] }
 argon2 = { workspace = true }
 blake3 = { workspace = true }
+blake3-scryer-media = { workspace = true }
 chrono = { workspace = true }
 getrandom = { workspace = true, default-features = false }
 httpdate = { workspace = true }

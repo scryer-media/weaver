@@ -740,10 +740,7 @@ fn verify_part_checksum(
 }
 
 pub(super) fn checksum_hex(path: &Path) -> Result<String, BackupServiceError> {
-    let mut file = std::fs::File::open(path).map_err(io_err)?;
-    let mut hasher = blake3::Hasher::new();
-    std::io::copy(&mut file, &mut hasher).map_err(io_err)?;
-    Ok(hasher.finalize().to_hex().to_string())
+    super::pending::file_checksum(path)
 }
 
 pub(super) fn write_json(

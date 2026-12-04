@@ -1977,8 +1977,18 @@ pub fn append_table_objects(
     file.sync_all().map_err(db_err)?;
 
     let mut source = File::open(&path).map_err(db_err)?;
-    let mut hasher = blake3::Hasher::new();
-    std::io::copy(&mut source, &mut hasher).map_err(db_err)?;
+    let mut hasher = blake3_scryer_media::Hasher::new();
+    let mut buffer = vec![0_u8; 1 << 20];
+    loop {
+        match std::io::Read::read(&mut source, &mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                hasher.update(&buffer[..read]);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(db_err(error)),
+        }
+    }
     Ok(TablePartMetadata {
         rows: metadata
             .rows

@@ -98,7 +98,7 @@ impl CachedBody {
         let payload_memory = memory.try_reserve_retained(bytes as u64)?;
         let mut file = tempfile::NamedTempFile::new_in(root.path())
             .map_err(|error| format!("article cache creation failed: {error}"))?;
-        let mut hash = blake3::Hasher::new();
+        let mut hash = blake3_scryer_media::Hasher::new();
         let mut written = Ok(());
         decoded.data.for_each_slice(|bytes| {
             if written.is_ok() {
@@ -163,7 +163,7 @@ impl CachedBody {
                 .map_err(|error| format!("article cache open failed: {error}"))?;
             file.read_exact(&mut bytes)
                 .map_err(|error| format!("article cache read failed: {error}"))?;
-            if blake3::hash(&bytes) != self.hash {
+            if blake3_scryer_media::hash(&bytes) != self.hash {
                 return Err("article cache contents changed".to_string());
             }
             let body = Arc::new(SharedArticle {
