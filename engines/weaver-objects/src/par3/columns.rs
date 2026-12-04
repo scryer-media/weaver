@@ -114,34 +114,67 @@ pub(super) fn source(member: Option<MemberId>, file: usize) -> SourceId {
 
 // The damage the articles located in one unproven extent of a member: what
 // of `extent` no article vouched for, or the whole extent when articles
-// vouched for every byte of it and its bytes still failed.
+// vouched for every byte of it and its bytes still failed. `vouched` is the
+// member's runs as `in_order` leaves them, so only the runs that reach into
+// the extent are looked at: a member has an extent for every unproven block.
 pub(super) fn locate(
     damage: &mut DamageMap,
     source: SourceId,
     extent: Range<u64>,
     vouched: &[ByteRange],
 ) {
+    unvouched(extent, vouched, |range| {
+        damage.add_range(source, range);
+    });
+}
+
+// `locate`'s ranges of `extent`, each handed to `each` in offset order.
+pub(super) fn unvouched(
+    extent: Range<u64>,
+    vouched: &[ByteRange],
+    mut each: impl FnMut(Range<u64>),
+) {
     let mut located = false;
     let mut at = extent.start;
-    for run in vouched {
+    let from = vouched.partition_point(|run| run.end <= extent.start);
+    for run in &vouched[from..] {
+        if run.start >= extent.end {
+            break;
+        }
         let start = run.start.max(extent.start);
         let end = run.end.min(extent.end);
         if start >= end {
             continue;
         }
         if at < start {
-            damage.add_range(source, at..start);
+            each(at..start);
             located = true;
         }
         at = at.max(end);
     }
     if at < extent.end {
-        damage.add_range(source, at..extent.end);
+        each(at..extent.end);
         located = true;
     }
     if !located {
-        damage.add_range(source, extent);
+        each(extent);
     }
+}
+
+// A member's vouched runs by offset, those that overlap or touch joined and
+// the empty ones dropped: the same bytes vouched for, with every run ending
+// before the next begins, as `locate` reads them.
+pub(super) fn in_order(mut runs: Vec<ByteRange>) -> Vec<ByteRange> {
+    runs.retain(|run| run.start < run.end);
+    runs.sort_unstable_by_key(|run| (run.start, run.end));
+    let mut joined: Vec<ByteRange> = Vec::with_capacity(runs.len());
+    for run in runs {
+        match joined.last_mut() {
+            Some(last) if run.start <= last.end => last.end = last.end.max(run.end),
+            _ => joined.push(run),
+        }
+    }
+    joined
 }
 
 // A read or write the session asks the repair's thread for.

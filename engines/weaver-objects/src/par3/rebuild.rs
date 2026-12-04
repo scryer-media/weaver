@@ -504,7 +504,7 @@ fn located_damage(
         let runs = vouched.entry(member).or_insert_with(|| {
             let mut runs = Vec::new();
             grid.vouched(member, crate::grid::WHOLE, 0, &mut runs);
-            runs
+            columns::in_order(runs)
         });
         let source = columns::source(Some(member), 0);
         columns::locate(&mut damage, source, extent.range.clone(), runs);
@@ -1348,5 +1348,58 @@ mod tests {
         };
         assert!(copy_held(&held, &unproven, 4, &mut access).is_empty());
         assert_eq!(access.writes.len(), 2);
+    }
+
+    // What is located in an extent from a member's runs put in order is what
+    // a walk of every run, as they came, located: over runs that touch,
+    // overlap, nest, are empty and leave gaps, given in any order.
+    #[test]
+    fn damage_located_from_ordered_runs_is_what_a_walk_of_every_run_located() {
+        fn walked(
+            extent: std::ops::Range<u64>,
+            vouched: &[ByteRange],
+        ) -> Vec<std::ops::Range<u64>> {
+            let mut out = Vec::new();
+            let mut at = extent.start;
+            for run in vouched {
+                let start = run.start.max(extent.start);
+                let end = run.end.min(extent.end);
+                if start >= end {
+                    continue;
+                }
+                if at < start {
+                    out.push(at..start);
+                }
+                at = at.max(end);
+            }
+            if at < extent.end {
+                out.push(at..extent.end);
+            }
+            if out.is_empty() {
+                out.push(extent);
+            }
+            out
+        }
+        let sets: [&[(u64, u64)]; 5] = [
+            &[],
+            &[(0, 8), (8, 16), (24, 32)],
+            &[(0, 8), (12, 20), (40, 48)],
+            &[(0, 32), (4, 8), (30, 40)],
+            &[(2, 6), (5, 5), (5, 9), (20, 21)],
+        ];
+        for set in sets {
+            let runs: Vec<ByteRange> = set
+                .iter()
+                .map(|&(start, end)| ByteRange::new(start, end))
+                .collect();
+            let ordered = columns::in_order(runs.clone());
+            for start in 0..50 {
+                for end in start + 1..50 {
+                    let mut located = Vec::new();
+                    columns::unvouched(start..end, &ordered, |range| located.push(range));
+                    assert_eq!(located, walked(start..end, &runs), "{set:?} {start}..{end}");
+                }
+            }
+        }
     }
 }
