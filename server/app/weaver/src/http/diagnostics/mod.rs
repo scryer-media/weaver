@@ -121,6 +121,9 @@ struct HostStorage {
     total_bytes: Option<u64>,
     used_bytes: Option<u64>,
     free_bytes: Option<u64>,
+    // Why the three figures above may be another disk's, when the disk
+    // owner can tell.
+    capacity_caveat: Option<&'static str>,
     error: Option<String>,
 }
 
@@ -444,8 +447,18 @@ async fn collect_host(disk_space: Option<&StorageCapacity>, dirs: &ConfiguredDir
         StorageCapacity::spaces(disk_space, &host_asks),
         StorageCapacity::classifications(disk_space, &host_paths),
     );
+    // From the disk owner's memory; no disk is looked at.
+    let host_caveats = host_paths.each_ref().map(|path| {
+        use weaver_server_core::operations::disk::HostShare;
+
+        disk_space
+            .and_then(|disk_space| disk_space.volume(path).host_share())
+            .map(|share| match share {
+                HostShare::DockerDesktop => "docker_desktop_file_share",
+            })
+    });
     let host = tokio::task::spawn_blocking(move || {
-        collect_host_facts(host_dirs, host_spaces, host_classes)
+        collect_host_facts(host_dirs, host_spaces, host_classes, host_caveats)
     })
     .await;
     match host {
@@ -758,6 +771,7 @@ fn collect_host_facts(
             weaver_server_core::runtime::system_profile::FilesystemType,
         )>,
     >,
+    caveats: [Option<&'static str>; 3],
 ) -> HostFacts {
     use weaver_server_core::runtime::{environment, system_probe};
 
@@ -774,7 +788,8 @@ fn collect_host_facts(
     .into_iter()
     .zip(spaces)
     .zip(classes)
-    .map(|(((role, path), space), class)| {
+    .zip(caveats)
+    .map(|((((role, path), space), class), capacity_caveat)| {
         let mut entry = HostStorage {
             role,
             path: path.display().to_string(),
@@ -787,6 +802,7 @@ fn collect_host_facts(
             total_bytes: None,
             used_bytes: None,
             free_bytes: None,
+            capacity_caveat,
             error: None,
         };
         match space {

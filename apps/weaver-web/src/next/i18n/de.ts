@@ -132,6 +132,10 @@ export const nextDe: LocaleDictionary = {
   "next.storage.usage": "{{percent}} % belegt · {{free}} frei",
   "next.storage.noCapacity": "keine Kapazität gemeldet",
   "next.storage.noneConfigured": "kein Speicher konfiguriert",
+  "next.storage.caveat.dockerDesktop":
+    "Docker-Desktop-Freigabe: evtl. die Hauptfestplatte des Macs",
+  "next.storage.caveat.dockerDesktopDetail":
+    "Die VirtioFS-Dateifreigabe von Docker Desktop meldet für jeden freigegebenen Ordner die Hauptfestplatte des Macs, egal auf welchem Laufwerk der Ordner liegt. Diese Werte gehören möglicherweise nicht zu diesem Ordner. Mit der Dateifreigabe gRPC FUSE in Docker Desktop oder mit Weaver außerhalb von Docker Desktop wird das richtige Laufwerk gemeldet.",
   "next.waterfall.extractedFiles": "Entpackte Dateien ({{count}})",
   "next.chart.loading": "{{title}} wird geladen",
   "next.common.timeLeft": "Verbleibend",

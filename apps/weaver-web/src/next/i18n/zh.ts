@@ -120,6 +120,10 @@ export const nextZh: LocaleDictionary = {
   "next.storage.usage": "已用 {{percent}}% · 可用 {{free}}",
   "next.storage.noCapacity": "未报告容量",
   "next.storage.noneConfigured": "未配置存储",
+  "next.storage.caveat.dockerDesktop":
+    "Docker Desktop 共享：可能是 Mac 主磁盘的数值",
+  "next.storage.caveat.dockerDesktopDetail":
+    "Docker Desktop 的 VirtioFS 文件共享对每个共享文件夹都报告 Mac 主磁盘的数值，无论文件夹位于哪个磁盘。这些数值可能不属于此文件夹。将 Docker Desktop 的文件共享切换为 gRPC FUSE，或在 Docker Desktop 之外运行 Weaver，即可报告真实磁盘。",
   "next.waterfall.extractedFiles": "已解压文件 ({{count}})",
   "next.chart.loading": "正在加载{{title}}",
   "next.common.timeLeft": "剩余时间",

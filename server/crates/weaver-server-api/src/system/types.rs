@@ -1393,6 +1393,19 @@ pub struct ConfiguredStorage {
     /// The mount path or drive root the folder lies on, so folders on one
     /// drive can be shown as one; null until the disk owner has read it.
     pub drive: Option<String>,
+    /// Why `capacity` may not be the folder's own disk's, when Weaver can
+    /// tell; null when it has no reason to doubt it, and until the disk
+    /// owner has read the folder's drive.
+    pub capacity_caveat: Option<StorageCapacityCaveat>,
+}
+
+/// A reason a folder's capacity figures may belong to another disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+pub enum StorageCapacityCaveat {
+    /// The folder is shared from a Mac by Docker Desktop with VirtioFS file
+    /// sharing, which answers for the Mac's main disk whatever disk the
+    /// folder is on.
+    DockerDesktopFileShare,
 }
 
 /// One volume as the operating system presents it: what it takes and what

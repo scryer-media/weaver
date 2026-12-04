@@ -9,8 +9,8 @@ use crate::system::metrics_history::{build_metrics_history, tier_for_range};
 use crate::system::types::{
     ApplicationUpgradeStatus, ConfiguredStorage, DatabaseEngineGql, DecoderTierGql,
     DeploymentEnvironmentGql, DiskCapacity, KernelComponentGql, KernelSelectionInfo,
-    MetricsHistoryRangeGql, OperatingSystemGql, ServerRestartCapability, SystemComputeInfo,
-    SystemInfo, SystemMemoryInfo, SystemStorageProfile,
+    MetricsHistoryRangeGql, OperatingSystemGql, ServerRestartCapability, StorageCapacityCaveat,
+    SystemComputeInfo, SystemInfo, SystemMemoryInfo, SystemStorageProfile,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -369,8 +369,9 @@ impl SystemQuery {
             .data_opt::<weaver_server_core::SharedPipelineState>()
             .and_then(|state| state.storage_capacity());
         let drive = drive(storage.as_deref(), &requested);
+        let caveat = capacity_caveat(storage.as_deref(), &requested);
         let space = StorageCapacity::path_space(storage.as_deref(), requested).await;
-        storage_row(Vec::new(), label, space, drive)
+        storage_row(Vec::new(), label, space, drive, caveat)
     }
     /// Return recent log records from the in-memory ring buffer.
     #[graphql(guard = "AdminGuard")]
@@ -555,12 +556,14 @@ async fn configured_storage(
                     capacity: None,
                     error: Some(error),
                     drive: None,
+                    capacity_caveat: None,
                 },
                 None => storage_row(
                     input.labels,
                     path,
                     spaces.next().expect("one answer per ask"),
                     drive(storage, &input.path),
+                    capacity_caveat(storage, &input.path),
                 ),
             }
         })
@@ -575,12 +578,26 @@ fn drive(storage: Option<&StorageCapacity>, path: &std::path::Path) -> Option<St
     volume.device.is_some().then(|| volume.label.clone())
 }
 
+// Why the figures read at `path` may be another disk's, from the disk
+// owner's memory alone, as `drive` is.
+fn capacity_caveat(
+    storage: Option<&StorageCapacity>,
+    path: &std::path::Path,
+) -> Option<StorageCapacityCaveat> {
+    use weaver_server_core::operations::disk::HostShare;
+
+    storage?.volume(path).host_share().map(|share| match share {
+        HostShare::DockerDesktop => StorageCapacityCaveat::DockerDesktopFileShare,
+    })
+}
+
 // A row from the disk owner's answer.
 fn storage_row(
     labels: Vec<String>,
     path: String,
     space: OnDemandSpace,
     drive: Option<String>,
+    capacity_caveat: Option<StorageCapacityCaveat>,
 ) -> ConfiguredStorage {
     let (capacity, error) = match space {
         OnDemandSpace::Read(space) => (Some(disk_capacity(space)), None),
@@ -594,6 +611,7 @@ fn storage_row(
         capacity,
         error,
         drive,
+        capacity_caveat,
     }
 }
 

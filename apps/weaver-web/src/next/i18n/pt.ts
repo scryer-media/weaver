@@ -128,6 +128,10 @@ export const nextPt: LocaleDictionary = {
   "next.storage.usage": "{{percent}}% cheio · {{free}} livres",
   "next.storage.noCapacity": "nenhuma capacidade informada",
   "next.storage.noneConfigured": "nenhum armazenamento configurado",
+  "next.storage.caveat.dockerDesktop":
+    "Compartilhamento do Docker Desktop: pode ser o disco principal do Mac",
+  "next.storage.caveat.dockerDesktopDetail":
+    "O compartilhamento de arquivos VirtioFS do Docker Desktop informa o disco principal do Mac para toda pasta compartilhada, seja qual for o disco em que ela está. Estes números podem não ser os desta pasta. Mudar o compartilhamento de arquivos do Docker Desktop para gRPC FUSE, ou executar o Weaver fora do Docker Desktop, informa o disco real.",
   "next.waterfall.extractedFiles": "Arquivos extraídos ({{count}})",
   "next.chart.loading": "Carregando {{title}}",
   "next.common.timeLeft": "Tempo restante",

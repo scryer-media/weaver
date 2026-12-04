@@ -1137,6 +1137,7 @@ export const SYSTEM_INFO_QUERY = gql`
         path
         error
         drive
+        capacityCaveat
         capacity {
           totalBytes
           usedBytes
@@ -1156,6 +1157,7 @@ export const STORAGE_VOLUMES_QUERY = gql`
         path
         error
         drive
+        capacityCaveat
         capacity {
           totalBytes
           usedBytes
@@ -1185,6 +1187,7 @@ export const PATH_STORAGE_QUERY = gql`
       path
       error
       drive
+      capacityCaveat
       capacity {
         totalBytes
         usedBytes

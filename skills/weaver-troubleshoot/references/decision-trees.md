@@ -153,6 +153,12 @@ its own. Report it and stop.
    - `disk_space` → waits for room; resumes by itself when room is made.
    - A `configuredStorage` `error` → the folder could not be read
      (unmounted drive, permissions).
+   - A `configuredStorage` `capacityCaveat` of `DOCKER_DESKTOP_FILE_SHARE` →
+     the folder is shared from a Mac by Docker Desktop, and its free space
+     is the Mac's main disk's, whatever disk the folder is on. A job can
+     wait for room the folder's real disk has. The operator frees space on
+     the Mac's main disk, or runs Weaver where the folder's own disk
+     answers.
    - Torrent `stateReason` `DISK_FULL` → a write found no room; it keeps
      seeding.
 3. Slow disk: `jq '.data.systemInfo.volumes[]' disk.json`. `storageKind`

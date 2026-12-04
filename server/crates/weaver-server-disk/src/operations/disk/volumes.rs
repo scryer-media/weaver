@@ -336,6 +336,7 @@ impl Volumes {
             }
         }
         let label = label(path);
+        let share = super::host_share::host_share(path);
         let mut known = self.lock();
         let volume = match device {
             Some(device) => Arc::clone(
@@ -351,6 +352,7 @@ impl Volumes {
                     .or_insert_with(|| Arc::new(Volume::new(None, label))),
             ),
         };
+        volume.found_on(share);
         known.remember(path, &volume);
         volume
     }

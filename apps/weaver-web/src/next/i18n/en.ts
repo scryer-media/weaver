@@ -134,6 +134,10 @@ export const nextEn: LocaleDictionary = {
   "next.storage.usage": "{{percent}}% full · {{free}} free",
   "next.storage.noCapacity": "no capacity reported",
   "next.storage.noneConfigured": "no storage configured",
+  "next.storage.caveat.dockerDesktop":
+    "Docker Desktop share: may be the Mac's main disk",
+  "next.storage.caveat.dockerDesktopDetail":
+    "Docker Desktop's VirtioFS file sharing reports the Mac's main disk for every shared folder, whatever disk the folder is on. These figures may not be this folder's. Switching Docker Desktop's file sharing to gRPC FUSE, or running Weaver outside Docker Desktop, reports the real disk.",
   "next.waterfall.extractedFiles": "Extracted files ({{count}})",
   "next.chart.loading": "Loading {{title}}",
   "next.common.timeLeft": "Time left",

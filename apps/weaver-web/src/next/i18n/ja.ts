@@ -127,6 +127,10 @@ export const nextJa: LocaleDictionary = {
   "next.storage.usage": "使用率 {{percent}}% · 空き {{free}}",
   "next.storage.noCapacity": "容量情報なし",
   "next.storage.noneConfigured": "ストレージが設定されていません",
+  "next.storage.caveat.dockerDesktop":
+    "Docker Desktop の共有: Mac のメインディスクの値の可能性",
+  "next.storage.caveat.dockerDesktopDetail":
+    "Docker Desktop の VirtioFS ファイル共有は、共有フォルダーがどのディスクにあっても Mac のメインディスクの値を返します。この数値はこのフォルダーのものではない可能性があります。Docker Desktop のファイル共有を gRPC FUSE に切り替えるか、Docker Desktop の外で Weaver を実行すると、実際のディスクの値が返されます。",
   "next.waterfall.extractedFiles": "展開されたファイル ({{count}})",
   "next.chart.loading": "{{title}} を読み込み中",
   "next.common.timeLeft": "残り時間",

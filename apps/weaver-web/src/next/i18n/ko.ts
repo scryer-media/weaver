@@ -126,6 +126,10 @@ export const nextKo: LocaleDictionary = {
   "next.storage.usage": "{{percent}}% 사용 · {{free}} 남음",
   "next.storage.noCapacity": "보고된 용량 없음",
   "next.storage.noneConfigured": "구성된 저장소 없음",
+  "next.storage.caveat.dockerDesktop":
+    "Docker Desktop 공유: Mac 기본 디스크의 값일 수 있음",
+  "next.storage.caveat.dockerDesktopDetail":
+    "Docker Desktop의 VirtioFS 파일 공유는 공유 폴더가 어느 디스크에 있든 Mac 기본 디스크의 값을 보고합니다. 이 수치는 이 폴더의 것이 아닐 수 있습니다. Docker Desktop의 파일 공유를 gRPC FUSE로 바꾸거나 Docker Desktop 밖에서 Weaver를 실행하면 실제 디스크가 보고됩니다.",
   "next.waterfall.extractedFiles": "추출된 파일 ({{count}})",
   "next.chart.loading": "{{title}} 불러오는 중",
   "next.common.timeLeft": "남은 시간",

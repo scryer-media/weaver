@@ -12,6 +12,7 @@ query DiskState {
     configuredStorage {
       labels
       error
+      capacityCaveat
     }
     volumes {
       label

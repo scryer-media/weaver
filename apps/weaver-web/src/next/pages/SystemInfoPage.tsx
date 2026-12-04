@@ -14,7 +14,10 @@ import {
 import type { MetricsSnapshot } from "@/lib/metrics";
 import { EmptyState, KeyValueRow, SectionHeader } from "../components/chrome";
 import { PrimaryButton, SecondaryButton } from "../components/controls";
-import { StorageUsage } from "../components/storage";
+import {
+  StorageUsage,
+  type StorageCapacityCaveat,
+} from "../components/storage";
 import {
   EM_DASH,
   formatCount,
@@ -41,6 +44,7 @@ interface ConfiguredStorage {
   path: string;
   capacity: DiskCapacity | null;
   error: string | null;
+  capacityCaveat: StorageCapacityCaveat | null;
 }
 
 /** One volume as the operating system presents it, with its write rate when the page was fetched. */
@@ -524,6 +528,8 @@ export function SystemInfoPage() {
                       }
                       capacity={volume.capacity}
                       error={volume.error}
+                      caveat={volume.capacityCaveat}
+                      wrap
                       className="ml-auto w-[260px] max-w-full"
                     />
                   </div>

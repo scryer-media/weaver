@@ -181,3 +181,19 @@ test("paths the daemon puts on one drive are one disk, even with drifting figure
   ]);
   assert.equal(mounts[1].label, "/mnt/media");
 });
+
+test("a disk carries the caveat of any path on it", () => {
+  const share: StorageVolume = {
+    ...volume("/staging/complete", { totalBytes: 4_000, usedBytes: 1_000 }),
+    capacityCaveat: "DOCKER_DESKTOP_FILE_SHARE",
+  };
+  const mounts = storageMounts([
+    volume("/staging", { totalBytes: 4_000, usedBytes: 1_000 }),
+    share,
+    volume("/data", { totalBytes: 9_000, usedBytes: 1_000 }),
+  ]);
+
+  assert.equal(mounts.length, 2);
+  assert.equal(mounts[0].caveat, "DOCKER_DESKTOP_FILE_SHARE");
+  assert.equal(mounts[1].caveat, null);
+});

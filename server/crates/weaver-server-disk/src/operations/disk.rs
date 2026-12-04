@@ -16,6 +16,7 @@ use crate::runtime::system_profile::{FilesystemType, StorageClass};
 
 pub mod beneath;
 pub(crate) mod holes;
+mod host_share;
 pub mod reader;
 mod storage_kind;
 pub mod volume;
@@ -27,6 +28,7 @@ mod volume_view;
 mod volumes;
 pub mod writer;
 
+pub use host_share::HostShare;
 #[cfg(target_vendor = "apple")]
 pub(crate) use storage_kind::filesystem_name;
 pub use storage_kind::{StorageKind, storage_kind};
