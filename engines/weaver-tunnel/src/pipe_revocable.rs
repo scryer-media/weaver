@@ -349,8 +349,43 @@ impl RevocableSocket {
 type Sending<'a, T> =
     std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<T>> + Send + 'a>>;
 
-// A send is the socket's own once the leg is checked: one atomic load, and
-// nothing allocated beyond the socket's own send.
+// A send the leg can end: each poll checks the leg before the socket's own
+// send runs, one atomic load, and a send left waiting also listens for the
+// revoke. Nothing leaves once the leg is revoked, a send that was waiting on
+// the socket included.
+struct Gated<'a, T> {
+    send: Sending<'a, T>,
+    streams: &'a crate::direct::Streams,
+    // The leg's revoke, listened for only once the send has waited.
+    revoked: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>>,
+}
+
+impl<T> std::future::Future for Gated<'_, T> {
+    type Output = std::io::Result<T>;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        use std::task::Poll;
+        let this = &mut *self;
+        if this.streams.is_revoked() {
+            return Poll::Ready(Err(revoked_socket()));
+        }
+        if let Poll::Ready(sent) = this.send.as_mut().poll(cx) {
+            return Poll::Ready(sent);
+        }
+        let streams = this.streams;
+        let revoked = this
+            .revoked
+            .get_or_insert_with(|| Box::pin(streams.cancelled()));
+        match revoked.as_mut().poll(cx) {
+            Poll::Ready(()) => Poll::Ready(Err(revoked_socket())),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl DatagramSocket for RevocableSocket {
     fn send_to<'life0, 'life1, 'async_trait>(
@@ -363,10 +398,11 @@ impl DatagramSocket for RevocableSocket {
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        if self.streams.is_revoked() {
-            return Box::pin(std::future::ready(Err(revoked_socket())));
-        }
-        self.inner.send_to(data, target)
+        Box::pin(Gated {
+            send: self.inner.send_to(data, target),
+            streams: &self.streams,
+            revoked: None,
+        })
     }
     fn send_batch_to<'life0, 'life1, 'life2, 'async_trait>(
         &'life0 self,
@@ -379,10 +415,11 @@ impl DatagramSocket for RevocableSocket {
         'life2: 'async_trait,
         Self: 'async_trait,
     {
-        if self.streams.is_revoked() {
-            return Box::pin(std::future::ready(Err(revoked_socket())));
-        }
-        self.inner.send_batch_to(datagrams, target)
+        Box::pin(Gated {
+            send: self.inner.send_batch_to(datagrams, target),
+            streams: &self.streams,
+            revoked: None,
+        })
     }
     async fn recv_from(&self, buffer: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
         if self.streams.is_revoked() {
@@ -689,6 +726,90 @@ mod tests {
             *stage.bound.lock().unwrap()[0].sent.lock().unwrap(),
             [b"one".to_vec(), b"two".to_vec()]
         );
+    }
+
+    // A socket whose sends wait until they are let through: it says when
+    // one began to wait, and records what was sent once it is let through.
+    struct Held {
+        waiting: tokio::sync::mpsc::UnboundedSender<()>,
+        through: tokio::sync::Semaphore,
+        sent: Mutex<Vec<Vec<u8>>>,
+    }
+    impl Held {
+        async fn wait(&self) {
+            let _ = self.waiting.send(());
+            self.through.acquire().await.unwrap().forget();
+        }
+    }
+    #[async_trait::async_trait]
+    impl DatagramSocket for Held {
+        async fn send_to(&self, data: &[u8], _: SocketAddr) -> io::Result<()> {
+            self.wait().await;
+            self.sent.lock().unwrap().push(data.to_vec());
+            Ok(())
+        }
+        async fn send_batch_to(&self, datagrams: &[&[u8]], _: SocketAddr) -> io::Result<usize> {
+            self.wait().await;
+            let mut sent = self.sent.lock().unwrap();
+            sent.extend(datagrams.iter().map(|data| data.to_vec()));
+            Ok(datagrams.len())
+        }
+        async fn recv_from(&self, _: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+            std::future::pending().await
+        }
+        fn local_addr(&self) -> Option<SocketAddr> {
+            None
+        }
+        fn link_mtu(&self) -> Option<u16> {
+            None
+        }
+        fn is_closed(&self) -> bool {
+            false
+        }
+        async fn closed(&self) {
+            std::future::pending().await
+        }
+    }
+
+    // A send, and a batch of them, waiting on the socket when the leg is
+    // revoked ends with the leg's error, and sends nothing when the socket
+    // lets it through after. One let through before the revoke is sent.
+    #[tokio::test]
+    async fn a_send_waiting_when_the_leg_is_revoked_sends_nothing() {
+        let (waiting, mut began) = tokio::sync::mpsc::unbounded_channel();
+        let socket = Arc::new(Held {
+            waiting,
+            through: tokio::sync::Semaphore::new(1),
+            sent: Mutex::new(Vec::new()),
+        });
+        let streams: Arc<crate::direct::Streams> = Default::default();
+        let leg =
+            RevocableSocket::of(Arc::clone(&socket) as Arc<dyn DatagramSocket>, &streams).unwrap();
+        leg.send_to(b"before", PEER.into()).await.unwrap();
+        began.recv().await.unwrap();
+        let one = {
+            let leg = Arc::clone(&leg);
+            tokio::spawn(async move { leg.send_to(b"one", PEER.into()).await })
+        };
+        let batch = {
+            let leg = Arc::clone(&leg);
+            tokio::spawn(async move { leg.send_batch_to(&[b"two", b"three"], PEER.into()).await })
+        };
+        // Both sends wait on the socket.
+        began.recv().await.unwrap();
+        began.recv().await.unwrap();
+
+        streams.revoke();
+
+        assert!(is_revoked(one.await.unwrap().unwrap_err()));
+        assert!(is_revoked(batch.await.unwrap().unwrap_err()));
+        // The socket lets sends through again: none is left to take it.
+        socket.through.add_permits(2);
+        assert!(is_revoked(
+            leg.send_to(b"after", PEER.into()).await.unwrap_err()
+        ));
+        assert_eq!(*socket.sent.lock().unwrap(), [b"before".to_vec()]);
+        assert_eq!(socket.through.available_permits(), 2);
     }
 
     // A listener that hands over one connection, then no more.
