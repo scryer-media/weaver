@@ -524,3 +524,202 @@ async fn carried_utp_a_data_packet_departs_when_the_worker_hands_it_to_the_tunne
     carried.shutdown().await.unwrap();
     assert_eq!(departed.first(4).await, [Some(handed_at), None, None, None]);
 }
+
+// A socket inside a tunnel that can stop: once `stopped` is set every send
+// and receive on it fails, as a socket of a replaced tunnel's does.
+struct TunnelEnd {
+    local: SocketAddr,
+    stopped: tokio::sync::watch::Sender<bool>,
+    sent: tokio::sync::mpsc::UnboundedSender<(Vec<u8>, SocketAddr)>,
+    arriving: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<(Vec<u8>, SocketAddr)>>,
+}
+
+fn tunnel_stopped() -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "the tunnel has stopped")
+}
+
+#[async_trait::async_trait]
+impl TunnelSocket for TunnelEnd {
+    async fn send_to(&self, bytes: &[u8], target: SocketAddr) -> io::Result<()> {
+        if self.is_closed() {
+            return Err(tunnel_stopped());
+        }
+        self.sent.send((bytes.to_vec(), target)).unwrap();
+        Ok(())
+    }
+
+    async fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        let mut arriving = self.arriving.lock().await;
+        tokio::select! {
+            () = self.closed() => Err(tunnel_stopped()),
+            arrived = arriving.recv() => {
+                let (bytes, from) = arrived.unwrap();
+                buffer[..bytes.len()].copy_from_slice(&bytes);
+                Ok((bytes.len(), from))
+            }
+        }
+    }
+
+    fn local_addr(&self) -> Option<SocketAddr> {
+        Some(self.local)
+    }
+
+    fn link_mtu(&self) -> Option<u16> {
+        Some(1280)
+    }
+
+    fn is_closed(&self) -> bool {
+        *self.stopped.borrow()
+    }
+
+    async fn closed(&self) {
+        let _ = self.stopped.subscribe().wait_for(|stopped| *stopped).await;
+    }
+}
+
+// The test's side of a `TunnelEnd`: what arrives on it, and what it sent.
+struct TunnelSide {
+    end: Arc<TunnelEnd>,
+    arrive: tokio::sync::mpsc::UnboundedSender<(Vec<u8>, SocketAddr)>,
+    sent: Observed,
+}
+
+fn tunnel_end(port: u16) -> TunnelSide {
+    let (sent, observed) = tokio::sync::mpsc::unbounded_channel();
+    let (arrive, arriving) = tokio::sync::mpsc::unbounded_channel();
+    TunnelSide {
+        end: Arc::new(TunnelEnd {
+            local: ([10, 2, 0, 2], port).into(),
+            stopped: tokio::sync::watch::Sender::new(false),
+            sent,
+            arriving: tokio::sync::Mutex::new(arriving),
+        }),
+        arrive,
+        sent: observed,
+    }
+}
+
+type Rebound = Result<Arc<dyn TunnelSocket>, weaver_tunnel::TunnelError>;
+
+// A rebind that answers with `answers` in turn, then never, and tells each
+// port it was asked for.
+fn rebinds_to(answers: Vec<Rebound>) -> (Rebind, tokio::sync::mpsc::UnboundedReceiver<u16>) {
+    let answers = Arc::new(Mutex::new(VecDeque::from(answers)));
+    let (asked, ports) = tokio::sync::mpsc::unbounded_channel();
+    let rebind: Rebind = Box::new(move |port| {
+        let answer = answers.lock().unwrap().pop_front();
+        asked.send(port).unwrap();
+        Box::pin(async move {
+            match answer {
+                Some(answer) => answer,
+                None => std::future::pending().await,
+            }
+        })
+    });
+    (rebind, ports)
+}
+
+const PEER: ([u8; 4], u16) = ([198, 51, 100, 1], 7001);
+
+// A socket of the session with no send queue, as the DHT's and the UDP
+// trackers' are: its tunnel stops while a receive waits, and the receive is
+// answered by the socket bound in the replacement, on the same port.
+#[tokio::test]
+async fn a_carried_socket_is_bound_again_when_its_tunnel_is_replaced() {
+    let first = tunnel_end(6881);
+    let mut second = tunnel_end(6881);
+    let (rebind, mut asked) = rebinds_to(vec![Ok(second.end.clone())]);
+    let carried =
+        Carried::new(first.end.clone(), ([0, 0, 0, 0], 6881).into(), false).rebinding(rebind);
+    let peer: SocketAddr = PEER.into();
+
+    first.end.stopped.send_replace(true);
+    second.arrive.send((b"reply".to_vec(), peer)).unwrap();
+    let mut buffer = [0u8; 16];
+    let (len, from) = carried.recv_from(&mut buffer).await.unwrap();
+    assert_eq!((&buffer[..len], from), (&b"reply"[..], peer));
+    assert_eq!(asked.recv().await, Some(6881), "bound on the port it held");
+    assert_eq!(carried.bind_addr(), second.end.local);
+
+    assert_eq!(carried.send_to(b"query", peer).await.unwrap(), 5);
+    assert_eq!(second.sent.recv().await.unwrap(), (b"query".to_vec(), peer));
+}
+
+// The session's uTP socket, whose sends go through its worker: a packet
+// handed to a stopped tunnel is lost, the socket is not ended, and the next
+// leaves through the socket bound in the replacement.
+#[tokio::test]
+async fn a_carried_utp_socket_sends_on_through_the_replacement_tunnel() {
+    let mut first = tunnel_end(6881);
+    let mut second = tunnel_end(6881);
+    let (rebind, _asked) = rebinds_to(vec![Ok(second.end.clone())]);
+    let carried =
+        Carried::new(first.end.clone(), ([0, 0, 0, 0], 6881).into(), true).rebinding(rebind);
+    let peer: SocketAddr = PEER.into();
+
+    accepted(&carried, b"before", peer);
+    assert_eq!(first.sent.recv().await.unwrap(), (b"before".to_vec(), peer));
+
+    first.end.stopped.send_replace(true);
+    second.arrive.send((b"ack".to_vec(), peer)).unwrap();
+    let mut buffer = [0u8; 16];
+    let (len, _) = carried.recv_from(&mut buffer).await.unwrap();
+    assert_eq!(&buffer[..len], b"ack");
+
+    accepted(&carried, b"after", peer);
+    assert_eq!(second.sent.recv().await.unwrap(), (b"after".to_vec(), peer));
+    carried.shutdown().await.unwrap();
+}
+
+// A replacement tunnel that is not up yet refuses the bind. The socket
+// asks again, and is bound once the tunnel answers.
+#[tokio::test(start_paused = true)]
+async fn a_carried_socket_asks_again_until_the_replacement_tunnel_binds_it() {
+    let first = tunnel_end(6881);
+    let second = tunnel_end(6881);
+    let (rebind, mut asked) = rebinds_to(vec![
+        Err(weaver_tunnel::TunnelError::Engine("not up".into())),
+        Err(weaver_tunnel::TunnelError::Engine("not up".into())),
+        Ok(second.end.clone()),
+    ]);
+    let carried =
+        Carried::new(first.end.clone(), ([0, 0, 0, 0], 6881).into(), false).rebinding(rebind);
+    let peer: SocketAddr = PEER.into();
+
+    first.end.stopped.send_replace(true);
+    second.arrive.send((b"reply".to_vec(), peer)).unwrap();
+    let mut buffer = [0u8; 16];
+    let (len, _) = carried.recv_from(&mut buffer).await.unwrap();
+    assert_eq!(&buffer[..len], b"reply");
+    for _ in 0..3 {
+        assert_eq!(asked.recv().await, Some(6881));
+    }
+}
+
+// While its tunnel is being replaced the socket is a link that is down: a
+// packet sent is lost, and the send is not an error.
+#[tokio::test]
+async fn a_carried_socket_loses_what_is_sent_while_its_tunnel_is_replaced() {
+    let first = tunnel_end(6881);
+    let (rebind, mut asked) = rebinds_to(Vec::new());
+    let carried =
+        Carried::new(first.end.clone(), ([0, 0, 0, 0], 6881).into(), false).rebinding(rebind);
+    let peer: SocketAddr = PEER.into();
+
+    first.end.stopped.send_replace(true);
+    assert_eq!(carried.send_to(b"lost", peer).await.unwrap(), 4);
+    // The bind is out and unanswered: the socket is parked.
+    assert_eq!(asked.recv().await, Some(6881));
+    assert_eq!(carried.send_to(b"lost", peer).await.unwrap(), 4);
+}
+
+// A socket with no rebind keeps the tunnel's own answer: a stopped tunnel
+// fails its receive.
+#[tokio::test]
+async fn a_carried_socket_with_no_rebind_fails_with_its_tunnel() {
+    let first = tunnel_end(6881);
+    let carried = Carried::new(first.end.clone(), ([0, 0, 0, 0], 6881).into(), false);
+    first.end.stopped.send_replace(true);
+    let error = carried.recv_from(&mut [0u8; 16]).await.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+}
