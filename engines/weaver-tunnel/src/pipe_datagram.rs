@@ -156,8 +156,23 @@ impl DatagramSocket for HeldSocket {
     ) -> std::io::Result<usize> {
         self.socket.send_batch_to(datagrams, target).await
     }
+    // A datagram too large for `buffer` is dropped and the next one is
+    // received, rather than failing the receive, which a caller would take
+    // for the socket failing. The tunnel has already taken that datagram off
+    // the socket's queue when it says it did not fit, so each one is
+    // skipped once.
     async fn recv_from(&self, buffer: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
-        self.socket.recv_from(buffer).await
+        loop {
+            match self.socket.recv_from(buffer).await {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::InvalidData
+                        && !self.socket.is_closed() =>
+                {
+                    tracing::trace!(%error, "dropped a datagram larger than the receive buffer");
+                }
+                received => return received,
+            }
+        }
     }
     fn local_addr(&self) -> Option<SocketAddr> {
         self.socket.local_addr()
@@ -216,6 +231,88 @@ mod tests {
         async fn closed(&self) {
             std::future::pending().await
         }
+    }
+
+    // A socket beneath that answers each receive with the next reply.
+    struct Replying {
+        replies: Mutex<std::collections::VecDeque<std::io::Result<Vec<u8>>>>,
+        closed: bool,
+    }
+
+    const SENDER: SocketAddr =
+        SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 2)), 6881);
+
+    #[async_trait::async_trait]
+    impl DatagramSocket for Replying {
+        async fn send_to(&self, _data: &[u8], _target: SocketAddr) -> std::io::Result<()> {
+            Ok(())
+        }
+        async fn recv_from(&self, buffer: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
+            let reply = self.replies.lock().unwrap().pop_front();
+            match reply {
+                Some(Ok(packet)) => {
+                    buffer[..packet.len()].copy_from_slice(&packet);
+                    Ok((packet.len(), SENDER))
+                }
+                Some(Err(error)) => Err(error),
+                None => std::future::pending().await,
+            }
+        }
+        fn local_addr(&self) -> Option<SocketAddr> {
+            None
+        }
+        fn link_mtu(&self) -> Option<u16> {
+            None
+        }
+        fn is_closed(&self) -> bool {
+            self.closed
+        }
+        async fn closed(&self) {
+            std::future::pending().await
+        }
+    }
+
+    async fn held(inner: Replying) -> HeldSocket {
+        HeldSocket {
+            socket: Arc::new(inner),
+            _activity: Arc::new(tokio::sync::RwLock::new(())).read_owned().await,
+            _capacity: None,
+            _share: None,
+        }
+    }
+
+    fn too_large() -> std::io::Error {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the datagram did not fit in the supplied buffer",
+        )
+    }
+
+    // A datagram the tunnel could not fit in the buffer is dropped, and the
+    // receive returns the next one.
+    #[tokio::test]
+    async fn a_datagram_too_large_for_the_buffer_is_dropped_and_the_next_received() {
+        let held = held(Replying {
+            replies: Mutex::new([Err(too_large()), Ok(b"next".to_vec())].into()),
+            closed: false,
+        })
+        .await;
+        let mut buffer = [0; 16];
+        let (len, from) = held.recv_from(&mut buffer).await.unwrap();
+        assert_eq!((&buffer[..len], from), (&b"next"[..], SENDER));
+    }
+
+    // On a socket that has stopped, the error is passed on as it is.
+    #[tokio::test]
+    async fn the_same_error_from_a_stopped_socket_is_passed_on() {
+        let held = held(Replying {
+            replies: Mutex::new([Err(too_large()), Ok(b"next".to_vec())].into()),
+            closed: true,
+        })
+        .await;
+        let mut buffer = [0; 16];
+        let error = held.recv_from(&mut buffer).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
     }
 
     // A batch sent through a held socket reaches the socket beneath as one
