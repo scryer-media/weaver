@@ -446,7 +446,7 @@ impl UdpTrackerClient {
                     weaver_log_throttle::warn_throttled!(
                         every = Duration::from_secs(60),
                         failures,
-                        retry_ms = wait.as_millis() as u64,
+                        retry_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
                         "receiving from the UDP tracker socket failed; trying again: {e:#}"
                     );
                     tokio::time::sleep(wait).await;
