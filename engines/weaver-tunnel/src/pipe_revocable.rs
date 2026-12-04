@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -8,7 +9,8 @@ use super::{
     ConnectionOutcome, DialError, Dialed, DialedStream, Dialer, Names, NamesSlot, Resolution,
     Target,
 };
-use crate::endpoint::DatagramTransport;
+use crate::TunnelError;
+use crate::endpoint::{DatagramSocket, DatagramTransport};
 
 // One leg's sockets and streams. Revocation also cancels in-flight opens.
 pub struct Revocable {
@@ -152,19 +154,29 @@ impl Dialer for Revocable {
     fn wait_room(&self, purpose: &super::Purpose) -> Result<(), super::Capacity> {
         self.inner.wait_room(purpose)
     }
-    // The leg's datagrams, while it is not revoked.
+    // The leg's datagrams, while it is not revoked. What they bind is the
+    // leg's too, and ends with it.
     fn datagrams(self: Arc<Self>) -> Option<Arc<dyn DatagramTransport>> {
         if self.is_revoked() {
             return None;
         }
-        Arc::clone(&self.inner).datagrams()
+        let inner = Arc::clone(&self.inner).datagrams()?;
+        Some(Arc::new(RevocableDatagrams {
+            inner,
+            streams: Arc::clone(&self.streams),
+        }))
     }
-    // The leg's inbound connections, while it is not revoked.
+    // The leg's inbound connections, while it is not revoked. What they open
+    // is the leg's too, and ends with it.
     fn inbound(self: Arc<Self>) -> Option<Arc<dyn super::Inbound>> {
         if self.is_revoked() {
             return None;
         }
-        Arc::clone(&self.inner).inbound()
+        let inner = Arc::clone(&self.inner).inbound()?;
+        Some(Arc::new(RevocableInbound {
+            inner,
+            streams: Arc::clone(&self.streams),
+        }))
     }
     // The leg's own datagram socket, while it is not revoked.
     fn bind_local_udp(
@@ -203,5 +215,400 @@ impl Dialer for Revocable {
     }
     fn describe(&self) -> String {
         self.inner.describe()
+    }
+}
+
+// What a revoked leg's handles and sockets answer.
+fn revoked_socket() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::BrokenPipe, "the leg was revoked")
+}
+fn revoked_open() -> TunnelError {
+    TunnelError::Engine("the leg was revoked".into())
+}
+
+// A leg's datagrams: nothing binds or resolves through them once the leg is
+// revoked, and every socket they bound ends with it.
+struct RevocableDatagrams {
+    inner: Arc<dyn DatagramTransport>,
+    streams: Arc<crate::direct::Streams>,
+}
+
+#[async_trait::async_trait]
+impl DatagramTransport for RevocableDatagrams {
+    async fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, TunnelError> {
+        if self.streams.is_revoked() {
+            return Err(revoked_open());
+        }
+        self.inner.resolve(host).await
+    }
+    async fn bind(&self, peer: SocketAddr) -> Result<Arc<dyn DatagramSocket>, TunnelError> {
+        if self.streams.is_revoked() {
+            return Err(revoked_open());
+        }
+        let socket = self.inner.bind(peer).await?;
+        RevocableSocket::of(socket, &self.streams)
+    }
+}
+
+// A socket a leg bound. Once the leg is revoked it sends and receives
+// nothing, and is closed.
+struct RevocableSocket {
+    inner: Arc<dyn DatagramSocket>,
+    streams: Arc<crate::direct::Streams>,
+}
+
+impl RevocableSocket {
+    // `socket` as the leg's, unless the leg was revoked while it was bound.
+    fn of(
+        socket: Arc<dyn DatagramSocket>,
+        streams: &Arc<crate::direct::Streams>,
+    ) -> Result<Arc<dyn DatagramSocket>, TunnelError> {
+        if streams.is_revoked() {
+            return Err(revoked_open());
+        }
+        Ok(Arc::new(Self {
+            inner: socket,
+            streams: Arc::clone(streams),
+        }))
+    }
+}
+
+type Sending<'a, T> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<T>> + Send + 'a>>;
+
+// A send is the socket's own once the leg is checked: one atomic load, and
+// nothing allocated beyond the socket's own send.
+#[async_trait::async_trait]
+impl DatagramSocket for RevocableSocket {
+    fn send_to<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        data: &'life1 [u8],
+        target: SocketAddr,
+    ) -> Sending<'async_trait, ()>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        if self.streams.is_revoked() {
+            return Box::pin(std::future::ready(Err(revoked_socket())));
+        }
+        self.inner.send_to(data, target)
+    }
+    fn send_batch_to<'life0, 'life1, 'life2, 'async_trait>(
+        &'life0 self,
+        datagrams: &'life1 [&'life2 [u8]],
+        target: SocketAddr,
+    ) -> Sending<'async_trait, usize>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        'life2: 'async_trait,
+        Self: 'async_trait,
+    {
+        if self.streams.is_revoked() {
+            return Box::pin(std::future::ready(Err(revoked_socket())));
+        }
+        self.inner.send_batch_to(datagrams, target)
+    }
+    async fn recv_from(&self, buffer: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
+        if self.streams.is_revoked() {
+            return Err(revoked_socket());
+        }
+        // The socket's own receive first: a waiting receive alone listens
+        // for the revoke.
+        let received = tokio::select! {
+            biased;
+            received = self.inner.recv_from(buffer) => received,
+            () = self.streams.cancelled() => return Err(revoked_socket()),
+        };
+        // A datagram that arrived as the leg was revoked is not handed on.
+        if self.streams.is_revoked() {
+            return Err(revoked_socket());
+        }
+        received
+    }
+    fn local_addr(&self) -> Option<SocketAddr> {
+        self.inner.local_addr()
+    }
+    fn link_mtu(&self) -> Option<u16> {
+        self.inner.link_mtu()
+    }
+    fn is_closed(&self) -> bool {
+        self.streams.is_revoked() || self.inner.is_closed()
+    }
+    async fn closed(&self) {
+        tokio::select! {
+            () = self.inner.closed() => {}
+            () = self.streams.cancelled() => {}
+        }
+    }
+}
+
+// A leg's inbound connections: nothing listens or binds through them once
+// the leg is revoked, and every listener and socket they opened ends with it.
+struct RevocableInbound {
+    inner: Arc<dyn super::Inbound>,
+    streams: Arc<crate::direct::Streams>,
+}
+
+#[async_trait::async_trait]
+impl super::Inbound for RevocableInbound {
+    async fn listen(
+        &self,
+        port: u16,
+        forwarded: bool,
+    ) -> Result<Box<dyn super::InboundListener>, TunnelError> {
+        if self.streams.is_revoked() {
+            return Err(revoked_open());
+        }
+        let listener = self.inner.listen(port, forwarded).await?;
+        if self.streams.is_revoked() {
+            return Err(revoked_open());
+        }
+        Ok(Box::new(RevocableListener {
+            inner: listener,
+            streams: Arc::clone(&self.streams),
+        }))
+    }
+    fn forwarding(&self) -> super::PortForwarding {
+        self.inner.forwarding()
+    }
+    async fn bind_datagrams(&self, port: u16) -> Result<Arc<dyn DatagramSocket>, TunnelError> {
+        if self.streams.is_revoked() {
+            return Err(revoked_open());
+        }
+        let socket = self.inner.bind_datagrams(port).await?;
+        RevocableSocket::of(socket, &self.streams)
+    }
+}
+
+// A listener a leg opened. Once the leg is revoked its accept ends with an
+// error, and it hands on no connection.
+struct RevocableListener {
+    inner: Box<dyn super::InboundListener>,
+    streams: Arc<crate::direct::Streams>,
+}
+
+#[async_trait::async_trait]
+impl super::InboundListener for RevocableListener {
+    fn local_addr(&self) -> SocketAddr {
+        self.inner.local_addr()
+    }
+    async fn accept(&self) -> Result<Dialed, TunnelError> {
+        if self.streams.is_revoked() {
+            return Err(revoked_open());
+        }
+        let accepted = tokio::select! {
+            biased;
+            () = self.streams.cancelled() => return Err(revoked_open()),
+            accepted = self.inner.accept() => accepted?,
+        };
+        if self.streams.is_revoked() {
+            return Err(revoked_open());
+        }
+        Ok(accepted)
+    }
+    fn mapping(&self) -> Option<tokio::sync::watch::Receiver<super::PortMapping>> {
+        self.inner.mapping()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::super::{Inbound, InboundListener, PortForwarding};
+    use super::*;
+
+    // A socket that records what it sends, and receives nothing.
+    #[derive(Default)]
+    struct Recorded {
+        sent: Mutex<Vec<Vec<u8>>>,
+    }
+    #[async_trait::async_trait]
+    impl DatagramSocket for Recorded {
+        async fn send_to(&self, data: &[u8], _: SocketAddr) -> io::Result<()> {
+            self.sent.lock().unwrap().push(data.to_vec());
+            Ok(())
+        }
+        async fn recv_from(&self, _: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+            std::future::pending().await
+        }
+        fn local_addr(&self) -> Option<SocketAddr> {
+            Some(([10, 2, 0, 2], 6881).into())
+        }
+        fn link_mtu(&self) -> Option<u16> {
+            Some(1420)
+        }
+        fn is_closed(&self) -> bool {
+            false
+        }
+        async fn closed(&self) {
+            std::future::pending().await
+        }
+    }
+
+    // A listener no peer ever reaches.
+    struct Quiet;
+    #[async_trait::async_trait]
+    impl InboundListener for Quiet {
+        fn local_addr(&self) -> SocketAddr {
+            ([10, 2, 0, 2], 6881).into()
+        }
+        async fn accept(&self) -> Result<Dialed, TunnelError> {
+            std::future::pending().await
+        }
+    }
+
+    // A stage that carries datagrams and takes connections, as a WireGuard
+    // session does, and hands out the sockets it binds.
+    #[derive(Default)]
+    struct Recording {
+        bound: Mutex<Vec<Arc<Recorded>>>,
+    }
+    impl Recording {
+        fn socket(&self) -> Arc<dyn DatagramSocket> {
+            let socket = Arc::new(Recorded::default());
+            self.bound.lock().unwrap().push(Arc::clone(&socket));
+            socket
+        }
+    }
+    #[async_trait::async_trait]
+    impl DatagramTransport for Recording {
+        async fn resolve(&self, _: &str) -> Result<Vec<IpAddr>, TunnelError> {
+            Ok(vec![[192, 0, 2, 1].into()])
+        }
+        async fn bind(&self, _: SocketAddr) -> Result<Arc<dyn DatagramSocket>, TunnelError> {
+            Ok(self.socket())
+        }
+    }
+    #[async_trait::async_trait]
+    impl Inbound for Recording {
+        async fn listen(&self, _: u16, _: bool) -> Result<Box<dyn InboundListener>, TunnelError> {
+            Ok(Box::new(Quiet))
+        }
+        fn forwarding(&self) -> PortForwarding {
+            PortForwarding::Fixed(51820)
+        }
+        async fn bind_datagrams(&self, _: u16) -> Result<Arc<dyn DatagramSocket>, TunnelError> {
+            Ok(self.socket())
+        }
+    }
+    struct Stage(Arc<Recording>);
+    #[async_trait::async_trait]
+    impl Dialer for Stage {
+        async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
+            Err(DialError::Skipped("carries datagrams only".into()))
+        }
+        fn datagrams(self: Arc<Self>) -> Option<Arc<dyn DatagramTransport>> {
+            Some(Arc::clone(&self.0) as Arc<dyn DatagramTransport>)
+        }
+        fn inbound(self: Arc<Self>) -> Option<Arc<dyn Inbound>> {
+            Some(Arc::clone(&self.0) as Arc<dyn Inbound>)
+        }
+        fn budget(&self) -> Duration {
+            Duration::from_secs(1)
+        }
+        fn describe(&self) -> String {
+            "recording".into()
+        }
+    }
+
+    const PEER: ([u8; 4], u16) = ([198, 51, 100, 1], 7001);
+
+    fn is_revoked(error: io::Error) -> bool {
+        error.kind() == io::ErrorKind::BrokenPipe
+    }
+
+    // What a leg handed out before it was revoked is revoked with it: its
+    // sockets send and receive nothing and are closed, its handles bind,
+    // resolve and listen no more, and its listeners accept no more.
+    #[tokio::test]
+    async fn what_a_leg_handed_out_ends_when_it_is_revoked() {
+        let stage = Arc::new(Recording::default());
+        let leg = Arc::new(Revocable::new(Arc::new(Stage(Arc::clone(&stage)))));
+        let datagrams = Arc::clone(&leg).datagrams().unwrap();
+        let inbound = Arc::clone(&leg).inbound().unwrap();
+        let carried = datagrams.bind(PEER.into()).await.unwrap();
+        let held = inbound.bind_datagrams(6881).await.unwrap();
+        let listener = inbound.listen(6881, true).await.unwrap();
+        carried.send_to(b"before", PEER.into()).await.unwrap();
+        assert_eq!(carried.link_mtu(), Some(1420));
+        assert!(!carried.is_closed());
+        // A receive and an accept already waiting when the leg is revoked.
+        let waiting = {
+            let held = Arc::clone(&held);
+            tokio::spawn(async move { held.recv_from(&mut [0u8; 16]).await })
+        };
+        let listener = Arc::new(listener);
+        let accepting = {
+            let listener = Arc::clone(&listener);
+            tokio::spawn(async move { listener.accept().await })
+        };
+
+        leg.revoke();
+
+        for socket in [&carried, &held] {
+            assert!(is_revoked(
+                socket.send_to(b"after", PEER.into()).await.unwrap_err()
+            ));
+            assert!(is_revoked(
+                socket
+                    .send_batch_to(&[b"after"], PEER.into())
+                    .await
+                    .unwrap_err()
+            ));
+            assert!(is_revoked(
+                socket.recv_from(&mut [0u8; 16]).await.unwrap_err()
+            ));
+            assert!(socket.is_closed());
+            socket.closed().await;
+        }
+        assert!(is_revoked(waiting.await.unwrap().unwrap_err()));
+        let sent: Vec<Vec<Vec<u8>>> = stage
+            .bound
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|socket| socket.sent.lock().unwrap().clone())
+            .collect();
+        assert_eq!(sent, [vec![b"before".to_vec()], vec![]]);
+
+        assert!(datagrams.bind(PEER.into()).await.is_err());
+        assert!(datagrams.resolve("tracker.invalid").await.is_err());
+        assert!(inbound.bind_datagrams(6881).await.is_err());
+        assert!(inbound.listen(6881, true).await.is_err());
+        assert_eq!(stage.bound.lock().unwrap().len(), 2, "nothing bound after");
+        assert!(listener.accept().await.is_err());
+        assert!(accepting.await.unwrap().is_err());
+        // What only reports passes through.
+        assert_eq!(inbound.forwarding(), PortForwarding::Fixed(51820));
+        assert_eq!(listener.local_addr(), ([10, 2, 0, 2], 6881).into());
+    }
+
+    // The rule for a leg that is not revoked: everything passes through.
+    #[tokio::test]
+    async fn a_leg_not_revoked_hands_its_stage_through() {
+        let stage = Arc::new(Recording::default());
+        let leg = Arc::new(Revocable::new(Arc::new(Stage(Arc::clone(&stage)))));
+        let datagrams = Arc::clone(&leg).datagrams().unwrap();
+        assert_eq!(
+            datagrams.resolve("tracker.invalid").await.unwrap(),
+            vec![IpAddr::from([192, 0, 2, 1])]
+        );
+        let socket = datagrams.bind(PEER.into()).await.unwrap();
+        assert_eq!(
+            socket
+                .send_batch_to(&[b"one", b"two"], PEER.into())
+                .await
+                .unwrap(),
+            2
+        );
+        assert_eq!(socket.local_addr(), Some(([10, 2, 0, 2], 6881).into()));
+        assert_eq!(
+            *stage.bound.lock().unwrap()[0].sent.lock().unwrap(),
+            [b"one".to_vec(), b"two".to_vec()]
+        );
     }
 }
