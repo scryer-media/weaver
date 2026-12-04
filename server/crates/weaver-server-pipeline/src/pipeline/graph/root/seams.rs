@@ -98,9 +98,13 @@ impl Pipeline {
             caps,
             nesting: limits::NESTING,
             // A job reprocessed with no memory limit keeps it lifted.
-            hardware: self.graph_hardware.clone().lifted(
-                crate::history::attributes::no_memory_limit(&state.spec.metadata),
-            ),
+            hardware: self
+                .graph_hardware
+                .clone()
+                .lifted(crate::history::attributes::no_memory_limit(
+                    &state.spec.metadata,
+                ))
+                .on_intermediate(&self.storage_capacity),
             metrics: Some(Arc::clone(&self.metrics)),
             disk: Some(crate::pipeline::graph::disk::job_disk(
                 &self.volume_writers,

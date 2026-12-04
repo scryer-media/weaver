@@ -317,7 +317,7 @@ fn collect_upgrade_manifest_artifact(
 fn blake3_of(path: &Path) -> Result<String> {
     let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
     let mut reader = BufReader::new(file);
-    let mut hasher = blake3::Hasher::new();
+    let mut hasher = blake3_scryer_media::Hasher::new();
     let mut buffer = vec![0_u8; 1024 * 1024];
     loop {
         let read = reader

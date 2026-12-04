@@ -1450,6 +1450,7 @@ var canonicalFixtureSlugs = []string{
 	"par2-multi-set-archives-clean",
 	"par2-multi-set-archives-insufficient",
 	"par2-direct-repair",
+	"par2-column-repair",
 	"par2-exact-name-content-match",
 	"par2-ignorable-deficit",
 	"par2-partial-volume",

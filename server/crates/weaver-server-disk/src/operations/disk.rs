@@ -3027,6 +3027,12 @@ impl StorageCapacity {
         &self.slots[root.index()]
     }
 
+    // The kind of storage `root` lies on, as read once after its latest
+    // retarget; Unknown until then. Never looks.
+    pub fn root_kind(&self, root: StorageRoot) -> StorageKind {
+        self.slot(root).lock().kind.unwrap_or(StorageKind::Unknown)
+    }
+
     // The latest reading for `root`, without touching the filesystem or
     // taking a lock.
     pub fn current(&self, root: StorageRoot) -> Capacity {

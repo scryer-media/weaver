@@ -278,7 +278,11 @@ impl RunVolumes {
                             kept.reached = kept.reached.max(want.start + len);
                             Ok((len, Some((kept.path().to_path_buf(), kept.settled()))))
                         }
-                        Err(range) => Err(Unreadable::Lost(Lost { volume, range })),
+                        Err(range) => {
+                            let at = kept.lost_at.map_or(range.start, |at| at.min(range.start));
+                            kept.lost_at = Some(at);
+                            Err(Unreadable::Lost(Lost { volume, range }))
+                        }
                     };
                 }
                 None if complete && !known => {

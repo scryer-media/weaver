@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use par3_rs::creation::CreationOptions;
+use par3_rs::creation::{CreationCodec, CreationOptions};
 use par3_rs::inside::{ContainerLimits, InsertionPlan};
 use par3_rs::source::{MemorySourceAccess, SourceId};
 use weaver_graph::recovery::RepairOutcome;
@@ -30,6 +30,7 @@ fn inserted() -> Vec<u8> {
     let options = CreationOptions {
         block_size: ARTICLE as u64,
         recovery_count: 4,
+        codec: CreationCodec::Cauchy,
         ..CreationOptions::default()
     };
     InsertionPlan::build(
@@ -104,6 +105,7 @@ async fn a_large_zip_carrying_its_own_par3_missing_an_interior_article_is_repair
     let options = CreationOptions {
         block_size: 2 * POSTED as u64,
         recovery_count: 13,
+        codec: CreationCodec::Cauchy,
         ..CreationOptions::default()
     };
     InsertionPlan::build(

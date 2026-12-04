@@ -1122,6 +1122,22 @@ func Recipes() []Recipe {
 		),
 	})
 
+	// The bytes are clean: the scenario posts the payload as 716,800-byte
+	// articles and deletes two of them. Each lost article straddles a 1 MiB
+	// slice boundary, so it damages the tail of one slice and the head of the
+	// next: four damaged slices against two recovery blocks. The tails and the
+	// heads overlap in no more than two slices at any column, so a column
+	// repair needs two blocks; a whole-slice repair needs four and fails.
+	add(Recipe{
+		Slug: "par2-column-repair", Family: "PAR2",
+		Notes:  "Parity over a loose payload whose two lost articles damage four slices at no more than two slices per column, against two recovery blocks.",
+		Inputs: []string{samplePayloadPath},
+		Build: sequence(
+			publish("clip-sample", "test-media.mkv"),
+			par2(PAR2Spec{Base: "test-media.mkv.par2", SliceSize: 1048576, RecoveryBlocks: 2, RecoveryFiles: 1, Sources: []string{"test-media.mkv"}}),
+		),
+	})
+
 	add(Recipe{
 		Slug: "par2-obfuscated-rar-rewrite", Family: "PAR2",
 		Notes: "Sidecars only. The recovery set is computed over rar5-multivolume's volumes and the volumes are then withheld, because three scenarios post that payload under other names and rely on PAR2 to rewrite its identity.",

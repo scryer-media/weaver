@@ -18,7 +18,7 @@ par2-rs = { workspace = true, features = [
     "crypto-aws-lc",
 ] }
 par3-rs = { workspace = true }
-reedsolomon-rs = { version = "0.4.11", default-features = false }
+reedsolomon-rs = { version = "0.6.0", default-features = false }
 serde = { workspace = true }
 crc-turbo = { workspace = true }
 thiserror = { workspace = true }

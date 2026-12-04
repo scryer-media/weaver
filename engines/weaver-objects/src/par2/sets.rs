@@ -31,6 +31,10 @@ const MAX_TRACKED_SLICES: u64 = 1_048_576;
 // par2-rs keeps at most this many descriptions, and slice checksum packets,
 // of one set: the most files a main packet can name.
 const MAX_FILES_PER_SET: usize = 32_768;
+// par2-rs loads at most this many distinct extension copies of one set: two
+// that differ already refuse its index, so more add nothing. Each body is
+// at most the walker's cap, 8 MiB less the header.
+const MAX_EXTENSION_COPIES: usize = 4;
 
 // Where one recovery packet sits, header included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +119,10 @@ struct Taken {
     // Whether a Unicode filename packet is among them: it renames the
     // descriptions as the index is built.
     unicode: bool,
+    // Whether an extension copy is among them: par2-rs authenticates it
+    // against the set's descriptions and checksums as it builds the set, so
+    // a set that holds one takes no description or checksums in place.
+    extension: bool,
     // The first slice checksum packet of each file, by its place among the
     // packets: par2-rs keeps it before the file's description arrives.
     checksums: BTreeMap<FileId, usize>,
@@ -180,6 +188,7 @@ impl Taken {
         self.bytes = self.bytes.saturating_add(retained_bytes(packet));
         match packet {
             Packet::UnicodeFilename(_) => self.unicode = true,
+            Packet::Unknown { .. } => self.extension = true,
             Packet::InputFileSliceChecksum(ifsc)
                 if self.checksums.len() < MAX_FILES_PER_SET
                     && !self.checksums.contains_key(&ifsc.file_id) =>
@@ -302,12 +311,31 @@ impl SetState {
     }
 
     // Collect distinct packets; the caller rebuilds once per ingestion batch.
+    // Of the extension packet, only so many distinct copies as par2-rs
+    // loads, each holding a body; one past them is dropped, and the set
+    // goes on with those it has.
     pub(super) fn take_metadata(&mut self, hash: [u8; 16], packet: Packet) -> bool {
+        if let Packet::Unknown { body, .. } = &packet
+            && (body.is_empty() || self.extension_copies() >= MAX_EXTENSION_COPIES)
+        {
+            return false;
+        }
         if !self.hashes.insert(hash) {
             return false;
         }
         self.packets.change(|packets| packets.0.push(packet));
         true
+    }
+
+    // The extension copies among the set's packets: the walker hands on no
+    // other unknown packet.
+    fn extension_copies(&self) -> usize {
+        self.packets
+            .get()
+            .0
+            .iter()
+            .filter(|packet| matches!(packet, Packet::Unknown { .. }))
+            .count()
     }
 
     // A verdict was on the index it ruled over: one that rules alike, as
@@ -326,7 +354,9 @@ impl SetState {
     // is one whose effect is not taken in place: a main packet, which
     // sets the set's id, slice size and protected files; a Unicode
     // filename packet, which renames descriptions; a description once one
-    // has arrived; or a recovery slice packet. Nor is it taken in place
+    // has arrived; a recovery slice packet; an extension copy, or a
+    // description or checksums once a set holds one, which par2-rs
+    // authenticates the copy against. Nor is it taken in place
     // when par2-rs's packet budget could have run out.
     pub(super) fn rebuild(&mut self, output_limit: u64) -> Rebuilt {
         if self.takes_in_place(output_limit) {
@@ -355,10 +385,18 @@ impl SetState {
         let (mut retained, mut bytes) = (taken.retained, taken.bytes);
         for packet in fresh {
             match packet {
-                Packet::Main(_) | Packet::UnicodeFilename(_) | Packet::RecoverySlice(_) => {
+                Packet::Main(_)
+                | Packet::UnicodeFilename(_)
+                | Packet::RecoverySlice(_)
+                | Packet::Unknown { .. } => {
                     return false;
                 }
                 Packet::FileDescription(_) if taken.unicode => return false,
+                Packet::FileDescription(_) | Packet::InputFileSliceChecksum(_)
+                    if taken.extension =>
+                {
+                    return false;
+                }
                 _ => {}
             }
             retained += 1;

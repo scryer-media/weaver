@@ -32,6 +32,9 @@ pub struct Hardware {
     // The job was asked to run with no memory limit: a run whose window is
     // over the profile's ceiling is given it, whatever the profile says.
     lifted: bool,
+    // The storage the job's intermediate files lie on, as the pipeline
+    // holds it: a repair reads several of its files at once only from flash.
+    storage: weaver_graph::Storage,
 }
 
 // The pipeline's shutdown as graph work reads it: an atomic set from the
@@ -156,6 +159,7 @@ impl Grant {
                 threads,
                 pool: Some(lent),
                 lender: None,
+                storage: weaver_graph::Storage::Unknown,
             },
             repair: Budget {
                 memory_bytes: Some(tuning.repair_memory_bytes),
@@ -164,6 +168,7 @@ impl Grant {
                 threads: repair_threads,
                 pool: None,
                 lender: None,
+                storage: weaver_graph::Storage::Unknown,
             },
             over_limit: tuning.over_limit,
             // Only memory read from the machine bounds a run: a guessed
@@ -215,6 +220,7 @@ impl Hardware {
             grant: Arc::new(RwLock::new(Grant::of(tuner, pool, None))),
             shutdown: Shutdown::default(),
             lifted: false,
+            storage: weaver_graph::Storage::Unknown,
         }
     }
 
@@ -239,6 +245,24 @@ impl Hardware {
         Self { lifted, ..self }
     }
 
+    // The same hardware, for a job whose files lie on `storage`.
+    pub fn on(self, storage: weaver_graph::Storage) -> Self {
+        Self { storage, ..self }
+    }
+
+    // The same hardware, for a job whose files lie on the intermediate root
+    // `capacity` holds the kind of. Never looks at the disk.
+    pub(crate) fn on_intermediate(self, capacity: &crate::operations::StorageCapacity) -> Self {
+        use weaver_server_disk::operations::disk::StorageKind;
+        let kind = capacity.root_kind(crate::operations::StorageRoot::Intermediate);
+        self.on(match kind {
+            StorageKind::Solid => weaver_graph::Storage::Flash,
+            StorageKind::Rotational => weaver_graph::Storage::Rotating,
+            StorageKind::Network => weaver_graph::Storage::Network,
+            StorageKind::Unknown => weaver_graph::Storage::Unknown,
+        })
+    }
+
     // The pipeline's shutdown, as the work given this hardware reads it.
     pub(crate) fn shutdown(&self) -> &Shutdown {
         &self.shutdown
@@ -254,6 +278,7 @@ impl Hardware {
         if self.lifted {
             grant.over_limit = OverLimit::ScratchThenRam;
         }
+        grant.repair.storage = self.storage;
         grant
     }
 

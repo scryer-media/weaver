@@ -187,6 +187,17 @@ struct TorrentArchive {
 // (`Database::queue_torrent_history`).
 pub(crate) type HistoryWaits = (oneshot::Receiver<()>, oneshot::Receiver<()>);
 
+// One torrent's history row as `Database::queue_torrent_histories` takes it:
+// its job, the row, whether it retires the job, its files and its completed
+// list.
+pub(crate) type TorrentHistory = (
+    weaver_server_base::jobs::ids::JobId,
+    crate::history::JobHistoryRow,
+    bool,
+    Vec<crate::torrents::persistence::HistoryFile>,
+    Option<crate::torrents::persistence::CompletedList>,
+);
+
 // The most kept archives one pass tries, so one pass does not hold the
 // serial writer for the whole list.
 #[cfg(not(test))]
@@ -1381,13 +1392,7 @@ impl Database {
     // each row's receivers fire as that one's do.
     pub fn queue_torrent_histories(
         &self,
-        rows: Vec<(
-            weaver_server_base::jobs::ids::JobId,
-            crate::history::JobHistoryRow,
-            bool,
-            Vec<crate::torrents::persistence::HistoryFile>,
-            Option<crate::torrents::persistence::CompletedList>,
-        )>,
+        rows: Vec<TorrentHistory>,
     ) -> Result<Vec<HistoryWaits>, StateError> {
         let mut archives = Vec::with_capacity(rows.len());
         let mut waits = Vec::with_capacity(rows.len());
