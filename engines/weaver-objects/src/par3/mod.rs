@@ -474,6 +474,12 @@ struct Fronts {
 }
 
 impl Par3 {
+    // A repair's workspace: what it was granted, or the object's own
+    // allowance when it was granted none, as PAR2 sizes its own.
+    fn workspace(&self, budget: &weaver_graph::Budget) -> u64 {
+        budget.memory_or(self.memory_limit)
+    }
+
     pub fn new(id: ObjectId) -> Self {
         Self {
             id,
@@ -1413,7 +1419,7 @@ impl Recovery for Par3 {
                     &self.bound,
                     coming,
                     weaver_graph::Budget {
-                        memory_bytes: Some(budget.memory_or(self.memory_limit)),
+                        memory_bytes: Some(self.workspace(&budget)),
                         window_bytes: budget.window_bytes,
                         window_reserved: budget.window_reserved,
                         threads: budget.threads,

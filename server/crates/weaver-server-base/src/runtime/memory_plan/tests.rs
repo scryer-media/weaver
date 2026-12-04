@@ -164,6 +164,62 @@ fn a_large_machine_keeps_every_value_its_profile_names() {
     }
 }
 
+// The memory one PAR2 or PAR3 repair is granted, by profile: a sixteenth of
+// memory up to 128 MiB on efficient, an eighth up to 512 MiB on balanced
+// and up to 1 GiB on performance, where the plan has room for it. The
+// performance profile is offered from 16 GiB and eight cores.
+#[test]
+fn each_profile_grants_a_repair_its_share_of_memory_up_to_its_cap() {
+    for (memory_gib, efficient, balanced, performance) in [
+        (32, 128 * MIB, 512 * MIB, Some(GIB)),
+        (64, 128 * MIB, 512 * MIB, Some(GIB)),
+        (128, 128 * MIB, 512 * MIB, Some(GIB)),
+    ] {
+        let machine = host(8, memory_gib * GIB, None, StorageClass::Ssd);
+        let offered = HardwareProfile::available(&machine);
+        for (profile, granted) in [
+            (HardwareProfile::Efficient, Some(efficient)),
+            (HardwareProfile::Balanced, Some(balanced)),
+            (HardwareProfile::Performance, performance),
+        ] {
+            let Some(granted) = granted else {
+                assert!(
+                    !offered.contains(&profile),
+                    "{profile:?} at {memory_gib} GiB"
+                );
+                continue;
+            };
+            assert!(
+                offered.contains(&profile),
+                "{profile:?} at {memory_gib} GiB"
+            );
+            assert_eq!(
+                profile.tuning(&machine).repair_memory_bytes,
+                granted,
+                "{profile:?} at {memory_gib} GiB"
+            );
+        }
+    }
+    // Below that the plan has no room for every limit at once and fits the
+    // repair's share down with the rest: under the share, never above it.
+    for (memory_gib, profile) in [
+        (1, HardwareProfile::Efficient),
+        (2, HardwareProfile::Efficient),
+        (4, HardwareProfile::Balanced),
+        (8, HardwareProfile::Balanced),
+        (16, HardwareProfile::Performance),
+    ] {
+        let machine = host(8, memory_gib * GIB, None, StorageClass::Ssd);
+        let tuning = profile.tuning(&machine);
+        let share = tuning.par3_memory.of(memory_gib * GIB);
+        assert!(
+            tuning.repair_memory_bytes < share,
+            "{profile:?} at {memory_gib} GiB"
+        );
+        assert!(tuning.repair_memory_bytes >= 32 * MIB);
+    }
+}
+
 // The plan counts the holds' resident limit the pipeline derives, and the
 // NNTP budget the engine sizes from the same memory.
 #[test]

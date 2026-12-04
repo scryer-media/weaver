@@ -1250,3 +1250,22 @@ fn refused_blocks_past_every_volume_raise_nothing() {
         Some(RepairOutcome::Impossible { .. })
     ));
 }
+
+// A repair works in the memory its grant names, whatever the profile that
+// sized it, and in its own 128 MiB only when it is granted none, as PAR2.
+#[test]
+fn a_repair_works_in_the_memory_its_grant_names() {
+    let object = Par3::new(OWN);
+    for granted in [32 << 20, 128 << 20, 512 << 20, 1 << 30] {
+        let budget = weaver_graph::Budget {
+            memory_bytes: Some(granted),
+            ..weaver_graph::Budget::default()
+        };
+        assert_eq!(object.workspace(&budget), granted);
+    }
+    assert_eq!(
+        object.workspace(&weaver_graph::Budget::default()),
+        super::REPAIR_MEMORY_LIMIT
+    );
+    assert_eq!(super::REPAIR_MEMORY_LIMIT, 128 << 20);
+}
