@@ -48,14 +48,23 @@ const FILE_DESC_BODY_CAP: u64 = 56 + 100_000;
 const IFSC_BODY_CAP: u64 = 16 + 32_768 * 20;
 const CREATOR_BODY_CAP: u64 = 100_000;
 const UNICODE_FILENAME_BODY_CAP: u64 = 16 + 2 * 100_000;
+// The one unknown packet par2-rs keeps: the extension that indexes the set's
+// slices by a second hash, whose packet is at most 8 MiB. A loading set
+// authenticates it against the set's own packets and verifies by it when it
+// does; when it does not, the set verifies as if it had none.
+pub(super) const EXTENSION_TYPE: [u8; 16] = par2_rs::Blake3Verifier::PACKET_TYPE;
+const EXTENSION_BODY_CAP: u64 = 8 * 1024 * 1024 - HEADER_SIZE as u64;
 // The longest metadata body the walker reads: no metadata packet it uses is
 // longer.
 pub(super) const LONGEST_METADATA_BODY: u64 = max(
-    max(MAIN_BODY_CAP, FILE_DESC_BODY_CAP),
     max(
-        max(IFSC_BODY_CAP, CREATOR_BODY_CAP),
-        UNICODE_FILENAME_BODY_CAP,
+        max(MAIN_BODY_CAP, FILE_DESC_BODY_CAP),
+        max(
+            max(IFSC_BODY_CAP, CREATOR_BODY_CAP),
+            UNICODE_FILENAME_BODY_CAP,
+        ),
     ),
+    EXTENSION_BODY_CAP,
 );
 
 const fn max(left: u64, right: u64) -> u64 {
@@ -655,6 +664,7 @@ fn body_cap(packet_type: PacketType) -> Option<u64> {
         PacketType::InputFileSliceChecksum => Some(IFSC_BODY_CAP),
         PacketType::Creator => Some(CREATOR_BODY_CAP),
         PacketType::UnicodeFilename => Some(UNICODE_FILENAME_BODY_CAP),
+        PacketType::Unknown(kind) if kind == EXTENSION_TYPE => Some(EXTENSION_BODY_CAP),
         PacketType::RecoverySlice | PacketType::Unknown(_) => None,
     }
 }

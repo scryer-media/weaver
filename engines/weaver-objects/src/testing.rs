@@ -182,6 +182,31 @@ pub(crate) fn par2_set_from(
     recovery: u32,
     volumes: u32,
 ) -> Vec<(String, Vec<u8>)> {
+    created(stem, files, block, first, recovery, volumes, false)
+}
+
+// The same set, every volume carrying the extension packet that indexes its
+// slices and recovery blocks by a second hash, as par2-rs's creator writes
+// it.
+pub(crate) fn par2_set_indexed(
+    stem: &str,
+    files: &[(&str, &[u8])],
+    block: u64,
+    recovery: u32,
+    volumes: u32,
+) -> Vec<(String, Vec<u8>)> {
+    created(stem, files, block, 0, recovery, volumes, true)
+}
+
+fn created(
+    stem: &str,
+    files: &[(&str, &[u8])],
+    block: u64,
+    first: u32,
+    recovery: u32,
+    volumes: u32,
+    indexed: bool,
+) -> Vec<(String, Vec<u8>)> {
     use par2_rs::create::{BlockSizing, Par2Creator, Par2CreatorOptions, RecoveryAmount};
 
     let dir = tempfile::tempdir().unwrap();
@@ -196,7 +221,12 @@ pub(crate) fn par2_set_from(
     options.volume_count = Some(volumes);
     options.first_exponent = first;
     let creator = Par2Creator::new(options);
-    let created = creator.create(&creator.plan().unwrap()).unwrap();
+    let plan = creator.plan().unwrap();
+    let created = if indexed {
+        creator.create_blake3(&plan).unwrap().0
+    } else {
+        creator.create(&plan).unwrap()
+    };
     read_outputs(&created.output_paths)
 }
 

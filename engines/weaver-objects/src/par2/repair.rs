@@ -16,9 +16,10 @@ use std::io;
 use par2_rs::packet::{HEADER_SIZE, MAGIC, PacketHeader, PacketType};
 use par2_rs::verify::FileAccess;
 use par2_rs::{
-    FileHashState, FileId, FileStatus, FileVerification, Par2Error, Par2FileSet, RecoverySlice,
-    RecoverySliceData, RepairOptions, Repairability, SliceChecksumState, VerificationResult,
-    execute_repair_with_options, plan_repair_with_memory_limit,
+    FileHashState, FileId, FileStatus, FileVerification, Par2Error, Par2FileSet,
+    RecoveryBlockCheck, RecoverySlice, RecoverySliceData, RepairOptions, Repairability,
+    SliceChecksumState, VerificationResult, execute_repair_with_options,
+    plan_repair_with_memory_limit,
 };
 use weaver_graph::recovery::{MemberAccess, RepairOutcome};
 use weaver_graph::{ByteRange, MemberId, SliceVerdict};
@@ -220,7 +221,7 @@ pub(super) fn repair_set(
     loop {
         let plan = loop {
             let began = std::time::Instant::now();
-            spend(state, slice_size, wanted, &mut set.recovery_slices, access);
+            spend(state, &mut set, wanted, access);
             spending += began.elapsed();
             let available = set.recovery_slices.len() as u64;
             if available < wanted {
@@ -704,25 +705,26 @@ fn read_slice(
 // checked it; the volume is read again here, so it is checked again. One
 // that fails is forgotten. A packet is read a piece at a time and nothing
 // of it is held: the repair reads its payload from the volume as it needs it.
-fn spend(
-    state: &mut SetState,
-    slice_size: u64,
-    wanted: u64,
-    slices: &mut BTreeMap<u32, RecoverySlice>,
-    access: &mut dyn MemberAccess,
-) {
+//
+// `set` is the set the repair solves, which the blocks spent join: a block
+// is checked as par2-rs checks it for that set, by its packet hash or by the
+// index the set carries.
+fn spend(state: &mut SetState, set: &mut Par2FileSet, wanted: u64, access: &mut dyn MemberAccess) {
+    let slice_size = set.slice_size;
     let mut bad = Vec::new();
     let mut buffer = Vec::new();
-    let from = slices
+    let from = set
+        .recovery_slices
         .last_key_value()
         .map_or(0, |(&exponent, _)| exponent + 1);
     for (&exponent, location) in state.recovery.range(from..) {
-        if slices.len() as u64 >= wanted {
+        if set.recovery_slices.len() as u64 >= wanted {
             break;
         }
-        if recovery_passes(access, location, exponent, slice_size, &mut buffer) {
+        if recovery_passes(access, set, location, exponent, &mut buffer) {
             let data = RecoverySliceData::provided(slice_size as usize);
-            slices.insert(exponent, RecoverySlice { exponent, data });
+            set.recovery_slices
+                .insert(exponent, RecoverySlice { exponent, data });
         } else {
             bad.push(exponent);
         }
@@ -732,22 +734,21 @@ fn spend(
     }
 }
 
-// Whether the packet at `location` is still recovery block `exponent` with
-// a payload of `slice_size` bytes: its header says so and its hash passes,
-// read a piece at a time.
+// Whether the packet at `location` is still recovery block `exponent` of
+// `set` with a payload of a slice: its header says so and the block passes
+// par2-rs's check, its payload read a piece at a time.
 fn recovery_passes(
     access: &mut dyn MemberAccess,
+    set: &Par2FileSet,
     location: &Location,
     exponent: u32,
-    slice_size: u64,
     buffer: &mut Vec<u8>,
 ) -> bool {
     let range = location.range;
-    if range.len() != PAYLOAD as u64 + slice_size {
+    if range.len() != PAYLOAD as u64 + set.slice_size {
         return false;
     }
-    let mut hasher = FileHashState::new();
-    let mut expected = None;
+    let mut check = None;
     let mut at = range.start;
     while at < range.end {
         // A piece is never shorter than a header and an exponent, so the
@@ -760,26 +761,30 @@ fn recovery_passes(
             return false;
         }
         let mut piece = &buffer[..];
-        if expected.is_none() {
-            let Some(header) = (piece[..MAGIC.len()] == MAGIC[..])
-                .then(|| PacketHeader::parse(piece, at).ok())
-                .flatten()
-            else {
-                return false;
-            };
-            if header.length != range.len()
-                || !matches!(header.packet_type, PacketType::RecoverySlice)
-                || piece[HEADER_SIZE..PAYLOAD] != exponent.to_le_bytes()
-            {
-                return false;
+        let check = match check.as_mut() {
+            Some(check) => check,
+            None => {
+                let Some(header) = (piece[..MAGIC.len()] == MAGIC[..])
+                    .then(|| PacketHeader::parse(piece, at).ok())
+                    .flatten()
+                else {
+                    return false;
+                };
+                if header.length != range.len()
+                    || !matches!(header.packet_type, PacketType::RecoverySlice)
+                    || header.recovery_set_id != set.recovery_set_id
+                    || piece[HEADER_SIZE..PAYLOAD] != exponent.to_le_bytes()
+                {
+                    return false;
+                }
+                piece = &piece[PAYLOAD..];
+                check.insert(RecoveryBlockCheck::new(set, exponent, header.packet_hash))
             }
-            expected = Some(header.packet_hash);
-            piece = &piece[32..];
-        }
-        hasher.update(piece);
+        };
+        check.update(piece);
         at = end;
     }
-    expected == Some(hasher.finalize())
+    check.is_some_and(RecoveryBlockCheck::matches)
 }
 
 fn verification(
@@ -1332,7 +1337,7 @@ mod tests {
             );
             let mut set = index;
             set.recovery_slices.clear();
-            spend(state, BLOCK, 1, &mut set.recovery_slices, &mut access);
+            spend(state, &mut set, 1, &mut access);
             assert_eq!(set.recovery_slices.len(), 1);
             let verified = verification(&set, &validity, 1);
             let plan = plan_repair_with_memory_limit(&set, &verified, None).unwrap();
@@ -2088,8 +2093,10 @@ mod tests {
 
             // What the set spends is a location, not a payload.
             let state = job.object.sets.values_mut().next().unwrap();
-            let mut slices = BTreeMap::new();
-            spend(state, slice, 1, &mut slices, &mut job.store);
+            let mut set = state.usable().unwrap().clone();
+            set.recovery_slices.clear();
+            spend(state, &mut set, 1, &mut job.store);
+            let slices = set.recovery_slices;
             assert_eq!(slices.len(), 1);
             assert!(
                 slices.values().all(
@@ -2374,6 +2381,137 @@ mod tests {
             packet[PAYLOAD + 5] ^= 0x01;
         });
         assert_eq!(checked, 1);
+    }
+
+    // The set of `one_bad_slice` with three blocks, its volumes carrying the
+    // extension when `indexed`, and changed by `spoil` before the job reads
+    // them.
+    fn indexed_job(indexed: bool, spoil: &dyn Fn(&mut Vec<u8>)) -> (Job<Par2>, MemberId, Vec<u8>) {
+        let data = payload(93, (8 * BLOCK) as usize);
+        let files = [("payload.bin", data.as_slice())];
+        let mut files = if indexed {
+            crate::testing::par2_set_indexed("set", &files, BLOCK, 3, 1)
+        } else {
+            par2_set("set", &files, BLOCK, 3, 1)
+        };
+        for (_, bytes) in &mut files {
+            spoil(bytes);
+        }
+        let mut wrong = data.clone();
+        wrong[(3 * BLOCK + 17) as usize] ^= 0x5A;
+        let (mut job, member) = fixture(&files, &wrong);
+        job.store.holes.clear();
+        (job, member, data)
+    }
+
+    // Each extension packet of a volume of packets laid end to end.
+    fn extension_packets(volume: &[u8]) -> Vec<std::ops::Range<usize>> {
+        let mut found = Vec::new();
+        let mut at = 0;
+        while at + HEADER_SIZE <= volume.len() {
+            let header = PacketHeader::parse(&volume[at..], at as u64).unwrap();
+            let end = at + header.length as usize;
+            if header.packet_type == PacketType::Unknown(super::super::walker::EXTENSION_TYPE) {
+                found.push(at..end);
+            }
+            at = end;
+        }
+        found
+    }
+
+    // The packet's hash made that of what it now holds.
+    fn rehash(packet: &mut [u8]) {
+        let mut hasher = FileHashState::new();
+        hasher.update(&packet[32..]);
+        packet[16..32].copy_from_slice(&hasher.finalize());
+    }
+
+    // The first block's payload changed and its packet's hash made that of
+    // what it now holds: the packet hash passes it. Gives the blocks the
+    // repair spends when it wants one.
+    fn spent_past_a_rehashed_first_block(job: &mut Job<Par2>) -> Vec<u32> {
+        let state = job.object.sets.values_mut().next().unwrap();
+        let packet = first_packet(state, &mut job.store);
+        packet[PAYLOAD + 5] ^= 0x01;
+        rehash(packet);
+        let mut set = state.usable().unwrap().clone();
+        set.recovery_slices.clear();
+        spend(state, &mut set, 1, &mut job.store);
+        set.recovery_slices.into_keys().collect()
+    }
+
+    // A set whose volumes carry the extension checks its blocks by it: a
+    // block whose packet hash passes, but which the extension does not
+    // describe, is not spent, and the next is. A set without one spends it.
+    #[test]
+    fn a_set_with_its_extension_spends_only_the_blocks_it_describes() {
+        let (mut job, _, _) = indexed_job(true, &|_| {});
+        let state = job.object.sets.values().next().unwrap();
+        assert!(
+            state
+                .packets()
+                .get()
+                .0
+                .iter()
+                .any(|packet| matches!(packet, par2_rs::Packet::Unknown { .. })),
+            "the set keeps the extension"
+        );
+        assert_eq!(spent_past_a_rehashed_first_block(&mut job), [1]);
+
+        let (mut job, _, _) = indexed_job(false, &|_| {});
+        assert_eq!(spent_past_a_rehashed_first_block(&mut job), [0]);
+    }
+
+    // An extension that does not authenticate against the set's packets
+    // (its metadata digest changed, the packet hash made to pass), and one
+    // whose packet fails its hash, leave the set checking by its packet
+    // hashes: it spends what a set without one spends. Each set repairs
+    // the member alike.
+    #[test]
+    fn a_set_whose_extension_does_not_hold_checks_as_one_without() {
+        let rehashed = |bytes: &mut Vec<u8>| {
+            for packet in extension_packets(bytes) {
+                bytes[packet.start + HEADER_SIZE] ^= 0x01;
+                rehash(&mut bytes[packet]);
+            }
+        };
+        let broken = |bytes: &mut Vec<u8>| {
+            for packet in extension_packets(bytes) {
+                bytes[packet.start + HEADER_SIZE] ^= 0x01;
+            }
+        };
+        let kept = |_: &mut Vec<u8>| {};
+        for spoil in [&rehashed as &dyn Fn(&mut Vec<u8>), &broken] {
+            let (mut job, _, _) = indexed_job(true, spoil);
+            assert_eq!(spent_past_a_rehashed_first_block(&mut job), [0]);
+        }
+        for (indexed, spoil) in [
+            (true, &kept as &dyn Fn(&mut Vec<u8>)),
+            (true, &rehashed),
+            (true, &broken),
+            (false, &kept),
+        ] {
+            let (mut job, member, data) = indexed_job(indexed, spoil);
+            let state = job.object.sets.values_mut().next().unwrap();
+            let result = repair_set(state, &job.object.grid, 0, 1 << 20, &mut job.store);
+            assert_eq!(result.outcome, RepairOutcome::Repaired { slices: 1 });
+            assert!(job.store.members[&member] == data);
+        }
+    }
+
+    // The extension a set keeps survives its facts: the restored set keeps
+    // the same packets and checks its blocks by the extension still.
+    #[test]
+    fn a_set_restored_from_its_facts_keeps_its_extension() {
+        use weaver_graph::Object;
+
+        let (job, _, _) = indexed_job(true, &|_| {});
+        let facts = job.object.facts();
+        let restored = super::super::facts::par2(&facts).expect("restores");
+        assert_eq!(restored.facts(), facts);
+        let mut job = job;
+        job.object = restored;
+        assert_eq!(spent_past_a_rehashed_first_block(&mut job), [1]);
     }
 
     // The slices the verification keeps for the repair are at most half the
