@@ -1413,11 +1413,7 @@ impl DatagramSocket for LegUdp {
         &'a self,
         buf: &'a mut [u8],
     ) -> BoxFuture<'a, io::Result<(usize, SocketAddr)>> {
-        Box::pin(std::future::poll_fn(move |cx| {
-            let mut read = tokio::io::ReadBuf::new(&mut *buf);
-            let from = std::task::ready!(self.io()?.poll_recv_from(cx, &mut read))?;
-            Poll::Ready(Ok((read.filled().len(), from)))
-        }))
+        Box::pin(async move { gated_recv_from(self.io()?, &self.gate, buf).await })
     }
 
     fn send_to<'a>(
@@ -1425,9 +1421,7 @@ impl DatagramSocket for LegUdp {
         buf: &'a [u8],
         target: SocketAddr,
     ) -> BoxFuture<'a, io::Result<usize>> {
-        Box::pin(std::future::poll_fn(move |cx| {
-            self.poll_send_to(cx, buf, target)
-        }))
+        Box::pin(async move { gated_send_to(self.io()?, &self.gate, buf, target).await })
     }
 
     fn poll_send_to(
@@ -1438,6 +1432,47 @@ impl DatagramSocket for LegUdp {
     ) -> Poll<io::Result<usize>> {
         self.io()?.poll_send_to(cx, buf, target)
     }
+}
+
+// One datagram from `socket`, waited for as tokio's own `recv_from` waits,
+// alongside any number of other tasks, with `gate` checked before every try:
+// none is taken once a leg the socket was bound through is revoked.
+async fn gated_recv_from(
+    socket: &tokio::net::UdpSocket,
+    gate: &weaver_tunnel::pipe::LegGate,
+    buf: &mut [u8],
+) -> io::Result<(usize, SocketAddr)> {
+    socket
+        .async_io(
+            tokio::io::Interest::READABLE | tokio::io::Interest::ERROR,
+            || {
+                gate.check()?;
+                let (len, from) = socket2::SockRef::from(socket).recv_from(as_uninit(&mut *buf))?;
+                let from = from.as_socket().ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "a datagram from no IP address")
+                })?;
+                Ok((len, from))
+            },
+        )
+        .await
+}
+
+// One datagram to `target` on `socket`, waited for as tokio's own `send_to`
+// waits, alongside any number of other tasks, with `gate` checked before
+// every try: none goes out once a leg the socket was bound through is
+// revoked.
+async fn gated_send_to(
+    socket: &tokio::net::UdpSocket,
+    gate: &weaver_tunnel::pipe::LegGate,
+    buf: &[u8],
+    target: SocketAddr,
+) -> io::Result<usize> {
+    socket
+        .async_io(tokio::io::Interest::WRITABLE, || {
+            gate.check()?;
+            socket2::SockRef::from(socket).send_to(buf, &target.into())
+        })
+        .await
 }
 
 /// Datagrams the kernel sockets sent from slices, each in one system call.
@@ -1509,11 +1544,10 @@ impl DatagramSocket for KernelUdp {
         &'a self,
         buf: &'a mut [u8],
     ) -> BoxFuture<'a, io::Result<(usize, SocketAddr)>> {
-        Box::pin(std::future::poll_fn(move |cx| {
-            let mut read = tokio::io::ReadBuf::new(&mut *buf);
-            let from = std::task::ready!(self.io()?.poll_recv_from(cx, &mut read))?;
-            Poll::Ready(Ok((read.filled().len(), canonical_socket_addr(from))))
-        }))
+        Box::pin(async move {
+            let (len, from) = gated_recv_from(self.io()?, &self.gate, buf).await?;
+            Ok((len, canonical_socket_addr(from)))
+        })
     }
 
     fn send_to<'a>(
@@ -1521,9 +1555,9 @@ impl DatagramSocket for KernelUdp {
         buf: &'a [u8],
         target: SocketAddr,
     ) -> BoxFuture<'a, io::Result<usize>> {
-        Box::pin(std::future::poll_fn(move |cx| {
-            self.poll_send_to(cx, buf, target)
-        }))
+        Box::pin(
+            async move { gated_send_to(self.io()?, &self.gate, buf, self.toward(target)).await },
+        )
     }
 
     fn poll_send_to(
