@@ -1517,6 +1517,13 @@ impl SharedRead for SharedFile {
             None => read(),
         }
     }
+
+    fn advise(&self, offset: u64, len: u64) -> bool {
+        let wanted = ByteRange::new(offset, offset.saturating_add(len));
+        self.ranges.iter().any(|range| range.covers(wanted))
+            && !self.stop.raised()
+            && weaver_server_disk::runtime::file_cache::advise_will_need(&self.file, offset, len)
+    }
 }
 
 impl MemberAccess for Lent {
@@ -1565,6 +1572,25 @@ impl MemberAccess for Lent {
     fn length(&self, member: MemberId) -> Option<u64> {
         self.note((self.namespace, member), None);
         self.members.get(&(self.namespace, member))?.length
+    }
+
+    // Only through the member's file already open for its reads: advice
+    // never opens one.
+    fn advise(&self, member: MemberId, range: ByteRange) -> bool {
+        if self.stopped() || range.is_empty() {
+            return false;
+        }
+        let at = self.member_home((self.namespace, member));
+        let open = self.open.borrow();
+        open.as_ref()
+            .filter(|(held, _)| *held == at)
+            .is_some_and(|(_, file)| {
+                weaver_server_disk::runtime::file_cache::advise_will_need(
+                    file,
+                    range.start,
+                    range.len(),
+                )
+            })
     }
 
     fn withheld(&self, member: MemberId) -> bool {

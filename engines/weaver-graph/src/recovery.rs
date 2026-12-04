@@ -224,6 +224,15 @@ pub trait MemberAccess {
     fn shared(&mut self, _member: MemberId, _ranges: &[ByteRange]) -> Option<Box<dyn SharedRead>> {
         None
     }
+
+    // Ask the storage to start reading `range` of the member into the page
+    // cache, without waiting, for an object that reads a member in order on
+    // a rotating disk and reads that range next. Whether the advice was
+    // given: an access with no file open for the member, or none to advise,
+    // gives none. It opens, reads and checks nothing.
+    fn advise(&self, _member: MemberId, _range: ByteRange) -> bool {
+        false
+    }
 }
 
 // What `MemberAccess::shared` hands out: reads of one member's ranges, from
@@ -232,6 +241,13 @@ pub trait MemberAccess {
 pub trait SharedRead: Send + Sync {
     // `into.len()` bytes of the member from `offset`, whole, or false.
     fn read_at(&self, offset: u64, into: &mut [u8]) -> bool;
+
+    // Ask the storage to start reading `len` bytes from `offset` into the
+    // page cache, without waiting, as `MemberAccess::advise` does. Only
+    // within the ranges the handle was handed for.
+    fn advise(&self, _offset: u64, _len: u64) -> bool {
+        false
+    }
 }
 
 pub trait Recovery {
