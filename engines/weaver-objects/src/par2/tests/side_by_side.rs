@@ -8,7 +8,7 @@
 use std::sync::atomic::Ordering;
 
 use super::*;
-use crate::par2::repair::SIDE;
+use crate::par2::repair::{SIDE, WORKERS};
 
 const KIB: usize = 1 << 10;
 
@@ -19,9 +19,16 @@ struct Checked {
     writes: usize,
     read_bytes: u64,
     side: usize,
+    workers: usize,
+    advised: u64,
 }
 
 fn run(recovery: u32, storage: weaver_graph::Storage) -> Checked {
+    run_in(recovery, storage, 512 << 20, 4)
+}
+
+// The same, the repair granted `memory` bytes inside a pool of `threads`.
+fn run_in(recovery: u32, storage: weaver_graph::Storage, memory: u64, threads: usize) -> Checked {
     let originals = [
         ("a.bin", payload(41, 260 * KIB + 11)),
         ("b.bin", payload(42, 120 * KIB)),
@@ -46,18 +53,23 @@ fn run(recovery: u32, storage: weaver_graph::Storage) -> Checked {
     }
     bind(&mut job);
     let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(4)
+        .num_threads(threads)
         .build()
         .unwrap();
     let budget = weaver_graph::Budget {
         storage,
-        memory_bytes: Some(512 << 20),
+        memory_bytes: Some(memory),
         ..weaver_graph::Budget::default()
     };
-    let (outcome, side) = pool.install(|| {
+    let (outcome, side, workers) = pool.install(|| {
         SIDE.with(|side| side.set(0));
+        WORKERS.with(|workers| workers.set(0));
         let outcome = job.object.repair(&mut job.store, budget);
-        (outcome, SIDE.with(std::cell::Cell::get))
+        (
+            outcome,
+            SIDE.with(std::cell::Cell::get),
+            WORKERS.with(std::cell::Cell::get),
+        )
     });
     let shared = job.store.shared.1.load(Ordering::Relaxed);
     Checked {
@@ -69,6 +81,8 @@ fn run(recovery: u32, storage: weaver_graph::Storage) -> Checked {
         writes: job.store.writes,
         read_bytes: job.store.read_bytes + shared,
         side,
+        workers,
+        advised: job.store.advised.load(Ordering::Relaxed),
     }
 }
 
@@ -79,6 +93,9 @@ fn members_checked_side_by_side_on_flash_repair_as_one_at_a_time() {
         let side = run(recovery, weaver_graph::Storage::Flash);
         assert_eq!(alone.side, 0);
         assert_eq!(side.side, 4, "every member side by side");
+        // Flash is never asked to read ahead. These members are one span
+        // each, too short for par2-rs to read one ahead on a spinning disk.
+        assert_eq!((side.advised, alone.advised), (0, 0));
         assert_eq!(side.outcome, alone.outcome);
         assert!(side.bytes == alone.bytes);
         assert_eq!(
@@ -98,5 +115,27 @@ fn members_checked_side_by_side_on_flash_repair_as_one_at_a_time() {
                 alone.outcome
             );
         }
+    }
+}
+
+// Each hardware profile's repair grant, inside a pool of seventeen: the
+// members are checked side by side on as many workers as a quarter of the
+// grant holds the staging of, two at the 128 MiB tier rather than one, and
+// the repair comes to what checking them one at a time does.
+#[test]
+fn a_small_grant_narrows_the_check_to_the_workers_it_holds() {
+    const STAGED: u64 = 16 << 20;
+    let alone = run_in(8, weaver_graph::Storage::Rotating, 128 << 20, 17);
+    for (grant, chosen) in [(128u64 << 20, 2), (512 << 20, 4), (1 << 30, 4)] {
+        let side = run_in(8, weaver_graph::Storage::Flash, grant, 17);
+        assert_eq!((side.side, side.workers), (4, chosen), "{grant}");
+        assert!(side.workers as u64 * STAGED <= grant / 4, "{grant}");
+        assert_eq!(side.outcome, alone.outcome, "{grant}");
+        assert!(side.bytes == alone.bytes, "{grant}");
+        assert_eq!(
+            (side.writes, side.read_bytes),
+            (alone.writes, alone.read_bytes),
+            "{grant}"
+        );
     }
 }

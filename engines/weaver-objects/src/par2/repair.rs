@@ -16,7 +16,9 @@ use std::io;
 use std::sync::{Mutex, PoisonError};
 
 use par2_rs::packet::{HEADER_SIZE, MAGIC, PacketHeader, PacketType};
-use par2_rs::verify::{FileAccess, verify_selected_file_ids_parallel_with_options};
+use par2_rs::verify::{
+    FileAccess, FileRangeReader, verify_selected_file_ids_parallel_with_options,
+};
 use par2_rs::{
     DamageMap, FileHashState, FileId, FileStatus, FileVerification, Par2Error, Par2FileSet,
     ReadStrategy, RecoveryBlockCheck, RecoverySlice, RecoverySliceData, RepairOptions,
@@ -104,6 +106,8 @@ thread_local! {
     pub(super) static TRIED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     // Members the last repair on this thread checked side by side.
     pub(super) static SIDE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // The workers the last check on this thread spread over.
+    pub(super) static WORKERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 // Whether a test asked for whole-slice repair only.
@@ -124,6 +128,7 @@ pub(super) fn repair_set(
     memory_limit: usize,
     storage: Storage,
     access: &mut dyn MemberAccess,
+    narrow: &crate::verify_pool::Narrow,
 ) -> SetRepair {
     let mut read = false;
     let began = std::time::Instant::now();
@@ -148,8 +153,15 @@ pub(super) fn repair_set(
     let mut kept = Kept::new(memory_limit / 2);
     let checking = memory_limit - kept.limit;
     let began = std::time::Instant::now();
-    let mut side_by_side =
-        check_side_by_side(index, state, grid, (storage, checking), access, &mut kept);
+    let mut side_by_side = check_side_by_side(
+        index,
+        state,
+        grid,
+        (storage, checking),
+        access,
+        &mut kept,
+        narrow,
+    );
     let mut validity: Vec<(FileId, Vec<bool>)> = index
         .recovery_file_ids
         .iter()
@@ -162,6 +174,7 @@ pub(super) fn repair_set(
                 storage,
                 checking,
                 checked: &mut side_by_side,
+                narrow,
             };
             (
                 *file,
@@ -354,8 +367,16 @@ pub(super) fn repair_set(
                 needed,
             };
         }
+        // Only the bytes of each slice no article vouched for are named, as
+        // the damage is located for a repair by columns: naming the whole
+        // slice would have the namespace say again bytes that arrived
+        // vouched for, as unvouched, and a later repair, once another set
+        // rebuilt what this one shares, could no longer locate the damage.
+        let mut vouched = Vec::new();
         for &(member, range) in &proven {
-            access.found_damaged(member, range);
+            unvouched(grid, member, slice_size, range, &mut vouched, |bad| {
+                access.found_damaged(member, bad);
+            });
         }
         SetRepair {
             outcome: RepairOutcome::Impossible { damaged, reachable },
@@ -581,6 +602,7 @@ fn slice_validity(
         storage,
         checking,
         checked,
+        narrow,
     } = reading;
     let count = index.file_description(&file).map_or(0, |description| {
         index.slice_count_for_file(description.length)
@@ -622,7 +644,7 @@ fn slice_validity(
             file,
             member,
             &verdicts,
-            (*storage, *checking),
+            (*storage, *checking, narrow),
             *access,
             kept,
         )
@@ -792,6 +814,8 @@ struct Reading<'a> {
     checking: usize,
     // What a check of the members side by side already found, by file.
     checked: &'a mut BTreeMap<FileId, Vec<Option<bool>>>,
+    // The job's pool for checks narrower than the pool the repair runs in.
+    narrow: &'a crate::verify_pool::Narrow,
 }
 
 // The slices the verification read back and proved good, by file and
@@ -895,8 +919,9 @@ const STAGED_SPANS: usize = 16 << 20;
 // is left of it to hold the slices read for the repair to keep.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shape {
-    // par2-rs across the pool's workers, each staging its own batch.
-    SideBySide { capture: usize },
+    // par2-rs across `workers` workers, each staging its own batch: the
+    // pool's, or as many of them as the room holds the staging of.
+    SideBySide { capture: usize, workers: usize },
     // par2-rs on this thread, read through the namespace, which copies what
     // it stages once more.
     InOrder { capture: usize },
@@ -904,19 +929,23 @@ enum Shape {
     SliceAtATime,
 }
 
-// What par2-rs stages takes at most half of `room`; what it reads is held in
-// the rest. Side by side when the pool's workers' staging fits, in order
-// when one worker's does, a slice at a time when not even that.
-fn check_shape(room: usize, workers: usize, attested: bool) -> Shape {
+// What par2-rs stages takes at most half of `room`, a quarter of the
+// repair's grant; what it reads is held in the rest. Side by side on as
+// many of the `width` workers of the pool as that half holds the staging
+// of, when it holds two or more; in order when it holds one worker's, a
+// slice at a time when not even that.
+fn check_shape(room: usize, width: usize, attested: bool) -> Shape {
     let staged = if attested {
         STAGED_ATTESTED
     } else {
         STAGED_SPANS
     };
+    let workers = crate::verify_pool::workers((room / 2) as u64, staged as u64, width);
     let side = workers.saturating_mul(staged);
     if workers > 1 && side <= room / 2 {
         return Shape::SideBySide {
             capture: room - side,
+            workers,
         };
     }
     let order = 2 * staged;
@@ -1078,7 +1107,7 @@ fn check_slices(
     file: FileId,
     member: MemberId,
     verdicts: &[SliceVerdict],
-    (storage, room): (Storage, usize),
+    (storage, room, narrow): (Storage, usize, &crate::verify_pool::Narrow),
     access: &mut dyn MemberAccess,
     kept: &mut Kept,
 ) -> Vec<Option<bool>> {
@@ -1091,8 +1120,11 @@ fn check_slices(
             .collect();
     }
     let attested = open.attested();
-    let workers = rayon::current_num_threads();
-    let mut shape = check_shape(room, workers, attested);
+    let mut shape = check_shape(room, crate::verify_pool::width(), attested);
+    #[cfg(test)]
+    if let Shape::SideBySide { workers, .. } = shape {
+        WORKERS.with(|chosen| chosen.set(workers));
+    }
     let shared = match shape {
         Shape::SideBySide { .. } => access.shared(member, &open.runs),
         _ => None,
@@ -1100,8 +1132,9 @@ fn check_slices(
     if shared.is_none() && matches!(shape, Shape::SideBySide { .. }) {
         shape = check_shape(room, 1, attested);
     }
-    let capture = match shape {
-        Shape::SideBySide { capture } | Shape::InOrder { capture } => capture,
+    let (capture, workers) = match shape {
+        Shape::SideBySide { capture, workers } => (capture, workers),
+        Shape::InOrder { capture } => (capture, 1),
         Shape::SliceAtATime => {
             return one_slice_at_a_time(index, file, member, verdicts, access, kept);
         }
@@ -1113,8 +1146,21 @@ fn check_slices(
     let (result, failed, captured) = match shared {
         Some(handle) => {
             let checking = Checking::new(file, length, size, &open.damaged, capture, handle);
-            let result =
-                verify_selected_file_ids_parallel_with_options(index, &checking, &[file], &options);
+            // On the pool's workers, or on this job's narrower pool when the
+            // room holds fewer workers' staging than the pool has; in order
+            // here when no such pool could be built.
+            let result = narrow
+                .install(workers, || {
+                    verify_selected_file_ids_parallel_with_options(
+                        index,
+                        &checking,
+                        &[file],
+                        &options,
+                    )
+                })
+                .unwrap_or_else(|| {
+                    verify_selected_file_ids_with_options(index, &checking, &[file], &options)
+                });
             (result, checking.failed, checking.captured)
         }
         None => {
@@ -1153,12 +1199,11 @@ fn check_side_by_side(
     (storage, room): (Storage, usize),
     access: &mut dyn MemberAccess,
     kept: &mut Kept,
+    narrow: &crate::verify_pool::Narrow,
 ) -> BTreeMap<FileId, Vec<Option<bool>>> {
     let mut checked = BTreeMap::new();
-    if storage != Storage::Flash
-        || rayon::current_thread_index().is_none()
-        || rayon::current_num_threads() < 2
-    {
+    let width = crate::verify_pool::width();
+    if storage != Storage::Flash || width < 2 {
         return checked;
     }
     let mut opens = Vec::new();
@@ -1198,9 +1243,11 @@ fn check_side_by_side(
     } else {
         STAGED_SPANS
     };
-    let workers = rayon::current_num_threads().min(opens.len());
+    // A worker to a member, as many as the room holds the staging of.
+    let workers =
+        crate::verify_pool::workers((room / 2) as u64, staged as u64, width.min(opens.len()));
     let side = workers.saturating_mul(staged);
-    if opens.len() < 2 || side > room / 2 {
+    if opens.len() < 2 || workers < 2 || side > room / 2 {
         return checked;
     }
     // Only now is a handle asked for, so none is opened for nothing.
@@ -1240,8 +1287,18 @@ fn check_side_by_side(
     );
     let ids: Vec<FileId> = opens.iter().map(|open| open.file).collect();
     #[cfg(test)]
-    SIDE.with(|side| side.set(ids.len()));
-    let result = verify_selected_file_ids_parallel_with_options(index, &several, &ids, &options);
+    {
+        SIDE.with(|side| side.set(ids.len()));
+        WORKERS.with(|chosen| chosen.set(workers));
+    }
+    // On the pool's workers, or on this job's narrower pool when the room
+    // holds fewer workers' staging than the pool has; one member at a time
+    // here when no such pool could be built.
+    let result = narrow
+        .install(workers, || {
+            verify_selected_file_ids_parallel_with_options(index, &several, &ids, &options)
+        })
+        .unwrap_or_else(|| verify_selected_file_ids_with_options(index, &several, &ids, &options));
     let mut valid: HashMap<FileId, Vec<bool>> = result
         .files
         .into_iter()
@@ -1291,13 +1348,22 @@ impl FileAccess for Several<'_> {
         self.of(file)?.read_file_range_into(file, offset, dst)
     }
 
+    // Each file is read through its own checking access, by range.
+    fn open_sequential_reader(&self, _file: &FileId) -> io::Result<Option<Box<dyn io::Read>>> {
+        Ok(None)
+    }
+
+    fn open_range_reader(&self, _file: &FileId) -> io::Result<Option<Box<dyn FileRangeReader>>> {
+        Ok(None)
+    }
+
     fn positioned_reads(&self, file: &FileId) -> bool {
         self.of(file)
             .is_ok_and(|checking| checking.positioned_reads(file))
     }
 
-    fn advise(&self, _file: &FileId, _offset: u64, _len: u64) -> io::Result<bool> {
-        Ok(false)
+    fn advise(&self, file: &FileId, offset: u64, len: u64) -> io::Result<bool> {
+        self.of(file)?.advise(file, offset, len)
     }
 
     fn file_exists(&self, file: &FileId) -> bool {
@@ -1335,6 +1401,9 @@ trait ReadAt {
     fn read_at(&self, offset: u64, into: &mut [u8]) -> bool;
     // Whether it reads from several threads at once.
     fn positioned(&self) -> bool;
+    // Ask the storage to start reading `len` bytes from `offset`, without
+    // waiting; whether it was asked.
+    fn advise(&self, offset: u64, len: u64) -> bool;
 }
 
 impl ReadAt for Box<dyn SharedRead> {
@@ -1344,6 +1413,10 @@ impl ReadAt for Box<dyn SharedRead> {
 
     fn positioned(&self) -> bool {
         true
+    }
+
+    fn advise(&self, offset: u64, len: u64) -> bool {
+        (**self).advise(offset, len)
     }
 }
 
@@ -1370,6 +1443,12 @@ impl ReadAt for Through<'_> {
     }
 
     fn positioned(&self) -> bool {
+        false
+    }
+
+    // par2-rs reads a member that does not read positioned in order, with
+    // no advice.
+    fn advise(&self, _offset: u64, _len: u64) -> bool {
         false
     }
 }
@@ -1501,12 +1580,23 @@ impl<R: ReadAt> FileAccess for Checking<'_, R> {
         Ok(take)
     }
 
+    // The member is read by range, through the handle or the namespace.
+    fn open_sequential_reader(&self, _file: &FileId) -> io::Result<Option<Box<dyn io::Read>>> {
+        Ok(None)
+    }
+
+    fn open_range_reader(&self, _file: &FileId) -> io::Result<Option<Box<dyn FileRangeReader>>> {
+        Ok(None)
+    }
+
     fn positioned_reads(&self, _file: &FileId) -> bool {
         self.reader.positioned()
     }
 
-    fn advise(&self, _file: &FileId, _offset: u64, _len: u64) -> io::Result<bool> {
-        Ok(false)
+    fn advise(&self, _file: &FileId, offset: u64, len: u64) -> io::Result<bool> {
+        Ok(self
+            .reader
+            .advise(offset, len.min(self.length.saturating_sub(offset))))
     }
 
     fn file_exists(&self, _file: &FileId) -> bool {
@@ -1656,27 +1746,78 @@ fn located_damage(
         for slice in (0..valid.len()).filter(|slice| !valid[*slice]) {
             let start = slice as u64 * size;
             let end = start.saturating_add(size).min(length);
-            vouched.clear();
-            grid.vouched(member, size, slice as u64, &mut vouched);
-            let (mut at, mut located) = (start, false);
-            for run in &vouched {
-                let from = run.start.clamp(at, end);
-                if from > at {
-                    damage.add_range(*file, at..from);
-                    located = true;
-                }
-                at = at.max(run.end.min(end));
-            }
-            if at < end {
-                damage.add_range(*file, at..end);
-                located = true;
-            }
-            if !located {
+            if !located(
+                grid,
+                member,
+                size,
+                slice as u64,
+                start..end,
+                &mut vouched,
+                |bad| {
+                    damage.add_range(*file, bad.start..bad.end);
+                },
+            ) {
                 damage.add_slice(*file, slice as u32);
             }
         }
     }
     damage
+}
+
+// The bytes of `range`, within slice `slice` of the member, that no
+// article's own checksum vouched for, each run handed to `each`; whether
+// there was any.
+fn located(
+    grid: &Grid,
+    member: MemberId,
+    size: u64,
+    slice: u64,
+    range: std::ops::Range<u64>,
+    vouched: &mut Vec<ByteRange>,
+    mut each: impl FnMut(ByteRange),
+) -> bool {
+    let std::ops::Range { start, end } = range;
+    vouched.clear();
+    grid.vouched(member, size, slice, vouched);
+    let (mut at, mut found) = (start, false);
+    for run in vouched.iter() {
+        let from = run.start.clamp(at, end);
+        if from > at {
+            each(ByteRange::new(at, from));
+            found = true;
+        }
+        at = at.max(run.end.min(end));
+    }
+    if at < end {
+        each(ByteRange::new(at, end));
+        found = true;
+    }
+    found
+}
+
+// The bytes of `range` of the member that no article vouched for, slice by
+// slice of `size`, each run handed to `each`: the whole of a slice's part
+// of the range when every byte of it was vouched for, since the slice
+// failed all the same.
+fn unvouched(
+    grid: &Grid,
+    member: MemberId,
+    size: u64,
+    range: ByteRange,
+    vouched: &mut Vec<ByteRange>,
+    mut each: impl FnMut(ByteRange),
+) {
+    if size == 0 || range.is_empty() {
+        each(range);
+        return;
+    }
+    for slice in range.start / size..=(range.end - 1) / size {
+        let start = (slice * size).max(range.start);
+        let end = slice.saturating_add(1).saturating_mul(size).min(range.end);
+        if !located(grid, member, size, slice, start..end, vouched, &mut each) {
+            each(ByteRange::new(start, end));
+        }
+    }
 }
 
 fn verification(
@@ -1831,6 +1972,38 @@ impl FileAccess for Files<'_> {
         }
         append(&mut bytes, member, ByteRange::new(from, end), end - from)?;
         Ok(bytes)
+    }
+
+    // Assembled as `read_file_range` assembles it, then copied: a range
+    // may join a member's bytes with a donor's and with kept slices.
+    fn read_file_range_into(
+        &self,
+        file: &FileId,
+        offset: u64,
+        dst: &mut [u8],
+    ) -> io::Result<usize> {
+        let bytes = self.read_file_range(file, offset, dst.len() as u64)?;
+        let read = bytes.len().min(dst.len());
+        dst[..read].copy_from_slice(&bytes[..read]);
+        Ok(read)
+    }
+
+    // A repair's reads go through the namespace on the repair's thread, a
+    // slice at a time, so none is read side by side or ahead.
+    fn open_sequential_reader(&self, _file: &FileId) -> io::Result<Option<Box<dyn io::Read>>> {
+        Ok(None)
+    }
+
+    fn open_range_reader(&self, _file: &FileId) -> io::Result<Option<Box<dyn FileRangeReader>>> {
+        Ok(None)
+    }
+
+    fn positioned_reads(&self, _file: &FileId) -> bool {
+        false
+    }
+
+    fn advise(&self, _file: &FileId, _offset: u64, _len: u64) -> io::Result<bool> {
+        Ok(false)
     }
 
     fn file_exists(&self, file: &FileId) -> bool {
@@ -2245,6 +2418,7 @@ mod tests {
                 storage: Storage::Unknown,
                 checking: usize::MAX,
                 checked: &mut BTreeMap::new(),
+                narrow: &crate::verify_pool::Narrow::default(),
             };
             let valid = slice_validity(&index, state, &job.object.grid, file, &mut reading);
             assert_eq!(valid, [true, false, false]);
@@ -2650,6 +2824,7 @@ mod tests {
                     storage: Storage::Unknown,
                     checking: limit,
                     checked: &mut BTreeMap::new(),
+                    narrow: &crate::verify_pool::Narrow::default(),
                 };
                 let valid =
                     slice_validity(&index, state, &post.job.object.grid, *file, &mut reading);
@@ -3186,6 +3361,7 @@ mod tests {
                 1 << 20,
                 Storage::Unknown,
                 &mut access,
+                &crate::verify_pool::Narrow::default(),
             );
             assert_eq!(result.outcome, RepairOutcome::Repaired { slices: 1 });
             assert!(access.store.members[&member] == data);
@@ -3232,6 +3408,7 @@ mod tests {
                 1 << 20,
                 Storage::Unknown,
                 &mut access,
+                &crate::verify_pool::Narrow::default(),
             );
             assert_eq!(result.outcome, expected);
             assert_eq!(result.damaged, 1);
@@ -3258,6 +3435,7 @@ mod tests {
             1 << 20,
             Storage::Unknown,
             &mut access,
+            &crate::verify_pool::Narrow::default(),
         );
         assert_eq!(result.outcome, RepairOutcome::Repaired { slices: 1 });
         assert!(access.store.members[&member] == data);
@@ -3459,6 +3637,7 @@ mod tests {
                 1 << 20,
                 Storage::Unknown,
                 &mut job.store,
+                &crate::verify_pool::Narrow::default(),
             );
             assert_eq!(result.outcome, RepairOutcome::Repaired { slices: 1 });
             assert!(job.store.members[&member] == data);
@@ -3500,6 +3679,7 @@ mod tests {
                 limit as usize,
                 Storage::Unknown,
                 &mut access,
+                &crate::verify_pool::Narrow::default(),
             );
             assert_eq!(result.outcome, RepairOutcome::Repaired { slices: 1 });
             assert!(access.store.members[&member] == data);
@@ -3717,7 +3897,7 @@ mod tests {
                         file,
                         member,
                         &verdicts,
-                        (storage, usize::MAX),
+                        (storage, usize::MAX, &crate::verify_pool::Narrow::default()),
                         &mut after,
                         &mut kept,
                     )
@@ -3746,7 +3926,7 @@ mod tests {
                 assert_eq!(shared > 0, lend && !hole, "{case}");
             }
 
-            // Under less memory the check narrows to what fits, in order
+            // Under less memory the check narrows to what fits, two workers
             // or a slice at a time, and rules every slice the same.
             for room in [4 * STAGED_ATTESTED, 0] {
                 let (index, member, mut after) = access(true);
@@ -3757,7 +3937,7 @@ mod tests {
                         file,
                         member,
                         &verdicts,
-                        (Storage::Flash, room),
+                        (Storage::Flash, room, &crate::verify_pool::Narrow::default()),
                         &mut after,
                         &mut kept,
                     )
@@ -3770,13 +3950,14 @@ mod tests {
                     touched(&reads).iter().all(|slice| open.contains(slice)),
                     "{case}: {reads:?}"
                 );
-                // Narrowed, nothing is read through a lent handle.
+                // Two workers read through a lent handle where every open
+                // slice arrived; a slice at a time reads nothing through one.
                 let shared = after
                     .store
                     .shared
                     .0
                     .load(std::sync::atomic::Ordering::Relaxed);
-                assert_eq!(shared, 0, "{case}");
+                assert_eq!(shared > 0, room > 0 && !hole, "{case}");
             }
         }
     }
@@ -3796,9 +3977,13 @@ mod tests {
                 for room in [0, 32 << 20, 64 << 20, 256 << 20, 1 << 30] {
                     let shape = check_shape(room, workers, attested);
                     let used = match shape {
-                        Shape::SideBySide { capture } => {
-                            assert!(workers > 1);
-                            capture + workers * staged
+                        Shape::SideBySide {
+                            capture,
+                            workers: spread,
+                        } => {
+                            assert!(spread > 1 && spread <= workers);
+                            assert!(spread * staged <= room / 2);
+                            capture + spread * staged
                         }
                         Shape::InOrder { capture } => capture + 2 * staged,
                         Shape::SliceAtATime => {
@@ -3815,13 +4000,31 @@ mod tests {
         assert_eq!(
             check_shape(64 << 20, 4, true),
             Shape::SideBySide {
-                capture: (64 << 20) - 4 * STAGED_ATTESTED
+                capture: (64 << 20) - 4 * STAGED_ATTESTED,
+                workers: 4,
             }
         );
-        // The 32 MiB floor: one worker in order where slices are attested,
-        // a slice at a time where none is.
+        // Where no slice is attested, the same 128 MiB holds two workers'
+        // staging of a pool of seventeen: the check narrows to two, not one.
+        assert_eq!(
+            check_shape(64 << 20, 17, false),
+            Shape::SideBySide {
+                capture: (64 << 20) - 2 * STAGED_SPANS,
+                workers: 2,
+            }
+        );
+        // The 32 MiB floor: two workers side by side where slices are
+        // attested, one in order on a pool of one, a slice at a time where
+        // none is.
         assert_eq!(
             check_shape(16 << 20, 4, true),
+            Shape::SideBySide {
+                capture: (16 << 20) - 2 * STAGED_ATTESTED,
+                workers: 2,
+            }
+        );
+        assert_eq!(
+            check_shape(16 << 20, 1, true),
             Shape::InOrder {
                 capture: (16 << 20) - 2 * STAGED_ATTESTED
             }
@@ -3844,6 +4047,7 @@ mod tests {
                 limit,
                 Storage::Unknown,
                 &mut job.store,
+                &crate::verify_pool::Narrow::default(),
             );
             assert_eq!(result.outcome, RepairOutcome::Repaired { slices: 1 });
             assert!(job.store.members[&member] == data);

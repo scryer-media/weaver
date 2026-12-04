@@ -23,8 +23,8 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 use bytes::Bytes;
-use par2_rs::FileId;
 use par2_rs::packet::{HEADER_SIZE, MAGIC};
+use par2_rs::{DamageMap, FileId, column_repair_need};
 use weaver_graph::recovery::{
     MemberAccess, RepairOutcome, SetRuling, ShortSet, ShortSets, Unbound, UnboundReason,
 };
@@ -183,6 +183,9 @@ pub struct Par2 {
     #[cfg(test)]
     volume_sorts: std::sync::atomic::AtomicUsize,
     // How many times binding listed the bound members' lengths afresh.
+    // The job's pool for checks narrower than the pool its repairs run
+    // inside, built when a check first needs one.
+    narrow: crate::verify_pool::Narrow,
     #[cfg(test)]
     length_lists: usize,
     // How many times a set was put in its place in the order.
@@ -237,6 +240,7 @@ impl Par2 {
             unmatched: Vec::new(),
             given_up: BTreeSet::new(),
             grids: Vec::new(),
+            narrow: crate::verify_pool::Narrow::default(),
             #[cfg(test)]
             digests: 0,
             #[cfg(test)]
@@ -411,17 +415,22 @@ impl Par2 {
             .fold(0, u64::saturating_add)
     }
 
-    // The slices of the set's members that a refused range touches: each
-    // will never come, so each needs a block of its own, unless a slice of
-    // a member it binds that is neither refused nor came damaged carries
-    // the same checksums. A slice is its bytes, and the repair copies them
-    // from there. A refused slice the member's checksums prove intact came
-    // after all, by a repair or by a further posting folded into it, and
-    // needs nothing.
+    #[cfg(test)]
     fn refused_slices(&self, key: &[u8; 16]) -> u64 {
+        self.refused(key).len() as u64
+    }
+
+    // The slices of the set's members that a refused range touches, each
+    // with the member refused in it: each will never come, so it needs
+    // rebuilding, unless a slice of a member it binds that is neither
+    // refused nor came damaged carries the same checksums. A slice is its
+    // bytes, and the repair copies them from there. A refused slice the
+    // member's checksums prove intact came after all, by a repair or by a
+    // further posting folded into it, and needs nothing.
+    fn refused(&self, key: &[u8; 16]) -> Vec<(FileId, u64, MemberId)> {
         let state = &self.sets[key];
         let Some(index) = state.usable().filter(|index| index.slice_size > 0) else {
-            return 0;
+            return Vec::new();
         };
         let slice = index.slice_size;
         let intact = |member: MemberId, at: u64| {
@@ -440,7 +449,7 @@ impl Par2 {
         let walk = walk.inspect(|_| {
             REFUSED_WALKED.with(|walked| walked.set(walked.get() + 1));
         });
-        let refused: BTreeSet<(FileId, u64)> = walk
+        let refused: BTreeMap<(FileId, u64), MemberId> = walk
             .filter_map(|(file, member, ranges)| {
                 let length = index.file_description(&file)?.length;
                 Some((file, member, length, ranges))
@@ -451,14 +460,15 @@ impl Par2 {
                     .filter_map(move |range| range.intersect(ByteRange::new(0, length)))
                     .filter(|range| !range.is_empty())
                     .flat_map(move |range| {
-                        (range.start / slice..=(range.end - 1) / slice).map(move |at| (file, at))
+                        (range.start / slice..=(range.end - 1) / slice)
+                            .map(move |at| ((file, at), member))
                     })
-                    .filter(move |&(_, at)| !intact(member, at))
+                    .filter(move |&((_, at), _)| !intact(member, at))
             })
             .collect();
         let holds = |file: FileId, at: u64| {
             state.members().get(&file).is_some_and(|member| {
-                !refused.contains(&(file, at))
+                !refused.contains_key(&(file, at))
                     && self.evidence.get(&(*key, *member)).is_none_or(|evidence| {
                         evidence.vetoed().nth(at as usize) != Some(SliceVerdict::Damaged)
                     })
@@ -466,13 +476,14 @@ impl Par2 {
         };
         refused
             .iter()
-            .filter(|&&(file, at)| {
+            .filter(|&(&(file, at), _)| {
                 !state
                     .alike(file, at)
                     .iter()
                     .any(|&(other, slice)| holds(other, slice))
             })
-            .count() as u64
+            .map(|(&(file, at), &member)| (file, at, member))
+            .collect()
     }
 
     // The blocks the set can still reach: those in hand and the most its
@@ -491,15 +502,44 @@ impl Par2 {
     }
 
     // The set's ruling on what was refused: impossible once the refused
-    // slices outrun every block it can still reach. Nothing waits on that,
+    // slices outrun every block it can still reach, and so do the refused
+    // slices that share a column, as a repair by columns needs a block only
+    // for each slice refused at the same bytes. Nothing waits on that,
     // whatever its last repair said.
     fn refused_short(&self, key: &[u8; 16]) -> Option<RepairOutcome> {
-        let damaged = self.refused_slices(key);
+        let refused = self.refused(key);
+        let damaged = refused.len() as u64;
         if damaged == 0 {
             return None;
         }
         let reachable = self.reach(key)?;
-        (damaged > reachable).then_some(RepairOutcome::Impossible { damaged, reachable })
+        if damaged <= reachable {
+            return None;
+        }
+        let need = self.refused_columns(key, &refused).unwrap_or(damaged);
+        (need > reachable).then_some(RepairOutcome::Impossible { damaged, reachable })
+    }
+
+    // The blocks a repair by columns of the refused bytes of `refused` needs:
+    // the most of those slices refused at any one column. Damage that came
+    // in other bytes of them can only add to it, so the figure never says a
+    // repair is out of reach when it is not. `None` where the set's layout
+    // does not give it.
+    fn refused_columns(&self, key: &[u8; 16], refused: &[(FileId, u64, MemberId)]) -> Option<u64> {
+        let index = self.sets[key].usable()?;
+        let slice = index.slice_size;
+        let mut damage = DamageMap::new();
+        for &(file, at, member) in refused {
+            let length = index.file_description(&file)?.length;
+            let within = ByteRange::new(at * slice, ((at + 1) * slice).min(length));
+            for range in self.shown.refusals.get(&member)? {
+                if let Some(bad) = range.intersect(within).filter(|bad| !bad.is_empty()) {
+                    damage.add_range(file, bad.start..bad.end);
+                }
+            }
+        }
+        let need = column_repair_need(index, &damage).ok()?;
+        Some(u64::from(need.recovery_blocks))
     }
 
     // The slice sizes of the sets that describe the member, onto `out`:
@@ -1880,8 +1920,15 @@ impl Par2 {
                 // the set to it.
                 None => {
                     let before = (!state.unnamed().is_empty()).then(|| state.members().clone());
-                    let result =
-                        repair_set(state, &self.grid, coming, memory_limit, storage, access);
+                    let result = repair_set(
+                        state,
+                        &self.grid,
+                        coming,
+                        memory_limit,
+                        storage,
+                        access,
+                        &self.narrow,
+                    );
                     state.last = Some(result);
                     if let Some(before) = before
                         && before != *state.members()

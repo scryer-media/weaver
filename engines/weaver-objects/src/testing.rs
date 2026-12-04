@@ -5,6 +5,9 @@
 // in-memory namespace face that counts its reads, and segment cutting the
 // way a namespace cuts them.
 
+mod audit;
+#[cfg(unix)]
+pub(crate) mod measure;
 pub(crate) mod replay;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -327,6 +330,8 @@ pub(crate) struct Store {
     // The bytes of members read back.
     pub(crate) read_bytes: u64,
     pub(crate) volume_reads: usize,
+    // The bytes of volumes read back.
+    pub(crate) volume_read_bytes: u64,
     pub(crate) writes: usize,
     // A directory lent for work on files, as a namespace that keeps them
     // lends one.
@@ -341,6 +346,8 @@ pub(crate) struct Store {
     pub(crate) shared: Arc<(AtomicUsize, AtomicU64)>,
     // The ranges repairs said they proved bad and could not rebuild.
     pub(crate) found: Vec<(MemberId, ByteRange)>,
+    // Readahead advice asked for, here and through the shared handles.
+    pub(crate) advised: Arc<AtomicU64>,
 }
 
 // A member's bytes as `Store::shared` hands them out.
@@ -348,6 +355,7 @@ struct SharedBytes {
     bytes: Vec<u8>,
     ranges: Vec<ByteRange>,
     counts: Arc<(AtomicUsize, AtomicU64)>,
+    advised: Arc<AtomicU64>,
 }
 
 impl SharedRead for SharedBytes {
@@ -365,6 +373,15 @@ impl SharedRead for SharedBytes {
             .fetch_add(piece.len() as u64, Ordering::Relaxed);
         into.copy_from_slice(piece);
         true
+    }
+
+    fn advise(&self, offset: u64, len: u64) -> bool {
+        let wanted = ByteRange::at(offset, len);
+        let taken = self.ranges.iter().any(|range| range.covers(wanted));
+        if taken {
+            self.advised.fetch_add(1, Ordering::Relaxed);
+        }
+        taken
     }
 }
 
@@ -384,7 +401,19 @@ impl MemberAccess for Store {
             bytes: bytes.clone(),
             ranges: ranges.to_vec(),
             counts: Arc::clone(&self.shared),
+            advised: Arc::clone(&self.advised),
         }))
+    }
+
+    // Advice for bytes of the member that arrived is taken.
+    fn advise(&self, member: MemberId, range: ByteRange) -> bool {
+        let holes = self.holes.get(&member).map_or(&[][..], Vec::as_slice);
+        let taken = self.members.contains_key(&member)
+            && !holes.iter().any(|hole| hole.intersect(range).is_some());
+        if taken {
+            self.advised.fetch_add(1, Ordering::Relaxed);
+        }
+        taken
     }
 
     fn withheld(&self, member: MemberId) -> bool {
@@ -469,6 +498,7 @@ impl MemberAccess for Store {
         let end = (range.end.min(bytes.len() as u64)) as usize;
         match bytes.get(range.start as usize..end) {
             Some(piece) => {
+                self.volume_read_bytes += piece.len() as u64;
                 into.extend_from_slice(piece);
                 true
             }
