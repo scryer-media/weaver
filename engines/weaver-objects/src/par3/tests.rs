@@ -170,6 +170,98 @@ fn a_member_verified_inside_a_pool_reads_wider_and_repairs_alike() {
     assert!(pooled_reads < alone_reads, "{pooled_reads} {alone_reads}");
 }
 
+// On flash, inside a pool, a set's members are verified side by side
+// through handles that read from any thread; on any other storage, one at a
+// time through the access, in file order. Both read the same bytes, once
+// each, and come to the same outcome, the same ranges proved bad and the
+// same members, whether the set repairs or cannot.
+#[test]
+fn members_verified_side_by_side_on_flash_repair_as_one_at_a_time() {
+    const KIB: usize = 1 << 10;
+    let originals = [
+        ("a.bin", payload(31, 2600 * KIB + 11)),
+        ("b.bin", payload(32, 1200 * KIB)),
+        ("c.bin", payload(33, 3 * 1024 * KIB + 900)),
+        ("d.bin", payload(34, 700 * KIB)),
+    ];
+    let named: Vec<(&str, &[u8])> = originals
+        .iter()
+        .map(|(name, bytes)| (*name, bytes.as_slice()))
+        .collect();
+    let run = |recovery: u64, storage: weaver_graph::Storage| {
+        let files = par3_set("set", &named, 64 * BLOCK, recovery);
+        let mut job = job(&files);
+        let mut members = Vec::new();
+        for (name, bytes) in &originals {
+            let mut arrived = bytes.clone();
+            match *name {
+                "a.bin" => arrived[100 * KIB + 3] ^= 0x5a,
+                "c.bin" => arrived[2000 * KIB] ^= 0x11,
+                _ => {}
+            }
+            members.push(job.member(name, &arrived));
+        }
+        // Part of b.bin never came.
+        let hole = ByteRange::new(300 * BLOCK, 340 * BLOCK);
+        job.store.holes.insert(members[1], vec![hole]);
+        bind(&mut job);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let budget = weaver_graph::Budget {
+            storage,
+            ..weaver_graph::Budget::default()
+        };
+        let outcome = pool.install(|| job.object.repair(&mut job.store, budget));
+        let shared = &job.store.shared;
+        let shared_reads = shared.0.load(std::sync::atomic::Ordering::Relaxed);
+        let shared_bytes = shared.1.load(std::sync::atomic::Ordering::Relaxed);
+        let bytes: Vec<Vec<u8>> = members
+            .iter()
+            .map(|member| job.store.members[member].clone())
+            .collect();
+        let mut found = job.store.found.clone();
+        found.sort_by_key(|(member, range)| (*member, range.start, range.end));
+        (
+            outcome,
+            bytes,
+            found,
+            job.store.writes,
+            job.store.will_write,
+            job.store.read_bytes + shared_bytes,
+            shared_reads,
+        )
+    };
+    for recovery in [6, 2] {
+        let alone = run(recovery, weaver_graph::Storage::Rotating);
+        let side = run(recovery, weaver_graph::Storage::Flash);
+        assert_eq!(alone.6, 0, "nothing is shared off flash");
+        assert!(side.6 > 0, "flash verifies through the shared handles");
+        assert_eq!(side.0, alone.0);
+        assert!(side.1 == alone.1);
+        assert_eq!(side.2, alone.2);
+        assert_eq!((side.3, side.4, side.5), (alone.3, alone.4, alone.5));
+        if recovery == 6 {
+            assert!(
+                matches!(alone.0, RepairOutcome::Repaired { .. }),
+                "{:?}",
+                alone.0
+            );
+            for (bytes, (_, original)) in alone.1.iter().zip(&originals) {
+                assert!(bytes == original);
+            }
+        } else {
+            assert!(
+                matches!(alone.0, RepairOutcome::Impossible { .. }),
+                "{:?}",
+                alone.0
+            );
+            assert!(!alone.2.is_empty());
+        }
+    }
+}
+
 // A member none of whose bytes came, booked at more than the described
 // length for the articles it lost, is rebuilt at the described length and
 // takes it, keeping its name.

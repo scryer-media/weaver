@@ -22,12 +22,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use weaver_server_disk::operations::disk::volume::LoopSite;
 
 use bytes::Bytes;
 use weaver_graph::holds::Location;
-use weaver_graph::recovery::{MemberAccess, RepairDiagnostic, RepairOutcome};
+use weaver_graph::recovery::{MemberAccess, RepairDiagnostic, RepairOutcome, SharedRead};
 use weaver_graph::{
     ByteRange, Coverage, MemberId, NodeId, Object, Placement, Posting, Provenance, Tree,
     VolumeIndex,
@@ -188,7 +189,7 @@ impl Loan {
             namespace: self.namespace,
             object: self.object,
             outcome,
-            reads: access.reads,
+            reads: access.reads + access.shared_reads.load(Ordering::Relaxed),
             repaired: access.repaired,
             found: access.found,
             diagnostics: access.diagnostics,
@@ -225,6 +226,41 @@ pub struct Taken {
     bound: Option<(NodeId, VolumeIndex)>,
     // The volume the member's file lies on.
     volume: Option<Arc<Volume>>,
+}
+
+#[cfg(feature = "pipeline-test-fixtures")]
+impl Taken {
+    // A member lent in its file at `path`, of `length`, its bytes arrived
+    // where `coverage` says, and `held` still held for it.
+    pub fn in_file(
+        path: PathBuf,
+        length: u64,
+        coverage: Coverage,
+        held: Vec<(ByteRange, Location)>,
+    ) -> Self {
+        Self {
+            coverage,
+            length: Some(length),
+            path: Some(path),
+            revision: None,
+            scratch_revision: None,
+            held_basis: Vec::new(),
+            held,
+            spill: None,
+            spill_later: None,
+            spill_revision: None,
+            bound: None,
+            volume: None,
+        }
+    }
+}
+
+#[cfg(feature = "pipeline-test-fixtures")]
+impl Usage {
+    // The ranges of the member the repair read.
+    pub fn read_of(&self, at: (NodeId, MemberId)) -> Option<&Coverage> {
+        self.members.get(&at)
+    }
 }
 
 #[derive(Default)]
@@ -350,6 +386,9 @@ pub struct Lent {
     // slice.
     pub open: RefCell<Option<((NodeId, MemberId), File)>>,
     pub reads: u64,
+    // Reads made through the handles `shared` gave out, from any thread,
+    // counted into `reads` as the repair ends.
+    pub shared_reads: Arc<AtomicU64>,
     pub repaired: Repaired,
     pub found: Vec<(MemberId, ByteRange)>,
     pub diagnostics: Vec<RepairDiagnostic>,
@@ -824,6 +863,7 @@ impl NamespaceWriter {
             window: tree.window(set),
             open: RefCell::new(None),
             reads: 0,
+            shared_reads: Arc::default(),
             repaired: Repaired::new(&self.working_dir, namespace, set)?,
             found: Vec::new(),
             diagnostics: Vec::new(),
@@ -1442,6 +1482,43 @@ impl Source for Lent {
     }
 }
 
+// A member's file as `Lent::shared` hands it out: positioned reads of the
+// ranges it was lent for, from any thread, each in a turn of the file's
+// volume. Once the loan is stopped, or the pipeline shuts down, it reads
+// nothing more.
+struct SharedFile {
+    file: File,
+    ranges: Vec<ByteRange>,
+    volume: Option<Arc<Volume>>,
+    stop: Arc<TurnStop>,
+    shutdown: Shutdown,
+    reads: Arc<AtomicU64>,
+}
+
+impl SharedRead for SharedFile {
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> bool {
+        let Some(end) = offset.checked_add(into.len() as u64) else {
+            return false;
+        };
+        let wanted = ByteRange::new(offset, end);
+        if !self.ranges.iter().any(|range| range.covers(wanted))
+            || self.stop.raised()
+            || self.shutdown.started()
+        {
+            return false;
+        }
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        let mut read = || read_exact_at(&self.file, offset, into).is_ok();
+        match &self.volume {
+            Some(volume) => volume
+                .read_turns()
+                .one_here_unless(&self.stop)
+                .is_some_and(|_turn| read()),
+            None => read(),
+        }
+    }
+}
+
 impl MemberAccess for Lent {
     fn repair_error(&mut self, operation: &str, context: &str, error: &dyn std::error::Error) {
         self.diagnostics
@@ -1505,6 +1582,51 @@ impl MemberAccess for Lent {
                 .overlapping(range)
                 .filter_map(|run| run.range.intersect(range)),
         );
+    }
+
+    // Only a member that lies whole in its own file over `ranges`: not
+    // lifted, not bound to an object, nothing held for it there, and every
+    // byte of the ranges arrived. Its ranges count as read here, as `read`
+    // counts them; the loan's own turn goes back, and each read the handle
+    // makes takes a turn of the file's volume for itself.
+    fn shared(&mut self, member: MemberId, ranges: &[ByteRange]) -> Option<Box<dyn SharedRead>> {
+        if self.stopped() {
+            return None;
+        }
+        let at = (self.namespace, member);
+        if self.member_home(at) != at {
+            return None;
+        }
+        let taken = self.members.get(&at)?;
+        let reachable = taken.bound.is_none()
+            && taken.path.is_some()
+            && ranges.iter().all(|range| {
+                let from = taken
+                    .held
+                    .partition_point(|(held, _)| held.end <= range.start);
+                let held = taken
+                    .held
+                    .get(from)
+                    .is_some_and(|(held, _)| held.start < range.end);
+                !held && taken.coverage.covered(*range)
+            });
+        if !reachable {
+            return None;
+        }
+        let file = File::open(taken.path.as_ref()?).ok()?;
+        let volume = taken.volume.clone();
+        for range in ranges {
+            self.note(at, Some(*range));
+        }
+        self.reading.get_mut().let_go();
+        Some(Box::new(SharedFile {
+            file,
+            ranges: ranges.to_vec(),
+            volume,
+            stop: Arc::clone(&self.stop),
+            shutdown: self.shutdown.clone(),
+            reads: Arc::clone(&self.shared_reads),
+        }))
     }
 
     // Under the directory finalize never delivers, one per recovery object

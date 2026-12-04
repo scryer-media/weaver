@@ -1419,6 +1419,7 @@ impl Recovery for Par3 {
                         threads: budget.threads,
                         pool: budget.pool.clone(),
                         lender: budget.lender.clone(),
+                        storage: budget.storage,
                     },
                     access,
                 )

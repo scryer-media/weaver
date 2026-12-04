@@ -9,8 +9,10 @@ pub(crate) mod replay;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use weaver_graph::recovery::MemberAccess;
+use weaver_graph::recovery::{MemberAccess, SharedRead};
 use weaver_graph::{
     Beside, ByteRange, Delivery, Emit, MemberId, Namespace, Object, ObjectId, Placement,
     Provenance, Segment, Standing, VolumeIndex,
@@ -335,9 +337,56 @@ pub(crate) struct Store {
     pub(crate) will_write: u64,
     // Members the namespace has no room to rebuild.
     pub(crate) withheld: BTreeSet<MemberId>,
+    // Reads made, and bytes read, through the handles `shared` gave out.
+    pub(crate) shared: Arc<(AtomicUsize, AtomicU64)>,
+    // The ranges repairs said they proved bad and could not rebuild.
+    pub(crate) found: Vec<(MemberId, ByteRange)>,
+}
+
+// A member's bytes as `Store::shared` hands them out.
+struct SharedBytes {
+    bytes: Vec<u8>,
+    ranges: Vec<ByteRange>,
+    counts: Arc<(AtomicUsize, AtomicU64)>,
+}
+
+impl SharedRead for SharedBytes {
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> bool {
+        let wanted = ByteRange::at(offset, into.len() as u64);
+        if !self.ranges.iter().any(|range| range.covers(wanted)) {
+            return false;
+        }
+        let Some(piece) = self.bytes.get(wanted.start as usize..wanted.end as usize) else {
+            return false;
+        };
+        self.counts.0.fetch_add(1, Ordering::Relaxed);
+        self.counts
+            .1
+            .fetch_add(piece.len() as u64, Ordering::Relaxed);
+        into.copy_from_slice(piece);
+        true
+    }
 }
 
 impl MemberAccess for Store {
+    // A handle over a copy of the member's bytes, when none of `ranges`
+    // reaches a hole.
+    fn shared(&mut self, member: MemberId, ranges: &[ByteRange]) -> Option<Box<dyn SharedRead>> {
+        let bytes = self.members.get(&member)?;
+        let holes = self.holes.get(&member).map_or(&[][..], Vec::as_slice);
+        if ranges
+            .iter()
+            .any(|range| holes.iter().any(|hole| hole.intersect(*range).is_some()))
+        {
+            return None;
+        }
+        Some(Box::new(SharedBytes {
+            bytes: bytes.clone(),
+            ranges: ranges.to_vec(),
+            counts: Arc::clone(&self.shared),
+        }))
+    }
+
     fn withheld(&self, member: MemberId) -> bool {
         self.withheld.contains(&member)
     }
@@ -359,6 +408,10 @@ impl MemberAccess for Store {
             }
             None => false,
         }
+    }
+
+    fn found_damaged(&mut self, member: MemberId, range: ByteRange) {
+        self.found.push((member, range));
     }
 
     fn scratch(&mut self) -> Option<PathBuf> {

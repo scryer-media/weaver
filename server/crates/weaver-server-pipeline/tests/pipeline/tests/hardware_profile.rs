@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::sync::Arc;
-use weaver_graph::Budget;
+use weaver_graph::{Budget, Storage};
 use weaver_server_composition::{HardwareProfile, HardwareProfileInForce};
 use weaver_server_pipeline::pipeline::tests::{
     hardware_fixture::*,
@@ -256,6 +256,7 @@ async fn the_efficient_profile_holds_a_repair_to_its_cap() {
             threads: 6,
             pool: None,
             lender: None,
+            storage: Storage::Unknown,
         }
     );
 
@@ -274,6 +275,7 @@ async fn the_efficient_profile_holds_a_repair_to_its_cap() {
             threads: 4,
             pool: None,
             lender: None,
+            storage: Storage::Unknown,
         }
     );
     assert_eq!(grant.threads(), 4);

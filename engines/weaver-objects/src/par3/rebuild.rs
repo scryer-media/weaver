@@ -16,7 +16,8 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use par3_rs::evidence::{ExtentVerdict, FileEvidence, StreamingVerifier};
 use par3_rs::fft::{FftCodec, FftGeometry, FftInput};
@@ -28,8 +29,8 @@ use par3_rs::source::{SourceId, SourceSnapshot};
 use par3_rs::{
     CodecLimits, Decoder, FingerprintHasher, Geometry, PacketBody, Par3Set, RecoveredBlock,
 };
-use weaver_graph::recovery::{MemberAccess, RepairOutcome};
-use weaver_graph::{Budget, ByteRange, MemberId};
+use weaver_graph::recovery::{MemberAccess, RepairOutcome, SharedRead};
+use weaver_graph::{Budget, ByteRange, MemberId, Storage};
 
 use super::volumes::{Payloads, Row, Volumes};
 
@@ -234,19 +235,22 @@ pub(super) fn repair_set(
         return failed(0, 0, &proven, access);
     };
     let memory = budget.memory_or(super::REPAIR_MEMORY_LIMIT);
-    let window = verify_window(memory);
+    let members: Vec<Option<MemberId>> = set
+        .files()
+        .iter()
+        .map(|file| bound.get(file.path()).copied())
+        .collect();
+    let mut evidences = verify_files(&layout, &members, &options, &budget, memory, access);
     // The extents the members proved, by fingerprint and length, and those
     // they did not, with the member each would go back into.
     let mut held = BTreeMap::new();
     let mut unproven = Vec::new();
     let mut rewrite = BTreeSet::new();
-    for (index, file) in set.files().iter().enumerate() {
+    for (index, member) in members.iter().copied().enumerate() {
         let Some(shape) = layout.files().get(index) else {
             return failed(0, 0, &proven, access);
         };
-        let member = bound.get(file.path()).copied();
-        let evidence =
-            member.and_then(|member| evidence(&layout, index, member, &options, window, access));
+        let evidence = evidences[index].take();
         if let (Some(member), Some(evidence)) = (member, &evidence) {
             for extent in verdicted(shape, evidence, ExtentVerdict::Intact) {
                 if let Some(key) = sum(&extent) {
@@ -453,18 +457,185 @@ fn copy_held(
     copied
 }
 
+// The most threads one verification read is sized to spread its hashing
+// over. A pool this wide or narrower splits each read across every thread;
+// a wider one hashes a read's whole-file hash and its blocks side by side,
+// two tasks, since a split's cost grows with the pool's width.
+const SPLIT_THREADS: u64 = 4;
+
 // How much of a member one verification read takes: inside a pool, as much
-// as lets the verifier spread its hashing over every thread of it, par3-rs's
-// `POOL_HASH_BYTES` for each, up to the memory granted; outside one, `READ`.
+// as lets the verifier spread its hashing over the pool's threads, par3-rs's
+// `POOL_HASH_BYTES` for each up to `SPLIT_THREADS` of them, within the
+// memory granted; outside one, `READ`.
 fn verify_window(memory: u64) -> u64 {
     if rayon::current_thread_index().is_none() {
         return READ;
     }
-    let threads = rayon::current_num_threads() as u64;
+    let threads = (rayon::current_num_threads() as u64).min(SPLIT_THREADS);
     (par3_rs::POOL_HASH_BYTES as u64)
         .saturating_mul(threads)
         .min(memory)
         .max(READ)
+}
+
+// What each file's member proves, in the set's file order: `None` for a file
+// no member is bound to, or whose member could not be verified at all.
+//
+// On flash, inside a pool of more than one thread, the members whose bytes
+// lie whole in their files are verified side by side, each read `READ`
+// bytes at a time through a handle that reads from any thread, as many at
+// once as the pool has threads and the memory granted holds reads of. Every
+// other member, and every member on any other storage, is verified one at a
+// time on this thread, in file order, as `evidence` reads it. Either way
+// each member's runs that arrived are read once and the evidence is the
+// same.
+fn verify_files(
+    layout: &Arc<BlockLayout>,
+    members: &[Option<MemberId>],
+    options: &ExecutionOptions,
+    budget: &Budget,
+    memory: u64,
+    access: &mut dyn MemberAccess,
+) -> Vec<Option<FileEvidence>> {
+    let mut found: Vec<Option<FileEvidence>> = members.iter().map(|_| None).collect();
+    let mut done = vec![false; members.len()];
+    let candidates = members
+        .iter()
+        .enumerate()
+        .filter(|(index, member)| member.is_some() && *index < layout.files().len())
+        .count();
+    let side_by_side = budget.storage == Storage::Flash
+        && rayon::current_thread_index().is_some()
+        && rayon::current_num_threads() > 1
+        && candidates > 1
+        && memory / READ > 1;
+    if side_by_side {
+        let shared = shared_files(layout, members, access);
+        let workers = shared
+            .len()
+            .min(rayon::current_num_threads())
+            .min(usize::try_from(memory / READ).unwrap_or(usize::MAX));
+        for (index, evidence) in verify_shared(layout, &shared, options, workers) {
+            found[index] = evidence;
+            done[index] = true;
+        }
+    }
+    let window = verify_window(memory);
+    for (index, member) in members.iter().enumerate() {
+        if done[index] {
+            continue;
+        }
+        found[index] =
+            member.and_then(|member| evidence(layout, index, member, options, window, access));
+    }
+    found
+}
+
+// A member to verify through a handle: its file's index, the member, the
+// length verified, the runs of it that arrived, at most `READ` bytes each,
+// and the handle that reads them.
+struct SharedFile {
+    file: usize,
+    member: MemberId,
+    len: u64,
+    runs: Vec<ByteRange>,
+    read: Box<dyn SharedRead>,
+}
+
+// The members whose runs that arrived a handle reads, in file order.
+fn shared_files(
+    layout: &BlockLayout,
+    members: &[Option<MemberId>],
+    access: &mut dyn MemberAccess,
+) -> Vec<SharedFile> {
+    let mut shared = Vec::new();
+    for (file, member) in members.iter().enumerate() {
+        let (Some(member), Some(shape)) = (*member, layout.files().get(file)) else {
+            continue;
+        };
+        let Some(len) = access.length(member).map(|len| len.min(shape.len)) else {
+            continue;
+        };
+        let mut runs = Vec::new();
+        let mut offset = 0;
+        while offset < len {
+            let end = len.min(offset.saturating_add(READ));
+            access.arrived(member, ByteRange::new(offset, end), &mut runs);
+            offset = end;
+        }
+        if let Some(read) = access.shared(member, &runs) {
+            shared.push(SharedFile {
+                file,
+                member,
+                len,
+                runs,
+                read,
+            });
+        }
+    }
+    shared
+}
+
+// Each shared member's evidence, `workers` members at a time on the pool
+// this runs in, by file index.
+fn verify_shared(
+    layout: &Arc<BlockLayout>,
+    shared: &[SharedFile],
+    options: &ExecutionOptions,
+    workers: usize,
+) -> Vec<(usize, Option<FileEvidence>)> {
+    let next = AtomicUsize::new(0);
+    let found = Mutex::new(Vec::with_capacity(shared.len()));
+    let work = || {
+        let mut bytes = Vec::new();
+        while let Some(member) = shared.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let evidence = shared_evidence(layout, member, options, &mut bytes);
+            found
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((member.file, evidence));
+        }
+    };
+    rayon::scope(|scope| {
+        for _ in 1..workers.max(1) {
+            scope.spawn(|_| work());
+        }
+        work();
+    });
+    found.into_inner().unwrap_or_else(PoisonError::into_inner)
+}
+
+// What one shared member's bytes prove, as `evidence` would find it: each
+// run that arrived read through the handle, and one that does not read back
+// left unknown. Hashing joins on the pool at each read.
+fn shared_evidence(
+    layout: &Arc<BlockLayout>,
+    shared: &SharedFile,
+    options: &ExecutionOptions,
+    bytes: &mut Vec<u8>,
+) -> Option<FileEvidence> {
+    let snapshot = SourceSnapshot {
+        len: shared.len,
+        generation: 0,
+    };
+    let source = SourceId(u64::from(shared.member.0));
+    let mut verifier = StreamingVerifier::new(
+        Arc::clone(layout),
+        shared.file,
+        source,
+        snapshot,
+        options.clone(),
+    )
+    .ok()?;
+    verifier.set_pool_hashing(true);
+    for run in &shared.runs {
+        bytes.clear();
+        bytes.resize(usize::try_from(run.len()).ok()?, 0);
+        if shared.read.read_at(run.start, bytes) {
+            verifier.feed(run.start, bytes).ok()?;
+        }
+    }
+    Some(verifier.finish())
 }
 
 // What the member's bytes prove against its description, read `window`
