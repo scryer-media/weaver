@@ -89,6 +89,13 @@ impl SetRepair {
 // names it. A described file no post carries is announced by the namespace
 // before the repair, so it is a member here with every slice missing, and
 // the rebuild writes it whole.
+#[cfg(test)]
+thread_local! {
+    // What the last repair on this thread kept and handed par2-rs to
+    // rebuild in.
+    static HANDED: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
+}
+
 pub(super) fn repair_set(
     state: &mut SetState,
     grid: &Grid,
@@ -112,10 +119,13 @@ pub(super) fn repair_set(
     // set found: damage only the set's checksums can see arrived marked
     // clean.
     let mut proven = Vec::new();
-    // The limit is par2-rs's to work in, whole: a smaller working area costs
-    // it more passes over every source slice. The slices the verification
-    // keeps sit on top of it, at most half the limit again.
+    // The limit holds everything the repair does. The slices the
+    // verification keeps take at most half of it; the check works in the
+    // rest beside them, and par2-rs rebuilds in what the kept slices leave:
+    // a smaller working area costs it more passes over every source slice,
+    // never more memory than was granted.
     let mut kept = Kept::new(memory_limit / 2);
+    let checking = memory_limit - kept.limit;
     let began = std::time::Instant::now();
     let mut validity: Vec<(FileId, Vec<bool>)> = index
         .recovery_file_ids
@@ -127,6 +137,7 @@ pub(super) fn repair_set(
                 proven: &mut proven,
                 kept: &mut kept,
                 storage,
+                checking,
             };
             (
                 *file,
@@ -147,9 +158,11 @@ pub(super) fn repair_set(
     if writes > 0 {
         access.will_write(writes.saturating_mul(slice_size).saturating_mul(2));
     }
-    // What the kept slices leave of the limit is the copies' to read in; they
-    // are done before par2-rs starts.
+    // What the kept slices leave of the limit is the copies' to read in, and
+    // once they are done, par2-rs's to rebuild in.
     let working = memory_limit.saturating_sub(kept.bytes);
+    #[cfg(test)]
+    HANDED.with(|handed| handed.set(Some((kept.bytes, working))));
     let mut donors = BTreeMap::new();
     let began = std::time::Instant::now();
     let copied = copy_held(state, index, &mut validity, working, access, &mut donors);
@@ -213,7 +226,7 @@ pub(super) fn repair_set(
     let mut wanted = damaged;
     let members: BTreeMap<FileId, MemberId> = state.members().clone();
     let options = RepairOptions {
-        memory_limit: Some(memory_limit),
+        memory_limit: Some(working),
         ..Default::default()
     };
     // A block whose payload does not read while the repair spends it is
@@ -233,7 +246,7 @@ pub(super) fn repair_set(
             }
             let began = std::time::Instant::now();
             let verification = verification(&set, &validity, damaged);
-            let planned = plan_repair_with_memory_limit(&set, &verification, Some(memory_limit));
+            let planned = plan_repair_with_memory_limit(&set, &verification, Some(working));
             planning += began.elapsed();
             match planned {
                 Ok(plan) => break plan,
@@ -431,6 +444,7 @@ fn slice_validity(
         proven,
         kept,
         storage,
+        checking,
     } = reading;
     let count = index.file_description(&file).map_or(0, |description| {
         index.slice_count_for_file(description.length)
@@ -465,24 +479,19 @@ fn slice_validity(
         .file_checksums(&file)
         .is_some_and(|checksums| checksums.len() == count)
     {
-        check_slices(index, file, member, &verdicts, *storage, *access, kept)
+        check_slices(
+            index,
+            file,
+            member,
+            &verdicts,
+            (*storage, *checking),
+            *access,
+            kept,
+        )
     } else {
         // A file short of a checksum for every slice is read a slice at a
         // time: those without one cannot be proven either way.
-        let mut buffer = Vec::new();
-        (0..count)
-            .map(|slice| match verdicts.get(slice) {
-                Some(SliceVerdict::Intact) => Some(true),
-                Some(SliceVerdict::Damaged) => Some(false),
-                _ => {
-                    let good = read_slice(index, file, member, slice, *access, &mut buffer);
-                    if good == Some(true) {
-                        kept.keep(file, slice as u64, std::mem::take(&mut buffer));
-                    }
-                    good
-                }
-            })
-            .collect()
+        one_slice_at_a_time(index, file, member, &verdicts, *access, kept)
     };
     if (0..count).any(|slice| {
         !matches!(
@@ -640,6 +649,9 @@ struct Reading<'a> {
     kept: &'a mut Kept,
     // What the members sit on, which says how par2-rs reads them.
     storage: Storage,
+    // The memory a check may work in beside what is kept: the limit less
+    // the most the kept slices may hold.
+    checking: usize,
 }
 
 // The slices the verification read back and proved good, by file and
@@ -732,6 +744,80 @@ fn read_slice(
     Some(crc32 == expected.crc32 && md5 == expected.md5)
 }
 
+// The most one par2-rs 0.15 verify worker stages at once: a lane batch where
+// some of the file's slices are attested, a span where none is. par2-rs
+// takes no limit for it, so the check counts it here and charges it to the
+// repair's memory.
+const STAGED_ATTESTED: usize = 4 << 20;
+const STAGED_SPANS: usize = 16 << 20;
+
+// How the open slices of a member are checked inside `room` bytes, and what
+// is left of it to hold the slices read for the repair to keep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shape {
+    // par2-rs across the pool's workers, each staging its own batch.
+    SideBySide { capture: usize },
+    // par2-rs on this thread, read through the namespace, which copies what
+    // it stages once more.
+    InOrder { capture: usize },
+    // A slice read and hashed at a time, here, kept as the store holds it.
+    SliceAtATime,
+}
+
+// What par2-rs stages takes at most half of `room`; what it reads is held in
+// the rest. Side by side when the pool's workers' staging fits, in order
+// when one worker's does, a slice at a time when not even that.
+fn check_shape(room: usize, workers: usize, attested: bool) -> Shape {
+    let staged = if attested {
+        STAGED_ATTESTED
+    } else {
+        STAGED_SPANS
+    };
+    let side = workers.saturating_mul(staged);
+    if workers > 1 && side <= room / 2 {
+        return Shape::SideBySide {
+            capture: room - side,
+        };
+    }
+    let order = 2 * staged;
+    if order <= room / 2 {
+        return Shape::InOrder {
+            capture: room - order,
+        };
+    }
+    Shape::SliceAtATime
+}
+
+// Each slice of `file` the verdicts left open read back and checked alone,
+// one buffer at a time; what checks good is kept as far as the store holds
+// it.
+fn one_slice_at_a_time(
+    index: &Par2FileSet,
+    file: FileId,
+    member: MemberId,
+    verdicts: &[SliceVerdict],
+    access: &mut dyn MemberAccess,
+    kept: &mut Kept,
+) -> Vec<Option<bool>> {
+    let count = index.file_description(&file).map_or(0, |description| {
+        index.slice_count_for_file(description.length)
+    }) as usize;
+    let mut buffer = Vec::new();
+    (0..count)
+        .map(|slice| match verdicts.get(slice) {
+            Some(SliceVerdict::Intact) => Some(true),
+            Some(SliceVerdict::Damaged) => Some(false),
+            _ => {
+                let good = read_slice(index, file, member, slice, access, &mut buffer);
+                if good == Some(true) {
+                    kept.keep(file, slice as u64, std::mem::take(&mut buffer));
+                }
+                good
+            }
+        })
+        .collect()
+}
+
 // Check the slices of `file` its verdicts left open, through par2-rs: per
 // slice, whether it is good, or `None` for one that could not be read, which
 // proves nothing. The intact slices are attested to par2-rs and not read; the
@@ -740,13 +826,16 @@ fn read_slice(
 // all arrived is lent as a shared handle and read from the threads of the
 // pool the repair runs in, in file order by one reader at a time on rotating
 // storage; any other is read through the namespace, in order. Open slices
-// read whole and found good are kept, as far as the store holds them.
+// read whole and found good are kept, as far as the store holds them. What
+// par2-rs stages and what is held for keeping stay inside `room`: where the
+// pool's staging does not fit, the check runs in order, and where one
+// worker's does not, a slice at a time (`check_shape`).
 fn check_slices(
     index: &Par2FileSet,
     file: FileId,
     member: MemberId,
     verdicts: &[SliceVerdict],
-    storage: Storage,
+    (storage, room): (Storage, usize),
     access: &mut dyn MemberAccess,
     kept: &mut Kept,
 ) -> Vec<Option<bool>> {
@@ -784,16 +873,31 @@ fn check_slices(
     if open.is_empty() {
         return (0..count).map(settled).collect();
     }
+    let attested = intact.contains(&true);
+    let workers = rayon::current_num_threads();
+    let mut shape = check_shape(room, workers, attested);
+    let shared = match shape {
+        Shape::SideBySide { .. } => access.shared(member, &open),
+        _ => None,
+    };
+    if shared.is_none() && matches!(shape, Shape::SideBySide { .. }) {
+        shape = check_shape(room, 1, attested);
+    }
+    let capture = match shape {
+        Shape::SideBySide { capture } | Shape::InOrder { capture } => capture,
+        Shape::SliceAtATime => {
+            return one_slice_at_a_time(index, file, member, verdicts, access, kept);
+        }
+    };
     let mut options = VerifyOptions::default();
     options.proven_slices = HashMap::from([(file, intact.clone())]);
     options.read_strategy = match storage {
         Storage::Rotating => ReadStrategy::prefetch(),
         _ => ReadStrategy::positioned(),
     };
-    let room = kept.limit;
-    let (result, failed, captured) = match access.shared(member, &open) {
+    let (result, failed, captured) = match shared {
         Some(handle) => {
-            let checking = Checking::new(file, length, size, &damaged, room, handle);
+            let checking = Checking::new(file, length, size, &damaged, capture, handle);
             let result =
                 verify_selected_file_ids_parallel_with_options(index, &checking, &[file], &options);
             (result, checking.failed, checking.captured)
@@ -804,7 +908,7 @@ fn check_slices(
                 member,
                 buffer: RefCell::default(),
             };
-            let checking = Checking::new(file, length, size, &damaged, room, through);
+            let checking = Checking::new(file, length, size, &damaged, capture, through);
             let result = verify_selected_file_ids_with_options(index, &checking, &[file], &options);
             (result, checking.failed, checking.captured)
         }
@@ -1660,6 +1764,7 @@ mod tests {
                 proven: &mut proven,
                 kept: &mut kept,
                 storage: Storage::Unknown,
+                checking: usize::MAX,
             };
             let valid = slice_validity(&index, state, &job.object.grid, file, &mut reading);
             assert_eq!(valid, [true, false, false]);
@@ -2063,6 +2168,7 @@ mod tests {
                     proven: &mut proven,
                     kept: &mut kept,
                     storage: Storage::Unknown,
+                    checking: limit,
                 };
                 let valid =
                     slice_validity(&index, state, &post.job.object.grid, *file, &mut reading);
@@ -3122,7 +3228,13 @@ mod tests {
                 let mut kept = Kept::new(usize::MAX);
                 let new = pool.install(|| {
                     check_slices(
-                        &index, file, member, &verdicts, storage, &mut after, &mut kept,
+                        &index,
+                        file,
+                        member,
+                        &verdicts,
+                        (storage, usize::MAX),
+                        &mut after,
+                        &mut kept,
                     )
                 });
                 let case = format!("hole {hole}, lend {lend}, {storage:?}");
@@ -3148,6 +3260,111 @@ mod tests {
                     .load(std::sync::atomic::Ordering::Relaxed);
                 assert_eq!(shared > 0, lend && !hole, "{case}");
             }
+
+            // Under less memory the check narrows to what fits, in order
+            // or a slice at a time, and rules every slice the same.
+            for room in [4 * STAGED_ATTESTED, 0] {
+                let (index, member, mut after) = access(true);
+                let mut kept = Kept::new(usize::MAX);
+                let new = pool.install(|| {
+                    check_slices(
+                        &index,
+                        file,
+                        member,
+                        &verdicts,
+                        (Storage::Flash, room),
+                        &mut after,
+                        &mut kept,
+                    )
+                });
+                let case = format!("hole {hole}, room {room}");
+                assert_eq!(new, old, "{case}");
+                assert_eq!(kept.slices, kept_before.slices, "{case}");
+                let reads = after.reads.lock().unwrap().clone();
+                assert!(
+                    touched(&reads).iter().all(|slice| open.contains(slice)),
+                    "{case}: {reads:?}"
+                );
+                // Narrowed, nothing is read through a lent handle.
+                let shared = after
+                    .store
+                    .shared
+                    .0
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                assert_eq!(shared, 0, "{case}");
+            }
+        }
+    }
+
+    // What the check stages and holds stays inside its room: side by side
+    // only while every worker's staging fits half of it, in order while one
+    // worker's and its copy do, a slice at a time below that.
+    #[test]
+    fn a_check_narrows_to_the_memory_it_is_given() {
+        for attested in [true, false] {
+            let staged = if attested {
+                STAGED_ATTESTED
+            } else {
+                STAGED_SPANS
+            };
+            for workers in [1, 4, 17] {
+                for room in [0, 32 << 20, 64 << 20, 256 << 20, 1 << 30] {
+                    let shape = check_shape(room, workers, attested);
+                    let used = match shape {
+                        Shape::SideBySide { capture } => {
+                            assert!(workers > 1);
+                            capture + workers * staged
+                        }
+                        Shape::InOrder { capture } => capture + 2 * staged,
+                        Shape::SliceAtATime => {
+                            assert!(2 * staged > room / 2, "{room} {workers}");
+                            0
+                        }
+                    };
+                    assert!(used <= room, "{shape:?} in {room}");
+                }
+            }
+        }
+        // The efficient profile's 128 MiB on four workers: half of it is the
+        // check's, and the four workers' batches fit in half of that.
+        assert_eq!(
+            check_shape(64 << 20, 4, true),
+            Shape::SideBySide {
+                capture: (64 << 20) - 4 * STAGED_ATTESTED
+            }
+        );
+        // The 32 MiB floor: one worker in order where slices are attested,
+        // a slice at a time where none is.
+        assert_eq!(
+            check_shape(16 << 20, 4, true),
+            Shape::InOrder {
+                capture: (16 << 20) - 2 * STAGED_ATTESTED
+            }
+        );
+        assert_eq!(check_shape(16 << 20, 4, false), Shape::SliceAtATime);
+    }
+
+    // The slices the verification keeps and the area par2-rs rebuilds in
+    // share the one limit: par2-rs is handed what the kept slices leave.
+    #[test]
+    fn the_rebuild_works_in_what_the_kept_slices_leave_of_the_limit() {
+        for limit in [16 * BLOCK as usize, 64 * BLOCK as usize, 1 << 20] {
+            let (mut job, member, data) = one_bad_slice(BLOCK, 8, 3);
+            let state = job.object.sets.values_mut().next().unwrap();
+            HANDED.with(|handed| handed.set(None));
+            let result = repair_set(
+                state,
+                &job.object.grid,
+                0,
+                limit,
+                Storage::Unknown,
+                &mut job.store,
+            );
+            assert_eq!(result.outcome, RepairOutcome::Repaired { slices: 1 });
+            assert!(job.store.members[&member] == data);
+            let (kept, handed) = HANDED.with(std::cell::Cell::get).unwrap();
+            assert!(kept > 0 && kept <= limit / 2, "{limit}: kept {kept}");
+            assert_eq!(kept + handed, limit, "{limit}");
         }
     }
 }

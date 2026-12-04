@@ -478,6 +478,14 @@ fn verify_window(memory: u64) -> u64 {
         .max(READ)
 }
 
+// How many of `members` are verified at once by `threads`: no more reads of
+// `READ` bytes in flight than the memory granted holds.
+fn verified_at_once(memory: u64, threads: usize, members: usize) -> usize {
+    members
+        .min(threads)
+        .min(usize::try_from(memory / READ).unwrap_or(usize::MAX))
+}
+
 // What each file's member proves, in the set's file order: `None` for a file
 // no member is bound to, or whose member could not be verified at all.
 //
@@ -511,10 +519,7 @@ fn verify_files(
         && memory / READ > 1;
     if side_by_side {
         let shared = shared_files(layout, members, access);
-        let workers = shared
-            .len()
-            .min(rayon::current_num_threads())
-            .min(usize::try_from(memory / READ).unwrap_or(usize::MAX));
+        let workers = verified_at_once(memory, rayon::current_num_threads(), shared.len());
         for (index, evidence) in verify_shared(layout, &shared, options, workers) {
             found[index] = evidence;
             done[index] = true;
@@ -1071,6 +1076,30 @@ impl AnyDecoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Verifying members side by side holds no more reads in flight than the
+    // memory granted holds, and a member's window is no wider than it, on
+    // any pool: down to the 32 MiB floor the plan leaves a repair, and on
+    // the 128 MiB, 512 MiB and 1 GiB the profiles grant.
+    #[test]
+    fn verification_reads_stay_inside_the_memory_granted() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(17)
+            .build()
+            .unwrap();
+        for memory in [2 * READ, 32 << 20, 128 << 20, 512 << 20, 1 << 30] {
+            for threads in [1, 4, 17, 64] {
+                for members in [1, 8, 200] {
+                    let workers = verified_at_once(memory, threads, members);
+                    assert!(workers as u64 * READ <= memory, "{memory} {threads}");
+                    assert!(workers <= threads && workers <= members);
+                }
+            }
+            assert!(pool.install(|| verify_window(memory)) <= memory);
+        }
+        assert_eq!(verified_at_once(2 * READ, 17, 8), 2);
+        assert_eq!(verified_at_once(32 << 20, 17, 200), 17);
+    }
 
     // An extent copied a piece at a time writes the bytes a copy taken whole
     // writes, at the same offsets, reading every byte of the holder's once;
