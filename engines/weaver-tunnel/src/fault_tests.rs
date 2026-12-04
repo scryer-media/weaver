@@ -361,6 +361,29 @@ fn ssh_key_faults_come_from_the_parser_that_refused_them() {
 }
 
 #[test]
+fn an_mldsa_key_is_accepted_where_an_ed25519_key_is() {
+    use crate::test_support::{
+        CLIENT_ED25519_PEM, CLIENT_MLDSA_PEM, CLIENT_MLDSA_PEM_PASSPHRASE,
+        CLIENT_MLDSA_PEM_WITH_PASSPHRASE,
+    };
+    validate_private_key(CLIENT_ED25519_PEM, None).expect("an Ed25519 key is accepted");
+    validate_private_key(&CLIENT_MLDSA_PEM, None).expect("an ML-DSA key is accepted");
+    validate_private_key(
+        &CLIENT_MLDSA_PEM_WITH_PASSPHRASE,
+        Some(CLIENT_MLDSA_PEM_PASSPHRASE),
+    )
+    .expect("an ML-DSA key with its passphrase is accepted");
+    // Without its passphrase it is refused for that, not for its type.
+    assert_eq!(
+        classify(
+            &validate_private_key(&CLIENT_MLDSA_PEM_WITH_PASSPHRASE, None).unwrap_err(),
+            WAIT
+        ),
+        ProxyFault::SshKeyPassphrase
+    );
+}
+
+#[test]
 fn a_key_of_another_algorithm_is_named() {
     let error = TunnelError::Configuration(format!(
         "{ED25519_ONLY_PRIVATE_KEY_MESSAGE} (this key is ssh-rsa)"

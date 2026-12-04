@@ -1276,7 +1276,7 @@ export const nextPt: LocaleDictionary = {
   "next.proxies.forwardedPort": "Porta encaminhada",
   "next.proxies.username": "Usuário",
   "next.proxies.password": "Senha",
-  "next.proxies.sshKeyHelp": "Apenas chaves Ed25519.",
+  "next.proxies.sshKeyHelp": "Chaves Ed25519 ou ML-DSA (ssh-mldsa44-ed25519).",
   "next.proxies.passphrase": "Senha da chave",
   "next.proxies.connection": "Conexão",
   "next.proxies.tunnel": "Túnel",
@@ -2276,9 +2276,9 @@ export const nextPt: LocaleDictionary = {
   "next.refusal.PROXY_SSH_USERNAME_REQUIRED":
     "SSH precisa de um nome de usuário.",
   "next.refusal.PROXY_SSH_KEY_REQUIRED":
-    "SSH precisa de uma chave privada Ed25519.",
+    "SSH precisa de uma chave privada Ed25519 ou ML-DSA.",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
-    "SSH usa uma chave privada Ed25519, não uma senha.",
+    "SSH usa uma chave privada Ed25519 ou ML-DSA, não uma senha.",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "Uma senha SOCKS5 precisa de um nome de usuário.",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":
@@ -3100,11 +3100,11 @@ export const nextPt: LocaleDictionary = {
   "next.proxyFault.DESTINATION_FORBIDDEN":
     "As regras do proxy não permitem conexões com {{target}}.",
   "next.proxyFault.SSH_KEY_MISSING":
-    "SSH precisa de uma chave privada Ed25519.",
+    "SSH precisa de uma chave privada Ed25519 ou ML-DSA.",
   "next.proxyFault.SSH_KEY_PASSPHRASE":
     "A chave privada está protegida por senha. Informe a senha da chave.",
   "next.proxyFault.SSH_KEY_NOT_ED25519":
-    "A chave privada não é Ed25519. Gere uma com ssh-keygen -t ed25519.",
+    "A chave privada não é Ed25519 nem ML-DSA. Gere uma com ssh-keygen -t mldsa44-ed25519 (OpenSSH 10.6 ou mais recente) ou ssh-keygen -t ed25519.",
   "next.proxyFault.SSH_KEY_UNREADABLE":
     "Não foi possível ler a chave privada. Cole a chave inteira, incluindo as linhas BEGIN e END.",
   "next.proxyFault.SSH_HOST_KEY_CHANGED":
