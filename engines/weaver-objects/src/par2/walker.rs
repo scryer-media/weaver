@@ -53,18 +53,16 @@ const UNICODE_FILENAME_BODY_CAP: u64 = 16 + 2 * 100_000;
 // authenticates it against the set's own packets and verifies by it when it
 // does; when it does not, the set verifies as if it had none.
 pub(super) const EXTENSION_TYPE: [u8; 16] = par2_rs::Blake3Verifier::PACKET_TYPE;
-const EXTENSION_BODY_CAP: u64 = 8 * 1024 * 1024 - HEADER_SIZE as u64;
-// The longest metadata body the walker reads: no metadata packet it uses is
-// longer.
+pub(super) const EXTENSION_BODY_CAP: u64 = 8 * 1024 * 1024 - HEADER_SIZE as u64;
+// The longest body of the metadata types par2 defines: no other metadata
+// packet the walker uses is longer. The extension has its own, longer
+// bound, which only a packet of its type is held to.
 pub(super) const LONGEST_METADATA_BODY: u64 = max(
+    max(MAIN_BODY_CAP, FILE_DESC_BODY_CAP),
     max(
-        max(MAIN_BODY_CAP, FILE_DESC_BODY_CAP),
-        max(
-            max(IFSC_BODY_CAP, CREATOR_BODY_CAP),
-            UNICODE_FILENAME_BODY_CAP,
-        ),
+        max(IFSC_BODY_CAP, CREATOR_BODY_CAP),
+        UNICODE_FILENAME_BODY_CAP,
     ),
-    EXTENSION_BODY_CAP,
 );
 
 const fn max(left: u64, right: u64) -> u64 {

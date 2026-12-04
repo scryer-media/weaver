@@ -1338,25 +1338,18 @@ impl Object for Par2 {
 // holds, and no longer than the longest such a set holds, a recovery
 // packet of its slice size or the longest metadata the walker reads. An
 // object that holds no set reads a packet of any set, its slice size not
-// known: no longer than a recovery packet of UNKNOWN_SLICE bytes.
+// known: no longer than a recovery packet of UNKNOWN_SLICE bytes. Only a
+// packet of the extension's type may be as long as the extension's own
+// bound: it is hashed to that length, and the search reads that far past
+// the hole for a packet to begin, but a header of any other type that
+// claims more than the rest may hold is none of the object's.
 struct SetPackets<'a> {
     sets: &'a BTreeMap<[u8; 16], SetState>,
 }
 
-impl Packets for SetPackets<'_> {
-    type Hasher = par2_rs::FileHashState;
-    const MAGIC: &'static [u8] = MAGIC;
-    const HEADER: usize = HEADER_SIZE;
-    // The packet hash covers the packet from its set id on.
-    const HASHED_FROM: usize = 32;
-
-    fn ours(&self, header: &[u8]) -> Option<u64> {
-        let header = par2_rs::packet::PacketHeader::parse(header, 0).ok()?;
-        (self.sets.is_empty() || self.sets.contains_key(header.recovery_set_id.as_bytes()))
-            .then_some(header.length)
-    }
-
-    fn longest(&self) -> u64 {
+impl SetPackets<'_> {
+    // The longest packet of any type but the extension's.
+    fn longest_ordinary(&self) -> u64 {
         // A recovery packet holds its exponent and one slice.
         let slices = if self.sets.is_empty() {
             UNKNOWN_SLICE.saturating_add(4)
@@ -1369,6 +1362,33 @@ impl Packets for SetPackets<'_> {
                 .unwrap_or(0)
         };
         (HEADER_SIZE as u64).saturating_add(slices.max(walker::LONGEST_METADATA_BODY))
+    }
+}
+
+impl Packets for SetPackets<'_> {
+    type Hasher = par2_rs::FileHashState;
+    const MAGIC: &'static [u8] = MAGIC;
+    const HEADER: usize = HEADER_SIZE;
+    // The packet hash covers the packet from its set id on.
+    const HASHED_FROM: usize = 32;
+
+    fn ours(&self, header: &[u8]) -> Option<u64> {
+        let header = par2_rs::packet::PacketHeader::parse(header, 0).ok()?;
+        if !(self.sets.is_empty() || self.sets.contains_key(header.recovery_set_id.as_bytes())) {
+            return None;
+        }
+        let bound = match header.packet_type {
+            par2_rs::packet::PacketType::Unknown(kind) if kind == walker::EXTENSION_TYPE => {
+                self.longest()
+            }
+            _ => self.longest_ordinary(),
+        };
+        (header.length <= bound).then_some(header.length)
+    }
+
+    fn longest(&self) -> u64 {
+        self.longest_ordinary()
+            .max((HEADER_SIZE as u64).saturating_add(walker::EXTENSION_BODY_CAP))
     }
 
     fn hasher(&self) -> Self::Hasher {
