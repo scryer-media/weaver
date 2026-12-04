@@ -3247,6 +3247,29 @@ fn a_revoked_leg_reports_no_route() {
     ));
 }
 
+// A host datagram socket bound through stacked legs stops when any one of
+// them is revoked, the one beneath included; one bound at the egress alone
+// is stopped by none.
+#[test]
+fn a_socket_bound_through_a_leg_stops_when_any_leg_beneath_it_is_revoked() {
+    let local: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let egress = bottom();
+    let unguarded = egress.bind_local_udp(local).unwrap().unwrap();
+    let lower = Arc::new(Revocable::new(egress));
+    let upper = Revocable::new(Arc::clone(&lower) as Arc<dyn Dialer>);
+    let bound = upper.bind_local_udp(local).unwrap().unwrap();
+    let beside = upper.bind_local_udp(local).unwrap().unwrap();
+    assert!(bound.gate.check().is_ok());
+
+    lower.revoke();
+    assert!(!upper.is_revoked());
+    for gate in [&bound.gate, &beside.gate] {
+        let error = gate.check().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    }
+    assert!(unguarded.gate.check().is_ok());
+}
+
 // Gives torrents every byte of the sides and usenet none.
 struct TorrentsOnly;
 

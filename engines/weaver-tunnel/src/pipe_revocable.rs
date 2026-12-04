@@ -202,15 +202,16 @@ impl Dialer for Revocable {
             held: Arc::clone(&self.held),
         }))
     }
-    // The leg's own datagram socket, while it is not revoked.
-    fn bind_local_udp(
-        &self,
-        local: std::net::SocketAddr,
-    ) -> Option<std::io::Result<std::net::UdpSocket>> {
+    // The leg's own datagram socket, while it is not revoked. It stops
+    // sending and receiving when the leg is revoked.
+    fn bind_local_udp(&self, local: std::net::SocketAddr) -> Option<std::io::Result<LocalUdp>> {
         if self.is_revoked() {
             return Some(Err(std::io::Error::other("the leg was revoked")));
         }
-        self.inner.bind_local_udp(local)
+        Some(self.inner.bind_local_udp(local)?.map(|bound| LocalUdp {
+            socket: bound.socket,
+            gate: bound.gate.through(&self.held.streams),
+        }))
     }
     // Where the leg leaves toward `to`, while it is not revoked.
     fn source_toward(&self, to: std::net::SocketAddr) -> Option<std::io::Result<std::net::IpAddr>> {
@@ -239,6 +240,54 @@ impl Dialer for Revocable {
     }
     fn describe(&self) -> String {
         self.inner.describe()
+    }
+}
+
+/// Whether every leg a host socket was bound through still stands: each
+/// revocable leg the bind passed adds its own. A socket bound at an egress
+/// with no leg above it is never closed by one.
+#[derive(Clone, Default)]
+pub struct LegGate {
+    legs: Vec<Arc<crate::direct::Streams>>,
+}
+
+impl LegGate {
+    /// A gate no leg closes.
+    pub fn open() -> Self {
+        Self::default()
+    }
+
+    /// Ok while no leg the socket was bound through is revoked, else the
+    /// error a revoked leg's sockets answer. One atomic load per leg.
+    pub fn check(&self) -> std::io::Result<()> {
+        if self.legs.iter().any(|leg| leg.is_revoked()) {
+            return Err(revoked_socket());
+        }
+        Ok(())
+    }
+
+    // The gate, closed also when `leg` is revoked.
+    fn through(mut self, leg: &Arc<crate::direct::Streams>) -> Self {
+        self.legs.push(Arc::clone(leg));
+        self
+    }
+}
+
+/// A host datagram socket a leg bound, with the gate its sends and
+/// receives check: nothing more leaves on its route once a leg it was bound
+/// through is revoked.
+pub struct LocalUdp {
+    pub socket: std::net::UdpSocket,
+    pub gate: LegGate,
+}
+
+impl LocalUdp {
+    /// `socket`, bound with no leg above it.
+    pub fn open(socket: std::net::UdpSocket) -> Self {
+        Self {
+            socket,
+            gate: LegGate::open(),
+        }
     }
 }
 

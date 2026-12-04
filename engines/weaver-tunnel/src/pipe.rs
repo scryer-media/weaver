@@ -4,7 +4,7 @@
 // Composable outbound paths shared by NNTP, feeds and connectivity probes.
 #[path = "pipe_revocable.rs"]
 mod revocable;
-pub use revocable::Revocable;
+pub use revocable::{LegGate, LocalUdp, Revocable};
 #[path = "pipe_buffers.rs"]
 mod buffers;
 #[path = "pipe_datagram.rs"]
@@ -949,7 +949,7 @@ pub trait Dialer: Send + Sync {
     // A datagram socket a direct leg's consumer sends from itself, bound on
     // this stage's egress at `local`'s port. Only an egress binds one: past
     // a proxy, the consumer's datagrams ride the stage.
-    fn bind_local_udp(&self, _local: SocketAddr) -> Option<io::Result<std::net::UdpSocket>> {
+    fn bind_local_udp(&self, _local: SocketAddr) -> Option<io::Result<LocalUdp>> {
         None
     }
     // The address a datagram to `to` leaves this stage's egress from, or why
@@ -1245,8 +1245,8 @@ impl Dialer for Egress {
     fn relay_datagrams(self: Arc<Self>) -> Option<Arc<dyn DatagramTransport>> {
         Some(Arc::new(socks5_udp::EgressDatagrams(self)))
     }
-    fn bind_local_udp(&self, local: SocketAddr) -> Option<io::Result<std::net::UdpSocket>> {
-        Some(self.binding.bind_udp_at(local))
+    fn bind_local_udp(&self, local: SocketAddr) -> Option<io::Result<LocalUdp>> {
+        Some(self.binding.bind_udp_at(local).map(LocalUdp::open))
     }
     fn source_toward(&self, to: SocketAddr) -> Option<io::Result<IpAddr>> {
         Some(self.binding.source_toward(to))

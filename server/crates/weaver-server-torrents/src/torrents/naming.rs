@@ -247,7 +247,10 @@ impl Dialer for Scoped {
     fn wait_room(&self, purpose: &Purpose) -> Result<(), Capacity> {
         self.leg.wait_room(purpose)
     }
-    fn bind_local_udp(&self, local: SocketAddr) -> Option<io::Result<std::net::UdpSocket>> {
+    fn bind_local_udp(
+        &self,
+        local: SocketAddr,
+    ) -> Option<io::Result<weaver_tunnel::pipe::LocalUdp>> {
         self.leg.bind_local_udp(local)
     }
     fn source_toward(&self, to: SocketAddr) -> Option<io::Result<std::net::IpAddr>> {

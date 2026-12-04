@@ -317,8 +317,7 @@ impl LegSockets {
                     Some(receive_buffer) => {
                         weaver_torrent::network::utp_datagrams(socket, requested, receive_buffer)
                     }
-                    None => Ok(Arc::new(tokio::net::UdpSocket::from_std(socket)?)
-                        as Arc<dyn DatagramSocket>),
+                    None => weaver_torrent::network::leg_datagrams(socket),
                 }
             });
         }
@@ -1915,7 +1914,7 @@ fn gateway_socket<'a>(
                 "the leg binds no socket of its own",
             ))
         })?;
-        Ok(Arc::new(tokio::net::UdpSocket::from_std(socket)?) as Arc<dyn DatagramSocket>)
+        weaver_torrent::network::leg_datagrams(socket)
     })
 }
 

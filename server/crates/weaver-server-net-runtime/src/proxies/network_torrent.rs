@@ -285,7 +285,7 @@ impl Dialer for PinnedMember {
     fn bind_local_udp(
         &self,
         local: std::net::SocketAddr,
-    ) -> Option<std::io::Result<std::net::UdpSocket>> {
+    ) -> Option<std::io::Result<weaver_tunnel::pipe::LocalUdp>> {
         match self.current() {
             Ok(pin) => pin.bind_local_udp(local),
             Err(gone) => Some(Err(std::io::Error::other(gone))),
@@ -363,7 +363,7 @@ impl Dialer for Carried {
     fn bind_local_udp(
         &self,
         local: std::net::SocketAddr,
-    ) -> Option<std::io::Result<std::net::UdpSocket>> {
+    ) -> Option<std::io::Result<weaver_tunnel::pipe::LocalUdp>> {
         self.stage.bind_local_udp(local)
     }
     fn source_toward(&self, to: std::net::SocketAddr) -> Option<std::io::Result<std::net::IpAddr>> {
