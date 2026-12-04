@@ -14,7 +14,7 @@
 // a stripe at a time as the decoder takes it, never held whole.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -33,7 +33,7 @@ use weaver_graph::recovery::{MemberAccess, RepairOutcome, SharedRead};
 use weaver_graph::{Budget, ByteRange, MemberId, Storage};
 
 use super::columns;
-use super::volumes::{Payloads, Row, Volumes};
+use super::volumes::{PIECE, Payloads, Row, Volumes};
 
 // How much of a member one verification read takes.
 pub(super) const READ: u64 = 1 << 20;
@@ -337,7 +337,7 @@ pub(super) fn repair_set(
     let mut checked = false;
     loop {
         let mut forgot = None;
-        let mut passed = Vec::new();
+        let mut passed = HashSet::new();
         let ruled = 'attempt: {
             let payloads = &*payloads;
             let carried = carried(set, &layout, (payloads, volumes), access);
@@ -440,7 +440,8 @@ pub(super) fn repair_set(
                 lost: &lost,
                 rows,
                 limits: CodecLimits::new(memory),
-                passed: RefCell::new(Vec::new()),
+                whole: held_whole(memory),
+                passed: RefCell::new(HashSet::new()),
                 failed: std::cell::Cell::new(None),
             };
             let solved = solve.write_carried(access).and_then(|()| match &matrix {
@@ -480,9 +481,16 @@ pub(super) fn repair_set(
         // A copy that is not there to forget is settled by checking them all.
         if !forgot.is_some_and(|hash| payloads.forget(hash)) {
             checked = true;
-            payloads.check(volumes, access);
+            payloads.check(volumes, held_whole(memory), access);
         }
     }
+}
+
+// The longest packet a check holds whole while it hashes it: a quarter of
+// the memory granted, and never less than a piece. A longer one is hashed
+// a piece at a time.
+fn held_whole(memory: u64) -> u64 {
+    (memory / 4).max(PIECE)
 }
 
 // The damage the articles located in the extents of members not proven and
@@ -888,16 +896,19 @@ struct Solve<'a> {
     lost: &'a [u64],
     rows: &'a [u64],
     limits: CodecLimits,
+    // The longest packet a check of one holds whole.
+    whole: u64,
     // The packets of the recovery blocks spent that authenticated as they
     // were read, and the one that did not.
-    passed: RefCell<Vec<par3_rs::Fingerprint>>,
+    passed: RefCell<HashSet<par3_rs::Fingerprint>>,
     failed: std::cell::Cell<Option<par3_rs::Fingerprint>>,
 }
 
 impl Solve<'_> {
     // `out` of a recovery block from `offset`. A block the scan admitted
     // unchecked is authenticated on its first read: its packet is read
-    // whole once and hashed, and the bytes come from that read. One that
+    // whole once and hashed, and the bytes come from that read; one longer
+    // than `whole` is hashed a piece at a time and read after. One that
     // does not authenticate is named, so the set leaves it out.
     fn read_recovery(
         &self,
@@ -910,12 +921,12 @@ impl Solve<'_> {
         if !self.payloads.passed(payload) && !self.passed.borrow().contains(&hash) {
             if !self
                 .volumes
-                .validate(payload, &ExecutionOptions::default(), access)
+                .validate(payload, &ExecutionOptions::default(), self.whole, access)
             {
                 self.failed.set(Some(hash));
                 return false;
             }
-            self.passed.borrow_mut().push(hash);
+            self.passed.borrow_mut().insert(hash);
         }
         self.volumes.read(payload, offset, out, access)
     }

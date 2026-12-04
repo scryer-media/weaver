@@ -31,7 +31,7 @@ use par3_rs::{Fingerprint, InputSetId, Packet, Par3Set, ScanLimits};
 use weaver_graph::recovery::MemberAccess;
 use weaver_graph::{ByteRange, VolumeIndex};
 
-use super::columns::Relay;
+use super::columns::{Relay, served};
 
 // The most one read of a volume through the namespace takes: the scanner's
 // own read size.
@@ -169,10 +169,10 @@ impl Payloads {
     // Authenticate every recovery block the scan admitted on its header
     // alone and no read has authenticated since, a copy at a time until one
     // passes, and settle the blocks again from those that did. Each packet
-    // is read whole in one read through the namespace and hashed from that
-    // piece. Only a set short of blocks whose copies conflict needs this:
+    // no longer than `whole` is read whole in one read through the
+    // namespace and hashed from that piece. Only a set short of blocks whose copies conflict needs this:
     // otherwise a repair authenticates each block it spends as it reads it.
-    pub(super) fn check(&mut self, volumes: &Volumes, access: &mut dyn MemberAccess) {
+    pub(super) fn check(&mut self, volumes: &Volumes, whole: u64, access: &mut dyn MemberAccess) {
         let options = ExecutionOptions::default();
         let mut passed = HashSet::new();
         let kept: Vec<bool> = self
@@ -182,7 +182,7 @@ impl Payloads {
                 let payload = &row.payload;
                 let hash = payload.packet_hash();
                 !passed.contains(&hash)
-                    && (self.passed(payload) || volumes.validate(payload, &options, access))
+                    && (self.passed(payload) || volumes.validate(payload, &options, whole, access))
                     && passed.insert(hash)
             })
             .collect();
@@ -365,12 +365,22 @@ impl Volumes {
     // through the namespace: a first read of the payload finds where it
     // lies, and the hash reads from the piece that holds the packet, which
     // is held after, so a read of the payload that follows reads nothing.
+    // A packet longer than `whole` is not held: it is hashed as par3-rs
+    // reads it, a piece at a time, each read served through the namespace.
     pub(super) fn validate(
         &self,
         payload: &PayloadRef,
         options: &ExecutionOptions,
+        whole: u64,
         access: &mut dyn MemberAccess,
     ) -> bool {
+        if payload.packet_length() > whole {
+            return served(access, |relay| {
+                let _relayed = self.relay(relay);
+                payload.validate(options).is_ok()
+            })
+            .unwrap_or(false);
+        }
         {
             // Nothing held answers the first read, so it names the payload's
             // place.

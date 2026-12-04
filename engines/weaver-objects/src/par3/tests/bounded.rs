@@ -103,7 +103,7 @@ fn pieces(
 ) -> Vec<Inventory> {
     let mut read = volumes::read(spans.to_vec(), limits, MAX_SETS, store);
     for payloads in &mut read.payloads {
-        payloads.check(&read.volumes, store);
+        payloads.check(&read.volumes, u64::MAX, store);
     }
     read.sets
         .iter()
@@ -363,6 +363,83 @@ fn recovery_blocks_are_read_only_once_a_block_is_lost() {
             );
         }
     }
+}
+
+// A recovery packet too long to hold is hashed a piece at a time: it
+// authenticates, or does not, as one read whole does, over blocks sound and
+// damaged, and no read of it is longer than a piece.
+#[test]
+fn a_packet_too_long_to_hold_authenticates_as_one_read_whole() {
+    let block = 300_000;
+    let body = payload(81, 4 * block as usize + 7);
+    let files = par3_set("held", &[("held.bin", &body)], block, 4);
+    let mut store = Store::default();
+    let mut spans = Vec::new();
+    for (at, (_, bytes)) in files.iter().enumerate() {
+        let volume = VolumeIndex(at as u32);
+        spans.push((volume, ByteRange::new(0, bytes.len() as u64)));
+        store.volumes.insert(volume, bytes.clone());
+    }
+    let located = volumes::read(spans.clone(), ScanLimits::default(), MAX_SETS, &mut store);
+    let rows = located.payloads[0].recovery.len();
+    assert_eq!(rows, 4);
+    // Damage inside the second and the last block's bytes.
+    for at in [1, 3] {
+        let sound = bytes(
+            &located.volumes,
+            &located.payloads[0].recovery[at].payload,
+            &mut store,
+        );
+        let mark = &sound[1_000..1_064];
+        let (volume, place) = store
+            .volumes
+            .iter()
+            .find_map(|(volume, bytes)| {
+                let place = bytes.windows(mark.len()).position(|held| held == mark)?;
+                Some((*volume, place))
+            })
+            .unwrap();
+        store.volumes.get_mut(&volume).unwrap()[place] ^= 0x42;
+    }
+    let options = par3_rs::runtime::ExecutionOptions::default();
+    let mut verdicts = Vec::new();
+    for whole in [u64::MAX, 0] {
+        let mut measured = Measured {
+            store: Store {
+                volumes: store.volumes.clone(),
+                ..Store::default()
+            },
+            longest: 0,
+            volume_bytes: 0,
+        };
+        let read = volumes::read(
+            spans.clone(),
+            ScanLimits::default(),
+            MAX_SETS,
+            &mut measured,
+        );
+        measured.longest = 0;
+        let passed: Vec<(bool, Option<Vec<u8>>)> = read.payloads[0]
+            .recovery
+            .iter()
+            .map(|row| {
+                let passed = read
+                    .volumes
+                    .validate(&row.payload, &options, whole, &mut measured);
+                let after = passed.then(|| bytes(&read.volumes, &row.payload, &mut measured));
+                (passed, after)
+            })
+            .collect();
+        if whole == 0 {
+            assert!(measured.longest <= PIECE, "{}", measured.longest);
+        } else {
+            assert!(measured.longest > block);
+        }
+        verdicts.push(passed);
+    }
+    assert_eq!(verdicts[0], verdicts[1]);
+    let passed: Vec<bool> = verdicts[1].iter().map(|(passed, _)| *passed).collect();
+    assert_eq!(passed, [true, false, true, false]);
 }
 
 // A lost block the set carries as data is written from the volume.
