@@ -112,7 +112,7 @@ mod tests {
     const DOCKER_DESKTOP: &str = "\
 1570 1211 0:153 / / rw,relatime master:400 - overlay overlay rw,lowerdir=/l,upperdir=/u,workdir=/w
 1571 1570 0:156 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw
-1580 1570 0:48 /Users/user/weaver /config rw,relatime - fakeowner /run/host_mark/Users rw,fakeowner
+1580 1570 0:48 /host-share/weaver /config rw,relatime - fakeowner /run/host_mark/Users rw,fakeowner
 1581 1570 0:49 /Media\\040Disk/staging /staging rw,relatime - fakeowner /run/host_mark/Volumes rw,fakeowner
 1582 1570 254:1 /docker/volumes/data/_data /data rw,relatime master:9 - ext4 /dev/vda1 rw,discard
 1583 1570 0:49 /Media\\040Disk/My\\040Shows /media/My\\040Shows rw,relatime - fakeowner /run/host_mark/Volumes rw,fakeowner
@@ -156,7 +156,7 @@ mod tests {
     fn a_share_of_another_kind_is_not_named() {
         const OTHERS: &str = "\
 20 1 0:20 / / rw - overlay overlay rw
-21 20 0:40 /Users/user /grpc rw,relatime - fuse.grpcfuse grpcfuse rw,user_id=0,group_id=0
+21 20 0:40 /host-share /grpc rw,relatime - fuse.grpcfuse grpcfuse rw,user_id=0,group_id=0
 22 20 0:41 / /podman rw,relatime - virtiofs a2a0ee2c717462feb1de2f5afd59de5fd2d8 rw
 23 20 0:42 / /vmm rw,relatime - virtiofs host rw,ignore_atime,no_xattr
 24 20 0:43 / /nas rw,relatime - nfs4 nas:/pool rw,vers=4.2
