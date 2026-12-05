@@ -23,6 +23,7 @@ pub use attributes::{
 pub use failure_kind::HistoryFailureKind;
 pub use model::{
     HistoryEditFields, HistoryFilter, HistoryMetadataEquals, HistoryOrder, HistoryOrderKey,
+    HistoryOutput,
 };
 pub use nzbget_state::{NzbgetHistoryState, NzbgetMarkStatus};
 pub use record::{IntegrationEventRow, JobHistoryRow};

@@ -445,7 +445,7 @@ impl JobsQuery {
         }
         let db = ctx.data::<Database>()?.clone();
         let Some(entry) =
-            spawn_blocking_with(move || db.get_job_history(job_id), state_error).await?
+            spawn_blocking_with(move || db.job_history_output(job_id), state_error).await?
         else {
             return Ok(None);
         };

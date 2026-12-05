@@ -5,7 +5,9 @@ use super::cache::HistoryCacheQueries;
 use super::database::HistoryDatabase;
 use std::path::PathBuf;
 
-use super::model::{HistoryEditFields, HistoryFilter, HistoryOrder, HistoryOrderKey};
+use super::model::{
+    HistoryEditFields, HistoryFilter, HistoryOrder, HistoryOrderKey, HistoryOutput,
+};
 use super::record::{IntegrationEventRow, JobHistoryRow};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_engine};
@@ -108,6 +110,7 @@ pub trait HistoryQueries {
     fn job_history_ids_among(&self, job_ids: &[u64]) -> Result<Vec<u64>, StateError>;
     fn job_history_edit_fields(&self, job_id: u64)
     -> Result<Option<HistoryEditFields>, StateError>;
+    fn job_history_output(&self, job_id: u64) -> Result<Option<HistoryOutput>, StateError>;
     fn list_integration_events_after(
         &self,
         after_id: Option<i64>,
@@ -578,6 +581,32 @@ impl<D: HistoryDatabase> HistoryQueries for D {
         })
     }
 
+    // The status, output folder, protocol and archive time of `job_id`'s
+    // history row, as `get_job_history` decodes them, or `None` when it has
+    // no row: what a read of the job's delivered files needs, without the
+    // row's metadata and server attribution.
+    fn job_history_output(&self, job_id: u64) -> Result<Option<HistoryOutput>, StateError> {
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            let row = SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT status, output_dir, protocol, archived_at FROM job_history
+                  WHERE job_id = {}",
+                &[SqlArg::I64(job_id as i64)],
+            )
+            .await?;
+            row.map(|row| {
+                Ok(HistoryOutput {
+                    status: row.text("status")?,
+                    output_dir: row.opt_text("output_dir")?,
+                    protocol: history_protocol(&row.text("protocol")?)?,
+                    archived_at: row.opt_i64("archived_at")?,
+                })
+            })
+            .transpose()
+        })
+    }
+
     fn list_integration_events_after(
         &self,
         after_id: Option<i64>,
@@ -848,11 +877,14 @@ pub fn job_history_row_from_sql(
         completed_at: row.i64("completed_at")?,
         metadata: row.opt_text("metadata")?,
         server_attribution: row.opt_text("server_attribution")?,
-        protocol: {
-            let protocol = row.text("protocol")?;
-            weaver_server_jobs::jobs::model::Protocol::parse(&protocol)
-                .ok_or_else(|| StateError::Database(format!("unknown job protocol: {protocol}")))?
-        },
+        protocol: history_protocol(&row.text("protocol")?)?,
         archived_at: row.opt_i64("archived_at")?,
     })
+}
+
+fn history_protocol(
+    protocol: &str,
+) -> Result<weaver_server_jobs::jobs::model::Protocol, StateError> {
+    weaver_server_jobs::jobs::model::Protocol::parse(protocol)
+        .ok_or_else(|| StateError::Database(format!("unknown job protocol: {protocol}")))
 }

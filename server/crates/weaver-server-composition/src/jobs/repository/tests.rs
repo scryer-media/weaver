@@ -553,6 +553,57 @@ fn stored_nzbs(db: &Database, job_id: u64) -> i64 {
     )
 }
 
+// The narrow read of how and where a job ended gives what the whole row
+// gives of it, for every status, folder, protocol and archive time, with
+// metadata and server attribution on the row or not, and nothing for an id
+// with no row.
+#[test]
+fn the_output_of_a_history_row_is_what_the_whole_row_holds() {
+    let db = Database::open_in_memory().unwrap();
+    let mut id = 0;
+    for status in ["complete", "failed", "partial", "cancelled", "odd"] {
+        for output_dir in [None, Some("/downloads/a job")] {
+            for protocol in [crate::jobs::Protocol::Nzb, crate::jobs::Protocol::Torrent] {
+                for archived_at in [None, Some(77)] {
+                    id += 1;
+                    let mut row = finished(id);
+                    row.status = status.to_string();
+                    row.output_dir = output_dir.map(str::to_string);
+                    row.protocol = protocol;
+                    row.archived_at = archived_at;
+                    if id % 2 == 0 {
+                        row.metadata = Some(r#"{"attributes":{"k":"v"}}"#.to_string());
+                        row.server_attribution = Some("{}".to_string());
+                    }
+                    db.insert_job_history(&row).unwrap();
+                }
+            }
+        }
+    }
+    assert_eq!(id, 40);
+    for job_id in 1..=id {
+        let whole = db.get_job_history(job_id).unwrap().unwrap();
+        let output = db.job_history_output(job_id).unwrap().unwrap();
+        assert_eq!(
+            (
+                output.status,
+                output.output_dir,
+                output.protocol,
+                output.archived_at
+            ),
+            (
+                whole.status,
+                whole.output_dir,
+                whole.protocol,
+                whole.archived_at
+            ),
+            "job {job_id}"
+        );
+    }
+    assert!(db.get_job_history(id + 1).unwrap().is_none());
+    assert_eq!(db.job_history_output(id + 1).unwrap(), None);
+}
+
 // Finishing a job keeps its stored NZB where it is, for its history to read;
 // deleting the history row removes it.
 #[test]
