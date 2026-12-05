@@ -21,7 +21,7 @@ use tokio::{
     time::Instant,
 };
 use tokio_util::sync::CancellationToken;
-use tracing::{Instrument, debug, debug_span, trace, warn};
+use tracing::{Instrument, debug, debug_span, trace};
 use url::Url;
 
 use crate::core::net::{ClientShape, DatagramSocket, HttpClients};
@@ -452,6 +452,9 @@ pub(crate) fn host_ssdp_socket(from: Ipv4Addr) -> std::io::Result<tokio::net::Ud
 /// Search for devices of `kind` over `socket`, bound on the interface to
 /// search, for `timeout`, sending each that answers to `tx`; returns how
 /// many answered.
+// How much of an SSDP answer that does not parse a log line carries.
+const SSDP_RESPONSE_LOG_BYTES: usize = 256;
+
 pub async fn discover_once(
     tx: &UnboundedSender<Discovered>,
     kind: &str,
@@ -477,14 +480,37 @@ pub async fn discover_once(
             _ = &mut timeout, if !timed_out => {
                 timed_out = true;
             }
-            Ok((len, addr)) = socket.recv_from(&mut buffer), if !timed_out => {
+            received = socket.recv_from(&mut buffer), if !timed_out => {
+                let (len, addr) = match received {
+                    Ok(received) => received,
+                    // One datagram that could not be read: the next may be.
+                    Err(e) if crate::core::net::is_datagram_error(&e) => {
+                        debug!("receiving an SSDP response failed: {e:#}");
+                        continue;
+                    }
+                    // Any other failure gives no more answers: the search
+                    // ends with what it found.
+                    Err(e) => {
+                        debug!("the SSDP socket failed; ending the search: {e:#}");
+                        break;
+                    }
+                };
                 let response = &buffer[..len];
                 match parse_upnp_discover_response(response, addr) {
                     Ok(r) => {
                         tx.send(Ok(r))?;
                         discovered += 1;
                     },
-                    Err(e) => warn!(response=?BStr::new(response), "failed to parse SSDP response: {e:#}"),
+                    // Any device on the network may answer, as often as it
+                    // likes: the line is throttled and carries only the
+                    // start of the answer.
+                    Err(e) => weaver_log_throttle::warn_throttled!(
+                        every = Duration::from_secs(600),
+                        %addr,
+                        len,
+                        response = ?BStr::new(&response[..len.min(SSDP_RESPONSE_LOG_BYTES)]),
+                        "failed to parse SSDP response: {e:#}"
+                    ),
                 };
             },
         }

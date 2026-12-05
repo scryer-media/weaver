@@ -83,6 +83,16 @@ pub struct HistoryFilter {
     pub offset: Option<u32>,
 }
 
+// What a history row records of how and where its job ended: its status,
+// its output folder, its protocol and when it was archived.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryOutput {
+    pub status: String,
+    pub output_dir: Option<String>,
+    pub protocol: weaver_server_jobs::jobs::model::Protocol,
+    pub archived_at: Option<i64>,
+}
+
 // The columns of a history row that a history edit changes, and when it was
 // archived, which an archive changes the same quiet way.
 #[derive(Clone, Debug, PartialEq, Eq)]

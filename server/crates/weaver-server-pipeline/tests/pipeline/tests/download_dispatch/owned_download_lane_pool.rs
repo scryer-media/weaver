@@ -1317,6 +1317,68 @@ async fn an_unanswered_article_never_spends_its_retry_budget() {
     }
 }
 
+// An article whose connection dropped because its tunnel stopped under it
+// was never answered: however often that happens while other segments
+// download, it keeps its whole retry budget, is never excluded from the
+// server, and starts no run of transport faults of its own.
+#[tokio::test(start_paused = true)]
+async fn an_article_on_a_lost_route_keeps_its_budget_and_its_server() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = DispatchFixture::new(&temp_dir).await;
+    let _server = install_one_server(&mut pipeline);
+    let job_id = JobId(20038);
+    let segment_id = SegmentId {
+        file_id: NzbFileId {
+            job_id,
+            file_index: 0,
+        },
+        segment_number: 0,
+    };
+    let spec = segmented_job_spec("Lost route", "lost-route.bin", &[128]);
+    pipeline.add_job(job_id, spec).await;
+    let state = pipeline.job_mut(job_id);
+    state.articles.active_mut().unwrap().download_queue = DownloadQueue::new();
+    state.articles.active_mut().unwrap().recovery_queue = DownloadQueue::new();
+
+    for attempt in 0..(MAX_SEGMENT_RETRIES + 3) {
+        pipeline
+            .metrics()
+            .segments_downloaded
+            .fetch_add(1, Ordering::Relaxed);
+        pipeline.hold_segments(&[segment_id]);
+        pipeline.open_pass(job_id);
+        let before = tokio::time::Instant::now();
+        pipeline.return_route_lost(segment_id, 0).await;
+        let deadline = pipeline
+            .parked_works_with_deadlines()
+            .find_map(|(deadline, work)| (work.segment_id == segment_id).then_some(deadline))
+            .expect("a lost route parks a retry")
+            .expect("the parked retry is timed");
+        assert!(
+            deadline.saturating_duration_since(before) < Duration::from_secs(5),
+            "attempt {attempt} parked for {:?}",
+            deadline.saturating_duration_since(before)
+        );
+        assert_eq!(pipeline.wake_all_retries(), 1);
+        let retry = pipeline.pop_download_work(job_id);
+        assert_eq!(retry.retry_count, 0, "attempt {attempt} spent the budget");
+        assert_eq!(
+            retry.exclude_servers,
+            weaver_nntp::ServerSet::EMPTY,
+            "attempt {attempt} excluded the server"
+        );
+    }
+    assert!(!pipeline.has_transport_streak(segment_id));
+    assert!(!pipeline.client().pool().requires_recovery(0));
+    assert_eq!(
+        pipeline
+            .metrics()
+            .segments_failed_permanent
+            .load(Ordering::Relaxed),
+        0
+    );
+}
+
 // An unanswered article neither extends nor ends a run of its own transport
 // faults: the run is still the article's when its next own fault arrives.
 #[tokio::test(start_paused = true)]

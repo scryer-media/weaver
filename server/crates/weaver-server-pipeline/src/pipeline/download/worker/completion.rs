@@ -1015,28 +1015,32 @@ impl Pipeline {
                 // lock, no clock read, no map lookup.
                 let metric_outcome = match attempt.outcome {
                     FetchAttemptOutcome::Success => {
-                        weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::Success
+                        Some(weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::Success)
                     }
                     FetchAttemptOutcome::NotFound => {
-                        weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::NotFound
+                        Some(weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::NotFound)
                     }
                     FetchAttemptOutcome::AuthenticationFailure => {
-                        weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::AuthFailure
+                        Some(weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::AuthFailure)
                     }
                     FetchAttemptOutcome::TransientFailure
                     | FetchAttemptOutcome::GroupSelectionRequired => {
-                        weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::TransientFailure
+                        Some(weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::TransientFailure)
                     }
                     FetchAttemptOutcome::PermanentFailure => {
-                        weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::PermanentFailure
+                        Some(weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::PermanentFailure)
                     }
                     FetchAttemptOutcome::QuotaBlocked | FetchAttemptOutcome::QuotaUnrequested => {
-                        weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::QuotaBlocked
+                        Some(weaver_server_base::operations::instrumentation::ServerAttemptOutcomeKind::QuotaBlocked)
                     }
+                    // The route went away under the connection: the server
+                    // said nothing, so nothing is booked against it.
+                    FetchAttemptOutcome::RouteLost => None,
                 };
-                if let Some(counters) = attribute_to_servers
-                    .then(|| self.server_counters.get(attempt.server_idx))
-                    .flatten()
+                if let Some(metric_outcome) = metric_outcome
+                    && let Some(counters) = attribute_to_servers
+                        .then(|| self.server_counters.get(attempt.server_idx))
+                        .flatten()
                 {
                     counters.note_attempt(metric_outcome, is_recovery);
                     // A quota block never reached the wire, so its `elapsed` is
@@ -1047,7 +1051,9 @@ impl Pipeline {
                 }
 
                 let outcome = match attempt.outcome {
-                    FetchAttemptOutcome::QuotaBlocked | FetchAttemptOutcome::QuotaUnrequested => {
+                    FetchAttemptOutcome::QuotaBlocked
+                    | FetchAttemptOutcome::QuotaUnrequested
+                    | FetchAttemptOutcome::RouteLost => {
                         continue;
                     }
                     FetchAttemptOutcome::Success => {
@@ -1185,7 +1191,8 @@ impl Pipeline {
                     segment_id: result.segment_id,
                     raw_size: raw_size_for_event,
                 });
-                warn!(segment = %result.segment_id, error = %error, "streamed yEnc decode failed");
+                // The failure is told once, throttled, where it is handled.
+                debug!(segment = %result.segment_id, error = %error, "streamed yEnc decode failed");
                 self.handle_decode_failure(
                     result.segment_id,
                     &error,
@@ -1669,7 +1676,10 @@ impl Pipeline {
                     // Every server is missing the id in use: the article moves
                     // to its next id, or with every id spent is booked missing.
                     if !self.spend_message_id(result.segment_id) {
-                        warn!(
+                        weaver_log_throttle::warn_throttled!(
+                            every = download::ARTICLE_WARNING_LOG_INTERVAL,
+                            key = self.article_warning_log_throttle => (job_id, download::ArticleWarning::Missing),
+                            job_id = job_id.0,
                             segment = %result.segment_id,
                             error = %failure.message,
                             "article missing on every server; segment lost"
@@ -1770,7 +1780,10 @@ impl Pipeline {
                     }
 
                     if next_retry > MAX_SEGMENT_RETRIES {
-                        warn!(
+                        weaver_log_throttle::warn_throttled!(
+                            every = download::ARTICLE_WARNING_LOG_INTERVAL,
+                            key = self.article_warning_log_throttle => (seg_id.file_id.job_id, download::ArticleWarning::RetriesSpent),
+                            job_id = (seg_id.file_id.job_id).0,
                             segment = %seg_id,
                             error = %failure.message,
                             retries = MAX_SEGMENT_RETRIES,
@@ -1832,7 +1845,10 @@ impl Pipeline {
                                 // again. Hold it past the recovery backoff so
                                 // the probe carries different work and a
                                 // healthy server can prove itself.
-                                warn!(
+                                weaver_log_throttle::warn_throttled!(
+                                    every = download::ARTICLE_WARNING_LOG_INTERVAL,
+                                    key = self.article_warning_log_throttle => (seg_id.file_id.job_id, download::ArticleWarning::RetryHeld),
+                                    job_id = (seg_id.file_id.job_id).0,
                                     segment = %seg_id,
                                     error = %failure.message,
                                     hold_secs = SEGMENT_TRANSPORT_HOLD_DELAY.as_secs(),
@@ -1890,7 +1906,10 @@ impl Pipeline {
                             }
                         }
                     } else {
-                        warn!(
+                        weaver_log_throttle::warn_throttled!(
+                            every = download::ARTICLE_WARNING_LOG_INTERVAL,
+                            key = self.article_warning_log_throttle => (seg_id.file_id.job_id, download::ArticleWarning::JobGone),
+                            job_id = (seg_id.file_id.job_id).0,
                             segment = %seg_id,
                             error = %failure.message,
                             "download failed (job gone, not retrying)"

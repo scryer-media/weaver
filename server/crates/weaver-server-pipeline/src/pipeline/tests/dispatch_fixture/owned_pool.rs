@@ -177,6 +177,62 @@ impl DispatchFixture {
             .await;
     }
 
+    // The article's connection on lane 0 dropped because its tunnel stopped
+    // under it: the lane's trace goes through the owned lane's own
+    // translation, then to the pipeline as `return_fetch_cause` hands it.
+    pub async fn return_route_lost(&mut self, segment_id: SegmentId, retry_count: u32) {
+        let mut work = super::results::held_works(&[segment_id])
+            .pop()
+            .expect("one work per segment");
+        work.retry_count = retry_count;
+        let trace = weaver_nntp::client::DecodedBodyTrace {
+            attempts: vec![weaver_nntp::client::FetchAttemptTrace {
+                route_feedback: None,
+                connection_health: None,
+                server_idx: 0,
+                remote_ip: None,
+                elapsed: Duration::ZERO,
+                outcome: weaver_nntp::client::FetchAttemptOutcome::RouteLost,
+                error: Some("the tunnel stopped before this connection finished".into()),
+            }],
+            result: Err(weaver_nntp::client::DecodedBodyError::Nntp(
+                weaver_nntp::NntpError::Io(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionAborted,
+                    "the tunnel stopped before this connection finished",
+                )),
+            )),
+        };
+        let mut result = crate::pipeline::download::owned_lane::result_from_trace(
+            work,
+            0,
+            0,
+            segment_id.file_id.job_id,
+            trace,
+            DownloadLaneObservation {
+                server_idx: Some(0),
+                mode: DownloadLaneMode::Sequential,
+                supports_pipelining: false,
+                latency_sample: None,
+                cold: false,
+                transfer: None,
+                payload_bytes: 0,
+                policy_elapsed: Duration::ZERO,
+                pressure_clear: true,
+                fed: false,
+                batch_complete: true,
+                batch_clean: false,
+                unresolved_count: 0,
+                connection_discarded: true,
+                answered_pipelined: false,
+            },
+            weaver_nntp::ServerSet::EMPTY,
+            false,
+        );
+        // As `return_fetch_cause` releases the lane's hold.
+        result.release_connection_slot = true;
+        self.0.handle_download_done(result).await;
+    }
+
     pub fn transport_streak(&self, id: SegmentId) -> Option<u32> {
         self.0
             .transport_failure_streaks

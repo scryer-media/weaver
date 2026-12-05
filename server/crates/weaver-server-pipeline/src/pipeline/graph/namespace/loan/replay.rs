@@ -216,6 +216,7 @@ impl NamespaceWriter {
                 window: None,
                 open: RefCell::new(None),
                 reads: 0,
+                shared_reads: Default::default(),
                 repaired: Repaired::new(&self.working_dir, namespace, node)?,
                 found: Vec::new(),
                 diagnostics: Vec::new(),

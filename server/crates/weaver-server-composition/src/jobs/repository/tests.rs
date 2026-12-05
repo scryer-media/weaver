@@ -553,6 +553,57 @@ fn stored_nzbs(db: &Database, job_id: u64) -> i64 {
     )
 }
 
+// The narrow read of how and where a job ended gives what the whole row
+// gives of it, for every status, folder, protocol and archive time, with
+// metadata and server attribution on the row or not, and nothing for an id
+// with no row.
+#[test]
+fn the_output_of_a_history_row_is_what_the_whole_row_holds() {
+    let db = Database::open_in_memory().unwrap();
+    let mut id = 0;
+    for status in ["complete", "failed", "partial", "cancelled", "odd"] {
+        for output_dir in [None, Some("/downloads/a job")] {
+            for protocol in [crate::jobs::Protocol::Nzb, crate::jobs::Protocol::Torrent] {
+                for archived_at in [None, Some(77)] {
+                    id += 1;
+                    let mut row = finished(id);
+                    row.status = status.to_string();
+                    row.output_dir = output_dir.map(str::to_string);
+                    row.protocol = protocol;
+                    row.archived_at = archived_at;
+                    if id % 2 == 0 {
+                        row.metadata = Some(r#"{"attributes":{"k":"v"}}"#.to_string());
+                        row.server_attribution = Some("{}".to_string());
+                    }
+                    db.insert_job_history(&row).unwrap();
+                }
+            }
+        }
+    }
+    assert_eq!(id, 40);
+    for job_id in 1..=id {
+        let whole = db.get_job_history(job_id).unwrap().unwrap();
+        let output = db.job_history_output(job_id).unwrap().unwrap();
+        assert_eq!(
+            (
+                output.status,
+                output.output_dir,
+                output.protocol,
+                output.archived_at
+            ),
+            (
+                whole.status,
+                whole.output_dir,
+                whole.protocol,
+                whole.archived_at
+            ),
+            "job {job_id}"
+        );
+    }
+    assert!(db.get_job_history(id + 1).unwrap().is_none());
+    assert_eq!(db.job_history_output(id + 1).unwrap(), None);
+}
+
 // Finishing a job keeps its stored NZB where it is, for its history to read;
 // deleting the history row removes it.
 #[test]
@@ -1400,4 +1451,65 @@ fn the_credential_reads_find_what_the_table_reads_did() {
         assert!(!indexed.is_empty(), "nothing seeded for {sql}");
         assert_eq!(indexed, fetch_column(&db, through, vec![], column), "{sql}");
     }
+}
+
+// Moving a job into history writes the files it left not whole beside its
+// row; finishing again replaces the list, and deleting the entry removes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_files_a_job_left_not_whole_go_with_its_history_row() {
+    let db = Database::open_in_memory().unwrap();
+    let archive = |row: &JobHistoryRow, incomplete: Option<&[&str]>| {
+        db.create_active_job(&sample_job(7)).unwrap();
+        db.try_queue_delivered_archive(
+            JobId(7),
+            row.clone(),
+            None,
+            None,
+            incomplete.map(|paths| paths.iter().map(|path| path.to_string()).collect()),
+        )
+        .unwrap()
+    };
+    let among = |paths: &[&str]| {
+        let mut found: Vec<String> = db
+            .incomplete_history_files_among(7, paths.iter().map(|path| path.to_string()).collect())
+            .unwrap()
+            .into_iter()
+            .collect();
+        found.sort();
+        found
+    };
+    let asked = ["E01.mkv", "E02.mkv", "Sub/E03.mkv", "E04.mkv"];
+    let stored = || {
+        fetch_i64(
+            &db,
+            "SELECT COUNT(*) FROM job_history_incomplete_files WHERE job_id = {}",
+            vec![SqlArg::I64(7)],
+        )
+    };
+
+    let mut partial = finished(7);
+    partial.status = "partial".to_string();
+    archive(&partial, Some(&["E02.mkv", "Sub/E03.mkv", "E02.mkv"]))
+        .await
+        .unwrap();
+    assert_eq!(among(&asked), ["E02.mkv", "Sub/E03.mkv"]);
+    assert_eq!(stored(), 2);
+    assert!(db.history_incomplete_files_recorded(7).unwrap());
+
+    // Finished again, whole this time.
+    archive(&finished(7), Some(&[])).await.unwrap();
+    assert!(among(&asked).is_empty());
+    assert!(db.history_incomplete_files_recorded(7).unwrap());
+
+    // Archived with nothing to say which files are whole: the old list goes
+    // and the entry says it has none.
+    archive(&partial, Some(&["E01.mkv"])).await.unwrap();
+    archive(&partial, None).await.unwrap();
+    assert_eq!(stored(), 0);
+    assert!(!db.history_incomplete_files_recorded(7).unwrap());
+
+    archive(&partial, Some(&["E04.mkv"])).await.unwrap();
+    assert_eq!(among(&asked), ["E04.mkv"]);
+    assert!(db.delete_job_history(7).unwrap());
+    assert_eq!(stored(), 0);
 }

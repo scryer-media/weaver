@@ -543,7 +543,10 @@ impl Pipeline {
         let job_id = segment_id.file_id.job_id;
         let refused_by = self.login_refused_unasked(job_id, exclude_servers);
         if warn_per_article {
-            warn!(
+            weaver_log_throttle::warn_throttled!(
+                every = download::ARTICLE_WARNING_LOG_INTERVAL,
+                key = self.article_warning_log_throttle => (job_id, download::ArticleWarning::Unservable),
+                job_id = job_id.0,
                 segment = %segment_id,
                 exclude_servers = ?exclude_servers,
                 refusing_credentials = ?refused_by,

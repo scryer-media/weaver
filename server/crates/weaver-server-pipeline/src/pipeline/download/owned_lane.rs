@@ -2674,6 +2674,17 @@ pub fn result_from_trace(
             failure.settle_group_refusal(work.groups.is_empty(), group_selected);
         }
     }
+    // The connection's route went away under it: the server never answered
+    // for the article, so it is unanswered rather than a transport fault of
+    // its own. The connection is gone all the same, as told above.
+    if attempts
+        .iter()
+        .any(|attempt| attempt.outcome == weaver_nntp::client::FetchAttemptOutcome::RouteLost)
+        && let Err(DownloadError::Fetch(failure)) = &mut data
+        && failure.kind == DownloadFailureKind::EstablishedTransport
+    {
+        failure.kind = DownloadFailureKind::Unanswered;
+    }
     DownloadResult {
         lane_id,
         job_id,

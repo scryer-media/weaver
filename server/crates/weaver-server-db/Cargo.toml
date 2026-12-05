@@ -23,6 +23,7 @@ sqlx = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+weaver-log-throttle = { workspace = true }
 weaver-server-base = { path = "../weaver-server-base" }
 weaver-server-disk = { path = "../weaver-server-disk" }
 

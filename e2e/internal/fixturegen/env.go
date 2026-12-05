@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/scryer-media/weaver/e2e/internal/corpus"
 )
 
 const (
@@ -226,6 +228,14 @@ type Artifact struct {
 	// and validates every clip against a size floor. An archive artifact is
 	// never resumable: a half-written volume set must be rebuilt whole.
 	Resumable bool
+	// Recorded names, for a file of the artifact, the ledger path that holds
+	// an exact copy of it. A clip encode is not byte-reproducible across
+	// machines: x264's output depends on the thread count it picks from the
+	// cores. So when that copy is on disk with the size and digest the ledger
+	// records, the cache takes the file from it and the build, which skips a
+	// clip already in place, encodes nothing. A recipe change to such a file
+	// takes effect only once its recorded copy is deleted.
+	Recorded map[string]string
 	// Build populates the artifact's own Env output directory.
 	Build func(ctx context.Context, env *Env) error
 }
@@ -248,6 +258,10 @@ type ArtifactCache struct {
 	// identities memoises the per-artifact key so a fan-out of scenarios does
 	// not re-hash the generator source once per lookup.
 	identities map[string]string
+	// ledger is test-corpus/sources.json, read once for the recorded copies;
+	// nil when it cannot be read.
+	ledgerOnce sync.Once
+	ledger     *corpus.Ledger
 }
 
 // NewArtifactCache prepares a cache rooted at dir.
@@ -369,6 +383,9 @@ func (cache *ArtifactCache) build(ctx context.Context, env *Env, artifact Artifa
 	if err := os.MkdirAll(filepath.Join(work, outputDir), 0o755); err != nil {
 		return err
 	}
+	if err := cache.seedRecorded(env.Root, artifact, filepath.Join(work, outputDir)); err != nil {
+		return fmt.Errorf("seed artifact %s: %w", artifact.Name, err)
+	}
 	inner := &Env{Root: env.Root, Work: work, Slug: "artifact:" + artifact.Name, Lock: env.Lock, Docker: env.Docker, Artifacts: cache}
 	if err := artifact.Build(ctx, inner); err != nil {
 		return fmt.Errorf("build artifact %s: %w", artifact.Name, err)
@@ -404,6 +421,47 @@ func (cache *ArtifactCache) build(ctx context.Context, env *Env, artifact Artifa
 		return err
 	}
 	return os.RemoveAll(work)
+}
+
+// seedRecorded copies into dir each file of the artifact whose recorded ledger
+// copy is on disk with the size and digest the ledger records. A file already
+// in dir, a salted or unledgered path, and a copy that is missing or differs
+// are left to the build.
+func (cache *ArtifactCache) seedRecorded(root string, artifact Artifact, dir string) error {
+	if len(artifact.Recorded) == 0 {
+		return nil
+	}
+	cache.ledgerOnce.Do(func() {
+		if ledger, _, err := corpus.LoadLedger(root); err == nil {
+			cache.ledger = ledger
+		}
+	})
+	if cache.ledger == nil {
+		return nil
+	}
+	for _, file := range artifact.Files {
+		path, ok := artifact.Recorded[file]
+		if !ok {
+			continue
+		}
+		entry, ok := cache.ledger.Entry(path)
+		if !ok || entry.Salted || entry.BLAKE3 == "" {
+			continue
+		}
+		destination := filepath.Join(dir, filepath.FromSlash(file))
+		if _, err := os.Stat(destination); err == nil {
+			continue
+		}
+		source := corpus.HostPath(root, path)
+		digest, err := hashCorpusFile(source)
+		if err != nil || digest.BLAKE3 != entry.BLAKE3 || digest.Size != entry.Size {
+			continue
+		}
+		if err := CopyFile(source, destination); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func complete(dir string, files []string) bool {

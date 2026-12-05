@@ -19,6 +19,7 @@
 // identifies it, and the next bind gives it the described name. A described
 // file no member is is announced absent, and the repair writes it whole.
 
+mod columns;
 pub(crate) mod facts;
 mod identity;
 mod rebuild;
@@ -474,6 +475,12 @@ struct Fronts {
 }
 
 impl Par3 {
+    // A repair's workspace: what it was granted, or the object's own
+    // allowance when it was granted none, as PAR2 sizes its own.
+    fn workspace(&self, budget: &weaver_graph::Budget) -> u64 {
+        budget.memory_or(self.memory_limit)
+    }
+
     pub fn new(id: ObjectId) -> Self {
         Self {
             id,
@@ -1384,7 +1391,7 @@ impl Recovery for Par3 {
         let mut waiting = 0;
         self.ruled.clear();
         let arriving = self.arriving();
-        for (set, payloads) in sets.into_iter().zip(payloads) {
+        for (set, mut payloads) in sets.into_iter().zip(payloads) {
             // The digest of the set's root packet, which its recovery packets
             // name it by.
             let id: String = set
@@ -1409,16 +1416,18 @@ impl Recovery for Par3 {
                 }
             } else {
                 rebuild::repair_set(
-                    (&set, &payloads, &volumes),
+                    (&set, &mut payloads, &volumes),
                     &self.bound,
+                    &self.input,
                     coming,
                     weaver_graph::Budget {
-                        memory_bytes: Some(budget.memory_or(self.memory_limit)),
+                        memory_bytes: Some(self.workspace(&budget)),
                         window_bytes: budget.window_bytes,
                         window_reserved: budget.window_reserved,
                         threads: budget.threads,
                         pool: budget.pool.clone(),
                         lender: budget.lender.clone(),
+                        storage: budget.storage,
                     },
                     access,
                 )

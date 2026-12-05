@@ -141,6 +141,195 @@ async fn a_dialed_tunnel_stream_dropped_off_the_runtime_closes_inside_it() {
     assert!(closed.load(std::sync::atomic::Ordering::SeqCst));
 }
 
+// What a scripted stream's read answers.
+#[derive(Clone, Copy)]
+enum ScriptedRead {
+    Pending,
+    Data,
+    EndOfStream,
+    Error(io::ErrorKind),
+}
+
+// A stream whose every read and write answers as scripted, as a tunnel's
+// socket does once its connection has ended one way or another.
+struct ScriptedStream {
+    read: ScriptedRead,
+    write: Option<io::ErrorKind>,
+}
+impl AsyncRead for ScriptedStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match self.read {
+            ScriptedRead::Pending => Poll::Pending,
+            ScriptedRead::Data => {
+                buf.put_slice(b"x");
+                Poll::Ready(Ok(()))
+            }
+            ScriptedRead::EndOfStream => Poll::Ready(Ok(())),
+            ScriptedRead::Error(kind) => Poll::Ready(Err(io::Error::new(kind, "scripted"))),
+        }
+    }
+}
+impl AsyncWrite for ScriptedStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Poll::Ready(match self.write {
+            Some(kind) => Err(io::Error::new(kind, "scripted")),
+            None => Ok(buf.len()),
+        })
+    }
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+// A session's own stream over `inner`, as a hop's dial wraps it, and
+// whether its outcome was told a failure.
+fn session_stream(
+    inner: ScriptedStream,
+) -> (
+    OutcomeStream,
+    Arc<ConnectionOutcome>,
+    Arc<std::sync::atomic::AtomicBool>,
+) {
+    let outcome = Arc::new(ConnectionOutcome::default());
+    let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = failed.clone();
+    outcome.on_failure(move || flag.store(true, std::sync::atomic::Ordering::SeqCst));
+    let stream = OutcomeStream::new(
+        DialedStream::Tunnel(Box::new(inner)),
+        outcome.clone(),
+        None,
+        None,
+    )
+    .telling_route_loss();
+    (stream, outcome, failed)
+}
+
+// An abort read on a session's stream is its route going away; a reset or
+// an end of stream is the far side's word and stays what it was.
+#[tokio::test]
+async fn a_session_stream_tells_an_aborted_read_as_a_lost_route() {
+    for (read, lost, failed) in [
+        (
+            ScriptedRead::Error(io::ErrorKind::ConnectionAborted),
+            true,
+            true,
+        ),
+        (
+            ScriptedRead::Error(io::ErrorKind::ConnectionReset),
+            false,
+            true,
+        ),
+        (ScriptedRead::EndOfStream, false, false),
+    ] {
+        let (mut stream, outcome, failure) = session_stream(ScriptedStream { read, write: None });
+        let mut buf = [0u8; 8];
+        let _ = stream.read(&mut buf).await;
+        assert_eq!(outcome.lost_route(), lost);
+        assert_eq!(
+            failure.load(std::sync::atomic::Ordering::SeqCst),
+            failed,
+            "the failure is told as before"
+        );
+    }
+}
+
+// A failed write asks a read why. An abort there is the route going away;
+// a read still waiting, one with data, or a reset says nothing of the
+// route. A write that is itself aborted needs no read.
+#[tokio::test]
+async fn a_session_stream_asks_a_read_why_a_write_failed() {
+    for (write, read, lost) in [
+        (
+            io::ErrorKind::BrokenPipe,
+            ScriptedRead::Error(io::ErrorKind::ConnectionAborted),
+            true,
+        ),
+        (io::ErrorKind::BrokenPipe, ScriptedRead::Pending, false),
+        (io::ErrorKind::BrokenPipe, ScriptedRead::Data, false),
+        (
+            io::ErrorKind::BrokenPipe,
+            ScriptedRead::Error(io::ErrorKind::ConnectionReset),
+            false,
+        ),
+        (
+            io::ErrorKind::ConnectionAborted,
+            ScriptedRead::Pending,
+            true,
+        ),
+    ] {
+        let (mut stream, outcome, failure) = session_stream(ScriptedStream {
+            read,
+            write: Some(write),
+        });
+        let error = stream.write(b"BODY <a@b>\r\n").await.unwrap_err();
+        assert_eq!(error.kind(), write, "the write's own error is returned");
+        assert_eq!(outcome.lost_route(), lost, "{write:?} then {:?}", lost);
+        assert!(failure.load(std::sync::atomic::Ordering::SeqCst));
+    }
+}
+
+// Only a session's own stream speaks for its route: the same abort on a
+// stream wrapped elsewhere is not told as one.
+#[tokio::test]
+async fn only_a_session_stream_tells_a_lost_route() {
+    let outcome = Arc::new(ConnectionOutcome::default());
+    let mut stream = OutcomeStream::new(
+        DialedStream::Tunnel(Box::new(ScriptedStream {
+            read: ScriptedRead::Error(io::ErrorKind::ConnectionAborted),
+            write: Some(io::ErrorKind::BrokenPipe),
+        })),
+        outcome.clone(),
+        None,
+        None,
+    );
+    let mut buf = [0u8; 8];
+    assert!(stream.read(&mut buf).await.is_err());
+    assert!(stream.write(b"x").await.is_err());
+    assert!(!outcome.lost_route());
+}
+
+// A connection on a WireGuard tunnel that stops under it: the read and the
+// write that find it gone both tell the route as lost.
+#[tokio::test]
+async fn a_stopped_wireguard_tunnel_is_told_as_a_lost_route() {
+    let peer = crate::test_support::WireGuardTestPeer::start().await;
+    for read in [true, false] {
+        let provider = Arc::new(
+            crate::WireGuardTunnelProvider::new(
+                peer.client_spec("1"),
+                Arc::new(crate::NoopTunnelObserver),
+            )
+            .with_udp_factory(bottom()),
+        );
+        let session = wireguard_session(1, provider.clone(), provider.clone(), bottom(), vec![], 1);
+        let mut dialed = session.dial(&probe_target()).await.unwrap();
+        assert!(!dialed.outcome.lost_route());
+        TunnelProvider::retire(&*provider).await;
+        if read {
+            let mut buf = [0u8; 8];
+            let error = dialed.stream.read(&mut buf).await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted, "{error}");
+        } else {
+            // The write fails once the stop has reached the socket.
+            while dialed.stream.write(b"GET / HTTP/1.1\r\n").await.is_ok() {
+                tokio::task::yield_now().await;
+            }
+        }
+        assert!(dialed.outcome.lost_route(), "read {read}");
+    }
+}
+
 async fn connect_proxy(
     expected: String,
     next: SocketAddr,
@@ -3056,6 +3245,29 @@ fn a_revoked_leg_reports_no_route() {
         leg.bind_local_udp("127.0.0.1:0".parse().unwrap()),
         Some(Err(_))
     ));
+}
+
+// A host datagram socket bound through stacked legs stops when any one of
+// them is revoked, the one beneath included; one bound at the egress alone
+// is stopped by none.
+#[test]
+fn a_socket_bound_through_a_leg_stops_when_any_leg_beneath_it_is_revoked() {
+    let local: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let egress = bottom();
+    let unguarded = egress.bind_local_udp(local).unwrap().unwrap();
+    let lower = Arc::new(Revocable::new(egress));
+    let upper = Revocable::new(Arc::clone(&lower) as Arc<dyn Dialer>);
+    let bound = upper.bind_local_udp(local).unwrap().unwrap();
+    let beside = upper.bind_local_udp(local).unwrap().unwrap();
+    assert!(bound.gate.check().is_ok());
+
+    lower.revoke();
+    assert!(!upper.is_revoked());
+    for gate in [&bound.gate, &beside.gate] {
+        let error = gate.check().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    }
+    assert!(unguarded.gate.check().is_ok());
 }
 
 // Gives torrents every byte of the sides and usenet none.

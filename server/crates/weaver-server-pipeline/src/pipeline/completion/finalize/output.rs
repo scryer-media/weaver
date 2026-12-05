@@ -2566,6 +2566,12 @@ impl Pipeline {
                         .fetch_add(outcome.renamed_members.len() as u64, Ordering::Relaxed);
                 }
                 self.record_file_renames(job_id, &outcome.renamed_members);
+                if !outcome.renamed_members.is_empty() {
+                    self.delivery_renames
+                        .entry(job_id)
+                        .or_default()
+                        .extend(outcome.renamed_members.iter().cloned());
+                }
                 let Some(state) = self.jobs.get_mut(&job_id) else {
                     warn!(
                         job_id = job_id.0,

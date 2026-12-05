@@ -234,6 +234,9 @@ pub struct Kept {
     pub(crate) open: bool,
     // How far the run has read, which a repair behind it invalidates.
     pub reached: u64,
+    // The first byte a read of the run found lost, nothing more coming for
+    // it: the run ends on it, and a repair that brings it starts it over.
+    pub lost_at: Option<u64>,
     // The closed length the run read, a dependency even before any payload
     // byte of this volume was read. Only another closed length breaks it.
     pub length_read: Option<u64>,
@@ -269,6 +272,7 @@ impl Kept {
             settled: false,
             open: false,
             reached: 0,
+            lost_at: None,
             length_read: None,
         }
     }
@@ -448,7 +452,12 @@ impl Envelopes {
                     .write(LoopSite::Capture, offset, bytes, None, false)?;
             }
             kept.coverage.write(range, provenance);
-            if (provenance == Provenance::Repaired || mends) && range.start < kept.reached {
+            // A run that found these bytes lost ended on them: they let it
+            // read on only by starting over, as a repair behind it does.
+            let ended_on = kept.lost_at.is_some_and(|at| range.contains(at));
+            if (provenance == Provenance::Repaired || mends)
+                && (range.start < kept.reached || ended_on)
+            {
                 state.generation += 1;
                 state.repaired += 1;
             }
@@ -885,6 +894,7 @@ impl Shelf {
         self.update(|state| {
             for kept in state.kept.values_mut() {
                 kept.reached = 0;
+                kept.lost_at = None;
                 kept.length_read = None;
             }
             state.generation

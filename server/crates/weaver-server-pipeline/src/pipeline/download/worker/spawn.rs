@@ -202,7 +202,8 @@ impl Pipeline {
                 Err(e) => {
                     let error = e.to_string();
                     metrics.decode_errors.fetch_add(1, Ordering::Relaxed);
-                    warn!(segment = %segment_id, error = %error, "yEnc decode failed");
+                    // The failure is told once, throttled, where it is handled.
+                    debug!(segment = %segment_id, error = %error, "yEnc decode failed");
                     send_blocking_decode_failure(&tx, segment_id, raw_size, servers, error);
                 }
             }

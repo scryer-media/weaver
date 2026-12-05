@@ -41,9 +41,8 @@ impl Api {
     const EDIT_TRACKER_NO_CONTENT: Self = Self(2, 13, 0);
     // A tracker's state may be 5, an error, or 6, unreachable (2.13.0).
     const TRACKER_ERROR_STATES: Self = Self(2, 13, 0);
-    // `auth/login` answers 204 or 401, `torrents/add` its counts, and an
-    // unknown action "Endpoint does not exist" (2.14.0).
-    const LOGIN_STATUS: Self = Self(2, 14, 0);
+    // `torrents/add` answers its counts, and an unknown action "Endpoint
+    // does not exist" (2.14.0).
     const ADD_COUNTS: Self = Self(2, 14, 0);
     const ENDPOINT_DOES_NOT_EXIST: Self = Self(2, 14, 0);
 
@@ -81,22 +80,19 @@ impl Api {
         }
     }
 
-    /// `auth/login` when the credentials hold.
+    /// `auth/login` when the credentials hold. Under every version this is
+    /// the answer from before 2.14.0, which replaced it with 204: Sonarr
+    /// before 4.0.17 and Radarr releases before 2026 take a login as refused unless
+    /// its body is "Ok.", and every later client takes it as success.
     pub(super) fn logged_in(self) -> Response {
-        if self >= Self::LOGIN_STATUS {
-            StatusCode::NO_CONTENT.into_response()
-        } else {
-            text(StatusCode::OK, "Ok.")
-        }
+        text(StatusCode::OK, "Ok.")
     }
 
-    /// `auth/login` when they do not.
+    /// `auth/login` when they do not: "Fails.", which those clients report
+    /// as a failed login where they report a 401 as a failed connection,
+    /// and later clients read as a refusal too.
     pub(super) fn login_refused(self) -> Response {
-        if self >= Self::LOGIN_STATUS {
-            text(StatusCode::UNAUTHORIZED, "Unauthorized")
-        } else {
-            text(StatusCode::OK, "Fails.")
-        }
+        text(StatusCode::OK, "Fails.")
     }
 
     /// `torrents/add` once every torrent has been tried: the torrents

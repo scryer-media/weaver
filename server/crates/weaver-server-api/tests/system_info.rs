@@ -50,6 +50,7 @@ const SYSTEM_INFO_QUERY: &str = r#"
       labels
       path
       error
+      capacityCaveat
       capacity { totalBytes usedBytes freeBytes }
     }
   }
@@ -213,6 +214,8 @@ async fn configured_storage_merges_equal_paths_and_keeps_unavailable_paths() {
         complete["labels"].as_array().unwrap(),
         &["Complete library", "Category: Movies"]
     );
+    // A folder on a disk of the machine's own carries no caveat.
+    assert!(complete["capacityCaveat"].is_null());
     assert!(complete["capacity"].is_object());
     assert!(complete["error"].is_null());
 

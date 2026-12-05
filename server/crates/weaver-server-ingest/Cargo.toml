@@ -26,7 +26,7 @@ weaver-server-base = { path = "../weaver-server-base" }
 weaver-server-db = { path = "../weaver-server-db" }
 weaver-server-settings = { path = "../weaver-server-settings" }
 weaver-server-jobs = { path = "../weaver-server-jobs" }
-blake3 = { workspace = true }
+blake3-scryer-media = { workspace = true }
 lzma-turbo = { workspace = true }
 rayon = { workspace = true, default-features = false }
 serde = { workspace = true }

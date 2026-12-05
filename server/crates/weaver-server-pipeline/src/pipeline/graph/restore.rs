@@ -162,7 +162,10 @@ impl Pipeline {
             // start as the restored job is installed.
             slots: 0,
             mail: self.graph_runs.sender(),
-            hardware: self.graph_hardware.clone(),
+            hardware: self
+                .graph_hardware
+                .clone()
+                .on_intermediate(&self.storage_capacity),
             metrics: Arc::clone(&self.metrics),
             extraction_limits: Arc::clone(&self.extraction_limits),
             spec_password,

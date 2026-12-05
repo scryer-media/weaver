@@ -129,7 +129,7 @@ impl DispatchFixture {
     pub fn last_refusal_log(&self, id: JobId) -> Option<Instant> {
         self.0
             .owned_lane_acquire_failure_log_throttle
-            .last_emitted_at(id)
+            .last_emitted_at(&id)
     }
 
     pub fn wait_reason(&self, id: JobId) -> Option<&'static str> {

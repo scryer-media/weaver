@@ -192,5 +192,46 @@ fn raw_cache_advice(_file: &File, _offset: u64, _len: u64, _advice: CacheAdvice)
     Ok(())
 }
 
+// Ask the system to start reading `len` bytes of `file` from `offset` into
+// the page cache, without waiting for them. Whether it took the advice: a
+// platform with none, or a refusal, gives false and changes nothing.
+pub fn advise_will_need(file: &File, offset: u64, len: u64) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::fd::AsRawFd;
+        let (Ok(offset), Ok(len)) = (libc::off_t::try_from(offset), libc::off_t::try_from(len))
+        else {
+            return false;
+        };
+        // SAFETY: the descriptor is open for as long as `file` is borrowed,
+        // and the call reads no memory of ours.
+        unsafe {
+            libc::posix_fadvise(file.as_raw_fd(), offset, len, libc::POSIX_FADV_WILLNEED) == 0
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        let (Ok(offset), Ok(count)) = (
+            libc::off_t::try_from(offset),
+            libc::c_int::try_from(len.min(libc::c_int::MAX as u64)),
+        ) else {
+            return false;
+        };
+        let advice = libc::radvisory {
+            ra_offset: offset,
+            ra_count: count,
+        };
+        // SAFETY: the descriptor is open for as long as `file` is borrowed,
+        // and `advice` outlives the call, which only reads it.
+        unsafe { libc::fcntl(file.as_raw_fd(), libc::F_RDADVISE, &advice) != -1 }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    {
+        let _ = (file, offset, len);
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests;

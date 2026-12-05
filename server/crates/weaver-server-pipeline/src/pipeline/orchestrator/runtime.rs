@@ -10,6 +10,7 @@ use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdm
 use crate::post_processing::instances::PostProcessingInstancesInternalQueries;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_base::operations::instrumentation::PipelinePhase;
+use weaver_server_base::runtime::backlog_sizing::backlog_memory_ceiling_bytes;
 use weaver_server_base::runtime::shutdown_steps::{
     bounded_shutdown_step, waited_shutdown_step, waited_shutdown_write,
 };
@@ -181,6 +182,9 @@ impl Pipeline {
             decode_threads = tuner.params().decode_thread_count,
             extract_threads = tuner.params().extract_thread_count,
             sevenz_decode_memory_mb = profile_tuning.sevenz_decode_memory_bytes / (1024 * 1024),
+            repair_memory_mb = profile_tuning.repair_memory_bytes / (1024 * 1024),
+            memory_planned_mb = profile_tuning.memory_plan.planned_bytes() / (1024 * 1024),
+            memory_plan_limit_mb = profile_tuning.memory_plan.limit_bytes() / (1024 * 1024),
             decode_backlog_budget_mb = decode_backlog_budget_bytes / (1024 * 1024),
             write_backlog_budget_mb = write_backlog_budget_bytes / (1024 * 1024),
             total_connections,
@@ -577,12 +581,14 @@ impl Pipeline {
             no_eligible_server_warn_throttle: Default::default(),
             body_lane_capacity_log_throttle: Default::default(),
             body_fetch_failure_log_throttle: Default::default(),
+            article_warning_log_throttle: Default::default(),
             inflight_moves: HashSet::new(),
             releasing_failed_jobs: HashSet::new(),
             pending_graph_terminals: HashMap::new(),
             deferred_moves: HashSet::new(),
             moves_awaiting_disk: HashMap::new(),
             reserved_complete_destinations: HashMap::new(),
+            delivery_renames: HashMap::new(),
             shared_state,
             db,
             fire_and_forget_tasks: Arc::new(std::sync::Mutex::new(tokio::task::JoinSet::new())),
@@ -2537,24 +2543,11 @@ pub(crate) fn compute_write_backlog_budget_bytes(
     profile: &SystemProfile,
     backlog_base_bytes: usize,
 ) -> usize {
-    use weaver_server_base::runtime::system_profile::StorageClass;
-
-    // The write backlog stays anchored to the tier's base size: growing it
-    // with memory only defers flushing into a larger end-of-job drain tail
-    // (measured as added wall variance), while decode-side scaling is what
-    // prevents pressure latch cycles during download waves.
-    let available_bytes = backlog_memory_ceiling_bytes(profile);
-    let base = backlog_base_bytes
-        .max(64 * 1024 * 1024)
-        .min((available_bytes / 8).max(64 * 1024 * 1024));
-
-    match profile.disk.storage_class {
-        StorageClass::Ssd => base,
-        StorageClass::Hdd => (base.saturating_mul(2)).min((available_bytes / 4).max(base)),
-        StorageClass::Network | StorageClass::Unknown => {
-            (base.saturating_mul(3) / 2).min((available_bytes / 5).max(base))
-        }
-    }
+    weaver_server_base::runtime::backlog_sizing::write_backlog_bytes(
+        &profile.disk.storage_class,
+        backlog_memory_ceiling_bytes(profile),
+        backlog_base_bytes,
+    )
 }
 
 // The bytes that may wait to be decoded, sized from the memory tier's base
@@ -2564,25 +2557,11 @@ pub(crate) fn compute_decode_backlog_budget_bytes(
     backlog_base_bytes: usize,
     write_backlog_budget_bytes: usize,
 ) -> usize {
-    const DECODE_BACKLOG_BASE_MULTIPLIER: usize = 3;
-    const DECODE_BACKLOG_MEMORY_FRACTION: usize = 8;
-    const DECODE_BACKLOG_MAX_BYTES: usize = 4 * 1024 * 1024 * 1024;
-
-    let available_bytes = backlog_memory_ceiling_bytes(profile);
-    // A full download wave (every lane's leased runway decoding at once) must
-    // fit under the soft limit on machines with memory to spare, or the
-    // pressure latch cycles on every wave; scale the budget with available
-    // memory instead of pinning it to the tier's base size alone.
-    let scaled = available_bytes / 12;
-    let memory_cap = (available_bytes / DECODE_BACKLOG_MEMORY_FRACTION)
-        .max(write_backlog_budget_bytes)
-        .min(DECODE_BACKLOG_MAX_BYTES);
-    let target = backlog_base_bytes
-        .saturating_mul(DECODE_BACKLOG_BASE_MULTIPLIER)
-        .max(scaled)
-        .max(write_backlog_budget_bytes);
-
-    target.min(memory_cap).max(1)
+    weaver_server_base::runtime::backlog_sizing::decode_backlog_bytes(
+        backlog_memory_ceiling_bytes(profile),
+        backlog_base_bytes,
+        write_backlog_budget_bytes,
+    )
 }
 
 // The figure every volume's buffer limits are sized on, and the memory that
@@ -2601,16 +2580,6 @@ pub fn volume_buffer_figure(
         download::volume_pace::TYPICAL_ARTICLE_BYTES,
     );
     (figure_bytes, memory_ceiling_bytes)
-}
-
-// The memory both backlog budgets are carved from: available memory with a
-// 256 MiB floor, capped by the container's limit when there is one.
-fn backlog_memory_ceiling_bytes(profile: &SystemProfile) -> usize {
-    let available_bytes = profile.memory.available_bytes.max(256 * 1024 * 1024);
-    match profile.memory.cgroup_limit {
-        Some(cgroup_limit) => available_bytes.min(cgroup_limit) as usize,
-        None => available_bytes as usize,
-    }
 }
 
 pub(crate) fn timestamp_secs() -> u64 {

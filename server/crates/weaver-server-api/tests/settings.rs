@@ -958,7 +958,9 @@ async fn the_machine_is_offered_only_the_profiles_it_can_honour() {
             },
             {
                 "profile": "BALANCED",
-                "sevenzDecodeMemoryBytes": 1024 * 1024 * 1024,
+                // The table asks a gibibyte; the memory plan fits it under
+                // this machine's 8 GiB beside everything else it counts.
+                "sevenzDecodeMemoryBytes": 876_609_536_u64,
                 "decodeThreads": 4,
                 "extractThreads": 2,
                 "maxConcurrentDownloads": null,

@@ -31,6 +31,15 @@ fn windows_recoverable_receive_code(code: i32) -> bool {
     )
 }
 
+/// Whether a receive failed because the socket has closed for good. Every
+/// other receive error leaves the socket to be read again.
+pub(crate) fn is_closed_receive_error(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::BrokenPipe | io::ErrorKind::NotConnected
+    )
+}
+
 pub(crate) fn is_recoverable_receive_error(error: &io::Error) -> bool {
     if matches!(
         error.kind(),
@@ -103,18 +112,27 @@ mod tests {
                 "{kind:?}"
             );
         }
+        // Neither skipped silently nor a closed socket: the receive rests.
         for kind in [
             io::ErrorKind::Other,
-            io::ErrorKind::BrokenPipe,
             io::ErrorKind::PermissionDenied,
-            io::ErrorKind::NotConnected,
             io::ErrorKind::UnexpectedEof,
+            io::ErrorKind::InvalidData,
         ] {
-            assert!(
-                !is_recoverable_receive_error(&io::Error::new(kind, "terminal")),
-                "{kind:?}"
-            );
+            let error = io::Error::new(kind, "resting");
+            assert!(!is_recoverable_receive_error(&error), "{kind:?}");
+            assert!(!is_closed_receive_error(&error), "{kind:?}");
         }
+        // Only a closed socket ends the reading.
+        for kind in [io::ErrorKind::BrokenPipe, io::ErrorKind::NotConnected] {
+            let error = io::Error::new(kind, "closed");
+            assert!(!is_recoverable_receive_error(&error), "{kind:?}");
+            assert!(is_closed_receive_error(&error), "{kind:?}");
+        }
+        assert!(is_closed_receive_error(&io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "the tunnel has stopped"
+        )));
     }
 
     #[test]

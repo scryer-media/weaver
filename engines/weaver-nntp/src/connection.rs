@@ -29,8 +29,9 @@ const SOCKET_READ_MAX: usize = 128 * 1024;
 const SOCKET_READ_FLOOR: usize = 32 * 1024;
 // All connections together keep their read buffers within this share of
 // memory, and within `READ_BUFFER_BUDGET_MAX`, unless the floor needs more.
-const READ_BUFFER_MEMORY_SHARE: u64 = 32;
-const READ_BUFFER_BUDGET_MAX: u64 = 256 * 1024 * 1024;
+// Public so a host that plans its memory can count this budget.
+pub const READ_BUFFER_MEMORY_SHARE: u64 = 32;
+pub const READ_BUFFER_BUDGET_MAX: u64 = 256 * 1024 * 1024;
 
 impl NntpBufferProfile {
     // Sizes for one of `total_connections` connections on a host with

@@ -7,9 +7,11 @@
 
 use super::*;
 
-// Ten slices; two articles of the payload, slices 2 to 5, never come.
+// Ten slices; three articles of the payload, slices 2 to 6, never come.
+// The first and last overlap at some columns, so a repair needs five
+// blocks by columns as by whole slices.
 const LENGTH: usize = 5000;
-const LOST: [ByteRange; 2] = [
+const LOST: [ByteRange; 3] = [
     ByteRange {
         start: 2 * ARTICLE,
         end: 3 * ARTICLE,
@@ -17,6 +19,10 @@ const LOST: [ByteRange; 2] = [
     ByteRange {
         start: 3 * ARTICLE,
         end: 4 * ARTICLE,
+    },
+    ByteRange {
+        start: 4 * ARTICLE,
+        end: 5 * ARTICLE,
     },
 ];
 
@@ -56,7 +62,7 @@ fn downloading(
     job.store.members.insert(member, held);
     let arrived = [
         ByteRange::new(0, LOST[0].start),
-        ByteRange::new(LOST[1].end, data.len() as u64),
+        ByteRange::new(LOST[2].end, data.len() as u64),
     ];
     for range in arrived {
         let bytes = &data[range.as_range().start as usize..range.end as usize];
@@ -79,7 +85,7 @@ fn now(object: &Par2) -> Vec<weaver_graph::VolumeIndex> {
         .collect()
 }
 
-// The refused articles ask for the volumes their four slices need while the
+// The refused articles ask for the volumes their five slices need while the
 // payload still comes, the same volumes a first repair short of them asked
 // for before; with those in hand, one repair rebuilds the payload, and a
 // set that rebuilt asks for nothing more.
@@ -107,7 +113,7 @@ fn refused_articles_ask_for_their_blocks_before_the_first_repair() {
     for lost in LOST {
         Recovery::refused(&mut job.object, member, lost);
     }
-    assert_eq!(job.object.needs_seen(&job.object.order[0]), (0, 4));
+    assert_eq!(job.object.needs_seen(&job.object.order[0]), (0, 5));
     let early = now(&job.object);
     assert_eq!(
         early, after_repair,
@@ -125,7 +131,7 @@ fn refused_articles_ask_for_their_blocks_before_the_first_repair() {
     assert_eq!(
         job.object
             .repair(&mut job.store, weaver_graph::Budget::default()),
-        RepairOutcome::Repaired { slices: 4 }
+        RepairOutcome::Repaired { slices: 5 }
     );
     assert_eq!(job.store.members[&member], data);
     assert!(
@@ -186,6 +192,89 @@ fn a_refused_slice_that_came_damaged_is_counted_once() {
     }
 }
 
+// The index in hand, every recovery volume's head sampled, and the payload
+// arriving but for `lost`, whose bytes the store holds as zeros and which
+// are refused.
+fn refusing(
+    data: &[u8],
+    files: &[(String, Vec<u8>)],
+    lost: &[ByteRange],
+) -> (Job<Par2>, MemberId, Vec<weaver_graph::VolumeIndex>) {
+    let mut job = job(&files[..1]);
+    let volumes: Vec<_> = files[1..].iter().map(|file| head(&mut job, file)).collect();
+    let member = job
+        .namespace
+        .announce("payload.bin", Some(data.len() as u64));
+    let mut held = data.to_vec();
+    let mut arrived = Vec::new();
+    let mut at = 0;
+    for range in lost {
+        held[range.as_range().start as usize..range.end as usize].fill(0);
+        arrived.push(ByteRange::new(at, range.start));
+        at = range.end;
+    }
+    arrived.push(ByteRange::new(at, data.len() as u64));
+    job.store.members.insert(member, held);
+    for &range in &arrived {
+        let bytes = &data[range.as_range().start as usize..range.end as usize];
+        job.arrive(member, range.start, bytes, Provenance::Fresh);
+    }
+    bind(&mut job);
+    for &range in &arrived {
+        let bytes = &data[range.as_range().start as usize..range.end as usize];
+        job.object
+            .feed(member, &segments(range.start, bytes, ARTICLE, BLOCK, true));
+    }
+    for &range in lost {
+        Recovery::refused(&mut job.object, member, range);
+    }
+    (job, member, volumes)
+}
+
+// Two slices refused at different bytes of each, the first half of one and
+// the second half of another, need one block by columns: a set of one block
+// does not rule impossible on them, and rebuilds both once its block comes.
+// Refused at the same bytes of each, they need two, and it does.
+#[test]
+fn refused_slices_at_different_columns_need_one_block() {
+    let data = payload(65, LENGTH);
+    let files = par2_set("set", &[("payload.bin", &data)], BLOCK, 1, 1);
+    let half = BLOCK / 2;
+    let apart = [
+        ByteRange::new(BLOCK, BLOCK + half),
+        ByteRange::new(3 * BLOCK + half, 4 * BLOCK),
+    ];
+    let (mut job, member, volumes) = refusing(&data, &files, &apart);
+    assert_eq!(job.object.needs_seen(&job.object.order[0]), (0, 2));
+    assert!(
+        !matches!(job.object.outcome(), Some(RepairOutcome::Impossible { .. })),
+        "{:?}",
+        job.object.outcome()
+    );
+    for (volume, file) in volumes.iter().zip(&files[1..]) {
+        rest(&mut job, *volume, file);
+    }
+    assert_eq!(
+        job.object
+            .repair(&mut job.store, weaver_graph::Budget::default()),
+        RepairOutcome::Repaired { slices: 2 }
+    );
+    assert_eq!(job.store.members[&member], data);
+
+    let together = [
+        ByteRange::new(BLOCK, BLOCK + half),
+        ByteRange::new(3 * BLOCK, 3 * BLOCK + half),
+    ];
+    let (job, _, _) = refusing(&data, &files, &together);
+    assert_eq!(
+        job.object.outcome(),
+        Some(RepairOutcome::Impossible {
+            damaged: 2,
+            reachable: 1
+        })
+    );
+}
+
 // Refused slices past every block the set can reach rule it impossible, as
 // they did, and ask for no volume: none could rebuild it.
 #[test]
@@ -200,7 +289,7 @@ fn a_loss_beyond_recovery_rules_impossible_and_asks_for_nothing() {
     assert_eq!(
         job.object.outcome(),
         Some(RepairOutcome::Impossible {
-            damaged: 4,
+            damaged: 5,
             reachable: 3
         })
     );

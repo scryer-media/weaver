@@ -2697,7 +2697,11 @@ impl NamespaceWriter {
         staged: &loan::Repaired,
         tail: bool,
     ) {
-        tracing::info!(
+        // A repair hands back its bytes in many small replays: one line a
+        // minute for each object says it is under way.
+        weaver_log_throttle::info_throttled!(
+            every = std::time::Duration::from_secs(60),
+            per = (self.scope, node.0),
             job_id = self.scope,
             node = node.0,
             kind = %tree.kind(node).map_or_default(|kind| kind.to_string()),

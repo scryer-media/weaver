@@ -60,8 +60,8 @@ import {
  * stored optional secret can be cleared, which sends `null` for it.
  * A WireGuard profile starts from a configuration file, uploaded or pasted,
  * which is how anyone actually has these details to hand, or from an empty
- * form. SSH signs in with an Ed25519 key and nothing else, so it has no
- * password.
+ * form. SSH signs in with an Ed25519 or ML-DSA key and nothing else, so it
+ * has no password.
  */
 
 const SECRET_KEYS = [

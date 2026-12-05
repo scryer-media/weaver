@@ -4,14 +4,19 @@
 mod bind_due;
 mod bind_members;
 mod carriers;
+mod columns;
 mod countless_names;
 mod cross_sets;
 mod early_refusals;
 mod facts;
+#[cfg(unix)]
+mod measure;
 mod past_hole;
 mod per_call;
 mod range_names;
 mod recovery_contracts;
+mod side_by_side;
+mod verdicts;
 
 use weaver_graph::recovery::RepairOutcome;
 use weaver_graph::{
@@ -371,7 +376,13 @@ fn an_unfed_clean_member_is_read_back_and_found_clean() {
             .repair(&mut job.store, weaver_graph::Budget::default()),
         RepairOutcome::Clean
     );
-    assert!(job.store.reads > 0);
+    // Read through the namespace or through a handle it lent.
+    let shared = job
+        .store
+        .shared
+        .0
+        .load(std::sync::atomic::Ordering::Relaxed);
+    assert!(job.store.reads + shared > 0);
     assert_eq!(job.store.writes, 0);
 }
 
@@ -598,11 +609,14 @@ fn a_member_that_moves_to_a_set_of_other_slices_takes_its_evidence_along() {
     bind(&mut job);
     let (first, second) = (job.object.order[0], job.object.order[1]);
     assert!(job.object.sets[&first].bound(member).is_some());
-    // Two of the first set's slices, one of the second's.
-    let lost = ByteRange::new(400, 600);
+    // Two of the first set's slices at the same bytes of each, so its one
+    // block rebuilds neither even by columns, and one of the second's.
+    let lost = [ByteRange::new(100, 200), ByteRange::new(612, 712)];
     let mut pieces = segments(0, &shared, ARTICLE, BLOCK, true);
     for piece in &mut pieces {
-        piece.verified = piece.range.intersect(lost).is_none();
+        piece.verified = lost
+            .iter()
+            .all(|lost| piece.range.intersect(*lost).is_none());
     }
     // Cut at the first set's slices, which the second's are made of.
     job.object.feed(member, &pieces);
@@ -610,7 +624,9 @@ fn a_member_that_moves_to_a_set_of_other_slices_takes_its_evidence_along() {
         job.object.grid.sizes(member),
         vec![BLOCK, 1024, crate::grid::WHOLE]
     );
-    Recovery::refused(&mut job.object, member, lost);
+    for lost in lost {
+        Recovery::refused(&mut job.object, member, lost);
+    }
     assert!(job.object.sets[&first].bound(member).is_none());
     assert!(job.object.sets[&second].bound(member).is_some());
     let mut unfed = Vec::new();
@@ -765,6 +781,60 @@ fn a_repair_short_of_blocks_reports_counts() {
         }
     );
     assert_eq!(job.store.writes, 0);
+}
+
+// A set short of blocks names to the namespace only the bytes of each bad
+// slice no article vouched for, as it locates damage for a repair by
+// columns: an article that arrived whole stays vouched for, so a later
+// repair, once another set rebuilt what this one shares, can still locate
+// the damage. A slice every article of which arrived whole and still
+// failed is named whole.
+#[test]
+fn a_short_set_names_only_the_unvouched_bytes_of_its_bad_slices() {
+    let data = payload(16, 5000);
+    let mut job = job(&par2_set("set", &[("payload.bin", &data)], BLOCK, 2, 1));
+    let mut wrong = data.clone();
+    for at in [100, 1100, 2100, 3700] {
+        wrong[at] ^= 0x33;
+    }
+    let member = job.member("payload.bin", &wrong);
+    // The articles holding bytes 100, 1100 and 2100 failed their own
+    // checksums; the one holding 3700 passed it, wrong as posted.
+    let bad = [
+        ByteRange::new(0, 700),
+        ByteRange::new(700, 1400),
+        ByteRange::new(2100, 2800),
+    ];
+    for range in bad {
+        job.arrive(
+            member,
+            range.start,
+            &wrong[range.start as usize..range.end as usize],
+            Provenance::Damaged,
+        );
+    }
+    bind(&mut job);
+    let mut pieces = segments(0, &wrong, ARTICLE, BLOCK, true);
+    for piece in &mut pieces {
+        piece.verified = bad.iter().all(|bad| piece.range.intersect(*bad).is_none());
+    }
+    job.object.feed(member, &pieces);
+    assert!(matches!(
+        job.object
+            .repair(&mut job.store, weaver_graph::Budget::default()),
+        RepairOutcome::Impossible { damaged: 4, .. }
+    ));
+    let mut found = job.store.found.clone();
+    found.sort_by_key(|(_, range)| range.start);
+    assert_eq!(
+        found,
+        [
+            (member, ByteRange::new(0, 512)),
+            (member, ByteRange::new(1024, 1400)),
+            (member, ByteRange::new(2100, 2560)),
+            (member, ByteRange::new(3584, 4096)),
+        ]
+    );
 }
 
 #[test]
@@ -2925,4 +2995,23 @@ fn a_volume_that_arrives_past_the_hold_is_walked_to_its_end() {
         "the volume runs past the hold"
     );
     assert_eq!(reachable(&job.object), 12);
+}
+
+// A repair works in the memory its grant names, whatever the profile that
+// sized it, and in its own 128 MiB only when it is granted none, as PAR3.
+#[test]
+fn a_repair_works_in_the_memory_its_grant_names() {
+    let object = Par2::new(OWN);
+    for granted in [32 << 20, 128 << 20, 512 << 20, 1 << 30] {
+        let budget = weaver_graph::Budget {
+            memory_bytes: Some(granted),
+            ..weaver_graph::Budget::default()
+        };
+        assert_eq!(object.workspace(budget) as u64, granted);
+    }
+    assert_eq!(
+        object.workspace(weaver_graph::Budget::default()),
+        super::REPAIR_MEMORY_LIMIT
+    );
+    assert_eq!(super::REPAIR_MEMORY_LIMIT, 128 << 20);
 }

@@ -21,7 +21,7 @@ use crate::torrents::model::HistoryEnd;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
-use crate::torrents::persistence::{HistoryFile, MadeRead};
+use crate::torrents::persistence::{CompletedList, HistoryFile, MadeRead};
 use crate::torrents::side::Side;
 use crate::torrents::store::TorrentStore;
 use crate::torrents::{TorrentRecord, status};
@@ -93,6 +93,7 @@ impl TorrentService {
                 HistoryEnd::Failed,
                 Some(error),
                 written,
+                false,
                 Shown::Now,
                 stopped,
             )
@@ -103,17 +104,23 @@ impl TorrentService {
     // A torrent that left the live ones, readied for history: its row, to
     // go out of the torrents and into the finished jobs (`to_history`), listing
     // of what it `written` what is still there once its removal is done
-    // with it, and the script event its end raises, `ended`.
+    // with it, and the script event its end raises, `ended`. A complete
+    // one lists the files it held whole, from its own file list, or none
+    // once its files were `deleted`.
+    #[allow(clippy::too_many_arguments)]
     async fn ready_history(
         &self,
         mut torrent: Live,
         status: HistoryEnd,
         error: Option<String>,
         written: Wrote,
+        deleted: bool,
         shown: Shown,
         ended: Option<EventContext>,
     ) -> Retired {
         let job_id = torrent.record.job_id;
+        let completed = (status == HistoryEnd::Complete)
+            .then(|| completed_list(&torrent, &written.outputs, deleted));
         let files = history_files(written.deletion).await;
         self.inner.env.outside.leave(job_id.0);
         // A copy out of the side store under way ends before the store goes.
@@ -135,6 +142,7 @@ impl TorrentService {
             row,
             job: report.job_info(),
             files,
+            completed,
             shown,
             short: !torrent.complete(),
             ended,
@@ -157,11 +165,13 @@ impl TorrentService {
                     row,
                     job,
                     files,
+                    completed,
                     shown,
                     short,
                     ended,
                 } = one;
-                self.write_history(row, true, job, files, shown).await;
+                self.write_history(row, true, job, files, completed, shown)
+                    .await;
                 self.after_history(short, ended);
             }
             _ => self.write_histories(retired).await,
@@ -190,12 +200,13 @@ impl TorrentService {
                 row,
                 job,
                 files,
+                completed,
                 shown,
                 short,
                 ended,
             } = one;
             let turn = self.history_turn(job.job_id);
-            rows.push((job.job_id, row, true, files));
+            rows.push((job.job_id, row, true, files, completed));
             after.push((turn, job, shown, short, ended));
         }
         let mut queued = match self.inner.db.queue_torrent_histories(rows) {
@@ -251,13 +262,14 @@ impl TorrentService {
         retires: bool,
         job: JobInfo,
         files: Vec<HistoryFile>,
+        completed: Option<CompletedList>,
         shown: Shown,
     ) {
         let turn = self.history_turn(job.job_id);
         let queued = self
             .inner
             .db
-            .queue_torrent_history(job.job_id, row, retires, files);
+            .queue_torrent_history(job.job_id, row, retires, files, completed);
         self.land_history(queued, turn, retires, job, shown).await;
     }
 
@@ -416,7 +428,9 @@ impl TorrentService {
         for (_, history, files) in rows {
             let mut job = crate::operations::backup::job_info_from_history(history.clone());
             job.protocol = crate::jobs::Protocol::Torrent;
-            self.write_history(history, true, job, files, Shown::Now)
+            // Its file list is gone with its live state: what it held whole
+            // is not known.
+            self.write_history(history, true, job, files, None, Shown::Now)
                 .await;
         }
     }
@@ -634,7 +648,7 @@ impl TorrentService {
         };
         self.inner.counters.event(TorrentEvent::Removed);
         Ok(self
-            .ready_history(torrent, status, None, written, shown, ended)
+            .ready_history(torrent, status, None, written, delete_files, shown, ended)
             .await)
     }
 
@@ -747,6 +761,8 @@ pub(super) struct Retired {
     row: crate::history::JobHistoryRow,
     job: JobInfo,
     files: Vec<HistoryFile>,
+    // The files it held whole, when it completed.
+    completed: Option<CompletedList>,
     shown: Shown,
     // Whether it left short of complete, its download cut short.
     short: bool,
@@ -781,6 +797,9 @@ pub(in crate::torrents) struct WrittenOf {
 #[derive(Debug, Default)]
 pub(in crate::torrents) struct Wrote {
     pub(in crate::torrents) deletion: Deletion,
+    // What its unpacking placed, by name under the directory its files are
+    // in, in the order its row keeps them.
+    pub(in crate::torrents) outputs: Vec<String>,
 }
 
 // `written_paths`, off the runtime: its two database reads and the marker
@@ -805,7 +824,14 @@ pub(in crate::torrents) async fn read_written(of: WrittenOf) -> Wrote {
 fn written_paths(mut of: WrittenOf) -> Wrote {
     let job_id = of.job_id;
     let Some(store) = &of.store else {
-        return Wrote::default();
+        let outputs = match of.made.take() {
+            Some((_, outputs)) => outputs,
+            None => of.db.torrent_outputs(job_id),
+        };
+        return Wrote {
+            outputs: outputs.unwrap_or_default(),
+            ..Wrote::default()
+        };
     };
     let (adopted, outputs) = match of.made.take() {
         Some(made) => made,
@@ -835,7 +861,36 @@ fn written_paths(mut of: WrittenOf) -> Wrote {
     // With or without a tee: one whose unpacked files were not placed
     // keeps its directory past it. It goes only as the torrent's job's.
     deletion.work = Some((of.work.clone(), unpacking_dir(&of.work, job_id), job_id));
-    Wrote { deletion }
+    Wrote { deletion, outputs }
+}
+
+// The files a complete torrent holds whole as it goes to history: those it
+// wants and has, in index order, then what its unpacking placed once that
+// is over, each by its path under the directory its files are in. None of
+// them once its files were `deleted`. Its unpacking's names are listed as
+// its row keeps them; a reader looks at each on disk.
+fn completed_list(torrent: &Live, outputs: &[String], deleted: bool) -> CompletedList {
+    let root = super::files_dir(torrent).to_string_lossy().into_owned();
+    if deleted {
+        return CompletedList {
+            root,
+            files: Vec::new(),
+        };
+    }
+    let mut files = Vec::new();
+    if let Some(layout) = torrent.layout.as_deref() {
+        let count = layout.file_count();
+        files.extend(
+            torrent
+                .whole_wanted(0..count)
+                .into_iter()
+                .filter_map(|index| layout.file(index).map(|file| file.name.clone())),
+        );
+    }
+    if torrent.record.unpack_end.is_some() {
+        files.extend(outputs.iter().cloned());
+    }
+    CompletedList { root, files }
 }
 
 // What a history row lists of a deletion: the torrent's own files and what

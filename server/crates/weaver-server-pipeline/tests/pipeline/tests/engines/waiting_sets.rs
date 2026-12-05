@@ -9,6 +9,11 @@
 // with enough blocks cannot get them, the job ends as it did, and does not
 // wait for blocks nothing will bring.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use weaver_graph::recovery::RepairOutcome;
+
 use super::harness::{ARTICLE, Outcome, Post, Scenario, par2_volumes, par3_set, payload, run};
 use crate::jobs::model::JobStatus;
 
@@ -160,12 +165,65 @@ async fn a_thin_par2_set_does_not_end_a_job_a_larger_par2_set_repairs() {
     assert!(short.is_empty(), "{short:#?}");
 }
 
-// The mirror: the larger set's volumes never arrive, so nothing is left to
-// wait for and the thin set's ruling stands. The job fails, as it does
-// today, in the thin set's words.
+// The scenario with every article of the larger set's volumes lost.
+fn without_lantern_volumes(mut scenario: Scenario) -> Scenario {
+    let spec = scenario.spec();
+    for (file, entry) in spec.files.iter().enumerate() {
+        if entry.filename.starts_with("lantern.vol") {
+            for ordinal in 0..entry.segments.len() {
+                scenario = scenario.lost(file as u32, ordinal as u32);
+            }
+        }
+    }
+    scenario
+}
+
+// The larger set's volumes never arrive, so the thin set alone can repair.
+// The two articles lost or damaged fall in two of its slices but at
+// different bytes of each, the first half of one and the second half of the
+// other, so its one block rebuilds both by columns: the job completes with
+// the file whole in either order, and the thin set rules repaired.
+#[tokio::test]
+async fn a_thin_par2_set_rebuilds_two_slices_by_columns_from_one_block() {
+    let mut short = Vec::new();
+    for lost in [false, true] {
+        for backwards in [false, true] {
+            let (data, posts) = two_par2_sets();
+            let repairs = Arc::new(AtomicU64::new(0));
+            let seen = Arc::clone(&repairs);
+            let scenario = without_lantern_volumes(holes(Scenario::new(posts), lost, backwards))
+                .on_repair(move |_| {
+                    seen.fetch_add(1, Ordering::Relaxed);
+                });
+            let graph = run(&scenario).await;
+            let repairs = repairs.load(Ordering::Relaxed);
+            let impossible = graph
+                .graph()
+                .rulings
+                .iter()
+                .any(|(_, ruling)| matches!(ruling, Some(RepairOutcome::Impossible { .. })));
+            if !graph.completed()
+                || repairs == 0
+                || impossible
+                || graph.files.values().collect::<Vec<_>>() != [&data]
+            {
+                short.push(format!(
+                    "lost {lost} backwards {backwards} repairs {repairs}: {}",
+                    summary(&graph)
+                ));
+            }
+        }
+    }
+    assert!(short.is_empty(), "{short:#?}");
+}
+
+// The mirror: the two lost articles fall at the same bytes of two of the
+// thin set's slices, so even by columns they need two blocks and the thin
+// set has one. With the larger set's volumes never arriving, nothing is left
+// to wait for and the job fails in either order.
 #[tokio::test]
 async fn two_par2_sets_with_nothing_left_to_wait_for_fail() {
-    // Today's words for each order: the set that holds the file names it.
+    // The words for each order: the set that holds the file names it.
     for (backwards, words) in [
         (
             false,
@@ -177,16 +235,11 @@ async fn two_par2_sets_with_nothing_left_to_wait_for_fail() {
         ),
     ] {
         let (_, posts) = two_par2_sets();
-        let mut scenario = holes(Scenario::new(posts), true, backwards);
-        let spec = scenario.spec();
-        for (file, entry) in spec.files.iter().enumerate() {
-            if entry.filename.starts_with("lantern.vol") {
-                for ordinal in 0..entry.segments.len() {
-                    scenario = scenario.lost(file as u32, ordinal as u32);
-                }
-            }
+        let mut scenario = Scenario::new(posts).lost(0, 2).lost(0, 4);
+        if backwards {
+            scenario = scenario.backwards();
         }
-        let graph = run(&scenario).await;
+        let graph = run(&without_lantern_volumes(scenario)).await;
         assert_eq!(
             graph.status,
             Some(JobStatus::Failed {

@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use weaver_server_core::operations::disk::{StorageKind, storage_kind};
+
 use crate::args::{Par2Args, Par2Command};
 
 pub(crate) fn run(command: Par2Command) -> Result<i32, Box<dyn std::error::Error>> {
@@ -212,7 +214,7 @@ fn verify_set(
             par2_set,
             &placement_plan,
         );
-        let verification = par2_rs::verify_all(par2_set, &access);
+        let verification = verify_all(resolved, par2_set, &access);
         Ok((verification, Some(placement_plan)))
     } else {
         let access = par2_rs::MultiDirectoryFileAccess::new(
@@ -220,7 +222,7 @@ fn verify_set(
             resolved.search_dirs.clone(),
             par2_set,
         );
-        let verification = par2_rs::verify_all(par2_set, &access);
+        let verification = verify_all(resolved, par2_set, &access);
         Ok((verification, None))
     }
 }
@@ -231,14 +233,37 @@ fn verify_after_repair(
 ) -> Result<par2_rs::VerificationResult, Box<dyn std::error::Error>> {
     if resolved.search_dirs.is_empty() {
         let access = par2_rs::DiskFileAccess::new(resolved.primary_dir.clone(), par2_set);
-        Ok(par2_rs::verify_all(par2_set, &access))
+        Ok(verify_all(resolved, par2_set, &access))
     } else {
         let access = par2_rs::MultiDirectoryFileAccess::new(
             resolved.primary_dir.clone(),
             resolved.search_dirs.clone(),
             par2_set,
         );
-        Ok(par2_rs::verify_all(par2_set, &access))
+        Ok(verify_all(resolved, par2_set, &access))
+    }
+}
+
+// Verifies with reads shaped for the storage the working directory lies on.
+fn verify_all(
+    resolved: &ResolvedPar2Input,
+    par2_set: &par2_rs::Par2FileSet,
+    access: &dyn par2_rs::FileAccess,
+) -> par2_rs::VerificationResult {
+    let mut options = par2_rs::VerifyOptions::default();
+    options.read_strategy = read_strategy(storage_kind(&resolved.primary_dir));
+    par2_rs::verify_all_with_options(par2_set, access, &options)
+}
+
+// On a spinning disk the readers copy behind readahead advised in file
+// order, so the disk sees one ordered stream; every other kind reads at
+// positions, the library's default.
+fn read_strategy(kind: StorageKind) -> par2_rs::ReadStrategy {
+    match kind {
+        StorageKind::Rotational => par2_rs::ReadStrategy::prefetch(),
+        StorageKind::Solid | StorageKind::Network | StorageKind::Unknown => {
+            par2_rs::ReadStrategy::positioned()
+        }
     }
 }
 
@@ -396,5 +421,25 @@ fn format_conflict_filenames(
         format!("{} file id(s)", placement_plan.conflicts.len())
     } else {
         names.join(", ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_spinning_disk_reads_behind_prefetch() {
+        assert_eq!(
+            read_strategy(StorageKind::Rotational),
+            par2_rs::ReadStrategy::prefetch()
+        );
+        for kind in [
+            StorageKind::Solid,
+            StorageKind::Network,
+            StorageKind::Unknown,
+        ] {
+            assert_eq!(read_strategy(kind), par2_rs::ReadStrategy::positioned());
+        }
     }
 }

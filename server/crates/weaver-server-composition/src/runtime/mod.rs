@@ -3,7 +3,7 @@
 
 pub use weaver_server_base::runtime::{
     affinity, backlog_sizing, environment, hardware_profile, job_debug_ring, kernels, log_buffer,
-    log_delivery, log_file, log_filter, panic_trap, postprocess_pool, process_metrics,
+    log_delivery, log_file, log_filter, memory_plan, panic_trap, postprocess_pool, process_metrics,
     resource_limits, restart, shutdown_steps, system_profile, thread_release, tuning,
 };
 pub use weaver_server_disk::runtime::{file_cache, fs};

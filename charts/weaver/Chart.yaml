@@ -3,8 +3,8 @@ name: weaver
 description: Weaver, a self-hosted Usenet and torrent download server.
 type: application
 # Both follow Weaver's own version: a release bumps them with the workspace.
-version: 0.17.6
-appVersion: "0.17.6"
+version: 0.17.7
+appVersion: "0.17.7"
 kubeVersion: ">=1.27.0-0"
 home: https://www.scryer.media/weaver/
 icon: https://raw.githubusercontent.com/scryer-media/weaver/main/docs/img/weaver-lockup-on-light.svg
@@ -30,7 +30,7 @@ annotations:
       url: https://github.com/scryer-media/weaver/blob/main/SECURITY.md
   artifacthub.io/images: |
     - name: weaver
-      image: ghcr.io/scryer-media/weaver:0.17.6
+      image: ghcr.io/scryer-media/weaver:0.17.7
       platforms:
         - linux/amd64
         - linux/arm64

@@ -14,7 +14,7 @@
 // close ends the connection gracefully.
 use super::{Tls, doh::Connection};
 use crate::dns::DnsServer;
-use crate::pipe::{KeeperRef, KeptRegistration, Reservation};
+use crate::pipe::{ActivityHold, KeeperRef, KeptRegistration, Reservation};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
@@ -40,6 +40,15 @@ impl Link {
         match self {
             Self::Dot(tls) => &tls.get_ref().0.reserved,
             Self::Doh(connection) => connection.reserved(),
+        }
+    }
+
+    // The activity the connection holds in each session it was dialled
+    // through, let go while it is kept.
+    fn holds(&self) -> &[Arc<ActivityHold>] {
+        match self {
+            Self::Dot(tls) => &tls.get_ref().0.holds,
+            Self::Doh(connection) => connection.holds(),
         }
     }
 }
@@ -82,11 +91,22 @@ impl Kept {
     // longer kept. One dialled through another stage instance, one whose
     // stage is gone, or one past its time (its sweep went with a runtime
     // before closing it) is closed instead. Closed outside the lock.
+    //
+    // A taken connection holds the activity of each session it was dialled
+    // through again. One whose session is retiring at that moment cannot,
+    // and is closed: the retire cuts what the session keeps.
     pub(super) fn take(&self, server: &DnsServer, through: Option<&KeeperRef>) -> Option<Link> {
         let mut held = lock(&self.links).by_server.remove(server)?;
         let ours =
             through.is_some_and(|through| held.dialled.is(through)) && held.closes > Instant::now();
-        if ours { held.link.take() } else { None }
+        let link = if ours { held.link.take() } else { None }?;
+        drop(held);
+        // A link that is not handed out drops here, and its stream's drop
+        // parks again each hold that did resume.
+        link.holds()
+            .iter()
+            .all(|hold| hold.resume())
+            .then_some(link)
     }
 
     // Keeps `link` for the next lookup of `server` through the stage that
@@ -96,6 +116,11 @@ impl Kept {
     // reserved bytes in reclaims it, at the bytes it reserved there. With no stage to tie it
     // to, a stage already gone, or outside a runtime, where there is no
     // timer to close it, it closes now.
+    //
+    // Once every registration stands, the connection lets go of the activity
+    // it holds in each session it was dialled through, so a session left
+    // with nothing but kept connections is idle and may retire. Before that
+    // it holds it still, so a retire either fails or cuts what is kept.
     //
     // The sweep is spawned after the lock is let go: on a runtime shutting
     // down, tokio drops a new task at once, and the sweep's drop takes the
@@ -126,6 +151,9 @@ impl Kept {
                 }
             }
         }
+        for hold in link.holds() {
+            hold.park();
+        }
         let start = !std::mem::replace(&mut links.sweeping, true);
         let replaced = links.by_server.insert(
             server.clone(),
@@ -142,6 +170,18 @@ impl Kept {
         if start {
             runtime.spawn(sweep(Sweeping(Some(Arc::downgrade(&self.links)))));
         }
+    }
+
+    // As `take`, the connection taken held as a value only: closed when
+    // dropped.
+    #[cfg(test)]
+    pub(in crate::dns) fn take_held(
+        &self,
+        server: &DnsServer,
+        through: Option<&KeeperRef>,
+    ) -> Option<Box<dyn std::any::Any + Send>> {
+        self.take(server, through)
+            .map(|link| Box::new(link) as Box<dyn std::any::Any + Send>)
     }
 
     // How many connections are kept now.

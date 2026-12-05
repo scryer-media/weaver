@@ -14,6 +14,8 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 #[derive(Default)]
 pub(crate) struct Streams {
     state: Mutex<Registry>,
+    // The registry's `revoked`, readable without its lock: set with it.
+    revoked: std::sync::atomic::AtomicBool,
     stopped: tokio::sync::Notify,
     drained: tokio::sync::Notify,
 }
@@ -81,10 +83,16 @@ impl Streams {
         }
         notified.await;
     }
+    // Whether `revoke` has run: one atomic load, for checks on a hot path.
+    pub(crate) fn is_revoked(&self) -> bool {
+        self.revoked.load(std::sync::atomic::Ordering::Acquire)
+    }
     pub(crate) fn revoke(&self) {
         let streams = {
             let mut registry = self.state.lock().expect("direct stream registry");
             registry.revoked = true;
+            self.revoked
+                .store(true, std::sync::atomic::Ordering::Release);
             std::mem::take(&mut registry.streams)
         };
         self.stopped.notify_waiters();

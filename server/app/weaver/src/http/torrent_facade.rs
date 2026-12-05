@@ -973,6 +973,7 @@ async fn handle(
     axum::extract::Path((group, action)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
+    let action = current_action(&group, action);
     if !method_allowed(request.method(), &group, &action) {
         return text(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed");
     }
@@ -1038,6 +1039,16 @@ async fn handle(
         "clientdata" => unavailable("Client data"),
         "search" => unavailable("Search"),
         _ => unavailable("Torrent creation"),
+    }
+}
+
+// An action by its 5.x name: `torrents/pause` and `torrents/resume`, as
+// clients written for 4.x still send them, are `stop` and `start`.
+fn current_action(group: &str, action: String) -> String {
+    match (group, action.as_str()) {
+        ("torrents", "pause") => "stop".to_owned(),
+        ("torrents", "resume") => "start".to_owned(),
+        _ => action,
     }
 }
 
@@ -1194,14 +1205,13 @@ fn torrents_required(action: &str) -> &'static [&'static str] {
         | "reannounce"
         | "removeTags" => &["hashes"],
         "setUploadLimit" | "setDownloadLimit" => &["hashes", "limit"],
-        "setShareLimits" => &[
-            "hashes",
-            "ratioLimit",
-            "seedingTimeLimit",
-            "inactiveSeedingTimeLimit",
-        ],
+        // Sonarr and Radarr send no inactive limit, which predates 4.6;
+        // without it the limit is left as it is.
+        "setShareLimits" => &["hashes", "ratioLimit", "seedingTimeLimit"],
         "setSuperSeeding" | "setForceStart" => &["hashes", "value"],
-        "delete" => &["hashes", "deleteFiles"],
+        // Sonarr and Radarr send `deleteFiles` only to delete the data;
+        // without it the files are kept, as `delete` reads it.
+        "delete" => &["hashes"],
         "setLocation" => &["hashes", "location"],
         "setSavePath" | "setDownloadPath" => &["id", "path"],
         "setAutoManagement" => &["hashes", "enable"],

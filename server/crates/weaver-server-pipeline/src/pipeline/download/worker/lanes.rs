@@ -4,6 +4,10 @@
 use super::*;
 use crate::servers::persistence::ServersPersistenceQueries;
 
+// How often one server's pipeline depth explorer may say what each proof
+// pass did: on a busy server the passes come often.
+const PIPELINE_DEPTH_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
 impl Pipeline {
     pub(in crate::pipeline) fn bandwidth_reservation_estimate(decoded_bytes: u32) -> u64 {
         let decoded = decoded_bytes as u64;
@@ -507,30 +511,49 @@ impl Pipeline {
                 self.metrics
                     .download_pipeline_proof_pass_total
                     .fetch_add(1, Ordering::Relaxed);
-                info!(
+                weaver_log_throttle::info_throttled!(
+                    every = PIPELINE_DEPTH_LOG_INTERVAL,
+                    per = (server_idx, "stepped"),
                     server = server_idx,
-                    from, to, target, "download pipeline depth stepped"
+                    from,
+                    to,
+                    target,
+                    "download pipeline depth stepped"
                 );
             }
             RungChange::Kept { depth } => {
                 self.metrics
                     .download_pipeline_proof_pass_total
                     .fetch_add(1, Ordering::Relaxed);
-                info!(server = server_idx, depth, "download pipeline depth kept");
+                weaver_log_throttle::info_throttled!(
+                    every = PIPELINE_DEPTH_LOG_INTERVAL,
+                    per = (server_idx, "kept"),
+                    server = server_idx,
+                    depth,
+                    "download pipeline depth kept"
+                );
             }
             RungChange::Reverted { from, to } => {
-                info!(
+                weaver_log_throttle::info_throttled!(
+                    every = PIPELINE_DEPTH_LOG_INTERVAL,
+                    per = (server_idx, "reverted"),
                     server = server_idx,
-                    from, to, "download pipeline depth reverted; server held"
+                    from,
+                    to,
+                    "download pipeline depth reverted; server held"
                 );
             }
             RungChange::Dropped { from, to } => {
                 self.metrics
                     .download_pipeline_cooldown_total
                     .fetch_add(1, Ordering::Relaxed);
-                info!(
+                weaver_log_throttle::info_throttled!(
+                    every = PIPELINE_DEPTH_LOG_INTERVAL,
+                    per = (server_idx, "dropped"),
                     server = server_idx,
-                    from, to, "download pipeline batch was unclean; depth dropped"
+                    from,
+                    to,
+                    "download pipeline batch was unclean; depth dropped"
                 );
             }
             RungChange::PinnedSequential { hold } => {

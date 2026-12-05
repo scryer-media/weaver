@@ -361,9 +361,9 @@ async fn a_par2_set_in_a_plain_store_repairs_the_member_beside_it() {
     let (scenario, body) = par2_in_a_store(|bytes| Post::plain("silver.horizon.rar", bytes)).await;
     let graph = run(&scenario).await;
     // The checksums the store's delivery carries settle the bad slice: the
-    // set reads back the other five to check them, and the rebuild takes
-    // what that check kept.
-    assert_repaired_in_store(&graph, &body, 5);
+    // set reads back the other five to check them, one read for the run
+    // either side of it, and the rebuild takes what that check kept.
+    assert_repaired_in_store(&graph, &body, 2);
 }
 
 // The same volume inside an xz stream: the store reads it as the stream
@@ -373,7 +373,7 @@ async fn a_par2_set_in_a_store_in_a_stream_repairs_the_member_beside_it() {
     let (scenario, body) =
         par2_in_a_store(|bytes| Post::plain("silver.horizon.rar.xz", xz(&bytes))).await;
     let graph = run(&scenario).await;
-    assert_repaired_in_store(&graph, &body, 5);
+    assert_repaired_in_store(&graph, &body, 2);
 }
 
 // Row 6c. A PAR2 volume posted as an xz stream beside its data: the volume

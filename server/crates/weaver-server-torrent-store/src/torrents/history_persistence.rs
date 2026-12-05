@@ -237,6 +237,11 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceWriteRetiringLocalQueries 
                             .map(|(job_id, _, files)| Ok((stored(job_id.0)?, files.as_slice())))
                             .collect::<Result<Vec<_>, StateError>>()?;
                         write_histories_files_tx(tx, &lists).await?;
+                        // Its torrent's file list is not read at a start:
+                        // the row says nothing of which files are whole.
+                        let unlisted: Vec<(i64, Option<&CompletedList>)> =
+                            lists.iter().map(|(id, _)| (*id, None)).collect();
+                        write_histories_completed_tx(tx, &unlisted).await?;
                         let ids: Vec<i64> = lists.iter().map(|(id, _)| *id).collect();
                         delete_torrents_tx(tx, &ids).await?;
                     }
@@ -444,6 +449,75 @@ pub async fn write_histories_files_tx(
         }
         tx.execute(
             &format!("INSERT INTO job_history_files (job_id, path, whole) VALUES {values}"),
+            &args,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+// The files a torrent's job held whole as it went to history, from its own
+// file list: the folder they are under, and each one's path relative to it,
+// in the order the job lists them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompletedList {
+    pub root: String,
+    pub files: Vec<String>,
+}
+
+// The completed files of each of `lists`, a job's id and its list or none,
+// with its history row in `tx`, in place of any list before: a job with
+// none comes to have none. A job appears once. One statement per
+// bind-sized chunk for each of the clear, the folders and the files.
+pub async fn write_histories_completed_tx(
+    tx: &mut SqlTx<'_>,
+    lists: &[(i64, Option<&CompletedList>)],
+) -> Result<(), StateError> {
+    let ids: Vec<i64> = lists.iter().map(|(job_id, _)| *job_id).collect();
+    delete_by_job_tx(tx, "job_history_completed_files", &ids).await?;
+    for chunk in lists.chunks(weaver_server_db::persistence::sql_runtime::max_rows_for_tx(
+        tx, 3,
+    )) {
+        let cases = vec!["WHEN {} THEN {}"; chunk.len()].join(" ");
+        let among = vec!["{}"; chunk.len()].join(", ");
+        let mut args = Vec::with_capacity(chunk.len() * 3);
+        for (job_id, list) in chunk {
+            args.push(SqlArg::I64(*job_id));
+            args.push(SqlArg::OptText(list.map(|list| list.root.clone())));
+        }
+        args.extend(chunk.iter().map(|(job_id, _)| SqlArg::I64(*job_id)));
+        tx.execute(
+            &format!(
+                "UPDATE job_history SET completed_files_root = CASE job_id {cases} END \
+                  WHERE job_id IN ({among})"
+            ),
+            &args,
+        )
+        .await?;
+    }
+    let rows: Vec<(i64, usize, &String)> = lists
+        .iter()
+        .filter_map(|(job_id, list)| Some((*job_id, (*list)?)))
+        .flat_map(|(job_id, list)| {
+            list.files
+                .iter()
+                .enumerate()
+                .map(move |(ordinal, path)| (job_id, ordinal, path))
+        })
+        .collect();
+    let per = weaver_server_db::persistence::sql_runtime::max_rows_for_tx(tx, 3);
+    for chunk in rows.chunks(per) {
+        let values = vec!["({}, {}, {})"; chunk.len()].join(", ");
+        let mut args = Vec::with_capacity(chunk.len() * 3);
+        for (job_id, ordinal, path) in chunk {
+            args.push(SqlArg::I64(*job_id));
+            args.push(SqlArg::I64(*ordinal as i64));
+            args.push(SqlArg::Text((*path).clone()));
+        }
+        tx.execute(
+            &format!(
+                "INSERT INTO job_history_completed_files (job_id, ordinal, path) VALUES {values}"
+            ),
             &args,
         )
         .await?;

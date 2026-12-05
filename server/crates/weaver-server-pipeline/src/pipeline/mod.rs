@@ -2236,7 +2236,7 @@ pub struct Pipeline {
     pub(super) dispatch_ineligible_log_throttle: download::JobLogThrottle,
     // Rate limiter for the one warning about jobs waiting for a slot while
     // no job holding one downloads.
-    pub(super) dispatch_slot_wait_log_throttle: download::KeyedLogThrottle<()>,
+    pub(super) dispatch_slot_wait_log_throttle: weaver_log_throttle::KeyedThrottle<()>,
     // Last time an owned blocking lane failed to be acquired at all, warned
     // about or not. The under-cap report below is gated on it: lanes below
     // their cap are only a fault when a lane actually failed to open.
@@ -2391,6 +2391,9 @@ pub struct Pipeline {
     // Rate limiter, per job, for representative NNTP BODY fetch failures at
     // info level.
     pub(super) body_fetch_failure_log_throttle: download::JobLogThrottle,
+    // Rate limiter, per job and kind, for the warnings one article raises.
+    pub(super) article_warning_log_throttle:
+        weaver_log_throttle::KeyedThrottle<(JobId, download::ArticleWarning)>,
     // Jobs currently performing their final move into the complete directory.
     pub inflight_moves: HashSet<JobId>,
     // Failed jobs whose working directory is being released; each records
@@ -2407,6 +2410,10 @@ pub struct Pipeline {
     pub moves_awaiting_disk: HashMap<JobId, crate::pipeline::graph::disk::JobBarrier>,
     // Complete destinations reserved for in-flight moves so concurrent jobs do not collide.
     pub(super) reserved_complete_destinations: HashMap<JobId, PathBuf>,
+    // The renames the final move made in a job's delivery, kept until its
+    // history row is written: the files it left not whole are listed under
+    // the names they have.
+    pub(super) delivery_renames: HashMap<JobId, Vec<crate::ingest::FileRename>>,
     // Shared state for control plane reads (API handlers read without channel round-trip).
     pub shared_state: SharedPipelineState,
     // SQLite database for durable history.

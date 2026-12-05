@@ -28,16 +28,21 @@ impl crate::persistence::DatabaseWriterExecutor {
         entry: &JobHistoryRow,
         retires: bool,
         files: &[HistoryFile],
+        completed: Option<&std::sync::Arc<CompletedList>>,
     ) -> Result<(), StateError> {
         let id = stored(entry.job_id)?;
         let datastore = self.datastore();
         let entry = entry.clone();
         let files = files.to_vec();
+        let completed = completed.cloned();
         self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "write_torrent_history", |tx| {
                 let entry = entry.clone();
                 let files = files.clone();
-                Box::pin(async move { torrent_history_tx(tx, id, &entry, retires, &files).await })
+                let completed = completed.clone();
+                Box::pin(async move {
+                    torrent_history_tx(tx, id, &entry, retires, &files, completed.as_deref()).await
+                })
             })
             .await
         })
@@ -68,13 +73,19 @@ impl crate::persistence::DatabaseWriterExecutor {
                         crate::history::persistence::insert_job_histories_tx(tx, &rows).await?;
                         let lists = run
                             .iter()
-                            .map(|(entry, _, files)| Ok((stored(entry.job_id)?, &files[..])))
+                            .map(|(entry, _, files, _)| Ok((stored(entry.job_id)?, &files[..])))
                             .collect::<Result<Vec<_>, StateError>>()?;
                         write_histories_files_tx(tx, &lists).await?;
+                        let completed: Vec<(i64, Option<&CompletedList>)> = run
+                            .iter()
+                            .zip(&lists)
+                            .map(|((.., completed), (id, _))| (*id, completed.as_deref()))
+                            .collect();
+                        write_histories_completed_tx(tx, &completed).await?;
                         let retiring: Vec<i64> = run
                             .iter()
                             .zip(&lists)
-                            .filter(|((_, retires, _), _)| *retires)
+                            .filter(|((_, retires, ..), _)| *retires)
                             .map(|(_, (id, _))| *id)
                             .collect();
                         delete_torrents_tx(tx, &retiring).await?;
@@ -95,20 +106,28 @@ impl crate::persistence::DatabaseWriterExecutor {
 }
 
 // One torrent's job's history row in a batch's write: the row, whether the
-// torrent `retires` with it, and the files it lists.
-pub(crate) type TorrentHistoryWrite = (JobHistoryRow, bool, std::sync::Arc<[HistoryFile]>);
+// torrent `retires` with it, the files it lists, and the files it held
+// whole.
+pub(crate) type TorrentHistoryWrite = (
+    JobHistoryRow,
+    bool,
+    std::sync::Arc<[HistoryFile]>,
+    Option<std::sync::Arc<CompletedList>>,
+);
 
-// A torrent's job's history row in `tx`, the files it lists beside it, and
-// the torrent gone when it `retires`.
+// A torrent's job's history row in `tx`, the files it lists beside it and
+// those it held whole, and the torrent gone when it `retires`.
 async fn torrent_history_tx(
     tx: &mut SqlTx<'_>,
     id: i64,
     entry: &JobHistoryRow,
     retires: bool,
     files: &[HistoryFile],
+    completed: Option<&CompletedList>,
 ) -> Result<(), StateError> {
     crate::history::persistence::insert_job_history_tx(tx, entry).await?;
     write_history_files_tx(tx, id, files).await?;
+    write_histories_completed_tx(tx, &[(id, completed)]).await?;
     if retires {
         delete_torrent_tx(tx, id).await?;
     }

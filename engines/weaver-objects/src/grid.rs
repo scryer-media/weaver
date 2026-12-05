@@ -536,6 +536,37 @@ impl Grid {
             .fold(index, block_size, range)
     }
 
+    // The runs of the member's block `index` on the grid of `block_size`
+    // whose every segment passed its own checksum upstream, in offset
+    // order, onto `out`.
+    pub(crate) fn vouched(
+        &self,
+        member: MemberId,
+        block_size: u64,
+        index: u64,
+        out: &mut Vec<ByteRange>,
+    ) {
+        let Some(chunk) = self
+            .files
+            .get(&(member, block_size))
+            .and_then(|file| file.blocks.get(FileGrid::chunk(index)))
+        else {
+            return;
+        };
+        match chunk.closed(index, block_size) {
+            Some(run) => out.extend(run.verified.then_some(run.range)),
+            None => out.extend(
+                chunk
+                    .open
+                    .get(&index)
+                    .into_iter()
+                    .flat_map(|block| block.values())
+                    .filter(|run| run.verified)
+                    .map(|run| run.range),
+            ),
+        }
+    }
+
     // A replay can retain a ruling only where the retained evidence proves
     // the same accepted bytes. Missing or coalesced-away evidence is unknown.
     pub(crate) fn matches(&self, member: MemberId, segments: &[Segment]) -> bool {

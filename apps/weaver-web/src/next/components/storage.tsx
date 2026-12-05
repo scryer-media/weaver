@@ -5,6 +5,7 @@ import { Eyebrow, Pie } from "./chrome";
 import {
   mountUsedPercent,
   storageMounts,
+  type StorageCapacityCaveat,
   type StorageMount,
   type StorageVolume,
 } from "../data/storage-mounts";
@@ -14,7 +15,7 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
 
 export { mountUsedPercent, storageMounts };
-export type { StorageMount, StorageVolume };
+export type { StorageCapacityCaveat, StorageMount, StorageVolume };
 
 /**
  * Every volume weaver writes to, and how full each one is.
@@ -36,6 +37,7 @@ export function StorageUsage({
   title,
   capacity,
   error,
+  caveat = null,
   size = 46,
   wrap = false,
   className,
@@ -45,6 +47,8 @@ export function StorageUsage({
   title?: string;
   capacity: StorageVolume["capacity"];
   error: string | null;
+  /** Why the figures may be another disk's; said under them when set. */
+  caveat?: StorageCapacityCaveat | null;
   size?: number;
   /** Wrap a long label rather than cut it off, for a grid cell with room below. */
   wrap?: boolean;
@@ -83,10 +87,30 @@ export function StorageUsage({
               })
             : (error ?? t("next.storage.noCapacity"))}
         </div>
+        {capacity && caveat ? (
+          <div
+            className={cn(
+              "text-[11px] text-wv-warn",
+              wrap ? "[overflow-wrap:anywhere]" : "truncate",
+            )}
+            title={t(CAVEAT_DETAIL[caveat])}
+            data-testid="storage-capacity-caveat"
+          >
+            {t(CAVEAT_NOTE[caveat])}
+          </div>
+        ) : null}
       </div>
     </div>
   );
 }
+
+/** The line said under figures the daemon doubts, and what it means in full. */
+const CAVEAT_NOTE: Record<StorageCapacityCaveat, string> = {
+  DOCKER_DESKTOP_FILE_SHARE: "next.storage.caveat.dockerDesktop",
+};
+const CAVEAT_DETAIL: Record<StorageCapacityCaveat, string> = {
+  DOCKER_DESKTOP_FILE_SHARE: "next.storage.caveat.dockerDesktopDetail",
+};
 
 export function StorageMounts({
   volumes,
@@ -134,6 +158,7 @@ export function StorageMounts({
             title={mount.paths.join("\n")}
             capacity={mount.capacity}
             error={mount.error}
+            caveat={mount.caveat}
             size={stacked ? 34 : 46}
             wrap={!stacked}
           />

@@ -6,11 +6,11 @@
 // found, and what carries a query.
 use crate::{
     TunnelError, TunnelStream,
-    pipe::{DialError, Dialer, KeeperRef, Purpose, Reservation, Target},
+    pipe::{ActivityHold, DialError, Dialer, KeeperRef, Purpose, Reservation, Target},
 };
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
@@ -136,6 +136,7 @@ pub(super) trait Carrier: Send + Sync {
         Ok(Opened {
             stream: self.open(server).await?,
             reserved: Vec::new(),
+            holds: Vec::new(),
         })
     }
 
@@ -171,9 +172,11 @@ impl Carrier for Stage<'_> {
         match self.dialer.dial(&target).await {
             Ok(dialed) => {
                 let reserved = dialed.outcome.reservations();
+                let holds = dialed.outcome.hold().into_iter().collect();
                 Ok(Opened {
                     stream: dialed.into_observed_stream(),
                     reserved,
+                    holds,
                 })
             }
             Err(error) => {
@@ -189,10 +192,12 @@ impl Carrier for Stage<'_> {
     }
 }
 
-// A stream a carrier opened, and the bytes its sockets reserved, by share.
+// A stream a carrier opened, the bytes its sockets reserved, by share, and
+// the activity it holds in the session it was dialled through.
 pub(super) struct Opened {
     pub(super) stream: Box<dyn TunnelStream>,
     pub(super) reserved: Vec<Reservation>,
+    pub(super) holds: Vec<Arc<ActivityHold>>,
 }
 
 impl AsyncRead for Opened {

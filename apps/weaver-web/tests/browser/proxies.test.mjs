@@ -673,7 +673,7 @@ test("a rung starts on the first target it offers, and a chain's hops offer only
   }
 });
 
-test("SSH signs in with an Ed25519 key and has no password", async () => {
+test("SSH signs in with an Ed25519 or ML-DSA key and has no password", async () => {
   const page = await open();
   try {
     // A password typed while the profile was another type is not sent once it is SSH.
@@ -689,7 +689,11 @@ test("SSH signs in with an Ed25519 key and has no password", async () => {
       0,
     );
     assert.equal(await field(editor, "Port").inputValue(), "22");
-    await editor.getByText("Ed25519 keys only.", { exact: true }).waitFor();
+    await editor
+      .getByText("Ed25519 or ML-DSA (ssh-mldsa44-ed25519) keys.", {
+        exact: true,
+      })
+      .waitFor();
     // None of it is the Weaver login, so no field is left to a password manager.
     assert.deepEqual(await openToPasswordManagers(editor), []);
     await shot(page, "proxy-ssh");
@@ -711,9 +715,12 @@ test("SSH signs in with an Ed25519 key and has no password", async () => {
     const stored = await editing(page, "Seedbox");
     assert.equal(await field(stored, "Password").count(), 0);
     await stored
-      .getByText("Ed25519 keys only. Stored. Leave blank to keep it.", {
-        exact: true,
-      })
+      .getByText(
+        "Ed25519 or ML-DSA (ssh-mldsa44-ed25519) keys. Stored. Leave blank to keep it.",
+        {
+          exact: true,
+        },
+      )
       .waitFor();
     await action(stored, "Cancel").click();
     // The types that do take a password still have one.

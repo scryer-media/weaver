@@ -2,9 +2,12 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 mod bounded;
+mod columns;
 mod elimination;
 mod facts;
 mod indexes;
+#[cfg(unix)]
+mod measure;
 mod past_hole;
 mod readback;
 mod rebuild_absent;
@@ -130,6 +133,171 @@ fn par3_repairs_one_damaged_member() {
     );
     assert!(job.store.members[&first] == one);
     assert!(job.store.members[&second] == two);
+}
+
+// Inside a pool of four, a member is verified in reads of a mebibyte for
+// each thread, its hashing spread over the pool; outside one, a mebibyte
+// at a time. Either way the same bytes are read back and the member
+// repairs alike.
+#[test]
+fn a_member_verified_inside_a_pool_reads_wider_and_repairs_alike() {
+    const MIB: usize = 1 << 20;
+    let one = payload(17, 6 * MIB + 3000);
+    let files = par3_set("set", &[("one.bin", &one)], 64 * BLOCK, 2);
+    let mut wrong = one.clone();
+    wrong[5 * MIB + 17] ^= 0x42;
+    let repaired = |pool: Option<&rayon::ThreadPool>| {
+        let mut job = job(&files);
+        let member = job.member("one.bin", &wrong);
+        bind(&mut job);
+        let mut repair = || {
+            job.object
+                .repair(&mut job.store, weaver_graph::Budget::default())
+        };
+        let outcome = match pool {
+            Some(pool) => pool.install(repair),
+            None => repair(),
+        };
+        assert!(job.store.members[&member] == one);
+        (outcome, job.store.reads, job.store.read_bytes)
+    };
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    let (alone, alone_reads, alone_bytes) = repaired(None);
+    let (pooled, pooled_reads, pooled_bytes) = repaired(Some(&pool));
+    assert!(matches!(alone, RepairOutcome::Repaired { .. }), "{alone:?}");
+    assert_eq!(pooled, alone);
+    assert_eq!(pooled_bytes, alone_bytes);
+    assert!(pooled_reads < alone_reads, "{pooled_reads} {alone_reads}");
+}
+
+// On flash, inside a pool, a set's members are verified side by side
+// through handles that read from any thread; on any other storage, one at a
+// time through the access, in file order. Both read the same bytes, once
+// each, and come to the same outcome, the same ranges proved bad and the
+// same members, whether the set repairs or cannot.
+#[test]
+fn members_verified_side_by_side_on_flash_repair_as_one_at_a_time() {
+    const KIB: usize = 1 << 10;
+    let originals = [
+        ("a.bin", payload(31, 2600 * KIB + 11)),
+        ("b.bin", payload(32, 1200 * KIB)),
+        ("c.bin", payload(33, 3 * 1024 * KIB + 900)),
+        ("d.bin", payload(34, 700 * KIB)),
+    ];
+    let named: Vec<(&str, &[u8])> = originals
+        .iter()
+        .map(|(name, bytes)| (*name, bytes.as_slice()))
+        .collect();
+    let run = |recovery: u64, storage: weaver_graph::Storage| {
+        let files = par3_set("set", &named, 64 * BLOCK, recovery);
+        let mut job = job(&files);
+        let mut members = Vec::new();
+        for (name, bytes) in &originals {
+            let mut arrived = bytes.clone();
+            match *name {
+                "a.bin" => arrived[100 * KIB + 3] ^= 0x5a,
+                "c.bin" => arrived[2000 * KIB] ^= 0x11,
+                _ => {}
+            }
+            members.push(job.member(name, &arrived));
+        }
+        // Part of b.bin never came.
+        let hole = ByteRange::new(300 * BLOCK, 340 * BLOCK);
+        job.store.holes.insert(members[1], vec![hole]);
+        bind(&mut job);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let budget = weaver_graph::Budget {
+            storage,
+            ..weaver_graph::Budget::default()
+        };
+        let outcome = pool.install(|| job.object.repair(&mut job.store, budget));
+        let shared = &job.store.shared;
+        let shared_reads = shared.0.load(std::sync::atomic::Ordering::Relaxed);
+        let shared_bytes = shared.1.load(std::sync::atomic::Ordering::Relaxed);
+        let bytes: Vec<Vec<u8>> = members
+            .iter()
+            .map(|member| job.store.members[member].clone())
+            .collect();
+        let mut found = job.store.found.clone();
+        found.sort_by_key(|(member, range)| (*member, range.start, range.end));
+        (
+            outcome,
+            bytes,
+            found,
+            job.store.writes,
+            job.store.will_write,
+            job.store.read_bytes + shared_bytes,
+            shared_reads,
+        )
+    };
+    for recovery in [6, 2] {
+        let alone = run(recovery, weaver_graph::Storage::Rotating);
+        let side = run(recovery, weaver_graph::Storage::Flash);
+        assert_eq!(alone.6, 0, "nothing is shared off flash");
+        assert!(side.6 > 0, "flash verifies through the shared handles");
+        assert_eq!(side.0, alone.0);
+        assert!(side.1 == alone.1);
+        assert_eq!(side.2, alone.2);
+        assert_eq!((side.3, side.4, side.5), (alone.3, alone.4, alone.5));
+        if recovery == 6 {
+            assert!(
+                matches!(alone.0, RepairOutcome::Repaired { .. }),
+                "{:?}",
+                alone.0
+            );
+            for (bytes, (_, original)) in alone.1.iter().zip(&originals) {
+                assert!(bytes == original);
+            }
+        } else {
+            assert!(
+                matches!(alone.0, RepairOutcome::Impossible { .. }),
+                "{:?}",
+                alone.0
+            );
+            assert!(!alone.2.is_empty());
+        }
+    }
+}
+
+// On a rotating disk a member verified one window at a time has the storage
+// asked to read each next window ahead, through the file its reads opened;
+// anywhere else none is asked. The outcome and the reads are the same.
+#[test]
+fn a_rotating_disk_reads_each_next_window_ahead() {
+    const KIB: usize = 1 << 10;
+    let data = payload(35, 3 * 1024 * KIB + 900);
+    let run = |storage: weaver_graph::Storage| {
+        let files = par3_set("set", &[("one.bin", &data)], 64 * BLOCK, 2);
+        let mut job = job(&files);
+        job.member("one.bin", &data);
+        bind(&mut job);
+        let budget = weaver_graph::Budget {
+            storage,
+            ..weaver_graph::Budget::default()
+        };
+        // Outside a pool a window is one read of 1 MiB.
+        let outcome = job.object.repair(&mut job.store, budget);
+        let advised = job.store.advised.load(std::sync::atomic::Ordering::Relaxed);
+        (outcome, job.store.reads, job.store.read_bytes, advised)
+    };
+    let rotating = run(weaver_graph::Storage::Rotating);
+    assert_eq!(rotating.0, RepairOutcome::Clean);
+    // Four windows, the last three asked for ahead.
+    assert_eq!(rotating.3, 3);
+    for storage in [weaver_graph::Storage::Flash, weaver_graph::Storage::Unknown] {
+        let other = run(storage);
+        assert_eq!(other.3, 0);
+        assert_eq!(
+            (other.0, other.1, other.2),
+            (rotating.0, rotating.1, rotating.2)
+        );
+    }
 }
 
 // A member none of whose bytes came, booked at more than the described
@@ -500,6 +668,44 @@ fn a_repair_larger_than_the_memory_limit_rebuilds_a_stripe_at_a_time() {
     assert!(matches!(
         job.object
             .repair(&mut job.store, weaver_graph::Budget::default()),
+        RepairOutcome::Impossible { damaged: 2, .. }
+    ));
+}
+
+// The memory a repair is granted is its one limit, above the object's own
+// allowance as well as below it, as for PAR2: the allowance is what it
+// holds to only when it is granted none.
+#[test]
+fn a_repair_holds_to_the_memory_it_was_granted_not_the_objects_own() {
+    let one = payload(16, 9000);
+    let files = par3_set("set", &[("one.bin", &one)], BLOCK, 3);
+    let mut wrong = one.clone();
+    for at in [1500, 6500] {
+        wrong[at] ^= 0x42;
+    }
+    let repaired = |own: u64, granted: Option<u64>| {
+        let mut job = job(&files);
+        job.object.memory_limit = own;
+        let member = job.member("one.bin", &wrong);
+        bind(&mut job);
+        let budget = weaver_graph::Budget {
+            memory_bytes: granted,
+            threads: 1,
+            ..Default::default()
+        };
+        let outcome = job.object.repair(&mut job.store, budget);
+        (outcome, job.store.members[&member] == one)
+    };
+    assert_eq!(
+        repaired(4, Some(1024)),
+        (RepairOutcome::Repaired { slices: 2 }, true)
+    );
+    assert!(matches!(
+        repaired(1 << 30, Some(4)).0,
+        RepairOutcome::Impossible { damaged: 2, .. }
+    ));
+    assert!(matches!(
+        repaired(4, None).0,
         RepairOutcome::Impossible { damaged: 2, .. }
     ));
 }
@@ -1079,4 +1285,23 @@ fn refused_blocks_past_every_volume_raise_nothing() {
         job.object.outcome(),
         Some(RepairOutcome::Impossible { .. })
     ));
+}
+
+// A repair works in the memory its grant names, whatever the profile that
+// sized it, and in its own 128 MiB only when it is granted none, as PAR2.
+#[test]
+fn a_repair_works_in_the_memory_its_grant_names() {
+    let object = Par3::new(OWN);
+    for granted in [32 << 20, 128 << 20, 512 << 20, 1 << 30] {
+        let budget = weaver_graph::Budget {
+            memory_bytes: Some(granted),
+            ..weaver_graph::Budget::default()
+        };
+        assert_eq!(object.workspace(&budget), granted);
+    }
+    assert_eq!(
+        object.workspace(&weaver_graph::Budget::default()),
+        super::REPAIR_MEMORY_LIMIT
+    );
+    assert_eq!(super::REPAIR_MEMORY_LIMIT, 128 << 20);
 }

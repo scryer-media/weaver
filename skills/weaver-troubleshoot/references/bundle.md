@@ -35,7 +35,7 @@ seconds apart.
 | `pipeline-internals.json`, `pipeline-turn-phases.json` | Pipeline internals |
 | `database.json` | Database facts |
 | `nzb-reports.json` | Per-job NZB reports |
-| `host.json` | OS, architecture, deployment, cores, CPU and memory limits, storage per role (`data`, `intermediate`, `complete`): class, filesystem, total, used, free, error |
+| `host.json` | OS, architecture, deployment, cores, CPU and memory limits, storage per role (`data`, `intermediate`, `complete`): class, filesystem, total, used, free, capacity caveat, error |
 | log files | Weaver's log files under their own names, rotated `.gz` included; each kept to its last 32 MiB; an oversized `.gz` is left out |
 | `config/config-N.toml` | Each TOML file in the data folder, redacted; one that cannot be parsed is left out |
 

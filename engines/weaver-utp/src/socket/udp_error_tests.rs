@@ -14,11 +14,11 @@ use std::{
 
 use futures::FutureExt;
 use parking_lot::Mutex;
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{Semaphore, oneshot, watch};
 
 use crate::{
     Error, PollSendToVectored, SocketOpts, Transport, UtpSocket,
-    constants::CONSECUTIVE_RECEIVE_ERRORS_MAX,
+    constants::{CONSECUTIVE_RECEIVE_ERRORS_MAX, RECEIVE_REST_FIRST},
     raw::{Type, UtpHeader},
     test_util::{ADDR_1, ADDR_2, env::MockUtpEnvironment},
 };
@@ -32,6 +32,9 @@ struct Control {
     replies: Mutex<VecDeque<Reply>>,
     repeating: Option<bool>,
     received: AtomicUsize,
+    // Receive calls answered, and datagrams sent, to wait on.
+    answered: watch::Sender<usize>,
+    sent: watch::Sender<usize>,
     watermark: Mutex<Option<oneshot::Sender<()>>>,
     shutdown_entered: Mutex<Option<oneshot::Sender<()>>>,
     dropped: Mutex<Option<oneshot::Sender<()>>>,
@@ -59,6 +62,8 @@ fn transport(
         replies: Mutex::new(replies.into()),
         repeating,
         received: AtomicUsize::new(0),
+        answered: watch::channel(0).0,
+        sent: watch::channel(0).0,
         watermark: Mutex::new(Some(watermark_tx)),
         shutdown_entered: Mutex::new(Some(entered_tx)),
         dropped: Mutex::new(Some(dropped_tx)),
@@ -135,6 +140,9 @@ impl Transport for ReceiveTransport {
             ));
         }
         let reply = self.0.replies.lock().pop_front();
+        if reply.is_some() {
+            self.0.answered.send_modify(|answered| *answered += 1);
+        }
         match reply {
             Some(Reply::Error(error)) => Err(error),
             Some(Reply::Packet(packet)) => {
@@ -146,6 +154,7 @@ impl Transport for ReceiveTransport {
     }
 
     async fn send_to(&self, buf: &[u8], _: SocketAddr) -> io::Result<usize> {
+        self.0.sent.send_modify(|sent| *sent += 1);
         Ok(buf.len())
     }
 
@@ -155,6 +164,7 @@ impl Transport for ReceiveTransport {
         buf: &[u8],
         _: SocketAddr,
     ) -> Poll<io::Result<usize>> {
+        self.0.sent.send_modify(|sent| *sent += 1);
         Poll::Ready(Ok(buf.len()))
     }
 
@@ -178,6 +188,7 @@ impl PollSendToVectored for ReceiveTransport {
         bufs: &[IoSlice<'_>],
         _: SocketAddr,
     ) -> Poll<io::Result<usize>> {
+        self.0.sent.send_modify(|sent| *sent += 1);
         Poll::Ready(Ok(bufs.iter().map(|buf| buf.len()).sum()))
     }
 }
@@ -283,31 +294,96 @@ async fn a_datagram_resets_the_run_of_recoverable_receive_errors() {
     drop(stream);
 }
 
+// An unbroken run of recoverable errors no longer ends the dispatcher: the
+// receive rests, then reads on.
 #[tokio::test(start_paused = true)]
-async fn an_unbroken_run_of_recoverable_receive_errors_ends_the_dispatcher() {
+async fn an_unbroken_run_of_recoverable_receive_errors_rests_the_receive() {
     let mut replies: Vec<_> = (0..CONSECUTIVE_RECEIVE_ERRORS_MAX)
         .map(|_| refused())
         .collect();
     replies.push(Reply::Packet(syn()));
-    let (transport, observed) = transport(replies, None, false);
-    let (_socket, dispatcher) = UtpSocket::new_with_opts_and_dispatcher(
-        transport,
-        MockUtpEnvironment::new(),
-        SocketOpts::default(),
-    )
-    .unwrap();
-    let result = dispatcher.run_forever().await;
-    assert!(
-        matches!(
-            &result,
-            Err(Error::Recv(error)) if error.kind() == io::ErrorKind::ConnectionRefused
-        ),
-        "{result:?}"
-    );
+    let started = tokio::time::Instant::now();
+    let (socket, observed) = socket(replies, None, false);
+    let stream = socket.accept().await.unwrap();
+    assert!(started.elapsed() >= RECEIVE_REST_FIRST);
     assert_eq!(
-        observed.control.received.load(Ordering::Relaxed),
-        CONSECUTIVE_RECEIVE_ERRORS_MAX
+        *observed.control.answered.borrow(),
+        CONSECUTIVE_RECEIVE_ERRORS_MAX + 1
     );
+    socket.shutdown().await.unwrap();
+    drop(stream);
+}
+
+// A receive error on a socket that has not closed rests the receive, each
+// rest in a row twice the last, and the next datagram is handled by a
+// dispatcher still running.
+#[tokio::test(start_paused = true)]
+async fn a_receive_error_on_an_open_socket_rests_the_receive_and_reading_goes_on() {
+    let replies = vec![
+        Reply::Error(io::Error::other("other")),
+        Reply::Error(io::Error::new(io::ErrorKind::InvalidData, "invalid")),
+        Reply::Packet(syn()),
+    ];
+    let started = tokio::time::Instant::now();
+    let (socket, mut observed) = socket(replies, None, false);
+    let stream = socket.accept().await.unwrap();
+    assert_eq!(socket.stats().accepts.load(Ordering::Relaxed), 1);
+    assert!(started.elapsed() >= RECEIVE_REST_FIRST * 3);
+    socket.shutdown().await.unwrap();
+    assert!(observed.dropped.try_recv().is_ok());
+    drop(stream);
+}
+
+// While the receive rests, the dispatcher's other work goes on: a connect
+// sends its SYN at once.
+#[tokio::test(start_paused = true)]
+async fn a_resting_receive_holds_back_no_other_work() {
+    let (socket, observed) = socket(vec![Reply::Error(io::Error::other("other"))], None, false);
+    observed
+        .control
+        .answered
+        .subscribe()
+        .wait_for(|answered| *answered == 1)
+        .await
+        .unwrap();
+    let resting = tokio::time::Instant::now();
+    let connecting = tokio::spawn({
+        let socket = Arc::clone(&socket);
+        async move { socket.connect(ADDR_2).await }
+    });
+    observed
+        .control
+        .sent
+        .subscribe()
+        .wait_for(|sent| *sent >= 1)
+        .await
+        .unwrap();
+    assert!(resting.elapsed() < RECEIVE_REST_FIRST);
+    connecting.abort();
+}
+
+// A closed socket still ends the dispatcher, and nothing after it is read.
+#[tokio::test(start_paused = true)]
+async fn a_closed_socket_ends_the_dispatcher() {
+    for kind in [io::ErrorKind::BrokenPipe, io::ErrorKind::NotConnected] {
+        let replies = vec![
+            Reply::Error(io::Error::new(kind, "closed")),
+            Reply::Packet(syn()),
+        ];
+        let (transport, observed) = transport(replies, None, false);
+        let (_socket, dispatcher) = UtpSocket::new_with_opts_and_dispatcher(
+            transport,
+            MockUtpEnvironment::new(),
+            SocketOpts::default(),
+        )
+        .unwrap();
+        let result = dispatcher.run_forever().await;
+        assert!(
+            matches!(&result, Err(Error::Recv(error)) if error.kind() == kind),
+            "{result:?}"
+        );
+        assert_eq!(observed.control.received.load(Ordering::Relaxed), 1);
+    }
 }
 
 #[tokio::test(start_paused = true)]

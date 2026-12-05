@@ -250,7 +250,7 @@ export class NetworkWorld {
   async ssh(endpoint: TunnelEndpoint, options: { network?: Network; auth?: "password" | "key" | "passphrase" | "wrong-passphrase"; viaToxiproxy?: boolean } = {}): Promise<ProxyProfile> {
     const network = options.network ?? "a";
     const client = (await tunnelState(this.request)).sshClient;
-    // Weaver's SSH tunnels authenticate with an Ed25519 key only.
+    // Weaver's SSH tunnels authenticate with an Ed25519 or ML-DSA key only.
     const auth = options.auth ?? "key";
     const credentials =
       auth === "password" ? { password: client.password } :

@@ -1163,7 +1163,7 @@ impl Dialer for MemberPin {
     fn bind_local_udp(
         &self,
         local: std::net::SocketAddr,
-    ) -> Option<std::io::Result<std::net::UdpSocket>> {
+    ) -> Option<std::io::Result<weaver_tunnel::pipe::LocalUdp>> {
         self.member.dialer.bind_local_udp(local)
     }
     fn source_toward(&self, to: std::net::SocketAddr) -> Option<std::io::Result<std::net::IpAddr>> {

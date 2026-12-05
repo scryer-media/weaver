@@ -433,11 +433,11 @@ fn gf16_region_kernel(_read_env: bool) -> &'static str {
 fn md5_ladder() -> Vec<&'static str> {
     #[cfg(target_arch = "x86_64")]
     {
-        vec!["AVX2 × 8 lanes", "SSE2 × 4 lanes"]
+        vec!["AVX-512 × 32 lanes", "AVX2 × 8 lanes", "SSE2 × 4 lanes"]
     }
     #[cfg(target_arch = "aarch64")]
     {
-        vec!["NEON × 4 lanes"]
+        vec!["NEON × 8 lanes"]
     }
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
@@ -447,11 +447,15 @@ fn md5_ladder() -> Vec<&'static str> {
 
 fn md5_kernel(_read_env: bool) -> &'static str {
     match par2_rs::md5_simd::max_lanes() {
+        #[cfg(target_arch = "x86_64")]
+        32 => "AVX-512 × 32 lanes",
+        #[cfg(target_arch = "x86_64")]
         8 => "AVX2 × 8 lanes",
         #[cfg(target_arch = "x86_64")]
         4 => "SSE2 × 4 lanes",
+        // Two 4-lane NEON sets per pass.
         #[cfg(target_arch = "aarch64")]
-        4 => "NEON × 4 lanes",
+        8 => "NEON × 8 lanes",
         _ => SCALAR,
     }
 }

@@ -128,7 +128,7 @@ function graphql(name: string, variables: Record<string, unknown>) {
         errors: [
           {
             message:
-              "SSH requires an Ed25519 private key and takes no password",
+              "SSH requires an Ed25519 or ML-DSA private key and takes no password",
           },
         ],
       };

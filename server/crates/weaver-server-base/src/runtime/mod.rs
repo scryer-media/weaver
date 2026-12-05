@@ -12,6 +12,7 @@ pub mod log_buffer;
 pub mod log_delivery;
 pub mod log_file;
 pub mod log_filter;
+pub mod memory_plan;
 pub mod panic_trap;
 pub mod perf_probe;
 pub mod postprocess_pool;

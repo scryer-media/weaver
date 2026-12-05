@@ -150,9 +150,13 @@ pub async fn archive_job_sql(
     history: history::record::JobHistoryRow,
     typed_terminal_cause: Option<weaver_server_jobs::jobs::duplicate::SemanticTerminalCause>,
     failure_kind: Option<history::failure_kind::HistoryFailureKind>,
+    // The files the job left in its output that are not whole, relative to
+    // the output folder; `None` when nothing could say which.
+    incomplete_files: Option<std::sync::Arc<[String]>>,
 ) -> Result<Option<history::record::JobHistoryRow>, StateError> {
     let archived = SqlRuntime::run_in_transaction(&datastore, "archive_job", |tx| {
         let mut history = history.clone();
+        let incomplete_files = incomplete_files.clone();
         Box::pin(async move {
             tx.execute("UPDATE script_output_state SET next_seq = next_seq WHERE singleton = 1", &[]).await?;
             lock_active_job_for_delete_tx(tx, job_id).await?;
@@ -245,6 +249,12 @@ pub async fn archive_job_sql(
             if let Some(row) = &archived {
                 weaver_server_history::history::persistence::clear_archived_history_files_tx(tx, job_id.0 as i64)
                     .await?;
+                weaver_server_history::history::persistence::replace_job_history_incomplete_files_tx(
+                    tx,
+                    job_id.0 as i64,
+                    incomplete_files.as_deref(),
+                )
+                .await?;
                 // Set each time the job moves into history, so a job that
                 // finishes again never keeps the kind of an earlier failure.
                 tx.execute(
@@ -302,9 +312,14 @@ impl<D: PostprocDatabase> JobsRepositoryQueries for D {
         // history-delete that bumps the generation makes the re-cache a no-op
         // instead of resurrecting the just-deleted row.
         let observed_generation = self.job_history_cache_generation();
-        let result = self
-            .borrow()
-            .run_sql_blocking(archive_job_sql(datastore, job_id, history, None, None));
+        let result = self.borrow().run_sql_blocking(archive_job_sql(
+            datastore,
+            job_id,
+            history,
+            None,
+            None,
+            Default::default(),
+        ));
         if let Ok(Some(row)) = &result {
             self.cache_job_history_at(row.clone(), observed_generation);
         }

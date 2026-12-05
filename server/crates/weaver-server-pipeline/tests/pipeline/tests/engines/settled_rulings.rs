@@ -330,9 +330,69 @@ async fn two_parity_sets_and_a_listing_settle() {
 }
 
 // Two PAR2 sets over overlapping files, one a set over the sample alone,
-// and a listing over both: they settle, and the listing stands aside.
+// and a listing over both: they settle, and the listing stands aside. The
+// sample's two lost articles share a column of its own set's slices, so
+// not even a repair by columns rebuilds them from its one block.
 #[tokio::test]
 async fn two_par2_sets_and_a_listing_settle() {
+    let (posts, _, _) = two_sets_and_a_listing();
+    let scenario = Scenario::new(posts)
+        .damaged(0, 0)
+        .damaged(0, 4)
+        .damaged(1, 1)
+        .damaged(1, 3);
+    let (outcome, repairs) = settled(scenario, 2).await;
+    assert!(failed(&outcome), "{:?}", outcome.status);
+    assert_eq!(kinds(&outcome), ["par2"]);
+    assert!(
+        outcome
+            .graph()
+            .rulings
+            .iter()
+            .all(|(_, ruling)| impossible(ruling))
+    );
+    assert!(repairs >= 1);
+}
+
+// As above, but the sample's lost articles lie in different columns of its
+// own set's slices: that set rebuilds both from its one block, by columns,
+// in the same repair in which the set over both files rules short. The
+// short set names only the bytes no article vouched for, so saying them
+// again takes no ruling back: the sets settle, the sample is delivered
+// whole, and the release, which its set cannot rebuild over the sample it
+// gave up, is delivered as it came.
+#[tokio::test]
+async fn a_set_rebuilding_by_columns_beside_a_short_set_settles() {
+    let (posts, release, extra) = two_sets_and_a_listing();
+    let scenario = Scenario::new(posts)
+        .damaged(0, 0)
+        .damaged(0, 4)
+        .damaged(1, 1)
+        .damaged(1, 4);
+    let (outcome, repairs) = settled(scenario, 2).await;
+    assert!(
+        matches!(outcome.status, Some(JobStatus::Partial)),
+        "{:?}",
+        outcome.status
+    );
+    assert_eq!(repairs, 1);
+    let delivered = |name: &str| {
+        outcome
+            .files
+            .iter()
+            .find(|(path, _)| path.ends_with(&format!("/{name}")))
+            .map(|(_, bytes)| bytes)
+    };
+    assert!(delivered("fixture.release-sample.mkv") == Some(&extra));
+    let release_came = delivered("fixture.release.mkv").expect("the release is delivered");
+    assert_eq!(release_came.len(), release.len());
+    assert!(release_came != &release, "the release stays as it came");
+}
+
+// A release and its sample, an SFV listing over both, a PAR2 set over both
+// and one over the sample alone at two thirds the slice, each with one
+// recovery block. The posts, then the release and the sample.
+fn two_sets_and_a_listing() -> (Vec<Post>, Vec<u8>, Vec<u8>) {
     let release = body(9, 144);
     let extra = body(6, 145);
     let mut posts = vec![
@@ -363,22 +423,7 @@ async fn two_par2_sets_and_a_listing_settle() {
         1,
         1,
     ));
-    let scenario = Scenario::new(posts)
-        .damaged(0, 0)
-        .damaged(0, 4)
-        .damaged(1, 1)
-        .damaged(1, 4);
-    let (outcome, repairs) = settled(scenario, 2).await;
-    assert!(failed(&outcome), "{:?}", outcome.status);
-    assert_eq!(kinds(&outcome), ["par2"]);
-    assert!(
-        outcome
-            .graph()
-            .rulings
-            .iter()
-            .all(|(_, ruling)| impossible(ruling))
-    );
-    assert!(repairs >= 1);
+    (posts, release, extra)
 }
 
 // RAR volumes a store reads, covered by a listing and a short PAR2 set: the

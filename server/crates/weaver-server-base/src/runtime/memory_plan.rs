@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// The memory plan: every limit Weaver puts on its own memory, fitted together
+// under the memory the process may use (a container's limit where there is
+// one, the installed RAM otherwise).
+//
+// The limits it counts together may claim at most half of that memory. The
+// other half is kept for what no limit bounds: the process itself, each
+// running job's article lists, freed pages the allocator has not yet given
+// back, and articles already in flight when pressure stops new requests.
+//
+// The limits already sized as a share of memory are counted as they are:
+// the decode backlog, the decoded bytes waiting for disk, the holds kept
+// resident and the NNTP read buffers. The profile's fixed sizes give way:
+// the archive decoding allowance, its window, and each repair's workspace.
+// When the whole asks for more than half, those three shrink by one factor,
+// never below their floors and never above what the profile names. Where
+// everything fits, every value is the one the profile names.
+
+use crate::runtime::backlog_sizing::{self, BacklogSizing};
+use crate::runtime::system_profile::{StorageClass, SystemProfile};
+
+const MIB: u64 = 1024 * 1024;
+
+// The planned limits together claim at most memory / this.
+pub const PLANNED_MEMORY_DIVISOR: u64 = 2;
+
+// What one archive run holds beside its decoder's window. The archive
+// decoding pool holds this on top of the allowance.
+pub const RUN_OVERHEAD_BYTES: u64 = 4 * MIB;
+
+// The volume buffers together hold at most memory / this, of the memory the
+// backlogs are carved from.
+pub const VOLUME_BUFFER_MEMORY_DIVISOR: u64 = 8;
+
+// The NNTP read buffers of every connection together: memory / the share, up
+// to the maximum. The NNTP engine sizes its buffers by the same two figures,
+// and a test where both are in reach holds them equal.
+pub const NNTP_READ_MEMORY_SHARE: u64 = 32;
+pub const NNTP_READ_BUDGET_MAX_BYTES: u64 = 256 * MIB;
+
+// The least the plan leaves each fitted limit. Below these, archives with
+// common dictionaries (32 MiB for RAR5, 64 MiB for a 7z at its highest
+// level) would not decode in RAM at all, and a repair would crawl.
+pub const ARCHIVE_FLOOR_BYTES: u64 = 128 * MIB;
+pub const WINDOW_FLOOR_BYTES: u64 = 64 * MIB;
+pub const REPAIR_FLOOR_BYTES: u64 = 32 * MIB;
+
+// The holds' derived resident limit: a sixteenth of memory, between these.
+const HOLDS_RESIDENT_FLOOR_BYTES: u64 = 64 * MIB;
+const HOLDS_RESIDENT_MAX_BYTES: u64 = 16 * HOLDS_RESIDENT_FLOOR_BYTES;
+
+// The RAM the holds may keep resident when nothing configures it: a
+// sixteenth of `total_memory_bytes`, no more than the profile's cap. With no
+// memory known, four times the floor.
+pub fn holds_resident_default_bytes(
+    total_memory_bytes: Option<u64>,
+    profile_cap_bytes: Option<u64>,
+) -> u64 {
+    let derived = total_memory_bytes.map_or(4 * HOLDS_RESIDENT_FLOOR_BYTES, |total| {
+        (total / 16).clamp(HOLDS_RESIDENT_FLOOR_BYTES, HOLDS_RESIDENT_MAX_BYTES)
+    });
+    profile_cap_bytes.map_or(derived, |cap| derived.min(cap))
+}
+
+// The NNTP read buffers' shared budget on a host with `memory_bytes`.
+pub fn nntp_read_budget_bytes(memory_bytes: u64) -> u64 {
+    (memory_bytes / NNTP_READ_MEMORY_SHARE).min(NNTP_READ_BUDGET_MAX_BYTES)
+}
+
+// What a profile asks for before the plan fits it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Asked {
+    pub archive_bytes: u64,
+    pub window_bytes: u64,
+    // One repair's workspace.
+    pub repair_bytes: u64,
+    // Repairs that may run at once.
+    pub repair_slots: usize,
+    // The profile's cap on the holds' derived resident limit.
+    pub holds_cap_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryPlan {
+    // The memory the process may use.
+    pub memory_bytes: u64,
+    // Counted as sized elsewhere.
+    pub decode_backlog_bytes: u64,
+    pub waiting_for_disk_bytes: u64,
+    pub holds_resident_bytes: u64,
+    pub nntp_read_bytes: u64,
+    // Fitted.
+    pub archive_bytes: u64,
+    pub window_bytes: u64,
+    pub repair_bytes: u64,
+    pub repair_slots: usize,
+}
+
+impl MemoryPlan {
+    // The plan for `asked` on the machine `probe` describes, which may use
+    // `memory_bytes`.
+    pub fn fit(probe: &SystemProfile, memory_bytes: u64, asked: Asked) -> Self {
+        let base = BacklogSizing::for_runtime_memory(
+            probe.memory.available_bytes,
+            probe.memory.cgroup_limit,
+        )
+        .base_bytes;
+        let ceiling = backlog_sizing::backlog_memory_ceiling_bytes(probe);
+        // The storage class can be learned late and changes the backlogs, so
+        // the plan counts the largest any class gives.
+        let (write, decode) = [
+            StorageClass::Ssd,
+            StorageClass::Hdd,
+            StorageClass::Network,
+            StorageClass::Unknown,
+        ]
+        .iter()
+        .map(|class| {
+            let write = backlog_sizing::write_backlog_bytes(class, ceiling, base);
+            (
+                write as u64,
+                backlog_sizing::decode_backlog_bytes(ceiling, base, write) as u64,
+            )
+        })
+        .fold((0, 0), |(write, decode), (w, d)| {
+            (write.max(w), decode.max(d))
+        });
+        // The write backlog and the volume buffers both bound decoded bytes
+        // waiting for a disk, so the wider of the two is counted.
+        let waiting_for_disk = write.max(ceiling as u64 / VOLUME_BUFFER_MEMORY_DIVISOR);
+
+        let mut plan = Self {
+            memory_bytes,
+            decode_backlog_bytes: decode,
+            waiting_for_disk_bytes: waiting_for_disk,
+            holds_resident_bytes: holds_resident_default_bytes(
+                Some(memory_bytes),
+                asked.holds_cap_bytes,
+            ),
+            nntp_read_bytes: nntp_read_budget_bytes(
+                probe
+                    .memory
+                    .cgroup_limit
+                    .unwrap_or(probe.memory.available_bytes),
+            ),
+            archive_bytes: asked.archive_bytes,
+            window_bytes: asked.window_bytes.min(asked.archive_bytes),
+            repair_bytes: asked.repair_bytes,
+            repair_slots: asked.repair_slots,
+        };
+
+        // The run overhead is fixed, so only what scales is set against the
+        // room left.
+        let room = plan
+            .limit_bytes()
+            .saturating_sub(plan.counted_bytes())
+            .saturating_sub(RUN_OVERHEAD_BYTES);
+        let wanted = plan.fitted_bytes() - RUN_OVERHEAD_BYTES;
+        if wanted > room {
+            let shrink = |asked: u64, floor: u64| {
+                let scaled = u128::from(asked) * u128::from(room) / u128::from(wanted);
+                (scaled as u64).max(floor).min(asked)
+            };
+            plan.archive_bytes = shrink(asked.archive_bytes, ARCHIVE_FLOOR_BYTES);
+            plan.window_bytes =
+                shrink(asked.window_bytes, WINDOW_FLOOR_BYTES).min(plan.archive_bytes);
+            plan.repair_bytes = shrink(asked.repair_bytes, REPAIR_FLOOR_BYTES);
+        }
+        plan
+    }
+
+    // The most the planned limits may claim together.
+    pub fn limit_bytes(&self) -> u64 {
+        self.memory_bytes / PLANNED_MEMORY_DIVISOR
+    }
+
+    // What the limits counted as they are claim.
+    pub fn counted_bytes(&self) -> u64 {
+        self.decode_backlog_bytes
+            .saturating_add(self.waiting_for_disk_bytes)
+            .saturating_add(self.holds_resident_bytes)
+            .saturating_add(self.nntp_read_bytes)
+    }
+
+    // What the fitted limits claim: the archive decoding pool, and every
+    // repair that may run at once.
+    pub fn fitted_bytes(&self) -> u64 {
+        self.archive_bytes
+            .max(self.window_bytes)
+            .saturating_add(RUN_OVERHEAD_BYTES)
+            .saturating_add((self.repair_slots as u64).saturating_mul(self.repair_bytes))
+    }
+
+    // Everything the plan counts.
+    pub fn planned_bytes(&self) -> u64 {
+        self.counted_bytes().saturating_add(self.fitted_bytes())
+    }
+
+    // Whether a fitted limit stands at its floor, below what the profile
+    // asked: the plan could not shrink further.
+    pub fn at_floor(&self) -> bool {
+        self.archive_bytes == ARCHIVE_FLOOR_BYTES
+            || self.window_bytes == WINDOW_FLOOR_BYTES
+            || self.repair_bytes == REPAIR_FLOOR_BYTES
+    }
+}
+
+#[cfg(test)]
+mod tests;

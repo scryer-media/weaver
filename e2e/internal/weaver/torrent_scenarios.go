@@ -205,11 +205,11 @@ func torrentScenarios() []torrentScenario {
 		{
 			Name: "client-facade",
 			Asserts: []string{
-				"auth/login with an API key answers 204 and a SID cookie; app/webapiVersion answers 2.16.2",
+				"auth/login with an API key answers 200 \"Ok.\" and a SID cookie; app/webapiVersion answers 2.16.2",
 				"torrents/add by file and by magnet each answer success_count 1 and the torrents seed (uploading or stalledUP)",
 				"a duplicate add, a torrent named after an executable and a URL that is no torrent each answer 409",
 				"stop reads stoppedUP, start reads a seeding state, delete removes it",
-				"five bad logins answer 401 Unauthorized and the next 403",
+				"five bad logins answer 200 \"Fails.\" and the next 403",
 			},
 			Run: scenarioFacade,
 		},
@@ -1275,7 +1275,7 @@ func scenarioFacade(lane *torrentLane, evidence map[string]any) error {
 		return err
 	}
 	evidence["login"] = fmt.Sprintf("%d %s", status, body)
-	if status != http.StatusNoContent {
+	if status != http.StatusOK || body != "Ok." {
 		return fmt.Errorf("login: %d %q", status, body)
 	}
 	for _, cookie := range resp.Cookies() {
@@ -1386,8 +1386,8 @@ func scenarioFacade(lane *torrentLane, evidence map[string]any) error {
 	}
 	evidence["bad_logins"] = answers
 	for index, answer := range answers[:5] {
-		if answer != "401 Unauthorized" {
-			return fmt.Errorf("bad login %d: %s, want 401 Unauthorized", index+1, answer)
+		if answer != "200 Fails." {
+			return fmt.Errorf("bad login %d: %s, want 200 Fails.", index+1, answer)
 		}
 	}
 	if !strings.HasPrefix(answers[5], "403") {
@@ -1491,7 +1491,7 @@ func (lane *torrentLane) facadeLogin(keyName string) (*facadeClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	if status != http.StatusNoContent {
+	if status != http.StatusOK || body != "Ok." {
 		return nil, fmt.Errorf("facade login: %d %q", status, body)
 	}
 	for _, cookie := range resp.Cookies() {

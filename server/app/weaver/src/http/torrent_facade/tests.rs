@@ -1390,14 +1390,14 @@ async fn login_issues_a_cookie_that_logout_ends() {
     let failed = rig.send(login("wrong")).await;
     assert_eq!(
         (failed.status, failed.body.as_str()),
-        (StatusCode::UNAUTHORIZED, "Unauthorized")
+        (StatusCode::OK, "Fails.")
     );
     assert!(failed.cookie.is_none());
 
     let signed_in = rig.send(login(ADMIN)).await;
     assert_eq!(
         (signed_in.status, signed_in.body.as_str()),
-        (StatusCode::NO_CONTENT, "")
+        (StatusCode::OK, "Ok.")
     );
     let cookie = signed_in.cookie.unwrap();
     let sid = cookie.split(';').next().unwrap().to_owned();
@@ -1445,7 +1445,7 @@ async fn repeated_failed_logins_from_one_client_are_throttled() {
         let failed = rig.send(login_from(client, "any", "wrong")).await;
         assert_eq!(
             (failed.status, failed.body.as_str()),
-            (StatusCode::UNAUTHORIZED, "Unauthorized")
+            (StatusCode::OK, "Fails.")
         );
     }
 
@@ -1465,7 +1465,7 @@ async fn repeated_failed_logins_from_one_client_are_throttled() {
     let other = rig
         .send(login_from([198, 51, 100, 8], "other", ADMIN))
         .await;
-    assert_eq!(other.status, StatusCode::NO_CONTENT);
+    assert_eq!(other.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -1475,28 +1475,29 @@ async fn a_successful_login_clears_the_failures_counted_against_it() {
     let below_limit = super::super::auth::LOGIN_MAX_FAILURES - 1;
     for _ in 0..below_limit {
         assert_eq!(
-            rig.send(login_from(client, "any", "wrong")).await.status,
-            StatusCode::UNAUTHORIZED
+            rig.send(login_from(client, "any", "wrong")).await.body,
+            "Fails."
         );
     }
     assert_eq!(
         rig.send(login_from(client, "any", ADMIN)).await.status,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
 
     // Had the success not cleared the count, these would reach the limit.
     for _ in 0..below_limit {
         assert_eq!(
-            rig.send(login_from(client, "any", "wrong")).await.status,
-            StatusCode::UNAUTHORIZED
+            rig.send(login_from(client, "any", "wrong")).await.body,
+            "Fails."
         );
     }
     let signed_in = rig.send(login_from(client, "any", ADMIN)).await;
-    assert_eq!(signed_in.status, StatusCode::NO_CONTENT);
+    assert_eq!(signed_in.status, StatusCode::OK);
     assert!(signed_in.cookie.is_some());
 }
 
-// Before 2.14 a login answers 200 either way, its body saying which.
+// A login answers 200 either way, its body saying which, under every
+// version: the answer every Sonarr and Radarr reads.
 #[tokio::test]
 async fn a_login_answers_in_its_body_before_5_2() {
     let rig = rig_as(Api::V5_1).await;
@@ -1511,6 +1512,41 @@ async fn a_login_answers_in_its_body_before_5_2() {
         (StatusCode::OK, "Ok.")
     );
     assert!(signed_in.cookie.is_some());
+}
+
+// Sonarr v3 probes the API without credentials, logs in, and takes any
+// answer but a body of exactly "Ok." as a refused login.
+#[tokio::test]
+async fn sonarr_v3_logs_in_and_reads_with_its_cookie() {
+    let rig = rig().await;
+    let probe = rig
+        .send(
+            Request::get("/api/v2/app/webapiVersion")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(probe.status, StatusCode::FORBIDDEN);
+
+    let signed_in = rig.send(login_from([192, 0, 2, 3], "sonarr", ADMIN)).await;
+    assert_eq!(
+        (signed_in.status, signed_in.body.as_str()),
+        (StatusCode::OK, "Ok.")
+    );
+    let cookie = signed_in.cookie.unwrap();
+    let sid = cookie.split(';').next().unwrap().to_owned();
+    let version = rig
+        .send(
+            Request::get("/api/v2/app/webapiVersion")
+                .header(header::COOKIE, sid)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(
+        (version.status, version.body.as_str()),
+        (StatusCode::OK, Api::LATEST.version().as_str())
+    );
 }
 
 #[tokio::test]
@@ -1530,14 +1566,6 @@ async fn basic_auth_carries_the_key_and_a_read_key_cannot_change_anything() {
         .post_as("/api/v2/torrents/stop", "hashes=all", READER)
         .await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN);
-    // 5.x has no `pause`: a signed-in client is told it does not exist.
-    let gone = rig
-        .post_as("/api/v2/torrents/pause", "hashes=all", READER)
-        .await;
-    assert_eq!(
-        (gone.status, gone.body.as_str()),
-        (StatusCode::NOT_FOUND, "Endpoint does not exist")
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1988,6 +2016,45 @@ async fn stop_start_and_force_change_the_state() {
 
 // The priority actions move torrents in the download queue, as qBittorrent's
 // do with queueing on, and never force one; each torrent reports its place.
+// What Sonarr and Radarr send, old releases included: `pause` and
+// `resume` from before 5.0, a delete that keeps the data without
+// `deleteFiles`, and share limits without an inactive limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_actions_older_arr_clients_send_are_taken() {
+    let rig = rig().await;
+    rig.add_file(&metainfo("one.mkv", 3000, false), &[]).await;
+    let hash = rig.torrents().await[0]["hash"].as_str().unwrap().to_owned();
+
+    let paused = rig
+        .post("/api/v2/torrents/pause", &format!("hashes={hash}"))
+        .await;
+    assert_eq!(paused.status, StatusCode::OK);
+    assert_eq!(rig.torrents().await[0]["state"], "stoppedDL");
+    let resumed = rig
+        .post("/api/v2/torrents/resume", &format!("hashes={hash}"))
+        .await;
+    assert_eq!(resumed.status, StatusCode::OK);
+    assert_ne!(rig.torrents().await[0]["state"], "stoppedDL");
+
+    let limits = rig
+        .post(
+            "/api/v2/torrents/setShareLimits",
+            &format!("hashes={hash}&ratioLimit=1.5&seedingTimeLimit=90"),
+        )
+        .await;
+    assert_eq!(limits.status, StatusCode::OK);
+    let torrent = &rig.torrents().await[0];
+    assert_eq!(torrent["ratio_limit"], 1.5);
+    assert_eq!(torrent["seeding_time_limit"], 90);
+    assert_eq!(torrent["inactive_seeding_time_limit"], -2);
+
+    let removed = rig
+        .post("/api/v2/torrents/delete", &format!("hashes={hash}"))
+        .await;
+    assert_eq!(removed.status, StatusCode::OK);
+    assert!(rig.torrents().await.is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_priority_actions_move_a_torrent_in_the_queue() {
     let rig = rig().await;

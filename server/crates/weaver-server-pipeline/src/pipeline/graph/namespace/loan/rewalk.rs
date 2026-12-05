@@ -150,6 +150,7 @@ impl NamespaceWriter {
             window: tree.window(node),
             open: RefCell::new(None),
             reads: 0,
+            shared_reads: Arc::default(),
             repaired: Repaired::new(&self.working_dir, parent, node)?,
             found: Vec::new(),
             diagnostics: Vec::new(),

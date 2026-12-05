@@ -42,6 +42,10 @@ use crate::{
 pub(super) struct Held {
     pub(super) permit: Mutex<Option<Arc<super::SessionPermit>>>,
     claimed: AtomicBool,
+    // Held while a session claims its identity: the claim is set only once
+    // the rivals are retired, and a second use of the session waits here for
+    // that instead of bringing the tunnel up beside a rival.
+    claiming: tokio::sync::Mutex<()>,
     pub(super) probe: bool,
 }
 
@@ -98,10 +102,22 @@ static CLAIMS: Mutex<Vec<Claim>> = Mutex::new(Vec::new());
 // is lent the tunnel of a session that holds its identity instead.
 pub(super) async fn claim(hop: &SessionHop) -> Option<Lent> {
     let resolver = hop.resolver.as_ref()?;
-    let probe = hop.capacity.held.probe;
-    if !probe && hop.capacity.held.claimed.load(Ordering::Acquire) {
+    let held = &hop.capacity.held;
+    let probe = held.probe;
+    if !probe && held.claimed.load(Ordering::Acquire) {
         return None;
     }
+    // One claim at a time for a session: a later use waits for the
+    // retirements in progress, then finds the claim held.
+    let _claiming = if probe {
+        None
+    } else {
+        let claiming = held.claiming.lock().await;
+        if held.claimed.load(Ordering::Acquire) {
+            return None;
+        }
+        Some(claiming)
+    };
     let mine = Arc::downgrade(&hop.activity);
     let identity = resolver.identity().clone();
     let carrier = hop
@@ -150,7 +166,7 @@ pub(super) async fn claim(hop: &SessionHop) -> Option<Lent> {
             .flatten();
         if lender.is_some() {
             Err(lender)
-        } else if hop.capacity.held.claimed.swap(true, Ordering::AcqRel) {
+        } else if probe && held.claimed.swap(true, Ordering::AcqRel) {
             Err(None)
         } else {
             let mut order = Vec::new();
@@ -160,11 +176,11 @@ pub(super) async fn claim(hop: &SessionHop) -> Option<Lent> {
             claims.retain(|claim| !claim.activity.ptr_eq(&mine));
             claims.push(Claim {
                 identity,
-                activity: mine,
+                activity: mine.clone(),
                 provider: Arc::downgrade(&hop.provider),
                 resolver: Arc::downgrade(resolver),
                 sockets: Arc::downgrade(&hop.sockets),
-                held: Arc::downgrade(&hop.capacity.held),
+                held: Arc::downgrade(held),
                 carrier,
                 probe,
             });
@@ -175,6 +191,15 @@ pub(super) async fn claim(hop: &SessionHop) -> Option<Lent> {
         Ok(order) => {
             for claim in order {
                 claim.retire().await;
+            }
+            // Held only while the claim is listed: a rival that retired this
+            // session meanwhile delisted it first, and its next use claims
+            // again.
+            if !probe {
+                let claims = CLAIMS.lock().expect("wireguard claims");
+                if claims.iter().any(|claim| claim.activity.ptr_eq(&mine)) {
+                    held.claimed.store(true, Ordering::Release);
+                }
             }
             None
         }
@@ -242,15 +267,14 @@ impl Claim {
     // Stops the session's tunnel when nothing uses the session. A probe's
     // runs for a bounded time, so it is waited out; anyone else's busy
     // session is left up. What the session keeps open for later (a DNS
-    // connection) is not use: it is closed first, as `retire_idle` does, so
-    // it never keeps the old session up beside the new one.
+    // connection) is not use: a kept connection lets the session's activity
+    // go while it is kept, so it never keeps the old session up beside the
+    // new one. It is closed once the session is found idle, as `retire_idle`
+    // does, so a busy session left up keeps it.
     async fn retire(&self) {
         let Some(activity) = self.activity.upgrade() else {
             return;
         };
-        if let Some(sockets) = self.sockets.upgrade() {
-            sockets.keeper().cut();
-        }
         let _idle = if self.probe {
             activity.write_owned().await
         } else {
@@ -259,6 +283,9 @@ impl Claim {
                 Err(_) => return,
             }
         };
+        if let Some(sockets) = self.sockets.upgrade() {
+            sockets.keeper().cut();
+        }
         let Some(provider) = self.provider.upgrade() else {
             return;
         };
@@ -266,13 +293,15 @@ impl Claim {
             crate::metrics::record_session_retirement(kind);
         }
         provider.retire().await;
-        if let Some(held) = self.held.upgrade() {
-            held.release();
-        }
+        // Delisted before the claim is given back, so a claim in progress
+        // never marks itself held after this.
         CLAIMS
             .lock()
             .expect("wireguard claims")
             .retain(|claim| !claim.activity.ptr_eq(&self.activity));
+        if let Some(held) = self.held.upgrade() {
+            held.release();
+        }
     }
 }
 
@@ -475,10 +504,13 @@ mod tests {
         let old = session("old", 1, 2, None, &events);
         let new = session("new", 1, 2, None, &events);
         old.prepare().await.unwrap();
-        // A kept connection: it holds the session's activity, as a kept DNS
-        // stream does, and its far end sees it end when it is closed.
+        // A kept connection: it let the session's activity go when it was
+        // kept, as a kept DNS stream does, and its far end sees it end when
+        // it is closed.
         let (kept, mut far) = tokio::io::duplex(64);
-        let riding = Mutex::new(Some((old.activity.clone().read_owned().await, kept)));
+        let hold = crate::pipe::ActivityHold::new(old.activity.clone().read_owned().await);
+        hold.park();
+        let riding = Mutex::new(Some((hold, kept)));
         let riding = Arc::new(riding);
         let closing = riding.clone();
         let _registration = old
@@ -503,6 +535,38 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    // A busy session a rival leaves up keeps what it keeps open for later:
+    // its kept connection is closed only when the session does retire.
+    #[tokio::test]
+    async fn a_busy_session_a_rival_leaves_up_keeps_its_kept_connection() {
+        let events = Events::default();
+        let old = session("old", 1, 2, None, &events);
+        let new = session("new", 1, 2, None, &events);
+        old.prepare().await.unwrap();
+        let (kept, _far) = tokio::io::duplex(64);
+        let hold = crate::pipe::ActivityHold::new(old.activity.clone().read_owned().await);
+        hold.park();
+        let riding = Arc::new(Mutex::new(Some((hold, kept))));
+        let closing = riding.clone();
+        let _registration = old
+            .sockets
+            .keeper()
+            .handle()
+            .hold(
+                None,
+                Box::new(move || closing.lock().unwrap().take().is_some()),
+            )
+            .unwrap();
+        // Someone else's stream holds the session busy.
+        let stream = old.activity.clone().read_owned().await;
+
+        new.prepare().await.unwrap();
+        assert_eq!(taken(&events), ["up old", "up new"]);
+        assert_eq!(old.sockets.keeper().holding(), 1);
+        assert!(riding.lock().unwrap().is_some());
+        drop(stream);
     }
 
     // A session the old one carries holds it busy, so the carried session is
@@ -671,10 +735,11 @@ mod tests {
             async move { live.prepare().await }
         });
         // The current-thread runtime runs the bring-up until it waits; once
-        // it holds the claim, it waits on the probe.
-        while !live.capacity.held.claimed.load(Ordering::Acquire) {
+        // it is queued for the probe's write lock, no reader is let in.
+        while probe.activity.try_read().is_ok() {
             tokio::task::yield_now().await;
         }
+        assert!(!live.capacity.held.claimed.load(Ordering::Acquire));
         assert!(
             taken(&events).is_empty(),
             "nothing moves while the probe asks"
@@ -683,5 +748,53 @@ mod tests {
         drop(asking);
         coming_up.await.unwrap().unwrap();
         assert_eq!(taken(&events), ["down probe", "up live"]);
+    }
+
+    // A session claims its identity once: a second use while the first is
+    // still retiring a rival waits for that retirement, so its tunnel never
+    // comes up beside the rival's.
+    #[tokio::test]
+    async fn a_second_use_waits_for_the_claim_in_progress() {
+        let events = Events::default();
+        let probe = probe("probe", 1, 2, &events);
+        let live = session("live", 1, 2, None, &events);
+        probe.prepare().await.unwrap();
+        assert_eq!(taken(&events), ["up probe"]);
+        // The rival's retirement is held open while the probe asks.
+        let asking = probe.activity.clone().read_owned().await;
+
+        let first = tokio::spawn({
+            let live = live.clone();
+            async move { live.prepare().await }
+        });
+        while probe.activity.try_read().is_ok() {
+            tokio::task::yield_now().await;
+        }
+
+        // The current-thread runtime polls the second use until it waits; a
+        // use that did not wait would have finished in that same poll.
+        let started = Arc::new(AtomicBool::new(false));
+        let second = tokio::spawn({
+            let live = live.clone();
+            let started = started.clone();
+            async move {
+                started.store(true, Ordering::Release);
+                live.prepare().await
+            }
+        });
+        while !started.load(Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+        assert!(!second.is_finished(), "the second use waits for the claim");
+        assert!(
+            taken(&events).is_empty(),
+            "nothing comes up beside the probe"
+        );
+
+        drop(asking);
+        first.await.unwrap().unwrap();
+        second.await.unwrap().unwrap();
+        assert_eq!(taken(&events), ["down probe", "up live", "up live"]);
+        assert!(live.capacity.held.claimed.load(Ordering::Acquire));
     }
 }

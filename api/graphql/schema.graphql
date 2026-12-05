@@ -542,6 +542,47 @@ type ClassResume {
 	resumeAtEpochMs: Int!
 }
 
+"""
+One file a finished job delivered whole.
+"""
+type CompletedFile {
+	"""
+	The file name.
+	"""
+	name: String!
+	"""
+	The path relative to `outputDir`, `/`-separated.
+	"""
+	relativePath: String!
+	"""
+	The full path.
+	"""
+	path: String!
+	sizeBytes: Int!
+}
+
+"""
+One page of the files a finished job delivered whole.
+"""
+type CompletedFilesPage {
+	"""
+	The job's output folder.
+	"""
+	outputDir: String!
+	"""
+	How the job ended.
+	"""
+	outcome: JobOutcome!
+	"""
+	This page of the files, in path order.
+	"""
+	files: [CompletedFile!]!
+	"""
+	The `after` that asks for the next page; null on the last page.
+	"""
+	nextCursor: String
+}
+
 type ConfiguredStorage {
 	labels: [String!]!
 	path: String!
@@ -552,6 +593,12 @@ type ConfiguredStorage {
 	drive can be shown as one; null until the disk owner has read it.
 	"""
 	drive: String
+	"""
+	Why `capacity` may not be the folder's own disk's, when Weaver can
+	tell; null when it has no reason to doubt it, and until the disk
+	owner has read the folder's drive.
+	"""
+	capacityCaveat: StorageCapacityCaveat
 }
 
 type ConnectionResult {
@@ -3885,6 +3932,30 @@ type QueryRoot {
 		"""
 		after: String
 	): JobOutputResult
+	"""
+	One page of the files a finished job delivered whole, in path order:
+	every file in its output folder except those it left damaged,
+	unrepaired, withheld or unchecked. A complete job lists every file,
+	a partial one the files it delivered whole, a failed one none. A
+	torrent lists, from its own file list, the files it wanted and has
+	whole and what its unpacking placed beside them, under the folder its
+	files are in, in the order the torrent lists them; its cursor is a
+	place in that list. Null while the job has not finished or is not
+	known, for a partial job whose history does not record which files
+	it left not whole, and for a torrent whose history does not record
+	its files. Once the entry was archived, or its folder is gone, the
+	page is empty.
+	"""
+	completedFiles(		jobId: Int!,
+		"""
+		Files per page: 1000 when absent, at most 5000.
+		"""
+		first: Int,
+		"""
+		The `nextCursor` of the page before.
+		"""
+		after: String
+	): CompletedFilesPage
 	postProcessingSettings: PostProcessingSettingsGql!
 	"""
 	Every saved script job, in run order.
@@ -6132,6 +6203,18 @@ found this tag and version, or the request is refused.
 input StartApplicationUpgradeInput {
 	expectedTag: String!
 	expectedVersion: String!
+}
+
+"""
+A reason a folder's capacity figures may belong to another disk.
+"""
+enum StorageCapacityCaveat {
+	"""
+	The folder is shared from a Mac by Docker Desktop with VirtioFS file
+	sharing, which answers for the Mac's main disk whatever disk the
+	folder is on.
+	"""
+	DOCKER_DESKTOP_FILE_SHARE
 }
 
 """

@@ -784,3 +784,58 @@ async fn a_blocking_recovery_probe_clears_the_quarantine_on_its_answer_before_th
         .await
         .unwrap();
 }
+
+// Ten lanes whose tunnel stopped under them, each told by its route as
+// lost: the server said nothing, so its health counts no failure and it is
+// not quarantined. The same ten told as transport failures quarantine it.
+#[test]
+fn lanes_whose_route_went_away_say_nothing_of_their_server() {
+    for (outcome, quarantined) in [
+        (crate::client::FetchAttemptOutcome::RouteLost, false),
+        (crate::client::FetchAttemptOutcome::TransientFailure, true),
+    ] {
+        let client = NntpClient::new(NntpClientConfig {
+            servers: vec![ServerPoolConfig {
+                server: ServerConfig {
+                    host: "127.0.0.1".into(),
+                    port: 1,
+                    tls: false,
+                    ..Default::default()
+                },
+                stable_id: StableServerId(19),
+                max_connections: 10,
+                ..Default::default()
+            }],
+            max_idle_age: Duration::from_secs(300),
+            max_retries_per_server: 0,
+            soft_timeout: Duration::from_secs(1),
+        });
+        let pool = Arc::clone(client.pool());
+        let leases: Vec<_> = (0..10)
+            .map(|_| pool.recovery_gates[0].admit(true).unwrap())
+            .collect();
+        let attempts: Vec<_> = leases
+            .iter()
+            .map(|lease| crate::client::FetchAttemptTrace {
+                route_feedback: None,
+                connection_health: Some(Arc::clone(&lease.0)),
+                server_idx: 0,
+                remote_ip: None,
+                elapsed: Duration::ZERO,
+                outcome,
+                error: Some("the tunnel stopped before this connection finished".into()),
+            })
+            .collect();
+        client.record_blocking_attempts(&attempts);
+
+        assert_eq!(pool.requires_recovery(0), quarantined, "{outcome:?}");
+        let health = pool.health().blocking_lock();
+        let server = health.server(0);
+        if quarantined {
+            assert_eq!(server.failure_count, 10);
+        } else {
+            assert_eq!(server.failure_count, 0);
+            assert_eq!(server.state(), &crate::health::ServerState::Healthy);
+        }
+    }
+}

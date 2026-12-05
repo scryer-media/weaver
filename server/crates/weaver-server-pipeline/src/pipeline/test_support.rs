@@ -178,6 +178,29 @@ pub fn put_history_download_summary(
     .unwrap();
 }
 
+/// Record the files a finished job left not whole, relative to its output
+/// folder, as moving the job into history writes them.
+pub fn put_history_incomplete_files(db: &crate::Database, job_id: crate::JobId, paths: &[&str]) {
+    use crate::persistence::sql_runtime::SqlRuntime;
+    let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
+    let datastore = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::run_in_transaction(&datastore, "test_history_incomplete_files", |tx| {
+            let paths = paths.clone();
+            Box::pin(async move {
+                crate::history::persistence::replace_job_history_incomplete_files_tx(
+                    tx,
+                    job_id.0 as i64,
+                    Some(&paths),
+                )
+                .await
+            })
+        })
+        .await
+    })
+    .unwrap();
+}
+
 /// The pipeline's shared state, for the tests of the services above it.
 pub fn shared_state(pipeline: &Pipeline) -> crate::SharedPipelineState {
     pipeline.shared_state.clone()

@@ -2569,3 +2569,199 @@ async fn delete_mutations_read_delete_states_only_when_selected() {
         .await;
     assert!(ids(&response, "deleteAllHistory").is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// Completed files
+// ---------------------------------------------------------------------------
+
+async fn completed_files_page(h: &TestHarness, job_id: u64, args: &str) -> serde_json::Value {
+    let resp = h
+        .execute(&format!(
+            "{{ completedFiles(jobId: {job_id}{args}) {{ outputDir outcome nextCursor files {{ name relativePath path sizeBytes }} }} }}"
+        ))
+        .await;
+    assert_no_errors(&resp);
+    response_data(&resp)["completedFiles"].clone()
+}
+
+fn completed_paths(page: &serde_json::Value) -> Vec<String> {
+    page["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["relativePath"].as_str().unwrap().to_string())
+        .collect()
+}
+
+// A partial job lists, page by page in path order, every file of its folder
+// but those it left not whole; a complete one lists them all.
+#[tokio::test]
+async fn completed_files_leave_out_what_the_job_left_not_whole() {
+    let h = TestHarness::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    for (rel, bytes) in [
+        ("Show.S01E01.mkv", 4),
+        ("Show.S01E02.mkv", 5),
+        ("Sub/Show.S01E03.mkv", 6),
+        ("Sub/Show.S01E03.srt", 1),
+        ("show.nfo", 2),
+    ] {
+        let path = dir.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, vec![0u8; bytes]).unwrap();
+    }
+    let mut row = sample_history_row(7_201, "Show", "partial", 1_700_000_000);
+    row.output_dir = Some(dir.path().to_string_lossy().into_owned());
+    h.insert_history_row(&row);
+    weaver_server_core::pipeline::test_support::put_history_incomplete_files(
+        &h.db,
+        weaver_server_core::JobId(7_201),
+        &["Show.S01E02.mkv", "Sub/Show.S01E03.mkv"],
+    );
+
+    let first = completed_files_page(&h, 7_201, ", first: 2").await;
+    assert_eq!(first["outcome"].as_str(), Some("PARTIAL"));
+    assert_eq!(
+        first["outputDir"].as_str(),
+        Some(dir.path().to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        completed_paths(&first),
+        ["Show.S01E01.mkv", "Sub/Show.S01E03.srt"]
+    );
+    assert_eq!(first["files"][1]["name"].as_str(), Some("Show.S01E03.srt"));
+    assert_eq!(
+        first["files"][1]["path"].as_str(),
+        Some(
+            dir.path()
+                .join("Sub/Show.S01E03.srt")
+                .to_string_lossy()
+                .as_ref()
+        )
+    );
+    assert_eq!(first["files"][0]["sizeBytes"].as_u64(), Some(4));
+    let after = first["nextCursor"].as_str().unwrap().to_string();
+    let second = completed_files_page(&h, 7_201, &format!(", first: 2, after: \"{after}\"")).await;
+    assert_eq!(completed_paths(&second), ["show.nfo"]);
+    assert!(second["nextCursor"].is_null());
+
+    let mut row = sample_history_row(7_202, "Whole", "complete", 1_700_000_000);
+    row.output_dir = Some(dir.path().to_string_lossy().into_owned());
+    h.insert_history_row(&row);
+    let whole = completed_files_page(&h, 7_202, "").await;
+    assert_eq!(whole["outcome"].as_str(), Some("COMPLETE"));
+    assert_eq!(completed_paths(&whole).len(), 5);
+}
+
+// A failed job delivered nothing; a job not known has no answer.
+#[tokio::test]
+async fn completed_files_of_a_failed_or_unknown_job() {
+    let h = TestHarness::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.rar"), b"x").unwrap();
+    let mut row = sample_history_row(7_203, "Failed", "failed", 1_700_000_000);
+    row.output_dir = Some(dir.path().to_string_lossy().into_owned());
+    h.insert_history_row(&row);
+    let failed = completed_files_page(&h, 7_203, "").await;
+    assert_eq!(failed["outcome"].as_str(), Some("FAILED"));
+    assert!(completed_paths(&failed).is_empty());
+    assert!(failed["nextCursor"].is_null());
+
+    let unknown = completed_files_page(&h, 7_299, "").await;
+    assert!(unknown.is_null());
+
+    // A partial job whose history does not record what it left not whole
+    // cannot list its whole files.
+    let mut row = sample_history_row(7_204, "Unrecorded", "partial", 1_700_000_000);
+    row.output_dir = Some(dir.path().to_string_lossy().into_owned());
+    h.insert_history_row(&row);
+    assert!(completed_files_page(&h, 7_204, "").await.is_null());
+}
+
+// A torrent's history lists its completed files from the torrent's own file
+// list, under the folder its files are in, page by page in the order the
+// torrent listed them: a file gone from the disk is left out, and a file of
+// the folder the list does not name is never listed.
+#[tokio::test]
+async fn completed_files_of_a_torrent_come_from_its_list() {
+    let h = TestHarness::new().await;
+    let shared = tempfile::tempdir().unwrap();
+    for (rel, bytes) in [
+        ("Movie.mkv", 7),
+        ("Extras/Featurette.mkv", 3),
+        ("Movie.nfo", 2),
+        // A file of the folder the torrent never named, such as one it
+        // ignored or another job's.
+        ("Ignored.sample.mkv", 9),
+    ] {
+        let path = shared.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, vec![0u8; bytes]).unwrap();
+    }
+    let mut row = sample_history_row(7_301, "Movie", "complete", 1_700_000_000);
+    row.protocol = weaver_server_core::Protocol::Torrent;
+    // The folder claimed for it, which an unfoldered torrent's files are
+    // not in.
+    row.output_dir = Some(shared.path().join("Movie").to_string_lossy().into_owned());
+    let list = weaver_server_core::torrents::persistence::CompletedList {
+        root: shared.path().to_string_lossy().into_owned(),
+        files: [
+            "Movie.mkv",
+            "Gone.mkv",
+            "Extras/Featurette.mkv",
+            "Movie.nfo",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    };
+    let (written, _) =
+        h.db.queue_torrent_history(
+            weaver_server_core::JobId(7_301),
+            row,
+            false,
+            Vec::new(),
+            Some(list),
+        )
+        .unwrap();
+    written.await.unwrap();
+
+    let first = completed_files_page(&h, 7_301, ", first: 2").await;
+    assert_eq!(first["outcome"].as_str(), Some("COMPLETE"));
+    assert_eq!(
+        first["outputDir"].as_str(),
+        Some(shared.path().to_string_lossy().as_ref())
+    );
+    assert_eq!(completed_paths(&first), ["Movie.mkv"]);
+    assert_eq!(first["files"][0]["sizeBytes"].as_u64(), Some(7));
+    let after = first["nextCursor"].as_str().unwrap().to_string();
+    let second = completed_files_page(&h, 7_301, &format!(", first: 2, after: \"{after}\"")).await;
+    assert_eq!(
+        completed_paths(&second),
+        ["Extras/Featurette.mkv", "Movie.nfo"]
+    );
+    assert_eq!(second["files"][0]["name"].as_str(), Some("Featurette.mkv"));
+    assert!(second["nextCursor"].is_null());
+
+    // A torrent's history written without its list cannot say which files
+    // it held whole.
+    let mut row = sample_history_row(7_302, "Unlisted", "complete", 1_700_000_000);
+    row.protocol = weaver_server_core::Protocol::Torrent;
+    row.output_dir = Some(shared.path().to_string_lossy().into_owned());
+    h.insert_history_row(&row);
+    assert!(completed_files_page(&h, 7_302, "").await.is_null());
+
+    // A row written again without the list no longer has the one before.
+    let mut row = sample_history_row(7_301, "Movie", "complete", 1_700_000_000);
+    row.protocol = weaver_server_core::Protocol::Torrent;
+    let (written, _) =
+        h.db.queue_torrent_history(
+            weaver_server_core::JobId(7_301),
+            row,
+            false,
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+    written.await.unwrap();
+    assert!(completed_files_page(&h, 7_301, "").await.is_null());
+}

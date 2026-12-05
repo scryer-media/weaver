@@ -7,11 +7,11 @@ impl DispatchFixture {
     pub const LOG_INTERVAL: Duration = crate::pipeline::download::DISPATCH_INELIGIBLE_LOG_INTERVAL;
 
     pub fn last_ineligible_log(&self, id: JobId) -> Option<Instant> {
-        self.0.dispatch_ineligible_log_throttle.last_emitted_at(id)
+        self.0.dispatch_ineligible_log_throttle.last_emitted_at(&id)
     }
 
     pub fn last_slot_wait_log(&self) -> Option<Instant> {
-        self.0.dispatch_slot_wait_log_throttle.last_emitted_at(())
+        self.0.dispatch_slot_wait_log_throttle.last_emitted_at(&())
     }
 
     pub fn last_stall_log(&self) -> Option<Instant> {

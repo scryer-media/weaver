@@ -116,6 +116,24 @@ pub struct Budget {
     // may borrow one instead, up to the lender's ceiling. None lends nothing:
     // such a window is refused, as it always was.
     pub lender: Option<Arc<dyn crate::window::WindowLender>>,
+    // The kind of storage the work's members lie on, as the owner holds it:
+    // work reads several members at once only from flash. The owner says
+    // it; nothing that is granted it looks at a disk.
+    pub storage: Storage,
+}
+
+// The kind of storage a piece of work reads from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Storage {
+    // Solid-state: reads at several positions at once cost no seeks.
+    Flash,
+    // A spinning disk: one reader at a time, in file order.
+    Rotating,
+    // A share over the network.
+    Network,
+    // Not known: read as a spinning disk is.
+    #[default]
+    Unknown,
 }
 
 // Threads the owner lends work that spreads. A pool thread must never wait
@@ -165,6 +183,7 @@ impl std::fmt::Debug for Budget {
             .field("threads", &self.threads)
             .field("pool", &self.pool.is_some())
             .field("lender", &self.lender.is_some())
+            .field("storage", &self.storage)
             .finish()
     }
 }
@@ -177,6 +196,7 @@ impl PartialEq for Budget {
             && self.window_bytes == other.window_bytes
             && self.window_reserved == other.window_reserved
             && self.threads == other.threads
+            && self.storage == other.storage
             && match (&self.pool, &other.pool) {
                 (Some(left), Some(right)) => Arc::ptr_eq(left, right),
                 (None, None) => true,

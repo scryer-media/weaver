@@ -884,6 +884,7 @@ mod tests {
             recovery_slices: BTreeMap::new(),
             creator: None,
             unicode_names: Default::default(),
+            extension: Default::default(),
         }
     }
 

@@ -5,6 +5,11 @@ use super::*;
 use crate::pipeline::graph::job::GraphError;
 use crate::pipeline::graph::limits::Device;
 use crate::pipeline::graph::namespace::WriteError;
+use bytes::Bytes;
+use std::sync::atomic::Ordering;
+use weaver_graph::holds::Location;
+use weaver_graph::recovery::MemberAccess;
+use weaver_graph::{ByteRange, Coverage, Provenance};
 
 // A loan with nothing taken, working in `dir`.
 fn bare(dir: &std::path::Path) -> Lent {
@@ -28,6 +33,7 @@ fn bare(dir: &std::path::Path) -> Lent {
         window: None,
         open: RefCell::new(None),
         reads: 0,
+        shared_reads: Default::default(),
         repaired: Repaired::again(dir, NodeId(2)).expect("an output"),
         found: Vec::new(),
         diagnostics: Vec::new(),
@@ -78,6 +84,73 @@ fn a_loan_waiting_for_a_turn_ends_when_its_job_stops_it() {
             "{kind:?}"
         );
     }
+}
+
+// A member that lies whole in its file is lent as a handle that reads the
+// ranges asked for from any thread, counted as the loan's reads and noted
+// as read; it reads nothing outside them, nor once the loan is stopped. A
+// range that did not all arrive, or that bytes still held reach, is read
+// through the loan instead: no handle.
+#[test]
+fn a_member_whole_in_its_file_is_lent_as_a_shared_handle() {
+    let dir = tempfile::tempdir().expect("a working directory");
+    let path = dir.path().join("member.bin");
+    let bytes: Vec<u8> = (0..4096u32).map(|at| (at % 251) as u8).collect();
+    std::fs::write(&path, &bytes).unwrap();
+    let mut lent = bare(dir.path());
+    let member = MemberId(0);
+    let mut coverage = Coverage::default();
+    coverage.write(ByteRange::new(0, 3000), Provenance::Fresh);
+    let taken = |held: Vec<(ByteRange, Location)>| {
+        Taken::in_file(path.clone(), 4096, coverage.clone(), held)
+    };
+    lent.members.insert((NodeId(1), member), taken(Vec::new()));
+    assert!(
+        lent.shared(member, &[ByteRange::new(0, 4000)]).is_none(),
+        "a range that did not all arrive"
+    );
+    let handle = lent
+        .shared(
+            member,
+            &[ByteRange::new(0, 1000), ByteRange::new(2000, 3000)],
+        )
+        .expect("a handle");
+    let read = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let mut into = vec![0; 50];
+                (handle.read_at(2100, &mut into), into)
+            })
+            .join()
+            .unwrap()
+    });
+    assert_eq!(read, (true, bytes[2100..2150].to_vec()));
+    let mut outside = vec![0; 20];
+    assert!(!handle.read_at(990, &mut outside), "it spans a range's end");
+    assert_eq!(lent.shared_reads.load(Ordering::Relaxed), 1);
+    assert!(
+        lent.usage
+            .borrow()
+            .read_of((NodeId(1), member))
+            .is_some_and(|read| read.covered(ByteRange::new(2000, 3000)))
+    );
+    lent.stop().raise();
+    let mut into = vec![0; 10];
+    assert!(!handle.read_at(0, &mut into), "the loan was stopped");
+
+    let mut lent = bare(dir.path());
+    lent.members.insert(
+        (NodeId(1), member),
+        taken(vec![(
+            ByteRange::new(500, 600),
+            Location::Ram(Bytes::from_static(&[0; 100])),
+        )]),
+    );
+    assert!(
+        lent.shared(member, &[ByteRange::new(0, 1000)]).is_none(),
+        "bytes still held"
+    );
+    assert!(lent.shared(member, &[ByteRange::new(600, 1000)]).is_some());
 }
 
 // A repair whose output finds the disk full part-way comes back as a

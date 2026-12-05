@@ -1132,7 +1132,7 @@ async fn pieces_of(
 
 // Waits for the torrent's completion as stored: every settle publishes what
 // it did, completion among it.
-async fn stored_complete(service: &TorrentService, db: &Database, job_id: JobId) {
+pub(super) async fn stored_complete(service: &TorrentService, db: &Database, job_id: JobId) {
     let mut settles = service.inner.settled.subscribe();
     service.inner.signal.look(job_id);
     settles

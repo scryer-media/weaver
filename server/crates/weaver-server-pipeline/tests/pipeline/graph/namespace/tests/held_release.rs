@@ -805,6 +805,57 @@ fn a_step_settled_inside_another_leaves_the_credit_the_members_carry() {
     assert_eq!(run.volume.carried_bytes(), held);
 }
 
+// A run's output that lands in the root reaches the archive's object, which
+// holds what it cannot place yet in its own namespace: a short repaired run
+// over a header and the body's tail leaves the tail held there. The step
+// carries those bytes as it does the root's own, so their later release
+// is paid; bytes held in a namespace outside the run's are not carried.
+#[test]
+fn bytes_a_run_leaves_held_below_its_namespace_are_carried() {
+    use weaver_server_disk::operations::disk::writer::{Credit, Stand};
+    let mut run = placed_behind();
+    let (child, _) = run.tree.child_of(NodeId::ROOT, run.member).expect("a 7z");
+    let inside = MemberId(0);
+    let tail = 32u64;
+    let reserve = |bytes| {
+        let credit = Credit::reserve(std::iter::once(&run.submitter), bytes, Stand::UntilStop);
+        assert!(credit.covers(bytes));
+        credit
+    };
+    let paying = run.writer.hear_into_for_test(NodeId::ROOT, reserve(tail));
+    run.writer
+        .keep_held(
+            child,
+            inside,
+            run.payload.len() as u64 - tail,
+            Bytes::copy_from_slice(&run.payload[run.payload.len() - tail as usize..]).into(),
+        )
+        .unwrap();
+    run.writer.settle_step_for_test(&run.tree, paying);
+    assert_eq!(
+        run.writer.carried_on_for_test(&run.volume),
+        (tail, tail),
+        "the tail held below the root is carried"
+    );
+    // A run heard in the archive's namespace carries nothing for bytes
+    // held at the root, which is not below it.
+    let paying = run.writer.hear_into_for_test(child, reserve(tail));
+    run.writer
+        .keep_held(
+            NodeId::ROOT,
+            run.member,
+            0,
+            Bytes::copy_from_slice(&[0u8; 16]).into(),
+        )
+        .unwrap();
+    run.writer.settle_step_for_test(&run.tree, paying);
+    assert_eq!(
+        run.writer.carried_on_for_test(&run.volume),
+        (tail, tail),
+        "the root's bytes are not carried"
+    );
+}
+
 // The first `count` volumes of the rarlab set of 64 stored RAR5 volumes,
 // `rar5_stored_sixtyfour`, which hold one 252 000-byte member.
 fn sixty_four(count: usize) -> Vec<(String, Vec<u8>)> {
