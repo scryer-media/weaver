@@ -1037,7 +1037,9 @@ jobs:
       - name: Install musl toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y musl-tools mold nasm
+          sudo apt-get install -y musl-tools nasm
+      - name: Install LLVM matching rustc
+        run: bash .github/scripts/install-llvm-for-rustc.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           prefix-key: v0-rust-ubuntu-26.04
@@ -1063,21 +1065,23 @@ jobs:
           path: apps/weaver-web/dist
       - name: Set target CPU flags
         run: |
+          cargo run -p xtask --locked -- cross-lto-env --target "x86_64-unknown-linux-musl" --profile release > "$RUNNER_TEMP/cross-lto-env.sh"
           printf 'RUSTFLAGS=%s\n' "$(cargo run -p xtask --locked -- print-rustflags --ci --target "x86_64-unknown-linux-musl" --lane portable)" >> "$GITHUB_ENV"
       - name: Build release binary
         run: |
-          if [ "${WEAVER_SCCACHE_ENABLED:-false}" = "true" ]; then
-            export CC_x86_64_unknown_linux_musl="sccache musl-gcc"
-          else
-            export CC_x86_64_unknown_linux_musl="musl-gcc"
-          fi
           # jemalloc fixes its page size when it is compiled, and a binary
           # built for a smaller page than the kernel it runs on will not work.
           # Pinned per target so the artifact never inherits a runner's page size.
           export JEMALLOC_SYS_WITH_LG_PAGE=12
           entropy_headers="$(bash .github/scripts/prepare-musl-entropy.sh "$RUNNER_TEMP")"
           export AWS_LC_SYS_CFLAGS="${CFLAGS_x86_64_unknown_linux_musl} -idirafter ${entropy_headers}"
-          mold -run cargo build -p weaver --release --locked --target x86_64-unknown-linux-musl
+          # Cross-language LTO: clang compiles the C libraries to bitcode and
+          # lld links them with Rust's bitcode as one module.
+          . "$RUNNER_TEMP/cross-lto-env.sh"
+          if [ "${WEAVER_SCCACHE_ENABLED:-false}" = "true" ]; then
+            export CC_x86_64_unknown_linux_musl="sccache ${CC_x86_64_unknown_linux_musl}"
+          fi
+          cargo build -p weaver --release --locked --target x86_64-unknown-linux-musl
       - name: Verify native libraries are statically bundled
         run: |
           BINARY="target/x86_64-unknown-linux-musl/release/weaver"
@@ -1141,6 +1145,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y musl-tools mold
+      - name: Install LLVM matching rustc
+        if: ${{ env.WEAVER_CARGO_PROFILE == 'release' }}
+        run: bash .github/scripts/install-llvm-for-rustc.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           prefix-key: v0-rust-ubuntu-26.04
@@ -1166,6 +1173,7 @@ jobs:
           path: apps/weaver-web/dist
       - name: Set target CPU flags
         run: |
+          cargo run -p xtask --locked -- cross-lto-env --target "aarch64-unknown-linux-musl" --profile "${WEAVER_CARGO_PROFILE}" > "$RUNNER_TEMP/cross-lto-env.sh"
           printf 'RUSTFLAGS=%s\n' "$(cargo run -p xtask --locked -- print-rustflags --ci --target "aarch64-unknown-linux-musl" --lane portable)" >> "$GITHUB_ENV"
       - name: Build release binary
         run: |
@@ -1186,7 +1194,17 @@ jobs:
           # keeps every compiled function in memory until the end of the module,
           # which roughly doubles the peak of a fat-LTO final compile.
           export RUSTFLAGS="${RUSTFLAGS} -C llvm-args=-enable-machine-outliner=never"
-          mold -run cargo build -p weaver --profile "${WEAVER_CARGO_PROFILE}" --locked --target aarch64-unknown-linux-musl
+          if [ -s "$RUNNER_TEMP/cross-lto-env.sh" ]; then
+            # Release: cross-language LTO. clang compiles the C libraries to
+            # bitcode and lld links them with Rust's bitcode as one module.
+            . "$RUNNER_TEMP/cross-lto-env.sh"
+            if [ "${WEAVER_SCCACHE_ENABLED:-false}" = "true" ]; then
+              export CC_aarch64_unknown_linux_musl="sccache ${CC_aarch64_unknown_linux_musl}"
+            fi
+            cargo build -p weaver --profile "${WEAVER_CARGO_PROFILE}" --locked --target aarch64-unknown-linux-musl
+          else
+            mold -run cargo build -p weaver --profile "${WEAVER_CARGO_PROFILE}" --locked --target aarch64-unknown-linux-musl
+          fi
       - name: Verify native libraries are statically bundled
         run: |
           BINARY="target/aarch64-unknown-linux-musl/${WEAVER_CARGO_PROFILE}/weaver"
