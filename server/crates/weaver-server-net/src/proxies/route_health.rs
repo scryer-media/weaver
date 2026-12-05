@@ -145,6 +145,8 @@ struct State {
     // Whether each hop last said it works. A hop that has said nothing, or
     // that failed while its egress was down, has no entry.
     hops: HashMap<HopKey, bool>,
+    // When each hop whose last word is a failure said it, and what it said.
+    failed: HashMap<HopKey, (Instant, String)>,
     listeners: Vec<mpsc::UnboundedSender<RouteEvent>>,
 }
 
@@ -438,16 +440,19 @@ impl RouteHealth {
             pools: before_pools,
             seen,
             hops,
+            failed,
             ..
         } = &mut *state;
         // A hop goes with an edit to its egress or to any proxy of its chain.
-        hops.retain(|hop, _| {
+        let kept = |hop: &HopKey| {
             same_egress(before_egresses.get(&hop.egress), egresses.get(&hop.egress))
                 && hop
                     .chain
                     .iter()
                     .all(|id| same_profile(before_profiles.get(id), profiles.get(id)))
-        });
+        };
+        hops.retain(|hop, _| kept(hop));
+        failed.retain(|hop, _| kept(hop));
         seen.retain(|key, _| {
             let egress = key.egress();
             same_egress(before_egresses.get(&egress), egresses.get(&egress))
@@ -548,15 +553,40 @@ impl RouteHealth {
                 None => state.hops.insert(hop.clone(), true),
                 Some(_) => state.hops.remove(hop),
             };
+            state.failed.remove(hop);
             return;
         }
         state.hops.insert(hop.clone(), fault.is_none());
+        match fault {
+            Some(fault) => state.failed.insert(hop.clone(), (now, fault.to_string())),
+            None => state.failed.remove(hop),
+        };
         let reason = fault.map(ToString::to_string);
         let waits = state.turn_proxy(egress, proxy, reason.as_deref(), now);
         drop(state);
         if waits {
             self.rearm.notify_one();
         }
+    }
+    // Why any of `hops` on egress `egress` is failing now, the first one's
+    // reason, when one is. Each hop is its chain of proxies nearest the
+    // egress first, ending with its own, as `watcher` keys it. A hop fails
+    // now when its last word is a failure said within `within`; one that
+    // said nothing, or whose failure is older, does not. One look at the
+    // state for them all, and nothing written.
+    pub fn hops_failing(&self, egress: u32, hops: &[&[u32]], within: Duration) -> Option<String> {
+        let now = self.clock.now();
+        let state = self.state.lock().expect("route health");
+        hops.iter().find_map(|chain| {
+            state
+                .failed
+                .get(&HopKey {
+                    egress,
+                    chain: chain.to_vec(),
+                })
+                .filter(|(at, _)| now.saturating_duration_since(*at) < within)
+                .map(|(_, fault)| fault.clone())
+        })
     }
     // What a hop for proxy `proxy` at `revision` on egress `egress` tells,
     // above the proxies `beneath` it, nearest the egress first.

@@ -703,3 +703,73 @@ async fn the_follower_raises_a_held_down_when_the_quiet_period_ends() {
     drop(health);
     follower.await.unwrap();
 }
+
+// A rung's hop fails now while its last word is a failure said within the
+// interval asked about. One that said nothing, that works again, or whose
+// failure lapsed, does not.
+#[test]
+fn a_hop_fails_now_only_while_its_last_failure_is_recent() {
+    let interval = Duration::from_secs(60);
+    let (health, _, clock) = clocked(
+        &[interface(3)],
+        &[wireguard(5, 1)],
+        &[],
+        vec![route(3, vec![Rung::Proxy { id: 5 }])],
+    );
+    health.egress(3, &EgressHealth::Up);
+    assert_eq!(
+        health.hops_failing(3, &[&[5]], interval),
+        None,
+        "said nothing"
+    );
+    let hop = health.watcher(3, &[], 5, 1);
+    hop.failing(&ProxyFault::ConnectionClosed);
+    assert_eq!(
+        health.hops_failing(3, &[&[5]], interval),
+        Some(ProxyFault::ConnectionClosed.to_string())
+    );
+    clock.advance(interval - Duration::from_secs(1));
+    assert!(health.hops_failing(3, &[&[5]], interval).is_some());
+    clock.advance(Duration::from_secs(1));
+    assert_eq!(health.hops_failing(3, &[&[5]], interval), None, "lapsed");
+    hop.failing(&ProxyFault::ConnectionClosed);
+    assert!(health.hops_failing(3, &[&[5]], interval).is_some());
+    hop.working();
+    assert_eq!(
+        health.hops_failing(3, &[&[5]], interval),
+        None,
+        "works again"
+    );
+    // Another egress's hop of the same proxy is another hop.
+    hop.failing(&ProxyFault::ConnectionClosed);
+    assert_eq!(health.hops_failing(4, &[&[5]], interval), None);
+}
+
+// A chain fails now when any of its hops does, keyed as the chain builds
+// them: each proxy above the ones beneath it.
+#[test]
+fn a_chain_fails_now_when_any_of_its_hops_does() {
+    let interval = Duration::from_secs(60);
+    let (health, _, _) = clocked(
+        &[interface(3)],
+        &[wireguard(5, 1), wireguard(6, 1)],
+        &[],
+        vec![route(3, vec![Rung::Chain { ids: vec![5, 6] }])],
+    );
+    health.egress(3, &EgressHealth::Up);
+    let chain: [&[u32]; 2] = [&[5], &[5, 6]];
+    health.watcher(3, &[], 5, 1).working();
+    assert_eq!(health.hops_failing(3, &chain, interval), None);
+    // The top proxy alone is another hop than the top of the chain.
+    health
+        .watcher(3, &[], 6, 1)
+        .failing(&ProxyFault::ConnectionClosed);
+    assert_eq!(health.hops_failing(3, &chain, interval), None);
+    health
+        .watcher(3, &[5], 6, 1)
+        .failing(&ProxyFault::ConnectionClosed);
+    assert_eq!(
+        health.hops_failing(3, &chain, interval),
+        Some(ProxyFault::ConnectionClosed.to_string())
+    );
+}

@@ -2214,9 +2214,8 @@ export const nextIt: LocaleDictionary = {
   "next.refusal.BANDWIDTH_SPLIT_RANGE":
     "Una ripartizione della banda dà a usenet dall'1% al 99%.",
   "next.refusal.TORRENT_ROUTE_LEGS": "Un percorso torrent ha una tratta.",
-  "next.refusal.TORRENT_ROUTE_DIRECT_FALLBACK":
-    "Un percorso torrent non può ripiegare sul diretto.",
-  "next.refusal.TORRENT_ROUTE_RUNGS": "Un percorso torrent ha un gradino.",
+  "next.refusal.TORRENT_ROUTE_EXITS":
+    "Un percorso torrent ha al massimo otto punti di uscita.",
   "next.refusal.EGRESS_QUOTA_RESET_TIME_RANGE":
     "L'ora di azzeramento della quota è fuori intervallo.",
   "next.refusal.EGRESS_QUOTA_RESET_DAY_RANGE":

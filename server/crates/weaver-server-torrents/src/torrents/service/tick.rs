@@ -461,7 +461,7 @@ impl TorrentService {
                 let (plan, pin) = plans
                     .entry(scope)
                     .or_insert_with(|| self.inner.sessions.routes().plan(scope))
-                    .place(torrent.record.pool_member, |key| {
+                    .place(torrent.route.key(), torrent.record.pool_member, |key| {
                         load.get(key).copied().unwrap_or(0)
                     });
                 self.pin(torrent, pin).await;
@@ -1094,16 +1094,9 @@ impl TorrentService {
         // Each route's place in `listed`, by its key.
         let mut at: BTreeMap<RouteKey, usize> = BTreeMap::new();
         for (scope, name) in self.route_scopes() {
-            // A pool route is listed as each member's session.
-            let plan = sessions.routes().plan(scope);
-            let planned: Vec<_> = if plan.members.is_empty() {
-                vec![(plan.key, plan.down, plan.names)]
-            } else {
-                plan.members
-                    .into_iter()
-                    .map(|member| (member.key, member.down, member.names))
-                    .collect()
-            };
+            // A route is listed as each exit's session, a pool exit as
+            // each member's.
+            let planned = sessions.routes().plan(scope).sessions();
             for (key, down, names) in planned {
                 match at.get(&key) {
                     Some(&place) => listed[place].scopes.push((scope, name.clone())),

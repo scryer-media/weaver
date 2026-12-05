@@ -2035,8 +2035,7 @@ export const nextZh: LocaleDictionary = {
   "next.refusal.BANDWIDTH_SPLIT_RANGE":
     "带宽分配给 Usenet 的比例为 1% 到 99%。",
   "next.refusal.TORRENT_ROUTE_LEGS": "种子路由只有一个分支。",
-  "next.refusal.TORRENT_ROUTE_DIRECT_FALLBACK": "种子路由不能回退为直连。",
-  "next.refusal.TORRENT_ROUTE_RUNGS": "种子路由只有一级。",
+  "next.refusal.TORRENT_ROUTE_EXITS": "种子路由最多有八个出口节点。",
   "next.refusal.EGRESS_QUOTA_RESET_TIME_RANGE": "配额重置时间超出范围。",
   "next.refusal.EGRESS_QUOTA_RESET_DAY_RANGE":
     "每月重置日必须在 1 到 31 之间。",

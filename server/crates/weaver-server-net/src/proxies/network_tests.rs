@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::proxies::{Consumer, EgressBinding, NetworkRefusal, TorrentRouteFault, TorrentScope};
 
 fn route(weights: &[u8], failover: Failover) -> Route {
     Route {
@@ -527,4 +528,129 @@ fn stored_policy_without_direct_permission_fails_closed() {
         }
     ));
     assert!(RoutingPolicy::default().allow_direct);
+}
+
+fn torrent_ladder(rungs: Vec<Rung>, direct_fallback: bool) -> Route {
+    Route {
+        legs: vec![RouteLeg {
+            egress_id: 3,
+            weight: 100,
+            path: LegPath::Ladder {
+                rungs,
+                direct_fallback,
+            },
+        }],
+        failover: Failover::Hold,
+    }
+}
+
+#[test]
+fn a_torrent_route_of_one_exit_is_itself() {
+    let torrent = Consumer::Torrent(TorrentScope::Default);
+    let one_rung = torrent_ladder(vec![Rung::Pool { id: 7 }], false);
+    let direct = route(&[100], Failover::Redistribute);
+    for saved in [one_rung, direct] {
+        let exits = torrent.exits(&saved);
+        assert_eq!(exits, saved);
+        let binding = EgressBinding::System;
+        assert_eq!(
+            crate::proxies::session_key::RouteKey::of(3, &binding, &exits.legs[0].path),
+            crate::proxies::session_key::RouteKey::of(3, &binding, &saved.legs[0].path),
+            "the session key is the one before exits"
+        );
+    }
+}
+
+#[test]
+fn a_torrent_ladder_is_one_exit_per_rung_then_its_direct_fallback() {
+    let torrent = Consumer::Torrent(TorrentScope::Category(4));
+    let (a, b) = (Rung::Proxy { id: 1 }, Rung::Chain { ids: vec![2, 3] });
+    let saved = torrent_ladder(vec![a.clone(), b.clone()], true);
+    let exits = torrent.exits(&saved);
+    let single = |rung: &Rung| LegPath::Ladder {
+        rungs: vec![rung.clone()],
+        direct_fallback: false,
+    };
+    assert_eq!(
+        exits.legs,
+        vec![
+            RouteLeg {
+                egress_id: 3,
+                weight: 34,
+                path: single(&a),
+            },
+            RouteLeg {
+                egress_id: 3,
+                weight: 33,
+                path: single(&b),
+            },
+            RouteLeg {
+                egress_id: 3,
+                weight: 33,
+                path: LegPath::Direct,
+            },
+        ]
+    );
+    assert_eq!(exits.failover, saved.failover);
+    exits.validate_allocation().unwrap();
+    let binding = EgressBinding::System;
+    let keys: Vec<_> = exits
+        .legs
+        .iter()
+        .map(|leg| crate::proxies::session_key::RouteKey::of(3, &binding, &leg.path))
+        .collect();
+    assert_eq!(
+        keys[0],
+        crate::proxies::session_key::RouteKey::of(3, &binding, &single(&a))
+    );
+    assert_eq!(
+        keys[1],
+        crate::proxies::session_key::RouteKey::of(3, &binding, &single(&b))
+    );
+    assert_eq!(
+        keys[2],
+        crate::proxies::session_key::RouteKey::of(3, &binding, &LegPath::Direct)
+    );
+    // Any other consumer's route is its own.
+    assert_eq!(Consumer::Outbound.exits(&saved), saved);
+}
+
+#[test]
+fn eight_torrent_exits_split_the_weight_with_the_remainder_on_the_first() {
+    let torrent = Consumer::Torrent(TorrentScope::Default);
+    let rungs: Vec<_> = (1..=7).map(|id| Rung::Proxy { id }).collect();
+    let exits = torrent.exits(&torrent_ladder(rungs, true));
+    let weights: Vec<u8> = exits.legs.iter().map(|leg| leg.weight).collect();
+    assert_eq!(weights, vec![16, 12, 12, 12, 12, 12, 12, 12]);
+    exits.validate_allocation().unwrap();
+    let two = torrent.exits(&torrent_ladder(vec![Rung::Proxy { id: 1 }], true));
+    let weights: Vec<u8> = two.legs.iter().map(|leg| leg.weight).collect();
+    assert_eq!(weights, vec![50, 50]);
+}
+
+#[test]
+fn a_torrent_route_is_one_leg_of_at_most_eight_exits() {
+    let torrent = Consumer::Torrent(TorrentScope::Default);
+    let rungs = |count: u32| (1..=count).map(|id| Rung::Proxy { id }).collect::<Vec<_>>();
+    for (saved, refused) in [
+        (torrent_ladder(rungs(2), false), None),
+        (torrent_ladder(rungs(1), true), None),
+        (torrent_ladder(rungs(2), true), None),
+        (torrent_ladder(rungs(8), false), None),
+        (torrent_ladder(rungs(7), true), None),
+        (
+            torrent_ladder(rungs(8), true),
+            Some(TorrentRouteFault::Exits),
+        ),
+        (
+            route(&[50, 50], Failover::Hold),
+            Some(TorrentRouteFault::Legs),
+        ),
+    ] {
+        assert_eq!(
+            torrent.validate_route(&saved).err(),
+            refused.map(NetworkRefusal::TorrentRouteExit),
+            "{saved:?}"
+        );
+    }
 }

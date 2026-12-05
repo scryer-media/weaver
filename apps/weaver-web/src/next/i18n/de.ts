@@ -2237,9 +2237,8 @@ export const nextDe: LocaleDictionary = {
   "next.refusal.BANDWIDTH_SPLIT_RANGE":
     "Eine Bandbreitenaufteilung gibt Usenet 1 % bis 99 %.",
   "next.refusal.TORRENT_ROUTE_LEGS": "Eine Torrent-Route hat einen Strang.",
-  "next.refusal.TORRENT_ROUTE_DIRECT_FALLBACK":
-    "Eine Torrent-Route kann nicht auf direkt zurückfallen.",
-  "next.refusal.TORRENT_ROUTE_RUNGS": "Eine Torrent-Route hat eine Stufe.",
+  "next.refusal.TORRENT_ROUTE_EXITS":
+    "Eine Torrent-Route hat höchstens acht Ausgänge.",
   "next.refusal.EGRESS_QUOTA_RESET_TIME_RANGE":
     "Die Rücksetzzeit des Kontingents liegt außerhalb des Bereichs.",
   "next.refusal.EGRESS_QUOTA_RESET_DAY_RANGE":

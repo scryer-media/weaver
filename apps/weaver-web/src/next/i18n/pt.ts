@@ -2209,9 +2209,8 @@ export const nextPt: LocaleDictionary = {
   "next.refusal.BANDWIDTH_SPLIT_RANGE":
     "Uma divisão da largura de banda dá à usenet de 1% a 99%.",
   "next.refusal.TORRENT_ROUTE_LEGS": "Uma rota de torrents tem um trecho.",
-  "next.refusal.TORRENT_ROUTE_DIRECT_FALLBACK":
-    "Uma rota de torrents não pode recorrer ao direto.",
-  "next.refusal.TORRENT_ROUTE_RUNGS": "Uma rota de torrents tem um degrau.",
+  "next.refusal.TORRENT_ROUTE_EXITS":
+    "Uma rota de torrents tem no máximo oito pontos de saída.",
   "next.refusal.EGRESS_QUOTA_RESET_TIME_RANGE":
     "O horário de reinício da cota está fora do intervalo.",
   "next.refusal.EGRESS_QUOTA_RESET_DAY_RANGE":

@@ -189,30 +189,28 @@ pub enum NetworkRefusal {
     },
 }
 
-// What gives a torrent route more than one exit: a second leg, a fall back
-// to the host's own address, or a second rung that would be another exit. A
-// pool rung is one exit per torrent: each torrent stays on one member.
+// Why a route is no torrent route: a second leg, or more exits than a route
+// may run. Each rung of a torrent route's ladder is an exit, in order, and
+// so is its direct fallback when one is saved; a torrent runs on one of
+// them at a time. A pool rung is one exit: each torrent stays on one member.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TorrentRouteFault {
     Legs,
-    DirectFallback,
-    Rungs,
+    Exits,
 }
 
 impl TorrentRouteFault {
     pub const fn code(self) -> &'static str {
         match self {
             Self::Legs => "TORRENT_ROUTE_LEGS",
-            Self::DirectFallback => "TORRENT_ROUTE_DIRECT_FALLBACK",
-            Self::Rungs => "TORRENT_ROUTE_RUNGS",
+            Self::Exits => "TORRENT_ROUTE_EXITS",
         }
     }
 
     pub const fn message(self) -> &'static str {
         match self {
             Self::Legs => "a torrent route has one leg",
-            Self::DirectFallback => "a torrent route has no direct fallback",
-            Self::Rungs => "a torrent route has one rung",
+            Self::Exits => "a torrent route has at most eight exits",
         }
     }
 
@@ -228,11 +226,8 @@ impl TorrentRouteFault {
         else {
             return Ok(());
         };
-        if *direct_fallback {
-            return Err(Self::DirectFallback);
-        }
-        if rungs.len() > 1 {
-            return Err(Self::Rungs);
+        if rungs.len() + usize::from(*direct_fallback) > super::MAX_ROUTE_LEGS {
+            return Err(Self::Exits);
         }
         Ok(())
     }

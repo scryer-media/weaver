@@ -7618,13 +7618,9 @@ enum TorrentRouteReason {
 	"""
 	TORRENT_ROUTE_LEGS
 	"""
-	Its route falls back to the host address, which it may not.
+	Its route has more exits than a torrent route may.
 	"""
-	TORRENT_ROUTE_DIRECT_FALLBACK
-	"""
-	Its route's rungs cannot carry it.
-	"""
-	TORRENT_ROUTE_RUNGS
+	TORRENT_ROUTE_EXITS
 	"""
 	Its leg failed to open.
 	"""

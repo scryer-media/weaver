@@ -137,7 +137,7 @@ async fn open_on(
     scope: TorrentScope,
     member: u32,
 ) -> Arc<Session> {
-    let (plan, pin) = routes.plan(scope).place(Some(member), |_| 0);
+    let (plan, pin) = routes.plan(scope).place(None, Some(member), |_| 0);
     assert_eq!(pin, Some(member));
     sessions.session(&plan, &IDENTITY.identity()).await.unwrap()
 }
@@ -499,7 +499,11 @@ async fn a_member_whose_tunnel_cannot_open_is_passed_over_after_repeated_failure
     routes.route_pool(TorrentScope::Default, pool.id, &[1, 2]);
     *routes.network.lock().unwrap() = Some(Arc::clone(&network));
     let sessions = sessions_on(&routes, dir.path());
-    let place = |pinned| routes.plan(TorrentScope::Default).place(pinned, |_| 0);
+    let place = |pinned| {
+        routes
+            .plan(TorrentScope::Default)
+            .place(None, pinned, |_| 0)
+    };
     let fails_on_one = || async {
         let (plan, pin) = place(Some(1));
         assert_eq!(pin, Some(1));
@@ -522,10 +526,10 @@ async fn a_member_whose_tunnel_cannot_open_is_passed_over_after_repeated_failure
     assert_eq!(pin, Some(2));
     let down = routes
         .plan(TorrentScope::Default)
-        .members
-        .into_iter()
+        .members()
+        .iter()
         .find(|member| member.id == 1)
-        .and_then(|member| member.down)
+        .and_then(|member| member.down.clone())
         .unwrap()
         .message();
     assert!(

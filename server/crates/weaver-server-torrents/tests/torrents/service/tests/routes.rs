@@ -219,15 +219,8 @@ async fn stored_route_faults_keep_their_typed_reason() {
             TorrentRouteFault::Legs,
         ),
         (
-            vec![ladder(vec![Rung::Proxy { id: 1 }], true)],
-            TorrentRouteFault::DirectFallback,
-        ),
-        (
-            vec![ladder(
-                vec![Rung::Proxy { id: 1 }, Rung::Proxy { id: 2 }],
-                false,
-            )],
-            TorrentRouteFault::Rungs,
+            vec![ladder((1..=8).map(|id| Rung::Proxy { id }).collect(), true)],
+            TorrentRouteFault::Exits,
         ),
     ] {
         let db = Database::open_in_memory().unwrap();
@@ -303,7 +296,7 @@ async fn a_pool_route_plans_a_session_on_each_member() {
     assert!(plan.down.is_none(), "{:?}", plan.down);
     let key = |member| member_key(&proxies.network, SYSTEM_EGRESS_ID, member);
     let members: Vec<_> = plan
-        .members
+        .members()
         .iter()
         .map(|member| (member.id, member.key.clone(), member.down.is_none()))
         .collect();
@@ -311,7 +304,7 @@ async fn a_pool_route_plans_a_session_on_each_member() {
     assert_ne!(key(1), key(2));
     assert!(!plan.keys().any(|member| *member == plan.key));
 
-    let (placed, pin) = plan.place(None, |_| 0);
+    let (placed, pin) = plan.place(None, None, |_| 0);
     assert_eq!((pin, &placed.key), (Some(1), &key(1)));
     assert!(routes.leg_down(&placed).is_none());
     proxies.network.shutdown().await;
@@ -1588,8 +1581,7 @@ fn default_torrent_leg(network: &NetworkRuntime) -> (bool, u64, u64) {
         .legs
         .iter()
         .find(|leg| {
-            leg.consumer == Consumer::Torrent(TorrentScope::Default).key()
-                && leg.position == crate::torrents::sessions::TORRENT_LEG
+            leg.consumer == Consumer::Torrent(TorrentScope::Default).key() && leg.position == 0
         })
         .expect("the default torrent leg");
     (leg.live, leg.open, leg.opening)
@@ -2068,4 +2060,240 @@ async fn the_routes_reloading_wakes_the_tick() {
     assert!(woken.as_mut().poll(&mut cx).is_pending());
     rig.routes.reloads.send_modify(|reloads| *reloads += 1);
     assert!(woken.as_mut().poll(&mut cx).is_ready());
+}
+
+// The live route of each of `jobs`, in order.
+async fn exits_of(
+    service: &TorrentService,
+    jobs: &[JobId],
+) -> Vec<Option<crate::torrents::sessions::RouteKey>> {
+    let live = service.inner.live.lock().await;
+    jobs.iter()
+        .map(|job_id| live[job_id].route.key().cloned())
+        .collect()
+}
+
+// A ladder of three proxies: each rung an exit. A torrent added goes to the
+// first exit up; a failed exit moves only its own torrents, to the first exit
+// up; its return moves none back. With every exit down each torrent holds on
+// its exit for why, and a restart places them from the top again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ladders_failed_exit_moves_only_its_torrents_and_its_return_moves_none() {
+    use crate::torrents::sessions::tests::{FakeExit, proxy_key};
+
+    let rig = rig(set_clock());
+    rig.routes.route_ladder(
+        TorrentScope::Default,
+        &[FakeExit::Proxy(1), FakeExit::Proxy(2), FakeExit::Proxy(3)],
+    );
+    let (a, b, c) = (proxy_key(1), proxy_key(2), proxy_key(3));
+    rig.routes.set_proxy_down(1, true);
+    rig.service.open().await.unwrap();
+    let first = add_plain(&rig.service, "first", 1).await;
+    assert_eq!(exits_of(&rig.service, &[first]).await, [Some(b.clone())]);
+
+    rig.routes.set_proxy_down(1, false);
+    rig.service.follow_routes().await;
+    assert_eq!(exits_of(&rig.service, &[first]).await, [Some(b.clone())]);
+    let jobs = [first, add_plain(&rig.service, "second", 2).await];
+    assert_eq!(
+        exits_of(&rig.service, &jobs).await,
+        [Some(b.clone()), Some(a.clone())]
+    );
+    let kept = session_of(&rig.service, jobs[0]).await;
+
+    // A fails: only its torrent moves, to B, into B's session.
+    rig.routes.set_proxy_down(1, true);
+    rig.service.follow_routes().await;
+    assert_eq!(
+        exits_of(&rig.service, &jobs).await,
+        [Some(b.clone()), Some(b.clone())]
+    );
+    for job_id in jobs {
+        assert!(Arc::ptr_eq(&session_of(&rig.service, job_id).await, &kept));
+    }
+
+    // A back up: nothing moves.
+    rig.routes.set_proxy_down(1, false);
+    rig.service.follow_routes().await;
+    assert_eq!(
+        exits_of(&rig.service, &jobs).await,
+        [Some(b.clone()), Some(b.clone())]
+    );
+    for job_id in jobs {
+        assert!(Arc::ptr_eq(&session_of(&rig.service, job_id).await, &kept));
+    }
+
+    // B fails: they go to the first exit up, A.
+    rig.routes.set_proxy_down(2, true);
+    rig.service.follow_routes().await;
+    assert_eq!(
+        exits_of(&rig.service, &jobs).await,
+        [Some(a.clone()), Some(a.clone())]
+    );
+
+    // A fails as well: they go to C.
+    rig.routes.set_proxy_down(1, true);
+    rig.service.follow_routes().await;
+    assert_eq!(
+        exits_of(&rig.service, &jobs).await,
+        [Some(c.clone()), Some(c.clone())]
+    );
+
+    // Every exit down: they hold on C, saying why.
+    rig.routes.set_proxy_down(3, true);
+    rig.service.follow_routes().await;
+    assert_eq!(
+        exits_of(&rig.service, &jobs).await,
+        [Some(c.clone()), Some(c.clone())]
+    );
+    for job_id in jobs {
+        let view = rig.service.torrent(job_id).await.unwrap();
+        assert_eq!(view.route_reason, Some(TorrentRouteReason::LegDown));
+    }
+    rig.service.stop().await;
+
+    // Restarted with every exit up, both are placed on the first.
+    for proxy in 1..=3 {
+        rig.routes.set_proxy_down(proxy, false);
+    }
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    reopen(&again).await;
+    assert_eq!(exits_of(&again, &jobs).await, [Some(a.clone()), Some(a)]);
+    assert!(Arc::ptr_eq(
+        &session_of(&again, jobs[0]).await,
+        &session_of(&again, jobs[1]).await
+    ));
+    again.stop().await;
+}
+
+// A route of one exit whose proxy fails holds its torrents there: there is
+// nowhere else to go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_one_exit_ladder_holds_its_torrents_on_its_exit() {
+    use crate::torrents::sessions::tests::{FakeExit, proxy_key};
+
+    let rig = rig(set_clock());
+    rig.routes
+        .route_ladder(TorrentScope::Default, &[FakeExit::Proxy(1)]);
+    rig.service.open().await.unwrap();
+    let job_id = add_plain(&rig.service, "only", 1).await;
+    rig.routes.set_proxy_down(1, true);
+    rig.service.follow_routes().await;
+    assert_eq!(
+        exits_of(&rig.service, &[job_id]).await,
+        [Some(proxy_key(1))]
+    );
+    rig.service.stop().await;
+}
+
+// Category X runs a ladder [A, B] and the default scope a route through A
+// alone. A torrent of each on A shares one session. A failing, X's torrent
+// moves to B; the default scope's has nowhere else and holds on A.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_exit_shared_with_another_route_runs_one_session_and_fails_over_per_route() {
+    use crate::torrents::sessions::tests::{FakeExit, proxy_key};
+
+    let tv = TorrentScope::Category(1);
+    let rig = rig(set_clock());
+    rig.routes
+        .route_ladder(tv, &[FakeExit::Proxy(1), FakeExit::Proxy(2)]);
+    rig.routes.route(TorrentScope::Default, 1);
+    rig.service.open().await.unwrap();
+    let default = add_plain(&rig.service, "default", 1).await;
+    let category = rig
+        .service
+        .add_opened(AddRequest {
+            category: Some("tv".into()),
+            ..request(AddSource::Metainfo(plain("category", 2)))
+        })
+        .await
+        .unwrap();
+    let jobs = [default, category];
+    assert_eq!(
+        exits_of(&rig.service, &jobs).await,
+        [Some(proxy_key(1)), Some(proxy_key(1))]
+    );
+    let shared = session_of(&rig.service, default).await;
+    assert!(Arc::ptr_eq(
+        &session_of(&rig.service, category).await,
+        &shared
+    ));
+
+    rig.routes.set_proxy_down(1, true);
+    rig.service.follow_routes().await;
+    assert_eq!(
+        exits_of(&rig.service, &jobs).await,
+        [Some(proxy_key(1)), Some(proxy_key(2))]
+    );
+    let view = rig.service.torrent(default).await.unwrap();
+    assert_eq!(view.route_reason, Some(TorrentRouteReason::LegDown));
+    rig.service.stop().await;
+}
+
+// A pool as the first exit of a ladder and a proxy as the second: torrents
+// pin to the pool's members. Every member down, they move to the proxy and
+// keep their pins; the members back up draw none back. The proxy failing,
+// each goes back to its pinned member.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pool_exit_of_a_ladder_fails_over_to_the_next_exit_and_back_to_its_pins() {
+    use crate::torrents::sessions::tests::{FakeExit, proxy_key};
+
+    let rig = rig(set_clock());
+    rig.routes.route_ladder(
+        TorrentScope::Default,
+        &[FakeExit::Pool(POOL, vec![1, 2]), FakeExit::Proxy(5)],
+    );
+    rig.service.open().await.unwrap();
+    let jobs = [
+        add_plain(&rig.service, "first", 1).await,
+        add_plain(&rig.service, "second", 2).await,
+    ];
+    assert_eq!(pins(&rig.service, &rig.db, &jobs).await, [Some(1), Some(2)]);
+    assert_eq!(
+        exits_of(&rig.service, &jobs).await,
+        [Some(pool_member_key(1)), Some(pool_member_key(2))]
+    );
+
+    rig.routes.set_member_down(1, true);
+    rig.routes.set_member_down(2, true);
+    rig.service.follow_routes().await;
+    assert_eq!(
+        exits_of(&rig.service, &jobs).await,
+        [Some(proxy_key(5)), Some(proxy_key(5))]
+    );
+    assert_eq!(
+        stored_pins(&rig.service, &rig.db, &jobs).await,
+        [Some(1), Some(2)]
+    );
+
+    rig.routes.set_member_down(1, false);
+    rig.routes.set_member_down(2, false);
+    rig.service.follow_routes().await;
+    assert_eq!(
+        exits_of(&rig.service, &jobs).await,
+        [Some(proxy_key(5)), Some(proxy_key(5))]
+    );
+
+    rig.routes.set_proxy_down(5, true);
+    rig.service.follow_routes().await;
+    assert_eq!(
+        exits_of(&rig.service, &jobs).await,
+        [Some(pool_member_key(1)), Some(pool_member_key(2))]
+    );
+    assert_eq!(pins(&rig.service, &rig.db, &jobs).await, [Some(1), Some(2)]);
+    rig.service.stop().await;
+}
+
+// The pool member each of `jobs` is pinned to, stored and live alike, on
+// whatever exit it runs now.
+async fn stored_pins(service: &TorrentService, db: &Database, jobs: &[JobId]) -> Vec<Option<u32>> {
+    let live = service.inner.live.lock().await;
+    jobs.iter()
+        .map(|job_id| {
+            let pin = live[job_id].record.pool_member;
+            assert_eq!(db.get_torrent(*job_id).unwrap().unwrap().pool_member, pin);
+            pin
+        })
+        .collect()
 }
