@@ -185,7 +185,9 @@ pub(super) fn retry_after(failures: u32) -> Duration {
 /// last public address, the error set, and one that fails after it, or
 /// with no lease held, is published with no port. A lease published through
 /// a failure is withdrawn the moment its lifetime runs out, the error kept,
-/// without a request and without moving the next one. A success publishes its
+/// without a request and without moving the next one. A lease whose lifetime
+/// runs out while a request waits on the gateway is withdrawn then too, and
+/// the request goes on. A success publishes its
 /// lease and restarts the lifetime. A failure keeps the port it held, so
 /// the next request names that port, and a gateway that cannot forward it
 /// names another. A socket that closes, as one does when the tunnel is
@@ -227,12 +229,7 @@ pub(super) async fn keep(
                 }
             } => {
                 lapses = None;
-                published.send_if_modified(|mapping| {
-                    let standing = mapping.external_port.is_some() || mapping.external_ip.is_some();
-                    mapping.external_port = None;
-                    mapping.external_ip = None;
-                    standing
-                });
+                withdraw(&published);
                 continue;
             }
             () = published.closed() => return,
@@ -245,7 +242,30 @@ pub(super) async fn keep(
         // the gateway's own end of it.
         let asked = tokio::time::Instant::now();
         let outcome = match &socket {
-            Some(socket) => map(&**socket, gateway, held.map(|lease| lease.port)).await,
+            Some(socket) => {
+                let answered = map(&**socket, gateway, held.map(|lease| lease.port));
+                tokio::pin!(answered);
+                // The lease held runs out while the gateway is waited on: it
+                // is no longer published, and the request goes on.
+                let mut runs_out = held
+                    .zip(granted)
+                    .map(|(lease, (at, _))| at + lease.lifetime);
+                loop {
+                    tokio::select! {
+                        biased;
+                        outcome = &mut answered => break outcome,
+                        () = async {
+                            match runs_out {
+                                Some(at) => tokio::time::sleep_until(at).await,
+                                None => std::future::pending().await,
+                            }
+                        } => {
+                            runs_out = None;
+                            withdraw(&published);
+                        }
+                    }
+                }
+            }
             None => Err("could not open a socket inside the tunnel".into()),
         };
         match outcome {
@@ -280,6 +300,16 @@ pub(super) async fn keep(
             }
         }
     }
+}
+
+// The port and address published are published no longer; the error stays.
+fn withdraw(published: &watch::Sender<PortMapping>) {
+    published.send_if_modified(|mapping| {
+        let standing = mapping.external_port.is_some() || mapping.external_ip.is_some();
+        mapping.external_port = None;
+        mapping.external_ip = None;
+        standing
+    });
 }
 
 #[cfg(test)]
@@ -746,6 +776,56 @@ mod tests {
         assert_eq!(now, mapped(41234));
         assert_eq!(started.elapsed(), Duration::from_secs(110));
         assert!(gateway.heard().len() > asked);
+    }
+
+    // A lease whose lifetime runs out while a request waits on a silent
+    // gateway is withdrawn the moment it does, not when the request gives
+    // up: after a renewal that was refused, the error kept, and on the first
+    // renewal, with none.
+    #[tokio::test(start_paused = true)]
+    async fn a_lease_is_withdrawn_when_its_lifetime_runs_out_during_a_request() {
+        async fn next(mapping: &mut watch::Receiver<PortMapping>) -> PortMapping {
+            mapping.changed().await.unwrap();
+            mapping.borrow_and_update().clone()
+        }
+        let refused = Some("the gateway refused with result code 2");
+        let unanswered = Some("the gateway did not answer NAT-PMP");
+        let none = |error: Option<&str>| PortMapping {
+            external_port: None,
+            external_ip: None,
+            error: error.map(str::to_owned),
+        };
+        // How long a request to a silent gateway waits.
+        let silence = Duration::from_millis(250 * 511);
+
+        // Refused at 45 s; the retry at 50 s is never answered.
+        let gateway = Gateway::new(41234, 60);
+        let started = tokio::time::Instant::now();
+        let (_task, mut mapping) = keeper(&gateway);
+        assert_eq!(next(&mut mapping).await, mapped(41234));
+        gateway.script(|script| script.result = 2);
+        let standing = PortMapping {
+            error: refused.map(str::to_owned),
+            ..mapped(41234)
+        };
+        assert_eq!(next(&mut mapping).await, standing);
+        assert_eq!(started.elapsed(), Duration::from_secs(45));
+        gateway.script(|script| script.silent = true);
+        assert_eq!(next(&mut mapping).await, none(refused));
+        assert_eq!(started.elapsed(), Duration::from_secs(60));
+        assert_eq!(next(&mut mapping).await, none(unanswered));
+        assert_eq!(started.elapsed(), Duration::from_secs(50) + silence);
+
+        // The first renewal, at 45 s, is never answered.
+        let gateway = Gateway::new(41234, 60);
+        let started = tokio::time::Instant::now();
+        let (_task, mut mapping) = keeper(&gateway);
+        assert_eq!(next(&mut mapping).await, mapped(41234));
+        gateway.script(|script| script.silent = true);
+        assert_eq!(next(&mut mapping).await, none(None));
+        assert_eq!(started.elapsed(), Duration::from_secs(60));
+        assert_eq!(next(&mut mapping).await, none(unanswered));
+        assert_eq!(started.elapsed(), Duration::from_secs(45) + silence);
     }
 
     // TCP and UDP must be forwarded on the same port.
