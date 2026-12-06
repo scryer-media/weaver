@@ -169,8 +169,12 @@ pub async fn run_stopping_at(
     at: At,
 ) -> (Restarted, MoveCheckpoint) {
     let temp_dir = tempfile::tempdir().unwrap();
-    let (mut pipeline, _, complete_dir) =
+    let (pipeline, _, complete_dir) =
         new_direct_pipeline_with_backlog(&temp_dir, backlog_base_bytes(), 1).await;
+    // Boxed, and each going down boxed: the pipeline is large, and this
+    // frame would hold it once for every place the job can go down, past a
+    // thread's stack where it is smallest.
+    let mut pipeline = Box::new(pipeline);
     scenario.prepare(&mut pipeline);
     insert_active_job(&mut pipeline, JOB, scenario.spec()).await;
 
@@ -208,7 +212,7 @@ pub async fn run_stopping_at(
                 // The article this step wrote is described by no
                 // checkpoint that commits: it is fetched again.
                 owed.insert(article);
-                let (down, rows) = go_down(
+                let (down, rows) = Box::pin(go_down(
                     &temp_dir,
                     pipeline,
                     scenario,
@@ -216,7 +220,7 @@ pub async fn run_stopping_at(
                     (was, namespace_move_counts().0),
                     &mut owed,
                     &mut blocker,
-                )
+                ))
                 .await;
                 pipeline = down;
                 graph.restarted();
@@ -241,7 +245,7 @@ pub async fn run_stopping_at(
                     .get(&JOB)
                     .is_some_and(|job| job.delivering_names() && job.moves_waiting())
         }) {
-            let (down, rows) = go_down(
+            let (down, rows) = Box::pin(go_down(
                 &temp_dir,
                 pipeline,
                 scenario,
@@ -249,7 +253,7 @@ pub async fn run_stopping_at(
                 (was, moved_from),
                 &mut owed,
                 &mut blocker,
-            )
+            ))
             .await;
             pipeline = down;
             graph.restarted();
@@ -265,7 +269,7 @@ pub async fn run_stopping_at(
         // The check and the queues it pumped step the job too: a rename
         // there goes down as one in an article's step does.
         if let Some(was) = was.filter(|_| renamed_at(at, &pipeline, &mut seen, renames)) {
-            let (down, rows) = go_down(
+            let (down, rows) = Box::pin(go_down(
                 &temp_dir,
                 pipeline,
                 scenario,
@@ -273,7 +277,7 @@ pub async fn run_stopping_at(
                 (was, namespace_move_counts().0),
                 &mut owed,
                 &mut blocker,
-            )
+            ))
             .await;
             pipeline = down;
             graph.restarted();
@@ -292,7 +296,7 @@ pub async fn run_stopping_at(
             pipeline.graph_run_said(said);
             observe(&pipeline, &mut graph, &mut reads);
             if let Some(was) = was.filter(|_| renamed_at(at, &pipeline, &mut seen, renames)) {
-                let (down, rows) = go_down(
+                let (down, rows) = Box::pin(go_down(
                     &temp_dir,
                     pipeline,
                     scenario,
@@ -300,7 +304,7 @@ pub async fn run_stopping_at(
                     (was, namespace_move_counts().0),
                     &mut owed,
                     &mut blocker,
-                )
+                ))
                 .await;
                 pipeline = down;
                 graph.restarted();
@@ -332,7 +336,7 @@ pub async fn run_stopping_at(
     pipeline.db.flush_write_queue().await.unwrap();
     let mut files = BTreeMap::new();
     collect(&complete_dir, &complete_dir, &mut files);
-    retire_pipeline_database(pipeline).await;
+    retire_pipeline_database(*pipeline).await;
     let restarted = Restarted {
         status,
         files,
@@ -395,13 +399,13 @@ fn renamed(pipeline: &Pipeline, seen: &mut BTreeMap<u32, String>) -> bool {
 // `was`, with `moved_from` moves run then, and a new pipeline restores it. The rows it restored from.
 async fn go_down(
     temp_dir: &tempfile::TempDir,
-    mut pipeline: Pipeline,
+    mut pipeline: Box<Pipeline>,
     scenario: &Scenario,
     stop: Stop,
     (was, moved_from): (GraphCheckpoint, u64),
     owed: &mut BTreeSet<(u32, u32)>,
     blocker: &mut Option<Unremovable>,
-) -> (Pipeline, GraphCheckpoint) {
+) -> (Box<Pipeline>, GraphCheckpoint) {
     let working_dir = pipeline.jobs[&JOB].working_dir.clone();
     match stop {
         Stop::Uncommitted => lose_writes_after(&mut pipeline, &was).await,
@@ -455,10 +459,12 @@ async fn go_down(
         }
     }
     let mut seen = None;
-    let pipeline = restart(temp_dir, pipeline, scenario, owed, &mut |rows| {
-        seen = Some(rows.clone());
-    })
-    .await;
+    let pipeline = Box::new(
+        restart(temp_dir, *pipeline, scenario, owed, &mut |rows| {
+            seen = Some(rows.clone());
+        })
+        .await,
+    );
     // A job restored with files waiting to move and nothing left to fetch
     // hears no article that would check it: the restore itself queues the
     // check that delivers it, as for every job it restores.
