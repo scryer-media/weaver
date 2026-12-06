@@ -1132,6 +1132,10 @@ pub struct TorrentGql {
     pub completed_at: Option<DateTime<Utc>>,
     /// The folder its files are written in.
     pub storage_dir: Option<String>,
+    /// The name of its own folder, the one its files sit in and
+    /// `renameTorrentRootFolder` renames; null for a torrent of one file,
+    /// one placed in a folder it shares, and one with no place yet.
+    pub root_folder: Option<String>,
     /// The folder that holds the torrent's output.
     pub save_path: Option<String>,
     #[graphql(skip)]
@@ -1288,6 +1292,14 @@ impl TorrentGql {
     /// held: `files` reads its page.
     pub(crate) fn of(view: TorrentView, one_file: bool) -> Self {
         let (save_path, _) = view.paths_as(one_file);
+        let root_folder = if one_file || view.files_dir.is_some() {
+            None
+        } else {
+            view.storage_dir
+                .as_deref()
+                .and_then(|dir| std::path::Path::new(dir).file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+        };
         Self {
             id: view.job_id.0,
             name: view.name,
@@ -1337,6 +1349,7 @@ impl TorrentGql {
             added_at: ms_to_datetime(view.added_at_ms),
             completed_at: view.completed_at_ms.map(ms_to_datetime),
             storage_dir: view.storage_dir,
+            root_folder,
             save_path: (!save_path.is_empty()).then_some(save_path),
             seeding_left: view.seeding_left,
             seeding_goals: view.seeding_goals.into_iter().map(Into::into).collect(),

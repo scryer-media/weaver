@@ -973,6 +973,30 @@
       "rationale": "The server API tests cover it; no release spec calls it."
     },
     {
+      "name": "renameTorrent",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "The server API tests cover it; no release spec calls it."
+    },
+    {
+      "name": "renameTorrentFile",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "The server API tests cover it; no release spec calls it."
+    },
+    {
+      "name": "renameTorrentFolder",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "The server API tests cover it; no release spec calls it."
+    },
+    {
+      "name": "renameTorrentRootFolder",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "The server API tests cover it; no release spec calls it."
+    },
+    {
       "name": "saveTrackerRule",
       "owner": "torrents",
       "oracle": "unit-only",

@@ -6944,6 +6944,12 @@ type Torrent {
 	"""
 	storageDir: String
 	"""
+	The name of its own folder, the one its files sit in and
+	`renameTorrentRootFolder` renames; null for a torrent of one file,
+	one placed in a folder it shares, and one with no place yet.
+	"""
+	rootFolder: String
+	"""
 	The folder that holds the torrent's output.
 	"""
 	savePath: String

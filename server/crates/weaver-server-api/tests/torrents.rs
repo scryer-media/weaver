@@ -3621,11 +3621,24 @@ async fn a_torrents_root_folder_is_renamed_where_it_is() {
         format!(r#"mutation {{ renameTorrentRootFolder(id: {id}, name: "{name}") {{ name }} }}"#)
     };
 
+    let folder = |id: u64| async move {
+        let response = rig
+            .execute(&format!("{{ torrent(id: {id}) {{ rootFolder }} }}"))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        response.data.into_json().unwrap()["torrent"]["rootFolder"].clone()
+    };
+    assert_eq!(folder(single).await, Value::Null);
     let before = dir(pack).await;
+    assert_eq!(
+        folder(pack).await,
+        before.file_name().unwrap().to_string_lossy().as_ref()
+    );
     let renamed = rig.execute(&root(pack, "Pack 2")).await;
     assert!(renamed.errors.is_empty(), "{:?}", renamed.errors);
     let after = dir(pack).await;
     assert_eq!(after, before.parent().unwrap().join("Pack 2"));
+    assert_eq!(folder(pack).await, "Pack 2");
     assert_eq!(
         renamed.data.into_json().unwrap()["renameTorrentRootFolder"]["name"],
         "Pack"

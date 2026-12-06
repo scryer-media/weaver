@@ -55,6 +55,9 @@ export const torrentIds = {
   jobForce: "torrent-job-force",
   jobUnforce: "torrent-job-unforce",
   jobRemove: "torrent-job-remove",
+  // The job's rename, and its editor's way back to the metainfo's name.
+  jobRename: "torrent-job-rename",
+  restoreName: "torrent-restore-name",
 
   // A torrent's general sections, a row by its key.
   field: (key: string) => `torrent-field-${key}`,
@@ -64,6 +67,9 @@ export const torrentIds = {
   // A file row, its path and its progress.
   file: "torrent-file",
   filePath: "torrent-file-path",
+  // A file row's rename by its index, and the files' folder rename.
+  fileRename: (index: number) => `torrent-file-rename-${index}`,
+  folderRename: "torrent-folder-rename",
   fileProgress: "torrent-file-progress",
   // The way between pages of the files.
   fileRange: "torrent-file-range",

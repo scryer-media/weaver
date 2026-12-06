@@ -9,6 +9,8 @@ import {
   DHT_ANNOUNCE_TORRENT_MUTATION,
   REANNOUNCE_TORRENT_MUTATION,
   REMOVE_TORRENT_TRACKERS_MUTATION,
+  RENAME_TORRENT_FILE_MUTATION,
+  RENAME_TORRENT_FOLDER_MUTATION,
   REPLACE_TORRENT_TRACKERS_MUTATION,
   SET_TORRENT_FILE_PRIORITIES_MUTATION,
   SET_TORRENT_FIRST_LAST_PIECE_FIRST_MUTATION,
@@ -23,12 +25,14 @@ import {
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { usePageVisible } from "@/lib/page-visible";
 import {
+  fileFolders,
   torrentErrorText,
   resolvedByKey,
   trackerSourceKey,
   type SettingLevel,
   type TorrentActionError,
   type TorrentData,
+  type TorrentFileData,
   type TorrentFilePageData,
   type TorrentFilePriority,
   type TorrentPeerData,
@@ -45,7 +49,7 @@ import {
   Toggle,
 } from "@/next/components/controls";
 import { RecordEditor } from "@/next/components/RecordEditor";
-import { GridRow } from "@/next/components/rows";
+import { GridRow, RowIconButton } from "@/next/components/rows";
 import { cn } from "@/lib/utils";
 import {
   EM_DASH,
@@ -966,6 +970,22 @@ function FilesBlock({
   const [firstLastState, setFirstLast] = useMutation(
     SET_TORRENT_FIRST_LAST_PIECE_FIRST_MUTATION,
   );
+  const [renameFileState, renameFile] = useMutation(
+    RENAME_TORRENT_FILE_MUTATION,
+  );
+  const [renameFolderState, renameFolder] = useMutation(
+    RENAME_TORRENT_FOLDER_MUTATION,
+  );
+  // The draft of a file's new path, or of a folder's, while its editor is
+  // open; the file page pushes the names once they change.
+  const [renamingFile, setRenamingFile] = useState<{
+    file: TorrentFileData;
+    path: string;
+  } | null>(null);
+  const [renamingFolder, setRenamingFolder] = useState<{
+    from: string;
+    to: string;
+  } | null>(null);
   // Where each page shown so far starts: the first at the top, each after it
   // where the one before said the next begins. The last is the page shown.
   const [starts, setStarts] = useState<readonly (string | null)[]>([null]);
@@ -978,6 +998,11 @@ function FilesBlock({
   // Only files the torrent has count as ticked; a tick may be on any page.
   const pickedIndexes = [...picked].filter((index) => index < total);
   const allPicked = total > 0 && pickedIndexes.length === total;
+  // The folders the page's files name, the ones a folder rename offers.
+  const folders = useMemo(
+    () => fileFolders((filePage?.items ?? []).map((file) => file.path)),
+    [filePage],
+  );
 
   // The torrent and its files push the change; nothing is read again here.
   const settle = (result: { error?: TorrentActionError }) => {
@@ -1071,6 +1096,27 @@ function FilesBlock({
           />
         </GridRow>
       ))}
+      {folders.length > 0 ? (
+        <GridRow
+          columns={LIMIT_COLUMNS}
+          gap={14}
+          className="min-h-[46px] border-t border-wv-hairline"
+        >
+          <span className="min-w-0 truncate text-[12.5px] text-wv-fg">
+            {t("next.torrent.folders")}
+          </span>
+          <SecondaryButton
+            size="compact"
+            testId={torrentIds.folderRename}
+            disabled={renameFolderState.fetching}
+            onClick={() =>
+              setRenamingFolder({ from: folders[0], to: folders[0] })
+            }
+          >
+            {t("next.torrent.renameFolder")}
+          </SecondaryButton>
+        </GridRow>
+      ) : null}
       {torrent.unpacking ? (
         <GridRow
           testId={torrentIds.unpacking}
@@ -1146,18 +1192,31 @@ function FilesBlock({
               gap={14}
               selected={picked.has(file.index)}
               className="h-[38px] border-t border-wv-hairline"
-              title={file.path}
+              title={
+                file.path === file.originalPath
+                  ? file.path
+                  : `${file.path}\n${t("next.torrent.originalPath", { path: file.originalPath })}`
+              }
             >
               <CheckBox
                 label={t("next.common.selectItem", { name: file.path })}
                 checked={picked.has(file.index)}
                 onChange={() => pick(file.index)}
               />
-              <span
-                data-testid={torrentIds.filePath}
-                className="min-w-0 truncate font-wv-mono text-[12px] text-wv-fg"
-              >
-                {file.path}
+              <span className="flex min-w-0 items-center gap-1">
+                <span
+                  data-testid={torrentIds.filePath}
+                  className="min-w-0 truncate font-wv-mono text-[12px] text-wv-fg"
+                >
+                  {file.path}
+                </span>
+                <RowIconButton
+                  icon="edit"
+                  label={t("next.torrent.renameFile", { name: file.path })}
+                  testId={torrentIds.fileRename(file.index)}
+                  disabled={renameFileState.fetching}
+                  onClick={() => setRenamingFile({ file, path: file.path })}
+                />
               </span>
               <span className="hidden text-right font-wv-mono text-[12px] text-wv-muted sm:block">
                 {formatSize(file.length)}
@@ -1256,6 +1315,133 @@ function FilesBlock({
           ) : null}
         </>
       )}
+      <RecordEditor
+        open={renamingFile !== null}
+        title={t("next.torrent.renameFileTitle")}
+        note={renamingFile?.file.path}
+        busy={renameFileState.fetching}
+        saveDisabled={renamingFile === null || renamingFile.path.trim() === ""}
+        sections={
+          renamingFile === null
+            ? []
+            : [
+                {
+                  id: "file",
+                  title: t("next.torrent.renameFileTitle"),
+                  fields: [
+                    {
+                      id: "path",
+                      label: t("next.torrent.path"),
+                      help: t("next.torrent.pathHelp"),
+                      under:
+                        renamingFile.file.path ===
+                        renamingFile.file.originalPath
+                          ? undefined
+                          : t("next.torrent.originalPath", {
+                              path: renamingFile.file.originalPath,
+                            }),
+                      control: {
+                        kind: "text" as const,
+                        value: renamingFile.path,
+                        mono: true,
+                        onChange: (path: string) =>
+                          setRenamingFile((draft) =>
+                            draft ? { ...draft, path } : draft,
+                          ),
+                      },
+                    },
+                  ],
+                },
+              ]
+        }
+        extraActions={
+          renamingFile !== null &&
+          renamingFile.file.path !== renamingFile.file.originalPath ? (
+            <SecondaryButton
+              className="mr-auto"
+              onClick={() =>
+                setRenamingFile((draft) =>
+                  draft ? { ...draft, path: draft.file.originalPath } : draft,
+                )
+              }
+            >
+              {t("next.torrent.useOriginalPath")}
+            </SecondaryButton>
+          ) : null
+        }
+        onDismiss={() => setRenamingFile(null)}
+        onSave={() => {
+          if (renamingFile === null) return;
+          const { file, path } = renamingFile;
+          void renameFile({
+            id: torrent.id,
+            index: file.index,
+            path: path.trim(),
+          }).then((result) => {
+            if (settle(result)) setRenamingFile(null);
+          });
+        }}
+      />
+      <RecordEditor
+        open={renamingFolder !== null}
+        title={t("next.torrent.renameFolder")}
+        busy={renameFolderState.fetching}
+        saveDisabled={
+          renamingFolder === null ||
+          renamingFolder.to.trim() === "" ||
+          renamingFolder.to.trim() === renamingFolder.from
+        }
+        sections={
+          renamingFolder === null
+            ? []
+            : [
+                {
+                  id: "folder",
+                  title: t("next.torrent.renameFolder"),
+                  fields: [
+                    {
+                      id: "from",
+                      label: t("next.torrent.folder"),
+                      control: {
+                        kind: "select" as const,
+                        value: renamingFolder.from,
+                        options: folders.map((folder) => ({
+                          value: folder,
+                          label: folder,
+                        })),
+                        onChange: (from: string) =>
+                          setRenamingFolder({ from, to: from }),
+                      },
+                    },
+                    {
+                      id: "to",
+                      label: t("next.torrent.path"),
+                      help: t("next.torrent.pathHelp"),
+                      control: {
+                        kind: "text" as const,
+                        value: renamingFolder.to,
+                        mono: true,
+                        onChange: (to: string) =>
+                          setRenamingFolder((draft) =>
+                            draft ? { ...draft, to } : draft,
+                          ),
+                      },
+                    },
+                  ],
+                },
+              ]
+        }
+        onDismiss={() => setRenamingFolder(null)}
+        onSave={() => {
+          if (renamingFolder === null) return;
+          const { from, to } = renamingFolder;
+          void renameFolder({ id: torrent.id, from, to: to.trim() }).then(
+            (result) => {
+              if (settle(result)) setRenamingFolder(null);
+            },
+          );
+        }}
+      />
     </DetailBlock>
   );
 }
