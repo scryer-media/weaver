@@ -55,6 +55,15 @@ impl TorrentService {
     /// peer sees: a magnet link to it still carries its metainfo's name.
     pub async fn rename_torrent(&self, job_id: JobId, name: &str) -> Result<(), ActionError> {
         let name = name.trim().replace("\r\n", " ").replace(['\r', '\n'], " ");
+        self.show_torrent_as(job_id, &name).await
+    }
+
+    /// The name the torrent is shown by from now, as `rename_torrent`
+    /// shows it, trimmed but with its line breaks kept: the name an add
+    /// gives it (qBittorrent `addAction`'s `rename`, which is only
+    /// trimmed).
+    pub async fn show_torrent_as(&self, job_id: JobId, name: &str) -> Result<(), ActionError> {
+        let name = name.trim().to_owned();
         if name.is_empty() {
             return Err(refused(RenameCode::InvalidName, "Incorrect torrent name"));
         }
