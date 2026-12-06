@@ -340,6 +340,9 @@ impl ServerFilter {
 // One page of the picker, unless the caller asks for fewer.
 pub const VPN_SERVER_PAGE_DEFAULT: u32 = 50;
 pub const VPN_SERVER_PAGE_MAX: u32 = 200;
+// The most values one option list of the picker returns (countries, or the
+// regions, cities, ISPs or categories to choose from).
+pub const MAX_VPN_SERVER_OPTIONS: usize = 2000;
 // The longest text filter taken.
 pub const MAX_VPN_SERVER_TEXT_FILTER: usize = 128;
 // The most servers one request turns into proxies.

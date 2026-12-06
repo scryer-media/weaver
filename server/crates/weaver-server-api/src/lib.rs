@@ -24,6 +24,7 @@ pub mod speed_test;
 pub mod system;
 pub mod tags;
 pub mod torrents;
+pub mod vpn_providers;
 
 // Allocation counter for the tests that assert a page push allocates by its
 // page, not by the queue. Test builds only; it counts per thread, so tests

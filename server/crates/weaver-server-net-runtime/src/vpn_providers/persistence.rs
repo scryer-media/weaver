@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::{
-    AccountTunnel, MAX_VPN_ACCOUNTS, ProviderServer, ServerFilter, SessionBlob, VpnAccount,
+    AccountTunnel, MAX_VPN_ACCOUNTS, MAX_VPN_SERVER_OPTIONS, ProviderServer, ServerFilter, SessionBlob, VpnAccount,
     VpnAccountState, VpnProviderRefusal, server_list_digest,
 };
 use crate::database::NetDatabase;
@@ -612,7 +612,9 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
         self.borrow().run_sql_blocking_read(async move {
             SqlRuntime::fetch_all(
                 store.read_exec(),
-                "SELECT country, MAX(country_code) AS code, COUNT(*) AS servers FROM vpn_provider_servers WHERE account_id = {} AND country <> '' GROUP BY country ORDER BY country",
+                &format!(
+                    "SELECT country, MAX(country_code) AS code, COUNT(*) AS servers FROM vpn_provider_servers WHERE account_id = {{}} AND country <> '' GROUP BY country ORDER BY country LIMIT {MAX_VPN_SERVER_OPTIONS}"
+                ),
                 &[SqlArg::I64(i64::from(account_id))],
             )
             .await?
@@ -644,7 +646,9 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
                     sql.push_str(" JOIN vpn_provider_servers s ON s.account_id = c.account_id AND s.endpoint = c.endpoint AND s.country = {}");
                     args.insert(0, SqlArg::Text(country.to_owned()));
                 }
-                sql.push_str(" WHERE c.account_id = {} GROUP BY c.category ORDER BY c.category");
+                sql.push_str(&format!(
+                    " WHERE c.account_id = {{}} GROUP BY c.category ORDER BY c.category LIMIT {MAX_VPN_SERVER_OPTIONS}"
+                ));
                 sql
             }
             ServerAttribute::Region | ServerAttribute::City | ServerAttribute::Isp => {
@@ -660,7 +664,9 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
                     sql.push_str(" AND country = {}");
                     args.push(SqlArg::Text(country.to_owned()));
                 }
-                sql.push_str(&format!(" GROUP BY {column} ORDER BY {column}"));
+                sql.push_str(&format!(
+                    " GROUP BY {column} ORDER BY {column} LIMIT {MAX_VPN_SERVER_OPTIONS}"
+                ));
                 sql
             }
         };

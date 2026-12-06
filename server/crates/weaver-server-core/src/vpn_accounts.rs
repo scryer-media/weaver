@@ -98,6 +98,9 @@ struct Inner {
     // When each account's list was last read, in this run. Not stored: a
     // restart starts every account's day afresh rather than fetching.
     checked: Mutex<HashMap<u32, tokio::time::Instant>>,
+    // When each account's list was last read successfully, in this run, as
+    // wall-clock milliseconds for the operator.
+    refreshed_ms: Mutex<HashMap<u32, i64>>,
     // One refresh at a time per instance.
     refreshing: tokio::sync::Mutex<()>,
 }
@@ -135,6 +138,7 @@ impl VpnAccountsService {
                 changed,
                 wake: Notify::new(),
                 checked: Mutex::default(),
+                refreshed_ms: Mutex::default(),
                 refreshing: tokio::sync::Mutex::new(()),
             }),
         }
@@ -210,6 +214,7 @@ impl VpnAccountsService {
         })
         .await?;
         self.mark_checked(account.id);
+        self.mark_refreshed(account.id);
         self.inner.wake.notify_one();
         Ok(SignInStep::Done(account))
     }
@@ -269,6 +274,7 @@ impl VpnAccountsService {
             Err(refusal) => return Err(refused(refusal)),
         };
         self.mark_checked(account_id);
+        self.mark_refreshed(account_id);
         let updated_proxies = self.follow_servers(account_id, &servers).await?;
         let db = self.inner.db.clone();
         let (changed, account) = blocking(move || {
@@ -374,6 +380,11 @@ impl VpnAccountsService {
             .lock()
             .expect("checked accounts")
             .remove(&account_id);
+        self.inner
+            .refreshed_ms
+            .lock()
+            .expect("refreshed accounts")
+            .remove(&account_id);
         Ok(())
     }
 
@@ -454,6 +465,24 @@ impl VpnAccountsService {
             .lock()
             .expect("checked accounts")
             .insert(account_id, tokio::time::Instant::now());
+    }
+
+    fn mark_refreshed(&self, account_id: u32) {
+        self.inner
+            .refreshed_ms
+            .lock()
+            .expect("refreshed accounts")
+            .insert(account_id, now_ms());
+    }
+
+    // When the account's list was last read successfully in this run.
+    pub fn last_refreshed_ms(&self, account_id: u32) -> Option<i64> {
+        self.inner
+            .refreshed_ms
+            .lock()
+            .expect("refreshed accounts")
+            .get(&account_id)
+            .copied()
     }
 
     // Refreshes every linked account whose day is up, and returns when the

@@ -97,7 +97,7 @@ impl TestHarness {
     pub async fn new_with_security(
         security: weaver_server_core::security::RuntimeSecurityConfig,
     ) -> Self {
-        Self::new_with_options_and_security(true, security, None, None).await
+        Self::new_with_options_and_security(true, security, None, None, None).await
     }
 
     // Like [`TestHarness::new`] but with the torrent listen port pinned to
@@ -109,6 +109,7 @@ impl TestHarness {
             weaver_server_core::security::RuntimeSecurityConfig::default(),
             None,
             Some(pin),
+            None,
         )
         .await
     }
@@ -123,6 +124,7 @@ impl TestHarness {
                 weaver_server_core::operations::UsageRecorder::new(),
             )),
             None,
+            None,
         )
         .await
     }
@@ -134,6 +136,22 @@ impl TestHarness {
             weaver_server_core::security::RuntimeSecurityConfig::default(),
             None,
             None,
+            None,
+        )
+        .await
+    }
+
+    // Like [`TestHarness::new`] but with linked VPN provider accounts in the
+    // schema, whose provider calls `http` answers in the process.
+    pub async fn new_with_vpn_http(
+        http: Arc<dyn weaver_server_core::vpn_accounts::ProviderHttp>,
+    ) -> Self {
+        Self::new_with_options_and_security(
+            true,
+            weaver_server_core::security::RuntimeSecurityConfig::default(),
+            None,
+            None,
+            Some(http),
         )
         .await
     }
@@ -143,6 +161,7 @@ impl TestHarness {
         security: weaver_server_core::security::RuntimeSecurityConfig,
         usage_recorder: Option<Arc<weaver_server_core::operations::UsageRecorder>>,
         torrent_port_pin: Option<u16>,
+        vpn_http: Option<Arc<dyn weaver_server_core::vpn_accounts::ProviderHttp>>,
     ) -> Self {
         let tempdir = tempfile::TempDir::new().expect("failed to create tempdir");
         let mut db = Database::open_in_memory().expect("failed to open in-memory DB");
@@ -229,6 +248,15 @@ impl TestHarness {
         // The upgrade surface is part of the schema, so the harness carries one
         // too. Its profile directory is the test's own temporary tree: nothing
         // here may touch a real installation.
+        let vpn_accounts = vpn_http.map(|http| {
+            weaver_server_core::vpn_accounts::VpnAccountsService::new(
+                db.clone(),
+                proxies.clone(),
+                weaver_server_core::vpn_accounts::VpnProviderRegistry::builtin(),
+                http,
+                Arc::new(NoReload),
+            )
+        });
         let application_upgrade =
             weaver_server_core::application_upgrade::ApplicationUpgradeService::new(
                 db.clone(),
@@ -294,6 +322,7 @@ impl TestHarness {
             torrents: None,
             torrent_availability: weaver_server_core::torrents::TorrentAvailability::AVAILABLE,
             usage_recorder: usage_recorder.clone(),
+            vpn_accounts,
         });
 
         Self {
@@ -555,5 +584,17 @@ pub fn make_multi_file_nzb(name: &str, file_count: usize) -> String {
 impl Drop for TestHarness {
     fn drop(&mut self) {
         self._scheduler_task.abort();
+    }
+}
+
+// Saved proxies are not dialled here, so nothing reloads their routes.
+struct NoReload;
+
+impl weaver_server_core::vpn_accounts::ProxiesChanged for NoReload {
+    fn proxies_changed(
+        &self,
+        _ids: Vec<u32>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+        Box::pin(async { Ok(()) })
     }
 }

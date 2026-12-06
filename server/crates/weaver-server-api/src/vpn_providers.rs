@@ -1,0 +1,752 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// Linked VPN provider accounts: the providers Weaver knows, the accounts the
+// operator linked, their server lists, and proxies made from their servers.
+// Every field and mutation is ADMIN only. No answer carries an account's
+// session, its tunnel's keys, or anything typed to sign in.
+
+use crate::{
+    auth::AdminGuard,
+    observability::{refusal_error, spawn_blocking_db, state_error},
+    proxies::ProxyProfileGql,
+};
+use async_graphql::{ComplexObject, Context, Enum, InputObject, Object, Result, SimpleObject};
+use weaver_server_core::Database;
+use weaver_server_core::proxies::NetworkRefusal;
+use weaver_server_core::vpn_accounts::{
+    self as vpn, AccountTunnel, BuiltinProvider, ProviderDescriptor, ProviderServer,
+    ServerFilter, ServerFilterKind, SignInKind, SignInRequest, SignInStep, VerificationAnswer,
+    VpnAccount, VpnAccountState, VpnAccountsService, VpnProviderRefusal,
+    VpnProvidersPersistenceQueries, persistence::ServerAttribute,
+};
+
+// The providers Weaver ships, by their stable ids.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+pub enum VpnProviderId {
+    #[graphql(name = "AIRVPN")]
+    AirVpn,
+    #[graphql(name = "FASTESTVPN")]
+    FastestVpn,
+    #[graphql(name = "IVPN")]
+    Ivpn,
+    #[graphql(name = "MULLVAD")]
+    Mullvad,
+    #[graphql(name = "NORDVPN")]
+    NordVpn,
+    #[graphql(name = "PROTONVPN")]
+    ProtonVpn,
+    #[graphql(name = "SURFSHARK")]
+    Surfshark,
+    #[graphql(name = "WINDSCRIBE")]
+    Windscribe,
+}
+impl From<VpnProviderId> for BuiltinProvider {
+    fn from(v: VpnProviderId) -> Self {
+        match v {
+            VpnProviderId::AirVpn => Self::AirVpn,
+            VpnProviderId::FastestVpn => Self::FastestVpn,
+            VpnProviderId::Ivpn => Self::Ivpn,
+            VpnProviderId::Mullvad => Self::Mullvad,
+            VpnProviderId::NordVpn => Self::NordVpn,
+            VpnProviderId::ProtonVpn => Self::ProtonVpn,
+            VpnProviderId::Surfshark => Self::Surfshark,
+            VpnProviderId::Windscribe => Self::Windscribe,
+        }
+    }
+}
+impl From<BuiltinProvider> for VpnProviderId {
+    fn from(v: BuiltinProvider) -> Self {
+        match v {
+            BuiltinProvider::AirVpn => Self::AirVpn,
+            BuiltinProvider::FastestVpn => Self::FastestVpn,
+            BuiltinProvider::Ivpn => Self::Ivpn,
+            BuiltinProvider::Mullvad => Self::Mullvad,
+            BuiltinProvider::NordVpn => Self::NordVpn,
+            BuiltinProvider::ProtonVpn => Self::ProtonVpn,
+            BuiltinProvider::Surfshark => Self::Surfshark,
+            BuiltinProvider::Windscribe => Self::Windscribe,
+        }
+    }
+}
+impl VpnProviderId {
+    fn from_id(id: &str) -> Option<Self> {
+        BuiltinProvider::from_id(id).map(Into::into)
+    }
+}
+
+// What linking an account asks of the operator besides the pasted
+// configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+pub enum VpnSignInKind {
+    None,
+    // An email and password, and a two-factor code when the account has one.
+    EmailPassword,
+}
+impl From<SignInKind> for VpnSignInKind {
+    fn from(v: SignInKind) -> Self {
+        match v {
+            SignInKind::None => Self::None,
+            SignInKind::EmailPassword => Self::EmailPassword,
+        }
+    }
+}
+
+// The ways a provider's server list can be narrowed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+pub enum VpnServerFilterKind {
+    Country,
+    Region,
+    City,
+    Name,
+    Isp,
+    Category,
+    PortForward,
+    Free,
+    SecureCore,
+    Tor,
+    Stream,
+    Owned,
+    Dedicated,
+}
+impl From<ServerFilterKind> for VpnServerFilterKind {
+    fn from(v: ServerFilterKind) -> Self {
+        use ServerFilterKind as K;
+        match v {
+            K::Country => Self::Country,
+            K::Region => Self::Region,
+            K::City => Self::City,
+            K::Name => Self::Name,
+            K::Isp => Self::Isp,
+            K::Category => Self::Category,
+            K::PortForward => Self::PortForward,
+            K::Free => Self::Free,
+            K::SecureCore => Self::SecureCore,
+            K::Tor => Self::Tor,
+            K::Stream => Self::Stream,
+            K::Owned => Self::Owned,
+            K::Dedicated => Self::Dedicated,
+        }
+    }
+}
+
+// The text attributes whose values the picker offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+pub enum VpnServerAttribute {
+    Region,
+    City,
+    Isp,
+    Category,
+}
+impl From<VpnServerAttribute> for ServerAttribute {
+    fn from(v: VpnServerAttribute) -> Self {
+        match v {
+            VpnServerAttribute::Region => Self::Region,
+            VpnServerAttribute::City => Self::City,
+            VpnServerAttribute::Isp => Self::Isp,
+            VpnServerAttribute::Category => Self::Category,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+pub enum VpnAccountStateGql {
+    Linked,
+    // The provider rejected the session: the list no longer refreshes until
+    // the account signs in again.
+    NeedsSignIn,
+}
+impl From<VpnAccountState> for VpnAccountStateGql {
+    fn from(v: VpnAccountState) -> Self {
+        match v {
+            VpnAccountState::Linked => Self::Linked,
+            VpnAccountState::NeedsSignIn => Self::NeedsSignIn,
+        }
+    }
+}
+
+#[derive(Clone, Debug, SimpleObject)]
+pub struct VpnProvider {
+    pub id: VpnProviderId,
+    pub name: String,
+    pub sign_in: VpnSignInKind,
+    pub filters: Vec<VpnServerFilterKind>,
+    /// The WireGuard port a server's proxy dials.
+    pub default_port: u16,
+}
+
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(complex, name = "VpnProviderAccount")]
+pub struct VpnProviderAccountGql {
+    pub id: u32,
+    pub provider: VpnProviderId,
+    pub label: String,
+    pub state: VpnAccountStateGql,
+    /// When the stored server list last changed.
+    pub servers_changed_at_epoch_ms: Option<f64>,
+    pub created_at_epoch_ms: f64,
+}
+#[ComplexObject]
+impl VpnProviderAccountGql {
+    /// When the list was last read from the provider, since the server
+    /// started; none before the first read.
+    async fn last_refreshed_at_epoch_ms(&self, ctx: &Context<'_>) -> Result<Option<f64>> {
+        Ok(service(ctx)?.last_refreshed_ms(self.id).map(|ms| ms as f64))
+    }
+}
+fn account_gql(account: VpnAccount) -> Option<VpnProviderAccountGql> {
+    Some(VpnProviderAccountGql {
+        id: account.id,
+        provider: VpnProviderId::from_id(&account.provider)?,
+        label: account.label,
+        state: account.state.into(),
+        servers_changed_at_epoch_ms: account.servers_fetched_at_ms.map(|ms| ms as f64),
+        created_at_epoch_ms: account.created_at_ms as f64,
+    })
+}
+fn require_account_gql(account: VpnAccount) -> Result<VpnProviderAccountGql> {
+    account_gql(account).ok_or_else(|| refusal_error(VpnProviderRefusal::ProviderUnknown))
+}
+
+#[derive(Clone, Debug, SimpleObject)]
+pub struct VpnServer {
+    /// What a proxy made from the server dials: its IPv4 address, or its
+    /// hostname where the provider lists no address. Unique in its account.
+    pub endpoint: String,
+    pub hostname: String,
+    pub name: String,
+    pub country_code: String,
+    pub country: String,
+    pub region: String,
+    pub city: String,
+    pub isp: String,
+    pub port: u16,
+    pub categories: Vec<String>,
+    pub port_forward: bool,
+    pub free: bool,
+    pub secure_core: bool,
+    pub tor: bool,
+    pub stream: bool,
+    pub owned: bool,
+    pub dedicated: bool,
+}
+fn server_gql(server: ProviderServer, port: u16) -> VpnServer {
+    VpnServer {
+        endpoint: server.endpoint(),
+        name: server.display_name().to_owned(),
+        hostname: server.hostname,
+        country_code: server.country_code,
+        country: server.country,
+        region: server.region,
+        city: server.city,
+        isp: server.isp,
+        port,
+        categories: server.categories,
+        port_forward: server.port_forward,
+        free: server.free,
+        secure_core: server.secure_core,
+        tor: server.tor,
+        stream: server.stream,
+        owned: server.owned,
+        dedicated: server.dedicated,
+    }
+}
+
+// One page of an account's servers. `total` is counted only when asked.
+#[derive(SimpleObject)]
+#[graphql(complex)]
+pub struct VpnServerPage {
+    pub items: Vec<VpnServer>,
+    pub limit: u32,
+    pub offset: u32,
+    #[graphql(skip)]
+    account_id: u32,
+    #[graphql(skip)]
+    filter: ServerFilter,
+}
+#[ComplexObject]
+impl VpnServerPage {
+    /// How many servers match the filter.
+    async fn total(&self, ctx: &Context<'_>) -> Result<u64> {
+        let db = ctx.data::<Database>()?.clone();
+        let account_id = self.account_id;
+        let filter = self.filter.clone();
+        spawn_blocking_db("vpn.servers.count", move || {
+            db.count_vpn_servers(account_id, &filter)
+        })
+        .await
+    }
+}
+
+#[derive(Clone, Debug, SimpleObject)]
+pub struct VpnServerCountry {
+    pub name: String,
+    pub code: String,
+    pub servers: u64,
+}
+
+#[derive(Clone, Debug, SimpleObject)]
+pub struct VpnServerAttributeValue {
+    pub value: String,
+    pub servers: u64,
+}
+
+// A proxy made from an account's server.
+#[derive(Clone, Debug, SimpleObject)]
+pub struct VpnProxyLink {
+    pub proxy_id: u32,
+    pub account_id: u32,
+    pub endpoint: String,
+    /// The listed server's name; none once the provider stopped listing it.
+    pub server_name: Option<String>,
+    /// False when the provider no longer lists the server.
+    pub listed: bool,
+}
+
+#[derive(Default, InputObject)]
+pub struct VpnServerFilterInput {
+    pub country: Option<String>,
+    pub region: Option<String>,
+    pub city: Option<String>,
+    /// Matches part of the server's name or hostname, ignoring case.
+    pub name: Option<String>,
+    pub isp: Option<String>,
+    pub category: Option<String>,
+    pub port_forward: Option<bool>,
+    pub free: Option<bool>,
+    pub secure_core: Option<bool>,
+    pub tor: Option<bool>,
+    pub stream: Option<bool>,
+    pub owned: Option<bool>,
+    pub dedicated: Option<bool>,
+}
+impl From<VpnServerFilterInput> for ServerFilter {
+    fn from(v: VpnServerFilterInput) -> Self {
+        let text = |value: Option<String>| {
+            value
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        };
+        Self {
+            country: text(v.country),
+            region: text(v.region),
+            city: text(v.city),
+            name: text(v.name),
+            isp: text(v.isp),
+            category: text(v.category),
+            port_forward: v.port_forward,
+            free: v.free,
+            secure_core: v.secure_core,
+            tor: v.tor,
+            stream: v.stream,
+            owned: v.owned,
+            dedicated: v.dedicated,
+        }
+    }
+}
+
+// The tunnel of the provider's pasted WireGuard configuration. Its values
+// win over the provider's defaults.
+#[derive(InputObject)]
+pub struct VpnTunnelInput {
+    pub private_key: String,
+    pub preshared_key: Option<String>,
+    #[graphql(default)]
+    pub tunnel_addresses: Vec<String>,
+    /// As IPs.
+    #[graphql(default)]
+    pub dns_servers: Vec<String>,
+    pub mtu: Option<u16>,
+    pub keepalive_seconds: Option<u16>,
+    /// The configuration asked the gateway to forward a port over NAT-PMP.
+    #[graphql(default)]
+    pub natpmp: bool,
+}
+impl VpnTunnelInput {
+    fn tunnel(self) -> Result<AccountTunnel> {
+        let dns_servers = self
+            .dns_servers
+            .iter()
+            .map(|server| server.trim().parse::<std::net::IpAddr>())
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|_| refusal_error(NetworkRefusal::ProxyDnsServerInvalid))?;
+        Ok(AccountTunnel {
+            private_key: self.private_key.trim().to_owned(),
+            preshared_key: self
+                .preshared_key
+                .map(|key| key.trim().to_owned())
+                .filter(|key| !key.is_empty()),
+            tunnel_addresses: self
+                .tunnel_addresses
+                .iter()
+                .map(|address| address.trim().to_owned())
+                .filter(|address| !address.is_empty())
+                .collect(),
+            dns_servers,
+            mtu: self.mtu,
+            keepalive_seconds: self.keepalive_seconds,
+            natpmp: self.natpmp,
+        })
+    }
+}
+
+// What the operator typed to sign in, for providers with a sign-in. Used for
+// this one attempt and never stored.
+#[derive(InputObject)]
+pub struct VpnSignInInput {
+    pub email: Option<String>,
+    pub password: Option<String>,
+    /// The six-digit two-factor code, when the provider asked for one.
+    pub totp: Option<String>,
+    /// The token the provider's verification page produced, and the kind of
+    /// check it was, when the provider asked for a verification.
+    pub verification_token: Option<String>,
+    pub verification_kind: Option<String>,
+}
+impl VpnSignInInput {
+    fn request(self) -> Result<SignInRequest> {
+        let email = self.email.map(|e| e.trim().to_owned()).unwrap_or_default();
+        let password = self.password.unwrap_or_default();
+        if email.is_empty() || password.is_empty() {
+            return Err(refusal_error(VpnProviderRefusal::CredentialsMissing));
+        }
+        let verification = match (self.verification_token, self.verification_kind) {
+            (Some(token), Some(kind)) if !token.is_empty() && !kind.is_empty() => {
+                Some(VerificationAnswer { token, kind })
+            }
+            (None, None) => None,
+            _ => return Err(refusal_error(VpnProviderRefusal::VerificationInvalid)),
+        };
+        Ok(SignInRequest {
+            email,
+            password,
+            totp: self
+                .totp
+                .map(|code| code.trim().to_owned())
+                .filter(|code| !code.is_empty()),
+            verification,
+        })
+    }
+}
+
+#[derive(InputObject)]
+pub struct LinkVpnProviderAccountInput {
+    pub provider: VpnProviderId,
+    /// Defaults to the provider's name.
+    pub label: Option<String>,
+    pub tunnel: VpnTunnelInput,
+    /// Required by, and only taken for, a provider with a sign-in.
+    pub sign_in: Option<VpnSignInInput>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+pub enum VpnSignInStatus {
+    Done,
+    // The account has a second factor: the same request again with `totp`.
+    TotpRequired,
+    // The provider wants a verification at `verificationUrl` first: the same
+    // request again with its token and kind.
+    VerificationRequired,
+}
+
+#[derive(SimpleObject)]
+pub struct VpnSignInResult {
+    pub status: VpnSignInStatus,
+    pub account: Option<VpnProviderAccountGql>,
+    pub verification_url: Option<String>,
+    pub verification_token: Option<String>,
+    pub verification_methods: Vec<String>,
+}
+fn sign_in_result(step: SignInStep) -> Result<VpnSignInResult> {
+    let empty = |status| VpnSignInResult {
+        status,
+        account: None,
+        verification_url: None,
+        verification_token: None,
+        verification_methods: Vec::new(),
+    };
+    Ok(match step {
+        SignInStep::Done(account) => VpnSignInResult {
+            account: Some(require_account_gql(account)?),
+            ..empty(VpnSignInStatus::Done)
+        },
+        SignInStep::TotpRequired => empty(VpnSignInStatus::TotpRequired),
+        SignInStep::VerificationRequired {
+            url,
+            token,
+            methods,
+        } => VpnSignInResult {
+            verification_url: Some(url),
+            verification_token: Some(token),
+            verification_methods: methods,
+            ..empty(VpnSignInStatus::VerificationRequired)
+        },
+    })
+}
+
+#[derive(SimpleObject)]
+pub struct VpnRefreshResult {
+    pub account: VpnProviderAccountGql,
+    /// Whether the stored list changed.
+    pub changed: bool,
+    /// The proxies saved again because their server moved or changed key.
+    pub updated_proxy_ids: Vec<u32>,
+}
+
+fn service(ctx: &Context<'_>) -> Result<VpnAccountsService> {
+    ctx.data::<Option<VpnAccountsService>>()
+        .ok()
+        .and_then(Clone::clone)
+        .ok_or_else(|| crate::auth::graphql_error("INTERNAL", "VPN accounts unavailable"))
+}
+
+fn descriptor_gql(descriptor: &ProviderDescriptor) -> Option<VpnProvider> {
+    Some(VpnProvider {
+        id: VpnProviderId::from_id(descriptor.id)?,
+        name: descriptor.name.to_owned(),
+        sign_in: descriptor.sign_in.into(),
+        filters: descriptor.filters.iter().map(|k| (*k).into()).collect(),
+        default_port: descriptor.wireguard.port,
+    })
+}
+
+// The account and its provider's descriptor; a missing account is refused.
+async fn account_descriptor(
+    ctx: &Context<'_>,
+    account_id: u32,
+) -> Result<(VpnAccount, &'static ProviderDescriptor)> {
+    let service = service(ctx)?;
+    let db = ctx.data::<Database>()?.clone();
+    let account = spawn_blocking_db("vpn.accounts.get", move || db.vpn_account(account_id))
+        .await?
+        .ok_or_else(|| refusal_error(VpnProviderRefusal::AccountNotFound))?;
+    let descriptor = service
+        .registry()
+        .require(&account.provider)
+        .map_err(refusal_error)?
+        .descriptor();
+    Ok((account, descriptor))
+}
+
+#[derive(Default)]
+pub(crate) struct VpnProvidersQuery;
+#[Object]
+impl VpnProvidersQuery {
+    /// The VPN providers an account can be linked with.
+    #[graphql(guard = "AdminGuard")]
+    async fn vpn_providers(&self, ctx: &Context<'_>) -> Result<Vec<VpnProvider>> {
+        Ok(service(ctx)?
+            .registry()
+            .all()
+            .filter_map(|provider| descriptor_gql(provider.descriptor()))
+            .collect())
+    }
+
+    #[graphql(guard = "AdminGuard")]
+    async fn vpn_provider_accounts(&self, ctx: &Context<'_>) -> Result<Vec<VpnProviderAccountGql>> {
+        let db = ctx.data::<Database>()?.clone();
+        Ok(
+            spawn_blocking_db("vpn.accounts.list", move || db.list_vpn_accounts())
+                .await?
+                .into_iter()
+                .filter_map(account_gql)
+                .collect(),
+        )
+    }
+
+    /// One page of an account's servers, ordered by country, city and name.
+    #[graphql(guard = "AdminGuard")]
+    async fn vpn_provider_servers(
+        &self,
+        ctx: &Context<'_>,
+        account_id: u32,
+        filter: Option<VpnServerFilterInput>,
+        limit: Option<u32>,
+        #[graphql(default)] offset: u32,
+    ) -> Result<VpnServerPage> {
+        let (_, descriptor) = account_descriptor(ctx, account_id).await?;
+        let filter: ServerFilter = filter.unwrap_or_default().into();
+        vpn::check_filter(descriptor, &filter).map_err(refusal_error)?;
+        let limit = limit
+            .unwrap_or(vpn::VPN_SERVER_PAGE_DEFAULT)
+            .clamp(1, vpn::VPN_SERVER_PAGE_MAX);
+        let db = ctx.data::<Database>()?.clone();
+        let read = filter.clone();
+        let port = descriptor.wireguard.port;
+        let items = spawn_blocking_db("vpn.servers.list", move || {
+            db.list_vpn_servers(account_id, &read, limit, offset)
+        })
+        .await?
+        .into_iter()
+        .map(|server| server_gql(server, port))
+        .collect();
+        Ok(VpnServerPage {
+            items,
+            limit,
+            offset,
+            account_id,
+            filter,
+        })
+    }
+
+    /// The countries an account's servers are in.
+    #[graphql(guard = "AdminGuard")]
+    async fn vpn_server_countries(
+        &self,
+        ctx: &Context<'_>,
+        account_id: u32,
+    ) -> Result<Vec<VpnServerCountry>> {
+        let db = ctx.data::<Database>()?.clone();
+        Ok(spawn_blocking_db("vpn.servers.countries", move || {
+            db.vpn_server_countries(account_id)
+        })
+        .await?
+        .into_iter()
+        .map(|c| VpnServerCountry {
+            name: c.name,
+            code: c.code,
+            servers: c.servers,
+        })
+        .collect())
+    }
+
+    /// The values of a text attribute among an account's servers, within
+    /// one country when one is given.
+    #[graphql(guard = "AdminGuard")]
+    async fn vpn_server_attribute_values(
+        &self,
+        ctx: &Context<'_>,
+        account_id: u32,
+        attribute: VpnServerAttribute,
+        country: Option<String>,
+    ) -> Result<Vec<VpnServerAttributeValue>> {
+        let country = country.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
+        if country
+            .as_ref()
+            .is_some_and(|c| c.chars().count() > vpn::MAX_VPN_SERVER_TEXT_FILTER)
+        {
+            return Err(refusal_error(VpnProviderRefusal::FilterLength));
+        }
+        let db = ctx.data::<Database>()?.clone();
+        Ok(spawn_blocking_db("vpn.servers.values", move || {
+            db.vpn_server_attribute_values(account_id, attribute.into(), country.as_deref())
+        })
+        .await?
+        .into_iter()
+        .map(|v| VpnServerAttributeValue {
+            value: v.value,
+            servers: v.servers,
+        })
+        .collect())
+    }
+
+    /// The proxies made from an account's servers, or from any account's.
+    #[graphql(guard = "AdminGuard")]
+    async fn vpn_proxy_links(
+        &self,
+        ctx: &Context<'_>,
+        account_id: Option<u32>,
+    ) -> Result<Vec<VpnProxyLink>> {
+        let db = ctx.data::<Database>()?.clone();
+        Ok(
+            spawn_blocking_db("vpn.proxy_links", move || db.vpn_proxy_links(account_id))
+                .await?
+                .into_iter()
+                .map(|link| VpnProxyLink {
+                    listed: link.server_name.is_some(),
+                    proxy_id: link.proxy_id,
+                    account_id: link.account_id,
+                    endpoint: link.endpoint,
+                    server_name: link.server_name,
+                })
+                .collect(),
+        )
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct VpnProvidersMutation;
+#[Object]
+impl VpnProvidersMutation {
+    /// Links an account: its provider's server list is read before the
+    /// account is kept.
+    #[graphql(guard = "AdminGuard")]
+    async fn link_vpn_provider_account(
+        &self,
+        ctx: &Context<'_>,
+        input: LinkVpnProviderAccountInput,
+    ) -> Result<VpnSignInResult> {
+        let service = service(ctx)?;
+        let provider = BuiltinProvider::from(input.provider).id();
+        let tunnel = input.tunnel.tunnel()?;
+        let sign_in = input.sign_in.map(VpnSignInInput::request).transpose()?;
+        let label = input.label.unwrap_or_default();
+        let step = service
+            .link(provider, &label, tunnel, sign_in)
+            .await
+            .map_err(state_error)?;
+        sign_in_result(step)
+    }
+
+    /// Signs an account in again, then reads its list.
+    #[graphql(guard = "AdminGuard")]
+    async fn sign_in_vpn_provider_account(
+        &self,
+        ctx: &Context<'_>,
+        account_id: u32,
+        sign_in: VpnSignInInput,
+    ) -> Result<VpnSignInResult> {
+        let service = service(ctx)?;
+        let request = sign_in.request()?;
+        let step = service
+            .sign_in_again(account_id, request)
+            .await
+            .map_err(state_error)?;
+        sign_in_result(step)
+    }
+
+    /// Reads an account's list again now.
+    #[graphql(guard = "AdminGuard")]
+    async fn refresh_vpn_provider_account(
+        &self,
+        ctx: &Context<'_>,
+        account_id: u32,
+    ) -> Result<VpnRefreshResult> {
+        let report = service(ctx)?
+            .refresh(account_id)
+            .await
+            .map_err(state_error)?;
+        Ok(VpnRefreshResult {
+            account: require_account_gql(report.account)?,
+            changed: report.changed,
+            updated_proxy_ids: report.updated_proxies,
+        })
+    }
+
+    /// Unlinks an account. Proxies made from its servers stay.
+    #[graphql(guard = "AdminGuard")]
+    async fn unlink_vpn_provider_account(&self, ctx: &Context<'_>, account_id: u32) -> Result<bool> {
+        service(ctx)?
+            .unlink(account_id)
+            .await
+            .map_err(state_error)?;
+        Ok(true)
+    }
+
+    /// Makes one WireGuard proxy per chosen server of the account.
+    #[graphql(guard = "AdminGuard")]
+    async fn create_proxies_from_vpn_servers(
+        &self,
+        ctx: &Context<'_>,
+        account_id: u32,
+        endpoints: Vec<String>,
+    ) -> Result<Vec<ProxyProfileGql>> {
+        Ok(service(ctx)?
+            .create_proxies(account_id, endpoints)
+            .await
+            .map_err(state_error)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+}
