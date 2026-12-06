@@ -2110,14 +2110,19 @@ mod tests {
         assert_eq!(adopted[0].file_index, 0);
     }
 
+    // The stored path must name the folder itself. One that reaches it
+    // through a link is refused: the link can be pointed elsewhere later.
+    #[cfg(unix)]
     #[test]
     fn scan_refuses_folder_that_does_not_resolve_to_stored_path() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("file.bin"), b"hello").unwrap();
-        // A path with a `.` component does not equal its canonicalized form.
-        let non_canonical = dir.path().join(".");
-        assert!(scan_disk_inventory(&non_canonical).is_none());
-        let canonical = std::fs::canonicalize(dir.path()).unwrap();
-        assert!(scan_disk_inventory(&canonical).is_some());
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let folder = root.join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("file.bin"), b"hello").unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&folder, &link).unwrap();
+        assert!(scan_disk_inventory(&link).is_none());
+        assert!(scan_disk_inventory(&folder).is_some());
     }
 }

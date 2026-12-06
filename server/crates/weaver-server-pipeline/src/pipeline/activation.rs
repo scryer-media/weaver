@@ -811,7 +811,6 @@ impl Pipeline {
         held.extend(adopted.iter().copied());
         let (mut assembly, download_queue) =
             Self::build_job_assembly(job_id, &state.spec, skip, &held);
-        let recovery_queue = DownloadQueue::new();
         // A graph root brought back holds the articles it placed. Each one's
         // placement is recorded again, so an article that arrives now is
         // checked against its neighbours exactly as it would have been
@@ -831,7 +830,7 @@ impl Pipeline {
         state.articles = JobArticles::Active(Box::new(ActiveArticles {
             assembly,
             download_queue,
-            recovery_queue,
+            recovery_queue: DownloadQueue::new(),
         }));
         if let Some(cache) = repeated {
             self.repeated_articles.insert(job_id, cache);
