@@ -758,7 +758,8 @@ export function HistoryPage() {
       }
       beforeContent={
         <>
-          <MetricStrip>
+          {/* The day's figures give way to the list on a phone. */}
+          <MetricStrip className="max-sm:hidden">
             <MetricCell
               variant="strip"
               eyebrow={t("next.day.today")}
