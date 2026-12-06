@@ -255,6 +255,7 @@ pub(super) fn stored_magnets(db: &Database, count: u64) -> Vec<JobId> {
                 infohash_v1: Some(Sha1::digest(job_id.to_le_bytes()).into()),
                 infohash_v2: None,
                 name: format!("t{job_id}"),
+                custom_name: None,
                 source: TorrentSource::Magnet,
                 metainfo: None,
                 category_id: None,
@@ -1585,6 +1586,7 @@ fn stored_resumed(db: &Database, dir: &Path, count: u64) -> Vec<JobId> {
             infohash_v1,
             infohash_v2: None,
             name,
+            custom_name: None,
             source: if magnet {
                 TorrentSource::Magnet
             } else {

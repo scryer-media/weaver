@@ -14,7 +14,7 @@ use weaver_server_db::persistence::sql_runtime::{
 };
 use weaver_server_settings::settings::SeedingPolicy;
 
-pub const TORRENT_COLUMNS: &str = "job_id, infohash_v1, infohash_v2, name, source, \
+pub const TORRENT_COLUMNS: &str = "job_id, infohash_v1, infohash_v2, name, custom_name, source, \
      category_id, added_at_ms, state, forced, completed_at_ms, storage_dir, \
      policy_override, unpack, unpack_in_force, metadata, upload_limit, download_limit, \
      sequential, first_last_piece_first, save_path, content_layout, files_dir, seed_mode, move_to, \
@@ -138,6 +138,32 @@ pub async fn outputs_among(
         .collect()
 }
 
+// The names each of the torrents `among`'s binds `args` name gives its
+// renamed files, by torrent and file: one read by its table's key. A
+// torrent none of whose files was renamed has no row; a row this build
+// cannot place is no name, and that file goes by its metainfo's.
+pub async fn names_among(
+    datastore: &weaver_server_db::persistence::sql_runtime::StoreDatastore,
+    among: &str,
+    args: &[SqlArg],
+) -> Result<Vec<(JobId, u32, String)>, StateError> {
+    let rows = SqlRuntime::fetch_all(
+        datastore.read_exec(),
+        &format!(
+            "SELECT job_id, file_index, name FROM torrent_file_names WHERE job_id IN ({among})"
+        ),
+        args,
+    )
+    .await?;
+    let mut names = Vec::with_capacity(rows.len());
+    for row in &rows {
+        if let Ok(file) = u32::try_from(row.i64("file_index")?) {
+            names.push((JobId(count(row, "job_id")?), file, row.text("name")?));
+        }
+    }
+    Ok(names)
+}
+
 // A torrent's row, with no metainfo: that is read from its own table.
 pub fn torrent_from_row(row: &SqlRow) -> Result<TorrentRecord, StateError> {
     let source = row.text("source")?;
@@ -158,6 +184,7 @@ pub fn torrent_from_row(row: &SqlRow) -> Result<TorrentRecord, StateError> {
         infohash_v1: hash(row, "infohash_v1")?,
         infohash_v2: hash(row, "infohash_v2")?,
         name: row.text("name")?,
+        custom_name: row.opt_text("custom_name")?,
         source: TorrentSource::parse(&source).ok_or_else(|| corrupt("source", &source))?,
         metainfo: None,
         category_id: opt_u32(row, "category_id")?,
@@ -801,10 +828,10 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
     // The torrents of `jobs` as a start brings them back, never one a
     // removal left retiring, by job id. Each comes with its metainfo, its
     // files' levels, the pieces it checked in seed mode, its trackers, its
-    // ledger, saved peers and kept pieces, and, when its held paths are not
-    // its own, the files unpacking placed: what a boot reads of a torrent,
-    // five statements a page, and a sixth for the page's torrents whose
-    // held paths are not their own, each by its table's key. A row that
+    // ledger, saved peers and kept pieces, the names its renamed files go
+    // by, and, when its held paths are not its own, the files unpacking
+    // placed: what a boot reads of a torrent, six statements a page, and a
+    // seventh for the page's torrents whose held paths are not their own, each by its table's key. A row that
     // does not read fails the read; a metainfo that does not open, a level,
     // a seed-mode column, a tracker URL or a part of the ledger that does
     // not read is that torrent's alone.
@@ -848,6 +875,7 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
                         unheld_outputs: Vec::new(),
                         trackers: Ok(Vec::new()),
                         counters: None,
+                        renamed: crate::torrents::model::Renamed::new(),
                     })
                 })
                 .collect::<Result<Vec<_>, StateError>>()?;
@@ -868,7 +896,7 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
                 let among = binds(chunk.len());
                 #[cfg(any(test, feature = "test-support"))]
                 if let Some(reads) = &reads {
-                    reads.fetch_add(5, std::sync::atomic::Ordering::Relaxed);
+                    reads.fetch_add(6, std::sync::atomic::Ordering::Relaxed);
                 }
                 // The stored metainfo is given up as it is opened: no page
                 // holds its torrents' sealed and opened bytes both.
@@ -906,6 +934,11 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
                 {
                     if let Some(&index) = at.get(&job_id.0) {
                         restored[index].counters = Some(row);
+                    }
+                }
+                for (job_id, file, name) in names_among(&datastore, &among, &args).await? {
+                    if let Some(&index) = at.get(&job_id.0) {
+                        restored[index].renamed.insert(file, name);
                     }
                 }
                 // Each file's time as taken with the pieces, in one read of
@@ -1227,4 +1260,6 @@ pub struct RestoredTorrent {
     pub trackers: Result<Vec<TrackerEntry>, String>,
     // Its ledger, saved peers and kept pieces; None with no row of them.
     pub counters: Option<crate::torrents::persistence::CountersRow>,
+    // The names its renamed files go by, by file.
+    pub renamed: crate::torrents::model::Renamed,
 }

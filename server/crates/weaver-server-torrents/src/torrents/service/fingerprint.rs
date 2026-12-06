@@ -42,6 +42,8 @@ impl TorrentView {
         let TorrentView {
             job_id,
             name,
+            original_name,
+            single_file,
             infohash,
             infohash_v1,
             infohash_v2,
@@ -130,16 +132,8 @@ impl TorrentView {
         } = self;
         let mut hasher = DefaultHasher::new();
         let hasher = &mut hasher;
-        (
-            job_id,
-            name,
-            infohash,
-            infohash_v1,
-            infohash_v2,
-            version,
-            magnet,
-        )
-            .hash(hasher);
+        (job_id, name, original_name, single_file).hash(hasher);
+        (infohash, infohash_v1, infohash_v2, version, magnet).hash(hasher);
         (
             source,
             state,

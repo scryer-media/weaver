@@ -49,7 +49,7 @@ impl Shown {
 }
 
 /// What a list's row reads of a torrent's files, without the files: whether
-/// it has any, whether it is one file named as the torrent is, and the
+/// it has any, whether it is one file with no folder of its own, and the
 /// bytes of the files it fetches with the bytes of those it still lacks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct FileTotals {
@@ -78,10 +78,9 @@ impl FileTotals {
         totals
     }
 
-    // The totals of a torrent named `name` with these files at these
-    // levels, read as `of` reads its view's files.
+    // The totals of a torrent with these files at these levels, read as
+    // `of` reads its view's files.
     pub(super) fn of_layout(
-        name: &str,
         layout: Option<&PieceLayout>,
         levels: &[FilePriority],
         file_have: &[u64],
@@ -90,15 +89,12 @@ impl FileTotals {
         let mut count = 0usize;
         for (index, file) in layout.iter().flat_map(|layout| layout.files()).enumerate() {
             count += 1;
-            if count == 1 {
-                totals.one_file = file.name == name;
-            }
             if levels.get(index).copied().unwrap_or_default().wanted() {
                 totals.add(file.length, file_have.get(index).copied().unwrap_or(0));
             }
         }
         totals.any = count > 0;
-        totals.one_file &= count == 1;
+        totals.one_file = layout.is_some_and(PieceLayout::is_single_file);
         totals
     }
 

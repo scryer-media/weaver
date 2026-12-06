@@ -49,8 +49,8 @@ pub struct TorrentChanges {
     pub full_update: bool,
     /// The torrents that changed or came, in the service's order.
     pub torrents: Vec<TorrentView>,
-    /// For each of `torrents`, whether it is one file named as the torrent
-    /// is: a list's view comes without its files, which would say.
+    /// For each of `torrents`, whether it is one file with no folder
+    /// of its own: a list's view comes without its files, which would say.
     pub one_file: Vec<bool>,
     /// The torrents gone since the last push.
     pub removed: Vec<JobId>,

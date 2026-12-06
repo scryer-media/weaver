@@ -78,7 +78,7 @@ fn noise(length: usize, seed: u8) -> Vec<u8> {
 
 // The store of a torrent of plain files under `dir`, with what it kept.
 fn store_in(layout: &Arc<PieceLayout>, dir: &Path, kept: Option<&Kept>) -> Arc<TorrentStore> {
-    let files = Files::new(layout, dir.to_path_buf()).unwrap();
+    let files = Files::new(layout, &Default::default(), dir.to_path_buf()).unwrap();
     Arc::new(TorrentStore::new(
         Arc::clone(layout),
         files,
@@ -179,7 +179,7 @@ fn shim_aside(
     let store = Arc::new(
         TorrentStore::new(
             Arc::clone(&layout),
-            Files::new(&layout, dir.path().to_path_buf()).unwrap(),
+            Files::new(&layout, &Default::default(), dir.path().to_path_buf()).unwrap(),
             kept,
             None,
             crate::torrents::writes::Writes::for_test(),
@@ -1660,7 +1660,7 @@ fn store_on(
     layout: &Arc<PieceLayout>,
     dir: &Path,
 ) -> Arc<TorrentStore> {
-    let files = Files::new(layout, dir.to_path_buf()).unwrap();
+    let files = Files::new(layout, &Default::default(), dir.to_path_buf()).unwrap();
     Arc::new(TorrentStore::new(
         Arc::clone(layout),
         files,
@@ -1906,12 +1906,8 @@ async fn a_torrent_moving_holds_up_no_other_torrent_of_its_session() {
         let store = Arc::clone(&stores[0]);
         let moved = moved.clone();
         std::thread::spawn(move || {
-            let names: Vec<std::path::PathBuf> = store
-                .files()
-                .names()
-                .flatten()
-                .map(Path::to_path_buf)
-                .collect();
+            let names: Vec<std::path::PathBuf> =
+                store.files().names().iter().flatten().cloned().collect();
             store.relocate(
                 |dir| {
                     entered.send(()).unwrap();

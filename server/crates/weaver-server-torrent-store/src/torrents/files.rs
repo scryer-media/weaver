@@ -27,6 +27,7 @@ use tokio::time::Instant;
 use weaver_torrent::session_stats::disk::FileEnds;
 
 use super::layout::PieceLayout;
+use super::model::Renamed;
 use weaver_server_disk::operations::disk::beneath::{self, Access};
 
 // What every torrent's file calls and the handle pool did since the process
@@ -302,9 +303,13 @@ pub(crate) fn read_exact_at(file: &File, offset: u64, out: &mut [u8]) -> io::Res
     }
 }
 
-// Where the files are, and the keys their handles to read are open under.
+// Where the files are, what each is named there, and the keys their
+// handles to read are open under.
 struct At {
     dir: PathBuf,
+    // Each file's path under the directory now; none for padding, which is
+    // never on disk. Changed only under the write lock, by a rename.
+    names: Arc<Vec<Option<PathBuf>>>,
     reads: Vec<u64>,
     // No read is made of the files: a move left one among them that is not
     // the torrent's own while the torrent still holds its pieces as had
@@ -316,10 +321,11 @@ struct At {
 }
 
 impl At {
-    fn new(dir: PathBuf, count: usize, shut: bool) -> Self {
+    fn new(dir: PathBuf, names: Arc<Vec<Option<PathBuf>>>, shut: bool) -> Self {
         Self {
             dir,
-            reads: (0..count).map(|_| key()).collect(),
+            reads: (0..names.len()).map(|_| key()).collect(),
+            names,
             shut,
         }
     }
@@ -331,12 +337,27 @@ impl At {
         }
         Ok(())
     }
+
+    // The file's path under the directory; an error for padding, which is
+    // never on disk.
+    fn name(&self, file: usize) -> io::Result<&Path> {
+        self.names
+            .get(file)
+            .and_then(Option::as_deref)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("the torrent has no file {file} on disk"),
+                )
+            })
+    }
 }
 
 pub struct Files {
-    // Each file's path under the directory; none for padding, which is
-    // never on disk.
-    names: Vec<Option<PathBuf>>,
+    // Each file's path under the directory as its metainfo names it; none
+    // for padding. What was there before the torrent is kept by these
+    // (`adopted`), whatever the files are named now.
+    original: Vec<Option<PathBuf>>,
     at: RwLock<At>,
     pool: &'static HandlePool,
     // Where each file's last read and last write ended.
@@ -362,30 +383,89 @@ fn relative(name: &str) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+// The longest part of a name an operator gives, in bytes: qBittorrent
+// `Utils::Fs::isValidFileName` refuses a longer one, as most file systems
+// do.
+const NAME_PART_BYTES: usize = 255;
+
+/// A name an operator gives a torrent's file or folder, components joined
+/// by `/`, as a path under the torrent's folder, or why it cannot be one:
+/// what [`relative`] asks of a metainfo name, and of each part what
+/// qBittorrent asks of a file name (`Utils::Fs::isValidFileName`): at most
+/// 255 bytes, and no control character. Nothing is cleaned: an empty part,
+/// `.` or `..` is refused, not dropped. The one check of every name given,
+/// at every entry point, and of every name read back.
+pub fn valid_name(name: &str) -> io::Result<PathBuf> {
+    let invalid = |why: &str| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("the name {name:?} is not valid: {why}"),
+        )
+    };
+    for part in name.split('/') {
+        if part.len() > NAME_PART_BYTES {
+            return Err(invalid("a part of it is longer than 255 bytes"));
+        }
+        if part.chars().any(|c| (c as u32) < 32 || c as u32 == 127) {
+            return Err(invalid("it holds a control character"));
+        }
+    }
+    relative(name)
+        .map_err(|_| invalid("it must be a path inside the torrent's folder, each part a name"))
+}
+
+// Each file's path under the directory, by file index; padding has none.
+type Names = Vec<Option<PathBuf>>;
+
+// Each file's path under the directory as its metainfo names it, and as it
+// is named now: its metainfo's, or the name it was given in `renamed`,
+// which is checked again as it is read back.
+fn names_of(layout: &PieceLayout, renamed: &Renamed) -> io::Result<(Names, Names)> {
+    let mut original = Vec::with_capacity(layout.file_count());
+    let mut names = Vec::with_capacity(layout.file_count());
+    for (index, file) in layout.files().enumerate() {
+        if file.padding {
+            original.push(None);
+            names.push(None);
+            continue;
+        }
+        let path = relative(&file.name)?;
+        let name = match u32::try_from(index)
+            .ok()
+            .and_then(|index| renamed.get(&index))
+        {
+            Some(given) => valid_name(given).map_err(|error| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("the name kept for the torrent's file {index} does not read: {error}"),
+                )
+            })?,
+            None => path.clone(),
+        };
+        original.push(Some(path));
+        names.push(Some(name));
+    }
+    Ok((original, names))
+}
+
 impl Files {
-    pub fn new(layout: &PieceLayout, dir: PathBuf) -> io::Result<Self> {
-        Self::in_pool(layout, dir, &SHARED)
+    // The files of `layout`, named as `renamed` says where it names them,
+    // under `dir`: the one way a torrent's files are made.
+    pub fn new(layout: &PieceLayout, renamed: &Renamed, dir: PathBuf) -> io::Result<Self> {
+        Self::in_pool(layout, renamed, dir, &SHARED)
     }
 
     pub(crate) fn in_pool(
         layout: &PieceLayout,
+        renamed: &Renamed,
         dir: PathBuf,
         pool: &'static HandlePool,
     ) -> io::Result<Self> {
-        let names = layout
-            .files()
-            .map(|file| {
-                if file.padding {
-                    Ok(None)
-                } else {
-                    relative(&file.name).map(Some)
-                }
-            })
-            .collect::<io::Result<Vec<_>>>()?;
-        let at = At::new(dir, names.len(), false);
+        let (original, names) = names_of(layout, renamed)?;
+        let at = At::new(dir, Arc::new(names), false);
         Ok(Self {
-            ends: names.iter().map(|_| FileEnds::default()).collect(),
-            names,
+            ends: original.iter().map(|_| FileEnds::default()).collect(),
+            original,
             at: RwLock::new(at),
             pool,
         })
@@ -400,28 +480,23 @@ impl Files {
         self.at().dir.clone()
     }
 
-    // Each file's path under the directory; padding has none.
-    pub fn names(&self) -> impl Iterator<Item = Option<&Path>> + '_ {
-        self.names.iter().map(Option::as_deref)
+    // Each file's path under the directory now; padding has none.
+    pub fn names(&self) -> Arc<Vec<Option<PathBuf>>> {
+        Arc::clone(&self.at().names)
+    }
+
+    // Each file's path under the directory as its metainfo names it;
+    // padding has none.
+    pub fn originals(&self) -> &[Option<PathBuf>] {
+        &self.original
     }
 
     // Where the file is now; none for padding.
     #[cfg(any(test, feature = "test-support"))]
     pub fn path(&self, file: usize) -> Option<PathBuf> {
-        let name = self.names.get(file)?.as_ref()?;
-        Some(self.at().dir.join(name))
-    }
-
-    fn name(&self, file: usize) -> io::Result<&Path> {
-        self.names
-            .get(file)
-            .and_then(Option::as_deref)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("the torrent has no file {file} on disk"),
-                )
-            })
+        let at = self.at();
+        let name = at.names.get(file)?.as_ref()?;
+        Some(at.dir.join(name))
     }
 
     // Where the files are, held there while the guard is: a move waits for
@@ -437,8 +512,8 @@ impl Files {
     // The file's bytes from `offset` into `out`, which is filled whole or
     // not at all: a file not there, or too short, says so.
     pub fn read(&self, file: usize, offset: u64, out: &mut [u8]) -> io::Result<()> {
-        let name = self.name(file)?;
         let at = self.at();
+        let name = at.name(file)?;
         at.read()?;
         let handle = self.pool.open(at.reads[file], || {
             beneath::open(&at.dir, name, Access::Read)
@@ -457,10 +532,10 @@ impl Files {
     // the system is told, and reads them ahead. A file not there is left
     // to the read that follows.
     pub fn will_read(&self, file: usize, offset: u64, len: u64) {
-        let Ok(name) = self.name(file) else {
+        let at = self.at();
+        let Ok(name) = at.name(file) else {
             return;
         };
-        let at = self.at();
         if at.shut {
             return;
         }
@@ -474,8 +549,8 @@ impl Files {
     // `outs` filled one after the other from the file's bytes at `offset`,
     // in one positional read where the platform has one.
     pub fn readv(&self, file: usize, offset: u64, outs: &mut [&mut [u8]]) -> io::Result<()> {
-        let name = self.name(file)?;
         let at = self.at();
+        let name = at.name(file)?;
         at.read()?;
         let handle = self.pool.open(at.reads[file], || {
             beneath::open(&at.dir, name, Access::Read)
@@ -502,11 +577,13 @@ impl Files {
     // `held`, with the file's time as [`stamp`] takes it, from the same one
     // look: none when it has no usable one.
     pub fn held_since(&self, file: usize) -> Option<(u64, Option<i64>)> {
-        let name = self.name(file).ok()?;
-        let dir = self.at().dir.clone();
+        let (dir, name) = {
+            let at = self.at();
+            (at.dir.clone(), at.name(file).ok()?.to_path_buf())
+        };
         #[cfg(any(test, feature = "test-support"))]
         LOOKS.with(|looks| looks.set(looks.get() + 1));
-        match beneath::look(&dir, name) {
+        match beneath::look(&dir, &name) {
             Ok(found) if found.is_file => Some((found.len, stamp(found.modified))),
             Ok(_) => Some((0, None)),
             // Something is there, but through a link that leads out of the
@@ -529,9 +606,10 @@ impl Files {
     // The files `files` names under `dir`, to have their times taken off
     // this thread.
     pub fn stamping(&self, dir: PathBuf, files: Vec<u32>) -> Stamping {
+        let at = self.at();
         let names = files
             .into_iter()
-            .filter_map(|file| Some((file, self.names.get(file as usize)?.clone()?)))
+            .filter_map(|file| Some((file, at.names.get(file as usize)?.clone()?)))
             .collect();
         Stamping { dir, names }
     }
@@ -542,7 +620,7 @@ impl Files {
         let mut at = self.at.write().unwrap_or_else(PoisonError::into_inner);
         self.pool.forget(&at.reads);
         let dir = std::mem::take(&mut at.dir);
-        *at = At::new(dir, self.names.len(), at.shut);
+        *at = At::new(dir, Arc::clone(&at.names), at.shut);
     }
 
     // Move the files, under the lock no write or read gets past, with
@@ -567,7 +645,7 @@ impl Files {
         match relocate(&at.dir) {
             Ok((to, outcome)) => {
                 let shut = at.shut || shut(Ok(&outcome));
-                *at = At::new(to, self.names.len(), shut);
+                *at = At::new(to, Arc::clone(&at.names), shut);
                 Ok(outcome)
             }
             Err(error) => {
@@ -575,6 +653,34 @@ impl Files {
                 Err(error)
             }
         }
+    }
+
+    // Rename the files `changes` names, each to the name it gives, under
+    // the lock no write or read gets past (libtorrent `rename_file`, for
+    // each at once): `before` runs first under that lock, and `record`
+    // once every file on disk is renamed, still under it, given the names
+    // the files have from then and the folders found where they went
+    // (`super::rename`). The files are read and written under their new
+    // names only once both are done: a refusal, a failure on disk, or a
+    // record that fails, leaves every file and name as it was.
+    pub fn rename(
+        &self,
+        changes: &[(usize, String)],
+        outputs: &[String],
+        kept_dirs: &HashSet<PathBuf>,
+        before: impl FnOnce(),
+        record: impl FnOnce(&super::rename::Done<'_>) -> Result<(), String>,
+    ) -> Result<(), super::rename::RenameRefusal> {
+        let mut at = self.at.write().unwrap_or_else(PoisonError::into_inner);
+        before();
+        self.pool.forget(&at.reads);
+        let names = super::rename::rename(&at.dir, &at.names, changes, outputs, kept_dirs, record);
+        // Every handle was let go: fresh keys whatever the outcome.
+        let names = names.map(Arc::new);
+        let kept = Arc::clone(&at.names);
+        let dir = std::mem::take(&mut at.dir);
+        *at = At::new(dir, names.as_ref().map_or(kept, Arc::clone), at.shut);
+        names.map(|_| ())
     }
 
     // The files are read again: the store has forgotten every piece, so
@@ -600,7 +706,7 @@ pub struct Placed<'a> {
 impl Placed<'_> {
     // Where the file is; an error for padding, which is never on disk.
     pub fn path(&self, file: usize) -> io::Result<PathBuf> {
-        Ok(self.at.dir.join(self.files.name(file)?))
+        Ok(self.at.dir.join(self.at.name(file)?))
     }
 
     // Where the file is, with the folder it must resolve inside.
@@ -789,6 +895,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let files = Files::in_pool(
             &layout(&[("a/b.bin", 8), ("c.bin", 4)]),
+            &Renamed::new(),
             dir.path().into(),
             pool(),
         )
@@ -813,6 +920,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let files = Files::in_pool(
             &layout(&[("a.bin", 8), (".pad/4", 4), ("c.bin", 4)]),
+            &Renamed::new(),
             dir.path().into(),
             pool(),
         )
@@ -845,7 +953,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for name in ["../x", "/etc/x", "a/../../x", ""] {
             assert!(
-                Files::in_pool(&layout(&[(name, 1)]), dir.path().into(), pool()).is_err(),
+                Files::in_pool(
+                    &layout(&[(name, 1)]),
+                    &Renamed::new(),
+                    dir.path().into(),
+                    pool()
+                )
+                .is_err(),
                 "{name}"
             );
         }
@@ -857,7 +971,13 @@ mod tests {
     fn released_handles_are_never_used_again() {
         let dir = tempfile::tempdir().unwrap();
         let pool = pool();
-        let files = Files::in_pool(&layout(&[("a.bin", 4)]), dir.path().into(), pool).unwrap();
+        let files = Files::in_pool(
+            &layout(&[("a.bin", 4)]),
+            &Renamed::new(),
+            dir.path().into(),
+            pool,
+        )
+        .unwrap();
         put(&dir.path().join("a.bin"), 0, b"abcd");
         let mut out = [0; 4];
         files.read(0, 0, &mut out).unwrap();
@@ -900,6 +1020,7 @@ mod tests {
                 ("mid/link/deep/payload.bin", 6),
                 ("in/ok.bin", 6),
             ]),
+            &Renamed::new(),
             save.clone(),
             pool(),
         )
@@ -922,5 +1043,330 @@ mod tests {
         files.read(3, 0, &mut out).unwrap();
         assert_eq!(&out, b"inside");
         assert_eq!(files.held(3), Some(6));
+    }
+
+    use super::super::rename::RenameCode;
+
+    // `files.rename` of `changes`, nothing kept and nothing unpacked, its
+    // record kept as given.
+    fn rename(
+        files: &Files,
+        changes: &[(usize, &str)],
+    ) -> Result<Vec<PathBuf>, super::super::rename::RenameRefusal> {
+        let changes: Vec<(usize, String)> = changes
+            .iter()
+            .map(|(file, name)| (*file, (*name).to_owned()))
+            .collect();
+        let mut found = Vec::new();
+        files
+            .rename(
+                &changes,
+                &[],
+                &HashSet::new(),
+                || {},
+                |done| {
+                    found = done.found_dirs.to_vec();
+                    Ok(())
+                },
+            )
+            .map(|()| found)
+    }
+
+    // A name given is a path under the folder, each part a name of at most
+    // 255 bytes with no control character; nothing is cleaned into one.
+    #[test]
+    fn a_given_name_is_a_path_under_the_folder_and_is_never_cleaned() {
+        for name in ["a.mkv", "Season 1/b c.mkv", &"x".repeat(255), "ü/é.mkv"] {
+            assert!(valid_name(name).is_ok(), "{name}");
+        }
+        for name in [
+            "",
+            "/",
+            "a//b",
+            "./a",
+            "a/.",
+            "a/..",
+            "../a",
+            "/a",
+            "a/",
+            "a\nb",
+            "a\u{7f}",
+            &"x".repeat(256),
+        ] {
+            let error = valid_name(name).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{name:?}");
+        }
+    }
+
+    // A renamed file is read and written at its new name from then on;
+    // the folder it left, emptied, goes; the one it went to was made.
+    #[test]
+    fn a_renamed_file_is_read_at_its_new_name_and_its_old_folder_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files::in_pool(
+            &layout(&[("a/b.bin", 4), ("c.bin", 4)]),
+            &Renamed::new(),
+            dir.path().into(),
+            pool(),
+        )
+        .unwrap();
+        put(&dir.path().join("a/b.bin"), 0, b"wxyz");
+        let mut out = [0; 4];
+        files.read(0, 0, &mut out).unwrap();
+        assert_eq!(
+            rename(&files, &[(0, "d/e.bin")]).unwrap(),
+            Vec::<PathBuf>::new()
+        );
+        assert!(!dir.path().join("a").exists());
+        assert_eq!(std::fs::read(dir.path().join("d/e.bin")).unwrap(), b"wxyz");
+        let mut out = [0; 4];
+        files.read(0, 0, &mut out).unwrap();
+        assert_eq!(&out, b"wxyz");
+        assert_eq!(files.placed().path(0).unwrap(), dir.path().join("d/e.bin"));
+        assert_eq!(files.originals()[0], Some(PathBuf::from("a/b.bin")));
+        assert_eq!(files.names()[0], Some(PathBuf::from("d/e.bin")));
+    }
+
+    // A file not on disk yet only takes its name: it is written there.
+    #[test]
+    fn a_file_not_on_disk_takes_its_new_name_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files::in_pool(
+            &layout(&[("a.bin", 4)]),
+            &Renamed::new(),
+            dir.path().into(),
+            pool(),
+        )
+        .unwrap();
+        rename(&files, &[(0, "x/b.bin")]).unwrap();
+        assert!(!dir.path().join("x").exists());
+        assert_eq!(files.placed().path(0).unwrap(), dir.path().join("x/b.bin"));
+    }
+
+    // A name that is another file's, a folder of the torrent's, under one
+    // of its files, what unpacking placed, or something on disk, is
+    // refused; so are padding, a file it does not have and a name that is
+    // none. Nothing moves.
+    #[test]
+    fn a_taken_or_bad_name_is_refused_and_nothing_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files::in_pool(
+            &layout(&[("a.bin", 4), (".pad/4", 4), ("s/b.bin", 4), ("c.bin", 4)]),
+            &Renamed::new(),
+            dir.path().into(),
+            pool(),
+        )
+        .unwrap();
+        put(&dir.path().join("a.bin"), 0, b"aaaa");
+        put(&dir.path().join("s/b.bin"), 0, b"bbbb");
+        put(&dir.path().join("theirs.bin"), 0, b"tttt");
+        for (changes, code) in [
+            (vec![(0, "c.bin")], RenameCode::NameTaken),
+            (vec![(0, "s")], RenameCode::NameTaken),
+            (vec![(0, "c.bin/x")], RenameCode::NameTaken),
+            (vec![(0, "theirs.bin")], RenameCode::NameTaken),
+            (vec![(0, "x.bin"), (3, "x.bin")], RenameCode::NameTaken),
+            (vec![(1, "x.bin")], RenameCode::PaddingFile),
+            (vec![(9, "x.bin")], RenameCode::NoSuchPath),
+            (vec![(0, "../x.bin")], RenameCode::InvalidName),
+        ] {
+            assert_eq!(
+                rename(&files, &changes).unwrap_err().code,
+                code,
+                "{changes:?}"
+            );
+        }
+        let unpacked = files.rename(
+            &[(0, "out/x.mkv".to_owned())],
+            &["out".to_owned()],
+            &HashSet::new(),
+            || {},
+            |_| Ok(()),
+        );
+        assert_eq!(unpacked.unwrap_err().code, RenameCode::NameTaken);
+        assert_eq!(std::fs::read(dir.path().join("a.bin")).unwrap(), b"aaaa");
+        assert_eq!(
+            std::fs::read(dir.path().join("theirs.bin")).unwrap(),
+            b"tttt"
+        );
+        assert_eq!(files.names()[0], Some(PathBuf::from("a.bin")));
+    }
+
+    // Two files may trade names in one call only as the whole of it: each
+    // name is checked against the names all have after it.
+    #[test]
+    fn files_swapping_names_on_disk_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files::in_pool(
+            &layout(&[("a.bin", 4), ("b.bin", 4)]),
+            &Renamed::new(),
+            dir.path().into(),
+            pool(),
+        )
+        .unwrap();
+        put(&dir.path().join("a.bin"), 0, b"aaaa");
+        put(&dir.path().join("b.bin"), 0, b"bbbb");
+        let refused = rename(&files, &[(0, "b.bin"), (1, "a.bin")]).unwrap_err();
+        assert_eq!(refused.code, RenameCode::NameTaken);
+        assert_eq!(std::fs::read(dir.path().join("a.bin")).unwrap(), b"aaaa");
+        assert_eq!(std::fs::read(dir.path().join("b.bin")).unwrap(), b"bbbb");
+    }
+
+    // A record that fails puts every file back and takes away the folders
+    // the rename made; the files keep their names.
+    #[test]
+    fn a_failed_record_puts_every_file_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files::in_pool(
+            &layout(&[("a.bin", 4), ("b.bin", 4)]),
+            &Renamed::new(),
+            dir.path().into(),
+            pool(),
+        )
+        .unwrap();
+        put(&dir.path().join("a.bin"), 0, b"aaaa");
+        put(&dir.path().join("b.bin"), 0, b"bbbb");
+        let refused = files
+            .rename(
+                &[(0, "n/a.bin".to_owned()), (1, "n/m/b.bin".to_owned())],
+                &[],
+                &HashSet::new(),
+                || {},
+                |_| Err("the names could not be kept".to_owned()),
+            )
+            .unwrap_err();
+        assert_eq!(refused.code, RenameCode::RenameFailed);
+        assert_eq!(refused.message, "the names could not be kept");
+        assert!(!dir.path().join("n").exists());
+        assert_eq!(std::fs::read(dir.path().join("a.bin")).unwrap(), b"aaaa");
+        assert_eq!(std::fs::read(dir.path().join("b.bin")).unwrap(), b"bbbb");
+        assert_eq!(files.names()[1], Some(PathBuf::from("b.bin")));
+        let mut out = [0; 4];
+        files.read(1, 0, &mut out).unwrap();
+        assert_eq!(&out, b"bbbb");
+    }
+
+    // A folder already on the way to a new name, holding none of the
+    // torrent's files, is someone else's: found, and kept when the file
+    // goes again by its caller. A folder a file left that was kept stays.
+    #[test]
+    fn a_folder_found_on_the_way_is_told_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files::in_pool(
+            &layout(&[("k/a.bin", 4)]),
+            &Renamed::new(),
+            dir.path().into(),
+            pool(),
+        )
+        .unwrap();
+        put(&dir.path().join("k/a.bin"), 0, b"aaaa");
+        put(&dir.path().join("theirs/note.txt"), 0, b"n");
+        std::fs::create_dir_all(dir.path().join("empty")).unwrap();
+        let mut found = Vec::new();
+        files
+            .rename(
+                &[(0, "empty/a.bin".to_owned())],
+                &[],
+                &HashSet::from([dir.path().join("k")]),
+                || {},
+                |done| {
+                    found = done.found_dirs.to_vec();
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(found, vec![PathBuf::from("empty")]);
+        assert!(dir.path().join("k").is_dir());
+        // Its caller keeps what was found with what was there before.
+        let kept = HashSet::from([dir.path().join("k"), dir.path().join("empty")]);
+        files
+            .rename(
+                &[(0, "theirs/a.bin".to_owned())],
+                &[],
+                &kept,
+                || {},
+                |done| {
+                    found = done.found_dirs.to_vec();
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(found, vec![PathBuf::from("theirs")]);
+        assert!(dir.path().join("empty").is_dir());
+        assert_eq!(
+            std::fs::read(dir.path().join("theirs/a.bin")).unwrap(),
+            b"aaaa"
+        );
+    }
+
+    // A rename that changes only the case of a name is made, on a volume
+    // that folds case as on one that does not.
+    #[test]
+    fn a_rename_of_case_alone_is_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files::in_pool(
+            &layout(&[("a.bin", 4)]),
+            &Renamed::new(),
+            dir.path().into(),
+            pool(),
+        )
+        .unwrap();
+        put(&dir.path().join("a.bin"), 0, b"aaaa");
+        rename(&files, &[(0, "A.bin")]).unwrap();
+        let listed: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(listed, vec!["A.bin".to_owned()]);
+        let mut out = [0; 4];
+        files.read(0, 0, &mut out).unwrap();
+        assert_eq!(&out, b"aaaa");
+    }
+
+    // No file is renamed through a link, from or to: a linked folder on
+    // either way is refused, and nothing moves.
+    #[cfg(unix)]
+    #[test]
+    fn a_rename_through_a_link_is_refused() {
+        use std::os::unix::fs::symlink;
+        let top = tempfile::tempdir().unwrap();
+        let (save, away) = (top.path().join("save"), top.path().join("away"));
+        std::fs::create_dir_all(&away).unwrap();
+        put(&save.join("a.bin"), 0, b"aaaa");
+        put(&away.join("b.bin"), 0, b"bbbb");
+        symlink(&away, save.join("out")).unwrap();
+        let files = Files::in_pool(
+            &layout(&[("a.bin", 4), ("out/b.bin", 4)]),
+            &Renamed::new(),
+            save.clone(),
+            pool(),
+        )
+        .unwrap();
+        for changes in [[(0, "out/a.bin")], [(1, "b.bin")]] {
+            assert_eq!(
+                rename(&files, &changes).unwrap_err().code,
+                RenameCode::LinkedPath,
+                "{changes:?}"
+            );
+        }
+        assert_eq!(std::fs::read(save.join("a.bin")).unwrap(), b"aaaa");
+        assert!(!away.join("a.bin").exists());
+        assert_eq!(std::fs::read(away.join("b.bin")).unwrap(), b"bbbb");
+    }
+
+    // A name kept for a file is read back as given; one that is no name
+    // does not read.
+    #[test]
+    fn a_kept_name_is_read_back_and_a_bad_one_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = Renamed::from([(0, "x/y.bin".to_owned())]);
+        let files =
+            Files::in_pool(&layout(&[("a.bin", 4)]), &kept, dir.path().into(), pool()).unwrap();
+        assert_eq!(files.placed().path(0).unwrap(), dir.path().join("x/y.bin"));
+        let bad = Renamed::from([(0, "../y.bin".to_owned())]);
+        let error = Files::in_pool(&layout(&[("a.bin", 4)]), &bad, dir.path().into(), pool())
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 }

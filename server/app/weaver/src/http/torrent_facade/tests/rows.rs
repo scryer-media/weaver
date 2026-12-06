@@ -64,8 +64,12 @@ fn files_wanted_and_left(view: &TorrentView) -> (u64, u64) {
 // The folder a row names as its root, read from its files.
 fn files_root_path(view: &TorrentView) -> String {
     let (_, content) = view.paths();
-    let single = matches!(view.files.as_slice(), [file] if file.path == view.name);
-    if single { String::new() } else { content }
+    // One file with no folder of its own, by its layout.
+    if view.is_one_file() {
+        String::new()
+    } else {
+        content
+    }
 }
 
 fn tracker(index: usize) -> TorrentTracker {
@@ -150,6 +154,8 @@ fn seeded_view(index: usize) -> TorrentView {
             .collect(),
     };
     let many = paths.len() > 2;
+    // The one file of a torrent of one file, by its layout.
+    view.single_file = (index % 6 == 1).then(|| view.name.clone());
     view.files = paths
         .into_iter()
         .enumerate()
@@ -164,6 +170,7 @@ fn seeded_view(index: usize) -> TorrentView {
                 (false, _, 0) => FilePriority::Ignored,
                 _ => FilePriority::Normal,
             },
+            original: None,
         })
         .collect();
     view.file_have = view
@@ -506,6 +513,7 @@ fn stored_torrents(db: &Database, count: u64) {
             infohash_v1: Some(hash),
             infohash_v2: None,
             name: format!("t{job_id}"),
+            custom_name: None,
             source: TorrentSource::Magnet,
             metainfo: None,
             category_id: None,

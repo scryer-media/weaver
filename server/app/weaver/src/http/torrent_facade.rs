@@ -64,7 +64,7 @@ use weaver_server_core::torrents::service::{
 };
 use weaver_server_core::torrents::{
     ContentLayout, Encryption, FilePriority, NamedBy, PeerInfo, PeerSourceFlag, TorrentState,
-    TorrentTracker, UnpackedFile, redacted_tracker_url, status,
+    TorrentTracker, UnpackedFile, redacted_tracker_url, status, valid_name,
 };
 use weaver_server_core::watch_folder::WatchFolderService;
 use weaver_server_core::{Database, RssFeedRow, SchedulerHandle};
@@ -1220,6 +1220,8 @@ fn torrents_required(action: &str) -> &'static [&'static str] {
         "removeCategories" => &["categories"],
         "addTags" | "setTags" => &["hashes", "tags"],
         "createTags" | "deleteTags" => &["tags"],
+        "rename" => &["hash", "name"],
+        "renameFile" | "renameFolder" => &["hash", "oldPath", "newPath"],
         _ => &[],
     }
 }
@@ -1338,8 +1340,9 @@ async fn torrents(
         "addWebSeeds" | "editWebSeed" | "removeWebSeeds" => unavailable("Web seeds"),
         "addPeers" => unavailable("Adding peers"),
         "pieceHashes" | "pieceStates" | "pieceAvailability" => unavailable("Piece detail"),
-        // A torrent keeps the names its metainfo gives it and its files.
-        "rename" | "renameFile" | "renameFolder" => unavailable("Renaming"),
+        "rename" => rename(ctx, params).await,
+        "renameFile" => rename_file(ctx, params).await,
+        "renameFolder" => rename_folder(ctx, params, scope).await,
         "setComment" => unavailable("Editing a comment"),
         "SSLParameters" | "setSSLParameters" => unavailable("SSL torrents"),
         "fetchMetadata" | "parseMetadata" | "saveMetadata" => {
@@ -2532,6 +2535,7 @@ fn listing(
     indexes: impl IntoIterator<Item = usize>,
 ) -> Vec<Value> {
     let own = view.files.len();
+    let root = root_folder(view);
     let indexes: Vec<usize> = indexes.into_iter().collect();
     // Its own files in one pass over them, in the order asked.
     let mut mine = file_list(view, indexes.iter().copied().filter(|index| *index < own))
@@ -2549,7 +2553,7 @@ fn listing(
             Some(at) => unpacked.get(at).map(|file| {
                 json!({
                     "index": index,
-                    "name": file.name,
+                    "name": rooted(root.as_deref(), &file.name),
                     "size": file.length,
                     "progress": 1,
                 })
@@ -2562,9 +2566,37 @@ fn listing(
     list
 }
 
+// The folder of a torrent's own that each of its files is listed under,
+// as qBittorrent lists a file by `TorrentImpl::filePath`: libtorrent's
+// `file_storage::file_path`, which puts the torrent's folder before each
+// file of a torrent of many and nothing before the one file of a torrent
+// of one, and which `Path::stripRootFolder` empties for files placed with
+// no folder of their own. It is the name the torrent's folder has on disk,
+// so a renamed folder lists by its new name. None for a torrent of one
+// file, for files placed in a folder they share, and before the torrent
+// has a place.
+fn root_folder(view: &TorrentView) -> Option<String> {
+    if view.is_one_file() || view.files_dir.is_some() {
+        return None;
+    }
+    Path::new(view.storage_dir.as_deref()?)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+}
+
+// `path` under the torrent as the facade lists it: under `root`, its own
+// folder, when it has one.
+fn rooted(root: Option<&str>, path: &str) -> String {
+    match root {
+        Some(root) => format!("{root}/{path}"),
+        None => path.to_owned(),
+    }
+}
+
 // The files at `indexes` (qBittorrent `getFiles`), the first saying
-// whether the torrent is done.
+// whether the torrent is done, each named as `root_folder` says.
 fn file_list(view: &TorrentView, indexes: impl IntoIterator<Item = usize>) -> Vec<Value> {
+    let root = root_folder(view);
     // The pieces each file spans, from where it starts in the torrent.
     let piece_size = view.pieces.map_or(1, |pieces| pieces.size.max(1));
     let mut start = 0u64;
@@ -2584,7 +2616,7 @@ fn file_list(view: &TorrentView, indexes: impl IntoIterator<Item = usize>) -> Ve
             let file = &view.files[index];
             json!({
                 "index": file.index,
-                "name": file.path,
+                "name": rooted(root.as_deref(), &file.path),
                 "size": file.length,
                 "progress": view.file_progress(file),
                 "priority": qbt_priority(file.priority),
@@ -2598,6 +2630,149 @@ fn file_list(view: &TorrentView, indexes: impl IntoIterator<Item = usize>) -> Ve
         first["is_seed"] = json!(view.completed_at_ms.is_some());
     }
     list
+}
+
+// qBittorrent `renameAction`: the name the torrent `hash` names is shown
+// by. An empty name is 409 before the torrent is looked for, as there.
+async fn rename(ctx: &TorrentFacadeContext, params: &Params) -> Response {
+    let name = params.get("name").unwrap_or_default();
+    if name.trim().is_empty() {
+        return text(StatusCode::CONFLICT, "Incorrect torrent name");
+    }
+    let Some(view) = found!(ctx.by_hash(params.get("hash").unwrap_or_default()).await) else {
+        return not_found();
+    };
+    let Some(torrents) = &ctx.inner.torrents else {
+        return not_found();
+    };
+    renamed(torrents.rename_torrent(view.job_id, name).await)
+}
+
+// A rename's answer as qBittorrent gives one: a refusal is 409 with its
+// message, which names paths only under the torrent. A rename that failed
+// on disk is 409 too, where qBittorrent's would fail later, in libtorrent's
+// alert: Weaver renames on disk before it answers and puts every file back
+// when it cannot.
+fn renamed(result: Result<(), ActionError>) -> Response {
+    match result {
+        Ok(()) => ok(),
+        Err(ActionError::NotFound(_)) => not_found(),
+        Err(ActionError::Forbidden(_)) => forbidden(),
+        Err(error @ (ActionError::Rename(_) | ActionError::Invalid(_))) => {
+            text(StatusCode::CONFLICT, error.to_string())
+        }
+        Err(error) => internal(error),
+    }
+}
+
+// Whether the last part of `path`, the name a file or folder takes, is one
+// (qBittorrent `QFileInfo(newPath).fileName()` and
+// `Utils::Fs::isValidFileName`), by the one check of every name given.
+fn valid_last_part(path: &str) -> bool {
+    valid_name(path.rsplit('/').next().unwrap_or_default()).is_ok()
+}
+
+// `path` as the facade lists it, under the torrent's own folder `root`
+// when it has one, as a path under that folder: None when it is not under
+// it.
+fn under_root<'a>(root: Option<&str>, path: &'a str) -> Option<&'a str> {
+    match root {
+        Some(root) => path.strip_prefix(root)?.strip_prefix('/'),
+        None => Some(path),
+    }
+}
+
+// qBittorrent `renameFileAction`: the file listed at `oldPath` renamed to
+// `newPath`, both as `torrents/files` lists them, under the torrent's own
+// folder when it has one (`root_folder`). A new path under another folder
+// than that one is refused, as Weaver moves the torrent's folder only by
+// its own name.
+async fn rename_file(ctx: &TorrentFacadeContext, params: &Params) -> Response {
+    let (old, new) = (
+        params.get("oldPath").unwrap_or_default(),
+        params.get("newPath").unwrap_or_default(),
+    );
+    if !valid_last_part(new) {
+        return text(StatusCode::CONFLICT, "File name has invalid characters");
+    }
+    let Some(view) = found!(ctx.by_hash(params.get("hash").unwrap_or_default()).await) else {
+        return not_found();
+    };
+    let Some(torrents) = &ctx.inner.torrents else {
+        return not_found();
+    };
+    let root = root_folder(&view);
+    let Some(new_name) = under_root(root.as_deref(), new) else {
+        return text(
+            StatusCode::CONFLICT,
+            format!("The new path is invalid: '{new}'."),
+        );
+    };
+    let file = under_root(root.as_deref(), old)
+        .and_then(|old| view.files.iter().find(|file| file.path == old));
+    let Some(file) = file else {
+        return text(StatusCode::CONFLICT, format!("No such file: '{old}'."));
+    };
+    renamed(
+        torrents
+            .rename_file(view.job_id, file.index, new_name)
+            .await,
+    )
+}
+
+// qBittorrent `renameFolderAction`: every file under the folder `oldPath`
+// moved under `newPath`, both as `torrents/files` lists them. The
+// torrent's own folder, named alone, is renamed where it is, as qBittorrent
+// renames it by renaming the first part of every file's path; its new name
+// is one part, and the caller must be allowed the folder it is in, as for
+// `setLocation`.
+async fn rename_folder(
+    ctx: &TorrentFacadeContext,
+    params: &Params,
+    scope: CallerScope,
+) -> Response {
+    let (old, new) = (
+        params.get("oldPath").unwrap_or_default(),
+        params.get("newPath").unwrap_or_default(),
+    );
+    if !valid_last_part(new) {
+        return text(StatusCode::CONFLICT, "Folder name has invalid characters");
+    }
+    let Some(view) = found!(ctx.by_hash(params.get("hash").unwrap_or_default()).await) else {
+        return not_found();
+    };
+    let Some(torrents) = &ctx.inner.torrents else {
+        return not_found();
+    };
+    let root = root_folder(&view);
+    if root.as_deref() == Some(old.trim_end_matches('/')) {
+        let name = new.trim_end_matches('/');
+        if name.contains('/') {
+            return text(
+                StatusCode::CONFLICT,
+                format!("The new path is invalid: '{new}'."),
+            );
+        }
+        return renamed(
+            torrents
+                .rename_root_folder_as(scope, view.job_id, name)
+                .await,
+        );
+    }
+    let Some(old_name) = under_root(root.as_deref(), old) else {
+        return text(StatusCode::CONFLICT, format!("No such folder: '{old}'."));
+    };
+    let Some(new_name) = under_root(root.as_deref(), new) else {
+        return text(
+            StatusCode::CONFLICT,
+            format!("The new path is invalid: '{new}'."),
+        );
+    };
+    renamed(
+        torrents
+            .rename_folder(view.job_id, old_name, new_name)
+            .await,
+    )
 }
 
 // A file's level as the client numbers it.
@@ -3003,9 +3178,13 @@ async fn add(ctx: &TorrentFacadeContext, params: Params, scope: CallerScope) -> 
         };
         return text(StatusCode::BAD_REQUEST, refusal);
     }
-    if !params.get("rename").unwrap_or_default().trim().is_empty() {
-        return unavailable("Renaming");
-    }
+    // The name each torrent added is shown by, trimmed (qBittorrent
+    // `addAction`: `params()[u"rename"_s].trimmed()`, line breaks kept).
+    let shown_as = params
+        .get("rename")
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
     let category = params
         .get("category")
         .map(str::trim)
@@ -3122,6 +3301,11 @@ async fn add(ctx: &TorrentFacadeContext, params: Params, scope: CallerScope) -> 
                     && let Err(error) = torrents.reorder(&[job_id], QueueMoveTarget::Top).await
                 {
                     tracing::warn!(%error, "added torrent did not take the top of the queue");
+                }
+                if let Some(name) = &shown_as
+                    && let Err(error) = torrents.show_torrent_as(job_id, name).await
+                {
+                    tracing::warn!(%error, "added torrent did not take the name it was given");
                 }
                 if let Some(view) = torrents.torrent(job_id).await {
                     ids.push(view.infohash.to_ascii_lowercase());

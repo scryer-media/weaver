@@ -165,7 +165,7 @@ impl TorrentService {
         let placed = tokio::task::spawn_blocking(move || {
             let _job = JobScope::enter(job_id);
             let files = placing.files();
-            let listed: HashSet<PathBuf> = files.names().flatten().map(Path::to_path_buf).collect();
+            let listed: HashSet<PathBuf> = files.names().iter().flatten().cloned().collect();
             let spent: HashSet<PathBuf> = spent.into_iter().collect();
             let dir = files.dir();
             // The names an earlier placing of this torrent's kept on its row.
@@ -312,8 +312,7 @@ impl TorrentService {
             let removed = tokio::task::spawn_blocking(move || {
                 let _job = JobScope::enter(job_id);
                 let files = store.files();
-                let listed: HashSet<PathBuf> =
-                    files.names().flatten().map(Path::to_path_buf).collect();
+                let listed: HashSet<PathBuf> = files.names().iter().flatten().cloned().collect();
                 let spent: HashSet<PathBuf> = spent.into_iter().collect();
                 remove_unwanted_outputs(tee.work(), &listed, &spent, &policy)
             })
