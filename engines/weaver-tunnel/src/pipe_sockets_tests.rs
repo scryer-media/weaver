@@ -17,6 +17,11 @@ fn peer() -> u64 {
     stream_bytes(None)
 }
 
+// The peer sockets a datagram socket takes the room of.
+fn datagram_peers() -> u64 {
+    datagram_bytes(MTU).div_ceil(peer())
+}
+
 // A tunnel whose reserve holds `reserve` peer sockets, whose torrent
 // sessions are kept `kept` and whose sides hold `sides`.
 fn budget(reserve: u64, kept: u64, sides: u64) -> SocketBudget {
@@ -26,6 +31,25 @@ fn budget(reserve: u64, kept: u64, sides: u64) -> SocketBudget {
         torrent_kept: kept,
         mtu: MTU,
     }
+}
+
+// A TCP socket is charged exactly what the bound every tunnel is built with
+// lets its two buffers always hold, and what the buffers share past that is
+// in the tunnel's overhead: so the ledger's bytes bound what the tunnel's TCP
+// buffers hold. A buffer smaller than its own bytes is charged its size.
+#[test]
+fn a_tcp_socket_is_charged_what_the_tunnel_may_always_hold_for_it() {
+    let memory = tcp_memory();
+    assert_eq!(
+        stream_bytes(None),
+        memory.socket_bytes() as u64 + SOCKET_RECORD_BYTES
+    );
+    assert_eq!(memory.shared_bytes() as u64, TCP_SHARED_BYTES);
+    assert!(overhead_bytes(MTU) >= TCP_SHARED_BYTES + TCP_IDLE_PAGE_BYTES);
+    assert_eq!(
+        stream_bytes(Some(TcpBuffers::new(16 * 1024, 4 * 1024 * 1024))),
+        16 * KIB + TCP_OWN_BYTES + SOCKET_RECORD_BYTES
+    );
 }
 
 // Each side holds its half and never more: a division that leaves these
@@ -73,7 +97,11 @@ fn alive_tasks() -> usize {
 // back as they are dropped.
 #[test]
 fn bytes_come_back_when_the_tunnel_frees_the_socket() {
-    let sockets = SessionSockets::new(budget(4, listener_bytes(), 40), Arc::new(Halves));
+    // Each side has room for the datagram socket taken below.
+    let sockets = SessionSockets::new(
+        budget(4, listener_bytes(), 4 * datagram_peers()),
+        Arc::new(Halves),
+    );
     let stream = take(&sockets, SocketClass::Nntp, peer()).expect("room");
     let (freed, open) = stream.for_stream();
     assert_eq!(sockets.closing(SocketClass::Nntp), 0, "closing while open");
@@ -191,7 +219,7 @@ async fn the_reserve_is_off_the_split() {
 #[tokio::test]
 async fn torrent_sessions_hold_what_is_kept_for_them_first() {
     let kept = listener_bytes() + 2 * datagram_bytes(MTU);
-    let sockets = SessionSockets::new(budget(2, kept, 20), Arc::new(Halves));
+    let sockets = SessionSockets::new(budget(2, kept, 2 * datagram_peers()), Arc::new(Halves));
     let listener = take(&sockets, SocketClass::TorrentSession, listener_bytes()).expect("room");
     let datagrams: Vec<_> = (0..2)
         .map(|_| take(&sockets, SocketClass::TorrentSession, datagram_bytes(MTU)).expect("room"))

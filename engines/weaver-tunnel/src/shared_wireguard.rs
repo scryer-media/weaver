@@ -79,6 +79,7 @@ impl WireGuardTunnelProvider {
         Self(
             proxy_tunnels::WireGuardTunnelProvider::new(spec, Arc::new(Observer(observer, None)))
                 .with_download_tuning()
+                .with_tcp_memory(crate::pipe::tcp_memory())
                 .with_bring_up_scope(Arc::new(in_the_dials_scope)),
             identity,
         )

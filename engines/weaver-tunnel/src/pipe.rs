@@ -36,7 +36,7 @@ pub use sockets::{
     SocketPermit, StreamOpen, StreamSocket, datagram_bytes, listener_bytes, overhead_bytes,
     stream_bytes,
 };
-pub(crate) use sockets::{Reclaimable, tuned_buffers};
+pub(crate) use sockets::{Reclaimable, tcp_memory, tuned_buffers};
 #[cfg(test)]
 pub(crate) use sockets::{dns_stream_bytes, reserve_of};
 

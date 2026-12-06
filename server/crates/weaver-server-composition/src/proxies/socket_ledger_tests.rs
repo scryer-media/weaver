@@ -213,18 +213,20 @@ const MIB: u64 = 1024 * 1024;
 
 // What a tunnel keeps for itself and its torrent sessions, worked through
 // once at an MTU of 1420 with usenet's receive buffer before any profile
-// (1 MiB): the overhead is 12.8 MiB, the reserve twelve sockets at the
-// tunnel's own 2 MiB, and each torrent session 96.8 MiB, its two listeners'
-// backlogs of sixteen sockets and its five datagram sockets. A usenet
-// connection is 1092 KiB, so 449 fit beside the reserve, 358 beside one
-// torrent session too, and 267 beside two.
+// (1 MiB): the overhead is 269.8 MiB, of which 256 MiB is what its TCP
+// sockets share, the reserve twelve sockets at the 132 KiB a TCP socket is
+// charged and three datagram sockets for tunnels riding it, and each torrent
+// session 36.8 MiB, its two listeners' backlogs of sixteen sockets and its
+// five datagram sockets. A usenet connection is charged 132 KiB too, so
+// 1746 fit beside the reserve, 1461 beside one torrent session too, and
+// 1176 beside two.
 #[test]
 fn a_tunnel_keeps_its_overhead_reserve_and_torrent_sessions() {
-    assert_eq!(overhead_bytes(1420), 13_381_632);
-    assert_eq!(stream_bytes(None), 2 * MIB + 4096);
-    assert_eq!(torrent_session_bytes(1420), 101_451_776);
-    assert_eq!(usenet_socket_bytes(), MIB + 68 * 1024);
-    for (sessions, fit) in [(0, 449), (1, 358), (2, 267)] {
+    assert_eq!(overhead_bytes(1420), 13_381_632 + 257 * MIB);
+    assert_eq!(stream_bytes(None), 132 * 1024);
+    assert_eq!(torrent_session_bytes(1420), 38_537_216);
+    assert_eq!(usenet_socket_bytes(), 132 * 1024);
+    for (sessions, fit) in [(0, 1746), (1, 1461), (2, 1176)] {
         let mut routes = torrent_sessions(sessions);
         routes.push((
             Consumer::Server(1),
@@ -234,11 +236,14 @@ fn a_tunnel_keeps_its_overhead_reserve_and_torrent_sessions() {
             &routes,
             &profiles(&[1], &[5, 6]),
             &HashMap::new(),
-            &HashMap::from([(1, 1000)]),
+            &HashMap::from([(1, 5000)]),
         );
         let tunnel = &ledger[&tunnel(1)];
         assert_eq!(tunnel.torrent_sessions, sessions);
-        assert_eq!(tunnel.reserve(), 12 * stream_bytes(None));
+        assert_eq!(
+            tunnel.reserve(),
+            12 * stream_bytes(None) + 3 * weaver_tunnel::pipe::datagram_bytes(1420)
+        );
         assert_eq!(
             tunnel.kept(),
             overhead_bytes(1420) + tunnel.reserve() + sessions as u64 * torrent_session_bytes(1420)
@@ -252,14 +257,16 @@ fn a_tunnel_keeps_its_overhead_reserve_and_torrent_sessions() {
 }
 
 // At the performance profile's 2 MiB usenet receive buffer, a usenet
-// connection is charged what the tunnel allocates for it, 2 MiB and the
-// 64 KiB send buffer and its record, and the tunnel's bytes stay a hard
-// limit: 231 connections fit beside the reserve, 185 beside one torrent
-// session too, and 138 beside two. Asking one past the fit is over.
+// connection is charged what the tunnel may always hold for it, 64 KiB each
+// way and its record, as at any other size: the buffer is the widest window
+// it may ask, and what it holds past its own bytes comes out of what the
+// tunnel's TCP sockets share. The tunnel's bytes stay a hard limit: 1746
+// connections fit beside the reserve, 1461 beside one torrent session too,
+// and 1176 beside two. Asking one past the fit is over.
 #[test]
-fn a_two_mib_usenet_buffer_is_charged_whole_within_the_tunnels_bytes() {
+fn a_two_mib_usenet_buffer_is_charged_what_the_tunnel_always_holds_for_it() {
     let receive = 2 * MIB as usize;
-    set_usenet_receive_bytes(receive, None);
+    set_usenet_receive_bytes(receive);
     let buffers = socket_buffers(&Purpose::Nntp {
         server: 1,
         leg: 0,
@@ -268,10 +275,10 @@ fn a_two_mib_usenet_buffer_is_charged_whole_within_the_tunnels_bytes() {
     .expect("a usenet socket asks its own buffers");
     assert_eq!(buffers.receive(), receive);
     assert_eq!(buffers.send(), weaver_tunnel::pipe::USENET_SEND_BYTES);
-    assert_eq!(usenet_socket_bytes(), 2 * MIB + 68 * 1024);
+    assert_eq!(usenet_socket_bytes(), 132 * 1024);
     assert_eq!(usenet_socket_bytes(), stream_bytes(Some(buffers)));
 
-    for (sessions, fit) in [(0, 231usize), (1, 185), (2, 138)] {
+    for (sessions, fit) in [(0, 1746usize), (1, 1461), (2, 1176)] {
         for (asked, over) in [(fit, false), (fit + 1, true)] {
             let mut routes = torrent_sessions(sessions);
             routes.push((
@@ -324,7 +331,7 @@ fn a_carrier_above_a_tunnel_takes_one_reserve_socket_for_all_its_connections() {
     assert_eq!(
         carried.reserve(),
         (SOCKET_CORE_BASE + SOCKET_HTTP_FLOOR) as u64 * stream_bytes(None)
-            + weaver_tunnel::pipe::datagram_bytes(1420)
+            + (SOCKET_CORE_CARRIERS + 1) as u64 * weaver_tunnel::pipe::datagram_bytes(1420)
     );
     // The floor still fits beside it, with room left for usenet.
     assert!(carried.kept() + usenet_socket_bytes() <= WIREGUARD_INSTANCE_BYTES);
@@ -336,7 +343,7 @@ fn a_carrier_above_a_tunnel_takes_one_reserve_socket_for_all_its_connections() {
     assert_eq!(
         carriers.reserve(),
         (SOCKET_CORE_BASE + SOCKET_HTTP_FLOOR) as u64 * stream_bytes(None)
-            + 32 * weaver_tunnel::pipe::datagram_bytes(1420)
+            + (SOCKET_CORE_CARRIERS + 32) as u64 * weaver_tunnel::pipe::datagram_bytes(1420)
     );
     assert!(carriers.kept() <= WIREGUARD_INSTANCE_BYTES);
 
@@ -446,21 +453,26 @@ fn usenet_over_a_tunnel_is_held_to_what_fits_and_warned_with_its_totals() {
             .clone()
     };
 
-    // 449 usenet connections, one of them the replacement, fill the tunnel.
-    assert!(!ledger(false, 448).over_budget());
-    let over = ledger(false, 449);
+    // 1746 usenet connections, one of them the replacement, fill the tunnel.
+    assert!(!ledger(false, 1745).over_budget());
+    let over = ledger(false, 1746);
     assert!(over.over_budget());
-    assert_eq!(over.nntp, 450);
-    assert_eq!(over.nntp_held(), 449);
-    assert_eq!(over.kept(), overhead_bytes(1420) + 12 * stream_bytes(None));
+    assert_eq!(over.nntp, 1747);
+    assert_eq!(over.nntp_held(), 1746);
+    assert_eq!(
+        over.kept(),
+        overhead_bytes(1420)
+            + 12 * stream_bytes(None)
+            + 3 * weaver_tunnel::pipe::datagram_bytes(1420)
+    );
     assert_eq!(
         over.over_budget_warning(),
-        "Usenet servers ask 450 connections of WireGuard proxy 3 on egress 0, 480 MiB, and the tunnel keeps 37 MiB for itself, over the 516 MiB it holds; usenet is held to 449."
+        "Usenet servers ask 1747 connections of WireGuard proxy 3 on egress 0, 226 MiB, and the tunnel keeps 291 MiB for itself, over the 516 MiB it holds; usenet is held to 1746."
     );
-    // Beside a torrent session, 358.
-    assert!(!ledger(true, 357).over_budget());
-    assert!(ledger(true, 358).over_budget());
-    assert_eq!(ledger(true, 400).nntp_held(), 358);
+    // Beside a torrent session, 1461.
+    assert!(!ledger(true, 1460).over_budget());
+    assert!(ledger(true, 1461).over_budget());
+    assert_eq!(ledger(true, 1700).nntp_held(), 1461);
 }
 
 // The tunnel's sides are the job classes, in the protocol table's order.
@@ -1409,14 +1421,14 @@ fn every_save_past_a_tunnels_fit_succeeds() {
 }
 
 // Past the fit a save asked for, usenet sockets wait as they open: at the
-// performance profile's 2 MiB buffer a tunnel asked for 1000 connections
+// performance profile's 2 MiB buffer a tunnel asked for 3000 connections
 // hands out no more than fit beside what it keeps, the bytes it holds never
 // pass its limit, the dial past them is refused with the signal it waits
 // on, and a freed socket wakes it and lets it in.
 #[tokio::test]
 async fn usenet_sockets_past_the_fit_wait_and_a_freed_one_lets_a_waiter_in() {
     use weaver_tunnel::pipe::{Refused, SessionSockets, SocketClass};
-    set_usenet_receive_bytes(2 * MIB as usize, None);
+    set_usenet_receive_bytes(2 * MIB as usize);
     let ledger = socket_ledger(
         &[(
             Consumer::Server(1),
@@ -1424,7 +1436,7 @@ async fn usenet_sockets_past_the_fit_wait_and_a_freed_one_lets_a_waiter_in() {
         )],
         &profiles(&[1], &[]),
         &HashMap::new(),
-        &HashMap::from([(1, 1000)]),
+        &HashMap::from([(1, 3000)]),
     );
     let tunnel = &ledger[&tunnel(1)];
     assert!(tunnel.over_budget());
