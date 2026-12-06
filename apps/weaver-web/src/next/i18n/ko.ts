@@ -3223,8 +3223,9 @@ export const nextKo: LocaleDictionary = {
   "next.vpn.chooseProvider": "공급자 선택",
   "next.vpn.city": "도시",
   "next.vpn.config": "WireGuard 구성",
+  "next.vpn.chooseConfig": "파일 선택",
   "next.vpn.configHelp":
-    "공급자의 .conf 파일 하나를 붙여 넣으세요. 개인 키와 설정이 선택한 모든 서버에 사용됩니다.",
+    "공급자의 .conf 파일 하나를 붙여 넣거나 선택하세요. 개인 키와 설정이 선택한 모든 서버에 사용됩니다.",
   "next.vpn.configRequired": "공급자의 WireGuard 구성을 붙여 넣으세요.",
   "next.vpn.country": "국가",
   "next.vpn.create": "프록시 만들기",

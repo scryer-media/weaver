@@ -3041,8 +3041,9 @@ export const nextZh: LocaleDictionary = {
   "next.vpn.chooseProvider": "选择服务商",
   "next.vpn.city": "城市",
   "next.vpn.config": "WireGuard 配置",
+  "next.vpn.chooseConfig": "选择文件",
   "next.vpn.configHelp":
-    "粘贴服务商提供的一个 .conf 文件。其私钥和设置将用于你选择的每台服务器。",
+    "粘贴或选择服务商提供的一个 .conf 文件。其私钥和设置将用于你选择的每台服务器。",
   "next.vpn.configRequired": "请粘贴服务商的 WireGuard 配置。",
   "next.vpn.country": "国家",
   "next.vpn.create": "创建代理",

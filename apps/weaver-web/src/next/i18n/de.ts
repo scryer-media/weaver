@@ -3361,8 +3361,9 @@ export const nextDe: LocaleDictionary = {
   "next.vpn.chooseProvider": "Anbieter wählen",
   "next.vpn.city": "Stadt",
   "next.vpn.config": "WireGuard-Konfiguration",
+  "next.vpn.chooseConfig": "Datei wählen",
   "next.vpn.configHelp":
-    "Fügen Sie eine .conf-Datei des Anbieters ein. Ihr privater Schlüssel und ihre Einstellungen gelten für jeden gewählten Server.",
+    "Fügen Sie eine .conf-Datei des Anbieters ein oder wählen Sie eine aus. Ihr privater Schlüssel und ihre Einstellungen gelten für jeden gewählten Server.",
   "next.vpn.configRequired":
     "Fügen Sie die WireGuard-Konfiguration des Anbieters ein.",
   "next.vpn.country": "Land",

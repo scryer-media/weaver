@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery } from "urql";
 import {
   CREATE_PROXIES_FROM_VPN_SERVERS_MUTATION,
@@ -38,6 +38,7 @@ import {
   type VpnTextFilter,
 } from "@/lib/vpn-accounts";
 import { parseWireguardConfig } from "@/lib/wireguard-config";
+import { testIds } from "@/next/testids";
 import { useNamedRefusal } from "../../../features/networking/refusal-names";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import {
@@ -50,6 +51,7 @@ import {
   PrimaryButton,
   SecondaryButton,
   Select,
+  TextArea,
   TextField,
 } from "../../../components/controls";
 import { Cell } from "../../../components/rows";
@@ -325,6 +327,21 @@ function LinkAccountDialog({
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  // A chosen file fills the box, where its problems show as a pasted one's do.
+  const readConfigFile = async (file: File) => {
+    setError(null);
+    if (file.size > CONFIG_MAX) {
+      setError(t("next.proxies.configTooLarge"));
+      return;
+    }
+    try {
+      setConfig(await file.text());
+    } catch {
+      setError(t("next.proxies.configUnreadable"));
+    }
+  };
 
   const provider = providers.find((entry) => entry.id === providerId);
   const signsIn = provider?.signIn === "EMAIL_PASSWORD";
@@ -473,13 +490,44 @@ function LinkAccountDialog({
             help: t("next.vpn.configHelp"),
             stacked: true,
             control: {
-              kind: "textarea" as const,
-              secret: true,
-              rows: 8,
-              value: config,
-              placeholder:
-                "[Interface]\nPrivateKey = …\nAddress = 10.2.0.2/32\n\n[Peer]\nPublicKey = …\nEndpoint = …:51820",
-              onChange: setConfig,
+              kind: "custom" as const,
+              control: (
+                <div className="flex flex-col items-start gap-2">
+                  <TextArea
+                    label={t("next.vpn.config")}
+                    secret
+                    rows={8}
+                    value={config}
+                    className="w-full"
+                    placeholder={
+                      "[Interface]\nPrivateKey = …\nAddress = 10.2.0.2/32\n\n[Peer]\nPublicKey = …\nEndpoint = …:51820"
+                    }
+                    onChange={setConfig}
+                    testId={testIds.field("vpnConfig")}
+                  />
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    accept=".conf,.txt,text/plain"
+                    aria-label={t("next.vpn.chooseConfig")}
+                    className="hidden"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      // Cleared so the same file, corrected, can be chosen again.
+                      event.target.value = "";
+                      if (file) {
+                        void readConfigFile(file);
+                      }
+                    }}
+                  />
+                  <SecondaryButton
+                    icon="chooseFile"
+                    onClick={() => fileRef.current?.click()}
+                  >
+                    {t("next.vpn.chooseConfig")}
+                  </SecondaryButton>
+                </div>
+              ),
             },
           },
         ]
