@@ -266,8 +266,13 @@ pub fn maybe_decrypt(key: Option<&EncryptionKey>, value: Option<String>) -> Opti
     };
     match decrypt_value(key, &v) {
         Ok(decrypted) => Some(decrypted),
+        // A key that changed fails every stored secret on every read: the
+        // line is told once a while, not once a read.
         Err(e) => {
-            tracing::warn!("failed to decrypt value: {e}");
+            weaver_log_throttle::warn_throttled!(
+                every = std::time::Duration::from_secs(600),
+                "failed to decrypt value: {e}"
+            );
             Some(v)
         }
     }

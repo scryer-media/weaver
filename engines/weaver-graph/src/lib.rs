@@ -48,7 +48,7 @@ pub mod window;
 mod wire;
 
 pub use deliver::{Delivery, Emit, Handed, Posted, Provenance, RecoveryKind, Why};
-pub use engine::{Budget, Engine, Extraction, Lost, Pool, Sink, Volumes};
+pub use engine::{Budget, Engine, Extraction, Lost, Pool, Sink, Storage, Volumes};
 pub use evidence::{Algorithm, Digest, Evidence, Evidenced};
 #[cfg(any(test, feature = "test-support"))]
 pub use facts::sealed_encodes;

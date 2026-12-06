@@ -24,6 +24,22 @@ impl WireGuardIdentity {
     }
 }
 
+// A tunnel is brought up on a task of its own, shared by every dial waiting
+// for it. What it looks up and dials on the way is the starting dial's: it
+// is answered by that dial's names and noted in that dial's recording. Called
+// on the starting dial's task.
+fn in_the_dials_scope(work: BringUpWork) -> BringUpWork {
+    let names = crate::pipe::Names::current();
+    let recording = crate::resolution::record::Recording::current();
+    Box::pin(async move {
+        let work = crate::pipe::Names::scope(names, work);
+        match recording {
+            Some(recording) => recording.scope(work).await,
+            None => work.await,
+        }
+    })
+}
+
 pub struct WireGuardTunnelProvider(
     pub(crate) proxy_tunnels::WireGuardTunnelProvider,
     WireGuardIdentity,
@@ -62,7 +78,8 @@ impl WireGuardTunnelProvider {
         let identity = WireGuardIdentity::of(&spec);
         Self(
             proxy_tunnels::WireGuardTunnelProvider::new(spec, Arc::new(Observer(observer, None)))
-                .with_download_tuning(),
+                .with_download_tuning()
+                .with_bring_up_scope(Arc::new(in_the_dials_scope)),
             identity,
         )
     }

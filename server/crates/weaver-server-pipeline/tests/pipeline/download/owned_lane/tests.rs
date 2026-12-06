@@ -592,6 +592,75 @@ fn owned_quota_result_keeps_connection_observation_clean() {
     assert_eq!(observation.unresolved_count, 0);
 }
 
+// A connection whose route went away under it leaves its article
+// unanswered, not failed on the server's transport, and the connection is
+// dropped all the same. The same error with the route standing is the
+// server's transport fault.
+#[test]
+fn an_article_on_a_lost_route_is_unanswered() {
+    for (outcome, kind) in [
+        (
+            weaver_nntp::client::FetchAttemptOutcome::RouteLost,
+            DownloadFailureKind::Unanswered,
+        ),
+        (
+            weaver_nntp::client::FetchAttemptOutcome::TransientFailure,
+            DownloadFailureKind::EstablishedTransport,
+        ),
+    ] {
+        let result = result_from_trace(
+            tail_work(7, 0),
+            0,
+            0,
+            JobId(42),
+            weaver_nntp::client::DecodedBodyTrace {
+                attempts: vec![weaver_nntp::client::FetchAttemptTrace {
+                    route_feedback: None,
+                    connection_health: None,
+                    server_idx: 0,
+                    remote_ip: None,
+                    elapsed: Duration::ZERO,
+                    outcome,
+                    error: None,
+                }],
+                result: Err(weaver_nntp::client::DecodedBodyError::Nntp(
+                    weaver_nntp::NntpError::Io(std::io::Error::new(
+                        std::io::ErrorKind::ConnectionAborted,
+                        "the tunnel stopped before this connection finished",
+                    )),
+                )),
+            },
+            DownloadLaneObservation {
+                server_idx: Some(0),
+                mode: DownloadLaneMode::Sequential,
+                supports_pipelining: true,
+                latency_sample: None,
+                cold: false,
+                transfer: None,
+                payload_bytes: 0,
+                policy_elapsed: Duration::ZERO,
+                pressure_clear: true,
+                fed: false,
+                batch_complete: true,
+                batch_clean: true,
+                unresolved_count: 0,
+                connection_discarded: false,
+                answered_pipelined: false,
+            },
+            weaver_nntp::ServerSet::EMPTY,
+            false,
+        );
+        match &result.data {
+            Err(DownloadError::Fetch(failure)) => assert_eq!(failure.kind, kind),
+            _ => panic!("a dropped connection is a fetch failure"),
+        }
+        assert_eq!(result.exclude_servers, weaver_nntp::ServerSet::EMPTY);
+        let observation = result.lane_observation.unwrap();
+        assert!(observation.connection_discarded, "{outcome:?}");
+        assert!(!observation.batch_clean, "{outcome:?}");
+    }
+}
+
 fn group_refusal_result(work: DownloadWork, group_selected: bool) -> DownloadFailure {
     let result = result_from_trace(
         work,

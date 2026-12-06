@@ -80,12 +80,11 @@ pub struct NntpPool {
     // out probing it. Only episode transitions take this lock; the steady
     // state reads the atomic deadline alone.
     over_limit_episodes: Vec<SyncMutex<OverLimitEpisode>>,
-    // Per-server epoch-ms floor for the next blocking-connect warning, and the
-    // failures suppressed since the last one was emitted. A server that cannot
-    // be connected to fails on every dispatch pass, so an unthrottled warning
-    // would be a log flood; a silent one is what made the condition invisible.
-    blocking_connect_warn_after: Vec<AtomicU64>,
-    blocking_connect_failures_since_warning: Vec<AtomicU64>,
+    // The blocking-connect warning's window, per server index. A server that
+    // cannot be connected to fails on every dispatch pass, so an unthrottled
+    // warning would be a log flood; a silent one is what made the condition
+    // invisible.
+    blocking_connect_warnings: weaver_log_throttle::KeyedThrottle<usize>,
     // Cold connection admission only; established BODY lanes never touch it.
     auth_admission: Vec<AuthAdmission>,
     // Per server, the lanes waiting for room on its full route.
@@ -500,8 +499,6 @@ impl NntpPool {
         let mut max_connections = Vec::with_capacity(server_count);
         let mut over_limit_until = Vec::with_capacity(server_count);
         let mut over_limit_episodes = Vec::with_capacity(server_count);
-        let mut blocking_connect_warn_after = Vec::with_capacity(server_count);
-        let mut blocking_connect_failures_since_warning = Vec::with_capacity(server_count);
         let mut socket_budgets = Vec::with_capacity(server_count);
         let shutdown = CancellationToken::new();
         let route_lines = config
@@ -558,8 +555,6 @@ impl NntpPool {
             max_connections.push(spc.max_connections);
             over_limit_until.push(AtomicU64::new(0));
             over_limit_episodes.push(SyncMutex::new(OverLimitEpisode::default()));
-            blocking_connect_warn_after.push(AtomicU64::new(0));
-            blocking_connect_failures_since_warning.push(AtomicU64::new(0));
             semaphores.push(Arc::new(Semaphore::new(spc.max_connections)));
             configs.push(spc.server.clone());
             last_connect_failure.push(Arc::new(Mutex::new(None)));
@@ -638,8 +633,7 @@ impl NntpPool {
             max_connections,
             over_limit_until,
             over_limit_episodes,
-            blocking_connect_warn_after,
-            blocking_connect_failures_since_warning,
+            blocking_connect_warnings: weaver_log_throttle::KeyedThrottle::default(),
             auth_admission: (0..server_count)
                 .map(|_| AuthAdmission {
                     state: AtomicU64::new(0),
@@ -1199,31 +1193,12 @@ impl NntpPool {
         }
     }
 
-    // Records one blocking-lane connect failure and answers whether this one
-    // should be warned about.
-    //
-    // `Some(n)` means "warn, and say that `n` failures have gone unreported
-    // since the last warning" — `n` counts this one, so the first failure of a
-    // window reports `1`. `None` means the window is still open and the
-    // failure has only been counted.
+    // Whether a blocking-lane connect failure on `server` is warned about
+    // now: `Some(failures held back since the last warning)`, or `None`
+    // while the server's window is open.
     pub fn note_blocking_connect_warning(&self, server: ServerId) -> Option<u64> {
-        let idx = server.0;
-        let counter = self.blocking_connect_failures_since_warning.get(idx)?;
-        let suppressed = counter.fetch_add(1, Ordering::AcqRel).saturating_add(1);
-        let slot = self.blocking_connect_warn_after.get(idx)?;
-        let now = unix_epoch_ms();
-        let next = now.saturating_add(
-            BLOCKING_CONNECT_WARN_INTERVAL
-                .as_millis()
-                .try_into()
-                .unwrap_or(u64::MAX),
-        );
-        slot.try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-            (current <= now).then_some(next)
-        })
-        .ok()?;
-        counter.store(0, Ordering::Release);
-        Some(suppressed)
+        self.blocking_connect_warnings
+            .admit(server.0, BLOCKING_CONNECT_WARN_INTERVAL)
     }
 
     // `host:port` of one configured server, for a log line that has to say
@@ -3385,29 +3360,19 @@ mod tests {
     }
 
     #[test]
-    fn blocking_connect_warnings_report_once_a_window_and_carry_the_count() {
+    fn blocking_connect_warnings_report_once_a_window_per_server() {
         let mut config = test_pool_config(4);
         config.servers.push(test_pool_config(4).servers.remove(0));
         let pool = NntpPool::new(config);
 
-        // The first failure of a window reports itself.
-        assert_eq!(pool.note_blocking_connect_warning(ServerId(0)), Some(1));
-        // The rest are counted and stay quiet: a server that refuses one
-        // connect refuses the next dispatch pass's too.
+        // The first failure of a window reports itself; the rest are counted
+        // and stay quiet: a server that refuses one connect refuses the next
+        // dispatch pass's too.
+        assert_eq!(pool.note_blocking_connect_warning(ServerId(0)), Some(0));
         assert_eq!(pool.note_blocking_connect_warning(ServerId(0)), None);
         assert_eq!(pool.note_blocking_connect_warning(ServerId(0)), None);
         // Each server has its own window.
-        assert_eq!(pool.note_blocking_connect_warning(ServerId(1)), Some(1));
-
-        // Rewind the window rather than sleeping a minute; the throttle is a
-        // wall-clock comparison, so this is the state it reaches on its own.
-        pool.blocking_connect_warn_after[0].store(unix_epoch_ms() - 1, Ordering::Release);
-        assert_eq!(
-            pool.note_blocking_connect_warning(ServerId(0)),
-            Some(3),
-            "the next warning stands for the two it suppressed and itself"
-        );
-        assert_eq!(pool.note_blocking_connect_warning(ServerId(0)), None);
+        assert_eq!(pool.note_blocking_connect_warning(ServerId(1)), Some(0));
     }
 
     #[test]

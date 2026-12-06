@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 use super::StorageKind;
+use super::host_share::HostShare;
 use super::reader::VolumeReads;
 
 // How a volume's writer starts the write-out of what it wrote to an open
@@ -121,6 +122,10 @@ pub struct Volume {
     write_out: OnceLock<Option<WriteOut>>,
     // A write-out failed: the writer starts none on the volume again.
     write_out_off: AtomicBool,
+    // The share the volume is, when its free space answer is known to be
+    // another disk's (`super::host_share`): set once, by whoever first
+    // names the volume; unset on any other volume.
+    host_share: OnceLock<HostShare>,
 }
 
 // A volume writer's own counts. Each is one relaxed add per event.
@@ -437,6 +442,21 @@ impl Volume {
             reads: OnceLock::new(),
             write_out: OnceLock::new(),
             write_out_off: AtomicBool::new(false),
+            host_share: OnceLock::new(),
+        }
+    }
+
+    // The share the volume is, when its free space answer is another
+    // disk's. A load; no disk is looked at.
+    pub fn host_share(&self) -> Option<HostShare> {
+        self.host_share.get().copied()
+    }
+
+    // Keep what the volume's mount record said of it. The first answer
+    // stays.
+    pub(super) fn found_on(&self, share: Option<HostShare>) {
+        if let Some(share) = share {
+            let _ = self.host_share.set(share);
         }
     }
 

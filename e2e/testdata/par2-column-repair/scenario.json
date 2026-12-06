@@ -1,0 +1,21 @@
+{
+  "slug": "par2-column-repair",
+  "title": "Slate.Meridian.2026.1080p.WEB-DL.H264-TESTGRP",
+  "description": "A loose payload with one 1 MiB-slice PAR2 volume of two recovery blocks, posted as 716,800-byte articles with articles 11 and 41 of the payload deleted after posting. Each lost article straddles a slice boundary, so four slices are damaged against two recovery blocks and a whole-slice repair cannot run. No column of the slices is damaged in more than two of them, so a repair that rebuilds only the damaged columns of each slice needs two blocks and restores the payload.",
+  "category": "2000",
+  "expected_outcome": "repair_then_success",
+  "segment_size": 716800,
+  "deleteSegmentSubjectContains": [
+    "\"test-media.mkv\""
+  ],
+  "deleteSegmentNumbers": [
+    11,
+    41
+  ],
+  "requiredJobEvents": [
+    "RepairComplete"
+  ],
+  "expectedOutputBLAKE3": {
+    "Slate Meridian.mkv": "8139650c53be5684ab9cf20e34996fcfb510f118ee652ad7b949c32e8cb8b08a"
+  }
+}

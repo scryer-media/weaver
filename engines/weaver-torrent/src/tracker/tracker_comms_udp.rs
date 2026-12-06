@@ -15,7 +15,7 @@ use std::{
 
 use crate::core::{
     hash_id::Id20,
-    net::{DatagramSocket, NoNames, Resolver},
+    net::{DatagramSocket, NoNames, Resolver, is_closed_socket_error, is_datagram_error},
     spawn_utils::spawn_with_cancel,
 };
 use anyhow::{Context, bail};
@@ -416,13 +416,40 @@ impl UdpTrackerClient {
         &*self.resolver
     }
 
+    // Reads replies until the socket closes. A failed read never brings
+    // the next one at once: an error the socket keeps returning would
+    // otherwise spin here and write a warning per turn.
     async fn run(self) -> anyhow::Result<()> {
         let mut buf = [0u8; 16384];
+        let mut failures = 0u32;
         loop {
             let (len, addr) = match self.state.sock.recv_from(&mut buf).await {
-                Ok(r) => r,
+                Ok(r) => {
+                    failures = 0;
+                    r
+                }
+                // One datagram went wrong; the socket works on.
+                Err(e) if is_datagram_error(&e) => {
+                    debug!("ignoring UDP tracker receive error: {e:#}");
+                    continue;
+                }
+                // A socket that has stopped answers every read with this.
+                Err(e) if is_closed_socket_error(&e) => {
+                    warn!(
+                        "the UDP tracker socket has closed; UDP trackers get no more replies: {e:#}"
+                    );
+                    return Ok(());
+                }
                 Err(e) => {
-                    warn!("error in UdpSocket::recv_from: {e:#}");
+                    failures = failures.saturating_add(1);
+                    let wait = recv_retry_wait(failures);
+                    weaver_log_throttle::warn_throttled!(
+                        every = Duration::from_secs(60),
+                        failures,
+                        retry_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+                        "receiving from the UDP tracker socket failed; trying again: {e:#}"
+                    );
+                    tokio::time::sleep(wait).await;
                     continue;
                 }
             };
@@ -557,9 +584,20 @@ impl UdpTrackerClient {
     }
 }
 
+const RECV_RETRY_FIRST: Duration = Duration::from_millis(100);
+const RECV_RETRY_MAX: Duration = Duration::from_secs(30);
+
+// The wait after the `failures`th read in a row to fail: doubling from the
+// first, up to the most.
+fn recv_retry_wait(failures: u32) -> Duration {
+    RECV_RETRY_FIRST
+        .saturating_mul(1u32 << failures.saturating_sub(1).min(16))
+        .min(RECV_RETRY_MAX)
+}
+
 #[cfg(test)]
 mod tests {
-    use std::{net::SocketAddr, sync::Arc};
+    use std::{net::SocketAddr, sync::Arc, time::Duration};
 
     use crate::core::{hash_id::Id20, net::DatagramSocket};
     use tokio_util::sync::CancellationToken;
@@ -770,6 +808,99 @@ mod tests {
             Response::Announce(r) => assert_eq!(r.addrs, peers),
             other => panic!("unexpected response {other:?}"),
         }
+    }
+
+    /// A socket whose every read fails with `kind`. Each read bumps `reads`,
+    /// and dropping it fires `dropped`.
+    struct FailingSocket {
+        kind: std::io::ErrorKind,
+        reads: tokio::sync::watch::Sender<u32>,
+        dropped: Option<tokio::sync::oneshot::Sender<()>>,
+    }
+
+    impl Drop for FailingSocket {
+        fn drop(&mut self) {
+            if let Some(dropped) = self.dropped.take() {
+                let _ = dropped.send(());
+            }
+        }
+    }
+
+    impl DatagramSocket for FailingSocket {
+        fn bind_addr(&self) -> SocketAddr {
+            (std::net::Ipv6Addr::UNSPECIFIED, 0).into()
+        }
+
+        fn recv_from<'a>(
+            &'a self,
+            _buf: &'a mut [u8],
+        ) -> crate::core::net::BoxFuture<'a, std::io::Result<(usize, SocketAddr)>> {
+            self.reads.send_modify(|reads| *reads += 1);
+            let kind = self.kind;
+            Box::pin(async move { Err(std::io::Error::new(kind, "failing")) })
+        }
+
+        fn send_to<'a>(
+            &'a self,
+            buf: &'a [u8],
+            _target: SocketAddr,
+        ) -> crate::core::net::BoxFuture<'a, std::io::Result<usize>> {
+            Box::pin(async move { Ok(buf.len()) })
+        }
+
+        fn poll_send_to(
+            &self,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &[u8],
+            _target: SocketAddr,
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            std::task::Poll::Ready(Err(std::io::ErrorKind::Unsupported.into()))
+        }
+    }
+
+    fn failing(
+        kind: std::io::ErrorKind,
+    ) -> (
+        Arc<FailingSocket>,
+        tokio::sync::watch::Receiver<u32>,
+        tokio::sync::oneshot::Receiver<()>,
+    ) {
+        let (reads, reads_rx) = tokio::sync::watch::channel(0);
+        let (dropped, dropped_rx) = tokio::sync::oneshot::channel();
+        let socket = Arc::new(FailingSocket {
+            kind,
+            reads,
+            dropped: Some(dropped),
+        });
+        (socket, reads_rx, dropped_rx)
+    }
+
+    // A socket that has stopped fails every read at once. The reader stops
+    // after the first, and lets the socket go, instead of reading again.
+    #[tokio::test]
+    async fn a_closed_socket_ends_the_reader_after_one_read() {
+        let (socket, reads, dropped) = failing(std::io::ErrorKind::BrokenPipe);
+        let token = CancellationToken::new();
+        let client = UdpTrackerClient::new_with_socket(token.clone(), socket, None);
+        drop(client);
+        dropped.await.unwrap();
+        assert_eq!(*reads.borrow(), 1);
+    }
+
+    // Any other failing read waits before the next, doubling each time: a
+    // socket that keeps failing is read a handful of times a minute, not in
+    // a loop.
+    #[tokio::test(start_paused = true)]
+    async fn a_failing_read_waits_longer_before_each_retry() {
+        let (socket, mut reads, _dropped) = failing(std::io::ErrorKind::Other);
+        let token = CancellationToken::new();
+        let started = tokio::time::Instant::now();
+        let _client = UdpTrackerClient::new_with_socket(token.clone(), socket, None);
+        reads.wait_for(|reads| *reads >= 8).await.unwrap();
+        // Seven waits came before the eighth read: 100 ms doubling.
+        let waited: Duration = (0..7).map(|n| Duration::from_millis(100 << n)).sum();
+        assert!(started.elapsed() >= waited, "{:?}", started.elapsed());
+        token.cancel();
     }
 
     /// An in-process socket: what the client sends comes out of `sent`, and

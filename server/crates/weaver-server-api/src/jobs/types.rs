@@ -1369,6 +1369,31 @@ pub struct JobOutputResult {
     pub(crate) source: JobOutputSource,
 }
 
+/// One file a finished job delivered whole.
+#[derive(Debug, Clone, SimpleObject)]
+pub struct CompletedFile {
+    /// The file name.
+    pub name: String,
+    /// The path relative to `outputDir`, `/`-separated.
+    pub relative_path: String,
+    /// The full path.
+    pub path: String,
+    pub size_bytes: u64,
+}
+
+/// One page of the files a finished job delivered whole.
+#[derive(Debug, Clone, SimpleObject)]
+pub struct CompletedFilesPage {
+    /// The job's output folder.
+    pub output_dir: String,
+    /// How the job ended.
+    pub outcome: JobOutcome,
+    /// This page of the files, in path order.
+    pub files: Vec<CompletedFile>,
+    /// The `after` that asks for the next page; null on the last page.
+    pub next_cursor: Option<String>,
+}
+
 /// Where a job's output files are read from: loaded only when `files` is
 /// selected.
 #[derive(Debug, Clone)]

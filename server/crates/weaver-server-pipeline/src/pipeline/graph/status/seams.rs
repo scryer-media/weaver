@@ -165,7 +165,11 @@ fn note_disputed(pipeline: &mut Pipeline, job_id: JobId) {
 
 // The job with nothing left to wait for, ended as its claims say.
 async fn deliver(pipeline: &mut Pipeline, job_id: JobId) {
-    match pipeline.graph_terminal_status(job_id) {
+    let status = pipeline.graph_terminal_status(job_id);
+    if status == Some(JobStatus::Partial) {
+        pipeline.log_delivered_in_part(job_id);
+    }
+    match status {
         Some(JobStatus::Failed { error }) if pipeline.graph_failure_from_feed(job_id) => {
             // Nothing came whole of a post the feed gave up: it failed
             // at its download, in the feed's words.
@@ -1152,18 +1156,23 @@ impl Pipeline {
     // once the job has gone.
     pub fn graph_terminal_status(&self, job_id: JobId) -> Option<JobStatus> {
         let (delivery, failure) = self.graph_ruling(job_id)?;
-        let status = delivery.status(failure.as_ref());
-        if status == JobStatus::Partial {
-            info!(
-                job_id = job_id.0,
-                whole = ?delivery.whole,
-                damaged = ?delivery.damaged,
-                unrepaired = ?delivery.unrepaired,
-                withheld = ?delivery.withheld,
-                "the job delivered in part"
-            );
-        }
-        Some(status)
+        Some(delivery.status(failure.as_ref()))
+    }
+
+    // What a job that delivered in part delivered, said once, as it is
+    // delivered.
+    fn log_delivered_in_part(&self, job_id: JobId) {
+        let Some((delivery, _)) = self.graph_ruling(job_id) else {
+            return;
+        };
+        info!(
+            job_id = job_id.0,
+            whole = ?delivery.whole,
+            damaged = ?delivery.damaged,
+            unrepaired = ?delivery.unrepaired,
+            withheld = ?delivery.withheld,
+            "the job delivered in part"
+        );
     }
 
     // Show the root's phase as the job's status when it changed, and keep

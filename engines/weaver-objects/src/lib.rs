@@ -35,6 +35,7 @@ pub mod split_store;
 pub mod stream;
 pub mod tar;
 mod verdict;
+mod verify_pool;
 pub mod zip;
 pub mod zip_engine;
 

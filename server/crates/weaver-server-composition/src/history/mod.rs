@@ -7,6 +7,7 @@ pub mod delete_files;
 pub use weaver_server_history::history::failure_kind;
 pub use weaver_server_history::history::model;
 pub mod nzbget_state;
+pub use weaver_server_history::history::completed_files;
 pub use weaver_server_history::history::output_files;
 pub mod persistence;
 pub mod queries;
@@ -22,6 +23,7 @@ pub use attributes::{
 pub use failure_kind::HistoryFailureKind;
 pub use model::{
     HistoryEditFields, HistoryFilter, HistoryMetadataEquals, HistoryOrder, HistoryOrderKey,
+    HistoryOutput,
 };
 pub use nzbget_state::{NzbgetHistoryState, NzbgetMarkStatus};
 pub use record::{IntegrationEventRow, JobHistoryRow};

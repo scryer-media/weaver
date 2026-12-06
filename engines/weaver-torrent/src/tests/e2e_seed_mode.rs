@@ -1060,6 +1060,17 @@ async fn test_seed_mode_failed_check_serves_no_other_unchecked_piece() -> anyhow
         "a block was served after a piece failed its seed-mode check"
     );
     assert!(!torrent.seed_mode());
+    // The check of every piece ended the run and, after it, seed mode's
+    // refusal. A request the ended run still held then is not served.
+    while torrent.shared().options.seed.ask(piece_of(OTHER)?)
+        != crate::torrent_state::seed_mode::Ask::Served
+    {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !run.serve_seeded(piece_of(OTHER)?).await?,
+        "the run the check ended served a piece no check had passed"
+    );
     drop(tracker);
     session.stop().await;
     Ok(())

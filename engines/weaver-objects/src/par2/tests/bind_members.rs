@@ -404,6 +404,7 @@ fn same_named(job: &mut Job<Par2>, name: &str, lengths: [u64; 2]) {
         recovery_slices: BTreeMap::new(),
         creator: None,
         unicode_names: Default::default(),
+        extension: Default::default(),
     };
     job.object
         .file_set([0xE0; 16], super::super::SetState::indexed(index));

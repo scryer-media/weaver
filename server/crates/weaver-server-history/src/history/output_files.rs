@@ -144,7 +144,7 @@ pub fn list_output_files_after(
 
 // The files Weaver writes to mark a folder as its own: bookkeeping, not
 // output, so never listed or counted.
-fn is_ownership_marker(name: &str) -> bool {
+pub(crate) fn is_ownership_marker(name: &str) -> bool {
     name == weaver_server_jobs::jobs::dir_markers::WORKING_DIR_MARKER
         || name == weaver_server_jobs::jobs::dir_markers::OUTPUT_DIR_MARKER
 }

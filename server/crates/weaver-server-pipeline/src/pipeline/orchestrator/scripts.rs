@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::pipeline::graph::root::phase::RootPhase;
 use crate::post_processing::effects::PostProcessingEffectsQueries;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use crate::post_processing::events::{EventContext, wait_for_event, wait_for_job_events};
@@ -390,11 +391,11 @@ impl Pipeline {
     }
 }
 
-// The statuses a job holding the queue-script barrier can be in. Anything
-// else means the job moved on, and a late event must not act on it.
+// The statuses a job holding the queue-script barrier can be in: the ones
+// the completion gate raises it from, which are every status the root phase
+// may replace (a job with recovery sets is verifying, repairing or
+// extracting by then), and the wait itself. Anything else means the job
+// moved on, and a late event must not act on it.
 fn queue_barrier_status(status: &JobStatus) -> bool {
-    matches!(
-        status,
-        JobStatus::AwaitingQueueScripts | JobStatus::Downloading | JobStatus::Queued
-    )
+    *status == JobStatus::AwaitingQueueScripts || RootPhase::may_replace(status)
 }

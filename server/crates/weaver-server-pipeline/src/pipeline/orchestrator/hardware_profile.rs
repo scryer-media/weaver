@@ -130,6 +130,8 @@ impl Pipeline {
             decode_threads = self.tuner.params().decode_thread_count,
             extract_threads,
             sevenz_decode_memory_mb = tuning.sevenz_decode_memory_bytes / (1024 * 1024),
+            repair_memory_mb = tuning.repair_memory_bytes / (1024 * 1024),
+            memory_planned_mb = tuning.memory_plan.planned_bytes() / (1024 * 1024),
             extraction_memory_mb = self.extraction_limits.max_memory_bytes / (1024 * 1024),
             "hardware profile in force changed; applies to work that starts from now on"
         );

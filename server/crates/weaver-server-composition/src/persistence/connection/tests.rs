@@ -1491,6 +1491,7 @@ async fn postgres_lanes_commit_an_archive_after_its_jobs_earlier_writes() {
     tx.send(QueuedWrite {
         queued_at: Instant::now(),
         command: DbWriteCommand::ArchiveJob {
+            incomplete_files: None,
             job_id,
             history: Box::new(postgres_sample_history(job_id)),
             typed_terminal_cause: None,
@@ -1685,6 +1686,7 @@ async fn postgres_lanes_run_attribution_alongside_job_writes_but_before_the_arch
     tx.send(QueuedWrite {
         queued_at: Instant::now(),
         command: DbWriteCommand::ArchiveJob {
+            incomplete_files: None,
             job_id,
             history: Box::new(postgres_sample_history(job_id)),
             typed_terminal_cause: None,
@@ -3136,7 +3138,7 @@ async fn a_torrent_history_row_is_kept_and_written_as_an_nzb_archive_is() {
     let mut row = postgres_sample_history(torrent);
     row.protocol = crate::jobs::Protocol::Torrent;
     let (mut torrent_written, torrent_kept) = db
-        .queue_torrent_history(torrent, row, true, Vec::new())
+        .queue_torrent_history(torrent, row, true, Vec::new(), None)
         .unwrap();
     torrent_kept.await.expect("the torrent's row is kept");
     db.flush_write_queue().await.unwrap();
@@ -3191,7 +3193,7 @@ async fn a_newer_torrent_history_row_lets_go_the_one_kept() {
     first.status = "partial".to_string();
     refuse(no_room());
     let (older, _) = db
-        .queue_torrent_history(torrent, first.clone(), false, Vec::new())
+        .queue_torrent_history(torrent, first.clone(), false, Vec::new(), None)
         .unwrap();
     db.flush_write_queue().await.unwrap();
     assert_eq!(told(), [Kept(nzb), Kept(torrent)]);
@@ -3199,7 +3201,7 @@ async fn a_newer_torrent_history_row_lets_go_the_one_kept() {
     let mut newer = first;
     newer.status = "cancelled".to_string();
     let (written, _) = db
-        .queue_torrent_history(torrent, newer, true, Vec::new())
+        .queue_torrent_history(torrent, newer, true, Vec::new(), None)
         .unwrap();
     written.await.unwrap();
     assert!(older.await.is_err(), "the older row is lost");

@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::sync::Arc;
-use weaver_graph::Budget;
+use weaver_graph::{Budget, Storage};
 use weaver_server_composition::{HardwareProfile, HardwareProfileInForce};
 use weaver_server_pipeline::pipeline::tests::{
     hardware_fixture::*,
@@ -243,16 +243,20 @@ async fn the_efficient_profile_holds_a_repair_to_its_cap() {
     let balanced = profile_grant(&pipeline);
     // Twelve cores, every one but one for repair, held to the balanced
     // profile's six extract threads; an eighth of 8 GiB is 1 GiB, held to
-    // the 512 MiB ceiling.
+    // the 512 MiB ceiling and then fitted into the memory plan with the
+    // other repairs that may run beside it.
+    let balanced_repair = tuner(&pipeline).profile_tuning().repair_memory_bytes;
+    assert!(balanced_repair <= 512 * 1024 * 1024);
     assert_eq!(
         *balanced.repair(),
         Budget {
-            memory_bytes: Some(512 * 1024 * 1024),
+            memory_bytes: Some(balanced_repair),
             window_bytes: None,
             window_reserved: false,
             threads: 6,
             pool: None,
             lender: None,
+            storage: Storage::Unknown,
         }
     );
 
@@ -271,12 +275,34 @@ async fn the_efficient_profile_holds_a_repair_to_its_cap() {
             threads: 4,
             pool: None,
             lender: None,
+            storage: Storage::Unknown,
         }
     );
     assert_eq!(grant.threads(), 4);
     assert_eq!(balanced.threads(), 6);
     assert_eq!(grant.repair_threads(), 4);
     assert_eq!(balanced.repair_threads(), 6);
+}
+
+// Every profile the machine offers grants each PAR2 and PAR3 repair the
+// workspace its memory plan fitted, the one figure both engines work in:
+// on this 8 GiB machine the plan holds balanced's 512 MiB ask below it.
+#[tokio::test]
+async fn each_profile_grants_a_repair_the_workspace_its_plan_fitted() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = pipeline_on_twelve_cores(&temp_dir).await;
+    for profile in [HardwareProfile::Efficient, HardwareProfile::Balanced] {
+        choose(&mut pipeline, profile).await;
+        let tuning = tuner(&pipeline).profile_tuning();
+        let plan = tuning.memory_plan;
+        assert_eq!(tuning.repair_memory_bytes, plan.repair_bytes, "{profile:?}");
+        assert!(plan.planned_bytes() <= plan.limit_bytes(), "{profile:?}");
+        assert_eq!(
+            profile_grant(&pipeline).repair().memory_bytes,
+            Some(plan.repair_bytes),
+            "{profile:?}"
+        );
+    }
 }
 
 // A repair runs inside a pool as wide as the threads its grant gives it,

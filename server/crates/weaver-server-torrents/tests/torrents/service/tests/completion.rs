@@ -462,7 +462,7 @@ async fn a_history_files_list_past_the_bind_limit_is_written_whole() {
         .collect();
     let (written, _) = rig
         .db
-        .queue_torrent_history(job_id, row, false, files)
+        .queue_torrent_history(job_id, row, false, files, None)
         .unwrap();
     written.await.unwrap();
     assert_eq!(
@@ -3057,4 +3057,144 @@ async fn a_start_without_torrents_leaves_a_retiring_torrent_as_it_is() {
     .unwrap();
     assert!(rig.db.get_torrent(job_id).unwrap().is_none());
     assert!(rig.db.get_job_history(job_id.0).unwrap().is_some());
+}
+
+// A complete torrent's completed files are those of its own file list it
+// wants and has, in its order, under the folder its files are in: a file
+// it ignored is not one, and neither is anything else of a shared folder it
+// was placed in. Its history row keeps that list once it is removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_complete_torrents_completed_files_are_the_wanted_files_of_its_list() {
+    use crate::torrents::FilePriority;
+    let (a, b, c) = ([1_u8; 2000], [2_u8; 1000], [3_u8; 1000]);
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let save = rig.dir.path().join("flat");
+    std::fs::create_dir_all(&save).unwrap();
+    std::fs::write(save.join("other.mkv"), b"another job's").unwrap();
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            placement: Placement {
+                save_path: Some(save.to_string_lossy().into_owned()),
+                layout: Some(ContentLayout::NoSubfolder),
+                ..Placement::default()
+            },
+            unpack: Some(false),
+            ..request(AddSource::Metainfo(metainfo(
+                "placed",
+                &[("sub/a.bin", &a), ("b.sample", &b), ("c.bin", &c)],
+                1000,
+                false,
+            )))
+        })
+        .await
+        .unwrap();
+    rig.service
+        .set_file_priorities(job_id, &[(1, FilePriority::Ignored)])
+        .await
+        .unwrap();
+    assert_eq!(
+        rig.service.completed_files(job_id, 0, 10).await.unwrap(),
+        None,
+        "nothing is completed before the torrent is"
+    );
+    let whole: Vec<u8> = [&a[..], &b, &c].concat();
+    fetch_every_piece(&rig.service, job_id, &whole).await;
+    super::unpacking::stored_complete(&rig.service, &rig.db, job_id).await;
+    let claimed = PathBuf::from(
+        rig.service
+            .torrent(job_id)
+            .await
+            .unwrap()
+            .storage_dir
+            .unwrap(),
+    );
+    assert_ne!(claimed, save);
+
+    let all = rig
+        .service
+        .completed_files(job_id, 0, 10)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(all.root, save);
+    assert_eq!(
+        all.files,
+        [
+            (0, "sub/a.bin".to_owned(), 2000),
+            (2, "c.bin".to_owned(), 1000)
+        ]
+    );
+    assert_eq!(all.next, None);
+    let first = rig
+        .service
+        .completed_files(job_id, 0, 1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.files, [(0, "sub/a.bin".to_owned(), 2000)]);
+    assert_eq!(first.next, Some(0));
+    let rest = rig
+        .service
+        .completed_files(job_id, 1, 1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rest.files, [(2, "c.bin".to_owned(), 1000)]);
+    assert_eq!(rest.next, None);
+
+    rig.service.remove(job_id, false).await.unwrap();
+    assert!(matches!(
+        rig.service.completed_files(job_id, 0, 10).await,
+        Err(ActionError::NotFound(_))
+    ));
+    let listed = rig
+        .db
+        .history_completed_files_page(job_id.0, 0, 10)
+        .unwrap()
+        .expect("its history row lists its completed files");
+    assert_eq!(PathBuf::from(&listed.root), save);
+    assert_eq!(
+        listed.files,
+        [(0, "sub/a.bin".to_owned()), (1, "c.bin".to_owned())]
+    );
+    rig.service.stop().await;
+}
+
+// A torrent removed with its files held none whole as it left; one removed
+// short of complete lists nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_removed_with_its_files_or_short_lists_no_completed_file() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let (job_id, _) = with_every_piece(&rig).await;
+    rig.service.remove(job_id, true).await.unwrap();
+    let listed = rig
+        .db
+        .history_completed_files_page(job_id.0, 0, 10)
+        .unwrap()
+        .expect("its history row says what it held");
+    assert!(listed.files.is_empty());
+
+    let data = [5_u8; 3000];
+    let short = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(metainfo(
+                "short",
+                &[("short/a.bin", &data)],
+                1000,
+                false,
+            )))
+        })
+        .await
+        .unwrap();
+    rig.service.remove(short, false).await.unwrap();
+    assert_eq!(
+        rig.db.history_completed_files_page(short.0, 0, 10).unwrap(),
+        None
+    );
+    rig.service.stop().await;
 }

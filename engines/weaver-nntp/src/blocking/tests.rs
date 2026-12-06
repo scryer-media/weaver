@@ -2751,3 +2751,32 @@ fn routed_socket_preserves_implicit_tls_and_starttls_body_delivery() {
         std::fs::remove_file(ca).unwrap();
     }
 }
+
+// A lane whose route went away under it reports its failed article as a
+// lost route, not a transport failure of the server; the same drop on a
+// lane whose route stands is the server's.
+#[test]
+fn a_lane_whose_route_went_away_reports_a_lost_route() {
+    for lost in [true, false] {
+        let (port, _, handle) = spawn_reauth_server(vec![Scripted::Close], vec![b"281 ok\r\n"]);
+        let mut lane = test_body_lane(&reauth_config(port));
+        let route = Arc::new(weaver_tunnel::bridge::ConnectionOutcome::default());
+        if lost {
+            route.route_lost();
+        }
+        lane.conn.route_outcome = Some(route);
+        issue_all(&mut lane, &["<1@t>"]);
+        let (trace, _) = lane.ring_read_next().unwrap();
+        assert!(trace.result.is_err());
+        assert_eq!(
+            trace.attempts[0].outcome,
+            if lost {
+                FetchAttemptOutcome::RouteLost
+            } else {
+                FetchAttemptOutcome::TransientFailure
+            }
+        );
+        lane.park();
+        handle.join().unwrap();
+    }
+}

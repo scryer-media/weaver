@@ -41,14 +41,14 @@ async function sshServer(profile: ProxyProfile) {
 
 test("S01 a password-only SSH profile is refused; key auth forwards to the NNTP server", async ({ request }) => {
   test.setTimeout(0);
-  // Weaver's SSH tunnels take an Ed25519 key only; password authentication is not offered.
+  // Weaver's SSH tunnels take an Ed25519 or ML-DSA key only; password authentication is not offered.
   const client = (await tunnelState(request)).sshClient;
   const before = (await proxyProfiles(request)).length;
   const refused = await graphqlErrors(request,
     "mutation($input: ProxyProfileInput!) { saveProxyProfile(input: $input) { id } }",
     { input: { name: `s01-password-${Date.now()}`, kind: "SSH", enabled: true, host: hostAddress("tunnel-fixture", "a"), port: TUNNEL_PORTS.ssh1,
       username: client.username, password: client.password, timeoutSeconds: 5 } });
-  expect(refused.join("\n")).toContain("SSH requires an Ed25519 private key");
+  expect(refused.join("\n")).toContain("SSH requires an Ed25519 or ML-DSA private key");
   expect(await proxyProfiles(request)).toHaveLength(before);
   const ssh1 = await world.ssh("ssh1");
   const seen = (await tunnelState(request)).ssh.ssh1!.acceptedAuth.length;

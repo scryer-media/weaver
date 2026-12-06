@@ -22,8 +22,8 @@ use std::{
 use crate::{
     DatagramSend, Error, canonical_socket_addr,
     constants::{
-        CONSECUTIVE_RECEIVE_ERRORS_MAX, TX_BUF_SIZE_PER_VSOCK_INITIAL_DEFAULT,
-        TX_BUF_SIZE_PER_VSOCK_MAX_DEFAULT,
+        CONSECUTIVE_RECEIVE_ERRORS_MAX, RECEIVE_REST_FIRST, RECEIVE_REST_MAX,
+        TX_BUF_SIZE_PER_VSOCK_INITIAL_DEFAULT, TX_BUF_SIZE_PER_VSOCK_MAX_DEFAULT,
     },
     stats::{Counter, UtpStats},
 };
@@ -655,6 +655,13 @@ pub(crate) struct Dispatcher<T: Transport, E: UtpEnvironment> {
     unflushed: Vec<crate::ingress::Queue>,
     // The last read stopped at the batch limit, not at an empty socket.
     read_cut: bool,
+    // When the socket is read again, while its receive rests after a
+    // failure that did not close it. Only the receive rests: sends, timers
+    // and requests go on.
+    receive_rest: Option<Instant>,
+    // The next rest: doubling with each in a row, back to the first once a
+    // datagram arrives.
+    next_receive_rest: Duration,
     // The streams' datagrams taken from the outbox, sent from the front.
     outgoing: Outgoing,
 }
@@ -826,7 +833,10 @@ fn poll_outgoing<T: Transport, E: UtpEnvironment>(
                 None | Some(Poll::Pending) => {
                     if sent.is_some() {
                         socket.stats.send_poll_pending.increment(1);
-                        debug_every_ms!(5000, "UDP socket full, could not send packet");
+                        weaver_log_throttle::debug_throttled!(
+                            every = std::time::Duration::from_millis(5000),
+                            "UDP socket full, could not send packet"
+                        );
                     }
                     outbox.stall();
                     outbox.set_sent(outgoing.sent);
@@ -1161,7 +1171,10 @@ impl<T: Transport, E: UtpEnvironment> Dispatcher<T, E> {
                 ),
                 None => Poll::Pending,
             }), if self.socket.outbox.is_some() => {},
-            recv = read_buf.recv_next(self.transport.as_deref().ok_or(Error::DispatcherDead)?, RECEIVE_BATCH) => {
+            () = tokio::time::sleep_until(self.receive_rest.unwrap_or_else(Instant::now)), if self.receive_rest.is_some() => {
+                self.receive_rest = None;
+            },
+            recv = read_buf.recv_next(self.transport.as_deref().ok_or(Error::DispatcherDead)?, RECEIVE_BATCH), if self.receive_rest.is_none() => {
                 let read = self.on_received(recv, read_buf, receive_errors).await?;
                 return self.read_batch(read_buf, receive_errors, read).await;
             }
@@ -1197,6 +1210,13 @@ impl<T: Transport, E: UtpEnvironment> Dispatcher<T, E> {
         mut read: usize,
     ) -> crate::Result<bool> {
         while read < RECEIVE_BATCH {
+            if self.receive_rest.is_some() {
+                // A failed receive rests the read; it ends here as at an
+                // empty socket.
+                self.read_cut = false;
+                self.flush_unflushed();
+                return Ok(false);
+            }
             let recv = {
                 let transport = self.transport.as_deref().ok_or(Error::DispatcherDead)?;
                 let mut next = std::pin::pin!(read_buf.recv_next(transport, RECEIVE_BATCH - read));
@@ -1279,17 +1299,27 @@ impl<T: Transport, E: UtpEnvironment> Dispatcher<T, E> {
         let (len, addr) = match recv {
             Ok(received) => {
                 *receive_errors = 0;
+                self.next_receive_rest = RECEIVE_REST_FIRST;
                 received
+            }
+            // Only a socket that has closed ends the dispatcher.
+            Err(error) if crate::udp_error::is_closed_receive_error(&error) => {
+                return Err(Error::Recv(error));
             }
             Err(error) if crate::udp_error::is_recoverable_receive_error(&error) => {
                 *receive_errors += 1;
                 if *receive_errors >= CONSECUTIVE_RECEIVE_ERRORS_MAX {
-                    return Err(Error::Recv(error));
+                    *receive_errors = 0;
+                    self.rest_receive(&error);
+                    return Ok(());
                 }
                 trace!(%error, "recoverable datagram receive error");
                 return Ok(());
             }
-            Err(error) => return Err(Error::Recv(error)),
+            Err(error) => {
+                self.rest_receive(&error);
+                return Ok(());
+            }
         };
         if len >= read_buf.capacity() {
             self.socket.stats.invalid_packets.increment(1);
@@ -1306,6 +1336,20 @@ impl<T: Transport, E: UtpEnvironment> Dispatcher<T, E> {
             }
         };
         self.on_recv(addr, message).await
+    }
+
+    // Rests the socket's receive after a failure that did not close it, so
+    // an error the socket keeps returning neither ends the dispatcher nor
+    // spins it.
+    fn rest_receive(&mut self, error: &std::io::Error) {
+        let rest = self.next_receive_rest;
+        self.next_receive_rest = rest.saturating_mul(2).min(RECEIVE_REST_MAX);
+        self.receive_rest = Some(Instant::now() + rest);
+        weaver_log_throttle::warn_throttled!(
+            every = Duration::from_secs(60),
+            rest_ms = rest.as_millis() as u64,
+            "receiving from the uTP socket failed; reading again after a rest: {error:#}"
+        );
     }
 
     // Marks and wakes each stream holding packets of the current read.
@@ -2099,6 +2143,8 @@ impl<T: Transport, Env: UtpEnvironment> UtpSocket<T, Env> {
             last_stream: None,
             unflushed: Vec::new(),
             read_cut: false,
+            receive_rest: None,
+            next_receive_rest: RECEIVE_REST_FIRST,
             outgoing: Outgoing::default(),
             socket: state,
             transport: None,
@@ -2352,7 +2398,10 @@ impl<T: Transport, Env: UtpEnvironment> SocketState<T, Env> {
             }
             None => {
                 self.stats.send_poll_pending.increment(1);
-                debug_every_ms!(5000, "UDP socket full, could not send packet");
+                weaver_log_throttle::debug_throttled!(
+                    every = std::time::Duration::from_millis(5000),
+                    "UDP socket full, could not send packet"
+                );
                 self.wait_for_wake(gate, epoch, cx);
                 true
             }
@@ -2417,7 +2466,10 @@ impl<T: Transport, Env: UtpEnvironment> SocketState<T, Env> {
             }
             Poll::Pending => {
                 self.stats.send_poll_pending.increment(1);
-                debug_every_ms!(5000, "UDP socket full, could not send packet");
+                weaver_log_throttle::debug_throttled!(
+                    every = std::time::Duration::from_millis(5000),
+                    "UDP socket full, could not send packet"
+                );
                 return Ok(true);
             }
         }
@@ -2489,7 +2541,10 @@ impl<T: Transport, Env: UtpEnvironment> SocketState<T, Env> {
             }
             Poll::Pending => {
                 self.stats.send_poll_pending.increment(1);
-                debug_every_ms!(5000, "UDP socket full, could not send packet");
+                weaver_log_throttle::debug_throttled!(
+                    every = std::time::Duration::from_millis(5000),
+                    "UDP socket full, could not send packet"
+                );
                 return Ok(true);
             }
         }

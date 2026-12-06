@@ -32,8 +32,13 @@ pub const ACK_DELAY: Duration = Duration::from_millis(40);
 
 pub const SYNACK_RESEND_INTERNAL: Duration = Duration::from_millis(200);
 
-/// A run of recoverable receive errors this long with no packet between means the socket is broken.
+/// A run of recoverable receive errors this long with no packet between rests the socket's receive.
 pub const CONSECUTIVE_RECEIVE_ERRORS_MAX: usize = 64;
+
+/// How long the socket's receive rests after it failed without the socket closing: the first
+/// rest in a row, each next one doubling up to the most, until a datagram arrives.
+pub const RECEIVE_REST_FIRST: Duration = Duration::from_millis(100);
+pub const RECEIVE_REST_MAX: Duration = Duration::from_secs(5);
 
 pub const SEQUENCE_HALF_SPACE: u16 = 1 << 15;
 // Leave space for FIN and the three acknowledged packets the ACK guard admits.

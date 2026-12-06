@@ -30,7 +30,7 @@
     "urql": "^5.0.4"
   },
   "devDependencies": {
-    "@babel/core": "^7.29.7",
+    "@babel/core": "^8.1.5",
     "@rolldown/plugin-babel": "^0.3.0",
     "@tailwindcss/postcss": "^4.3.4",
     "@types/react": "^19.1.6",
@@ -39,7 +39,7 @@
     "babel-plugin-react-compiler": "^1.0.0",
     "oxlint": "^1.91.0",
     "postcss": "^8.5.32",
-    "prettier": "3.10.1",
+    "prettier": "3.10.2",
     "tailwindcss": "^4.3.4",
     "typescript": "^7.0.2",
     "vite": "^8.4.0",

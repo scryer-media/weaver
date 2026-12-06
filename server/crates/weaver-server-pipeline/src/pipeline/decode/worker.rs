@@ -291,7 +291,14 @@ impl Pipeline {
         // the article holds another: the next id is fetched, not this one
         // from another server.
         if self.spend_message_id(segment_id) {
-            warn!(segment = %segment_id, error, "decode failed; fetching the part's next message-id");
+            weaver_log_throttle::warn_throttled!(
+                every = download::ARTICLE_WARNING_LOG_INTERVAL,
+                key = self.article_warning_log_throttle => (job_id, download::ArticleWarning::DecodeFailed),
+                job_id = job_id.0,
+                segment = %segment_id,
+                error,
+                "decode failed; fetching the part's next message-id"
+            );
             return;
         }
 
@@ -313,7 +320,10 @@ impl Pipeline {
 
         if retry_count > MAX_SEGMENT_RETRIES || no_server_left {
             if no_server_left {
-                warn!(
+                weaver_log_throttle::warn_throttled!(
+                    every = download::ARTICLE_WARNING_LOG_INTERVAL,
+                    key = self.article_warning_log_throttle => (job_id, download::ArticleWarning::DecodeGivenUp),
+                    job_id = job_id.0,
                     segment = %segment_id,
                     error,
                     decode_failures = retry_count,
@@ -321,7 +331,10 @@ impl Pipeline {
                     "decode failed on every server — giving the article up for repair"
                 );
             } else {
-                warn!(
+                weaver_log_throttle::warn_throttled!(
+                    every = download::ARTICLE_WARNING_LOG_INTERVAL,
+                    key = self.article_warning_log_throttle => (job_id, download::ArticleWarning::DecodeGivenUp),
+                    job_id = job_id.0,
                     segment = %segment_id,
                     error,
                     retries = MAX_SEGMENT_RETRIES,
@@ -363,7 +376,10 @@ impl Pipeline {
                     .fetch_add(1, Ordering::Relaxed);
                 let delay = std::time::Duration::from_secs(1 << (retry_count - 1));
                 self.note_retry_scheduled(segment_id);
-                warn!(
+                weaver_log_throttle::warn_throttled!(
+                    every = download::ARTICLE_WARNING_LOG_INTERVAL,
+                    key = self.article_warning_log_throttle => (job_id, download::ArticleWarning::DecodeFailed),
+                    job_id = job_id.0,
                     segment = %segment_id,
                     error,
                     decode_retry = retry_count,
@@ -1545,7 +1561,10 @@ impl Pipeline {
     // booked like any other article that never decoded into a placement, so
     // repair accounts for it and the job does not wait on it.
     pub(crate) fn give_up_unanchored(&mut self, segment_id: SegmentId) {
-        warn!(
+        weaver_log_throttle::warn_throttled!(
+            every = download::ARTICLE_WARNING_LOG_INTERVAL,
+            key = self.article_warning_log_throttle => (segment_id.file_id.job_id, download::ArticleWarning::NoUsableStart),
+            job_id = (segment_id.file_id.job_id).0,
             segment = %segment_id,
             "article declared no usable start and the part before it was given up; leaving it to repair"
         );
@@ -1743,7 +1762,9 @@ impl Pipeline {
         // A write that found no room holds the job until the disk has room:
         // what it did not write is fetched again.
         if out_of_space && self.job_downloads(job_id) {
-            warn!(
+            weaver_log_throttle::warn_throttled!(
+                every = download::ARTICLE_WARNING_LOG_INTERVAL,
+                key = self.article_warning_log_throttle => (job_id, download::ArticleWarning::NoRoom),
                 job_id = job_id.0,
                 file_id = %error.file_id,
                 error = %error.source,
@@ -1767,7 +1788,9 @@ impl Pipeline {
         // part is one nothing will read. The write is dropped, and the job
         // is not failed for it.
         if out_of_space {
-            warn!(
+            weaver_log_throttle::warn_throttled!(
+                every = download::ARTICLE_WARNING_LOG_INTERVAL,
+                key = self.article_warning_log_throttle => (job_id, download::ArticleWarning::NoRoomAfterFetch),
                 job_id = job_id.0,
                 file_id = %error.file_id,
                 error = %error.source,

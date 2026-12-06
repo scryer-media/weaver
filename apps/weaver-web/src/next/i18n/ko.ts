@@ -126,6 +126,10 @@ export const nextKo: LocaleDictionary = {
   "next.storage.usage": "{{percent}}% 사용 · {{free}} 남음",
   "next.storage.noCapacity": "보고된 용량 없음",
   "next.storage.noneConfigured": "구성된 저장소 없음",
+  "next.storage.caveat.dockerDesktop":
+    "Docker Desktop 공유: Mac 기본 디스크의 값일 수 있음",
+  "next.storage.caveat.dockerDesktopDetail":
+    "Docker Desktop의 VirtioFS 파일 공유는 공유 폴더가 어느 디스크에 있든 Mac 기본 디스크의 값을 보고합니다. 이 수치는 이 폴더의 것이 아닐 수 있습니다. Docker Desktop의 파일 공유를 gRPC FUSE로 바꾸거나 Docker Desktop 밖에서 Weaver를 실행하면 실제 디스크가 보고됩니다.",
   "next.waterfall.extractedFiles": "추출된 파일 ({{count}})",
   "next.chart.loading": "{{title}} 불러오는 중",
   "next.common.timeLeft": "남은 시간",
@@ -1228,7 +1232,7 @@ export const nextKo: LocaleDictionary = {
   "next.proxies.forwardedPort": "포워딩된 포트",
   "next.proxies.username": "사용자 이름",
   "next.proxies.password": "비밀번호",
-  "next.proxies.sshKeyHelp": "Ed25519 키만 가능.",
+  "next.proxies.sshKeyHelp": "Ed25519 또는 ML-DSA(ssh-mldsa44-ed25519) 키.",
   "next.proxies.passphrase": "키 암호",
   "next.proxies.connection": "연결",
   "next.proxies.tunnel": "터널",
@@ -2200,9 +2204,9 @@ export const nextKo: LocaleDictionary = {
   "next.refusal.PROXY_SSH_USERNAME_REQUIRED":
     "SSH에는 사용자 이름이 필요합니다.",
   "next.refusal.PROXY_SSH_KEY_REQUIRED":
-    "SSH에는 Ed25519 개인 키가 필요합니다.",
+    "SSH에는 Ed25519 또는 ML-DSA 개인 키가 필요합니다.",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
-    "SSH는 비밀번호가 아니라 Ed25519 개인 키를 사용합니다.",
+    "SSH는 비밀번호가 아니라 Ed25519 또는 ML-DSA 개인 키를 사용합니다.",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "SOCKS5 비밀번호에는 사용자 이름이 필요합니다.",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":
@@ -3007,11 +3011,12 @@ export const nextKo: LocaleDictionary = {
     "{{target}}이(가) 제시간에 응답하지 않았습니다.",
   "next.proxyFault.DESTINATION_FORBIDDEN":
     "프록시 규칙상 {{target}}(으)로 연결할 수 없습니다.",
-  "next.proxyFault.SSH_KEY_MISSING": "SSH에는 Ed25519 개인 키가 필요합니다.",
+  "next.proxyFault.SSH_KEY_MISSING":
+    "SSH에는 Ed25519 또는 ML-DSA 개인 키가 필요합니다.",
   "next.proxyFault.SSH_KEY_PASSPHRASE":
     "개인 키가 암호로 보호되어 있습니다. 키 암호를 입력하세요.",
   "next.proxyFault.SSH_KEY_NOT_ED25519":
-    "개인 키가 Ed25519가 아닙니다. ssh-keygen -t ed25519로 새로 만드세요.",
+    "개인 키가 Ed25519나 ML-DSA가 아닙니다. ssh-keygen -t mldsa44-ed25519(OpenSSH 10.6 이상) 또는 ssh-keygen -t ed25519로 새로 만드세요.",
   "next.proxyFault.SSH_KEY_UNREADABLE":
     "개인 키를 읽을 수 없습니다. BEGIN 줄과 END 줄을 포함해 키 전체를 붙여 넣으세요.",
   "next.proxyFault.SSH_HOST_KEY_CHANGED":

@@ -327,7 +327,7 @@ impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
         reset_trust: bool,
     ) -> Result<ProxyProfile, StateError> {
         let mut profile = profile.clone();
-        // SSH authenticates with an Ed25519 key alone, so no password is kept for it.
+        // SSH authenticates with an Ed25519 or ML-DSA key alone, so no password is kept for it.
         if profile.kind == super::ProxyKind::Ssh {
             profile.secrets.password = None;
         }

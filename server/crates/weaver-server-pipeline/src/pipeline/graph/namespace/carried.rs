@@ -35,8 +35,14 @@ pub(super) struct Carried {
     // is not known yet: all the step's settling has to look at.
     unplaced: Vec<(NodeId, MemberId)>,
     // While a step hears a run's output: the namespace it lands in. Only
-    // bytes held there, then, are carried for.
+    // bytes held there or in a namespace below it, then, are carried for:
+    // an object the output reaches holds the bytes it is not ready for in
+    // its own namespace, and a run of any length may be one.
     into: Option<NodeId>,
+    // Bytes held during the step in some other namespace, by member: they
+    // are carried for as the step settles, when the tree says whether the
+    // namespace is below `into`.
+    below: Vec<(NodeId, MemberId, u64)>,
 }
 
 struct Held {
@@ -131,6 +137,16 @@ impl NamespaceWriter {
         credit.prepay()
     }
 
+    // A step that hears a run's output landing in `into`, with `fresh`, as
+    // `GraphJob::run_said` begins one.
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    pub fn hear_into_for_test(&mut self, into: NodeId, fresh: Credit) -> Paying {
+        let mut credit = self.take_credit();
+        credit.join(fresh);
+        self.crediting(Some(into));
+        credit.prepay()
+    }
+
     // The step prepaid with `paying` is settled.
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     pub fn settle_step_for_test(&mut self, tree: &Tree, paying: Paying) {
@@ -157,7 +173,15 @@ impl NamespaceWriter {
     // was carried past that, and already knows its volume: only the members
     // first carried for in this step are looked at.
     pub(crate) fn settle_credit(&mut self, tree: &Tree, paying: Paying) {
+        if let Some(into) = self.carried.into {
+            for (node, member, len) in std::mem::take(&mut self.carried.below) {
+                if Self::lies_under(tree, node, into) {
+                    self.carried_more(node, member, len);
+                }
+            }
+        }
         self.carried.into = None;
+        self.carried.below.clear();
         for (node, member) in std::mem::take(&mut self.carried.unplaced) {
             let Some(held) = self.carried.members.get(&(node, member)) else {
                 continue;
@@ -184,9 +208,21 @@ impl NamespaceWriter {
     // `len` bytes of the member were held in memory: carried for when they
     // are the output of the run the step hears.
     pub(super) fn credit_held(&mut self, node: NodeId, member: MemberId, len: u64) {
-        if self.carried.into != Some(node) || len == 0 {
+        let Some(into) = self.carried.into else {
+            return;
+        };
+        if len == 0 {
             return;
         }
+        if into != node {
+            self.carried.below.push((node, member, len));
+            return;
+        }
+        self.carried_more(node, member, len);
+    }
+
+    // `len` more bytes of the member's holds are carried for.
+    fn carried_more(&mut self, node: NodeId, member: MemberId, len: u64) {
         let (bytes, volume) = match self.carried.members.get(&(node, member)) {
             Some(held) => (held.bytes, held.volume.clone()),
             None => {
@@ -194,8 +230,26 @@ impl NamespaceWriter {
                 (0, None)
             }
         };
-        self.carried
-            .set((node, member), bytes.saturating_add(len), volume);
+        // Never more than the member holds in memory: what the step paged
+        // out or took again is not carried for.
+        let bytes = bytes
+            .saturating_add(len)
+            .min(self.member_resident(node, member).max(bytes));
+        self.carried.set((node, member), bytes, volume);
+    }
+
+    // Whether the namespace `node` is `into` or bound below it.
+    fn lies_under(tree: &Tree, node: NodeId, into: NodeId) -> bool {
+        let mut at = node;
+        loop {
+            if at == into {
+                return true;
+            }
+            match tree.volumes(at) {
+                Some((parent, _)) => at = parent,
+                None => return false,
+            }
+        }
     }
 
     // The member's holds fell: what is carried for more than it still holds

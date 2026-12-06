@@ -205,7 +205,7 @@ impl TorrentService {
                 .send_modify(|written| written.ledgers += 1),
             Err(error) => {
                 lost.store(true, Ordering::Release);
-                tracing::warn!(job_id = job_id.0, %error, "could not keep a torrent's ledger and peers");
+                weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, %error, "could not keep a torrent's ledger and peers");
             }
         }
         result
@@ -229,7 +229,7 @@ impl TorrentService {
             let _ = landed.send(save(db));
             Ok(())
         }) {
-            tracing::warn!(job_id = job_id.0, label, error = %error, "could not queue a torrent's save");
+            weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, label, error = %error, "could not queue a torrent's save");
         }
         receiver
     }
@@ -310,7 +310,7 @@ impl TorrentService {
         })
         .await;
         if let Ok(Err(error)) = queued {
-            tracing::warn!(job_id = job_id.0, error = %error, "could not checkpoint a torrent's unpacking");
+            weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, error = %error, "could not checkpoint a torrent's unpacking");
         }
     }
 
@@ -350,7 +350,7 @@ impl TorrentService {
                 if row.is_some() {
                     self.inner.signal.checkpoint_due(job_id);
                 }
-                tracing::warn!(job_id = job_id.0, %error, "could not checkpoint a torrent");
+                weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, %error, "could not checkpoint a torrent");
             }
             (None, Some(_)) => self
                 .inner

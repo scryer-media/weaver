@@ -449,12 +449,12 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
         (
             R::ProxySshKeyRequired,
             "PROXY_SSH_KEY_REQUIRED",
-            "SSH requires an Ed25519 private key",
+            "SSH requires an Ed25519 or ML-DSA private key",
         ),
         (
             R::ProxySshPasswordUnsupported,
             "PROXY_SSH_PASSWORD_UNSUPPORTED",
-            "SSH requires an Ed25519 private key and takes no password",
+            "SSH requires an Ed25519 or ML-DSA private key and takes no password",
         ),
         (
             R::ProxySocks5PasswordNeedsUsername,

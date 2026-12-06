@@ -22,7 +22,8 @@ const MIB: u64 = 1024 * 1024;
 
 // The memory ceiling, as a divisor of memory: an eighth. It caps the figure,
 // and it caps what all volumes' limits add up to.
-pub const VOLUME_BUFFER_MEMORY_DIVISOR: u64 = 8;
+pub const VOLUME_BUFFER_MEMORY_DIVISOR: u64 =
+    weaver_server_base::runtime::memory_plan::VOLUME_BUFFER_MEMORY_DIVISOR;
 
 // The pool every volume's buffer is drawn from, in full figures. Up to this
 // many volumes each get the full figure; more share the pool. Ruled by the

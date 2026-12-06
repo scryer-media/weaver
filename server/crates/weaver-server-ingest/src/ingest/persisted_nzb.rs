@@ -34,7 +34,7 @@ pub struct PreparedPersistedNzb {
 struct ObservedReader<R, W> {
     source: R,
     copy: W,
-    hasher: blake3::Hasher,
+    hasher: blake3_scryer_media::Hasher,
     error: Option<io::Error>,
 }
 
@@ -65,10 +65,11 @@ fn parse_decoded_nzb_reader<R: Read, W: Write>(
     let observed = ObservedReader {
         source,
         copy,
-        hasher: blake3::Hasher::new(),
+        hasher: blake3_scryer_media::Hasher::new(),
         error: None,
     };
-    let mut reader = BufReader::new(observed);
+    // Pieces this large reach the hasher's wide kernel.
+    let mut reader = BufReader::with_capacity(256 << 10, observed);
     let parsed = weaver_nzb::parse_nzb_reader(&mut reader);
     let observed = reader.into_inner();
     if let Some(error) = observed.error {
@@ -150,7 +151,7 @@ pub fn hash_persisted_nzb_bytes(bytes: &[u8]) -> [u8; 32] {
 }
 
 fn hash_reader(reader: &mut impl Read) -> io::Result<[u8; 32]> {
-    let mut hasher = blake3::Hasher::new();
+    let mut hasher = blake3_scryer_media::Hasher::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
         let read = reader.read(&mut buffer)?;
@@ -162,12 +163,10 @@ fn hash_reader(reader: &mut impl Read) -> io::Result<[u8; 32]> {
 }
 
 fn hash_bytes(bytes: &[u8]) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(bytes);
-    finalize_blake3(hasher)
+    *blake3_scryer_media::hash(bytes).as_bytes()
 }
 
-fn finalize_blake3(hasher: blake3::Hasher) -> [u8; 32] {
+fn finalize_blake3(hasher: blake3_scryer_media::Hasher) -> [u8; 32] {
     let digest = hasher.finalize();
     let mut out = [0u8; 32];
     out.copy_from_slice(digest.as_bytes());

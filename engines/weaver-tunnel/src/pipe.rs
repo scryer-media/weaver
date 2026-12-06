@@ -4,7 +4,7 @@
 // Composable outbound paths shared by NNTP, feeds and connectivity probes.
 #[path = "pipe_revocable.rs"]
 mod revocable;
-pub use revocable::Revocable;
+pub use revocable::{LegGate, LocalUdp, Revocable};
 #[path = "pipe_buffers.rs"]
 mod buffers;
 #[path = "pipe_datagram.rs"]
@@ -16,7 +16,7 @@ mod inbound;
 #[path = "pipe_keepers.rs"]
 mod keepers;
 pub(crate) use keepers::Registration as KeptRegistration;
-pub(crate) use keepers::{Held, Reservation};
+pub(crate) use keepers::{ActivityHold, Held, Reservation};
 pub use keepers::{Keeper, KeeperRef};
 #[path = "pipe_names.rs"]
 mod names;
@@ -949,7 +949,7 @@ pub trait Dialer: Send + Sync {
     // A datagram socket a direct leg's consumer sends from itself, bound on
     // this stage's egress at `local`'s port. Only an egress binds one: past
     // a proxy, the consumer's datagrams ride the stage.
-    fn bind_local_udp(&self, _local: SocketAddr) -> Option<io::Result<std::net::UdpSocket>> {
+    fn bind_local_udp(&self, _local: SocketAddr) -> Option<io::Result<LocalUdp>> {
         None
     }
     // The address a datagram to `to` leaves this stage's egress from, or why
@@ -1245,8 +1245,8 @@ impl Dialer for Egress {
     fn relay_datagrams(self: Arc<Self>) -> Option<Arc<dyn DatagramTransport>> {
         Some(Arc::new(socks5_udp::EgressDatagrams(self)))
     }
-    fn bind_local_udp(&self, local: SocketAddr) -> Option<io::Result<std::net::UdpSocket>> {
-        Some(self.binding.bind_udp_at(local))
+    fn bind_local_udp(&self, local: SocketAddr) -> Option<io::Result<LocalUdp>> {
+        Some(self.binding.bind_udp_at(local).map(LocalUdp::open))
     }
     fn source_toward(&self, to: SocketAddr) -> Option<io::Result<IpAddr>> {
         Some(self.binding.source_toward(to))
@@ -1593,9 +1593,16 @@ struct OutcomeStream {
     // from a task it spawns when dropped, so it is dropped inside that
     // runtime wherever the drop happens, a blocking lane thread included.
     runtime: Option<tokio::runtime::Handle>,
-    _session: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
+    // The session's activity, let go while the connection is kept for
+    // later, and for good when the stream drops.
+    session: Option<Arc<ActivityHold>>,
     _capacity: Option<Arc<SessionPermit>>,
     _socket: StreamSocket,
+    // The stream is a session's own socket: an abort on it is its route
+    // going away (the tunnel stopped, or Weaver aborted or revoked it), and
+    // is told to the outcome as such. A server's reset is a reset and its
+    // close an end of stream, so neither reads as one.
+    tells_route_loss: bool,
 }
 impl OutcomeStream {
     fn new(
@@ -1608,15 +1615,46 @@ impl OutcomeStream {
             stream: std::mem::ManuallyDrop::new(stream),
             outcome,
             runtime: tokio::runtime::Handle::try_current().ok(),
-            _session: session,
+            session: session.map(|guard| Arc::new(ActivityHold::new(guard))),
             _capacity: capacity,
             _socket: StreamSocket::default(),
+            tells_route_loss: false,
         }
     }
     // The stream holds `socket` of its session's share while it lives.
     fn holding(mut self, socket: StreamSocket) -> Self {
         self._socket = socket;
         self
+    }
+    // The session's activity the stream holds, if it holds one.
+    fn session(&self) -> Option<Arc<ActivityHold>> {
+        self.session.clone()
+    }
+    // The stream is a session's own socket; see `tells_route_loss`.
+    fn telling_route_loss(mut self) -> Self {
+        self.tells_route_loss = true;
+        self
+    }
+    fn note_route_loss(&self, error: &io::Error) {
+        if self.tells_route_loss && error.kind() == io::ErrorKind::ConnectionAborted {
+            self.outcome.route_lost();
+        }
+    }
+    // Why a write failed. A write after the tunnel stopped fails as a write
+    // the far side closed does, so only a read tells them apart: one read,
+    // never waited on, that answers an abort when the route went away. The
+    // stream has already failed, so a byte this read takes and the waker it
+    // replaces are of no further use to anyone.
+    fn note_route_loss_behind_write(&mut self) {
+        if !self.tells_route_loss || self.outcome.lost_route() {
+            return;
+        }
+        let mut byte = [0u8; 1];
+        let mut buf = ReadBuf::new(&mut byte);
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        if let Poll::Ready(Err(error)) = Pin::new(&mut *self.stream).poll_read(&mut cx, &mut buf) {
+            self.note_route_loss(&error);
+        }
     }
 }
 impl Drop for OutcomeStream {
@@ -1630,6 +1668,11 @@ impl Drop for OutcomeStream {
         // them.
         drop(std::mem::take(&mut self._socket));
         self.outcome.closed();
+        // Taken out of the hold, so a clone of it left elsewhere holds the
+        // session busy no longer.
+        if let Some(session) = &self.session {
+            session.park();
+        }
     }
 }
 impl AsyncRead for OutcomeStream {
@@ -1639,7 +1682,8 @@ impl AsyncRead for OutcomeStream {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let result = Pin::new(&mut *self.stream).poll_read(cx, buf);
-        if matches!(result, Poll::Ready(Err(_))) {
+        if let Poll::Ready(Err(error)) = &result {
+            self.note_route_loss(error);
             self.outcome.failed();
         }
         result
@@ -1652,16 +1696,29 @@ impl AsyncWrite for OutcomeStream {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let result = Pin::new(&mut *self.stream).poll_write(cx, buf);
-        if matches!(result, Poll::Ready(Err(_))) {
+        if let Poll::Ready(Err(error)) = &result {
+            if error.kind() == io::ErrorKind::ConnectionAborted {
+                self.note_route_loss(error);
+            } else {
+                self.note_route_loss_behind_write();
+            }
             self.outcome.failed();
         }
         result
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut *self.stream).poll_flush(cx)
+        let result = Pin::new(&mut *self.stream).poll_flush(cx);
+        if let Poll::Ready(Err(error)) = &result {
+            self.note_route_loss(error);
+        }
+        result
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut *self.stream).poll_shutdown(cx)
+        let result = Pin::new(&mut *self.stream).poll_shutdown(cx);
+        if let Poll::Ready(Err(error)) = &result {
+            self.note_route_loss(error);
+        }
+        result
     }
 }
 
@@ -1862,18 +1919,19 @@ impl Dialer for SessionHop {
         // may retire it only when every channel on the canonical path is idle.
         self.retire_idle().await;
     }
-    // What the session keeps open for later is not activity: it closes
-    // first, so it never holds a session up that would otherwise retire,
-    // nor its share of the WireGuard budget.
+    // What the session keeps open for later is not activity: a kept
+    // connection lets the session's activity go while it is kept, so it never
+    // holds up a session that would otherwise retire. It is closed only when
+    // the session does retire, under the write, so a busy session keeps it.
     async fn retire_idle(&self) -> bool {
-        self.sockets.keeper().cut();
         if let Ok(_activity) = self.activity.try_write() {
+            self.sockets.keeper().cut();
             if let Some(kind) = self.provider.kind() {
                 crate::metrics::record_session_retirement(kind);
             }
             self.provider.retire().await;
-            self.capacity.release();
             identity::release(self);
+            self.capacity.release();
             true
         } else {
             false
@@ -1908,6 +1966,19 @@ impl Dialer for SessionHop {
         let class = SocketClass::of(&target.purpose);
         let mut socket =
             StreamSocket::new(self.take_socket(&sockets, class, stream_bytes(buffers))?);
+        // The control connection of a proxy's datagram association carries
+        // nothing once it is made, so only the tunnel's probes notice a proxy
+        // that went without a word, as the host's keepalive does for one
+        // dialled from the host.
+        if matches!(
+            target.purpose,
+            Purpose::ProxyEndpoint {
+                carrying: Some(SocketClass::TorrentSession),
+                ..
+            }
+        ) {
+            socket = socket.watched();
+        }
         let outcome = Arc::new(ConnectionOutcome::default());
         // What a DNS dial's socket reserved, and in whose share: a connection
         // kept after it is reclaimed at exactly these bytes. Only a DNS
@@ -2003,16 +2074,22 @@ impl Dialer for SessionHop {
         if let Some(connected) = socket.connected_signal() {
             outcome.on_connected(connected);
         }
+        let stream = OutcomeStream::new(
+            DialedStream::Tunnel(stream),
+            outcome.clone(),
+            Some(activity),
+            capacity,
+        )
+        .holding(socket)
+        .telling_route_loss();
+        // Reachable from the outcome, so a connection kept for later lets
+        // the session's activity go while it is kept, wherever it was dialled
+        // from: through a proxy over the session too.
+        if let Some(session) = stream.session() {
+            outcome.holding(session);
+        }
         Ok(Dialed {
-            stream: DialedStream::Tunnel(Box::new(
-                OutcomeStream::new(
-                    DialedStream::Tunnel(stream),
-                    outcome.clone(),
-                    Some(activity),
-                    capacity,
-                )
-                .holding(socket),
-            )),
+            stream: DialedStream::Tunnel(Box::new(stream)),
             outcome,
             path,
             peer,
@@ -2174,8 +2251,8 @@ impl Dialer for SessionHop {
     async fn shutdown(&self) {
         self.sockets.keeper().cut();
         self.provider.shutdown().await;
-        self.capacity.release();
         identity::release(self);
+        self.capacity.release();
     }
     fn session_activity(&self) -> Option<Arc<tokio::sync::RwLock<()>>> {
         Some(self.activity.clone())

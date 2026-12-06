@@ -342,6 +342,13 @@ impl TorrentStateLive {
     // (mmap_disk_io.cpp:1683-1690), and allows each peer three
     // (peer_connection.cpp:5318-5319). Waiting for another's check holds
     // neither a thread nor a permit.
+    //
+    // A run that ended serves nothing. The check of every piece that
+    // follows a failed seed-mode check ends the run and then ends seed
+    // mode's refusal, so a request the ended run still holds would find
+    // the refusal gone: seed mode is asked first and the run's end after,
+    // and a piece no check has passed is not sent in between (libtorrent
+    // lets every peer go before anything else, `disconnect_all`).
     pub(crate) async fn serve_seeded(
         self: &Arc<Self>,
         piece: ValidPieceIndex,
@@ -350,7 +357,7 @@ impl TorrentStateLive {
         let seed = &self.shared.options.seed;
         loop {
             match seed.ask(piece) {
-                Ask::Served => return Ok(true),
+                Ask::Served => return Ok(!self.cancellation_token.is_cancelled()),
                 Ask::Refused => return Ok(false),
                 Ask::Unchecked => {}
             }

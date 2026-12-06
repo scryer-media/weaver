@@ -56,6 +56,8 @@ pub async fn delete_job_history_bundles_tx(
             "job_history_attributes",
             "job_history_archived_files",
             "job_history_files",
+            "job_history_incomplete_files",
+            "job_history_completed_files",
         ] {
             tx.execute(
                 &format!("DELETE FROM {table} WHERE job_id IN ({placeholders})"),

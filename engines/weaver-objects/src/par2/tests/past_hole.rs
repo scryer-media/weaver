@@ -8,6 +8,7 @@ use super::*;
 const NAME: &str = "k3x9q0.bin";
 const HOLE: usize = 64;
 const RUN: usize = 16 * 1024;
+const HEADER: usize = 64;
 
 // The index and one volume of a set over `seed`'s payload.
 fn set(seed: u64) -> (Vec<(String, Vec<u8>)>, Vec<u8>) {
@@ -122,4 +123,36 @@ fn magic_alone_claims_nothing() {
     let mut cut = payload(9, 4096);
     cut.extend_from_slice(&run[at..at + length - 1]);
     assert!(!claims(&mut job, &cut), "a packet the run's end cuts");
+}
+
+// Only a packet of the extension's type may be as long as the extension's
+// bound; a header of any other type that claims that much is none of the
+// object's, so the search hashes no ordinary packet further than before.
+#[test]
+fn only_the_extension_may_claim_the_extension_bound() {
+    use crate::past_hole::Packets as _;
+    let (index, volume) = set(62);
+    let job = job(&index);
+    let format = super::super::SetPackets {
+        sets: &job.object.sets,
+    };
+    let ordinary = format.longest_ordinary();
+    let longest = format.longest();
+    assert!(ordinary < longest);
+    let run = &volume[..];
+    let (at, _) = first_packet(run);
+    let mut header = run[at..at + HEADER].to_vec();
+    let claim = |header: &mut Vec<u8>, kind: &[u8; 16], length: u64| {
+        header[8..16].copy_from_slice(&length.to_le_bytes());
+        header[48..64].copy_from_slice(kind);
+        format.ours(header)
+    };
+    let extension = super::super::walker::EXTENSION_TYPE;
+    let creator = b"PAR 2.0\x00Creator\x00";
+    let long = ordinary + 4;
+    assert_eq!(claim(&mut header, creator, ordinary), Some(ordinary));
+    assert_eq!(claim(&mut header, creator, long), None);
+    assert_eq!(claim(&mut header, &extension, long), Some(long));
+    assert_eq!(claim(&mut header, &extension, longest), Some(longest));
+    assert_eq!(claim(&mut header, &extension, longest + 4), None);
 }

@@ -1130,6 +1130,19 @@ impl BlockingBodyLane {
                 Some(format!("{other:?}")),
             ),
         };
+        // A transport failure on a connection whose route went away under
+        // it says nothing of the server: see `ConnectionOutcome::route_lost`.
+        let outcome = if outcome == FetchAttemptOutcome::TransientFailure
+            && self
+                .conn
+                .route_outcome
+                .as_ref()
+                .is_some_and(|route| route.lost_route())
+        {
+            FetchAttemptOutcome::RouteLost
+        } else {
+            outcome
+        };
 
         let result = match result {
             Err(DecodedBodyError::Nntp(

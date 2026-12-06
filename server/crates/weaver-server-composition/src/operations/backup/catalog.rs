@@ -87,6 +87,11 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     // The files a torrent's history entry lists for its archive travel with
     // the entry.
     table!("job_history_files", Export, RequireEmpty),
+    // What a history entry's output holds that is not whole travels with
+    // the entry.
+    table!("job_history_incomplete_files", Export, RequireEmpty),
+    // What a torrent's history entry held whole travels with the entry.
+    table!("job_history_completed_files", Export, RequireEmpty),
     // Finished jobs' stored NZBs travel with their history; an active job's
     // goes with the rest of its active rows.
     table!("job_nzbs", Export, RequireEmpty),
@@ -182,7 +187,9 @@ pub(crate) fn export_query(table: &str, columns: &[String]) -> String {
         | "job_tags"
         | "job_nzbs"
         | "job_history_archived_files"
-        | "job_history_files" => "job_id IN (SELECT job_id FROM job_history)",
+        | "job_history_files"
+        | "job_history_incomplete_files"
+        | "job_history_completed_files" => "job_id IN (SELECT job_id FROM job_history)",
         "duplicate_job_snapshots" => "lifecycle IN ('succeeded', 'failed', 'cancelled')",
         "job_fingerprints" | "duplicate_admission_claims" | "submission_idempotency" => {
             "job_id IN (

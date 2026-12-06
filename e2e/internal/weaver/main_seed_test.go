@@ -140,3 +140,37 @@ func TestSegmentDeleteNeedlesAreSeparateFromTheWholeFileFilter(t *testing.T) {
 		t.Fatalf("segmentDeleteNeedles() with no filters = %v, want none", got)
 	}
 }
+
+// The column-repair scenario names the payload by its quoted subject name, so
+// its filter takes articles of the payload alone and never of the PAR2 files
+// whose names start with the payload's.
+func TestColumnRepairDeletesOnlyPayloadArticles(t *testing.T) {
+	scenario, err := loadScenario(filepath.Join("..", "..", "testdata", "par2-column-repair"))
+	if err != nil {
+		t.Fatalf("load scenario: %v", err)
+	}
+	nzb := []byte(`<nzb>
+  <file subject="[1/3] - &quot;test-media.mkv&quot; yEnc (1/120) 85923101"><segments>
+    <segment number="10">payload-10@e2e</segment>
+    <segment number="11">payload-11@e2e</segment>
+    <segment number="41">payload-41@e2e</segment>
+  </segments></file>
+  <file subject="[2/3] - &quot;test-media.mkv.par2&quot; yEnc (1/1) 2056"><segments>
+    <segment number="11">index-11@e2e</segment>
+  </segments></file>
+  <file subject="[3/3] - &quot;test-media.mkv.vol0+2.par2&quot; yEnc (1/3) 2101292"><segments>
+    <segment number="11">volume-11@e2e</segment>
+    <segment number="41">volume-41@e2e</segment>
+  </segments></file>
+</nzb>`)
+	ids, err := extractMessageIDsBySegmentNumbers(nzb, segmentDeleteNeedles(scenario), scenario.DeleteSegmentNumbers)
+	if err != nil {
+		t.Fatalf("extract segment ids: %v", err)
+	}
+	if want := []string{"payload-11@e2e", "payload-41@e2e"}; !reflect.DeepEqual(ids, want) {
+		t.Fatalf("segment ids = %v, want %v", ids, want)
+	}
+	if scenario.SegmentSize != 716800 {
+		t.Fatalf("segment_size = %d, want 716800: the lost articles must straddle 1 MiB slices", scenario.SegmentSize)
+	}
+}

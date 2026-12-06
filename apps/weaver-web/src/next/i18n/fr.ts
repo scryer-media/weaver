@@ -130,6 +130,10 @@ export const nextFr: LocaleDictionary = {
   "next.storage.usage": "{{percent}} % plein · {{free}} libres",
   "next.storage.noCapacity": "aucune capacité signalée",
   "next.storage.noneConfigured": "aucun stockage configuré",
+  "next.storage.caveat.dockerDesktop":
+    "Partage Docker Desktop : peut-être le disque principal du Mac",
+  "next.storage.caveat.dockerDesktopDetail":
+    "Le partage de fichiers VirtioFS de Docker Desktop indique le disque principal du Mac pour chaque dossier partagé, quel que soit le disque où il se trouve. Ces chiffres ne sont peut-être pas ceux de ce dossier. Passer le partage de fichiers de Docker Desktop sur gRPC FUSE, ou exécuter Weaver hors de Docker Desktop, indique le vrai disque.",
   "next.waterfall.extractedFiles": "Fichiers extraits ({{count}})",
   "next.chart.loading": "Chargement : {{title}}",
   "next.common.timeLeft": "Temps restant",
@@ -1277,7 +1281,7 @@ export const nextFr: LocaleDictionary = {
   "next.proxies.forwardedPort": "Port redirigé",
   "next.proxies.username": "Nom d'utilisateur",
   "next.proxies.password": "Mot de passe",
-  "next.proxies.sshKeyHelp": "Clés Ed25519 uniquement.",
+  "next.proxies.sshKeyHelp": "Clés Ed25519 ou ML-DSA (ssh-mldsa44-ed25519).",
   "next.proxies.passphrase": "Phrase de passe de la clé",
   "next.proxies.connection": "Connexion",
   "next.proxies.tunnel": "Tunnel",
@@ -2298,9 +2302,9 @@ export const nextFr: LocaleDictionary = {
   "next.refusal.PROXY_SSH_USERNAME_REQUIRED":
     "SSH nécessite un nom d'utilisateur.",
   "next.refusal.PROXY_SSH_KEY_REQUIRED":
-    "SSH nécessite une clé privée Ed25519.",
+    "SSH nécessite une clé privée Ed25519 ou ML-DSA.",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
-    "SSH utilise une clé privée Ed25519, pas un mot de passe.",
+    "SSH utilise une clé privée Ed25519 ou ML-DSA, pas un mot de passe.",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "Un mot de passe SOCKS5 nécessite un nom d'utilisateur.",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":
@@ -3132,11 +3136,12 @@ export const nextFr: LocaleDictionary = {
     "{{target}} n'a pas répondu à temps.",
   "next.proxyFault.DESTINATION_FORBIDDEN":
     "Les règles du proxy n'autorisent pas les connexions vers {{target}}.",
-  "next.proxyFault.SSH_KEY_MISSING": "SSH nécessite une clé privée Ed25519.",
+  "next.proxyFault.SSH_KEY_MISSING":
+    "SSH nécessite une clé privée Ed25519 ou ML-DSA.",
   "next.proxyFault.SSH_KEY_PASSPHRASE":
     "La clé privée est protégée par une phrase de passe. Saisissez-la.",
   "next.proxyFault.SSH_KEY_NOT_ED25519":
-    "La clé privée n'est pas une clé Ed25519. Générez-en une avec ssh-keygen -t ed25519.",
+    "La clé privée n'est ni une clé Ed25519 ni une clé ML-DSA. Générez-en une avec ssh-keygen -t mldsa44-ed25519 (OpenSSH 10.6 ou plus récent) ou ssh-keygen -t ed25519.",
   "next.proxyFault.SSH_KEY_UNREADABLE":
     "La clé privée n'a pas pu être lue. Collez la clé entière, y compris ses lignes BEGIN et END.",
   "next.proxyFault.SSH_HOST_KEY_CHANGED":

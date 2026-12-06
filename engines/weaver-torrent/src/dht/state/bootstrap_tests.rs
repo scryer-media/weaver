@@ -1828,6 +1828,118 @@ async fn test_a_datagram_that_does_not_fit_costs_only_that_datagram() {
     dht.cancellation_token().cancel();
 }
 
+// The answer the DHT sends to the ping with transaction id `tid`, failing
+// the test if the DHT ends first.
+async fn answer_to(
+    sent: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+    tasks: &tokio_util::task::TaskTracker,
+    tid: &[u8],
+) {
+    loop {
+        let datagram = tokio::select! {
+            datagram = sent.recv() => datagram.unwrap(),
+            () = tasks.wait() => panic!("the DHT ended"),
+        };
+        let message = bprotocol::deserialize_message::<ByteBufOwned>(&datagram).unwrap();
+        if matches!(message.kind, MessageKind::Response(_))
+            && message.transaction_id.as_ref() == tid
+        {
+            return;
+        }
+    }
+}
+
+// A read that fails on a socket that has not closed rests the reader and
+// never ends the DHT: the datagram that follows is answered. The rest
+// doubles from 100 ms while reads keep failing and starts again from 100 ms
+// once a datagram arrives.
+#[tokio::test(start_paused = true)]
+async fn test_a_failed_read_on_an_open_socket_rests_and_reads_on() {
+    let (socket, incoming, mut sent) = queued_socket();
+    let tasks = tokio_util::task::TaskTracker::new();
+    let dht = DhtState::with_config(DhtConfig {
+        bootstrap_addrs: Some(Vec::new()),
+        socket: Some(socket),
+        tasks: Some(tasks.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    tasks.close();
+
+    let from = SocketAddr::from(([10, 0, 0, 1], 6881));
+    let failed = || Err(std::io::Error::other("the socket could not read"));
+    let start = tokio::time::Instant::now();
+    incoming.send(failed()).unwrap();
+    incoming
+        .send(Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the datagram did not fit",
+        )))
+        .unwrap();
+    incoming.send(failed()).unwrap();
+    incoming
+        .send(Ok((
+            b"d1:ad2:id20:abcdefghij0123456789e1:q4:ping1:t2:aa1:y1:qe".to_vec(),
+            from,
+        )))
+        .unwrap();
+    answer_to(&mut sent, &tasks, b"aa").await;
+    // Two failed reads rested 100 ms, then 200 ms; the InvalidData read
+    // cost its datagram only.
+    assert_eq!(start.elapsed(), Duration::from_millis(300));
+
+    let start = tokio::time::Instant::now();
+    incoming.send(failed()).unwrap();
+    incoming
+        .send(Ok((
+            b"d1:ad2:id20:abcdefghij0123456789e1:q4:ping1:t2:bb1:y1:qe".to_vec(),
+            from,
+        )))
+        .unwrap();
+    answer_to(&mut sent, &tasks, b"bb").await;
+    // The datagram between reset the rest to 100 ms.
+    assert_eq!(start.elapsed(), Duration::from_millis(100));
+    assert!(!tasks.is_empty());
+    assert!(!dht.cancellation_token().is_cancelled());
+    dht.cancellation_token().cancel();
+}
+
+#[test]
+fn test_the_rest_after_failed_reads_doubles_up_to_five_seconds() {
+    use super::dht_recv_retry_wait;
+    assert_eq!(dht_recv_retry_wait(1), Duration::from_millis(100));
+    assert_eq!(dht_recv_retry_wait(2), Duration::from_millis(200));
+    assert_eq!(dht_recv_retry_wait(6), Duration::from_millis(3200));
+    assert_eq!(dht_recv_retry_wait(7), Duration::from_secs(5));
+    assert_eq!(dht_recv_retry_wait(u32::MAX), Duration::from_secs(5));
+}
+
+// A socket that is no longer connected, as a stopped tunnel's may report,
+// ends the DHT as a closed one does.
+#[tokio::test]
+async fn test_a_socket_no_longer_connected_ends_the_dht() {
+    let (socket, incoming, _sent) = queued_socket();
+    let tasks = tokio_util::task::TaskTracker::new();
+    let dht = DhtState::with_config(DhtConfig {
+        bootstrap_addrs: Some(Vec::new()),
+        socket: Some(socket),
+        tasks: Some(tasks.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    tasks.close();
+    incoming
+        .send(Err(std::io::Error::new(
+            std::io::ErrorKind::NotConnected,
+            "the tunnel has stopped",
+        )))
+        .unwrap();
+    tasks.wait().await;
+    assert!(!dht.cancellation_token().is_cancelled());
+}
+
 type Incoming = std::io::Result<(Vec<u8>, SocketAddr)>;
 
 // A socket that reads what is sent into the returned sender, and sends

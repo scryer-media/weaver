@@ -285,8 +285,16 @@ fn the_smallest_profile_still_extracts_with_every_core_it_can_spare() {
         HardwareProfile::Efficient
             .tuning(&cramped)
             .sevenz_decode_memory_bytes,
-        512 * MIB,
+        HardwareProfile::Efficient
+            .tuning(&machine(2, 2))
+            .sevenz_decode_memory_bytes,
         "more threads never widen the allowance that bounds them"
+    );
+    assert!(
+        HardwareProfile::Efficient
+            .tuning(&cramped)
+            .sevenz_decode_memory_bytes
+            <= 512 * MIB
     );
 }
 

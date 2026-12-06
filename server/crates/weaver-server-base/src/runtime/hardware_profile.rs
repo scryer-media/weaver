@@ -11,6 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::runtime::memory_plan::{Asked, MemoryPlan};
 use crate::runtime::system_profile::SystemProfile;
 
 const KIB: usize = 1024;
@@ -47,8 +48,15 @@ pub struct ProfileTuning {
     // scales up to with the cores; slow storage stays below it on its own.
     pub max_concurrent_extractions: usize,
     // How much of the machine's memory PAR3 repair may hold, split between
-    // the engine and weaver's own retained state.
+    // the engine and weaver's own retained state, as the profile asks it.
     pub par3_memory: MemoryShare,
+    // One repair's workspace, PAR2 or PAR3: the profile's share above, as
+    // the memory plan fits it beside every other limit.
+    pub repair_memory_bytes: u64,
+    // Every limit the profile and the machine set, fitted together under
+    // the memory the process may use. The archive decoding allowance, its
+    // window and the repair workspace above are this plan's.
+    pub memory_plan: MemoryPlan,
     // A cap on the CPU workers PAR3 repair may run at once. `None` leaves
     // repair every core but one, as the widest profile wants; the smaller
     // profiles hold it to their post-processing thread count so a repair
@@ -311,9 +319,20 @@ impl HardwareProfile {
             Self::Efficient => (cores / 2).clamp(1, 4),
             Self::Balanced | Self::Performance => (cores / 2).clamp(1, 8),
         };
+        let memory_plan = MemoryPlan::fit(
+            probe,
+            memory,
+            Asked {
+                archive_bytes: row.sevenz_decode_memory_bytes,
+                window_bytes: row.decode_window_bytes,
+                repair_bytes: row.par3_memory.of(memory),
+                repair_slots: row.max_concurrent_extractions,
+                holds_cap_bytes: row.direct_store_resident_default_cap_bytes,
+            },
+        );
         ProfileTuning {
-            sevenz_decode_memory_bytes: row.sevenz_decode_memory_bytes,
-            decode_window_bytes: row.decode_window_bytes,
+            sevenz_decode_memory_bytes: memory_plan.archive_bytes,
+            decode_window_bytes: memory_plan.window_bytes,
             extraction_memory_bytes: memory / row.extraction_memory_divisor,
             decode_threads: match self {
                 Self::Efficient => 2,
@@ -324,6 +343,8 @@ impl HardwareProfile {
             max_concurrent_downloads_cap: row.max_concurrent_downloads_cap,
             max_concurrent_extractions: row.max_concurrent_extractions,
             par3_memory: row.par3_memory,
+            repair_memory_bytes: memory_plan.repair_bytes,
+            memory_plan,
             par3_cpu_cap: match self {
                 Self::Efficient | Self::Balanced => Some(extract_threads),
                 Self::Performance => None,

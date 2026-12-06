@@ -58,6 +58,34 @@ const NO_ELIGIBLE_SERVER_WARN_INTERVAL: Duration = Duration::from_secs(60);
 const BODY_LANE_CAPACITY_LOG_INTERVAL: Duration = Duration::from_secs(60);
 const BODY_FETCH_FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(60);
 const OWNED_LANE_ACQUIRE_FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(60);
+// How often one job may write each kind of per-article warning at WARN.
+pub(crate) const ARTICLE_WARNING_LOG_INTERVAL: Duration = Duration::from_secs(60);
+
+// The warnings one article raises, each throttled apart per job, so a burst
+// of one kind does not hide the first line of another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ArticleWarning {
+    // Every server is missing the article.
+    Missing,
+    // The article spent its retries.
+    RetriesSpent,
+    // The article's retry is held behind a quarantined server's probe.
+    RetryHeld,
+    // A body arrived for a job that is gone.
+    JobGone,
+    // A body did not decode, and the article is asked for again.
+    DecodeFailed,
+    // A body did not decode, and the article is given up.
+    DecodeGivenUp,
+    // No server may fetch the article.
+    Unservable,
+    // A part was left to repair for want of a start.
+    NoUsableStart,
+    // A decoded part found no room on disk, and the job waits for room.
+    NoRoom,
+    // A decoded part found no room for a job that no longer fetches.
+    NoRoomAfterFetch,
+}
 // How often one job may report that a dispatch pass found it ineligible.
 //
 // A dispatch wake costs a pass, and passes come in bursts: a job in a phase
@@ -74,97 +102,8 @@ pub(crate) const DISPATCH_INELIGIBLE_LOG_INTERVAL: Duration = Duration::from_sec
 const PASS_RANKING_CONTENTION_RETRIES: usize = 8;
 const PASS_RANKING_CONTENTION_PAUSE: Duration = Duration::from_micros(50);
 
-// How many jobs may hold a throttle window at once.
-//
-// Nothing is asked to tidy up after a job that leaves, so the map bounds
-// itself: expired windows go first, and if every window is still live the
-// whole map goes. Losing a window costs one extra log line, nothing more.
-pub const JOB_LOG_THROTTLE_MAX_JOBS: usize = 256;
-
-// One log-rate window per job.
-//
-// These throttles used to share a single instant across the worker, so the
-// one job failing in a loop spent the window and every other job's *first*
-// line was dropped along with it — silently, which also left the real rate
-// unreadable from the log. Each job gets its own window here, and whatever a
-// closed window swallowed is counted and reported by the next line that gets
-// through it.
-#[derive(Debug)]
-pub struct KeyedLogThrottle<K> {
-    pub windows: HashMap<K, JobLogWindow>,
-}
-
-impl<K> Default for KeyedLogThrottle<K> {
-    fn default() -> Self {
-        Self {
-            windows: HashMap::new(),
-        }
-    }
-}
-
-// The per-job window every job-scoped throttle uses.
-pub type JobLogThrottle = KeyedLogThrottle<JobId>;
-
-#[derive(Debug, Clone, Copy)]
-pub struct JobLogWindow {
-    emitted_at: Instant,
-    suppressed: u64,
-}
-
-impl<K: std::hash::Hash + Eq + Copy> KeyedLogThrottle<K> {
-    // Whether this key may log now, and how many of its emissions the closed
-    // window swallowed since the last one that got through.
-    pub(crate) fn admit(&mut self, job_id: K, interval: Duration) -> Option<u64> {
-        self.admit_at(job_id, interval, Instant::now())
-    }
-
-    pub fn admit_at(&mut self, job_id: K, interval: Duration, now: Instant) -> Option<u64> {
-        match self.windows.get_mut(&job_id) {
-            Some(window) if now.duration_since(window.emitted_at) < interval => {
-                window.suppressed = window.suppressed.saturating_add(1);
-                None
-            }
-            Some(window) => {
-                let suppressed = window.suppressed;
-                window.emitted_at = now;
-                window.suppressed = 0;
-                Some(suppressed)
-            }
-            None => {
-                self.bound_windows(interval, now);
-                self.windows.insert(
-                    job_id,
-                    JobLogWindow {
-                        emitted_at: now,
-                        suppressed: 0,
-                    },
-                );
-                Some(0)
-            }
-        }
-    }
-
-    fn bound_windows(&mut self, interval: Duration, now: Instant) {
-        if self.windows.len() < JOB_LOG_THROTTLE_MAX_JOBS {
-            return;
-        }
-        self.windows
-            .retain(|_, window| now.duration_since(window.emitted_at) < interval);
-        if self.windows.len() >= JOB_LOG_THROTTLE_MAX_JOBS {
-            self.windows.clear();
-        }
-    }
-
-    // Keeps only the windows whose key `keep` accepts.
-    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
-        self.windows.retain(|key, _| keep(key));
-    }
-
-    #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
-    pub(crate) fn last_emitted_at(&self, job_id: K) -> Option<Instant> {
-        self.windows.get(&job_id).map(|window| window.emitted_at)
-    }
-}
+// The per-job window every job-scoped log throttle uses.
+pub type JobLogThrottle = weaver_log_throttle::KeyedThrottle<JobId>;
 
 // How long the servers must stay below their connection cap, with work
 // queued, before that is reported. Short enough to catch a lane that never

@@ -127,6 +127,10 @@ export const nextJa: LocaleDictionary = {
   "next.storage.usage": "使用率 {{percent}}% · 空き {{free}}",
   "next.storage.noCapacity": "容量情報なし",
   "next.storage.noneConfigured": "ストレージが設定されていません",
+  "next.storage.caveat.dockerDesktop":
+    "Docker Desktop の共有: Mac のメインディスクの値の可能性",
+  "next.storage.caveat.dockerDesktopDetail":
+    "Docker Desktop の VirtioFS ファイル共有は、共有フォルダーがどのディスクにあっても Mac のメインディスクの値を返します。この数値はこのフォルダーのものではない可能性があります。Docker Desktop のファイル共有を gRPC FUSE に切り替えるか、Docker Desktop の外で Weaver を実行すると、実際のディスクの値が返されます。",
   "next.waterfall.extractedFiles": "展開されたファイル ({{count}})",
   "next.chart.loading": "{{title}} を読み込み中",
   "next.common.timeLeft": "残り時間",
@@ -1251,7 +1255,7 @@ export const nextJa: LocaleDictionary = {
   "next.proxies.forwardedPort": "転送ポート",
   "next.proxies.username": "ユーザー名",
   "next.proxies.password": "パスワード",
-  "next.proxies.sshKeyHelp": "Ed25519 鍵のみ。",
+  "next.proxies.sshKeyHelp": "Ed25519 または ML-DSA (ssh-mldsa44-ed25519) 鍵。",
   "next.proxies.passphrase": "鍵のパスフレーズ",
   "next.proxies.connection": "接続",
   "next.proxies.tunnel": "トンネル",
@@ -2247,9 +2251,10 @@ export const nextJa: LocaleDictionary = {
     "DNS サーバーは最大 {{limit}} 台まで指定できます。",
   "next.refusal.PROXY_CREDENTIAL_TOO_LARGE": "認証情報が大きすぎます。",
   "next.refusal.PROXY_SSH_USERNAME_REQUIRED": "SSH にはユーザー名が必要です。",
-  "next.refusal.PROXY_SSH_KEY_REQUIRED": "SSH には Ed25519 秘密鍵が必要です。",
+  "next.refusal.PROXY_SSH_KEY_REQUIRED":
+    "SSH には Ed25519 または ML-DSA 秘密鍵が必要です。",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
-    "SSH はパスワードではなく Ed25519 秘密鍵を使います。",
+    "SSH はパスワードではなく Ed25519 または ML-DSA 秘密鍵を使います。",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "SOCKS5 のパスワードにはユーザー名が必要です。",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":
@@ -3072,11 +3077,12 @@ export const nextJa: LocaleDictionary = {
     "{{target}} が時間内に応答しませんでした。",
   "next.proxyFault.DESTINATION_FORBIDDEN":
     "プロキシのルールで {{target}} への接続が許可されていません。",
-  "next.proxyFault.SSH_KEY_MISSING": "SSH には Ed25519 秘密鍵が必要です。",
+  "next.proxyFault.SSH_KEY_MISSING":
+    "SSH には Ed25519 または ML-DSA 秘密鍵が必要です。",
   "next.proxyFault.SSH_KEY_PASSPHRASE":
     "秘密鍵はパスフレーズで保護されています。パスフレーズを入力してください。",
   "next.proxyFault.SSH_KEY_NOT_ED25519":
-    "秘密鍵が Ed25519 ではありません。ssh-keygen -t ed25519 で生成してください。",
+    "秘密鍵が Ed25519 でも ML-DSA でもありません。ssh-keygen -t mldsa44-ed25519 (OpenSSH 10.6 以降) または ssh-keygen -t ed25519 で生成してください。",
   "next.proxyFault.SSH_KEY_UNREADABLE":
     "秘密鍵を読み取れませんでした。BEGIN 行と END 行を含め、鍵全体を貼り付けてください。",
   "next.proxyFault.SSH_HOST_KEY_CHANGED":

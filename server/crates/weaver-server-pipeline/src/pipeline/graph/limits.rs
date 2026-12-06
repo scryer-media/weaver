@@ -51,8 +51,6 @@ const DISK_RESERVE_ENV: &str = "WEAVER_RAR_DIRECT_STORE_HOLDS_DISK_RESERVE_BYTES
 
 // One namespace's scratch ceiling when nothing configures it.
 const SCRATCH_CEILING_DEFAULT_BYTES: u64 = 1024 * 1024 * 1024;
-// The smallest resident limit a host derives, and a sixteenth of the most.
-const RESIDENT_LIMIT_FLOOR_BYTES: u64 = 64 * 1024 * 1024;
 // How many namespaces' worth of scratch the process-wide total allows when
 // nothing configures it.
 const SCRATCH_TOTAL_NAMESPACES: u64 = 4;
@@ -144,16 +142,11 @@ impl HoldSettings {
             config.and_then(|cfg| cfg.holds_scratch_ceiling_bytes),
             SCRATCH_CEILING_DEFAULT_BYTES,
         );
-        let derived_resident_limit = host
-            .total_memory_bytes
-            .map_or(4 * RESIDENT_LIMIT_FLOOR_BYTES, |total| {
-                (total / 16).clamp(RESIDENT_LIMIT_FLOOR_BYTES, 16 * RESIDENT_LIMIT_FLOOR_BYTES)
-            });
-        let default_resident_limit = host
-            .resident_default_cap_bytes
-            .map_or(derived_resident_limit, |cap| {
-                derived_resident_limit.min(cap)
-            });
+        let default_resident_limit =
+            weaver_server_base::runtime::memory_plan::holds_resident_default_bytes(
+                host.total_memory_bytes,
+                host.resident_default_cap_bytes,
+            );
         Self {
             resident_limit_bytes: pick(
                 env.resident_limit,

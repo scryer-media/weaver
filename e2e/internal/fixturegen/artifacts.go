@@ -36,6 +36,7 @@ func Artifacts() map[string]Artifact {
 	add(Artifact{
 		Name:       "clip-sample",
 		Files:      []string{"sample.mkv"},
+		Recorded:   map[string]string{"sample.mkv": samplePayloadPath},
 		Toolchains: []string{VideoToolchain},
 		Notes:      "120 s of synthetic 1080p H.264 with an AAC tone, the payload the RAR, 7z, zip and tar families wrap.",
 		Build: func(ctx context.Context, env *Env) error {
@@ -51,6 +52,7 @@ func Artifacts() map[string]Artifact {
 	add(Artifact{
 		Name:       "clip-preview",
 		Files:      []string{"preview.mkv"},
+		Recorded:   map[string]string{"preview.mkv": previewPayloadPath},
 		Toolchains: []string{VideoToolchain},
 		Notes: "A noisy 1080p preview trimmed to exactly 5 MiB, so the stream-codec fixtures have a fixed-size, genuinely incompressible input. " +
 			"It is deliberately variable-bitrate: a constant-bitrate encode at this scale pads with filler NAL units, and filler is zeros, which every stream codec then compresses away.",
@@ -371,6 +373,7 @@ func Artifacts() map[string]Artifact {
 			"short-720p-av1.mkv",
 			"subtitle-sync-720p-h264.mkv",
 		},
+		Recorded:   sharedClipsRecorded(),
 		Toolchains: []string{VideoToolchain},
 		Notes:      "The five source clips generators encode their payloads from: four synthetic 720p AV1 clips with Opus audio at the durations the media suites expect, and one very low bitrate H.264 clip for subtitle timing.",
 		Build: func(ctx context.Context, env *Env) error {
@@ -384,6 +387,16 @@ func Artifacts() map[string]Artifact {
 	})
 
 	return table
+}
+
+// sharedClipsRecorded maps each shared clip to its exact copy under
+// testdata/shared, where the shared recipe publishes them.
+func sharedClipsRecorded() map[string]string {
+	recorded := map[string]string{}
+	for _, clip := range sharedClips() {
+		recorded[clip.Name] = "testdata/shared/" + clip.Name
+	}
+	return recorded
 }
 
 // sharedClips is the shared-clip table: duration, geometry and the bitrate

@@ -100,6 +100,7 @@ impl Envelopes {
                     // object, which keeps the tails it awaits.
                     open: false,
                     reached: 0,
+                    lost_at: None,
                     length_read: None,
                 },
             );

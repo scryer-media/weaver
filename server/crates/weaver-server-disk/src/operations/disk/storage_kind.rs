@@ -425,7 +425,7 @@ fn seek_penalty(letter: u16) -> Option<bool> {
     let mut descriptor = DEVICE_SEEK_PENALTY_DESCRIPTOR {
         Version: 0,
         Size: 0,
-        IncursSeekPenalty: false,
+        IncursSeekPenalty: 0,
     };
     let mut returned: u32 = 0;
     // SAFETY: the in and out buffers are sized structs that outlive the call.
@@ -448,7 +448,7 @@ fn seek_penalty(letter: u16) -> Option<bool> {
     if ok == 0 || (returned as usize) < std::mem::size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() {
         return None;
     }
-    Some(descriptor.IncursSeekPenalty)
+    Some(descriptor.IncursSeekPenalty != 0)
 }
 
 #[cfg(not(any(target_os = "linux", target_vendor = "apple", windows)))]

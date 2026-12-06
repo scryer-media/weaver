@@ -31,7 +31,7 @@ use weaver_graph::{
 use super::Par2;
 use super::repair::SetRepair;
 use super::sets::{Location, SetState, Volume};
-use super::walker::{Meter, Walker};
+use super::walker::{EXTENSION_TYPE, Meter, Walker};
 use crate::grid::Grid;
 
 #[derive(Serialize, Deserialize)]
@@ -111,6 +111,10 @@ enum PacketFacts {
         file: [u8; 16],
         name: String,
     },
+    // The body of the extension packet that indexes the set's slices by a
+    // second hash, which the set authenticates as it is built. Facts written
+    // before it was kept hold none, and their set verifies as it did.
+    Extension(Vec<u8>),
 }
 
 // A set's metadata packets, as the set keeps them. They encode as their
@@ -171,6 +175,9 @@ impl PacketFacts {
                 file: *name.file_id.as_bytes(),
                 name: name.name.clone(),
             },
+            Packet::Unknown { packet_type, body } if *packet_type == EXTENSION_TYPE => {
+                Self::Extension(body.clone())
+            }
             Packet::RecoverySlice(_) | Packet::Unknown { .. } => return None,
         })
     }
@@ -217,6 +224,10 @@ impl PacketFacts {
                 file_id: FileId::from_bytes(file),
                 name,
             }),
+            Self::Extension(body) => Packet::Unknown {
+                packet_type: EXTENSION_TYPE,
+                body,
+            },
         }
     }
 }

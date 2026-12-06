@@ -317,8 +317,7 @@ impl LegSockets {
                     Some(receive_buffer) => {
                         weaver_torrent::network::utp_datagrams(socket, requested, receive_buffer)
                     }
-                    None => Ok(Arc::new(tokio::net::UdpSocket::from_std(socket)?)
-                        as Arc<dyn DatagramSocket>),
+                    None => weaver_torrent::network::leg_datagrams(socket),
                 }
             });
         }
@@ -354,7 +353,25 @@ impl LegSockets {
                 None => carrier.bind(addr).await,
             }
             .map_err(io::Error::other)?;
-            let carried = Carried::new(socket, addr, utp.is_some());
+            // Bound again the way it was bound first, inside the tunnel that
+            // replaces the one it is in.
+            let rebind: Rebind = match &inbound {
+                Some(inbound) => {
+                    let inbound = Arc::clone(inbound);
+                    Box::new(move |port| {
+                        let inbound = Arc::clone(&inbound);
+                        Box::pin(async move { inbound.bind_datagrams(port).await })
+                    })
+                }
+                None => {
+                    let carrier = Arc::clone(&carrier);
+                    Box::new(move |_| {
+                        let carrier = Arc::clone(&carrier);
+                        Box::pin(async move { carrier.bind(addr).await })
+                    })
+                }
+            };
+            let carried = Carried::new(socket, addr, utp.is_some()).rebinding(rebind);
             Ok(Arc::new(match (hold, inbound) {
                 (Some(hold), Some(inbound)) if follows => {
                     carried.following(inbound, addr.ip(), slot.port.subscribe(), hold)
@@ -476,10 +493,87 @@ struct Carried {
     follower: Mutex<Option<Abort<()>>>,
     // Whether `socket` moves: a receive then carries on on the new one.
     moves: bool,
+    // Binds `socket` again inside each tunnel that replaces its own.
+    keeper: Mutex<Option<Abort<()>>>,
+    // Whether `keeper` runs: a socket whose tunnel stopped is then waited
+    // out, not failed.
+    rebinds: bool,
     _forwarded: Option<ForwardedHold>,
 }
 
 type CarriedSocket = tokio::sync::watch::Sender<Option<Arc<dyn TunnelSocket>>>;
+
+// Binds a carried socket again on a port, inside the tunnel that is the
+// leg's now.
+type Rebind = Box<
+    dyn Fn(
+            u16,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<Arc<dyn TunnelSocket>, weaver_tunnel::TunnelError>>
+                    + Send,
+            >,
+        > + Send
+        + Sync,
+>;
+
+const REBIND_RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
+const REBIND_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(30);
+
+// The wait after the `failures`th bind in a row to fail: doubling from the
+// first, up to the most.
+fn rebind_retry_wait(failures: u32) -> std::time::Duration {
+    REBIND_RETRY_FIRST
+        .saturating_mul(1u32 << failures.saturating_sub(1).min(16))
+        .min(REBIND_RETRY_MAX)
+}
+
+const CARRIED_SEND_REST_FIRST: std::time::Duration = std::time::Duration::from_millis(100);
+const CARRIED_SEND_REST_MAX: std::time::Duration = std::time::Duration::from_secs(5);
+
+// The rest after the `failures`th send in a row to fail on a socket that is
+// still open: doubling from the first, up to the most.
+fn carried_send_rest(failures: u32) -> std::time::Duration {
+    CARRIED_SEND_REST_FIRST
+        .saturating_mul(1u32 << failures.saturating_sub(1).min(16))
+        .min(CARRIED_SEND_REST_MAX)
+}
+
+// What a carried socket is while its tunnel is being replaced: a link that
+// is down. A packet sent is lost, nothing arrives, and it holds none of the
+// tunnel's bytes, so the old socket's go back before the new one takes its
+// own.
+struct Parked {
+    local: SocketAddr,
+    link_mtu: Option<u16>,
+}
+
+#[async_trait::async_trait]
+impl TunnelSocket for Parked {
+    async fn send_to(&self, _: &[u8], _: SocketAddr) -> io::Result<()> {
+        Ok(())
+    }
+    async fn recv_from(&self, _: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        std::future::pending().await
+    }
+    fn local_addr(&self) -> Option<SocketAddr> {
+        Some(self.local)
+    }
+    fn link_mtu(&self) -> Option<u16> {
+        self.link_mtu
+    }
+    fn is_closed(&self) -> bool {
+        false
+    }
+    async fn closed(&self) {
+        std::future::pending().await
+    }
+}
+
+// Whether `held` is the socket `other` is.
+fn same_socket(held: &Arc<dyn TunnelSocket>, other: &Arc<dyn TunnelSocket>) -> bool {
+    std::ptr::addr_eq(Arc::as_ptr(held), Arc::as_ptr(other))
+}
 
 struct CarriedWorker {
     task: Option<tokio::task::JoinHandle<()>>,
@@ -554,6 +648,10 @@ struct CarriedSends {
     pending: Mutex<CarriedPending>,
     ready: tokio::sync::Notify,
     terminal: tokio::sync::watch::Sender<bool>,
+    // Whether the socket is bound again when its tunnel is replaced: a send
+    // that fails on a closed socket is then a lost packet, not the socket's
+    // end.
+    rebinds: std::sync::atomic::AtomicBool,
 }
 
 impl CarriedSends {
@@ -596,6 +694,8 @@ impl CarriedSends {
         let Some(mut socket) = placed.borrow_and_update().clone() else {
             return;
         };
+        // Sends in a row that failed on a socket still open.
+        let mut failures = 0u32;
         loop {
             let ready = self.ready.notified();
             tokio::pin!(ready);
@@ -638,13 +738,40 @@ impl CarriedSends {
             {
                 departure.left(handed_off);
             }
-            if let Err(error) = sent
-                && !fails_only_its_target(&error)
-            {
-                // A deferred error belongs to the accepted packet, not to a
-                // later MTU probe. End this socket instead of misattributing it.
-                self.stop(Some(format!("the tunnel datagram send failed: {error}")));
-                return;
+            let mut replaced = false;
+            let mut rest = None;
+            match sent {
+                Ok(()) => failures = 0,
+                Err(error) if fails_only_its_target(&error) => {}
+                // A datagram the path refuses for its size is that packet's
+                // loss alone: a smaller one still leaves, so nothing rests.
+                Err(error) if weaver_torrent::network::is_message_size_error(&error) => {}
+                Err(error) if socket.is_closed() => {
+                    if self.rebinds.load(Ordering::Relaxed) {
+                        // The tunnel stopped under the packet, which is lost
+                        // with it. The socket carries on inside its
+                        // replacement.
+                        replaced = true;
+                    } else {
+                        self.stop(Some(format!("the tunnel datagram send failed: {error}")));
+                        return;
+                    }
+                }
+                Err(error) => {
+                    // The socket is open: the packet is lost, and the socket
+                    // rests before its next send and carries on, as its
+                    // receive does after an error on an open socket.
+                    failures = failures.saturating_add(1);
+                    let wait = carried_send_rest(failures);
+                    weaver_log_throttle::warn_throttled!(
+                        every = std::time::Duration::from_secs(60),
+                        failures,
+                        rest_ms = wait.as_millis() as u64,
+                        %error,
+                        "a torrent datagram send through the tunnel failed; the packet is lost and the socket rests before its next send"
+                    );
+                    rest = Some(wait);
+                }
             }
             let waiters = {
                 let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
@@ -658,6 +785,28 @@ impl CarriedSends {
             for waker in waiters {
                 waker.wake();
             }
+            if let Some(wait) = rest {
+                // Senders meanwhile wait on the queue's own bound. A stop
+                // ends the rest.
+                let mut terminal = self.terminal.subscribe();
+                tokio::select! {
+                    () = tokio::time::sleep(wait) => {}
+                    _ = terminal.wait_for(|stopped| *stopped) => return,
+                }
+            }
+            if replaced {
+                // Nothing more is handed to the closed socket: the next
+                // packet waits for the one put in its place.
+                match placed
+                    .changed()
+                    .await
+                    .ok()
+                    .and_then(|()| placed.borrow_and_update().clone())
+                {
+                    Some(moved) => socket = moved,
+                    None => return,
+                }
+            }
         }
     }
 }
@@ -669,6 +818,7 @@ impl Carried {
                 pending: Mutex::new(CarriedPending::default()),
                 ready: tokio::sync::Notify::new(),
                 terminal: tokio::sync::watch::channel(false).0,
+                rebinds: std::sync::atomic::AtomicBool::new(false),
             })
         });
         let bind_addr = socket.local_addr().unwrap_or(requested);
@@ -688,8 +838,106 @@ impl Carried {
             }),
             follower: Mutex::new(None),
             moves: false,
+            keeper: Mutex::new(None),
+            rebinds: false,
             _forwarded: None,
         }
+    }
+
+    // It outlives its tunnel. When the tunnel it is bound in stops, as one
+    // the leg replaces does, it is bound again through `bind` on the port it
+    // holds, inside the tunnel that is the leg's then. Until that bind
+    // answers it is a link that is down: what is sent is lost and nothing
+    // arrives. A bind that fails is tried again, further apart each time.
+    fn rebinding(mut self, bind: Rebind) -> Self {
+        let placed = Arc::clone(&self.socket);
+        let bind_addr = Arc::clone(&self.bind_addr);
+        let link_mtu = self.link_mtu;
+        let keeper = tokio::spawn(async move {
+            let mut seen = placed.subscribe();
+            loop {
+                let Some(current) = seen.borrow_and_update().clone() else {
+                    return;
+                };
+                tokio::select! {
+                    () = current.closed() => {}
+                    // Moved to another port, or stopped.
+                    _ = seen.changed() => continue,
+                }
+                let local = *bind_addr.lock().unwrap_or_else(PoisonError::into_inner);
+                let parked: Arc<dyn TunnelSocket> = Arc::new(Parked { local, link_mtu });
+                // One moved or stopped meanwhile is left as it is.
+                let parks = placed.send_if_modified(|now| {
+                    let held = now.as_ref().is_some_and(|held| same_socket(held, &current));
+                    if held {
+                        *now = Some(Arc::clone(&parked));
+                    }
+                    held
+                });
+                drop(current);
+                if !parks {
+                    continue;
+                }
+                seen.borrow_and_update();
+                tracing::info!(
+                    port = local.port(),
+                    "the tunnel under a torrent datagram socket stopped; binding it again in the tunnel's replacement"
+                );
+                let mut failures = 0u32;
+                loop {
+                    let bound = tokio::select! {
+                        bound = bind(local.port()) => bound,
+                        // Moved to a forwarded port, or stopped.
+                        _ = seen.changed() => break,
+                    };
+                    match bound {
+                        Ok(socket) => {
+                            let addr = socket.local_addr().unwrap_or(local);
+                            let placed_again = placed.send_if_modified(|now| {
+                                let held =
+                                    now.as_ref().is_some_and(|held| same_socket(held, &parked));
+                                if held {
+                                    *bind_addr.lock().unwrap_or_else(PoisonError::into_inner) =
+                                        addr;
+                                    *now = Some(socket);
+                                }
+                                held
+                            });
+                            if placed_again {
+                                tracing::info!(
+                                    port = addr.port(),
+                                    "the torrent datagram socket is bound in the tunnel again"
+                                );
+                            }
+                            break;
+                        }
+                        Err(error) => {
+                            failures = failures.saturating_add(1);
+                            let wait = rebind_retry_wait(failures);
+                            weaver_log_throttle::warn_throttled!(
+                                every = std::time::Duration::from_secs(60),
+                                port = local.port(),
+                                failures,
+                                retry_ms = wait.as_millis() as u64,
+                                %error,
+                                "the torrent datagram socket could not be bound in the tunnel again; trying again"
+                            );
+                            tokio::select! {
+                                () = tokio::time::sleep(wait) => {}
+                                _ = seen.changed() => break,
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        self.keeper = Mutex::new(Some(Abort(keeper)));
+        self.moves = true;
+        self.rebinds = true;
+        if let Some(sends) = &self.sends {
+            sends.rebinds.store(true, Ordering::Relaxed);
+        }
+        self
     }
 
     // It keeps the leg's forwarded port, and stays on the port it is bound.
@@ -764,6 +1012,10 @@ impl Carried {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
+        self.keeper
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         self.socket.send_replace(None);
         if let Some(worker) = self
             .worker
@@ -788,6 +1040,16 @@ fn stopped_socket() -> io::Error {
         io::ErrorKind::BrokenPipe,
         "the tunnel datagram socket stopped",
     )
+}
+
+// Until the socket's sends stop; never, for one with no send queue.
+async fn sends_stopped(terminal: &mut Option<tokio::sync::watch::Receiver<bool>>) {
+    match terminal {
+        Some(terminal) => {
+            let _ = terminal.changed().await;
+        }
+        None => std::future::pending().await,
+    }
 }
 
 // Until the carried socket moves or stops; never, for one that stays.
@@ -816,9 +1078,6 @@ impl DatagramSocket for Carried {
         buf: &'a mut [u8],
     ) -> BoxFuture<'a, io::Result<(usize, SocketAddr)>> {
         shared(async move {
-            let Some(sends) = &self.sends else {
-                return self.socket()?.recv_from(buf).await;
-            };
             let mut moved = self.moves.then(|| self.socket.subscribe());
             let mut socket = match moved.as_mut() {
                 Some(moved) => moved
@@ -827,13 +1086,29 @@ impl DatagramSocket for Carried {
                     .ok_or_else(stopped_socket)?,
                 None => self.socket()?,
             };
-            let mut terminal = sends.terminal.subscribe();
-            let stopped = *terminal.borrow_and_update();
+            let mut terminal = self.sends.as_ref().map(|sends| sends.terminal.subscribe());
+            let stopped = terminal
+                .as_mut()
+                .is_some_and(|terminal| *terminal.borrow_and_update());
             if !stopped {
                 loop {
                     tokio::select! {
-                        result = socket.recv_from(buf) => return result,
-                        _ = terminal.changed() => break,
+                        result = socket.recv_from(buf) => {
+                            // A socket whose tunnel stopped is bound again
+                            // in the replacement: the receive waits for it.
+                            if !(result.is_err() && self.rebinds && socket.is_closed()) {
+                                return result;
+                            }
+                            tokio::select! {
+                                () = sends_stopped(&mut terminal) => break,
+                                () = moved_socket(&mut moved) => {}
+                            }
+                            match self.socket.borrow().clone() {
+                                Some(now) => socket = now,
+                                None => break,
+                            }
+                        }
+                        () = sends_stopped(&mut terminal) => break,
                         () = moved_socket(&mut moved) => match self.socket.borrow().clone() {
                             Some(now) => socket = now,
                             None => break,
@@ -841,9 +1116,12 @@ impl DatagramSocket for Carried {
                     }
                 }
             }
-            Err(CarriedSends::error(
-                &sends.pending.lock().unwrap_or_else(PoisonError::into_inner),
-            ))
+            Err(match &self.sends {
+                Some(sends) => CarriedSends::error(
+                    &sends.pending.lock().unwrap_or_else(PoisonError::into_inner),
+                ),
+                None => stopped_socket(),
+            })
         })
     }
 
@@ -856,7 +1134,13 @@ impl DatagramSocket for Carried {
             if let Some(mut sender) = self.send_handle() {
                 return std::future::poll_fn(|cx| sender.poll_send_to(cx, buf, target)).await;
             }
-            self.socket()?.send_to(buf, target).await?;
+            let socket = self.socket()?;
+            match socket.send_to(buf, target).await {
+                // The tunnel stopped under the packet, which is lost with
+                // it. The socket carries on inside its replacement.
+                Err(_) if self.rebinds && socket.is_closed() => {}
+                sent => sent?,
+            }
             Ok(buf.len())
         })
     }
@@ -1630,7 +1914,7 @@ fn gateway_socket<'a>(
                 "the leg binds no socket of its own",
             ))
         })?;
-        Ok(Arc::new(tokio::net::UdpSocket::from_std(socket)?) as Arc<dyn DatagramSocket>)
+        weaver_torrent::network::leg_datagrams(socket)
     })
 }
 

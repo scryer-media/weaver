@@ -5,12 +5,17 @@
 // in-memory namespace face that counts its reads, and segment cutting the
 // way a namespace cuts them.
 
+mod audit;
+#[cfg(unix)]
+pub(crate) mod measure;
 pub(crate) mod replay;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use weaver_graph::recovery::MemberAccess;
+use weaver_graph::recovery::{MemberAccess, SharedRead};
 use weaver_graph::{
     Beside, ByteRange, Delivery, Emit, MemberId, Namespace, Object, ObjectId, Placement,
     Provenance, Segment, Standing, VolumeIndex,
@@ -182,6 +187,31 @@ pub(crate) fn par2_set_from(
     recovery: u32,
     volumes: u32,
 ) -> Vec<(String, Vec<u8>)> {
+    created(stem, files, block, first, recovery, volumes, false)
+}
+
+// The same set, every volume carrying the extension packet that indexes its
+// slices and recovery blocks by a second hash, as par2-rs's creator writes
+// it.
+pub(crate) fn par2_set_indexed(
+    stem: &str,
+    files: &[(&str, &[u8])],
+    block: u64,
+    recovery: u32,
+    volumes: u32,
+) -> Vec<(String, Vec<u8>)> {
+    created(stem, files, block, 0, recovery, volumes, true)
+}
+
+fn created(
+    stem: &str,
+    files: &[(&str, &[u8])],
+    block: u64,
+    first: u32,
+    recovery: u32,
+    volumes: u32,
+    indexed: bool,
+) -> Vec<(String, Vec<u8>)> {
     use par2_rs::create::{BlockSizing, Par2Creator, Par2CreatorOptions, RecoveryAmount};
 
     let dir = tempfile::tempdir().unwrap();
@@ -196,7 +226,12 @@ pub(crate) fn par2_set_from(
     options.volume_count = Some(volumes);
     options.first_exponent = first;
     let creator = Par2Creator::new(options);
-    let created = creator.create(&creator.plan().unwrap()).unwrap();
+    let plan = creator.plan().unwrap();
+    let created = if indexed {
+        creator.create_blake3(&plan).unwrap().0
+    } else {
+        creator.create(&plan).unwrap()
+    };
     read_outputs(&created.output_paths)
 }
 
@@ -295,6 +330,8 @@ pub(crate) struct Store {
     // The bytes of members read back.
     pub(crate) read_bytes: u64,
     pub(crate) volume_reads: usize,
+    // The bytes of volumes read back.
+    pub(crate) volume_read_bytes: u64,
     pub(crate) writes: usize,
     // A directory lent for work on files, as a namespace that keeps them
     // lends one.
@@ -305,9 +342,80 @@ pub(crate) struct Store {
     pub(crate) will_write: u64,
     // Members the namespace has no room to rebuild.
     pub(crate) withheld: BTreeSet<MemberId>,
+    // Reads made, and bytes read, through the handles `shared` gave out.
+    pub(crate) shared: Arc<(AtomicUsize, AtomicU64)>,
+    // The ranges repairs said they proved bad and could not rebuild.
+    pub(crate) found: Vec<(MemberId, ByteRange)>,
+    // Readahead advice asked for, here and through the shared handles.
+    pub(crate) advised: Arc<AtomicU64>,
+}
+
+// A member's bytes as `Store::shared` hands them out.
+struct SharedBytes {
+    bytes: Vec<u8>,
+    ranges: Vec<ByteRange>,
+    counts: Arc<(AtomicUsize, AtomicU64)>,
+    advised: Arc<AtomicU64>,
+}
+
+impl SharedRead for SharedBytes {
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> bool {
+        let wanted = ByteRange::at(offset, into.len() as u64);
+        if !self.ranges.iter().any(|range| range.covers(wanted)) {
+            return false;
+        }
+        let Some(piece) = self.bytes.get(wanted.start as usize..wanted.end as usize) else {
+            return false;
+        };
+        self.counts.0.fetch_add(1, Ordering::Relaxed);
+        self.counts
+            .1
+            .fetch_add(piece.len() as u64, Ordering::Relaxed);
+        into.copy_from_slice(piece);
+        true
+    }
+
+    fn advise(&self, offset: u64, len: u64) -> bool {
+        let wanted = ByteRange::at(offset, len);
+        let taken = self.ranges.iter().any(|range| range.covers(wanted));
+        if taken {
+            self.advised.fetch_add(1, Ordering::Relaxed);
+        }
+        taken
+    }
 }
 
 impl MemberAccess for Store {
+    // A handle over a copy of the member's bytes, when none of `ranges`
+    // reaches a hole.
+    fn shared(&mut self, member: MemberId, ranges: &[ByteRange]) -> Option<Box<dyn SharedRead>> {
+        let bytes = self.members.get(&member)?;
+        let holes = self.holes.get(&member).map_or(&[][..], Vec::as_slice);
+        if ranges
+            .iter()
+            .any(|range| holes.iter().any(|hole| hole.intersect(*range).is_some()))
+        {
+            return None;
+        }
+        Some(Box::new(SharedBytes {
+            bytes: bytes.clone(),
+            ranges: ranges.to_vec(),
+            counts: Arc::clone(&self.shared),
+            advised: Arc::clone(&self.advised),
+        }))
+    }
+
+    // Advice for bytes of the member that arrived is taken.
+    fn advise(&self, member: MemberId, range: ByteRange) -> bool {
+        let holes = self.holes.get(&member).map_or(&[][..], Vec::as_slice);
+        let taken = self.members.contains_key(&member)
+            && !holes.iter().any(|hole| hole.intersect(range).is_some());
+        if taken {
+            self.advised.fetch_add(1, Ordering::Relaxed);
+        }
+        taken
+    }
+
     fn withheld(&self, member: MemberId) -> bool {
         self.withheld.contains(&member)
     }
@@ -329,6 +437,10 @@ impl MemberAccess for Store {
             }
             None => false,
         }
+    }
+
+    fn found_damaged(&mut self, member: MemberId, range: ByteRange) {
+        self.found.push((member, range));
     }
 
     fn scratch(&mut self) -> Option<PathBuf> {
@@ -386,6 +498,7 @@ impl MemberAccess for Store {
         let end = (range.end.min(bytes.len() as u64)) as usize;
         match bytes.get(range.start as usize..end) {
             Some(piece) => {
+                self.volume_read_bytes += piece.len() as u64;
                 into.extend_from_slice(piece);
                 true
             }

@@ -1070,6 +1070,9 @@ pub(crate) struct KernelUdp {
     // datagram alone from then on: a device that cannot take such a send
     // fails every one of them.
     run_failures: std::sync::atomic::AtomicU8,
+    // Closed when a leg the socket was bound through is revoked: from then
+    // on every send and receive fails.
+    gate: weaver_tunnel::pipe::LegGate,
 }
 
 // See `KernelUdp::run_failures`.
@@ -1094,6 +1097,7 @@ impl KernelUdp {
             unregistered: parking_lot::Mutex::new(Some(socket)),
             dual_stack,
             size_sends: parking_lot::Mutex::new(()),
+            gate: weaver_tunnel::pipe::LegGate::open(),
         })
     }
 
@@ -1117,8 +1121,11 @@ impl KernelUdp {
         Ok(())
     }
 
-    // The registered socket.
+    // The registered socket, while the legs it was bound through stand.
+    // Every send and receive takes it at each poll, so none goes out or
+    // comes in once one of them is revoked.
     fn io(&self) -> io::Result<&tokio::net::UdpSocket> {
+        self.gate.check()?;
         self.socket.get().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotConnected,
@@ -1351,15 +1358,121 @@ impl KernelUdp {
 /// as [`SocketFactory::bind_utp`] asks: its receive buffer `receive_buffer`
 /// bytes as far as the host allows, its datagrams fragmented as the host
 /// does, all but its size probes to IPv4 peers, and its I/O registered by
-/// uTP with the runtime uTP reads and sends it on.
+/// uTP with the runtime uTP reads and sends it on. It stops when a leg it
+/// was bound through is revoked.
 pub fn utp_datagrams(
-    socket: std::net::UdpSocket,
+    bound: weaver_tunnel::pipe::LocalUdp,
     requested: SocketAddr,
     receive_buffer: usize,
 ) -> io::Result<Arc<dyn DatagramSocket>> {
+    let weaver_tunnel::pipe::LocalUdp { socket, gate } = bound;
     crate::udp_options::set_for_utp(&socket, requested, receive_buffer);
     let dual_stack = crate::udp_options::takes_ipv4(&socket);
-    Ok(Arc::new(KernelUdp::unregistered(socket, dual_stack)?))
+    let mut udp = KernelUdp::unregistered(socket, dual_stack)?;
+    udp.gate = gate;
+    Ok(Arc::new(udp))
+}
+
+/// A kernel datagram socket a leg bound, registered with the runtime
+/// entered now and used as the plain socket it is: it stops when a leg it
+/// was bound through is revoked.
+pub fn leg_datagrams(bound: weaver_tunnel::pipe::LocalUdp) -> io::Result<Arc<dyn DatagramSocket>> {
+    Ok(Arc::new(LegUdp {
+        socket: tokio::net::UdpSocket::from_std(bound.socket)?,
+        gate: bound.gate,
+    }))
+}
+
+// A plain kernel datagram socket behind its legs' gate.
+struct LegUdp {
+    socket: tokio::net::UdpSocket,
+    gate: weaver_tunnel::pipe::LegGate,
+}
+
+impl LegUdp {
+    // The socket, while the legs it was bound through stand. Every send and
+    // receive takes it at each poll.
+    fn io(&self) -> io::Result<&tokio::net::UdpSocket> {
+        self.gate.check()?;
+        Ok(&self.socket)
+    }
+}
+
+impl DatagramSocket for LegUdp {
+    fn spreads_streams(&self) -> bool {
+        true
+    }
+
+    fn bind_addr(&self) -> SocketAddr {
+        self.socket
+            .local_addr()
+            .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], 0)))
+    }
+
+    fn recv_from<'a>(
+        &'a self,
+        buf: &'a mut [u8],
+    ) -> BoxFuture<'a, io::Result<(usize, SocketAddr)>> {
+        Box::pin(async move { gated_recv_from(self.io()?, &self.gate, buf).await })
+    }
+
+    fn send_to<'a>(
+        &'a self,
+        buf: &'a [u8],
+        target: SocketAddr,
+    ) -> BoxFuture<'a, io::Result<usize>> {
+        Box::pin(async move { gated_send_to(self.io()?, &self.gate, buf, target).await })
+    }
+
+    fn poll_send_to(
+        &self,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+        target: SocketAddr,
+    ) -> Poll<io::Result<usize>> {
+        self.io()?.poll_send_to(cx, buf, target)
+    }
+}
+
+// One datagram from `socket`, waited for as tokio's own `recv_from` waits,
+// alongside any number of other tasks, with `gate` checked before every try:
+// none is taken once a leg the socket was bound through is revoked.
+async fn gated_recv_from(
+    socket: &tokio::net::UdpSocket,
+    gate: &weaver_tunnel::pipe::LegGate,
+    buf: &mut [u8],
+) -> io::Result<(usize, SocketAddr)> {
+    socket
+        .async_io(
+            tokio::io::Interest::READABLE | tokio::io::Interest::ERROR,
+            || {
+                gate.check()?;
+                let (len, from) = socket2::SockRef::from(socket).recv_from(as_uninit(&mut *buf))?;
+                let from = from.as_socket().ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "a datagram from no IP address")
+                })?;
+                Ok((len, from))
+            },
+        )
+        .await
+}
+
+// One datagram to `target` on `socket`, waited for as tokio's own `send_to`
+// waits, alongside any number of other tasks, with `gate` checked before
+// every try: none goes out once a leg the socket was bound through is
+// revoked.
+async fn gated_send_to(
+    socket: &tokio::net::UdpSocket,
+    gate: &weaver_tunnel::pipe::LegGate,
+    buf: &[u8],
+    target: SocketAddr,
+) -> io::Result<usize> {
+    socket
+        .async_io(tokio::io::Interest::WRITABLE, || {
+            gate.check()?;
+            socket2::SockRef::from(socket).send_to(buf, &target.into())
+        })
+        .await
 }
 
 /// Datagrams the kernel sockets sent from slices, each in one system call.
@@ -1432,7 +1545,7 @@ impl DatagramSocket for KernelUdp {
         buf: &'a mut [u8],
     ) -> BoxFuture<'a, io::Result<(usize, SocketAddr)>> {
         Box::pin(async move {
-            let (len, from) = self.io()?.recv_from(buf).await?;
+            let (len, from) = gated_recv_from(self.io()?, &self.gate, buf).await?;
             Ok((len, canonical_socket_addr(from)))
         })
     }
@@ -1442,7 +1555,9 @@ impl DatagramSocket for KernelUdp {
         buf: &'a [u8],
         target: SocketAddr,
     ) -> BoxFuture<'a, io::Result<usize>> {
-        Box::pin(async move { self.io()?.send_to(buf, self.toward(target)).await })
+        Box::pin(
+            async move { gated_send_to(self.io()?, &self.gate, buf, self.toward(target)).await },
+        )
     }
 
     fn poll_send_to(
@@ -1573,6 +1688,9 @@ impl DatagramSocket for KernelUdp {
 
 #[cfg(test)]
 mod mapped_endpoint_tests;
+
+#[cfg(test)]
+mod leg_gate_tests;
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {

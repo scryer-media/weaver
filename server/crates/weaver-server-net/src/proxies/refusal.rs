@@ -563,9 +563,9 @@ impl std::fmt::Display for NetworkRefusal {
             Self::ProxyDnsServerDuplicate => "a DNS server is listed only once",
             Self::ProxyCredentialTooLarge => "proxy credential is too large",
             Self::ProxySshUsernameRequired => "SSH requires a username",
-            Self::ProxySshKeyRequired => "SSH requires an Ed25519 private key",
+            Self::ProxySshKeyRequired => "SSH requires an Ed25519 or ML-DSA private key",
             Self::ProxySshPasswordUnsupported => {
-                "SSH requires an Ed25519 private key and takes no password"
+                "SSH requires an Ed25519 or ML-DSA private key and takes no password"
             }
             Self::ProxySocks5PasswordNeedsUsername => "SOCKS5 proxy password requires a username",
             Self::ProxySocks5CredentialLength => "SOCKS5 credentials must fit in 255 bytes",

@@ -5,7 +5,9 @@ use super::cache::HistoryCacheQueries;
 use super::database::HistoryDatabase;
 use std::path::PathBuf;
 
-use super::model::{HistoryEditFields, HistoryFilter, HistoryOrder, HistoryOrderKey};
+use super::model::{
+    HistoryEditFields, HistoryFilter, HistoryOrder, HistoryOrderKey, HistoryOutput,
+};
 use super::record::{IntegrationEventRow, JobHistoryRow};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_engine};
@@ -42,6 +44,15 @@ const JOB_HISTORY_SELECT_ALIASED: &str =
 #[cfg(any(test, feature = "test-support"))]
 pub const JOB_HISTORY_SELECTS: [&str; 2] = [JOB_HISTORY_SELECT, JOB_HISTORY_SELECT_ALIASED];
 
+/// A page of the files a torrent's history entry lists as held whole: the
+/// folder they are under, and each file's place in the list with its path
+/// relative to that folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryCompletedFiles {
+    pub root: String,
+    pub files: Vec<(u64, String)>,
+}
+
 pub trait HistoryQueries {
     fn get_job_history(&self, job_id: u64) -> Result<Option<JobHistoryRow>, StateError>;
     fn get_job_history_profiled(
@@ -74,6 +85,18 @@ pub trait HistoryQueries {
         limit: usize,
     ) -> Result<Vec<(String, u64)>, StateError>;
     fn has_archived_history_file(&self, job_id: u64, ordinal: u64) -> Result<bool, StateError>;
+    fn incomplete_history_files_among(
+        &self,
+        job_id: u64,
+        paths: Vec<String>,
+    ) -> Result<std::collections::HashSet<String>, StateError>;
+    fn history_incomplete_files_recorded(&self, job_id: u64) -> Result<bool, StateError>;
+    fn history_completed_files_page(
+        &self,
+        job_id: u64,
+        from: u64,
+        limit: usize,
+    ) -> Result<Option<HistoryCompletedFiles>, StateError>;
     fn list_job_history(&self, filter: &HistoryFilter) -> Result<Vec<JobHistoryRow>, StateError>;
     fn count_job_history(&self, filter: &HistoryFilter) -> Result<u32, StateError>;
     fn count_job_history_by_category(
@@ -87,6 +110,7 @@ pub trait HistoryQueries {
     fn job_history_ids_among(&self, job_ids: &[u64]) -> Result<Vec<u64>, StateError>;
     fn job_history_edit_fields(&self, job_id: u64)
     -> Result<Option<HistoryEditFields>, StateError>;
+    fn job_history_output(&self, job_id: u64) -> Result<Option<HistoryOutput>, StateError>;
     fn list_integration_events_after(
         &self,
         after_id: Option<i64>,
@@ -295,6 +319,104 @@ impl<D: HistoryDatabase> HistoryQueries for D {
         })
     }
 
+    // Which of `paths`, relative to the job's output folder, the job left
+    // not whole. Bind-sized chunks of primary-key lookups; a page of paths
+    // fits one.
+    fn incomplete_history_files_among(
+        &self,
+        job_id: u64,
+        paths: Vec<String>,
+    ) -> Result<std::collections::HashSet<String>, StateError> {
+        if paths.is_empty() {
+            return Ok(std::collections::HashSet::new());
+        }
+        let datastore = self.borrow().datastore();
+        let per = max_rows_for_engine(datastore.engine(), 1)
+            .saturating_sub(1)
+            .max(1);
+        self.borrow().run_sql_blocking_read(async move {
+            let mut found = std::collections::HashSet::new();
+            for chunk in paths.chunks(per) {
+                let placeholders = vec!["{}"; chunk.len()].join(", ");
+                let mut args = Vec::with_capacity(chunk.len() + 1);
+                args.push(SqlArg::I64(job_id as i64));
+                args.extend(chunk.iter().cloned().map(SqlArg::Text));
+                let rows = SqlRuntime::fetch_all(
+                    datastore.read_exec(),
+                    &format!(
+                        "SELECT path FROM job_history_incomplete_files
+                          WHERE job_id = {{}} AND path IN ({placeholders})"
+                    ),
+                    &args,
+                )
+                .await?;
+                for row in rows {
+                    found.insert(row.text("path")?);
+                }
+            }
+            Ok(found)
+        })
+    }
+
+    // Whether the history entry came with the list of files its job left
+    // not whole; false for an entry that is not there.
+    fn history_incomplete_files_recorded(&self, job_id: u64) -> Result<bool, StateError> {
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            let row = SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT incomplete_files_recorded FROM job_history WHERE job_id = {}",
+                &[SqlArg::I64(job_id as i64)],
+            )
+            .await?;
+            row.map_or(Ok(false), |row| row.bool("incomplete_files_recorded"))
+        })
+    }
+
+    // The files a torrent's history entry lists as held whole, from the
+    // `from`th on, at most `limit` of them, and the folder they are under;
+    // `None` when the entry is not there or came without that list. One
+    // read of the entry by its key and one range of the list's.
+    fn history_completed_files_page(
+        &self,
+        job_id: u64,
+        from: u64,
+        limit: usize,
+    ) -> Result<Option<HistoryCompletedFiles>, StateError> {
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            let Some(row) = SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT completed_files_root FROM job_history WHERE job_id = {}",
+                &[SqlArg::I64(job_id as i64)],
+            )
+            .await?
+            else {
+                return Ok(None);
+            };
+            let Some(root) = row.opt_text("completed_files_root")? else {
+                return Ok(None);
+            };
+            let rows = SqlRuntime::fetch_all(
+                datastore.read_exec(),
+                "SELECT ordinal, path FROM job_history_completed_files
+                  WHERE job_id = {} AND ordinal >= {}
+                  ORDER BY ordinal LIMIT {}",
+                &[
+                    SqlArg::I64(job_id as i64),
+                    SqlArg::I64(from.min(i64::MAX as u64) as i64),
+                    SqlArg::I64(limit.min(i64::MAX as usize) as i64),
+                ],
+            )
+            .await?;
+            let files = rows
+                .iter()
+                .map(|row| Ok((row.i64("ordinal")?.max(0) as u64, row.text("path")?)))
+                .collect::<Result<Vec<_>, StateError>>()?;
+            Ok(Some(HistoryCompletedFiles { root, files }))
+        })
+    }
+
     // The visibility predicate is applied in SQL, before pagination.
     fn list_job_history(&self, filter: &HistoryFilter) -> Result<Vec<JobHistoryRow>, StateError> {
         let datastore = self.borrow().datastore();
@@ -452,6 +574,32 @@ impl<D: HistoryDatabase> HistoryQueries for D {
                     name: row.text("name")?,
                     category: row.opt_text("category")?,
                     metadata: row.opt_text("metadata")?,
+                    archived_at: row.opt_i64("archived_at")?,
+                })
+            })
+            .transpose()
+        })
+    }
+
+    // The status, output folder, protocol and archive time of `job_id`'s
+    // history row, as `get_job_history` decodes them, or `None` when it has
+    // no row: what a read of the job's delivered files needs, without the
+    // row's metadata and server attribution.
+    fn job_history_output(&self, job_id: u64) -> Result<Option<HistoryOutput>, StateError> {
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            let row = SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT status, output_dir, protocol, archived_at FROM job_history
+                  WHERE job_id = {}",
+                &[SqlArg::I64(job_id as i64)],
+            )
+            .await?;
+            row.map(|row| {
+                Ok(HistoryOutput {
+                    status: row.text("status")?,
+                    output_dir: row.opt_text("output_dir")?,
+                    protocol: history_protocol(&row.text("protocol")?)?,
                     archived_at: row.opt_i64("archived_at")?,
                 })
             })
@@ -729,11 +877,14 @@ pub fn job_history_row_from_sql(
         completed_at: row.i64("completed_at")?,
         metadata: row.opt_text("metadata")?,
         server_attribution: row.opt_text("server_attribution")?,
-        protocol: {
-            let protocol = row.text("protocol")?;
-            weaver_server_jobs::jobs::model::Protocol::parse(&protocol)
-                .ok_or_else(|| StateError::Database(format!("unknown job protocol: {protocol}")))?
-        },
+        protocol: history_protocol(&row.text("protocol")?)?,
         archived_at: row.opt_i64("archived_at")?,
     })
+}
+
+fn history_protocol(
+    protocol: &str,
+) -> Result<weaver_server_jobs::jobs::model::Protocol, StateError> {
+    weaver_server_jobs::jobs::model::Protocol::parse(protocol)
+        .ok_or_else(|| StateError::Database(format!("unknown job protocol: {protocol}")))
 }

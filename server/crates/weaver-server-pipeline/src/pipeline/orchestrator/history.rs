@@ -23,6 +23,7 @@ impl Pipeline {
         self.deferred_moves.remove(&job_id);
         self.moves_awaiting_disk.remove(&job_id);
         self.reserved_complete_destinations.remove(&job_id);
+        self.delivery_renames.remove(&job_id);
         self.active_download_passes.remove(&job_id);
         self.jobs_finalizing_download.remove(&job_id);
         self.active_download_connections_by_job.remove(&job_id);
@@ -117,6 +118,22 @@ impl Pipeline {
             }
         };
         let completed = matches!(state.status, JobStatus::Complete | JobStatus::Partial);
+        // What a delivered graph job left in its output that is not whole,
+        // under the names the final move gave it: every other file there is
+        // a completed file. `None` when no delivery says.
+        let incomplete_files: Option<std::sync::Arc<[String]>> = if completed {
+            self.graph_delivery(job_id).map(|delivery| {
+                incomplete_output_files(
+                    &delivery,
+                    self.delivery_renames
+                        .get(&job_id)
+                        .map_or(&[][..], Vec::as_slice),
+                )
+                .into()
+            })
+        } else {
+            None
+        };
 
         // Low-frequency: one observation per job reaching a terminal status.
         // `created_at` is an `Instant` the job state already carries, so the
@@ -252,11 +269,12 @@ impl Pipeline {
         self.persist_download_summary_before_archive(job_id);
         self.persist_support_facts_before_archive(job_id);
         let archive_started = Instant::now();
-        let archived = match self.db.try_queue_archive_job_with_terminal_cause(
+        let archived = match self.db.try_queue_delivered_archive(
             job_id,
             row,
             typed_terminal_cause,
             failure_kind,
+            incomplete_files,
         ) {
             Ok(archived) => archived,
             Err(e) => {
@@ -359,5 +377,111 @@ impl Pipeline {
                 crate::pipeline::queue::Change::changed(())
             });
         });
+    }
+}
+
+// The files a delivery left in its output that are not whole, relative to the
+// output folder, under the names `renames` gave them, in order: damaged,
+// unrepaired, unchecked and withheld files, and any other file it delivered
+// as it stands. Files it never wrote (unnamed, removed) are not listed.
+pub(crate) fn incomplete_output_files(
+    delivery: &crate::pipeline::graph::status::Delivery,
+    renames: &[crate::ingest::FileRename],
+) -> Vec<String> {
+    let normalize = |name: &str| name.replace('\\', "/");
+    let renamed: HashMap<String, &str> = renames
+        .iter()
+        .map(|rename| (normalize(&rename.from), rename.to.as_str()))
+        .collect();
+    // A name renamed more than once follows each rename, at most as many
+    // steps as there are renames.
+    let final_name = |name: &str| {
+        let mut name = normalize(name);
+        for _ in 0..renames.len() {
+            match renamed.get(&name) {
+                Some(to) if normalize(to) != name => name = normalize(to),
+                _ => break,
+            }
+        }
+        name
+    };
+    let mut names: Vec<String> = delivery
+        .damaged
+        .iter()
+        .chain(&delivery.unrepaired)
+        .chain(&delivery.unchecked)
+        .chain(delivery.withheld.iter().map(|(name, _)| name))
+        .chain(
+            delivery
+                .files
+                .iter()
+                .filter(|file| !file.whole)
+                .map(|file| &file.name),
+        )
+        .map(|name| final_name(name))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+#[cfg(test)]
+mod incomplete_output_files_tests {
+    use super::incomplete_output_files;
+    use crate::ingest::FileRename;
+    use crate::pipeline::graph::status::Delivery;
+    use crate::pipeline::graph::status::claims::Delivered;
+
+    fn delivered(name: &str, whole: bool) -> Delivered {
+        Delivered {
+            name: name.to_string(),
+            from: name.to_string(),
+            depth: 0,
+            whole,
+            crc32: None,
+        }
+    }
+
+    #[test]
+    fn lists_every_file_left_not_whole_under_its_final_name() {
+        let delivery = Delivery {
+            whole: vec!["Show.S01E01.mkv".into(), "Show.S01E03.mkv".into()],
+            damaged: vec!["Show.S01E02.mkv".into()],
+            unrepaired: vec!["sub\\Show.S01E04.mkv".into()],
+            unchecked: vec!["extra.bin".into()],
+            unnamed: vec!["never-arrived.bin".into()],
+            removed: vec!["sample.exe".into()],
+            files: vec![
+                delivered("Show.S01E01.mkv", true),
+                delivered("Show.S01E02.mkv", false),
+                delivered("sub\\Show.S01E04.mkv", false),
+                delivered("extra.bin", false),
+                delivered("Show.S01E03.mkv", true),
+            ],
+            ..Delivery::default()
+        };
+        let renames = [FileRename {
+            from: "Show.S01E02.mkv".into(),
+            to: "Renamed.S01E02.mkv".into(),
+            full_name: String::new(),
+        }];
+        assert_eq!(
+            incomplete_output_files(&delivery, &renames),
+            vec![
+                "Renamed.S01E02.mkv".to_string(),
+                "extra.bin".to_string(),
+                "sub/Show.S01E04.mkv".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_whole_delivery_lists_nothing() {
+        let delivery = Delivery {
+            whole: vec!["Movie.mkv".into()],
+            files: vec![delivered("Movie.mkv", true)],
+            ..Delivery::default()
+        };
+        assert!(incomplete_output_files(&delivery, &[]).is_empty());
     }
 }

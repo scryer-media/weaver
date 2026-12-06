@@ -23,7 +23,17 @@ export interface StorageVolume {
   capacity: { totalBytes: number; usedBytes: number; freeBytes: number } | null;
   /** The mount path or drive root the path lies on, when the daemon has read it. */
   drive?: string | null;
+  /** Why the capacity may be another disk's, when the daemon can tell. */
+  capacityCaveat?: StorageCapacityCaveat | null;
 }
+
+/**
+ * A reason the daemon gives for doubting a path's capacity figures.
+ *
+ * `DOCKER_DESKTOP_FILE_SHARE`: a folder Docker Desktop shares from a Mac with
+ * VirtioFS, where every folder is handed the Mac's main disk's figures.
+ */
+export type StorageCapacityCaveat = "DOCKER_DESKTOP_FILE_SHARE";
 
 export interface StorageMount {
   key: string;
@@ -32,6 +42,8 @@ export interface StorageMount {
   paths: string[];
   capacity: StorageVolume["capacity"];
   error: string | null;
+  /** The caveat of the first of its paths that has one. */
+  caveat: StorageCapacityCaveat | null;
 }
 
 const MIB = 1024 * 1024;
@@ -103,6 +115,7 @@ export function storageMounts(
       probed.push({ path: volume.path, key: existing.key });
       existing.paths.push(volume.path);
       existing.label = sharedPath(existing.paths);
+      existing.caveat ??= volume.capacityCaveat ?? null;
       continue;
     }
     const key = volume.drive
@@ -115,6 +128,7 @@ export function storageMounts(
       paths: [volume.path],
       capacity: volume.capacity,
       error: null,
+      caveat: volume.capacityCaveat ?? null,
     });
   }
 
@@ -137,6 +151,7 @@ export function storageMounts(
       paths: [volume.path],
       capacity: null,
       error: volume.error,
+      caveat: null,
     });
   }
   // Back in the order the daemon listed the paths.

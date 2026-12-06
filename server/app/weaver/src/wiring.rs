@@ -319,6 +319,21 @@ mod tests {
 
     use weaver_server_core::jobs::ids::JobId;
 
+    // The memory plan counts the NNTP read buffers by its own copy of the
+    // engine's two figures; they must stay the engine's.
+    #[test]
+    fn the_memory_plan_counts_the_nntp_read_buffers_the_engine_sizes() {
+        use weaver_server_core::runtime::memory_plan;
+        assert_eq!(
+            memory_plan::NNTP_READ_MEMORY_SHARE,
+            weaver_nntp::connection::READ_BUFFER_MEMORY_SHARE
+        );
+        assert_eq!(
+            memory_plan::NNTP_READ_BUDGET_MAX_BYTES,
+            weaver_nntp::connection::READ_BUFFER_BUDGET_MAX
+        );
+    }
+
     fn test_profile() -> SystemProfile {
         use weaver_server_core::runtime::system_profile::{
             CpuProfile, DiskProfile, FilesystemType, MemoryProfile, StorageClass,

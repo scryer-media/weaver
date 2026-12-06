@@ -36,6 +36,7 @@ mod logging;
 mod memmove;
 mod restart;
 mod shutdown;
+mod slow_statement_layer;
 #[cfg(windows)]
 mod tray_ipc;
 mod usage;
@@ -268,9 +269,19 @@ async fn async_main() {
     // registry as a whole, so a layer with its own filter still sees events
     // this one drops.
     let (env_filter, env_filter_handle) = tracing_subscriber::reload::Layer::new(env_filter);
+    // sqlx's slow-statement warning carries the whole statement; it reaches
+    // the outputs only as the short, throttled line its own layer writes.
+    let not_slow_statement = tracing_subscriber::filter::filter_fn(|metadata| {
+        !slow_statement_layer::is_slow_statement(metadata)
+    });
     tracing_subscriber::registry()
-        .with(layers.with_filter(env_filter))
+        .with(
+            layers
+                .with_filter(env_filter)
+                .with_filter(not_slow_statement),
+        )
         .with(job_debug_layer::layer())
+        .with(slow_statement_layer::layer())
         .init();
     weaver_server_core::runtime::log_filter::install(
         startup_directives,

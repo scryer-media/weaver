@@ -785,6 +785,45 @@ pub async fn clear_archived_history_files_tx(
     Ok(())
 }
 
+// The files `job_id` left in its output that are not whole, relative to the
+// output folder, in place of any list before, and whether its history row
+// has that list: `None` when nothing could say. In bind-sized chunks, each
+// one statement. A path listed twice is one row.
+pub async fn replace_job_history_incomplete_files_tx(
+    tx: &mut SqlTx<'_>,
+    job_id: i64,
+    paths: Option<&[String]>,
+) -> Result<(), StateError> {
+    tx.execute(
+        "DELETE FROM job_history_incomplete_files WHERE job_id = {}",
+        &[SqlArg::I64(job_id)],
+    )
+    .await?;
+    tx.execute(
+        "UPDATE job_history SET incomplete_files_recorded = {} WHERE job_id = {}",
+        &[SqlArg::Bool(paths.is_some()), SqlArg::I64(job_id)],
+    )
+    .await?;
+    let mut paths: Vec<&String> = paths.unwrap_or_default().iter().collect();
+    paths.sort_unstable();
+    paths.dedup();
+    let rows = max_rows_for_tx(tx, 2);
+    for chunk in paths.chunks(rows) {
+        let values = vec!["({}, {})"; chunk.len()].join(", ");
+        let mut args = Vec::with_capacity(chunk.len() * 2);
+        for path in chunk {
+            args.push(SqlArg::I64(job_id));
+            args.push(SqlArg::Text((*path).clone()));
+        }
+        tx.execute(
+            &format!("INSERT INTO job_history_incomplete_files (job_id, path) VALUES {values}"),
+            &args,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 fn job_history_args(entry: &JobHistoryRow) -> Vec<SqlArg> {
     let (release_name, search_key) =
         crate::history::attributes::history_search_columns(&entry.name, entry.metadata.as_deref());
