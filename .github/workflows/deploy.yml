@@ -1075,8 +1075,9 @@ jobs:
           export JEMALLOC_SYS_WITH_LG_PAGE=12
           entropy_headers="$(bash .github/scripts/prepare-musl-entropy.sh "$RUNNER_TEMP")"
           export AWS_LC_SYS_CFLAGS="${CFLAGS_x86_64_unknown_linux_musl} -idirafter ${entropy_headers}"
-          # Cross-language LTO: clang compiles the C libraries to bitcode and
-          # lld links them with Rust's bitcode as one module.
+          # Cross-language LTO: clang compiles aws-lc's C to bitcode and lld
+          # links it with Rust's bitcode as one module; the other C libraries
+          # stay machine code.
           . "$RUNNER_TEMP/cross-lto-env.sh"
           if [ "${WEAVER_SCCACHE_ENABLED:-false}" = "true" ]; then
             export CC_x86_64_unknown_linux_musl="sccache ${CC_x86_64_unknown_linux_musl}"
@@ -1195,8 +1196,9 @@ jobs:
           # which roughly doubles the peak of a fat-LTO final compile.
           export RUSTFLAGS="${RUSTFLAGS} -C llvm-args=-enable-machine-outliner=never"
           if [ -s "$RUNNER_TEMP/cross-lto-env.sh" ]; then
-            # Release: cross-language LTO. clang compiles the C libraries to
-            # bitcode and lld links them with Rust's bitcode as one module.
+            # Release: cross-language LTO. clang compiles aws-lc's C to
+            # bitcode and lld links it with Rust's bitcode as one module; the
+            # other C libraries stay machine code.
             . "$RUNNER_TEMP/cross-lto-env.sh"
             if [ "${WEAVER_SCCACHE_ENABLED:-false}" = "true" ]; then
               export CC_aarch64_unknown_linux_musl="sccache ${CC_aarch64_unknown_linux_musl}"
@@ -1522,6 +1524,13 @@ jobs:
       CXXFLAGS_aarch64_apple_darwin: "-DNDEBUG -ffunction-sections -fdata-sections -fvisibility=hidden"
       # Thin LTO, as on the Intel package.
       CARGO_PROFILE_RELEASE_LTO: thin
+      # Release builds link aws-lc's C and Rust with cross-language ThinLTO,
+      # using the LLVM release that matches rustc's LLVM. The archive is pinned to the
+      # release's published size and SHA-256 digest.
+      LLVM_RELEASE_VERSION: "23.1.5"
+      LLVM_RELEASE_ARCHIVE: LLVM-23.1.5-macOS-ARM64.tar.zst
+      LLVM_RELEASE_SHA256: 503de30ef90311e0b143623801b19af2250adac6d69faed65ad0051170202e3b
+      LLVM_RELEASE_SIZE: "870686518"
       # Pull requests only prove the tree compiles and links, so they build
       # the fast ci-throwaway profile, as Scryer does. Tags build release.
       WEAVER_CARGO_PROFILE: ${{ github.event_name == 'pull_request' && 'ci-throwaway' || 'release' }}
@@ -1537,6 +1546,11 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Install target
         run: rustup target add aarch64-apple-darwin
+      - name: Install LLVM matching rustc
+        if: ${{ env.WEAVER_CARGO_PROFILE == 'release' }}
+        run: |
+          llvm_bin="$(bash .github/scripts/install-llvm-release.sh "$LLVM_RELEASE_VERSION" "$LLVM_RELEASE_ARCHIVE" "$LLVM_RELEASE_SHA256" "$LLVM_RELEASE_SIZE" "$RUNNER_TEMP/llvm")"
+          printf 'WEAVER_LLVM_BIN=%s\n' "$llvm_bin" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-bin: false
@@ -1561,6 +1575,7 @@ jobs:
           path: apps/weaver-web/dist
       - name: Set target CPU flags
         run: |
+          cargo run -p xtask --locked -- cross-lto-env --target "aarch64-apple-darwin" --profile "${WEAVER_CARGO_PROFILE}" --llvm-bin "${WEAVER_LLVM_BIN:-}" --wrapper-dir "$RUNNER_TEMP/cross-lto" > "$RUNNER_TEMP/cross-lto-env.sh"
           printf 'RUSTFLAGS=%s\n' "$(cargo run -p xtask --locked -- print-rustflags --ci --target "aarch64-apple-darwin" --lane portable)" >> "$GITHUB_ENV"
       - name: Build release binary
         run: |
@@ -1578,6 +1593,15 @@ jobs:
           # jemalloc fixes its page size when it is compiled; Apple Silicon is
           # 16 KiB. Pinned so the artifact never inherits a runner's page size.
           export JEMALLOC_SYS_WITH_LG_PAGE=14
+          if [ -s "$RUNNER_TEMP/cross-lto-env.sh" ]; then
+            # Release: cross-language ThinLTO. clang compiles aws-lc's C to
+            # bitcode and ld64.lld links it with Rust's bitcode; the other C
+            # libraries stay machine code.
+            . "$RUNNER_TEMP/cross-lto-env.sh"
+            if [ "${WEAVER_SCCACHE_ENABLED:-false}" = "true" ]; then
+              export CC_aarch64_apple_darwin="sccache ${CC_aarch64_apple_darwin}"
+            fi
+          fi
           cargo build -p weaver --bins --profile ${{ env.WEAVER_CARGO_PROFILE }} --locked --target aarch64-apple-darwin
       - name: Verify native libraries are statically bundled
         run: |
@@ -2204,6 +2228,16 @@ jobs:
       # cfg(not(windows)) dependency and is never compiled here.
       CC_aarch64_pc_windows_msvc: clang-cl
       CXX_aarch64_pc_windows_msvc: clang-cl
+      # Thin LTO, as on the macOS packages.
+      CARGO_PROFILE_RELEASE_LTO: thin
+      # Release builds link aws-lc's C and Rust with cross-language ThinLTO,
+      # using the LLVM release that matches rustc's LLVM, once its archive is
+      # pinned to the release's published size and SHA-256 digest. Until then
+      # aws-lc stays machine code and only Rust is link-time optimised.
+      LLVM_RELEASE_VERSION: "23.1.5"
+      LLVM_RELEASE_ARCHIVE: ""
+      LLVM_RELEASE_SHA256: ""
+      LLVM_RELEASE_SIZE: ""
       # Pull requests only prove the tree compiles and links, so they build
       # the fast ci-throwaway profile, as Scryer does. Tags build release.
       WEAVER_CARGO_PROFILE: ${{ github.event_name == 'pull_request' && 'ci-throwaway' || 'release' }}
@@ -2219,6 +2253,12 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Install target
         run: rustup target add aarch64-pc-windows-msvc
+      - name: Install LLVM matching rustc
+        if: ${{ env.WEAVER_CARGO_PROFILE == 'release' && env.LLVM_RELEASE_SHA256 != '' }}
+        shell: bash
+        run: |
+          llvm_bin="$(bash .github/scripts/install-llvm-release.sh "$LLVM_RELEASE_VERSION" "$LLVM_RELEASE_ARCHIVE" "$LLVM_RELEASE_SHA256" "$LLVM_RELEASE_SIZE" "$RUNNER_TEMP/llvm")"
+          printf 'WEAVER_LLVM_BIN=%s\n' "$(cygpath -w "$llvm_bin")" >> "$GITHUB_ENV"
       - name: Install WiX v4
         shell: pwsh
         run: |
@@ -2278,8 +2318,22 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          if ($env:WEAVER_LLVM_BIN) {
+            # Release: cross-language ThinLTO. clang-cl compiles aws-lc's C to
+            # bitcode and rust-lld links it with Rust's bitcode; the other C
+            # libraries stay machine code. The values already extend this
+            # step's CFLAGS and RUSTFLAGS.
+            $crossLto = cargo run -p xtask --locked -- cross-lto-env --target "aarch64-pc-windows-msvc" --profile "$env:WEAVER_CARGO_PROFILE" --llvm-bin "$env:WEAVER_LLVM_BIN" --format github-env
+            if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+            }
+            foreach ($line in $crossLto) {
+              $name, $value = $line -split '=', 2
+              Set-Item -Path "env:$name" -Value $value
+            }
+          }
           if ($env:WEAVER_SCCACHE_ENABLED -eq "true") {
-            $env:CC_aarch64_pc_windows_msvc = "sccache clang-cl"
+            $env:CC_aarch64_pc_windows_msvc = "sccache $env:CC_aarch64_pc_windows_msvc"
             $env:CXX_aarch64_pc_windows_msvc = "sccache clang-cl"
           }
           cargo build -p weaver --bins --profile ${{ env.WEAVER_CARGO_PROFILE }} --locked --target aarch64-pc-windows-msvc 2>&1 | Tee-Object -FilePath weaver-windows-arm64-build.log
