@@ -43,8 +43,7 @@ impl VpnProvider for Windscribe {
         http: &dyn ProviderHttp,
         _session: Option<&SessionBlob>,
     ) -> Result<Vec<ProviderServer>, VpnProviderRefusal> {
-        // The list is cached by path; the time breaks the cache, as
-        // gluetun's request does.
+        // The list is cached by path; the time breaks the cache.
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_secs())

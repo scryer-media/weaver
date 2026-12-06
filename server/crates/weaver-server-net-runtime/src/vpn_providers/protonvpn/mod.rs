@@ -40,8 +40,7 @@ pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
         ServerFilterKind::Tor,
         ServerFilterKind::Stream,
     ],
-    // gluetun's defaults for Proton (configuration/settings/wireguard.go)
-    // and the DNS server Proton's configurations name.
+    // The addresses and DNS server Proton's configurations name.
     wireguard: WireGuardDefaults {
         port: 51820,
         tunnel_addresses: &["10.2.0.2/32", "2a07:b944::2:2/128"],

@@ -109,7 +109,7 @@ pub fn parse(pages: &[Vec<u8>]) -> Result<Vec<ProviderServer>, VpnProviderRefusa
                 continue;
             }
             match by_host.get_mut(&hostname) {
-                // A later table's city fills in, as gluetun's does.
+                // A later table's city fills in.
                 Some(row) => {
                     if !city.trim().is_empty() {
                         row.city = bounded(&city);

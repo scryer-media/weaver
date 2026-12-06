@@ -84,7 +84,7 @@ pub fn parse(body: &[u8]) -> Result<Vec<ProviderServer>, VpnProviderRefusal> {
         .filter(|server| !server.hostnames.wireguard.is_empty())
         .map(|server| {
             let mut row = base_server(&server.hostnames.wireguard, &server.wg_public_key);
-            // "City, Region", as gluetun splits it.
+            // "City, Region".
             let (city, region) = server
                 .city
                 .split_once(", ")

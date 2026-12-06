@@ -2,9 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 //
 // Country names by ISO 3166-1 alpha-2 code, as VPN providers name a
-// server's exit country. The list follows gluetun's
-// internal/constants/countries.go (MIT, Copyright (c) 2018 Quentin McGaw),
-// translated to Rust and sorted by code; modified 2026-12-05.
+// server's exit country, sorted by code.
 
 const COUNTRIES: &[(&str, &str)] = &[
     ("AD", "Andorra"),

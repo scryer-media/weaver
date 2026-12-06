@@ -25,7 +25,7 @@ pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
         ServerFilterKind::Category,
         ServerFilterKind::Dedicated,
     ],
-    // gluetun's default address for NordVPN (configuration/settings/wireguard.go).
+    // The address every NordVPN WireGuard configuration uses.
     wireguard: WireGuardDefaults {
         port: 51820,
         tunnel_addresses: &["10.5.0.2/32"],

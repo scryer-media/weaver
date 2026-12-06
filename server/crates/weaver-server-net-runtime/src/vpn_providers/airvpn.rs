@@ -29,7 +29,7 @@ pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
 };
 
 const URL: &str = "https://airvpn.org/api/status/";
-// Every AirVPN server answers to the one key gluetun names.
+// Every AirVPN server answers to this one key.
 const PUBLIC_KEY: &str = "PyLCXAQT8KkM4T+dUsOQfn+Ub3pGxfGlxkIApuig+hk=";
 
 pub struct AirVpn;
