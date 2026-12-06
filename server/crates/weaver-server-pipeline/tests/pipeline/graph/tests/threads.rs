@@ -3352,6 +3352,7 @@ fn whole_checkpoint(
         parts: of(&delta.parts),
         holds: of(&delta.holds),
         held_parts: of(&delta.held_parts),
+        adopted_files: delta.adopted_files.clone().unwrap_or_default(),
     };
     let read = snapshot(&rows).unwrap();
     (rows, read)

@@ -120,6 +120,9 @@ impl Pipeline {
         seg_id: SegmentId,
         terminal_state: SegmentTerminalState,
     ) -> bool {
+        if self.try_handle_adoption_sample_failed(seg_id) {
+            return false;
+        }
         let job_id = seg_id.file_id.job_id;
         if self.segment_already_delivered(seg_id) {
             // Delivery is a terminal state too, and it is held in the assembly
@@ -173,6 +176,7 @@ impl Pipeline {
         // The job's root marks the article's range damaged, and its objects
         // rule on the loss.
         self.graph_article_lost(seg_id);
+        self.note_adoption_check_segment_failed(seg_id);
         true
     }
 
