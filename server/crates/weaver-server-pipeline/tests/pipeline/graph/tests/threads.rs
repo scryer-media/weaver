@@ -258,9 +258,15 @@ async fn a_delivery_is_renamed_by_the_thread_of_the_volume_it_lands_on() {
         pipeline.graph_run_said(said);
         pipeline.start_move_to_complete(job_id).await.unwrap();
     }
-    // Everything of the job's has run, and the move's task has yet to.
+    // Everything of the job's has run, and the move's task has yet to. The
+    // volume's thread counts a batch after its operations return, so each
+    // reading is taken with the thread standing, nothing left to count.
+    let watch = pipeline.volume_writers.hold(&volume);
+    watch.open();
+    watch.wait_parked();
     let before = volume.writer.operations.load(Ordering::Relaxed);
     let done = pipeline.move_done_rx.recv().await.unwrap();
+    watch.wait_parked();
     assert!(volume.writer.operations.load(Ordering::Relaxed) > before);
     pipeline.handle_move_to_complete_done(done).await;
     assert!(!working_dir.join("lantern.bin").exists());
