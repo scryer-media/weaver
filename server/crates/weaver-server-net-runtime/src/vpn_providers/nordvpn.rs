@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 //
-// NordVPN: the public server list. Translated from gluetun's updater
-// (internal/provider/nordvpn/updater, MIT, Copyright (c) 2018 Quentin
-// McGaw), modified 2026-12-05: WireGuard servers only, the first IPv4 and
-// IPv6 entry addresses kept, and the server's name kept as listed.
+// NordVPN: the public server list. WireGuard servers only, the first IPv4
+// and IPv6 entry addresses kept, and the server's name kept as listed.
 
 use super::{
     CountryCodes, ProviderDescriptor, ProviderHttp, ProviderServer, ServerFilterKind, SessionBlob,

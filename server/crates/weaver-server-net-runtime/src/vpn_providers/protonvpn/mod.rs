@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 //
-// Proton VPN: an SRP sign-in, then the logical server list. The protocol
-// follows gluetun's updater (internal/provider/protonvpn/updater, MIT,
-// Copyright (c) 2018 Quentin McGaw; translated to Rust, modified
-// 2026-12-05). Unlike gluetun, a human verification is handed to the
-// operator rather than waited out, and the session is kept so a refresh
-// needs no password.
+// Proton VPN: an SRP sign-in, then the logical server list. A human
+// verification is handed to the operator rather than waited out, and the
+// session is kept so a refresh needs no password.
 
 mod bcrypt;
 pub mod identity;

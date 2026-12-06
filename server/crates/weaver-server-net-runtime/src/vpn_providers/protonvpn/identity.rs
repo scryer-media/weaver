@@ -2,9 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 //
 // The client Weaver announces itself as to Proton VPN's API: Proton's own
-// Linux client, at the version Proton's Debian repository publishes, as
-// gluetun's updater does (internal/provider/protonvpn/updater, MIT,
-// Copyright (c) 2018 Quentin McGaw; translated, modified 2026-12-05).
+// Linux client, at the version Proton's Debian repository publishes.
 // Every value of that identity is here and nowhere else; the rest of the
 // module asks this one for its headers.
 

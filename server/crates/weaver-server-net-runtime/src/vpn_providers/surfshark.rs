@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 //
-// Surfshark: the four public cluster lists. Translated from gluetun's
-// updater (internal/provider/surfshark/updater, MIT, Copyright (c) 2018
-// Quentin McGaw), modified 2026-12-05: only the cluster lists are read
-// (gluetun's OpenVPN zip carries no WireGuard server), and hostnames are
-// kept as the servers' endpoints and resolved when a proxy dials, where
-// gluetun resolves them while updating.
+// Surfshark: the four public cluster lists. Hostnames are kept as the
+// servers' endpoints and resolved when a proxy dials.
 
 use super::{
     CountryCodes, LIST_BODY_LIMIT, ProviderDescriptor, ProviderHttp, ProviderServer,

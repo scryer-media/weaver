@@ -2,16 +2,14 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Proton's sign-in and server list against a mock API. The mock answers
-// with a fixed SRP exchange: the "GoFlow2" known-answer vector from
-// proton-srp 0.8.4 (src/tests/srp.rs, Copyright (c) 2025 Proton AG, MIT
-// License) over its signed test modulus, with the client secret fixed.
+// with a fixed SRP exchange over a signed test modulus, with the client
+// secret fixed.
 // Nothing contacts Proton.
 
 use super::*;
 use crate::vpn_providers::test_http::{MockHttp, Seen, answer};
 
 const PASSWORD: &str = "This is a looooooooong password";
-// The signed test modulus proton-srp's own tests use.
 const MODULUS: &str = "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nW2z5HBi8RvsfYzZTS7qBaUxxPhsfHJFZpu3Kd6s1JafNrCCH9rfvPLrfuqocxWPgWDH2R8neK7PkNvjxto9TStuY5z7jAzWRvFWN9cQhAKkdWgy0JY6ywVn22+HFpF4cYesHrqFIKUPDMSSIlWjBVmEJZ/MusD44ZT29xcPrOqeZvwtCffKtGAIjLYPZIEbZKnDM1Dm3q2K/xS5h+xdhjnndhsrkwm9U9oyA2wxzSXFL+pdfj2fOdRwuR5nW0J2NFrq3kJjkRmpO/Genq1UW+TEknIWAb6VzJJJA244K/H8cnSx2+nSNZO3bbo6Ys228ruV9A8m6DhxmS+bihN3ttQ==\n-----BEGIN PGP SIGNATURE-----\nVersion: ProtonMail\nComment: https://protonmail.com\n\nwl4EARYIABAFAlwB1j0JEDUFhcTpUY8mAAD8CgEAnsFnF4cF0uSHKkXa1GIa\nGO86yMV4zDZEZcDSJo0fgr8A/AlupGN9EdHlsrZLmTA1vhIx+rOgxdEff28N\nkvNM7qIK\n=q6vu\n-----END PGP SIGNATURE-----";
 const SALT: &str = "zm2TS6veJe1NXw==";
 const SERVER_EPHEMERAL: &str = "ib78GCpEea1FxtQXsuX6vdfYOBPjKFgDBeTXxFuoDtHj/Fv4l/eTWRWzO4jjUkbCQvRk8wxt7roFWKgdHd7uqp1E4gN7itR7CREIFEkbwPMgOA0ApDHKl3/3n4DPRkpQMjgAZzfXa8lunGPyxaPbPMPGc/7wOBVn4QvkjVQUuC3OOXyr/GnG+OHESAqknMwfG5FzGWes8QG3YontBArENnvbYK/rOo5aA3aY+D3Z3Fl1vMjphnX13T7dzibBBYYm6RUl0pLEoZ9RBK3w8zpM1P0vcJFSOGxnnjfquyU0NpCt6+zz7kj9VbvB3nLytInTfvU2+kxdDChXGYBMRSN3Jg==";

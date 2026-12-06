@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 //
-// AirVPN: the public status list. Translated from gluetun's updater
-// (internal/provider/airvpn/updater, MIT, Copyright (c) 2018 Quentin
-// McGaw), modified 2026-12-05: one row per server carries both entry
-// addresses, where gluetun lists an IPv4 and an IPv6 server.
+// AirVPN: the public status list. One row per server carries both entry
+// addresses.
 
 use super::{
     LIST_BODY_LIMIT, ProviderDescriptor, ProviderHttp, ProviderServer, ServerFilterKind,

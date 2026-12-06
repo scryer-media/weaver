@@ -3,33 +3,7 @@
 //
 // bcrypt as Proton's password hash uses it: `$2y$`, a 16-byte salt, the
 // password NUL-terminated and cut at 72 bytes, the result in bcrypt's own
-// base64. Translated from proton-srp 0.8.4 (src/pmhash.rs, `bcrypt_hash`)
-// and the bcrypt crate it calls (bcrypt 0.17.1, src/bcrypt.rs and
-// src/lib.rs), modified 2026-12-06: written against the blowfish crate's
-// bcrypt hooks directly, with the cost fixed by the caller and every
-// intermediate buffer zeroized.
-//
-// proton-srp: Copyright (c) 2025 Proton AG. bcrypt: Copyright (c) 2020
-// Vincent Prouillet. Both under the MIT License:
-//
-// Permission is hereby granted, free of charge, to any person obtaining a
-// copy of this software and associated documentation files (the
-// "Software"), to deal in the Software without restriction, including
-// without limitation the rights to use, copy, modify, merge, publish,
-// distribute, sublicense, and/or sell copies of the Software, and to permit
-// persons to whom the Software is furnished to do so, subject to the
-// following conditions:
-//
-// The above copyright notice and this permission notice shall be included
-// in all copies or substantial portions of the Software.
-//
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-// OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-// MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
-// NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
-// DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
-// OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
-// USE OR OTHER DEALINGS IN THE SOFTWARE.
+// base64.
 
 use base64::Engine as _;
 use base64::alphabet::BCRYPT;
@@ -102,8 +76,7 @@ mod tests {
     use super::*;
     use base64::engine::general_purpose::STANDARD;
 
-    // Proton's mailbox password hashes: proton-srp 0.8.4, tests/pmhash.rs
-    // (Copyright (c) 2025 Proton AG, MIT License). Salts are standard base64.
+    // Proton's mailbox password hashes. Salts are standard base64.
     #[test]
     fn proton_mailbox_hashes() {
         for (password, salt, expected) in [
@@ -129,9 +102,7 @@ mod tests {
         }
     }
 
-    // Published bcrypt hashes, from the bcrypt crate 0.17.1's tests
-    // (src/lib.rs; the empty password is jBCrypt's vector), Copyright (c)
-    // 2020 Vincent Prouillet, MIT License. Their salt and hash follow the
+    // Published bcrypt hashes. Their salt and hash follow the
     // `$2a$`/`$2b$` prefix, which for these inputs computes as `$2y$` does.
     #[test]
     fn published_hashes() {

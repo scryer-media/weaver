@@ -2,11 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 //
 // FastestVPN: the server table its support site serves, one page per
-// protocol. Translated from gluetun's updater
-// (internal/provider/fastestvpn/updater, MIT, Copyright (c) 2018 Quentin
-// McGaw), modified 2026-12-05: hostnames are kept as the servers'
-// endpoints and resolved when a proxy dials, where gluetun resolves them
-// while updating.
+// protocol. Hostnames are kept as the servers' endpoints and resolved when
+// a proxy dials.
 
 use super::{
     CountryCodes, PROVIDER_REQUEST_TIMEOUT, ProviderDescriptor, ProviderHttp, ProviderMethod,

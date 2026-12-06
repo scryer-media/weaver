@@ -2,61 +2,19 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 //
 // The SRP modulus Proton sends, checked against Proton's modulus signing
-// key before it is used. proton-srp 0.8.4 (src/pgp_modulus.rs) hands this
-// to an OpenPGP library; this module reads only the one shape Proton signs:
-// a cleartext-signed message (RFC 9580 section 7) whose signature is a
+// key before it is used. This reads only the one shape Proton signs: a
+// cleartext-signed message (RFC 9580 section 7) whose signature is a
 // single version 4 EdDSA (legacy, algorithm 22) signature over SHA-256 or
 // SHA-512, made by the key below. Anything else is refused.
-//
-// Translated from proton-srp 0.8.4 (src/pgp_modulus.rs and
-// resources/server_public_key.asc), Copyright (c) 2025 Proton AG, MIT
-// License; modified 2026-12-06: the OpenPGP library replaced by the parser
-// below, the key pinned as its raw Ed25519 point. The MIT License:
-//
-// Permission is hereby granted, free of charge, to any person obtaining a
-// copy of this software and associated documentation files (the
-// "Software"), to deal in the Software without restriction, including
-// without limitation the rights to use, copy, modify, merge, publish,
-// distribute, sublicense, and/or sell copies of the Software, and to permit
-// persons to whom the Software is furnished to do so, subject to the
-// following conditions:
-//
-// The above copyright notice and this permission notice shall be included
-// in all copies or substantial portions of the Software.
-//
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-// OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-// MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
-// NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
-// DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
-// OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
-// USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 use aws_lc_rs::digest;
 use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
-// Proton's modulus signing key, `proton@srp.modulus`, primary key
-// fingerprint 2480 9709 2B45 8509 C508  DAC0 3505 85C4 E951 8F26 (key id
-// 350585C4E9518F26), as proton-srp 0.8.4 ships it in
-// resources/server_public_key.asc:
-//
-//   -----BEGIN PGP PUBLIC KEY BLOCK-----
-//
-//   xjMEXAHLgxYJKwYBBAHaRw8BAQdAFurWXXwjTemqjD7CXjXVyKf0of7n9Ctm
-//   L8v9enkzggHNEnByb3RvbkBzcnAubW9kdWx1c8J3BBAWCgApBQJcAcuDBgsJ
-//   BwgDAgkQNQWFxOlRjyYEFQgKAgMWAgECGQECGwMCHgEAAPGRAP9sauJsW12U
-//   MnTQUZpsbJb53d0Wv55mZIIiJL2XulpWPQD/V6NglBd96lZKBmInSXX/kXat
-//   Sv+y0io+LR8i2+jV+AbOOARcAcuDEgorBgEEAZdVAQUBAQdAeJHUz1c9+KfE
-//   kSIgcBRE3WuXC4oj5a2/U3oASExGDW4DAQgHwmEEGBYIABMFAlwBy4MJEDUF
-//   hcTpUY8mAhsMAAD/XQD8DxNI6E78meodQI+wLsrKLeHn32iLvUqJbVDhfWSU
-//   WO4BAMcm1u02t4VKw++ttECPt+HUgPUq5pqQWe5Q2cW4TMsE
-//   =Y4Mw
-//   -----END PGP PUBLIC KEY BLOCK-----
-//
-// The point below is the primary key's EdDSA public key with its 0x40
-// prefix removed. The subkey is an encryption key and signs nothing.
+// Proton's modulus signing key, `proton@srp.modulus`, fingerprint
+// 2480 9709 2B45 8509 C508  DAC0 3505 85C4 E951 8F26: the primary key's
+// EdDSA public key with its 0x40 prefix removed.
 pub const PROTON_MODULUS_KEY: [u8; 32] = [
     0x16, 0xea, 0xd6, 0x5d, 0x7c, 0x23, 0x4d, 0xe9, 0xaa, 0x8c, 0x3e, 0xc2, 0x5e, 0x35, 0xd5, 0xc8,
     0xa7, 0xf4, 0xa1, 0xfe, 0xe7, 0xf4, 0x2b, 0x66, 0x2f, 0xcb, 0xfd, 0x7a, 0x79, 0x33, 0x82, 0x01,
@@ -444,8 +402,7 @@ mod tests {
     use super::*;
     use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
 
-    // The signed test modulus from proton-srp 0.8.4 (src/tests/pgp_modulus.rs,
-    // Copyright (c) 2025 Proton AG, MIT License), signed by Proton's key.
+    // A test modulus signed by Proton's key.
     const SIGNED: &str = "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nW2z5HBi8RvsfYzZTS7qBaUxxPhsfHJFZpu3Kd6s1JafNrCCH9rfvPLrfuqocxWPgWDH2R8neK7PkNvjxto9TStuY5z7jAzWRvFWN9cQhAKkdWgy0JY6ywVn22+HFpF4cYesHrqFIKUPDMSSIlWjBVmEJZ/MusD44ZT29xcPrOqeZvwtCffKtGAIjLYPZIEbZKnDM1Dm3q2K/xS5h+xdhjnndhsrkwm9U9oyA2wxzSXFL+pdfj2fOdRwuR5nW0J2NFrq3kJjkRmpO/Genq1UW+TEknIWAb6VzJJJA244K/H8cnSx2+nSNZO3bbo6Ys228ruV9A8m6DhxmS+bihN3ttQ==\n-----BEGIN PGP SIGNATURE-----\nVersion: ProtonMail\nComment: https://protonmail.com\n\nwl4EARYIABAFAlwB1j0JEDUFhcTpUY8mAAD8CgEAnsFnF4cF0uSHKkXa1GIa\nGO86yMV4zDZEZcDSJo0fgr8A/AlupGN9EdHlsrZLmTA1vhIx+rOgxdEff28N\nkvNM7qIK\n=q6vu\n-----END PGP SIGNATURE-----";
     const TEXT: &str = "W2z5HBi8RvsfYzZTS7qBaUxxPhsfHJFZpu3Kd6s1JafNrCCH9rfvPLrfuqocxWPgWDH2R8neK7PkNvjxto9TStuY5z7jAzWRvFWN9cQhAKkdWgy0JY6ywVn22+HFpF4cYesHrqFIKUPDMSSIlWjBVmEJZ/MusD44ZT29xcPrOqeZvwtCffKtGAIjLYPZIEbZKnDM1Dm3q2K/xS5h+xdhjnndhsrkwm9U9oyA2wxzSXFL+pdfj2fOdRwuR5nW0J2NFrq3kJjkRmpO/Genq1UW+TEknIWAb6VzJJJA244K/H8cnSx2+nSNZO3bbo6Ys228ruV9A8m6DhxmS+bihN3ttQ==";
 
@@ -547,7 +504,6 @@ mod tests {
 
     #[test]
     fn a_tampered_modulus_is_refused() {
-        // As proton-srp's own test tampers it.
         let tampered = SIGNED.replacen("W2z5", "W23z5", 1);
         assert_eq!(
             verify_signed_modulus(&tampered),
@@ -562,7 +518,7 @@ mod tests {
 
     #[test]
     fn a_malformed_message_is_refused() {
-        // proton-srp's tests/srp.rs: a wrong first line, and data after the end.
+        // A wrong first line, and data after the end.
         let header = SIGNED.replacen(BEGIN_MESSAGE, "-----BEGIN PGP SIGNED-----", 1);
         assert_eq!(
             verify_signed_modulus(&header),

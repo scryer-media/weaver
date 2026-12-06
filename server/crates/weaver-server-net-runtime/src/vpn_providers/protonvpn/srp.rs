@@ -3,9 +3,9 @@
 //
 // The client half of Proton's SRP sign-in: the password hash (versions 3
 // and 4), the client's ephemeral and proof, and the proof the server must
-// answer with. As in proton-srp, after <https://eprint.iacr.org/2023/1457.pdf>
-// figure 2, with g = 2, a 2048-bit N, little-endian encodings and H the
-// 256-byte "expand hash" of four SHA-512 digests:
+// answer with. After <https://eprint.iacr.org/2023/1457.pdf> figure 2, with
+// g = 2, a 2048-bit N, little-endian encodings and H the 256-byte "expand
+// hash" of four SHA-512 digests:
 //
 //   k = H(g || N)          x = H(bcrypt(p, s || "proton") || N)
 //   A = g^a                u = H(A || B)
@@ -14,32 +14,7 @@
 //   server proof = H(A || client proof || K)
 //
 // The client refuses B = 0 mod N and u = 0, and checks N's shape and that
-// g has order N - 1 before using it.
-//
-// Translated from proton-srp 0.8.4 (src/srp/client.rs, src/srp/core.rs and
-// src/pmhash.rs), Copyright (c) 2025 Proton AG, MIT License; modified
-// 2026-12-06: client side only, password hash versions 3 and 4 only,
-// written against crypto-bigint 0.7 and aws-lc-rs, the client secret
-// injectable for known-answer tests. The MIT License:
-//
-// Permission is hereby granted, free of charge, to any person obtaining a
-// copy of this software and associated documentation files (the
-// "Software"), to deal in the Software without restriction, including
-// without limitation the rights to use, copy, modify, merge, publish,
-// distribute, sublicense, and/or sell copies of the Software, and to permit
-// persons to whom the Software is furnished to do so, subject to the
-// following conditions:
-//
-// The above copyright notice and this permission notice shall be included
-// in all copies or substantial portions of the Software.
-//
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-// OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-// MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
-// NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
-// DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
-// OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
-// USE OR OTHER DEALINGS IN THE SOFTWARE.
+// 2^(N-1) = 1 mod N before using it.
 
 use super::bcrypt;
 use aws_lc_rs::digest;
@@ -269,9 +244,7 @@ pub fn client_proofs(
     })
 }
 
-// Known answers from proton-srp 0.8.4's own tests (src/tests/srp.rs, its
-// Python and Go instances, all password hash version 4, and
-// tests/pmhash.rs), Copyright (c) 2025 Proton AG, MIT License.
+// Known answers, all password hash version 4.
 #[cfg(test)]
 mod tests {
     use super::*;

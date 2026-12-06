@@ -66,8 +66,6 @@ sha2 = { version = "0.11", default-features = false }
 hmac = { version = "0.13", default-features = false }
 aws-lc-rs = { version = "1.19", default-features = false, features = ["non-fips"] }
 rsa = { version = "0.10", default-features = false, features = ["pkcs1v15", "sha1"] }
-# Proton's SRP sign-in: bcrypt's key schedule and the 2048-bit group
-# arithmetic, at the versions the lock already holds.
 blowfish = { version = "0.10", default-features = false, features = ["bcrypt", "zeroize"] }
 crypto-bigint = { version = "0.7.11", default-features = false, features = ["zeroize"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }

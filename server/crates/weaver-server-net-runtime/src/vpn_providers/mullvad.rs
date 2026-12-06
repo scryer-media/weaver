@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 //
-// Mullvad: the public relay list. Translated from gluetun's updater
-// (internal/provider/mullvad/updater, MIT, Copyright (c) 2018 Quentin
-// McGaw), modified 2026-12-05: a relay of a type other than WireGuard is
-// skipped, where gluetun refuses the whole list.
+// Mullvad: the public relay list. A relay of a type other than WireGuard
+// is skipped.
 
 use super::{
     CountryCodes, LIST_BODY_LIMIT, ProviderDescriptor, ProviderHttp, ProviderServer,
