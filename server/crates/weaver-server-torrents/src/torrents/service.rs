@@ -70,6 +70,7 @@ pub mod moves;
 pub mod opened;
 pub mod policy;
 pub mod queue;
+mod rename;
 pub mod restore;
 pub mod retire;
 pub mod settings;
@@ -424,6 +425,9 @@ pub enum ActionError {
     // The caller may not use that location (`may_place`).
     #[error("{0}")]
     Forbidden(String),
+    // A rename refused: a name that is not one, taken, or not on disk.
+    #[error("{0}")]
+    Rename(crate::torrents::rename::RenameRefusal),
 }
 
 fn state_error(error: StateError) -> String {
@@ -550,16 +554,25 @@ fn take_turn(torrent: &mut Live, queued: &Queued, turn: status::Turn, holds: &Ho
     torrent.queued = !turn.active && torrent.resumed() && torrent.paused_by.is_none();
 }
 
-// A torrent's files under `layout`: the metainfo's names and lengths, at
-// `levels`.
-fn files_of(layout: Option<&PieceLayout>, levels: &[FilePriority]) -> Vec<TorrentFile> {
+// A torrent's files under `layout`: the names they go by, `renamed`'s
+// where it names them and the metainfo's otherwise, and the metainfo's
+// lengths, at `levels`.
+fn files_of(
+    layout: Option<&PieceLayout>,
+    renamed: &crate::torrents::model::Renamed,
+    levels: &[FilePriority],
+) -> Vec<TorrentFile> {
     layout
         .iter()
         .flat_map(|layout| layout.files())
         .enumerate()
         .map(|(index, file)| TorrentFile {
             index: index as u32,
-            path: file.name.clone(),
+            path: crate::torrents::model::current_name(renamed, index, &file.name).to_owned(),
+            original: u32::try_from(index)
+                .ok()
+                .filter(|index| renamed.contains_key(index))
+                .map(|_| file.name.clone()),
             length: file.length,
             priority: levels.get(index).copied().unwrap_or_default(),
         })

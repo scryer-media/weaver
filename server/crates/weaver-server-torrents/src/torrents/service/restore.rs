@@ -319,6 +319,7 @@ impl TorrentService {
             ignored,
             kept,
             stamps: boot_stamps,
+            renamed,
         } = made;
         // One policy for both of a restore's database reads, the pieces it
         // kept and the tee's checkpoint: one the database fails to give
@@ -365,7 +366,8 @@ impl TorrentService {
             HashMap::new()
         };
         let writes = self.inner.env.disk.writes(job_id.0, &files);
-        let files = Files::new(&layout, files).map_err(|error| Unmade::Fails(error.to_string()))?;
+        let files = Files::new(&layout, &renamed, files)
+            .map_err(|error| Unmade::Fails(error.to_string()))?;
         let mut notes = Vec::new();
         // Pieces too large for the resident budget are written block by
         // block and read back to the tee from disk: chosen here as the
@@ -525,6 +527,7 @@ impl TorrentService {
             ignored: ignored_of(&torrent.levels),
             kept: None,
             stamps: None,
+            renamed: Arc::clone(&torrent.renamed),
         })
     }
 
@@ -2198,6 +2201,7 @@ impl TorrentService {
         // The rule is the one its trackers match now (libtorrent keeps
         // the trackers, not what was made of them).
         let mut torrent = Live::new(record, ledger, resume, now);
+        torrent.renamed = Arc::new(row.renamed);
         torrent.restored_unjudged = true;
         let (listed, unopened) = match row.trackers {
             Ok(listed) => (listed, None),
@@ -2755,4 +2759,6 @@ struct Making {
     kept: Option<Option<Kept>>,
     // Its files' times as the boot read them; none to read its rows.
     stamps: Option<Vec<(u32, i64)>>,
+    // The names its renamed files go by.
+    renamed: Arc<crate::torrents::model::Renamed>,
 }

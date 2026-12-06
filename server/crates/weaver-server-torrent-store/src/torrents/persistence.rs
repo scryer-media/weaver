@@ -800,6 +800,57 @@ pub async fn delete_torrents_tx(tx: &mut SqlTx<'_>, ids: &[i64]) -> Result<u64, 
     Ok(changed)
 }
 
+// A rename's file names, in the transaction that records it: `named`
+// (file, name) written over what was there, a row for each file of
+// `unnamed` removed. Chunked under the bind limit, a statement per chunk,
+// never per file.
+async fn save_file_names(
+    tx: &mut SqlTx<'_>,
+    id: i64,
+    named: &[(i64, String)],
+    unnamed: &[i64],
+) -> Result<(), StateError> {
+    // The torrent's id takes one bind of each statement.
+    let rows = weaver_server_db::persistence::sql_runtime::max_rows_for_tx(tx, 2)
+        .saturating_sub(1)
+        .max(1);
+    for chunk in named.chunks(rows) {
+        let values = vec!["({}, {})"; chunk.len()].join(", ");
+        let mut args = Vec::with_capacity(chunk.len() * 2 + 1);
+        for (file, name) in chunk {
+            args.extend([SqlArg::I64(*file), SqlArg::Text(name.clone())]);
+        }
+        args.push(SqlArg::I64(id));
+        tx.execute(
+            &format!(
+                "WITH v (file_index, name) AS (VALUES {values}) \
+                 INSERT INTO torrent_file_names (job_id, file_index, name) \
+                 SELECT t.job_id, v.file_index, v.name FROM v, torrents t \
+                 WHERE t.job_id = {{}} \
+                 ON CONFLICT (job_id, file_index) DO UPDATE SET name = excluded.name"
+            ),
+            &args,
+        )
+        .await?;
+    }
+    let rows = weaver_server_db::persistence::sql_runtime::max_rows_for_tx(tx, 1)
+        .saturating_sub(1)
+        .max(1);
+    for chunk in unnamed.chunks(rows) {
+        let placeholders = vec!["{}"; chunk.len()].join(", ");
+        let mut args = vec![SqlArg::I64(id)];
+        args.extend(chunk.iter().copied().map(SqlArg::I64));
+        tx.execute(
+            &format!(
+                "DELETE FROM torrent_file_names WHERE job_id = {{}} AND file_index IN ({placeholders})"
+            ),
+            &args,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 // What was there before, written even when nothing was: a row whose
 // `adopted` was never written (a row from before it was kept) reads as not
 // known, never as nothing there (`retiring_row`).
@@ -858,6 +909,7 @@ fn torrent_args(torrent: &TorrentRecord) -> Result<Vec<SqlArg>, StateError> {
         SqlArg::OptBytes(torrent.infohash_v1.map(|hash| hash.to_vec())),
         SqlArg::OptBytes(torrent.infohash_v2.map(|hash| hash.to_vec())),
         SqlArg::Text(torrent.name.clone()),
+        SqlArg::OptText(torrent.custom_name.clone()),
         SqlArg::Text(torrent.source.as_str().to_string()),
         SqlArg::OptI64(torrent.category_id.map(i64::from)),
         SqlArg::I64(torrent.added_at_ms),
@@ -1633,6 +1685,19 @@ pub trait TorrentsPersistenceInsertPlacedTorrentInternalQueries {
         held: &[String],
         checking: bool,
     ) -> Result<(), StateError>;
+    fn record_torrent_rename(
+        &self,
+        job_id: JobId,
+        names: &[(u32, Option<String>)],
+        adopted: Option<&super::model::Adopted>,
+        held: &[String],
+    ) -> Result<(), StateError>;
+    fn torrent_file_names(&self, job_id: JobId) -> Result<super::model::Renamed, StateError>;
+    fn set_torrent_custom_name(
+        &self,
+        job_id: JobId,
+        name: Option<&str>,
+    ) -> Result<bool, StateError>;
     fn torrent_outputs(&self, job_id: JobId) -> Result<Vec<String>, StateError>;
     fn torrent_outputs_page(
         &self,
@@ -2183,6 +2248,117 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
             })
             .await
         })
+    }
+
+    // A rename of a torrent's files, recorded whole: each of `names` is a
+    // file's index with the name it goes by from now, None for the name its
+    // metainfo gives it; `adopted` is what was there before the torrent
+    // with the folders the rename found on the way to a new name, None
+    // when it is not known; and `held` is what the torrent holds from now
+    // on, in place of what it held. One transaction, so a restart never
+    // finds a file's new name beside the paths of its old one.
+    fn record_torrent_rename(
+        &self,
+        job_id: JobId,
+        names: &[(u32, Option<String>)],
+        adopted: Option<&super::model::Adopted>,
+        held: &[String],
+    ) -> Result<(), StateError> {
+        let id = stored(job_id.0)?;
+        let named: Vec<(i64, String)> = names
+            .iter()
+            .filter_map(|(file, name)| Some((i64::from(*file), name.clone()?)))
+            .collect();
+        let unnamed: Vec<i64> = names
+            .iter()
+            .filter(|(_, name)| name.is_none())
+            .map(|(file, _)| i64::from(*file))
+            .collect();
+        let adopted = adopted.map(adopted_text).transpose()?.flatten();
+        let held = held.to_vec();
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "record_torrent_rename", |tx| {
+                let (named, unnamed, adopted, held) = (
+                    named.clone(),
+                    unnamed.clone(),
+                    adopted.clone(),
+                    held.clone(),
+                );
+                Box::pin(async move {
+                    let changed = match adopted {
+                        Some(adopted) => {
+                            tx.execute(
+                                "UPDATE torrents SET adopted = {}, held_set = {} WHERE job_id = {}",
+                                &[
+                                    SqlArg::OptText(Some(adopted)),
+                                    SqlArg::Bool(true),
+                                    SqlArg::I64(id),
+                                ],
+                            )
+                            .await?
+                        }
+                        None => {
+                            tx.execute(
+                                "UPDATE torrents SET held_set = {} WHERE job_id = {}",
+                                &[SqlArg::Bool(true), SqlArg::I64(id)],
+                            )
+                            .await?
+                        }
+                    };
+                    if changed == 0 {
+                        return Err(StateError::Database(
+                            "the torrent has no row to record its rename on".to_owned(),
+                        ));
+                    }
+                    save_file_names(tx, id, &named, &unnamed).await?;
+                    tx.execute(
+                        "DELETE FROM torrent_held_paths WHERE job_id = {}",
+                        &[SqlArg::I64(id)],
+                    )
+                    .await?;
+                    insert_held_tx(tx, id, &held).await?;
+                    Ok(())
+                })
+            })
+            .await
+        })
+    }
+
+    // The names a torrent's renamed files go by, by file: one read by the
+    // table's key. A row this build cannot place is no name: that file
+    // goes by its metainfo's.
+    fn torrent_file_names(&self, job_id: JobId) -> Result<super::model::Renamed, StateError> {
+        let id = stored(job_id.0)?;
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            let rows = SqlRuntime::fetch_all(
+                datastore.read_exec(),
+                "SELECT file_index, name FROM torrent_file_names WHERE job_id = {}",
+                &[SqlArg::I64(id)],
+            )
+            .await?;
+            let mut names = super::model::Renamed::new();
+            for row in &rows {
+                if let Ok(file) = u32::try_from(row.i64("file_index")?) {
+                    names.insert(file, row.text("name")?);
+                }
+            }
+            Ok(names)
+        })
+    }
+
+    // The name the torrent is shown by, None for its metainfo's.
+    fn set_torrent_custom_name(
+        &self,
+        job_id: JobId,
+        name: Option<&str>,
+    ) -> Result<bool, StateError> {
+        let args = vec![
+            SqlArg::OptText(name.map(str::to_owned)),
+            SqlArg::I64(stored(job_id.0)?),
+        ];
+        self.set_torrent_column("custom_name", args)
     }
 
     // The files [`Self::finish_torrent_unpack`] kept, relative to the

@@ -1275,7 +1275,7 @@ impl From<TorrentView> for TorrentGql {
 }
 
 impl TorrentGql {
-    /// `view`, its save path read as one file named as the torrent is when
+    /// `view`, its save path read as one file with no folder when
     /// `one_file`: for a view read without its files. Its files are not
     /// held: `files` reads its page.
     pub(crate) fn of(view: TorrentView, one_file: bool) -> Self {

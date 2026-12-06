@@ -9,6 +9,7 @@ use weaver_server_core::StateError;
 use weaver_server_core::ingest::Kind;
 use weaver_server_core::jobs::class::AddRefusal;
 use weaver_server_core::jobs::ids::JobId;
+use weaver_server_core::torrents::rename::RenameCode;
 use weaver_server_core::torrents::service::{
     ActionError, AddError, AddRequest, AddSource, TorrentSetting,
 };
@@ -48,8 +49,22 @@ fn action_refusal(error: &ActionError) -> (&'static str, String) {
             return (crate::observability::state_code(&error), error.to_string());
         }
         ActionError::Forbidden(_) => "FORBIDDEN",
+        ActionError::Rename(refusal) => rename_code(refusal.code),
     };
     (code, error.to_string())
+}
+
+// The code a refused rename answers with.
+fn rename_code(code: RenameCode) -> &'static str {
+    match code {
+        RenameCode::InvalidName => "INVALID_NAME",
+        RenameCode::NoSuchPath => "NO_SUCH_PATH",
+        RenameCode::NameTaken => "NAME_TAKEN",
+        RenameCode::PaddingFile => "PADDING_FILE",
+        RenameCode::LinkedPath => "LINKED_PATH",
+        RenameCode::NoRootFolder => "NO_ROOT_FOLDER",
+        RenameCode::RenameFailed => "RENAME_FAILED",
+    }
 }
 
 /// A torrent source's metainfo or magnet link, an upload read within the

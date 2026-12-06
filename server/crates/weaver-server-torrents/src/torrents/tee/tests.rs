@@ -234,7 +234,7 @@ async fn a_piece_the_job_lacks_is_replayed_from_the_files_once() {
         checking: false,
     };
 
-    let files = Files::new(&layout, dir.path().join("files")).unwrap();
+    let files = Files::new(&layout, &Default::default(), dir.path().join("files")).unwrap();
     let store = TorrentStore::new(
         Arc::clone(&layout),
         files,
@@ -266,7 +266,7 @@ async fn a_piece_the_torrent_lost_is_fetched_again_and_not_delivered_twice() {
     let pieces = layout.piece_count();
     let lost = pieces / 2;
     let tee = tee(&layout, &dir.path().join("work"), &mail);
-    let files = Files::new(&layout, dir.path().join("files")).unwrap();
+    let files = Files::new(&layout, &Default::default(), dir.path().join("files")).unwrap();
     let store = TorrentStore::new(
         Arc::clone(&layout),
         files,
@@ -283,7 +283,7 @@ async fn a_piece_the_torrent_lost_is_fetched_again_and_not_delivered_twice() {
 
     assert!(store.failed(lost).unwrap());
     let kept = store.kept();
-    let files = Files::new(&layout, dir.path().join("files")).unwrap();
+    let files = Files::new(&layout, &Default::default(), dir.path().join("files")).unwrap();
     let again = TorrentStore::new(
         Arc::clone(&layout),
         files,

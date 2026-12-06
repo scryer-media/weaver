@@ -146,6 +146,7 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("torrent_counters", ResetOnRestore, RequireEmpty),
     table!("torrent_held_paths", ResetOnRestore, RequireEmpty),
     table!("torrent_file_stamps", ResetOnRestore, RequireEmpty),
+    table!("torrent_file_names", ResetOnRestore, RequireEmpty),
     table!("torrent_metainfo", ResetOnRestore, RequireEmpty),
     table!("torrent_outputs", ResetOnRestore, RequireEmpty),
     // The hosts torrents have announced to outlive the torrents, and a

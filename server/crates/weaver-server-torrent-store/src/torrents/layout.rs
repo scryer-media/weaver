@@ -34,6 +34,9 @@ pub struct PieceLayout {
     piece_length: u64,
     total: u64,
     files: Vec<Placed>,
+    // Whether its metainfo lists one file by the torrent's name, with no
+    // folder above it (no `files` list): its file is its content.
+    single_file: bool,
 }
 
 // One file's share of a piece.
@@ -76,7 +79,22 @@ impl PieceLayout {
             piece_length,
             total: start,
             files: placed,
+            single_file: false,
         })
+    }
+
+    // The layout of a metainfo that lists one file by the torrent's name,
+    // with no folder above it, when `single_file`.
+    #[must_use]
+    pub fn with_single_file(mut self, single_file: bool) -> Self {
+        self.single_file = single_file && self.files.len() == 1;
+        self
+    }
+
+    // Whether its metainfo lists one file by the torrent's name, with no
+    // folder above it: by its layout, never by a name.
+    pub fn is_single_file(&self) -> bool {
+        self.single_file
     }
 
     pub fn piece_length(&self) -> u64 {
@@ -174,6 +192,7 @@ pub fn layout_of<B: AsRef<[u8]>>(
         })
         .collect();
     PieceLayout::new(u64::from(info.lengths().default_piece_length()), files)
+        .map(|layout| layout.with_single_file(info.is_single_file()))
 }
 
 #[cfg(test)]

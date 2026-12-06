@@ -460,6 +460,8 @@ fn view(state: TorrentState) -> TorrentView {
     TorrentView {
         job_id: JobId(1),
         name: "a".into(),
+        original_name: "a".into(),
+        single_file: None,
         infohash: "AB".repeat(20),
         infohash_v1: Some("ab".repeat(20)),
         infohash_v2: None,
@@ -863,6 +865,7 @@ fn file(index: u32, path: &str) -> TorrentFile {
         path: path.into(),
         length: 5,
         priority: weaver_server_core::torrents::FilePriority::Normal,
+        original: None,
     }
 }
 
@@ -906,6 +909,7 @@ fn a_one_file_torrent_reads_as_its_file_and_a_folder_as_its_folder() {
         name: "a.mkv".into(),
         storage_dir: Some("/complete/tv/a".into()),
         files: vec![file(0, "a.mkv")],
+        single_file: Some("a.mkv".into()),
         ..view(TorrentState::Seeding)
     };
     let info_one = info(&one, CallerScope::Admin);
@@ -913,6 +917,22 @@ fn a_one_file_torrent_reads_as_its_file_and_a_folder_as_its_folder() {
     let joined = Path::new("/complete/tv/a").join("a.mkv");
     assert_eq!(info_one["content_path"], joined.to_string_lossy().as_ref());
     assert_eq!(info_one["save_path"], "/complete/tv/a");
+
+    // Shown by another name, or with its file renamed, it is still its
+    // file: by its layout, not by any name.
+    let renamed = TorrentView {
+        name: "Shown".into(),
+        single_file: Some("b.mkv".into()),
+        files: vec![file(0, "b.mkv")],
+        ..one.clone()
+    };
+    let info_renamed = info(&renamed, CallerScope::Admin);
+    let joined = Path::new("/complete/tv/a").join("b.mkv");
+    assert_eq!(
+        info_renamed["content_path"],
+        joined.to_string_lossy().as_ref()
+    );
+    assert_eq!(info_renamed["save_path"], "/complete/tv/a");
 
     // A folder that holds one file is still a folder.
     for files in [
@@ -4293,6 +4313,7 @@ fn unpacked_files_list_after_the_torrents_own_and_never_touch_its_state() {
         path: "set/set.rar".into(),
         length: 100,
         priority: FilePriority::Normal,
+        original: None,
     }];
     seeding.file_have = vec![100];
     seeding.pieces = Some(TorrentPieces {

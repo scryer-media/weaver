@@ -130,6 +130,10 @@ pub struct Live {
     // What the database holds of its ledger and peers.
     ledger: Ledger,
     pub(super) names: Vec<String>,
+    // The names its renamed files go by, by file: written to the database
+    // first, then here, under the lock that holds this torrent, as a new
+    // map, so a reader takes it without copying it.
+    pub renamed: Arc<crate::torrents::model::Renamed>,
     pub(super) total: u64,
     pub layout: Option<Arc<PieceLayout>>,
     // What it has in its files, once it has metainfo.
@@ -252,9 +256,21 @@ pub struct Live {
 }
 
 impl Live {
-    // Its files: the metainfo's names and lengths, at the levels it holds.
+    // The name its file goes by when it is one file with no folder of its
+    // own, by its layout.
+    pub(super) fn single_file(&self) -> Option<String> {
+        let layout = self
+            .layout
+            .as_deref()
+            .filter(|layout| layout.is_single_file())?;
+        let file = layout.file(0)?;
+        Some(crate::torrents::model::current_name(&self.renamed, 0, &file.name).to_owned())
+    }
+
+    // Its files: the names they go by and the metainfo's lengths, at the
+    // levels it holds.
     pub(super) fn files(&self) -> Vec<TorrentFile> {
-        files_of(self.layout.as_deref(), &self.levels)
+        files_of(self.layout.as_deref(), &self.renamed, &self.levels)
     }
 
     // The tracker rule it is under, while that rule stands.
@@ -290,6 +306,7 @@ impl Live {
             },
             resume,
             names: Vec::new(),
+            renamed: Arc::default(),
             total: 0,
             layout: None,
             store: None,

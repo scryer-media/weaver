@@ -30,7 +30,9 @@ fn a_checking_torrent_has_the_bytes_of_the_pieces_it_counts() {
         .unwrap(),
     );
     let dir = tempfile::tempdir().unwrap();
-    let files = crate::torrents::files::Files::new(&layout, dir.path().to_path_buf()).unwrap();
+    let files =
+        crate::torrents::files::Files::new(&layout, &Default::default(), dir.path().to_path_buf())
+            .unwrap();
     let every = crate::torrents::store::Kept {
         bits: vec![0b1110_0000],
         checking: false,

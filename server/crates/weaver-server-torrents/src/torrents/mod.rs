@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 pub use weaver_server_pipeline::torrents::*;
+pub use weaver_server_torrent_store::torrents::rename;
 pub(crate) use weaver_server_torrent_store::torrents::{
     files, intake, layout, relocate, side, writes,
 };
