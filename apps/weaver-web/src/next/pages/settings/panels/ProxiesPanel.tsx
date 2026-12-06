@@ -1168,17 +1168,24 @@ export function ProxyEditor({
       </ul>
     );
 
+  const fromAccountOffered = editingId === "new" && linkedAccounts.length > 0;
   const startBody = (
     <div className="flex flex-none flex-col gap-3 border-b border-wv-hairline px-4 py-4 sm:px-6">
       <Segmented
         label={t("next.proxies.wgStart")}
         value={start}
-        className="w-full [&>button]:flex-1 [&>button]:justify-center"
+        // Labels wrap inside their segment; four options sit two to a row.
+        className={cn(
+          "w-full [&>button]:h-auto [&>button]:min-h-8 [&>button]:justify-center [&>button]:py-1 [&>button]:text-center [&>button]:whitespace-normal",
+          fromAccountOffered
+            ? "grid grid-cols-2 [&>button:nth-child(n+3)]:border-t [&>button:nth-child(odd)]:border-l-0"
+            : "[&>button]:flex-auto",
+        )}
         options={[
           { value: "upload", label: t("next.proxies.wgUpload") },
           { value: "paste", label: t("next.proxies.wgPaste") },
           { value: "manual", label: t("next.proxies.wgManual") },
-          ...(editingId === "new" && linkedAccounts.length > 0
+          ...(fromAccountOffered
             ? [{ value: "account", label: t("next.vpn.fromAccount") }]
             : []),
         ]}
