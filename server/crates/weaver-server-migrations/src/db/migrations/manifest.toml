@@ -2105,3 +2105,20 @@ kind = "sql"
 file = "migrations/0143_job_adopted_files/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 144
+description = "link VPN provider accounts and keep their server lists"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0144_vpn_provider_accounts/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0144_vpn_provider_accounts/postgres.sql"
+engine = "postgres"
+scope = "all"

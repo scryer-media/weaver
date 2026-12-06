@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// VPN provider accounts and their server lists on the composed database,
+// on SQLite and, when `WEAVER_TEST_POSTGRES_URL` names one, on Postgres.
+
+use super::*;
+use crate::persistence::Database;
+use crate::persistence::database_target::DatabaseTarget;
+use crate::persistence::encryption::EncryptionKey;
+use crate::persistence::sql_runtime::{SqlRuntime, StoreDatastore};
+use crate::proxies::{ProxiesPersistenceQueries, ProxyProfile};
+use weaver_server_net_runtime::vpn_providers::persistence::ServerAttribute;
+
+const KEY: &str = "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=";
+const PEER: &str = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=";
+
+fn sqlite() -> Database {
+    let mut db = Database::open_in_memory().unwrap();
+    db.set_encryption_key(EncryptionKey::generate());
+    db
+}
+
+async fn postgres(test: &str) -> Option<(Database, sqlx::PgPool, String)> {
+    let base = std::env::var("WEAVER_TEST_POSTGRES_URL").ok()?;
+    if base.trim().is_empty() {
+        return None;
+    }
+    let suffix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let schema = format!("weaver_vpn_{test}_{}_{suffix}", std::process::id());
+    let admin = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&base)
+        .await
+        .unwrap();
+    let store = StoreDatastore::Postgres {
+        pool: admin.clone(),
+    };
+    SqlRuntime::execute(store.write_exec(), &format!("CREATE SCHEMA {schema}"), &[])
+        .await
+        .unwrap();
+    let separator = if base.contains('?') { '&' } else { '?' };
+    let url = format!("{base}{separator}options=-csearch_path%3D{schema}");
+    let mut db = tokio::task::spawn_blocking(move || {
+        Database::open_target(DatabaseTarget::PostgresUrl(url)).unwrap()
+    })
+    .await
+    .unwrap();
+    db.set_encryption_key(EncryptionKey::generate());
+    Some((db, admin, schema))
+}
+
+async fn drop_schema(admin: sqlx::PgPool, schema: String) {
+    let store = StoreDatastore::Postgres { pool: admin };
+    SqlRuntime::execute(
+        store.write_exec(),
+        &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"),
+        &[],
+    )
+    .await
+    .unwrap();
+}
+
+fn tunnel() -> AccountTunnel {
+    AccountTunnel {
+        private_key: KEY.into(),
+        preshared_key: None,
+        tunnel_addresses: vec!["10.2.0.2/32".into()],
+        dns_servers: vec!["10.2.0.1".parse().unwrap()],
+        mtu: None,
+        keepalive_seconds: None,
+        natpmp: true,
+    }
+}
+
+fn server(ip: &str, name: &str, country: &str, city: &str) -> ProviderServer {
+    ProviderServer {
+        entry_ipv4: Some(ip.parse().unwrap()),
+        entry_ipv6: None,
+        hostname: format!("{}.example.net", name.to_lowercase().replace('#', "-")),
+        name: name.into(),
+        country_code: String::new(),
+        country: country.into(),
+        region: "Europe".into(),
+        city: city.into(),
+        isp: String::new(),
+        public_key: PEER.into(),
+        categories: Vec::new(),
+        port_forward: false,
+        free: false,
+        secure_core: false,
+        tor: false,
+        stream: false,
+        owned: false,
+        dedicated: false,
+    }
+}
+
+fn servers() -> Vec<ProviderServer> {
+    let mut list = Vec::new();
+    for n in 0..40u8 {
+        let (country, city) = if n % 2 == 0 {
+            ("Switzerland", "Zurich")
+        } else {
+            ("Sweden", "Stockholm")
+        };
+        let mut row = server(
+            &format!("192.0.2.{}", n + 1),
+            &format!("S#{n:02}"),
+            country,
+            city,
+        );
+        row.port_forward = n % 4 == 0;
+        if n % 5 == 0 {
+            row.categories = vec!["P2P".into(), "Standard".into()];
+        }
+        list.push(row);
+    }
+    list
+}
+
+fn run<T: Send + 'static>(db: &Database, task: impl FnOnce(Database) -> T + Send + 'static) -> T {
+    let db = db.clone();
+    std::thread::spawn(move || task(db)).join().unwrap()
+}
+
+// Everything the store does, on one database.
+fn exercise(db: Database) {
+    let session = SessionBlob {
+        format: "test-v1".into(),
+        data: serde_json::json!({ "token": "t" }),
+    };
+    let account = db
+        .insert_vpn_account("protonvpn", "Home", Some(&session), &tunnel(), 1_000)
+        .unwrap();
+    assert_eq!(account.state, VpnAccountState::Linked);
+    assert_eq!(account.servers_fetched_at_ms, None);
+    assert_eq!(db.vpn_account_session(account.id).unwrap(), Some(session));
+    assert_eq!(db.vpn_account_tunnel(account.id).unwrap(), Some(tunnel()));
+    assert!(db.any_linked_vpn_account().unwrap());
+
+    // A list is stored once; the same list again writes nothing and keeps
+    // the time it last changed.
+    let list = servers();
+    assert!(db.replace_vpn_servers(account.id, &list, 2_000).unwrap());
+    let mut reordered = list.clone();
+    reordered.reverse();
+    assert!(
+        !db.replace_vpn_servers(account.id, &reordered, 3_000)
+            .unwrap()
+    );
+    assert_eq!(
+        db.vpn_account(account.id)
+            .unwrap()
+            .unwrap()
+            .servers_fetched_at_ms,
+        Some(2_000)
+    );
+
+    // Pages come in name order, each its own slice.
+    let all = ServerFilter::default();
+    assert_eq!(db.count_vpn_servers(account.id, &all).unwrap(), 40);
+    let first = db.list_vpn_servers(account.id, &all, 10, 0).unwrap();
+    let second = db.list_vpn_servers(account.id, &all, 10, 10).unwrap();
+    assert_eq!(first.len(), 10);
+    assert!(first.iter().all(|row| row.country == "Sweden"));
+    assert!(first.windows(2).all(|pair| pair[0].name < pair[1].name));
+    assert!(first.iter().all(|row| !second.contains(row)));
+    let tail = db.list_vpn_servers(account.id, &all, 50, 35).unwrap();
+    assert_eq!(tail.len(), 5);
+
+    // Filters narrow in SQL.
+    let swiss_forwarding = ServerFilter {
+        country: Some("Switzerland".into()),
+        port_forward: Some(true),
+        ..ServerFilter::default()
+    };
+    assert_eq!(
+        db.count_vpn_servers(account.id, &swiss_forwarding).unwrap(),
+        10
+    );
+    let named = ServerFilter {
+        name: Some("s#0".into()),
+        ..ServerFilter::default()
+    };
+    assert_eq!(db.count_vpn_servers(account.id, &named).unwrap(), 10);
+    let wildcard = ServerFilter {
+        name: Some("%".into()),
+        ..ServerFilter::default()
+    };
+    assert_eq!(db.count_vpn_servers(account.id, &wildcard).unwrap(), 0);
+    let category = ServerFilter {
+        category: Some("P2P".into()),
+        ..ServerFilter::default()
+    };
+    let p2p = db.list_vpn_servers(account.id, &category, 50, 0).unwrap();
+    assert_eq!(p2p.len(), 8);
+    assert!(
+        p2p.iter()
+            .all(|row| row.categories == vec!["P2P".to_owned(), "Standard".to_owned()])
+    );
+
+    // Option lists are counted per value.
+    let countries = db.vpn_server_countries(account.id).unwrap();
+    assert_eq!(
+        countries
+            .iter()
+            .map(|c| (c.name.as_str(), c.servers))
+            .collect::<Vec<_>>(),
+        vec![("Sweden", 20), ("Switzerland", 20)]
+    );
+    let cities = db
+        .vpn_server_attribute_values(account.id, ServerAttribute::City, Some("Sweden"))
+        .unwrap();
+    assert_eq!(
+        cities,
+        vec![VpnCityOption {
+            value: "Stockholm".into(),
+            servers: 20
+        }]
+    );
+    let categories = db
+        .vpn_server_attribute_values(account.id, ServerAttribute::Category, None)
+        .unwrap();
+    assert_eq!(categories.len(), 2);
+
+    // A proxy made from a server is linked to it, and is flagged once the
+    // server leaves the list.
+    let mut made = proxy_from_server(1, "S#00".into(), &list[0], &tunnel(), &DEFAULTS);
+    made.revision = 1;
+    let saved = db
+        .save_vpn_proxy_profiles(account.id, vec![(made, list[0].endpoint())])
+        .unwrap();
+    assert_eq!(saved.len(), 1);
+    let links = db.vpn_proxy_links(Some(account.id)).unwrap();
+    assert_eq!(
+        links,
+        vec![VpnProxyLink {
+            proxy_id: 1,
+            account_id: account.id,
+            endpoint: "192.0.2.1".into(),
+            server_name: Some("S#00".into()),
+        }]
+    );
+    assert!(
+        db.replace_vpn_servers(account.id, &list[1..], 4_000)
+            .unwrap()
+    );
+    assert_eq!(db.vpn_proxy_links(None).unwrap()[0].server_name, None);
+    assert_eq!(
+        db.vpn_servers_at(account.id, &["192.0.2.2".into(), "192.0.2.1".into()])
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // A rejected session is marked once; unlinking keeps the proxy.
+    db.mark_vpn_account_needs_sign_in(account.id).unwrap();
+    assert_eq!(
+        db.vpn_account(account.id).unwrap().unwrap().state,
+        VpnAccountState::NeedsSignIn
+    );
+    assert!(!db.any_linked_vpn_account().unwrap());
+    db.delete_vpn_account(account.id).unwrap();
+    assert_eq!(db.vpn_account(account.id).unwrap(), None);
+    assert_eq!(db.count_vpn_servers(account.id, &all).unwrap(), 0);
+    assert!(db.vpn_proxy_links(None).unwrap().is_empty());
+    let proxies: Vec<ProxyProfile> = db.list_proxy_profiles().unwrap();
+    assert_eq!(proxies.len(), 1);
+    // Saving against an account that is gone is refused, and saves nothing.
+    let mut late = proxy_from_server(2, "late".into(), &list[1], &tunnel(), &DEFAULTS);
+    late.revision = 1;
+    assert!(
+        db.save_vpn_proxy_profiles(account.id, vec![(late, list[1].endpoint())])
+            .is_err()
+    );
+    assert_eq!(db.list_proxy_profiles().unwrap().len(), 1);
+}
+
+const DEFAULTS: WireGuardDefaults = WireGuardDefaults {
+    port: 51820,
+    tunnel_addresses: &[],
+    dns_servers: &[],
+};
+
+#[test]
+fn accounts_and_servers_on_sqlite() {
+    let db = sqlite();
+    run(&db, exercise);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accounts_and_servers_on_postgres() {
+    let Some((db, admin, schema)) = postgres("store").await else {
+        eprintln!("skipping; WEAVER_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    tokio::task::spawn_blocking(move || exercise(db))
+        .await
+        .unwrap();
+    drop_schema(admin, schema).await;
+}
+
+// A list past one statement's binds is written in chunks, and read back
+// whole.
+#[test]
+fn a_long_list_is_written_in_chunks() {
+    let db = sqlite();
+    run(&db, |db| {
+        let account = db
+            .insert_vpn_account("mullvad", "Many", None, &tunnel(), 1)
+            .unwrap();
+        let list: Vec<ProviderServer> = (0..5_000u32)
+            .map(|n| {
+                let mut row = server(
+                    &format!("10.{}.{}.{}", n / 65_536, (n / 256) % 256, n % 256),
+                    &format!("N{n:05}"),
+                    "Sweden",
+                    "Malmo",
+                );
+                row.categories = vec!["A".into()];
+                row
+            })
+            .collect();
+        assert!(db.replace_vpn_servers(account.id, &list, 2).unwrap());
+        let all = ServerFilter::default();
+        assert_eq!(db.count_vpn_servers(account.id, &all).unwrap(), 5_000);
+        let endpoints: Vec<String> = list.iter().map(ProviderServer::endpoint).collect();
+        assert_eq!(
+            db.vpn_servers_at(account.id, &endpoints).unwrap().len(),
+            5_000
+        );
+        // A provider without a sign-in keeps no session, and stays linked.
+        assert_eq!(db.vpn_account_session(account.id).unwrap(), None);
+        assert_eq!(
+            db.vpn_account(account.id).unwrap().unwrap().state,
+            VpnAccountState::Linked
+        );
+    });
+}
+
+#[test]
+fn the_account_limit_holds() {
+    let db = sqlite();
+    run(&db, |db| {
+        for n in 0..MAX_VPN_ACCOUNTS {
+            db.insert_vpn_account("mullvad", &format!("A{n}"), None, &tunnel(), 1)
+                .unwrap();
+        }
+        let refused = db.insert_vpn_account("mullvad", "one more", None, &tunnel(), 1);
+        assert!(refused.is_err());
+        assert_eq!(db.list_vpn_accounts().unwrap().len(), MAX_VPN_ACCOUNTS);
+    });
+}

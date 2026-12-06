@@ -3212,4 +3212,137 @@ export const nextKo: LocaleDictionary = {
     "토렌트를 추가하면 비율, 시드 시간, 트래커가 여기에 표시됩니다.",
   "next.completed.since": "{{time}} 이후",
   "next.completed.showAll": "모두 보기",
+  // VPN provider accounts
+  "next.vpn.account": "계정",
+  "next.vpn.accounts": "공급자 계정",
+  "next.vpn.accountsNote":
+    "VPN 공급자 계정을 연결하면 서버 목록에서 WireGuard 프록시를 만들 수 있습니다. 연결된 계정의 목록은 하루에 한 번 다시 읽습니다.",
+  "next.vpn.any": "전체",
+  "next.vpn.category": "카테고리",
+  "next.vpn.chooseAccount": "계정 선택",
+  "next.vpn.chooseProvider": "공급자 선택",
+  "next.vpn.city": "도시",
+  "next.vpn.config": "WireGuard 구성",
+  "next.vpn.configHelp":
+    "공급자의 .conf 파일 하나를 붙여 넣으세요. 개인 키와 설정이 선택한 모든 서버에 사용됩니다.",
+  "next.vpn.configRequired": "공급자의 WireGuard 구성을 붙여 넣으세요.",
+  "next.vpn.country": "국가",
+  "next.vpn.create": "프록시 만들기",
+  "next.vpn.credentialsRequired": "계정의 이메일과 비밀번호를 입력하세요.",
+  "next.vpn.email": "이메일",
+  "next.vpn.empty": "연결된 공급자 계정이 없습니다.",
+  "next.vpn.flagDedicated": "전용 IP",
+  "next.vpn.flagFree": "무료",
+  "next.vpn.flagOwned": "자체 소유",
+  "next.vpn.flagPortForward": "포트 포워딩",
+  "next.vpn.flagSecureCore": "Secure Core",
+  "next.vpn.flagStream": "스트리밍",
+  "next.vpn.flagTor": "Tor",
+  "next.vpn.fromAccount": "연결된 계정에서",
+  "next.vpn.isp": "ISP",
+  "next.vpn.label": "이름",
+  "next.vpn.labelHelp": "기본값은 공급자 이름입니다.",
+  "next.vpn.lastRefreshed": "마지막 새로 고침",
+  "next.vpn.link": "계정 연결",
+  "next.vpn.linkAction": "연결",
+  "next.vpn.linkFirst":
+    "VPN 공급자의 서버로 프록시를 만들려면 공급자 계정에서 계정을 연결하세요.",
+  "next.vpn.linked": "연결됨",
+  "next.vpn.name": "이름 또는 호스트 이름",
+  "next.vpn.needsSignIn": "로그인 필요",
+  "next.vpn.needsSignInHelp":
+    "공급자가 세션을 거부했습니다. 다시 로그인할 때까지 목록이 새로 고쳐지지 않지만 프록시는 계속 작동합니다.",
+  "next.vpn.nextPage": "다음",
+  "next.vpn.noServers": "일치하는 서버가 없습니다.",
+  "next.vpn.notListed": "서버가 더 이상 목록에 없음",
+  "next.vpn.openVerification": "인증 페이지 열기",
+  "next.vpn.origin": "연결 계정",
+  "next.vpn.originValue": "{{account}} · {{server}}",
+  "next.vpn.pageRange": "{{total}}개 중 {{from}}–{{to}}",
+  "next.vpn.password": "비밀번호",
+  "next.vpn.previousPage": "이전",
+  "next.vpn.provider": "공급자",
+  "next.vpn.providerRequired": "공급자를 선택하세요.",
+  "next.vpn.refresh": "새로 고침",
+  "next.vpn.refreshed": "목록을 새로 고쳤습니다.",
+  "next.vpn.refreshedUpdated":
+    "목록을 새로 고쳤습니다. 업데이트된 프록시: {{count}}.",
+  "next.vpn.region": "지역",
+  "next.vpn.retry": "다시 시도",
+  "next.vpn.selected": "선택: {{count}} / 최대 {{max}}",
+  "next.vpn.servers": "서버",
+  "next.vpn.signIn": "로그인",
+  "next.vpn.signInAction": "로그인",
+  "next.vpn.signInAgain": "다시 로그인",
+  "next.vpn.signInNote":
+    "비밀번호와 코드는 공급자에게 한 번 전송되며 저장되지 않습니다.",
+  "next.vpn.state": "상태",
+  "next.vpn.totp": "2단계 인증 코드",
+  "next.vpn.totpNeeded":
+    "이 계정은 2단계 인증을 사용합니다. 6자리 코드를 입력하고 다시 시도하세요.",
+  "next.vpn.unlink": "연결 해제",
+  "next.vpn.unlinkBody":
+    "계정과 서버 목록이 제거됩니다. 그 서버로 만든 프록시는 남으며 더 이상 업데이트되지 않습니다.",
+  "next.vpn.verification": "인증",
+  "next.vpn.verificationKind": "인증 방법",
+  "next.vpn.verificationNeeded":
+    "공급자가 사람인지 확인을 요청합니다. 인증 페이지를 열어 완료한 뒤 다시 시도하세요.",
+  "next.vpn.verificationToken": "인증 토큰",
+  "next.vpn.providerHelp.AIRVPN":
+    "AirVPN Client Area의 Config Generator로 WireGuard 구성을 생성하세요.",
+  "next.vpn.providerHelp.FASTESTVPN":
+    "FastestVPN 계정의 WireGuard 구성을 사용하세요.",
+  "next.vpn.providerHelp.IVPN":
+    "IVPN 계정 페이지에서 WireGuard 구성을 생성하세요.",
+  "next.vpn.providerHelp.MULLVAD":
+    "Mullvad 계정 페이지에서 WireGuard 구성을 생성하세요.",
+  "next.vpn.providerHelp.NORDVPN":
+    "개인 키가 포함된 NordLynx(WireGuard) 구성을 사용하세요. 주소가 없으면 채워집니다.",
+  "next.vpn.providerHelp.PROTONVPN":
+    "Proton VPN 계정에서 WireGuard 구성을 만든 뒤 Weaver가 서버 목록을 읽을 수 있도록 로그인하세요.",
+  "next.vpn.providerHelp.SURFSHARK":
+    "Surfshark 계정의 수동 설정에서 WireGuard 구성을 생성하세요.",
+  "next.vpn.providerHelp.WINDSCRIBE":
+    "Windscribe 구성 생성기로 WireGuard 구성을 생성하세요.",
+  "next.refusal.VPN_ACCOUNT_NOT_FOUND":
+    "공급자 계정이 더 이상 존재하지 않습니다.",
+  "next.refusal.VPN_ACCOUNT_LIMIT_REACHED":
+    "공급자 계정은 최대 {{limit}}개까지 연결할 수 있습니다.",
+  "next.refusal.VPN_ACCOUNT_LABEL_LENGTH": "계정 이름은 최대 {{max}}자입니다.",
+  "next.refusal.VPN_ACCOUNT_NEEDS_SIGN_IN":
+    "이 계정은 먼저 다시 로그인해야 합니다.",
+  "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
+    "이 공급자는 계정의 이메일과 비밀번호가 필요합니다.",
+  "next.refusal.VPN_PROVIDER_UNKNOWN": "지원하지 않는 공급자입니다.",
+  "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "이 공급자는 로그인이 없습니다.",
+  "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":
+    "이 공급자의 목록은 그렇게 좁힐 수 없습니다.",
+  "next.refusal.VPN_SERVER_FILTER_LENGTH": "필터는 최대 {{max}}자입니다.",
+  "next.refusal.VPN_SIGN_IN_REFUSED":
+    "공급자가 이메일 또는 비밀번호를 거부했습니다.",
+  "next.refusal.VPN_TOTP_REFUSED": "공급자가 2단계 인증 코드를 거부했습니다.",
+  "next.refusal.VPN_TOTP_CODE_INVALID": "2단계 인증 코드는 6자리입니다.",
+  "next.refusal.VPN_FIDO2_UNSUPPORTED":
+    "이 계정의 유일한 2단계 수단은 보안 키이며 Weaver에서 사용할 수 없습니다. 계정에 인증 앱을 추가하세요.",
+  "next.refusal.VPN_SCOPE_MISSING":
+    "공급자 세션이 VPN 서버에 닿지 않습니다. 계정에 VPN 요금제가 있는지 확인하세요.",
+  "next.refusal.VPN_SERVER_PROOF_MISMATCH":
+    "공급자의 응답을 검증할 수 없어 아무것도 보내지 않았습니다.",
+  "next.refusal.VPN_PASSWORD_VERSION_UNSUPPORTED":
+    "이 계정의 비밀번호는 이전 방식을 사용합니다. 제공업체에서 비밀번호를 변경한 뒤 다시 로그인하세요.",
+  "next.refusal.VPN_CLIENT_OUTDATED":
+    "공급자가 이 버전의 Weaver를 더 이상 받지 않습니다. Weaver를 업데이트하세요.",
+  "next.refusal.VPN_SESSION_REJECTED":
+    "공급자가 세션을 거부했습니다. 다시 로그인하세요.",
+  "next.refusal.VPN_PROVIDER_UNREACHABLE":
+    "기본 아웃바운드 경로로 공급자에 연결할 수 없었습니다.",
+  "next.refusal.VPN_PROVIDER_BAD_RESPONSE": "공급자의 응답을 읽을 수 없습니다.",
+  "next.refusal.VPN_PROVIDER_ERROR":
+    "공급자가 요청을 거부했습니다(HTTP {{status}}).",
+  "next.refusal.VPN_VERIFICATION_INVALID":
+    "인증 토큰과 인증 방법은 함께 입력해야 합니다.",
+  "next.refusal.VPN_SERVER_NOT_FOUND":
+    "선택한 서버가 더 이상 목록에 없습니다. 목록을 새로 고치고 다시 선택하세요.",
+  "next.refusal.VPN_SERVER_SELECTION_INVALID":
+    "서로 다른 서버를 1~{{max}}개 선택하세요.",
 };

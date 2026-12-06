@@ -5,3 +5,4 @@ pub mod bandwidth;
 pub mod proxies;
 pub mod servers;
 pub mod torrents;
+pub mod vpn_providers;

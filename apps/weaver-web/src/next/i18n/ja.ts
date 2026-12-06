@@ -3281,4 +3281,144 @@ export const nextJa: LocaleDictionary = {
     "トレントを追加すると比率、シード時間、トラッカーがここに表示されます。",
   "next.completed.since": "{{time}} 以降",
   "next.completed.showAll": "すべて表示",
+  // VPN provider accounts
+  "next.vpn.account": "アカウント",
+  "next.vpn.accounts": "プロバイダーアカウント",
+  "next.vpn.accountsNote":
+    "VPN プロバイダーのアカウントを連携すると、そのサーバー一覧から WireGuard プロキシを作成できます。連携中のアカウントの一覧は 1 日 1 回読み直されます。",
+  "next.vpn.any": "すべて",
+  "next.vpn.category": "カテゴリ",
+  "next.vpn.chooseAccount": "アカウントを選択",
+  "next.vpn.chooseProvider": "プロバイダーを選択",
+  "next.vpn.city": "都市",
+  "next.vpn.config": "WireGuard 設定",
+  "next.vpn.configHelp":
+    "プロバイダーの .conf ファイルを 1 つ貼り付けてください。その秘密鍵と設定が、選んだすべてのサーバーに使われます。",
+  "next.vpn.configRequired":
+    "プロバイダーの WireGuard 設定を貼り付けてください。",
+  "next.vpn.country": "国",
+  "next.vpn.create": "プロキシを作成",
+  "next.vpn.credentialsRequired":
+    "アカウントのメールアドレスとパスワードを入力してください。",
+  "next.vpn.email": "メールアドレス",
+  "next.vpn.empty": "連携中のプロバイダーアカウントはありません。",
+  "next.vpn.flagDedicated": "専用 IP",
+  "next.vpn.flagFree": "無料",
+  "next.vpn.flagOwned": "自社所有",
+  "next.vpn.flagPortForward": "ポート転送",
+  "next.vpn.flagSecureCore": "Secure Core",
+  "next.vpn.flagStream": "ストリーミング",
+  "next.vpn.flagTor": "Tor",
+  "next.vpn.fromAccount": "連携アカウントから",
+  "next.vpn.isp": "ISP",
+  "next.vpn.label": "名前",
+  "next.vpn.labelHelp": "既定はプロバイダー名です。",
+  "next.vpn.lastRefreshed": "最終更新",
+  "next.vpn.link": "アカウントを連携",
+  "next.vpn.linkAction": "連携",
+  "next.vpn.linkFirst":
+    "VPN プロバイダーのサーバーからプロキシを作成するには、プロバイダーアカウントでアカウントを連携してください。",
+  "next.vpn.linked": "連携中",
+  "next.vpn.name": "名前またはホスト名",
+  "next.vpn.needsSignIn": "サインインが必要",
+  "next.vpn.needsSignInHelp":
+    "プロバイダーがセッションを拒否しました。再度サインインするまで一覧は更新されませんが、プロキシは引き続き動作します。",
+  "next.vpn.nextPage": "次へ",
+  "next.vpn.noServers": "一致するサーバーはありません。",
+  "next.vpn.notListed": "サーバーは一覧にありません",
+  "next.vpn.openVerification": "確認ページを開く",
+  "next.vpn.origin": "連携元",
+  "next.vpn.originValue": "{{account}} · {{server}}",
+  "next.vpn.pageRange": "{{total}} 件中 {{from}}–{{to}}",
+  "next.vpn.password": "パスワード",
+  "next.vpn.previousPage": "前へ",
+  "next.vpn.provider": "プロバイダー",
+  "next.vpn.providerRequired": "プロバイダーを選択してください。",
+  "next.vpn.refresh": "更新",
+  "next.vpn.refreshed": "一覧を更新しました。",
+  "next.vpn.refreshedUpdated":
+    "一覧を更新しました。更新したプロキシ: {{count}}。",
+  "next.vpn.region": "地域",
+  "next.vpn.retry": "再試行",
+  "next.vpn.selected": "選択中: {{count}}(最大 {{max}})",
+  "next.vpn.servers": "サーバー",
+  "next.vpn.signIn": "サインイン",
+  "next.vpn.signInAction": "サインイン",
+  "next.vpn.signInAgain": "再度サインイン",
+  "next.vpn.signInNote":
+    "パスワードとコードはプロバイダーに一度だけ送信され、保存されません。",
+  "next.vpn.state": "状態",
+  "next.vpn.totp": "2 要素コード",
+  "next.vpn.totpNeeded":
+    "このアカウントは 2 要素認証を使っています。6 桁のコードを入力して再試行してください。",
+  "next.vpn.unlink": "連携解除",
+  "next.vpn.unlinkBody":
+    "アカウントとそのサーバー一覧を削除します。そのサーバーから作成したプロキシは残り、今後は更新されません。",
+  "next.vpn.verification": "確認",
+  "next.vpn.verificationKind": "確認方法",
+  "next.vpn.verificationNeeded":
+    "プロバイダーが人間であることの確認を求めています。確認ページを開いて完了してから再試行してください。",
+  "next.vpn.verificationToken": "確認トークン",
+  "next.vpn.providerHelp.AIRVPN":
+    "AirVPN Client Area の Config Generator で WireGuard 設定を生成してください。",
+  "next.vpn.providerHelp.FASTESTVPN":
+    "FastestVPN アカウントの WireGuard 設定を使ってください。",
+  "next.vpn.providerHelp.IVPN":
+    "IVPN のアカウントページで WireGuard 設定を生成してください。",
+  "next.vpn.providerHelp.MULLVAD":
+    "Mullvad のアカウントページで WireGuard 設定を生成してください。",
+  "next.vpn.providerHelp.NORDVPN":
+    "秘密鍵を含む NordLynx(WireGuard)設定を使ってください。アドレスがない場合は補われます。",
+  "next.vpn.providerHelp.PROTONVPN":
+    "Proton VPN アカウントで WireGuard 設定を作成し、Weaver がサーバー一覧を読めるようにサインインしてください。",
+  "next.vpn.providerHelp.SURFSHARK":
+    "Surfshark アカウントの手動セットアップで WireGuard 設定を生成してください。",
+  "next.vpn.providerHelp.WINDSCRIBE":
+    "Windscribe の設定ジェネレーターで WireGuard 設定を生成してください。",
+  "next.refusal.VPN_ACCOUNT_NOT_FOUND":
+    "このプロバイダーアカウントはもう存在しません。",
+  "next.refusal.VPN_ACCOUNT_LIMIT_REACHED":
+    "連携できるプロバイダーアカウントは最大 {{limit}} 件です。",
+  "next.refusal.VPN_ACCOUNT_LABEL_LENGTH":
+    "アカウント名は最大 {{max}} 文字です。",
+  "next.refusal.VPN_ACCOUNT_NEEDS_SIGN_IN":
+    "このアカウントは先に再度サインインする必要があります。",
+  "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
+    "このプロバイダーにはアカウントのメールアドレスとパスワードが必要です。",
+  "next.refusal.VPN_PROVIDER_UNKNOWN": "このプロバイダーには対応していません。",
+  "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
+    "このプロバイダーにサインインはありません。",
+  "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":
+    "このプロバイダーの一覧はその方法で絞り込めません。",
+  "next.refusal.VPN_SERVER_FILTER_LENGTH":
+    "フィルターは最大 {{max}} 文字です。",
+  "next.refusal.VPN_SIGN_IN_REFUSED":
+    "プロバイダーがメールアドレスまたはパスワードを拒否しました。",
+  "next.refusal.VPN_TOTP_REFUSED":
+    "プロバイダーが 2 要素コードを拒否しました。",
+  "next.refusal.VPN_TOTP_CODE_INVALID": "2 要素コードは 6 桁です。",
+  "next.refusal.VPN_FIDO2_UNSUPPORTED":
+    "このアカウントの 2 要素目はセキュリティキーのみで、Weaver では使えません。アカウントに認証アプリを追加してください。",
+  "next.refusal.VPN_SCOPE_MISSING":
+    "プロバイダーのセッションが VPN サーバーに届きません。アカウントに VPN プランがあるか確認してください。",
+  "next.refusal.VPN_SERVER_PROOF_MISMATCH":
+    "プロバイダーの応答を検証できなかったため、何も送信していません。",
+  "next.refusal.VPN_PASSWORD_VERSION_UNSUPPORTED":
+    "このアカウントのパスワードは古い方式です。プロバイダーでパスワードを変更してから、もう一度サインインしてください。",
+  "next.refusal.VPN_CLIENT_OUTDATED":
+    "プロバイダーはこのバージョンの Weaver を受け付けなくなりました。Weaver を更新してください。",
+  "next.refusal.VPN_SESSION_REJECTED":
+    "プロバイダーがセッションを拒否しました。再度サインインしてください。",
+  "next.refusal.VPN_PROVIDER_UNREACHABLE":
+    "既定の送信ルートでプロバイダーに接続できませんでした。",
+  "next.refusal.VPN_PROVIDER_BAD_RESPONSE":
+    "プロバイダーの応答を読み取れませんでした。",
+  "next.refusal.VPN_PROVIDER_ERROR":
+    "プロバイダーがリクエストを拒否しました(HTTP {{status}})。",
+  "next.refusal.VPN_VERIFICATION_INVALID":
+    "確認トークンと確認方法はセットで指定してください。",
+  "next.refusal.VPN_SERVER_NOT_FOUND":
+    "選んだサーバーが一覧にありません。一覧を更新して選び直してください。",
+  "next.refusal.VPN_SERVER_SELECTION_INVALID":
+    "異なるサーバーを 1〜{{max}} 件選んでください。",
 };

@@ -84,6 +84,9 @@ pub struct SchemaContext {
     // The data-used-per-day recorder, for when each server entered its state.
     // `None` where nothing records (tests).
     pub usage_recorder: Option<Arc<weaver_server_core::operations::UsageRecorder>>,
+    // Linked VPN provider accounts. `None` where no account can be linked
+    // (tests).
+    pub vpn_accounts: Option<weaver_server_core::vpn_accounts::VpnAccountsService>,
 }
 
 // Render the GraphQL SDL for the public API without constructing any runtime
@@ -191,6 +194,7 @@ pub fn build_schema_with_backup(
     .data(context.system_runtime)
     .data(context.nntp_pool)
     .data(context.usage_recorder)
+    .data(context.vpn_accounts)
     .data(context.torrent_availability)
     .data(replay)
     .data(history_delete_manager)

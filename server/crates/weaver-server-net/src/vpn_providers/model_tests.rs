@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use super::*;
+
+const KEY: &str = "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=";
+const PEER: &str = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=";
+const PSK: &str = "FpCyhws9cxwWoV4xELtfJvjJN+zQVRPISllRWgeopVE=";
+
+const DNS: [IpAddr; 1] = [IpAddr::V4(Ipv4Addr::new(10, 9, 0, 1))];
+const DEFAULTS: WireGuardDefaults = WireGuardDefaults {
+    port: 51820,
+    tunnel_addresses: &["10.9.0.2/32"],
+    dns_servers: &DNS,
+};
+
+fn server(port_forward: bool) -> ProviderServer {
+    ProviderServer {
+        entry_ipv4: Some("185.159.157.1".parse().unwrap()),
+        entry_ipv6: Some("2a07:b944::1".parse().unwrap()),
+        hostname: "node-ch-01.example.net".into(),
+        name: "CH#1".into(),
+        country_code: "CH".into(),
+        country: "Switzerland".into(),
+        region: String::new(),
+        city: "Zurich".into(),
+        isp: String::new(),
+        public_key: PEER.into(),
+        categories: vec!["P2P".into()],
+        port_forward,
+        free: false,
+        secure_core: false,
+        tor: false,
+        stream: true,
+        owned: false,
+        dedicated: false,
+    }
+}
+
+fn bare_tunnel(natpmp: bool) -> AccountTunnel {
+    AccountTunnel {
+        private_key: KEY.into(),
+        preshared_key: None,
+        tunnel_addresses: Vec::new(),
+        dns_servers: Vec::new(),
+        mtu: None,
+        keepalive_seconds: None,
+        natpmp,
+    }
+}
+
+// A configuration naming none of its tunnel settings takes the provider's
+// defaults, and the editor's for the rest; the result is one a save takes.
+#[test]
+fn a_bare_configuration_takes_the_providers_defaults() {
+    let profile = proxy_from_server(
+        7,
+        "CH#1".into(),
+        &server(true),
+        &bare_tunnel(true),
+        &DEFAULTS,
+    );
+    assert_eq!(profile.id, 7);
+    assert_eq!(profile.name, "CH#1");
+    assert_eq!(profile.kind, ProxyKind::WireGuard);
+    assert!(profile.enabled);
+    assert_eq!(profile.host, "185.159.157.1");
+    assert_eq!(profile.port, 51820);
+    assert_eq!(profile.peer_public_key.as_deref(), Some(PEER));
+    assert_eq!(profile.tunnel_addresses, vec!["10.9.0.2/32".to_owned()]);
+    assert_eq!(profile.dns_servers, DNS.to_vec());
+    assert_eq!(profile.secrets.private_key.as_deref(), Some(KEY));
+    assert_eq!(profile.secrets.preshared_key, None);
+    assert_eq!(profile.mtu, 1280);
+    assert_eq!(profile.keepalive_seconds, Some(25));
+    assert_eq!(profile.timeout_seconds, 30);
+    assert_eq!(profile.dns_profile_id, SYSTEM_DNS_PROFILE_ID);
+    assert_eq!(profile.forwarded_port, None);
+    assert!(profile.natpmp);
+    profile.validate().unwrap();
+}
+
+// What the pasted configuration names wins over the provider's defaults.
+#[test]
+fn the_pasted_configuration_wins_over_the_defaults() {
+    let tunnel = AccountTunnel {
+        preshared_key: Some(PSK.into()),
+        tunnel_addresses: vec!["10.2.0.2/32".into(), "2a07:b944::2:2/128".into()],
+        dns_servers: vec!["10.2.0.1".parse().unwrap()],
+        mtu: Some(1420),
+        keepalive_seconds: Some(15),
+        ..bare_tunnel(false)
+    };
+    let profile = proxy_from_server(1, "x".into(), &server(true), &tunnel, &DEFAULTS);
+    assert_eq!(
+        profile.tunnel_addresses,
+        vec!["10.2.0.2/32".to_owned(), "2a07:b944::2:2/128".to_owned()]
+    );
+    assert_eq!(
+        profile.dns_servers,
+        vec!["10.2.0.1".parse::<IpAddr>().unwrap()]
+    );
+    assert_eq!(profile.mtu, 1420);
+    assert_eq!(profile.keepalive_seconds, Some(15));
+    assert_eq!(profile.secrets.preshared_key.as_deref(), Some(PSK));
+    profile.validate().unwrap();
+}
+
+// A server the provider gives no address for is dialled by its hostname.
+#[test]
+fn a_server_without_an_address_is_dialled_by_name() {
+    let mut named = server(false);
+    named.entry_ipv4 = None;
+    assert_eq!(named.endpoint(), "node-ch-01.example.net");
+    let profile = proxy_from_server(1, "x".into(), &named, &bare_tunnel(false), &DEFAULTS);
+    assert_eq!(profile.host, "node-ch-01.example.net");
+    profile.validate().unwrap();
+}
+
+// NAT-PMP needs both a server that forwards ports and a configuration that
+// asked for it.
+#[test]
+fn natpmp_needs_a_forwarding_server_and_the_configurations_flag() {
+    for (forwards, asked, expected) in [
+        (true, true, true),
+        (true, false, false),
+        (false, true, false),
+        (false, false, false),
+    ] {
+        let profile = proxy_from_server(
+            1,
+            "x".into(),
+            &server(forwards),
+            &bare_tunnel(asked),
+            &DEFAULTS,
+        );
+        assert_eq!(
+            profile.natpmp, expected,
+            "forwards {forwards} asked {asked}"
+        );
+    }
+}
+
+#[test]
+fn a_tunnel_with_a_bad_key_is_refused() {
+    assert!(bare_tunnel(false).validate(&DEFAULTS).is_ok());
+    let bad = AccountTunnel {
+        private_key: "not a key".into(),
+        ..bare_tunnel(false)
+    };
+    assert!(bad.validate(&DEFAULTS).is_err());
+}
+
+#[test]
+fn a_sealed_tunnel_reads_back_and_another_format_does_not() {
+    let tunnel = AccountTunnel {
+        mtu: Some(1400),
+        ..bare_tunnel(true)
+    };
+    let sealed = tunnel.to_sealed_json();
+    assert_eq!(AccountTunnel::from_sealed_json(&sealed), Some(tunnel));
+    let other = sealed.replace("\"format\":1", "\"format\":99");
+    assert_eq!(AccountTunnel::from_sealed_json(&other), None);
+    assert_eq!(AccountTunnel::from_sealed_json("garbage"), None);
+}
+
+#[test]
+fn a_taken_name_gets_a_counter() {
+    let taken = ["CH#1", "CH#1 (2)"];
+    assert_eq!(unique_proxy_name("CH#2", taken.iter().copied()), "CH#2");
+    assert_eq!(unique_proxy_name("CH#1", taken.iter().copied()), "CH#1 (3)");
+    assert_eq!(unique_proxy_name("  ", taken.iter().copied()), "VPN server");
+}
+
+// Equal lists have equal digests in any order; any change moves it.
+#[test]
+fn the_digest_ignores_order_and_sees_changes() {
+    let a = server(true);
+    let mut b = server(false);
+    b.entry_ipv4 = Some("185.159.157.2".parse().unwrap());
+    let digest = server_list_digest(&[a.clone(), b.clone()]);
+    assert_eq!(digest, server_list_digest(&[b.clone(), a.clone()]));
+    let mut changed = b.clone();
+    changed.public_key = KEY.into();
+    assert_ne!(digest, server_list_digest(&[a.clone(), changed]));
+    let mut flagged = b;
+    flagged.tor = true;
+    assert_ne!(digest, server_list_digest(&[a, flagged]));
+}
+
+#[test]
+fn a_filter_names_the_kinds_it_sets() {
+    let filter = ServerFilter {
+        country: Some("Switzerland".into()),
+        port_forward: Some(true),
+        ..ServerFilter::default()
+    };
+    assert_eq!(
+        filter.kinds(),
+        vec![ServerFilterKind::Country, ServerFilterKind::PortForward]
+    );
+}
+
+// No secret reaches a debug print.
+#[test]
+fn secrets_print_redacted() {
+    let session = SessionBlob {
+        format: "test-v1".into(),
+        data: serde_json::json!({ "token": "token-secret" }),
+    };
+    let tunnel = AccountTunnel {
+        preshared_key: Some(PSK.into()),
+        ..bare_tunnel(false)
+    };
+    let printed = format!("{session:?} {tunnel:?}");
+    for secret in ["token-secret", KEY, PSK] {
+        assert!(!printed.contains(secret), "{printed}");
+    }
+}
+
+#[test]
+fn a_wireguard_key_is_32_bytes_of_base64() {
+    assert!(is_wireguard_key(PEER));
+    assert!(!is_wireguard_key("not a key"));
+    assert!(!is_wireguard_key("AAAA"));
+}

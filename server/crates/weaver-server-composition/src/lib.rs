@@ -37,6 +37,7 @@ pub mod speed_test;
 pub mod support;
 pub mod tags;
 pub mod torrents;
+pub mod vpn_providers;
 
 pub use weaver_server_base::{clock, e2e_clock, e2e_failpoint, error, events, security};
 

@@ -1160,6 +1160,7 @@ dependencies = [
  "block-buffer 0.12.1",
  "crypto-common 0.2.2",
  "inout 0.2.6",
+ "zeroize",
 ]
 
 [[package]]
@@ -7166,8 +7167,12 @@ name = "weaver-server-net-runtime"
 version = "0.17.7"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "blowfish",
  "bytes",
  "chrono",
+ "crypto-bigint",
  "getrandom 0.4.3",
  "hex",
  "http",
@@ -7195,6 +7200,7 @@ dependencies = [
  "weaver-torrent",
  "weaver-tunnel",
  "weaver-yenc",
+ "zeroize",
 ]
 
 [[package]]

@@ -9,6 +9,16 @@ import {
   RESET_PROXY_TRUST_MUTATION,
   SAVE_PROXY_MUTATION,
 } from "@/graphql/proxies";
+import {
+  VPN_LINKED_ACCOUNTS_QUERY,
+  VPN_PROXY_ORIGINS_QUERY,
+} from "@/graphql/vpn-accounts";
+import {
+  proxyOrigins,
+  type ProxyOrigin,
+  type VpnAccount,
+  type VpnProxyLink,
+} from "@/lib/vpn-accounts";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { proxyLabels, type ProxyKind, type ProxyProfile } from "@/lib/proxies";
 import {
@@ -51,6 +61,11 @@ import {
   type FieldSpec,
   type SettingsBlock,
 } from "../framework";
+import {
+  PROVIDER_ACCOUNTS_BLOCK,
+  VpnServerPicker,
+  useProviderAccountsBlock,
+} from "./VpnAccounts";
 
 /**
  * Proxies: the tunnels a provider or a feed may be routed through.
@@ -118,8 +133,8 @@ const TIMEOUT_MAX = 300;
 const KEEPALIVE_DEFAULT = 25;
 /** The largest configuration read: no real one comes near it. */
 const CONFIG_MAX = 65536;
-/** Where a WireGuard profile's details come from. */
-type WireguardStart = "upload" | "paste" | "manual";
+/** Where a WireGuard profile's details come from; "account" makes proxies from a linked provider account's servers. */
+type WireguardStart = "upload" | "paste" | "manual" | "account";
 const CONFIG_KEYS = {
   privateKey: ["privatekey"],
   presharedKey: ["presharedkey"],
@@ -260,6 +275,42 @@ function wireguardProblem(
   return null;
 }
 
+type ProxyOriginsData = {
+  vpnProviderAccounts: { id: number; label: string }[];
+  vpnProxyLinks: VpnProxyLink[];
+};
+
+/** Which proxies were made from a linked account's servers, and whether each server is still listed. */
+function useProxyOrigins() {
+  const [{ data }, reexecute] = useQuery<ProxyOriginsData>({
+    query: VPN_PROXY_ORIGINS_QUERY,
+  });
+  const origins = data
+    ? proxyOrigins(data.vpnProviderAccounts, data.vpnProxyLinks)
+    : new Map<number, ProxyOrigin>();
+  return {
+    origins,
+    reload: () => void reexecute({ requestPolicy: "network-only" }),
+  };
+}
+
+/** A proxy's account and server, and the flag when its server is no longer listed. */
+function OriginLine({ t, origin }: { t: Translate; origin: ProxyOrigin }) {
+  return (
+    <span className="block truncate text-[11px]">
+      {t("next.vpn.originValue", {
+        account: origin.account,
+        server: origin.server ?? "—",
+      })}
+      {origin.listed ? null : (
+        <span className="ml-2 text-wv-error-text">
+          {t("next.vpn.notListed")}
+        </span>
+      )}
+    </span>
+  );
+}
+
 function proxyInput(form: ProxyForm) {
   const secrets = { ...form.secrets };
   if (form.kind === "SSH") {
@@ -303,6 +354,13 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
     DELETE_PROXY_MUTATION,
   );
   const namedRefusal = useNamedRefusal();
+  const { origins, reload: reloadOrigins } = useProxyOrigins();
+  const changed = () => {
+    void reexecute({ requestPolicy: "network-only" });
+    reloadOrigins();
+    onChanged?.();
+  };
+  const accounts = useProviderAccountsBlock({ onChanged: changed });
   // Each proxy's last test in this session, in one sentence.
   const [health, setHealth] = useState<Record<number, string>>({});
 
@@ -363,6 +421,9 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
                 })}
               </span>
             )}
+            {origins.has(profile.id) ? (
+              <OriginLine t={t} origin={origins.get(profile.id)!} />
+            ) : null}
           </Cell>,
           <Cell
             key="health"
@@ -402,21 +463,31 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
         ],
       })),
     },
+    accounts.block,
   ];
 
   return (
     <>
       <SettingsBlocks blocks={blocks} loading={fetching && !data} />
+      {accounts.dialogs}
 
       {editingId === null ? null : (
         <ProxyEditor
           key={editingId}
           id={editingId}
           profile={editing}
+          origin={
+            typeof editingId === "number" ? origins.get(editingId) : undefined
+          }
           onClose={() => setEditingId(null)}
-          onChanged={() => {
-            void reexecute({ requestPolicy: "network-only" });
-            onChanged?.();
+          onChanged={changed}
+          onShowAccounts={() => {
+            setEditingId(null);
+            document
+              .querySelector(
+                `[data-testid="${testIds.section(PROVIDER_ACCOUNTS_BLOCK)}"]`,
+              )
+              ?.scrollIntoView({ behavior: "smooth", block: "start" });
           }}
         />
       )}
@@ -460,8 +531,7 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
               }
               setRemoving(null);
               setRemoveError(null);
-              void reexecute({ requestPolicy: "network-only" });
-              onChanged?.();
+              changed();
             });
           }
         }}
@@ -491,11 +561,13 @@ export function ProxyEditorFor({
   const [{ data }, reexecute] = useQuery<{ proxyProfiles: ProxyProfile[] }>({
     query: PROXY_PROFILES_QUERY,
   });
+  const { origins } = useProxyOrigins();
   const profile = data?.proxyProfiles.find((candidate) => candidate.id === id);
   return profile ? (
     <ProxyEditor
       id={id}
       profile={profile}
+      origin={origins.get(id)}
       onClose={onClose}
       onChanged={() => {
         void reexecute({ requestPolicy: "network-only" });
@@ -512,15 +584,21 @@ export function ProxyEditorFor({
 export function ProxyEditor({
   id: editingId,
   profile: editing,
+  origin,
   onClose,
   onChanged,
+  onShowAccounts,
 }: {
   id: number | "new";
   /** The stored profile, or null for a proxy that has not been saved yet. */
   profile: ProxyProfile | null;
+  /** The linked account and server the proxy was made from, if it was. */
+  origin?: ProxyOrigin;
   onClose: () => void;
   /** A save, a removal, or a forgotten host key has landed. */
   onChanged: () => void;
+  /** Leave the editor for the Provider accounts section, where none is linked yet. */
+  onShowAccounts?: () => void;
 }) {
   const t = useTranslate();
   const [, saveProxy] = useMutation(SAVE_PROXY_MUTATION);
@@ -528,6 +606,11 @@ export function ProxyEditor({
   const [, deleteProxy] = useMutation(DELETE_PROXY_MUTATION);
   const [, resetTrust] = useMutation(RESET_PROXY_TRUST_MUTATION);
   const dnsChoices = useProxyNameProfiles();
+  // Only a new proxy can be made from a linked account's servers.
+  const [{ data: linked }] = useQuery<{
+    vpnProviderAccounts: Pick<VpnAccount, "id" | "label" | "provider">[];
+  }>({ query: VPN_LINKED_ACCOUNTS_QUERY, pause: editingId !== "new" });
+  const linkedAccounts = linked?.vpnProviderAccounts ?? [];
 
   const [form, setForm] = useState<ProxyForm>(() =>
     editing ? formFor(editing) : NEW_PROXY,
@@ -842,6 +925,18 @@ export function ProxyEditor({
               }),
           },
     },
+    ...(origin
+      ? [
+          {
+            id: "vpnOrigin",
+            label: t("next.vpn.origin"),
+            control: {
+              kind: "static" as const,
+              value: <OriginLine t={t} origin={origin} />,
+            },
+          },
+        ]
+      : []),
     // A WireGuard endpoint is one of the details its configuration carries, so it sits with them.
     ...(isWireguard ? [] : endpointFields),
     {
@@ -1083,9 +1178,35 @@ export function ProxyEditor({
           { value: "upload", label: t("next.proxies.wgUpload") },
           { value: "paste", label: t("next.proxies.wgPaste") },
           { value: "manual", label: t("next.proxies.wgManual") },
+          ...(editingId === "new" && linkedAccounts.length > 0
+            ? [{ value: "account", label: t("next.vpn.fromAccount") }]
+            : []),
         ]}
         onChange={(next) => setStart(next as WireguardStart)}
       />
+      {editingId === "new" && linked && linkedAccounts.length === 0 ? (
+        <div className="flex flex-wrap items-center gap-2 text-[12px] leading-[1.45] text-wv-muted">
+          <span>{t("next.vpn.linkFirst")}</span>
+          {onShowAccounts ? (
+            <SecondaryButton
+              icon="go"
+              className="h-7 px-2"
+              onClick={onShowAccounts}
+            >
+              {t("next.vpn.accounts")}
+            </SecondaryButton>
+          ) : null}
+        </div>
+      ) : null}
+      {start === "account" ? (
+        <VpnServerPicker
+          accounts={linkedAccounts}
+          onCreated={() => {
+            onClose();
+            onChanged();
+          }}
+        />
+      ) : null}
       {start === "upload" ? (
         <>
           <input
@@ -1175,12 +1296,19 @@ export function ProxyEditor({
     </div>
   );
 
+  // Proxies made from an account's servers take the editor's defaults: the
+  // picker is all that is asked.
+  const fromAccount = isWireguard && start === "account";
   const sections: EditorSection[] = [
-    {
-      id: "connection",
-      title: t("next.proxies.connection"),
-      fields: connectionFields,
-    },
+    ...(fromAccount
+      ? []
+      : [
+          {
+            id: "connection",
+            title: t("next.proxies.connection"),
+            fields: connectionFields,
+          },
+        ]),
     ...(isWireguard
       ? [
           {

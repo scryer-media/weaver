@@ -51,6 +51,11 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("egress_download_usage", Export, Replace),
     table!("network_bandwidth", Export, Replace),
     table!("proxy_pools", Export, RequireEmpty),
+    // Linked VPN provider accounts and their server lists travel with the
+    // proxies made from them.
+    table!("vpn_provider_accounts", Export, RequireEmpty),
+    table!("vpn_provider_servers", Export, RequireEmpty),
+    table!("vpn_provider_server_categories", Export, RequireEmpty),
     // The DNS presets the routes name, restored with them.
     table!("dns_server_lists", Export, RequireEmpty),
     table!("dns_profiles", Export, RequireEmpty),

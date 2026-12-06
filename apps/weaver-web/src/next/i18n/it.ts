@@ -3322,4 +3322,143 @@ export const nextIt: LocaleDictionary = {
     "Rapporto, tempo di seed e tracker compaiono qui quando si aggiunge un torrent.",
   "next.completed.since": "Da {{time}}",
   "next.completed.showAll": "Mostra tutto",
+  // VPN provider accounts
+  "next.vpn.account": "Account",
+  "next.vpn.accounts": "Account dei provider",
+  "next.vpn.accountsNote":
+    "Collega l'account di un provider VPN per creare proxy WireGuard dal suo elenco di server. L'elenco di un account collegato viene riletto una volta al giorno.",
+  "next.vpn.any": "Qualsiasi",
+  "next.vpn.category": "Categoria",
+  "next.vpn.chooseAccount": "Scegli un account",
+  "next.vpn.chooseProvider": "Scegli un provider",
+  "next.vpn.city": "Città",
+  "next.vpn.config": "Configurazione WireGuard",
+  "next.vpn.configHelp":
+    "Incolla un file .conf del provider. La sua chiave privata e le sue impostazioni valgono per ogni server scelto.",
+  "next.vpn.configRequired":
+    "Incolla la configurazione WireGuard del provider.",
+  "next.vpn.country": "Paese",
+  "next.vpn.create": "Crea proxy",
+  "next.vpn.credentialsRequired": "Inserisci email e password dell'account.",
+  "next.vpn.email": "Email",
+  "next.vpn.empty": "Nessun account di provider collegato.",
+  "next.vpn.flagDedicated": "IP dedicato",
+  "next.vpn.flagFree": "Gratuito",
+  "next.vpn.flagOwned": "Di proprietà",
+  "next.vpn.flagPortForward": "Port forwarding",
+  "next.vpn.flagSecureCore": "Secure Core",
+  "next.vpn.flagStream": "Streaming",
+  "next.vpn.flagTor": "Tor",
+  "next.vpn.fromAccount": "Da un account collegato",
+  "next.vpn.isp": "ISP",
+  "next.vpn.label": "Nome",
+  "next.vpn.labelHelp": "Per impostazione predefinita, il nome del provider.",
+  "next.vpn.lastRefreshed": "Ultimo aggiornamento",
+  "next.vpn.link": "Collega account",
+  "next.vpn.linkAction": "Collega",
+  "next.vpn.linkFirst":
+    "Per creare proxy dai server di un provider VPN, collega un account in Account dei provider.",
+  "next.vpn.linked": "Collegato",
+  "next.vpn.name": "Nome o hostname",
+  "next.vpn.needsSignIn": "Accesso richiesto",
+  "next.vpn.needsSignInHelp":
+    "Il provider ha rifiutato la sessione. L'elenco non si aggiorna finché non accedi di nuovo; i suoi proxy continuano a funzionare.",
+  "next.vpn.nextPage": "Successiva",
+  "next.vpn.noServers": "Nessun server corrisponde.",
+  "next.vpn.notListed": "Server non più in elenco",
+  "next.vpn.openVerification": "Apri la pagina di verifica",
+  "next.vpn.origin": "Dall'account",
+  "next.vpn.originValue": "{{account}} · {{server}}",
+  "next.vpn.pageRange": "{{from}}–{{to}} di {{total}}",
+  "next.vpn.password": "Password",
+  "next.vpn.previousPage": "Precedente",
+  "next.vpn.provider": "Provider",
+  "next.vpn.providerRequired": "Scegli un provider.",
+  "next.vpn.refresh": "Aggiorna",
+  "next.vpn.refreshed": "Elenco aggiornato.",
+  "next.vpn.refreshedUpdated":
+    "Elenco aggiornato. Proxy aggiornati: {{count}}.",
+  "next.vpn.region": "Regione",
+  "next.vpn.retry": "Riprova",
+  "next.vpn.selected": "Selezionati: {{count}} su un massimo di {{max}}",
+  "next.vpn.servers": "Server",
+  "next.vpn.signIn": "Accesso",
+  "next.vpn.signInAction": "Accedi",
+  "next.vpn.signInAgain": "Accedi di nuovo",
+  "next.vpn.signInNote":
+    "La password e i codici vengono inviati al provider una volta e non vengono mai salvati.",
+  "next.vpn.state": "Stato",
+  "next.vpn.totp": "Codice a due fattori",
+  "next.vpn.totpNeeded":
+    "L'account usa l'accesso a due fattori. Inserisci il codice di sei cifre e riprova.",
+  "next.vpn.unlink": "Scollega",
+  "next.vpn.unlinkBody":
+    "L'account e il suo elenco di server vengono rimossi. I proxy creati dai suoi server restano e non vengono più aggiornati.",
+  "next.vpn.verification": "Verifica",
+  "next.vpn.verificationKind": "Metodo di verifica",
+  "next.vpn.verificationNeeded":
+    "Il provider chiede di dimostrare che sei una persona. Apri la pagina di verifica, completala e riprova.",
+  "next.vpn.verificationToken": "Token di verifica",
+  "next.vpn.providerHelp.AIRVPN":
+    "Genera una configurazione WireGuard con il Config Generator nell'AirVPN Client Area.",
+  "next.vpn.providerHelp.FASTESTVPN":
+    "Usa una configurazione WireGuard del tuo account FastestVPN.",
+  "next.vpn.providerHelp.IVPN":
+    "Genera una configurazione WireGuard nella pagina del tuo account IVPN.",
+  "next.vpn.providerHelp.MULLVAD":
+    "Genera una configurazione WireGuard nella pagina del tuo account Mullvad.",
+  "next.vpn.providerHelp.NORDVPN":
+    "Usa una configurazione NordLynx (WireGuard) con la tua chiave privata. Un indirizzo mancante viene completato.",
+  "next.vpn.providerHelp.PROTONVPN":
+    "Crea una configurazione WireGuard nel tuo account Proton VPN, poi accedi perché Weaver possa leggere l'elenco dei server.",
+  "next.vpn.providerHelp.SURFSHARK":
+    "Genera una configurazione WireGuard in Configurazione manuale nel tuo account Surfshark.",
+  "next.vpn.providerHelp.WINDSCRIBE":
+    "Genera una configurazione WireGuard con il generatore di configurazioni di Windscribe.",
+  "next.refusal.VPN_ACCOUNT_NOT_FOUND":
+    "L'account del provider non esiste più.",
+  "next.refusal.VPN_ACCOUNT_LIMIT_REACHED":
+    "Si possono collegare al massimo {{limit}} account di provider.",
+  "next.refusal.VPN_ACCOUNT_LABEL_LENGTH":
+    "Il nome di un account può avere al massimo {{max}} caratteri.",
+  "next.refusal.VPN_ACCOUNT_NEEDS_SIGN_IN":
+    "L'account deve prima accedere di nuovo.",
+  "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
+    "Questo provider richiede email e password dell'account.",
+  "next.refusal.VPN_PROVIDER_UNKNOWN": "Questo provider non è supportato.",
+  "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
+    "Questo provider non prevede un accesso.",
+  "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":
+    "L'elenco di questo provider non si può filtrare così.",
+  "next.refusal.VPN_SERVER_FILTER_LENGTH":
+    "Un filtro può avere al massimo {{max}} caratteri.",
+  "next.refusal.VPN_SIGN_IN_REFUSED":
+    "Il provider ha rifiutato email o password.",
+  "next.refusal.VPN_TOTP_REFUSED":
+    "Il provider ha rifiutato il codice a due fattori.",
+  "next.refusal.VPN_TOTP_CODE_INVALID": "Un codice a due fattori ha sei cifre.",
+  "next.refusal.VPN_FIDO2_UNSUPPORTED":
+    "L'unico secondo fattore dell'account è una chiave di sicurezza, che Weaver non può usare. Aggiungi un'app di autenticazione all'account.",
+  "next.refusal.VPN_SCOPE_MISSING":
+    "La sessione del provider non raggiunge i suoi server VPN. Verifica che l'account abbia un piano VPN.",
+  "next.refusal.VPN_SERVER_PROOF_MISMATCH":
+    "Non è stato possibile verificare la risposta del provider, quindi non è stato inviato nulla.",
+  "next.refusal.VPN_PASSWORD_VERSION_UNSUPPORTED":
+    "La password di questo account usa uno schema precedente. Cambiala presso il provider, poi accedi di nuovo.",
+  "next.refusal.VPN_CLIENT_OUTDATED":
+    "Il provider non accetta più questa versione di Weaver. Aggiorna Weaver.",
+  "next.refusal.VPN_SESSION_REJECTED":
+    "Il provider ha rifiutato la sessione. Accedi di nuovo.",
+  "next.refusal.VPN_PROVIDER_UNREACHABLE":
+    "Il provider non era raggiungibile tramite la route in uscita predefinita.",
+  "next.refusal.VPN_PROVIDER_BAD_RESPONSE":
+    "Non è stato possibile leggere la risposta del provider.",
+  "next.refusal.VPN_PROVIDER_ERROR":
+    "Il provider ha rifiutato la richiesta (HTTP {{status}}).",
+  "next.refusal.VPN_VERIFICATION_INVALID":
+    "Il token e il metodo di verifica vanno insieme.",
+  "next.refusal.VPN_SERVER_NOT_FOUND":
+    "Un server scelto non è più in elenco. Aggiorna l'elenco e scegli di nuovo.",
+  "next.refusal.VPN_SERVER_SELECTION_INVALID":
+    "Scegli tra 1 e {{max}} server diversi.",
 };
