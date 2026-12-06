@@ -886,6 +886,8 @@ async fn retried_articles_of_a_file_share_the_one_group_list_the_queue_holds() {
     let active = state.articles.active_mut().unwrap();
     let shared = Arc::clone(active.download_queue.file_groups(volume).unwrap());
     while active.download_queue.pop().is_some() {}
+    // The volume's body, held back by its name.
+    while active.recovery_queue.pop().is_some() {}
 
     // Every article of the volume fails and is retried: each retry holds the
     // list the queue built for the file, and none allocates its own.
@@ -928,6 +930,47 @@ async fn retried_articles_of_a_file_share_the_one_group_list_the_queue_holds() {
         requeued += 1;
     }
     assert_eq!(requeued, segments);
+}
+
+// A recovery volume listed ahead of the payload has nothing queued before
+// its body. Until its first article is answered only that article is in the
+// download queue, so no lane can be handed a recovery block the job may
+// never need; the payload is queued as ever.
+#[tokio::test]
+async fn a_recovery_volumes_body_is_not_queued_before_its_first_article_is_answered() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let (mut pipeline, _, _) = new_direct_pipeline(&temp_dir).await;
+    let job_id = JobId(91_013);
+    insert_active_job(
+        &mut pipeline,
+        job_id,
+        spec(
+            "lantern volume first",
+            vec![
+                (
+                    "lantern.vol000+008.par2".to_string(),
+                    FileRole::Par2 {
+                        is_index: false,
+                        recovery_block_count: 8,
+                    },
+                    8,
+                ),
+                ("lantern.mkv".to_string(), FileRole::Standalone, 4),
+            ],
+        ),
+    )
+    .await;
+    let volume = segment_id(job_id, 0, 0).file_id;
+    let payload = segment_id(job_id, 1, 0).file_id;
+    let queued = |pipeline: &crate::pipeline::Pipeline| {
+        let active = pipeline.jobs[&job_id].articles.active().unwrap();
+        (
+            active.download_queue.queued_count_for_file(volume),
+            active.recovery_queue.queued_count_for_file(volume),
+            active.download_queue.queued_count_for_file(payload),
+        )
+    };
+    assert_eq!(queued(&pipeline), (1, 7, 4));
 }
 
 #[test]

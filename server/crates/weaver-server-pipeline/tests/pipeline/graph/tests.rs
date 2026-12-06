@@ -1921,20 +1921,39 @@ fn three_volumes(seed: u8) -> Vec<Post> {
     posts
 }
 
-// The head of a recovery volume arrives before any damage. The PAR2 object
-// knows from it what the volume is and defers the rest, so the root parks
-// it: it leaves the download queue and nothing fetches it.
+// A volume named as one has its body held from the start, the data and the
+// index not. The head of a recovery volume arrives before any damage. The
+// PAR2 object knows from it what the volume is and defers the rest, so the
+// root parks it: it stays out of the download queue and nothing fetches it.
 #[tokio::test]
 async fn a_recovery_volume_whose_head_arrived_before_damage_is_parked_not_fetched() {
     let temp_dir = tempfile::tempdir().unwrap();
     let job_id = JobId(92_030);
     let posts = three_volumes(30);
     let (mut pipeline, _) = graph_job(&temp_dir, job_id, &posts).await;
-    let state = &pipeline.jobs[&job_id];
-    assert!(
-        state.articles.active().unwrap().recovery_queue.is_empty(),
-        "nothing parked by name"
-    );
+    let active = pipeline.jobs[&job_id].articles.active().unwrap();
+    for (index, post) in (0u32..).zip(&posts) {
+        let file = segment_id(job_id, index, 0).file_id;
+        let articles = post.articles(ARTICLE).count();
+        let (queued, held) = if index < 2 {
+            (articles, 0)
+        } else {
+            (1, articles - 1)
+        };
+        assert_eq!(
+            (
+                active
+                    .download_queue
+                    .count_matching(|work| work.segment_id.file_id == file),
+                active
+                    .recovery_queue
+                    .count_matching(|work| work.segment_id.file_id == file),
+            ),
+            (queued, held),
+            "{}",
+            post.name
+        );
+    }
     decode_all(&mut pipeline, job_id, &posts, 1).await;
     decode_head(&mut pipeline, job_id, &posts, 2).await;
     let rest = after_head(&posts, 2);

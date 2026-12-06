@@ -554,12 +554,16 @@ async fn a_root_member_the_set_announced_restores_across_a_restart() {
 // Served eleven at a time, it is handed out beside the volume's head and
 // lands parked, before the seek: the seek must still bring every article of
 // the volume not yet in hand, or the job waits on them for ever. Either
-// way the job ends the same.
+// way the job ends the same. The volume is posted under a name that says
+// nothing of what it is: one named as a recovery volume has its body held
+// until its head is answered, and none of it is handed out beside the head.
 async fn a_recovery_volume_with_another_posts_article(foreign: u32, batch: usize) -> Outcome {
     let foreign_at: (u32, u32) = (1, foreign);
     const DAMAGED: (u32, u32) = (2, 2);
     let body = payload(5 * ARTICLE, 161);
     let mut posts = par2_set("ember", &[("ember.bin", &body)], 2);
+    posts[1].name = "c41d7e09a2".into();
+    posts[1].role = weaver_model::files::FileRole::from_filename(&posts[1].name);
     posts.push(Post::plain("ember.bin", body));
     assert!(
         recovery_blocks(&posts[1])
