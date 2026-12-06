@@ -36,7 +36,9 @@ async fn postgres(test: &str) -> Option<(Database, sqlx::PgPool, String)> {
         .connect(&base)
         .await
         .unwrap();
-    let store = StoreDatastore::Postgres { pool: admin.clone() };
+    let store = StoreDatastore::Postgres {
+        pool: admin.clone(),
+    };
     SqlRuntime::execute(store.write_exec(), &format!("CREATE SCHEMA {schema}"), &[])
         .await
         .unwrap();
@@ -105,7 +107,12 @@ fn servers() -> Vec<ProviderServer> {
         } else {
             ("Sweden", "Stockholm")
         };
-        let mut row = server(&format!("192.0.2.{}", n + 1), &format!("S#{n:02}"), country, city);
+        let mut row = server(
+            &format!("192.0.2.{}", n + 1),
+            &format!("S#{n:02}"),
+            country,
+            city,
+        );
         row.port_forward = n % 4 == 0;
         if n % 5 == 0 {
             row.categories = vec!["P2P".into(), "Standard".into()];
@@ -141,9 +148,15 @@ fn exercise(db: Database) {
     assert!(db.replace_vpn_servers(account.id, &list, 2_000).unwrap());
     let mut reordered = list.clone();
     reordered.reverse();
-    assert!(!db.replace_vpn_servers(account.id, &reordered, 3_000).unwrap());
+    assert!(
+        !db.replace_vpn_servers(account.id, &reordered, 3_000)
+            .unwrap()
+    );
     assert_eq!(
-        db.vpn_account(account.id).unwrap().unwrap().servers_fetched_at_ms,
+        db.vpn_account(account.id)
+            .unwrap()
+            .unwrap()
+            .servers_fetched_at_ms,
         Some(2_000)
     );
 
@@ -165,7 +178,10 @@ fn exercise(db: Database) {
         port_forward: Some(true),
         ..ServerFilter::default()
     };
-    assert_eq!(db.count_vpn_servers(account.id, &swiss_forwarding).unwrap(), 10);
+    assert_eq!(
+        db.count_vpn_servers(account.id, &swiss_forwarding).unwrap(),
+        10
+    );
     let named = ServerFilter {
         name: Some("s#0".into()),
         ..ServerFilter::default()
@@ -182,7 +198,10 @@ fn exercise(db: Database) {
     };
     let p2p = db.list_vpn_servers(account.id, &category, 50, 0).unwrap();
     assert_eq!(p2p.len(), 8);
-    assert!(p2p.iter().all(|row| row.categories == vec!["P2P".to_owned(), "Standard".to_owned()]));
+    assert!(
+        p2p.iter()
+            .all(|row| row.categories == vec!["P2P".to_owned(), "Standard".to_owned()])
+    );
 
     // Option lists are counted per value.
     let countries = db.vpn_server_countries(account.id).unwrap();
@@ -196,7 +215,13 @@ fn exercise(db: Database) {
     let cities = db
         .vpn_server_attribute_values(account.id, ServerAttribute::City, Some("Sweden"))
         .unwrap();
-    assert_eq!(cities, vec![VpnCityOption { value: "Stockholm".into(), servers: 20 }]);
+    assert_eq!(
+        cities,
+        vec![VpnCityOption {
+            value: "Stockholm".into(),
+            servers: 20
+        }]
+    );
     let categories = db
         .vpn_server_attribute_values(account.id, ServerAttribute::Category, None)
         .unwrap();
@@ -220,7 +245,10 @@ fn exercise(db: Database) {
             server_name: Some("S#00".into()),
         }]
     );
-    assert!(db.replace_vpn_servers(account.id, &list[1..], 4_000).unwrap());
+    assert!(
+        db.replace_vpn_servers(account.id, &list[1..], 4_000)
+            .unwrap()
+    );
     assert_eq!(db.vpn_proxy_links(None).unwrap()[0].server_name, None);
     assert_eq!(
         db.vpn_servers_at(account.id, &["192.0.2.2".into(), "192.0.2.1".into()])
@@ -270,7 +298,9 @@ async fn accounts_and_servers_on_postgres() {
         eprintln!("skipping; WEAVER_TEST_POSTGRES_URL is not set");
         return;
     };
-    tokio::task::spawn_blocking(move || exercise(db)).await.unwrap();
+    tokio::task::spawn_blocking(move || exercise(db))
+        .await
+        .unwrap();
     drop_schema(admin, schema).await;
 }
 
@@ -299,7 +329,10 @@ fn a_long_list_is_written_in_chunks() {
         let all = ServerFilter::default();
         assert_eq!(db.count_vpn_servers(account.id, &all).unwrap(), 5_000);
         let endpoints: Vec<String> = list.iter().map(ProviderServer::endpoint).collect();
-        assert_eq!(db.vpn_servers_at(account.id, &endpoints).unwrap().len(), 5_000);
+        assert_eq!(
+            db.vpn_servers_at(account.id, &endpoints).unwrap().len(),
+            5_000
+        );
         // A provider without a sign-in keeps no session, and stays linked.
         assert_eq!(db.vpn_account_session(account.id).unwrap(), None);
         assert_eq!(

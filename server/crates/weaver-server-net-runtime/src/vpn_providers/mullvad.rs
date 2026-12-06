@@ -8,9 +8,8 @@
 
 use super::{
     CountryCodes, LIST_BODY_LIMIT, ProviderDescriptor, ProviderHttp, ProviderServer,
-    ServerFilterKind, SessionBlob, SignInKind, VpnProvider, VpnProviderRefusal,
-    WireGuardDefaults, base_server, bounded, decode_json, fetch_list, finish_list,
-    parse_off_runtime,
+    ServerFilterKind, SessionBlob, SignInKind, VpnProvider, VpnProviderRefusal, WireGuardDefaults,
+    base_server, bounded, decode_json, fetch_list, finish_list, parse_off_runtime,
 };
 use serde::Deserialize;
 
@@ -121,16 +120,28 @@ mod tests {
         let http = MockHttp::default().on(URL, |_| answer(200, RELAYS));
         let servers = Mullvad.fetch_servers(&http, None).await.unwrap();
         assert_eq!(
-            servers.iter().map(|row| row.hostname.as_str()).collect::<Vec<_>>(),
+            servers
+                .iter()
+                .map(|row| row.hostname.as_str())
+                .collect::<Vec<_>>(),
             vec!["se-got-wg-001", "us-nyc-wg-301"]
         );
         let se = &servers[0];
         assert_eq!(se.endpoint(), "185.213.154.66");
-        assert_eq!(se.entry_ipv6, Some("2a03:1b20:5:f011::a01f".parse().unwrap()));
-        assert_eq!((se.country_code.as_str(), se.country.as_str()), ("SE", "Sweden"));
+        assert_eq!(
+            se.entry_ipv6,
+            Some("2a03:1b20:5:f011::a01f".parse().unwrap())
+        );
+        assert_eq!(
+            (se.country_code.as_str(), se.country.as_str()),
+            ("SE", "Sweden")
+        );
         assert_eq!(se.isp, "31173");
         assert!(se.owned);
-        assert_eq!(se.public_key, "5JMPeO7gXIbR5CnUa/NPNK4L5GqUnreF0/Bozai4pl4=");
+        assert_eq!(
+            se.public_key,
+            "5JMPeO7gXIbR5CnUa/NPNK4L5GqUnreF0/Bozai4pl4="
+        );
         let us = &servers[1];
         assert_eq!(us.city, "New York NY");
         assert!(!us.owned);

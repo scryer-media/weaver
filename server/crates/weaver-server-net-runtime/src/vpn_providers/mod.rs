@@ -294,9 +294,9 @@ impl ProviderHttp for RoutedProviderHttp {
                     &url,
                     &options,
                     |builder, _, _| {
-                        headers
-                            .iter()
-                            .fold(builder, |builder, (name, value)| builder.header(*name, value))
+                        headers.iter().fold(builder, |builder, (name, value)| {
+                            builder.header(*name, value)
+                        })
                     },
                 )
                 .await

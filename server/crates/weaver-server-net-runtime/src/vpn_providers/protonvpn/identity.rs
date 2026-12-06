@@ -22,7 +22,10 @@ const LOCALE: &str = "en_US";
 // The headers every request to the API carries, for client `version`.
 pub fn headers(version: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("user-agent", format!("ProtonVPN/{version} (Linux; Debian/12)")),
+        (
+            "user-agent",
+            format!("ProtonVPN/{version} (Linux; Debian/12)"),
+        ),
         ("x-pm-appversion", format!("linux-vpn-gui@{version}")),
         ("x-pm-locale", LOCALE.to_owned()),
     ]
@@ -84,7 +87,10 @@ mod tests {
         assert_eq!(
             headers("4.9.1"),
             vec![
-                ("user-agent", "ProtonVPN/4.9.1 (Linux; Debian/12)".to_owned()),
+                (
+                    "user-agent",
+                    "ProtonVPN/4.9.1 (Linux; Debian/12)".to_owned()
+                ),
                 ("x-pm-appversion", "linux-vpn-gui@4.9.1".to_owned()),
                 ("x-pm-locale", "en_US".to_owned()),
             ]
@@ -98,7 +104,10 @@ mod tests {
                      Package: python3-proton-vpn-api-core\nVersion: 1:4.10.2-1\n\n\
                      Package: python3-proton-vpn-api-core\nVersion: 4.9.7\n";
         assert_eq!(latest_client_version(index).as_deref(), Some("4.10.2"));
-        assert_eq!(latest_client_version("Package: other\nVersion: 1.2.3\n"), None);
+        assert_eq!(
+            latest_client_version("Package: other\nVersion: 1.2.3\n"),
+            None
+        );
         assert_eq!(semver_parts("x1.2.3"), None);
     }
 }

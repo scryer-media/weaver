@@ -12,7 +12,10 @@ fn every_builtin_provider_has_a_distinct_id_and_declares_its_filters() {
         assert!(ids.insert(descriptor.id), "{} twice", descriptor.id);
         assert!(!descriptor.filters.is_empty());
         assert!(descriptor.wireguard.port > 0);
-        assert_eq!(BuiltinProvider::from_id(descriptor.id).map(BuiltinProvider::id), Some(descriptor.id));
+        assert_eq!(
+            BuiltinProvider::from_id(descriptor.id).map(BuiltinProvider::id),
+            Some(descriptor.id)
+        );
     }
     assert!(registry.get("nonesuch").is_none());
 }
@@ -47,7 +50,10 @@ fn a_filter_the_provider_does_not_declare_is_refused() {
         country: Some("x".repeat(MAX_VPN_SERVER_TEXT_FILTER + 1)),
         ..ServerFilter::default()
     };
-    assert_eq!(check_filter(&DESCRIPTOR, &long), Err(VpnProviderRefusal::FilterLength));
+    assert_eq!(
+        check_filter(&DESCRIPTOR, &long),
+        Err(VpnProviderRefusal::FilterLength)
+    );
 }
 
 #[test]

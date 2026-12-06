@@ -15,10 +15,10 @@ use async_graphql::{ComplexObject, Context, Enum, InputObject, Object, Result, S
 use weaver_server_core::Database;
 use weaver_server_core::proxies::NetworkRefusal;
 use weaver_server_core::vpn_accounts::{
-    self as vpn, AccountTunnel, BuiltinProvider, ProviderDescriptor, ProviderServer,
-    ServerFilter, ServerFilterKind, SignInKind, SignInRequest, SignInStep, VerificationAnswer,
-    VpnAccount, VpnAccountState, VpnAccountsService, VpnProviderRefusal,
-    VpnProvidersPersistenceQueries, persistence::ServerAttribute,
+    self as vpn, AccountTunnel, BuiltinProvider, ProviderDescriptor, ProviderServer, ServerFilter,
+    ServerFilterKind, SignInKind, SignInRequest, SignInStep, VerificationAnswer, VpnAccount,
+    VpnAccountState, VpnAccountsService, VpnProviderRefusal, VpnProvidersPersistenceQueries,
+    persistence::ServerAttribute,
 };
 
 // The providers Weaver ships, by their stable ids.
@@ -620,7 +620,9 @@ impl VpnProvidersQuery {
         attribute: VpnServerAttribute,
         country: Option<String>,
     ) -> Result<Vec<VpnServerAttributeValue>> {
-        let country = country.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
+        let country = country
+            .map(|c| c.trim().to_owned())
+            .filter(|c| !c.is_empty());
         if country
             .as_ref()
             .is_some_and(|c| c.chars().count() > vpn::MAX_VPN_SERVER_TEXT_FILTER)
@@ -725,7 +727,11 @@ impl VpnProvidersMutation {
 
     /// Unlinks an account. Proxies made from its servers stay.
     #[graphql(guard = "AdminGuard")]
-    async fn unlink_vpn_provider_account(&self, ctx: &Context<'_>, account_id: u32) -> Result<bool> {
+    async fn unlink_vpn_provider_account(
+        &self,
+        ctx: &Context<'_>,
+        account_id: u32,
+    ) -> Result<bool> {
         service(ctx)?
             .unlink(account_id)
             .await

@@ -124,7 +124,10 @@ mod tests {
         assert_eq!(row.entry_ipv6, Some("2a00:1678:2470:1::1".parse().unwrap()));
         assert_eq!(row.hostname, "nl.vpn.airdns.org");
         assert_eq!(row.name, "Alchiba");
-        assert_eq!((row.country_code.as_str(), row.country.as_str()), ("NL", "Netherlands"));
+        assert_eq!(
+            (row.country_code.as_str(), row.country.as_str()),
+            ("NL", "Netherlands")
+        );
         assert_eq!(row.city, "Amsterdam North Holland");
         assert_eq!(row.region, "Europe");
         assert_eq!(row.public_key, PUBLIC_KEY);

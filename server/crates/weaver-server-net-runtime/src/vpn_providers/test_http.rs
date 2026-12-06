@@ -52,7 +52,10 @@ impl MockHttp {
     }
 }
 
-pub fn answer(status: u16, body: impl Into<Vec<u8>>) -> Result<ProviderResponse, VpnProviderRefusal> {
+pub fn answer(
+    status: u16,
+    body: impl Into<Vec<u8>>,
+) -> Result<ProviderResponse, VpnProviderRefusal> {
     Ok(ProviderResponse {
         status,
         body: body.into(),

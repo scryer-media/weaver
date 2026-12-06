@@ -135,11 +135,17 @@ mod tests {
         let row = &servers[0];
         assert_eq!(row.endpoint(), "104.0.0.3");
         assert_eq!(row.hostname, "us-east-001.whiskergalaxy.com");
-        assert_eq!((row.region.as_str(), row.city.as_str()), ("US East", "New York"));
+        assert_eq!(
+            (row.region.as_str(), row.city.as_str()),
+            ("US East", "New York")
+        );
         assert!(row.country.is_empty());
         assert_eq!(row.public_key, "KEYNY");
         // The cache breaker follows the list's path.
         let url = &http.seen()[0].url;
-        assert!(url[URL.len()..].bytes().all(|b| b.is_ascii_digit()), "{url}");
+        assert!(
+            url[URL.len()..].bytes().all(|b| b.is_ascii_digit()),
+            "{url}"
+        );
     }
 }

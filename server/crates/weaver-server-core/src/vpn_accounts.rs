@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
-use weaver_server_db::persistence::StateError;
 pub use weaver_server_composition::vpn_providers::*;
+use weaver_server_db::persistence::StateError;
 
 // How often a linked account's list is read again.
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -181,13 +181,20 @@ impl VpnAccountsService {
         tunnel: AccountTunnel,
         sign_in: Option<SignInRequest>,
     ) -> Result<SignInStep, StateError> {
-        let provider = self.inner.registry.require(provider).map_err(refused)?.clone();
+        let provider = self
+            .inner
+            .registry
+            .require(provider)
+            .map_err(refused)?
+            .clone();
         let descriptor = provider.descriptor();
         let label = account_label(label, descriptor)?;
         tunnel.validate(&descriptor.wireguard)?;
         let session = match (descriptor.sign_in, sign_in) {
             (SignInKind::None, None) => None,
-            (SignInKind::None, Some(_)) => return Err(refused(VpnProviderRefusal::SignInNotSupported)),
+            (SignInKind::None, Some(_)) => {
+                return Err(refused(VpnProviderRefusal::SignInNotSupported));
+            }
             (SignInKind::EmailPassword, None) => {
                 return Err(refused(VpnProviderRefusal::CredentialsMissing));
             }
@@ -195,8 +202,16 @@ impl VpnAccountsService {
                 match provider.sign_in(self.inner.http.as_ref(), request).await? {
                     SignInOutcome::Session(session) => Some(session),
                     SignInOutcome::TotpRequired => return Ok(SignInStep::TotpRequired),
-                    SignInOutcome::VerificationRequired { url, token, methods } => {
-                        return Ok(SignInStep::VerificationRequired { url, token, methods });
+                    SignInOutcome::VerificationRequired {
+                        url,
+                        token,
+                        methods,
+                    } => {
+                        return Ok(SignInStep::VerificationRequired {
+                            url,
+                            token,
+                            methods,
+                        });
                     }
                 }
             }
@@ -208,7 +223,8 @@ impl VpnAccountsService {
         let provider_id = descriptor.id;
         let account = blocking(move || {
             let now = now_ms();
-            let account = db.insert_vpn_account(provider_id, &label, session.as_ref(), &tunnel, now)?;
+            let account =
+                db.insert_vpn_account(provider_id, &label, session.as_ref(), &tunnel, now)?;
             db.replace_vpn_servers(account.id, &servers, now)?;
             Ok(db.vpn_account(account.id)?.unwrap_or(account))
         })
@@ -226,15 +242,28 @@ impl VpnAccountsService {
         request: SignInRequest,
     ) -> Result<SignInStep, StateError> {
         let account = self.account(account_id).await?;
-        let provider = self.inner.registry.require(&account.provider).map_err(refused)?.clone();
+        let provider = self
+            .inner
+            .registry
+            .require(&account.provider)
+            .map_err(refused)?
+            .clone();
         if provider.descriptor().sign_in == SignInKind::None {
             return Err(refused(VpnProviderRefusal::SignInNotSupported));
         }
         let session = match provider.sign_in(self.inner.http.as_ref(), request).await? {
             SignInOutcome::Session(session) => session,
             SignInOutcome::TotpRequired => return Ok(SignInStep::TotpRequired),
-            SignInOutcome::VerificationRequired { url, token, methods } => {
-                return Ok(SignInStep::VerificationRequired { url, token, methods });
+            SignInOutcome::VerificationRequired {
+                url,
+                token,
+                methods,
+            } => {
+                return Ok(SignInStep::VerificationRequired {
+                    url,
+                    token,
+                    methods,
+                });
             }
         };
         let db = self.inner.db.clone();
@@ -253,7 +282,12 @@ impl VpnAccountsService {
         if account.state == VpnAccountState::NeedsSignIn {
             return Err(refused(VpnProviderRefusal::AccountNeedsSignIn));
         }
-        let provider = self.inner.registry.require(&account.provider).map_err(refused)?.clone();
+        let provider = self
+            .inner
+            .registry
+            .require(&account.provider)
+            .map_err(refused)?
+            .clone();
         let db = self.inner.db.clone();
         let session = blocking(move || db.vpn_account_session(account_id)).await?;
         let needs_session = provider.descriptor().sign_in != SignInKind::None;
@@ -315,8 +349,10 @@ impl VpnAccountsService {
         if links.is_empty() {
             return Ok(Vec::new());
         }
-        let by_endpoint: HashMap<String, &ProviderServer> =
-            servers.iter().map(|server| (server.endpoint(), server)).collect();
+        let by_endpoint: HashMap<String, &ProviderServer> = servers
+            .iter()
+            .map(|server| (server.endpoint(), server))
+            .collect();
         let mut by_hostname: HashMap<&str, Option<&ProviderServer>> = HashMap::new();
         for server in servers.iter().filter(|server| !server.hostname.is_empty()) {
             by_hostname
@@ -328,8 +364,10 @@ impl VpnAccountsService {
             .into_iter()
             .map(|server| (server.endpoint(), server.hostname))
             .collect();
-        let profiles: HashMap<u32, ProxyProfile> =
-            profiles.into_iter().map(|profile| (profile.id, profile)).collect();
+        let profiles: HashMap<u32, ProxyProfile> = profiles
+            .into_iter()
+            .map(|profile| (profile.id, profile))
+            .collect();
         let mut updates = Vec::new();
         for link in links {
             let current = by_endpoint.get(&link.endpoint).copied().or_else(|| {
@@ -425,7 +463,10 @@ impl VpnAccountsService {
                 return Err(NetworkRefusal::ProxyLimitReached.into());
             }
             let mut next_id = profiles.iter().map(|profile| profile.id).max().unwrap_or(0);
-            let mut names: Vec<String> = profiles.iter().map(|profile| profile.name.clone()).collect();
+            let mut names: Vec<String> = profiles
+                .iter()
+                .map(|profile| profile.name.clone())
+                .collect();
             let mut made = Vec::with_capacity(endpoints.len());
             for endpoint in &endpoints {
                 let server = servers
@@ -434,7 +475,8 @@ impl VpnAccountsService {
                 next_id = next_id
                     .checked_add(1)
                     .ok_or_else(|| StateError::Database("proxy IDs exhausted".into()))?;
-                let name = unique_proxy_name(server.display_name(), names.iter().map(String::as_str));
+                let name =
+                    unique_proxy_name(server.display_name(), names.iter().map(String::as_str));
                 names.push(name.clone());
                 let profile =
                     proxy_from_server(next_id, name, server, &tunnel, &descriptor.wireguard);
@@ -555,7 +597,11 @@ impl VpnAccountsService {
 
 fn account_label(label: &str, descriptor: &ProviderDescriptor) -> Result<String, StateError> {
     let label = label.trim();
-    let label = if label.is_empty() { descriptor.name } else { label };
+    let label = if label.is_empty() {
+        descriptor.name
+    } else {
+        label
+    };
     if label.chars().count() > MAX_VPN_ACCOUNT_LABEL {
         return Err(refused(VpnProviderRefusal::AccountLabelLength));
     }

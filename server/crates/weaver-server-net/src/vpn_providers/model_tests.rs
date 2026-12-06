@@ -53,7 +53,13 @@ fn bare_tunnel(natpmp: bool) -> AccountTunnel {
 // defaults, and the editor's for the rest; the result is one a save takes.
 #[test]
 fn a_bare_configuration_takes_the_providers_defaults() {
-    let profile = proxy_from_server(7, "CH#1".into(), &server(true), &bare_tunnel(true), &DEFAULTS);
+    let profile = proxy_from_server(
+        7,
+        "CH#1".into(),
+        &server(true),
+        &bare_tunnel(true),
+        &DEFAULTS,
+    );
     assert_eq!(profile.id, 7);
     assert_eq!(profile.name, "CH#1");
     assert_eq!(profile.kind, ProxyKind::WireGuard);
@@ -90,7 +96,10 @@ fn the_pasted_configuration_wins_over_the_defaults() {
         profile.tunnel_addresses,
         vec!["10.2.0.2/32".to_owned(), "2a07:b944::2:2/128".to_owned()]
     );
-    assert_eq!(profile.dns_servers, vec!["10.2.0.1".parse::<IpAddr>().unwrap()]);
+    assert_eq!(
+        profile.dns_servers,
+        vec!["10.2.0.1".parse::<IpAddr>().unwrap()]
+    );
     assert_eq!(profile.mtu, 1420);
     assert_eq!(profile.keepalive_seconds, Some(15));
     assert_eq!(profile.secrets.preshared_key.as_deref(), Some(PSK));
@@ -118,9 +127,17 @@ fn natpmp_needs_a_forwarding_server_and_the_configurations_flag() {
         (false, true, false),
         (false, false, false),
     ] {
-        let profile =
-            proxy_from_server(1, "x".into(), &server(forwards), &bare_tunnel(asked), &DEFAULTS);
-        assert_eq!(profile.natpmp, expected, "forwards {forwards} asked {asked}");
+        let profile = proxy_from_server(
+            1,
+            "x".into(),
+            &server(forwards),
+            &bare_tunnel(asked),
+            &DEFAULTS,
+        );
+        assert_eq!(
+            profile.natpmp, expected,
+            "forwards {forwards} asked {asked}"
+        );
     }
 }
 

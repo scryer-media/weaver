@@ -2,8 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::{
-    AccountTunnel, MAX_VPN_ACCOUNTS, MAX_VPN_SERVER_OPTIONS, ProviderServer, ServerFilter, SessionBlob, VpnAccount,
-    VpnAccountState, VpnProviderRefusal, server_list_digest,
+    AccountTunnel, MAX_VPN_ACCOUNTS, MAX_VPN_SERVER_OPTIONS, ProviderServer, ServerFilter,
+    SessionBlob, VpnAccount, VpnAccountState, VpnProviderRefusal, server_list_digest,
 };
 use crate::database::NetDatabase;
 use std::collections::HashMap;
@@ -181,8 +181,7 @@ pub trait VpnProvidersPersistenceQueries {
         now_ms: i64,
     ) -> Result<VpnAccount, StateError>;
     // Stores a fresh session and marks the account linked.
-    fn update_vpn_account_session(&self, id: u32, session: &SessionBlob)
-    -> Result<(), StateError>;
+    fn update_vpn_account_session(&self, id: u32, session: &SessionBlob) -> Result<(), StateError>;
     // Marks the account "needs sign-in"; writes nothing when it already is.
     fn mark_vpn_account_needs_sign_in(&self, id: u32) -> Result<(), StateError>;
     // Deletes the account and its servers, and clears the link of every
@@ -204,8 +203,7 @@ pub trait VpnProvidersPersistenceQueries {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<ProviderServer>, StateError>;
-    fn count_vpn_servers(&self, account_id: u32, filter: &ServerFilter)
-    -> Result<u64, StateError>;
+    fn count_vpn_servers(&self, account_id: u32, filter: &ServerFilter) -> Result<u64, StateError>;
     fn vpn_server_countries(&self, account_id: u32) -> Result<Vec<VpnCountryOption>, StateError>;
     // The values of `attribute` among the account's servers, those in
     // `country` only when one is given.
@@ -225,7 +223,9 @@ pub trait VpnProvidersPersistenceQueries {
     fn vpn_proxy_links(&self, account_id: Option<u32>) -> Result<Vec<VpnProxyLink>, StateError>;
 }
 
-fn key_for<D: NetDatabase>(db: &D) -> Result<weaver_server_db::persistence::encryption::EncryptionKey, StateError> {
+fn key_for<D: NetDatabase>(
+    db: &D,
+) -> Result<weaver_server_db::persistence::encryption::EncryptionKey, StateError> {
     db.borrow()
         .encryption_key()
         .cloned()
@@ -314,7 +314,9 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
         now_ms: i64,
     ) -> Result<VpnAccount, StateError> {
         let key = key_for(self)?;
-        let session = session.map(|session| seal_session(&key, session)).transpose()?;
+        let session = session
+            .map(|session| seal_session(&key, session))
+            .transpose()?;
         let tunnel = encrypt_value(&key, &tunnel.to_sealed_json()).map_err(error)?;
         let (provider, label) = (provider.to_owned(), label.to_owned());
         let store = self.borrow().datastore();
@@ -366,11 +368,7 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
         })
     }
 
-    fn update_vpn_account_session(
-        &self,
-        id: u32,
-        session: &SessionBlob,
-    ) -> Result<(), StateError> {
+    fn update_vpn_account_session(&self, id: u32, session: &SessionBlob) -> Result<(), StateError> {
         let session = seal_session(&key_for(self)?, session)?;
         let store = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
@@ -603,7 +601,9 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
                 &args,
             )
             .await?;
-            row.map_or(Ok(0), |row| u64::try_from(row.i64("servers")?).map_err(error))
+            row.map_or(Ok(0), |row| {
+                u64::try_from(row.i64("servers")?).map_err(error)
+            })
         })
     }
 
@@ -769,7 +769,9 @@ async fn attach_categories(
         return Ok(());
     }
     let mut by_endpoint: HashMap<String, Vec<String>> = HashMap::new();
-    let per_chunk = max_rows_for_engine(store.engine(), 1).saturating_sub(1).max(1);
+    let per_chunk = max_rows_for_engine(store.engine(), 1)
+        .saturating_sub(1)
+        .max(1);
     for chunk in endpoints.chunks(per_chunk) {
         let marks = vec!["{}"; chunk.len()].join(", ");
         let mut args = Vec::with_capacity(chunk.len() + 1);

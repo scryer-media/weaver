@@ -8,9 +8,8 @@
 
 use super::{
     CountryCodes, LIST_BODY_LIMIT, ProviderDescriptor, ProviderHttp, ProviderServer,
-    ServerFilterKind, SessionBlob, SignInKind, VpnProvider, VpnProviderRefusal,
-    WireGuardDefaults, base_server, bounded, decode_json, fetch_list, finish_list,
-    parse_off_runtime,
+    ServerFilterKind, SessionBlob, SignInKind, VpnProvider, VpnProviderRefusal, WireGuardDefaults,
+    base_server, bounded, decode_json, fetch_list, finish_list, parse_off_runtime,
 };
 use serde::Deserialize;
 
@@ -122,17 +121,26 @@ mod tests {
         let http = MockHttp::default().on(URL, |_| answer(200, STATS));
         let servers = Ivpn.fetch_servers(&http, None).await.unwrap();
         assert_eq!(
-            servers.iter().map(ProviderServer::endpoint).collect::<Vec<_>>(),
+            servers
+                .iter()
+                .map(ProviderServer::endpoint)
+                .collect::<Vec<_>>(),
             vec!["nl4.wg.ivpn.net", "us-ca2.wg.ivpn.net"]
         );
         let nl = &servers[0];
         assert_eq!(nl.entry_ipv4, None);
-        assert_eq!((nl.country_code.as_str(), nl.country.as_str()), ("NL", "Netherlands"));
+        assert_eq!(
+            (nl.country_code.as_str(), nl.country.as_str()),
+            ("NL", "Netherlands")
+        );
         assert_eq!((nl.city.as_str(), nl.region.as_str()), ("Amsterdam", ""));
         assert_eq!(nl.isp, "Datapacket");
         assert_eq!(nl.public_key, "KEYNL");
         let us = &servers[1];
-        assert_eq!((us.city.as_str(), us.region.as_str()), ("Los Angeles", "CA"));
+        assert_eq!(
+            (us.city.as_str(), us.region.as_str()),
+            ("Los Angeles", "CA")
+        );
         assert_eq!(us.country_code, "US");
     }
 }

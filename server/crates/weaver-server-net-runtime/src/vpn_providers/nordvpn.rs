@@ -7,9 +7,9 @@
 // IPv6 entry addresses kept, and the server's name kept as listed.
 
 use super::{
-    CountryCodes, ProviderDescriptor, ProviderHttp, ProviderServer, ServerFilterKind,
-    SessionBlob, SignInKind, VpnProvider, VpnProviderRefusal, WireGuardDefaults, base_server,
-    bounded, decode_json, fetch_list, finish_list, is_wireguard_key, parse_off_runtime,
+    CountryCodes, ProviderDescriptor, ProviderHttp, ProviderServer, ServerFilterKind, SessionBlob,
+    SignInKind, VpnProvider, VpnProviderRefusal, WireGuardDefaults, base_server, bounded,
+    decode_json, fetch_list, finish_list, is_wireguard_key, parse_off_runtime,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
@@ -214,8 +214,11 @@ pub fn parse(body: &[u8]) -> Result<Vec<ProviderServer>, VpnProviderRefusal> {
         .filter(|service| service.identifier == "vpn")
         .map(|service| service.id)
         .collect();
-    let locations: HashMap<u32, &Location> =
-        list.locations.iter().map(|location| (location.id, location)).collect();
+    let locations: HashMap<u32, &Location> = list
+        .locations
+        .iter()
+        .map(|location| (location.id, location))
+        .collect();
     let technologies: HashMap<u32, &str> = list
         .technologies
         .iter()
@@ -252,7 +255,10 @@ pub fn parse(body: &[u8]) -> Result<Vec<ProviderServer>, VpnProviderRefusal> {
     for server in &list.servers {
         if server.status != "online"
             || server.ips.is_empty()
-            || !server.service_ids.iter().any(|id| vpn_services.contains(id))
+            || !server
+                .service_ids
+                .iter()
+                .any(|id| vpn_services.contains(id))
         {
             continue;
         }
@@ -384,16 +390,28 @@ mod tests {
         let http = MockHttp::default().on(URL, move |_| answer(200, body.clone()));
         let servers = NordVpn.fetch_servers(&http, None).await.unwrap();
         assert_eq!(
-            servers.iter().map(|row| row.hostname.as_str()).collect::<Vec<_>>(),
+            servers
+                .iter()
+                .map(|row| row.hostname.as_str())
+                .collect::<Vec<_>>(),
             vec!["uk1.nordvpn.com", "uk2.nordvpn.com", "jp4.nordvpn.com"]
         );
         let uk1 = &servers[0];
         assert_eq!(uk1.endpoint(), "185.0.0.1");
         assert_eq!(uk1.entry_ipv6, Some("2a00::1".parse().unwrap()));
         assert_eq!(uk1.name, "United Kingdom #1");
-        assert_eq!((uk1.country_code.as_str(), uk1.country.as_str()), ("UK", "United Kingdom"));
-        assert_eq!((uk1.region.as_str(), uk1.city.as_str()), ("Europe", "London"));
-        assert_eq!(uk1.categories, vec!["Standard VPN servers".to_owned(), "P2P".to_owned()]);
+        assert_eq!(
+            (uk1.country_code.as_str(), uk1.country.as_str()),
+            ("UK", "United Kingdom")
+        );
+        assert_eq!(
+            (uk1.region.as_str(), uk1.city.as_str()),
+            ("Europe", "London")
+        );
+        assert_eq!(
+            uk1.categories,
+            vec!["Standard VPN servers".to_owned(), "P2P".to_owned()]
+        );
         assert!(!uk1.dedicated);
         assert_eq!(uk1.public_key, KEY);
         let uk2 = &servers[1];

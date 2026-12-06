@@ -9,9 +9,10 @@
 // while updating.
 
 use super::{
-    CountryCodes, ProviderDescriptor, ProviderHttp, ProviderMethod, ProviderRequest,
-    ProviderServer, ServerFilterKind, SessionBlob, SignInKind, VpnProvider, VpnProviderRefusal,
-    WireGuardDefaults, PROVIDER_REQUEST_TIMEOUT, base_server, bounded, expect_ok, finish_list, parse_off_runtime,
+    CountryCodes, PROVIDER_REQUEST_TIMEOUT, ProviderDescriptor, ProviderHttp, ProviderMethod,
+    ProviderRequest, ProviderServer, ServerFilterKind, SessionBlob, SignInKind, VpnProvider,
+    VpnProviderRefusal, WireGuardDefaults, base_server, bounded, expect_ok, finish_list,
+    parse_off_runtime,
 };
 
 pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
@@ -143,7 +144,8 @@ mod tests {
     const IKEV2: &str = "irrelevant<table>\
         <tr><td>Netherlands</td><td></td><td>nl-wg.jumptoserver.com</td></tr>\
         <tr><td>Germany</td><td>Frankfurt</td><td>de-wg.jumptoserver.com</td></tr></table>";
-    const UDP: &str = "<tr><td>Netherlands</td><td>Amsterdam</td><td>nl-wg.jumptoserver.com</td></tr>";
+    const UDP: &str =
+        "<tr><td>Netherlands</td><td>Amsterdam</td><td>nl-wg.jumptoserver.com</td></tr>";
 
     #[tokio::test]
     async fn every_table_host_becomes_one_row() {
@@ -160,11 +162,17 @@ mod tests {
         let servers = FastestVpn.fetch_servers(&http, None).await.unwrap();
         assert_eq!(http.seen().len(), 3);
         assert_eq!(
-            servers.iter().map(ProviderServer::endpoint).collect::<Vec<_>>(),
+            servers
+                .iter()
+                .map(ProviderServer::endpoint)
+                .collect::<Vec<_>>(),
             vec!["nl-wg.jumptoserver.com", "de-wg.jumptoserver.com"]
         );
         let nl = &servers[0];
-        assert_eq!((nl.country_code.as_str(), nl.country.as_str()), ("NL", "Netherlands"));
+        assert_eq!(
+            (nl.country_code.as_str(), nl.country.as_str()),
+            ("NL", "Netherlands")
+        );
         assert_eq!(nl.city, "Amsterdam");
         assert_eq!(nl.public_key, PUBLIC_KEY);
         assert_eq!(servers[1].city, "Frankfurt");

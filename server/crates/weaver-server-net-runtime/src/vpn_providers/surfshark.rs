@@ -10,9 +10,8 @@
 
 use super::{
     CountryCodes, LIST_BODY_LIMIT, ProviderDescriptor, ProviderHttp, ProviderServer,
-    ServerFilterKind, SessionBlob, SignInKind, VpnProvider, VpnProviderRefusal,
-    WireGuardDefaults, base_server, bounded, decode_json, fetch_list, finish_list,
-    parse_off_runtime,
+    ServerFilterKind, SessionBlob, SignInKind, VpnProvider, VpnProviderRefusal, WireGuardDefaults,
+    base_server, bounded, decode_json, fetch_list, finish_list, parse_off_runtime,
 };
 use serde::Deserialize;
 
@@ -119,11 +118,20 @@ mod tests {
         let servers = Surfshark.fetch_servers(&http, None).await.unwrap();
         assert_eq!(http.seen().len(), 4);
         assert_eq!(
-            servers.iter().map(ProviderServer::endpoint).collect::<Vec<_>>(),
-            vec!["ch-zur.prod.surfshark.com", "de-fra-st001.prod.surfshark.com"]
+            servers
+                .iter()
+                .map(ProviderServer::endpoint)
+                .collect::<Vec<_>>(),
+            vec![
+                "ch-zur.prod.surfshark.com",
+                "de-fra-st001.prod.surfshark.com"
+            ]
         );
         let ch = &servers[0];
-        assert_eq!((ch.country_code.as_str(), ch.country.as_str()), ("CH", "Switzerland"));
+        assert_eq!(
+            (ch.country_code.as_str(), ch.country.as_str()),
+            ("CH", "Switzerland")
+        );
         assert_eq!((ch.region.as_str(), ch.city.as_str()), ("Europe", "Zurich"));
         assert_eq!(ch.public_key, "KEYCH");
     }

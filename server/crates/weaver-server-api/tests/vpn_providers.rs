@@ -40,7 +40,10 @@ struct Relays {
 
 #[async_trait]
 impl ProviderHttp for Relays {
-    async fn send(&self, _request: ProviderRequest) -> Result<ProviderResponse, VpnProviderRefusal> {
+    async fn send(
+        &self,
+        _request: ProviderRequest,
+    ) -> Result<ProviderResponse, VpnProviderRefusal> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(ProviderResponse {
             status: 200,
@@ -80,7 +83,11 @@ async fn every_field_is_admin_only() {
         assert_has_errors(&h.execute_as("{ vpnProviderAccounts { id } }", scope).await);
         assert_has_errors(&h.execute_as(&link_mutation(), scope).await);
     }
-    assert_eq!(relays.calls.load(Ordering::SeqCst), 0, "a refused link calls no provider");
+    assert_eq!(
+        relays.calls.load(Ordering::SeqCst),
+        0,
+        "a refused link calls no provider"
+    );
 }
 
 #[tokio::test]
@@ -120,7 +127,11 @@ async fn the_providers_are_listed_with_their_filters() {
 #[tokio::test]
 async fn a_linked_accounts_servers_page_and_filter_in_the_database() {
     let (h, relays, id) = linked().await;
-    assert_eq!(relays.calls.load(Ordering::SeqCst), 1, "linking reads the list once");
+    assert_eq!(
+        relays.calls.load(Ordering::SeqCst),
+        1,
+        "linking reads the list once"
+    );
 
     let page = |filter: &str, limit: u32, offset: u32| {
         format!(
@@ -153,9 +164,7 @@ async fn a_linked_accounts_servers_page_and_filter_in_the_database() {
     assert_eq!(response_data(&result)["vpnProviderServers"]["limit"], 200);
 
     // Mullvad has no category: a filter the provider lacks is refused.
-    let refused = h
-        .execute(&page(r#"{ category: "P2P" }"#, 50, 0))
-        .await;
+    let refused = h.execute(&page(r#"{ category: "P2P" }"#, 50, 0)).await;
     assert_has_errors(&refused);
 
     let result = h
@@ -227,7 +236,10 @@ async fn an_unlinked_account_is_gone_with_its_servers() {
     assert_no_errors(&result);
     let result = h.execute("{ vpnProviderAccounts { id } }").await;
     assert_no_errors(&result);
-    assert_eq!(response_data(&result)["vpnProviderAccounts"], serde_json::json!([]));
+    assert_eq!(
+        response_data(&result)["vpnProviderAccounts"],
+        serde_json::json!([])
+    );
     let gone = h
         .execute(&format!(
             r#"{{ vpnProviderServers(accountId: {id}) {{ total }} }}"#

@@ -167,11 +167,15 @@ fn fixture() -> Fixture {
     let mut db = Database::open_in_memory().unwrap();
     db.set_encryption_key(EncryptionKey::generate());
     let proxies = ProxyRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
-    let canned = Canned::new(&CANNED, vec![server("192.0.2.1", "A1"), server("192.0.2.2", "A2")]);
+    let canned = Canned::new(
+        &CANNED,
+        vec![server("192.0.2.1", "A1"), server("192.0.2.2", "A2")],
+    );
     let signed = Canned::new(&SIGNED, vec![server("198.51.100.1", "B1")]);
     let changed = Arc::new(Recorded::default());
     let registry = VpnProviderRegistry::new(vec![canned.clone(), signed.clone()]);
-    let service = VpnAccountsService::new(db, proxies, registry, Arc::new(NoNetwork), changed.clone());
+    let service =
+        VpnAccountsService::new(db, proxies, registry, Arc::new(NoNetwork), changed.clone());
     Fixture {
         service,
         canned,
@@ -192,7 +196,9 @@ async fn read<T: Send + 'static>(
     task: impl FnOnce(&Database) -> T + Send + 'static,
 ) -> T {
     let db = service.db().clone();
-    tokio::task::spawn_blocking(move || task(&db)).await.unwrap()
+    tokio::task::spawn_blocking(move || task(&db))
+        .await
+        .unwrap()
 }
 
 // Link, list, pick, proxy: the whole path for a provider with no sign-in,
@@ -217,7 +223,10 @@ async fn a_linked_account_lists_servers_that_become_proxies() {
         .create_proxies(account.id, vec![page[1].endpoint(), page[0].endpoint()])
         .await
         .unwrap();
-    assert_eq!(made.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), vec!["A2", "A1"]);
+    assert_eq!(
+        made.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        vec!["A2", "A1"]
+    );
     let a2 = &made[0];
     assert_eq!(a2.host, "192.0.2.2");
     assert_eq!(a2.port, 51999);
@@ -228,7 +237,10 @@ async fn a_linked_account_lists_servers_that_become_proxies() {
     assert_eq!(a2.timeout_seconds, 30);
     assert_eq!(a2.revision, 1);
     assert!(a2.enabled && a2.natpmp);
-    assert_eq!(f.changed.0.lock().unwrap().clone(), vec![vec![made[0].id, made[1].id]]);
+    assert_eq!(
+        f.changed.0.lock().unwrap().clone(),
+        vec![vec![made[0].id, made[1].id]]
+    );
 
     // The same server again makes a second proxy under a new name.
     let again = f
@@ -249,17 +261,31 @@ async fn a_selection_is_bounded_and_must_be_listed() {
     for endpoints in [
         Vec::new(),
         vec!["192.0.2.1".to_owned(), "192.0.2.1".to_owned()],
-        (0..=MAX_VPN_SERVERS_PER_CREATE).map(|n| format!("192.0.2.{n}")).collect(),
+        (0..=MAX_VPN_SERVERS_PER_CREATE)
+            .map(|n| format!("192.0.2.{n}"))
+            .collect(),
     ] {
-        assert!(f.service.create_proxies(account.id, endpoints).await.is_err());
+        assert!(
+            f.service
+                .create_proxies(account.id, endpoints)
+                .await
+                .is_err()
+        );
     }
     let unlisted = f
         .service
         .create_proxies(account.id, vec!["203.0.113.9".into()])
         .await
         .unwrap_err();
-    assert_eq!(unlisted.refusal().map(|r| r.code), Some("VPN_SERVER_NOT_FOUND"));
-    assert!(read(&f.service, |db| db.list_proxy_profiles().unwrap()).await.is_empty());
+    assert_eq!(
+        unlisted.refusal().map(|r| r.code),
+        Some("VPN_SERVER_NOT_FOUND")
+    );
+    assert!(
+        read(&f.service, |db| db.list_proxy_profiles().unwrap())
+            .await
+            .is_empty()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -270,22 +296,48 @@ async fn linking_checks_the_tunnel_and_the_providers_sign_in() {
         ..tunnel()
     };
     assert!(f.service.link("canned", "", bad, None).await.is_err());
-    let unknown = f.service.link("nonesuch", "", tunnel(), None).await.unwrap_err();
-    assert_eq!(unknown.refusal().map(|r| r.code), Some("VPN_PROVIDER_UNKNOWN"));
+    let unknown = f
+        .service
+        .link("nonesuch", "", tunnel(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        unknown.refusal().map(|r| r.code),
+        Some("VPN_PROVIDER_UNKNOWN")
+    );
     let unasked = f
         .service
         .link("canned", "", tunnel(), Some(SignInRequest::default()))
         .await
         .unwrap_err();
-    assert_eq!(unasked.refusal().map(|r| r.code), Some("VPN_SIGN_IN_NOT_SUPPORTED"));
-    let missing = f.service.link("signed", "", tunnel(), None).await.unwrap_err();
-    assert_eq!(missing.refusal().map(|r| r.code), Some("VPN_SIGN_IN_CREDENTIALS_MISSING"));
+    assert_eq!(
+        unasked.refusal().map(|r| r.code),
+        Some("VPN_SIGN_IN_NOT_SUPPORTED")
+    );
+    let missing = f
+        .service
+        .link("signed", "", tunnel(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        missing.refusal().map(|r| r.code),
+        Some("VPN_SIGN_IN_CREDENTIALS_MISSING")
+    );
     let long = "x".repeat(MAX_VPN_ACCOUNT_LABEL + 1);
-    assert!(f.service.link("canned", &long, tunnel(), None).await.is_err());
+    assert!(
+        f.service
+            .link("canned", &long, tunnel(), None)
+            .await
+            .is_err()
+    );
     // A list that cannot be read keeps nothing.
     f.canned.set(Err(VpnProviderRefusal::Unreachable));
     assert!(f.service.link("canned", "", tunnel(), None).await.is_err());
-    assert!(read(&f.service, |db| db.list_vpn_accounts().unwrap()).await.is_empty());
+    assert!(
+        read(&f.service, |db| db.list_vpn_accounts().unwrap())
+            .await
+            .is_empty()
+    );
     assert_eq!(f.signed.fetches(), 0);
 }
 
@@ -298,16 +350,27 @@ async fn a_sign_in_asks_for_its_second_factor_then_links() {
         totp: totp.map(Into::into),
         verification: None,
     };
-    let step = f.service.link("signed", "", tunnel(), Some(request(None))).await.unwrap();
+    let step = f
+        .service
+        .link("signed", "", tunnel(), Some(request(None)))
+        .await
+        .unwrap();
     assert_eq!(step, SignInStep::TotpRequired);
-    assert!(read(&f.service, |db| db.list_vpn_accounts().unwrap()).await.is_empty());
+    assert!(
+        read(&f.service, |db| db.list_vpn_accounts().unwrap())
+            .await
+            .is_empty()
+    );
     let account = linked(
         f.service
             .link("signed", "", tunnel(), Some(request(Some("123456"))))
             .await
             .unwrap(),
     );
-    let session = read(&f.service, move |db| db.vpn_account_session(account.id).unwrap()).await;
+    let session = read(&f.service, move |db| {
+        db.vpn_account_session(account.id).unwrap()
+    })
+    .await;
     assert_eq!(session.map(|s| s.format), Some("signed-v1".to_owned()));
 }
 
@@ -348,18 +411,27 @@ async fn a_refresh_follows_moved_servers_and_keeps_vanished_ones() {
     let a2 = proxies.iter().find(|p| p.id == made[1].id).unwrap();
     assert_eq!(a2.peer_public_key.as_deref(), Some(OTHER_PEER));
     assert_eq!(a2.revision, made[1].revision + 1);
-    assert_eq!(f.changed.0.lock().unwrap().clone(), vec![vec![made[0].id, made[1].id]]);
+    assert_eq!(
+        f.changed.0.lock().unwrap().clone(),
+        vec![vec![made[0].id, made[1].id]]
+    );
 
     // A2 is gone: its proxy stays, flagged by the read; nothing is written
     // to it.
     f.canned.set(Ok(vec![server("192.0.2.11", "A1")]));
     f.service.refresh(account.id).await.unwrap();
     let links = read(&f.service, |db| db.vpn_proxy_links(None).unwrap()).await;
-    let a2_link = links.iter().find(|link| link.proxy_id == made[1].id).unwrap();
+    let a2_link = links
+        .iter()
+        .find(|link| link.proxy_id == made[1].id)
+        .unwrap();
     assert_eq!(a2_link.server_name, None);
     let after = read(&f.service, |db| db.list_proxy_profiles().unwrap()).await;
     assert_eq!(after.len(), 2);
-    assert_eq!(after.iter().find(|p| p.id == made[1].id).unwrap().revision, a2.revision);
+    assert_eq!(
+        after.iter().find(|p| p.id == made[1].id).unwrap().revision,
+        a2.revision
+    );
 }
 
 // A rejected session makes the account "needs sign-in": its list stops
@@ -386,12 +458,21 @@ async fn a_rejected_session_needs_signing_in_again() {
         .unwrap();
     f.signed.set(Err(VpnProviderRefusal::SessionRejected));
     let rejected = f.service.refresh(account.id).await.unwrap_err();
-    assert_eq!(rejected.refusal().map(|r| r.code), Some("VPN_SESSION_REJECTED"));
-    let state = read(&f.service, move |db| db.vpn_account(account.id).unwrap().unwrap().state).await;
+    assert_eq!(
+        rejected.refusal().map(|r| r.code),
+        Some("VPN_SESSION_REJECTED")
+    );
+    let state = read(&f.service, move |db| {
+        db.vpn_account(account.id).unwrap().unwrap().state
+    })
+    .await;
     assert_eq!(state, VpnAccountState::NeedsSignIn);
     let fetches = f.signed.fetches();
     let blocked = f.service.refresh(account.id).await.unwrap_err();
-    assert_eq!(blocked.refusal().map(|r| r.code), Some("VPN_ACCOUNT_NEEDS_SIGN_IN"));
+    assert_eq!(
+        blocked.refusal().map(|r| r.code),
+        Some("VPN_ACCOUNT_NEEDS_SIGN_IN")
+    );
     assert_eq!(f.signed.fetches(), fetches);
     // The daily refresh passes it by.
     assert_eq!(f.service.refresh_due().await, None);
@@ -443,8 +524,20 @@ async fn unlinking_keeps_the_proxies() {
         .await
         .unwrap();
     f.service.unlink(account.id).await.unwrap();
-    assert_eq!(read(&f.service, |db| db.list_proxy_profiles().unwrap()).await.len(), 1);
-    assert!(read(&f.service, |db| db.vpn_proxy_links(None).unwrap()).await.is_empty());
+    assert_eq!(
+        read(&f.service, |db| db.list_proxy_profiles().unwrap())
+            .await
+            .len(),
+        1
+    );
+    assert!(
+        read(&f.service, |db| db.vpn_proxy_links(None).unwrap())
+            .await
+            .is_empty()
+    );
     let gone = f.service.refresh(account.id).await.unwrap_err();
-    assert_eq!(gone.refusal().map(|r| r.code), Some("VPN_ACCOUNT_NOT_FOUND"));
+    assert_eq!(
+        gone.refusal().map(|r| r.code),
+        Some("VPN_ACCOUNT_NOT_FOUND")
+    );
 }

@@ -121,7 +121,10 @@ impl AccountTunnel {
 
     // Refuses a tunnel no proxy could be made from: the checks a proxy save
     // makes, run on a proxy to a stand-in server.
-    pub fn validate(&self, defaults: &WireGuardDefaults) -> Result<(), crate::proxies::NetworkRefusal> {
+    pub fn validate(
+        &self,
+        defaults: &WireGuardDefaults,
+    ) -> Result<(), crate::proxies::NetworkRefusal> {
         const STAND_IN_PEER: &str = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=";
         const OTHER_STAND_IN_PEER: &str = "HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=";
         let mut server = ProviderServer::stand_in();
@@ -223,8 +226,10 @@ pub const MAX_SERVERS_PER_ACCOUNT: usize = 50_000;
 // they match. Not a security check.
 pub fn server_list_digest(servers: &[ProviderServer]) -> String {
     use sha1::{Digest, Sha1};
-    let mut sorted: Vec<(String, &ProviderServer)> =
-        servers.iter().map(|server| (server.endpoint(), server)).collect();
+    let mut sorted: Vec<(String, &ProviderServer)> = servers
+        .iter()
+        .map(|server| (server.endpoint(), server))
+        .collect();
     sorted.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     let mut hasher = Sha1::new();
     let mut field = |value: &str| {
@@ -232,8 +237,14 @@ pub fn server_list_digest(servers: &[ProviderServer]) -> String {
         hasher.update(value.as_bytes());
     };
     for (endpoint, server) in &sorted {
-        let ipv4 = server.entry_ipv4.map(|ip| ip.to_string()).unwrap_or_default();
-        let ipv6 = server.entry_ipv6.map(|ip| ip.to_string()).unwrap_or_default();
+        let ipv4 = server
+            .entry_ipv4
+            .map(|ip| ip.to_string())
+            .unwrap_or_default();
+        let ipv6 = server
+            .entry_ipv6
+            .map(|ip| ip.to_string())
+            .unwrap_or_default();
         for value in [
             endpoint.as_str(),
             &ipv4,
@@ -397,7 +408,11 @@ pub fn proxy_from_server(
     defaults: &WireGuardDefaults,
 ) -> ProxyProfile {
     let tunnel_addresses = if tunnel.tunnel_addresses.is_empty() {
-        defaults.tunnel_addresses.iter().map(|a| (*a).to_owned()).collect()
+        defaults
+            .tunnel_addresses
+            .iter()
+            .map(|a| (*a).to_owned())
+            .collect()
     } else {
         tunnel.tunnel_addresses.clone()
     };
