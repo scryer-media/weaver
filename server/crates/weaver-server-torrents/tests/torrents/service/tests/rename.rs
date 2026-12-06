@@ -333,6 +333,44 @@ async fn a_rename_and_a_move_refuse_each_other() {
     rig.service.stop().await;
 }
 
+// A rename whose request is dropped once it began goes on all the same:
+// the file takes its name, on disk and as listed, and the torrent is not
+// left moving, so the next rename is taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rename_whose_request_is_dropped_still_ends() {
+    let rig = rig(set_clock());
+    let queue = queue();
+    let state = queue.state().clone();
+    rig.service.publish_to(queue);
+    rig.service.open().await.unwrap();
+    let (job_id, dir) = two_files(&rig).await;
+    let mut changes = state.subscribe_job_changes();
+    {
+        // Polled once, so begun, then dropped as a client that goes away
+        // drops its request.
+        let mut asked = std::pin::pin!(rig.service.rename_file(job_id, 0, "x.bin"));
+        tokio::select! {
+            biased;
+            _ = &mut asked => {}
+            () = std::future::ready(()) => {}
+        }
+    }
+    loop {
+        let named = listed(&rig, job_id).await[0].0 == "x.bin";
+        let moving = rig.service.inner.live.lock().await[&job_id]
+            .moving
+            .is_some();
+        if named && !moving {
+            break;
+        }
+        changes.changed().await.unwrap();
+    }
+    assert!(dir.join("x.bin").exists());
+    rig.service.rename_file(job_id, 0, "y.bin").await.unwrap();
+    assert!(dir.join("y.bin").exists());
+    rig.service.stop().await;
+}
+
 // A torrent of one file has no folder of its own: its content path is its
 // file, by whatever name it has. A display name moves no path; a rename of
 // its file moves its content path with it. Its folder is no root to rename.

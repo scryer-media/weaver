@@ -96,7 +96,8 @@ impl TorrentService {
     ) -> Result<(), ActionError> {
         named(path)?;
         let file = usize::try_from(index).unwrap_or(usize::MAX);
-        self.rename_files(job_id, |names| match names.get(file) {
+        let path = path.to_owned();
+        self.rename_files(job_id, move |names| match names.get(file) {
             None => Err(refused(
                 RenameCode::NoSuchPath,
                 format!("No such file: '{index}'."),
@@ -105,7 +106,7 @@ impl TorrentService {
                 RenameCode::PaddingFile,
                 format!("the torrent's file {index} is padding and cannot be renamed"),
             )),
-            Some(Some(_)) => Ok(vec![(file, path.to_owned())]),
+            Some(Some(_)) => Ok(vec![(file, path)]),
         })
         .await
     }
@@ -122,7 +123,8 @@ impl TorrentService {
     ) -> Result<(), ActionError> {
         let old = named(from)?;
         let new = named(to)?;
-        self.rename_files(job_id, |names| {
+        let (from, to) = (from.to_owned(), to.to_owned());
+        self.rename_files(job_id, move |names| {
             let mut changes = Vec::new();
             for (file, name) in names.iter().enumerate() {
                 let Some(name) = name else {
@@ -228,6 +230,24 @@ impl TorrentService {
     // back. No piece is checked again and nothing a tracker or peer sees
     // changes.
     async fn rename_files(
+        &self,
+        job_id: JobId,
+        changes: impl FnOnce(&[Option<PathBuf>]) -> Result<Vec<(usize, String)>, ActionError>
+        + Send
+        + 'static,
+    ) -> Result<(), ActionError> {
+        // The rename runs on its own task: a request dropped part way, as
+        // a client that goes away drops it, cannot leave the torrent shown
+        // moving or its names half taken. Once begun, it ends there, as a
+        // move does (`move_storage_owing`).
+        let service = self.clone();
+        tokio::spawn(async move { service.rename_files_now(job_id, changes).await })
+            .await
+            .map_err(|error| ActionError::State(format!("the rename did not finish: {error}")))?
+    }
+
+    // `rename_files`, on a task of its own.
+    async fn rename_files_now(
         &self,
         job_id: JobId,
         changes: impl FnOnce(&[Option<PathBuf>]) -> Result<Vec<(usize, String)>, ActionError>,
