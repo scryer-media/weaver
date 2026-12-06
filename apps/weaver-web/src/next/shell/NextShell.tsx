@@ -65,6 +65,7 @@ export function NextShell({
   titleTag,
   note,
   controls,
+  controlsFlyout,
   header,
   railMiddle,
   railFooter,
@@ -81,6 +82,14 @@ export function NextShell({
   titleTag?: ReactNode;
   note?: ReactNode;
   controls?: ReactNode;
+  /**
+   * Below `sm`, moves `controls` off the title bar into a panel that slides
+   * in from the right, opened from a button at the end of the title row, so
+   * the screen's content gets the height. `flag` colours that button so a
+   * state the controls carry (a paused queue) still shows while they are
+   * tucked away.
+   */
+  controlsFlyout?: { flag?: "warn" | "accent" };
   /**
    * Replaces the title bar wholesale. Job detail needs a header that wraps —
    * a back link, a title, a state chip and four actions — which is a different
@@ -111,6 +120,7 @@ export function NextShell({
   const upgradeInApp = upgradesInApp(useApplicationUpgradeStatus());
   const [navOpen, setNavOpen] = useState(false);
   const closeNav = useCallback(() => setNavOpen(false), []);
+  const [controlsOpen, setControlsOpen] = useState(false);
   const { pathname } = useLocation();
   const loginEnabled = useLoginEnabled();
 
@@ -140,6 +150,28 @@ export function NextShell({
     };
   }, [navOpen]);
 
+  useEffect(() => {
+    if (!controlsOpen) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      // A menu open inside the panel takes the first Escape.
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        setControlsOpen(false);
+      }
+    };
+    const wide = window.matchMedia("(min-width: 40rem)");
+    const onWide = (event: MediaQueryListEvent) => {
+      if (event.matches) setControlsOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    wide.addEventListener("change", onWide);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      wide.removeEventListener("change", onWide);
+    };
+  }, [controlsOpen]);
+
   // Not a component: the aside and the drawer must render the same blocks, and
   // splitting it into one would put the rail's props back in a second signature.
   const renderRail = (onDismiss?: () => void) => (
@@ -163,7 +195,8 @@ export function NextShell({
           onNavigate={onDismiss}
         />
       )}
-      <NetworkBlock />
+      {/* The drawer is the narrow-screen rail; the drawing is too small to read there. */}
+      {onDismiss ? null : <NetworkBlock />}
       <ThroughputBlock />
       {!navOpen || onDismiss ? <RailShortcuts onNavigate={onDismiss} /> : null}
     </>
@@ -237,9 +270,42 @@ export function NextShell({
                       {note}
                     </span>
                   )}
+                  {controls !== undefined && controlsFlyout ? (
+                    <button
+                      type="button"
+                      onClick={() => setControlsOpen(true)}
+                      aria-label={t("next.common.moreActions")}
+                      title={t("next.common.moreActions")}
+                      aria-expanded={controlsOpen}
+                      className={cn(
+                        "relative ml-auto flex size-10 flex-none cursor-pointer items-center justify-center hover:text-wv-fg sm:hidden",
+                        controlsFlyout.flag === "warn"
+                          ? "text-wv-warn"
+                          : "text-wv-muted",
+                      )}
+                    >
+                      <Icon name="moreActions" size={18} />
+                      {controlsFlyout.flag === undefined ? null : (
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            "absolute top-[9px] right-[9px] size-[6px]",
+                            controlsFlyout.flag === "warn"
+                              ? "bg-wv-warn"
+                              : "bg-wv-accent",
+                          )}
+                        />
+                      )}
+                    </button>
+                  ) : null}
                 </div>
                 {controls === undefined ? null : (
-                  <div className="flex w-full min-w-0 flex-wrap items-center justify-start gap-x-[10px] gap-y-2 sm:ml-auto sm:w-auto sm:justify-end">
+                  <div
+                    className={cn(
+                      "flex w-full min-w-0 flex-wrap items-center justify-start gap-x-[10px] gap-y-2 sm:ml-auto sm:w-auto sm:justify-end",
+                      controlsFlyout && "max-sm:hidden",
+                    )}
+                  >
                     {controls}
                   </div>
                 )}
@@ -248,6 +314,36 @@ export function NextShell({
           </div>
           {loginEnabled ? <SignOutControl /> : null}
         </div>
+
+        {controlsOpen && controlsFlyout && controls !== undefined ? (
+          <div className="fixed inset-0 z-40 sm:hidden">
+            <div
+              className="absolute inset-0 bg-[rgb(0_0_0_/_0.55)]"
+              onPointerDown={() => setControlsOpen(false)}
+            />
+            <aside
+              aria-label={t("next.common.moreActions")}
+              className="absolute inset-y-0 right-0 flex w-[300px] max-w-[86vw] flex-col border-l border-wv-line-strong bg-wv-chrome"
+            >
+              <div className="flex h-14 flex-none items-center justify-between border-b border-wv-line-strong pr-2 pl-4">
+                <span className="font-wv-title text-[15px] font-semibold tracking-[-0.01em]">
+                  {title}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setControlsOpen(false)}
+                  aria-label={t("next.networking.close")}
+                  className="flex size-10 cursor-pointer items-center justify-center text-wv-muted hover:text-wv-fg"
+                >
+                  <Icon name="close" size={17} />
+                </button>
+              </div>
+              <div className="flex flex-wrap content-start items-center gap-x-[10px] gap-y-3 p-4">
+                {controls}
+              </div>
+            </aside>
+          </div>
+        ) : null}
 
         {beforeContent}
 

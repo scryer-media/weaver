@@ -990,6 +990,16 @@ export function DownloadsPage() {
   return (
     <NextShell
       title={t("next.nav.downloads")}
+      // On a phone the queue gets the screen: the controls wait behind one
+      // button, which shows a hold or an active search while they are away.
+      controlsFlyout={{
+        flag:
+          isPaused || (torrentsOn && torrentsPaused)
+            ? "warn"
+            : query !== ""
+              ? "accent"
+              : undefined,
+      }}
       controls={
         <>
           <TextField
@@ -1063,7 +1073,8 @@ export function DownloadsPage() {
       railFooter={<ProvidersBlock />}
       beforeContent={
         <>
-          <div className="flex flex-none border-b border-wv-hairline bg-wv-app">
+          {/* The time to finish and the disks give way to the queue on a phone. */}
+          <div className="flex flex-none border-b border-wv-hairline bg-wv-app max-sm:hidden">
             <MetricCell
               eyebrow={t("next.downloads.completeIn")}
               value={
