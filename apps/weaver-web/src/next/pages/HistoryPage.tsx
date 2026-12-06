@@ -713,8 +713,8 @@ export function HistoryPage() {
       // On a phone the list gets the screen; filter and export wait in the panel.
       controlsFlyout={{
         flag: query !== "" ? "accent" : undefined,
-        content: (close, signOut) => (
-          <PhonePanel signOut={signOut}>
+        content: (close) => (
+          <PhonePanel>
             <PhoneSearch
               label={t("next.completed.filterLabel")}
               placeholder={t("next.completed.filterPlaceholder")}

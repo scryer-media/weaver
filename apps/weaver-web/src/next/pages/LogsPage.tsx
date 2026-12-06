@@ -275,8 +275,8 @@ function LogsScreen({
       }
       controlsFlyout={{
         flag: paused ? "warn" : query !== "" ? "accent" : undefined,
-        content: (close, signOut) => (
-          <PhonePanel signOut={signOut}>
+        content: (close) => (
+          <PhonePanel>
             <PhoneSearch
               label={t("next.logs.search")}
               placeholder={t("next.logs.searchPlaceholder")}

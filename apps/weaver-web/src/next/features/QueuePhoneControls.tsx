@@ -36,8 +36,9 @@ export type PhonePause = {
 
 /**
  * The Downloads controls as a phone lays them out: full-width rows with
- * thumb-sized targets, the timed pauses as a segmented row instead of a
- * dropdown, and Add pinned to the bottom edge where a thumb rests. An action
+ * thumb-sized targets, Add first, and the timed pauses as a segmented row
+ * instead of a dropdown. Sign out, pinned below by the shell, sits apart
+ * from Add. An action
  * that is done once tapped closes the panel; the speed limit opens its dialog
  * over it.
  */
@@ -48,7 +49,6 @@ export function QueuePhoneControls({
   note,
   onAdd,
   close,
-  signOut,
 }: {
   query: string;
   onQuery: (next: string) => void;
@@ -57,26 +57,20 @@ export function QueuePhoneControls({
   note?: ReactNode;
   onAdd: () => void;
   close: () => void;
-  /** The shell's sign out row, set apart below the rest. */
-  signOut?: ReactNode;
 }) {
   const t = useTranslate();
   return (
-    <PhonePanel
-      signOut={signOut}
-      footer={
-        <PrimaryButton
-          icon="add"
-          onClick={() => {
-            close();
-            onAdd();
-          }}
-          className="h-12 w-full justify-center text-[15px]"
-        >
-          {t("next.addNzb.title")}
-        </PrimaryButton>
-      }
-    >
+    <PhonePanel>
+      <PrimaryButton
+        icon="add"
+        onClick={() => {
+          close();
+          onAdd();
+        }}
+        className="h-12 w-full justify-center text-[15px]"
+      >
+        {t("next.addNzb.title")}
+      </PrimaryButton>
       <PhoneSearch
         label={t("next.downloads.search")}
         placeholder={t("next.downloads.search")}

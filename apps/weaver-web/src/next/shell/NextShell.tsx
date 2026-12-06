@@ -107,8 +107,8 @@ export function NextShell({
    */
   controlsFlyout?: {
     flag?: "warn" | "accent";
-    /** `signOut` is the panel's sign out row, for the content to place. */
-    content: (close: () => void, signOut: ReactNode) => ReactNode;
+    /** The panel's body. Sign out is pinned below it by the shell. */
+    content: (close: () => void) => ReactNode;
   };
   /**
    * Replaces the title bar wholesale. Job detail needs a header that wraps —
@@ -370,16 +370,14 @@ export function NextShell({
                   <Icon name="close" size={20} />
                 </button>
               </div>
-              {controlsFlyout ? (
-                controlsFlyout.content(
-                  closeControls,
-                  loginEnabled ? <PhoneSignOut variant="panel" /> : null,
-                )
-              ) : (
-                <div className="flex flex-col p-5">
-                  {loginEnabled ? <PhoneSignOut variant="panel" /> : null}
+              <div className="flex min-h-0 flex-1 flex-col">
+                {controlsFlyout?.content(closeControls)}
+              </div>
+              {loginEnabled ? (
+                <div className="flex-none border-t border-wv-line-strong px-5 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+                  <PhoneSignOut variant="panel" />
                 </div>
-              )}
+              ) : null}
             </aside>
           </div>
         ) : null}

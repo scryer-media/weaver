@@ -6,29 +6,12 @@ import { Icon, type IconName } from "./icons";
 
 /**
  * The body of a screen's phone panel (the shell's `controlsFlyout`): rows
- * that scroll, the shell's sign out set apart below them, and an optional
- * action pinned to the bottom edge where a thumb rests.
+ * that scroll. The shell pins sign out to the bottom edge below them.
  */
-export function PhonePanel({
-  children,
-  signOut,
-  footer,
-}: {
-  children: ReactNode;
-  signOut?: ReactNode;
-  footer?: ReactNode;
-}) {
+export function PhonePanel({ children }: { children: ReactNode }) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-5">
-        {children}
-        {signOut ? <div className="mt-6">{signOut}</div> : null}
-      </div>
-      {footer === undefined ? null : (
-        <div className="flex-none border-t border-wv-line-strong px-5 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
-          {footer}
-        </div>
-      )}
+    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-5">
+      {children}
     </div>
   );
 }

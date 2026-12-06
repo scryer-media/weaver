@@ -997,7 +997,7 @@ export function DownloadsPage() {
             : query !== ""
               ? "accent"
               : undefined,
-        content: (close, signOut) => (
+        content: (close) => (
           <QueuePhoneControls
             query={query}
             onQuery={(next) => reset(() => setQuery(next))}
@@ -1034,7 +1034,6 @@ export function DownloadsPage() {
             }
             onAdd={() => setUploadOpen(true)}
             close={close}
-            signOut={signOut}
           />
         ),
       }}
