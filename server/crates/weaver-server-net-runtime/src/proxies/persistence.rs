@@ -68,6 +68,15 @@ pub(super) fn route_policy(
 pub trait ProxiesPersistenceQueries {
     fn list_proxy_profiles(&self) -> Result<Vec<ProxyProfile>, StateError>;
     fn save_proxy_profile(&self, profile: &ProxyProfile) -> Result<ProxyProfile, StateError>;
+    // Saves proxies made from a VPN provider account's servers, each with
+    // the server endpoint it was made from, in one transaction: all or none.
+    // Refused when the account no longer exists, or past
+    // `MAX_PROXY_PROFILES` profiles.
+    fn save_vpn_proxy_profiles(
+        &self,
+        account_id: u32,
+        profiles: Vec<(ProxyProfile, String)>,
+    ) -> Result<Vec<ProxyProfile>, StateError>;
     fn reset_proxy_host_key(&self, profile: &ProxyProfile) -> Result<ProxyProfile, StateError>;
     fn delete_proxy_profile(&self, id: u32) -> Result<(), StateError>;
     fn list_proxy_routes(&self) -> Result<Vec<(String, RoutingPolicy)>, StateError>;
@@ -120,14 +129,29 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
     }
 
     fn save_proxy_profile(&self, profile: &ProxyProfile) -> Result<ProxyProfile, StateError> {
-        self.write_proxy_profile(profile, false)
+        self.write_proxy_profile(profile, false, None)
+    }
+
+    fn save_vpn_proxy_profiles(
+        &self,
+        account_id: u32,
+        profiles: Vec<(ProxyProfile, String)>,
+    ) -> Result<Vec<ProxyProfile>, StateError> {
+        if profiles.len() > super::MAX_PROXY_PROFILES {
+            return Err(NetworkRefusal::ProxyLimitReached.into());
+        }
+        let writes = profiles
+            .into_iter()
+            .map(|(profile, endpoint)| (profile, Some((account_id, endpoint))))
+            .collect();
+        self.write_proxy_profiles(writes, false)
     }
 
     fn reset_proxy_host_key(&self, profile: &ProxyProfile) -> Result<ProxyProfile, StateError> {
         if profile.kind != super::ProxyKind::Ssh {
             return Err(NetworkRefusal::ProxyHostKeyNotSsh.into());
         }
-        self.write_proxy_profile(profile, true)
+        self.write_proxy_profile(profile, true, None)
     }
 
     fn delete_proxy_profile(&self, id: u32) -> Result<(), StateError> {
@@ -312,74 +336,107 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
     }
 }
 
+// One profile a write saves, and the VPN account server it was made from.
+type ProfileWrite = (ProxyProfile, Option<(u32, String)>);
+
 trait ProxiesPersistenceLocalQueries {
     fn write_proxy_profile(
         &self,
         profile: &ProxyProfile,
         reset_trust: bool,
-    ) -> Result<ProxyProfile, StateError>;
+        vpn_link: Option<(u32, String)>,
+    ) -> Result<ProxyProfile, StateError> {
+        self.write_proxy_profiles(vec![(profile.clone(), vpn_link)], reset_trust)?
+            .pop()
+            .ok_or_else(|| error("proxy save returned no profile"))
+    }
+    // Saves every profile in one transaction: all or none.
+    fn write_proxy_profiles(
+        &self,
+        writes: Vec<ProfileWrite>,
+        reset_trust: bool,
+    ) -> Result<Vec<ProxyProfile>, StateError>;
 }
 
 impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
-    fn write_proxy_profile(
+    fn write_proxy_profiles(
         &self,
-        profile: &ProxyProfile,
+        writes: Vec<ProfileWrite>,
         reset_trust: bool,
-    ) -> Result<ProxyProfile, StateError> {
-        let mut profile = profile.clone();
-        // SSH authenticates with an Ed25519 or ML-DSA key alone, so no password is kept for it.
-        if profile.kind == super::ProxyKind::Ssh {
-            profile.secrets.password = None;
-        }
-        profile.validate()?;
+    ) -> Result<Vec<ProxyProfile>, StateError> {
         let key = self
             .encryption_key()
             .ok_or_else(|| error("encryption key required for proxy credentials"))?;
-        let password = encrypt_value(
-            key,
-            &serde_json::to_string(&profile.secrets).map_err(error)?,
-        )
-        .map_err(error)?;
+        let mut sealed = Vec::with_capacity(writes.len());
+        for (mut profile, vpn_link) in writes {
+            // SSH authenticates with an Ed25519 or ML-DSA key alone, so no password is kept for it.
+            if profile.kind == super::ProxyKind::Ssh {
+                profile.secrets.password = None;
+            }
+            profile.validate()?;
+            let password = encrypt_value(
+                key,
+                &serde_json::to_string(&profile.secrets).map_err(error)?,
+            )
+            .map_err(error)?;
+            sealed.push((profile, password, vpn_link));
+        }
         let store = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&store, "save_proxy_profile", |tx| {
-                let mut profile = profile.clone();
-                let password = password.clone();
+                let sealed = sealed.clone();
                 Box::pin(async move {
                     super::network_persistence::lock_network(tx).await?;
+                    let mut pools = Vec::new();
                     for row in tx.fetch_all("SELECT kind, member_ids FROM proxy_pools", &[]).await? {
                         let members: Vec<u32> = serde_json::from_str(&row.text("member_ids")?).map_err(error)?;
                         let kind: super::ProxyKind = serde_json::from_str(&row.text("kind")?).map_err(error)?;
-                        if members.contains(&profile.id) && kind != profile.kind {
+                        pools.push((kind, members));
+                    }
+                    let mut saved = Vec::with_capacity(sealed.len());
+                    for (mut profile, password, vpn_link) in sealed {
+                        if pools.iter().any(|(kind, members)| members.contains(&profile.id) && *kind != profile.kind) {
                             return Err(NetworkRefusal::ProxyKindLockedByPool.into());
                         }
-                    }
-                    let id = [SqlArg::I64(i64::from(profile.id))];
-                    // A write before the read serializes saves and TOFU pins on
-                    // both SQLite and PostgreSQL, including READ COMMITTED.
-                    tx.execute("UPDATE proxy_profiles SET id = id WHERE id = {}", &id).await?;
-                    if let Some(row) = tx.fetch_optional("SELECT config FROM proxy_profiles WHERE id = {}", &id).await? {
-                        let existing: ProxyProfile = serde_json::from_str(&row.text("config")?).map_err(error)?;
-                        if profile.revision < existing.revision || (reset_trust && profile.revision == existing.revision) {
-                            return Err(NetworkRefusal::ProxyRevisionChanged.into());
+                        let id = [SqlArg::I64(i64::from(profile.id))];
+                        // A write before the read serializes saves and TOFU pins on
+                        // both SQLite and PostgreSQL, including READ COMMITTED.
+                        tx.execute("UPDATE proxy_profiles SET id = id WHERE id = {}", &id).await?;
+                        if let Some(row) = tx.fetch_optional("SELECT config FROM proxy_profiles WHERE id = {}", &id).await? {
+                            let existing: ProxyProfile = serde_json::from_str(&row.text("config")?).map_err(error)?;
+                            if profile.revision < existing.revision || (reset_trust && profile.revision == existing.revision) {
+                                return Err(NetworkRefusal::ProxyRevisionChanged.into());
+                            }
+                            profile.host_key_fingerprint = if reset_trust { None } else { existing.host_key_fingerprint.clone() };
+                            // Key rotation rewrites encrypted secrets without changing
+                            // the public profile or its runtime revision.
+                            if profile.revision == existing.revision && serde_json::to_value(&profile).map_err(error)? != serde_json::to_value(&existing).map_err(error)? {
+                                return Err(NetworkRefusal::ProxyRevisionChanged.into());
+                            }
+                        } else if reset_trust {
+                            return Err(NetworkRefusal::ProxyGone.into());
                         }
-                        profile.host_key_fingerprint = if reset_trust { None } else { existing.host_key_fingerprint.clone() };
-                        // Key rotation rewrites encrypted secrets without changing
-                        // the public profile or its runtime revision.
-                        if profile.revision == existing.revision && serde_json::to_value(&profile).map_err(error)? != serde_json::to_value(&existing).map_err(error)? {
-                            return Err(NetworkRefusal::ProxyRevisionChanged.into());
+                        tx.execute("INSERT INTO proxy_profiles (id, config, password, dns_profile_id) VALUES ({}, {}, {}, {}) ON CONFLICT(id) DO UPDATE SET config = excluded.config, password = excluded.password, dns_profile_id = excluded.dns_profile_id", &[
+                            SqlArg::I64(i64::from(profile.id)),
+                            SqlArg::Text(serde_json::to_string(&profile).map_err(error)?),
+                            SqlArg::Text(password),
+                            SqlArg::I64(i64::from(profile.dns_profile_id)),
+                        ]).await?;
+                        if let Some((account_id, endpoint)) = vpn_link {
+                            let account = [SqlArg::I64(i64::from(account_id))];
+                            if tx.fetch_optional("SELECT id FROM vpn_provider_accounts WHERE id = {}", &account).await?.is_none() {
+                                return Err(weaver_server_net::vpn_providers::VpnProviderRefusal::AccountNotFound.into());
+                            }
+                            tx.execute("UPDATE proxy_profiles SET vpn_account_id = {}, vpn_endpoint = {} WHERE id = {}", &[
+                                SqlArg::I64(i64::from(account_id)),
+                                SqlArg::Text(endpoint),
+                                SqlArg::I64(i64::from(profile.id)),
+                            ]).await?;
                         }
-                    } else if reset_trust {
-                        return Err(NetworkRefusal::ProxyGone.into());
+                        super::network_persistence::validate_stored_network(tx, super::dns_persistence::Touched::Proxy(profile.id)).await?;
+                        saved.push(profile);
                     }
-                    tx.execute("INSERT INTO proxy_profiles (id, config, password, dns_profile_id) VALUES ({}, {}, {}, {}) ON CONFLICT(id) DO UPDATE SET config = excluded.config, password = excluded.password, dns_profile_id = excluded.dns_profile_id", &[
-                        SqlArg::I64(i64::from(profile.id)),
-                        SqlArg::Text(serde_json::to_string(&profile).map_err(error)?),
-                        SqlArg::Text(password),
-                        SqlArg::I64(i64::from(profile.dns_profile_id)),
-                    ]).await?;
-                    super::network_persistence::validate_stored_network(tx, super::dns_persistence::Touched::Proxy(profile.id)).await?;
-                    Ok(profile)
+                    Ok(saved)
                 })
             }).await
         })

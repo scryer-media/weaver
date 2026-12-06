@@ -1,0 +1,418 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// Proton's sign-in and server list against a mock API that runs the server
+// half of SRP. Nothing contacts Proton.
+
+use super::*;
+use crate::vpn_providers::test_http::{MockHttp, Seen, answer};
+use std::sync::{Arc, Mutex};
+
+const PASSWORD: &str = "correct horse";
+// The signed test modulus proton-srp's own tests use.
+const MODULUS: &str = "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nW2z5HBi8RvsfYzZTS7qBaUxxPhsfHJFZpu3Kd6s1JafNrCCH9rfvPLrfuqocxWPgWDH2R8neK7PkNvjxto9TStuY5z7jAzWRvFWN9cQhAKkdWgy0JY6ywVn22+HFpF4cYesHrqFIKUPDMSSIlWjBVmEJZ/MusD44ZT29xcPrOqeZvwtCffKtGAIjLYPZIEbZKnDM1Dm3q2K/xS5h+xdhjnndhsrkwm9U9oyA2wxzSXFL+pdfj2fOdRwuR5nW0J2NFrq3kJjkRmpO/Genq1UW+TEknIWAb6VzJJJA244K/H8cnSx2+nSNZO3bbo6Ys228ruV9A8m6DhxmS+bihN3ttQ==\n-----BEGIN PGP SIGNATURE-----\nVersion: ProtonMail\nComment: https://protonmail.com\n\nwl4EARYIABAFAlwB1j0JEDUFhcTpUY8mAAD8CgEAnsFnF4cF0uSHKkXa1GIa\nGO86yMV4zDZEZcDSJo0fgr8A/AlupGN9EdHlsrZLmTA1vhIx+rOgxdEff28N\nkvNM7qIK\n=q6vu\n-----END PGP SIGNATURE-----";
+const APT_INDEX: &str = "Package: python3-proton-vpn-api-core\nVersion: 4.12.3\n";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Factor {
+    None,
+    Totp,
+    Fido2,
+}
+
+// The mock's behaviour.
+#[derive(Clone)]
+struct Script {
+    factor: Factor,
+    // Ask for a human verification until a request carries this token.
+    verify_token: Option<&'static str>,
+    // Answer /auth with a proof made for another password.
+    forge_proof: bool,
+    scopes: Vec<&'static str>,
+}
+
+impl Default for Script {
+    fn default() -> Self {
+        Self {
+            factor: Factor::None,
+            verify_token: None,
+            forge_proof: false,
+            scopes: vec!["vpn", "user"],
+        }
+    }
+}
+
+fn verification_challenge(seen: &Seen, token: Option<&str>) -> Option<Result<ProviderResponse, VpnProviderRefusal>> {
+    let token = token?;
+    if seen.header("x-pm-human-verification-token") == Some(token)
+        && seen.header("x-pm-human-verification-token-type") == Some("captcha")
+    {
+        return None;
+    }
+    Some(answer(
+        422,
+        serde_json::json!({
+            "Code": 9001,
+            "Error": "Human verification required",
+            "Details": {
+                "HumanVerificationToken": token,
+                "HumanVerificationMethods": ["captcha", "email"],
+                "WebUrl": "https://verify.example.invalid/?token=x",
+            },
+        })
+        .to_string(),
+    ))
+}
+
+fn mock_proton(script: Script) -> MockHttp {
+    use proton_srp::{
+        RPGPVerifier, SRPAuth, SRPVerifierB64, ServerClientProof, ServerClientVerifier,
+        ServerInteraction,
+    };
+    let verifier = RPGPVerifier::default();
+    let client_verifier: SRPVerifierB64 =
+        SRPAuth::generate_verifier(&verifier, PASSWORD, None, MODULUS)
+            .expect("a verifier")
+            .into();
+    let server: Arc<Mutex<Option<ServerInteraction>>> = Arc::default();
+    let info_server = server.clone();
+    let info_script = script.clone();
+    let salt = client_verifier.salt.clone();
+    let auth_script = script.clone();
+    let two_fa_script = script;
+    MockHttp::default()
+        .on(identity::APT_INDEX_URL, |_| answer(200, APT_INDEX))
+        .on(&format!("{}/auth/info", identity::API_BASE), move |seen| {
+            if let Some(challenge) = verification_challenge(seen, info_script.verify_token) {
+                return challenge;
+            }
+            let verifier = RPGPVerifier::default();
+            let stored = ServerClientVerifier::try_from(&client_verifier).expect("verifier");
+            let mut interaction =
+                ServerInteraction::new_with_modulus_extractor(&verifier, MODULUS, &stored)
+                    .expect("server");
+            let ephemeral = interaction.generate_challenge().encode_b64();
+            *info_server.lock().unwrap() = Some(interaction);
+            answer(
+                200,
+                serde_json::json!({
+                    "Code": 1000,
+                    "Modulus": MODULUS,
+                    "ServerEphemeral": ephemeral,
+                    "Version": 4,
+                    "Salt": salt,
+                    "SRPSession": "a1b2c3",
+                    "Username": "someone",
+                })
+                .to_string(),
+            )
+        })
+        .on(&format!("{}/auth/2fa", identity::API_BASE), move |seen| {
+            assert_eq!(seen.header("x-pm-uid"), Some("uid-1"));
+            assert_eq!(seen.header("authorization"), Some("Bearer partial-token"));
+            if seen.json()["TwoFactorCode"] != "123456" {
+                return answer(422, r#"{"Code":8002}"#);
+            }
+            answer(
+                200,
+                serde_json::json!({
+                    "Code": 1000,
+                    "AccessToken": "full-token",
+                    "Scopes": two_fa_script.scopes,
+                })
+                .to_string(),
+            )
+        })
+        .on(&format!("{}/auth", identity::API_BASE), move |seen| {
+            if let Some(challenge) = verification_challenge(seen, auth_script.verify_token) {
+                return challenge;
+            }
+            let body = seen.json();
+            assert_eq!(body["SRPSession"], "a1b2c3");
+            assert_eq!(body["Username"], "someone@example.com");
+            let proof = ServerClientProof::new(
+                body["ClientEphemeral"].as_str().unwrap(),
+                body["ClientProof"].as_str().unwrap(),
+            )
+            .expect("proof");
+            let verified = server
+                .lock()
+                .unwrap()
+                .as_mut()
+                .expect("auth info first")
+                .verify_proof(&proof);
+            let Ok(server_proof) = verified else {
+                return answer(422, r#"{"Code":8002,"Error":"Incorrect login credentials"}"#);
+            };
+            let server_proof = if auth_script.forge_proof {
+                "AAAA".to_owned()
+            } else {
+                server_proof.encode_b64()
+            };
+            let (two_factor, token, scopes) = match auth_script.factor {
+                Factor::None => (0, "full-token", auth_script.scopes.clone()),
+                Factor::Totp => (1, "partial-token", vec!["self", "twofactor"]),
+                Factor::Fido2 => (2, "partial-token", vec!["self", "twofactor"]),
+            };
+            answer(
+                200,
+                serde_json::json!({
+                    "Code": 1000,
+                    "UID": "uid-1",
+                    "AccessToken": token,
+                    "RefreshToken": "refresh-1",
+                    "Scopes": scopes,
+                    "ServerProof": server_proof,
+                    "TwoFactor": two_factor,
+                    "2FA": { "Enabled": two_factor },
+                })
+                .to_string(),
+            )
+        })
+}
+
+fn request(password: &str) -> SignInRequest {
+    SignInRequest {
+        email: "someone@example.com".into(),
+        password: password.into(),
+        totp: None,
+        verification: None,
+    }
+}
+
+fn session_of(outcome: SignInOutcome) -> Session {
+    match outcome {
+        SignInOutcome::Session(blob) => Session::from_blob(&blob).expect("a Proton session"),
+        other => panic!("no session: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_sign_in_proves_the_password_and_keeps_the_session() {
+    let http = mock_proton(Script::default());
+    let outcome = ProtonVpn::default().sign_in(&http, request(PASSWORD)).await.unwrap();
+    let session = session_of(outcome);
+    assert_eq!(session.uid, "uid-1");
+    assert_eq!(session.access_token, "full-token");
+    assert_eq!(session.refresh_token.as_deref(), Some("refresh-1"));
+    // Every API request announces the client the identity module names, at
+    // the version the repository publishes.
+    let expected = identity::headers("4.12.3");
+    let api: Vec<Seen> = http
+        .seen()
+        .into_iter()
+        .filter(|seen| seen.url.starts_with(identity::API_BASE))
+        .collect();
+    assert_eq!(api.len(), 2);
+    for seen in &api {
+        assert!(seen.post);
+        for (name, value) in &expected {
+            assert_eq!(seen.header(name), Some(value.as_str()), "{}", seen.url);
+        }
+        assert!(seen.limit <= AUTH_BODY_LIMIT);
+    }
+}
+
+#[tokio::test]
+async fn a_wrong_password_is_refused() {
+    let http = mock_proton(Script::default());
+    let refused = ProtonVpn::default().sign_in(&http, request("wrong")).await;
+    assert_eq!(refused, Err(VpnProviderRefusal::SignInRefused));
+}
+
+#[tokio::test]
+async fn a_forged_server_proof_is_refused() {
+    let http = mock_proton(Script {
+        forge_proof: true,
+        ..Script::default()
+    });
+    let refused = ProtonVpn::default().sign_in(&http, request(PASSWORD)).await;
+    assert_eq!(refused, Err(VpnProviderRefusal::ServerProofMismatch));
+}
+
+#[tokio::test]
+async fn a_second_factor_is_asked_for_then_sent() {
+    let http = mock_proton(Script {
+        factor: Factor::Totp,
+        ..Script::default()
+    });
+    let proton = ProtonVpn::default();
+    let first = proton.sign_in(&http, request(PASSWORD)).await.unwrap();
+    assert_eq!(first, SignInOutcome::TotpRequired);
+    let wrong = SignInRequest {
+        totp: Some("654321".into()),
+        ..request(PASSWORD)
+    };
+    assert_eq!(proton.sign_in(&http, wrong).await, Err(VpnProviderRefusal::TotpRefused));
+    let malformed = SignInRequest {
+        totp: Some("12345".into()),
+        ..request(PASSWORD)
+    };
+    assert_eq!(
+        proton.sign_in(&http, malformed).await,
+        Err(VpnProviderRefusal::TotpCodeInvalid)
+    );
+    let right = SignInRequest {
+        totp: Some("123 456".into()),
+        ..request(PASSWORD)
+    };
+    let session = session_of(proton.sign_in(&http, right).await.unwrap());
+    assert_eq!(session.access_token, "full-token");
+}
+
+#[tokio::test]
+async fn a_security_key_alone_is_refused() {
+    let http = mock_proton(Script {
+        factor: Factor::Fido2,
+        ..Script::default()
+    });
+    let refused = ProtonVpn::default().sign_in(&http, request(PASSWORD)).await;
+    assert_eq!(refused, Err(VpnProviderRefusal::Fido2Unsupported));
+}
+
+#[tokio::test]
+async fn a_session_without_the_vpn_scope_is_refused() {
+    let http = mock_proton(Script {
+        scopes: vec!["user"],
+        ..Script::default()
+    });
+    let refused = ProtonVpn::default().sign_in(&http, request(PASSWORD)).await;
+    assert_eq!(refused, Err(VpnProviderRefusal::VpnScopeMissing));
+}
+
+// A verification is handed back, and the same sign-in with its answer
+// carries the answer's headers and goes through.
+#[tokio::test]
+async fn a_verification_is_handed_back_and_continued() {
+    let http = mock_proton(Script {
+        verify_token: Some("hv-token"),
+        ..Script::default()
+    });
+    let proton = ProtonVpn::default();
+    let first = proton.sign_in(&http, request(PASSWORD)).await.unwrap();
+    let SignInOutcome::VerificationRequired { url, token, methods } = first else {
+        panic!("no verification: {first:?}");
+    };
+    assert_eq!(url, "https://verify.example.invalid/?token=x");
+    assert_eq!(token, "hv-token");
+    assert_eq!(methods, vec!["captcha".to_owned(), "email".to_owned()]);
+    let answered = SignInRequest {
+        verification: Some(crate::vpn_providers::VerificationAnswer {
+            token,
+            kind: "captcha".into(),
+        }),
+        ..request(PASSWORD)
+    };
+    session_of(proton.sign_in(&http, answered).await.unwrap());
+}
+
+#[tokio::test]
+async fn an_outdated_client_is_named() {
+    let http = MockHttp::default()
+        .on(identity::APT_INDEX_URL, |_| answer(500, ""))
+        .on(identity::API_BASE, |seen| {
+            // The repository failed: the fallback version is announced.
+            assert_eq!(seen.header("x-pm-appversion"), Some("linux-vpn-gui@6.2.0"));
+            answer(400, r#"{"Code":5003}"#)
+        });
+    let refused = ProtonVpn::default().sign_in(&http, request(PASSWORD)).await;
+    assert_eq!(refused, Err(VpnProviderRefusal::ClientOutdated));
+}
+
+#[tokio::test]
+async fn missing_credentials_send_nothing() {
+    let http = MockHttp::default();
+    let refused = ProtonVpn::default().sign_in(&http, request("")).await;
+    assert_eq!(refused, Err(VpnProviderRefusal::CredentialsMissing));
+    assert!(http.seen().is_empty());
+}
+
+fn session_blob() -> SessionBlob {
+    Session {
+        uid: "uid-1".into(),
+        access_token: "full-token".into(),
+        refresh_token: None,
+    }
+    .blob()
+}
+
+#[tokio::test]
+async fn a_rejected_or_unreadable_session_means_signing_in_again() {
+    let http = MockHttp::default()
+        .on(identity::APT_INDEX_URL, |_| answer(200, APT_INDEX))
+        .on(identity::API_BASE, |_| answer(401, r#"{"Code":10013}"#));
+    let proton = ProtonVpn::default();
+    assert_eq!(
+        proton.fetch_servers(&http, Some(&session_blob())).await,
+        Err(VpnProviderRefusal::SessionRejected)
+    );
+    let foreign = SessionBlob {
+        format: "other-v9".into(),
+        data: serde_json::json!({}),
+    };
+    assert_eq!(
+        proton.fetch_servers(&http, Some(&foreign)).await,
+        Err(VpnProviderRefusal::SessionRejected)
+    );
+    assert_eq!(
+        proton.fetch_servers(&http, None).await,
+        Err(VpnProviderRefusal::SessionRejected)
+    );
+}
+
+const LOGICALS: &str = r#"{
+  "Code": 1000,
+  "LogicalServers": [
+    {"Name": "CH#1", "ExitCountry": "CH", "Region": null, "City": "Zurich", "Features": 12, "Tier": 2,
+     "Servers": [
+       {"EntryIP": "185.159.157.1", "EntryIPv6": "2a07:b944::1", "Domain": "node-ch-01.protonvpn.net", "Status": 1, "X25519PublicKey": "KEY1"},
+       {"EntryIP": "185.159.157.2", "Domain": "node-ch-02.protonvpn.net", "Status": 0, "X25519PublicKey": "KEY2"}
+     ]},
+    {"Name": "UK-FREE#3", "ExitCountry": "UK", "Region": "England", "City": "London", "Features": 0, "Tier": 0,
+     "Servers": [
+       {"EntryIP": "185.159.157.3", "Domain": "node-uk-03.protonvpn.net", "Status": 1, "X25519PublicKey": "KEY3"}
+     ]},
+    {"Name": "IS-CH#1", "ExitCountry": "CH", "City": "Zurich", "Features": 3, "Tier": 2,
+     "Servers": [
+       {"EntryIP": "185.159.157.1", "Domain": "node-ch-01.protonvpn.net", "Status": 1, "X25519PublicKey": "KEY1"},
+       {"EntryIP": "185.159.157.9", "Domain": "node-is-09.protonvpn.net", "Status": 1, "X25519PublicKey": "KEY9"}
+     ]}
+  ]
+}"#;
+
+#[tokio::test]
+async fn the_logical_list_becomes_rows() {
+    let http = MockHttp::default()
+        .on(identity::APT_INDEX_URL, |_| answer(200, APT_INDEX))
+        .on(&format!("{}/vpn/v1/logicals?WithIpV6=1", identity::API_BASE), |seen| {
+            assert_eq!(seen.header("x-pm-uid"), Some("uid-1"));
+            assert_eq!(seen.header("authorization"), Some("Bearer full-token"));
+            assert!(!seen.post);
+            answer(200, LOGICALS)
+        });
+    let servers = ProtonVpn::default()
+        .fetch_servers(&http, Some(&session_blob()))
+        .await
+        .unwrap();
+    // Status 0 is skipped and an entry address seen twice is kept once.
+    assert_eq!(
+        servers.iter().map(ProviderServer::endpoint).collect::<Vec<_>>(),
+        vec!["185.159.157.1", "185.159.157.3", "185.159.157.9"]
+    );
+    let ch = &servers[0];
+    assert_eq!(ch.name, "CH#1");
+    assert_eq!(ch.hostname, "node-ch-01.protonvpn.net");
+    assert_eq!(ch.entry_ipv6, Some("2a07:b944::1".parse().unwrap()));
+    assert_eq!((ch.country_code.as_str(), ch.country.as_str()), ("CH", "Switzerland"));
+    assert_eq!(ch.city, "Zurich");
+    assert_eq!(ch.public_key, "KEY1");
+    // Features 12: peer-to-peer (port forwarding) and streaming.
+    assert!(ch.port_forward && ch.stream && !ch.secure_core && !ch.tor && !ch.free);
+    let uk = &servers[1];
+    assert_eq!((uk.country_code.as_str(), uk.country.as_str()), ("UK", "United Kingdom"));
+    assert_eq!(uk.region, "England");
+    assert!(uk.free && !uk.port_forward);
+    // Features 3: secure core and Tor.
+    let secure = &servers[2];
+    assert!(secure.secure_core && secure.tor && !secure.port_forward);
+}

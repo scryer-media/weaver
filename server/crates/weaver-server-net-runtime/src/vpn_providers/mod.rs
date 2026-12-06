@@ -1,0 +1,450 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// The VPN provider seam. Each provider is one module implementing
+// [`VpnProvider`]; it turns its provider's server list into
+// [`ProviderServer`] rows and, where the provider has one, runs its sign-in.
+// [`BuiltinProvider`] is the closed list of providers Weaver ships. Nothing
+// outside a provider's module knows its hosts, headers or formats.
+//
+// Adding a provider: one module here implementing the trait, one variant of
+// `BuiltinProvider`, and, for a server flag no provider set before, one
+// column of `vpn_provider_servers`.
+
+pub use weaver_server_net::vpn_providers::*;
+// For a provider implemented outside this crate.
+pub use async_trait::async_trait;
+
+pub mod airvpn;
+pub mod fastestvpn;
+pub mod ivpn;
+pub mod mullvad;
+pub mod nordvpn;
+pub mod persistence;
+pub mod protonvpn;
+pub mod surfshark;
+pub mod windscribe;
+pub use persistence::{
+    VpnCityOption, VpnCountryOption, VpnProvidersPersistenceQueries, VpnProxyLink,
+};
+
+use crate::proxies::{Consumer, FetchOptions, ProxyRuntime, read_body, routed_fetch};
+use std::sync::Arc;
+use std::time::Duration;
+
+// What a provider's sign-in is handed. Every field is the operator's own,
+// typed for this one attempt: none is stored or logged.
+#[derive(Clone, Default)]
+pub struct SignInRequest {
+    pub email: String,
+    pub password: String,
+    pub totp: Option<String>,
+    pub verification: Option<VerificationAnswer>,
+}
+
+impl std::fmt::Debug for SignInRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SignInRequest([REDACTED])")
+    }
+}
+
+// The answer to a verification the provider asked for: the token the page
+// the operator opened produced, and the kind of check it was.
+#[derive(Clone, PartialEq, Eq)]
+pub struct VerificationAnswer {
+    pub token: String,
+    pub kind: String,
+}
+
+// How far a sign-in got.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SignInOutcome {
+    Session(SessionBlob),
+    // The account has a second factor; the same request again with a code.
+    TotpRequired,
+    // The provider wants the operator to prove they are a person at `url`
+    // first; the same request again with the answer.
+    VerificationRequired {
+        url: String,
+        token: String,
+        methods: Vec<String>,
+    },
+}
+
+// One VPN provider.
+#[async_trait::async_trait]
+pub trait VpnProvider: Send + Sync {
+    fn descriptor(&self) -> &'static ProviderDescriptor;
+
+    // Opens a session, for a provider whose descriptor names a sign-in.
+    async fn sign_in(
+        &self,
+        _http: &dyn ProviderHttp,
+        _request: SignInRequest,
+    ) -> Result<SignInOutcome, VpnProviderRefusal> {
+        Err(VpnProviderRefusal::SignInNotSupported)
+    }
+
+    // The provider's WireGuard servers. A session the provider rejects, or
+    // one in a format it cannot read, is `SessionRejected`.
+    async fn fetch_servers(
+        &self,
+        http: &dyn ProviderHttp,
+        session: Option<&SessionBlob>,
+    ) -> Result<Vec<ProviderServer>, VpnProviderRefusal>;
+}
+
+// The providers Weaver ships.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltinProvider {
+    AirVpn,
+    FastestVpn,
+    Ivpn,
+    Mullvad,
+    NordVpn,
+    ProtonVpn,
+    Surfshark,
+    Windscribe,
+}
+
+impl BuiltinProvider {
+    pub const ALL: [Self; 8] = [
+        Self::AirVpn,
+        Self::FastestVpn,
+        Self::Ivpn,
+        Self::Mullvad,
+        Self::NordVpn,
+        Self::ProtonVpn,
+        Self::Surfshark,
+        Self::Windscribe,
+    ];
+
+    pub fn provider(self) -> Arc<dyn VpnProvider> {
+        match self {
+            Self::AirVpn => Arc::new(airvpn::AirVpn),
+            Self::FastestVpn => Arc::new(fastestvpn::FastestVpn),
+            Self::Ivpn => Arc::new(ivpn::Ivpn),
+            Self::Mullvad => Arc::new(mullvad::Mullvad),
+            Self::NordVpn => Arc::new(nordvpn::NordVpn),
+            Self::ProtonVpn => Arc::new(protonvpn::ProtonVpn::default()),
+            Self::Surfshark => Arc::new(surfshark::Surfshark),
+            Self::Windscribe => Arc::new(windscribe::Windscribe),
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        self.provider().descriptor().id
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|provider| provider.id() == id)
+    }
+}
+
+// The providers an instance offers, by id. The server builds it from
+// [`BuiltinProvider`]; tests may build one with their own.
+#[derive(Clone)]
+pub struct VpnProviderRegistry(Vec<Arc<dyn VpnProvider>>);
+
+impl VpnProviderRegistry {
+    pub fn builtin() -> Self {
+        Self::new(BuiltinProvider::ALL.map(BuiltinProvider::provider).to_vec())
+    }
+    pub fn new(providers: Vec<Arc<dyn VpnProvider>>) -> Self {
+        Self(providers)
+    }
+    pub fn get(&self, id: &str) -> Option<&Arc<dyn VpnProvider>> {
+        self.0
+            .iter()
+            .find(|provider| provider.descriptor().id == id)
+    }
+    pub fn require(&self, id: &str) -> Result<&Arc<dyn VpnProvider>, VpnProviderRefusal> {
+        self.get(id).ok_or(VpnProviderRefusal::ProviderUnknown)
+    }
+    pub fn all(&self) -> impl Iterator<Item = &Arc<dyn VpnProvider>> {
+        self.0.iter()
+    }
+}
+
+// Refuses a filter the provider's list cannot be narrowed by, or a text
+// filter past its length.
+pub fn check_filter(
+    descriptor: &ProviderDescriptor,
+    filter: &ServerFilter,
+) -> Result<(), VpnProviderRefusal> {
+    if filter
+        .kinds()
+        .iter()
+        .any(|kind| !descriptor.filters.contains(kind))
+    {
+        return Err(VpnProviderRefusal::FilterUnsupported);
+    }
+    let texts = [
+        &filter.country,
+        &filter.region,
+        &filter.city,
+        &filter.name,
+        &filter.isp,
+        &filter.category,
+    ];
+    if texts
+        .into_iter()
+        .flatten()
+        .any(|text| text.chars().count() > MAX_VPN_SERVER_TEXT_FILTER)
+    {
+        return Err(VpnProviderRefusal::FilterLength);
+    }
+    Ok(())
+}
+
+// One request a provider makes. Headers may carry a session: the type
+// prints none of them.
+pub struct ProviderRequest {
+    pub label: &'static str,
+    pub url: String,
+    pub method: ProviderMethod,
+    pub headers: Vec<(&'static str, String)>,
+    // The most body bytes read; a longer answer is refused unread.
+    pub limit: u64,
+    pub timeout: Duration,
+}
+
+impl std::fmt::Debug for ProviderRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderRequest")
+            .field("label", &self.label)
+            .field("url", &self.url)
+            .finish_non_exhaustive()
+    }
+}
+
+pub enum ProviderMethod {
+    Get,
+    // A JSON body. May carry a password: never printed.
+    PostJson(Vec<u8>),
+    PostForm(Vec<(&'static str, String)>),
+}
+
+impl ProviderRequest {
+    pub fn get(label: &'static str, url: impl Into<String>, limit: u64) -> Self {
+        Self {
+            label,
+            url: url.into(),
+            method: ProviderMethod::Get,
+            headers: Vec::new(),
+            limit,
+            timeout: PROVIDER_REQUEST_TIMEOUT,
+        }
+    }
+}
+
+pub const PROVIDER_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+// How providers reach their APIs. The server's is [`RoutedProviderHttp`];
+// tests answer with canned responses.
+#[async_trait::async_trait]
+pub trait ProviderHttp: Send + Sync {
+    async fn send(&self, request: ProviderRequest) -> Result<ProviderResponse, VpnProviderRefusal>;
+}
+
+// Requests on the Outbound route, failing closed as every routed fetch
+// does: a route with no working path sends nothing.
+pub struct RoutedProviderHttp {
+    pub runtime: Arc<ProxyRuntime>,
+}
+
+const FALLBACK_USER_AGENT: &str = concat!("weaver/", env!("CARGO_PKG_VERSION"));
+
+#[async_trait::async_trait]
+impl ProviderHttp for RoutedProviderHttp {
+    async fn send(&self, request: ProviderRequest) -> Result<ProviderResponse, VpnProviderRefusal> {
+        let ProviderRequest {
+            label,
+            url,
+            method,
+            headers,
+            limit,
+            timeout,
+        } = request;
+        let url = reqwest::Url::parse(&url).map_err(|_| VpnProviderRefusal::Unreachable)?;
+        if url.scheme() != "https" {
+            return Err(VpnProviderRefusal::Unreachable);
+        }
+        let response = match method {
+            ProviderMethod::Get => {
+                let options = FetchOptions {
+                    label,
+                    timeout,
+                    // A request that carries headers may carry a session,
+                    // which goes to the host it was meant for and no other.
+                    redirects: if headers.is_empty() { 3 } else { 0 },
+                    user_agent: FALLBACK_USER_AGENT,
+                    https_only: true,
+                    allow_private_network: self.runtime.allow_private_network(),
+                };
+                routed_fetch(
+                    &self.runtime,
+                    Consumer::Outbound,
+                    &url,
+                    &options,
+                    |builder, _, _| {
+                        headers
+                            .iter()
+                            .fold(builder, |builder, (name, value)| builder.header(*name, value))
+                    },
+                )
+                .await
+                .map_err(|_| VpnProviderRefusal::Unreachable)?
+            }
+            ProviderMethod::PostJson(_) | ProviderMethod::PostForm(_) => {
+                let outcome = crate::proxies::with_routed_client(
+                    &self.runtime,
+                    Consumer::Outbound,
+                    label,
+                    || {
+                        reqwest::Client::builder()
+                            .timeout(timeout)
+                            .user_agent(FALLBACK_USER_AGENT)
+                            .redirect(reqwest::redirect::Policy::none())
+                            .https_only(true)
+                    },
+                    |client| {
+                        let mut builder = client.post(url.clone());
+                        for (name, value) in &headers {
+                            builder = builder.header(*name, value);
+                        }
+                        builder = match &method {
+                            ProviderMethod::PostJson(body) => builder
+                                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                                .body(body.clone()),
+                            ProviderMethod::PostForm(form) => builder
+                                .header(
+                                    reqwest::header::CONTENT_TYPE,
+                                    "application/x-www-form-urlencoded",
+                                )
+                                .body(form_body(form)),
+                            ProviderMethod::Get => builder,
+                        };
+                        builder.send()
+                    },
+                )
+                .await;
+                match outcome {
+                    Ok(Ok(response)) => response,
+                    _ => return Err(VpnProviderRefusal::Unreachable),
+                }
+            }
+        };
+        let status = response.status().as_u16();
+        let body = read_body(response, limit)
+            .await
+            .map_err(|_| VpnProviderRefusal::BadResponse)?;
+        Ok(ProviderResponse { status, body })
+    }
+}
+
+// `form` encoded as an HTML form posts it.
+fn form_body(form: &[(&'static str, String)]) -> String {
+    let mut url = reqwest::Url::parse("https://form.invalid/").expect("a static URL");
+    url.query_pairs_mut()
+        .extend_pairs(form.iter().map(|(key, value)| (*key, value.as_str())));
+    url.query().unwrap_or_default().to_owned()
+}
+
+// The body of a successful answer, or the refusal for its status.
+pub fn expect_ok(response: ProviderResponse) -> Result<Vec<u8>, VpnProviderRefusal> {
+    if (200..300).contains(&response.status) {
+        Ok(response.body)
+    } else {
+        Err(VpnProviderRefusal::ProviderError {
+            status: response.status,
+            code: None,
+        })
+    }
+}
+
+// Runs a parse of a large answer off the async runtime.
+pub async fn parse_off_runtime<T, F>(parse: F) -> Result<T, VpnProviderRefusal>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, VpnProviderRefusal> + Send + 'static,
+{
+    tokio::task::spawn_blocking(parse)
+        .await
+        .map_err(|_| VpnProviderRefusal::BadResponse)?
+}
+
+// A JSON answer, or `BadResponse`.
+pub fn decode_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, VpnProviderRefusal> {
+    serde_json::from_slice(body).map_err(|_| VpnProviderRefusal::BadResponse)
+}
+
+// Fetches one list page with a GET and returns its body, or the refusal
+// for its status.
+pub async fn fetch_list(
+    http: &dyn ProviderHttp,
+    label: &'static str,
+    url: impl Into<String>,
+    limit: u64,
+) -> Result<Vec<u8>, VpnProviderRefusal> {
+    expect_ok(http.send(ProviderRequest::get(label, url, limit)).await?)
+}
+
+// The most a no-sign-in provider's list page may weigh.
+pub const LIST_BODY_LIMIT: u64 = 64 * 1024 * 1024;
+
+// A text field cut to the length a server row keeps.
+pub fn bounded(text: &str) -> String {
+    text.trim().chars().take(MAX_SERVER_TEXT).collect()
+}
+
+// A list cut to the length an account keeps, and its servers deduplicated
+// by endpoint, the first kept.
+pub fn finish_list(servers: Vec<ProviderServer>) -> Vec<ProviderServer> {
+    let mut seen = std::collections::HashSet::with_capacity(servers.len());
+    servers
+        .into_iter()
+        .filter(|server| !server.public_key.is_empty() && !server.endpoint().is_empty())
+        .filter(|server| seen.insert(server.endpoint()))
+        .take(MAX_SERVERS_PER_ACCOUNT)
+        .map(|mut server| {
+            server.categories.truncate(MAX_SERVER_CATEGORIES);
+            server
+        })
+        .collect()
+}
+
+// A server with only the fields every list has; providers fill the rest.
+pub fn base_server(hostname: &str, public_key: &str) -> ProviderServer {
+    ProviderServer {
+        entry_ipv4: None,
+        entry_ipv6: None,
+        hostname: bounded(hostname),
+        name: String::new(),
+        country_code: String::new(),
+        country: String::new(),
+        region: String::new(),
+        city: String::new(),
+        isp: String::new(),
+        public_key: bounded(public_key),
+        categories: Vec::new(),
+        port_forward: false,
+        free: false,
+        secure_core: false,
+        tor: false,
+        stream: false,
+        owned: false,
+        dedicated: false,
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_http;
+#[cfg(test)]
+mod tests;

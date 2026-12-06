@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use weaver_server_db::persistence::error::Refusal;
+
+// Why a VPN provider account request was refused. Each variant is one
+// sentence; `code` names the condition and is part of the API. No variant
+// carries a password, code, token, session or key, and none quotes the
+// provider's own words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VpnProviderRefusal {
+    AccountNotFound,
+    AccountLimitReached,
+    AccountLabelLength,
+    // The account's session was rejected earlier; it signs in again first.
+    AccountNeedsSignIn,
+    CredentialsMissing,
+    // No provider has this id.
+    ProviderUnknown,
+    // The provider takes no sign-in.
+    SignInNotSupported,
+    // The provider's list cannot be narrowed this way.
+    FilterUnsupported,
+    FilterLength,
+    // The provider refused the email and password.
+    SignInRefused,
+    // The provider refused the two-factor code.
+    TotpRefused,
+    // A two-factor code is six digits.
+    TotpCodeInvalid,
+    // The account's only second factor is a security key.
+    Fido2Unsupported,
+    // The session the provider opened does not reach its VPN servers.
+    VpnScopeMissing,
+    // The provider's answer did not prove it knows the password.
+    ServerProofMismatch,
+    // The provider no longer accepts the client version Weaver announces.
+    ClientOutdated,
+    // The provider rejected the stored session.
+    SessionRejected,
+    // The provider could not be reached on the Default outbound route.
+    Unreachable,
+    // The provider's answer could not be read.
+    BadResponse,
+    // The provider refused the request with this HTTP status and, when it
+    // gave one, its own error code.
+    ProviderError {
+        status: u16,
+        code: Option<i64>,
+    },
+    VerificationInvalid,
+    ServerNotFound,
+    ServerSelectionInvalid,
+}
+
+impl VpnProviderRefusal {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::AccountNotFound => "VPN_ACCOUNT_NOT_FOUND",
+            Self::AccountLimitReached => "VPN_ACCOUNT_LIMIT_REACHED",
+            Self::AccountLabelLength => "VPN_ACCOUNT_LABEL_LENGTH",
+            Self::AccountNeedsSignIn => "VPN_ACCOUNT_NEEDS_SIGN_IN",
+            Self::CredentialsMissing => "VPN_SIGN_IN_CREDENTIALS_MISSING",
+            Self::ProviderUnknown => "VPN_PROVIDER_UNKNOWN",
+            Self::SignInNotSupported => "VPN_SIGN_IN_NOT_SUPPORTED",
+            Self::FilterUnsupported => "VPN_SERVER_FILTER_UNSUPPORTED",
+            Self::FilterLength => "VPN_SERVER_FILTER_LENGTH",
+            Self::SignInRefused => "VPN_SIGN_IN_REFUSED",
+            Self::TotpRefused => "VPN_TOTP_REFUSED",
+            Self::TotpCodeInvalid => "VPN_TOTP_CODE_INVALID",
+            Self::Fido2Unsupported => "VPN_FIDO2_UNSUPPORTED",
+            Self::VpnScopeMissing => "VPN_SCOPE_MISSING",
+            Self::ServerProofMismatch => "VPN_SERVER_PROOF_MISMATCH",
+            Self::ClientOutdated => "VPN_CLIENT_OUTDATED",
+            Self::SessionRejected => "VPN_SESSION_REJECTED",
+            Self::Unreachable => "VPN_PROVIDER_UNREACHABLE",
+            Self::BadResponse => "VPN_PROVIDER_BAD_RESPONSE",
+            Self::ProviderError { .. } => "VPN_PROVIDER_ERROR",
+            Self::VerificationInvalid => "VPN_VERIFICATION_INVALID",
+            Self::ServerNotFound => "VPN_SERVER_NOT_FOUND",
+            Self::ServerSelectionInvalid => "VPN_SERVER_SELECTION_INVALID",
+        }
+    }
+
+    pub fn params(&self) -> serde_json::Map<String, serde_json::Value> {
+        let value = match self {
+            Self::AccountLimitReached => {
+                serde_json::json!({ "limit": super::MAX_VPN_ACCOUNTS })
+            }
+            Self::AccountLabelLength => {
+                serde_json::json!({ "max": super::MAX_VPN_ACCOUNT_LABEL })
+            }
+            Self::ServerSelectionInvalid => {
+                serde_json::json!({ "max": super::MAX_VPN_SERVERS_PER_CREATE })
+            }
+            Self::FilterLength => {
+                serde_json::json!({ "max": super::MAX_VPN_SERVER_TEXT_FILTER })
+            }
+            Self::ProviderError { status, code } => {
+                serde_json::json!({ "status": status, "providerCode": code })
+            }
+            _ => return serde_json::Map::new(),
+        };
+        match value {
+            serde_json::Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        }
+    }
+}
+
+impl std::fmt::Display for VpnProviderRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let sentence = match self {
+            Self::AccountNotFound => "VPN provider account does not exist",
+            Self::AccountLimitReached => {
+                return write!(
+                    f,
+                    "at most {} VPN provider accounts can be linked",
+                    super::MAX_VPN_ACCOUNTS
+                );
+            }
+            Self::AccountLabelLength => {
+                return write!(
+                    f,
+                    "account label must contain 1–{} characters",
+                    super::MAX_VPN_ACCOUNT_LABEL
+                );
+            }
+            Self::AccountNeedsSignIn => "the account must sign in again first",
+            Self::CredentialsMissing => "email and password are required",
+            Self::ProviderUnknown => "no VPN provider has this id",
+            Self::SignInNotSupported => "this VPN provider takes no sign-in",
+            Self::FilterUnsupported => "this VPN provider's servers cannot be filtered this way",
+            Self::FilterLength => {
+                return write!(
+                    f,
+                    "a server filter must contain at most {} characters",
+                    super::MAX_VPN_SERVER_TEXT_FILTER
+                );
+            }
+            Self::SignInRefused => "the provider refused the email or password",
+            Self::TotpRefused => "the provider refused the two-factor code",
+            Self::TotpCodeInvalid => "the two-factor code must be six digits",
+            Self::Fido2Unsupported => {
+                "the account's only second factor is a security key; enable an authenticator app code"
+            }
+            Self::VpnScopeMissing => "the account's session does not reach the VPN servers",
+            Self::ServerProofMismatch => "the provider's answer failed its password proof",
+            Self::ClientOutdated => "the provider no longer accepts this client version",
+            Self::SessionRejected => "the provider rejected the session; sign in again",
+            Self::Unreachable => "the provider could not be reached on the Default outbound route",
+            Self::BadResponse => "the provider's answer could not be read",
+            Self::ProviderError { status, code } => {
+                return match code {
+                    Some(code) => write!(
+                        f,
+                        "the provider refused the request (HTTP {status}, code {code})"
+                    ),
+                    None => write!(f, "the provider refused the request (HTTP {status})"),
+                };
+            }
+            Self::VerificationInvalid => "the verification answer is incomplete",
+            Self::ServerNotFound => "the account lists no such server",
+            Self::ServerSelectionInvalid => {
+                return write!(
+                    f,
+                    "pick 1–{} servers",
+                    super::MAX_VPN_SERVERS_PER_CREATE
+                );
+            }
+        };
+        f.write_str(sentence)
+    }
+}
+
+impl From<&VpnProviderRefusal> for Refusal {
+    fn from(refusal: &VpnProviderRefusal) -> Self {
+        Self {
+            code: refusal.code(),
+            message: refusal.to_string(),
+            params: refusal.params(),
+        }
+    }
+}
+
+impl From<VpnProviderRefusal> for Refusal {
+    fn from(refusal: VpnProviderRefusal) -> Self {
+        Self::from(&refusal)
+    }
+}
+
+impl From<VpnProviderRefusal> for weaver_server_db::persistence::StateError {
+    fn from(refusal: VpnProviderRefusal) -> Self {
+        Self::Refused(refusal.into())
+    }
+}

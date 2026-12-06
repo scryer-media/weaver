@@ -24,6 +24,8 @@ pub enum ProxyKind {
 
 // The most tunnel addresses a WireGuard proxy takes.
 pub const MAX_TUNNEL_ADDRESSES: usize = 8;
+// The most proxy profiles an instance keeps.
+pub const MAX_PROXY_PROFILES: usize = 128;
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProxySecrets {
