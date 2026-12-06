@@ -6,8 +6,9 @@ import {
 } from "@/lib/context/translate-context";
 import { usePageVisible } from "@/lib/page-visible";
 import { cn } from "@/lib/utils";
-import { PrimaryButton, TextField } from "../components/controls";
+import { PrimaryButton } from "../components/controls";
 import { Icon } from "../components/icons";
+import { PhonePanel, PhoneRow, PhoneSearch } from "../components/phone-panel";
 import { useNow } from "../data/clock";
 import { formatRate } from "../data/format";
 import { useSpeedLimitDialog, useSpeedLimitInForce } from "./SpeedLimitDialog";
@@ -61,30 +62,9 @@ export function QueuePhoneControls({
 }) {
   const t = useTranslate();
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-5">
-        <TextField
-          label={t("next.downloads.search")}
-          placeholder={t("next.downloads.search")}
-          mono={false}
-          value={query}
-          onChange={onQuery}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              close();
-            }
-          }}
-          // 16px keeps iOS from zooming the page when the field takes focus.
-          className="h-12 w-full px-4 text-[16px]"
-        />
-        {pauses.map((pause) => (
-          <PauseCard key={pause.key} pause={pause} close={close} />
-        ))}
-        {note}
-        <SpeedLimitRow />
-        {signOut ? <div className="mt-6">{signOut}</div> : null}
-      </div>
-      <div className="flex-none border-t border-wv-line-strong px-5 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+    <PhonePanel
+      signOut={signOut}
+      footer={
         <PrimaryButton
           icon="add"
           onClick={() => {
@@ -95,8 +75,21 @@ export function QueuePhoneControls({
         >
           {t("next.addNzb.title")}
         </PrimaryButton>
-      </div>
-    </div>
+      }
+    >
+      <PhoneSearch
+        label={t("next.downloads.search")}
+        placeholder={t("next.downloads.search")}
+        value={query}
+        onChange={onQuery}
+        onDone={close}
+      />
+      {pauses.map((pause) => (
+        <PauseCard key={pause.key} pause={pause} close={close} />
+      ))}
+      {note}
+      <SpeedLimitRow />
+    </PhonePanel>
   );
 }
 
@@ -191,18 +184,16 @@ function SpeedLimitRow() {
   const { openDialog, dialog } = useSpeedLimitDialog();
   return (
     <>
-      <button
-        type="button"
+      <PhoneRow
+        icon="bandwidth"
+        opens
         onClick={openDialog}
-        className="flex min-h-14 w-full cursor-pointer items-center gap-3 border border-wv-control bg-wv-button px-4 py-2 text-left text-wv-fg hover:bg-wv-button-hover"
-      >
-        <Icon name="bandwidth" size={18} className="flex-none" />
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-[15px]">
-            {bySchedule
-              ? t("next.speedLimit.bySchedule")
-              : t("next.speedLimit.buttonTitle")}
-          </span>
+        label={
+          bySchedule
+            ? t("next.speedLimit.bySchedule")
+            : t("next.speedLimit.buttonTitle")
+        }
+        detail={
           <span
             className={cn(
               "font-wv-mono text-[12.5px]",
@@ -211,9 +202,8 @@ function SpeedLimitRow() {
           >
             {inForce !== null ? formatRate(inForce) : t("settings.unlimited")}
           </span>
-        </span>
-        <Icon name="open" size={16} className="flex-none text-wv-faint" />
-      </button>
+        }
+      />
       {dialog}
     </>
   );
