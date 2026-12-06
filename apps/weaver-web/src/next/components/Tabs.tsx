@@ -45,7 +45,7 @@ export function Tabs<T extends string>({
   return (
     <div
       className={cn(
-        "flex h-10 flex-none items-center border-b border-wv-hairline bg-wv-app px-4 sm:px-6",
+        "flex h-10 flex-none items-center border-b max-sm:h-11 border-wv-hairline bg-wv-app px-4 sm:px-6",
         center !== undefined &&
           "xl:grid xl:grid-cols-[minmax(max-content,1fr)_auto_minmax(max-content,1fr)] xl:gap-x-4",
         className,
@@ -64,7 +64,7 @@ export function Tabs<T extends string>({
               onClick={() => onSelect(tab.id)}
               aria-pressed={isActive}
               className={cn(
-                "relative h-[39px] flex-none text-[13px] whitespace-nowrap",
+                "relative h-[39px] flex-none text-[13px] whitespace-nowrap max-sm:h-[43px] max-sm:text-[14px]",
                 isActive
                   ? "font-medium text-wv-strong"
                   : "text-wv-muted hover:text-wv-secondary",

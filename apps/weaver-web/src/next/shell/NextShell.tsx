@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { memo, useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { NavLink, useLocation } from "react-router";
 import { BrandLockup } from "@/lib/brand";
 import { useTranslate } from "@/lib/context/translate-context";
@@ -13,7 +20,11 @@ import { testIds } from "@/next/testids";
 import { upgradesInApp } from "@/next/features/updates/application-upgrade";
 import { useApplicationUpgradeStatus } from "@/next/features/updates/use-application-upgrade";
 import { useNextData, useNextDataSelector } from "../data/next-data";
-import { useTorrentsEnabled } from "../data/use-torrents-shown";
+import {
+  useTorrentsEnabled,
+  useTorrentsState,
+} from "../data/use-torrents-shown";
+import { torrentsAvailable } from "../data/torrents-shown";
 import { splitSpeed } from "../data/format";
 import { Eyebrow } from "../components/chrome";
 import { Icon, type IconName } from "../components/icons";
@@ -27,6 +38,9 @@ import { useFlowDns } from "../features/networking/dns-choices";
 import { FlowPreview } from "../features/networking/FlowPreview";
 import type { FlowTarget } from "../features/networking/NetworkFlow";
 import { ProxyEditorFor } from "../pages/settings/panels/ProxiesPanel";
+import { settingsPanels, settingsRail } from "../pages/settings/panels";
+import { PanelListBlock } from "./rail-blocks";
+import { settingsIds } from "@/next/testids";
 import { RailShortcuts } from "./RailShortcuts";
 
 /**
@@ -83,13 +97,19 @@ export function NextShell({
   note?: ReactNode;
   controls?: ReactNode;
   /**
-   * Below `sm`, moves `controls` off the title bar into a panel that slides
-   * in from the right, opened from a button at the end of the title row, so
-   * the screen's content gets the height. `flag` colours that button so a
-   * state the controls carry (a paused queue) still shows while they are
+   * Below `sm`, takes `controls` off the title bar and puts `content` in a
+   * panel that slides in from the right, opened from a button at the end of
+   * the title row, so the screen's content gets the height. `content` is laid
+   * out for touch rather than being the header's controls again, and is given
+   * the panel's close so an action can dismiss it. `flag` colours the button
+   * so a state the controls carry (a paused queue) still shows while they are
    * tucked away.
    */
-  controlsFlyout?: { flag?: "warn" | "accent" };
+  controlsFlyout?: {
+    flag?: "warn" | "accent";
+    /** `signOut` is the panel's sign out row, for the content to place. */
+    content: (close: () => void, signOut: ReactNode) => ReactNode;
+  };
   /**
    * Replaces the title bar wholesale. Job detail needs a header that wraps —
    * a back link, a title, a state chip and four actions — which is a different
@@ -120,7 +140,12 @@ export function NextShell({
   const upgradeInApp = upgradesInApp(useApplicationUpgradeStatus());
   const [navOpen, setNavOpen] = useState(false);
   const closeNav = useCallback(() => setNavOpen(false), []);
+  // In the phone drawer, Settings opens its list of panels in place rather
+  // than going to the first one, so the reader picks where to land.
+  const [settingsPeek, setSettingsPeek] = useState(false);
+  const peekSettings = useCallback(() => setSettingsPeek(true), []);
   const [controlsOpen, setControlsOpen] = useState(false);
+  const closeControls = useCallback(() => setControlsOpen(false), []);
   const { pathname } = useLocation();
   const loginEnabled = useLoginEnabled();
 
@@ -182,9 +207,14 @@ export function NextShell({
           downloadCount={downloadCount}
           historyCount={historyCount}
           onDismiss={onDismiss}
+          onSettings={onDismiss ? peekSettings : undefined}
         />
 
-        {railMiddle}
+        {onDismiss && settingsPeek && !pathname.startsWith("/settings") ? (
+          <SettingsPeek />
+        ) : (
+          railMiddle
+        )}
         <div className="mt-auto flex flex-none flex-col">{railFooter}</div>
       </div>
       {update === undefined ? null : (
@@ -199,6 +229,10 @@ export function NextShell({
       {onDismiss ? null : <NetworkBlock />}
       <ThroughputBlock />
       {!navOpen || onDismiss ? <RailShortcuts onNavigate={onDismiss} /> : null}
+      {/* A screen that draws its own header has no panel on a phone, so its sign out is here. */}
+      {onDismiss && loginEnabled && header !== undefined ? (
+        <PhoneSignOut variant="drawer" />
+      ) : null}
     </>
   );
 
@@ -223,7 +257,10 @@ export function NextShell({
       <div className="relative flex min-w-0 flex-1 flex-col">
         <button
           type="button"
-          onClick={() => setNavOpen(true)}
+          onClick={() => {
+            setSettingsPeek(false);
+            setNavOpen(true);
+          }}
           data-testid={testIds.shellOpenNavigation}
           aria-label={t("next.shell.openNavigation")}
           aria-expanded={navOpen}
@@ -239,15 +276,8 @@ export function NextShell({
           )}
         </button>
 
-        {/*
-         * Below `sm` the sign-out button floats over the right end of the
-         * header's first row instead of taking a column beside it, so the
-         * controls row under the title can run the full width.
-         */}
-        <div
-          className="group/bar relative flex flex-none"
-          data-signout={loginEnabled ? "" : undefined}
-        >
+        {/* Below `sm` sign out is in the drawer, not beside the title bar. */}
+        <div className="relative flex flex-none">
           <div className="min-w-0 flex-1">
             {header ?? (
               /*
@@ -256,11 +286,12 @@ export function NextShell({
                * nothing — it only earns its keep once the controls wrap, where
                * dropping it left the first row flush against the top edge.
                *
-               * Below `sm` the title row is the drawer button, the title and
-               * sign out, and the controls take a full-width row of their own.
+               * Below `sm` the title row is the drawer button and the title, and
+               * the controls take a full-width row of their own, or wait in the
+               * panel when the screen gives one.
                */
               <header className="flex min-h-14 flex-none flex-wrap items-center gap-x-4 gap-y-2 border-b border-wv-line-strong bg-wv-chrome py-2 pr-4 pl-4 sm:pr-6 sm:pl-12 lg:pl-6">
-                <div className="flex min-w-0 items-baseline gap-[10px] max-sm:h-10 max-sm:w-full max-sm:items-center max-sm:pl-8 max-sm:group-data-[signout]/bar:pr-[44px]">
+                <div className="flex min-w-0 items-baseline gap-[10px] max-sm:h-10 max-sm:w-full max-sm:items-center max-sm:pl-8">
                   <h1 className="flex-none font-wv-title text-[15px] font-semibold tracking-[-0.01em] max-sm:min-w-0 max-sm:flex-initial max-sm:truncate">
                     {title}
                   </h1>
@@ -270,7 +301,8 @@ export function NextShell({
                       {note}
                     </span>
                   )}
-                  {controls !== undefined && controlsFlyout ? (
+                  {(controls !== undefined && controlsFlyout) ||
+                  loginEnabled ? (
                     <button
                       type="button"
                       onClick={() => setControlsOpen(true)}
@@ -278,19 +310,19 @@ export function NextShell({
                       title={t("next.common.moreActions")}
                       aria-expanded={controlsOpen}
                       className={cn(
-                        "relative ml-auto flex size-10 flex-none cursor-pointer items-center justify-center hover:text-wv-fg sm:hidden",
-                        controlsFlyout.flag === "warn"
+                        "relative -mr-2 ml-auto flex size-11 flex-none cursor-pointer items-center justify-center hover:text-wv-fg sm:hidden",
+                        controlsFlyout?.flag === "warn"
                           ? "text-wv-warn"
                           : "text-wv-muted",
                       )}
                     >
-                      <Icon name="moreActions" size={18} />
-                      {controlsFlyout.flag === undefined ? null : (
+                      <Icon name="moreActions" size={20} />
+                      {controlsFlyout?.flag === undefined ? null : (
                         <span
                           aria-hidden="true"
                           className={cn(
-                            "absolute top-[9px] right-[9px] size-[6px]",
-                            controlsFlyout.flag === "warn"
+                            "absolute top-[10px] right-[12px] size-[6px]",
+                            controlsFlyout?.flag === "warn"
                               ? "bg-wv-warn"
                               : "bg-wv-accent",
                           )}
@@ -315,7 +347,7 @@ export function NextShell({
           {loginEnabled ? <SignOutControl /> : null}
         </div>
 
-        {controlsOpen && controlsFlyout && controls !== undefined ? (
+        {controlsOpen ? (
           <div className="fixed inset-0 z-40 sm:hidden">
             <div
               className="absolute inset-0 bg-[rgb(0_0_0_/_0.55)]"
@@ -323,24 +355,31 @@ export function NextShell({
             />
             <aside
               aria-label={t("next.common.moreActions")}
-              className="absolute inset-y-0 right-0 flex w-[300px] max-w-[86vw] flex-col border-l border-wv-line-strong bg-wv-chrome"
+              className="wv-sheet-right absolute inset-y-0 right-0 flex w-[340px] max-w-[88vw] flex-col border-l border-wv-line-strong bg-wv-chrome"
             >
-              <div className="flex h-14 flex-none items-center justify-between border-b border-wv-line-strong pr-2 pl-4">
-                <span className="font-wv-title text-[15px] font-semibold tracking-[-0.01em]">
+              <div className="flex h-14 flex-none items-center justify-between border-b border-wv-line-strong pr-1 pl-5">
+                <span className="font-wv-title text-[17px] font-semibold tracking-[-0.01em]">
                   {title}
                 </span>
                 <button
                   type="button"
                   onClick={() => setControlsOpen(false)}
                   aria-label={t("next.networking.close")}
-                  className="flex size-10 cursor-pointer items-center justify-center text-wv-muted hover:text-wv-fg"
+                  className="flex size-12 cursor-pointer items-center justify-center text-wv-muted hover:text-wv-fg"
                 >
-                  <Icon name="close" size={17} />
+                  <Icon name="close" size={20} />
                 </button>
               </div>
-              <div className="flex flex-wrap content-start items-center gap-x-[10px] gap-y-3 p-4">
-                {controls}
-              </div>
+              {controlsFlyout ? (
+                controlsFlyout.content(
+                  closeControls,
+                  loginEnabled ? <PhoneSignOut variant="panel" /> : null,
+                )
+              ) : (
+                <div className="flex flex-col p-5">
+                  {loginEnabled ? <PhoneSignOut variant="panel" /> : null}
+                </div>
+              )}
             </aside>
           </div>
         ) : null}
@@ -420,11 +459,14 @@ const RailHead = memo(function RailHead({
   downloadCount,
   historyCount,
   onDismiss,
+  onSettings,
 }: {
   version: string;
   downloadCount: number;
   historyCount: number;
   onDismiss?: () => void;
+  /** Given in the drawer: Settings shows its panels there instead of leaving. */
+  onSettings?: () => void;
 }) {
   const t = useTranslate();
 
@@ -485,6 +527,12 @@ const RailHead = memo(function RailHead({
             data-testid={testIds.navLink(entry.icon)}
             to={entry.to}
             end={entry.to === "/"}
+            onClick={(event) => {
+              if (onSettings && entry.to === "/settings") {
+                event.preventDefault();
+                onSettings();
+              }
+            }}
             className={({ isActive }) =>
               cn(
                 "flex h-8 items-center gap-[10px] px-[10px] text-[13.5px] hover:bg-wv-nav-hover",
@@ -532,18 +580,96 @@ const RailHead = memo(function RailHead({
  * same bottom rule, and centres on the header's first row once the header's
  * controls wrap onto a second.
  */
-function SignOutControl() {
-  const t = useTranslate();
+function useSignOut() {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const run = () => {
+    setBusy(true);
+    setFailed(false);
+    // Success leaves the page for the sign-in screen; only a refusal returns here.
+    signOut(document.baseURI, fetch, undefined, authHeaders()).catch(() => {
+      setBusy(false);
+      setFailed(true);
+    });
+  };
+  return { busy, failed, run };
+}
+
+/** The settings panels, listed in the phone drawer when Settings is tapped. */
+function SettingsPeek() {
+  const t = useTranslate();
+  const torrents = useTorrentsState();
+  const serverCount = useNextDataSelector((data) => data.providers.length);
+  const items = useMemo(
+    () =>
+      settingsRail(t, serverCount, settingsPanels(torrentsAvailable(torrents))),
+    [t, serverCount, torrents],
+  );
+  return (
+    <PanelListBlock
+      eyebrow={t("nav.settings")}
+      items={items}
+      testId={settingsIds.nav}
+    />
+  );
+}
+
+/**
+ * Sign out on a phone, where the title bar has no room to keep it clear of
+ * other controls: a full-width row in the right-hand panel, or the drawer's
+ * last row on a screen that draws its own header.
+ */
+function PhoneSignOut({ variant }: { variant: "panel" | "drawer" }) {
+  const t = useTranslate();
+  const { busy, failed, run } = useSignOut();
+  return (
+    <div
+      className={cn(
+        "flex flex-none flex-col",
+        variant === "drawer" ? "border-t border-wv-line-strong" : "gap-2",
+      )}
+    >
+      {failed ? (
+        <span
+          role="alert"
+          className={cn(
+            "font-wv-mono text-[11px] text-wv-error",
+            variant === "drawer" && "px-5 pt-3",
+          )}
+        >
+          {t("next.shell.signOutFailed")}
+        </span>
+      ) : null}
+      <button
+        type="button"
+        data-testid={testIds.shellSignOut}
+        disabled={busy}
+        onClick={run}
+        className={cn(
+          "flex h-12 items-center gap-3 font-medium",
+          variant === "drawer"
+            ? "px-5 text-[14px]"
+            : "w-full border border-wv-error/60 bg-wv-danger-bg px-4 text-[15px]",
+          busy
+            ? "cursor-default text-wv-disabled"
+            : "cursor-pointer text-wv-error-text hover:bg-wv-danger-bg",
+        )}
+      >
+        <Icon name="signOut" size={16} className="flex-none" />
+        {t("next.shell.signOut")}
+      </button>
+    </div>
+  );
+}
+
+function SignOutControl() {
+  const t = useTranslate();
+  const { busy, failed, run } = useSignOut();
   const label = t("next.shell.signOut");
   return (
-    <div className="flex flex-none flex-col border-b border-wv-line-strong bg-wv-chrome pr-4 max-sm:absolute max-sm:top-0 max-sm:right-0 max-sm:h-14 max-sm:border-b-0 sm:pr-6">
+    <div className="flex flex-none flex-col border-b border-wv-line-strong bg-wv-chrome pr-6 max-sm:hidden">
       <div className="flex max-h-14 flex-1 items-center gap-3">
-        <span
-          aria-hidden="true"
-          className="hidden h-5 w-px bg-wv-line-strong sm:block"
-        />
+        <span aria-hidden="true" className="h-5 w-px bg-wv-line-strong" />
         {failed ? (
           <span
             role="alert"
@@ -558,26 +684,16 @@ function SignOutControl() {
           aria-label={label}
           data-testid={testIds.shellSignOut}
           disabled={busy}
-          onClick={() => {
-            setBusy(true);
-            setFailed(false);
-            // Success leaves the page for the sign-in screen; only a refusal returns here.
-            signOut(document.baseURI, fetch, undefined, authHeaders()).catch(
-              () => {
-                setBusy(false);
-                setFailed(true);
-              },
-            );
-          }}
+          onClick={run}
           className={cn(
-            "flex h-8 items-center justify-center gap-[7px] border !border-wv-error bg-wv-danger-bg px-[9px] text-[12.5px] font-medium whitespace-nowrap sm:px-3",
+            "flex h-8 items-center justify-center gap-[7px] border !border-wv-error bg-wv-danger-bg px-3 text-[12.5px] font-medium whitespace-nowrap",
             busy
               ? "cursor-default text-wv-disabled"
               : "cursor-pointer text-wv-error-text hover:!border-wv-error-text hover:bg-wv-danger-bg-hover",
           )}
         >
           <Icon name="signOut" size={13} className="flex-none" />
-          <span className="hidden sm:inline">{label}</span>
+          <span>{label}</span>
         </button>
       </div>
     </div>
