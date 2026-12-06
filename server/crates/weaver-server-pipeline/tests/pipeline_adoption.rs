@@ -11,7 +11,9 @@ use weaver_server_pipeline::pipeline::tests::adoption_fixture::{
     AdoptedOutcome, AfterRestore, run_adopted_job, run_adopted_job_pause_during_streaming,
     run_adopted_job_restarted_after,
 };
-use weaver_server_pipeline::pipeline::tests::engines::harness::{ARTICLE, Post, par2_set, payload};
+use weaver_server_pipeline::pipeline::tests::engines::harness::{
+    ARTICLE, Post, par2_set, par2_volumes, payload,
+};
 use weaver_server_pipeline::pipeline::tests::engines::sfv::{crc, listing};
 
 fn file_nntp_ordinals(
@@ -501,4 +503,49 @@ async fn file_over_the_slice_bound_is_not_adopted() {
     assert_eq!(outcome.delivered.get("small.bin"), Some(&small));
     assert_eq!(file_nntp_ordinals(&outcome.nntp_requests, 0), vec![0]);
     assert!(file_nntp_ordinals(&outcome.nntp_requests, 1).is_empty());
+}
+
+// A job whose files are all intact on disk, posted with PAR2 recovery
+// volumes. With the payload held for the check, nothing is queued ahead of
+// the volumes: each is read as far as its recovery object asks to say what
+// it carries, and the recovery blocks after that are never fetched.
+#[tokio::test]
+async fn intact_adopted_files_fetch_no_recovery_volume_body() {
+    let alpha = payload(4 * ARTICLE, 81);
+    let beta = payload(4 * ARTICLE, 82);
+    let mut posts = vec![
+        Post::plain("alpha.bin", alpha.clone()),
+        Post::plain("beta.bin", beta.clone()),
+    ];
+    posts.extend(par2_volumes(
+        "release",
+        &[("alpha.bin", &alpha), ("beta.bin", &beta)],
+        16,
+        2,
+    ));
+    let volumes: Vec<(u32, usize)> = posts
+        .iter()
+        .zip(0u32..)
+        .filter(|(post, _)| post.name.contains(".vol"))
+        .map(|(post, index)| (index, post.bytes.len().div_ceil(ARTICLE)))
+        .collect();
+    assert_eq!(volumes.len(), 2);
+
+    let existing = tempfile::tempdir().unwrap();
+    std::fs::write(existing.path().join("alpha.bin"), &alpha).unwrap();
+    std::fs::write(existing.path().join("beta.bin"), &beta).unwrap();
+
+    let outcome = run_adopted_job(&posts, existing.path(), None).await;
+    assert_eq!(outcome.status, JobStatus::Complete);
+    assert_eq!(outcome.delivered.get("alpha.bin"), Some(&alpha));
+    assert_eq!(outcome.delivered.get("beta.bin"), Some(&beta));
+    assert!(file_nntp_ordinals(&outcome.nntp_requests, 0).is_empty());
+    assert!(file_nntp_ordinals(&outcome.nntp_requests, 1).is_empty());
+    for (volume, articles) in volumes {
+        let fetched = file_nntp_ordinals(&outcome.nntp_requests, volume);
+        assert!(
+            fetched.len() * 4 < articles,
+            "recovery volume {volume} of {articles} articles was fetched past its head: {fetched:?}"
+        );
+    }
 }
