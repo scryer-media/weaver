@@ -3160,6 +3160,35 @@ type MutationRoot {
 	"""
 	setTorrentLocation(id: Int!, path: String!): Torrent!
 	"""
+	Show the torrent by `name`, trimmed, each line break a space; its
+	metainfo's name shows it by that again. No file or path changes.
+	Refused with `INVALID_NAME` for an empty name.
+	"""
+	renameTorrent(id: Int!, name: String!): Torrent!
+	"""
+	Rename the file at `index` to `path` under the torrent's folder,
+	its parts joined by `/`, on disk when it is there. Refused with
+	`INVALID_NAME`, `NO_SUCH_PATH`, `PADDING_FILE`, `NAME_TAKEN`,
+	`LINKED_PATH` or `RENAME_FAILED`, and nothing changes.
+	"""
+	renameTorrentFile(id: Int!, index: Int!, path: String!): Torrent!
+	"""
+	Move every file under the folder `from` under `to` in its place,
+	both paths under the torrent's folder as its files list them.
+	Refused as `renameTorrentFile` is, and with `NO_SUCH_PATH` when no
+	file is under `from` or `NAME_TAKEN` when one is under `to`.
+	"""
+	renameTorrentFolder(id: Int!, from: String!, to: String!): Torrent!
+	"""
+	Rename the torrent's own folder to `name` where it is, as a move
+	of it there under that name. Refused with `NO_ROOT_FOLDER` for a
+	torrent of one file or one placed in a folder it shares, and with
+	`INVALID_NAME` for a name that is not one part. A key that only
+	controls may rename only a folder under the default save folder or
+	a category's folder.
+	"""
+	renameTorrentRootFolder(id: Int!, name: String!): Torrent!
+	"""
 	Set each named file's level; the others keep theirs.
 	"""
 	setTorrentFilePriorities(id: Int!, priorities: [TorrentFilePriorityInput!]!): Torrent!
@@ -6718,9 +6747,15 @@ type Torrent {
 	"""
 	id: Int!
 	"""
-	Its name.
+	The name it is shown by: the one an operator gave it, else its
+	metainfo's.
 	"""
 	name: String!
+	"""
+	The name its metainfo gives it, or its magnet link before the
+	metainfo is in hand.
+	"""
+	originalName: String!
 	"""
 	Its v1 hash, hex; null when it has none.
 	"""
@@ -7103,9 +7138,14 @@ type TorrentFile {
 	"""
 	index: Int!
 	"""
-	Its path inside the torrent.
+	Its path inside the torrent: the one an operator gave it, else its
+	metainfo's.
 	"""
 	path: String!
+	"""
+	Its path inside the torrent as its metainfo gives it.
+	"""
+	originalPath: String!
 	"""
 	Its length in bytes.
 	"""

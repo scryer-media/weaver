@@ -663,8 +663,11 @@ pub struct TorrentFilePriorityInputGql {
 pub struct TorrentFileGql {
     /// Its index in the torrent.
     pub index: u32,
-    /// Its path inside the torrent.
+    /// Its path inside the torrent: the one an operator gave it, else its
+    /// metainfo's.
     pub path: String,
+    /// Its path inside the torrent as its metainfo gives it.
+    pub original_path: String,
     /// Its length in bytes.
     pub length: u64,
     /// Whether the file is fetched at all: its level is above ignored.
@@ -936,6 +939,7 @@ impl TorrentFilePageGql {
             .map(|(file, progress)| TorrentFileGql {
                 index: file.index,
                 selected: file.selected(),
+                original_path: file.original.unwrap_or_else(|| file.path.clone()),
                 path: file.path,
                 length: file.length,
                 priority: file.priority.into(),
@@ -1025,8 +1029,12 @@ pub struct TorrentPageGql {
 pub struct TorrentGql {
     /// Its job's id.
     pub id: u64,
-    /// Its name.
+    /// The name it is shown by: the one an operator gave it, else its
+    /// metainfo's.
     pub name: String,
+    /// The name its metainfo gives it, or its magnet link before the
+    /// metainfo is in hand.
+    pub original_name: String,
     /// Its v1 hash, hex; null when it has none.
     pub infohash_v1: Option<String>,
     /// Its v2 hash, hex; null when it has none.
@@ -1283,6 +1291,7 @@ impl TorrentGql {
         Self {
             id: view.job_id.0,
             name: view.name,
+            original_name: view.original_name,
             infohash_v1: view.infohash_v1.clone().filter(|hash| !hash.is_empty()),
             infohash_v2: view.infohash_v2.clone(),
             version: view.version.map(Into::into),
