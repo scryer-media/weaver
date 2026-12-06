@@ -16,6 +16,7 @@ pub mod pieces;
 pub mod queries;
 pub mod rate;
 pub mod relocate;
+pub mod rename;
 pub mod sealed;
 pub mod service;
 pub mod side;

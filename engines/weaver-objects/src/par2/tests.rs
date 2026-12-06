@@ -2016,6 +2016,20 @@ fn a_walk_checkpointed_after_its_range_is_unposted_resumes_at_the_range() {
     assert_eq!(walked, findable(bytes, range));
 }
 
+// A restored object calls each set what it did: by the volume that carries
+// it, whose name its facts keep.
+#[test]
+fn a_restored_object_names_its_sets_as_it_did() {
+    let data = payload(52, 5000);
+    let files = par2_set("set", &[("payload.bin", &data)], BLOCK, 4, 1);
+    let job = job(&files[..1]);
+    let key = *job.object.sets.keys().next().expect("the index's set");
+    let named = job.object.set_name(&key);
+    assert_eq!(named.as_deref(), Some(files[0].0.as_str()));
+    let restored = super::facts::par2(&job.object.facts()).expect("restores");
+    assert_eq!(restored.set_name(&key), named);
+}
+
 // A recovery packet built by hand: header, exponent and payload, its hash
 // over everything past the hash.
 fn recovery_packet(exponent: u32, payload: &[u8]) -> Vec<u8> {

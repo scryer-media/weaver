@@ -621,6 +621,8 @@ fn held_torrent(
     let view = TorrentView {
         job_id: JobId(31),
         name: SENTINEL.into(),
+        original_name: SENTINEL.into(),
+        single_file: None,
         infohash: hex::encode(hash),
         infohash_v1: Some(hex::encode(hash)),
         infohash_v2: None,

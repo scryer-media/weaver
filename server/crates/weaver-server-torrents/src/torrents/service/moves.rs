@@ -80,7 +80,7 @@ impl TorrentService {
             for job_id in named {
                 let moved = if service.may_place(caller, Path::new(parent.trim())) {
                     service
-                        .move_storage_now(job_id, parent.clone(), Existing::Keep, &mut owed)
+                        .move_storage_now(job_id, parent.clone(), None, Existing::Keep, &mut owed)
                         .await
                 } else {
                     Err(ActionError::Forbidden(OUTSIDE_SAVE_FOLDERS.to_owned()))
@@ -134,17 +134,35 @@ impl TorrentService {
         parent: String,
         existing: Existing,
     ) -> Result<(), ActionError> {
-        self.move_storage_owing(job_id, parent, existing, Shown::Now)
+        self.move_storage_owing(job_id, parent, None, existing, Shown::Now)
+            .await
+            .0
+    }
+
+    // The torrent's directory renamed to `name` where it is: the move of
+    // `set_location` to the folder it is in, under that name. A directory
+    // of that name already there is not replaced or merged into: a name
+    // beside it is claimed, as for any move.
+    pub(super) async fn rename_storage(
+        &self,
+        job_id: JobId,
+        parent: String,
+        name: String,
+    ) -> Result<(), ActionError> {
+        self.move_storage_owing(job_id, parent, Some(name), Existing::Keep, Shown::Now)
             .await
             .0
     }
 
     // `move_storage`, with what it leaves owed to the queue and to its
     // readers: nothing when `Shown::Now`, as it paid all of it itself.
+    // With `name`, the torrent's directory takes that name under `parent`
+    // in place of the one it has.
     async fn move_storage_owing(
         &self,
         job_id: JobId,
         parent: String,
+        name: Option<String>,
         existing: Existing,
         shown: Shown,
     ) -> (Result<(), ActionError>, Owed) {
@@ -156,7 +174,7 @@ impl TorrentService {
         let moving = tokio::spawn(async move {
             let mut owed = Owed::new(shown);
             let moved = service
-                .move_storage_now(job_id, parent, existing, &mut owed)
+                .move_storage_now(job_id, parent, name, existing, &mut owed)
                 .await;
             (moved, owed)
         });
@@ -171,11 +189,13 @@ impl TorrentService {
         }
     }
 
-    // `move_storage`, on a task of its own.
+    // `move_storage`, on a task of its own. The directory keeps the name it
+    // has now, or takes `name`.
     async fn move_storage_now(
         &self,
         job_id: JobId,
         parent: String,
+        rename: Option<String>,
         existing: Existing,
         owed: &mut Owed,
     ) -> Result<(), ActionError> {
@@ -218,13 +238,14 @@ impl TorrentService {
                 .move_placed(job_id, store, &placed, parent, existing, owed)
                 .await;
         }
-        if from.parent() == Some(parent.as_path()) {
-            return Ok(());
-        }
-        let name = from
+        let current = from
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or_else(|| ActionError::State("the torrent's directory has no name".to_owned()))?;
+        let name = rename.as_deref().unwrap_or(current);
+        if from.parent() == Some(parent.as_path()) && name == current {
+            return Ok(());
+        }
         if held {
             return self
                 .place_held(job_id, &store, parent.join(name), owed)
@@ -421,6 +442,7 @@ impl TorrentService {
                 files
                     .files()
                     .names()
+                    .iter()
                     .flatten()
                     .any(|name| std::fs::symlink_metadata(at.join(name)).is_ok())
             })
@@ -769,6 +791,13 @@ impl TorrentService {
     // `settle`. A start of its run left for the end of the move
     // (`Live::start_waits_on_move`) is made now, by one pass over the
     // queue; a move that held none makes no pass.
+    // A rename of the torrent's files ended (`Moving::Rename`), as a move
+    // of one torrent ends.
+    pub(super) async fn end_renaming(&self, job_id: JobId) {
+        let mut owed = Owed::new(Shown::Now);
+        self.end_moving(job_id, true, &mut owed).await;
+    }
+
     async fn end_moving(&self, job_id: JobId, settle: bool, owed: &mut Owed) {
         let held = self
             .with_torrent(job_id, |torrent| {
@@ -1116,6 +1145,9 @@ pub enum Moving {
     Files,
     // What its unpacking made, going beside its files.
     Outputs,
+    // Its files, to the names an operator gave them, under the folder they
+    // are in.
+    Rename,
 }
 
 // What a move of a torrent's files came to.
@@ -1226,14 +1258,18 @@ pub(in crate::torrents) fn move_listed(
     to: PathBuf,
     record: impl FnOnce(&Moved) -> Result<(), StateError>,
 ) -> Result<Moved, NotMoved> {
-    let names: Vec<PathBuf> = store
-        .files()
-        .names()
-        .flatten()
-        .map(Path::to_path_buf)
-        .collect();
+    let names: Vec<PathBuf> = store.files().names().iter().flatten().cloned().collect();
     let named: Vec<String> = names
         .iter()
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect();
+    // What was there before is kept by each file's metainfo name, in the
+    // order of `names`: padding has neither.
+    let originals: Vec<String> = store
+        .files()
+        .originals()
+        .iter()
+        .flatten()
         .map(|name| name.to_string_lossy().into_owned())
         .collect();
     let forgot = moving.forgot;
@@ -1312,7 +1348,7 @@ pub(in crate::torrents) fn move_listed(
                 let kept = listed.as_ref().map_or(&[][..], |listed| &listed.kept);
                 let moved = Moved {
                     to: to.clone(),
-                    kept: kept.iter().map(|at| named[*at].clone()).collect(),
+                    kept: kept.iter().map(|at| originals[*at].clone()).collect(),
                     dirs: dirs.clone(),
                     outputs,
                     held: held_of(moving.storage, Some(&to.to_string_lossy()), tops.as_ref()),
@@ -1360,7 +1396,7 @@ pub(in crate::torrents) fn move_listed(
                 back(first);
                 Err(NotMoved {
                     error,
-                    stranded: stranded.iter().map(|at| named[*at].clone()).collect(),
+                    stranded: stranded.iter().map(|at| originals[*at].clone()).collect(),
                     outputs: moving
                         .outputs
                         .iter()

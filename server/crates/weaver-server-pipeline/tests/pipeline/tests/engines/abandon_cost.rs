@@ -30,7 +30,8 @@ fn beside(articles: usize) -> Scenario {
 }
 
 // Sixty articles beside a PAR2 set of fifteen blocks, whose articles stay
-// queued behind the abandoned file.
+// queued behind the abandoned file: the index and the volume's first
+// article as work to download, the volume's body held back by its name.
 fn covered() -> Scenario {
     let bytes = payload(60 * ARTICLE, 7);
     let mut posts = vec![Post::plain("lantern.mkv", bytes.clone())];
@@ -73,7 +74,7 @@ async fn abandoning_a_dead_posts_file_ends_as_it_did_when_each_refusal_weighed_t
     let (_, beside_ended) = abandon(&beside(40), false).await;
     assert_eq!(beside_ended, ended(40, (40, 0), Vec::new()));
     let (_, covered_ended) = abandon(&covered(), false).await;
-    assert_eq!(covered_ended, ended(60, (152, 0), Vec::new()));
+    assert_eq!(covered_ended, ended(60, (26, 126), Vec::new()));
     let (_, draining) = abandon(&alone(40), true).await;
     assert_eq!(
         draining,

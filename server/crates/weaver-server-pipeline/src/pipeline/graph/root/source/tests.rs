@@ -769,3 +769,116 @@ fn an_ordered_volume_keeps_its_front_at_the_cost_of_the_articles_it_reaches() {
         Pull::Moved(0)
     );
 }
+
+// A volume of `articles` articles of 100 encoded bytes, numbered from one.
+fn hundreds(articles: u32) -> Vec<(u32, u32)> {
+    (1..=articles).map(|ordinal| (ordinal, 100)).collect()
+}
+
+fn classes(map: &ArticleMap, volume: VolumeIndex, articles: u32) -> Vec<Class> {
+    (1..=articles)
+        .map(|ordinal| map.class(volume, ordinal).unwrap())
+        .collect()
+}
+
+// The body of a held volume is parked and its first article is not, and a
+// volume not listed is left as it is.
+#[test]
+fn a_held_volume_parks_all_but_its_first_article() {
+    let mut map = ArticleMap::new(&[hundreds(4), hundreds(4)]);
+    map.sample();
+    map.hold_bodies(&[VolumeIndex(1)]);
+    assert_eq!(
+        classes(&map, VolumeIndex(0), 4),
+        [
+            Class::FirstArticle,
+            Class::Ordinary,
+            Class::Ordinary,
+            Class::Ordinary
+        ]
+    );
+    assert_eq!(
+        classes(&map, VolumeIndex(1), 4),
+        [
+            Class::FirstArticle,
+            Class::Parked,
+            Class::Parked,
+            Class::Parked
+        ]
+    );
+    let parked: Vec<_> = map
+        .take_moves()
+        .into_iter()
+        .filter(|found| found.class == Class::Parked)
+        .map(|found| (found.volume, found.ordinal))
+        .collect();
+    assert_eq!(
+        parked,
+        [
+            (VolumeIndex(1), 2),
+            (VolumeIndex(1), 3),
+            (VolumeIndex(1), 4)
+        ]
+    );
+}
+
+// The first article read, the body is queued again; a deferral in the same
+// round parks it once more, and the queue is told only that it is parked.
+#[test]
+fn a_held_body_is_queued_when_its_first_article_arrives() {
+    let volume = VolumeIndex(0);
+    let mut map = ArticleMap::new(&[hundreds(3)]);
+    map.sample();
+    map.hold_bodies(&[volume]);
+    map.take_moves();
+    map.arrived(volume, 1, ByteRange::new(0, 90), Some(90), true);
+    assert_eq!(
+        classes(&map, volume, 3)[1..],
+        [Class::Ordinary, Class::Ordinary]
+    );
+    map.seek(volume, ByteRange::new(90, u64::MAX), Some(Class::Parked));
+    assert_eq!(
+        classes(&map, volume, 3)[1..],
+        [Class::Parked, Class::Parked]
+    );
+    let told: Vec<_> = map
+        .take_moves()
+        .into_iter()
+        .map(|found| (found.ordinal, found.class))
+        .collect();
+    assert_eq!(told, [(2, Class::Parked), (3, Class::Parked)]);
+}
+
+// The first article lost, nothing will say what the volume is for: its
+// body is fetched as it was before the hold.
+#[test]
+fn a_held_body_is_queued_when_its_first_article_is_lost() {
+    let volume = VolumeIndex(0);
+    let mut map = ArticleMap::new(&[hundreds(3)]);
+    map.sample();
+    map.hold_bodies(&[volume]);
+    map.take_moves();
+    map.lost(volume, 1);
+    let told: Vec<_> = map
+        .take_moves()
+        .into_iter()
+        .map(|found| (found.ordinal, found.class))
+        .collect();
+    assert_eq!(told, [(2, Class::Ordinary), (3, Class::Ordinary)]);
+}
+
+// A volume whose first article is in hand is past the hold: what an object
+// parked of it and then asked back is not parked again by a later answer.
+#[test]
+fn a_volume_already_begun_is_not_held() {
+    let volume = VolumeIndex(0);
+    let mut map = ArticleMap::new(&[hundreds(3)]);
+    map.arrived(volume, 1, ByteRange::new(0, 90), Some(90), true);
+    map.sample();
+    map.hold_bodies(&[volume]);
+    assert_eq!(
+        classes(&map, volume, 3)[1..],
+        [Class::Ordinary, Class::Ordinary]
+    );
+    assert!(map.take_moves().is_empty());
+}

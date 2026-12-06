@@ -411,7 +411,12 @@ pub struct TorrentRecord {
     pub job_id: JobId,
     pub infohash_v1: Option<[u8; 20]>,
     pub infohash_v2: Option<[u8; 32]>,
+    // Its metainfo's name, or the name a magnet gave until its metadata
+    // came: what a magnet link to it carries.
     pub name: String,
+    // The name the operator gave it, shown in place of `name` wherever a
+    // person reads one; None while it goes by `name`.
+    pub custom_name: Option<String>,
     pub source: TorrentSource,
     /// The one copy of the metainfo: the job's tree and the session's
     /// torrent are made from views of it.
@@ -480,6 +485,11 @@ pub struct TorrentRecord {
 }
 
 impl TorrentRecord {
+    /// The name a person reads: the operator's, else its own.
+    pub fn shown_name(&self) -> &str {
+        self.custom_name.as_deref().unwrap_or(&self.name)
+    }
+
     /// What the operator asked of it: stopped, for one a wind-down stopped.
     pub const fn intent(&self) -> TorrentIntent {
         self.kept.intent()
@@ -503,10 +513,28 @@ impl TorrentRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TorrentFile {
     pub index: u32,
+    // Its path under the torrent's folder now: the name the operator gave
+    // it, else its metainfo's.
     pub path: String,
+    // Its metainfo's path, while the operator gave it another.
+    pub original: Option<String>,
     pub length: u64,
     // The operator's level for the file; padding is always Ignored.
     pub priority: FilePriority,
+}
+
+/// The files of a torrent the operator renamed, by index: each one's path
+/// under the torrent's folder now, components joined by `/`. A file named
+/// as its metainfo names it is not here.
+pub type Renamed = std::collections::BTreeMap<u32, String>;
+
+/// A file's path under the torrent's folder now: its entry in `renamed`,
+/// else `metainfo`, its metainfo's.
+pub fn current_name<'a>(renamed: &'a Renamed, file: usize, metainfo: &'a str) -> &'a str {
+    u32::try_from(file)
+        .ok()
+        .and_then(|file| renamed.get(&file))
+        .map_or(metainfo, String::as_str)
 }
 
 impl TorrentFile {

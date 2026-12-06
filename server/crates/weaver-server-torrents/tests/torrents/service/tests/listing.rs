@@ -614,6 +614,7 @@ fn outputs_page_is_the_window(db: &Database) {
         infohash_v1: Some([1; 20]),
         infohash_v2: None,
         name: "unpacked".to_owned(),
+        custom_name: None,
         source: TorrentSource::Magnet,
         metainfo: None,
         category_id: None,
@@ -718,6 +719,7 @@ fn picks_are_the_walk_of_every_record(db: &Database) {
             infohash_v1: (!v2_only).then_some(v1),
             infohash_v2: (v2_only || job_id.is_multiple_of(5)).then_some(v2),
             name: format!("t{job_id}"),
+            custom_name: None,
             source: TorrentSource::Magnet,
             metainfo: (job_id % 3 != 2)
                 .then(|| tiny_metainfo(&format!("t{job_id}"), job_id.is_multiple_of(3)).into()),

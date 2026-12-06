@@ -134,6 +134,11 @@ import {
 import { AddNzbDialog } from "../features/AddNzbDialog";
 import { ScheduleSeedingNote } from "../features/torrents/ScheduleSeedingNote";
 import {
+  PAUSE_FOR_OPTIONS,
+  QueuePhoneControls,
+  type PhonePause,
+} from "../features/QueuePhoneControls";
+import {
   FilesMissingDialog,
   isFilesMissing,
   stillFilesMissing,
@@ -201,13 +206,6 @@ function sortJobs(
       (rank.get(right.id) ?? Number.MAX_SAFE_INTEGER),
   );
 }
-
-const PAUSE_FOR_OPTIONS: { seconds: number; label: string }[] = [
-  { seconds: 30 * 60, label: "next.downloads.pauseFor30m" },
-  { seconds: 60 * 60, label: "next.downloads.pauseFor1h" },
-  { seconds: 2 * 60 * 60, label: "next.downloads.pauseFor2h" },
-  { seconds: 8 * 60 * 60, label: "next.downloads.pauseFor8h" },
-];
 
 /** What one pause control reads and names: Weaver's, or every torrent's. */
 type PauseTarget = {
@@ -990,6 +988,56 @@ export function DownloadsPage() {
   return (
     <NextShell
       title={t("next.nav.downloads")}
+      // On a phone the queue gets the screen: the controls wait behind one
+      // button, which shows a hold or an active search while they are away.
+      controlsFlyout={{
+        flag:
+          isPaused || (torrentsOn && torrentsPaused)
+            ? "warn"
+            : query !== ""
+              ? "accent"
+              : undefined,
+        content: (close, signOut) => (
+          <QueuePhoneControls
+            query={query}
+            onQuery={(next) => reset(() => setQuery(next))}
+            pauses={[
+              {
+                key: "weaver",
+                pauseLabel: t(WEAVER_PAUSE.pause),
+                resumeLabel: t(WEAVER_PAUSE.resume),
+                resumingInKey: WEAVER_PAUSE.resumingIn,
+                paused: isPaused,
+                resumeAt,
+                onPause: (resumeAfterSecs) =>
+                  void pauseAll({ resumeAfterSecs }),
+                onResume: () => void resumeAll({}),
+              } satisfies PhonePause,
+              ...(torrentsOn
+                ? [
+                    {
+                      key: "torrents",
+                      pauseLabel: t(TORRENTS_PAUSE.pause),
+                      resumeLabel: t(TORRENTS_PAUSE.resume),
+                      resumingInKey: TORRENTS_PAUSE.resumingIn,
+                      paused: torrentsPaused,
+                      resumeAt: torrentsResumeAt,
+                      onPause: (resumeAfterSecs?: number) =>
+                        void pauseClass({ class: "TORRENT", resumeAfterSecs }),
+                      onResume: () => void resumeClass({ class: "TORRENT" }),
+                    } satisfies PhonePause,
+                  ]
+                : []),
+            ]}
+            note={
+              torrentsOn ? <ScheduleSeedingNote torrents={torrents} /> : null
+            }
+            onAdd={() => setUploadOpen(true)}
+            close={close}
+            signOut={signOut}
+          />
+        ),
+      }}
       controls={
         <>
           <TextField
@@ -1063,7 +1111,8 @@ export function DownloadsPage() {
       railFooter={<ProvidersBlock />}
       beforeContent={
         <>
-          <div className="flex flex-none border-b border-wv-hairline bg-wv-app">
+          {/* The time to finish and the disks give way to the queue on a phone. */}
+          <div className="flex flex-none border-b border-wv-hairline bg-wv-app max-sm:hidden">
             <MetricCell
               eyebrow={t("next.downloads.completeIn")}
               value={
@@ -1136,23 +1185,30 @@ export function DownloadsPage() {
                   data-wv-menu-trigger=""
                   aria-haspopup="menu"
                   aria-expanded={sortOpen}
+                  aria-label={`${t("next.downloads.sortBy")} ${t(
+                    SORT_OPTIONS.find((option) => option.value === sort)!.label,
+                  )}`}
                   onClick={() => setSortOpen((previous) => !previous)}
-                  className="flex items-center gap-[6px] font-wv-mono text-[11.5px] text-wv-muted hover:text-wv-fg"
+                  // On a phone the tabs keep the row, and sort is one icon at its end.
+                  className="flex items-center gap-[6px] font-wv-mono text-[11.5px] text-wv-muted hover:text-wv-fg max-sm:-mr-2 max-sm:size-11 max-sm:justify-center max-sm:border-l max-sm:border-wv-hairline"
                 >
-                  {t("next.downloads.sortBy")}
-                  <span className="font-semibold text-wv-fg">
+                  <Icon name="priority" size={17} className="sm:hidden" />
+                  <span className="max-sm:hidden">
+                    {t("next.downloads.sortBy")}
+                  </span>
+                  <span className="font-semibold text-wv-fg max-sm:hidden">
                     {t(
                       SORT_OPTIONS.find((option) => option.value === sort)!
                         .label,
                     )}
                   </span>
-                  <Icon name="dropdown" size={12} />
+                  <Icon name="dropdown" size={12} className="max-sm:hidden" />
                 </button>
                 <Menu
                   open={sortOpen}
                   onDismiss={() => setSortOpen(false)}
                   label={t("next.downloads.sortMenu")}
-                  className="top-[26px] right-0 w-[164px]"
+                  className="top-[26px] right-0 w-[164px] max-sm:top-[44px] max-sm:right-[-8px]"
                 >
                   {SORT_OPTIONS.map((option) => (
                     <MenuItem

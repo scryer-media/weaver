@@ -2388,7 +2388,7 @@ dependencies = [
 [[package]]
 name = "h3"
 version = "0.0.8"
-source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.8.4#5b0abc9305f270b0e9cb600be396987fa2fb55e0"
+source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.8.5#6618cbedf4ca926e20c43e1ba8e387bee6198595"
 dependencies = [
  "bytes",
  "fastrand",
@@ -2401,7 +2401,7 @@ dependencies = [
 [[package]]
 name = "h3-quinn"
 version = "0.0.10"
-source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.8.4#5b0abc9305f270b0e9cb600be396987fa2fb55e0"
+source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.8.5#6618cbedf4ca926e20c43e1ba8e387bee6198595"
 dependencies = [
  "bytes",
  "futures",
@@ -4186,8 +4186,8 @@ dependencies = [
 
 [[package]]
 name = "proxy-tunnels"
-version = "0.8.4"
-source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.8.4#5b0abc9305f270b0e9cb600be396987fa2fb55e0"
+version = "0.8.5"
+source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.8.5#6618cbedf4ca926e20c43e1ba8e387bee6198595"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -5323,8 +5323,7 @@ dependencies = [
 [[package]]
 name = "smoltcp"
 version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6f8b28ad56c6e35524a37dd492af5d1a47e31e1a4d175cd12f89c075f01980f"
+source = "git+https://github.com/scryer-media/smoltcp.git?tag=v0.14.0-scryer.3#736519ce9e71ed6667a7b09d5274fa8a66379ce3"
 dependencies = [
  "bitflags 1.3.2",
  "byteorder",

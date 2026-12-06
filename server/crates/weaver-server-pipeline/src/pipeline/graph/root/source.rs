@@ -268,6 +268,9 @@ struct Volume {
     // How many articles past the first are no longer waited on. Kept by the
     // one path that changes a state.
     settled_past_first: usize,
+    // The root parked the volume's body until its first article is answered
+    // (`ArticleMap::hold_bodies`), and no answer has come.
+    body_held: bool,
     // The articles carry no position of their own, so the volume can only
     // be placed in order, from the front.
     ordered_only: bool,
@@ -340,6 +343,7 @@ impl Volume {
             raised: BTreeMap::new(),
             asked: 0,
             settled_past_first: 0,
+            body_held: false,
             ordered_only: false,
             front: 0,
             front_len: 0,
@@ -483,10 +487,18 @@ impl Volume {
     // nothing asked for, nothing past its first article in hand. Until its
     // first article is read and the recovery parks the rest, it is presumed
     // held back whole, as a job that never ran presumes. Its bytes still to
-    // come and its bytes out to bring, both all of it.
+    // come and its bytes out to bring, both all of it that is not parked
+    // already: a body the root holds by the volume's name is parked, and
+    // decides nothing.
     fn undecided(&self) -> Option<(u64, u64)> {
-        let decided = !self.parked.is_empty() || self.asked > 0 || self.settled_past_first > 0;
-        (!decided).then(|| (self.encoded_len - self.settled_bytes, self.encoded_len))
+        let parked = !self.parked.is_empty() && !self.body_held;
+        let decided = parked || self.asked > 0 || self.settled_past_first > 0;
+        (!decided).then(|| {
+            (
+                self.encoded_len - self.settled_bytes - self.parked_bytes,
+                self.encoded_len - self.parked_bytes,
+            )
+        })
     }
 
     // File the article by its state and class, `was` being its class before
@@ -995,6 +1007,9 @@ impl ArticleMap {
         }
         found.cut_at(&mut self.open, index);
         found.cut_at(&mut self.open, index + 1);
+        if index == 0 {
+            self.release_body(volume);
+        }
     }
 
     // The file lengths the volume's articles can reach, `part` being the
@@ -1082,6 +1097,9 @@ impl ArticleMap {
             && found.articles[index].state == State::Waiting
         {
             found.set_state(&mut self.open, index, State::Lost { damaged: false });
+            if index == 0 {
+                self.release_body(volume);
+            }
         }
     }
 
@@ -1479,6 +1497,53 @@ impl ArticleMap {
                     class: Class::FirstArticle,
                 });
             }
+        }
+    }
+
+    // Park the body of each listed volume whose first article is still
+    // waited on. The post names these recovery volumes, and what a recovery
+    // volume is for is not known until its first article is read: fetched
+    // in the meantime, its body is bytes the job may never need. The first
+    // article is not parked, and an article something asked for stays asked.
+    // Nothing is held of a volume already begun.
+    pub fn hold_bodies(&mut self, volumes: &[VolumeIndex]) {
+        for &volume in volumes {
+            let Some(found) = self.volumes.get_mut(volume.0 as usize) else {
+                continue;
+            };
+            if found.settled_past_first > 0
+                || found
+                    .articles
+                    .first()
+                    .is_none_or(|first| first.state != State::Waiting)
+            {
+                continue;
+            }
+            let body: Vec<usize> = found.parkable.range(1..).copied().collect();
+            for index in body {
+                found.set_class(&mut self.open, index, Class::Parked);
+                self.moves.push(Move {
+                    volume,
+                    ordinal: found.articles[index].ordinal,
+                    class: Class::Parked,
+                });
+                found.body_held = true;
+            }
+        }
+    }
+
+    // The first article of a volume whose body the root held was answered,
+    // read or lost: what of the body is still parked joins the queued work
+    // again, behind what is there. A recovery object that read the article
+    // parks what it does not want of the rest in the round that follows,
+    // before any of it is fetched.
+    fn release_body(&mut self, volume: VolumeIndex) {
+        let held = self
+            .volumes
+            .get_mut(volume.0 as usize)
+            .is_some_and(|found| std::mem::take(&mut found.body_held));
+        if held {
+            self.queue(volume, ByteRange::new(0, u64::MAX));
         }
     }
 

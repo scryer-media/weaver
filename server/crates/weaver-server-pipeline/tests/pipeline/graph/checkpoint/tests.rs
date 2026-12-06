@@ -734,6 +734,7 @@ fn held(delta: &Delta) -> GraphCheckpoint {
         parts: of(&delta.parts),
         holds: of(&delta.holds),
         held_parts: of(&delta.held_parts),
+        adopted_files: delta.adopted_files.clone().unwrap_or_default(),
     }
 }
 

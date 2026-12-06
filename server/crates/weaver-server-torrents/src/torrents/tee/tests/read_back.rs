@@ -159,7 +159,7 @@ impl Rig {
             .unwrap();
         TorrentStore::new(
             Arc::clone(&self.layout),
-            Files::new(&self.layout, self.files()).unwrap(),
+            Files::new(&self.layout, &Default::default(), self.files()).unwrap(),
             kept,
             Some(Arc::clone(&self.tee)),
             writes,

@@ -9,6 +9,7 @@ use weaver_server_core::StateError;
 use weaver_server_core::ingest::Kind;
 use weaver_server_core::jobs::class::AddRefusal;
 use weaver_server_core::jobs::ids::JobId;
+use weaver_server_core::torrents::rename::RenameCode;
 use weaver_server_core::torrents::service::{
     ActionError, AddError, AddRequest, AddSource, TorrentSetting,
 };
@@ -48,8 +49,22 @@ fn action_refusal(error: &ActionError) -> (&'static str, String) {
             return (crate::observability::state_code(&error), error.to_string());
         }
         ActionError::Forbidden(_) => "FORBIDDEN",
+        ActionError::Rename(refusal) => rename_code(refusal.code),
     };
     (code, error.to_string())
+}
+
+// The code a refused rename answers with.
+fn rename_code(code: RenameCode) -> &'static str {
+    match code {
+        RenameCode::InvalidName => "INVALID_NAME",
+        RenameCode::NoSuchPath => "NO_SUCH_PATH",
+        RenameCode::NameTaken => "NAME_TAKEN",
+        RenameCode::PaddingFile => "PADDING_FILE",
+        RenameCode::LinkedPath => "LINKED_PATH",
+        RenameCode::NoRootFolder => "NO_ROOT_FOLDER",
+        RenameCode::RenameFailed => "RENAME_FAILED",
+    }
 }
 
 /// A torrent source's metainfo or magnet link, an upload read within the
@@ -188,6 +203,77 @@ impl TorrentsMutation {
         let caller = *ctx.data::<CallerScope>()?;
         service(ctx)?
             .set_location_as(caller, JobId(id), path)
+            .await
+            .map_err(action_error)?;
+        changed_torrent(ctx, id).await
+    }
+
+    /// Show the torrent by `name`, trimmed, each line break a space; its
+    /// metainfo's name shows it by that again. No file or path changes.
+    /// Refused with `INVALID_NAME` for an empty name.
+    #[graphql(guard = "ControlGuard")]
+    async fn rename_torrent(&self, ctx: &Context<'_>, id: u64, name: String) -> Result<TorrentGql> {
+        service(ctx)?
+            .rename_torrent(JobId(id), &name)
+            .await
+            .map_err(action_error)?;
+        changed_torrent(ctx, id).await
+    }
+
+    /// Rename the file at `index` to `path` under the torrent's folder,
+    /// its parts joined by `/`, on disk when it is there. Refused with
+    /// `INVALID_NAME`, `NO_SUCH_PATH`, `PADDING_FILE`, `NAME_TAKEN`,
+    /// `LINKED_PATH` or `RENAME_FAILED`, and nothing changes.
+    #[graphql(guard = "ControlGuard")]
+    async fn rename_torrent_file(
+        &self,
+        ctx: &Context<'_>,
+        id: u64,
+        index: u32,
+        path: String,
+    ) -> Result<TorrentGql> {
+        service(ctx)?
+            .rename_file(JobId(id), index, &path)
+            .await
+            .map_err(action_error)?;
+        changed_torrent(ctx, id).await
+    }
+
+    /// Move every file under the folder `from` under `to` in its place,
+    /// both paths under the torrent's folder as its files list them.
+    /// Refused as `renameTorrentFile` is, and with `NO_SUCH_PATH` when no
+    /// file is under `from` or `NAME_TAKEN` when one is under `to`.
+    #[graphql(guard = "ControlGuard")]
+    async fn rename_torrent_folder(
+        &self,
+        ctx: &Context<'_>,
+        id: u64,
+        from: String,
+        to: String,
+    ) -> Result<TorrentGql> {
+        service(ctx)?
+            .rename_folder(JobId(id), &from, &to)
+            .await
+            .map_err(action_error)?;
+        changed_torrent(ctx, id).await
+    }
+
+    /// Rename the torrent's own folder to `name` where it is, as a move
+    /// of it there under that name. Refused with `NO_ROOT_FOLDER` for a
+    /// torrent of one file or one placed in a folder it shares, and with
+    /// `INVALID_NAME` for a name that is not one part. A key that only
+    /// controls may rename only a folder under the default save folder or
+    /// a category's folder.
+    #[graphql(guard = "ControlGuard")]
+    async fn rename_torrent_root_folder(
+        &self,
+        ctx: &Context<'_>,
+        id: u64,
+        name: String,
+    ) -> Result<TorrentGql> {
+        let caller = *ctx.data::<CallerScope>()?;
+        service(ctx)?
+            .rename_root_folder_as(caller, JobId(id), &name)
             .await
             .map_err(action_error)?;
         changed_torrent(ctx, id).await

@@ -55,12 +55,16 @@ pub fn deletion(
 ) -> Deletion {
     let dir = files.dir();
     let kept = files::adopted_paths(adopted);
-    let listed = files
-        .names()
-        .flatten()
-        .filter(|name| !adopted.all_files && !kept.contains(*name))
-        .map(|name| dir.join(name));
-    let paths = listed.collect();
+    // What was there before is known by its metainfo name; the file is
+    // removed under the name it has now.
+    let names = files.names();
+    let paths = names
+        .iter()
+        .zip(files.originals())
+        .filter_map(|(name, original)| Some((name.as_ref()?, original.as_ref()?)))
+        .filter(|(_, original)| !adopted.all_files && !kept.contains(*original))
+        .map(|(name, _)| dir.join(name))
+        .collect();
     let made = outputs.iter().map(|output| dir.join(output)).collect();
     let kept_dirs = adopted.dirs.iter().map(|folder| dir.join(folder)).collect();
     Deletion {
@@ -179,7 +183,7 @@ fn retiring_deletion(
     let base = row.files_dir.as_deref().or(row.storage_dir.as_deref());
     let files = match (row.metainfo.as_deref(), base) {
         (Some(bytes), Some(base)) => match metainfo::parse(bytes) {
-            Ok(parsed) => Files::new(&parsed.layout, PathBuf::from(base))
+            Ok(parsed) => Files::new(&parsed.layout, &row.renamed, PathBuf::from(base))
                 .map_err(|error| tracing::warn!(job_id = job_id.0, error = %error, "a removed torrent's files do not read; they stay"))
                 .ok(),
             Err(error) => {

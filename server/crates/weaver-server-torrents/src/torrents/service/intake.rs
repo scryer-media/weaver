@@ -841,6 +841,7 @@ impl TorrentService {
             infohash_v1: hashes.v1.map(|hash| hash.0),
             infohash_v2: hashes.v2.map(|hash| hash.0),
             name,
+            custom_name: None,
             source,
             metainfo,
             category_id: category.map(|category| category.id),

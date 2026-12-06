@@ -98,6 +98,9 @@ pub(crate) struct GraphRestore {
     // The decoded bytes of the articles in hand: the job's downloaded bytes
     // a restart resumes from, in the units a run counts them in.
     pub(crate) in_hand_bytes: u64,
+    // The files whose articles in hand were streamed from an existing
+    // folder as slices: each one not whole is fetched again, whole.
+    pub(crate) adopted_files: std::collections::BTreeSet<u32>,
 }
 
 // What a graph job's restore takes from the pipeline, gathered on the
@@ -344,6 +347,7 @@ impl RestoreSeat {
         } = GraphJob::restore(&snapshot, &files, job_id.0, storage, limit)?;
         // The next checkpoint writes only what it changes of these.
         let feed_verdict = rows.feed_verdict.clone();
+        let adopted_files = rows.adopted_files.clone();
         job.pending().written(rows);
         job.pending().stored_settled(&snapshot.root, &refetched);
         if !refetched.is_empty() {
@@ -369,6 +373,7 @@ impl RestoreSeat {
             held,
             feed_verdict,
             in_hand_bytes,
+            adopted_files,
         })
     }
 }

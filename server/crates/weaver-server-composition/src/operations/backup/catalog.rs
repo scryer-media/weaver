@@ -151,6 +151,7 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("torrent_counters", ResetOnRestore, RequireEmpty),
     table!("torrent_held_paths", ResetOnRestore, RequireEmpty),
     table!("torrent_file_stamps", ResetOnRestore, RequireEmpty),
+    table!("torrent_file_names", ResetOnRestore, RequireEmpty),
     table!("torrent_metainfo", ResetOnRestore, RequireEmpty),
     table!("torrent_outputs", ResetOnRestore, RequireEmpty),
     // The hosts torrents have announced to outlive the torrents, and a
@@ -158,6 +159,7 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("tracker_hosts", Export, Replace),
     table!("graph_facts_parts", ResetOnRestore, RequireEmpty),
     table!("graph_held_parts", ResetOnRestore, RequireEmpty),
+    table!("job_adopted_files", ResetOnRestore, RequireEmpty),
     table!("integration_events", ResetOnRestore, Replace),
     table!("metrics_history_chunks", ResetOnRestore, Replace),
     table!("async_operations", ResetOnRestore, Replace),

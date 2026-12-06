@@ -41,6 +41,12 @@ pub(crate) fn declared_index(name: &str) -> bool {
     )
 }
 
+// Whether the post declares a file a recovery volume by its name. An index
+// is not one: it is fetched whole, first.
+pub(crate) fn declared_recovery(name: &str) -> bool {
+    FileRole::from_filename(name).is_recovery()
+}
+
 // Bid every declared index still waiting, whole, ahead of every set's bid:
 // the root is the bidder, which the draw takes first at the same weight.
 pub(crate) fn indexes(indexes: &[VolumeIndex], map: &ArticleMap, window: &mut Window) {
