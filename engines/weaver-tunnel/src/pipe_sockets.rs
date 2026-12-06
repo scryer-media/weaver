@@ -5,9 +5,21 @@
 //
 // A tunnel holds a fixed number of bytes, and every byte it allocates is
 // charged against it: first its own overhead (the OS socket's buffer, the
-// packet queues, the engine's receive pool, the resolver's socket), then each
-// socket at the size the tunnel allocates for it, from the moment it is handed
-// out until the tunnel frees it. A TCP stream's socket stays in the tunnel
+// packet queues, the engine's receive pool, the resolver's socket, and the
+// memory its TCP sockets share), then each socket at what the tunnel may
+// always hold for it, from the moment it is handed out until the tunnel
+// frees it.
+//
+// A TCP socket's buffers hold memory only for the bytes in them. Each buffer
+// may always hold `TCP_OWN_BYTES`, which is what the socket is charged, and
+// past that it takes from the `TCP_SHARED_BYTES` every TCP buffer of the
+// tunnel shares, only while some are left (`tcp_memory`, which the tunnel is
+// built with). So the sockets together never hold more than they are charged
+// and the shared bytes, however large the windows they ask for: a buffer with
+// nothing to take advertises a window no wider than it can hold, and a write
+// takes no more than fits.
+//
+// A TCP stream's socket stays in the tunnel
 // after the stream is dropped, until its close finishes or the tunnel's
 // linger runs out, so the tunnel holds its bytes and hands them back the
 // moment it frees the socket (`StreamSocket`); a datagram socket, a listener
@@ -61,7 +73,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::Notify;
 
 use super::{Held, Keeper, LISTEN_BACKLOG, Purpose};
-use crate::wireguard::{TcpBuffers, WgTcpAborter, WgTcpStream};
+use crate::wireguard::{TcpBuffers, TcpMemory, WgTcpAborter, WgTcpStream};
 use proxy_tunnels::SlotFreed;
 
 const KIB: u64 = 1024;
@@ -79,6 +91,28 @@ pub(crate) const fn tuned_buffers() -> TcpBuffers {
         TUNED_TCP_BUFFER_BYTES as usize,
         TUNED_TCP_BUFFER_BYTES as usize,
     )
+}
+
+// What each buffer of a TCP socket may always hold, whatever the other
+// sockets of the tunnel hold: enough for a window that keeps the connection
+// moving when the shared bytes are spent. A whole number of the tunnel's
+// pages (proxy-tunnels `TCP_PAGE_BYTES`).
+const TCP_OWN_BYTES: u64 = 64 * KIB;
+
+// What the TCP buffers of a tunnel share past their own bytes. A buffer
+// holds memory only for what is in it, and a reader that keeps up leaves it
+// nearly empty, so this is what the sockets may fall behind by, together.
+const TCP_SHARED_BYTES: u64 = 256 * MIB;
+
+// The emptied pages a tunnel keeps to hand out again (proxy-tunnels
+// `TCP_FREE_PAGES` of `TCP_PAGE_BYTES`).
+const TCP_IDLE_PAGE_BYTES: u64 = MIB;
+
+const _: () = assert!(TCP_OWN_BYTES.is_multiple_of(crate::wireguard::TCP_PAGE_BYTES as u64));
+
+// The bound every tunnel is built with, which is what the ledger charges.
+pub(crate) const fn tcp_memory() -> TcpMemory {
+    TcpMemory::new(TCP_OWN_BYTES as usize, TCP_SHARED_BYTES as usize)
 }
 
 // What the tunnel keeps for one socket beside its buffers: the socket's own
@@ -116,14 +150,18 @@ pub const fn overhead_bytes(mtu: u16) -> u64 {
         + 2 * PACKET_QUEUE_DEPTH * packet
         + ENGINE_RECEIVE_BYTES
         + RESOLVER_BYTES
+        + TCP_SHARED_BYTES
+        + TCP_IDLE_PAGE_BYTES
 }
 
-// What one TCP socket holds, asked `buffers` or the tunnel's own sizes.
+// What one TCP socket is charged, asked `buffers` or the tunnel's own sizes:
+// what each of its buffers may always hold, which is no more than the buffer
+// itself. What it holds past that comes out of the tunnel's shared bytes.
 pub fn stream_bytes(buffers: Option<TcpBuffers>) -> u64 {
     let (receive, send) = buffers.map_or((TUNED_TCP_BUFFER_BYTES, TUNED_TCP_BUFFER_BYTES), |b| {
         (b.receive() as u64, b.send() as u64)
     });
-    receive + send + SOCKET_RECORD_BYTES
+    receive.min(TCP_OWN_BYTES) + send.min(TCP_OWN_BYTES) + SOCKET_RECORD_BYTES
 }
 
 // What one datagram socket holds on a tunnel of `mtu`: the tunnel sizes

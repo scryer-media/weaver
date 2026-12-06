@@ -167,10 +167,7 @@ impl Pipeline {
         // volume has a job yet, so none is sized now.
         volume_buffers.set_figure(volume_figure_bytes, volume_memory_ceiling_bytes);
         let tuner = RuntimeTuner::with_profile_tuning(profile, total_connections, profile_tuning);
-        crate::proxies::set_usenet_receive_bytes(
-            profile_tuning.wireguard_usenet_receive_bytes,
-            shared_state.proxy_runtime(),
-        );
+        crate::proxies::set_usenet_receive_bytes(profile_tuning.wireguard_usenet_receive_bytes);
         shared_state.set_sevenz_decode_memory_bytes(profile_tuning.sevenz_decode_memory_bytes);
         shared_state.set_hardware_profile_in_force(crate::HardwareProfileInForce {
             active: hardware_profile,
