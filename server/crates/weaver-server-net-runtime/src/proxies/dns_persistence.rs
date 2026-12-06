@@ -8,7 +8,7 @@
 // `MAX_DNS_PROFILES` rows, which the operator adds and deletes; nothing
 // else grows them. A route names its profile in `proxy_routes.dns_profile_id`,
 // indexed, and a profile its list in `dns_profiles.server_list_id`, indexed.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::network_persistence::{lock_network, stored_route};
 use super::{
@@ -68,19 +68,28 @@ impl StoredDns {
 /// involve what it touched: a fault already stored among routes the save
 /// leaves alone does not hold it back. A restore touches everything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Touched {
+pub(crate) enum Touched<'a> {
     All,
     Route(Consumer),
     Profile(u32),
     List(u32),
-    Proxy(u32),
+    Proxies(&'a HashSet<u32>),
     Pool(u32),
 }
 
-impl Touched {
+impl Touched<'_> {
+    // Whether this save writes proxy `id`.
+    fn saves_proxy(self, id: u32) -> bool {
+        match self {
+            Self::All => true,
+            Self::Proxies(ids) => ids.contains(&id),
+            _ => false,
+        }
+    }
+
     // Whether `route`, held by `holder` on `profile`, is one this save
     // touches: the route saved, a route on the profile or on a profile of
-    // the list saved, or a route riding the proxy or pool saved.
+    // the list saved, or a route riding a proxy or the pool saved.
     fn holds(
         self,
         holder: Consumer,
@@ -99,12 +108,12 @@ impl Touched {
             Self::Route(consumer) => holder == consumer,
             Self::Profile(id) => profile.id == id,
             Self::List(id) => profile.server_list_id == Some(id),
-            Self::Proxy(id) => rides(&|rung| match rung {
-                Rung::Proxy { id: proxy } => *proxy == id,
-                Rung::Chain { ids } => ids.contains(&id),
-                Rung::Pool { id: pool } => pools
-                    .get(pool)
-                    .is_some_and(|pool| pool.member_ids.contains(&id)),
+            Self::Proxies(saved) => rides(&|rung| match rung {
+                Rung::Proxy { id } => saved.contains(id),
+                Rung::Chain { ids } => ids.iter().any(|id| saved.contains(id)),
+                Rung::Pool { id } => pools
+                    .get(id)
+                    .is_some_and(|pool| pool.member_ids.iter().any(|id| saved.contains(id))),
             }),
             Self::Pool(id) => rides(&|rung| matches!(rung, Rung::Pool { id: pool } if *pool == id)),
         }
@@ -331,7 +340,7 @@ pub(super) async fn validate_route_dns(
     tx: &mut SqlConn<'_>,
     profiles: &HashMap<u32, ProxyProfile>,
     pools: &HashMap<u32, ProxyPool>,
-    touched: Touched,
+    touched: Touched<'_>,
 ) -> Result<(), StateError> {
     let stored = load(tx).await?;
     if let Some(list) = stored
@@ -345,7 +354,7 @@ pub(super) async fn validate_route_dns(
         )));
     }
     for proxy in profiles.values() {
-        if !matches!(touched, Touched::All) && touched != Touched::Proxy(proxy.id) {
+        if !touched.saves_proxy(proxy.id) {
             continue;
         }
         let Some(profile) = stored.profile(proxy.dns_profile_id) else {

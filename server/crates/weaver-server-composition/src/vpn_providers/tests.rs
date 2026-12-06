@@ -245,6 +245,60 @@ fn exercise(db: Database) {
             server_name: Some("S#00".into()),
         }]
     );
+
+    // Several servers save as one write, an existing proxy among them, and
+    // come back in the order given.
+    let mut batch = Vec::new();
+    for (id, server) in [(3, &list[2]), (1, &list[0]), (2, &list[1]), (4, &list[3])] {
+        let mut proxy = proxy_from_server(id, format!("batch {id}"), server, &tunnel(), &DEFAULTS);
+        proxy.revision = if id == 1 { 2 } else { 1 };
+        batch.push((proxy, server.endpoint()));
+    }
+    let saved = db
+        .save_vpn_proxy_profiles(account.id, batch.clone())
+        .unwrap();
+    assert_eq!(
+        saved.iter().map(|p| (p.id, p.revision)).collect::<Vec<_>>(),
+        vec![(3, 1), (1, 2), (2, 1), (4, 1)]
+    );
+    let linked = |db: &Database| {
+        db.vpn_proxy_links(Some(account.id))
+            .unwrap()
+            .into_iter()
+            .map(|link| (link.proxy_id, link.endpoint))
+            .collect::<Vec<_>>()
+    };
+    let all_linked = vec![
+        (1, "192.0.2.1".to_owned()),
+        (2, "192.0.2.2".to_owned()),
+        (3, "192.0.2.3".to_owned()),
+        (4, "192.0.2.4".to_owned()),
+    ];
+    assert_eq!(linked(&db), all_linked);
+    // A stale profile anywhere in the write refuses all of it.
+    let mut stale = batch.clone();
+    for (proxy, _) in &mut stale {
+        proxy.revision = if proxy.id == 4 { 0 } else { proxy.revision + 1 };
+        proxy.name = format!("stale {}", proxy.id);
+    }
+    assert!(db.save_vpn_proxy_profiles(account.id, stale).is_err());
+    // So does naming one proxy twice.
+    let twice = vec![batch[0].clone(), batch[0].clone()];
+    assert!(db.save_vpn_proxy_profiles(account.id, twice).is_err());
+    let names = |db: &Database| {
+        db.list_proxy_profiles()
+            .unwrap()
+            .into_iter()
+            .map(|p| p.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&db), ["batch 1", "batch 2", "batch 3", "batch 4"]);
+    // A plain save of a linked proxy keeps its link.
+    let mut plain = saved[2].clone();
+    plain.revision = 2;
+    plain.name = "renamed".into();
+    db.save_proxy_profile(&plain).unwrap();
+    assert_eq!(linked(&db), all_linked);
     assert!(
         db.replace_vpn_servers(account.id, &list[1..], 4_000)
             .unwrap()
@@ -269,7 +323,7 @@ fn exercise(db: Database) {
     assert_eq!(db.count_vpn_servers(account.id, &all).unwrap(), 0);
     assert!(db.vpn_proxy_links(None).unwrap().is_empty());
     let proxies: Vec<ProxyProfile> = db.list_proxy_profiles().unwrap();
-    assert_eq!(proxies.len(), 1);
+    assert_eq!(proxies.len(), 4);
     // Saving against an account that is gone is refused, and saves nothing.
     let mut late = proxy_from_server(2, "late".into(), &list[1], &tunnel(), &DEFAULTS);
     late.revision = 1;
@@ -277,7 +331,7 @@ fn exercise(db: Database) {
         db.save_vpn_proxy_profiles(account.id, vec![(late, list[1].endpoint())])
             .is_err()
     );
-    assert_eq!(db.list_proxy_profiles().unwrap().len(), 1);
+    assert_eq!(db.list_proxy_profiles().unwrap().len(), 4);
 }
 
 const DEFAULTS: WireGuardDefaults = WireGuardDefaults {

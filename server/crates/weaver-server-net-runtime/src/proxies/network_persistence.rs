@@ -241,7 +241,7 @@ pub(super) async fn validate_policy(
 
 pub(super) async fn validate_stored_network(
     tx: &mut SqlTx<'_>,
-    touched: super::dns_persistence::Touched,
+    touched: super::dns_persistence::Touched<'_>,
 ) -> Result<(), StateError> {
     let profiles = profiles(tx).await?;
     let pools = tx
