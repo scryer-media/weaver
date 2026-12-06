@@ -1481,9 +1481,11 @@ impl GraphJob {
         self.root.map.class(volume, ordinal)
     }
 
-    // The first article of every member leads the payload.
+    // The first article of every member leads the payload, and the body of
+    // a member the post names a recovery volume waits for its first.
     pub(crate) fn sample(&mut self) -> Vec<Move> {
         self.root.map.sample();
+        self.root.map.hold_bodies(&self.root.recovery);
         self.root.map.take_moves()
     }
 
