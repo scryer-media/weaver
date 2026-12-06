@@ -128,13 +128,13 @@ fn verification(response: &ProviderResponse) -> Option<SignInOutcome> {
     }
     let body = error_body(response);
     let details = body.details?;
-    (body.code == Some(HUMAN_VERIFICATION) && !details.token.is_empty()).then(|| {
+    (body.code == Some(HUMAN_VERIFICATION) && !details.token.is_empty()).then_some(
         SignInOutcome::VerificationRequired {
             url: details.url,
             token: details.token,
             methods: details.methods,
-        }
-    })
+        },
+    )
 }
 
 // The refusal for an answer that is not a success.
