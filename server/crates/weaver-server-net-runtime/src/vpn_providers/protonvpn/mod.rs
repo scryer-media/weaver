@@ -8,7 +8,10 @@
 // operator rather than waited out, and the session is kept so a refresh
 // needs no password.
 
+mod bcrypt;
 pub mod identity;
+mod modulus;
+mod srp;
 
 use super::{
     ProviderDescriptor, ProviderHttp, ProviderMethod, ProviderRequest, ProviderResponse,
@@ -16,6 +19,8 @@ use super::{
     VpnProvider, VpnProviderRefusal, WireGuardDefaults, base_server, bounded, country_name,
     finish_list, parse_off_runtime,
 };
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Mutex;
@@ -68,6 +73,9 @@ pub struct ProtonVpn {
     // The client version read from the repository, and when. A failed read
     // is never kept.
     version: Mutex<Option<(String, Instant)>>,
+    // The SRP client secret, fixed so a test's proofs are known answers.
+    #[cfg(test)]
+    client_secret: Option<Vec<u8>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -262,27 +270,82 @@ struct TwoFactorAnswer {
     scopes: Vec<String>,
 }
 
-// The SRP proofs for one sign-in, base64 as the API takes them, and the
-// server proof the provider must answer with. The modulus must carry
-// Proton's signature.
+// The SRP proofs for one sign-in: the client's ephemeral and proof, base64
+// as the API takes them, and the server proof the provider must answer
+// with. The modulus must carry Proton's signature.
+struct SrpAnswer {
+    client_ephemeral: String,
+    client_proof: String,
+    proofs: srp::Proofs,
+}
+
+impl SrpAnswer {
+    fn server_proof_matches(&self, server_proof: &str) -> bool {
+        if server_proof.len() > MAX_SRP_FIELD_LEN {
+            return false;
+        }
+        STANDARD
+            .decode(server_proof)
+            .is_ok_and(|proof| self.proofs.server_proof_matches(&proof))
+    }
+}
+
+// The longest base64 a 256-byte SRP value or a salt is sent as.
+const MAX_SRP_FIELD_LEN: usize = 512;
+
+fn decode_fixed<const N: usize>(value: &str) -> Result<[u8; N], VpnProviderRefusal> {
+    let value = value.trim();
+    if value.len() > MAX_SRP_FIELD_LEN {
+        return Err(VpnProviderRefusal::BadResponse);
+    }
+    STANDARD
+        .decode(value)
+        .ok()
+        .and_then(|bytes| <[u8; N]>::try_from(bytes).ok())
+        .ok_or(VpnProviderRefusal::BadResponse)
+}
+
 fn srp_proofs(
-    password: &str,
+    password: &[u8],
     info: &AuthInfo,
-) -> Result<proton_srp::SRPProofB64, VpnProviderRefusal> {
-    let version = proton_srp::SrpHashVersion::try_from(info.version.unwrap_or(4))
+    secret: srp::ClientSecret,
+) -> Result<SrpAnswer, VpnProviderRefusal> {
+    let version = info.version.unwrap_or(4);
+    if version < 3 {
+        return Err(VpnProviderRefusal::PasswordVersionUnsupported);
+    }
+    let modulus = modulus::verify_signed_modulus(&info.modulus)
         .map_err(|_| VpnProviderRefusal::BadResponse)?;
-    let auth = proton_srp::SRPAuth::with_pgp(
-        None,
-        password,
+    let modulus: [u8; srp::SRP_LEN] = decode_fixed(&modulus)?;
+    let salt: [u8; srp::SALT_LEN] = decode_fixed(&info.salt)?;
+    let server_ephemeral: [u8; srp::SRP_LEN] = decode_fixed(&info.server_ephemeral)?;
+    let proofs = srp::client_proofs(
         version,
-        &info.salt,
-        &info.modulus,
-        &info.server_ephemeral,
+        password,
+        &salt,
+        &modulus,
+        &server_ephemeral,
+        secret,
     )
-    .map_err(|_| VpnProviderRefusal::BadResponse)?;
-    auth.generate_proofs()
-        .map(proton_srp::SRPProofB64::from)
-        .map_err(|_| VpnProviderRefusal::BadResponse)
+    .map_err(|refusal| match refusal {
+        srp::SrpRefusal::VersionUnsupported => VpnProviderRefusal::PasswordVersionUnsupported,
+        _ => VpnProviderRefusal::BadResponse,
+    })?;
+    Ok(SrpAnswer {
+        client_ephemeral: STANDARD.encode(proofs.client_ephemeral),
+        client_proof: STANDARD.encode(proofs.client_proof),
+        proofs,
+    })
+}
+
+impl ProtonVpn {
+    fn client_secret(&self) -> srp::ClientSecret {
+        #[cfg(test)]
+        if let Some(secret) = &self.client_secret {
+            return srp::ClientSecret::Fixed(secret.clone());
+        }
+        srp::ClientSecret::Random
+    }
 }
 
 #[async_trait::async_trait]
@@ -326,8 +389,9 @@ impl VpnProvider for ProtonVpn {
             return Err(VpnProviderRefusal::BadResponse);
         }
         let proofs = parse_off_runtime({
-            let password = request.password.clone();
-            move || srp_proofs(&password, &info).map(|proofs| (proofs, info))
+            let password = zeroize::Zeroizing::new(request.password.as_bytes().to_vec());
+            let secret = self.client_secret();
+            move || srp_proofs(&password, &info, secret).map(|proofs| (proofs, info))
         })
         .await;
         let (proofs, info) = proofs?;
@@ -359,7 +423,7 @@ impl VpnProvider for ProtonVpn {
             });
         }
         let auth: Auth = json(&response.body)?;
-        if auth.server_proof.is_empty() || !proofs.compare_server_proof(&auth.server_proof) {
+        if auth.server_proof.is_empty() || !proofs.server_proof_matches(&auth.server_proof) {
             return Err(VpnProviderRefusal::ServerProofMismatch);
         }
         if auth.code != SUCCESS || auth.uid.is_empty() || auth.access_token.is_empty() {
@@ -447,8 +511,7 @@ impl VpnProvider for ProtonVpn {
         let response = http.send(request).await?;
         // A rejected token, or a verification Weaver cannot answer without
         // the operator, both mean signing in again.
-        if response.status == 401 || response.status == 403 || verification(&response).is_some()
-        {
+        if response.status == 401 || response.status == 403 || verification(&response).is_some() {
             return Err(VpnProviderRefusal::SessionRejected);
         }
         if response.status != 200 {
@@ -513,7 +576,10 @@ pub fn servers_from_logicals(body: &[u8]) -> Result<Vec<ProviderServer>, VpnProv
             }
             let mut server = base_server(&physical.domain, &physical.public_key);
             server.entry_ipv4 = physical.entry_ip.as_deref().and_then(|ip| ip.parse().ok());
-            server.entry_ipv6 = physical.entry_ipv6.as_deref().and_then(|ip| ip.parse().ok());
+            server.entry_ipv6 = physical
+                .entry_ipv6
+                .as_deref()
+                .and_then(|ip| ip.parse().ok());
             if server.entry_ipv4.is_none() && server.hostname.is_empty() {
                 continue;
             }

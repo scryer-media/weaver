@@ -3121,6 +3121,8 @@ export const nextZh: LocaleDictionary = {
     "服务商的会话无法访问其 VPN 服务器。请确认账户有 VPN 套餐。",
   "next.refusal.VPN_SERVER_PROOF_MISMATCH":
     "无法验证服务商的响应,因此未发送任何内容。",
+  "next.refusal.VPN_PASSWORD_VERSION_UNSUPPORTED":
+    "此账户的密码使用旧的方案。请在提供商处更改密码，然后重新登录。",
   "next.refusal.VPN_CLIENT_OUTDATED":
     "服务商已不再接受此版本的 Weaver。请更新 Weaver。",
   "next.refusal.VPN_SESSION_REJECTED": "服务商拒绝了会话。请重新登录。",

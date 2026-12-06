@@ -1,17 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// Proton's sign-in and server list against a mock API that runs the server
-// half of SRP. Nothing contacts Proton.
+// Proton's sign-in and server list against a mock API. The mock answers
+// with a fixed SRP exchange: the "GoFlow2" known-answer vector from
+// proton-srp 0.8.4 (src/tests/srp.rs, Copyright (c) 2025 Proton AG, MIT
+// License) over its signed test modulus, with the client secret fixed.
+// Nothing contacts Proton.
 
 use super::*;
 use crate::vpn_providers::test_http::{MockHttp, Seen, answer};
-use std::sync::{Arc, Mutex};
 
-const PASSWORD: &str = "correct horse";
+const PASSWORD: &str = "This is a looooooooong password";
 // The signed test modulus proton-srp's own tests use.
 const MODULUS: &str = "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nW2z5HBi8RvsfYzZTS7qBaUxxPhsfHJFZpu3Kd6s1JafNrCCH9rfvPLrfuqocxWPgWDH2R8neK7PkNvjxto9TStuY5z7jAzWRvFWN9cQhAKkdWgy0JY6ywVn22+HFpF4cYesHrqFIKUPDMSSIlWjBVmEJZ/MusD44ZT29xcPrOqeZvwtCffKtGAIjLYPZIEbZKnDM1Dm3q2K/xS5h+xdhjnndhsrkwm9U9oyA2wxzSXFL+pdfj2fOdRwuR5nW0J2NFrq3kJjkRmpO/Genq1UW+TEknIWAb6VzJJJA244K/H8cnSx2+nSNZO3bbo6Ys228ruV9A8m6DhxmS+bihN3ttQ==\n-----BEGIN PGP SIGNATURE-----\nVersion: ProtonMail\nComment: https://protonmail.com\n\nwl4EARYIABAFAlwB1j0JEDUFhcTpUY8mAAD8CgEAnsFnF4cF0uSHKkXa1GIa\nGO86yMV4zDZEZcDSJo0fgr8A/AlupGN9EdHlsrZLmTA1vhIx+rOgxdEff28N\nkvNM7qIK\n=q6vu\n-----END PGP SIGNATURE-----";
+const SALT: &str = "zm2TS6veJe1NXw==";
+const SERVER_EPHEMERAL: &str = "ib78GCpEea1FxtQXsuX6vdfYOBPjKFgDBeTXxFuoDtHj/Fv4l/eTWRWzO4jjUkbCQvRk8wxt7roFWKgdHd7uqp1E4gN7itR7CREIFEkbwPMgOA0ApDHKl3/3n4DPRkpQMjgAZzfXa8lunGPyxaPbPMPGc/7wOBVn4QvkjVQUuC3OOXyr/GnG+OHESAqknMwfG5FzGWes8QG3YontBArENnvbYK/rOo5aA3aY+D3Z3Fl1vMjphnX13T7dzibBBYYm6RUl0pLEoZ9RBK3w8zpM1P0vcJFSOGxnnjfquyU0NpCt6+zz7kj9VbvB3nLytInTfvU2+kxdDChXGYBMRSN3Jg==";
+const CLIENT_SECRET: &str = "gySv/0l5MvnsaMZwG0XREYvzkny+3pyMkpS45i81IU+jYPC1UidvU2KtQiBT4ZtRFzHeg8+9emTtAh+vJ3GPRyN2/U+huejiBUq/0/2q7ois/MsmgyupkLCUGdYOLQi+CWQOWmAtjkI77NbyUzAEsmPDa6D57Fc0TSDWPASkVJX4aCzr1KhSziutB971fgKLJTNuvnDXzmadL1Vzu5bhB+YihtFfaUtE1w1EBrposyRDTvXJlSB4J4ppYdLOeClJQSKvOc+sJDVUfIqGO4VA54O3L+DT3ZGJatpsbX7MMMmyBUeV85a82E3yDXePpB3/Q/ARJ6bXcDuv29QZq/CRYA==";
+const CLIENT_EPHEMERAL: &str = "gGqO7YyBE0/5woRrnJwD2BePNlw/+s7WRD7F7h8yvoI5OBuxQlIuw+SvQm7vdkNlL22GGFKqWJ6HyB7+2Jw8h7H8t6TfY/IMBf3ojvERn86jFiyE5GiwBbLNEzDhWOSovnIk20T6lp9YTsVswhP6ExcQDUFC1L8lBiDsfG92Bg6mnOmznwe4eugB75KAg8BWmJkD1qMG6NFmtTit9Y03xMsGwjwoNWEMktun8CkbLXxcSq4xwZUDDzB+j0G+bwOczYBmejBuYoqWJTGG5CgzcQam1pQGXwvAy5RfyPrKbkkZyLufLKgcl4GtPmbfDT/L6Rhfn7B4Kx5SZ2fVcxSceA==";
+const CLIENT_PROOF: &str = "QNQMidY1CgxG+RF9GfBc84Kj6insgQtkX3SYBUFFeQTA5FHLK1D+DHxFghUfMB1u1D4uBCqVzDGG0qTvb5RBwJg/CCdSeEXmAYN+pkjLgMoxmkb1PefznHHd3FGn5POCO/7KiBnHI2s4pV6iaayxAsD+YVUhv5cxhgKd9UgP0yUXV2JVXjzVf8MplxRe/D+oDIMxw0qZxmAC1wfAfssAGq9a5FB0NgIXZ7RMeFIskHz4yGtKGn2tne1ozN/UECOpx2SxmbeZhCfkoQWbWPtCymcIftu5Hy6EiB38GQBvkpDQ9NeQd5YRuX5ycM8CBjl1af2LJhCz15OhvJEXZTDn1Q==";
+const SERVER_PROOF: &str = "x+hNfi587HOwfxMSA9cErn9i8XXe8WTTvk5ShDIXYqV0MakhC9aeaGiAZOhJNBYkHyKEBpsbEaPD01iWi0BynCmytDfbkeRsyvvtnkPjXRNAV6bfeUzKpSGUFbNClk7okyv02XKQny2LqnzyxGri13GEEjtxUVb/ML2u1MQYJeanRz6qp4YCfWLys6VF0v68I4XEuHSJs/OdAM0ZtfgHSAo7mAxMvQM/lNxe/yveqcGUkufkRtW6EnHbRiOwkNNpDo72D7z89a7/jsU48V3PlV6Uu2Flzx8cdRgZ6BV6VO9unZpN7PFUWx+15k8dCyWwOR9H0Y0W/LCVayYmP75xGg==";
 const APT_INDEX: &str = "Package: python3-proton-vpn-api-core\nVersion: 4.12.3\n";
+
+// A Proton client whose SRP secret is the vector's.
+fn proton() -> ProtonVpn {
+    ProtonVpn {
+        client_secret: Some(STANDARD.decode(CLIENT_SECRET).unwrap()),
+        ..ProtonVpn::default()
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Factor {
@@ -28,6 +44,8 @@ struct Script {
     verify_token: Option<&'static str>,
     // Answer /auth with a proof made for another password.
     forge_proof: bool,
+    // The password hash version /auth/info names.
+    version: u8,
     scopes: Vec<&'static str>,
 }
 
@@ -37,12 +55,16 @@ impl Default for Script {
             factor: Factor::None,
             verify_token: None,
             forge_proof: false,
+            version: 4,
             scopes: vec!["vpn", "user"],
         }
     }
 }
 
-fn verification_challenge(seen: &Seen, token: Option<&str>) -> Option<Result<ProviderResponse, VpnProviderRefusal>> {
+fn verification_challenge(
+    seen: &Seen,
+    token: Option<&str>,
+) -> Option<Result<ProviderResponse, VpnProviderRefusal>> {
     let token = token?;
     if seen.header("x-pm-human-verification-token") == Some(token)
         && seen.header("x-pm-human-verification-token-type") == Some("captcha")
@@ -65,19 +87,7 @@ fn verification_challenge(seen: &Seen, token: Option<&str>) -> Option<Result<Pro
 }
 
 fn mock_proton(script: Script) -> MockHttp {
-    use proton_srp::{
-        RPGPVerifier, SRPAuth, SRPVerifierB64, ServerClientProof, ServerClientVerifier,
-        ServerInteraction,
-    };
-    let verifier = RPGPVerifier::default();
-    let client_verifier: SRPVerifierB64 =
-        SRPAuth::generate_verifier(&verifier, PASSWORD, None, MODULUS)
-            .expect("a verifier")
-            .into();
-    let server: Arc<Mutex<Option<ServerInteraction>>> = Arc::default();
-    let info_server = server.clone();
     let info_script = script.clone();
-    let salt = client_verifier.salt.clone();
     let auth_script = script.clone();
     let two_fa_script = script;
     MockHttp::default()
@@ -86,21 +96,14 @@ fn mock_proton(script: Script) -> MockHttp {
             if let Some(challenge) = verification_challenge(seen, info_script.verify_token) {
                 return challenge;
             }
-            let verifier = RPGPVerifier::default();
-            let stored = ServerClientVerifier::try_from(&client_verifier).expect("verifier");
-            let mut interaction =
-                ServerInteraction::new_with_modulus_extractor(&verifier, MODULUS, &stored)
-                    .expect("server");
-            let ephemeral = interaction.generate_challenge().encode_b64();
-            *info_server.lock().unwrap() = Some(interaction);
             answer(
                 200,
                 serde_json::json!({
                     "Code": 1000,
                     "Modulus": MODULUS,
-                    "ServerEphemeral": ephemeral,
-                    "Version": 4,
-                    "Salt": salt,
+                    "ServerEphemeral": SERVER_EPHEMERAL,
+                    "Version": info_script.version,
+                    "Salt": SALT,
                     "SRPSession": "a1b2c3",
                     "Username": "someone",
                 })
@@ -130,24 +133,22 @@ fn mock_proton(script: Script) -> MockHttp {
             let body = seen.json();
             assert_eq!(body["SRPSession"], "a1b2c3");
             assert_eq!(body["Username"], "someone@example.com");
-            let proof = ServerClientProof::new(
-                body["ClientEphemeral"].as_str().unwrap(),
-                body["ClientProof"].as_str().unwrap(),
-            )
-            .expect("proof");
-            let verified = server
-                .lock()
-                .unwrap()
-                .as_mut()
-                .expect("auth info first")
-                .verify_proof(&proof);
-            let Ok(server_proof) = verified else {
-                return answer(422, r#"{"Code":8002,"Error":"Incorrect login credentials"}"#);
-            };
+            // The fixed secret gives the vector's ephemeral whatever the
+            // password; only the right password gives its proof.
+            assert_eq!(body["ClientEphemeral"], CLIENT_EPHEMERAL);
+            if body["ClientProof"] != CLIENT_PROOF {
+                return answer(
+                    422,
+                    r#"{"Code":8002,"Error":"Incorrect login credentials"}"#,
+                );
+            }
             let server_proof = if auth_script.forge_proof {
-                "AAAA".to_owned()
+                // Right length, wrong bytes.
+                let mut forged = STANDARD.decode(SERVER_PROOF).unwrap();
+                forged[0] ^= 1;
+                STANDARD.encode(forged)
             } else {
-                server_proof.encode_b64()
+                SERVER_PROOF.to_owned()
             };
             let (two_factor, token, scopes) = match auth_script.factor {
                 Factor::None => (0, "full-token", auth_script.scopes.clone()),
@@ -190,7 +191,7 @@ fn session_of(outcome: SignInOutcome) -> Session {
 #[tokio::test]
 async fn a_sign_in_proves_the_password_and_keeps_the_session() {
     let http = mock_proton(Script::default());
-    let outcome = ProtonVpn::default().sign_in(&http, request(PASSWORD)).await.unwrap();
+    let outcome = proton().sign_in(&http, request(PASSWORD)).await.unwrap();
     let session = session_of(outcome);
     assert_eq!(session.uid, "uid-1");
     assert_eq!(session.access_token, "full-token");
@@ -216,7 +217,7 @@ async fn a_sign_in_proves_the_password_and_keeps_the_session() {
 #[tokio::test]
 async fn a_wrong_password_is_refused() {
     let http = mock_proton(Script::default());
-    let refused = ProtonVpn::default().sign_in(&http, request("wrong")).await;
+    let refused = proton().sign_in(&http, request("wrong")).await;
     assert_eq!(refused, Err(VpnProviderRefusal::SignInRefused));
 }
 
@@ -226,7 +227,7 @@ async fn a_forged_server_proof_is_refused() {
         forge_proof: true,
         ..Script::default()
     });
-    let refused = ProtonVpn::default().sign_in(&http, request(PASSWORD)).await;
+    let refused = proton().sign_in(&http, request(PASSWORD)).await;
     assert_eq!(refused, Err(VpnProviderRefusal::ServerProofMismatch));
 }
 
@@ -236,14 +237,17 @@ async fn a_second_factor_is_asked_for_then_sent() {
         factor: Factor::Totp,
         ..Script::default()
     });
-    let proton = ProtonVpn::default();
+    let proton = proton();
     let first = proton.sign_in(&http, request(PASSWORD)).await.unwrap();
     assert_eq!(first, SignInOutcome::TotpRequired);
     let wrong = SignInRequest {
         totp: Some("654321".into()),
         ..request(PASSWORD)
     };
-    assert_eq!(proton.sign_in(&http, wrong).await, Err(VpnProviderRefusal::TotpRefused));
+    assert_eq!(
+        proton.sign_in(&http, wrong).await,
+        Err(VpnProviderRefusal::TotpRefused)
+    );
     let malformed = SignInRequest {
         totp: Some("12345".into()),
         ..request(PASSWORD)
@@ -266,7 +270,7 @@ async fn a_security_key_alone_is_refused() {
         factor: Factor::Fido2,
         ..Script::default()
     });
-    let refused = ProtonVpn::default().sign_in(&http, request(PASSWORD)).await;
+    let refused = proton().sign_in(&http, request(PASSWORD)).await;
     assert_eq!(refused, Err(VpnProviderRefusal::Fido2Unsupported));
 }
 
@@ -276,7 +280,7 @@ async fn a_session_without_the_vpn_scope_is_refused() {
         scopes: vec!["user"],
         ..Script::default()
     });
-    let refused = ProtonVpn::default().sign_in(&http, request(PASSWORD)).await;
+    let refused = proton().sign_in(&http, request(PASSWORD)).await;
     assert_eq!(refused, Err(VpnProviderRefusal::VpnScopeMissing));
 }
 
@@ -288,9 +292,14 @@ async fn a_verification_is_handed_back_and_continued() {
         verify_token: Some("hv-token"),
         ..Script::default()
     });
-    let proton = ProtonVpn::default();
+    let proton = proton();
     let first = proton.sign_in(&http, request(PASSWORD)).await.unwrap();
-    let SignInOutcome::VerificationRequired { url, token, methods } = first else {
+    let SignInOutcome::VerificationRequired {
+        url,
+        token,
+        methods,
+    } = first
+    else {
         panic!("no verification: {first:?}");
     };
     assert_eq!(url, "https://verify.example.invalid/?token=x");
@@ -315,14 +324,14 @@ async fn an_outdated_client_is_named() {
             assert_eq!(seen.header("x-pm-appversion"), Some("linux-vpn-gui@6.2.0"));
             answer(400, r#"{"Code":5003}"#)
         });
-    let refused = ProtonVpn::default().sign_in(&http, request(PASSWORD)).await;
+    let refused = proton().sign_in(&http, request(PASSWORD)).await;
     assert_eq!(refused, Err(VpnProviderRefusal::ClientOutdated));
 }
 
 #[tokio::test]
 async fn missing_credentials_send_nothing() {
     let http = MockHttp::default();
-    let refused = ProtonVpn::default().sign_in(&http, request("")).await;
+    let refused = proton().sign_in(&http, request("")).await;
     assert_eq!(refused, Err(VpnProviderRefusal::CredentialsMissing));
     assert!(http.seen().is_empty());
 }
@@ -384,35 +393,86 @@ const LOGICALS: &str = r#"{
 async fn the_logical_list_becomes_rows() {
     let http = MockHttp::default()
         .on(identity::APT_INDEX_URL, |_| answer(200, APT_INDEX))
-        .on(&format!("{}/vpn/v1/logicals?WithIpV6=1", identity::API_BASE), |seen| {
-            assert_eq!(seen.header("x-pm-uid"), Some("uid-1"));
-            assert_eq!(seen.header("authorization"), Some("Bearer full-token"));
-            assert!(!seen.post);
-            answer(200, LOGICALS)
-        });
+        .on(
+            &format!("{}/vpn/v1/logicals?WithIpV6=1", identity::API_BASE),
+            |seen| {
+                assert_eq!(seen.header("x-pm-uid"), Some("uid-1"));
+                assert_eq!(seen.header("authorization"), Some("Bearer full-token"));
+                assert!(!seen.post);
+                answer(200, LOGICALS)
+            },
+        );
     let servers = ProtonVpn::default()
         .fetch_servers(&http, Some(&session_blob()))
         .await
         .unwrap();
     // Status 0 is skipped and an entry address seen twice is kept once.
     assert_eq!(
-        servers.iter().map(ProviderServer::endpoint).collect::<Vec<_>>(),
+        servers
+            .iter()
+            .map(ProviderServer::endpoint)
+            .collect::<Vec<_>>(),
         vec!["185.159.157.1", "185.159.157.3", "185.159.157.9"]
     );
     let ch = &servers[0];
     assert_eq!(ch.name, "CH#1");
     assert_eq!(ch.hostname, "node-ch-01.protonvpn.net");
     assert_eq!(ch.entry_ipv6, Some("2a07:b944::1".parse().unwrap()));
-    assert_eq!((ch.country_code.as_str(), ch.country.as_str()), ("CH", "Switzerland"));
+    assert_eq!(
+        (ch.country_code.as_str(), ch.country.as_str()),
+        ("CH", "Switzerland")
+    );
     assert_eq!(ch.city, "Zurich");
     assert_eq!(ch.public_key, "KEY1");
     // Features 12: peer-to-peer (port forwarding) and streaming.
     assert!(ch.port_forward && ch.stream && !ch.secure_core && !ch.tor && !ch.free);
     let uk = &servers[1];
-    assert_eq!((uk.country_code.as_str(), uk.country.as_str()), ("UK", "United Kingdom"));
+    assert_eq!(
+        (uk.country_code.as_str(), uk.country.as_str()),
+        ("UK", "United Kingdom")
+    );
     assert_eq!(uk.region, "England");
     assert!(uk.free && !uk.port_forward);
     // Features 3: secure core and Tor.
     let secure = &servers[2];
     assert!(secure.secure_core && secure.tor && !secure.port_forward);
+}
+
+// Version 3 hashes the password as version 4 does; versions before it
+// are refused before anything is sent to /auth.
+#[tokio::test]
+async fn password_versions_before_3_are_refused() {
+    let http = mock_proton(Script {
+        version: 3,
+        ..Script::default()
+    });
+    session_of(proton().sign_in(&http, request(PASSWORD)).await.unwrap());
+    for version in 0..3 {
+        let http = mock_proton(Script {
+            version,
+            ..Script::default()
+        });
+        let refused = proton().sign_in(&http, request(PASSWORD)).await;
+        assert_eq!(refused, Err(VpnProviderRefusal::PasswordVersionUnsupported));
+        assert!(
+            http.seen().iter().all(|seen| !seen.url.ends_with("/auth")),
+            "version {version} reached /auth"
+        );
+    }
+}
+
+// A modulus whose text no longer matches its signature is refused before
+// the password is used.
+#[tokio::test]
+async fn a_tampered_modulus_is_refused() {
+    let info = AuthInfo {
+        code: SUCCESS,
+        modulus: MODULUS.replacen("W2z5", "W23z", 1),
+        server_ephemeral: SERVER_EPHEMERAL.into(),
+        version: Some(4),
+        salt: SALT.into(),
+        srp_session: "a1b2c3".into(),
+    };
+    let refused = srp_proofs(PASSWORD.as_bytes(), &info, srp::ClientSecret::Random);
+    assert!(matches!(refused, Err(VpnProviderRefusal::BadResponse)));
 }

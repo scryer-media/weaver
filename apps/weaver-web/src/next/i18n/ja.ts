@@ -3385,6 +3385,8 @@ export const nextJa: LocaleDictionary = {
     "プロバイダーのセッションが VPN サーバーに届きません。アカウントに VPN プランがあるか確認してください。",
   "next.refusal.VPN_SERVER_PROOF_MISMATCH":
     "プロバイダーの応答を検証できなかったため、何も送信していません。",
+  "next.refusal.VPN_PASSWORD_VERSION_UNSUPPORTED":
+    "このアカウントのパスワードは古い方式です。プロバイダーでパスワードを変更してから、もう一度サインインしてください。",
   "next.refusal.VPN_CLIENT_OUTDATED":
     "プロバイダーはこのバージョンの Weaver を受け付けなくなりました。Weaver を更新してください。",
   "next.refusal.VPN_SESSION_REJECTED":

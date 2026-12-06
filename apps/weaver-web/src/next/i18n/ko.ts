@@ -3310,6 +3310,8 @@ export const nextKo: LocaleDictionary = {
     "공급자 세션이 VPN 서버에 닿지 않습니다. 계정에 VPN 요금제가 있는지 확인하세요.",
   "next.refusal.VPN_SERVER_PROOF_MISMATCH":
     "공급자의 응답을 검증할 수 없어 아무것도 보내지 않았습니다.",
+  "next.refusal.VPN_PASSWORD_VERSION_UNSUPPORTED":
+    "이 계정의 비밀번호는 이전 방식을 사용합니다. 제공업체에서 비밀번호를 변경한 뒤 다시 로그인하세요.",
   "next.refusal.VPN_CLIENT_OUTDATED":
     "공급자가 이 버전의 Weaver를 더 이상 받지 않습니다. Weaver를 업데이트하세요.",
   "next.refusal.VPN_SESSION_REJECTED":

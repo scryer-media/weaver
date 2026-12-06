@@ -3406,6 +3406,8 @@ export const nextPt: LocaleDictionary = {
     "A sessão do fornecedor não chega aos seus servidores VPN. Verifique se a conta tem um plano VPN.",
   "next.refusal.VPN_SERVER_PROOF_MISMATCH":
     "Não foi possível verificar a resposta do fornecedor, por isso nada foi enviado.",
+  "next.refusal.VPN_PASSWORD_VERSION_UNSUPPORTED":
+    "A senha desta conta usa um esquema antigo. Altere a senha no provedor e entre novamente.",
   "next.refusal.VPN_CLIENT_OUTDATED":
     "O fornecedor já não aceita esta versão do Weaver. Atualize o Weaver.",
   "next.refusal.VPN_SESSION_REJECTED":

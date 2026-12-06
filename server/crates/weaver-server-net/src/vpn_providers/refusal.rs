@@ -34,6 +34,9 @@ pub enum VpnProviderRefusal {
     VpnScopeMissing,
     // The provider's answer did not prove it knows the password.
     ServerProofMismatch,
+    // The account's password is stored in a scheme older than the sign-in
+    // supports; changing the password at the provider moves it on.
+    PasswordVersionUnsupported,
     // The provider no longer accepts the client version Weaver announces.
     ClientOutdated,
     // The provider rejected the stored session.
@@ -44,10 +47,7 @@ pub enum VpnProviderRefusal {
     BadResponse,
     // The provider refused the request with this HTTP status and, when it
     // gave one, its own error code.
-    ProviderError {
-        status: u16,
-        code: Option<i64>,
-    },
+    ProviderError { status: u16, code: Option<i64> },
     VerificationInvalid,
     ServerNotFound,
     ServerSelectionInvalid,
@@ -71,6 +71,7 @@ impl VpnProviderRefusal {
             Self::Fido2Unsupported => "VPN_FIDO2_UNSUPPORTED",
             Self::VpnScopeMissing => "VPN_SCOPE_MISSING",
             Self::ServerProofMismatch => "VPN_SERVER_PROOF_MISMATCH",
+            Self::PasswordVersionUnsupported => "VPN_PASSWORD_VERSION_UNSUPPORTED",
             Self::ClientOutdated => "VPN_CLIENT_OUTDATED",
             Self::SessionRejected => "VPN_SESSION_REJECTED",
             Self::Unreachable => "VPN_PROVIDER_UNREACHABLE",
@@ -146,6 +147,9 @@ impl std::fmt::Display for VpnProviderRefusal {
             }
             Self::VpnScopeMissing => "the account's session does not reach the VPN servers",
             Self::ServerProofMismatch => "the provider's answer failed its password proof",
+            Self::PasswordVersionUnsupported => {
+                "the account's password uses an older scheme; change it at the provider, then sign in again"
+            }
             Self::ClientOutdated => "the provider no longer accepts this client version",
             Self::SessionRejected => "the provider rejected the session; sign in again",
             Self::Unreachable => "the provider could not be reached on the Default outbound route",
@@ -162,11 +166,7 @@ impl std::fmt::Display for VpnProviderRefusal {
             Self::VerificationInvalid => "the verification answer is incomplete",
             Self::ServerNotFound => "the account lists no such server",
             Self::ServerSelectionInvalid => {
-                return write!(
-                    f,
-                    "pick 1–{} servers",
-                    super::MAX_VPN_SERVERS_PER_CREATE
-                );
+                return write!(f, "pick 1–{} servers", super::MAX_VPN_SERVERS_PER_CREATE);
             }
         };
         f.write_str(sentence)

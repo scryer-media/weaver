@@ -3312,6 +3312,8 @@ export const nextEn: LocaleDictionary = {
     "The provider's session does not reach its VPN servers. Check that the account has a VPN plan.",
   "next.refusal.VPN_SERVER_PROOF_MISMATCH":
     "The provider's answer could not be verified, so nothing was sent.",
+  "next.refusal.VPN_PASSWORD_VERSION_UNSUPPORTED":
+    "This account's password uses an older scheme. Change the password at the provider, then sign in again.",
   "next.refusal.VPN_CLIENT_OUTDATED":
     "The provider no longer accepts this version of Weaver. Update Weaver.",
   "next.refusal.VPN_SESSION_REJECTED":
