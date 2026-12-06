@@ -26,15 +26,18 @@
 //
 // Each file comes wholly from disk or wholly from NNTP: whenever any adopted
 // article of a file must be fetched again (read failure, refuted placement,
-// recovery read-back, or pausing mid-stream before a file finishes), every
-// delivered adopted article of that file is sent back via `GraphJob::send_back`
-// and the whole file is queued for NNTP.
+// recovery read-back), every article of that file the graph holds is sent back
+// via `GraphJob::send_back` and the whole file is queued for NNTP. The files
+// whose articles in hand are disk slices ride the job's checkpoint, so a
+// restore after a pause, an eviction, a full-disk hold, a shutdown or a crash
+// fetches again, whole, every one of them that is not whole.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::SystemTime;
 
 use bytes::Bytes;
 use par2_rs::packet::{HEADER_SIZE, MAGIC, PacketHeader, PacketType};
@@ -62,6 +65,9 @@ const MAX_PAR2_METADATA_BODY: u64 = 16 * 1024 * 1024;
 const MAX_PAR3_SETS: usize = 64;
 const HASH_BUFFER_BYTES: usize = 64 * 1024;
 const PAR2_PREFIX_BYTES: usize = 16 * 1024;
+// The largest slice a file is streamed in: one per NZB article, so a file
+// whose length over its article count passes this is fetched instead.
+pub(crate) const MAX_ADOPTED_SLICE_BYTES: u64 = 8 * 1024 * 1024;
 
 // Deterministic gate for pausing the adopted reader between chunks in tests.
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
@@ -100,14 +106,21 @@ impl AdoptionGate {
     }
 }
 
+// A test callback given a file's index and its path on disk.
+#[cfg(any(test, feature = "pipeline-test-fixtures"))]
+pub type AdoptionFileHook = Arc<dyn Fn(u32, &Path) + Send + Sync>;
+
 // Deterministic test hook for observing adopted disk reads and gating the
 // reader between chunks without sleeps.
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct AdoptionTestHook {
     pub chunks_read: Arc<std::sync::atomic::AtomicUsize>,
     pub pause_after_chunk: Option<(usize, Arc<AdoptionGate>)>,
     pub fail_after_chunk: Option<(u32, usize)>,
+    // Runs on the reader's thread with the file's index and path once its
+    // last slice is read and before that slice is checked and sent.
+    pub before_last_slice: Option<AdoptionFileHook>,
 }
 
 // Regular files found in `existing_dir` during activation.
@@ -168,6 +181,10 @@ pub(crate) struct AdoptedFile {
     pub(crate) path: PathBuf,
     pub(crate) filename: String,
     pub(crate) length: u64,
+    // When the verified file was last modified, as its open handle said
+    // before and after it was hashed; with `length`, what the reader checks
+    // its own handle against.
+    pub(crate) modified: SystemTime,
     pub(crate) ordinals: Vec<u32>,
 }
 
@@ -327,17 +344,15 @@ pub(crate) struct AdoptionPending {
     verifying: bool,
 }
 
-// Per-job state while adopted files are streaming or active in the graph.
+// Per-job state while adopted files are streaming. Which files' articles in
+// hand are disk slices is `Pipeline::adopted_files`, read with the graph.
 pub(crate) struct AdoptedReaderState {
     activation: u64,
     cancel: Arc<AtomicBool>,
     streaming: bool,
-    // Files currently owned by disk adoption (never mixed with NNTP).
+    // Files verified for this reader whose articles are held from NNTP until
+    // they stream or are reverted, whether or not a slice has arrived.
     adopted_files: HashSet<u32>,
-    // Expected total ordinals per adopted file (to know when a file finished).
-    expected_ordinals: HashMap<u32, usize>,
-    // Ordinals already delivered to the graph for each adopted file.
-    delivered_ordinals: HashMap<u32, Vec<u32>>,
     // Files already reverted to NNTP so any late in-flight chunks are dropped.
     reverted_files: HashSet<u32>,
 }
@@ -684,102 +699,124 @@ fn is_unchanged_regular_file(path: &Path, expected_len: u64) -> bool {
         .is_ok_and(|meta| meta.file_type().is_file() && meta.len() == expected_len)
 }
 
-fn hash_file_md5_16k(path: &Path, expected_len: u64) -> std::io::Result<[u8; 16]> {
-    let mut file = std::fs::File::open(path)?;
+// Whether a file of `length` bytes streams as one slice per article within
+// `MAX_ADOPTED_SLICE_BYTES`. Decided before anything of the file is read.
+fn slice_fits(length: u64, articles: usize) -> bool {
+    articles > 0 && length.div_ceil(articles as u64) <= MAX_ADOPTED_SLICE_BYTES
+}
+
+// Length and modification time of an open regular file, from its handle.
+fn handle_stamp(file: &std::fs::File) -> Option<(u64, SystemTime)> {
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    Some((meta.len(), meta.modified().ok()?))
+}
+
+// Open a candidate once and run `check` on that handle. The candidate is
+// verified when it is a regular file of `expected_len`, `check` passes, and
+// the handle's length and modification time after the check are those
+// before it; then its modification time is returned, for the reader.
+fn verify_on_one_handle(
+    path: &Path,
+    expected_len: u64,
+    check: impl FnOnce(&mut std::fs::File) -> bool,
+) -> Option<SystemTime> {
+    if !is_unchanged_regular_file(path, expected_len) {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let before = handle_stamp(&file)?;
+    if before.0 != expected_len || !check(&mut file) {
+        return None;
+    }
+    (handle_stamp(&file)? == before).then_some(before.1)
+}
+
+// Feed exactly `expected_len` bytes of `file` from where it stands to
+// `update`, failing when it ends early or holds more.
+fn read_whole(
+    file: &mut std::fs::File,
+    expected_len: u64,
+    mut update: impl FnMut(&[u8]),
+) -> std::io::Result<()> {
+    let mut buf = vec![0u8; HASH_BUFFER_BYTES];
+    let mut remaining = expected_len;
+    while remaining > 0 {
+        let want = (remaining as usize).min(buf.len());
+        let read = file.read(&mut buf[..want])?;
+        if read == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "existing file was truncated while hashing",
+            ));
+        }
+        update(&buf[..read]);
+        remaining -= read as u64;
+    }
+    if file.read(&mut buf[..1])? != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "existing file grew past expected length while hashing",
+        ));
+    }
+    Ok(())
+}
+
+fn hash_md5_16k(file: &mut std::fs::File, expected_len: u64) -> std::io::Result<[u8; 16]> {
     let want = (expected_len as usize).min(PAR2_PREFIX_BYTES);
     let mut buf = vec![0u8; want];
     file.read_exact(&mut buf)?;
     Ok(par2_rs::checksum::md5(&buf))
 }
 
-fn hash_file_md5(path: &Path, expected_len: u64) -> std::io::Result<[u8; 16]> {
-    let mut file = std::fs::File::open(path)?;
+// The 16 KiB hash of a file by path: a prefilter among same-length
+// candidates only, never what verifies one.
+fn hash_path_md5_16k(path: &Path, expected_len: u64) -> std::io::Result<[u8; 16]> {
+    hash_md5_16k(&mut std::fs::File::open(path)?, expected_len)
+}
+
+fn hash_md5(file: &mut std::fs::File, expected_len: u64) -> std::io::Result<[u8; 16]> {
     let mut hasher = FileHashState::new();
-    let mut buf = vec![0u8; HASH_BUFFER_BYTES];
-    let mut remaining = expected_len;
-    while remaining > 0 {
-        let want = (remaining as usize).min(buf.len());
-        let read = file.read(&mut buf[..want])?;
-        if read == 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "existing file was truncated while hashing",
-            ));
-        }
-        hasher.update(&buf[..read]);
-        remaining -= read as u64;
-    }
-    if file.read(&mut buf[..1])? != 0 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "existing file grew past expected length while hashing",
-        ));
-    }
+    read_whole(file, expected_len, |bytes| hasher.update(bytes))?;
     Ok(hasher.finalize())
 }
 
-fn hash_file_par3_fingerprint(path: &Path, expected_len: u64) -> std::io::Result<Fingerprint> {
-    let mut file = std::fs::File::open(path)?;
+// A PAR2 file description's hashes, both read on the one handle.
+fn par2_hashes_match(file: &mut std::fs::File, exp: &Par2Expectation) -> bool {
+    hash_md5_16k(file, exp.length).is_ok_and(|h| h == exp.hash_16k)
+        && file.rewind().is_ok()
+        && hash_md5(file, exp.length).is_ok_and(|h| h == exp.hash_full)
+}
+
+fn hash_par3_fingerprint(
+    file: &mut std::fs::File,
+    expected_len: u64,
+) -> std::io::Result<Fingerprint> {
     let mut hasher = FingerprintHasher::new();
-    let mut buf = vec![0u8; HASH_BUFFER_BYTES];
-    let mut remaining = expected_len;
-    while remaining > 0 {
-        let want = (remaining as usize).min(buf.len());
-        let read = file.read(&mut buf[..want])?;
-        if read == 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "existing file was truncated while hashing",
-            ));
-        }
-        hasher.update(&buf[..read]);
-        remaining -= read as u64;
-    }
-    if file.read(&mut buf[..1])? != 0 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "existing file grew past expected length while hashing",
-        ));
-    }
+    read_whole(file, expected_len, |bytes| hasher.update(bytes))?;
     Ok(hasher.finalize())
 }
 
-fn hash_file_crc32(path: &Path, expected_len: u64) -> std::io::Result<u32> {
-    let mut file = std::fs::File::open(path)?;
+fn hash_crc32(file: &mut std::fs::File, expected_len: u64) -> std::io::Result<u32> {
     let mut hasher = crc_turbo::Digest::new(crc_turbo::CrcAlgorithm::Crc32IsoHdlc);
-    let mut buf = vec![0u8; HASH_BUFFER_BYTES];
-    let mut remaining = expected_len;
-    while remaining > 0 {
-        let want = (remaining as usize).min(buf.len());
-        let read = file.read(&mut buf[..want])?;
-        if read == 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "existing file was truncated while hashing",
-            ));
-        }
-        hasher.update(&buf[..read]);
-        remaining -= read as u64;
-    }
-    if file.read(&mut buf[..1])? != 0 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "existing file grew past expected length while hashing",
-        ));
-    }
+    read_whole(file, expected_len, |bytes| hasher.update(bytes))?;
     Ok(hasher.finalize() as u32)
 }
 
-fn verify_samples_on_disk(candidate: &SampleVerifyCandidate) -> bool {
+// The file's modification time when every sampled article matches its bytes
+// on disk, read on one handle that did not change meanwhile.
+fn verify_samples_on_disk(candidate: &SampleVerifyCandidate) -> Option<SystemTime> {
     if candidate.disk_len == 0 || candidate.samples.is_empty() {
-        return false;
+        return None;
     }
-    if !is_unchanged_regular_file(&candidate.disk_path, candidate.disk_len) {
-        return false;
-    }
-    let Ok(mut file) = std::fs::File::open(&candidate.disk_path) else {
-        return false;
-    };
+    verify_on_one_handle(&candidate.disk_path, candidate.disk_len, |file| {
+        samples_match(file, candidate)
+    })
+}
+
+fn samples_match(file: &mut std::fs::File, candidate: &SampleVerifyCandidate) -> bool {
     for sample in &candidate.samples {
         let Some(end) = sample.offset.checked_add(sample.bytes.len() as u64) else {
             return false;
@@ -845,24 +882,24 @@ fn verify_candidates_blocking(
                 }
 
                 if let Some(&exp) = par2.get(filename) {
-                    if exp.length == 0 {
+                    if exp.length == 0 || !slice_fits(exp.length, ordinals.len()) {
                         continue;
                     }
-                    let mut matched_path: Option<PathBuf> = None;
+                    let mut matched: Option<(PathBuf, SystemTime)> = None;
 
                     // 1. Try matching by name first (exact, then unambiguous case-insensitive).
                     if let Some(entry) = inventory.find_by_name(filename)
                         && entry.len == exp.length
-                        && is_unchanged_regular_file(&entry.path, exp.length)
-                        && hash_file_md5_16k(&entry.path, exp.length)
-                            .is_ok_and(|h| h == exp.hash_16k)
-                        && hash_file_md5(&entry.path, exp.length).is_ok_and(|h| h == exp.hash_full)
+                        && let Some(modified) =
+                            verify_on_one_handle(&entry.path, exp.length, |file| {
+                                par2_hashes_match(file, &exp)
+                            })
                     {
-                        matched_path = Some(entry.path.clone());
+                        matched = Some((entry.path.clone(), modified));
                     }
 
                     // 2. Fallback: match by exact length and 16 KiB hash (handles obfuscated names).
-                    if matched_path.is_none()
+                    if matched.is_none()
                         && let Some(indices) = by_length.get(&exp.length)
                     {
                         for &entry_idx in indices {
@@ -875,23 +912,26 @@ fn verify_candidates_blocking(
                             }
                             let h16 = *cached_md5_16k
                                 .entry(entry_idx)
-                                .or_insert_with(|| hash_file_md5_16k(&entry.path, exp.length).ok());
+                                .or_insert_with(|| hash_path_md5_16k(&entry.path, exp.length).ok());
                             if h16 == Some(exp.hash_16k)
-                                && hash_file_md5(&entry.path, exp.length)
-                                    .is_ok_and(|h| h == exp.hash_full)
+                                && let Some(modified) =
+                                    verify_on_one_handle(&entry.path, exp.length, |file| {
+                                        par2_hashes_match(file, &exp)
+                                    })
                             {
-                                matched_path = Some(entry.path.clone());
+                                matched = Some((entry.path.clone(), modified));
                                 break;
                             }
                         }
                     }
 
-                    if let Some(path) = matched_path {
+                    if let Some((path, modified)) = matched {
                         adopted.push(AdoptedFile {
                             file_index: *file_index,
                             path,
                             filename: filename.clone(),
                             length: exp.length,
+                            modified,
                             ordinals: ordinals.clone(),
                         });
                     }
@@ -899,21 +939,24 @@ fn verify_candidates_blocking(
                 }
 
                 if let Some(&exp) = par3.get(filename) {
-                    if exp.length == 0 {
+                    if exp.length == 0 || !slice_fits(exp.length, ordinals.len()) {
                         continue;
                     }
-                    let mut matched_path: Option<PathBuf> = None;
+                    let fingerprint_matches = |file: &mut std::fs::File| {
+                        hash_par3_fingerprint(file, exp.length)
+                            .is_ok_and(|fp| fp == exp.fingerprint)
+                    };
+                    let mut matched: Option<(PathBuf, SystemTime)> = None;
 
                     if let Some(entry) = inventory.find_by_name(filename)
                         && entry.len == exp.length
-                        && is_unchanged_regular_file(&entry.path, exp.length)
-                        && hash_file_par3_fingerprint(&entry.path, exp.length)
-                            .is_ok_and(|fp| fp == exp.fingerprint)
+                        && let Some(modified) =
+                            verify_on_one_handle(&entry.path, exp.length, fingerprint_matches)
                     {
-                        matched_path = Some(entry.path.clone());
+                        matched = Some((entry.path.clone(), modified));
                     }
 
-                    if matched_path.is_none()
+                    if matched.is_none()
                         && let Some(indices) = by_length.get(&exp.length)
                     {
                         for &entry_idx in indices {
@@ -921,24 +964,22 @@ fn verify_candidates_blocking(
                                 return Vec::new();
                             }
                             let entry = &inventory.entries[entry_idx];
-                            if !is_unchanged_regular_file(&entry.path, exp.length) {
-                                continue;
-                            }
-                            if hash_file_par3_fingerprint(&entry.path, exp.length)
-                                .is_ok_and(|fp| fp == exp.fingerprint)
+                            if let Some(modified) =
+                                verify_on_one_handle(&entry.path, exp.length, fingerprint_matches)
                             {
-                                matched_path = Some(entry.path.clone());
+                                matched = Some((entry.path.clone(), modified));
                                 break;
                             }
                         }
                     }
 
-                    if let Some(path) = matched_path {
+                    if let Some((path, modified)) = matched {
                         adopted.push(AdoptedFile {
                             file_index: *file_index,
                             path,
                             filename: filename.clone(),
                             length: exp.length,
+                            modified,
                             ordinals: ordinals.clone(),
                         });
                     }
@@ -966,28 +1007,36 @@ fn verify_candidates_blocking(
                 let Some(entry) = inventory.find_by_name(filename) else {
                     continue;
                 };
-                if entry.len == 0 || !is_unchanged_regular_file(&entry.path, entry.len) {
+                if entry.len == 0 || !slice_fits(entry.len, ordinals.len()) {
                     continue;
                 }
-                match hash_file_crc32(&entry.path, entry.len) {
-                    Ok(actual_crc) if actual_crc == expected_crc => {
-                        adopted.push(AdoptedFile {
-                            file_index: *file_index,
-                            path: entry.path.clone(),
-                            filename: filename.clone(),
-                            length: entry.len,
-                            ordinals: ordinals.clone(),
-                        });
-                    }
-                    Ok(_) => {
-                        debug!(
-                            filename = %filename,
-                            "skipping existing file: CRC32 does not match NZB SFV"
-                        );
-                    }
-                    Err(error) => {
-                        warn!(path = %entry.path.display(), %error, "failed to hash existing file for SFV verification");
-                    }
+                let modified = verify_on_one_handle(
+                    &entry.path,
+                    entry.len,
+                    |file| match hash_crc32(file, entry.len) {
+                        Ok(actual_crc) if actual_crc == expected_crc => true,
+                        Ok(_) => {
+                            debug!(
+                                filename = %filename,
+                                "skipping existing file: CRC32 does not match NZB SFV"
+                            );
+                            false
+                        }
+                        Err(error) => {
+                            warn!(path = %entry.path.display(), %error, "failed to hash existing file for SFV verification");
+                            false
+                        }
+                    },
+                );
+                if let Some(modified) = modified {
+                    adopted.push(AdoptedFile {
+                        file_index: *file_index,
+                        path: entry.path.clone(),
+                        filename: filename.clone(),
+                        length: entry.len,
+                        modified,
+                        ordinals: ordinals.clone(),
+                    });
                 }
             }
         }
@@ -996,12 +1045,20 @@ fn verify_candidates_blocking(
                 if cancel.load(Ordering::Acquire) {
                     return Vec::new();
                 }
-                if verify_samples_on_disk(&candidate) {
+                if !slice_fits(candidate.disk_len, candidate.ordinals.len()) {
+                    debug!(
+                        filename = %candidate.filename,
+                        "skipping existing file: its slices would pass the adopted slice bound"
+                    );
+                    continue;
+                }
+                if let Some(modified) = verify_samples_on_disk(&candidate) {
                     adopted.push(AdoptedFile {
                         file_index: candidate.file_index,
                         path: candidate.disk_path,
                         filename: candidate.filename,
                         length: candidate.disk_len,
+                        modified,
                         ordinals: candidate.ordinals,
                     });
                 } else {
@@ -1051,8 +1108,18 @@ pub(crate) fn spawn_adopted_reader(
             if n == 0 {
                 continue;
             }
+            let verified = Some((file.length, file.modified));
             let mut reader = match std::fs::File::open(&file.path) {
-                Ok(reader) => reader,
+                Ok(reader) if handle_stamp(&reader) == verified => reader,
+                Ok(_) => {
+                    let _ = tx.blocking_send(AdoptedMessage::ReadFailed {
+                        job_id,
+                        activation,
+                        file_index: file.file_index,
+                        error: "existing file changed after it was verified".to_string(),
+                    });
+                    continue;
+                }
                 Err(error) => {
                     let _ = tx.blocking_send(AdoptedMessage::ReadFailed {
                         job_id,
@@ -1098,6 +1165,25 @@ pub(crate) fn spawn_adopted_reader(
                 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
                 if let Some(ref hook) = hook {
                     hook.chunks_read.fetch_add(1, Ordering::AcqRel);
+                }
+                // The last slice goes only from the file that was verified:
+                // one changed since, through this handle, is fetched whole.
+                if idx + 1 == file.ordinals.len() {
+                    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+                    if let Some(ref hook) = hook
+                        && let Some(ref before_last_slice) = hook.before_last_slice
+                    {
+                        before_last_slice(file.file_index, &file.path);
+                    }
+                    if handle_stamp(&reader) != verified {
+                        let _ = tx.blocking_send(AdoptedMessage::ReadFailed {
+                            job_id,
+                            activation,
+                            file_index: file.file_index,
+                            error: "existing file changed while it was streamed".to_string(),
+                        });
+                        break;
+                    }
                 }
                 let crc32 = crc_turbo::checksum(crc_turbo::CrcAlgorithm::Crc32IsoHdlc, &buf) as u32;
                 let declared_end = offset + chunk_len;
@@ -1161,6 +1247,10 @@ impl Pipeline {
             return HashSet::new();
         };
         let files = &state.spec.files;
+        // Only what the job's queue would itself take is held from it or
+        // fetched for the check, so what the queue leaves out stays out.
+        let parts = Self::held_parts(&self.uu_files, &self.unanchored_parked, job_id);
+        let leaves_out = |seg_id: &SegmentId| !Self::queues_article(seg_id, skip, &parts);
 
         // 1. Prefer PAR2 / PAR3 index files declared in the NZB.
         let mut par_indices: Vec<(u32, CheckFileFormat)> = Vec::new();
@@ -1195,7 +1285,7 @@ impl Pipeline {
                         file_id,
                         segment_number: seg.ordinal,
                     };
-                    if skip.contains(&seg_id) {
+                    if leaves_out(&seg_id) {
                         continue;
                     }
                     if par_set.contains(&file_index) {
@@ -1229,7 +1319,7 @@ impl Pipeline {
                             file_id,
                             segment_number: seg.ordinal,
                         };
-                        if skip.contains(&seg_id) {
+                        if leaves_out(&seg_id) {
                             continue;
                         }
                         if sfv_set.contains(&file_index) {
@@ -1266,7 +1356,7 @@ impl Pipeline {
                             file_id,
                             segment_number: last_ord,
                         };
-                        if !skip.contains(&last_seg) {
+                        if !leaves_out(&last_seg) {
                             waiting_segments.insert(last_seg);
                             sampled_segments.push(last_seg);
                             sample_targets.insert(last_seg, (cand_idx, true));
@@ -1277,7 +1367,7 @@ impl Pipeline {
                                 file_id,
                                 segment_number: other_ord,
                             };
-                            if !skip.contains(&other_seg) {
+                            if !leaves_out(&other_seg) {
                                 waiting_segments.insert(other_seg);
                                 sampled_segments.push(other_seg);
                                 sample_targets.insert(other_seg, (cand_idx, false));
@@ -1304,7 +1394,7 @@ impl Pipeline {
                             file_id,
                             segment_number: seg.ordinal,
                         };
-                        if skip.contains(&seg_id) || waiting_segments.contains(&seg_id) {
+                        if leaves_out(&seg_id) || waiting_segments.contains(&seg_id) {
                             continue;
                         }
                         held_segments.push(seg_id);
@@ -1361,59 +1451,6 @@ impl Pipeline {
         }
         if let Some(reader) = self.adopted_readers.remove(&job_id) {
             reader.cancel.store(true, Ordering::Release);
-        }
-    }
-
-    // Before checkpointing a paused job, send back every delivered adopted
-    // article of any adopted file that has not yet finished streaming so a
-    // resumed run never mixes disk slices with NNTP articles in the same file.
-    pub(crate) fn send_back_incomplete_adopted_files(&mut self, job_id: JobId) {
-        let incomplete: Vec<(u32, Vec<u32>)> = {
-            let Some(reader) = self.adopted_readers.get(&job_id) else {
-                return;
-            };
-            reader
-                .adopted_files
-                .iter()
-                .filter_map(|&file_index| {
-                    let expected = reader
-                        .expected_ordinals
-                        .get(&file_index)
-                        .copied()
-                        .unwrap_or(0);
-                    let delivered = reader
-                        .delivered_ordinals
-                        .get(&file_index)
-                        .cloned()
-                        .unwrap_or_default();
-                    (delivered.len() < expected && !delivered.is_empty())
-                        .then_some((file_index, delivered))
-                })
-                .collect()
-        };
-
-        if incomplete.is_empty() {
-            return;
-        }
-        let limit = self.graph_job_slot_limit(job_id);
-        for (file_index, ordinals) in incomplete {
-            let file_id = NzbFileId { job_id, file_index };
-            if let Some(file) = self
-                .jobs
-                .get_mut(&job_id)
-                .and_then(|state| state.articles.assembly_mut()?.file_mut(file_id))
-            {
-                for &ordinal in &ordinals {
-                    file.withdraw_placement(ordinal);
-                }
-            }
-            for ordinal in ordinals {
-                if let Some(graph) = self.graph_jobs.get_mut(&job_id)
-                    && let Err(error) = graph.send_back(VolumeIndex(file_index), ordinal, limit)
-                {
-                    self.after_graph_result(job_id, Err(error));
-                }
-            }
         }
     }
 
@@ -1655,25 +1692,30 @@ impl Pipeline {
         });
     }
 
-    // Revert an adopted file completely back to NNTP: send back every
-    // delivered adopted article via `GraphJob::send_back`, withdraw all
-    // placements in assembly, and queue every ordinal of the file for NNTP.
-    // Returns true if `file_index` was an adopted file.
+    // Revert an adopted file completely back to NNTP, with or without a live
+    // reader: withdraw every placement in assembly, send back every article
+    // the graph holds of the file via `GraphJob::send_back`, and queue every
+    // ordinal of the file for NNTP once. Returns true if `file_index` was an
+    // adopted file: one with a slice in the graph (`Pipeline::adopted_files`)
+    // or one a live reader still plans to stream, its articles held.
     pub(crate) fn revert_adopted_file_to_nntp(&mut self, job_id: JobId, file_index: u32) -> bool {
-        let delivered = {
-            let Some(reader) = self.adopted_readers.get_mut(&job_id) else {
-                return false;
-            };
-            if !reader.adopted_files.remove(&file_index) {
-                return false;
+        let in_set = self
+            .adopted_files
+            .get_mut(&job_id)
+            .is_some_and(|files| files.remove(&file_index));
+        let planned = match self.adopted_readers.get_mut(&job_id) {
+            Some(reader) => {
+                let planned = reader.adopted_files.remove(&file_index);
+                if in_set || planned {
+                    reader.reverted_files.insert(file_index);
+                }
+                planned
             }
-            reader.reverted_files.insert(file_index);
-            reader.expected_ordinals.remove(&file_index);
-            reader
-                .delivered_ordinals
-                .remove(&file_index)
-                .unwrap_or_default()
+            None => false,
         };
+        if !in_set && !planned {
+            return false;
+        }
 
         let file_id = NzbFileId { job_id, file_index };
         let all_ordinals: Vec<u32> = match self
@@ -1695,23 +1737,82 @@ impl Pipeline {
             }
         }
 
+        let volume = VolumeIndex(file_index);
+        let in_hand: Vec<u32> = self
+            .graph_jobs
+            .get(&job_id)
+            .map(|graph| {
+                graph
+                    .arrived_ranges(volume)
+                    .into_iter()
+                    .map(|(ordinal, _)| ordinal)
+                    .collect()
+            })
+            .unwrap_or_default();
         let limit = self.graph_job_slot_limit(job_id);
-        for ordinal in delivered {
+        for ordinal in in_hand {
             if let Some(graph) = self.graph_jobs.get_mut(&job_id)
-                && let Err(error) = graph.send_back(VolumeIndex(file_index), ordinal, limit)
+                && let Err(error) = graph.send_back(volume, ordinal, limit)
             {
                 self.after_graph_result(job_id, Err(error));
             }
         }
 
-        for ordinal in all_ordinals {
-            self.push_requeued_segment(SegmentId {
+        // An ordinal already queued (a restore queues what it did not hold)
+        // is taken out first, so each ordinal is queued exactly once.
+        let segments = || {
+            all_ordinals.iter().map(move |&ordinal| SegmentId {
                 file_id,
                 segment_number: ordinal,
-            });
+            })
+        };
+        if let Some(active) = self
+            .jobs
+            .get_mut(&job_id)
+            .and_then(|state| state.articles.active_mut())
+        {
+            active.download_queue.extract_segments(segments());
+            active.recovery_queue.extract_segments(segments());
+        }
+        for segment_id in segments() {
+            self.push_requeued_segment(segment_id);
         }
         self.download_dispatch_wake = true;
         true
+    }
+
+    // A restored graph holds disk slices of the files in `adopted`. The set
+    // is installed, and each file of it the graph does not hold whole is
+    // fetched again, whole, from NNTP. Runs once the assembly, the queue and
+    // the graph are in place and before anything of the job is dispatched,
+    // so the restore's queue never sends a real article into a file of
+    // slices.
+    pub(crate) fn restore_adopted_files(&mut self, job_id: JobId, adopted: BTreeSet<u32>) {
+        if adopted.is_empty() {
+            return;
+        }
+        let partial: Vec<u32> = {
+            let (Some(graph), Some(state)) = (self.graph_jobs.get(&job_id), self.jobs.get(&job_id))
+            else {
+                return;
+            };
+            adopted
+                .iter()
+                .copied()
+                .filter(|&file_index| {
+                    let expected = state
+                        .spec
+                        .files
+                        .get(file_index as usize)
+                        .map_or(0, |file| file.segments.len());
+                    graph.arrived_ranges(VolumeIndex(file_index)).len() != expected
+                })
+                .collect()
+        };
+        self.adopted_files.insert(job_id, adopted);
+        for file_index in partial {
+            self.revert_adopted_file_to_nntp(job_id, file_index);
+        }
     }
 
     pub(crate) fn handle_adopted_message(&mut self, msg: AdoptedMessage) {
@@ -1794,10 +1895,6 @@ impl Pipeline {
 
         if !adopted.is_empty() {
             let cancel = Arc::new(AtomicBool::new(false));
-            let expected_ordinals: HashMap<u32, usize> = adopted
-                .iter()
-                .map(|file| (file.file_index, file.ordinals.len()))
-                .collect();
             self.adopted_readers.insert(
                 job_id,
                 AdoptedReaderState {
@@ -1805,8 +1902,6 @@ impl Pipeline {
                     cancel: Arc::clone(&cancel),
                     streaming: true,
                     adopted_files,
-                    expected_ordinals,
-                    delivered_ordinals: HashMap::new(),
                     reverted_files: HashSet::new(),
                 },
             );
@@ -1859,6 +1954,12 @@ impl Pipeline {
             return;
         }
         let decoded_size = data.len_bytes() as u32;
+        // The file is known as adopted before any slice of it reaches the
+        // graph, so no checkpoint holds a slice of a file outside the set.
+        self.adopted_files
+            .entry(job_id)
+            .or_default()
+            .insert(segment_id.file_id.file_index);
         if let Some(file) = state
             .articles
             .assembly_mut()
@@ -1881,15 +1982,6 @@ impl Pipeline {
         );
         if self.held_for_full_disk(job_id) {
             return;
-        }
-        if let Some(reader) = self.adopted_readers.get_mut(&job_id)
-            && reader.activation == activation
-        {
-            reader
-                .delivered_ordinals
-                .entry(segment_id.file_id.file_index)
-                .or_default()
-                .push(segment_id.segment_number);
         }
         // Count adopted bytes in `downloaded_bytes` (matching checkpoint-restored
         // bytes), but not in the per-category download counter.

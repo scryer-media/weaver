@@ -738,13 +738,14 @@ impl Pipeline {
                         }
                     }
                 }
-                let (graph, skip, held) = match read.restored {
+                let (graph, skip, held, adopted_files) = match read.restored {
                     Some(GraphRestore {
                         job,
                         skip,
                         held,
                         feed_verdict,
                         in_hand_bytes,
+                        adopted_files,
                     }) => {
                         self.post_probes.restore_verdict(job_id, feed_verdict);
                         // What the checkpoint has in hand is downloaded, in
@@ -754,9 +755,9 @@ impl Pipeline {
                             state.restored_download_floor_bytes =
                                 state.restored_download_floor_bytes.max(in_hand_bytes);
                         }
-                        (Some(job), skip, held)
+                        (Some(job), skip, held, adopted_files)
                     }
-                    None => (None, HashSet::new(), Vec::new()),
+                    None => (None, HashSet::new(), Vec::new(), Default::default()),
                 };
                 let held_for_adoption = match (graph.is_none(), read.adoption_inventory) {
                     (true, Some(inventory)) => {
@@ -769,6 +770,7 @@ impl Pipeline {
                     &skip,
                     &held_for_adoption,
                     graph,
+                    adopted_files,
                     read.repeated,
                     held,
                     &read.volumes,
@@ -796,6 +798,7 @@ impl Pipeline {
         skip: &HashSet<SegmentId>,
         adopted: &HashSet<SegmentId>,
         graph: Option<crate::pipeline::graph::job::GraphJob>,
+        adopted_files: std::collections::BTreeSet<u32>,
         repeated: Option<Arc<RepeatedArticles>>,
         held_parts: Vec<HeldPart>,
         volumes: &[(
@@ -839,6 +842,7 @@ impl Pipeline {
         match graph {
             Some(graph) => {
                 self.install_graph_job(job_id, graph, held_parts);
+                self.restore_adopted_files(job_id, adopted_files);
                 self.post_restored(job_id);
             }
             None => self.admit_graph_job(job_id, volumes, adopted),
@@ -855,6 +859,7 @@ impl Pipeline {
     // still out is disowned. The caller removes a job that leaves.
     pub(crate) fn release_job_articles(&mut self, job_id: JobId) {
         self.cancel_adoption(job_id);
+        self.adopted_files.remove(&job_id);
         let graph = self.graph_jobs.get(&job_id);
         if let (Some(graph), Some(state)) = (graph, self.jobs.get(&job_id)) {
             let figures = Self::graph_remaining(graph, &state.spec);
@@ -976,7 +981,6 @@ impl Pipeline {
         {
             warn!(job_id = job_id.0, %error, "could not page graph holds out for a pause");
         }
-        self.send_back_incomplete_adopted_files(job_id);
         self.checkpoint_graph_job(job_id);
         self.release_job_articles(job_id);
         self.segment_terminal_states
@@ -1003,7 +1007,7 @@ impl Pipeline {
     // The parts of a job that arrived and wait to be placed: uuencode parts
     // ahead of their file's cursor, and articles that declared no usable
     // start ahead of the ordinal they follow.
-    fn held_parts(
+    pub(super) fn held_parts(
         uu_files: &HashMap<NzbFileId, UuFileAssembly>,
         unanchored_parked: &UnanchoredPark,
         job_id: JobId,

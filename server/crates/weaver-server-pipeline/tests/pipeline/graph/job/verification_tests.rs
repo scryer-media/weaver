@@ -51,6 +51,7 @@ pub(super) fn rows(delta: Delta) -> GraphCheckpoint {
         parts: delta.parts.into_values().flatten().collect(),
         holds: delta.holds.into_values().flatten().collect(),
         held_parts: delta.held_parts.into_values().flatten().collect(),
+        adopted_files: delta.adopted_files.unwrap_or_default(),
     }
 }
 

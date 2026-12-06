@@ -2071,3 +2071,20 @@ kind = "sql"
 file = "migrations/0141_job_history_incomplete_files/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 142
+description = "keep the files of an NZB job streamed from an existing folder"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0142_job_adopted_files/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0142_job_adopted_files/postgres.sql"
+engine = "postgres"
+scope = "all"

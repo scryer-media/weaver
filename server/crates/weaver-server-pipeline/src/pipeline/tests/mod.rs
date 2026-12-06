@@ -1940,6 +1940,7 @@ pub async fn insert_active_job_with_persisted_nzb_named(
         &HashSet::new(),
         &HashSet::new(),
         None,
+        Default::default(),
         None,
         Vec::new(),
         &[],

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -15,6 +15,7 @@ use super::{
     pump_pipeline_runtime_queues, retire_pipeline_database,
 };
 use crate::history::attributes::EXISTING_DIR_ATTRIBUTE_KEY;
+use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use crate::jobs::model::{FileSpec, JobSpec, JobState, JobStatus, MessageIds, SegmentSpec};
 use crate::jobs::persistence::JobsPersistenceInternalQueries;
 use crate::jobs::persistence::JobsPersistenceQueries;
@@ -30,6 +31,61 @@ pub struct AdoptedOutcome {
     pub nntp_requests: BTreeMap<(u32, u32), usize>,
     pub category_bytes: u64,
     pub downloaded_bytes: u64,
+    // What the job held as its graph came back, before anything of it was
+    // dispatched; `None` for a run that never left the pipeline.
+    pub restored: Option<RestoredState>,
+}
+
+pub struct RestoredState {
+    // The adopted files the checkpoint the job came back from recorded.
+    pub checkpointed: BTreeSet<u32>,
+    // The files the pipeline holds as adopted once the graph is installed.
+    pub adopted: BTreeSet<u32>,
+    // How many articles of each posted file the graph holds.
+    pub in_hand: Vec<usize>,
+}
+
+// What the job holds once its graph is back: the adopted set the pipeline
+// installed, and each file's articles in hand.
+fn restored_state(
+    pipeline: &Pipeline,
+    job_id: JobId,
+    checkpointed: BTreeSet<u32>,
+) -> RestoredState {
+    let files = pipeline
+        .jobs
+        .get(&job_id)
+        .map_or(0, |state| state.spec.files.len());
+    let graph = pipeline.graph_jobs.get(&job_id);
+    RestoredState {
+        checkpointed,
+        adopted: pipeline
+            .adopted_files
+            .get(&job_id)
+            .cloned()
+            .unwrap_or_default(),
+        in_hand: (0..files as u32)
+            .map(|file| {
+                graph.map_or(0, |graph| {
+                    graph.arrived_ranges(weaver_graph::VolumeIndex(file)).len()
+                })
+            })
+            .collect(),
+    }
+}
+
+// The adopted files the job's committed checkpoint records, once its
+// current state is checkpointed and every queued write has landed.
+async fn checkpointed_adopted_files(pipeline: &mut Pipeline, job_id: JobId) -> BTreeSet<u32> {
+    pipeline.checkpoint_graph_job(job_id);
+    pipeline.flush_graph_checkpoint(job_id);
+    pipeline.db.flush_write_queue().await.unwrap();
+    pipeline
+        .db
+        .load_graph_checkpoint(job_id)
+        .unwrap()
+        .expect("the job's checkpoint committed")
+        .adopted_files
 }
 
 fn spec_for_posts(posts: &[Post], existing_dir: &Path) -> JobSpec {
@@ -337,6 +393,7 @@ pub async fn run_adopted_job(
         nntp_requests,
         category_bytes: category_bytes.load(Ordering::Acquire),
         downloaded_bytes,
+        restored: None,
     }
 }
 
@@ -356,7 +413,7 @@ pub async fn run_adopted_job_pause_during_streaming(
     pipeline.adoption_test_hook = Some(AdoptionTestHook {
         chunks_read: Arc::clone(&chunks_read),
         pause_after_chunk: Some((1, Arc::clone(&gate))),
-        fail_after_chunk: None,
+        ..AdoptionTestHook::default()
     });
 
     let category_bytes = Arc::new(AtomicU64::new(0));
@@ -441,8 +498,16 @@ pub async fn run_adopted_job_pause_during_streaming(
     // Resume the job cleanly (clear the test hook so the resumed run doesn't
     // block on the old gate) and drive it to completion.
     pipeline.adoption_test_hook = None;
+    pipeline.db.flush_write_queue().await.unwrap();
+    let checkpointed = pipeline
+        .db
+        .load_graph_checkpoint(JOB)
+        .unwrap()
+        .expect("the paused job's checkpoint committed")
+        .adopted_files;
     pipeline.resume_job_runtime(JOB).unwrap();
     activate_job(&mut pipeline, JOB).await;
+    let restored = restored_state(&pipeline, JOB, checkpointed);
 
     let mut downloaded_bytes = 0u64;
     let status = drive_until_terminal(
@@ -463,6 +528,150 @@ pub async fn run_adopted_job_pause_during_streaming(
         nntp_requests,
         category_bytes: category_bytes.load(Ordering::Acquire),
         downloaded_bytes,
+        restored: Some(restored),
     };
     (outcome, reads_at_pause, reads_after_resume)
+}
+
+// What happens to the job once its graph is back from the checkpoint.
+pub enum AfterRestore {
+    Nothing,
+    // The article is sent back, as a decoder that refuted its placement
+    // sends it back.
+    SendBack { file: u32, ordinal: u32 },
+}
+
+// Run an adopted job until the reader has sent `chunks` slices and waits,
+// take the job's checkpoint, and drop the pipeline without a pause, as a
+// crash would. The pipeline opened again on the same folders restores the
+// job from that checkpoint, `after` happens to it, and it runs to the end.
+pub async fn run_adopted_job_restarted_after(
+    posts: &[Post],
+    existing_dir: &Path,
+    chunks: usize,
+    after: AfterRestore,
+) -> AdoptedOutcome {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let (mut pipeline, _, complete_dir) =
+        new_direct_pipeline_with_backlog(&temp_dir, 16 * 1024 * 1024, 1).await;
+    let chunks_read = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(AdoptionGate::default());
+    pipeline.adoption_test_hook = Some(AdoptionTestHook {
+        chunks_read: Arc::clone(&chunks_read),
+        pause_after_chunk: Some((chunks, Arc::clone(&gate))),
+        ..AdoptionTestHook::default()
+    });
+    let category_bytes = Arc::new(AtomicU64::new(0));
+    let spec = spec_for_posts(posts, existing_dir);
+    insert_queued_job(&mut pipeline, JOB, spec, Arc::clone(&category_bytes)).await;
+    activate_job(&mut pipeline, JOB).await;
+
+    let mut nntp_requests = BTreeMap::new();
+    while chunks_read.load(Ordering::Acquire) < chunks {
+        while let Ok(msg) = pipeline.adopted_rx.try_recv() {
+            pipeline.handle_adopted_message(msg);
+        }
+        for said in pipeline.graph_runs.waiting() {
+            pipeline.graph_run_said(said);
+        }
+        if let Some(seg_id) = pop_next_download(&mut pipeline, JOB) {
+            *nntp_requests
+                .entry((seg_id.file_id.file_index, seg_id.segment_number))
+                .or_insert(0) += 1;
+            let result = decode_result_for(posts, seg_id);
+            pipeline
+                .handle_decode_done(DecodeDone::Success {
+                    result,
+                    source: SegmentSource {
+                        servers: PoolServers::none(),
+                    },
+                })
+                .await;
+            continue;
+        }
+        if chunks_read.load(Ordering::Acquire) >= chunks {
+            break;
+        }
+        tokio::select! {
+            Some(msg) = pipeline.adopted_rx.recv() => {
+                pipeline.handle_adopted_message(msg);
+            }
+            Some(said) = pipeline.graph_runs.recv() => {
+                pipeline.graph_run_said(said);
+            }
+            Some(reply) = pipeline.db_reply_rx.recv() => {
+                pipeline.handle_db_reply(reply).await;
+            }
+        }
+    }
+    // Every slice the reader sent before it waits is in the channel.
+    gate.reached().await;
+    while let Ok(msg) = pipeline.adopted_rx.try_recv() {
+        pipeline.handle_adopted_message(msg);
+    }
+    for said in pipeline.graph_runs.waiting() {
+        pipeline.graph_run_said(said);
+    }
+    let checkpointed = checkpointed_adopted_files(&mut pipeline, JOB).await;
+
+    // No pause, no stop: the pipeline is dropped as it stands.
+    retire_pipeline_database(pipeline).await;
+    gate.open();
+
+    let (mut pipeline, intermediate_dir, _) =
+        new_direct_pipeline_with_backlog(&temp_dir, 16 * 1024 * 1024, 1).await;
+    let startup = crate::operations::recovery::recover_server_state(
+        &pipeline.db,
+        &temp_dir.path().join("data"),
+        &intermediate_dir,
+    )
+    .await
+    .unwrap();
+    let request = startup
+        .to_restore
+        .into_iter()
+        .find(|candidate| candidate.job_id == JOB)
+        .expect("the job comes back as in-progress work")
+        .request;
+    pipeline.restore_job(request).await.unwrap();
+    if pipeline
+        .jobs
+        .get(&JOB)
+        .is_some_and(|state| matches!(state.articles, crate::jobs::model::JobArticles::Queued(_)))
+    {
+        activate_job(&mut pipeline, JOB).await;
+    }
+    let restored = restored_state(&pipeline, JOB, checkpointed);
+    match after {
+        AfterRestore::Nothing => {}
+        AfterRestore::SendBack { file, ordinal } => {
+            pipeline.graph_article_sent_back(SegmentId {
+                file_id: weaver_server_base::jobs::ids::NzbFileId {
+                    job_id: JOB,
+                    file_index: file,
+                },
+                segment_number: ordinal,
+            });
+        }
+    }
+
+    let mut downloaded_bytes = 0u64;
+    let status = drive_until_terminal(
+        &mut pipeline,
+        JOB,
+        posts,
+        &mut nntp_requests,
+        &mut downloaded_bytes,
+    )
+    .await;
+    let delivered = read_delivered_files(&complete_dir);
+    retire_pipeline_database(pipeline).await;
+    AdoptedOutcome {
+        status,
+        delivered,
+        nntp_requests,
+        category_bytes: category_bytes.load(Ordering::Acquire),
+        downloaded_bytes,
+        restored: Some(restored),
+    }
 }

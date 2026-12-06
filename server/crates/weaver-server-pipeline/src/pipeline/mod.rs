@@ -2082,6 +2082,10 @@ pub struct Pipeline {
     pub(super) adoption_pending: HashMap<JobId, adoption::AdoptionPending>,
     // Active disk readers and adopted-file ownership per job.
     pub(super) adopted_readers: HashMap<JobId, adoption::AdoptedReaderState>,
+    // Per active job, the files whose articles in hand are slices streamed
+    // from disk: such a file never takes a real article beside them. It
+    // rides the job's checkpoint, so a restore knows it too.
+    pub(super) adopted_files: HashMap<JobId, std::collections::BTreeSet<u32>>,
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     pub adoption_test_hook: Option<adoption::AdoptionTestHook>,
     pub(super) move_done_tx: mpsc::Sender<MoveToCompleteDone>,

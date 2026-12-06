@@ -700,6 +700,16 @@ impl Pipeline {
         );
     }
 
+    // Whether the job's queue takes the article as it is built: it is neither
+    // in hand (`skip`) nor arrived and waiting to be placed (`held`).
+    pub(crate) fn queues_article(
+        segment_id: &SegmentId,
+        skip: &HashSet<SegmentId>,
+        held: &HashSet<SegmentId>,
+    ) -> bool {
+        !skip.contains(segment_id) && !held.contains(segment_id)
+    }
+
     // The job's assembly and its download queue. Every article starts at the
     // one neutral priority, in posted order: the job's root is the only
     // ranker, and its classes raise what it wants and park what its objects
@@ -744,7 +754,7 @@ impl Pipeline {
                 };
                 if skip.contains(&segment_id) {
                     let _ = file_assembly.commit_segment(seg.ordinal, seg.bytes);
-                } else if !held.contains(&segment_id) {
+                } else if Self::queues_article(&segment_id, skip, held) {
                     download_queue.push_article(
                         segment_id,
                         &groups,
@@ -1218,7 +1228,7 @@ impl Pipeline {
         // articles are on disk, so the queue skips exactly those. A job with
         // no checkpoint has nothing that says what its files hold: it is
         // admitted afresh from its spec and fetches from the start.
-        let (graph_restore, skip, held_parts, in_hand_bytes) = match graph {
+        let (graph_restore, skip, held_parts, in_hand_bytes, adopted_files) = match graph {
             Some(restored) => {
                 self.post_probes
                     .restore_verdict(job_id, restored.feed_verdict);
@@ -1227,9 +1237,10 @@ impl Pipeline {
                     restored.skip,
                     restored.held,
                     restored.in_hand_bytes,
+                    restored.adopted_files,
                 )
             }
-            None => (None, HashSet::new(), Vec::new(), 0),
+            None => (None, HashSet::new(), Vec::new(), 0, Default::default()),
         };
         // The parts that arrived and wait to be placed are in hand too, but
         // not yet on the job's files.
@@ -1441,6 +1452,7 @@ impl Pipeline {
                 &skip,
                 &HashSet::new(),
                 graph_restore,
+                adopted_files,
                 repeated,
                 held_parts,
                 &volumes,

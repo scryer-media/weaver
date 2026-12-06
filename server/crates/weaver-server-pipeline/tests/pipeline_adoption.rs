@@ -8,7 +8,8 @@ use std::sync::atomic::AtomicUsize;
 use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::adoption::AdoptionTestHook;
 use weaver_server_pipeline::pipeline::tests::adoption_fixture::{
-    run_adopted_job, run_adopted_job_pause_during_streaming,
+    AdoptedOutcome, AfterRestore, run_adopted_job, run_adopted_job_pause_during_streaming,
+    run_adopted_job_restarted_after,
 };
 use weaver_server_pipeline::pipeline::tests::engines::harness::{ARTICLE, Post, par2_set, payload};
 use weaver_server_pipeline::pipeline::tests::engines::sfv::{crc, listing};
@@ -274,8 +275,8 @@ async fn read_failure_partway_through_file_fetches_whole_file() {
     // Inject a read failure at chunk 2 (third ordinal) of file 0 (`alpha.bin`).
     let hook = AdoptionTestHook {
         chunks_read: Arc::new(AtomicUsize::new(0)),
-        pause_after_chunk: None,
         fail_after_chunk: Some((0, 2)),
+        ..AdoptionTestHook::default()
     };
 
     let outcome = run_adopted_job(&posts, existing.path(), Some(hook)).await;
@@ -331,4 +332,173 @@ async fn pause_during_streaming_stops_reads_and_resumes_cleanly() {
         file_nntp_ordinals(&outcome.nntp_requests, 0),
         vec![0, 1, 2, 3]
     );
+}
+
+// Every ordinal of the file was fetched from NNTP exactly once.
+fn fetched_whole_once(outcome: &AdoptedOutcome, file_index: u32, articles: u32) {
+    for ordinal in 0..articles {
+        assert_eq!(
+            outcome.nntp_requests.get(&(file_index, ordinal)),
+            Some(&1),
+            "file {file_index} article {ordinal}: {:?}",
+            outcome.nntp_requests
+        );
+    }
+}
+
+fn two_files_with_par2(seed: u8) -> (Vec<u8>, Vec<u8>, Vec<Post>) {
+    let vol1 = payload(4 * ARTICLE, seed);
+    let vol2 = payload(4 * ARTICLE, seed.wrapping_add(1));
+    let mut posts = vec![
+        Post::plain("alpha.bin", vol1.clone()),
+        Post::plain("beta.bin", vol2.clone()),
+    ];
+    posts.extend(par2_set(
+        "release",
+        &[("alpha.bin", &vol1), ("beta.bin", &vol2)],
+        2,
+    ));
+    (vol1, vol2, posts)
+}
+
+// 5. A checkpoint taken while a file streams from disk, the pipeline dropped
+//    without a pause and the job restored: the file is fetched whole from
+//    NNTP, nothing of it stays in hand from disk, and it is delivered intact.
+#[tokio::test]
+async fn crash_mid_file_fetches_the_adopted_file_whole() {
+    let (vol1, vol2, posts) = two_files_with_par2(71);
+    let existing = tempfile::tempdir().unwrap();
+    std::fs::write(existing.path().join("alpha.bin"), &vol1).unwrap();
+    std::fs::write(existing.path().join("beta.bin"), &vol2).unwrap();
+
+    let outcome =
+        run_adopted_job_restarted_after(&posts, existing.path(), 2, AfterRestore::Nothing).await;
+    let restored = outcome.restored.as_ref().unwrap();
+    assert_eq!(restored.checkpointed, [0].into());
+    assert!(restored.adopted.is_empty());
+    assert_eq!(
+        restored.in_hand[0], 0,
+        "no slice of alpha.bin stays in hand"
+    );
+
+    assert_eq!(outcome.status, JobStatus::Complete);
+    assert_eq!(outcome.delivered.get("alpha.bin"), Some(&vol1));
+    assert_eq!(outcome.delivered.get("beta.bin"), Some(&vol2));
+    fetched_whole_once(&outcome, 0, 4);
+}
+
+// 6. The same through a pause mid-file: the paused job's checkpoint records
+//    the file, and the resumed job fetches it whole.
+#[tokio::test]
+async fn pause_mid_file_fetches_the_adopted_file_whole() {
+    let (vol1, vol2, posts) = two_files_with_par2(73);
+    let existing = tempfile::tempdir().unwrap();
+    std::fs::write(existing.path().join("alpha.bin"), &vol1).unwrap();
+    std::fs::write(existing.path().join("beta.bin"), &vol2).unwrap();
+
+    let (outcome, _, _) = run_adopted_job_pause_during_streaming(&posts, existing.path()).await;
+    let restored = outcome.restored.as_ref().unwrap();
+    assert_eq!(restored.checkpointed, [0].into());
+    assert!(restored.adopted.is_empty());
+    assert_eq!(
+        restored.in_hand[0], 0,
+        "no slice of alpha.bin stays in hand"
+    );
+
+    assert_eq!(outcome.status, JobStatus::Complete);
+    assert_eq!(outcome.delivered.get("alpha.bin"), Some(&vol1));
+    assert_eq!(outcome.delivered.get("beta.bin"), Some(&vol2));
+    fetched_whole_once(&outcome, 0, 4);
+}
+
+// 7. A file streamed whole from disk, the job restored, then one of its
+//    articles sent back: every article of the file is fetched from NNTP and
+//    the file is delivered intact.
+#[tokio::test]
+async fn article_sent_back_after_restore_fetches_the_adopted_file_whole() {
+    let (vol1, vol2, posts) = two_files_with_par2(75);
+    let existing = tempfile::tempdir().unwrap();
+    std::fs::write(existing.path().join("alpha.bin"), &vol1).unwrap();
+    std::fs::write(existing.path().join("beta.bin"), &vol2).unwrap();
+
+    let outcome = run_adopted_job_restarted_after(
+        &posts,
+        existing.path(),
+        4,
+        AfterRestore::SendBack {
+            file: 0,
+            ordinal: 1,
+        },
+    )
+    .await;
+    let restored = outcome.restored.as_ref().unwrap();
+    assert_eq!(restored.checkpointed, [0].into());
+    assert_eq!(restored.adopted, [0].into(), "a whole file stays adopted");
+    assert_eq!(restored.in_hand[0], 4);
+
+    assert_eq!(outcome.status, JobStatus::Complete);
+    assert_eq!(outcome.delivered.get("alpha.bin"), Some(&vol1));
+    assert_eq!(outcome.delivered.get("beta.bin"), Some(&vol2));
+    fetched_whole_once(&outcome, 0, 4);
+}
+
+// 8. A file changed on disk after it was verified and before its last slice
+//    is sent: the file is fetched whole from NNTP and delivered as posted.
+#[tokio::test]
+async fn file_changed_before_its_last_slice_is_fetched_whole() {
+    let (vol1, vol2, posts) = two_files_with_par2(77);
+    let existing = tempfile::tempdir().unwrap();
+    std::fs::write(existing.path().join("alpha.bin"), &vol1).unwrap();
+    std::fs::write(existing.path().join("beta.bin"), &vol2).unwrap();
+
+    let hook = AdoptionTestHook {
+        before_last_slice: Some(Arc::new(|file_index, path| {
+            if file_index != 0 {
+                return;
+            }
+            let len = std::fs::metadata(path).unwrap().len() as usize;
+            let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+            std::io::Write::write_all(&mut &file, &payload(len, 200)).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+                .unwrap();
+        })),
+        ..AdoptionTestHook::default()
+    };
+
+    let outcome = run_adopted_job(&posts, existing.path(), Some(hook)).await;
+    assert_eq!(outcome.status, JobStatus::Complete);
+    assert_eq!(outcome.delivered.get("alpha.bin"), Some(&vol1));
+    assert_eq!(outcome.delivered.get("beta.bin"), Some(&vol2));
+    fetched_whole_once(&outcome, 0, 4);
+    assert!(file_nntp_ordinals(&outcome.nntp_requests, 1).is_empty());
+}
+
+// 9. A file whose slices would pass the slice bound is not adopted: it is
+//    fetched from NNTP while a file within the bound is streamed from disk.
+#[tokio::test]
+async fn file_over_the_slice_bound_is_not_adopted() {
+    let len = 8 * 1024 * 1024 + 1;
+    let big = payload(len, 91);
+    let small = payload(4 * ARTICLE, 92);
+    let mut big_post = Post::plain("big.bin", big.clone());
+    big_post.least_article = len;
+    let posts = vec![
+        big_post,
+        Post::plain("small.bin", small.clone()),
+        listing(
+            "check.sfv",
+            &[("big.bin", crc(&big)), ("small.bin", crc(&small))],
+        ),
+    ];
+
+    let existing = tempfile::tempdir().unwrap();
+    std::fs::write(existing.path().join("big.bin"), &big).unwrap();
+    std::fs::write(existing.path().join("small.bin"), &small).unwrap();
+
+    let outcome = run_adopted_job(&posts, existing.path(), None).await;
+    assert_eq!(outcome.status, JobStatus::Complete);
+    assert!(outcome.delivered.get("big.bin") == Some(&big));
+    assert_eq!(outcome.delivered.get("small.bin"), Some(&small));
+    assert_eq!(file_nntp_ordinals(&outcome.nntp_requests, 0), vec![0]);
+    assert!(file_nntp_ordinals(&outcome.nntp_requests, 1).is_empty());
 }

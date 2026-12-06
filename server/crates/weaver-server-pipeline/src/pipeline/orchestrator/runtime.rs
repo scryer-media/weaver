@@ -468,6 +468,7 @@ impl Pipeline {
             adopted_rx,
             adoption_pending: HashMap::new(),
             adopted_readers: HashMap::new(),
+            adopted_files: HashMap::new(),
             #[cfg(any(test, feature = "pipeline-test-fixtures"))]
             adoption_test_hook: None,
             db_reply_tx,
