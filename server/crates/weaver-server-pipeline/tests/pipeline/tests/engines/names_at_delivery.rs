@@ -386,10 +386,11 @@ async fn a_job_failed_for_its_health_keeps_the_zips_as_posted() {
 async fn down_mid_job(stop: Stop) {
     // Last ranked first, as the restart's queue hands the zips out.
     let scenario = scenario(5, 2, Arrival::Rank, false).together(&[4, 3, 2, 1, 0]);
-    let whole = run(&scenario).await;
+    // Boxed, as `stopped_row` boxes them: each run's future is large.
+    let whole = Box::pin(run(&scenario)).await;
     assert!(whole.completed(), "{:?} {:?}", whole.status, whole.failure);
     let (moves, _) = namespace_move_counts();
-    let (restarted, rows) = run_stopping_at(&scenario, stop, At::AnyRename).await;
+    let (restarted, rows) = Box::pin(run_stopping_at(&scenario, stop, At::AnyRename)).await;
     assert_restarted(&restarted, &whole);
     assert_eq!(restarted.files, expected(5, 2));
     // The checkpoint the job came back from holds the move the rename asked
@@ -422,11 +423,12 @@ async fn down_mid_job_after_a_rename_not_committed_moves_each_file_once_at_deliv
 // run delivers what the run that never went down delivers.
 async fn down_in_the_delivery_pass(stop: Stop) -> Vec<(String, String)> {
     let scenario = scenario(3, 1, Arrival::TopLast, false);
-    let whole = run(&scenario).await;
+    // Boxed, as `stopped_row` boxes them: each run's future is large.
+    let whole = Box::pin(run(&scenario)).await;
     assert!(whole.completed(), "{:?} {:?}", whole.status, whole.failure);
     assert_eq!(whole.files, expected(3, 1));
     let checks = startup_checks();
-    let (restarted, rows) = run_stopping_at(&scenario, stop, At::Delivery).await;
+    let (restarted, rows) = Box::pin(run_stopping_at(&scenario, stop, At::Delivery)).await;
     // Every article was in: the restore alone queued the check that went on
     // with the delivery.
     assert_eq!(startup_checks(), checks + 1, "{stop:?}");

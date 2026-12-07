@@ -98,7 +98,8 @@ export type RouteProxy = Pick<
  * says what happens to a leg's share when it drops. Anything else fetches one
  * request at a time, so it gets one leg and nothing about shares; a route
  * saved with more keeps them listed until they are removed. A torrent route
- * is offered only what keeps it one exit: one rung, no pool, no going direct.
+ * is one leg whose every rung, and its direct fallback, is an exit it runs on
+ * one at a time; it is offered no more than eight of them.
  *
  * Built narrow-first. It lives in the routes page's dialog and in a server's
  * or feed's own editor, where it gets a third of the dialog, so every row
@@ -144,7 +145,7 @@ export function RouteEditor({
     ),
   });
   const update = (index: number, leg: Leg) => onChange(withLeg(index, leg));
-  /** Whether the owner may run on the route a change makes: a torrent route stays one leg with one exit. */
+  /** Whether the owner may run on the route a change makes: a torrent route stays one leg of at most eight exits. */
   const allows = (route: NetworkRoute) =>
     !torrent || torrentRouteFault(route) === null;
   const targets = routeTargets(value, cap, down);

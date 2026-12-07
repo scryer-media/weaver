@@ -428,7 +428,10 @@ mod tests {
             Self {
                 activity: Arc::new(tokio::sync::RwLock::new(())),
                 budget: Arc::new(tokio::sync::Semaphore::new(1)),
-                sockets: super::super::reserve_of(4),
+                // Room for the one datagram socket a test holds.
+                sockets: super::super::reserve_of(
+                    datagram_bytes(1420).div_ceil(super::super::dns_stream_bytes()),
+                ),
             }
         }
 

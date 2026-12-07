@@ -520,7 +520,7 @@ async fn a_tracker_a_torrent_names_twice_is_held_as_it_is_stored() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn torrents_list_their_trackers_from_memory_after_one_boot_read() {
     // Fewer torrents than a page holds, so one page.
-    const BOOT_READS: usize = 8;
+    const BOOT_READS: usize = 9;
     let a = "http://a.invalid/announce";
     let reads = |db: &Database| db.torrent_reads.load(std::sync::atomic::Ordering::Relaxed);
     for count in [1, 50] {
@@ -1876,6 +1876,80 @@ async fn a_torrent_moved_to_a_new_route_keeps_its_identity_and_counters() {
     let [stopped] = <[Heard; 1]>::try_from(stopped).unwrap();
     assert_eq!(stopped.identity(), started.identity());
     assert_eq!(stopped.downloaded, before.downloaded_bytes);
+}
+
+// A torrent whose ladder exit fails goes on over the next exit as the same
+// torrent, as one moved between pool members does: the failed exit sends no
+// `stopped`, the next exit sends no second `started`, and its announce carries
+// the same peer id and key and the counters as they stood. Its one `stopped`
+// is the remove's, from the new exit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrent_moved_to_its_ladders_next_exit_keeps_its_identity_and_counters() {
+    use crate::torrents::sessions::tests::FakeExit;
+
+    let data: Vec<u8> = (0..65_536u32).map(|at| (at % 251) as u8).collect();
+    let files = [("set/a.bin", data.as_slice())];
+    let private = metainfo("set", &files, 16_384, true);
+    let seeds = tempfile::tempdir().unwrap();
+    let seeding = seeder(seeds.path(), &private, &files).await;
+    let std::net::SocketAddr::V4(peer) = seeding.listen_addr().unwrap() else {
+        panic!("the seeder listens on IPv4 loopback");
+    };
+    let (url, mut announces) = heard_tracker(&[peer]).await;
+
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.routes.route_ladder(
+        TorrentScope::Default,
+        &[FakeExit::Proxy(1), FakeExit::Proxy(2)],
+    );
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(private.to_vec()))
+        })
+        .await
+        .unwrap();
+    tracked(&rig.service, job_id, &url).await;
+    rig.service.resume(job_id).await.unwrap();
+    let started = next_event(&mut announces).await;
+    assert_eq!(started.event.as_deref(), Some("started"));
+    let old = handle_of(&rig.service, job_id).await;
+    old.wait_until_completed().await.unwrap();
+    let before = old.totals();
+    assert_eq!(before.downloaded_bytes, data.len() as u64);
+    let completed = next_event(&mut announces).await;
+    assert_eq!(completed.event.as_deref(), Some("completed"));
+    announces_answered(&rig.service, job_id).await;
+    let first = session_of(&rig.service, job_id).await;
+
+    rig.routes.set_proxy_down(1, true);
+    rig.service.follow_routes().await;
+    assert!(!Arc::ptr_eq(
+        &session_of(&rig.service, job_id).await,
+        &first
+    ));
+
+    let again = announces.recv().await.unwrap();
+    assert_eq!(again.event, None);
+    assert_eq!(again.identity(), started.identity());
+    assert_eq!(
+        (again.downloaded, again.uploaded),
+        (before.downloaded_bytes, before.uploaded_bytes)
+    );
+    announces_answered(&rig.service, job_id).await;
+
+    rig.service.remove(job_id, false).await.unwrap();
+    let stopped = next_event(&mut announces).await;
+    assert_eq!(stopped.event.as_deref(), Some("stopped"));
+    assert_eq!(stopped.identity(), started.identity());
+    assert_eq!(stopped.downloaded, before.downloaded_bytes);
+    rig.service.stop().await;
+    while let Ok(heard) = announces.try_recv() {
+        assert_eq!(heard.event, None, "the tracker heard more: {heard:?}");
+    }
 }
 
 // A torrent whose route changes while its old leg is out of quota says

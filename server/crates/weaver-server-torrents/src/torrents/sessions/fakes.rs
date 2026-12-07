@@ -66,6 +66,10 @@ pub struct FakeRoutes {
     pub proxies: Mutex<BTreeMap<String, u32>>,
     // The scopes routed through a pool: the pool, and its members in order.
     pub pools: Mutex<BTreeMap<String, (u32, Vec<u32>)>>,
+    // The scopes routed through a ladder of several exits, in order.
+    pub ladders: Mutex<BTreeMap<String, Vec<FakeExit>>>,
+    // The legs failing now, by key, as a rung whose hops fail reads.
+    pub keys_down: Mutex<BTreeSet<RouteKey>>,
     // The pool members that are down.
     pub members_down: Mutex<BTreeSet<u32>>,
     pub down: Mutex<Option<String>>,
@@ -108,6 +112,13 @@ pub struct FakeRoutes {
 
 pub type OnOpen = Mutex<Option<Box<dyn Fn() + Send + Sync>>>;
 
+/// One exit of a fake ladder: a proxy, or a pool and its members in order.
+#[derive(Clone, Debug)]
+pub enum FakeExit {
+    Proxy(u32),
+    Pool(u32, Vec<u32>),
+}
+
 // The route of a scope mapped to `proxy`.
 pub fn proxy_key(proxy: u32) -> RouteKey {
     RouteKey::of(SYSTEM_EGRESS_ID, &EgressBinding::System, &ladder(proxy))
@@ -126,6 +137,7 @@ pub fn scope_name(scope: TorrentScope) -> String {
 impl FakeRoutes {
     pub fn route(&self, scope: TorrentScope, proxy: u32) {
         self.pools.lock().unwrap().remove(&scope_name(scope));
+        self.ladders.lock().unwrap().remove(&scope_name(scope));
         self.proxies
             .lock()
             .unwrap()
@@ -135,10 +147,70 @@ impl FakeRoutes {
     // `scope` runs through `pool`, whose members are `members`.
     pub fn route_pool(&self, scope: TorrentScope, pool: u32, members: &[u32]) {
         self.proxies.lock().unwrap().remove(&scope_name(scope));
+        self.ladders.lock().unwrap().remove(&scope_name(scope));
         self.pools
             .lock()
             .unwrap()
             .insert(scope_name(scope), (pool, members.to_vec()));
+    }
+
+    // `scope` runs through a ladder whose every rung, `exits` in order, is
+    // an exit of its own.
+    pub fn route_ladder(&self, scope: TorrentScope, exits: &[FakeExit]) {
+        self.proxies.lock().unwrap().remove(&scope_name(scope));
+        self.pools.lock().unwrap().remove(&scope_name(scope));
+        self.ladders
+            .lock()
+            .unwrap()
+            .insert(scope_name(scope), exits.to_vec());
+    }
+
+    // The exit through `proxy` fails, or is up again.
+    pub fn set_proxy_down(&self, proxy: u32, down: bool) {
+        let mut keys = self.keys_down.lock().unwrap();
+        if down {
+            keys.insert(proxy_key(proxy));
+        } else {
+            keys.remove(&proxy_key(proxy));
+        }
+    }
+
+    // The pool scope `scope`'s plan `exit` runs on, when it is a pool.
+    fn pool_at(&self, scope: TorrentScope, exit: usize) -> Option<u32> {
+        let pool = self
+            .pools
+            .lock()
+            .unwrap()
+            .get(&scope_name(scope))
+            .map(|(pool, _)| *pool);
+        pool.or_else(|| {
+            match self
+                .ladders
+                .lock()
+                .unwrap()
+                .get(&scope_name(scope))?
+                .get(exit)?
+            {
+                FakeExit::Pool(pool, _) => Some(*pool),
+                FakeExit::Proxy(_) => None,
+            }
+        })
+    }
+
+    // The members of `pool`, as a plan lists them.
+    fn member_plans(&self, pool: u32, members: Vec<u32>) -> Vec<MemberPlan> {
+        members
+            .into_iter()
+            .map(|id| {
+                let key = pool_member_key(id);
+                MemberPlan {
+                    id,
+                    down: self.member_down(pool, id, &key).map(RouteFailure::leg_down),
+                    key,
+                    names: Some(ResolvedBy::Proxy),
+                }
+            })
+            .collect()
     }
 
     // Pool member `member` is down, or up again.
@@ -182,13 +254,24 @@ impl FakeRoutes {
 
     // Why the leg of `key` may carry nothing, when it may not.
     pub fn key_down(&self, key: &RouteKey) -> Option<String> {
-        self.down.lock().unwrap().clone().or_else(|| {
-            self.spent
-                .lock()
-                .unwrap()
-                .contains(key)
-                .then(|| "quota reached".to_owned())
-        })
+        self.down
+            .lock()
+            .unwrap()
+            .clone()
+            .or_else(|| {
+                self.spent
+                    .lock()
+                    .unwrap()
+                    .contains(key)
+                    .then(|| "quota reached".to_owned())
+            })
+            .or_else(|| {
+                self.keys_down
+                    .lock()
+                    .unwrap()
+                    .contains(key)
+                    .then(|| "the exit's proxy failed".to_owned())
+            })
     }
 
     pub fn set_refused(&self, error: Option<&str>) {
@@ -229,18 +312,7 @@ impl Routes for FakeRoutes {
             None => (proxy_key(proxy), Vec::new()),
             Some((pool, members)) => (
                 RouteKey::of(SYSTEM_EGRESS_ID, &EgressBinding::System, &pool_ladder(pool)),
-                members
-                    .into_iter()
-                    .map(|id| {
-                        let key = pool_member_key(id);
-                        MemberPlan {
-                            id,
-                            down: self.member_down(pool, id, &key).map(RouteFailure::leg_down),
-                            key,
-                            names: Some(ResolvedBy::Proxy),
-                        }
-                    })
-                    .collect(),
+                self.member_plans(pool, members),
             ),
         };
         let down = if members.is_empty() {
@@ -264,29 +336,70 @@ impl Routes for FakeRoutes {
             .get(&scope_name(scope))
             .copied()
             .unwrap_or(SYSTEM_EGRESS_ID);
-        RoutePlan {
-            scope,
-            policy: RoutingPolicy::default(),
-            egress_id,
-            names: Some(match kind {
-                LegKind::Ladder => ResolvedBy::Proxy,
-                _ => ResolvedBy::Host,
-            }),
-            kind,
-            down: down.map(RouteFailure::leg_down),
-            key,
-            members,
-            member: None,
+        if let Some(exits) = self
+            .ladders
+            .lock()
+            .unwrap()
+            .get(&scope_name(scope))
+            .cloned()
+        {
+            let exits = exits
+                .into_iter()
+                .enumerate()
+                .map(|(position, exit)| match exit {
+                    FakeExit::Proxy(proxy) => {
+                        let key = proxy_key(proxy);
+                        ExitPlan {
+                            position,
+                            kind: kind.clone(),
+                            down: self.key_down(&key).map(RouteFailure::leg_down),
+                            key,
+                            names: Some(ResolvedBy::Proxy),
+                            members: Vec::new(),
+                        }
+                    }
+                    FakeExit::Pool(pool, members) => {
+                        let members = self.member_plans(pool, members);
+                        ExitPlan {
+                            position,
+                            kind: kind.clone(),
+                            key: RouteKey::of(
+                                SYSTEM_EGRESS_ID,
+                                &EgressBinding::System,
+                                &pool_ladder(pool),
+                            ),
+                            down: members
+                                .iter()
+                                .all(|member| member.down.is_some())
+                                .then(|| RouteFailure::leg_down("every member is down".into())),
+                            names: None,
+                            members,
+                        }
+                    }
+                })
+                .collect();
+            return RoutePlan::new(scope, RoutingPolicy::default(), egress_id, exits);
         }
+        RoutePlan::new(
+            scope,
+            RoutingPolicy::default(),
+            egress_id,
+            vec![ExitPlan {
+                position: 0,
+                names: Some(match kind {
+                    LegKind::Ladder => ResolvedBy::Proxy,
+                    _ => ResolvedBy::Host,
+                }),
+                kind,
+                down: down.map(RouteFailure::leg_down),
+                key,
+                members,
+            }],
+        )
     }
 
     fn leg_down(&self, plan: &RoutePlan) -> Option<RouteFailure> {
-        let pool = self
-            .pools
-            .lock()
-            .unwrap()
-            .get(&scope_name(plan.scope))
-            .map(|(pool, _)| *pool);
+        let pool = self.pool_at(plan.scope, plan.exit);
         match plan.member.zip(pool) {
             Some((member, pool)) => self.member_down(pool, member, &plan.key),
             None => self.key_down(&plan.key),
@@ -315,12 +428,12 @@ impl Routes for FakeRoutes {
             .map(|network| match plan.member {
                 Some(member) => network.torrent_member_leg(
                     plan.scope,
-                    TORRENT_LEG,
+                    plan.exit,
                     member,
                     8,
                     Duration::from_secs(30),
                 ),
-                None => network.torrent_leg(plan.scope, TORRENT_LEG, 8, Duration::from_secs(30)),
+                None => network.torrent_leg(plan.scope, plan.exit, 8, Duration::from_secs(30)),
             })
             .transpose()?;
         if self.through_legs.load(Ordering::SeqCst)
@@ -379,7 +492,7 @@ impl Routes for FakeRoutes {
         let network = self.network.lock().unwrap().clone()?;
         Some(network.tenant_torrent(
             Consumer::Torrent(plan.scope),
-            TORRENT_LEG,
+            plan.exit,
             crate::proxies::SessionOpening,
         ))
     }

@@ -930,6 +930,37 @@ impl TorrentStore {
         moved
     }
 
+    // Rename the files `changes` names, as `Files::rename` does, once every
+    // write queued for them under their old names has been written: those
+    // after go to the new names. For a thread that may wait on a disk.
+    // Pieces handed over while it lasts are kept, and queued as it ends,
+    // as a move's are. `record` keeps the new names before any read or
+    // write is let through under them.
+    pub(crate) fn rename(
+        &self,
+        changes: &[(usize, String)],
+        outputs: &[String],
+        kept_dirs: &std::collections::HashSet<PathBuf>,
+        record: impl FnOnce(&crate::torrents::rename::Done<'_>) -> Result<(), String>,
+    ) -> Result<(), crate::torrents::rename::RenameRefusal> {
+        self.begin_move();
+        let renamed = self.files.rename(
+            changes,
+            outputs,
+            kept_dirs,
+            || {
+                if !self.writes.drain() {
+                    tracing::warn!(
+                        "a torrent's files were renamed with pieces queued for them unwritten"
+                    );
+                }
+            },
+            record,
+        );
+        self.end_move();
+        renamed
+    }
+
     // Whether the store vouches for none of its pieces: a check of every
     // piece has yet to find them.
     pub(crate) fn unvouched(&self) -> bool {

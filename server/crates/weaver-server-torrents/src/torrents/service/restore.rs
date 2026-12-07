@@ -319,6 +319,7 @@ impl TorrentService {
             ignored,
             kept,
             stamps: boot_stamps,
+            renamed,
         } = made;
         // One policy for both of a restore's database reads, the pieces it
         // kept and the tee's checkpoint: one the database fails to give
@@ -365,7 +366,8 @@ impl TorrentService {
             HashMap::new()
         };
         let writes = self.inner.env.disk.writes(job_id.0, &files);
-        let files = Files::new(&layout, files).map_err(|error| Unmade::Fails(error.to_string()))?;
+        let files = Files::new(&layout, &renamed, files)
+            .map_err(|error| Unmade::Fails(error.to_string()))?;
         let mut notes = Vec::new();
         // Pieces too large for the resident budget are written block by
         // block and read back to the tee from disk: chosen here as the
@@ -525,6 +527,7 @@ impl TorrentService {
             ignored: ignored_of(&torrent.levels),
             kept: None,
             stamps: None,
+            renamed: Arc::clone(&torrent.renamed),
         })
     }
 
@@ -1526,7 +1529,7 @@ impl TorrentService {
                         own_sockets: plan.kind.own_sockets(),
                         tenancy: proxies.network.tenant_torrent(
                             Consumer::Torrent(scope),
-                            crate::torrents::sessions::TORRENT_LEG,
+                            plan.exit,
                             LegTorrent {
                                 handle: handle.clone(),
                                 own_sockets: plan.kind.own_sockets(),
@@ -1626,13 +1629,13 @@ impl TorrentService {
         pinned: Option<u32>,
     ) -> (RoutePlan, Option<u32>) {
         let _live = self.inner.live.lock().await;
-        plan.place(pinned, |key| self.inner.route_loads.of(key))
+        plan.place(None, pinned, |key| self.inner.route_loads.of(key))
     }
 
-    // The plan `job_id` runs on: on a pool route its member's, kept or
-    // placed as `RoutePlan::place` says among the other torrents, its pin
-    // written as it changes. It counts on that member at once, so the next
-    // torrent placed sees it there.
+    // The plan `job_id` runs on: its exit's, on a pool exit its member's,
+    // kept or placed as `RoutePlan::place` says among the other torrents,
+    // its pin written as it changes. It counts on a member at once, so the
+    // next torrent placed sees it there.
     pub(super) async fn pinned(&self, job_id: JobId, plan: RoutePlan) -> RoutePlan {
         let mut live = self.inner.live.lock().await;
         let Some(torrent) = live.get_mut(&job_id) else {
@@ -1640,14 +1643,16 @@ impl TorrentService {
         };
         // Counted among the others: not on the route it reads as now.
         let own = torrent.route.key();
-        let (plan, pin) = plan.place(torrent.record.pool_member, |key| {
+        let (plan, pin) = plan.place(own, torrent.record.pool_member, |key| {
             self.inner
                 .route_loads
                 .of(key)
                 .saturating_sub(usize::from(own == Some(key)))
         });
         self.pin(torrent, pin).await;
-        if pin.is_some() {
+        // On a pool member it counts there at once. A pin kept while the
+        // torrent runs on an exit with no pool counts nothing.
+        if plan.member.is_some() {
             torrent
                 .route
                 .set(Some(plan.key.clone()), &self.inner.route_loads);
@@ -2198,6 +2203,7 @@ impl TorrentService {
         // The rule is the one its trackers match now (libtorrent keeps
         // the trackers, not what was made of them).
         let mut torrent = Live::new(record, ledger, resume, now);
+        torrent.renamed = Arc::new(row.renamed);
         torrent.restored_unjudged = true;
         let (listed, unopened) = match row.trackers {
             Ok(listed) => (listed, None),
@@ -2755,4 +2761,6 @@ struct Making {
     kept: Option<Option<Kept>>,
     // Its files' times as the boot read them; none to read its rows.
     stamps: Option<Vec<(u32, i64)>>,
+    // The names its renamed files go by.
+    renamed: Arc<crate::torrents::model::Renamed>,
 }

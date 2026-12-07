@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use super::model::HistoryEnd;
 use super::persistence::{RetiringMark, delete_torrents_tx, stored, update_column_tx};
-use super::queries::{TorrentDatabase, count, metainfo_among, outputs_among};
+use super::queries::{TorrentDatabase, count, metainfo_among, names_among, outputs_among};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
@@ -110,8 +110,9 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
 
     // Every torrent a removal left retiring, with what of its row finishing
     // the removal takes, and the history row its job has, if any. The rows
-    // in one statement, served by the retiring index; their metainfo and
-    // placed files by their tables' keys, a bind-sized chunk of torrents per
+    // in one statement, served by the retiring index; their metainfo,
+    // placed files and the names of their renamed files by their tables'
+    // keys, a bind-sized chunk of torrents per
     // statement.
     fn retiring_torrents(&self) -> Result<Vec<RetiringRow>, StateError> {
         #[cfg(any(test, feature = "test-support"))]
@@ -125,7 +126,7 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
         self.borrow().run_sql_blocking_read(async move {
             let rows = SqlRuntime::fetch_all(
                 datastore.read_exec(),
-                "SELECT t.job_id, t.retiring, t.name, t.infohash_v1, t.infohash_v2, \
+                "SELECT t.job_id, t.retiring, t.name, t.custom_name, t.infohash_v1, t.infohash_v2, \
                         t.storage_dir, t.files_dir, t.adopted, t.added_at_ms, \
                         t.completed_at_ms, h.status AS had_status, \
                         h.error_message AS had_error, h.total_bytes AS had_total, \
@@ -142,12 +143,16 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
                 .collect::<Result<Vec<_>, _>>()?;
             let mut metainfo = HashMap::new();
             let mut outputs: HashMap<JobId, Vec<String>> = HashMap::new();
+            let mut renamed: HashMap<JobId, super::model::Renamed> = HashMap::new();
             for chunk in ids.chunks(max_rows_for_engine(datastore.engine(), 1)) {
                 let among = vec!["{}"; chunk.len()].join(", ");
                 let args: Vec<SqlArg> = chunk.iter().map(|id| SqlArg::I64(*id as i64)).collect();
                 metainfo.extend(metainfo_among(&datastore, &among, &args).await?);
                 for (job_id, name) in outputs_among(&datastore, &among, &args).await? {
                     outputs.entry(job_id).or_default().push(name);
+                }
+                for (job_id, file, name) in names_among(&datastore, &among, &args).await? {
+                    renamed.entry(job_id).or_default().insert(file, name);
                 }
             }
             rows.iter()
@@ -158,6 +163,7 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
                         row,
                         metainfo.remove(&job_id),
                         outputs.remove(&job_id).unwrap_or_default(),
+                        renamed.remove(&job_id).unwrap_or_default(),
                         key.as_ref(),
                     )
                 })
@@ -291,6 +297,9 @@ pub struct RetiringRow {
     pub(crate) storage_dir: Option<String>,
     pub(crate) files_dir: Option<String>,
     pub(crate) outputs: Vec<String>,
+    // The names its renamed files go by, by file: its files are removed
+    // under those.
+    pub(crate) renamed: super::model::Renamed,
     pub adopted: Option<super::model::Adopted>,
     // Its history row as its torrents row gives it, kept from the one its
     // job has where there is one (a failed finish's status and why).
@@ -303,6 +312,7 @@ fn retiring_row(
     row: &weaver_server_db::persistence::sql_runtime::SqlRow,
     metainfo: Option<Vec<u8>>,
     outputs: Vec<String>,
+    renamed: super::model::Renamed,
     key: Option<&weaver_server_db::persistence::encryption::EncryptionKey>,
 ) -> Result<RetiringRow, StateError> {
     let job_id = JobId(count(row, "job_id")?);
@@ -325,7 +335,11 @@ fn retiring_row(
     let history = JobHistoryRow {
         job_id: job_id.0,
         job_hash: hash,
-        name: row.text("name")?,
+        // The name it was shown by.
+        name: match row.opt_text("custom_name")? {
+            Some(name) => name,
+            None => row.text("name")?,
+        },
         status,
         error_message: if had.is_some() {
             row.opt_text("had_error")?
@@ -368,6 +382,7 @@ fn retiring_row(
         storage_dir,
         files_dir: row.opt_text("files_dir")?,
         outputs,
+        renamed,
         // Never written: what was there before is not known, and the
         // start's delete takes none of the torrent's files.
         adopted: match row.opt_text("adopted")? {

@@ -541,6 +541,7 @@ fn refusal(error: AddError) -> AddRefusal {
 }
 
 pub fn scheduler_error(error: ActionError) -> SchedulerError {
+    use crate::torrents::rename::RenameCode;
     match error {
         ActionError::NotFound(job_id) => SchedulerError::JobNotFound(job_id),
         ActionError::UnmetGoal(_) => SchedulerError::Conflict(error.to_string()),
@@ -548,6 +549,12 @@ pub fn scheduler_error(error: ActionError) -> SchedulerError {
             SchedulerError::InvalidInput(reason)
         }
         ActionError::State(reason) => SchedulerError::Internal(reason),
+        ActionError::Rename(refusal) => match refusal.code {
+            RenameCode::NameTaken | RenameCode::RenameFailed => {
+                SchedulerError::Conflict(refusal.message)
+            }
+            _ => SchedulerError::InvalidInput(refusal.message),
+        },
     }
 }
 

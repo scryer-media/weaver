@@ -2209,9 +2209,8 @@ export const nextPt: LocaleDictionary = {
   "next.refusal.BANDWIDTH_SPLIT_RANGE":
     "Uma divisão da largura de banda dá à usenet de 1% a 99%.",
   "next.refusal.TORRENT_ROUTE_LEGS": "Uma rota de torrents tem um trecho.",
-  "next.refusal.TORRENT_ROUTE_DIRECT_FALLBACK":
-    "Uma rota de torrents não pode recorrer ao direto.",
-  "next.refusal.TORRENT_ROUTE_RUNGS": "Uma rota de torrents tem um degrau.",
+  "next.refusal.TORRENT_ROUTE_EXITS":
+    "Uma rota de torrents tem no máximo oito pontos de saída.",
   "next.refusal.EGRESS_QUOTA_RESET_TIME_RANGE":
     "O horário de reinício da cota está fora do intervalo.",
   "next.refusal.EGRESS_QUOTA_RESET_DAY_RANGE":
@@ -2771,6 +2770,23 @@ export const nextPt: LocaleDictionary = {
   "next.torrent.move": "Mover",
   "next.torrent.moved": "Movido",
   "next.torrent.categoryChanged": "Categoria alterada",
+  "next.torrent.rename": "Renomear",
+  "next.torrent.renamed": "Renomeado",
+  "next.torrent.useOriginalName": "Usar nome original",
+  "next.torrent.originalName": "Original: {{name}}",
+  "next.torrent.nameHelp":
+    "O nome com que o torrent é mostrado. Nenhum arquivo ou pasta muda.",
+  "next.torrent.folder": "Pasta",
+  "next.torrent.folderHelp": "A pasta própria do torrent, renomeada onde está.",
+  "next.torrent.folders": "Pastas",
+  "next.torrent.renameFolder": "Renomear pasta",
+  "next.torrent.renameFile": "Renomear {{name}}",
+  "next.torrent.renameFileTitle": "Renomear arquivo",
+  "next.torrent.path": "Caminho",
+  "next.torrent.pathHelp":
+    "Dentro da pasta do torrent, com as partes separadas por /.",
+  "next.torrent.originalPath": "Original: {{path}}",
+  "next.torrent.useOriginalPath": "Usar caminho original",
   "next.torrent.noCategory": "Nenhuma",
   "next.torrent.dhtAnnounce": "Anunciar no DHT",
   "next.torrent.peers": "Pares",
@@ -2857,6 +2873,7 @@ export const nextPt: LocaleDictionary = {
   "next.torrent.unpacked": "Extraído",
   "next.addNzb.link": "Link",
   "next.addNzb.paused": "Adicionar pausado",
+  "next.addNzb.existingDir": "Retomar de",
   "next.quota.remaining": "{{size}} restantes",
   "next.networking.egress.quota": "Cota",
   "next.networking.egress.enabled": "Ativada",
@@ -3285,4 +3302,144 @@ export const nextPt: LocaleDictionary = {
     "Proporção, tempo semeando e trackers aparecem aqui quando um torrent é adicionado.",
   "next.completed.since": "Desde {{time}}",
   "next.completed.showAll": "Mostrar tudo",
+  // VPN provider accounts
+  "next.vpn.account": "Conta",
+  "next.vpn.accounts": "Contas de fornecedor",
+  "next.vpn.accountsNote":
+    "Associe uma conta de um fornecedor de VPN para criar proxies WireGuard a partir da sua lista de servidores. A lista de uma conta associada é lida de novo uma vez por dia.",
+  "next.vpn.any": "Qualquer",
+  "next.vpn.category": "Categoria",
+  "next.vpn.chooseAccount": "Escolher uma conta",
+  "next.vpn.chooseProvider": "Escolher um fornecedor",
+  "next.vpn.city": "Cidade",
+  "next.vpn.config": "Configuração WireGuard",
+  "next.vpn.chooseConfig": "Escolher ficheiro",
+  "next.vpn.configHelp":
+    "Cole ou escolha um ficheiro .conf do fornecedor. A chave privada e as definições servem para cada servidor escolhido.",
+  "next.vpn.configRequired": "Cole a configuração WireGuard do fornecedor.",
+  "next.vpn.country": "País",
+  "next.vpn.create": "Criar proxies",
+  "next.vpn.credentialsRequired":
+    "Introduza o e-mail e a palavra-passe da conta.",
+  "next.vpn.email": "E-mail",
+  "next.vpn.empty": "Nenhuma conta de fornecedor associada.",
+  "next.vpn.flagDedicated": "IP dedicado",
+  "next.vpn.flagFree": "Gratuito",
+  "next.vpn.flagOwned": "Próprios",
+  "next.vpn.flagPortForward": "Encaminhamento de portas",
+  "next.vpn.flagSecureCore": "Secure Core",
+  "next.vpn.flagStream": "Streaming",
+  "next.vpn.flagTor": "Tor",
+  "next.vpn.fromAccount": "De uma conta associada",
+  "next.vpn.isp": "ISP",
+  "next.vpn.label": "Nome",
+  "next.vpn.labelHelp": "Por omissão, o nome do fornecedor.",
+  "next.vpn.lastRefreshed": "Última atualização",
+  "next.vpn.link": "Associar conta",
+  "next.vpn.linkAction": "Associar",
+  "next.vpn.linkFirst":
+    "Para criar proxies a partir dos servidores de um fornecedor de VPN, associe uma conta em Contas de fornecedor.",
+  "next.vpn.linked": "Associada",
+  "next.vpn.name": "Nome ou nome de anfitrião",
+  "next.vpn.needsSignIn": "Requer início de sessão",
+  "next.vpn.needsSignInHelp":
+    "O fornecedor rejeitou a sessão. A lista deixa de ser atualizada até iniciar sessão de novo; os proxies continuam a funcionar.",
+  "next.vpn.nextPage": "Seguinte",
+  "next.vpn.noServers": "Nenhum servidor corresponde.",
+  "next.vpn.notListed": "Servidor já não listado",
+  "next.vpn.openVerification": "Abrir a página de verificação",
+  "next.vpn.origin": "Da conta",
+  "next.vpn.originValue": "{{account}} · {{server}}",
+  "next.vpn.pageRange": "{{from}}–{{to}} de {{total}}",
+  "next.vpn.password": "Palavra-passe",
+  "next.vpn.previousPage": "Anterior",
+  "next.vpn.provider": "Fornecedor",
+  "next.vpn.providerRequired": "Escolha um fornecedor.",
+  "next.vpn.refresh": "Atualizar",
+  "next.vpn.refreshed": "Lista atualizada.",
+  "next.vpn.refreshedUpdated":
+    "Lista atualizada. Proxies atualizados: {{count}}.",
+  "next.vpn.region": "Região",
+  "next.vpn.retry": "Tentar de novo",
+  "next.vpn.selected": "Selecionados: {{count}} de no máximo {{max}}",
+  "next.vpn.servers": "Servidores",
+  "next.vpn.signIn": "Iniciar sessão",
+  "next.vpn.signInAction": "Iniciar sessão",
+  "next.vpn.signInAgain": "Iniciar sessão de novo",
+  "next.vpn.signInNote":
+    "A palavra-passe e os códigos são enviados ao fornecedor uma vez e nunca guardados.",
+  "next.vpn.state": "Estado",
+  "next.vpn.totp": "Código de dois fatores",
+  "next.vpn.totpNeeded":
+    "A conta usa início de sessão com dois fatores. Introduza o código de seis dígitos e tente de novo.",
+  "next.vpn.unlink": "Desassociar",
+  "next.vpn.unlinkBody":
+    "A conta e a sua lista de servidores são removidas. Os proxies criados a partir dos seus servidores ficam e deixam de ser atualizados.",
+  "next.vpn.verification": "Verificação",
+  "next.vpn.verificationKind": "Método de verificação",
+  "next.vpn.verificationNeeded":
+    "O fornecedor pede que prove que é uma pessoa. Abra a página de verificação, conclua-a e tente de novo.",
+  "next.vpn.verificationToken": "Token de verificação",
+  "next.vpn.providerHelp.AIRVPN":
+    "Gere uma configuração WireGuard com o Config Generator na AirVPN Client Area.",
+  "next.vpn.providerHelp.FASTESTVPN":
+    "Use uma configuração WireGuard da sua conta FastestVPN.",
+  "next.vpn.providerHelp.IVPN":
+    "Gere uma configuração WireGuard na página da sua conta IVPN.",
+  "next.vpn.providerHelp.MULLVAD":
+    "Gere uma configuração WireGuard na página da sua conta Mullvad.",
+  "next.vpn.providerHelp.NORDVPN":
+    "Use uma configuração NordLynx (WireGuard) com a sua chave privada. Um endereço em falta é preenchido.",
+  "next.vpn.providerHelp.PROTONVPN":
+    "Crie uma configuração WireGuard na sua conta Proton VPN e depois inicie sessão para que o Weaver possa ler a lista de servidores.",
+  "next.vpn.providerHelp.SURFSHARK":
+    "Gere uma configuração WireGuard em Configuração manual na sua conta Surfshark.",
+  "next.vpn.providerHelp.WINDSCRIBE":
+    "Gere uma configuração WireGuard com o gerador de configurações da Windscribe.",
+  "next.refusal.VPN_ACCOUNT_NOT_FOUND": "A conta do fornecedor já não existe.",
+  "next.refusal.VPN_ACCOUNT_LIMIT_REACHED":
+    "Podem ser associadas no máximo {{limit}} contas de fornecedor.",
+  "next.refusal.VPN_ACCOUNT_LABEL_LENGTH":
+    "O nome de uma conta pode ter no máximo {{max}} caracteres.",
+  "next.refusal.VPN_ACCOUNT_NEEDS_SIGN_IN":
+    "A conta tem de iniciar sessão de novo primeiro.",
+  "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
+    "Este fornecedor precisa do e-mail e da palavra-passe da conta.",
+  "next.refusal.VPN_PROVIDER_UNKNOWN": "Este fornecedor não é suportado.",
+  "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
+    "Este fornecedor não tem início de sessão.",
+  "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":
+    "A lista deste fornecedor não pode ser filtrada assim.",
+  "next.refusal.VPN_SERVER_FILTER_LENGTH":
+    "Um filtro pode ter no máximo {{max}} caracteres.",
+  "next.refusal.VPN_SIGN_IN_REFUSED":
+    "O fornecedor recusou o e-mail ou a palavra-passe.",
+  "next.refusal.VPN_TOTP_REFUSED":
+    "O fornecedor recusou o código de dois fatores.",
+  "next.refusal.VPN_TOTP_CODE_INVALID":
+    "Um código de dois fatores tem seis dígitos.",
+  "next.refusal.VPN_FIDO2_UNSUPPORTED":
+    "O único segundo fator da conta é uma chave de segurança, que o Weaver não pode usar. Adicione uma aplicação de autenticação à conta.",
+  "next.refusal.VPN_SCOPE_MISSING":
+    "A sessão do fornecedor não chega aos seus servidores VPN. Verifique se a conta tem um plano VPN.",
+  "next.refusal.VPN_SERVER_PROOF_MISMATCH":
+    "Não foi possível verificar a resposta do fornecedor, por isso nada foi enviado.",
+  "next.refusal.VPN_PASSWORD_VERSION_UNSUPPORTED":
+    "A senha desta conta usa um esquema antigo. Altere a senha no provedor e entre novamente.",
+  "next.refusal.VPN_CLIENT_OUTDATED":
+    "O fornecedor já não aceita esta versão do Weaver. Atualize o Weaver.",
+  "next.refusal.VPN_SESSION_REJECTED":
+    "O fornecedor rejeitou a sessão. Inicie sessão de novo.",
+  "next.refusal.VPN_PROVIDER_UNREACHABLE":
+    "Não foi possível contactar o fornecedor pela rota de saída predefinida.",
+  "next.refusal.VPN_PROVIDER_BAD_RESPONSE":
+    "Não foi possível ler a resposta do fornecedor.",
+  "next.refusal.VPN_PROVIDER_ERROR":
+    "O fornecedor recusou o pedido (HTTP {{status}}).",
+  "next.refusal.VPN_VERIFICATION_INVALID":
+    "O token e o método de verificação andam juntos.",
+  "next.refusal.VPN_SERVER_NOT_FOUND":
+    "Um servidor escolhido já não está listado. Atualize a lista e escolha de novo.",
+  "next.refusal.VPN_SERVER_SELECTION_INVALID":
+    "Escolha entre 1 e {{max}} servidores diferentes.",
 };

@@ -1692,13 +1692,13 @@ async fn a_torrent_run_needs_a_torrent_route_and_torrents_on() {
     }
 }
 
-// A run on a torrent route runs on a route a torrent may take, one leg with
-// one exit, or not at all: a route with a second leg is refused even when
-// the run's overrides take its first leg down and leave the second, and so
-// is a ladder that falls back to the egress, each for the reason a saved
+// A run on a torrent route runs on a route a torrent may take, one leg of
+// at most eight exits, or not at all: a route with a second leg is refused
+// even when the run's overrides take its first leg down and leave the
+// second, and so is a ladder of more exits, each for the reason a saved
 // torrent route would be.
 #[tokio::test]
-async fn a_torrent_routes_run_keeps_to_one_leg_with_one_exit() {
+async fn a_torrent_routes_run_keeps_to_one_leg_of_at_most_eight_exits() {
     use crate::proxies::{NetworkRefusal, Rung, TorrentRouteFault};
 
     let rig = rig().await;
@@ -1708,10 +1708,10 @@ async fn a_torrent_routes_run_keeps_to_one_leg_with_one_exit() {
         legs: vec![direct.clone(), direct.clone()],
         failover: Failover::Redistribute,
     };
-    let falls_back = Route {
+    let too_many_exits = Route {
         legs: vec![RouteLeg {
             path: LegPath::Ladder {
-                rungs: vec![Rung::Proxy { id: 1 }],
+                rungs: (1..=8).map(|id| Rung::Proxy { id }).collect(),
                 direct_fallback: true,
             },
             ..direct
@@ -1733,9 +1733,9 @@ async fn a_torrent_routes_run_keeps_to_one_leg_with_one_exit() {
             TorrentRouteFault::Legs,
         ),
         (
-            falls_back,
+            too_many_exits,
             PathOverride::default(),
-            TorrentRouteFault::DirectFallback,
+            TorrentRouteFault::Exits,
         ),
     ];
     for kind in [

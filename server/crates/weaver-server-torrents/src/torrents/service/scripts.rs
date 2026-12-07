@@ -27,7 +27,7 @@ pub struct ScriptDirs {
 
 // The event as a torrent's job raises it. The job's directory is the
 // torrent's content path, as `content_path` says it (qBittorrent `%F`): its
-// file when it is one file named as the torrent, else its folder. The
+// file when the torrent is one file with no folder, else its folder. The
 // script runs in the folder that holds it, or weaver's complete directory
 // before the torrent is placed.
 pub(crate) fn torrent_event(
@@ -153,7 +153,7 @@ impl TorrentService {
         // Its trackers as its run announces to them, for the one it goes by.
         self.track(
             &mut view,
-            torrent.record.pool_member,
+            &super::views::on_exit(torrent),
             &torrent.trackers,
             &torrent.announces(),
             &mut std::collections::HashMap::new(),

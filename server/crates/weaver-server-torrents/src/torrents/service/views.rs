@@ -11,7 +11,7 @@ use super::{
 use crate::jobs::JobId;
 use crate::jobs::handle::{HoldOrigin, JobInfo};
 use crate::jobs::model::JobStatus;
-use crate::proxies::{ResolvedBy, TorrentScope};
+use crate::proxies::TorrentScope;
 use crate::settings::model::TrackerRule;
 use crate::settings::{Seeding, SeedingPolicy};
 use crate::tags::TagsQueries;
@@ -19,8 +19,9 @@ use crate::torrents::layout::PieceLayout;
 use crate::torrents::metrics::{
     Published, SeedingSeries, SessionSeries, TorrentMetrics, TorrentSeries,
 };
+use crate::torrents::model::current_name;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
-use crate::torrents::sessions::TorrentRouteReason;
+use crate::torrents::sessions::{RouteKey, RoutePlan, TorrentRouteReason};
 use crate::torrents::status::Engine;
 use crate::torrents::{
     FilePriority, TorrentCounters, TorrentFile, TorrentSource, TorrentState, TorrentTracker,
@@ -37,7 +38,15 @@ use weaver_torrent::{Magnet, TorrentVersion, TrackerAnnounce};
 #[derive(Debug, Clone, PartialEq)]
 pub struct TorrentView {
     pub job_id: JobId,
+    /// The name it is shown by: the one the operator gave it, else its
+    /// metainfo's.
     pub name: String,
+    /// Its metainfo's name, or the one a magnet gave until its metadata
+    /// came: what its magnet link carries.
+    pub original_name: String,
+    /// The name its file goes by when it is one file with no folder of its
+    /// own, by its layout: its content is that file.
+    pub single_file: Option<String>,
     /// The hash it goes by: its v1 hash, or its v2 hash cut to 20 bytes
     /// when it has no v1 hash.
     pub infohash: String,
@@ -288,39 +297,49 @@ pub use weaver_server_torrent_store::torrents::metrics::TorrentPieces;
 
 impl TorrentView {
     /// Where the torrent's output is: the folder that holds it, and the
-    /// output itself, its file when it is one file named as the torrent is,
-    /// else its folder. Both are empty until weaver has placed the torrent.
+    /// output itself, its file when it is one file with no folder of its
+    /// own, else its folder. Both are empty until weaver has placed the
+    /// torrent.
     pub fn paths(&self) -> (String, String) {
         self.paths_as(self.is_one_file())
     }
 
-    /// Whether it is one file named as the torrent is.
+    /// Whether it is one file with no folder of its own, by its layout:
+    /// whatever it or its file is named.
     pub fn is_one_file(&self) -> bool {
-        matches!(self.files.as_slice(), [file] if file.path == self.name)
+        self.single_file.is_some()
     }
 
-    /// Its `paths`, given whether it is one file named as the torrent is:
-    /// for a view read without its files.
+    /// Its `paths`, given whether it is one file with no folder of its own.
     pub fn paths_as(&self, one_file: bool) -> (String, String) {
         let Some(dir) = self.files_dir.as_ref().or(self.storage_dir.as_ref()) else {
             return (String::new(), String::new());
         };
         let dir = PathBuf::from(dir);
-        let single = if one_file {
-            Path::new(&self.name).file_name()
-        } else {
-            None
-        };
-        let content = match single {
+        // One file's content path is where the file is, whatever folders
+        // a rename put it under (qBittorrent `TorrentImpl::contentPath`
+        // joins the storage location and the file's whole path). A name
+        // that is no path under the folder, which no placed file has,
+        // counts by its last part only.
+        let single = self
+            .single_file
+            .as_deref()
+            .filter(|_| one_file)
+            .and_then(|name| {
+                crate::torrents::valid_name(name)
+                    .ok()
+                    .or_else(|| Path::new(name).file_name().map(PathBuf::from))
+            });
+        let content = match &single {
             Some(name) => dir.join(name),
             None => dir.clone(),
         };
         // Files with no folder of their own sit in the directory they went
         // to, which is their save path (qBittorrent `TorrentImpl::contentPath`
         // is the save path for files with no root folder).
-        let save = match &self.files_dir {
-            Some(_) => dir,
-            None => content
+        let save = match (&self.files_dir, &single) {
+            (Some(_), _) | (None, Some(_)) => dir,
+            (None, None) => content
                 .parent()
                 .map_or_else(|| content.clone(), Path::to_path_buf),
         };
@@ -691,7 +710,7 @@ impl TorrentService {
         let waiting: Vec<&str> = live
             .values()
             .filter(|torrent| torrent.upload_mode())
-            .map(|torrent| torrent.record.name.as_str())
+            .map(|torrent| torrent.record.shown_name())
             .collect();
         if !waiting.is_empty() {
             let volume = self.settings().complete_dir;
@@ -748,7 +767,9 @@ impl TorrentService {
         let seeding_goals = status::goals(&policy, counters, have, now);
         TorrentView {
             job_id: record.job_id,
-            name: record.name.clone(),
+            name: record.shown_name().to_owned(),
+            original_name: record.name.clone(),
+            single_file: torrent.single_file(),
             infohash: hashes_of(record).best().as_string(),
             infohash_v1: record.infohash_v1.map(hex::encode),
             infohash_v2: record.infohash_v2.map(hex::encode),
@@ -903,8 +924,9 @@ impl TorrentService {
         self.torrent_read(job_id, shown).await.map(|(view, _)| view)
     }
 
-    /// `torrent_shown`, with whether the torrent is one file named as the
-    /// torrent is, read from its layout whether or not its files are shown:
+    /// `torrent_shown`, with whether the torrent is one file with no
+    /// folder of its own, read from its layout whether or not its files
+    /// are shown:
     /// what its save path is read from.
     pub async fn torrent_read(&self, job_id: JobId, shown: Shown) -> Option<(TorrentView, bool)> {
         self.ensure(&[job_id]).await;
@@ -914,27 +936,21 @@ impl TorrentService {
             let live = self.inner.live.lock().await;
             let torrent = live.get(&job_id)?;
             let mut view = self.view(&settings, torrent, now);
-            let one_file = {
-                let mut files = torrent.layout.iter().flat_map(|layout| layout.files());
-                matches!(
-                    (files.next(), files.next()),
-                    (Some(file), None) if file.name == torrent.record.name
-                )
-            };
+            let one_file = view.is_one_file();
             if shown.files {
                 view.files = torrent.files();
             }
             let tracked = shown.trackers.then(|| {
                 (
                     torrent.announces(),
-                    torrent.record.pool_member,
+                    on_exit(torrent),
                     torrent.trackers.clone(),
                 )
             });
             (view, tracked, one_file)
         };
-        if let Some((announces, pinned, listed)) = tracked {
-            self.track(&mut view, pinned, &listed, &announces, &mut HashMap::new());
+        if let Some((announces, on, listed)) = tracked {
+            self.track(&mut view, &on, &listed, &announces, &mut HashMap::new());
         }
         if shown.tags {
             self.tag(&mut [&mut view]).await;
@@ -977,7 +993,11 @@ impl TorrentService {
                 Some((
                     TorrentFile {
                         index: index as u32,
-                        path: file.name.clone(),
+                        path: current_name(&torrent.renamed, index, &file.name).to_owned(),
+                        original: u32::try_from(index)
+                            .ok()
+                            .filter(|index| torrent.renamed.contains_key(index))
+                            .map(|_| file.name.clone()),
                         length: file.length,
                         priority: torrent.levels.get(index).copied().unwrap_or_default(),
                     },
@@ -1028,7 +1048,8 @@ impl TorrentService {
                     let Some(file) = layout.file(index) else {
                         continue;
                     };
-                    files.push((index as u64, file.name.clone(), file.length));
+                    let name = current_name(&torrent.renamed, index, &file.name);
+                    files.push((index as u64, name.to_owned(), file.length));
                     if files.len() > limit {
                         break;
                     }
@@ -1167,7 +1188,7 @@ impl TorrentService {
         self.ensure(&[job_id]).await;
         let settings = self.settings();
         let now = self.inner.clock.unix_ms();
-        let (mut support, announces, handle, pinned, listed) = {
+        let (mut support, announces, handle, on, listed) = {
             let live = self.inner.live.lock().await;
             let torrent = live.get(&job_id)?;
             let reading = torrent.reading(now);
@@ -1202,13 +1223,13 @@ impl TorrentService {
                 support,
                 torrent.announces(),
                 attached.map(|attached| Arc::clone(&attached.handle)),
-                torrent.record.pool_member,
+                on_exit(torrent),
                 torrent.trackers.clone(),
             )
         };
         self.track(
             &mut support.view,
-            pinned,
+            &on,
             &listed,
             &announces,
             &mut HashMap::new(),
@@ -1307,15 +1328,19 @@ impl TorrentService {
         let settings = self.settings();
         // Under the lock, each torrent's files are only taken by reference
         // with its levels: the list is built after the lock is let go.
-        type Files = Option<(Option<Arc<PieceLayout>>, Vec<FilePriority>)>;
-        // With its pool member, which names its trackers' lookups, and the
+        type Files = Option<(
+            Option<Arc<PieceLayout>>,
+            Arc<crate::torrents::model::Renamed>,
+            Vec<FilePriority>,
+        )>;
+        // With the exit it is on, which names its trackers' lookups, and the
         // trackers it lists.
         type Listed = (
             TorrentView,
             Vec<TrackerAnnounce>,
             Option<Unviewed>,
             Files,
-            Option<u32>,
+            OnExit,
             Option<Arc<[TrackerEntry]>>,
         );
         let mut views: Vec<Listed> = {
@@ -1327,8 +1352,13 @@ impl TorrentService {
                     let reading = torrent.reading(now);
                     let unviewed = series.then(|| self.unviewed(&settings, torrent, &reading, now));
                     let view = self.view_of(&settings, torrent, reading, now);
-                    let files = (shown.files || totals)
-                        .then(|| (torrent.layout.clone(), torrent.levels.clone()));
+                    let files = (shown.files || totals).then(|| {
+                        (
+                            torrent.layout.clone(),
+                            Arc::clone(&torrent.renamed),
+                            torrent.levels.clone(),
+                        )
+                    });
                     (
                         view,
                         if shown.trackers {
@@ -1338,7 +1368,7 @@ impl TorrentService {
                         },
                         unviewed,
                         files,
-                        torrent.record.pool_member,
+                        on_exit(torrent),
                         shown.trackers.then(|| torrent.trackers.clone()),
                     )
                 })
@@ -1346,22 +1376,21 @@ impl TorrentService {
         };
         let mut names = HashMap::new();
         let mut file_totals = Vec::with_capacity(if totals { views.len() } else { 0 });
-        for (view, announces, _, files, pinned, listed) in &mut views {
-            if let Some((layout, levels)) = files.take() {
+        for (view, announces, _, files, on, listed) in &mut views {
+            if let Some((layout, renamed, levels)) = files.take() {
                 if totals {
                     file_totals.push(FileTotals::of_layout(
-                        &view.name,
                         layout.as_deref(),
                         &levels,
                         &view.file_have,
                     ));
                 }
                 if shown.files {
-                    view.files = files_of(layout.as_deref(), &levels);
+                    view.files = files_of(layout.as_deref(), &renamed, &levels);
                 }
             }
             if let Some(listed) = listed {
-                self.track(view, *pinned, listed, announces, &mut names);
+                self.track(view, on, listed, announces, &mut names);
             }
         }
         if shown.tags {
@@ -1412,31 +1441,33 @@ impl TorrentService {
     }
 
     // A view's trackers: those listed for it, as its run announces to
-    // them, with who resolves their names on its route, on a pool route its
-    // member `pinned`. `names` holds each scope's and member's planned once.
+    // them, with who resolves their names on the exit of its route it is
+    // on, `on`: the session it reads as and the pool member it is pinned
+    // to. `plans` holds each scope's route planned once.
     pub(super) fn track(
         &self,
         view: &mut TorrentView,
-        pinned: Option<u32>,
+        on: &OnExit,
         listed: &[TrackerEntry],
         announces: &[TrackerAnnounce],
-        names: &mut HashMap<(TorrentScope, Option<u32>), Option<ResolvedBy>>,
+        plans: &mut HashMap<TorrentScope, RoutePlan>,
     ) {
-        view.trackers = self.trackers_of(view.scope, pinned, listed, announces, names);
+        view.trackers = self.trackers_of(view.scope, on, listed, announces, plans);
     }
 
     // `track`'s trackers of a torrent whose route is `scope`'s.
     fn trackers_of(
         &self,
         scope: TorrentScope,
-        pinned: Option<u32>,
+        (current, pinned): &OnExit,
         listed: &[TrackerEntry],
         announces: &[TrackerAnnounce],
-        names: &mut HashMap<(TorrentScope, Option<u32>), Option<ResolvedBy>>,
+        plans: &mut HashMap<TorrentScope, RoutePlan>,
     ) -> Vec<TorrentTracker> {
-        let names = *names
-            .entry((scope, pinned))
-            .or_insert_with(|| self.inner.sessions.routes().plan(scope).names_for(pinned));
+        let names = plans
+            .entry(scope)
+            .or_insert_with(|| self.inner.sessions.routes().plan(scope))
+            .names_for(current.as_ref(), *pinned);
         status::trackers(listed.to_vec(), announces, names)
     }
 
@@ -1458,10 +1489,15 @@ impl TorrentService {
         // lists are built after the lock is let go.
         type Read = (
             JobId,
-            Option<(Option<Arc<PieceLayout>>, Vec<FilePriority>, Vec<u64>)>,
+            Option<(
+                Option<Arc<PieceLayout>>,
+                Arc<crate::torrents::model::Renamed>,
+                Vec<FilePriority>,
+                Vec<u64>,
+            )>,
             Option<(
                 TorrentScope,
-                Option<u32>,
+                OnExit,
                 Arc<[TrackerEntry]>,
                 Vec<TrackerAnnounce>,
             )>,
@@ -1477,6 +1513,7 @@ impl TorrentService {
                         files.then(|| {
                             (
                                 torrent.layout.clone(),
+                                Arc::clone(&torrent.renamed),
                                 torrent.levels.clone(),
                                 torrent.file_have_now(),
                             )
@@ -1484,7 +1521,7 @@ impl TorrentService {
                         trackers.then(|| {
                             (
                                 settings.scope(record.category_id, torrent.rule(&rules)),
-                                record.pool_member,
+                                on_exit(torrent),
                                 torrent.trackers.clone(),
                                 torrent.announces(),
                             )
@@ -1496,14 +1533,13 @@ impl TorrentService {
         let mut names = HashMap::new();
         read.into_iter()
             .map(|(job_id, files, trackers)| {
-                let (files, file_have) = files
-                    .map_or_else(Default::default, |(layout, levels, have)| {
-                        (files_of(layout.as_deref(), &levels), have)
+                let (files, file_have) =
+                    files.map_or_else(Default::default, |(layout, renamed, levels, have)| {
+                        (files_of(layout.as_deref(), &renamed, &levels), have)
                     });
-                let trackers =
-                    trackers.map_or_else(Vec::new, |(scope, pinned, listed, announces)| {
-                        self.trackers_of(scope, pinned, &listed, &announces, &mut names)
-                    });
+                let trackers = trackers.map_or_else(Vec::new, |(scope, on, listed, announces)| {
+                    self.trackers_of(scope, &on, &listed, &announces, &mut names)
+                });
                 (
                     job_id,
                     RowParts {
@@ -1590,4 +1626,12 @@ pub fn job_status(view: &TorrentView) -> JobStatus {
             },
         },
     }
+}
+
+// The exit a torrent is on, as `RoutePlan::place` reads it: the session it
+// reads as, and the pool member it is pinned to.
+pub(super) type OnExit = (Option<RouteKey>, Option<u32>);
+
+pub(super) fn on_exit(torrent: &Live) -> OnExit {
+    (torrent.route.key().cloned(), torrent.record.pool_member)
 }

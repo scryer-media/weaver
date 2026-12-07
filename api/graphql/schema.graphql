@@ -2284,6 +2284,19 @@ input LegRungInput {
 	rung: Int!
 }
 
+input LinkVpnProviderAccountInput {
+	provider: VpnProviderId!
+	"""
+	Defaults to the provider's name.
+	"""
+	label: String
+	tunnel: VpnTunnelInput!
+	"""
+	Required by, and only taken for, a provider with a sign-in.
+	"""
+	signIn: VpnSignInInput
+}
+
 type LiveScriptRun {
 	"""
 	The same value the script was handed as `WEAVER_RUN_ID`.
@@ -2757,6 +2770,27 @@ type MutationRoot {
 	tag.
 	"""
 	setJobTags(ids: [Int!]!, tags: [String!]!): [JobTag!]!
+	"""
+	Links an account: its provider's server list is read before the
+	account is kept.
+	"""
+	linkVpnProviderAccount(input: LinkVpnProviderAccountInput!): VpnSignInResult!
+	"""
+	Signs an account in again, then reads its list.
+	"""
+	signInVpnProviderAccount(accountId: Int!, signIn: VpnSignInInput!): VpnSignInResult!
+	"""
+	Reads an account's list again now.
+	"""
+	refreshVpnProviderAccount(accountId: Int!): VpnRefreshResult!
+	"""
+	Unlinks an account. Proxies made from its servers stay.
+	"""
+	unlinkVpnProviderAccount(accountId: Int!): Boolean!
+	"""
+	Makes one WireGuard proxy per chosen server of the account.
+	"""
+	createProxiesFromVpnServers(accountId: Int!, endpoints: [String!]!): [ProxyProfile!]!
 	updateBackupSettings(customBackupPath: String): BackupSettings!
 	updateAutoBackupSettings(input: AutoBackupSettingsInput!): AutoBackupSettings!
 	deleteBackup(filename: String!): Boolean!
@@ -3159,6 +3193,35 @@ type MutationRoot {
 	save folder or a category's folder.
 	"""
 	setTorrentLocation(id: Int!, path: String!): Torrent!
+	"""
+	Show the torrent by `name`, trimmed, each line break a space; its
+	metainfo's name shows it by that again. No file or path changes.
+	Refused with `INVALID_NAME` for an empty name.
+	"""
+	renameTorrent(id: Int!, name: String!): Torrent!
+	"""
+	Rename the file at `index` to `path` under the torrent's folder,
+	its parts joined by `/`, on disk when it is there. Refused with
+	`INVALID_NAME`, `NO_SUCH_PATH`, `PADDING_FILE`, `NAME_TAKEN`,
+	`LINKED_PATH` or `RENAME_FAILED`, and nothing changes.
+	"""
+	renameTorrentFile(id: Int!, index: Int!, path: String!): Torrent!
+	"""
+	Move every file under the folder `from` under `to` in its place,
+	both paths under the torrent's folder as its files list them.
+	Refused as `renameTorrentFile` is, and with `NO_SUCH_PATH` when no
+	file is under `from` or `NAME_TAKEN` when one is under `to`.
+	"""
+	renameTorrentFolder(id: Int!, from: String!, to: String!): Torrent!
+	"""
+	Rename the torrent's own folder to `name` where it is, as a move
+	of it there under that name. Refused with `NO_ROOT_FOLDER` for a
+	torrent of one file or one placed in a folder it shares, and with
+	`INVALID_NAME` for a name that is not one part. A key that only
+	controls may rename only a folder under the default save folder or
+	a category's folder.
+	"""
+	renameTorrentRootFolder(id: Int!, name: String!): Torrent!
 	"""
 	Set each named file's level; the others keep theirs.
 	"""
@@ -4181,6 +4244,28 @@ type QueryRoot {
 	Every tag made, in tag order, with how many jobs carry it.
 	"""
 	jobTags: [JobTag!]!
+	"""
+	The VPN providers an account can be linked with.
+	"""
+	vpnProviders: [VpnProvider!]!
+	vpnProviderAccounts: [VpnProviderAccount!]!
+	"""
+	One page of an account's servers, ordered by country, city and name.
+	"""
+	vpnProviderServers(accountId: Int!, filter: VpnServerFilterInput, limit: Int, offset: Int! = 0): VpnServerPage!
+	"""
+	The countries an account's servers are in.
+	"""
+	vpnServerCountries(accountId: Int!): [VpnServerCountry!]!
+	"""
+	The values of a text attribute among an account's servers, within
+	one country when one is given.
+	"""
+	vpnServerAttributeValues(accountId: Int!, attribute: VpnServerAttribute!, country: String): [VpnServerAttributeValue!]!
+	"""
+	The proxies made from an account's servers, or from any account's.
+	"""
+	vpnProxyLinks(accountId: Int): [VpnProxyLink!]!
 }
 
 type QueueAttention {
@@ -6302,6 +6387,11 @@ input SubmitInput {
 	The tags the job is added with.
 	"""
 	tags: [String!]! = []
+	"""
+	Optional directory holding already-downloaded files to verify and adopt
+	before fetching remaining files from NNTP.
+	"""
+	existingDir: String
 }
 
 input SubmitNzbInput {
@@ -6323,6 +6413,11 @@ input SubmitNzbInput {
 	The tags the job is added with.
 	"""
 	tags: [String!]! = []
+	"""
+	Optional directory holding already-downloaded files to verify and adopt
+	before fetching remaining files from NNTP.
+	"""
+	existingDir: String
 }
 
 input SubmitStagedNzbsInput {
@@ -6341,6 +6436,11 @@ input SubmitStagedNzbsInput {
 	The tags each job is added with.
 	"""
 	tags: [String!]! = []
+	"""
+	Optional directory holding already-downloaded files to verify and adopt
+	before fetching remaining files from NNTP.
+	"""
+	existingDir: String
 }
 
 type SubmitStagedNzbsResult {
@@ -6718,9 +6818,15 @@ type Torrent {
 	"""
 	id: Int!
 	"""
-	Its name.
+	The name it is shown by: the one an operator gave it, else its
+	metainfo's.
 	"""
 	name: String!
+	"""
+	The name its metainfo gives it, or its magnet link before the
+	metainfo is in hand.
+	"""
+	originalName: String!
 	"""
 	Its v1 hash, hex; null when it has none.
 	"""
@@ -6908,6 +7014,12 @@ type Torrent {
 	The folder its files are written in.
 	"""
 	storageDir: String
+	"""
+	The name of its own folder, the one its files sit in and
+	`renameTorrentRootFolder` renames; null for a torrent of one file,
+	one placed in a folder it shares, and one with no place yet.
+	"""
+	rootFolder: String
 	"""
 	The folder that holds the torrent's output.
 	"""
@@ -7103,9 +7215,14 @@ type TorrentFile {
 	"""
 	index: Int!
 	"""
-	Its path inside the torrent.
+	Its path inside the torrent: the one an operator gave it, else its
+	metainfo's.
 	"""
 	path: String!
+	"""
+	Its path inside the torrent as its metainfo gives it.
+	"""
+	originalPath: String!
 	"""
 	Its length in bytes.
 	"""
@@ -7618,13 +7735,9 @@ enum TorrentRouteReason {
 	"""
 	TORRENT_ROUTE_LEGS
 	"""
-	Its route falls back to the host address, which it may not.
+	Its route has more exits than a torrent route may.
 	"""
-	TORRENT_ROUTE_DIRECT_FALLBACK
-	"""
-	Its route's rungs cannot carry it.
-	"""
-	TORRENT_ROUTE_RUNGS
+	TORRENT_ROUTE_EXITS
 	"""
 	Its leg failed to open.
 	"""
@@ -8793,6 +8906,213 @@ type UsenetTestRequest {
 	nzbRunId: Int
 	connections: Int
 	maxDurationSeconds: Int!
+}
+
+enum VpnAccountStateGql {
+	LINKED
+	NEEDS_SIGN_IN
+}
+
+type VpnProvider {
+	id: VpnProviderId!
+	name: String!
+	signIn: VpnSignInKind!
+	filters: [VpnServerFilterKind!]!
+	"""
+	The WireGuard port a server's proxy dials.
+	"""
+	defaultPort: Int!
+}
+
+type VpnProviderAccount {
+	id: Int!
+	provider: VpnProviderId!
+	label: String!
+	state: VpnAccountStateGql!
+	"""
+	When the stored server list last changed.
+	"""
+	serversChangedAtEpochMs: Float
+	createdAtEpochMs: Float!
+	"""
+	When the list was last read from the provider, since the server
+	started; none before the first read.
+	"""
+	lastRefreshedAtEpochMs: Float
+}
+
+enum VpnProviderId {
+	AIRVPN
+	FASTESTVPN
+	IVPN
+	MULLVAD
+	NORDVPN
+	PROTONVPN
+	SURFSHARK
+	WINDSCRIBE
+}
+
+type VpnProxyLink {
+	proxyId: Int!
+	accountId: Int!
+	endpoint: String!
+	"""
+	The listed server's name; none once the provider stopped listing it.
+	"""
+	serverName: String
+	"""
+	False when the provider no longer lists the server.
+	"""
+	listed: Boolean!
+}
+
+type VpnRefreshResult {
+	account: VpnProviderAccount!
+	"""
+	Whether the stored list changed.
+	"""
+	changed: Boolean!
+	"""
+	The proxies saved again because their server moved or changed key.
+	"""
+	updatedProxyIds: [Int!]!
+}
+
+type VpnServer {
+	"""
+	What a proxy made from the server dials: its IPv4 address, or its
+	hostname where the provider lists no address. Unique in its account.
+	"""
+	endpoint: String!
+	hostname: String!
+	name: String!
+	countryCode: String!
+	country: String!
+	region: String!
+	city: String!
+	isp: String!
+	port: Int!
+	categories: [String!]!
+	portForward: Boolean!
+	free: Boolean!
+	secureCore: Boolean!
+	tor: Boolean!
+	stream: Boolean!
+	owned: Boolean!
+	dedicated: Boolean!
+}
+
+enum VpnServerAttribute {
+	REGION
+	CITY
+	ISP
+	CATEGORY
+}
+
+type VpnServerAttributeValue {
+	value: String!
+	servers: Int!
+}
+
+type VpnServerCountry {
+	name: String!
+	code: String!
+	servers: Int!
+}
+
+input VpnServerFilterInput {
+	country: String
+	region: String
+	city: String
+	"""
+	Matches part of the server's name or hostname, ignoring case.
+	"""
+	name: String
+	isp: String
+	category: String
+	portForward: Boolean
+	free: Boolean
+	secureCore: Boolean
+	tor: Boolean
+	stream: Boolean
+	owned: Boolean
+	dedicated: Boolean
+}
+
+enum VpnServerFilterKind {
+	COUNTRY
+	REGION
+	CITY
+	NAME
+	ISP
+	CATEGORY
+	PORT_FORWARD
+	FREE
+	SECURE_CORE
+	TOR
+	STREAM
+	OWNED
+	DEDICATED
+}
+
+type VpnServerPage {
+	items: [VpnServer!]!
+	limit: Int!
+	offset: Int!
+	"""
+	How many servers match the filter.
+	"""
+	total: Int!
+}
+
+input VpnSignInInput {
+	email: String
+	password: String
+	"""
+	The six-digit two-factor code, when the provider asked for one.
+	"""
+	totp: String
+	"""
+	The token the provider's verification page produced, and the kind of
+	check it was, when the provider asked for a verification.
+	"""
+	verificationToken: String
+	verificationKind: String
+}
+
+enum VpnSignInKind {
+	NONE
+	EMAIL_PASSWORD
+}
+
+type VpnSignInResult {
+	status: VpnSignInStatus!
+	account: VpnProviderAccount
+	verificationUrl: String
+	verificationToken: String
+	verificationMethods: [String!]!
+}
+
+enum VpnSignInStatus {
+	DONE
+	TOTP_REQUIRED
+	VERIFICATION_REQUIRED
+}
+
+input VpnTunnelInput {
+	privateKey: String!
+	presharedKey: String
+	tunnelAddresses: [String!]! = []
+	"""
+	As IPs.
+	"""
+	dnsServers: [String!]! = []
+	mtu: Int
+	keepaliveSeconds: Int
+	"""
+	The configuration asked the gateway to forward a port over NAT-PMP.
+	"""
+	natpmp: Boolean! = false
 }
 
 type WatchFolderMarkerRename {

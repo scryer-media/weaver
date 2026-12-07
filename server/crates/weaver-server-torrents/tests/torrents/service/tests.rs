@@ -61,6 +61,7 @@ mod pass_rules;
 mod policies;
 mod queue;
 mod readings;
+mod rename;
 mod restore;
 mod retire;
 mod routes;
@@ -988,6 +989,7 @@ fn chain() -> (TorrentRecord, TrackerRule, TorrentSettings) {
         infohash_v1: Some([1; 20]),
         infohash_v2: None,
         name: "set".into(),
+        custom_name: None,
         source: TorrentSource::Metainfo,
         metainfo: None,
         category_id: Some(1),

@@ -91,14 +91,19 @@ export function SectionHeader({
  */
 export function MetricStrip({
   min = 146,
+  className,
   children,
 }: {
   min?: number;
+  className?: string;
   children: ReactNode;
 }) {
   return (
     <div
-      className="grid flex-none border-b border-wv-line-strong bg-wv-chrome"
+      className={cn(
+        "grid flex-none border-b border-wv-line-strong bg-wv-chrome",
+        className,
+      )}
       style={{ gridTemplateColumns: `repeat(auto-fit, minmax(${min}px, 1fr))` }}
     >
       {children}

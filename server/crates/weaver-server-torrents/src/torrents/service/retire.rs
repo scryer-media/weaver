@@ -17,7 +17,7 @@ use crate::post_processing::events::EventContext;
 use crate::post_processing::model::QueueEvent;
 use crate::torrents::metrics::{FetchOutcome, TorrentEvent};
 use crate::torrents::model::Adopted;
-use crate::torrents::model::HistoryEnd;
+use crate::torrents::model::{HistoryEnd, current_name};
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
@@ -716,12 +716,13 @@ impl TorrentService {
         job_id: JobId,
         to: Option<(Option<String>, Option<String>)>,
     ) -> Result<(), StateError> {
-        let (storage, files, layout) = self
+        let (storage, files, layout, renamed) = self
             .with_torrent(job_id, |torrent| {
                 Ok((
                     torrent.record.storage_dir.clone(),
                     torrent.record.files_dir.clone(),
                     torrent.layout.clone(),
+                    Arc::clone(&torrent.renamed),
                 ))
             })
             .await
@@ -735,8 +736,9 @@ impl TorrentService {
                 held_tops(
                     layout
                         .files()
-                        .filter(|file| !file.padding)
-                        .map(|file| file.name.as_str())
+                        .enumerate()
+                        .filter(|(_, file)| !file.padding)
+                        .map(|(index, file)| current_name(&renamed, index, &file.name))
                         .chain(outputs.iter().map(String::as_str)),
                 )
             });
@@ -884,7 +886,10 @@ fn completed_list(torrent: &Live, outputs: &[String], deleted: bool) -> Complete
             torrent
                 .whole_wanted(0..count)
                 .into_iter()
-                .filter_map(|index| layout.file(index).map(|file| file.name.clone())),
+                .filter_map(|index| {
+                    let file = layout.file(index)?;
+                    Some(current_name(&torrent.renamed, index, &file.name).to_owned())
+                }),
         );
     }
     if torrent.record.unpack_end.is_some() {

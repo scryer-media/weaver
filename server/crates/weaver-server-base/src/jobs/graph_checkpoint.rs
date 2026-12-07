@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Every table a checkpoint writes. A job's rows go with the job.
-pub const TABLES: [&str; 9] = [
+pub const TABLES: [&str; 10] = [
     "graph_nodes",
     "graph_members",
     "graph_coverage",
@@ -12,4 +12,5 @@ pub const TABLES: [&str; 9] = [
     "graph_holds",
     "graph_facts_parts",
     "graph_held_parts",
+    "job_adopted_files",
 ];

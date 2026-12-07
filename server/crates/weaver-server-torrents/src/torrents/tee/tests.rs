@@ -234,7 +234,7 @@ async fn a_piece_the_job_lacks_is_replayed_from_the_files_once() {
         checking: false,
     };
 
-    let files = Files::new(&layout, dir.path().join("files")).unwrap();
+    let files = Files::new(&layout, &Default::default(), dir.path().join("files")).unwrap();
     let store = TorrentStore::new(
         Arc::clone(&layout),
         files,
@@ -266,7 +266,7 @@ async fn a_piece_the_torrent_lost_is_fetched_again_and_not_delivered_twice() {
     let pieces = layout.piece_count();
     let lost = pieces / 2;
     let tee = tee(&layout, &dir.path().join("work"), &mail);
-    let files = Files::new(&layout, dir.path().join("files")).unwrap();
+    let files = Files::new(&layout, &Default::default(), dir.path().join("files")).unwrap();
     let store = TorrentStore::new(
         Arc::clone(&layout),
         files,
@@ -283,7 +283,7 @@ async fn a_piece_the_torrent_lost_is_fetched_again_and_not_delivered_twice() {
 
     assert!(store.failed(lost).unwrap());
     let kept = store.kept();
-    let files = Files::new(&layout, dir.path().join("files")).unwrap();
+    let files = Files::new(&layout, &Default::default(), dir.path().join("files")).unwrap();
     let again = TorrentStore::new(
         Arc::clone(&layout),
         files,
@@ -598,9 +598,14 @@ async fn a_torrent_unpack_held_for_room_is_woken_when_room_returns() {
     assert!(!hears.wake_disk());
     assert!(outside.waits_for_disk());
 
-    // Room returns: the reading wakes it, and its runs go on.
+    // Room returns: the reading wakes it, and its runs go on. A reading
+    // that finds the job's own task at work on it wakes it there instead,
+    // by a word that task takes.
     room.store(1 << 30, Ordering::Release);
-    assert!(hears.wake_disk(), "a reading with room wakes it");
+    let mut taken = tee.taken();
+    if !hears.wake_disk() {
+        taken.wait_for(|_| !outside.waits_for_disk()).await.unwrap();
+    }
     assert!(!outside.waits_for_disk());
     assert!(outside.disk_waiters().is_empty());
     assert_eq!(hears.disk_wait(), None, "woken, it waits for nothing");

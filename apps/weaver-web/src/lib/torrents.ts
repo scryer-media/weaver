@@ -92,7 +92,10 @@ export type TorrentFilePriority = "IGNORED" | "NORMAL" | "HIGH" | "MAXIMUM";
 
 export interface TorrentFileData {
   index: number;
+  /** Its path under the torrent's folder: the one it was given, else its metainfo's. */
   path: string;
+  /** Its path as its metainfo gives it. */
+  originalPath: string;
   length: number;
   /** Whether the file is fetched at all: its level is above ignored. */
   selected: boolean;
@@ -238,7 +241,10 @@ export function applyTorrentChanges<T extends { id: number }>(
 
 /** A torrent as its detail reads it. */
 export interface TorrentData extends TorrentSummaryData {
+  /** The name it is shown by: the one it was given, else its metainfo's. */
   name: string;
+  /** The name its metainfo gives it. */
+  originalName: string;
   /** Null when it has no v1 info hash. */
   infohashV1: string | null;
   infohashV2: string | null;
@@ -288,6 +294,8 @@ export interface TorrentData extends TorrentSummaryData {
   comment: string | null;
   addedAt: string;
   completedAt: string | null;
+  /** The name of its own folder; null for one file, or files in a folder it shares. */
+  rootFolder: string | null;
   savePath: string | null;
   /** The torrent's own terms; null when it inherits every one. */
   seedingOverride: SeedingPolicyData | null;
@@ -310,6 +318,18 @@ export interface TorrentData extends TorrentSummaryData {
   /** Whether each file's first and last pieces are fetched first. */
   firstLastPieceFirst: boolean;
   trackers: TorrentTrackerData[];
+}
+
+/** Every folder the files' paths name, each once, in the order first named. */
+export function fileFolders(paths: readonly string[]): string[] {
+  const folders = new Set<string>();
+  for (const path of paths) {
+    const parts = path.split("/");
+    for (let end = 1; end < parts.length; end++) {
+      folders.add(parts.slice(0, end).join("/"));
+    }
+  }
+  return [...folders];
 }
 
 /**
@@ -428,8 +448,7 @@ export const TORRENT_ROUTE_REASONS = [
   "QUOTA_SILENCED",
   "TORRENTS_DISABLED",
   "TORRENT_ROUTE_LEGS",
-  "TORRENT_ROUTE_DIRECT_FALLBACK",
-  "TORRENT_ROUTE_RUNGS",
+  "TORRENT_ROUTE_EXITS",
   "LEG_OPEN_FAILED",
   "STATE_DIRECTORY_FAILED",
   "LISTEN_PORT_UNAVAILABLE",

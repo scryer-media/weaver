@@ -101,7 +101,7 @@ async fn read_page(
         ..Pick::default()
     };
     // The save path is read from the files: without them, from their
-    // totals, which say whether it is one file named as the torrent is.
+    // totals, which say whether it is one file with no folder.
     if field.field("savePath").exists() {
         return Ok(service(ctx)?
             .picked_rows(pick, page(offset, limit), shown)

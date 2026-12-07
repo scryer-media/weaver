@@ -61,23 +61,25 @@ struct Offline {
 
 impl Routes for Offline {
     fn plan(&self, scope: TorrentScope) -> RoutePlan {
-        RoutePlan {
+        RoutePlan::new(
             scope,
-            policy: RoutingPolicy::default(),
-            egress_id: SYSTEM_EGRESS_ID,
-            kind: if self.stream_only == Some(scope) {
-                LegKind::Ladder
-            } else {
-                LegKind::System
-            },
-            key: RouteKey::of(SYSTEM_EGRESS_ID, &EgressBinding::System, &LegPath::Direct),
-            names: Some(ResolvedBy::Host),
-            down: (!self.up).then(|| {
-                weaver_server_core::torrents::sessions::RouteFailure::leg_down("offline".into())
-            }),
-            members: Vec::new(),
-            member: None,
-        }
+            RoutingPolicy::default(),
+            SYSTEM_EGRESS_ID,
+            vec![weaver_server_core::torrents::sessions::ExitPlan {
+                position: 0,
+                kind: if self.stream_only == Some(scope) {
+                    LegKind::Ladder
+                } else {
+                    LegKind::System
+                },
+                key: RouteKey::of(SYSTEM_EGRESS_ID, &EgressBinding::System, &LegPath::Direct),
+                names: Some(ResolvedBy::Host),
+                down: (!self.up).then(|| {
+                    weaver_server_core::torrents::sessions::RouteFailure::leg_down("offline".into())
+                }),
+                members: Vec::new(),
+            }],
+        )
     }
 
     fn leg_down(
@@ -456,10 +458,44 @@ fn metainfo(name: &str, length: usize, private: bool) -> Vec<u8> {
     out
 }
 
+// A torrent of `count` files `f0.bin`, `f1.bin`, ... of 1500 bytes each in
+// a folder `name`.
+fn metainfo_of_files(name: &str, count: usize) -> Vec<u8> {
+    let length = 1500;
+    let pieces = vec![0u8; (count * length).div_ceil(1024) * 20];
+    let mut info = b"d".to_vec();
+    bstr(&mut info, b"files");
+    info.push(b'l');
+    for index in 0..count {
+        info.push(b'd');
+        bstr(&mut info, b"length");
+        info.extend_from_slice(format!("i{length}e").as_bytes());
+        bstr(&mut info, b"path");
+        info.push(b'l');
+        bstr(&mut info, format!("f{index}.bin").as_bytes());
+        info.extend_from_slice(b"ee");
+    }
+    info.push(b'e');
+    bstr(&mut info, b"name");
+    bstr(&mut info, name.as_bytes());
+    bstr(&mut info, b"piece length");
+    info.extend_from_slice(b"i1024e");
+    bstr(&mut info, b"pieces");
+    bstr(&mut info, &pieces);
+    info.push(b'e');
+    let mut out = b"d".to_vec();
+    bstr(&mut out, b"info");
+    out.extend_from_slice(&info);
+    out.push(b'e');
+    out
+}
+
 fn view(state: TorrentState) -> TorrentView {
     TorrentView {
         job_id: JobId(1),
         name: "a".into(),
+        original_name: "a".into(),
+        single_file: None,
         infohash: "AB".repeat(20),
         infohash_v1: Some("ab".repeat(20)),
         infohash_v2: None,
@@ -863,6 +899,7 @@ fn file(index: u32, path: &str) -> TorrentFile {
         path: path.into(),
         length: 5,
         priority: weaver_server_core::torrents::FilePriority::Normal,
+        original: None,
     }
 }
 
@@ -906,6 +943,7 @@ fn a_one_file_torrent_reads_as_its_file_and_a_folder_as_its_folder() {
         name: "a.mkv".into(),
         storage_dir: Some("/complete/tv/a".into()),
         files: vec![file(0, "a.mkv")],
+        single_file: Some("a.mkv".into()),
         ..view(TorrentState::Seeding)
     };
     let info_one = info(&one, CallerScope::Admin);
@@ -913,6 +951,22 @@ fn a_one_file_torrent_reads_as_its_file_and_a_folder_as_its_folder() {
     let joined = Path::new("/complete/tv/a").join("a.mkv");
     assert_eq!(info_one["content_path"], joined.to_string_lossy().as_ref());
     assert_eq!(info_one["save_path"], "/complete/tv/a");
+
+    // Shown by another name, or with its file renamed, it is still its
+    // file: by its layout, not by any name.
+    let renamed = TorrentView {
+        name: "Shown".into(),
+        single_file: Some("b.mkv".into()),
+        files: vec![file(0, "b.mkv")],
+        ..one.clone()
+    };
+    let info_renamed = info(&renamed, CallerScope::Admin);
+    let joined = Path::new("/complete/tv/a").join("b.mkv");
+    assert_eq!(
+        info_renamed["content_path"],
+        joined.to_string_lossy().as_ref()
+    );
+    assert_eq!(info_renamed["save_path"], "/complete/tv/a");
 
     // A folder that holds one file is still a folder.
     for files in [
@@ -2492,6 +2546,250 @@ async fn set_location_moves_the_torrent_under_the_location() {
     assert_eq!(
         PathBuf::from(listed[0]["content_path"].as_str().unwrap()),
         content
+    );
+}
+
+// qBittorrent `renameAction` and `addAction`'s `rename`: the torrent is
+// listed by the name given it, trimmed, a line break in a rename a space;
+// an empty name is a conflict, a missing one a bad request, and an
+// unknown torrent not found. Its files keep their names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rename_shows_the_torrent_by_its_new_name() {
+    let rig = rig().await;
+    let added = rig
+        .add_file(
+            &metainfo("one.mkv", 3000, false),
+            &[("rename", "  Given\nname ")],
+        )
+        .await;
+    assert_eq!(added.status, StatusCode::OK);
+    let listed = rig.torrents().await;
+    assert_eq!(listed[0]["name"], "Given\nname");
+    let hash = listed[0]["hash"].as_str().unwrap().to_owned();
+    let content = listed[0]["content_path"].clone();
+
+    let renamed = rig
+        .post(
+            "/api/v2/torrents/rename",
+            &format!("hash={hash}&name=%20Shown%0Aby%20"),
+        )
+        .await;
+    assert_eq!(renamed.status, StatusCode::OK);
+    let listed = rig.torrents().await;
+    assert_eq!(listed[0]["name"], "Shown by");
+    assert_eq!(listed[0]["content_path"], content);
+    let files = rig
+        .get(&format!("/api/v2/torrents/files?hash={hash}"))
+        .await
+        .json();
+    assert_eq!(files[0]["name"], "one.mkv");
+
+    let empty = rig
+        .post("/api/v2/torrents/rename", &format!("hash={hash}&name=%20"))
+        .await;
+    assert_eq!(
+        (empty.status, empty.body.as_str()),
+        (StatusCode::CONFLICT, "Incorrect torrent name")
+    );
+    let missing = rig
+        .post("/api/v2/torrents/rename", &format!("hash={hash}"))
+        .await;
+    assert_eq!(
+        (missing.status, missing.body.as_str()),
+        (StatusCode::BAD_REQUEST, "Missing required parameters: name")
+    );
+    let unknown = rig
+        .post(
+            "/api/v2/torrents/rename",
+            &format!("hash={}&name=x", "0".repeat(40)),
+        )
+        .await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    assert_eq!(rig.torrents().await[0]["name"], "Shown by");
+}
+
+// qBittorrent `renameFileAction` and `renameFolderAction`: a torrent with
+// a folder of its own lists each file under that folder, as qBittorrent's
+// `filePath` does, and takes paths in that form. An inner rename lists the
+// file at its new path; the folder named alone is renamed where it is and
+// every file lists under its new name. A path not under the folder, a new
+// path under another, and a name that is no name are conflicts, each with
+// qBittorrent's message, and change nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn renames_take_and_list_paths_under_the_torrents_folder() {
+    let rig = rig().await;
+    let added = rig.add_file(&metainfo_of_files("Pack", 2), &[]).await;
+    assert_eq!(added.status, StatusCode::OK);
+    let hash = rig.torrents().await[0]["hash"].as_str().unwrap().to_owned();
+    let names = async || {
+        rig.get(&format!("/api/v2/torrents/files?hash={hash}"))
+            .await
+            .json()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let rename = async |action: &str, old: &str, new: &str| {
+        rig.post(
+            &format!("/api/v2/torrents/{action}"),
+            &format!(
+                "hash={hash}&oldPath={}&newPath={}",
+                url_encode(old),
+                url_encode(new)
+            ),
+        )
+        .await
+    };
+    assert_eq!(names().await, ["Pack/f0.bin", "Pack/f1.bin"]);
+    let content = PathBuf::from(rig.torrents().await[0]["content_path"].as_str().unwrap());
+    assert_eq!(content.file_name().unwrap(), "Pack");
+
+    let renamed = rename("renameFile", "Pack/f0.bin", "Pack/Sub/a.bin").await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.body);
+    assert_eq!(names().await, ["Pack/Sub/a.bin", "Pack/f1.bin"]);
+    let renamed = rename("renameFolder", "Pack/Sub", "Pack/Deeper").await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.body);
+    assert_eq!(names().await, ["Pack/Deeper/a.bin", "Pack/f1.bin"]);
+
+    for (action, old, new, why) in [
+        (
+            "renameFile",
+            "f1.bin",
+            "Pack/b.bin",
+            "No such file: 'f1.bin'.",
+        ),
+        (
+            "renameFile",
+            "Pack/x.bin",
+            "Pack/b.bin",
+            "No such file: 'Pack/x.bin'.",
+        ),
+        (
+            "renameFile",
+            "Pack/f1.bin",
+            "Other/b.bin",
+            "The new path is invalid: 'Other/b.bin'.",
+        ),
+        (
+            "renameFile",
+            "Pack/f1.bin",
+            "Pack/..",
+            "File name has invalid characters",
+        ),
+        (
+            "renameFolder",
+            "Deeper",
+            "Pack/Else",
+            "No such folder: 'Deeper'.",
+        ),
+        (
+            "renameFolder",
+            "Pack/Deeper",
+            "Other/Else",
+            "The new path is invalid: 'Other/Else'.",
+        ),
+        (
+            "renameFolder",
+            "Pack/Deeper",
+            "Pack/",
+            "Folder name has invalid characters",
+        ),
+        (
+            "renameFolder",
+            "Pack",
+            "Pack 2/Inner",
+            "The new path is invalid: 'Pack 2/Inner'.",
+        ),
+    ] {
+        let refused = rename(action, old, new).await;
+        assert_eq!(
+            (refused.status, refused.body.as_str()),
+            (StatusCode::CONFLICT, why),
+            "{action} {old} {new}"
+        );
+    }
+    let taken = rename("renameFile", "Pack/f1.bin", "Pack/Deeper/a.bin").await;
+    assert_eq!(taken.status, StatusCode::CONFLICT);
+    assert!(
+        !taken.body.contains(&*content.to_string_lossy()),
+        "{}",
+        taken.body
+    );
+    assert_eq!(names().await, ["Pack/Deeper/a.bin", "Pack/f1.bin"]);
+
+    let missing = rig
+        .post("/api/v2/torrents/renameFile", &format!("hash={hash}"))
+        .await;
+    assert_eq!(
+        (missing.status, missing.body.as_str()),
+        (
+            StatusCode::BAD_REQUEST,
+            "Missing required parameters: oldPath, newPath"
+        )
+    );
+    let unknown = rig
+        .post(
+            "/api/v2/torrents/renameFolder",
+            &format!("hash={}&oldPath=Pack&newPath=Other", "0".repeat(40)),
+        )
+        .await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+
+    let renamed = rename("renameFolder", "Pack", "Pack 2").await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.body);
+    assert_eq!(names().await, ["Pack 2/Deeper/a.bin", "Pack 2/f1.bin"]);
+    let listed = rig.torrents().await;
+    assert_eq!(
+        PathBuf::from(listed[0]["content_path"].as_str().unwrap()),
+        content.with_file_name("Pack 2")
+    );
+    assert_eq!(listed[0]["name"], "Pack");
+    let renamed = rename("renameFile", "Pack 2/f1.bin", "Pack 2/b.bin").await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.body);
+    assert_eq!(names().await, ["Pack 2/Deeper/a.bin", "Pack 2/b.bin"]);
+    let gone = rename("renameFile", "Pack/Deeper/a.bin", "Pack 2/a.bin").await;
+    assert_eq!(gone.body, "No such file: 'Pack/Deeper/a.bin'.");
+}
+
+// A torrent of one file has no folder of its own: its file is listed by
+// its name alone, renamed by it, and no folder of it can be renamed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_of_one_file_lists_and_renames_it_by_its_name() {
+    let rig = rig().await;
+    rig.add_file(&metainfo("one.mkv", 3000, false), &[]).await;
+    let hash = rig.torrents().await[0]["hash"].as_str().unwrap().to_owned();
+    let renamed = rig
+        .post(
+            "/api/v2/torrents/renameFile",
+            &format!("hash={hash}&oldPath=one.mkv&newPath=two.mkv"),
+        )
+        .await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.body);
+    let files = rig
+        .get(&format!("/api/v2/torrents/files?hash={hash}"))
+        .await
+        .json();
+    assert_eq!(files[0]["name"], "two.mkv");
+    let listed = rig.torrents().await;
+    assert!(
+        listed[0]["content_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("two.mkv"),
+        "{}",
+        listed[0]["content_path"]
+    );
+    let folder = rig
+        .post(
+            "/api/v2/torrents/renameFolder",
+            &format!("hash={hash}&oldPath=one&newPath=other"),
+        )
+        .await;
+    assert_eq!(
+        (folder.status, folder.body.as_str()),
+        (StatusCode::CONFLICT, "No such folder: 'one'.")
     );
 }
 
@@ -4293,6 +4591,7 @@ fn unpacked_files_list_after_the_torrents_own_and_never_touch_its_state() {
         path: "set/set.rar".into(),
         length: 100,
         priority: FilePriority::Normal,
+        original: None,
     }];
     seeding.file_have = vec![100];
     seeding.pieces = Some(TorrentPieces {
@@ -4305,14 +4604,24 @@ fn unpacked_files_list_after_the_torrents_own_and_never_touch_its_state() {
         name: "set/clip.mkv".into(),
         length: 90,
     }];
+    // Both listed under the torrent's own folder, `a`.
     let listed = listing(&seeding, &unpacked, 0..2);
     assert_eq!(listed.len(), 2);
-    assert_eq!(listed[0]["name"], "set/set.rar");
+    assert_eq!(listed[0]["name"], "a/set/set.rar");
     assert_eq!(listed[0]["is_seed"], true);
     assert_eq!(
         listed[1],
-        json!({"index": 1, "name": "set/clip.mkv", "size": 90, "progress": 1})
+        json!({"index": 1, "name": "a/set/clip.mkv", "size": 90, "progress": 1})
     );
+    // Placed in a folder it shares, it has no folder of its own to list
+    // them under.
+    let shared = TorrentView {
+        files_dir: Some("/complete/tv".into()),
+        ..seeding.clone()
+    };
+    let listed = listing(&shared, &unpacked, 0..2);
+    assert_eq!(listed[0]["name"], "set/set.rar");
+    assert_eq!(listed[1]["name"], "set/clip.mkv");
     // Asked for by index, in the order asked.
     let asked = listing(&seeding, &unpacked, [1, 0]);
     assert_eq!(

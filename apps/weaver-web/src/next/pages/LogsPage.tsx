@@ -20,6 +20,7 @@ import { cn } from "@/lib/utils";
 import { EmptyState } from "../components/chrome";
 import { SecondaryButton, Select, TextField } from "../components/controls";
 import { LogRow } from "../components/LogRow";
+import { PhonePanel, PhoneRow, PhoneSearch } from "../components/phone-panel";
 import { formatCount } from "../data/format";
 import { runtimeIds } from "../testids";
 import { LOG_LEVEL_COLORS, WV } from "../data/palette";
@@ -75,8 +76,9 @@ function presetFor(state: LogFilterState): LogFilterPreset {
 /**
  * The live log level. The server answers `logFilter` for an admin only, so
  * anyone else never sees the control. A change lasts until the next restart.
+ * One instance serves both the bar and the phone panel, so they agree.
  */
-function LogFilterBar() {
+function useLogFilter() {
   const t = useTranslate();
   const [{ data, error: loadError }] = useQuery<{ logFilter: LogFilterState }>({
     query: LOG_FILTER_QUERY,
@@ -120,88 +122,194 @@ function LogFilterBar() {
     { value: "everything", label: t("next.logs.filter.preset.everything") },
     { value: "custom", label: t("next.logs.filter.preset.custom") },
   ];
-  const onPreset = (preset: LogFilterPreset) => {
-    if (preset === "custom") {
-      return;
-    }
-    void apply(PRESET_DIRECTIVES[preset]);
+  return {
+    current,
+    draft,
+    preset: presetFor(current),
+    options,
+    onPreset: (preset: LogFilterPreset) => {
+      if (preset !== "custom") {
+        void apply(PRESET_DIRECTIVES[preset]);
+      }
+    },
+    setEdited,
+    apply: () => void apply(draft),
+    canApply: !fetching && draft.trim() !== current.directives,
+    note: failure ?? t("next.logs.filter.note"),
   };
+}
 
+type LogFilter = NonNullable<ReturnType<typeof useLogFilter>>;
+
+/** The log level as a bar above the lines; a phone has it in the panel. */
+function LogFilterBar({ filter }: { filter: LogFilter }) {
+  const t = useTranslate();
   return (
-    <div className="flex min-h-10 flex-none flex-wrap items-center gap-3 border-b border-wv-hairline bg-wv-list px-4 py-1.5 sm:px-6">
+    <div className="flex min-h-10 flex-none flex-wrap items-center gap-3 border-b border-wv-hairline bg-wv-list px-4 py-1.5 max-sm:hidden sm:px-6">
       <span className="flex-none font-wv-mono text-[11.5px] tracking-[0.1em] text-wv-muted uppercase">
         {t("next.logs.filter.label")}
       </span>
       <Select
         testId={runtimeIds.logsLevel}
         label={t("next.logs.filter.label")}
-        value={presetFor(current)}
-        options={options}
-        onChange={onPreset}
+        value={filter.preset}
+        options={filter.options}
+        onChange={filter.onPreset}
         className="w-[190px] max-w-full"
       />
       <TextField
         testId={runtimeIds.logsDirectives}
         label={t("next.logs.filter.directives")}
-        placeholder={current.defaultDirectives}
-        value={draft}
-        onChange={setEdited}
+        placeholder={filter.current.defaultDirectives}
+        value={filter.draft}
+        onChange={filter.setEdited}
         onKeyDown={(event) => {
           if (event.key === "Enter") {
-            void apply(draft);
+            filter.apply();
           }
         }}
-        // Below sm it asks for a usable width, taking a line of its own when the select leaves too little.
-        className="min-w-0 flex-[1_1_160px] sm:flex-1 sm:max-w-[420px]"
+        className="min-w-0 flex-1 max-w-[420px]"
       />
-      <SecondaryButton
-        onClick={() => void apply(draft)}
-        disabled={fetching || draft.trim() === current.directives}
-      >
+      <SecondaryButton onClick={filter.apply} disabled={!filter.canApply}>
         {t("next.logs.filter.apply")}
       </SecondaryButton>
       <span className="flex-none font-wv-mono text-[11px] text-wv-faint">
-        {failure ?? t("next.logs.filter.note")}
+        {filter.note}
       </span>
     </div>
   );
 }
 
-export function LogsPage() {
+/** The log level as a phone panel lays it out: full-width, stacked. */
+function LogFilterSection({ filter }: { filter: LogFilter }) {
   const t = useTranslate();
+  return (
+    <section className="mt-2 flex flex-col gap-3">
+      <span className="font-wv-mono text-[11.5px] tracking-[0.1em] text-wv-muted uppercase">
+        {t("next.logs.filter.label")}
+      </span>
+      <Select
+        label={t("next.logs.filter.label")}
+        value={filter.preset}
+        options={filter.options}
+        onChange={filter.onPreset}
+        className="h-12 w-full px-4 text-[15px]"
+      />
+      <TextField
+        label={t("next.logs.filter.directives")}
+        placeholder={filter.current.defaultDirectives}
+        value={filter.draft}
+        onChange={filter.setEdited}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            filter.apply();
+          }
+        }}
+        // 16px keeps iOS from zooming the page when the field takes focus.
+        className="h-12 w-full px-4 text-[16px]"
+      />
+      <SecondaryButton
+        onClick={filter.apply}
+        disabled={!filter.canApply}
+        className="h-12 w-full justify-center text-[15px]"
+      >
+        {t("next.logs.filter.apply")}
+      </SecondaryButton>
+      <span className="font-wv-mono text-[11.5px] text-wv-faint">
+        {filter.note}
+      </span>
+    </section>
+  );
+}
+
+export function LogsPage() {
   const [level, setLevel] = useState<LogLevelFilter>("all");
   const [query, setQuery] = useState("");
 
   return (
     <ServiceLogsFeed level={level} query={query}>
-      <NextShell
-        title={t("next.nav.logs")}
-        note={<BufferedNote />}
-        controls={
-          <>
-            <TextField
+      <LogsScreen
+        level={level}
+        onLevel={setLevel}
+        query={query}
+        onQuery={setQuery}
+      />
+    </ServiceLogsFeed>
+  );
+}
+
+/**
+ * The screen around the lines. It reads only the tail's own state, which
+ * changes on a pause or a reconnect, never on a batch of lines.
+ */
+function LogsScreen({
+  level,
+  onLevel,
+  query,
+  onQuery,
+}: {
+  level: LogLevelFilter;
+  onLevel: (level: LogLevelFilter) => void;
+  query: string;
+  onQuery: (next: string) => void;
+}) {
+  const t = useTranslate();
+  const filter = useLogFilter();
+  const { paused, setPaused } = useLogsPart(LogTailContext);
+
+  return (
+    <NextShell
+      title={t("next.nav.logs")}
+      note={<BufferedNote />}
+      controls={
+        <>
+          <TextField
+            label={t("next.logs.search")}
+            placeholder={t("next.logs.searchPlaceholder")}
+            value={query}
+            onChange={onQuery}
+            className="w-[260px]"
+          />
+          <TailPauseButton />
+        </>
+      }
+      controlsFlyout={{
+        flag: paused ? "warn" : query !== "" ? "accent" : undefined,
+        content: (close) => (
+          <PhonePanel>
+            <PhoneSearch
               label={t("next.logs.search")}
               placeholder={t("next.logs.searchPlaceholder")}
               value={query}
-              onChange={setQuery}
-              className="w-[150px] sm:w-[260px]"
+              onChange={onQuery}
+              onDone={close}
             />
-            <TailPauseButton />
-          </>
-        }
-        railMiddle={<AttentionBlock />}
-        railFooter={<UptimeBlock />}
-        beforeContent={
-          <>
-            <LogFilterBar />
-            <LevelBar level={level} onLevel={setLevel} />
-          </>
-        }
-        statusRight={<ShownCount />}
-      >
-        <LogList level={level} query={query} />
-      </NextShell>
-    </ServiceLogsFeed>
+            <PhoneRow
+              icon={paused ? "resume" : "pause"}
+              label={
+                paused ? t("next.logs.resumeTail") : t("next.logs.pauseTail")
+              }
+              onClick={() => {
+                setPaused(!paused);
+                close();
+              }}
+            />
+            {filter ? <LogFilterSection filter={filter} /> : null}
+          </PhonePanel>
+        ),
+      }}
+      railMiddle={<AttentionBlock />}
+      railFooter={<UptimeBlock />}
+      beforeContent={
+        <>
+          {filter ? <LogFilterBar filter={filter} /> : null}
+          <LevelBar level={level} onLevel={onLevel} />
+        </>
+      }
+      statusRight={<ShownCount />}
+    >
+      <LogList level={level} query={query} />
+    </NextShell>
   );
 }
 

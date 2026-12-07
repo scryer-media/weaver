@@ -156,6 +156,8 @@ fn a_downloading_torrent_carries_its_speed_and_eta_to_the_queue() {
     let view = TorrentView {
         job_id: JobId(7),
         name: "set".into(),
+        original_name: "set".into(),
+        single_file: None,
         infohash: String::new(),
         infohash_v1: None,
         infohash_v2: None,

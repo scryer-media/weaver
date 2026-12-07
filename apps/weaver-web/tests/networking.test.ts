@@ -255,11 +255,22 @@ test("a torrent route is one leg with one exit", () => {
     ],
   });
   const direct: NetworkRoute = { failover: "HOLD", legs: [directLeg()] };
+  const proxies = (count: number) =>
+    Array.from({ length: count }, (_, index) => proxy(index + 1));
+  // Each rung is an exit, a pool as one, and so is direct fallback: eight at most.
   const accepted = [
     direct,
     ladder([proxy(3)]),
     ladder([{ kind: "CHAIN", proxyId: null, poolId: null, chainIds: [3, 4] }]),
     ladder([{ kind: "POOL", proxyId: null, poolId: 5, chainIds: [] }]),
+    ladder([proxy(3)], true),
+    ladder([proxy(3), proxy(4)]),
+    ladder(
+      [{ kind: "POOL", proxyId: null, poolId: 5, chainIds: [] }, proxy(3)],
+      true,
+    ),
+    ladder(proxies(8)),
+    ladder(proxies(7), true),
   ];
   const refused: [NetworkRoute, string][] = [
     [
@@ -272,13 +283,12 @@ test("a torrent route is one leg with one exit", () => {
       },
       "TORRENT_ROUTE_LEGS",
     ],
-    [ladder([proxy(3)], true), "TORRENT_ROUTE_DIRECT_FALLBACK"],
-    [ladder([proxy(3), proxy(4)]), "TORRENT_ROUTE_RUNGS"],
+    [ladder(proxies(8), true), "TORRENT_ROUTE_EXITS"],
   ];
   for (const route of accepted) assert.equal(torrentRouteFault(route), null);
   for (const [route, fault] of refused)
     assert.equal(torrentRouteFault(route), fault);
-  // A ladder with no rung that never goes direct, the kill switch, has no second exit either.
+  // A ladder with no rung that never goes direct, the kill switch, has no exit and is not refused.
   assert.equal(torrentRouteFault(ladder([])), null);
   for (const kind of [
     "TORRENT_DEFAULT",

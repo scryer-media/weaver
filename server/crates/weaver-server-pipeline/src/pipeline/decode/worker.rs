@@ -264,6 +264,9 @@ impl Pipeline {
         error: &str,
         servers: PoolServers,
     ) {
+        if self.try_handle_adoption_sample_failed(segment_id) {
+            return;
+        }
         let job_id = segment_id.file_id.job_id;
         let (source_server_idx, exclude_servers) =
             servers.under(&self.pool_layouts, self.pool_generation);
@@ -471,6 +474,9 @@ impl Pipeline {
     // there is exactly one place where a segment is placed, written and
     // accounted for.
     pub async fn handle_decode_success(&mut self, result: DecodeResult, source: SegmentSource) {
+        if self.try_handle_adoption_sample_success(&result) {
+            return;
+        }
         let file_id = result.segment_id.file_id;
         let segment_number = result.segment_id.segment_number;
         let is_uu = result.encoding.is_uu();
@@ -908,6 +914,9 @@ impl Pipeline {
                 );
                 return;
             }
+            let adoption_check_bytes = self
+                .needs_adoption_check_chunk(segment_id)
+                .then(|| data.to_bytes());
             // The job's root takes the article as placed, damaged or not, and
             // is the job's only writer; only the job's progress counts it here.
             self.graph_article_decoded(
@@ -925,6 +934,14 @@ impl Pipeline {
             // article is fetched and counted once the job runs on.
             if self.held_for_full_disk(job_id) {
                 return;
+            }
+            if let Some(check_bytes) = adoption_check_bytes {
+                self.note_adoption_check_chunk(
+                    segment_id,
+                    file_offset,
+                    check_bytes,
+                    !retain_damage,
+                );
             }
             if retain_damage && !encoding.is_uu() {
                 // The damaged copy stands. Its extent, and the range its header

@@ -664,6 +664,23 @@ html[data-palette="TERMINAL"] .wv-ping:focus-visible {
   outline-color: var(--color-wv-control-focus);
 }
 
+/* A phone panel sliding in from the right edge. */
+.wv-sheet-right {
+  animation: wv-sheet-right 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes wv-sheet-right {
+  from {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wv-sheet-right {
+    animation: none;
+  }
+}
+
 @keyframes wv-ping {
   from {
     outline-color: var(--wv-ping-color, var(--wv-accent));

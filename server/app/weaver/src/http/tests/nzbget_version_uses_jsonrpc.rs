@@ -5262,6 +5262,7 @@ async fn archive_server_with(spawn_history_delete_worker: bool) -> ArchiveServer
         torrents: None,
         torrent_availability: weaver_server_core::torrents::TorrentAvailability::AVAILABLE,
         usage_recorder: None,
+        vpn_accounts: None,
     });
     let app = nzbget_test_router(
         db.clone(),

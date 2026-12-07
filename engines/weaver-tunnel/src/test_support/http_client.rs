@@ -19,7 +19,13 @@ use crate::pipe::{Dialer, Egress, Purpose, Target};
 use crate::provider::{TunnelProvider, TunnelStream};
 
 // A host, its port, and the addresses a client dials it at.
-type Pin = (String, u16, Vec<IpAddr>);
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Pin {
+    host: String,
+    port: u16,
+    dial_port: u16,
+    addresses: Vec<IpAddr>,
+}
 
 // The system egress, as the tunnel a bridge dials through: a pinned host at
 // its addresses alone, and only it; with no pin, any host, a name resolved
@@ -33,18 +39,21 @@ struct SystemEgress {
 impl TunnelProvider for SystemEgress {
     async fn dial(&self, host: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
         let host = host.trim_matches(['[', ']']);
-        let addresses = match &self.pin {
-            None => Vec::new(),
-            Some((pinned, at, addresses)) if pinned == host && *at == port => addresses.clone(),
-            Some((pinned, at, _)) => {
+        let (dial_port, addresses) = match &self.pin {
+            None => (port, Vec::new()),
+            Some(pin) if pin.host == host && pin.port == port => {
+                (pin.dial_port, pin.addresses.clone())
+            }
+            Some(pin) => {
                 return Err(TunnelError::Engine(format!(
-                    "{host}:{port}: the client is held to {pinned}:{at}"
+                    "{host}:{port}: the client is held to {}:{}",
+                    pin.host, pin.port
                 )));
             }
         };
         let target = Target {
             host: host.into(),
-            port,
+            port: dial_port,
             purpose: Purpose::Outbound,
             addresses,
         };
@@ -218,7 +227,29 @@ pub fn pinned_client(
     port: u16,
     addresses: &[IpAddr],
 ) -> reqwest::Result<reqwest::Client> {
-    let pin = (host.to_owned(), port, addresses.to_vec());
+    let pin = Pin {
+        host: host.to_owned(),
+        port,
+        dial_port: port,
+        addresses: addresses.to_vec(),
+    };
+    through(builder, bridge(Some(pin)))
+}
+
+/// Route requests for `host:port` to a loopback fixture's actual address.
+pub fn pinned_client_at(
+    builder: reqwest::ClientBuilder,
+    host: &str,
+    port: u16,
+    addr: std::net::SocketAddr,
+) -> reqwest::Result<reqwest::Client> {
+    assert!(addr.ip().is_loopback(), "fixture must listen on loopback");
+    let pin = Pin {
+        host: host.to_owned(),
+        port,
+        dial_port: addr.port(),
+        addresses: vec![addr.ip()],
+    };
     through(builder, bridge(Some(pin)))
 }
 

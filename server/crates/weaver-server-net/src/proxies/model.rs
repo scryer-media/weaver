@@ -24,6 +24,8 @@ pub enum ProxyKind {
 
 // The most tunnel addresses a WireGuard proxy takes.
 pub const MAX_TUNNEL_ADDRESSES: usize = 8;
+// The most proxy profiles an instance keeps.
+pub const MAX_PROXY_PROFILES: usize = 128;
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProxySecrets {
@@ -474,18 +476,65 @@ impl Consumer {
         matches!(self, Self::Torrent(_))
     }
 
-    // A torrent's peers and trackers see one address for the whole run: its
-    // route is one leg with one exit. A direct leg is its egress; a ladder
-    // is one rung, a proxy, a chain ending at one proxy or a pool whose
-    // torrents each stay on one member, and never falls back to the egress.
-    // With one leg there is nothing to fail over to, so the route's failover
-    // means nothing here.
+    // A torrent route is one leg, and a torrent runs on one exit of it at a
+    // time (`exits`): each rung of its ladder, in order, then its direct
+    // fallback when one is saved. A torrent leaves its exit only when that
+    // exit fails. The route has at most `MAX_ROUTE_LEGS` exits. With one leg
+    // there is nothing to fail over to, so the route's failover means
+    // nothing here.
     pub fn validate_route(self, route: &super::Route) -> Result<(), super::NetworkRefusal> {
         use super::{NetworkRefusal, TorrentRouteFault};
         if !matches!(self, Self::Torrent(_)) {
             return Ok(());
         }
         TorrentRouteFault::validate(route).map_err(NetworkRefusal::TorrentRouteExit)
+    }
+
+    // The exits a torrent consumer's `route` runs on, in order, each a leg of
+    // its own on the saved leg's egress: one per rung of its ladder, then the
+    // egress itself when the ladder falls back to it. A direct leg is one
+    // exit. The weights split 100 evenly, the remainder on the first exit:
+    // a torrent route's weight means nothing, and the live route's
+    // allocation needs a whole. A route of one exit is itself. Every other
+    // consumer's route is itself.
+    pub fn exits(self, route: &super::Route) -> super::Route {
+        use super::{LegPath, Route, RouteLeg};
+        let (Self::Torrent(_), [leg]) = (self, route.legs.as_slice()) else {
+            return route.clone();
+        };
+        let paths: Vec<LegPath> = match &leg.path {
+            LegPath::Direct => return route.clone(),
+            LegPath::Ladder {
+                rungs,
+                direct_fallback,
+            } => {
+                if rungs.len() <= 1 && !direct_fallback {
+                    return route.clone();
+                }
+                rungs
+                    .iter()
+                    .map(|rung| LegPath::Ladder {
+                        rungs: vec![rung.clone()],
+                        direct_fallback: false,
+                    })
+                    .chain(direct_fallback.then_some(LegPath::Direct))
+                    .collect()
+            }
+        };
+        let count = u8::try_from(paths.len()).unwrap_or(u8::MAX).max(1);
+        let (share, rest) = (100 / count, 100 % count);
+        Route {
+            legs: paths
+                .into_iter()
+                .enumerate()
+                .map(|(at, path)| RouteLeg {
+                    egress_id: leg.egress_id,
+                    weight: if at == 0 { share + rest } else { share },
+                    path,
+                })
+                .collect(),
+            failover: route.failover,
+        }
     }
 }
 

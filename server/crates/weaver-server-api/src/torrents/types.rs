@@ -517,10 +517,8 @@ pub enum TorrentRouteReasonGql {
     TorrentsDisabled,
     /// Its route's legs cannot carry it.
     TorrentRouteLegs,
-    /// Its route falls back to the host address, which it may not.
-    TorrentRouteDirectFallback,
-    /// Its route's rungs cannot carry it.
-    TorrentRouteRungs,
+    /// Its route has more exits than a torrent route may.
+    TorrentRouteExits,
     /// Its leg failed to open.
     LegOpenFailed,
     /// Its session's state directory could not be made.
@@ -554,8 +552,7 @@ impl From<TorrentRouteReason> for TorrentRouteReasonGql {
             TorrentRouteReason::TorrentsDisabled => Self::TorrentsDisabled,
             TorrentRouteReason::RouteBroken(fault) => match fault {
                 TorrentRouteFault::Legs => Self::TorrentRouteLegs,
-                TorrentRouteFault::DirectFallback => Self::TorrentRouteDirectFallback,
-                TorrentRouteFault::Rungs => Self::TorrentRouteRungs,
+                TorrentRouteFault::Exits => Self::TorrentRouteExits,
             },
             TorrentRouteReason::LegOpenFailed => Self::LegOpenFailed,
             TorrentRouteReason::StateDirectoryFailed => Self::StateDirectoryFailed,
@@ -663,8 +660,11 @@ pub struct TorrentFilePriorityInputGql {
 pub struct TorrentFileGql {
     /// Its index in the torrent.
     pub index: u32,
-    /// Its path inside the torrent.
+    /// Its path inside the torrent: the one an operator gave it, else its
+    /// metainfo's.
     pub path: String,
+    /// Its path inside the torrent as its metainfo gives it.
+    pub original_path: String,
     /// Its length in bytes.
     pub length: u64,
     /// Whether the file is fetched at all: its level is above ignored.
@@ -936,6 +936,7 @@ impl TorrentFilePageGql {
             .map(|(file, progress)| TorrentFileGql {
                 index: file.index,
                 selected: file.selected(),
+                original_path: file.original.unwrap_or_else(|| file.path.clone()),
                 path: file.path,
                 length: file.length,
                 priority: file.priority.into(),
@@ -1025,8 +1026,12 @@ pub struct TorrentPageGql {
 pub struct TorrentGql {
     /// Its job's id.
     pub id: u64,
-    /// Its name.
+    /// The name it is shown by: the one an operator gave it, else its
+    /// metainfo's.
     pub name: String,
+    /// The name its metainfo gives it, or its magnet link before the
+    /// metainfo is in hand.
+    pub original_name: String,
     /// Its v1 hash, hex; null when it has none.
     pub infohash_v1: Option<String>,
     /// Its v2 hash, hex; null when it has none.
@@ -1124,6 +1129,10 @@ pub struct TorrentGql {
     pub completed_at: Option<DateTime<Utc>>,
     /// The folder its files are written in.
     pub storage_dir: Option<String>,
+    /// The name of its own folder, the one its files sit in and
+    /// `renameTorrentRootFolder` renames; null for a torrent of one file,
+    /// one placed in a folder it shares, and one with no place yet.
+    pub root_folder: Option<String>,
     /// The folder that holds the torrent's output.
     pub save_path: Option<String>,
     #[graphql(skip)]
@@ -1275,14 +1284,23 @@ impl From<TorrentView> for TorrentGql {
 }
 
 impl TorrentGql {
-    /// `view`, its save path read as one file named as the torrent is when
+    /// `view`, its save path read as one file with no folder when
     /// `one_file`: for a view read without its files. Its files are not
     /// held: `files` reads its page.
     pub(crate) fn of(view: TorrentView, one_file: bool) -> Self {
         let (save_path, _) = view.paths_as(one_file);
+        let root_folder = if one_file || view.files_dir.is_some() {
+            None
+        } else {
+            view.storage_dir
+                .as_deref()
+                .and_then(|dir| std::path::Path::new(dir).file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+        };
         Self {
             id: view.job_id.0,
             name: view.name,
+            original_name: view.original_name,
             infohash_v1: view.infohash_v1.clone().filter(|hash| !hash.is_empty()),
             infohash_v2: view.infohash_v2.clone(),
             version: view.version.map(Into::into),
@@ -1328,6 +1346,7 @@ impl TorrentGql {
             added_at: ms_to_datetime(view.added_at_ms),
             completed_at: view.completed_at_ms.map(ms_to_datetime),
             storage_dir: view.storage_dir,
+            root_folder,
             save_path: (!save_path.is_empty()).then_some(save_path),
             seeding_left: view.seeding_left,
             seeding_goals: view.seeding_goals.into_iter().map(Into::into).collect(),

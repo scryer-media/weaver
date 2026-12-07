@@ -3332,9 +3332,9 @@ impl Hold {
 
     // Wait until everything submitted to the volume so far has returned
     // and the thread stands with nothing queued: it has looked at the
-    // volume's own work since, and either ran it or kept it.
-    #[cfg(test)]
-    pub(crate) fn wait_parked(&self) {
+    // volume's own work since, and either ran it or kept it. What it ran
+    // is in the volume's counts by then.
+    pub fn wait_parked(&self) {
         let state = &self.0.state;
         let sent = state.sent.load(Ordering::SeqCst);
         let mut gate = self.gate();

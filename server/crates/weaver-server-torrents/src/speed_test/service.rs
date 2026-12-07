@@ -444,7 +444,8 @@ impl SpeedTestService {
         };
         let route = policy.route();
         // A run goes over a route its consumer may take, as the consumer's
-        // own traffic would: a torrent route's one leg with one exit.
+        // own traffic would: a torrent route's one leg, of at most eight
+        // exits.
         consumer.validate_route(&route)?;
         runtime.network.validate_policy(&policy)?;
         let (egresses, profiles, pools) = runtime.network.configuration_snapshot();
@@ -570,7 +571,21 @@ impl SpeedTestService {
         };
 
         // The draft: the tested route with its downed pool members left out.
-        let drafted = tested.drafted();
+        // A torrent route's leg is tested on its first exit, where a new
+        // torrent is placed while that exit is up.
+        let mut drafted = tested.drafted();
+        if let (Consumer::Torrent(_), [leg]) = (consumer, drafted.legs.as_mut_slice())
+            && let Some(exit) = consumer
+                .exits(&crate::proxies::Route {
+                    legs: vec![leg.clone()],
+                    failover: drafted.failover,
+                })
+                .legs
+                .into_iter()
+                .next()
+        {
+            leg.path = exit.path;
+        }
         let draft = runtime
             .network
             .draft_route_without_members(

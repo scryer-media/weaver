@@ -942,7 +942,7 @@ async fn opening_through_proxy_1(
 fn sessions_opening(network: &NetworkRuntime) -> u64 {
     network
         .torrent_traffic()
-        .get(&(Consumer::Torrent(TorrentScope::Default).key(), TORRENT_LEG))
+        .get(&(Consumer::Torrent(TorrentScope::Default).key(), 0))
         .map_or(0, |traffic| traffic.sessions_opening)
 }
 

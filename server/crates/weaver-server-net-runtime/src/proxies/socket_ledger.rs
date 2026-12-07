@@ -4,8 +4,9 @@
 // How each WireGuard tunnel's bytes are shared out.
 //
 // A tunnel holds WIREGUARD_INSTANCE_BYTES, and every byte it allocates is
-// charged against that: its own overhead, then each socket at the size the
-// tunnel allocates for it (see `weaver_tunnel::pipe::SessionSockets`). A
+// charged against that: its own overhead, which includes the memory its TCP
+// sockets share, then each socket at what the tunnel may always hold for it
+// (see `weaver_tunnel::pipe::SessionSockets`). A
 // reserve is kept off the split for what serves every kind of traffic: name
 // lookups, probes, feeds and other outbound HTTP, and the carriers of
 // proxies above. The rest is divided between usenet and torrents by the
@@ -30,9 +31,13 @@ use super::{
     WIREGUARD_INSTANCE_BYTES,
 };
 
-// The tunnel's own sockets kept for name lookups, probes and the carriers
-// of proxies above it.
+// The tunnel's own TCP sockets kept for name lookups and probes.
 pub const SOCKET_CORE_BASE: usize = 8;
+
+// The datagram sockets a tunnel keeps for the tunnels that ride it and no
+// route counts as a carrier: the next WireGuard hop of a chain, and the
+// tunnel a probe or a draft stacks on it.
+pub const SOCKET_CORE_CARRIERS: usize = 3;
 
 // The datagram sockets one torrent session holds on a tunnel for its whole
 // life: uTP for its peer listener (or for outgoing peers when it does not
@@ -57,8 +62,8 @@ pub fn torrent_session_bytes(mtu: u16) -> u64 {
         + LISTENERS_PER_TORRENT_SESSION as u64 * listener_bytes()
 }
 
-// What one usenet connection holds of a tunnel, at the buffers the hardware
-// profile in force gives it.
+// What one usenet connection is charged of a tunnel, at the buffers the
+// hardware profile in force gives it.
 pub fn usenet_socket_bytes() -> u64 {
     stream_bytes(socket_buffers(&Purpose::Nntp {
         server: 0,
@@ -67,28 +72,12 @@ pub fn usenet_socket_bytes() -> u64 {
     }))
 }
 
-// Put the hardware profile's usenet receive buffer in force. When that
-// changes what a usenet connection holds, the routes are reloaded, so every
-// tunnel's ledger, its over-budget warning and its sessions' budgets are
-// computed again at the new size. Returns whether the size changed.
-pub fn set_usenet_receive_bytes(
-    bytes: usize,
-    proxies: Option<std::sync::Arc<super::ProxyRuntime>>,
-) -> bool {
-    if !weaver_tunnel::pipe::set_usenet_receive_bytes(bytes) {
-        return false;
-    }
-    if let (Some(proxies), Ok(runtime)) = (proxies, tokio::runtime::Handle::try_current()) {
-        runtime.spawn(async move {
-            if let Err(error) = proxies.reload().await {
-                tracing::warn!(
-                    error,
-                    "budgeting the WireGuard tunnels for a new usenet buffer size failed"
-                );
-            }
-        });
-    }
-    true
+// Put the hardware profile's usenet receive buffer in force: the widest
+// window a usenet connection dialled from now on may ask. A connection is
+// charged the same at every size, so no tunnel is budgeted again for it.
+// Returns whether the size changed.
+pub fn set_usenet_receive_bytes(bytes: usize) -> bool {
+    weaver_tunnel::pipe::set_usenet_receive_bytes(bytes)
 }
 
 // One WireGuard session's bytes.
@@ -120,11 +109,12 @@ impl TunnelSockets {
     }
 
     // The bytes kept off the split for every kind of traffic: the tunnel's
-    // own sockets and HTTP, each at a stream's size, and the one datagram
-    // socket each proxy above holds as its carrier.
+    // own sockets and HTTP, each at a stream's charge, the datagram sockets
+    // of the tunnels that ride it, and the one datagram socket each SSH or
+    // HTTP/3 proxy above holds as its carrier.
     pub fn reserve(&self) -> u64 {
         (SOCKET_CORE_BASE + SOCKET_HTTP_FLOOR) as u64 * stream_bytes(None)
-            + self.carriers as u64 * datagram_bytes(self.mtu)
+            + (SOCKET_CORE_CARRIERS + self.carriers) as u64 * datagram_bytes(self.mtu)
     }
 
     // The bytes kept off the split for the torrent sessions' listeners and
@@ -152,12 +142,14 @@ impl TunnelSockets {
     // The usenet connections the tunnel holds beside what it keeps, at most
     // what usenet asks.
     //
-    // The usenet receive buffer each connection holds (1 MiB under the
+    // The usenet receive buffer each connection asks for (1 MiB under the
     // Balanced hardware profile, 2 MiB under Performance) was set by the
-    // operator on 2026-11-18, and so was the connection count per tunnel
-    // that follows from it here. Both are intended, and the count is
-    // enforced as each socket opens, not at save. Neither is a defect to
-    // report or a value to retune without the operator.
+    // operator on 2026-11-18. Since 2026-12-05, by the operator's choice, a
+    // connection is charged what the tunnel may always hold for it, not the
+    // buffer's size, and the tunnel's memory is bounded on what its sockets
+    // hold. The count that follows here is intended, and is enforced as
+    // each socket opens, not at save. Neither is a defect to report or a
+    // value to retune without the operator.
     pub fn nntp_held(&self) -> usize {
         let room = WIREGUARD_INSTANCE_BYTES.saturating_sub(self.kept());
         self.nntp
