@@ -396,6 +396,39 @@ fn a_long_list_is_written_in_chunks() {
     });
 }
 
+// A linked account's session and tunnel are encrypted state of their own:
+// with nothing else stored they still call for the instance key, and only
+// the key that sealed them passes.
+#[test]
+fn a_linked_account_alone_needs_the_key_that_sealed_it() {
+    use crate::operations::recovery::credentials::StoredCredentialQueries;
+
+    for session in [
+        None,
+        Some(SessionBlob {
+            format: "test-v1".into(),
+            data: serde_json::json!({ "token": "t" }),
+        }),
+    ] {
+        let mut db = Database::open_in_memory().unwrap();
+        let key = EncryptionKey::generate();
+        assert!(!db.has_encrypted_credentials().unwrap());
+        db.validate_encrypted_credentials(&EncryptionKey::generate())
+            .unwrap();
+        db.set_encryption_key(key.clone());
+        run(&db, move |db| {
+            db.insert_vpn_account("protonvpn", "Home", session.as_ref(), &tunnel(), 1)
+                .unwrap();
+            assert!(db.has_encrypted_credentials().unwrap());
+            db.validate_encrypted_credentials(&key).unwrap();
+            assert!(
+                db.validate_encrypted_credentials(&EncryptionKey::generate())
+                    .is_err()
+            );
+        });
+    }
+}
+
 #[test]
 fn the_account_limit_holds() {
     let db = sqlite();
@@ -408,4 +441,82 @@ fn the_account_limit_holds() {
         assert!(refused.is_err());
         assert_eq!(db.list_vpn_accounts().unwrap().len(), MAX_VPN_ACCOUNTS);
     });
+}
+
+// A provider's answer to a POST whose body comes after its headers is read
+// whole: the route carries the connection until the body is in.
+#[tokio::test]
+async fn a_posted_requests_answer_is_read_while_its_route_carries_it() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (head_sent, head_was_sent) = tokio::sync::oneshot::channel();
+    let (send_rest, rest_wanted) = tokio::sync::oneshot::channel::<()>();
+    let origin = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"{\"ask\":1}") {
+            let mut buf = [0u8; 1024];
+            let read = stream.read(&mut buf).await.unwrap();
+            assert_ne!(read, 0, "the request ended early");
+            request.extend_from_slice(&buf[..read]);
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\nhello")
+            .await
+            .unwrap();
+        stream.flush().await.unwrap();
+        head_sent.send(()).unwrap();
+        rest_wanted.await.unwrap();
+        // The route's end of the connection may be gone already.
+        let _ = stream.write_all(b"world").await;
+        let _ = stream.flush().await;
+        request
+    });
+
+    let runtime = crate::proxies::ProxyRuntime::new(
+        Database::open_in_memory().unwrap(),
+        tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let url = reqwest::Url::parse(&format!("http://{addr}/sign-in")).unwrap();
+    let method = ProviderMethod::PostJson(b"{\"ask\":1}".to_vec());
+    let headers = [("x-test", "yes".to_owned())];
+    let answer = routed_post(
+        &runtime,
+        "TEST",
+        &url,
+        &method,
+        &headers,
+        1024,
+        reqwest::Client::builder,
+    );
+    let release = async {
+        head_was_sent.await.unwrap();
+        // Let the client take the headers in before the rest is sent.
+        for _ in 0..64 {
+            tokio::task::yield_now().await;
+        }
+        send_rest.send(()).unwrap();
+    };
+    let (answer, ()) = tokio::join!(answer, release);
+    assert_eq!(
+        answer,
+        Ok(ProviderResponse {
+            status: 200,
+            body: b"helloworld".to_vec(),
+        })
+    );
+    let request = String::from_utf8(origin.await.unwrap()).unwrap();
+    assert!(
+        request.starts_with("POST /sign-in HTTP/1.1\r\n"),
+        "{request}"
+    );
+    assert!(request.contains("x-test: yes\r\n"), "{request}");
+    assert!(
+        request.contains("content-type: application/json\r\n"),
+        "{request}"
+    );
+    runtime.stop_all().await;
 }

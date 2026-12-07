@@ -303,42 +303,14 @@ impl ProviderHttp for RoutedProviderHttp {
                 .map_err(|_| VpnProviderRefusal::Unreachable)?
             }
             ProviderMethod::PostJson(_) | ProviderMethod::PostForm(_) => {
-                let outcome = crate::proxies::with_routed_client(
-                    &self.runtime,
-                    Consumer::Outbound,
-                    label,
-                    || {
-                        reqwest::Client::builder()
-                            .timeout(timeout)
-                            .user_agent(FALLBACK_USER_AGENT)
-                            .redirect(reqwest::redirect::Policy::none())
-                            .https_only(true)
-                    },
-                    |client| {
-                        let mut builder = client.post(url.clone());
-                        for (name, value) in &headers {
-                            builder = builder.header(*name, value);
-                        }
-                        builder = match &method {
-                            ProviderMethod::PostJson(body) => builder
-                                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                                .body(body.clone()),
-                            ProviderMethod::PostForm(form) => builder
-                                .header(
-                                    reqwest::header::CONTENT_TYPE,
-                                    "application/x-www-form-urlencoded",
-                                )
-                                .body(form_body(form)),
-                            ProviderMethod::Get => builder,
-                        };
-                        builder.send()
-                    },
-                )
+                return routed_post(&self.runtime, label, &url, &method, &headers, limit, || {
+                    reqwest::Client::builder()
+                        .timeout(timeout)
+                        .user_agent(FALLBACK_USER_AGENT)
+                        .redirect(reqwest::redirect::Policy::none())
+                        .https_only(true)
+                })
                 .await;
-                match outcome {
-                    Ok(Ok(response)) => response,
-                    _ => return Err(VpnProviderRefusal::Unreachable),
-                }
             }
         };
         let status = response.status().as_u16();
@@ -346,6 +318,52 @@ impl ProviderHttp for RoutedProviderHttp {
             .await
             .map_err(|_| VpnProviderRefusal::BadResponse)?;
         Ok(ProviderResponse { status, body })
+    }
+}
+
+// Posts `method`'s body to `url` on the Outbound route with a client from
+// `client`, and returns the answer read whole. The route's bridge carries
+// the connection only while the operation runs, so the body is read there.
+pub async fn routed_post(
+    runtime: &ProxyRuntime,
+    label: &'static str,
+    url: &reqwest::Url,
+    method: &ProviderMethod,
+    headers: &[(&'static str, String)],
+    limit: u64,
+    client: impl Fn() -> reqwest::ClientBuilder,
+) -> Result<ProviderResponse, VpnProviderRefusal> {
+    let outcome =
+        crate::proxies::with_routed_client(runtime, Consumer::Outbound, label, client, |client| {
+            let mut builder = client.post(url.clone());
+            for (name, value) in headers {
+                builder = builder.header(*name, value);
+            }
+            builder = match method {
+                ProviderMethod::PostJson(body) => builder
+                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .body(body.clone()),
+                ProviderMethod::PostForm(form) => builder
+                    .header(
+                        reqwest::header::CONTENT_TYPE,
+                        "application/x-www-form-urlencoded",
+                    )
+                    .body(form_body(form)),
+                ProviderMethod::Get => builder,
+            };
+            async move {
+                let response = builder.send().await?;
+                let status = response.status().as_u16();
+                // A body that breaks off is a bad answer, not a failed
+                // send: the request is not made again on another path.
+                Ok::<_, reqwest::Error>((status, read_body(response, limit).await))
+            }
+        })
+        .await;
+    match outcome {
+        Ok(Ok((status, Ok(body)))) => Ok(ProviderResponse { status, body }),
+        Ok(Ok((_, Err(_)))) => Err(VpnProviderRefusal::BadResponse),
+        _ => Err(VpnProviderRefusal::Unreachable),
     }
 }
 
