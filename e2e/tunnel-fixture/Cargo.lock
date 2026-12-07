@@ -1039,7 +1039,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 [[package]]
 name = "pageant"
 version = "0.2.5"
-source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.1#a77b591770fcefcc011e1028753b08fc002872ba"
+source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.3#4db221ad0a6c6ae02bfc1e66be451cc60db52fd2"
 dependencies = [
  "base16ct",
  "byteorder",
@@ -1170,8 +1170,8 @@ dependencies = [
 
 [[package]]
 name = "proxy-tunnels"
-version = "0.8.7"
-source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.8.7#4a11aba2931093df23e6a3251dafff04db23d019"
+version = "0.8.8"
+source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.8.8#7ad773aa294cd83e97fa645ad47d64ea25d1a0ec"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -1274,7 +1274,7 @@ dependencies = [
 [[package]]
 name = "russh"
 version = "0.66.0"
-source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.1#a77b591770fcefcc011e1028753b08fc002872ba"
+source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.3#4db221ad0a6c6ae02bfc1e66be451cc60db52fd2"
 dependencies = [
  "aws-lc-rs",
  "aws-lc-sys",
@@ -1302,7 +1302,7 @@ dependencies = [
 [[package]]
 name = "russh-cryptovec"
 version = "0.62.0"
-source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.1#a77b591770fcefcc011e1028753b08fc002872ba"
+source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.3#4db221ad0a6c6ae02bfc1e66be451cc60db52fd2"
 dependencies = [
  "log",
  "nix",
@@ -1313,7 +1313,7 @@ dependencies = [
 [[package]]
 name = "russh-ssh-key"
 version = "0.7.0-rc.12"
-source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.1#a77b591770fcefcc011e1028753b08fc002872ba"
+source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.3#4db221ad0a6c6ae02bfc1e66be451cc60db52fd2"
 dependencies = [
  "argon2",
  "aws-lc-rs",
@@ -1330,7 +1330,7 @@ dependencies = [
 [[package]]
 name = "russh-util"
 version = "0.52.0"
-source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.1#a77b591770fcefcc011e1028753b08fc002872ba"
+source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.3#4db221ad0a6c6ae02bfc1e66be451cc60db52fd2"
 dependencies = [
  "tokio",
  "wasm-bindgen",
