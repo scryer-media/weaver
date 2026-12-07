@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::persistence::Database;
+use crate::persistence::connection::test_schema::create_postgres_test_schema;
 use crate::persistence::database_target::DatabaseTarget;
 use crate::persistence::encryption::EncryptionKey;
 use crate::persistence::sql_runtime::{SqlRuntime, StoreDatastore};
@@ -22,28 +23,7 @@ fn sqlite() -> Database {
 }
 
 async fn postgres(test: &str) -> Option<(Database, sqlx::PgPool, String)> {
-    let base = std::env::var("WEAVER_TEST_POSTGRES_URL").ok()?;
-    if base.trim().is_empty() {
-        return None;
-    }
-    let suffix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let schema = format!("weaver_vpn_{test}_{}_{suffix}", std::process::id());
-    let admin = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&base)
-        .await
-        .unwrap();
-    let store = StoreDatastore::Postgres {
-        pool: admin.clone(),
-    };
-    SqlRuntime::execute(store.write_exec(), &format!("CREATE SCHEMA {schema}"), &[])
-        .await
-        .unwrap();
-    let separator = if base.contains('?') { '&' } else { '?' };
-    let url = format!("{base}{separator}options=-csearch_path%3D{schema}");
+    let (admin, schema, url) = create_postgres_test_schema(&format!("vpn_{test}")).await?;
     let mut db = tokio::task::spawn_blocking(move || {
         Database::open_target(DatabaseTarget::PostgresUrl(url)).unwrap()
     })

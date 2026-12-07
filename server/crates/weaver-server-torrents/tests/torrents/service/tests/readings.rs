@@ -44,11 +44,15 @@ async fn one_view() -> TorrentView {
 fn copy(view: &TorrentView, id: u64) -> TorrentView {
     TorrentView {
         job_id: JobId(id),
-        // Every third is one file named as the torrent is, which a row's
-        // totals alone say.
+        // Every third is one file with no folder of its own, named as the
+        // torrent is, which a row's totals alone say.
         name: match view.files.first() {
             Some(file) if id.is_multiple_of(3) => file.path.clone(),
             _ => format!("t{id}"),
+        },
+        single_file: match view.files.first() {
+            Some(file) if id.is_multiple_of(3) => Some(file.path.clone()),
+            _ => None,
         },
         files: match id % 3 {
             0 => view.files.iter().take(1).cloned().collect(),
