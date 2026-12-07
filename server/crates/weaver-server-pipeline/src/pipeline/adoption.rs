@@ -162,14 +162,16 @@ impl DiskInventory {
     // Match exact filename first, falling back to a case-insensitive match
     // only when it is unambiguous.
     pub(crate) fn find_by_name(&self, name: &str) -> Option<&DiskEntry> {
+        self.entries.get(self.index_by_name(name)?)
+    }
+
+    // Where in `entries` the file `find_by_name` finds is.
+    fn index_by_name(&self, name: &str) -> Option<usize> {
         if let Some(&idx) = self.exact.get(name) {
-            return self.entries.get(idx);
+            return Some(idx);
         }
         let key = name.to_ascii_lowercase();
-        if let Some(Some(idx)) = self.lower.get(&key) {
-            return self.entries.get(*idx);
-        }
-        None
+        self.lower.get(&key).copied().flatten()
     }
 }
 
@@ -219,7 +221,8 @@ pub(crate) enum AdoptedMessage {
 }
 
 // Accumulated chunks of a check file (PAR2/PAR3 index or `.sfv`) fetched over
-// NNTP before disk verification runs.
+// NNTP before disk verification runs. A clone shares the chunks' bytes.
+#[derive(Clone)]
 struct CheckFileBuffer {
     format: CheckFileFormat,
     chunks: BTreeMap<u64, Bytes>,
@@ -370,6 +373,60 @@ enum VerifyInput {
     ArticleSample {
         candidates: Vec<SampleVerifyCandidate>,
     },
+}
+
+// What a verification starts from, as the pipeline hands it over: the check
+// files still in the chunks they were fetched in. Putting each together is a
+// copy of up to `MAX_CHECK_FILE_BYTES`, so it is done by `assemble`, on the
+// blocking thread that verifies.
+enum GatheredInput {
+    ParIndex {
+        files: Vec<CheckFileBuffer>,
+        skip_file_indices: HashSet<u32>,
+    },
+    Sfv {
+        files: Vec<CheckFileBuffer>,
+        skip_file_indices: HashSet<u32>,
+    },
+    ArticleSample {
+        candidates: Vec<SampleVerifyCandidate>,
+    },
+}
+
+impl GatheredInput {
+    fn assemble(self) -> VerifyInput {
+        match self {
+            Self::ParIndex {
+                files,
+                skip_file_indices,
+            } => {
+                let mut par2_buffers = Vec::new();
+                let mut par3_buffers = Vec::new();
+                for buf in &files {
+                    if let Some(bytes) = buf.assemble() {
+                        match buf.format {
+                            CheckFileFormat::Par2 => par2_buffers.push(bytes),
+                            CheckFileFormat::Par3 => par3_buffers.push(bytes),
+                            CheckFileFormat::Sfv => {}
+                        }
+                    }
+                }
+                VerifyInput::ParIndex {
+                    par2_buffers,
+                    par3_buffers,
+                    skip_file_indices,
+                }
+            }
+            Self::Sfv {
+                files,
+                skip_file_indices,
+            } => VerifyInput::Sfv {
+                sfv_buffers: files.iter().filter_map(CheckFileBuffer::assemble).collect(),
+                skip_file_indices,
+            },
+            Self::ArticleSample { candidates } => VerifyInput::ArticleSample { candidates },
+        }
+    }
 }
 
 struct SampleVerifyCandidate {
@@ -799,6 +856,73 @@ fn hash_par3_fingerprint(
     Ok(hasher.finalize())
 }
 
+// The PAR3 fingerprints of the files on disk, each file read at most once
+// however many of the NZB's files it is tried against. A file is hashed
+// when a name or a length first points at it, and kept with the
+// modification time its handle had before and after the read, which the
+// reader checks its own handle against; one that could not be read whole
+// and unchanged is kept as none.
+#[derive(Default)]
+struct DiskFingerprints {
+    hashed: HashMap<usize, Option<(Fingerprint, SystemTime)>>,
+    // By length: how far into the entries of that length the hashing has
+    // come, and the first entry found for each fingerprint.
+    by_length: HashMap<u64, LengthFingerprints>,
+}
+
+#[derive(Default)]
+struct LengthFingerprints {
+    next: usize,
+    first: HashMap<Fingerprint, usize>,
+}
+
+impl DiskFingerprints {
+    fn of(&mut self, inventory: &DiskInventory, idx: usize) -> Option<(Fingerprint, SystemTime)> {
+        *self.hashed.entry(idx).or_insert_with(|| {
+            let entry = &inventory.entries[idx];
+            let mut fingerprint = None;
+            let modified = verify_on_one_handle(&entry.path, entry.len, |file| {
+                fingerprint = hash_par3_fingerprint(file, entry.len).ok();
+                fingerprint.is_some()
+            })?;
+            Some((fingerprint?, modified))
+        })
+    }
+
+    // The first of `same_length`, the entries of `length` in their order,
+    // whose fingerprint is `wanted`, and when it was modified. None when
+    // there is none, or `cancel` was set on the way.
+    fn first_of_length(
+        &mut self,
+        inventory: &DiskInventory,
+        length: u64,
+        same_length: &[usize],
+        wanted: &Fingerprint,
+        cancel: &AtomicBool,
+    ) -> Option<(usize, SystemTime)> {
+        loop {
+            let seen = self.by_length.entry(length).or_default();
+            if let Some(&idx) = seen.first.get(wanted) {
+                let (_, modified) = self.hashed.get(&idx).copied().flatten()?;
+                return Some((idx, modified));
+            }
+            let &idx = same_length.get(seen.next)?;
+            if cancel.load(Ordering::Acquire) {
+                return None;
+            }
+            seen.next += 1;
+            if let Some((fingerprint, _)) = self.of(inventory, idx) {
+                self.by_length
+                    .entry(length)
+                    .or_default()
+                    .first
+                    .entry(fingerprint)
+                    .or_insert(idx);
+            }
+        }
+    }
+}
+
 fn hash_crc32(file: &mut std::fs::File, expected_len: u64) -> std::io::Result<u32> {
     let mut hasher = crc_turbo::Digest::new(crc_turbo::CrcAlgorithm::Crc32IsoHdlc);
     read_whole(file, expected_len, |bytes| hasher.update(bytes))?;
@@ -869,6 +993,7 @@ fn verify_candidates_blocking(
                 }
             }
             let mut cached_md5_16k: HashMap<usize, Option<[u8; 16]>> = HashMap::new();
+            let mut fingerprints = DiskFingerprints::default();
 
             for (file_index, filename, ordinals) in file_specs {
                 if cancel.load(Ordering::Acquire) {
@@ -942,34 +1067,34 @@ fn verify_candidates_blocking(
                     if exp.length == 0 || !slice_fits(exp.length, ordinals.len()) {
                         continue;
                     }
-                    let fingerprint_matches = |file: &mut std::fs::File| {
-                        hash_par3_fingerprint(file, exp.length)
-                            .is_ok_and(|fp| fp == exp.fingerprint)
-                    };
                     let mut matched: Option<(PathBuf, SystemTime)> = None;
 
-                    if let Some(entry) = inventory.find_by_name(filename)
-                        && entry.len == exp.length
-                        && let Some(modified) =
-                            verify_on_one_handle(&entry.path, exp.length, fingerprint_matches)
+                    // 1. The file of that name, when its fingerprint is the one.
+                    if let Some(idx) = inventory.index_by_name(filename)
+                        && inventory.entries[idx].len == exp.length
+                        && let Some((fingerprint, modified)) = fingerprints.of(inventory, idx)
+                        && fingerprint == exp.fingerprint
                     {
-                        matched = Some((entry.path.clone(), modified));
+                        matched = Some((inventory.entries[idx].path.clone(), modified));
                     }
 
+                    // 2. Else the first file of that length with the
+                    //    fingerprint (handles obfuscated names).
                     if matched.is_none()
                         && let Some(indices) = by_length.get(&exp.length)
                     {
-                        for &entry_idx in indices {
-                            if cancel.load(Ordering::Acquire) {
-                                return Vec::new();
-                            }
-                            let entry = &inventory.entries[entry_idx];
-                            if let Some(modified) =
-                                verify_on_one_handle(&entry.path, exp.length, fingerprint_matches)
-                            {
-                                matched = Some((entry.path.clone(), modified));
-                                break;
-                            }
+                        let found = fingerprints.first_of_length(
+                            inventory,
+                            exp.length,
+                            indices,
+                            &exp.fingerprint,
+                            cancel,
+                        );
+                        if cancel.load(Ordering::Acquire) {
+                            return Vec::new();
+                        }
+                        if let Some((idx, modified)) = found {
+                            matched = Some((inventory.entries[idx].path.clone(), modified));
                         }
                     }
 
@@ -1628,39 +1753,17 @@ impl Pipeline {
         let cancel = Arc::clone(&pending.cancel);
         let inventory = pending.inventory.clone();
 
-        let verify_input = match &mut pending.mode {
-            PendingMode::ParIndex { files } => {
-                let mut par2_buffers = Vec::new();
-                let mut par3_buffers = Vec::new();
-                let skip_file_indices: HashSet<u32> = files.keys().copied().collect();
-                for buf in files.values() {
-                    if let Some(bytes) = buf.assemble() {
-                        match buf.format {
-                            CheckFileFormat::Par2 => par2_buffers.push(bytes),
-                            CheckFileFormat::Par3 => par3_buffers.push(bytes),
-                            CheckFileFormat::Sfv => {}
-                        }
-                    }
-                }
-                VerifyInput::ParIndex {
-                    par2_buffers,
-                    par3_buffers,
-                    skip_file_indices,
-                }
-            }
-            PendingMode::Sfv { files } => {
-                let mut sfv_buffers = Vec::new();
-                let skip_file_indices: HashSet<u32> = files.keys().copied().collect();
-                for buf in files.values() {
-                    if let Some(bytes) = buf.assemble() {
-                        sfv_buffers.push(bytes);
-                    }
-                }
-                VerifyInput::Sfv {
-                    sfv_buffers,
-                    skip_file_indices,
-                }
-            }
+        // The check files go over as they are held; the blocking task puts
+        // each together.
+        let gathered = match &mut pending.mode {
+            PendingMode::ParIndex { files } => GatheredInput::ParIndex {
+                skip_file_indices: files.keys().copied().collect(),
+                files: files.values().cloned().collect(),
+            },
+            PendingMode::Sfv { files } => GatheredInput::Sfv {
+                skip_file_indices: files.keys().copied().collect(),
+                files: files.values().cloned().collect(),
+            },
             PendingMode::ArticleSample { candidates, .. } => {
                 let ready = candidates
                     .drain(..)
@@ -1674,14 +1777,14 @@ impl Pipeline {
                         samples: c.samples,
                     })
                     .collect();
-                VerifyInput::ArticleSample { candidates: ready }
+                GatheredInput::ArticleSample { candidates: ready }
             }
         };
 
         let tx = self.adopted_tx.clone();
         tokio::task::spawn_blocking(move || {
             let adopted =
-                verify_candidates_blocking(&inventory, &file_specs, verify_input, &cancel);
+                verify_candidates_blocking(&inventory, &file_specs, gathered.assemble(), &cancel);
             if !cancel.load(Ordering::Acquire) {
                 let _ = tx.blocking_send(AdoptedMessage::VerifyDone {
                     job_id,
@@ -2168,6 +2271,220 @@ mod tests {
         assert_eq!(adopted.len(), 1);
         assert_eq!(adopted[0].file_index, 0);
         assert_eq!(adopted[0].filename, "a.bin");
+    }
+
+    // Files of one length under names the set does not know are matched by
+    // fingerprint: each of the set's files takes the first file on disk
+    // with its bytes, a file of its own name first, and a damaged file is
+    // taken by none.
+    #[test]
+    fn par3_verify_matches_same_length_files_by_fingerprint() {
+        let dir = tempfile::tempdir().unwrap();
+        let canonical = std::fs::canonicalize(dir.path()).unwrap();
+        let src_dir = tempfile::tempdir().unwrap();
+        let data = |byte: u8| vec![byte; 12_000];
+        // `e.bin` holds what `a.bin` holds.
+        let set = [
+            ("a.bin", data(1)),
+            ("b.bin", data(2)),
+            ("c.bin", data(3)),
+            ("d.bin", data(4)),
+            ("e.bin", data(1)),
+        ];
+        for (name, bytes) in &set {
+            std::fs::write(src_dir.path().join(name), bytes).unwrap();
+        }
+        let names: Vec<PathBuf> = set.iter().map(|(name, _)| PathBuf::from(name)).collect();
+        let out_dir = tempfile::tempdir().unwrap();
+        let out_base = out_dir.path().join("set.par3");
+        par3_rs::create(
+            &par3_rs::InputSpec::new(src_dir.path(), &names),
+            &out_base,
+            &par3_rs::CreateOptions::default().with_recovery(par3_rs::RecoveryAmount::Blocks(0)),
+        )
+        .unwrap();
+        let par3_bytes = std::fs::read(&out_base).unwrap();
+
+        let mut damaged = data(3);
+        damaged[100] ^= 0xFF;
+        for (name, bytes) in [
+            ("x1", data(4)),
+            ("x2", damaged),
+            ("x3", data(2)),
+            ("x4", data(1)),
+            ("x5", data(2)),
+            ("x6", data(1)),
+            // `b.bin` is here under its own name too.
+            ("b.bin", data(2)),
+            ("short", vec![1; 11_999]),
+        ] {
+            std::fs::write(canonical.join(name), bytes).unwrap();
+        }
+
+        let inv = scan_disk_inventory(&canonical).unwrap();
+        let specs: Vec<(u32, String, Vec<u32>)> = set
+            .iter()
+            .enumerate()
+            .map(|(index, (name, _))| (index as u32, (*name).to_owned(), vec![0, 1]))
+            .collect();
+        let adopted = verify_candidates_blocking(
+            &inv,
+            &specs,
+            VerifyInput::ParIndex {
+                par2_buffers: Vec::new(),
+                par3_buffers: vec![par3_bytes],
+                skip_file_indices: HashSet::new(),
+            },
+            &AtomicBool::new(false),
+        );
+
+        // What each file is expected to take, found by reading the folder:
+        // its own name when that holds its bytes, else the first entry, in
+        // the inventory's order, that does.
+        let holds = |entry: &DiskEntry, bytes: &[u8]| std::fs::read(&entry.path).unwrap() == bytes;
+        let expected: Vec<(u32, PathBuf)> = set
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (name, bytes))| {
+                inv.find_by_name(name)
+                    .filter(|entry| holds(entry, bytes))
+                    .or_else(|| inv.entries.iter().find(|entry| holds(entry, bytes)))
+                    .map(|entry| (index as u32, entry.path.clone()))
+            })
+            .collect();
+        let got: Vec<(u32, PathBuf)> = adopted
+            .iter()
+            .map(|file| (file.file_index, file.path.clone()))
+            .collect();
+        assert_eq!(got, expected);
+        // Every file but `c.bin`, whose only copy is damaged.
+        assert_eq!(
+            got.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
+            [0, 1, 3, 4]
+        );
+        assert_eq!(got[1].1, canonical.join("b.bin"));
+        assert_eq!(got[0].1, got[3].1);
+        for file in &adopted {
+            assert_eq!(file.length, 12_000);
+            assert_eq!(
+                Some((file.length, file.modified)),
+                handle_stamp(&std::fs::File::open(&file.path).unwrap())
+            );
+        }
+    }
+
+    // A file on disk is read for its fingerprint once: asked for again,
+    // under another fingerprint or the same, it is answered from what was
+    // kept, here with the files gone from the folder.
+    #[test]
+    fn a_disk_file_is_fingerprinted_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let canonical = std::fs::canonicalize(dir.path()).unwrap();
+        let contents: Vec<Vec<u8>> = (1..=4u8).map(|byte| vec![byte; 5_000]).collect();
+        for (n, bytes) in contents.iter().enumerate() {
+            std::fs::write(canonical.join(format!("f{n}")), bytes).unwrap();
+        }
+        let inv = scan_disk_inventory(&canonical).unwrap();
+        let same_length: Vec<usize> = (0..inv.entries.len()).collect();
+        let fingerprint_at = |idx: usize| {
+            let mut file = std::fs::File::open(&inv.entries[idx].path).unwrap();
+            hash_par3_fingerprint(&mut file, 5_000).unwrap()
+        };
+        let wanted: Vec<Fingerprint> = same_length.iter().map(|&idx| fingerprint_at(idx)).collect();
+        let go = AtomicBool::new(false);
+        let mut fingerprints = DiskFingerprints::default();
+
+        // Nothing is read once the run is cancelled.
+        let found = fingerprints.first_of_length(
+            &inv,
+            5_000,
+            &same_length,
+            &wanted[3],
+            &AtomicBool::new(true),
+        );
+        assert_eq!(found, None);
+        assert!(fingerprints.hashed.is_empty());
+
+        // The last entry is found by reading each one before it.
+        let (idx, modified) = fingerprints
+            .first_of_length(&inv, 5_000, &same_length, &wanted[3], &go)
+            .unwrap();
+        assert_eq!(idx, 3);
+        assert_eq!(
+            Some((5_000, modified)),
+            handle_stamp(&std::fs::File::open(&inv.entries[3].path).unwrap())
+        );
+        assert_eq!(fingerprints.hashed.len(), 4);
+
+        for entry in &inv.entries {
+            std::fs::remove_file(&entry.path).unwrap();
+        }
+        for (idx, fingerprint) in wanted.iter().enumerate() {
+            let found = fingerprints.first_of_length(&inv, 5_000, &same_length, fingerprint, &go);
+            assert_eq!(found.map(|(idx, _)| idx), Some(idx));
+            assert_eq!(
+                fingerprints.of(&inv, idx).map(|(kept, _)| kept),
+                Some(*fingerprint)
+            );
+        }
+        assert_eq!(
+            fingerprints.first_of_length(&inv, 5_000, &same_length, &[0; 16], &go),
+            None
+        );
+    }
+
+    // Check files go to the verifying thread in the chunks they came in,
+    // and are put together there: each whole one under its format, in
+    // whatever order its chunks came, and one with a hole left out.
+    #[test]
+    fn gathered_check_files_are_put_together_by_format() {
+        let buffer = |format, chunks: &[(u64, &[u8])]| {
+            let mut buffer = CheckFileBuffer::new(format);
+            for &(offset, bytes) in chunks {
+                buffer.push(offset, Bytes::copy_from_slice(bytes));
+            }
+            buffer
+        };
+        let files = vec![
+            buffer(CheckFileFormat::Par2, &[(3, b"def"), (0, b"abc")]),
+            buffer(CheckFileFormat::Par3, &[(0, b"par3")]),
+            buffer(CheckFileFormat::Par2, &[(0, b"ab"), (3, b"d")]),
+            buffer(CheckFileFormat::Par2, &[]),
+        ];
+        let VerifyInput::ParIndex {
+            par2_buffers,
+            par3_buffers,
+            skip_file_indices,
+        } = (GatheredInput::ParIndex {
+            files: files.clone(),
+            skip_file_indices: HashSet::from([7]),
+        })
+        .assemble()
+        else {
+            panic!("a PAR index stays a PAR index");
+        };
+        assert_eq!(par2_buffers, [b"abcdef".to_vec()]);
+        assert_eq!(par3_buffers, [b"par3".to_vec()]);
+        assert_eq!(skip_file_indices, HashSet::from([7]));
+        // What the pipeline held is as it was.
+        assert_eq!(files[0].assemble(), Some(b"abcdef".to_vec()));
+
+        let VerifyInput::Sfv {
+            sfv_buffers,
+            skip_file_indices,
+        } = (GatheredInput::Sfv {
+            files: vec![
+                buffer(CheckFileFormat::Sfv, &[(4, b"line"), (0, b"sfv ")]),
+                buffer(CheckFileFormat::Sfv, &[(1, b"hole")]),
+            ],
+            skip_file_indices: HashSet::from([2]),
+        })
+        .assemble()
+        else {
+            panic!("an SFV stays an SFV");
+        };
+        assert_eq!(sfv_buffers, [b"sfv line".to_vec()]);
+        assert_eq!(skip_file_indices, HashSet::from([2]));
     }
 
     #[test]
