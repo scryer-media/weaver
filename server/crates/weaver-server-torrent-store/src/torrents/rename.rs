@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// A torrent's files renamed under its folder (libtorrent
+// `storage_utils::rename_file`, for several files at once): every name is
+// checked before any file moves, each file on disk is renamed in place, and
+// a failure puts back what the call had renamed.
+
+use std::collections::{BTreeMap, HashSet};
+use std::io;
+use std::path::{Path, PathBuf};
+
+use super::files::valid_name;
+use super::relocate::key_of;
+use super::service::Links;
+
+/// Why a rename was refused, as a caller tells it apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenameCode {
+    /// The name is not one a file or folder can have under the torrent's
+    /// folder.
+    InvalidName,
+    /// The torrent has no such file or folder.
+    NoSuchPath,
+    /// Another of the torrent's files or folders, what unpacking placed, or
+    /// something on disk, already has the name.
+    NameTaken,
+    /// The file is padding, which is never on disk.
+    PaddingFile,
+    /// A folder on the way to the file or to its new name is a link.
+    LinkedPath,
+    /// The torrent's files are not in a folder of their own.
+    NoRootFolder,
+    /// The file could not be renamed on disk, or the names not kept.
+    RenameFailed,
+}
+
+/// A refused rename, with a message that names paths only as they are
+/// under the torrent's folder.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct RenameRefusal {
+    pub code: RenameCode,
+    pub message: String,
+}
+
+impl RenameRefusal {
+    pub fn new(code: RenameCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+/// A rename done on disk, for its caller to keep before the files go by
+/// their new names.
+pub struct Done<'a> {
+    /// Each file's path under the folder from now on; none for padding.
+    pub names: &'a [Option<PathBuf>],
+    /// The folders, under the folder, that were already on the way to a
+    /// new name and hold none of the torrent's files or what unpacking
+    /// placed: someone else's, kept on removal as what was there before.
+    pub found_dirs: &'a [PathBuf],
+}
+
+// What the call did on disk, undone in reverse.
+#[derive(Default)]
+struct Undo {
+    // Each file renamed, from and to.
+    renamed: Vec<(PathBuf, PathBuf)>,
+    // Each folder made, in the order made.
+    made: Vec<PathBuf>,
+}
+
+impl Undo {
+    fn undo(self) {
+        for (from, to) in self.renamed.into_iter().rev() {
+            if let Err(error) = std::fs::rename(&to, &from) {
+                tracing::warn!(error = %error, "a renamed file could not be given its name back");
+            }
+        }
+        for folder in self.made.into_iter().rev() {
+            let _ = std::fs::remove_dir(folder);
+        }
+    }
+}
+
+fn shown(path: &Path) -> String {
+    path.components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+// Rename each file `changes` names to the name it gives, under `dir`, where
+// the files are named `current`, and return the names they have from then:
+// see `Files::rename`. Nothing moves unless every name passes, and nothing
+// stays moved unless `record` keeps the new names.
+pub(crate) fn rename(
+    dir: &Path,
+    current: &[Option<PathBuf>],
+    changes: &[(usize, String)],
+    outputs: &[String],
+    kept_dirs: &HashSet<PathBuf>,
+    record: impl FnOnce(&Done<'_>) -> Result<(), String>,
+) -> Result<Vec<Option<PathBuf>>, RenameRefusal> {
+    // Every name is checked before anything is done (libtorrent refuses a
+    // bad name before it touches the disk).
+    let mut wanted = BTreeMap::new();
+    for (file, name) in changes {
+        let Some(slot) = current.get(*file) else {
+            return Err(RenameRefusal::new(
+                RenameCode::NoSuchPath,
+                format!("the torrent has no file {file}"),
+            ));
+        };
+        if slot.is_none() {
+            return Err(RenameRefusal::new(
+                RenameCode::PaddingFile,
+                format!("the torrent's file {file} is padding and cannot be renamed"),
+            ));
+        }
+        let path = valid_name(name)
+            .map_err(|error| RenameRefusal::new(RenameCode::InvalidName, error.to_string()))?;
+        wanted.insert(*file, path);
+    }
+    let mut next = current.to_vec();
+    for (file, path) in &wanted {
+        next[*file] = Some(path.clone());
+    }
+    let moving: Vec<(usize, PathBuf, PathBuf)> = wanted
+        .into_iter()
+        .filter_map(|(file, to)| {
+            let from = current[file].clone()?;
+            (from != to).then_some((file, from, to))
+        })
+        .collect();
+    if moving.is_empty() {
+        return Ok(next);
+    }
+    taken_by_name(&next, &moving, outputs)?;
+
+    // Each file's path on disk checked before any moves.
+    let mut links = Links::under(dir);
+    let mut plan = Vec::with_capacity(moving.len());
+    for (_, from, to) in &moving {
+        let source = dir.join(from);
+        let target = dir.join(to);
+        if links.above(&source) || links.above(&target) {
+            return Err(RenameRefusal::new(
+                RenameCode::LinkedPath,
+                format!(
+                    "a folder on the way to {} or to {} is a link",
+                    shown(from),
+                    shown(to)
+                ),
+            ));
+        }
+        let present = std::fs::symlink_metadata(&source).is_ok();
+        // A rename that changes only the case of a name, on a volume that
+        // folds case, finds the file itself at its new name.
+        let itself = present
+            && key_of(from) == key_of(to)
+            && std::fs::canonicalize(&source).ok() == std::fs::canonicalize(&target).ok();
+        if !itself && std::fs::symlink_metadata(&target).is_ok() {
+            return Err(RenameRefusal::new(
+                RenameCode::NameTaken,
+                format!("something is already at {}", shown(to)),
+            ));
+        }
+        plan.push((from, to, source, target, present, itself));
+    }
+
+    // The folders a file of the torrent or an unpacked one lives in now:
+    // Weaver's, or kept already.
+    let used: HashSet<&Path> = current
+        .iter()
+        .flatten()
+        .map(PathBuf::as_path)
+        .chain(outputs.iter().map(Path::new))
+        .flat_map(Path::ancestors)
+        .collect();
+
+    let mut undo = Undo::default();
+    let mut found = Vec::new();
+    for (from, to, source, target, present, itself) in &plan {
+        // A file not on disk yet only takes its new name: it is written
+        // there when its pieces come.
+        if !present {
+            continue;
+        }
+        for folder in to.ancestors().skip(1).collect::<Vec<_>>().into_iter().rev() {
+            if folder.as_os_str().is_empty() {
+                continue;
+            }
+            let at = dir.join(folder);
+            match std::fs::symlink_metadata(&at) {
+                Ok(_) => {
+                    if !used.contains(folder) && !found.iter().any(|kept: &PathBuf| kept == folder)
+                    {
+                        found.push(folder.to_path_buf());
+                    }
+                }
+                Err(_) => match std::fs::create_dir(&at) {
+                    Ok(()) => undo.made.push(at),
+                    Err(error) => {
+                        undo.undo();
+                        return Err(failed(from, to, &error));
+                    }
+                },
+            }
+        }
+        // No copy where a rename cannot be made, as libtorrent's
+        // `rename_file` copies across devices: a rename under the torrent's
+        // folder that fails, for whatever reason, is refused and undone.
+        let renamed = if *itself {
+            std::fs::rename(source, target)
+        } else {
+            weaver_server_disk::runtime::fs::rename_path_exclusive_in_place(source, target)
+        };
+        if let Err(error) = renamed {
+            undo.undo();
+            return Err(failed(from, to, &error));
+        }
+        undo.renamed.push((source.clone(), target.clone()));
+    }
+
+    let done = Done {
+        names: &next,
+        found_dirs: &found,
+    };
+    if let Err(message) = record(&done) {
+        undo.undo();
+        return Err(RenameRefusal::new(RenameCode::RenameFailed, message));
+    }
+    let sources: Vec<&Path> = plan
+        .iter()
+        .filter(|(.., present, itself)| *present && !*itself)
+        .map(|(_, _, source, ..)| source.as_path())
+        .collect();
+    let mut kept: HashSet<PathBuf> = kept_dirs.clone();
+    kept.extend(found.iter().map(|folder| dir.join(folder)));
+    super::relocate::remove_emptied_but(dir, sources.into_iter(), &kept);
+    Ok(next)
+}
+
+fn failed(from: &Path, to: &Path, error: &io::Error) -> RenameRefusal {
+    RenameRefusal::new(
+        RenameCode::RenameFailed,
+        format!(
+            "{} could not be renamed to {}: {}",
+            shown(from),
+            shown(to),
+            error.kind()
+        ),
+    )
+}
+
+// A new name that is already another file's, a folder of the torrent's, or
+// what unpacking placed; or one under a name that is a file.
+fn taken_by_name(
+    next: &[Option<PathBuf>],
+    moving: &[(usize, PathBuf, PathBuf)],
+    outputs: &[String],
+) -> Result<(), RenameRefusal> {
+    let mut files: BTreeMap<&Path, usize> = BTreeMap::new();
+    let mut folders: HashSet<&Path> = HashSet::new();
+    for (file, name) in next.iter().enumerate() {
+        let Some(name) = name else {
+            continue;
+        };
+        if let Some(other) = files.insert(name.as_path(), file)
+            && moving
+                .iter()
+                .any(|(moved, ..)| *moved == file || *moved == other)
+        {
+            return Err(taken(name));
+        }
+        folders.extend(
+            name.ancestors()
+                .skip(1)
+                .filter(|folder| !folder.as_os_str().is_empty()),
+        );
+    }
+    // What unpacking placed, and every path on the way to one, each set
+    // built once: a new name is taken when it is at or under an output, or
+    // an output is at or under it.
+    let made: HashSet<&Path> = outputs.iter().map(Path::new).collect();
+    let above_made: HashSet<&Path> = made.iter().flat_map(|output| output.ancestors()).collect();
+    for (_, _, to) in moving {
+        if folders.contains(to.as_path())
+            || to
+                .ancestors()
+                .skip(1)
+                .any(|folder| files.contains_key(folder))
+        {
+            return Err(taken(to));
+        }
+        if above_made.contains(to.as_path()) || to.ancestors().any(|at| made.contains(at)) {
+            return Err(taken(to));
+        }
+    }
+    Ok(())
+}
+
+fn taken(name: &Path) -> RenameRefusal {
+    RenameRefusal::new(
+        RenameCode::NameTaken,
+        format!("{} is already taken in the torrent", shown(name)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Whether file 0, now `a/one.bin` beside `a/two.bin`, may take `to`
+    // with `outputs` unpacked.
+    fn free(to: &str, outputs: &[&str]) -> bool {
+        let next = [Some(PathBuf::from(to)), Some(PathBuf::from("a/two.bin"))];
+        let moving = [(0, PathBuf::from("a/one.bin"), PathBuf::from(to))];
+        let outputs: Vec<String> = outputs.iter().map(|&output| output.to_owned()).collect();
+        taken_by_name(&next, &moving, &outputs).is_ok()
+    }
+
+    // A new name is taken by what unpacking placed: at an output, under
+    // one, or above one. Names are compared a part at a time, so one that
+    // only starts with an output's letters is free.
+    #[test]
+    fn a_new_name_is_checked_against_what_unpacking_placed() {
+        let outputs = ["out/movie.mkv", "out/extras/notes.txt", "single.bin"];
+        for taken in [
+            "out/movie.mkv",
+            "single.bin",
+            "out",
+            "out/extras",
+            "out/movie.mkv/inside.bin",
+            "single.bin/inside.bin",
+        ] {
+            assert!(!free(taken, &outputs), "{taken}");
+        }
+        for open in [
+            "out/movie.mkv2",
+            "out/other.mkv",
+            "out/extras/other.txt",
+            "outer/movie.mkv",
+            "single.bin2",
+            "ou",
+            "a/three.bin",
+        ] {
+            assert!(free(open, &outputs), "{open}");
+        }
+        assert!(free("out/movie.mkv", &[]));
+        // The torrent's own names are checked as before.
+        assert!(!free("a/two.bin", &outputs));
+        assert!(!free("a", &outputs));
+        assert!(!free("a/two.bin/inside.bin", &outputs));
+    }
+
+    // The check does not rescan the outputs for each file: a folder of
+    // many files renamed beside many outputs is checked at once.
+    #[test]
+    fn many_files_are_checked_against_many_outputs() {
+        let count = 20_000;
+        let next: Vec<Option<PathBuf>> = (0..count)
+            .map(|n| Some(PathBuf::from(format!("new/{n}.bin"))))
+            .collect();
+        let moving: Vec<(usize, PathBuf, PathBuf)> = (0..count)
+            .map(|n| {
+                (
+                    n,
+                    PathBuf::from(format!("old/{n}.bin")),
+                    PathBuf::from(format!("new/{n}.bin")),
+                )
+            })
+            .collect();
+        let mut outputs: Vec<String> = (0..count).map(|n| format!("out/{n}.mkv")).collect();
+        assert!(taken_by_name(&next, &moving, &outputs).is_ok());
+        outputs.push(format!("new/{}.bin/deep.mkv", count - 1));
+        assert!(taken_by_name(&next, &moving, &outputs).is_err());
+    }
+}

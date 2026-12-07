@@ -2683,6 +2683,23 @@ export const nextEn: LocaleDictionary = {
   "next.torrent.move": "Move",
   "next.torrent.moved": "Moved",
   "next.torrent.categoryChanged": "Category changed",
+  "next.torrent.rename": "Rename",
+  "next.torrent.renamed": "Renamed",
+  "next.torrent.useOriginalName": "Use original name",
+  "next.torrent.originalName": "Original: {{name}}",
+  "next.torrent.nameHelp":
+    "The name the torrent is shown by. No file or folder changes.",
+  "next.torrent.folder": "Folder",
+  "next.torrent.folderHelp": "The torrent's own folder, renamed where it is.",
+  "next.torrent.folders": "Folders",
+  "next.torrent.renameFolder": "Rename folder",
+  "next.torrent.renameFile": "Rename {{name}}",
+  "next.torrent.renameFileTitle": "Rename file",
+  "next.torrent.path": "Path",
+  "next.torrent.pathHelp":
+    "Under the torrent's folder, its parts separated by /.",
+  "next.torrent.originalPath": "Original: {{path}}",
+  "next.torrent.useOriginalPath": "Use original path",
   "next.torrent.noCategory": "None",
   "next.torrent.dhtAnnounce": "DHT announce",
   "next.torrent.peers": "Peers",
@@ -2769,6 +2786,7 @@ export const nextEn: LocaleDictionary = {
   "next.torrent.unpacked": "Unpacked",
   "next.addNzb.link": "Link",
   "next.addNzb.paused": "Add paused",
+  "next.addNzb.existingDir": "Resume from",
   "next.quota.remaining": "{{size}} remaining",
   "next.networking.egress.quota": "Quota",
   "next.networking.egress.enabled": "Enabled",
@@ -3194,4 +3212,140 @@ export const nextEn: LocaleDictionary = {
     "Ratio, seed time and trackers show here once a torrent is added.",
   "next.completed.since": "Since {{time}}",
   "next.completed.showAll": "Show all",
+  // VPN provider accounts
+  "next.vpn.account": "Account",
+  "next.vpn.accounts": "Provider accounts",
+  "next.vpn.accountsNote":
+    "Link a VPN provider account to make WireGuard proxies from its server list. A linked account's list is read again once a day.",
+  "next.vpn.any": "Any",
+  "next.vpn.category": "Category",
+  "next.vpn.chooseAccount": "Choose an account",
+  "next.vpn.chooseProvider": "Choose a provider",
+  "next.vpn.city": "City",
+  "next.vpn.config": "WireGuard configuration",
+  "next.vpn.chooseConfig": "Choose file",
+  "next.vpn.configHelp":
+    "Paste or choose one .conf file from the provider. Its private key and settings serve every server you pick.",
+  "next.vpn.configRequired": "Paste the provider's WireGuard configuration.",
+  "next.vpn.country": "Country",
+  "next.vpn.create": "Create proxies",
+  "next.vpn.credentialsRequired": "Enter the account's email and password.",
+  "next.vpn.email": "Email",
+  "next.vpn.empty": "No provider account is linked.",
+  "next.vpn.flagDedicated": "Dedicated IP",
+  "next.vpn.flagFree": "Free",
+  "next.vpn.flagOwned": "Owned",
+  "next.vpn.flagPortForward": "Port forwarding",
+  "next.vpn.flagSecureCore": "Secure Core",
+  "next.vpn.flagStream": "Streaming",
+  "next.vpn.flagTor": "Tor",
+  "next.vpn.fromAccount": "From a linked account",
+  "next.vpn.isp": "ISP",
+  "next.vpn.label": "Name",
+  "next.vpn.labelHelp": "Defaults to the provider's name.",
+  "next.vpn.lastRefreshed": "Last refreshed",
+  "next.vpn.link": "Link account",
+  "next.vpn.linkAction": "Link",
+  "next.vpn.linkFirst":
+    "To make proxies from a VPN provider's servers, link an account under Provider accounts.",
+  "next.vpn.linked": "Linked",
+  "next.vpn.name": "Name or hostname",
+  "next.vpn.needsSignIn": "Needs sign-in",
+  "next.vpn.needsSignInHelp":
+    "The provider rejected the session. Its list stops refreshing until you sign in again; its proxies keep working.",
+  "next.vpn.nextPage": "Next",
+  "next.vpn.noServers": "No server matches.",
+  "next.vpn.notListed": "Server no longer listed",
+  "next.vpn.openVerification": "Open the verification page",
+  "next.vpn.origin": "From account",
+  "next.vpn.originValue": "{{account}} · {{server}}",
+  "next.vpn.pageRange": "{{from}}–{{to}} of {{total}}",
+  "next.vpn.password": "Password",
+  "next.vpn.previousPage": "Previous",
+  "next.vpn.provider": "Provider",
+  "next.vpn.providerRequired": "Choose a provider.",
+  "next.vpn.refresh": "Refresh",
+  "next.vpn.refreshed": "List refreshed.",
+  "next.vpn.refreshedUpdated": "List refreshed. Proxies updated: {{count}}.",
+  "next.vpn.region": "Region",
+  "next.vpn.retry": "Try again",
+  "next.vpn.selected": "Selected: {{count}} of at most {{max}}",
+  "next.vpn.servers": "Servers",
+  "next.vpn.signIn": "Sign in",
+  "next.vpn.signInAction": "Sign in",
+  "next.vpn.signInAgain": "Sign in again",
+  "next.vpn.signInNote":
+    "The password and codes are sent to the provider once and never stored.",
+  "next.vpn.state": "State",
+  "next.vpn.totp": "Two-factor code",
+  "next.vpn.totpNeeded":
+    "The account has two-factor sign-in. Enter the six-digit code and try again.",
+  "next.vpn.unlink": "Unlink",
+  "next.vpn.unlinkBody":
+    "The account and its server list are removed. Proxies made from its servers stay and are no longer updated.",
+  "next.vpn.verification": "Verification",
+  "next.vpn.verificationKind": "Verification method",
+  "next.vpn.verificationNeeded":
+    "The provider asks you to prove you are a person. Open the verification page, finish it, then try again.",
+  "next.vpn.verificationToken": "Verification token",
+  "next.vpn.providerHelp.AIRVPN":
+    "Generate a WireGuard configuration with the Config Generator in the AirVPN Client Area.",
+  "next.vpn.providerHelp.FASTESTVPN":
+    "Use a WireGuard configuration from your FastestVPN account.",
+  "next.vpn.providerHelp.IVPN":
+    "Generate a WireGuard configuration on your IVPN account page.",
+  "next.vpn.providerHelp.MULLVAD":
+    "Generate a WireGuard configuration on your Mullvad account page.",
+  "next.vpn.providerHelp.NORDVPN":
+    "Use a NordLynx (WireGuard) configuration with your private key. A missing address is filled in.",
+  "next.vpn.providerHelp.PROTONVPN":
+    "Create a WireGuard configuration in your Proton VPN account, then sign in so Weaver can read the server list.",
+  "next.vpn.providerHelp.SURFSHARK":
+    "Generate a WireGuard configuration under Manual setup in your Surfshark account.",
+  "next.vpn.providerHelp.WINDSCRIBE":
+    "Generate a WireGuard configuration with the Windscribe config generator.",
+  "next.refusal.VPN_ACCOUNT_NOT_FOUND":
+    "The provider account no longer exists.",
+  "next.refusal.VPN_ACCOUNT_LIMIT_REACHED":
+    "At most {{limit}} provider accounts can be linked.",
+  "next.refusal.VPN_ACCOUNT_LABEL_LENGTH":
+    "An account name can be at most {{max}} characters.",
+  "next.refusal.VPN_ACCOUNT_NEEDS_SIGN_IN":
+    "The account has to sign in again first.",
+  "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
+    "This provider needs the account's email and password.",
+  "next.refusal.VPN_PROVIDER_UNKNOWN": "This provider is not supported.",
+  "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "This provider takes no sign-in.",
+  "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":
+    "This provider's list cannot be narrowed that way.",
+  "next.refusal.VPN_SERVER_FILTER_LENGTH":
+    "A filter can be at most {{max}} characters.",
+  "next.refusal.VPN_SIGN_IN_REFUSED":
+    "The provider refused the email or password.",
+  "next.refusal.VPN_TOTP_REFUSED": "The provider refused the two-factor code.",
+  "next.refusal.VPN_TOTP_CODE_INVALID": "A two-factor code is six digits.",
+  "next.refusal.VPN_FIDO2_UNSUPPORTED":
+    "The account's only second factor is a security key, which Weaver cannot use. Add an authenticator app to the account.",
+  "next.refusal.VPN_SCOPE_MISSING":
+    "The provider's session does not reach its VPN servers. Check that the account has a VPN plan.",
+  "next.refusal.VPN_SERVER_PROOF_MISMATCH":
+    "The provider's answer could not be verified, so nothing was sent.",
+  "next.refusal.VPN_PASSWORD_VERSION_UNSUPPORTED":
+    "This account's password uses an older scheme. Change the password at the provider, then sign in again.",
+  "next.refusal.VPN_CLIENT_OUTDATED":
+    "The provider no longer accepts this version of Weaver. Update Weaver.",
+  "next.refusal.VPN_SESSION_REJECTED":
+    "The provider rejected the session. Sign in again.",
+  "next.refusal.VPN_PROVIDER_UNREACHABLE":
+    "The provider could not be reached on the Default outbound route.",
+  "next.refusal.VPN_PROVIDER_BAD_RESPONSE":
+    "The provider's answer could not be read.",
+  "next.refusal.VPN_PROVIDER_ERROR":
+    "The provider refused the request (HTTP {{status}}).",
+  "next.refusal.VPN_VERIFICATION_INVALID":
+    "The verification token and method go together.",
+  "next.refusal.VPN_SERVER_NOT_FOUND":
+    "A chosen server is no longer listed. Refresh the list and choose again.",
+  "next.refusal.VPN_SERVER_SELECTION_INVALID":
+    "Choose between 1 and {{max}} different servers.",
 };

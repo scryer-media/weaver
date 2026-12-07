@@ -14,6 +14,7 @@ import {
 import type { MetricsSnapshot } from "@/lib/metrics";
 import { EmptyState, KeyValueRow, SectionHeader } from "../components/chrome";
 import { PrimaryButton, SecondaryButton } from "../components/controls";
+import { PhonePanel, PhoneRow } from "../components/phone-panel";
 import {
   StorageUsage,
   type StorageCapacityCaveat,
@@ -310,6 +311,39 @@ export function SystemInfoPage() {
             </PrimaryButton>
           </>
         }
+        controlsFlyout={{
+          // Both stay open on a tap, so the row can say it copied or is
+          // still collecting.
+          content: () => (
+            <PhonePanel>
+              <CopyReportButton
+                phone
+                info={info}
+                copied={copied}
+                onCopied={() => setCopied(true)}
+                onFailed={() => setFailure(t("next.system.copyFailed"))}
+              />
+              <PhoneRow
+                icon="downloadFile"
+                disabled={busy}
+                onClick={() => void downloadDiagnostics()}
+                label={
+                  busy
+                    ? t("next.system.collecting")
+                    : t("next.system.downloadDiagnostics")
+                }
+              />
+              {failure === null ? null : (
+                <span
+                  role="alert"
+                  className="font-wv-mono text-[12px] text-wv-error"
+                >
+                  {failure}
+                </span>
+              )}
+            </PhonePanel>
+          ),
+        }}
         railMiddle={<AttentionBlock />}
         railFooter={<UptimeBlock />}
         statusRight={
@@ -586,7 +620,10 @@ const CopyReportButton = memo(function CopyReportButton({
   copied,
   onCopied,
   onFailed,
+  phone = false,
 }: {
+  /** A full-width row for the phone panel, in place of the header button. */
+  phone?: boolean;
   info: SystemInfo | undefined;
   copied: boolean;
   onCopied: () => void;
@@ -594,18 +631,18 @@ const CopyReportButton = memo(function CopyReportButton({
 }) {
   const t = useTranslate();
   const cache = articleCache(useContext(MetricsSnapshotContext));
-  return (
-    <SecondaryButton
-      icon="copy"
-      disabled={!info}
-      onClick={() => {
-        if (!info) return;
-        void copyText(reportText(info, cache.bytes, cache.limit)).then(
-          (taken) => (taken ? onCopied() : onFailed()),
-        );
-      }}
-    >
-      {copied ? t("next.system.copied") : t("next.system.copyReport")}
+  const label = copied ? t("next.system.copied") : t("next.system.copyReport");
+  const onClick = () => {
+    if (!info) return;
+    void copyText(reportText(info, cache.bytes, cache.limit)).then((taken) =>
+      taken ? onCopied() : onFailed(),
+    );
+  };
+  return phone ? (
+    <PhoneRow icon="copy" label={label} disabled={!info} onClick={onClick} />
+  ) : (
+    <SecondaryButton icon="copy" disabled={!info} onClick={onClick}>
+      {label}
     </SecondaryButton>
   );
 });

@@ -186,6 +186,36 @@
       "rationale": "SSH host-key trust uses the Rust SSH fixtures; this application flow uses HTTP CONNECT and SOCKS5."
     },
     {
+      "name": "linkVpnProviderAccount",
+      "owner": "proxy-routing",
+      "oracle": "unit-only",
+      "rationale": "Linking signs in to a VPN provider, which the release stack does not run; the server API tests link an account against a provider fixture."
+    },
+    {
+      "name": "signInVpnProviderAccount",
+      "owner": "proxy-routing",
+      "oracle": "unit-only",
+      "rationale": "Signing in again reaches a VPN provider, which the release stack does not run; the provider fixture tests cover the sign-in exchange."
+    },
+    {
+      "name": "refreshVpnProviderAccount",
+      "owner": "proxy-routing",
+      "oracle": "unit-only",
+      "rationale": "Refreshing fetches a VPN provider's server list, which the release stack does not run; the server API tests page and filter the stored servers."
+    },
+    {
+      "name": "unlinkVpnProviderAccount",
+      "owner": "proxy-routing",
+      "oracle": "unit-only",
+      "rationale": "Unlinking needs a linked VPN provider account, which the release stack does not run; the server API tests unlink one and check its servers are gone."
+    },
+    {
+      "name": "createProxiesFromVpnServers",
+      "owner": "proxy-routing",
+      "oracle": "unit-only",
+      "rationale": "Proxies come from a linked VPN provider account's servers, which the release stack does not have; the server API tests create WireGuard proxies from them."
+    },
+    {
       "name": "resetServerDownloadQuotaUsage",
       "owner": "bandwidth-and-server-quotas",
       "oracle": "api-metrics"
@@ -968,6 +998,30 @@
     },
     {
       "name": "replaceTorrentTrackers",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "The server API tests cover it; no release spec calls it."
+    },
+    {
+      "name": "renameTorrent",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "The server API tests cover it; no release spec calls it."
+    },
+    {
+      "name": "renameTorrentFile",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "The server API tests cover it; no release spec calls it."
+    },
+    {
+      "name": "renameTorrentFolder",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "The server API tests cover it; no release spec calls it."
+    },
+    {
+      "name": "renameTorrentRootFolder",
       "owner": "torrents",
       "oracle": "unit-only",
       "rationale": "The server API tests cover it; no release spec calls it."

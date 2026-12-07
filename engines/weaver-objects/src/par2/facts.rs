@@ -63,6 +63,11 @@ pub(super) struct VolumeFacts {
     // hold none, and the volume learns it again from its next delivery.
     #[serde(default)]
     pub(super) length: Option<u64>,
+    // The volume's name, which names the sets it carries. Facts written
+    // before it was kept hold none, and a set of theirs is called by its
+    // object's name.
+    #[serde(default)]
+    name: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -311,6 +316,7 @@ pub(super) fn of(par2: &Par2) -> Facts {
             walked_blocks: volume.walked_blocks,
             sets: volume.sets.clone(),
             length: volume.length,
+            name: volume.name.clone(),
         })
         .collect();
     let sets = par2
@@ -365,7 +371,7 @@ pub(super) fn par2(facts: &Facts) -> Result<Par2, RestoreError> {
             named_blocks: volume.named_blocks,
             walked_blocks: volume.walked_blocks,
             sets: volume.sets,
-            name: None,
+            name: volume.name,
             length: volume.length,
         })
         .collect();

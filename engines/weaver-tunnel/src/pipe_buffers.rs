@@ -2,11 +2,12 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // The buffers a TCP socket inside a WireGuard tunnel asks for, by what it
-// carries. Each socket's buffers are memory the tunnel holds for as long as
-// the socket lives, so a socket asks for what its traffic needs, each way:
-// the receive buffer is the window the far side may fill, the send buffer
-// what may wait for the far side's acknowledgement. Anything not named here
-// keeps the tunnel's own sizes.
+// carries. A buffer's size is the most it may hold, not memory kept for it:
+// it holds memory only for the bytes in it, under the tunnel's bound (see
+// `pipe_sockets`). A socket asks for what its traffic needs, each way: the
+// receive buffer is the widest window the far side may fill, the send buffer
+// the most that may wait for the far side's acknowledgement. Anything not
+// named here keeps the tunnel's own sizes.
 //
 // A usenet download sends only short commands, so its send buffer is small
 // and its receive buffer large.

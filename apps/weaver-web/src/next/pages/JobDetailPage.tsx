@@ -26,6 +26,8 @@ import {
   PAUSE_JOB_MUTATION,
   RECHECK_TORRENT_MUTATION,
   REDOWNLOAD_JOB_MUTATION,
+  RENAME_TORRENT_MUTATION,
+  RENAME_TORRENT_ROOT_FOLDER_MUTATION,
   REPROCESS_JOB_MUTATION,
   RERUN_POST_PROCESSING_MUTATION,
   RESUME_JOB_MUTATION,
@@ -535,6 +537,10 @@ function JobDetailContent() {
   const [, setTorrentForced] = useMutation(SET_TORRENT_FORCED_MUTATION);
   const [, recheckTorrent] = useMutation(RECHECK_TORRENT_MUTATION);
   const [, setTorrentLocation] = useMutation(SET_TORRENT_LOCATION_MUTATION);
+  const [, renameTorrent] = useMutation(RENAME_TORRENT_MUTATION);
+  const [, renameTorrentRootFolder] = useMutation(
+    RENAME_TORRENT_ROOT_FOLDER_MUTATION,
+  );
   const [, setJobsCategory] = useMutation<{
     setQueueItemsCategory: {
       refused: { id: number; code: string; message: string }[];
@@ -562,6 +568,12 @@ function JobDetailContent() {
   const [torrentEdit, setTorrentEdit] = useState<{
     kind: "move" | "category";
     value: string;
+  } | null>(null);
+  // The draft of the name the torrent is shown by and of its own folder's
+  // name while the rename editor is open.
+  const [renaming, setRenaming] = useState<{
+    name: string;
+    folder: string;
   } | null>(null);
   const { categories } = useNextData("categories");
 
@@ -970,6 +982,11 @@ function JobDetailContent() {
       rerunPostProcessing({ jobId: job.id }),
     );
   };
+  const openRename = () =>
+    setRenaming({
+      name: torrent?.name ?? "",
+      folder: torrent?.rootFolder ?? "",
+    });
   const toggleForced = () => {
     const forced = !(torrent?.forced ?? false);
     void run(t(forced ? "next.torrent.forced" : "next.torrent.unforced"), () =>
@@ -1008,6 +1025,12 @@ function JobDetailContent() {
             disabled: busy || torrent === null,
             onSelect: () =>
               setTorrentEdit({ kind: "move", value: torrent?.savePath ?? "" }),
+          },
+          {
+            label: t("next.torrent.rename"),
+            disabled: busy || torrent === null,
+            testId: torrentIds.jobRename,
+            onSelect: openRename,
           },
           {
             label: t("next.categories.category"),
@@ -1187,6 +1210,15 @@ function JobDetailContent() {
                   }
                 >
                   {t("next.torrent.move")}
+                </SecondaryButton>
+                <SecondaryButton
+                  size="compact"
+                  disabled={busy || torrent === null}
+                  testId={torrentIds.jobRename}
+                  className={MORE_BELOW_SM}
+                  onClick={openRename}
+                >
+                  {t("next.torrent.rename")}
                 </SecondaryButton>
                 <SecondaryButton
                   size="compact"
@@ -2180,6 +2212,104 @@ function JobDetailContent() {
                 ? setTorrentLocation({ id: job.id, path: value.trim() })
                 : setTorrentCategory(job.id, value),
           );
+        }}
+      />
+      <RecordEditor
+        open={renaming !== null}
+        title={t("next.torrent.rename")}
+        note={job.displayTitle || job.name}
+        busy={busy}
+        saveDisabled={
+          renaming === null ||
+          renaming.name.trim() === "" ||
+          (torrent?.rootFolder != null && renaming.folder.trim() === "")
+        }
+        extraActions={
+          <SecondaryButton
+            testId={torrentIds.restoreName}
+            disabled={
+              renaming === null ||
+              torrent === null ||
+              renaming.name === torrent.originalName
+            }
+            onClick={() =>
+              setRenaming((draft) =>
+                draft && torrent
+                  ? { ...draft, name: torrent.originalName }
+                  : draft,
+              )
+            }
+            className="mr-auto"
+          >
+            {t("next.torrent.useOriginalName")}
+          </SecondaryButton>
+        }
+        sections={
+          renaming === null || torrent === null
+            ? []
+            : [
+                {
+                  id: "rename",
+                  title: t("next.torrent.rename"),
+                  fields: [
+                    {
+                      id: "name",
+                      label: t("table.name"),
+                      help: t("next.torrent.nameHelp"),
+                      under:
+                        renaming.name.trim() === torrent.originalName
+                          ? undefined
+                          : t("next.torrent.originalName", {
+                              name: torrent.originalName,
+                            }),
+                      control: {
+                        kind: "text" as const,
+                        value: renaming.name,
+                        onChange: (name: string) =>
+                          setRenaming((draft) =>
+                            draft ? { ...draft, name } : draft,
+                          ),
+                      },
+                    },
+                    ...(torrent.rootFolder === null
+                      ? []
+                      : [
+                          {
+                            id: "folder",
+                            label: t("next.torrent.folder"),
+                            help: t("next.torrent.folderHelp"),
+                            control: {
+                              kind: "text" as const,
+                              value: renaming.folder,
+                              mono: true,
+                              onChange: (folder: string) =>
+                                setRenaming((draft) =>
+                                  draft ? { ...draft, folder } : draft,
+                                ),
+                            },
+                          },
+                        ]),
+                  ],
+                },
+              ]
+        }
+        onDismiss={() => setRenaming(null)}
+        onSave={() => {
+          if (renaming === null || torrent === null) return;
+          const name = renaming.name.trim();
+          const folder = renaming.folder.trim();
+          const { name: shown, rootFolder } = torrent;
+          setRenaming(null);
+          void run(t("next.torrent.renamed"), async () => {
+            if (name !== shown) {
+              const result = await renameTorrent({ id: job.id, name });
+              if (result.error) return result;
+            }
+            if (rootFolder !== null && folder !== rootFolder) {
+              return renameTorrentRootFolder({ id: job.id, name: folder });
+            }
+            return {};
+          });
         }}
       />
       <TorrentRemoveDialog

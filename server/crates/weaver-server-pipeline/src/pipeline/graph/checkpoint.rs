@@ -206,6 +206,9 @@ pub struct Slot {
     // is encoded, which then says it.
     restored: Option<Vec<Vec<u32>>>,
     feed_verdict: Option<crate::jobs::feed_verdict::FeedVerdict>,
+    // The job's adopted files as the last change that carried them, or the
+    // rows a restore read, said them.
+    adopted_files: std::collections::BTreeSet<u32>,
     // The change waiting for its barrier or for a queued write to take it.
     queued: Option<Delta>,
     // Changes that record bytes, closed files or names a volume's writer
@@ -523,14 +526,17 @@ impl Pending {
     // to take it.
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     pub fn put(&self, job: &GraphJob, held_parts: Vec<HeldPartRow>) -> bool {
-        self.put_with_feed(job, held_parts, None)
+        self.put_with_feed(job, held_parts, None, &std::collections::BTreeSet::new())
     }
 
+    // As `put`, with the job's feed verdict and its adopted files: each is
+    // carried only when it changed, or the change is the whole job.
     fn put_with_feed(
         &self,
         job: &GraphJob,
         held_parts: Vec<HeldPartRow>,
         feed_verdict: Option<&crate::jobs::feed_verdict::FeedVerdict>,
+        adopted_files: &std::collections::BTreeSet<u32>,
     ) -> bool {
         let mut slot = self.slot();
         let slot = &mut *slot;
@@ -549,6 +555,12 @@ impl Pending {
         {
             delta.feed_verdict = Some(verdict.clone());
             slot.feed_verdict = Some(verdict.clone());
+        }
+        // A whole change deletes every adopted row, so an empty set rides
+        // it only when the rows said otherwise.
+        if (delta.whole && !adopted_files.is_empty()) || slot.adopted_files != *adopted_files {
+            delta.adopted_files = Some(adopted_files.clone());
+            slot.adopted_files.clone_from(adopted_files);
         }
         let held = slot.held.get_or_insert_with(Held::default);
         let encoding = job.encode_root(&mut slot.root, job.next_node());
@@ -1005,6 +1017,7 @@ impl Pending {
     pub fn written(&self, rows: GraphCheckpoint) {
         let mut slot = self.slot();
         slot.feed_verdict = rows.feed_verdict;
+        slot.adopted_files = rows.adopted_files;
         let root = i64::from(NodeId::ROOT.0);
         let mut held = Held::default();
         for row in rows.nodes {
@@ -1133,6 +1146,9 @@ impl Pending {
     }
 }
 
+// A job with no adopted file.
+static EMPTY_ADOPTED: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+
 impl Pipeline {
     pub fn cancel_graph_checkpoint_retries(&self, job_id: JobId) {
         if let Some(graph) = self
@@ -1184,7 +1200,13 @@ impl Pipeline {
         if let Some(state) = self.jobs.get_mut(&job_id) {
             state.checkpointed_download_bytes = state.downloaded_bytes;
         }
-        pending.put_with_feed(graph, held, self.post_probes.verdicts.get(&job_id));
+        let adopted = self.adopted_files.get(&job_id).cloned().unwrap_or_default();
+        pending.put_with_feed(
+            graph,
+            held,
+            self.post_probes.verdicts.get(&job_id),
+            &adopted,
+        );
         let stamp = pending.stamp();
         graph.recorded(stamp);
         if pending
@@ -1279,7 +1301,17 @@ impl Pipeline {
                 state.checkpointed_download_bytes = state.downloaded_bytes;
             }
             let feed_verdict = self.post_probes.verdicts.get(&job_id);
-            match checkpoint_job(graph, job_id, &self.db, &mail, held, feed_verdict, false) {
+            let adopted = self.adopted_files.get(&job_id).unwrap_or(&EMPTY_ADOPTED);
+            match checkpoint_job(
+                graph,
+                job_id,
+                &self.db,
+                &mail,
+                held,
+                feed_verdict,
+                adopted,
+                false,
+            ) {
                 Ok(true) => {}
                 Ok(false) => return,
                 // A file that could not move fails the job, as it does when
@@ -1362,6 +1394,7 @@ impl Pipeline {
 // is owed, so nothing more goes out until one is recorded, and the step
 // that takes the object back, or pays the release, takes it. A forced one
 // still queues at once what earlier checkpoints recorded.
+#[allow(clippy::too_many_arguments)]
 pub fn checkpoint_job(
     graph: &mut GraphJob,
     job_id: JobId,
@@ -1369,6 +1402,7 @@ pub fn checkpoint_job(
     mail: &UnboundedSender<Said>,
     held: Vec<HeldPartRow>,
     feed_verdict: Option<&crate::jobs::feed_verdict::FeedVerdict>,
+    adopted_files: &std::collections::BTreeSet<u32>,
     force: bool,
 ) -> Result<bool, crate::pipeline::graph::namespace::WriteError> {
     let pending = graph.pending().clone();
@@ -1379,7 +1413,7 @@ pub fn checkpoint_job(
         }
         return Ok(false);
     }
-    pending.put_with_feed(graph, held, feed_verdict);
+    pending.put_with_feed(graph, held, feed_verdict, adopted_files);
     graph.recorded(pending.stamp());
     let mut moved = false;
     if graph.awaits_commit() {

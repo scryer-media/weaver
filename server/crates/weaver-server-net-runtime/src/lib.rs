@@ -27,3 +27,4 @@ pub mod servers;
 pub mod settings;
 pub mod speed_test;
 pub mod torrents;
+pub mod vpn_providers;

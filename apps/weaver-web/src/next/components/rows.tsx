@@ -196,7 +196,10 @@ export function FormRow({
       <div
         className={cn(
           "flex min-w-0 items-center gap-3",
-          !stacked && "sm:justify-end",
+          // On a phone the control sits under the label: a switch or button at
+          // the right where a thumb reaches it, a text field across the row.
+          !stacked && "justify-end",
+          "max-sm:[&>input]:!w-full max-sm:[&>select]:!w-full max-sm:[&>textarea]:!w-full",
         )}
       >
         {children}

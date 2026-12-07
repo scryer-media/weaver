@@ -829,6 +829,7 @@ fn unpack_comes_from_the_torrent_then_its_rule_then_its_category_then_the_defaul
         infohash_v1: Some([1; 20]),
         infohash_v2: None,
         name: "set".into(),
+        custom_name: None,
         source: TorrentSource::Metainfo,
         metainfo: None,
         category_id: Some(1),

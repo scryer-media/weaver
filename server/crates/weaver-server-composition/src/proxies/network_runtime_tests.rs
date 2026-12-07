@@ -2145,7 +2145,7 @@ fn idle_wireguard_profile(id: u32) -> ProxyProfile {
 #[tokio::test]
 async fn wireguard_sessions_hold_their_sockets_to_the_tunnels_bytes() {
     use crate::proxies::WIREGUARD_INSTANCE_BYTES;
-    use weaver_tunnel::pipe::{SocketBudget, stream_bytes};
+    use weaver_tunnel::pipe::{SocketBudget, datagram_bytes, stream_bytes};
     let runtime = NetworkRuntime::new(
         Database::open_in_memory().unwrap(),
         tokio::runtime::Handle::current(),
@@ -2185,7 +2185,7 @@ async fn wireguard_sessions_hold_their_sockets_to_the_tunnels_bytes() {
             sockets.budget(),
             Some(SocketBudget {
                 bytes: WIREGUARD_INSTANCE_BYTES,
-                reserve: 12 * stream_bytes(None),
+                reserve: 12 * stream_bytes(None) + 3 * datagram_bytes(1420),
                 // The one torrent session's listeners and datagram sockets.
                 torrent_kept: crate::proxies::socket_ledger::torrent_session_bytes(1420),
                 mtu: 1420,
@@ -2204,9 +2204,9 @@ async fn wireguard_sessions_hold_their_sockets_to_the_tunnels_bytes() {
     };
     assert_eq!(warning(&runtime, torrent), None);
 
-    budget(&mut config, 400);
+    budget(&mut config, 2000);
     runtime.apply_configuration(config).unwrap();
-    let over = "Usenet servers ask 401 connections of WireGuard proxy 1 on egress 0, 428 MiB, and the tunnel keeps 134 MiB for itself, over the 516 MiB it holds; usenet is held to 358.";
+    let over = "Usenet servers ask 2001 connections of WireGuard proxy 1 on egress 0, 258 MiB, and the tunnel keeps 328 MiB for itself, over the 516 MiB it holds; usenet is held to 1461.";
     assert_eq!(warning(&runtime, torrent).as_deref(), Some(over));
     assert_eq!(
         warning(&runtime, Consumer::Server(1)).as_deref(),

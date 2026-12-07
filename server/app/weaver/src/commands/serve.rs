@@ -473,6 +473,14 @@ pub(crate) async fn run(
     );
     let update_check =
         weaver_server_core::update_check::UpdateCheckService::new(db.clone(), proxies.clone());
+    // Linked VPN provider accounts. Nothing is contacted until an account
+    // is linked.
+    let vpn_accounts = weaver_server_core::vpn_accounts::VpnAccountsService::for_server(
+        db.clone(),
+        proxies.clone(),
+        handle.clone(),
+        shared_config.clone(),
+    );
 
     // The in-application upgrade. The installation is classified once, here,
     // from the running process: an install someone else manages (a container, a
@@ -557,6 +565,7 @@ pub(crate) async fn run(
             torrents: torrents.clone(),
             torrent_availability,
             usage_recorder: Some(Arc::clone(&usage_recorder)),
+            vpn_accounts: Some(vpn_accounts.clone()),
         },
         backup.clone(),
     );
@@ -586,6 +595,7 @@ pub(crate) async fn run(
     }
     let rss_task = rss.start_background_loop();
     let update_check_task = update_check.start_background_loop();
+    let vpn_accounts_task = vpn_accounts.start_background_loop();
     watch_folder.reconcile_from_config().await?;
     let metrics_history_task = shutdown::spawn_metrics_history_task(handle.clone(), db.clone());
     let usage_history_task = usage::spawn_usage_history_task(
@@ -748,6 +758,7 @@ pub(crate) async fn run(
             heartbeat_task.abort();
             maintenance_task.abort();
             update_check_task.abort();
+            vpn_accounts_task.abort();
             semantic_promotion_task.abort();
             server_transfer_maintenance.abort();
             quota_events.abort();
@@ -795,6 +806,7 @@ pub(crate) async fn run(
             heartbeat_task.abort();
             maintenance_task.abort();
             update_check_task.abort();
+            vpn_accounts_task.abort();
             semantic_promotion_task.abort();
             server_transfer_maintenance.abort();
             quota_events.abort();
@@ -826,6 +838,7 @@ pub(crate) async fn run(
         }
     }
     update_check_task.abort();
+    vpn_accounts_task.abort();
     auto_backup_scheduler.abort();
     bounded_shutdown_step("automatic backup scheduler", auto_backup_scheduler).await;
     tokio::join!(

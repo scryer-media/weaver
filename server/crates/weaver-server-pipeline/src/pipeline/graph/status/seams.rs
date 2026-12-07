@@ -1340,6 +1340,9 @@ impl Pipeline {
                 }
                 // The queue fetches it again as first dispatched.
                 Note::Unread(volume, ordinal) => {
+                    if self.revert_adopted_file_to_nntp(job_id, volume.0) {
+                        continue;
+                    }
                     let segment_id = weaver_server_base::jobs::ids::SegmentId {
                         file_id: NzbFileId {
                             job_id,

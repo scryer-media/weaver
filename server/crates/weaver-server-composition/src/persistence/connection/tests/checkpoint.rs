@@ -379,3 +379,78 @@ async fn checkpoint_reads_answer_while_a_write_waits_at_the_gate() {
     drop(held);
     parked.await.unwrap().unwrap();
 }
+
+// The files of a job streamed from an existing folder ride its checkpoint:
+// a whole delta writes them, a delta that does not carry them leaves them as
+// they are, one that carries a new set replaces them, a restore reads them
+// back, and deleting the job deletes them.
+#[test]
+fn adopted_files_ride_the_checkpoint_and_go_with_the_job() {
+    use crate::jobs::repository::JobsRepositoryQueries;
+    let db = Database::open_in_memory().unwrap();
+    let job = JobId(4300);
+    db.create_active_job(&postgres_sample_job(job)).unwrap();
+    let stored = |db: &Database| {
+        fetch_i64(
+            db,
+            "SELECT COUNT(*) AS value FROM job_adopted_files WHERE job_id = {}",
+            vec![SqlArg::I64(job.0 as i64)],
+        )
+    };
+    let read_back = |db: &Database| {
+        db.load_graph_checkpoint(job)
+            .unwrap()
+            .unwrap()
+            .adopted_files
+    };
+
+    let mut whole = checkpoint();
+    whole.adopted_files = Some(BTreeSet::from([1, 3]));
+    db.save_graph_checkpoint(job, Arc::new(whole)).unwrap();
+    assert_eq!(read_back(&db), BTreeSet::from([1, 3]));
+    assert_eq!(stored(&db), 2);
+
+    let mut unchanged = checkpoint();
+    unchanged.whole = false;
+    unchanged.feed_verdict = None;
+    assert_eq!(unchanged.adopted_files, None);
+    db.save_graph_checkpoint(job, Arc::new(unchanged)).unwrap();
+    assert_eq!(read_back(&db), BTreeSet::from([1, 3]));
+    assert_eq!(stored(&db), 2);
+
+    let mut changed = checkpoint();
+    changed.whole = false;
+    changed.feed_verdict = None;
+    changed.adopted_files = Some(BTreeSet::from([3]));
+    db.save_graph_checkpoint(job, Arc::new(changed)).unwrap();
+    assert_eq!(read_back(&db), BTreeSet::from([3]));
+    assert_eq!(stored(&db), 1);
+
+    db.delete_active_job(job).unwrap();
+    assert_eq!(stored(&db), 0);
+}
+
+// A job that never adopted a file writes no row and reads an empty set.
+#[test]
+fn a_job_with_no_adopted_file_writes_no_adopted_row() {
+    let db = Database::open_in_memory().unwrap();
+    let job = JobId(4301);
+    db.create_active_job(&postgres_sample_job(job)).unwrap();
+    db.save_graph_checkpoint(job, Arc::new(checkpoint()))
+        .unwrap();
+    assert!(
+        db.load_graph_checkpoint(job)
+            .unwrap()
+            .unwrap()
+            .adopted_files
+            .is_empty()
+    );
+    assert_eq!(
+        fetch_i64(
+            &db,
+            "SELECT COUNT(*) AS value FROM job_adopted_files WHERE job_id = {}",
+            vec![SqlArg::I64(job.0 as i64)],
+        ),
+        0
+    );
+}

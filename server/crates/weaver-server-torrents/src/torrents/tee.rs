@@ -935,6 +935,7 @@ impl Tee {
                 &self.mail,
                 Vec::new(),
                 None,
+                &std::collections::BTreeSet::new(),
                 force,
             ) {
                 Ok(true) => {}

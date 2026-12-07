@@ -51,6 +51,11 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("egress_download_usage", Export, Replace),
     table!("network_bandwidth", Export, Replace),
     table!("proxy_pools", Export, RequireEmpty),
+    // Linked VPN provider accounts and their server lists travel with the
+    // proxies made from them.
+    table!("vpn_provider_accounts", Export, RequireEmpty),
+    table!("vpn_provider_servers", Export, RequireEmpty),
+    table!("vpn_provider_server_categories", Export, RequireEmpty),
     // The DNS presets the routes name, restored with them.
     table!("dns_server_lists", Export, RequireEmpty),
     table!("dns_profiles", Export, RequireEmpty),
@@ -146,6 +151,7 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("torrent_counters", ResetOnRestore, RequireEmpty),
     table!("torrent_held_paths", ResetOnRestore, RequireEmpty),
     table!("torrent_file_stamps", ResetOnRestore, RequireEmpty),
+    table!("torrent_file_names", ResetOnRestore, RequireEmpty),
     table!("torrent_metainfo", ResetOnRestore, RequireEmpty),
     table!("torrent_outputs", ResetOnRestore, RequireEmpty),
     // The hosts torrents have announced to outlive the torrents, and a
@@ -153,6 +159,7 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("tracker_hosts", Export, Replace),
     table!("graph_facts_parts", ResetOnRestore, RequireEmpty),
     table!("graph_held_parts", ResetOnRestore, RequireEmpty),
+    table!("job_adopted_files", ResetOnRestore, RequireEmpty),
     table!("integration_events", ResetOnRestore, Replace),
     table!("metrics_history_chunks", ResetOnRestore, Replace),
     table!("async_operations", ResetOnRestore, Replace),

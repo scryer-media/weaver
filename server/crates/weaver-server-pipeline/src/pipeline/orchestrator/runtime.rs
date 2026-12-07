@@ -167,10 +167,7 @@ impl Pipeline {
         // volume has a job yet, so none is sized now.
         volume_buffers.set_figure(volume_figure_bytes, volume_memory_ceiling_bytes);
         let tuner = RuntimeTuner::with_profile_tuning(profile, total_connections, profile_tuning);
-        crate::proxies::set_usenet_receive_bytes(
-            profile_tuning.wireguard_usenet_receive_bytes,
-            shared_state.proxy_runtime(),
-        );
+        crate::proxies::set_usenet_receive_bytes(profile_tuning.wireguard_usenet_receive_bytes);
         shared_state.set_sevenz_decode_memory_bytes(profile_tuning.sevenz_decode_memory_bytes);
         shared_state.set_hardware_profile_in_force(crate::HardwareProfileInForce {
             active: hardware_profile,
@@ -260,6 +257,7 @@ impl Pipeline {
         let (move_done_tx, move_done_rx) = mpsc::channel(32);
         let (failed_release_tx, failed_release_rx) = mpsc::channel(32);
         let (job_activated_tx, job_activated_rx) = mpsc::channel(32);
+        let (adopted_tx, adopted_rx) = mpsc::channel(16);
         let (db_reply_tx, db_reply_rx) = mpsc::unbounded_channel();
         // The one listener for the history archives the writer keeps for
         // want of room: each is told to the loop as a database reply.
@@ -463,6 +461,13 @@ impl Pipeline {
             nntp_handoff_drained_rx,
             job_activated_tx,
             job_activated_rx,
+            adopted_tx,
+            adopted_rx,
+            adoption_pending: HashMap::new(),
+            adopted_readers: HashMap::new(),
+            adopted_files: HashMap::new(),
+            #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+            adoption_test_hook: None,
             db_reply_tx,
             db_reply_rx,
             move_done_tx,
@@ -1541,6 +1546,11 @@ impl Pipeline {
                                 hear!(12);
                                 turn_timer.resume(PipelinePhase::JobActivated);
                                 self.handle_job_activated(done);
+                            }
+                            Some(msg) = self.adopted_rx.recv(), if open!(31) => {
+                                hear!(31);
+                                turn_timer.resume(PipelinePhase::DecodeDone);
+                                self.handle_adopted_message(msg);
                             }
                             Some(reply) = self.db_reply_rx.recv(), if open!(13) => {
                                 hear!(13);

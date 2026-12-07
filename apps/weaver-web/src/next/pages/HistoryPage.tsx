@@ -31,6 +31,7 @@ import { BulkBar, BulkButton, BulkCluster } from "../components/BulkBar";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ArchivePasswordDialog } from "../components/ArchivePassword";
 import { Pagination } from "../components/Pagination";
+import { PhonePanel, PhoneRow, PhoneSearch } from "../components/phone-panel";
 import { CheckBox, SecondaryButton, TextField } from "../components/controls";
 import { Icon } from "../components/icons";
 import { Menu, MenuItem } from "../components/Menu";
@@ -709,6 +710,30 @@ export function HistoryPage() {
       note={countLabel(t, "next.completed.kept", counts.all, {
         count: formatCount(counts.all),
       })}
+      // On a phone the list gets the screen; filter and export wait in the panel.
+      controlsFlyout={{
+        flag: query !== "" ? "accent" : undefined,
+        content: (close) => (
+          <PhonePanel>
+            <PhoneSearch
+              label={t("next.completed.filterLabel")}
+              placeholder={t("next.completed.filterPlaceholder")}
+              value={query}
+              onChange={setQuery}
+              onDone={close}
+            />
+            <PhoneRow
+              icon="downloadFile"
+              label={t("next.completed.export")}
+              disabled={rows.length === 0}
+              onClick={() => {
+                close();
+                exportList();
+              }}
+            />
+          </PhonePanel>
+        ),
+      }}
       controls={
         <>
           <TextField
@@ -758,7 +783,8 @@ export function HistoryPage() {
       }
       beforeContent={
         <>
-          <MetricStrip>
+          {/* The day's figures give way to the list on a phone. */}
+          <MetricStrip className="max-sm:hidden">
             <MetricCell
               variant="strip"
               eyebrow={t("next.day.today")}

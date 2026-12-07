@@ -56,6 +56,9 @@ pub struct ArticleRoot {
     // The members the post declares as indexes, by their posted names: the
     // root asks for them first, whole.
     pub(crate) indexes: Vec<VolumeIndex>,
+    // The members the post names as recovery volumes: the root holds the
+    // body of each until its first article is answered.
+    pub(crate) recovery: Vec<VolumeIndex>,
 }
 
 impl ArticleRoot {
@@ -71,6 +74,12 @@ impl ArticleRoot {
                 .iter()
                 .zip(0u32..)
                 .filter(|(file, _)| sample::declared_index(&file.name))
+                .map(|(_, index)| VolumeIndex(index))
+                .collect(),
+            recovery: files
+                .iter()
+                .zip(0u32..)
+                .filter(|(file, _)| sample::declared_recovery(&file.name))
                 .map(|(_, index)| VolumeIndex(index))
                 .collect(),
         }

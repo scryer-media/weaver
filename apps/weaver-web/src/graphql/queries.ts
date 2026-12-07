@@ -2058,6 +2058,7 @@ export const TORRENT_UPDATES_SUBSCRIPTION = gql`
     torrentUpdates(id: $id) {
       id
       name
+      originalName
       infohashV1
       infohashV2
       state
@@ -2100,6 +2101,7 @@ export const TORRENT_UPDATES_SUBSCRIPTION = gql`
       comment
       addedAt
       completedAt
+      rootFolder
       savePath
       seedingGoalLeft
       seedingOverride {
@@ -2158,6 +2160,7 @@ export const TORRENT_FILE_UPDATES_SUBSCRIPTION = gql`
       items {
         index
         path
+        originalPath
         length
         selected
         priority
@@ -2348,6 +2351,45 @@ export const SET_TORRENT_LOCATION_MUTATION = gql`
   mutation SetTorrentLocation($id: Int!, $path: String!) {
     setTorrentLocation(id: $id, path: $path) {
       id
+      savePath
+    }
+  }
+`;
+
+/** Show the torrent by `name`; its metainfo's name shows it by that again. */
+export const RENAME_TORRENT_MUTATION = gql`
+  mutation RenameTorrent($id: Int!, $name: String!) {
+    renameTorrent(id: $id, name: $name) {
+      id
+      name
+    }
+  }
+`;
+
+/** Rename the file at `index` to `path` under the torrent's folder; the file page pushes the change. */
+export const RENAME_TORRENT_FILE_MUTATION = gql`
+  mutation RenameTorrentFile($id: Int!, $index: Int!, $path: String!) {
+    renameTorrentFile(id: $id, index: $index, path: $path) {
+      id
+    }
+  }
+`;
+
+/** Move every file under the folder `from` under `to`; the file page pushes the change. */
+export const RENAME_TORRENT_FOLDER_MUTATION = gql`
+  mutation RenameTorrentFolder($id: Int!, $from: String!, $to: String!) {
+    renameTorrentFolder(id: $id, from: $from, to: $to) {
+      id
+    }
+  }
+`;
+
+/** Rename the torrent's own folder to `name` where it is. */
+export const RENAME_TORRENT_ROOT_FOLDER_MUTATION = gql`
+  mutation RenameTorrentRootFolder($id: Int!, $name: String!) {
+    renameTorrentRootFolder(id: $id, name: $name) {
+      id
+      rootFolder
       savePath
     }
   }

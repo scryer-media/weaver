@@ -12,6 +12,12 @@ pub(crate) const ACTIVE_JOB_PASSWORDS_SQL: &str =
     "SELECT job_id AS id, password FROM active_jobs WHERE password IS NOT NULL";
 pub(crate) const ACTIVE_JOB_PASSWORD_CANDIDATES_SQL: &str = "SELECT job_id AS id, password_candidates AS password FROM active_jobs WHERE password_candidates IS NOT NULL";
 
+// A linked VPN account's session and tunnel settings, both encrypted with
+// the instance key. The table is capped at a few accounts.
+const VPN_ACCOUNT_SESSIONS_SQL: &str =
+    "SELECT id, session AS password FROM vpn_provider_accounts WHERE session IS NOT NULL";
+const VPN_ACCOUNT_TUNNELS_SQL: &str = "SELECT id, tunnel AS password FROM vpn_provider_accounts";
+
 // Each column the sealing pass seals: what it holds, whether its table has
 // a row that holds one, and one stored value of it. A seen item does not
 // count: its id is a digest no key is needed for, and a link that does not
@@ -64,6 +70,8 @@ impl StoredCredentialQueries for Database {
                 "SELECT password FROM servers WHERE password IS NOT NULL",
                 "SELECT password FROM rss_feeds WHERE password IS NOT NULL",
                 "SELECT password FROM proxy_profiles WHERE password IS NOT NULL",
+                VPN_ACCOUNT_SESSIONS_SQL,
+                VPN_ACCOUNT_TUNNELS_SQL,
                 ACTIVE_JOB_PASSWORDS_SQL,
                 ACTIVE_JOB_PASSWORD_CANDIDATES_SQL,
                 "SELECT source_password AS password FROM semantic_duplicate_candidates WHERE source_password IS NOT NULL",
@@ -134,6 +142,8 @@ impl StoredCredentialQueries for Database {
                     "proxy",
                     "SELECT id, password FROM proxy_profiles WHERE password IS NOT NULL",
                 ),
+                ("VPN account session", VPN_ACCOUNT_SESSIONS_SQL),
+                ("VPN account tunnel", VPN_ACCOUNT_TUNNELS_SQL),
                 (
                     "archive job",
                     ACTIVE_JOB_PASSWORDS_SQL,

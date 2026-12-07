@@ -14,6 +14,7 @@ pub fn torrent(job_id: u64, v1: Option<[u8; 20]>, v2: Option<[u8; 32]>) -> Torre
         infohash_v1: v1,
         infohash_v2: v2,
         name: format!("torrent {job_id}"),
+        custom_name: None,
         source: TorrentSource::Magnet,
         metainfo: None,
         category_id: None,

@@ -3480,6 +3480,184 @@ async fn a_control_key_moves_a_torrent_only_under_the_save_folders() {
     assert_eq!(dir().await.parent(), Some(elsewhere.as_path()));
 }
 
+// A torrent is shown by the name given it and keeps its metainfo's as
+// `originalName`; a file renamed or moved with its folder lists its new
+// path and keeps its metainfo's as `originalPath`. Each refusal carries
+// its code and changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_its_files_and_folders_are_renamed_and_refused_by_code() {
+    let rig = rig().await;
+    let added = rig
+        .execute(&submit(&metainfo_of_files("Pack", 2), ""))
+        .await;
+    assert!(added.errors.is_empty(), "{:?}", added.errors);
+    let id = added.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+        .as_u64()
+        .unwrap();
+    let read = || async {
+        let response = rig
+            .execute(&format!(
+                "{{ torrent(id: {id}) {{ name originalName files {{ items {{ path originalPath }} }} }} }}"
+            ))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        response.data.into_json().unwrap()["torrent"].clone()
+    };
+    let before = read().await;
+    assert_eq!(before["name"], "Pack");
+    assert_eq!(before["originalName"], "Pack");
+    assert_eq!(
+        before["files"]["items"][0],
+        serde_json::json!({ "path": "f0.bin", "originalPath": "f0.bin" })
+    );
+
+    let renamed = rig
+        .execute(&format!(
+            r#"mutation {{ renameTorrent(id: {id}, name: "  My pack\nfor now ") {{ name originalName }} }}"#
+        ))
+        .await;
+    assert!(renamed.errors.is_empty(), "{:?}", renamed.errors);
+    assert_eq!(
+        renamed.data.into_json().unwrap()["renameTorrent"],
+        serde_json::json!({ "name": "My pack for now", "originalName": "Pack" })
+    );
+    let empty = rig
+        .execute(&format!(
+            r#"mutation {{ renameTorrent(id: {id}, name: "   ") {{ name }} }}"#
+        ))
+        .await;
+    assert_eq!(code(&empty).as_deref(), Some("INVALID_NAME"));
+
+    let file = |index: u64, path: &str| {
+        format!(
+            r#"mutation {{ renameTorrentFile(id: {id}, index: {index}, path: "{path}") {{ files {{ items {{ path originalPath }} }} }} }}"#
+        )
+    };
+    let moved = rig.execute(&file(0, "Sub/a.bin")).await;
+    assert!(moved.errors.is_empty(), "{:?}", moved.errors);
+    assert_eq!(
+        moved.data.into_json().unwrap()["renameTorrentFile"]["files"]["items"][0],
+        serde_json::json!({ "path": "Sub/a.bin", "originalPath": "f0.bin" })
+    );
+    for (path, want) in [
+        ("Sub/a.bin", "NAME_TAKEN"),
+        ("Sub", "NAME_TAKEN"),
+        ("../out.bin", "INVALID_NAME"),
+        ("a\\b.bin", "INVALID_NAME"),
+        ("", "INVALID_NAME"),
+    ] {
+        let refused = rig.execute(&file(1, path)).await;
+        assert_eq!(code(&refused).as_deref(), Some(want), "{path}");
+    }
+    let unknown = rig.execute(&file(2, "c.bin")).await;
+    assert_eq!(code(&unknown).as_deref(), Some("NO_SUCH_PATH"));
+
+    let folder = |from: &str, to: &str| {
+        format!(
+            r#"mutation {{ renameTorrentFolder(id: {id}, from: "{from}", to: "{to}") {{ files {{ items {{ path }} }} }} }}"#
+        )
+    };
+    let moved = rig.execute(&folder("Sub", "Other/Deeper")).await;
+    assert!(moved.errors.is_empty(), "{:?}", moved.errors);
+    assert_eq!(
+        moved.data.into_json().unwrap()["renameTorrentFolder"]["files"]["items"],
+        serde_json::json!([{ "path": "Other/Deeper/a.bin" }, { "path": "f1.bin" }])
+    );
+    let missing = rig.execute(&folder("Sub", "Else")).await;
+    assert_eq!(code(&missing).as_deref(), Some("NO_SUCH_PATH"));
+
+    let after = read().await;
+    assert_eq!(after["name"], "My pack for now");
+    assert_eq!(
+        after["files"]["items"],
+        serde_json::json!([
+            { "path": "Other/Deeper/a.bin", "originalPath": "f0.bin" },
+            { "path": "f1.bin", "originalPath": "f1.bin" },
+        ])
+    );
+
+    // The metainfo's own name shows it by that again.
+    let back = rig
+        .execute(&format!(
+            r#"mutation {{ renameTorrent(id: {id}, name: "Pack") {{ name originalName }} }}"#
+        ))
+        .await;
+    assert!(back.errors.is_empty(), "{:?}", back.errors);
+    assert_eq!(
+        back.data.into_json().unwrap()["renameTorrent"],
+        serde_json::json!({ "name": "Pack", "originalName": "Pack" })
+    );
+
+    let read_only = rig
+        .execute_as_key(
+            &format!(r#"mutation {{ renameTorrent(id: {id}, name: "x") {{ name }} }}"#),
+            CallerScope::Read,
+        )
+        .await;
+    assert!(!read_only.errors.is_empty());
+    assert_eq!(read().await["name"], "Pack");
+}
+
+// A torrent's own folder is renamed where it is; a torrent of one file has
+// none and is refused, as is a name of more than one part.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrents_root_folder_is_renamed_where_it_is() {
+    let rig = rig().await;
+    let rig = &rig;
+    let submitted = |metainfo: String| async move {
+        let added = rig.execute(&submit(&metainfo, "")).await;
+        assert!(added.errors.is_empty(), "{:?}", added.errors);
+        added.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+            .as_u64()
+            .unwrap()
+    };
+    let pack = submitted(metainfo_of_files("Pack", 2)).await;
+    let single = submitted(metainfo("one.mkv", 3000, false)).await;
+    let dir = |id: u64| async move {
+        let view = rig
+            .torrents
+            .torrent(weaver_server_core::jobs::ids::JobId(id))
+            .await
+            .unwrap();
+        std::path::PathBuf::from(view.storage_dir.unwrap())
+    };
+    let root = |id: u64, name: &str| {
+        format!(r#"mutation {{ renameTorrentRootFolder(id: {id}, name: "{name}") {{ name }} }}"#)
+    };
+
+    let folder = |id: u64| async move {
+        let response = rig
+            .execute(&format!("{{ torrent(id: {id}) {{ rootFolder }} }}"))
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        response.data.into_json().unwrap()["torrent"]["rootFolder"].clone()
+    };
+    assert_eq!(folder(single).await, Value::Null);
+    let before = dir(pack).await;
+    assert_eq!(
+        folder(pack).await,
+        before.file_name().unwrap().to_string_lossy().as_ref()
+    );
+    let renamed = rig.execute(&root(pack, "Pack 2")).await;
+    assert!(renamed.errors.is_empty(), "{:?}", renamed.errors);
+    let after = dir(pack).await;
+    assert_eq!(after, before.parent().unwrap().join("Pack 2"));
+    assert_eq!(folder(pack).await, "Pack 2");
+    assert_eq!(
+        renamed.data.into_json().unwrap()["renameTorrentRootFolder"]["name"],
+        "Pack"
+    );
+
+    for name in ["a/b", "", ".."] {
+        let refused = rig.execute(&root(pack, name)).await;
+        assert_eq!(code(&refused).as_deref(), Some("INVALID_NAME"), "{name}");
+    }
+    assert_eq!(dir(pack).await, after);
+
+    let refused = rig.execute(&root(single, "Other")).await;
+    assert_eq!(code(&refused).as_deref(), Some("NO_ROOT_FOLDER"));
+}
+
 // Each ids-only batch answers as the queue's batches do: what it matched,
 // what it applied, and a refusal per id it could not act on. A list past
 // the queue batch limit is refused whole.

@@ -8,7 +8,7 @@
 // so a restore reads one whole checkpoint or none, and a step costs the
 // database what the step changed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::active_lock::lock_active_job_for_write_tx;
@@ -16,7 +16,9 @@ use super::database::JobsDatabase;
 use super::ids::JobId;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::error::LoadError;
-use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::sql_runtime::{
+    SqlArg, SqlRow, SqlRuntime, SqlTx, max_rows_for_tx,
+};
 
 pub use weaver_server_base::jobs::graph_checkpoint::TABLES;
 
@@ -37,6 +39,9 @@ pub struct GraphCheckpoint {
     pub parts: Vec<PartRow>,
     pub holds: Vec<HoldRow>,
     pub held_parts: Vec<HeldPartRow>,
+    // The files whose articles in hand were streamed from an existing
+    // folder as equal slices, not taken at their own offsets.
+    pub adopted_files: BTreeSet<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -501,6 +506,9 @@ pub struct Delta {
     pub parts: Changes<PartRow>,
     pub holds: Changes<HoldRow>,
     pub held_parts: Changes<HeldPartRow>,
+    // The job's adopted files as they are now, in place of every row the
+    // database holds of them; `None` leaves those rows as they are.
+    pub adopted_files: Option<BTreeSet<u32>>,
 }
 
 impl Delta {
@@ -524,11 +532,16 @@ impl Delta {
             if later.feed_verdict.is_none() {
                 later.feed_verdict = self.feed_verdict.take();
             }
+            // A whole change deletes every adopted row first: one it does
+            // not carry is an empty set, so nothing earlier is kept.
             *self = later;
             return;
         }
         if later.feed_verdict.is_some() {
             self.feed_verdict = later.feed_verdict;
+        }
+        if later.adopted_files.is_some() {
+            self.adopted_files = later.adopted_files;
         }
         self.nodes.extend(later.nodes);
         self.members.extend(later.members);
@@ -541,7 +554,10 @@ impl Delta {
     }
 
     pub fn is_empty(&self) -> bool {
-        !self.whole && self.rows() == 0 && self.feed_verdict.is_none()
+        !self.whole
+            && self.rows() == 0
+            && self.feed_verdict.is_none()
+            && self.adopted_files.is_none()
     }
 
     // How many rows it writes or deletes.
@@ -716,12 +732,47 @@ async fn write_delta(tx: &mut SqlTx<'_>, job_id: JobId, delta: &Delta) -> Result
     write(tx, id, &delta.parts).await?;
     write(tx, id, &delta.holds).await?;
     write(tx, id, &delta.held_parts).await?;
+    if let Some(adopted) = &delta.adopted_files {
+        write_adopted_files(tx, id, adopted, delta.whole).await?;
+    }
     if let Some(verdict) = &delta.feed_verdict {
         tx.execute(
             "UPDATE active_jobs SET feed_verdict = {} WHERE job_id = {}",
             &[SqlArg::Text(verdict.encode()?), SqlArg::I64(id)],
         )
         .await?;
+    }
+    Ok(())
+}
+
+// The job's adopted files, in place of the ones the database holds: one
+// delete by job, unless a whole change already deleted them, and the set
+// inserted in bind-sized batches.
+async fn write_adopted_files(
+    tx: &mut SqlTx<'_>,
+    job: i64,
+    adopted: &BTreeSet<u32>,
+    whole: bool,
+) -> Result<(), StateError> {
+    if !whole {
+        tx.execute(
+            "DELETE FROM job_adopted_files WHERE job_id = {}",
+            &[SqlArg::I64(job)],
+        )
+        .await?;
+    }
+    let files: Vec<u32> = adopted.iter().copied().collect();
+    let batch = max_rows_for_tx(tx, 2);
+    for chunk in files.chunks(batch) {
+        let sql = format!(
+            "INSERT INTO job_adopted_files (job_id, file_index) VALUES {}",
+            vec!["({}, {})"; chunk.len()].join(", ")
+        );
+        let args: Vec<SqlArg> = chunk
+            .iter()
+            .flat_map(|file| [SqlArg::I64(job), SqlArg::I64(i64::from(*file))])
+            .collect();
+        tx.execute(&sql, &args).await?;
     }
     Ok(())
 }
@@ -792,6 +843,7 @@ struct Fetched {
     parts: Vec<SqlRow>,
     holds: Vec<SqlRow>,
     held_parts: Vec<SqlRow>,
+    adopted_files: Vec<SqlRow>,
     feed_verdict: Option<SqlRow>,
 }
 
@@ -866,6 +918,12 @@ async fn fetch_checkpoint(
                  truncation_suspected, part_crc_verified, part_crc, expected_file_crc, file_size, \
                  yenc_part, yenc_total, yenc_begin, yenc_end, yenc_name, crc_segments \
                  FROM graph_held_parts WHERE job_id = {} ORDER BY file_index, ordinal",
+                &args,
+            )
+            .await?,
+        adopted_files: tx
+            .fetch_all(
+                "SELECT file_index FROM job_adopted_files WHERE job_id = {} ORDER BY file_index",
                 &args,
             )
             .await?,
@@ -1038,6 +1096,16 @@ fn interpret(fetched: Fetched) -> Result<GraphCheckpoint, StateError> {
             })
         })
         .collect::<Result<_, StateError>>()?;
+    let adopted_files = fetched
+        .adopted_files
+        .iter()
+        .map(|row| {
+            let file = row.i64("file_index")?;
+            u32::try_from(file).map_err(|_| {
+                StateError::Database(format!("adopted file index {file} is out of range"))
+            })
+        })
+        .collect::<Result<_, StateError>>()?;
     let feed_verdict = fetched
         .feed_verdict
         .map(|row| row.opt_text("feed_verdict"))
@@ -1055,5 +1123,6 @@ fn interpret(fetched: Fetched) -> Result<GraphCheckpoint, StateError> {
         parts,
         holds,
         held_parts,
+        adopted_files,
     })
 }

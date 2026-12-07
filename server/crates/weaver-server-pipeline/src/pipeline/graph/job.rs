@@ -1457,6 +1457,15 @@ impl GraphJob {
         self.root.map.placed_intact(volume)
     }
 
+    // Each article of the volume the root holds arrived with a known range,
+    // in ordinal order.
+    pub(crate) fn arrived_ranges(
+        &self,
+        volume: VolumeIndex,
+    ) -> Vec<(u32, weaver_graph::ByteRange)> {
+        self.root.map.arrived_ranges(volume)
+    }
+
     // Whether the root holds the article or has ruled it lost.
     pub fn article_settled(&self, volume: VolumeIndex, ordinal: u32) -> bool {
         self.root.map.article_settled(volume, ordinal)
@@ -1481,9 +1490,11 @@ impl GraphJob {
         self.root.map.class(volume, ordinal)
     }
 
-    // The first article of every member leads the payload.
+    // The first article of every member leads the payload, and the body of
+    // a member the post names a recovery volume waits for its first.
     pub(crate) fn sample(&mut self) -> Vec<Move> {
         self.root.map.sample();
+        self.root.map.hold_bodies(&self.root.recovery);
         self.root.map.take_moves()
     }
 
