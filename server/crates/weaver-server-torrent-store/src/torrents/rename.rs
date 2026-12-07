@@ -283,7 +283,11 @@ fn taken_by_name(
                 .filter(|folder| !folder.as_os_str().is_empty()),
         );
     }
-    let made: Vec<PathBuf> = outputs.iter().map(PathBuf::from).collect();
+    // What unpacking placed, and every path on the way to one, each set
+    // built once: a new name is taken when it is at or under an output, or
+    // an output is at or under it.
+    let made: HashSet<&Path> = outputs.iter().map(Path::new).collect();
+    let above_made: HashSet<&Path> = made.iter().flat_map(|output| output.ancestors()).collect();
     for (_, _, to) in moving {
         if folders.contains(to.as_path())
             || to
@@ -293,10 +297,7 @@ fn taken_by_name(
         {
             return Err(taken(to));
         }
-        if made
-            .iter()
-            .any(|output| output == to || output.starts_with(to) || to.starts_with(output))
-        {
+        if above_made.contains(to.as_path()) || to.ancestors().any(|at| made.contains(at)) {
             return Err(taken(to));
         }
     }
@@ -308,4 +309,75 @@ fn taken(name: &Path) -> RenameRefusal {
         RenameCode::NameTaken,
         format!("{} is already taken in the torrent", shown(name)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Whether file 0, now `a/one.bin` beside `a/two.bin`, may take `to`
+    // with `outputs` unpacked.
+    fn free(to: &str, outputs: &[&str]) -> bool {
+        let next = [Some(PathBuf::from(to)), Some(PathBuf::from("a/two.bin"))];
+        let moving = [(0, PathBuf::from("a/one.bin"), PathBuf::from(to))];
+        let outputs: Vec<String> = outputs.iter().map(|&output| output.to_owned()).collect();
+        taken_by_name(&next, &moving, &outputs).is_ok()
+    }
+
+    // A new name is taken by what unpacking placed: at an output, under
+    // one, or above one. Names are compared a part at a time, so one that
+    // only starts with an output's letters is free.
+    #[test]
+    fn a_new_name_is_checked_against_what_unpacking_placed() {
+        let outputs = ["out/movie.mkv", "out/extras/notes.txt", "single.bin"];
+        for taken in [
+            "out/movie.mkv",
+            "single.bin",
+            "out",
+            "out/extras",
+            "out/movie.mkv/inside.bin",
+            "single.bin/inside.bin",
+        ] {
+            assert!(!free(taken, &outputs), "{taken}");
+        }
+        for open in [
+            "out/movie.mkv2",
+            "out/other.mkv",
+            "out/extras/other.txt",
+            "outer/movie.mkv",
+            "single.bin2",
+            "ou",
+            "a/three.bin",
+        ] {
+            assert!(free(open, &outputs), "{open}");
+        }
+        assert!(free("out/movie.mkv", &[]));
+        // The torrent's own names are checked as before.
+        assert!(!free("a/two.bin", &outputs));
+        assert!(!free("a", &outputs));
+        assert!(!free("a/two.bin/inside.bin", &outputs));
+    }
+
+    // The check does not rescan the outputs for each file: a folder of
+    // many files renamed beside many outputs is checked at once.
+    #[test]
+    fn many_files_are_checked_against_many_outputs() {
+        let count = 20_000;
+        let next: Vec<Option<PathBuf>> = (0..count)
+            .map(|n| Some(PathBuf::from(format!("new/{n}.bin"))))
+            .collect();
+        let moving: Vec<(usize, PathBuf, PathBuf)> = (0..count)
+            .map(|n| {
+                (
+                    n,
+                    PathBuf::from(format!("old/{n}.bin")),
+                    PathBuf::from(format!("new/{n}.bin")),
+                )
+            })
+            .collect();
+        let mut outputs: Vec<String> = (0..count).map(|n| format!("out/{n}.mkv")).collect();
+        assert!(taken_by_name(&next, &moving, &outputs).is_ok());
+        outputs.push(format!("new/{}.bin/deep.mkv", count - 1));
+        assert!(taken_by_name(&next, &moving, &outputs).is_err());
+    }
 }
