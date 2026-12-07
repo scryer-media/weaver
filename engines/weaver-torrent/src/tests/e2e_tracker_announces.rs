@@ -2834,6 +2834,49 @@ async fn test_a_moved_torrent_announces_on_from_where_it_stood() -> anyhow::Resu
 /// The name of a tracker on both loopbacks.
 const DUAL_STACK: &str = "dual.invalid";
 
+/// One tracker URL, with a separate ephemeral listener for each family.
+struct DualStackClients {
+    v4: SocketAddr,
+    v6: SocketAddr,
+    kept: std::sync::Mutex<
+        std::collections::HashMap<(SocketAddr, crate::core::net::ClientShape), reqwest::Client>,
+    >,
+}
+
+impl crate::core::net::HttpClients for DualStackClients {
+    fn client(
+        &self,
+        target: Option<crate::core::net::HttpTarget<'_>>,
+        shape: &crate::core::net::ClientShape,
+    ) -> anyhow::Result<reqwest::Client> {
+        let target = target.context("the tracker must have a target")?;
+        anyhow::ensure!(target.host == DUAL_STACK && target.port == self.v4.port());
+        let addr = match target.addrs {
+            [ip] if *ip == self.v4.ip() => self.v4,
+            [ip] if *ip == self.v6.ip() => self.v6,
+            _ => anyhow::bail!("expected exactly one tracker loopback address"),
+        };
+        let key = (addr, shape.clone());
+        let mut kept = self.kept.lock().unwrap();
+        if let Some(client) = kept.get(&key) {
+            return Ok(client.clone());
+        }
+        let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+        let client = weaver_tunnel::test_support::http_client::pinned_client_at(
+            shape.apply(builder)?,
+            target.host,
+            target.port,
+            addr,
+        )?;
+        kept.insert(key, client.clone());
+        Ok(client)
+    }
+
+    fn egress(&self, to: SocketAddr) -> crate::core::net::Egress {
+        crate::test_support::loopback_egress(to)
+    }
+}
+
 /// Resolves [`DUAL_STACK`] to 127.0.0.1 and ::1, and no other name.
 struct DualStack;
 
@@ -2913,14 +2956,19 @@ async fn test_a_family_whose_started_was_refused_is_sent_started_again_and_no_st
     setup_test_logging();
     let t = TestTorrent::new("test_family_started", 2048, 1024).await?;
     let v6 = TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0)).await?;
-    let port = v6.local_addr()?.port();
-    let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
-    let url = format!("http://{DUAL_STACK}:{port}/announce");
+    let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let clients = std::sync::Arc::new(DualStackClients {
+        v4: v4.local_addr()?,
+        v6: v6.local_addr()?,
+        kept: Default::default(),
+    });
+    let url = format!("http://{DUAL_STACK}:{}/announce", clients.v4.port());
     let (serve4, mut heard4) = hear(v4, false);
     let (serve6, mut heard6) = hear(v6, true);
     let opts = || -> anyhow::Result<SessionOptions> {
         Ok(SessionOptions {
             resolver: Some(std::sync::Arc::new(DualStack)),
+            http_client: Some(clients.clone()),
             ..tracker_session_opts()?
         })
     };
