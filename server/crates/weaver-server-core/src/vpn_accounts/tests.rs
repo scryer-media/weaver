@@ -8,6 +8,7 @@
 use super::*;
 use crate::persistence::encryption::EncryptionKey;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::sync::oneshot;
 
 const KEY: &str = "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=";
 const PEER: &str = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=";
@@ -43,6 +44,15 @@ struct Canned {
     descriptor: &'static ProviderDescriptor,
     list: Mutex<Result<Vec<ProviderServer>, VpnProviderRefusal>>,
     fetches: AtomicUsize,
+    held: Mutex<Option<Held>>,
+    signing_in: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+// A fetch the test holds: it says it began, waits to be let go, and then
+// answers that its session was rejected.
+struct Held {
+    began: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
 }
 
 impl Canned {
@@ -51,7 +61,23 @@ impl Canned {
             descriptor,
             list: Mutex::new(Ok(list)),
             fetches: AtomicUsize::new(0),
+            held: Mutex::new(None),
+            signing_in: Mutex::new(None),
         })
+    }
+    // Holds the next fetch: the first end fires when it begins, the second
+    // lets it go.
+    fn hold_next_fetch(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (began, has_begun) = oneshot::channel();
+        let (let_go, release) = oneshot::channel();
+        *self.held.lock().unwrap() = Some(Held { began, release });
+        (has_begun, let_go)
+    }
+    // Fires when the next sign-in is answered.
+    fn next_sign_in(&self) -> oneshot::Receiver<()> {
+        let (signing_in, signed_in) = oneshot::channel();
+        *self.signing_in.lock().unwrap() = Some(signing_in);
+        signed_in
     }
     fn set(&self, list: Result<Vec<ProviderServer>, VpnProviderRefusal>) {
         *self.list.lock().unwrap() = list;
@@ -75,6 +101,10 @@ impl VpnProvider for Canned {
         if self.descriptor.sign_in == SignInKind::None {
             return Err(VpnProviderRefusal::SignInNotSupported);
         }
+        let signing_in = self.signing_in.lock().unwrap().take();
+        if let Some(signing_in) = signing_in {
+            let _ = signing_in.send(());
+        }
         match (request.password.as_str(), request.totp.as_deref()) {
             ("right", Some("123456")) => Ok(SignInOutcome::Session(SessionBlob {
                 format: "signed-v1".into(),
@@ -91,6 +121,12 @@ impl VpnProvider for Canned {
         session: Option<&SessionBlob>,
     ) -> Result<Vec<ProviderServer>, VpnProviderRefusal> {
         self.fetches.fetch_add(1, Ordering::SeqCst);
+        let held = self.held.lock().unwrap().take();
+        if let Some(held) = held {
+            let _ = held.began.send(());
+            let _ = held.release.await;
+            return Err(VpnProviderRefusal::SessionRejected);
+        }
         if self.descriptor.sign_in != SignInKind::None && session.is_none() {
             return Err(VpnProviderRefusal::SessionRejected);
         }
@@ -485,6 +521,47 @@ async fn a_rejected_session_needs_signing_in_again() {
     f.signed.set(Ok(vec![server("198.51.100.1", "B1")]));
     let again = linked(f.service.sign_in_again(account.id, request).await.unwrap());
     assert_eq!(again.state, VpnAccountState::Linked);
+}
+
+// A refresh still out on the old session when the account signs in again
+// may be rejected; the account that just signed in stays linked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_on_the_old_session_does_not_undo_a_new_sign_in() {
+    let f = fixture();
+    let request = SignInRequest {
+        email: "a@example.com".into(),
+        password: "right".into(),
+        totp: Some("123456".into()),
+        verification: None,
+    };
+    let account = linked(
+        f.service
+            .link("signed", "", tunnel(), Some(request.clone()))
+            .await
+            .unwrap(),
+    );
+    let (has_begun, let_go) = f.signed.hold_next_fetch();
+    let service = f.service.clone();
+    let refresh = tokio::spawn(async move { service.refresh(account.id).await });
+    has_begun.await.unwrap();
+    let signed_in = f.signed.next_sign_in();
+    let service = f.service.clone();
+    let again = tokio::spawn(async move { service.sign_in_again(account.id, request).await });
+    signed_in.await.unwrap();
+    let_go.send(()).unwrap();
+
+    let rejected = refresh.await.unwrap().unwrap_err();
+    assert_eq!(
+        rejected.refusal().map(|r| r.code),
+        Some("VPN_SESSION_REJECTED")
+    );
+    let again = linked(again.await.unwrap().unwrap());
+    assert_eq!(again.state, VpnAccountState::Linked);
+    let state = read(&f.service, move |db| {
+        db.vpn_account(account.id).unwrap().unwrap().state
+    })
+    .await;
+    assert_eq!(state, VpnAccountState::Linked);
 }
 
 // With no linked account the daily refresh contacts nothing and has

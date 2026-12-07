@@ -274,7 +274,12 @@ impl VpnAccountsService {
             }
         };
         let db = self.inner.db.clone();
-        blocking(move || db.update_vpn_account_session(account_id, &session)).await?;
+        {
+            // A refresh still out on the old session ends first, so its
+            // rejection cannot mark the account after the new one is stored.
+            let _one = self.inner.refreshing.lock().await;
+            blocking(move || db.update_vpn_account_session(account_id, &session)).await?;
+        }
         self.inner.wake.notify_one();
         Ok(SignInStep::Done(self.refresh(account_id).await?.account))
     }
