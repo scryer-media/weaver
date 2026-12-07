@@ -428,6 +428,21 @@ async fn a_single_files_content_path_follows_its_file_not_its_name() {
         ),
         Some(RenameCode::NoRootFolder)
     );
+
+    // Renamed into a folder, its content path is the file there and its
+    // save path the folder it was saved to.
+    rig.service
+        .rename_file(job_id, 0, "sub/three.bin")
+        .await
+        .unwrap();
+    let view = rig.service.torrent(job_id).await.unwrap();
+    assert!(view.is_one_file());
+    let nested = Path::new(&save).join("sub").join("three.bin");
+    assert_eq!(
+        view.paths(),
+        (save.clone(), nested.to_string_lossy().into_owned())
+    );
+    assert_eq!(std::fs::read(&nested).unwrap(), data);
     rig.service.stop().await;
 }
 

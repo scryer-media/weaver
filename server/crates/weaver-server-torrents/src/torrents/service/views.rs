@@ -316,21 +316,30 @@ impl TorrentView {
             return (String::new(), String::new());
         };
         let dir = PathBuf::from(dir);
+        // One file's content path is where the file is, whatever folders
+        // a rename put it under (qBittorrent `TorrentImpl::contentPath`
+        // joins the storage location and the file's whole path). A name
+        // that is no path under the folder, which no placed file has,
+        // counts by its last part only.
         let single = self
             .single_file
             .as_deref()
             .filter(|_| one_file)
-            .and_then(|name| Path::new(name).file_name());
-        let content = match single {
+            .and_then(|name| {
+                crate::torrents::valid_name(name)
+                    .ok()
+                    .or_else(|| Path::new(name).file_name().map(PathBuf::from))
+            });
+        let content = match &single {
             Some(name) => dir.join(name),
             None => dir.clone(),
         };
         // Files with no folder of their own sit in the directory they went
         // to, which is their save path (qBittorrent `TorrentImpl::contentPath`
         // is the save path for files with no root folder).
-        let save = match &self.files_dir {
-            Some(_) => dir,
-            None => content
+        let save = match (&self.files_dir, &single) {
+            (Some(_), _) | (None, Some(_)) => dir,
+            (None, None) => content
                 .parent()
                 .map_or_else(|| content.clone(), Path::to_path_buf),
         };
