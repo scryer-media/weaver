@@ -114,6 +114,7 @@ async function provePersistedConfigurationAndHoldoff(
     maxDownloadSpeed: 0,
     downloadQuota: unlimitedQuota,
   });
+  await expectNoProviderConnections();
   const articles = await createProbeArticles("weaver-provider-cap-restart");
   await resetNntpMetrics();
   await updateConfiguredServer(request, "nntp", {
@@ -145,6 +146,7 @@ async function proveProviderCapRecovery(request: Parameters<typeof metrics>[0]) 
     maxDownloadSpeed: 0,
     downloadQuota: unlimitedQuota,
   });
+  await expectNoProviderConnections();
   await setNntpChaos("slow_body=5");
   const articles = await createProbeArticles("weaver-provider-cap-recovered");
   await resetNntpMetrics();
@@ -182,6 +184,17 @@ async function proveProviderCapRecovery(request: Parameters<typeof metrics>[0]) 
   const provider = await nntpConnectionMetrics();
   expect(provider.configured_limit).toBe(0);
   expect(provider.peak_active).toBeGreaterThan(providerConnectionLimit);
+}
+
+// Weaver answers a server change before its sockets to that server close,
+// and the provider still holds its cap from the stage before. The test's
+// own connections are made once the provider counts none of Weaver's.
+async function expectNoProviderConnections() {
+  await expect
+    .poll(async () => (await nntpConnectionMetrics()).active, {
+      message: "the deactivated server nntp:119 should hold no provider connection",
+    })
+    .toBe(0);
 }
 
 async function createProbeArticles(prefix: string) {
