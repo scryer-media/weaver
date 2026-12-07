@@ -759,6 +759,10 @@ async fn edits_and_removals_of_many_torrents_are_one_unit_each() {
         scheduler(),
         Api::LATEST,
     );
+    // Whether a queue event could have a script to run is worked out as the
+    // pipeline's start works it out, so no removal's event is admitted to
+    // find it out: each one admitted before that reads the database.
+    weaver_server_core::post_processing::events::refresh_admission_hint(&rig.db).unwrap();
     let hashes = (1..=STORED).map(stored_hash).collect::<Vec<_>>().join("|");
     let tiers = vec![
         vec!["http://one.example:80/announce".to_owned()],

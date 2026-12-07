@@ -1195,6 +1195,7 @@ async fn a_removal_whose_mark_finds_no_room_goes_on() {
         let _ = news.send(said);
     });
     let (job_id, dir) = with_every_piece(&rig).await;
+    stored_complete(&rig, job_id).await;
     let mut retired = rig.service.retired();
     crate::persistence::connection::ARCHIVE_REFUSED
         .lock()
@@ -1242,6 +1243,7 @@ async fn a_stop_after_a_removals_files_went_brings_it_back_retiring() {
         let _ = news.send(said);
     });
     let (job_id, dir) = with_every_piece(&rig).await;
+    stored_complete(&rig, job_id).await;
     crate::persistence::connection::ARCHIVE_REFUSED
         .lock()
         .unwrap()
@@ -2282,8 +2284,15 @@ async fn added_flat(rig: &Rig, name: &str, save: &Path) -> (JobId, Vec<u8>) {
 
 // Fetches every piece of `job_id` and waits for it to complete.
 async fn fetched_and_completed(rig: &Rig, job_id: JobId, whole: &[u8]) {
-    let mut published = rig.service.inner.published.subscribe();
     fetch_pieces(&rig.service, job_id, whole, None, |_| {}).await;
+    stored_complete(rig, job_id).await;
+}
+
+// Waits until `job_id`, every piece of it in, is stored complete: the
+// settle after its last piece completes it, and one removed before that
+// settle ends cancelled.
+async fn stored_complete(rig: &Rig, job_id: JobId) {
+    let mut published = rig.service.inner.published.subscribe();
     published
         .wait_for(|_| {
             rig.db
