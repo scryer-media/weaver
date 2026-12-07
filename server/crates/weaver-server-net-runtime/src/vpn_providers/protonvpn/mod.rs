@@ -168,7 +168,7 @@ impl ProtonVpn {
         {
             return version;
         }
-        let read = http
+        let index = http
             .send(ProviderRequest::get(
                 "Proton VPN client version",
                 identity::APT_INDEX_URL,
@@ -176,10 +176,19 @@ impl ProtonVpn {
             ))
             .await
             .ok()
-            .filter(|response| response.status == 200)
-            .and_then(|response| {
-                identity::latest_client_version(&String::from_utf8_lossy(&response.body))
-            });
+            .filter(|response| response.status == 200);
+        // The index can be megabytes: it is read off the async runtime.
+        let read = match index {
+            Some(response) => super::parse_off_runtime(move || {
+                Ok(identity::latest_client_version(&String::from_utf8_lossy(
+                    &response.body,
+                )))
+            })
+            .await
+            .ok()
+            .flatten(),
+            None => None,
+        };
         match read {
             Some(version) => {
                 *self.version.lock().expect("version lock") =
