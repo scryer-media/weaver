@@ -252,7 +252,8 @@ fn server_gql(server: ProviderServer, port: u16) -> VpnServer {
     }
 }
 
-// One page of an account's servers. `total` is counted only when asked.
+// One page of an account's servers. `items` is read and `total` is counted
+// only when asked.
 #[derive(SimpleObject)]
 #[graphql(complex)]
 pub struct VpnServerPage {
@@ -570,16 +571,21 @@ impl VpnProvidersQuery {
         let limit = limit
             .unwrap_or(vpn::VPN_SERVER_PAGE_DEFAULT)
             .clamp(1, vpn::VPN_SERVER_PAGE_MAX);
-        let db = ctx.data::<Database>()?.clone();
-        let read = filter.clone();
-        let port = descriptor.wireguard.port;
-        let items = spawn_blocking_db("vpn.servers.list", move || {
-            db.list_vpn_servers(account_id, &read, limit, offset)
-        })
-        .await?
-        .into_iter()
-        .map(|server| server_gql(server, port))
-        .collect();
+        // The page is read only when its servers are asked for.
+        let items = if ctx.look_ahead().field("items").exists() {
+            let db = ctx.data::<Database>()?.clone();
+            let read = filter.clone();
+            let port = descriptor.wireguard.port;
+            spawn_blocking_db("vpn.servers.list", move || {
+                db.list_vpn_servers(account_id, &read, limit, offset)
+            })
+            .await?
+            .into_iter()
+            .map(|server| server_gql(server, port))
+            .collect()
+        } else {
+            Vec::new()
+        };
         Ok(VpnServerPage {
             items,
             limit,

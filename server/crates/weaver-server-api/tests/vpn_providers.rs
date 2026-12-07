@@ -12,7 +12,7 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
+use common::{FailingDbOperation, TestHarness, assert_has_errors, assert_no_errors, response_data};
 use weaver_server_api::auth::CallerScope;
 use weaver_server_core::vpn_accounts::{
     ProviderHttp, ProviderRequest, ProviderResponse, VpnProviderRefusal, async_trait,
@@ -183,6 +183,30 @@ async fn a_linked_accounts_servers_page_and_filter_in_the_database() {
         data["cities"],
         serde_json::json!([{"value": "Gothenburg", "servers": 1}, {"value": "Stockholm", "servers": 1}])
     );
+}
+
+// A query that does not select `items` reads no page of servers: with the
+// page read made to fail, the count and the paging values still answer.
+#[tokio::test]
+async fn the_server_page_is_read_only_when_items_is_selected() {
+    let (h, _relays, id) = linked().await;
+    let _failing = FailingDbOperation::new("vpn.servers.list");
+    let result = h
+        .execute(&format!(
+            r#"{{ vpnProviderServers(accountId: {id}) {{ total limit offset }} }}"#
+        ))
+        .await;
+    assert_no_errors(&result);
+    let data = response_data(&result)["vpnProviderServers"].clone();
+    assert_eq!(data["total"], 3);
+    assert_eq!(data["offset"], 0);
+
+    let read = h
+        .execute(&format!(
+            r#"{{ vpnProviderServers(accountId: {id}) {{ items {{ endpoint }} }} }}"#
+        ))
+        .await;
+    assert_has_errors(&read);
 }
 
 #[tokio::test]
