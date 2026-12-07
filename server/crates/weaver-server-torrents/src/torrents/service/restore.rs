@@ -1529,7 +1529,7 @@ impl TorrentService {
                         own_sockets: plan.kind.own_sockets(),
                         tenancy: proxies.network.tenant_torrent(
                             Consumer::Torrent(scope),
-                            crate::torrents::sessions::TORRENT_LEG,
+                            plan.exit,
                             LegTorrent {
                                 handle: handle.clone(),
                                 own_sockets: plan.kind.own_sockets(),
@@ -1629,13 +1629,13 @@ impl TorrentService {
         pinned: Option<u32>,
     ) -> (RoutePlan, Option<u32>) {
         let _live = self.inner.live.lock().await;
-        plan.place(pinned, |key| self.inner.route_loads.of(key))
+        plan.place(None, pinned, |key| self.inner.route_loads.of(key))
     }
 
-    // The plan `job_id` runs on: on a pool route its member's, kept or
-    // placed as `RoutePlan::place` says among the other torrents, its pin
-    // written as it changes. It counts on that member at once, so the next
-    // torrent placed sees it there.
+    // The plan `job_id` runs on: its exit's, on a pool exit its member's,
+    // kept or placed as `RoutePlan::place` says among the other torrents,
+    // its pin written as it changes. It counts on a member at once, so the
+    // next torrent placed sees it there.
     pub(super) async fn pinned(&self, job_id: JobId, plan: RoutePlan) -> RoutePlan {
         let mut live = self.inner.live.lock().await;
         let Some(torrent) = live.get_mut(&job_id) else {
@@ -1643,14 +1643,16 @@ impl TorrentService {
         };
         // Counted among the others: not on the route it reads as now.
         let own = torrent.route.key();
-        let (plan, pin) = plan.place(torrent.record.pool_member, |key| {
+        let (plan, pin) = plan.place(own, torrent.record.pool_member, |key| {
             self.inner
                 .route_loads
                 .of(key)
                 .saturating_sub(usize::from(own == Some(key)))
         });
         self.pin(torrent, pin).await;
-        if pin.is_some() {
+        // On a pool member it counts there at once. A pin kept while the
+        // torrent runs on an exit with no pool counts nothing.
+        if plan.member.is_some() {
             torrent
                 .route
                 .set(Some(plan.key.clone()), &self.inner.route_loads);

@@ -2146,9 +2146,8 @@ export const nextEn: LocaleDictionary = {
   "next.refusal.BANDWIDTH_SPLIT_RANGE":
     "A bandwidth split gives usenet 1% to 99%.",
   "next.refusal.TORRENT_ROUTE_LEGS": "A torrent route has one leg.",
-  "next.refusal.TORRENT_ROUTE_DIRECT_FALLBACK":
-    "A torrent route cannot fall back to direct.",
-  "next.refusal.TORRENT_ROUTE_RUNGS": "A torrent route has one rung.",
+  "next.refusal.TORRENT_ROUTE_EXITS":
+    "A torrent route has at most eight exits.",
   "next.refusal.EGRESS_QUOTA_RESET_TIME_RANGE":
     "The quota reset time is out of range.",
   "next.refusal.EGRESS_QUOTA_RESET_DAY_RANGE":

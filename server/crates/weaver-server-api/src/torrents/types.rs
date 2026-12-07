@@ -517,10 +517,8 @@ pub enum TorrentRouteReasonGql {
     TorrentsDisabled,
     /// Its route's legs cannot carry it.
     TorrentRouteLegs,
-    /// Its route falls back to the host address, which it may not.
-    TorrentRouteDirectFallback,
-    /// Its route's rungs cannot carry it.
-    TorrentRouteRungs,
+    /// Its route has more exits than a torrent route may.
+    TorrentRouteExits,
     /// Its leg failed to open.
     LegOpenFailed,
     /// Its session's state directory could not be made.
@@ -554,8 +552,7 @@ impl From<TorrentRouteReason> for TorrentRouteReasonGql {
             TorrentRouteReason::TorrentsDisabled => Self::TorrentsDisabled,
             TorrentRouteReason::RouteBroken(fault) => match fault {
                 TorrentRouteFault::Legs => Self::TorrentRouteLegs,
-                TorrentRouteFault::DirectFallback => Self::TorrentRouteDirectFallback,
-                TorrentRouteFault::Rungs => Self::TorrentRouteRungs,
+                TorrentRouteFault::Exits => Self::TorrentRouteExits,
             },
             TorrentRouteReason::LegOpenFailed => Self::LegOpenFailed,
             TorrentRouteReason::StateDirectoryFailed => Self::StateDirectoryFailed,

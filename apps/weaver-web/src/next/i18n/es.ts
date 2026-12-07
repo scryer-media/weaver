@@ -2212,9 +2212,8 @@ export const nextEs: LocaleDictionary = {
   "next.refusal.BANDWIDTH_SPLIT_RANGE":
     "Un reparto del ancho de banda da a usenet del 1 % al 99 %.",
   "next.refusal.TORRENT_ROUTE_LEGS": "Una ruta de torrents tiene un tramo.",
-  "next.refusal.TORRENT_ROUTE_DIRECT_FALLBACK":
-    "Una ruta de torrents no puede recurrir a la conexión directa.",
-  "next.refusal.TORRENT_ROUTE_RUNGS": "Una ruta de torrents tiene un escalón.",
+  "next.refusal.TORRENT_ROUTE_EXITS":
+    "Una ruta de torrents tiene como máximo ocho puntos de salida.",
   "next.refusal.EGRESS_QUOTA_RESET_TIME_RANGE":
     "La hora de reinicio de la cuota está fuera de rango.",
   "next.refusal.EGRESS_QUOTA_RESET_DAY_RANGE":

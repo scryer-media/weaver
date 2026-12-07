@@ -229,25 +229,26 @@ export function routeInput(route: NetworkRoute) {
   };
 }
 /** What keeps a route off torrent traffic, by the daemon's own refusal code. */
-export type TorrentRouteFault =
-  | "TORRENT_ROUTE_LEGS"
-  | "TORRENT_ROUTE_DIRECT_FALLBACK"
-  | "TORRENT_ROUTE_RUNGS";
+export type TorrentRouteFault = "TORRENT_ROUTE_LEGS" | "TORRENT_ROUTE_EXITS";
+/** The most exits a torrent route has: its rungs and its direct fallback. */
+export const MAX_TORRENT_EXITS = 8;
+/** A torrent route's exits: each rung, a pool as one, and direct fallback. */
+export function torrentExitCount(path: Leg["path"]): number {
+  if (path.kind === "DIRECT") return 1;
+  return path.rungs.length + (path.directFallback ? 1 : 0);
+}
 /**
  * Why a torrent may not run on a route, the daemon's rule and order: a
- * torrent's peers and trackers see one address, so its route is one leg with
- * one exit. A direct leg is its egress; a ladder is one rung, a proxy, a
- * chain ending at one proxy or a pool whose torrents each stay on one member,
- * never falling back direct.
+ * torrent runs on one exit at a time, so its route is one leg. Each rung of
+ * its ladder is an exit, a proxy, a chain or a pool, and so is its direct
+ * fallback; a route has at most eight.
  */
 export function torrentRouteFault(
   route: NetworkRoute,
 ): TorrentRouteFault | null {
   if (route.legs.length !== 1) return "TORRENT_ROUTE_LEGS";
-  const path = route.legs[0]!.path;
-  if (path.kind === "DIRECT") return null;
-  if (path.directFallback) return "TORRENT_ROUTE_DIRECT_FALLBACK";
-  if (path.rungs.length > 1) return "TORRENT_ROUTE_RUNGS";
+  if (torrentExitCount(route.legs[0]!.path) > MAX_TORRENT_EXITS)
+    return "TORRENT_ROUTE_EXITS";
   return null;
 }
 /** Why a route cannot be saved, as a code the interface words for itself. */

@@ -153,7 +153,7 @@ impl TorrentService {
         // Its trackers as its run announces to them, for the one it goes by.
         self.track(
             &mut view,
-            torrent.record.pool_member,
+            &super::views::on_exit(torrent),
             &torrent.trackers,
             &torrent.announces(),
             &mut std::collections::HashMap::new(),

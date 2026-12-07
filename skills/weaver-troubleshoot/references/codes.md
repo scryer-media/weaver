@@ -178,7 +178,7 @@ Route `reason` (`TorrentRouteReason`, on a torrent as `routeReason`):
 | `LEG_DOWN`, `LEG_MISSING`, `LEG_REVOKED`, `LEG_OPEN_FAILED` | The route's network leg is down, missing, revoked or would not open |
 | `QUOTA_SILENCED` | The route's data quota is reached |
 | `TORRENTS_DISABLED` | Torrents are off |
-| `TORRENT_ROUTE_LEGS`, `TORRENT_ROUTE_DIRECT_FALLBACK`, `TORRENT_ROUTE_RUNGS` | The route's settings are broken; `detail` says how |
+| `TORRENT_ROUTE_LEGS`, `TORRENT_ROUTE_EXITS` | The route's settings are broken; `detail` says how |
 | `LISTEN_PORT_UNAVAILABLE`, `LISTEN_PORT_BIND_FAILED` | No listen port, or it could not be bound |
 | `STATE_DIRECTORY_FAILED`, `SESSION_STATE_UNREADABLE`, `SESSION_BUILD_FAILED` | The session could not be set up |
 | `UTP_UNAVAILABLE` | TCP is off and the route carries no uTP |

@@ -709,14 +709,18 @@ fn a_wireguard_proxy_is_saved_on_only_one_path_per_egress() {
     );
 }
 
-// A torrent route is one leg with one exit: a second leg, a fall back to the
-// egress or a second rung is refused; a direct leg on any egress, a proxy, a
-// chain or a pool, whose torrents each stay on one member, is saved. A server
-// takes any of them.
+// A torrent route is one leg of at most eight exits: a second leg, or more
+// rungs and direct fallback than eight, is refused; a direct leg on any
+// egress, a proxy, a chain, a pool, whose torrents each stay on one member,
+// a ladder of them and a fall back to the egress is saved, up to eight
+// exits. A server takes any of them.
 #[test]
-fn a_torrent_route_is_one_leg_with_one_exit() {
+fn a_torrent_route_is_one_leg_of_at_most_eight_exits() {
     let db = Database::open_in_memory().unwrap();
     let pool = pool(&db);
+    for id in 4..=8 {
+        db.save_proxy_profile(&profile(id)).unwrap();
+    }
     let interface = db
         .create_egress_interface(&EgressInterface {
             name: "tun".into(),
@@ -740,17 +744,8 @@ fn a_torrent_route_is_one_leg_with_one_exit() {
         ..Default::default()
     };
     let proxy = |id| ladder(vec![Rung::Proxy { id }], false);
-    // Each legacy shape first: it may not replace a route saved with legs.
+    let proxies = |count: u32| (1..=count).map(|id| Rung::Proxy { id }).collect::<Vec<_>>();
     let refusals = [
-        // A legacy route that may go direct is a fall back to the egress.
-        (
-            RoutingPolicy {
-                proxy_ids: vec![3],
-                allow_direct: true,
-                ..Default::default()
-            },
-            "TORRENT_ROUTE_DIRECT_FALLBACK",
-        ),
         (
             policy(vec![
                 RouteLeg {
@@ -765,21 +760,21 @@ fn a_torrent_route_is_one_leg_with_one_exit() {
             "TORRENT_ROUTE_LEGS",
         ),
         (
-            policy(vec![leg(0, ladder(vec![Rung::Proxy { id: 1 }], true))]),
-            "TORRENT_ROUTE_DIRECT_FALLBACK",
-        ),
-        (
-            policy(vec![leg(
-                0,
-                ladder(vec![Rung::Proxy { id: 1 }, Rung::Proxy { id: 3 }], false),
-            )]),
-            "TORRENT_ROUTE_RUNGS",
+            policy(vec![leg(0, ladder(proxies(8), true))]),
+            "TORRENT_ROUTE_EXITS",
         ),
     ];
+    // Each legacy shape first: it may not replace a route saved with legs.
     let saved = [
         RoutingPolicy {
             proxy_ids: vec![3],
             allow_direct: false,
+            ..Default::default()
+        },
+        // A legacy route that may go direct falls back to the egress.
+        RoutingPolicy {
+            proxy_ids: vec![3],
+            allow_direct: true,
             ..Default::default()
         },
         policy(vec![leg(0, LegPath::Direct)]),
@@ -794,6 +789,22 @@ fn a_torrent_route_is_one_leg_with_one_exit() {
             0,
             ladder(vec![Rung::Pool { id: pool.id }], false),
         )]),
+        policy(vec![leg(0, ladder(vec![Rung::Proxy { id: 1 }], true))]),
+        policy(vec![leg(0, ladder(proxies(2), false))]),
+        policy(vec![leg(0, ladder(proxies(2), true))]),
+        policy(vec![leg(
+            0,
+            ladder(
+                vec![
+                    Rung::Pool { id: pool.id },
+                    Rung::Chain { ids: vec![4, 5] },
+                    Rung::Proxy { id: 3 },
+                ],
+                true,
+            ),
+        )]),
+        policy(vec![leg(0, ladder(proxies(8), false))]),
+        policy(vec![leg(0, ladder(proxies(7), true))]),
     ];
     for consumer in [
         Consumer::Torrent(TorrentScope::Default),

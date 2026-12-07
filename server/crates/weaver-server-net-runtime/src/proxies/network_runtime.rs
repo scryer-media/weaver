@@ -175,19 +175,23 @@ impl Configuration {
             .map_or(super::SYSTEM_DNS_PROFILE_ID, RoutingPolicy::dns_profile)
     }
     // The DNS profile a torrent leg on egress `egress_id` and `path` names
-    // its session's own lookups by: that of the first torrent route on it by
-    // consumer key, System when none stored is on it.
+    // its session's own lookups by: that of the first torrent route with an
+    // exit on it by consumer key, System when none stored is on it.
     fn torrent_leg_profile(&self, egress_id: u32, path: &LegPath) -> u32 {
         self.policies
             .iter()
-            .filter(|(key, _)| key.starts_with("torrent:"))
-            .filter(|(_, policy)| {
-                policy
-                    .route()
-                    .legs
-                    .first()
-                    .is_some_and(|leg| leg.egress_id == egress_id && leg.path == *path)
+            .filter_map(|(key, policy)| match Consumer::from_key(key) {
+                Some(consumer @ Consumer::Torrent(_)) => Some((key, policy, consumer)),
+                _ => None,
             })
+            .filter(|(_, policy, consumer)| {
+                consumer
+                    .exits(&policy.route())
+                    .legs
+                    .iter()
+                    .any(|leg| leg.egress_id == egress_id && leg.path == *path)
+            })
+            .map(|(key, policy, _)| (key, policy))
             .min_by(|(a, _), (b, _)| a.cmp(b))
             .map_or(super::SYSTEM_DNS_PROFILE_ID, |(_, policy)| {
                 policy.dns_profile()
@@ -284,10 +288,11 @@ impl Configuration {
     fn torrent_routes(&self) -> HashMap<SessionPath, Vec<TorrentRouteKey>> {
         let mut routes: HashMap<SessionPath, Vec<TorrentRouteKey>> = HashMap::new();
         for (key, policy) in &self.policies {
-            if !matches!(Consumer::from_key(key), Some(Consumer::Torrent(_))) {
+            let Some(consumer @ Consumer::Torrent(_)) = Consumer::from_key(key) else {
                 continue;
-            }
-            for leg in &policy.route().legs {
+            };
+            // A session runs on each exit of the route.
+            for leg in &consumer.exits(&policy.route()).legs {
                 let LegPath::Ladder { rungs, .. } = &leg.path else {
                     continue;
                 };
@@ -341,9 +346,24 @@ impl Configuration {
             None => EgressHealth::Down(self.missing_egress_warning(consumer, position, egress_id)),
         }
     }
+    // The slot of the saved leg that live leg `position` of `consumer`'s
+    // route runs: its own, but a torrent route's every exit runs its one
+    // saved leg.
+    fn saved_slot(consumer: &str, position: usize) -> (String, usize) {
+        let position = if consumer.starts_with("torrent:") {
+            0
+        } else {
+            position
+        };
+        (consumer.to_owned(), position)
+    }
+    // The warnings of the saved leg live leg `position` of `consumer`'s
+    // route runs.
+    fn leg_warning(&self, consumer: &str, position: usize) -> Option<&String> {
+        self.warnings.get(&Self::saved_slot(consumer, position))
+    }
     fn missing_egress_warning(&self, consumer: &str, position: usize, egress_id: u32) -> String {
-        self.warnings
-            .get(&(consumer.to_owned(), position))
+        self.leg_warning(consumer, position)
             .cloned()
             .unwrap_or_else(|| {
                 format!(
@@ -1596,7 +1616,7 @@ impl NetworkRuntime {
         // profiles.
         Ok(LiveLeg {
             definition: leg.clone(),
-            warning: config.warnings.get(&(consumer.key(), position)).cloned(),
+            warning: config.leg_warning(&consumer.key(), position).cloned(),
             stage: Arc::new(Revocable::named(stage, names)),
             address_plan,
             ladder,
@@ -1614,7 +1634,7 @@ impl NetworkRuntime {
         if !config.consumers.contains(&consumer.key()) {
             return Err("routing consumer no longer exists".into());
         }
-        let definition = config
+        let saved = config
             .policies
             .get(&consumer.key())
             .cloned()
@@ -1622,8 +1642,10 @@ impl NetworkRuntime {
             .route();
         // A route its consumer may not run on gives no path at all.
         consumer
-            .validate_route(&definition)
+            .validate_route(&saved)
             .map_err(|refusal| refusal.to_string())?;
+        // A torrent route runs a leg of its own for each of its exits.
+        let definition = consumer.exits(&saved);
         if let Some(route) = routes.get(&consumer.key()) {
             route.weighted.reweight(definition, cap)?;
             route.cap.store(cap, std::sync::atomic::Ordering::Release);
@@ -1797,18 +1819,19 @@ impl NetworkRuntime {
         // Legs a sharing consumer took up this reload, by signature.
         let mut shared: HashMap<String, LiveLeg> = HashMap::new();
         for route in routes {
-            let definition = next
+            let saved = next
                 .policies
                 .get(&route.consumer.key())
                 .cloned()
                 .unwrap_or_default()
                 .route();
             if !next.consumers.contains(&route.consumer.key())
-                || route.consumer.validate_route(&definition).is_err()
+                || route.consumer.validate_route(&saved).is_err()
             {
                 removed.push(route);
                 continue;
             }
+            let definition = route.consumer.exits(&saved);
             let mut fresh = definition
                 .legs
                 .iter()
@@ -1820,10 +1843,15 @@ impl NetworkRuntime {
             {
                 let old = route.legs.read().expect("route legs");
                 for (position, new) in fresh.iter_mut().enumerate() {
-                    if let Some(prior) = old
-                        .get(position)
-                        .filter(|prior| prior.signature == new.signature)
-                    {
+                    // A torrent route's exit keeps its leg wherever it sits
+                    // now on the route, as an edit adds or moves rungs.
+                    let prior = if route.consumer.shares_legs() {
+                        old.iter().find(|prior| prior.signature == new.signature)
+                    } else {
+                        old.get(position)
+                            .filter(|prior| prior.signature == new.signature)
+                    };
+                    if let Some(prior) = prior {
                         new.share(prior);
                     }
                 }

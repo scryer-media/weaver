@@ -883,6 +883,26 @@ impl NetworkRuntime {
         reasons.all(|reason| reason.is_some()).then_some(first)
     }
 
+    /// Why rung `rung` of a leg on egress `egress_id` fails now, when it
+    /// does, as route health reads its hops: a proxy by its own hop, a chain
+    /// when any of its hops does, each keyed as the chain builds it. A hop
+    /// fails now while its last word is a failure said within the replan
+    /// interval. A pool is not asked here: its members answer for it.
+    pub fn rung_failing(&self, egress_id: u32, rung: &Rung) -> Option<String> {
+        let health = self.route_health.as_ref()?;
+        let within = weaver_nntp::plan_timing::timing().replan_interval;
+        match rung {
+            Rung::Proxy { id } => {
+                health.hops_failing(egress_id, &[std::slice::from_ref(id)], within)
+            }
+            Rung::Chain { ids } => {
+                let hops: Vec<&[u32]> = (1..=ids.len()).map(|end| &ids[..end]).collect();
+                health.hops_failing(egress_id, &hops, within)
+            }
+            Rung::Pool { .. } => None,
+        }
+    }
+
     /// Why each member of pool `pool` on egress `egress_id` that carries
     /// nothing now does not, by id, as `PoolStage::members_down` says. A pool
     /// no route has started yet holds every member up.

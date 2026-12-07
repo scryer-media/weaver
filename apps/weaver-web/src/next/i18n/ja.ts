@@ -2184,9 +2184,7 @@ export const nextJa: LocaleDictionary = {
   "next.refusal.BANDWIDTH_SPLIT_RANGE":
     "帯域の配分では Usenet に 1% から 99% を割り当てます。",
   "next.refusal.TORRENT_ROUTE_LEGS": "トレント経路のレッグは 1 つです。",
-  "next.refusal.TORRENT_ROUTE_DIRECT_FALLBACK":
-    "トレント経路は直接接続にフォールバックできません。",
-  "next.refusal.TORRENT_ROUTE_RUNGS": "トレント経路の段は 1 つです。",
+  "next.refusal.TORRENT_ROUTE_EXITS": "トレント経路の出口は最大 8 つです。",
   "next.refusal.EGRESS_QUOTA_RESET_TIME_RANGE":
     "クォータのリセット時刻が範囲外です。",
   "next.refusal.EGRESS_QUOTA_RESET_DAY_RANGE":

@@ -61,23 +61,25 @@ struct Offline {
 
 impl Routes for Offline {
     fn plan(&self, scope: TorrentScope) -> RoutePlan {
-        RoutePlan {
+        RoutePlan::new(
             scope,
-            policy: RoutingPolicy::default(),
-            egress_id: SYSTEM_EGRESS_ID,
-            kind: if self.stream_only == Some(scope) {
-                LegKind::Ladder
-            } else {
-                LegKind::System
-            },
-            key: RouteKey::of(SYSTEM_EGRESS_ID, &EgressBinding::System, &LegPath::Direct),
-            names: Some(ResolvedBy::Host),
-            down: (!self.up).then(|| {
-                weaver_server_core::torrents::sessions::RouteFailure::leg_down("offline".into())
-            }),
-            members: Vec::new(),
-            member: None,
-        }
+            RoutingPolicy::default(),
+            SYSTEM_EGRESS_ID,
+            vec![weaver_server_core::torrents::sessions::ExitPlan {
+                position: 0,
+                kind: if self.stream_only == Some(scope) {
+                    LegKind::Ladder
+                } else {
+                    LegKind::System
+                },
+                key: RouteKey::of(SYSTEM_EGRESS_ID, &EgressBinding::System, &LegPath::Direct),
+                names: Some(ResolvedBy::Host),
+                down: (!self.up).then(|| {
+                    weaver_server_core::torrents::sessions::RouteFailure::leg_down("offline".into())
+                }),
+                members: Vec::new(),
+            }],
+        )
     }
 
     fn leg_down(

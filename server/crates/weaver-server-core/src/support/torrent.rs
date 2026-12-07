@@ -867,8 +867,7 @@ fn route_reason(reason: TorrentRouteReason) -> &'static str {
         TorrentRouteReason::TorrentsDisabled => "torrents_disabled",
         TorrentRouteReason::RouteBroken(fault) => match fault {
             TorrentRouteFault::Legs => "route_broken_legs",
-            TorrentRouteFault::DirectFallback => "route_broken_direct_fallback",
-            TorrentRouteFault::Rungs => "route_broken_rungs",
+            TorrentRouteFault::Exits => "route_broken_exits",
         },
         TorrentRouteReason::LegOpenFailed => "leg_open_failed",
         TorrentRouteReason::StateDirectoryFailed => "state_directory_failed",

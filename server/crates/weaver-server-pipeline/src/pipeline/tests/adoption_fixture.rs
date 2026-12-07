@@ -313,7 +313,10 @@ async fn drive_until_terminal(
         while let Ok(done) = pipeline.move_done_rx.try_recv() {
             pipeline.handle_move_to_complete_done(done).await;
         }
-        // 4. Serve any queued NNTP article.
+        // 4. Serve any queued NNTP article, once nothing of the job is out
+        // on a thread: what a run says of the article before may park this
+        // one, and no server answers before the run does.
+        super::hear_graph_mail(pipeline, job_id).await;
         if let Some(seg_id) = pop_next_download(pipeline, job_id) {
             *nntp_requests
                 .entry((seg_id.file_id.file_index, seg_id.segment_number))

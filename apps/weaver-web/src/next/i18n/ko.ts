@@ -2139,9 +2139,7 @@ export const nextKo: LocaleDictionary = {
   "next.refusal.BANDWIDTH_SPLIT_RANGE":
     "대역폭 배분은 유즈넷에 1%에서 99%를 줍니다.",
   "next.refusal.TORRENT_ROUTE_LEGS": "토렌트 경로의 레그는 하나입니다.",
-  "next.refusal.TORRENT_ROUTE_DIRECT_FALLBACK":
-    "토렌트 경로는 직접 연결로 대체할 수 없습니다.",
-  "next.refusal.TORRENT_ROUTE_RUNGS": "토렌트 경로의 단계는 하나입니다.",
+  "next.refusal.TORRENT_ROUTE_EXITS": "토렌트 경로의 출구는 최대 8개입니다.",
   "next.refusal.EGRESS_QUOTA_RESET_TIME_RANGE":
     "할당량 초기화 시간이 범위를 벗어났습니다.",
   "next.refusal.EGRESS_QUOTA_RESET_DAY_RANGE":

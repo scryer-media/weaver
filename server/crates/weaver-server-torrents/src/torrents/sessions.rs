@@ -65,33 +65,47 @@ pub const PEER_TIMEOUT: Duration = Duration::from_secs(120);
 const SLOTS_KEY: &str = "torrent.session_slots";
 const CHOSEN_SSL_PORT_KEY: &str = "torrent.chosen_ssl_port";
 
-/// The position of a torrent route's one leg.
-pub const TORRENT_LEG: usize = 0;
-
-/// A torrent scope's route as it stands: its one leg, and whether that leg is
-/// up. A route a torrent may not run on is down, for the refusal. A route
-/// whose one rung is a pool runs a session on each member, and each torrent
-/// on one of them: the plan of the route lists its members, and the plan a
-/// torrent runs on is its member's.
+/// A torrent scope's route as it stands: its exits in order, and the one
+/// this plan stands on. A torrent route is one leg; each rung of its ladder
+/// is an exit, and so is its direct fallback when it has one. A torrent runs
+/// on one exit at a time, and leaves it only when it fails. An exit whose
+/// one rung is a pool runs a session on each member, and each torrent on one
+/// of them: the exit lists its members, and the plan a torrent runs on is its
+/// member's. A route a torrent may not run on is down, for the refusal.
 #[derive(Clone, Debug)]
 pub struct RoutePlan {
     pub scope: TorrentScope,
     pub policy: RoutingPolicy,
     pub egress_id: u32,
+    /// The route's exits, in order. Never empty.
+    pub exits: Vec<ExitPlan>,
+    /// The position of the exit this plan stands on: its leg's position on
+    /// the scope's live route.
+    pub exit: usize,
     pub kind: LegKind,
     pub key: RouteKey,
-    /// Why the leg is down, when it is: on a pool route, while no member is
-    /// up.
+    /// Why the exit is down, when it is: on a pool exit, while no member is
+    /// up. A route's own plan is down only while every exit is.
     pub down: Option<RouteFailure>,
     /// Who resolves the names its sessions look up: the host's DNS on a
-    /// direct leg, the exit proxy's naming on a ladder, none when the route
+    /// direct exit, the exit proxy's naming on a ladder, none when the exit
     /// names no proxy that is configured.
     pub names: Option<ResolvedBy>,
-    /// The members of its pool that may carry a session, in the pool's
-    /// order; none when its rung is no pool.
-    pub members: Vec<MemberPlan>,
     /// The member this plan's session runs on, on a member's plan.
     pub member: Option<u32>,
+}
+
+/// One exit of a torrent route: the session it runs, why it carries nothing
+/// now when it does not, who resolves its names, and on a pool exit the
+/// members that may carry a session, in the pool's order.
+#[derive(Clone, Debug)]
+pub struct ExitPlan {
+    pub position: usize,
+    pub kind: LegKind,
+    pub key: RouteKey,
+    pub down: Option<RouteFailure>,
+    pub names: Option<ResolvedBy>,
+    pub members: Vec<MemberPlan>,
 }
 
 /// A pool member a route's torrents may run on: its own session's key, why
@@ -105,58 +119,160 @@ pub struct MemberPlan {
 }
 
 impl RoutePlan {
-    /// The plan a torrent pinned to member `pinned` runs on, and the member
-    /// it is pinned to from here. A torrent stays on its member while that
-    /// member is up; one with none, or whose member failed while another is
-    /// up, goes to the up member with the fewest torrents by `load`, the
-    /// lowest id of those. Its member down with none other up, it holds on
-    /// its member. A route with no pool pins nothing.
-    pub fn place(
-        &self,
-        pinned: Option<u32>,
-        load: impl Fn(&RouteKey) -> usize,
-    ) -> (RoutePlan, Option<u32>) {
-        let pinned = pinned.and_then(|id| self.members.iter().find(|member| member.id == id));
-        let up = |member: &&MemberPlan| member.down.is_none();
-        let member = pinned.filter(up).or_else(|| {
-            self.members
-                .iter()
-                .filter(up)
-                .min_by_key(|member| (load(&member.key), member.id))
-                .or(pinned)
-        });
-        match member {
-            Some(member) => (self.on(member), Some(member.id)),
-            None => (self.clone(), None),
+    /// The plan of a route of `exits`, standing on its first exit that is
+    /// up, or on its first exit, down for its reason, when none is.
+    pub fn new(
+        scope: TorrentScope,
+        policy: RoutingPolicy,
+        egress_id: u32,
+        exits: Vec<ExitPlan>,
+    ) -> Self {
+        assert!(!exits.is_empty(), "a torrent route has an exit");
+        let at = exits
+            .iter()
+            .position(|exit| exit.down.is_none())
+            .unwrap_or(0);
+        let exit = &exits[at];
+        Self {
+            scope,
+            policy,
+            egress_id,
+            exit: exit.position,
+            kind: exit.kind.clone(),
+            key: exit.key.clone(),
+            down: exit.down.clone(),
+            names: exit.names,
+            member: None,
+            exits,
         }
     }
 
-    // The plan of `member`'s session.
-    fn on(&self, member: &MemberPlan) -> RoutePlan {
+    /// The members of the pool of the exit this plan stands on; none when
+    /// that exit is no pool.
+    pub fn members(&self) -> &[MemberPlan] {
+        &self.exits[self.exit].members
+    }
+
+    // The exit that runs the session of `key`: the exit's own, or one of
+    // its members'.
+    fn exit_of(&self, key: &RouteKey) -> Option<usize> {
+        self.exits.iter().position(|exit| {
+            exit.key == *key || exit.members.iter().any(|member| member.key == *key)
+        })
+    }
+
+    /// The plan a torrent on the session of `current` and pinned to pool
+    /// member `pinned` runs on, and the member it is pinned to from here.
+    ///
+    /// It stays on its exit while that exit is up; one on none, or whose
+    /// exit failed, goes to the first exit that is up, and with none up
+    /// holds on its exit, or on the first when it is on none of the route's.
+    /// It never moves back to an exit above its own on its own. On a pool
+    /// exit it stays on its member while that member is up; one with none,
+    /// or whose member failed while another is up, goes to the up member
+    /// with the fewest torrents by `load`, the lowest id of those, and with
+    /// none up holds on its member. A pin to a member of another of the
+    /// route's pools is kept while it runs on an exit with none; a pin to no
+    /// member of the route is dropped.
+    pub fn place(
+        &self,
+        current: Option<&RouteKey>,
+        pinned: Option<u32>,
+        load: impl Fn(&RouteKey) -> usize,
+    ) -> (RoutePlan, Option<u32>) {
+        let (at, member, pin) = self.stand(current, pinned, load);
+        (self.on(at, member), pin)
+    }
+
+    // Where `place` puts a torrent: the exit's place in `exits`, its member
+    // on a pool exit, and the member it is pinned to from here.
+    fn stand(
+        &self,
+        current: Option<&RouteKey>,
+        pinned: Option<u32>,
+        load: impl Fn(&RouteKey) -> usize,
+    ) -> (usize, Option<&MemberPlan>, Option<u32>) {
+        let on = current.and_then(|key| self.exit_of(key));
+        let up = |at: &usize| self.exits[*at].down.is_none();
+        let at = on
+            .filter(up)
+            .or_else(|| (0..self.exits.len()).find(up))
+            .or(on)
+            .unwrap_or(0);
+        let exit = &self.exits[at];
+        if exit.members.is_empty() {
+            let kept = pinned.filter(|id| {
+                self.exits
+                    .iter()
+                    .any(|exit| exit.members.iter().any(|member| member.id == *id))
+            });
+            return (at, None, kept);
+        }
+        let pinned = pinned
+            .and_then(|id| exit.members.iter().find(|member| member.id == id))
+            .or_else(|| {
+                current.and_then(|key| exit.members.iter().find(|member| member.key == *key))
+            });
+        let member_up = |member: &&MemberPlan| member.down.is_none();
+        let member = pinned.filter(member_up).or_else(|| {
+            exit.members
+                .iter()
+                .filter(member_up)
+                .min_by_key(|member| (load(&member.key), member.id))
+                .or(pinned)
+        });
+        (at, member, member.map(|member| member.id))
+    }
+
+    // The plan of the exit at `at`, or of `member`'s session on it.
+    fn on(&self, at: usize, member: Option<&MemberPlan>) -> RoutePlan {
+        let exit = &self.exits[at];
         RoutePlan {
-            key: member.key.clone(),
-            down: member.down.clone(),
-            names: member.names,
-            member: Some(member.id),
+            exit: exit.position,
+            kind: exit.kind.clone(),
+            key: member.map_or(&exit.key, |member| &member.key).clone(),
+            down: member.map_or(&exit.down, |member| &member.down).clone(),
+            names: member.map_or(exit.names, |member| member.names),
+            member: member.map(|member| member.id),
             ..self.clone()
         }
     }
 
-    /// Who resolves the names of a torrent pinned to member `pinned`: its
-    /// member's naming on a pool route, the route's otherwise.
-    pub fn names_for(&self, pinned: Option<u32>) -> Option<ResolvedBy> {
-        match pinned.and_then(|id| self.members.iter().find(|member| member.id == id)) {
-            Some(member) => member.names,
-            None => self.names,
-        }
+    /// Who resolves the names of a torrent on the session of `current` and
+    /// pinned to pool member `pinned`, as on the exit `place` puts it on: its
+    /// member's naming on a pool exit, the exit's otherwise.
+    pub fn names_for(&self, current: Option<&RouteKey>, pinned: Option<u32>) -> Option<ResolvedBy> {
+        let (at, member, _) = self.stand(current, pinned, |_| 0);
+        member.map_or(self.exits[at].names, |member| member.names)
     }
 
-    /// The keys of every session the route runs: its members' on a pool
-    /// route, else its own.
+    /// The sessions the route runs, one per exit in order, a pool exit's
+    /// one per member: each one's key, why it carries nothing now when it
+    /// does not, and who resolves its names.
+    pub fn sessions(&self) -> Vec<(RouteKey, Option<RouteFailure>, Option<ResolvedBy>)> {
+        self.exits
+            .iter()
+            .flat_map(|exit| {
+                if exit.members.is_empty() {
+                    vec![(exit.key.clone(), exit.down.clone(), exit.names)]
+                } else {
+                    exit.members
+                        .iter()
+                        .map(|member| (member.key.clone(), member.down.clone(), member.names))
+                        .collect()
+                }
+            })
+            .collect()
+    }
+
+    /// The keys of every session the route runs: on each exit its members'
+    /// on a pool exit, else its own.
     pub fn keys(&self) -> impl Iterator<Item = &RouteKey> {
-        let own = self.members.is_empty().then_some(&self.key);
-        own.into_iter()
-            .chain(self.members.iter().map(|member| &member.key))
+        self.exits.iter().flat_map(|exit| {
+            let own = exit.members.is_empty().then_some(&exit.key);
+            own.into_iter()
+                .chain(exit.members.iter().map(|member| &member.key))
+        })
     }
 }
 
@@ -298,49 +414,50 @@ impl NetworkRoutes {
     fn network(&self) -> &NetworkRuntime {
         &self.proxies.network
     }
-}
 
-#[async_trait::async_trait]
-impl Routes for NetworkRoutes {
-    fn plan(&self, scope: TorrentScope) -> RoutePlan {
-        // The runtime holds every saved policy, loaded when it is built and
-        // again on every reload after a save.
-        let policy = self.proxies.policy(Consumer::Torrent(scope));
-        let route = policy.route();
-        let leg = route.legs.first().expect("a policy's route has a leg");
-        let egress = leg_egress(self.network(), leg.egress_id);
-        let egress_id = egress.as_ref().map_or(leg.egress_id, |egress| egress.id);
-        let mut members = Vec::new();
-        let (key, down) = match crate::proxies::TorrentRouteFault::validate(&route) {
-            Err(fault) => (
-                refused_key(&route),
-                Some(TorrentRouteReason::RouteBroken(fault).into()),
-            ),
-            Ok(()) => {
-                let unavailable = leg_unavailable(self.network(), leg.egress_id);
+    // The exits of `consumer`'s valid torrent route, in order, on egress
+    // `egress_id`. An exit is down while its egress is, while its path can
+    // carry nothing as saved, and on a pool while no member is up. A proxy
+    // or chain exit whose hops fail now reads down too, but only while
+    // another exit is up: a route of one exit never moves for it, and with
+    // every exit failing the torrents stay where they are.
+    fn exits(
+        &self,
+        consumer: Consumer,
+        route: &crate::proxies::Route,
+        egress_id: u32,
+    ) -> Vec<ExitPlan> {
+        let network = self.network();
+        let unavailable = route
+            .legs
+            .first()
+            .and_then(|leg| leg_unavailable(network, leg.egress_id));
+        let exits = consumer.exits(route);
+        let mut failing = Vec::with_capacity(exits.legs.len());
+        let mut planned: Vec<ExitPlan> = exits
+            .legs
+            .iter()
+            .enumerate()
+            .map(|(position, leg)| {
+                let mut members = Vec::new();
                 let down = match pool_of(&leg.path) {
                     // A path whose every proxy is disabled or gone holds its
-                    // route down: a session on it would carry nothing.
-                    None => unavailable.or_else(|| {
-                        self.network()
-                            .path_unusable(&leg.path)
-                            .map(RouteFailure::leg_down)
-                    }),
+                    // exit down: a session on it would carry nothing.
+                    None => unavailable
+                        .clone()
+                        .or_else(|| network.path_unusable(&leg.path).map(RouteFailure::leg_down)),
                     Some(pool) => {
-                        let mut members_down = self.network().pool_members_down(pool, egress_id);
-                        members = self
-                            .network()
+                        let mut members_down = network.pool_members_down(pool, egress_id);
+                        members = network
                             .pool_members(pool)
                             .into_iter()
                             .map(|id| MemberPlan {
                                 id,
-                                key: member_key(self.network(), leg.egress_id, id),
+                                key: member_key(network, leg.egress_id, id),
                                 down: unavailable.clone().or_else(|| {
                                     members_down.remove(&id).map(RouteFailure::leg_down)
                                 }),
-                                names: self
-                                    .network()
-                                    .resolved_by(Consumer::Torrent(scope), Some(id)),
+                                names: network.resolved_by(consumer, Some(id)),
                             })
                             .collect();
                         // Down while no member is up: for the first member's
@@ -357,20 +474,64 @@ impl Routes for NetworkRoutes {
                         })
                     }
                 };
-                (leg_key(self.network(), leg.egress_id, &leg.path), down)
+                failing.push(match &leg.path {
+                    crate::proxies::LegPath::Ladder { rungs, .. } => match rungs.as_slice() {
+                        [rung] => network.rung_failing(egress_id, rung),
+                        _ => None,
+                    },
+                    crate::proxies::LegPath::Direct => None,
+                });
+                ExitPlan {
+                    position,
+                    kind: leg_kind(network, leg.egress_id, &leg.path),
+                    key: leg_key(network, leg.egress_id, &leg.path),
+                    down,
+                    names: names_on(network, consumer, &leg.path),
+                    members,
+                }
+            })
+            .collect();
+        let up: Vec<bool> = planned
+            .iter()
+            .zip(&failing)
+            .map(|(exit, failing)| exit.down.is_none() && failing.is_none())
+            .collect();
+        for (at, exit) in planned.iter_mut().enumerate() {
+            if exit.down.is_none()
+                && let Some(reason) = &failing[at]
+                && up.iter().enumerate().any(|(other, up)| other != at && *up)
+            {
+                exit.down = Some(RouteFailure::leg_down(reason.clone()));
             }
-        };
-        RoutePlan {
-            scope,
-            egress_id,
-            kind: leg_kind(self.network(), leg.egress_id, &leg.path),
-            key,
-            names: names_on(self.network(), Consumer::Torrent(scope), &leg.path),
-            policy,
-            down,
-            members,
-            member: None,
         }
+        planned
+    }
+}
+
+#[async_trait::async_trait]
+impl Routes for NetworkRoutes {
+    fn plan(&self, scope: TorrentScope) -> RoutePlan {
+        // The runtime holds every saved policy, loaded when it is built and
+        // again on every reload after a save.
+        let consumer = Consumer::Torrent(scope);
+        let policy = self.proxies.policy(consumer);
+        let route = policy.route();
+        let leg = route.legs.first().expect("a policy's route has a leg");
+        let network = self.network();
+        let egress = leg_egress(network, leg.egress_id);
+        let egress_id = egress.as_ref().map_or(leg.egress_id, |egress| egress.id);
+        let exits = match crate::proxies::TorrentRouteFault::validate(&route) {
+            Err(fault) => vec![ExitPlan {
+                position: 0,
+                kind: leg_kind(network, leg.egress_id, &leg.path),
+                key: refused_key(&route),
+                down: Some(TorrentRouteReason::RouteBroken(fault).into()),
+                names: names_on(network, consumer, &leg.path),
+                members: Vec::new(),
+            }],
+            Ok(()) => self.exits(consumer, &route, egress_id),
+        };
+        RoutePlan::new(scope, policy, egress_id, exits)
     }
 
     fn scope_names(&self, plan: &RoutePlan) -> Option<Arc<NamesSlot>> {
@@ -396,14 +557,14 @@ impl Routes for NetworkRoutes {
         let leg = match plan.member {
             Some(member) => self.network().torrent_member_leg(
                 plan.scope,
-                TORRENT_LEG,
+                plan.exit,
                 member,
                 peers,
                 self.timeout,
             )?,
             None => self
                 .network()
-                .torrent_leg(plan.scope, TORRENT_LEG, peers, self.timeout)?,
+                .torrent_leg(plan.scope, plan.exit, peers, self.timeout)?,
         };
         let bridge = match plan.kind {
             LegKind::Ladder => Some(leg.bridge()?),
@@ -429,7 +590,7 @@ impl Routes for NetworkRoutes {
     fn opening(&self, plan: &RoutePlan) -> Option<Arc<LegTenancy>> {
         Some(self.network().tenant_torrent(
             Consumer::Torrent(plan.scope),
-            TORRENT_LEG,
+            plan.exit,
             SessionOpening,
         ))
     }
