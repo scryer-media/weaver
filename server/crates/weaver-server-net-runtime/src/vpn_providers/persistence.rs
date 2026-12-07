@@ -172,12 +172,16 @@ pub trait VpnProvidersPersistenceQueries {
     fn vpn_account_session(&self, id: u32) -> Result<Option<SessionBlob>, StateError>;
     // The account's tunnel; none when it cannot be read.
     fn vpn_account_tunnel(&self, id: u32) -> Result<Option<AccountTunnel>, StateError>;
+    // The new account's id is past every stored one and past `after`: the
+    // caller names the highest id it unlinked in this run, so work still
+    // under way for an account that went never lands on one linked since.
     fn insert_vpn_account(
         &self,
         provider: &str,
         label: &str,
         session: Option<&SessionBlob>,
         tunnel: &AccountTunnel,
+        after: u32,
         now_ms: i64,
     ) -> Result<VpnAccount, StateError>;
     // Stores a fresh session and marks the account linked.
@@ -311,6 +315,7 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
         label: &str,
         session: Option<&SessionBlob>,
         tunnel: &AccountTunnel,
+        after: u32,
         now_ms: i64,
     ) -> Result<VpnAccount, StateError> {
         let key = key_for(self)?;
@@ -337,6 +342,7 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
                     }
                     let id = row
                         .i64("last")?
+                        .max(i64::from(after))
                         .checked_add(1)
                         .and_then(|id| u32::try_from(id).ok())
                         .ok_or_else(|| error("VPN account ids exhausted"))?;

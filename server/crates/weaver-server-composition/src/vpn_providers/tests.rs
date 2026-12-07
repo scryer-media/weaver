@@ -114,7 +114,7 @@ fn exercise(db: Database) {
         data: serde_json::json!({ "token": "t" }),
     };
     let account = db
-        .insert_vpn_account("protonvpn", "Home", Some(&session), &tunnel(), 1_000)
+        .insert_vpn_account("protonvpn", "Home", Some(&session), &tunnel(), 0, 1_000)
         .unwrap();
     assert_eq!(account.state, VpnAccountState::Linked);
     assert_eq!(account.servers_fetched_at_ms, None);
@@ -345,7 +345,7 @@ fn a_long_list_is_written_in_chunks() {
     let db = sqlite();
     run(&db, |db| {
         let account = db
-            .insert_vpn_account("mullvad", "Many", None, &tunnel(), 1)
+            .insert_vpn_account("mullvad", "Many", None, &tunnel(), 0, 1)
             .unwrap();
         let list: Vec<ProviderServer> = (0..5_000u32)
             .map(|n| {
@@ -397,7 +397,7 @@ fn a_linked_account_alone_needs_the_key_that_sealed_it() {
             .unwrap();
         db.set_encryption_key(key.clone());
         run(&db, move |db| {
-            db.insert_vpn_account("protonvpn", "Home", session.as_ref(), &tunnel(), 1)
+            db.insert_vpn_account("protonvpn", "Home", session.as_ref(), &tunnel(), 0, 1)
                 .unwrap();
             assert!(db.has_encrypted_credentials().unwrap());
             db.validate_encrypted_credentials(&key).unwrap();
@@ -414,10 +414,10 @@ fn the_account_limit_holds() {
     let db = sqlite();
     run(&db, |db| {
         for n in 0..MAX_VPN_ACCOUNTS {
-            db.insert_vpn_account("mullvad", &format!("A{n}"), None, &tunnel(), 1)
+            db.insert_vpn_account("mullvad", &format!("A{n}"), None, &tunnel(), 0, 1)
                 .unwrap();
         }
-        let refused = db.insert_vpn_account("mullvad", "one more", None, &tunnel(), 1);
+        let refused = db.insert_vpn_account("mullvad", "one more", None, &tunnel(), 0, 1);
         assert!(refused.is_err());
         assert_eq!(db.list_vpn_accounts().unwrap().len(), MAX_VPN_ACCOUNTS);
     });

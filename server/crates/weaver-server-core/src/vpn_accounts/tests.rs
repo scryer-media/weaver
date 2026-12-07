@@ -541,3 +541,19 @@ async fn unlinking_keeps_the_proxies() {
         Some("VPN_ACCOUNT_NOT_FOUND")
     );
 }
+
+// An account linked after another was unlinked takes a new id, so work
+// still under way for the one that went cannot land on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unlinked_accounts_id_is_not_given_again() {
+    let f = fixture();
+    let first = linked(f.service.link("canned", "", tunnel(), None).await.unwrap());
+    f.service.unlink(first.id).await.unwrap();
+    let second = linked(f.service.link("canned", "", tunnel(), None).await.unwrap());
+    assert!(second.id > first.id, "{} then {}", first.id, second.id);
+    let gone = f.service.refresh(first.id).await.unwrap_err();
+    assert_eq!(
+        gone.refusal().map(|r| r.code),
+        Some("VPN_ACCOUNT_NOT_FOUND")
+    );
+}

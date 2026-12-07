@@ -13,6 +13,7 @@ use crate::proxies::{
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -103,6 +104,10 @@ struct Inner {
     refreshed_ms: Mutex<HashMap<u32, i64>>,
     // One refresh at a time per instance.
     refreshing: tokio::sync::Mutex<()>,
+    // The highest id unlinked in this run: no account linked later takes
+    // an id at or below it, so a refresh or sign-in still under way for an
+    // account that went finds no account, never another's.
+    unlinked: AtomicU32,
 }
 
 fn now_ms() -> i64 {
@@ -140,6 +145,7 @@ impl VpnAccountsService {
                 checked: Mutex::default(),
                 refreshed_ms: Mutex::default(),
                 refreshing: tokio::sync::Mutex::new(()),
+                unlinked: AtomicU32::new(0),
             }),
         }
     }
@@ -221,10 +227,11 @@ impl VpnAccountsService {
             .await?;
         let db = self.inner.db.clone();
         let provider_id = descriptor.id;
+        let after = self.inner.unlinked.load(Ordering::Acquire);
         let account = blocking(move || {
             let now = now_ms();
             let account =
-                db.insert_vpn_account(provider_id, &label, session.as_ref(), &tunnel, now)?;
+                db.insert_vpn_account(provider_id, &label, session.as_ref(), &tunnel, after, now)?;
             db.replace_vpn_servers(account.id, &servers, now)?;
             Ok(db.vpn_account(account.id)?.unwrap_or(account))
         })
@@ -411,6 +418,8 @@ impl VpnAccountsService {
     // Unlinks the account: its servers go, and its proxies stay, no longer
     // linked to it.
     pub async fn unlink(&self, account_id: u32) -> Result<(), StateError> {
+        // Said before it goes: a link racing the delete sees it.
+        self.inner.unlinked.fetch_max(account_id, Ordering::AcqRel);
         let db = self.inner.db.clone();
         blocking(move || db.delete_vpn_account(account_id)).await?;
         self.inner
