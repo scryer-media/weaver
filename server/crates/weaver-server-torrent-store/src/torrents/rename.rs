@@ -183,7 +183,10 @@ pub(crate) fn rename(
         .collect();
 
     let mut undo = Undo::default();
+    // The folders found on the way, in the order they were met, and the
+    // same as a set.
     let mut found = Vec::new();
+    let mut seen: HashSet<&Path> = HashSet::new();
     for (from, to, source, target, present, itself) in &plan {
         // A file not on disk yet only takes its new name: it is written
         // there when its pieces come.
@@ -197,8 +200,7 @@ pub(crate) fn rename(
             let at = dir.join(folder);
             match std::fs::symlink_metadata(&at) {
                 Ok(_) => {
-                    if !used.contains(folder) && !found.iter().any(|kept: &PathBuf| kept == folder)
-                    {
+                    if !used.contains(folder) && seen.insert(folder) {
                         found.push(folder.to_path_buf());
                     }
                 }

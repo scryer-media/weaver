@@ -847,6 +847,97 @@ fn par2_hashes_match(file: &mut std::fs::File, exp: &Par2Expectation) -> bool {
         && hash_md5(file, exp.length).is_ok_and(|h| h == exp.hash_full)
 }
 
+// The PAR2 hashes of the files on disk, for matching a file whose name the
+// folder does not have. A file's first 16 KiB is hashed at most once, and
+// only a file whose 16 KiB hash was asked for is read whole, once, and kept
+// with the modification time its handle had before and after the read,
+// which the reader checks its own handle against. One that could not be
+// read whole and unchanged matches nothing.
+#[derive(Default)]
+struct DiskPar2Hashes {
+    full: HashMap<usize, Option<([u8; 16], SystemTime)>>,
+    by_length: HashMap<u64, LengthPar2Hashes>,
+}
+
+// The entries of one length, in their order: how many have their 16 KiB
+// hash taken, those of each 16 KiB hash with how many of them were read
+// whole, and the first entry found for each pair of hashes.
+#[derive(Default)]
+struct LengthPar2Hashes {
+    next: usize,
+    by_prefix: HashMap<[u8; 16], PrefixPar2Hashes>,
+    first: HashMap<([u8; 16], [u8; 16]), usize>,
+}
+
+#[derive(Default)]
+struct PrefixPar2Hashes {
+    entries: Vec<usize>,
+    read: usize,
+}
+
+impl DiskPar2Hashes {
+    fn full_of(&mut self, inventory: &DiskInventory, idx: usize) -> Option<([u8; 16], SystemTime)> {
+        *self.full.entry(idx).or_insert_with(|| {
+            let entry = &inventory.entries[idx];
+            let mut hash = None;
+            let modified = verify_on_one_handle(&entry.path, entry.len, |file| {
+                hash = hash_md5(file, entry.len).ok();
+                hash.is_some()
+            })?;
+            Some((hash?, modified))
+        })
+    }
+
+    // The first of `same_length`, the entries of the wanted length in their
+    // order, with both of the wanted hashes, and when it was modified. None
+    // when there is none, or `cancel` was set on the way.
+    fn first_of_length(
+        &mut self,
+        inventory: &DiskInventory,
+        same_length: &[usize],
+        wanted: &Par2Expectation,
+        cancel: &AtomicBool,
+    ) -> Option<(usize, SystemTime)> {
+        let pair = (wanted.hash_16k, wanted.hash_full);
+        loop {
+            let seen = self.by_length.entry(wanted.length).or_default();
+            if let Some(&idx) = seen.first.get(&pair) {
+                let (_, modified) = self.full.get(&idx).copied().flatten()?;
+                return Some((idx, modified));
+            }
+            if cancel.load(Ordering::Acquire) {
+                return None;
+            }
+            // An entry with the 16 KiB hash not read whole yet comes before
+            // any whose 16 KiB hash is not taken.
+            let unread = seen.by_prefix.get_mut(&wanted.hash_16k).and_then(|found| {
+                let idx = *found.entries.get(found.read)?;
+                found.read += 1;
+                Some(idx)
+            });
+            if let Some(idx) = unread {
+                if let Some((full, _)) = self.full_of(inventory, idx) {
+                    self.by_length
+                        .entry(wanted.length)
+                        .or_default()
+                        .first
+                        .entry((wanted.hash_16k, full))
+                        .or_insert(idx);
+                }
+                continue;
+            }
+            let &idx = same_length.get(seen.next)?;
+            seen.next += 1;
+            let entry = &inventory.entries[idx];
+            if is_unchanged_regular_file(&entry.path, entry.len)
+                && let Ok(prefix) = hash_path_md5_16k(&entry.path, entry.len)
+            {
+                seen.by_prefix.entry(prefix).or_default().entries.push(idx);
+            }
+        }
+    }
+}
+
 fn hash_par3_fingerprint(
     file: &mut std::fs::File,
     expected_len: u64,
@@ -992,7 +1083,7 @@ fn verify_candidates_blocking(
                     by_length.entry(entry.len).or_default().push(idx);
                 }
             }
-            let mut cached_md5_16k: HashMap<usize, Option<[u8; 16]>> = HashMap::new();
+            let mut par2_hashes = DiskPar2Hashes::default();
             let mut fingerprints = DiskFingerprints::default();
 
             for (file_index, filename, ordinals) in file_specs {
@@ -1023,30 +1114,17 @@ fn verify_candidates_blocking(
                         matched = Some((entry.path.clone(), modified));
                     }
 
-                    // 2. Fallback: match by exact length and 16 KiB hash (handles obfuscated names).
+                    // 2. Else the first file of that length with both hashes
+                    //    (handles obfuscated names).
                     if matched.is_none()
                         && let Some(indices) = by_length.get(&exp.length)
                     {
-                        for &entry_idx in indices {
-                            if cancel.load(Ordering::Acquire) {
-                                return Vec::new();
-                            }
-                            let entry = &inventory.entries[entry_idx];
-                            if !is_unchanged_regular_file(&entry.path, exp.length) {
-                                continue;
-                            }
-                            let h16 = *cached_md5_16k
-                                .entry(entry_idx)
-                                .or_insert_with(|| hash_path_md5_16k(&entry.path, exp.length).ok());
-                            if h16 == Some(exp.hash_16k)
-                                && let Some(modified) =
-                                    verify_on_one_handle(&entry.path, exp.length, |file| {
-                                        par2_hashes_match(file, &exp)
-                                    })
-                            {
-                                matched = Some((entry.path.clone(), modified));
-                                break;
-                            }
+                        let found = par2_hashes.first_of_length(inventory, indices, &exp, cancel);
+                        if cancel.load(Ordering::Acquire) {
+                            return Vec::new();
+                        }
+                        if let Some((idx, modified)) = found {
+                            matched = Some((inventory.entries[idx].path.clone(), modified));
                         }
                     }
 
@@ -2225,6 +2303,92 @@ mod tests {
         assert_eq!(adopted[0].file_index, 0);
         assert_eq!(adopted[1].file_index, 2);
         assert_eq!(adopted[1].path, canonical.join("a8f3b29c.bin"));
+    }
+
+    // Files of one length under names the set does not know: each file's
+    // first 16 KiB is hashed once however many of the set's files are
+    // tried against it, a file is read whole only when its 16 KiB hash was
+    // asked for, and once, and what was read is kept, here with the files
+    // gone from the folder.
+    #[test]
+    fn a_disk_file_is_hashed_once_for_par2() {
+        let dir = tempfile::tempdir().unwrap();
+        let canonical = std::fs::canonicalize(dir.path()).unwrap();
+        // The last two share their first 16 KiB.
+        let mut contents: Vec<Vec<u8>> = (1..=4u8).map(|byte| vec![byte; 20_000]).collect();
+        contents[3] = contents[2].clone();
+        contents[3][19_000] ^= 0xFF;
+        for (n, bytes) in contents.iter().enumerate() {
+            std::fs::write(canonical.join(format!("f{n}")), bytes).unwrap();
+        }
+        let inv = scan_disk_inventory(&canonical).unwrap();
+        let same_length: Vec<usize> = (0..inv.entries.len()).collect();
+        // What each entry holds, in the inventory's order, and the two that
+        // share their 16 KiB there.
+        let wanted: Vec<Par2Expectation> = inv
+            .entries
+            .iter()
+            .map(|entry| {
+                let bytes = std::fs::read(&entry.path).unwrap();
+                Par2Expectation {
+                    length: 20_000,
+                    hash_16k: par2_rs::checksum::md5(&bytes[..PAR2_PREFIX_BYTES]),
+                    hash_full: par2_rs::checksum::md5(&bytes),
+                }
+            })
+            .collect();
+        let pair: Vec<usize> = same_length
+            .iter()
+            .copied()
+            .filter(|&idx| ["f2", "f3"].contains(&inv.entries[idx].name.as_str()))
+            .collect();
+        let (earlier, later) = (pair[0], pair[1]);
+        let go = AtomicBool::new(false);
+        let mut hashes = DiskPar2Hashes::default();
+
+        // Nothing is read once the run is cancelled.
+        let stopped = AtomicBool::new(true);
+        assert_eq!(
+            hashes.first_of_length(&inv, &same_length, &wanted[later], &stopped),
+            None
+        );
+        assert!(hashes.by_length[&20_000].by_prefix.is_empty());
+
+        // The later of the two is found past the one that shares its
+        // 16 KiB: those two are read whole and no other, and no entry past
+        // it has its 16 KiB hashed.
+        let (idx, modified) = hashes
+            .first_of_length(&inv, &same_length, &wanted[later], &go)
+            .unwrap();
+        assert_eq!(idx, later);
+        assert_eq!(
+            Some((20_000, modified)),
+            handle_stamp(&std::fs::File::open(&inv.entries[later].path).unwrap())
+        );
+        assert_eq!(hashes.by_length[&20_000].next, later + 1);
+        let mut read: Vec<usize> = hashes.full.keys().copied().collect();
+        read.sort_unstable();
+        assert_eq!(read, [earlier, later]);
+
+        // The others are read whole when asked for; nothing is hashed
+        // twice, so the two already read are found with their files gone.
+        std::fs::remove_file(&inv.entries[earlier].path).unwrap();
+        std::fs::remove_file(&inv.entries[later].path).unwrap();
+        for (idx, exp) in wanted.iter().enumerate() {
+            let found = hashes.first_of_length(&inv, &same_length, exp, &go);
+            assert_eq!(found.map(|(idx, _)| idx), Some(idx));
+        }
+        assert_eq!(hashes.full.len(), 4);
+
+        // A 16 KiB hash on disk with another whole hash matches nothing.
+        let other = Par2Expectation {
+            hash_full: [0; 16],
+            ..wanted[0]
+        };
+        assert_eq!(
+            hashes.first_of_length(&inv, &same_length, &other, &go),
+            None
+        );
     }
 
     #[test]

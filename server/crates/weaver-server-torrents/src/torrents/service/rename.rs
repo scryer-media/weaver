@@ -390,12 +390,16 @@ impl TorrentService {
 // What was there before the torrent, with the folders a rename found on
 // the way to a new name.
 fn with_found(adopted: &Adopted, found: &[PathBuf]) -> Adopted {
-    let mut adopted = adopted.clone();
-    for folder in found {
-        let folder = slashed(folder);
-        if !adopted.dirs.contains(&folder) {
-            adopted.dirs.push(folder);
+    let mut dirs = adopted.dirs.clone();
+    let mut held: HashSet<&str> = adopted.dirs.iter().map(String::as_str).collect();
+    let found: Vec<String> = found.iter().map(|folder| slashed(folder)).collect();
+    for folder in &found {
+        if held.insert(folder) {
+            dirs.push(folder.clone());
         }
     }
-    adopted
+    Adopted {
+        dirs,
+        ..adopted.clone()
+    }
 }
