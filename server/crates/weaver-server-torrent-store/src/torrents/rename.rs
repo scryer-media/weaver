@@ -184,15 +184,11 @@ pub(crate) fn rename(
 
     let mut undo = Undo::default();
     // The folders found on the way, in the order they were met, and the
-    // same as a set.
+    // same as a set; and the ones this call made, which are Weaver's.
     let mut found = Vec::new();
     let mut seen: HashSet<&Path> = HashSet::new();
+    let mut made: HashSet<&Path> = HashSet::new();
     for (from, to, source, target, present, itself) in &plan {
-        // A file not on disk yet only takes its new name: it is written
-        // there when its pieces come.
-        if !present {
-            continue;
-        }
         for folder in to.ancestors().skip(1).collect::<Vec<_>>().into_iter().rev() {
             if folder.as_os_str().is_empty() {
                 continue;
@@ -200,18 +196,29 @@ pub(crate) fn rename(
             let at = dir.join(folder);
             match std::fs::symlink_metadata(&at) {
                 Ok(_) => {
-                    if !used.contains(folder) && seen.insert(folder) {
+                    if !used.contains(folder) && !made.contains(folder) && seen.insert(folder) {
                         found.push(folder.to_path_buf());
                     }
                 }
+                // A file not on disk yet makes no folder: the rest of the
+                // way is made, as Weaver's, when its pieces come.
+                Err(_) if !present => break,
                 Err(_) => match std::fs::create_dir(&at) {
-                    Ok(()) => undo.made.push(at),
+                    Ok(()) => {
+                        undo.made.push(at);
+                        made.insert(folder);
+                    }
                     Err(error) => {
                         undo.undo();
                         return Err(failed(from, to, &error));
                     }
                 },
             }
+        }
+        // A file not on disk yet only takes its new name: it is written
+        // there when its pieces come.
+        if !present {
+            continue;
         }
         // No copy where a rename cannot be made, as libtorrent's
         // `rename_file` copies across devices: a rename under the torrent's
@@ -329,6 +336,69 @@ mod tests {
     // A new name is taken by what unpacking placed: at an output, under
     // one, or above one. Names are compared a part at a time, so one that
     // only starts with an output's letters is free.
+    // The folders `rename` reports as found, renaming under a new folder
+    // `dir` whose files are named `current` and are on disk when `present`
+    // names them, with `there` made beforehand.
+    fn found_by(
+        current: &[&str],
+        present: &[&str],
+        there: &[&str],
+        changes: &[(usize, &str)],
+    ) -> (tempfile::TempDir, Vec<PathBuf>) {
+        let dir = tempfile::tempdir().unwrap();
+        for folder in there {
+            std::fs::create_dir_all(dir.path().join(folder)).unwrap();
+        }
+        for file in present {
+            std::fs::write(dir.path().join(file), b"x").unwrap();
+        }
+        let current: Vec<Option<PathBuf>> = current
+            .iter()
+            .map(|name| Some(PathBuf::from(name)))
+            .collect();
+        let changes: Vec<(usize, String)> = changes
+            .iter()
+            .map(|(file, name)| (*file, (*name).to_owned()))
+            .collect();
+        let mut found = Vec::new();
+        rename(
+            dir.path(),
+            &current,
+            &changes,
+            &[],
+            &HashSet::new(),
+            |done| {
+                found = done.found_dirs.to_vec();
+                Ok(())
+            },
+        )
+        .unwrap();
+        (dir, found)
+    }
+
+    // A file not on disk yet, renamed under a folder that was already
+    // there, has that folder kept as someone else's, and makes no folder.
+    #[test]
+    fn a_file_not_on_disk_yet_finds_the_folders_already_there() {
+        let (dir, found) = found_by(&["a.bin"], &[], &["theirs"], &[(0, "theirs/new/a.bin")]);
+        assert_eq!(found, [PathBuf::from("theirs")]);
+        assert!(!dir.path().join("theirs/new").exists());
+    }
+
+    // A folder the rename made for one file is Weaver's when the next file
+    // goes under it, whether that file is on disk or not.
+    #[test]
+    fn a_folder_the_rename_made_is_not_found() {
+        let (dir, found) = found_by(
+            &["a.bin", "b.bin", "c.bin"],
+            &["a.bin", "b.bin"],
+            &["theirs"],
+            &[(0, "new/a.bin"), (1, "new/b.bin"), (2, "new/c.bin")],
+        );
+        assert_eq!(found, Vec::<PathBuf>::new());
+        assert!(dir.path().join("new/b.bin").is_file());
+    }
+
     #[test]
     fn a_new_name_is_checked_against_what_unpacking_placed() {
         let outputs = ["out/movie.mkv", "out/extras/notes.txt", "single.bin"];
