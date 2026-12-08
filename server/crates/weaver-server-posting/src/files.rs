@@ -105,6 +105,20 @@ pub fn remove_par2_residue(staging: &Path) {
     }
 }
 
+// Before a job's first start: delete what an earlier job of the same id
+// left in its staging folder, and its NZB. Neither existing is fine. Links
+// in the folder are removed, never followed.
+pub fn clear_leftovers(staging: &Path, nzb: &Path) {
+    match std::fs::remove_dir_all(staging) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            tracing::warn!(path = %staging.display(), %error, "could not clear a posting staging folder left before");
+        }
+    }
+    delete_file(nzb);
+}
+
 // Remove a job's staging folder when it is empty.
 pub fn remove_if_empty(staging: &Path) {
     match std::fs::remove_dir(staging) {

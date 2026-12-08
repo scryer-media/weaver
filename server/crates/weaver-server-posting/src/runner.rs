@@ -15,7 +15,7 @@ use tokio::sync::watch;
 use weaver_nntp::NntpClient;
 use weaver_nntp::pool::ServerId;
 use weaver_posting::{
-    JobContext, JobError, PostingBuffer, RESUME_FORMAT_VERSION, ResumeSink, ResumeState,
+    JobContext, JobError, PostJobError, PostingBuffer, RESUME_FORMAT_VERSION, ResumeSink, ResumeState,
     RunOptions, run_job,
 };
 use weaver_server_db::persistence::StateError;
@@ -44,6 +44,8 @@ struct Ready {
     id: u64,
     state: ResumeState,
     base: PostingCounters,
+    // The job never started before: nothing under its id on disk is its.
+    first: bool,
     client: Arc<NntpClient>,
     servers: Vec<ServerId>,
     connections: usize,
@@ -56,23 +58,23 @@ enum Pick {
 }
 
 // Why a run did not post its job.
-enum Failure {
+pub(crate) enum Failure {
     Job(JobError),
     Nzb(std::io::Error),
     Panicked(String),
 }
 
-struct RunEnd {
-    outcome: Result<(String, u64, [u8; 32]), Failure>,
-    articles: u64,
+pub(crate) struct RunEnd {
+    pub(crate) outcome: Result<(String, u64, [u8; 32]), Failure>,
+    pub(crate) articles: u64,
 }
 
 // The folders one run writes in: the staging folder the job recorded at
 // its first start, and the data folder as the settings name it now.
 #[derive(Clone)]
-struct RunFolders {
-    staging: PathBuf,
-    data: PathBuf,
+pub(crate) struct RunFolders {
+    pub(crate) staging: PathBuf,
+    pub(crate) data: PathBuf,
 }
 
 // The runner's wait for room on the intermediate disk.
@@ -369,6 +371,7 @@ fn pick(inner: &Inner, fits: Option<u64>) -> Result<Pick, StateError> {
                 codes::POSTING_NO_SERVER.to_owned(),
                 "no news server may be posted to".to_owned(),
             )),
+            None,
         )?;
         inner.held_for_servers.store(true, Ordering::Release);
         inner.changed();
@@ -406,15 +409,16 @@ fn pick(inner: &Inner, fits: Option<u64>) -> Result<Pick, StateError> {
             return Ok(Pick::Again);
         }
     };
-    let base = inner
+    let (base, first) = inner
         .store
         .job(id)?
-        .map(|row| row.counters)
+        .map(|row| (row.counters, row.staging_dir.is_none()))
         .unwrap_or_default();
     Ok(Pick::Ready(Box::new(Ready {
         id,
         state,
         base,
+        first,
         client,
         servers,
         connections,
@@ -437,20 +441,20 @@ fn sink(inner: Arc<Inner>, live: Arc<LiveJob>, lanes: usize) -> ResumeSink {
             Ok(bytes) => bytes,
             Err(error) => {
                 tracing::warn!(id = live.id, %error, "a posting job's state could not be saved");
-                return;
+                return Err("the state could not be encoded".to_owned());
             }
         };
         let counters = live.counters(&inner.env.clock);
-        if let Err(error) =
-            inner
-                .store
-                .save_progress(live.id, RESUME_FORMAT_VERSION, bytes, counters, status)
-        {
-            tracing::warn!(id = live.id, %error, "a posting job's state could not be saved");
-        }
+        let saved = inner
+            .store
+            .save_progress(live.id, RESUME_FORMAT_VERSION, bytes, counters, status);
         if status.is_some() {
             inner.changed();
         }
+        saved.map_err(|error| {
+            tracing::warn!(id = live.id, %error, "a posting job's state could not be saved");
+            "the state could not be written".to_owned()
+        })
     })
 }
 
@@ -465,6 +469,7 @@ fn execute(
 ) -> RunEnd {
     let Ready {
         state,
+        first,
         client,
         servers,
         connections,
@@ -474,10 +479,16 @@ fn execute(
     let lanes = plan.settings.lane_count;
     // The run takes no more lanes than the servers have connections, and
     // keeps its staging when it is stopped, so a pause, hold or restart
-    // resumes from it. A settled run's staging is deleted by the engine on
-    // success and on failure, and by the service on cancel and remove.
+    // resumes from it. A settled run's staging is deleted by the service
+    // whenever the job settles, and on remove.
     plan.settings.lane_count = lanes.min(connections).max(1);
     plan.settings.keep_staging = true;
+    // A job's first start owns its id's staging folder and NZB path: what
+    // an earlier job of the same id left there (after a restore resets the
+    // jobs) is not resumed from or kept.
+    if first {
+        files::clear_leftovers(&folders.staging, &files::nzb_path(&folders.data, live.id));
+    }
     // A recovery run cut short by a hard kill leaves its in-progress
     // outputs behind; none of them is resumed from.
     files::remove_par2_residue(&folders.staging);
@@ -504,7 +515,7 @@ fn execute(
 }
 
 // Write how a run ended.
-fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: RunEnd) {
+pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: RunEnd) {
     let id = live.id;
     let mut control = inner.control();
     control.running = None;
@@ -524,9 +535,11 @@ fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: RunEnd) {
             },
         )
     };
+    // Every settle deletes the staging the job's state lists, read before
+    // the settle drops that state.
     let written = match end.outcome {
         Ok(nzb) => {
-            files::remove_if_empty(staging);
+            delete_staging(inner, id, staging);
             settle(PostingStatus::Posted, None, Some(nzb), Some(end.articles))
         }
         Err(Failure::Job(JobError::Cancelled)) => match live.stop_reason() {
@@ -539,16 +552,30 @@ fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: RunEnd) {
             }
             // The row stays as it is; the next start queues it again.
             StopReason::Shutdown => Ok(()),
+            // Posting came on again while the run stopped: back to the
+            // queue, and the runner looks again.
+            StopReason::Hold | StopReason::None if live.requeues() => {
+                let written = inner.store.stopped(id, PostingStatus::Queued, counters, None);
+                inner.wake.notify_one();
+                written
+            }
             StopReason::Hold | StopReason::None => {
                 inner.store.stopped(id, PostingStatus::Held, counters, None)
             }
         },
+        // The state could not be saved: paused with its staging kept, so a
+        // resume carries on from the last state that was saved.
+        Err(Failure::Job(error @ JobError::Post(PostJobError::StateSaveFailed(_)))) => {
+            inner
+                .store
+                .stopped(id, PostingStatus::Paused, counters, Some(failure(&error)))
+        }
         Err(Failure::Job(error)) => {
-            files::remove_if_empty(staging);
+            delete_staging(inner, id, staging);
             settle(PostingStatus::Failed, Some(failure(&error)), None, None)
         }
         Err(Failure::Nzb(error)) => {
-            files::remove_if_empty(staging);
+            delete_staging(inner, id, staging);
             settle(
                 PostingStatus::Failed,
                 Some((
@@ -560,7 +587,7 @@ fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: RunEnd) {
             )
         }
         Err(Failure::Panicked(text)) => {
-            files::remove_if_empty(staging);
+            delete_staging(inner, id, staging);
             settle(
                 PostingStatus::Failed,
                 Some((codes::POSTING_POST_FAILED.to_owned(), text)),
@@ -573,4 +600,6 @@ fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: RunEnd) {
         tracing::warn!(id, %error, "how a posting run ended could not be saved");
     }
     inner.refresh_activity(&control);
+    drop(control);
+    live.mark_ended();
 }

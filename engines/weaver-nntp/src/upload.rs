@@ -12,7 +12,8 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use crate::transfer::{
@@ -95,15 +96,45 @@ impl UploadMeter {
     // go: both levels are reserved before either is waited for, so the
     // write runs at the lower rate. Returns the time waited.
     pub fn pace(&self, egress: u32, bytes: usize) -> Duration {
-        self.policy.charge(egress, bytes as u64);
-        let control = self.egresses.control(StableServerId(egress));
-        let charges: [Option<RateCharge>; 2] =
-            [self.global.charge_read(bytes), control.charge_read(bytes)];
-        charges
+        self.charges(egress, bytes)
             .into_iter()
             .flatten()
             .map(RateCharge::wait_blocking)
             .fold(Duration::ZERO, Duration::saturating_add)
+    }
+
+    // As `pace`, except that the wait ends once `stop` is raised: `Err`
+    // with the time waited. The bytes stay charged; they were sent.
+    pub fn pace_until(
+        &self,
+        egress: u32,
+        bytes: usize,
+        stop: &UploadStop,
+    ) -> Result<Duration, Duration> {
+        let mut waited = Duration::ZERO;
+        for charge in self.charges(egress, bytes).into_iter().flatten() {
+            stop.watch(charge.control());
+            let (level, stopped) = charge.wait_blocking_or_stop(&stop.stopped);
+            waited = waited.saturating_add(level);
+            if stopped {
+                return Err(waited);
+            }
+        }
+        Ok(waited)
+    }
+
+    // Charge `bytes` sent over `egress` with no wait: bytes of a command or
+    // of a terminator, which are paid for by the article's own pacing.
+    pub fn charge_unpaced(&self, egress: u32, bytes: usize) {
+        drop(self.charges(egress, bytes));
+    }
+
+    // Charge `bytes` to the policy and reserve them at both levels, the
+    // global first, before either is waited for.
+    fn charges(&self, egress: u32, bytes: usize) -> [Option<RateCharge>; 2] {
+        self.policy.charge(egress, bytes as u64);
+        let control = self.egresses.control(StableServerId(egress));
+        [self.global.charge_read(bytes), control.charge_read(bytes)]
     }
 
     pub fn changes(&self) -> UploadChange {
@@ -130,6 +161,52 @@ impl UploadMeter {
                     .unwrap_or_else(now)
             })
             .collect()
+    }
+}
+
+// A posting job's stop, as its lanes' paced writes see it: raised once, it
+// ends every wait `UploadMeter::pace_until` is in for it.
+#[derive(Default)]
+pub struct UploadStop {
+    stopped: AtomicBool,
+    // The pacing controls waited on under this stop, each once.
+    controls: Mutex<Vec<Weak<ServerTransferControl>>>,
+}
+
+impl UploadStop {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    // Raise the stop and ring every control waited on under it. A wait
+    // that has not yet listed its control sees the stop when it does.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        let controls: Vec<Arc<ServerTransferControl>> =
+            self.controls().iter().filter_map(Weak::upgrade).collect();
+        for control in controls {
+            control.wake_rate_waiters();
+        }
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+
+    // List `control` before a wait on it, so a stop rings it.
+    fn watch(&self, control: &Arc<ServerTransferControl>) {
+        let mut controls = self.controls();
+        controls.retain(|listed| listed.strong_count() > 0);
+        if !controls
+            .iter()
+            .any(|listed| std::ptr::eq(listed.as_ptr(), Arc::as_ptr(control)))
+        {
+            controls.push(Arc::downgrade(control));
+        }
+    }
+
+    fn controls(&self) -> MutexGuard<'_, Vec<Weak<ServerTransferControl>>> {
+        self.controls.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

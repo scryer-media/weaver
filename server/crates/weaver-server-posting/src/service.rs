@@ -19,8 +19,8 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use weaver_nntp::NntpClient;
 use weaver_posting::{
-    ArchiveError, Clock, JobError, JobPlan, JobSeed, Packaging, PostCancel, PostProgress,
-    RESUME_FORMAT_VERSION, ResumeProgress, ResumeState, SevenZCodec, SevenZSettings, par3_names,
+    ArchiveError, Clock, JobError, JobPlan, JobSeed, Packaging, PostCancel, PostJobError,
+    PostProgress, RESUME_FORMAT_VERSION, ResumeProgress, ResumeState, SevenZCodec, SevenZSettings, par3_names,
     plan_job,
 };
 use weaver_server_base::runtime::hardware_profile::HardwareProfile;
@@ -31,7 +31,8 @@ use weaver_server_disk::operations::disk::StorageCapacity;
 use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
     NewPostingJob, PostingCounters, PostingJobRow, PostingProfile, PostingSettings, PostingStatus,
-    PostingStore, ResolveError, ResolvedSettings, Settle, StoreError, check_layer, resolve,
+    PostingStore, ResolveError, ResolvedSettings, Settle, StoreError, check_layer, check_tags,
+    resolve,
 };
 
 use crate::activity::PostingActivity;
@@ -188,6 +189,7 @@ impl PostingError {
             Self::JobState { .. } => codes::POSTING_JOB_STATE,
             Self::Store(StoreError::TooManyProfiles) => codes::POSTING_TOO_MANY_PROFILES,
             Self::Store(StoreError::ProfileName(_)) => codes::POSTING_SETTINGS_INVALID,
+            Self::Store(StoreError::Tags(_)) => codes::POSTING_PLAN_INVALID,
             Self::Store(_) | Self::State(_) | Self::Task(_) => return None,
         })
     }
@@ -250,6 +252,10 @@ pub struct LiveJob {
     pub(crate) cancel: PostCancel,
     phase: AtomicU8,
     stop: AtomicU8,
+    // Posting came on again while the run stopped for a hold.
+    requeue: AtomicBool,
+    // True once the run's end is written.
+    ended: watch::Sender<bool>,
     // What earlier runs did, and when this one began on the run clock.
     base: PostingCounters,
     began: Duration,
@@ -283,6 +289,8 @@ impl LiveJob {
             cancel: PostCancel::new(),
             phase: AtomicU8::new(PostingStatus::Preparing.code() as u8),
             stop: AtomicU8::new(StopReason::None as u8),
+            requeue: AtomicBool::new(false),
+            ended: watch::channel(false).0,
             base,
             began,
         }
@@ -317,15 +325,41 @@ impl LiveJob {
         StopReason::from_u8(self.stop.load(Ordering::Acquire))
     }
 
-    // Stop the run for `reason`: the first reason given stands.
+    // Stop the run for `reason`: the first reason given stands, except that
+    // a cancel replaces any other, so a job cancelled while its run is
+    // still ending is cancelled.
     pub(crate) fn stop(&self, reason: StopReason) {
-        let _ = self.stop.compare_exchange(
-            StopReason::None as u8,
-            reason as u8,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
+        if reason == StopReason::Cancel {
+            self.stop.store(reason as u8, Ordering::Release);
+        } else {
+            let _ = self.stop.compare_exchange(
+                StopReason::None as u8,
+                reason as u8,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
         self.cancel.cancel();
+    }
+
+    // Posting came on again while this run was stopping for a hold: the
+    // job goes back to the queue when the run ends, not to Held.
+    pub(crate) fn requeue_when_stopped(&self, requeue: bool) {
+        self.requeue.store(requeue, Ordering::Release);
+    }
+
+    pub(crate) fn requeues(&self) -> bool {
+        self.requeue.load(Ordering::Acquire)
+    }
+
+    // A receiver that reads true once the run has ended and its end is
+    // written.
+    pub(crate) fn ended(&self) -> watch::Receiver<bool> {
+        self.ended.subscribe()
+    }
+
+    pub(crate) fn mark_ended(&self) {
+        self.ended.send_replace(true);
     }
 
     pub(crate) fn counters(&self, clock: &PostingClock) -> PostingCounters {
@@ -389,9 +423,10 @@ impl Inner {
             .send_modify(|count| *count = count.wrapping_add(1));
     }
 
-    // The activity counts from one `EXISTS` and the running job.
+    // The activity counts from one `EXISTS` over every job, settled ones
+    // included, and the running job.
     pub(crate) fn refresh_activity(&self, control: &Control) {
-        let jobs = match self.store.any_unsettled() {
+        let jobs = match self.store.any_job() {
             Ok(any) => usize::from(any),
             Err(error) => {
                 tracing::warn!(%error, "could not read whether posting jobs remain");
@@ -406,10 +441,12 @@ impl Inner {
 
     // Jobs a run was under way for go back to the queue, and held jobs too,
     // once the service is on: one read of the unsettled counts, and a write
-    // only for what is there.
+    // only for what is there. The row of a run still under way is never
+    // moved here: that run writes its own end.
     pub(crate) fn recover(&self, control: &mut Control) -> Result<(), StateError> {
         let counts = self.store.unsettled_counts()?;
-        if counts.interrupted > 0 {
+        let running = control.running.as_ref().map(|live| live.id);
+        if counts.interrupted > usize::from(running.is_some()) {
             self.store.move_all(
                 &[
                     PostingStatus::Preparing,
@@ -418,11 +455,12 @@ impl Inner {
                 ],
                 PostingStatus::Queued,
                 None,
+                running,
             )?;
         }
         if counts.held > 0 {
             self.store
-                .move_all(&[PostingStatus::Held], PostingStatus::Queued, None)?;
+                .move_all(&[PostingStatus::Held], PostingStatus::Queued, None, None)?;
         }
         control.recovered = true;
         self.held_for_servers.store(false, Ordering::Release);
@@ -551,14 +589,21 @@ impl PostingService {
     }
 
     // Posting switched on or off. Off, a run under way stops after the
-    // article in flight, its staging kept, and its job is held. On, held
-    // jobs go back to the queue and the runner is rung.
+    // article in flight, its staging kept, and its job is held; `run_ended`
+    // waits for that run to end. On, held jobs go back to the queue and the
+    // runner is rung; a run still stopping for a hold sends its job back to
+    // the queue when it ends.
     pub async fn set_enabled(&self, on: bool) -> Result<(), PostingError> {
         let was = self.inner.enabled.swap(on, Ordering::AcqRel);
         if on {
             let inner = Arc::clone(&self.inner);
             blocking(move || {
                 let mut control = inner.control();
+                if let Some(live) = &control.running
+                    && live.stop_reason() == StopReason::Hold
+                {
+                    live.requeue_when_stopped(true);
+                }
                 inner.recover(&mut control)?;
                 inner.refresh_activity(&control);
                 Ok(())
@@ -569,11 +614,22 @@ impl PostingService {
             self.inner.wake.notify_one();
         } else if was {
             if let Some(live) = &self.inner.control().running {
+                live.requeue_when_stopped(false);
                 live.stop(StopReason::Hold);
             }
             self.inner.wake.notify_one();
         }
         Ok(())
+    }
+
+    // Wait until the run under way now, if any, has ended and its end is
+    // written: the run's own end, with no polling.
+    pub async fn run_ended(&self) {
+        let ended = self.inner.control().running.as_ref().map(|live| live.ended());
+        if let Some(mut ended) = ended {
+            // A closed channel means the run's job is gone with it.
+            let _ = ended.wait_for(|ended| *ended).await;
+        }
     }
 
     // The settings `request` resolves to, and what its plan would post.
@@ -609,6 +665,9 @@ impl PostingService {
         if !self.enabled() {
             return Err(PostingError::Disabled);
         }
+        // Tags are bounded before the inputs are walked; the store checks
+        // them again at the write.
+        check_tags(&request.tags)?;
         let inner = Arc::clone(&self.inner);
         let row = blocking(move || {
             let settings = resolved(&inner, &request)?;
@@ -967,6 +1026,7 @@ pub(crate) fn failure(error: &JobError) -> (String, String) {
         JobError::Archive(ArchiveError::Read { .. }) => codes::POSTING_INPUT_UNREADABLE,
         JobError::Archive(_) => codes::POSTING_ARCHIVE_FAILED,
         JobError::ArchiveChanged { .. } => codes::POSTING_ARCHIVE_CHANGED,
+        JobError::Post(PostJobError::StateSaveFailed(_)) => codes::POSTING_SAVE_FAILED,
         JobError::Post(_) | JobError::Cancelled => codes::POSTING_POST_FAILED,
     };
     (code.to_owned(), error.to_string())

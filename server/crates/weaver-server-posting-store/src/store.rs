@@ -53,6 +53,29 @@ pub enum StoreError {
     TooManyProfiles,
     #[error("a posting profile cannot be called {0:?}")]
     ProfileName(String),
+    #[error("{0}")]
+    Tags(String),
+}
+
+// The most tags one posting job takes, and the longest tag in bytes.
+pub const MAX_JOB_TAGS: usize = 32;
+pub const MAX_TAG_BYTES: usize = 64;
+
+// Refuse more than `MAX_JOB_TAGS` tags, or a tag over `MAX_TAG_BYTES`.
+pub fn check_tags(tags: &[String]) -> Result<(), StoreError> {
+    if tags.len() > MAX_JOB_TAGS {
+        return Err(StoreError::Tags(format!(
+            "a posting job takes at most {MAX_JOB_TAGS} tags, not {}",
+            tags.len()
+        )));
+    }
+    if let Some(tag) = tags.iter().find(|tag| tag.len() > MAX_TAG_BYTES) {
+        return Err(StoreError::Tags(format!(
+            "a tag is at most {MAX_TAG_BYTES} bytes; {} bytes were given",
+            tag.len()
+        )));
+    }
+    Ok(())
 }
 
 // A saved profile.
@@ -186,6 +209,7 @@ where
         if job.state.len() > MAX_RESUME_BYTES {
             return Err(StoreError::StateTooLarge(job.state.len()));
         }
+        check_tags(&job.tags)?;
         let tagged = !job.tags.is_empty();
         let _writer = tagged.then(|| self.db.tag_cache().lock_writer());
         let datastore = self.db.datastore();
@@ -361,6 +385,21 @@ where
         })
     }
 
+    // Whether any job exists, settled or not: one `EXISTS` that stops at
+    // the first row of the primary key.
+    pub fn any_job(&self) -> Result<bool, StateError> {
+        let datastore = self.db.datastore();
+        self.read_sql(async move {
+            let row = SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT EXISTS (SELECT 1 FROM posting_jobs) AS found",
+                &[],
+            )
+            .await?;
+            Ok(row.map(|row| row.i64("found")).transpose()?.unwrap_or(0) != 0)
+        })
+    }
+
     // Unsettled jobs counted by status: one `GROUP BY` ranging on
     // `(status, id)`.
     pub fn unsettled_counts(&self) -> Result<StatusCounts, StateError> {
@@ -397,12 +436,13 @@ where
     }
 
     // Jobs in `from` move to `to` in one statement, with `error` as their
-    // error, or none: how many did.
+    // error, or none, all but job `except` when one is named: how many did.
     pub fn move_all(
         &self,
         from: &[PostingStatus],
         to: PostingStatus,
         error: Option<(String, String)>,
+        except: Option<u64>,
     ) -> Result<u64, StateError> {
         let datastore = self.db.datastore();
         let codes = from
@@ -413,15 +453,19 @@ where
         let (code, text) = error.unzip();
         let moved = self.db.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "posting.move_all", |tx| {
-                let sql = format!(
+                let mut sql = format!(
                     "UPDATE posting_jobs SET status = {{}}, error_code = {{}}, error_text = {{}} \
                      WHERE status IN ({codes})"
                 );
-                let args = [
+                let mut args = vec![
                     SqlArg::I64(to.code()),
                     SqlArg::OptText(code.clone()),
                     SqlArg::OptText(text.clone()),
                 ];
+                if let Some(except) = except {
+                    sql.push_str(" AND id <> {}");
+                    args.push(SqlArg::I64(db_i64(except)));
+                }
                 Box::pin(async move { tx.execute(&sql, &args).await })
             })
             .await
@@ -527,7 +571,8 @@ where
     }
 
     // A resume save: the state, the row's counters and, when it moved, its
-    // status, in one transaction.
+    // status, in one transaction. A settled job is left as it is, its
+    // state not written again.
     pub fn save_progress(
         &self,
         id: u64,
@@ -545,23 +590,16 @@ where
             SqlRuntime::run_in_transaction(&datastore, "posting.save_progress", |tx| {
                 let state = Arc::clone(&state);
                 Box::pin(async move {
-                    tx.execute(
-                        "INSERT INTO posting_job_state (job_id, format_version, state) \
-                         VALUES ({}, {}, {}) ON CONFLICT(job_id) DO UPDATE SET \
-                         format_version = excluded.format_version, state = excluded.state",
-                        &[
-                            SqlArg::I64(db_i64(id)),
-                            SqlArg::I64(i64::from(format_version)),
-                            SqlArg::Bytes(state.to_vec()),
-                        ],
-                    )
-                    .await?;
                     let [posted, failed, reposts, elapsed] = counter_args(&counters);
-                    match status {
+                    let moved = match status {
                         Some(status) => {
                             tx.execute(
-                                "UPDATE posting_jobs SET posted_articles = {}, failed_tries = {}, \
-                                 reposts = {}, elapsed_ms = {}, status = {} WHERE id = {}",
+                                &format!(
+                                    "UPDATE posting_jobs SET posted_articles = {{}}, \
+                                     failed_tries = {{}}, reposts = {{}}, elapsed_ms = {{}}, \
+                                     status = {{}} WHERE id = {{}} \
+                                     AND status < {FIRST_SETTLED_CODE}"
+                                ),
                                 &[
                                     posted,
                                     failed,
@@ -575,13 +613,30 @@ where
                         }
                         None => {
                             tx.execute(
-                                "UPDATE posting_jobs SET posted_articles = {}, failed_tries = {}, \
-                                 reposts = {}, elapsed_ms = {} WHERE id = {}",
+                                &format!(
+                                    "UPDATE posting_jobs SET posted_articles = {{}}, \
+                                     failed_tries = {{}}, reposts = {{}}, elapsed_ms = {{}} \
+                                     WHERE id = {{}} AND status < {FIRST_SETTLED_CODE}"
+                                ),
                                 &[posted, failed, reposts, elapsed, SqlArg::I64(db_i64(id))],
                             )
                             .await?
                         }
                     };
+                    if moved == 0 {
+                        return Ok(());
+                    }
+                    tx.execute(
+                        "INSERT INTO posting_job_state (job_id, format_version, state) \
+                         VALUES ({}, {}, {}) ON CONFLICT(job_id) DO UPDATE SET \
+                         format_version = excluded.format_version, state = excluded.state",
+                        &[
+                            SqlArg::I64(db_i64(id)),
+                            SqlArg::I64(i64::from(format_version)),
+                            SqlArg::Bytes(state.to_vec()),
+                        ],
+                    )
+                    .await?;
                     Ok(())
                 })
             })
@@ -592,7 +647,7 @@ where
     }
 
     // A run of job `id` stopped short of settling it: its counters and
-    // status, the state kept.
+    // status, the state kept. A settled job is left as it is.
     pub fn stopped(
         &self,
         id: u64,
@@ -617,9 +672,12 @@ where
                 ];
                 Box::pin(async move {
                     tx.execute(
-                        "UPDATE posting_jobs SET status = {}, posted_articles = {}, \
-                         failed_tries = {}, reposts = {}, elapsed_ms = {}, error_code = {}, \
-                         error_text = {} WHERE id = {}",
+                        &format!(
+                            "UPDATE posting_jobs SET status = {{}}, posted_articles = {{}}, \
+                             failed_tries = {{}}, reposts = {{}}, elapsed_ms = {{}}, \
+                             error_code = {{}}, error_text = {{}} WHERE id = {{}} \
+                             AND status < {FIRST_SETTLED_CODE}"
+                        ),
                         &args,
                     )
                     .await?;

@@ -668,6 +668,8 @@ pub struct PostingJobInputGql {
     /// The profile whose settings it takes under its own.
     pub profile: Option<String>,
     pub overrides: Option<PostingSettingsInput>,
+    /// At most 32 tags of at most 64 bytes each; more, or a longer one, is
+    /// refused with `POSTING_PLAN_INVALID`.
     #[graphql(default)]
     pub tags: Vec<String>,
 }

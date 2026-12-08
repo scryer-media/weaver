@@ -58,6 +58,9 @@ pub(crate) struct Script {
     pub(crate) server_id: Option<(PartKey, String)>,
     // Hang up on every STAT.
     pub(crate) close_on_stat: bool,
+    // The first STAT answers 430 whatever is held, and so does a HEAD for
+    // its id before the next POST: an article not yet there to be found.
+    pub(crate) miss_first_stat: bool,
     // Answer 480 until AUTHINFO USER and PASS give this username and
     // password.
     pub(crate) login: Option<(String, String)>,
@@ -98,6 +101,9 @@ pub(crate) struct ServerState {
     // The head of each article held, by the id it is filed under.
     pub(crate) heads: HashMap<String, Vec<u8>>,
     hidden: HashSet<String>,
+    // The STAT `miss_first_stat` missed: its HEAD misses too, until the
+    // next POST.
+    missed: Option<String>,
     connections: usize,
     offers: usize,
     pub(crate) articles: usize,
@@ -302,8 +308,13 @@ fn serve(mut socket: TcpStream, conn: usize, shared: &ServerShared) {
                     shared.hold(state);
                 }
             }
-            let found = held(shared, &id);
+            let mut found = held(shared, &id);
             let mut state = shared.lock();
+            if state.script.miss_first_stat {
+                state.script.miss_first_stat = false;
+                state.missed = Some(id.clone());
+                found = false;
+            }
             shared.push(
                 &mut state,
                 Event::Stat {
@@ -318,7 +329,8 @@ fn serve(mut socket: TcpStream, conn: usize, shared: &ServerShared) {
             }
         } else if let Some(id) = line.strip_prefix("HEAD ") {
             let id = id.trim_start_matches('<').trim_end_matches('>').to_string();
-            if held(shared, &id) {
+            let missed = shared.lock().missed.as_deref() == Some(id.as_str());
+            if !missed && held(shared, &id) {
                 format!("221 0 <{id}>\r\nMessage-ID: <{id}>\r\n.\r\n").into_bytes()
             } else {
                 b"430 no such article\r\n".to_vec()
@@ -346,6 +358,7 @@ fn post(
 ) -> Option<Vec<u8>> {
     let mut state = shared.lock();
     state.offers += 1;
+    state.missed = None;
     let number = state.offers;
     let offer = shared.push(&mut state, Event::Offer { conn });
     if state.script.refuse_offers {
@@ -933,6 +946,77 @@ fn an_article_missing_when_its_reply_is_lost_is_posted_again_under_its_id() {
     assert_eq!(nzb_ids(&posted)[0][0], id);
 }
 
+// A job that does not check its posts still checks once before it sends an
+// article whose reply was lost: held, it is not posted again.
+#[test]
+fn a_job_without_checks_checks_once_before_a_lost_reply_is_resent() {
+    let files = make_files(&[50_000]);
+    let name = files.files[0].name.clone();
+    let harness = Harness::new(
+        Script {
+            hang_after: Some((key(&name, 1), true)),
+            ..Script::default()
+        },
+        2,
+    );
+    let mut job = job(&files, 1);
+    job.check = false;
+    let posted = harness.run(&job).expect("the job is delivered");
+
+    let id = message_id(&job, 0, 0, 0);
+    let state = harness.server.lock();
+    assert_eq!(state.offers(), 1, "no second POST");
+    assert_eq!(state.stats(&id), vec![true]);
+    assert_eq!(nzb_ids(&posted)[0][0], id);
+}
+
+// The reply to a post is lost and the check before the resend misses it,
+// so it is sent again under its id; the server refuses that (441) because
+// it holds the first post. STAT finds it, and it is delivered with no new
+// id and no further POST.
+#[test]
+fn a_441_after_a_lost_reply_is_checked_before_it_counts_as_a_refusal() {
+    let files = make_files(&[50_000]);
+    let name = files.files[0].name.clone();
+    let harness = Harness::new(
+        Script {
+            hang_after: Some((key(&name, 1), true)),
+            miss_first_stat: true,
+            // The first article takes one: it is kept by `hang_after`.
+            reject: HashMap::from([(key(&name, 1), 2)]),
+            ..Script::default()
+        },
+        2,
+    );
+    let job = job(&files, 1);
+    let posted = harness.run(&job).expect("the job is delivered");
+
+    let id = message_id(&job, 0, 0, 0);
+    let state = harness.server.lock();
+    assert_eq!(state.offers(), 2, "the lost post and the refused resend");
+    assert_eq!(state.stats(&id), vec![false, true]);
+    assert_eq!(nzb_ids(&posted)[0][0], id);
+    assert_eq!(harness.progress.reposts.load(Ordering::SeqCst), 0);
+}
+
+// A try past the last the reposts allow is never made, even at the top of
+// the count.
+#[test]
+fn the_next_try_stops_at_the_last_the_reposts_allow() {
+    let files = make_files(&[50_000]);
+    let mut job = job(&files, 1);
+    let post = |attempt| Post {
+        file: 0,
+        part: 0,
+        attempt,
+        tries: Tries::default(),
+    };
+    assert_eq!(next_attempt(&job, &post(0)), Some(1));
+    assert_eq!(next_attempt(&job, &post(job.limits.max_attempt())), None);
+    job.limits.rejected_reposts = u32::MAX;
+    assert_eq!(next_attempt(&job, &post(u32::MAX)), None);
+}
+
 // A posted article the check does not find after the delay is checked
 // again after the wait between checks, then posted under its next id.
 #[test]
@@ -1459,6 +1543,7 @@ fn a_save_does_not_hold_the_lane() {
             entered.lock().unwrap().send(()).unwrap();
             drop(harness.server.wait_until(|state| state.articles >= 3));
         }
+        Ok(())
     };
     let lanes = PoolLanes::new(&harness.client, ServerId(0));
     std::thread::scope(|scope| {
@@ -1517,6 +1602,7 @@ fn a_saving_job_offers_within_its_mark_and_saves_a_new_id_before_posting_it() {
         let offered = state.offers();
         drop(state);
         saves.lock().unwrap().push((checkpoint, offered, sent_next));
+        Ok(())
     };
     let lanes = PoolLanes::new(&harness.client, ServerId(0));
     let posted = post_files_resumable(
@@ -1561,6 +1647,103 @@ fn a_saving_job_offers_within_its_mark_and_saves_a_new_id_before_posting_it() {
             server_id: None
         }]
     );
+}
+
+// A save the sink fails is not counted as made: the mark does not move, so
+// nothing is offered, and the save is tried again an interval later. The
+// third failure in a row stops the job.
+#[test]
+fn failed_saves_move_nothing_and_three_in_a_row_stop_the_job() {
+    let files = make_files(&[4 * 65_536]);
+    let harness = Harness::new(Script::default(), 1);
+    let mut job = job(&files, 1);
+    job.check = false;
+    let interval = Duration::from_secs(10);
+    let calls = AtomicUsize::new(0);
+    let sink = |_checkpoint: PostCheckpoint| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Err("the disk is full".to_owned())
+    };
+    let lanes = PoolLanes::new(&harness.client, ServerId(0));
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| {
+            post_files_resumable(
+                &job,
+                &lanes,
+                &harness.clock,
+                &harness.buffer,
+                &harness.progress,
+                &harness.cancel,
+                PostResume {
+                    sink: Some(&sink),
+                    window: 64,
+                    interval,
+                    ..PostResume::NONE
+                },
+            )
+        });
+        for tries in 1..MAX_SAVE_FAILURES {
+            let next = interval * tries;
+            harness.clock.wait_for_waiter(next);
+            assert_eq!(calls.load(Ordering::SeqCst), tries as usize);
+            harness.clock.advance_to(next);
+        }
+        match run.join().unwrap() {
+            Err(PostJobError::StateSaveFailed(error)) => assert_eq!(error, "the disk is full"),
+            other => panic!("the job stops on failed saves: {other:?}"),
+        }
+    });
+    assert_eq!(calls.load(Ordering::SeqCst), MAX_SAVE_FAILURES as usize);
+    assert_eq!(harness.server.lock().offers(), 0, "nothing passed the mark");
+}
+
+// A save that fails once is tried again an interval later; nothing is
+// offered until a save is made, and the job then posts to its end.
+#[test]
+fn a_failed_save_is_tried_again_and_the_job_goes_on() {
+    let files = make_files(&[4 * 65_536]);
+    let harness = Harness::new(Script::default(), 1);
+    let mut job = job(&files, 1);
+    job.check = false;
+    let interval = Duration::from_secs(10);
+    // The server's offers when each save was asked for.
+    let saves: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    let sink = |_checkpoint: PostCheckpoint| {
+        let offered = harness.server.lock().offers();
+        let mut saves = saves.lock().unwrap();
+        saves.push(offered);
+        if saves.len() == 1 {
+            Err("the disk is full".to_owned())
+        } else {
+            Ok(())
+        }
+    };
+    let lanes = PoolLanes::new(&harness.client, ServerId(0));
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| {
+            post_files_resumable(
+                &job,
+                &lanes,
+                &harness.clock,
+                &harness.buffer,
+                &harness.progress,
+                &harness.cancel,
+                PostResume {
+                    sink: Some(&sink),
+                    window: 64,
+                    interval,
+                    ..PostResume::NONE
+                },
+            )
+        });
+        harness.clock.wait_for_waiter(interval);
+        assert_eq!(harness.server.lock().offers(), 0);
+        harness.clock.advance_to(interval);
+        run.join().unwrap().expect("the job is delivered");
+    });
+    let saves = saves.into_inner().unwrap();
+    assert_eq!(saves[..2], [0, 0], "nothing offered before a save was made");
+    assert_eq!(harness.server.lock().articles().len(), 4);
 }
 
 mod stream;

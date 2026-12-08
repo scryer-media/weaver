@@ -180,6 +180,7 @@ pub fn walk_inputs(base: &Path, inputs: &[PathBuf]) -> Result<Walked, WalkError>
         if name.is_empty() {
             folders.push((path, name));
         } else {
+            refuse_linked_folders(base, &name)?;
             visit(path, name, &mut walked, &mut folders)?;
         }
         while let Some((folder, name)) = folders.pop() {
@@ -224,11 +225,53 @@ pub fn walk_inputs(base: &Path, inputs: &[PathBuf]) -> Result<Walked, WalkError>
 
     if let [only] = &mut walked.files[..]
         && walked.empty_files.is_empty()
+        && walked.empty_dirs.is_empty()
         && let Some((_, bare)) = only.name.rsplit_once('/')
     {
         only.name = bare.to_owned();
     }
     Ok(walked)
+}
+
+// Open a walked file to read it, confirming from the open handle that it is
+// still a regular file of the `size` the walk found.
+pub(crate) fn open_walked(path: &Path, size: u64) -> std::io::Result<std::fs::File> {
+    let file = std::fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "not a regular file",
+        ));
+    }
+    if metadata.len() != size {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("{} bytes, not {size}", metadata.len()),
+        ));
+    }
+    Ok(file)
+}
+
+// Refuse an input reached through a symbolic link: each folder between
+// `base` and the input named `name` (the input itself is checked when it is
+// visited).
+fn refuse_linked_folders(base: &Path, name: &str) -> Result<(), WalkError> {
+    let mut path = base.to_path_buf();
+    let Some((folders, _)) = name.rsplit_once('/') else {
+        return Ok(());
+    };
+    for part in folders.split('/') {
+        path.push(part);
+        let metadata = std::fs::symlink_metadata(&path).map_err(|source| WalkError::Unreadable {
+            path: path.clone(),
+            source,
+        })?;
+        if metadata.file_type().is_symlink() {
+            return Err(WalkError::Symlink { path });
+        }
+    }
+    Ok(())
 }
 
 // Record a file, or queue a folder to read.

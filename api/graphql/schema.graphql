@@ -3807,6 +3807,10 @@ input PostingJobInput {
 	"""
 	profile: String
 	overrides: PostingJobSettingsInput
+	"""
+	At most 32 tags of at most 64 bytes each; more, or a longer one, is
+	refused with `POSTING_PLAN_INVALID`.
+	"""
 	tags: [String!]! = []
 }
 
@@ -4048,7 +4052,7 @@ type PostingPresence {
 	"""
 	jobs: Boolean!
 	"""
-	A posting job is not paused or held.
+	A run is under way for a posting job.
 	"""
 	running: Boolean!
 }

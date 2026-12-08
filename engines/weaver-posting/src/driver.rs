@@ -45,7 +45,7 @@ use weaver_nntp::post_article::{
     MAX_LINE_LENGTH, MIN_LINE_LENGTH, PostArticleError, PostHeaders, PostPart, write_head,
     write_tail,
 };
-use weaver_nntp::{BlockingPostLane, PostDisposition, PostFailure, PostPoint, Posted};
+use weaver_nntp::{BlockingPostLane, NntpError, PostDisposition, PostFailure, PostPoint, Posted};
 use weaver_nzb::{
     Nzb, NzbCheckFault, NzbError, NzbFile, NzbMeta, NzbSegment, PostedFile, PostedManifest,
     PostedPart, check_posted_nzb, file_hash_tags, write_nzb,
@@ -62,6 +62,7 @@ use crate::geometry::{DEFAULT_ARTICLE_BYTES, FileParts, GeometryError};
 use crate::holds::{LaneHolds, PostHold, PostHoldCode};
 use crate::identity::{FileRef, IdentityPlan};
 use crate::lanes::{NoLane, PostingLanes};
+use crate::walk::open_walked;
 
 mod held;
 
@@ -117,11 +118,21 @@ pub struct PartException {
     pub server_id: Option<String>,
 }
 
+// Saves a checkpoint, or says why it could not.
+pub type CheckpointSink<'a> = dyn Fn(PostCheckpoint) -> Result<(), String> + Sync + 'a;
+
+// Failed saves in a row that stop a job.
+pub const MAX_SAVE_FAILURES: u32 = 3;
+
 // What a run starts from, and where it saves.
 #[derive(Clone, Copy)]
 pub struct PostResume<'a> {
     pub prior: Option<&'a PostCheckpoint>,
-    pub sink: Option<&'a (dyn Fn(PostCheckpoint) + Sync)>,
+    // Saves a checkpoint. A save that fails counts as not made: the mark
+    // stays, reposts stay held, and the save is tried again at the next
+    // save window. `MAX_SAVE_FAILURES` failures in a row stop the job with
+    // `PostJobError::StateSaveFailed`.
+    pub sink: Option<&'a CheckpointSink<'a>>,
     // A save moves the mark this many parts past the next part in order,
     // and is made again once half of them are taken.
     pub window: u32,
@@ -191,6 +202,14 @@ pub struct PostLimits {
     // With no lane to be had, a thread asks again after this long, or as
     // soon as another thread gives one back.
     pub busy_retry: Duration,
+}
+
+impl PostLimits {
+    // The last try an article may go out under: one new id for each repost
+    // a rejection or a miss allows.
+    pub fn max_attempt(&self) -> u32 {
+        self.rejected_reposts.saturating_add(self.missing_reposts)
+    }
 }
 
 impl Default for PostLimits {
@@ -369,6 +388,8 @@ pub enum PostJobError {
     Sources(String),
     #[error("scratch: {0}")]
     Scratch(std::io::Error),
+    #[error("the job's state could not be saved: {0}")]
+    StateSaveFailed(String),
 }
 
 // The bytes one lane's scratch takes from the posting buffer: one chunk read
@@ -391,7 +412,8 @@ fn output_bytes(encoder: &BodyEncoder) -> usize {
 // Post `job`'s files on lanes from `lanes`, and write their NZB. The NZB is
 // returned only when `check_posted_nzb` finds no fault in it. A cancel ends
 // every wait at once; an article being sent is finished and recorded, and
-// nothing new starts.
+// nothing new starts. An article whose write waits for its egress's upload
+// rate is cut there instead: its lane is dropped, and it is not recorded.
 //
 // The lanes' scratch is reserved from `buffer` here, as one reservation: at
 // least one lane's worth, waited for, and as many more of the job's lanes as
@@ -511,12 +533,23 @@ pub fn post_files_sourced<L: PostingLanes, C: Clock>(
             }
         })?;
         if !streamed {
-            let found = std::fs::metadata(&file.path)
-                .map_err(|source| PostJobError::Open {
+            // Read only through the open handle, which `open_walked` checks;
+            // a link here is refused before it is opened.
+            let metadata =
+                std::fs::symlink_metadata(&file.path).map_err(|source| PostJobError::Open {
                     name: file.name.clone(),
                     source,
-                })?
-                .len();
+                })?;
+            if !metadata.file_type().is_file() {
+                return Err(PostJobError::Open {
+                    name: file.name.clone(),
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "not a regular file",
+                    ),
+                });
+            }
+            let found = metadata.len();
             if found != file.size {
                 return Err(PostJobError::SizeChanged {
                     name: file.name.clone(),
@@ -573,6 +606,7 @@ pub fn post_files_sourced<L: PostingLanes, C: Clock>(
                 dirty: false,
                 last: clock.now(),
                 held: Vec::new(),
+                failures: 0,
             },
         }),
         woken: Condvar::new(),
@@ -715,6 +749,14 @@ fn apply_checkpoint(
                     posted.name
                 )));
             }
+            if exception.attempt > job.limits.max_attempt() {
+                return Err(PostJobError::Checkpoint(format!(
+                    "part {} of {} is on try {}, past the job's reposts",
+                    exception.part + 1,
+                    posted.name,
+                    exception.attempt
+                )));
+            }
             if exception.attempt > 0 {
                 state.attempts.insert(exception.part, exception.attempt);
             }
@@ -754,6 +796,7 @@ fn apply_checkpoint(
                     try_number: 1,
                     due: Duration::ZERO,
                     lane_failures: 0,
+                    rejection: None,
                 });
                 state.routed.set(part);
                 if count > 1 && part + 1 == count {
@@ -900,6 +943,9 @@ struct Tries {
     rejected: u32,
     rejected_reposts: u32,
     missing_reposts: u32,
+    // The reply to a post under the part's current id was lost, so a 441
+    // to it may be the server holding that post: asked with STAT first.
+    reply_lost: bool,
 }
 
 // A part to post, under the Message-ID of `attempt`.
@@ -921,6 +967,9 @@ enum CheckKind {
     // A part below a checkpoint's mark, not delivered: was it posted before
     // the run stopped?
     Resume,
+    // A post under an id whose earlier reply was lost was refused (441):
+    // is the article there from the earlier post?
+    AfterRejection,
 }
 
 #[derive(Debug, Clone)]
@@ -934,6 +983,8 @@ struct Check {
     due: Duration,
     // How often the lane failed under this check.
     lane_failures: u32,
+    // For `AfterRejection`, the server's refusal.
+    rejection: Option<String>,
 }
 
 struct FileState {
@@ -1040,6 +1091,9 @@ struct SaveState {
     last: Duration,
     // Parts to post under a new id once the sink has seen it.
     held: Vec<Post>,
+    // Saves failed in a row. After a failure the next save waits for the
+    // interval from the last try.
+    failures: u32,
 }
 
 struct State {
@@ -1117,16 +1171,19 @@ impl State {
         save.enabled
             && !save.saving
             && self.stop.is_none()
+            && (save.failures == 0 || now >= save.last.saturating_add(save.interval))
             && (!save.held.is_empty()
                 || (save.mark < self.total
                     && (save.blocked || self.frontier() + save.window / 2 >= save.mark))
-                || (save.dirty && now >= save.last + save.interval))
+                || (save.dirty && now >= save.last.saturating_add(save.interval)))
     }
 
-    // When a save for deliveries alone falls due, if one is waiting.
+    // When a save for deliveries alone, or the try after a failed save,
+    // falls due, if one is waiting.
     fn save_deadline(&self) -> Option<Duration> {
         let save = &self.save;
-        (save.enabled && save.dirty && !save.saving).then(|| save.last + save.interval)
+        (save.enabled && (save.dirty || save.failures > 0) && !save.saving)
+            .then(|| save.last.saturating_add(save.interval))
     }
 
     // A checkpoint for the sink, its mark moved a window past the next part
@@ -1149,9 +1206,25 @@ impl State {
     fn saved(&mut self, mark: u64, held: Vec<Post>) {
         self.save.saving = false;
         self.save.blocked = false;
+        self.save.failures = 0;
         self.save.mark = self.save.mark.max(mark);
         for post in held.into_iter().rev() {
             self.ready.push_front(post);
+        }
+    }
+
+    // The sink could not save a checkpoint: nothing it held counts as seen.
+    // The mark stays, `held` waits for the next save, and what the save
+    // carried is still to be saved. Too many failures in a row stop the job.
+    fn save_failed(&mut self, held: Vec<Post>, error: String) {
+        let save = &mut self.save;
+        save.saving = false;
+        save.dirty = true;
+        save.failures += 1;
+        let later = std::mem::replace(&mut save.held, held);
+        save.held.extend(later);
+        if save.failures >= MAX_SAVE_FAILURES {
+            self.stop_with(PostJobError::StateSaveFailed(error));
         }
     }
 
@@ -1339,6 +1412,26 @@ impl State {
         });
     }
 
+    // The server refused `post` (441): tried again under the same id, then
+    // under new ids, as the limits allow, else the part fails.
+    fn rejected(&mut self, job: &PostJob, mut post: Post, error: String, progress: &PostProgress) {
+        if post.tries.rejected < job.limits.rejected_retries {
+            post.tries.rejected += 1;
+            self.ready.push_front(post);
+            return;
+        }
+        match next_attempt(job, &post) {
+            Some(attempt) if post.tries.rejected_reposts < job.limits.rejected_reposts => {
+                post.tries.rejected_reposts += 1;
+                post.attempt = attempt;
+                post.tries.reply_lost = false;
+                progress.reposts.fetch_add(1, Ordering::AcqRel);
+                self.repost(post);
+            }
+            _ => self.fail(job, post, PartFailure::Rejected(error)),
+        }
+    }
+
     // Send `post` again under the same Message-ID, if its resends allow.
     fn resend(&mut self, job: &PostJob, mut post: Post, error: String) {
         post.tries.resends += 1;
@@ -1417,7 +1510,7 @@ struct Run<'a, 'b, L, C> {
     clock: &'a C,
     progress: &'a PostProgress,
     cancel: &'a PostCancel,
-    sink: Option<&'a (dyn Fn(PostCheckpoint) + Sync)>,
+    sink: Option<&'a CheckpointSink<'a>>,
     shared: &'a Shared,
     // The encoded output a lane's scratch has room for.
     output_capacity: usize,
@@ -1657,9 +1750,12 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
                 let (checkpoint, held) = state.take_checkpoint(now);
                 drop(state);
                 let mark = checkpoint.mark;
-                sink(checkpoint);
+                let result = sink(checkpoint);
                 state = self.shared.lock();
-                state.saved(mark, held);
+                match result {
+                    Ok(()) => state.saved(mark, held),
+                    Err(error) => state.save_failed(held, error),
+                }
                 self.shared.woken.notify_all();
                 continue;
             }
@@ -1747,7 +1843,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
     fn wait_busy(&self) {
         let mut state = self.shared.lock();
         let returns = state.lane_returns;
-        let deadline = self.clock.now() + self.job.limits.busy_retry;
+        let deadline = self.clock.now().saturating_add(self.job.limits.busy_retry);
         while !state.finished()
             && state.lane_returns == returns
             && self.clock.now() < deadline
@@ -1859,7 +1955,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
                 Err(Halt::Failed(_)) => unreachable!("nothing was sent"),
             };
         };
-        let mut in_flight = match lane.begin_post(len) {
+        let mut in_flight = match lane.begin_post_until(len, self.shared.signal.upload()) {
             Ok(in_flight) => in_flight,
             Err(failure) => {
                 return Sent::Answered {
@@ -2121,7 +2217,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
                     }
                     _ => message_id,
                 };
-                let due = self.clock.now() + job.check_delay;
+                let due = self.clock.now().saturating_add(job.check_delay);
                 let check = Check {
                     post,
                     kind: CheckKind::Delivery,
@@ -2130,6 +2226,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
                     try_number: 1,
                     due,
                     lane_failures: 0,
+                    rejection: None,
                 };
                 if job.check {
                     state.checks.push_back(check);
@@ -2145,6 +2242,17 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
             }
             Err(failure) => failure,
         };
+        if matches!(failure.error, NntpError::Stopped) {
+            // The job stopped while the article was paced: it was cut off
+            // and its lane is lost with it. The part was not sent; a resumed
+            // run posts it under the same id.
+            self.discard(lane);
+            let mut state = self.shared.lock();
+            state.ready.push_front(post);
+            drop(state);
+            self.shared.woken.notify_all();
+            return;
+        }
         self.progress.failures.fetch_add(1, Ordering::AcqRel);
         let verdict = failure.verdict();
         if !verdict.keep_connection {
@@ -2164,11 +2272,8 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
             PostDisposition::WaitForConnectionRoom if failure.point != PostPoint::AwaitingReply => {
                 state.resend(job, post, error)
             }
-            PostDisposition::CheckBeforeResend | PostDisposition::WaitForConnectionRoom
-                if !job.check =>
-            {
-                state.resend(job, post, error)
-            }
+            // The reply was lost: one check before it is sent again, whether
+            // or not the job checks its posts.
             PostDisposition::CheckBeforeResend | PostDisposition::WaitForConnectionRoom => {
                 state.checks_now.push_back(Check {
                     post,
@@ -2178,22 +2283,24 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
                     try_number: 1,
                     due: Duration::ZERO,
                     lane_failures: 0,
+                    rejection: None,
                 });
             }
-            PostDisposition::Rejected => {
-                let mut post = post;
-                if post.tries.rejected < job.limits.rejected_retries {
-                    post.tries.rejected += 1;
-                    state.ready.push_front(post);
-                } else if post.tries.rejected_reposts < job.limits.rejected_reposts {
-                    post.tries.rejected_reposts += 1;
-                    post.attempt += 1;
-                    self.progress.reposts.fetch_add(1, Ordering::AcqRel);
-                    state.repost(post);
-                } else {
-                    state.fail(job, post, PartFailure::Rejected(error));
-                }
+            // A 441 to an id whose earlier post lost its reply may mean the
+            // server holds that post: asked first.
+            PostDisposition::Rejected if post.tries.reply_lost => {
+                state.checks_now.push_back(Check {
+                    post,
+                    kind: CheckKind::AfterRejection,
+                    message_id,
+                    encoded_bytes,
+                    try_number: 1,
+                    due: Duration::ZERO,
+                    lane_failures: 0,
+                    rejection: Some(error),
+                });
             }
+            PostDisposition::Rejected => state.rejected(job, post, error, self.progress),
             PostDisposition::ServerRefusesPosting
             | PostDisposition::ServerConfiguration
             | PostDisposition::WaitForCredentials => {
@@ -2220,7 +2327,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
                         self.progress.checked.fetch_add(1, Ordering::AcqRel);
                     }
                 }
-                (CheckKind::BeforeResend, true) => {
+                (CheckKind::BeforeResend | CheckKind::AfterRejection, true) => {
                     // The post whose reply was lost arrived.
                     self.progress.parts_posted.fetch_add(1, Ordering::AcqRel);
                     if state.deliver(&check, self.progress, at) {
@@ -2228,7 +2335,13 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
                     }
                 }
                 (CheckKind::BeforeResend, false) => {
-                    state.resend(job, check.post, "the reply to the post was lost".into());
+                    let mut post = check.post;
+                    post.tries.reply_lost = true;
+                    state.resend(job, post, "the reply to the post was lost".into());
+                }
+                (CheckKind::AfterRejection, false) => {
+                    let error = check.rejection.unwrap_or_default();
+                    state.rejected(job, check.post, error, self.progress);
                 }
                 (CheckKind::Resume, found) => {
                     state.settle_resume(&check, found, self.progress, at);
@@ -2237,7 +2350,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
                     self.progress.failures.fetch_add(1, Ordering::AcqRel);
                     state.rechecks.push_back(Check {
                         try_number: check.try_number + 1,
-                        due: now + job.limits.recheck_delay,
+                        due: now.saturating_add(job.limits.recheck_delay),
                         lane_failures: 0,
                         ..check
                     });
@@ -2246,13 +2359,17 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
                     self.progress.failures.fetch_add(1, Ordering::AcqRel);
                     state.unchecked = state.unchecked.saturating_sub(1);
                     let mut post = check.post;
-                    if post.tries.missing_reposts < job.limits.missing_reposts {
-                        post.tries.missing_reposts += 1;
-                        post.attempt += 1;
-                        self.progress.reposts.fetch_add(1, Ordering::AcqRel);
-                        state.repost(post);
-                    } else {
-                        state.fail(job, post, PartFailure::Missing);
+                    match next_attempt(job, &post) {
+                        Some(attempt)
+                            if post.tries.missing_reposts < job.limits.missing_reposts =>
+                        {
+                            post.tries.missing_reposts += 1;
+                            post.attempt = attempt;
+                            post.tries.reply_lost = false;
+                            self.progress.reposts.fetch_add(1, Ordering::AcqRel);
+                            state.repost(post);
+                        }
+                        _ => state.fail(job, post, PartFailure::Missing),
                     }
                 }
             }
@@ -2357,13 +2474,21 @@ fn stream_article(
     Ok((sent, crc.finalize()))
 }
 
+// The try after `post`'s, unless it would pass the last try the job's
+// reposts allow.
+fn next_attempt(job: &PostJob, post: &Post) -> Option<u32> {
+    post.attempt
+        .checked_add(1)
+        .filter(|&attempt| attempt <= job.limits.max_attempt())
+}
+
 fn open_file<'f>(
     open: &'f mut Option<(u32, File)>,
     index: u32,
     file: &PostFile,
 ) -> Result<&'f File, PostJobError> {
     if open.as_ref().is_none_or(|(at, _)| *at != index) {
-        let opened = File::open(&file.path).map_err(|source| PostJobError::Open {
+        let opened = open_walked(&file.path, file.size).map_err(|source| PostJobError::Open {
             name: file.name.clone(),
             source,
         })?;

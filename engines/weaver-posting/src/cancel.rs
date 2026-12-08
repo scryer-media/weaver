@@ -10,10 +10,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 
+use weaver_nntp::upload::UploadStop;
+
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
 // The caller's cancel of a posting job. Cancelled, the job starts nothing
-// new, lets an article being sent finish, and ends every wait at once.
+// new, lets an article being sent finish unless it waits for its egress's
+// upload rate, and ends every wait at once. An article cut short in that
+// wait is not counted as sent: it goes out whole in a later run.
 #[derive(Default)]
 pub struct PostCancel {
     cancelled: AtomicBool,
@@ -62,10 +66,12 @@ impl Drop for OnCancel<'_> {
 }
 
 // A job's stop, set once when it is cancelled or stopped. A lane waiting
-// for room ends its wait on it.
+// for room ends its wait on it, and so does an article write waiting for its
+// egress's upload rate.
 #[derive(Default)]
 pub struct StopSignal {
     state: Mutex<StopState>,
+    upload: UploadStop,
 }
 
 #[derive(Default)]
@@ -85,6 +91,7 @@ impl StopSignal {
             state.stopped = true;
             std::mem::take(&mut state.wakers)
         };
+        self.upload.stop();
         for waker in wakers {
             waker.wake();
         }
@@ -92,6 +99,11 @@ impl StopSignal {
 
     pub fn is_stopped(&self) -> bool {
         self.state().stopped
+    }
+
+    // The stop as a lane's paced article writes see it.
+    pub fn upload(&self) -> &UploadStop {
+        &self.upload
     }
 
     // Ready once the job is stopped.

@@ -52,7 +52,10 @@ pub fn spawn_maintenance_worker(
 // History entries older than the retention setting go to the durable delete
 // queue, without their files.
 async fn run_history_retention(db: &Database, config: &SharedConfig) {
-    let days = config.read().await.history_retention_days();
+    let (days, posting) = {
+        let config = config.read().await;
+        (config.history_retention_days(), config.posting.enabled)
+    };
     if days == 0 {
         return;
     }
@@ -79,6 +82,10 @@ async fn run_history_retention(db: &Database, config: &SharedConfig) {
     }
 
     // Settled posting jobs follow the same setting, with their NZB files.
+    // While posting is off nothing of it is read.
+    if !posting {
+        return;
+    }
     let now_ms = now.saturating_mul(1000);
     match tokio::task::spawn_blocking(move || {
         crate::posting::prune_settled_posting(&posting_db, days, now_ms)

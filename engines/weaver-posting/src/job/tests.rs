@@ -197,6 +197,107 @@ fn a_plan_with_settings_that_cannot_post_is_refused() {
     assert!(planned.is_ok());
 }
 
+// Waits, counts and names past their bounds are refused, and the bounds
+// themselves pass.
+#[test]
+fn settings_past_their_bounds_are_refused() {
+    let base = || settings(Obfuscation::None);
+    let over = Duration::from_secs(60 * 60) + Duration::from_nanos(1);
+    let cases: Vec<(JobSettings, SettingsError)> = vec![
+        (
+            JobSettings {
+                check_delay: over,
+                ..base()
+            },
+            SettingsError::CheckDelay(over),
+        ),
+        (
+            {
+                let mut s = base();
+                s.limits.recheck_delay = over;
+                s
+            },
+            SettingsError::RecheckDelay(over),
+        ),
+        (
+            {
+                let mut s = base();
+                s.limits.busy_retry = Duration::from_secs(601);
+                s
+            },
+            SettingsError::BusyRetry(Duration::from_secs(601)),
+        ),
+        (
+            {
+                let mut s = base();
+                s.limits.resends = 101;
+                s
+            },
+            SettingsError::Resends(101),
+        ),
+        (
+            {
+                let mut s = base();
+                s.limits.check_tries = 101;
+                s
+            },
+            SettingsError::CheckTries(101),
+        ),
+        (
+            {
+                let mut s = base();
+                s.identity.domain = Some("d".repeat(256));
+                s
+            },
+            SettingsError::Domain,
+        ),
+        (
+            {
+                let mut s = base();
+                s.identity.from = "poster\t<p@example.invalid>".into();
+                s
+            },
+            SettingsError::From,
+        ),
+        (
+            {
+                let mut s = base();
+                s.identity.from = "poster\u{7f}<p@example.invalid>".into();
+                s
+            },
+            SettingsError::From,
+        ),
+    ];
+    for (settings, expected) in cases {
+        assert_eq!(validate_settings(&settings), Err(expected));
+    }
+
+    let mut at_bounds = base();
+    at_bounds.check_delay = Duration::from_secs(60 * 60);
+    at_bounds.limits.recheck_delay = Duration::from_secs(60 * 60);
+    at_bounds.limits.busy_retry = Duration::from_secs(600);
+    at_bounds.limits.resends = 100;
+    at_bounds.limits.check_tries = 100;
+    at_bounds.identity.domain = Some("d".repeat(255));
+    assert_eq!(validate_settings(&at_bounds), Ok(()));
+}
+
+// A job name that cannot name a file on every platform is refused.
+#[test]
+fn job_names_that_cannot_name_a_file_everywhere_are_refused() {
+    for bad in [
+        "a<b", "a>b", "a:b", "a\"b", "a|b", "a?b", "a*b", "trailing.", "trailing ", "CON",
+        "con", "Nul.txt", "com1", "LPT9.tar.gz", "aux.",
+    ] {
+        assert!(!check_job_name(bad), "{bad:?}");
+    }
+    assert!(!check_job_name(&"n".repeat(201)));
+    for good in ["show", "COM0", "LPT10", "console", "con-artist", "a.b"] {
+        assert!(check_job_name(good), "{good:?}");
+    }
+    assert!(check_job_name(&"n".repeat(200)));
+}
+
 // Scenario 14.2: a folder posts as its files and a PAR2 set over them, one
 // NZB names every file, and each file rebuilds from the stored articles
 // byte for byte, the PAR2 files included. Staging keeps only the file the
@@ -451,6 +552,44 @@ fn an_input_that_changes_size_fails_the_job_naming_it() {
     );
     assert_eq!(harness.server.lock().offers(), 0);
     assert!(staged_names(&staging.0).is_empty());
+}
+
+// An input swapped for a link to a file of the same size and modified time
+// fails the job naming it, before anything is posted.
+#[cfg(unix)]
+#[test]
+fn an_input_swapped_for_a_link_fails_the_job_naming_it() {
+    let root = dir("tree");
+    let other = dir("other");
+    let staging = dir("staging");
+    make_set(&root.0);
+    let plan = plan_job(
+        "set",
+        &root.0,
+        &[PathBuf::from("set")],
+        settings(Obfuscation::None),
+    )
+    .unwrap();
+    let input = root.0.join("set/with spaces.bin");
+    let copy = other.0.join("copy.bin");
+    std::fs::copy(&input, &copy).unwrap();
+    let modified = std::fs::metadata(&input).unwrap().modified().unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&copy)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    std::fs::remove_file(&input).unwrap();
+    std::os::unix::fs::symlink(&copy, &input).unwrap();
+    let harness = Harness::new(Script::default(), 2);
+    let run = run(&harness, &plan, &options(&staging.0));
+    assert!(
+        matches!(&run.outcome, Err(JobError::InputChanged { name }) if name == "set/with spaces.bin"),
+        "{:?}",
+        run.outcome
+    );
+    assert_eq!(harness.server.lock().offers(), 0);
 }
 
 // An empty file that has bytes by the time the job runs fails it, naming the

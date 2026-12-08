@@ -309,6 +309,68 @@ fn settings_a_plan_could_not_have_are_refused() {
     }
 }
 
+// A PAR2 shape the sizing could not have made is refused on decode.
+type ShapeCase = (fn(&mut Par2Shape), &'static str);
+
+#[test]
+fn a_par2_shape_no_sizing_could_make_is_refused() {
+    let cases: [ShapeCase; 6] = [
+        (|s| s.slice_bytes = 0, "a PAR2 slice size"),
+        (|s| s.slice_bytes = 716_802, "a PAR2 slice size"),
+        (
+            |s| s.slice_bytes = u64::MAX - 3,
+            "a PAR2 slice size past the job's largest",
+        ),
+        (|s| s.input_blocks = 32_769, "a PAR2 block count"),
+        (
+            |s| {
+                s.recovery_blocks = 32_769;
+                s.volumes = vec![32_769];
+            },
+            "a PAR2 block count",
+        ),
+        (
+            |s| s.volumes = vec![1, 2, 3],
+            "PAR2 volumes that do not hold the recovery blocks",
+        ),
+    ];
+    for (change, what) in cases {
+        let mut state = state();
+        change(state.plan.par2.as_mut().unwrap());
+        let bytes = state.encode().unwrap();
+        assert_eq!(ResumeState::decode(&bytes), Err(ResumeError::Value(what)));
+    }
+}
+
+// A try past what the job's reposts allow is refused on decode.
+#[test]
+fn a_try_past_the_jobs_reposts_is_refused() {
+    let mut state = state();
+    let max = state.plan.settings.limits.max_attempt();
+    let posting = state.progress.posting.as_mut().unwrap();
+    posting.files[0].exceptions[0].attempt = max;
+    let bytes = state.encode().unwrap();
+    assert!(ResumeState::decode(&bytes).is_ok());
+    state.progress.posting.as_mut().unwrap().files[0].exceptions[0].attempt = max + 1;
+    let bytes = state.encode().unwrap();
+    assert_eq!(
+        ResumeState::decode(&bytes),
+        Err(ResumeError::Value("a try past the job's reposts"))
+    );
+}
+
+// A wait past a day is refused on decode, before the settings are judged.
+#[test]
+fn a_wait_past_a_day_is_refused() {
+    let mut state = state();
+    state.plan.settings.check_delay = Duration::from_secs(24 * 60 * 60 + 1);
+    let bytes = state.encode().unwrap();
+    assert_eq!(
+        ResumeState::decode(&bytes),
+        Err(ResumeError::Value("a duration past a day"))
+    );
+}
+
 // A list's count is checked against its items' least size before anything
 // is reserved: ten files cannot fit in 100 bytes, so the count is refused
 // before an item is read (an item read would refuse its empty name).

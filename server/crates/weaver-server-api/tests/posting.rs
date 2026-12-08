@@ -468,3 +468,74 @@ async fn inputs_outside_the_allowed_folders_are_refused() {
         .await;
     assert_no_errors(&response);
 }
+
+// More than 32 tags, or a tag over 64 bytes, is refused with
+// `POSTING_PLAN_INVALID`; no job is made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn posting_job_tags_past_their_bounds_are_refused() {
+    let harness = TestHarness::new_with_posting(true).await;
+    let base = complete_with_a_file(&harness).await;
+    let quoted = |tags: Vec<String>| {
+        tags.iter()
+            .map(|tag| format!("{tag:?}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let many = quoted((0..33).map(|n| format!("t{n}")).collect());
+    let long = quoted(vec!["x".repeat(65)]);
+    for tags in [many, long] {
+        let response = harness
+            .execute(&create_mutation(
+                &base,
+                &format!(
+                    r#", overrides: {{ groups: ["alt.binaries.test"], from: "p <p@example.invalid>" }}, tags: [{tags}]"#
+                ),
+            ))
+            .await;
+        assert_eq!(code(&response).as_deref(), Some("POSTING_PLAN_INVALID"));
+    }
+    let response = harness.execute("{ postingJobs { items { id } } }").await;
+    assert_eq!(page_ids(&response_data(&response)), Vec::<u64>::new());
+}
+
+// Switching posting on when the routes cannot be reloaded saves it off
+// again and answers the error: the setting, the live value and the service
+// all read off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_posting_switch_goes_back_off_when_its_routes_cannot_be_built() {
+    use weaver_server_core::persistence::sql_runtime::SqlRuntime;
+    use weaver_server_core::settings::service::SettingsServiceQueries;
+
+    let harness = TestHarness::new_with_posting(false).await;
+    assert!(harness.handle.proxy_runtime().is_some());
+    // The route reload reads this table; without it the reload fails.
+    let datastore = harness.db.datastore();
+    SqlRuntime::run_in_transaction(&datastore, "test.drop_egresses", |tx| {
+        Box::pin(async move { tx.execute("DROP TABLE egress_interfaces", &[]).await })
+    })
+    .await
+    .unwrap();
+
+    let response = harness
+        .execute("mutation { updateSettings(input: { posting: { enabled: true } }) { posting { enabled } } }")
+        .await;
+    assert!(!response.errors.is_empty());
+    assert!(!harness.config.read().await.posting.enabled);
+    let db = harness.db.clone();
+    let saved = tokio::task::spawn_blocking(move || db.load_config().unwrap().posting.enabled)
+        .await
+        .unwrap();
+    assert!(!saved);
+    assert!(!service(&harness).enabled());
+    let read = harness
+        .execute("{ settings { posting { enabled } } postingPresence { enabled } }")
+        .await;
+    assert_no_errors(&read);
+    assert_eq!(
+        response_data(&read),
+        serde_json::json!({
+            "settings": { "posting": { "enabled": false } },
+            "postingPresence": { "enabled": false },
+        })
+    );
+}

@@ -19,6 +19,8 @@ struct Told {
     // Hold for the quota once this much is charged.
     soft: Option<u64>,
     zero: bool,
+    // The egress's rate granted, in bytes a second; none is no limit.
+    rate: Option<u64>,
 }
 
 // A revision and the wakers of the futures waiting for it to move.
@@ -70,7 +72,10 @@ impl UploadPolicy for TestPolicy {
         if told.soft.is_some_and(|soft| told.charged >= soft) {
             return Err(hold(UploadHoldCode::Quota));
         }
-        Ok(UploadGrant::default())
+        Ok(UploadGrant {
+            egress: told.rate,
+            global: None,
+        })
     }
 
     fn charge(&self, _egress: u32, bytes: u64) {
@@ -95,6 +100,24 @@ impl UploadPolicy for TestPolicy {
     }
 }
 
+// What the lanes sent beside the articles' own bytes: each POST line, each
+// article's terminator and each STAT line. No HEAD is asked while every
+// STAT finds its article.
+fn command_bytes(state: &ServerState) -> u64 {
+    let stats: u64 = state
+        .events
+        .iter()
+        .map(|event| match event {
+            Event::Stat { id, found } => {
+                assert!(found, "a STAT missed: a HEAD followed it");
+                format!("STAT <{id}>\r\n").len() as u64
+            }
+            _ => 0,
+        })
+        .sum();
+    state.offers() as u64 * b"POST\r\n".len() as u64 + state.articles as u64 * 3 + stats
+}
+
 fn harness(policy: &Arc<TestPolicy>, script: Script) -> Harness {
     let server = Server::start(script);
     let dialer = RouteDialer::direct_for_tests();
@@ -104,7 +127,8 @@ fn harness(policy: &Arc<TestPolicy>, script: Script) -> Harness {
 }
 
 // Plan 21.5 test 4, as the driver sees it: every byte posted is charged to
-// the egress once, and the lane's place on it is given back at the end.
+// the egress once, with the POST and STAT lines and the terminators sent
+// beside the articles, and the lane's place on it is given back at the end.
 #[test]
 fn what_the_lanes_post_is_charged_to_their_egress() {
     let policy = TestPolicy::new(Told::default());
@@ -113,7 +137,9 @@ fn what_the_lanes_post_is_charged_to_their_egress() {
     harness.run(&job(&files, 1)).expect("the job is delivered");
     let posted = harness.progress.bytes_posted.load(Ordering::SeqCst);
     assert!(posted > 0);
-    assert_eq!(policy.told().charged, posted);
+    let commands = command_bytes(&harness.server.lock());
+    assert!(commands > 0);
+    assert_eq!(policy.told().charged, posted + commands);
     drop(harness);
     assert_eq!(policy.told().lanes, 0);
 }
@@ -134,6 +160,7 @@ fn a_quota_crossed_mid_job_holds_new_articles_until_reset() {
     let saves = AtomicUsize::new(0);
     let sink = |_checkpoint: PostCheckpoint| {
         saves.fetch_add(1, Ordering::SeqCst);
+        Ok(())
     };
     let lanes = PoolLanes::new(&harness.client, ServerId(0));
     std::thread::scope(|scope| {
@@ -179,7 +206,32 @@ fn a_quota_crossed_mid_job_holds_new_articles_until_reset() {
     assert_eq!(
         policy.told().charged,
         harness.progress.bytes_posted.load(Ordering::SeqCst)
+            + command_bytes(&harness.server.lock())
     );
+}
+
+// A stop ends an article write held to its egress's rate: the job ends at
+// once, the article is not recorded, and its lane is dropped.
+#[test]
+fn a_cancel_ends_an_article_write_held_to_its_rate() {
+    let policy = TestPolicy::new(Told {
+        // A byte a second: the article's first write waits for days.
+        rate: Some(1),
+        ..Told::default()
+    });
+    let files = make_files(&[65_536]);
+    let harness = harness(&policy, Script::default());
+    let job = job(&files, 1);
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| harness.run(&job));
+        drop(harness.server.wait_until(|state| state.offers() == 1));
+        harness.cancel.cancel();
+        assert!(matches!(run.join().unwrap(), Err(PostJobError::Cancelled)));
+    });
+    assert!(harness.server.lock().articles().is_empty());
+    assert_eq!(harness.progress.parts_posted.load(Ordering::SeqCst), 0);
+    drop(harness);
+    assert_eq!(policy.told().lanes, 0);
 }
 
 // A limit of zero holds the job before its first article, and lifting it

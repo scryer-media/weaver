@@ -28,7 +28,7 @@ use crate::identity::{IdentityPlan, JobSeed, Obfuscation};
 use crate::job::{
     JobPlan, JobSettings, Recovery, check_job_name, planned_archive, validate_settings,
 };
-use crate::par2_sizing::Par2Shape;
+use crate::par2_sizing::{MAX_INPUT_BLOCKS, Par2Shape, max_slice_bytes};
 use crate::walk::{FileTime, WalkedFile, check_name, duplicate_name};
 
 const MAGIC: &[u8; 4] = b"WPJR";
@@ -36,6 +36,9 @@ pub const RESUME_FORMAT_VERSION: u16 = 3;
 
 // The most bytes a resume value takes.
 pub const MAX_RESUME_BYTES: usize = 16 * 1024 * 1024;
+
+// The longest wait a resume value may hold.
+const MAX_DURATION: Duration = Duration::from_secs(24 * 60 * 60);
 
 // The longest id a server may name (RFC 5536).
 const MAX_SERVER_ID_BYTES: usize = 250;
@@ -126,6 +129,16 @@ impl ResumeState {
         }
         let recovery = input.option(|input| input.list(RECOVERY_LEAST, read_staged))?;
         let posting = input.option(read_checkpoint)?;
+        let max_attempt = plan.settings.limits.max_attempt();
+        if posting.iter().any(|checkpoint| {
+            checkpoint.files.iter().any(|file| {
+                file.exceptions
+                    .iter()
+                    .any(|exception| exception.attempt > max_attempt)
+            })
+        }) {
+            return Err(ResumeError::Value("a try past the job's reposts"));
+        }
         if !input.0.is_empty() {
             return Err(ResumeError::Trailing(input.0.len()));
         }
@@ -231,6 +244,13 @@ fn read_plan(input: &mut Reader<'_>) -> Result<JobPlan, ResumeError> {
         },
         &settings,
     );
+    if let Some(shape) = &par2 {
+        let largest = match &archive {
+            Some(archive) => archive.estimate_bytes,
+            None => files.iter().map(|file| file.size).max().unwrap_or(0),
+        };
+        check_par2_shape(shape, max_slice_bytes(largest, settings.article_bytes))?;
+    }
     Ok(JobPlan {
         name,
         base,
@@ -241,6 +261,28 @@ fn read_plan(input: &mut Reader<'_>) -> Result<JobPlan, ResumeError> {
         par2,
         settings,
     })
+}
+
+// Refuse a PAR2 shape the sizing could not have made: a slice of no bytes,
+// not a multiple of 4 or past `max_slice`, more than `MAX_INPUT_BLOCKS`
+// input or recovery blocks, or volumes that do not hold the recovery blocks.
+fn check_par2_shape(shape: &Par2Shape, max_slice: u64) -> Result<(), ResumeError> {
+    if shape.slice_bytes == 0 || !shape.slice_bytes.is_multiple_of(4) {
+        return Err(ResumeError::Value("a PAR2 slice size"));
+    }
+    if shape.slice_bytes > max_slice {
+        return Err(ResumeError::Value("a PAR2 slice size past the job's largest"));
+    }
+    if u64::from(shape.input_blocks) > MAX_INPUT_BLOCKS
+        || u64::from(shape.recovery_blocks) > MAX_INPUT_BLOCKS
+    {
+        return Err(ResumeError::Value("a PAR2 block count"));
+    }
+    let held: u64 = shape.volumes.iter().map(|&blocks| u64::from(blocks)).sum();
+    if held != u64::from(shape.recovery_blocks) {
+        return Err(ResumeError::Value("PAR2 volumes that do not hold the recovery blocks"));
+    }
+    Ok(())
 }
 
 // A file's or folder's name, refused unless the walk could have made it, so
@@ -538,7 +580,11 @@ impl<'a> Reader<'a> {
         if nanos >= 1_000_000_000 {
             return Err(ResumeError::Value("a duration's nanoseconds"));
         }
-        Ok(Duration::new(secs, nanos))
+        let duration = Duration::new(secs, nanos);
+        if duration > MAX_DURATION {
+            return Err(ResumeError::Value("a duration past a day"));
+        }
+        Ok(duration)
     }
 
     // A count, then that many items, each at least `least` bytes encoded.

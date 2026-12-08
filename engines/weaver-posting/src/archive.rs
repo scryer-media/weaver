@@ -24,7 +24,7 @@ use sevenz_turbo::{
 use thiserror::Error;
 
 use crate::cancel::PostCancel;
-use crate::walk::WalkedFile;
+use crate::walk::{WalkedFile, open_walked};
 
 // The levels each codec takes.
 pub const MAX_LZMA2_LEVEL: u8 = 9;
@@ -299,9 +299,18 @@ impl InputReader<'_> {
         let file = match &mut self.open {
             Some(file) => file,
             None => {
-                let opened = File::open(&self.file.path).map_err(|source| ArchiveError::Read {
-                    name: self.file.name.clone(),
-                    source,
+                // Not a regular file of its walked size is a changed input.
+                let opened = open_walked(&self.file.path, self.file.size).map_err(|source| {
+                    if source.kind() == std::io::ErrorKind::InvalidData {
+                        ArchiveError::InputChanged {
+                            name: self.file.name.clone(),
+                        }
+                    } else {
+                        ArchiveError::Read {
+                            name: self.file.name.clone(),
+                            source,
+                        }
+                    }
                 })?;
                 self.open.insert(opened)
             }

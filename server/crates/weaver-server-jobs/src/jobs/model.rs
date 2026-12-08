@@ -597,6 +597,8 @@ pub const POSTING_POST_FAILED: &str = "POSTING_POST_FAILED";
 pub const POSTING_STATE_UNREADABLE: &str = "POSTING_STATE_UNREADABLE";
 /// The NZB could not be written.
 pub const POSTING_NZB_FAILED: &str = "POSTING_NZB_FAILED";
+/// The job's state could not be saved during its run; the job is paused.
+pub const POSTING_SAVE_FAILED: &str = "POSTING_SAVE_FAILED";
 /// No posting job has that id.
 pub const POSTING_JOB_NOT_FOUND: &str = "POSTING_JOB_NOT_FOUND";
 /// The job is not in a state the request applies to.

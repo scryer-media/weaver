@@ -168,6 +168,51 @@ fn a_hold_leaves_the_rate_in_force_until_the_next_article() {
     assert_eq!(control.rate_bytes_per_sec(), 0);
 }
 
+// A stop ends a paced wait, one in progress or one begun after it; the bytes
+// stay charged, since they were sent.
+#[test]
+fn a_stop_ends_a_paced_wait() {
+    let policy = Arc::new(Told::default());
+    // A byte a second: the write waits for days.
+    policy.answer(1, grant(Some(1), None));
+    let meter = UploadMeter::new(policy.clone());
+    meter.admit(1).unwrap();
+    let control = meter.egresses.control(StableServerId(1));
+    let stop = Arc::new(UploadStop::new());
+
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| meter.pace_until(1, 1_000_000, &stop));
+        while control.rate_waits_begun() == 0 {
+            std::thread::yield_now();
+        }
+        stop.stop();
+        assert!(waiting.join().unwrap().is_err());
+    });
+    assert!(stop.is_stopped());
+    assert!(meter.pace_until(1, 1_000_000, &stop).is_err());
+    assert_eq!(policy.charged(1), 2_000_000);
+}
+
+// Bytes charged unpaced count against the policy and the rate, and the
+// write that charges them does not wait: the next paced write waits for them.
+#[test]
+fn bytes_charged_unpaced_count_without_a_wait() {
+    let policy = Arc::new(Told::default());
+    policy.answer(1, grant(Some(1_000), None));
+    let meter = UploadMeter::new(policy.clone());
+    meter.admit(1).unwrap();
+    let control = meter.egresses.control(StableServerId(1));
+
+    meter.charge_unpaced(1, 1_000_000);
+    assert_eq!(policy.charged(1), 1_000_000);
+    assert_eq!(control.rate_waits_begun(), 0);
+    // A write of one more byte is due after the million charged: about a
+    // thousand seconds on the schedule's clock.
+    let at = meter.scheduled(1, &[1], || 50_000)[0];
+    assert!(at >= 999_000_000, "due at {at} µs");
+    assert_eq!(policy.charged(1), 1_000_001);
+}
+
 // One meter per registry: a second policy set keeps the first.
 #[test]
 fn a_registry_keeps_its_first_upload_policy() {

@@ -540,7 +540,7 @@ pub struct PostingPresence {
     pub enabled: bool,
     /// There is a posting job, in any state.
     pub jobs: bool,
-    /// A posting job is not paused or held.
+    /// A run is under way for a posting job.
     pub running: bool,
 }
 

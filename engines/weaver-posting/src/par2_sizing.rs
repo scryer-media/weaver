@@ -106,6 +106,17 @@ pub fn par2_shape(file_sizes: &[u64], article_bytes: u64) -> Result<Par2Shape, P
     })
 }
 
+// The largest slice `par2_shape` makes for files whose largest is `largest`
+// bytes, posted in articles of `article_bytes`: the slice that makes that
+// file one block.
+pub fn max_slice_bytes(largest: u64, article_bytes: u64) -> u64 {
+    let article = article_bytes.max(1);
+    largest
+        .div_ceil(article)
+        .max(1)
+        .saturating_mul(article)
+}
+
 fn input_blocks(file_sizes: &[u64], slice: u128) -> u128 {
     file_sizes
         .iter()

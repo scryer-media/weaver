@@ -32,7 +32,7 @@ use crate::buffer::PostingBuffer;
 use crate::cancel::PostCancel;
 use crate::clock::Clock;
 use crate::driver::{
-    DEFAULT_CHECK_DELAY, DEFAULT_CHECKPOINT_INTERVAL, DEFAULT_CHECKPOINT_WINDOW,
+    CheckpointSink, DEFAULT_CHECK_DELAY, DEFAULT_CHECKPOINT_INTERVAL, DEFAULT_CHECKPOINT_WINDOW,
     DEFAULT_LINE_LENGTH, PostCheckpoint, PostFile, PostJob, PostJobError, PostLimits, PostProgress,
     PostResume, PostedJob, post_files_resumable,
 };
@@ -128,18 +128,43 @@ pub enum SettingsError {
     #[error("the Newsgroups line is over {MAX_HEADER_LINE_OCTETS} octets")]
     GroupsTooLong,
     #[error(
-        "the From value is empty, over {MAX_HEADER_LINE_OCTETS} octets, or holds a CR, LF or NUL"
+        "the From value is empty, over {MAX_HEADER_LINE_OCTETS} octets, or holds a control character"
     )]
     From,
     #[error(
-        "the Message-ID domain is empty or holds whitespace, a bracket, an @ or a control character"
+        "the Message-ID domain is empty, over {MAX_DOMAIN_BYTES} bytes, or holds whitespace, a bracket, an @ or a control character"
     )]
     Domain,
     #[error(
         "compression level {0} is outside 0..={MAX_LZMA2_LEVEL} for LZMA2 or {MIN_ZSTD_LEVEL}..={MAX_ZSTD_LEVEL} for Zstandard"
     )]
     Level(u8),
+    #[error("the check delay {0:?} is over {MAX_CHECK_DELAY:?}")]
+    CheckDelay(Duration),
+    #[error("the recheck delay {0:?} is over {MAX_CHECK_DELAY:?}")]
+    RecheckDelay(Duration),
+    #[error("the busy retry {0:?} is over {MAX_BUSY_RETRY:?}")]
+    BusyRetry(Duration),
+    #[error("{0} resends is over {MAX_TRIES}")]
+    Resends(u32),
+    #[error("{0} check tries is over {MAX_TRIES}")]
+    CheckTries(u32),
 }
+
+// The longest wait before an article is checked, or checked again.
+pub const MAX_CHECK_DELAY: Duration = Duration::from_secs(60 * 60);
+
+// The longest wait for a lane before asking again.
+pub const MAX_BUSY_RETRY: Duration = Duration::from_secs(10 * 60);
+
+// The most resends, and the most checks, one article is given.
+pub const MAX_TRIES: u32 = 100;
+
+// The longest Message-ID domain.
+pub const MAX_DOMAIN_BYTES: usize = 255;
+
+// The longest job name.
+pub const MAX_JOB_NAME_BYTES: usize = 200;
 
 impl SettingsError {
     // What was refused, for a caller that names it without the value.
@@ -152,6 +177,11 @@ impl SettingsError {
             Self::From => "a From value",
             Self::Domain => "a Message-ID domain",
             Self::Level(_) => "a compression level",
+            Self::CheckDelay(_) => "a check delay",
+            Self::RecheckDelay(_) => "a recheck delay",
+            Self::BusyRetry(_) => "a busy retry",
+            Self::Resends(_) => "a resend count",
+            Self::CheckTries(_) => "a check try count",
         }
     }
 }
@@ -191,12 +221,13 @@ pub fn validate_settings(settings: &JobSettings) -> Result<(), SettingsError> {
     let from = &settings.identity.from;
     if from.is_empty()
         || "From: ".len() + from.len() > MAX_HEADER_LINE_OCTETS
-        || from.bytes().any(|byte| matches!(byte, b'\r' | b'\n' | 0))
+        || from.chars().any(char::is_control)
     {
         return Err(SettingsError::From);
     }
     if let Some(domain) = &settings.identity.domain
         && (domain.is_empty()
+            || domain.len() > MAX_DOMAIN_BYTES
             || domain.chars().any(|c| {
                 c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '@' | '[' | ']')
             }))
@@ -213,16 +244,52 @@ pub fn validate_settings(settings: &JobSettings) -> Result<(), SettingsError> {
             }
         }
     }
+    if settings.check_delay > MAX_CHECK_DELAY {
+        return Err(SettingsError::CheckDelay(settings.check_delay));
+    }
+    let limits = &settings.limits;
+    if limits.recheck_delay > MAX_CHECK_DELAY {
+        return Err(SettingsError::RecheckDelay(limits.recheck_delay));
+    }
+    if limits.busy_retry > MAX_BUSY_RETRY {
+        return Err(SettingsError::BusyRetry(limits.busy_retry));
+    }
+    if limits.resends > MAX_TRIES {
+        return Err(SettingsError::Resends(limits.resends));
+    }
+    if limits.check_tries > MAX_TRIES {
+        return Err(SettingsError::CheckTries(limits.check_tries));
+    }
     Ok(())
 }
 
-// Whether `name` can name a job: its PAR2 set, staging folder and NZB.
+// Whether `name` can name a job: its PAR2 set, staging folder and NZB, on
+// any platform the files may land on.
 pub fn check_job_name(name: &str) -> bool {
     !(name.is_empty()
+        || name.len() > MAX_JOB_NAME_BYTES
         || name == "."
         || name == ".."
-        || name.contains(['/', '\\'])
-        || name.chars().any(char::is_control))
+        || name.contains(['/', '\\', '<', '>', ':', '"', '|', '?', '*'])
+        || name.chars().any(char::is_control)
+        || name.ends_with(['.', ' '])
+        || windows_device_name(name))
+}
+
+// Whether `name`, before its first dot, is a name Windows keeps for a
+// device, in any case: CON, PRN, AUX, NUL, COM1 to COM9 or LPT1 to LPT9.
+fn windows_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    let stem = stem.to_ascii_uppercase();
+    match stem.as_str() {
+        "CON" | "PRN" | "AUX" | "NUL" => true,
+        _ => {
+            let bytes = stem.as_bytes();
+            bytes.len() == 4
+                && (stem.starts_with("COM") || stem.starts_with("LPT"))
+                && (b'1'..=b'9').contains(&bytes[3])
+        }
+    }
 }
 
 // A job fixed before anything is read: its files, their sizes and modified
@@ -400,7 +467,9 @@ pub fn plan_job(
 }
 
 // Called with the job's resume state as it moves on, at a bounded rate.
-pub type ResumeSink = Arc<dyn Fn(&ResumeState) + Send + Sync>;
+// Returns why a state could not be saved; see `PostResume::sink` for what a
+// failed save means to the run.
+pub type ResumeSink = Arc<dyn Fn(&ResumeState) -> Result<(), String> + Send + Sync>;
 
 // Called with an input's index once the archive has read all of it.
 pub type ArchiveProgress = Arc<dyn Fn(usize) + Send + Sync>;
@@ -504,12 +573,14 @@ fn run_staged<L: PostingLanes, C: Clock>(
     let prior = options.resume_from.as_ref();
     // The state the sink is given: the plan before anything is made, the
     // recovery files once they are, then each checkpoint the driver saves.
+    // A save before the driver's may fail without harm: nothing is offered
+    // before the driver's first save, which carries all of it.
     let state = options.resume_sink.as_ref().map(|sink| {
         let state = ResumeState {
             plan: plan.clone(),
             progress: prior.cloned().unwrap_or_default(),
         };
-        sink(&state);
+        let _ = sink(&state);
         (Mutex::new(state), sink)
     });
     // In 7z mode the archive is the payload, and the recovery set is sized
@@ -530,7 +601,7 @@ fn run_staged<L: PostingLanes, C: Clock>(
         let listed = listed_file(archive);
         if state.progress.archive.as_ref() != Some(&listed) {
             state.progress.archive = Some(listed);
-            sink(&state);
+            let _ = sink(&state);
         }
     }
     let archive_input = archive.as_ref().map(|archive| WalkedFile {
@@ -563,15 +634,16 @@ fn run_staged<L: PostingLanes, C: Clock>(
         let listed: Vec<RecoveryFile> = recovery.iter().map(listed_file).collect();
         if state.progress.recovery.as_ref() != Some(&listed) {
             state.progress.recovery = Some(listed);
-            sink(&state);
+            let _ = sink(&state);
         }
     }
     let save = |checkpoint: PostCheckpoint| {
-        if let Some((state, sink)) = &state {
-            let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
-            state.progress.posting = Some(checkpoint);
-            sink(&state);
-        }
+        let Some((state, sink)) = &state else {
+            return Ok(());
+        };
+        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.progress.posting = Some(checkpoint);
+        sink(&state)
     };
 
     let job = post_job(plan, payload, &recovery);
@@ -584,9 +656,7 @@ fn run_staged<L: PostingLanes, C: Clock>(
         context.cancel,
         PostResume {
             prior: prior.and_then(|prior| prior.posting.as_ref()),
-            sink: state
-                .is_some()
-                .then_some(&save as &(dyn Fn(PostCheckpoint) + Sync)),
+            sink: state.is_some().then_some(&save as &CheckpointSink<'_>),
             window: options.checkpoint_window,
             interval: options.checkpoint_interval,
         },
@@ -854,15 +924,20 @@ fn post_job(plan: &JobPlan, payload: &[WalkedFile], recovery: &[StagedFile]) -> 
     }
 }
 
-// Every input still has the size and modified time the plan recorded, and
-// every empty file is still empty.
+// Every input is still a regular file, not a link, with the size and
+// modified time the plan recorded, and every empty file is still empty.
 fn confirm_inputs(plan: &JobPlan) -> Result<(), JobError> {
     for file in &plan.files {
         let metadata =
-            std::fs::metadata(&file.path).map_err(|source| JobError::InputUnreadable {
+            std::fs::symlink_metadata(&file.path).map_err(|source| JobError::InputUnreadable {
                 name: file.name.clone(),
                 source,
             })?;
+        if !metadata.file_type().is_file() {
+            return Err(JobError::InputChanged {
+                name: file.name.clone(),
+            });
+        }
         let modified = metadata
             .modified()
             .map_err(|source| JobError::InputUnreadable {
@@ -877,13 +952,13 @@ fn confirm_inputs(plan: &JobPlan) -> Result<(), JobError> {
     }
     // An empty file is recorded by name alone, so it must still be empty.
     for name in &plan.empty_files {
-        let metadata = std::fs::metadata(plan.base.join(name)).map_err(|source| {
+        let metadata = std::fs::symlink_metadata(plan.base.join(name)).map_err(|source| {
             JobError::InputUnreadable {
                 name: name.clone(),
                 source,
             }
         })?;
-        if metadata.len() != 0 {
+        if !metadata.file_type().is_file() || metadata.len() != 0 {
             return Err(JobError::InputChanged { name: name.clone() });
         }
     }

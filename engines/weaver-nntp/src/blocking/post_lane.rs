@@ -27,7 +27,7 @@ use crate::error::{NntpError, Result};
 use crate::pool::{BlockingConnectionPermit, ServerId};
 use crate::server_caps::{self, Posting};
 use crate::transfer::StableServerId;
-use crate::upload::{UploadChange, UploadHold, UploadLane};
+use crate::upload::{UploadChange, UploadHold, UploadLane, UploadStop};
 
 // Slowest an article write may run before it counts as stalled. An article
 // gets this rate's time for its size, and never less than the shortest
@@ -279,7 +279,7 @@ impl BlockingPostLane {
     // terminator. `Ok` is the server's 240, with the Message-ID the server
     // named in it, if it named one.
     pub fn post(&mut self, article: &[u8]) -> std::result::Result<Posted, PostFailure> {
-        let mut in_flight = self.begin(article.len())?;
+        let mut in_flight = self.begin(article.len(), None)?;
         in_flight.write(article)?;
         in_flight.finish()
     }
@@ -295,14 +295,27 @@ impl BlockingPostLane {
         &mut self,
         raw_part_bytes: u64,
     ) -> std::result::Result<PostInFlight<'_>, PostFailure> {
-        self.begin(encoded_upper_bound(raw_part_bytes))
+        self.begin(encoded_upper_bound(raw_part_bytes), None)
+    }
+
+    // As [`Self::begin_post`], with the article's paced writes ended by
+    // `stop`: a write whose wait for the rate is cut short by it fails at
+    // [`PostPoint::Sending`] with [`NntpError::Stopped`], and the lane is
+    // lost, since the server is left inside the article.
+    pub fn begin_post_until<'a>(
+        &'a mut self,
+        raw_part_bytes: u64,
+        stop: &'a UploadStop,
+    ) -> std::result::Result<PostInFlight<'a>, PostFailure> {
+        self.begin(encoded_upper_bound(raw_part_bytes), Some(stop))
     }
 
     // POST and its 340, for an article of at most `article_bytes` bytes.
-    fn begin(
-        &mut self,
+    fn begin<'a>(
+        &'a mut self,
         article_bytes: usize,
-    ) -> std::result::Result<PostInFlight<'_>, PostFailure> {
+        stop: Option<&'a UploadStop>,
+    ) -> std::result::Result<PostInFlight<'a>, PostFailure> {
         if !self.is_healthy() {
             let error = self
                 .lost
@@ -322,6 +335,7 @@ impl BlockingPostLane {
             lane: self,
             deadline,
             ended: false,
+            stop,
         })
     }
 
@@ -332,6 +346,26 @@ impl BlockingPostLane {
             self.lose(clone_nntp_error(&failure.error));
         }
         failure
+    }
+
+    // Charge `bytes` the lane sent outside an article's paced writes (its
+    // commands and the article's terminator) to its egress's uploads, with
+    // no wait: the articles' own pacing pays for them.
+    fn charge_unpaced(&self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        if let Some(upload) = &self.upload {
+            upload
+                .meter
+                .charge_unpaced(upload.egress, usize::try_from(bytes).unwrap_or(usize::MAX));
+        }
+    }
+
+    // Charge the command bytes the connection sent since it had sent
+    // `before`.
+    fn charge_commands_since(&self, before: u64) {
+        self.charge_unpaced(self.conn.command_bytes_sent.saturating_sub(before));
     }
 
     fn lose(&mut self, error: NntpError) {
@@ -345,8 +379,10 @@ impl BlockingPostLane {
     fn offer(&mut self) -> std::result::Result<(), PostFailure> {
         let at = |point| move |error| PostFailure { point, error };
 
-        self.conn
-            .write_command_frame(&Command::Post)
+        let before = self.conn.command_bytes_sent;
+        let written = self.conn.write_command_frame(&Command::Post);
+        self.charge_commands_since(before);
+        written
             .and_then(|()| self.conn.flush_commands())
             .map_err(at(PostPoint::BeforeArticle))?;
         let offer = self
@@ -388,7 +424,10 @@ impl BlockingPostLane {
 
         self.conn
             .write_bytes_before(ARTICLE_TERMINATOR, deadline)
-            .and_then(|()| self.conn.flush_commands_before(deadline))
+            .map_err(at(PostPoint::Sending))?;
+        self.charge_unpaced(ARTICLE_TERMINATOR.len() as u64);
+        self.conn
+            .flush_commands_before(deadline)
             .map_err(at(PostPoint::Sending))?;
         let reply = self
             .conn
@@ -413,7 +452,10 @@ impl BlockingPostLane {
         if let Some(error) = &self.lost {
             return Err(clone_nntp_error(error));
         }
-        self.conn.probe_exists(message_ids)
+        let before = self.conn.command_bytes_sent;
+        let found = self.conn.probe_exists(message_ids);
+        self.charge_commands_since(before);
+        found
     }
 
     // Which of the articles this poster sent the server holds. As
@@ -425,8 +467,12 @@ impl BlockingPostLane {
         if let Some(error) = &self.lost {
             return Err(clone_nntp_error(error));
         }
-        self.conn
-            .probe_exists_with(message_ids, super::StatProof::NamedArticle)
+        let before = self.conn.command_bytes_sent;
+        let found = self
+            .conn
+            .probe_exists_with(message_ids, super::StatProof::NamedArticle);
+        self.charge_commands_since(before);
+        found
     }
 
     // End the session: QUIT on a healthy connection, a plain close otherwise.
@@ -445,6 +491,8 @@ pub struct PostInFlight<'a> {
     deadline: Instant,
     // The article ended: finished, or failed and the lane lost.
     ended: bool,
+    // What ends a paced write's wait, if anything does.
+    stop: Option<&'a UploadStop>,
 }
 
 impl PostInFlight<'_> {
@@ -467,11 +515,27 @@ impl PostInFlight<'_> {
         };
         match written {
             Ok(()) => {
-                if let Some(upload) = &self.lane.upload {
-                    let waited = upload.meter.pace(upload.egress, bytes.len());
-                    self.deadline = self.deadline.checked_add(waited).unwrap_or(self.deadline);
+                let Some(upload) = &self.lane.upload else {
+                    return Ok(());
+                };
+                let paced = match self.stop {
+                    Some(stop) => upload.meter.pace_until(upload.egress, bytes.len(), stop),
+                    None => Ok(upload.meter.pace(upload.egress, bytes.len())),
+                };
+                match paced {
+                    Ok(waited) => {
+                        self.deadline = self.deadline.checked_add(waited).unwrap_or(self.deadline);
+                        Ok(())
+                    }
+                    Err(_) => {
+                        self.ended = true;
+                        self.lane.lose(NntpError::Stopped);
+                        Err(PostFailure {
+                            point: PostPoint::Sending,
+                            error: NntpError::Stopped,
+                        })
+                    }
                 }
-                Ok(())
             }
             Err(error) => {
                 self.ended = true;

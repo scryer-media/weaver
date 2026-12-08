@@ -19,4 +19,6 @@ pub use settings::{
     Resolved, ResolvedSettings, SETTINGS_VERSION, SettingsDecodeError, check_layer,
     check_profile_name, decode_settings, encode_settings, resolve,
 };
-pub use store::{PostingProfile, PostingStore, StoreError};
+pub use store::{
+    MAX_JOB_TAGS, MAX_TAG_BYTES, PostingProfile, PostingStore, StoreError, check_tags,
+};

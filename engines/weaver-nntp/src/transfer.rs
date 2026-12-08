@@ -961,6 +961,15 @@ impl ServerTransferControl {
         });
     }
 
+    // Blocking rate waits that went past the fast path, over the control's
+    // life.
+    #[cfg(test)]
+    pub(crate) fn rate_waits_begun(&self) -> u64 {
+        self.path_counters
+            .rate_wait_lock_acquisitions
+            .load(Ordering::Relaxed)
+    }
+
     #[cfg(test)]
     fn path_snapshot(&self) -> TransferPathSnapshot {
         TransferPathSnapshot {
@@ -1270,24 +1279,52 @@ impl ServerTransferControl {
         waited
     }
 
-    fn wait_blocking(&self, mut ticket: RateTicket) -> Duration {
+    fn wait_blocking(&self, ticket: RateTicket) -> Duration {
+        self.wait_blocking_or_stop(ticket, None).0
+    }
+
+    // Ring every blocking rate wait on this control, so each looks again at
+    // its schedule and at the stop it waits with.
+    pub(crate) fn wake_rate_waiters(&self) {
+        let _waiters = self
+            .rate_wait_lock
+            .lock()
+            .expect("server transfer rate wait state poisoned");
+        self.rate_changed.notify_all();
+    }
+
+    // As `wait_blocking`, ended early once `stop` is set: it is read under
+    // the wait's lock, so a stop that sets it and then rings
+    // `wake_rate_waiters` is never missed. Returns the time waited, and
+    // whether the wait ended on the stop.
+    fn wait_blocking_or_stop(
+        &self,
+        mut ticket: RateTicket,
+        stop: Option<&AtomicBool>,
+    ) -> (Duration, bool) {
+        let stopped = || stop.is_some_and(|stop| stop.load(Ordering::Acquire));
         let schedule = self.rate_schedule.load(Ordering::Acquire);
         if schedule >> RATE_SCHEDULE_EPOCH_SHIFT == ticket.epoch
             && (self.rate_bytes_per_sec.load(Ordering::Acquire) == 0
                 || ticket.target_micros <= self.rate_now_micros())
         {
-            return Duration::ZERO;
+            return (Duration::ZERO, false);
         }
         #[cfg(test)]
         self.path_counters
             .rate_wait_lock_acquisitions
             .fetch_add(1, Ordering::Relaxed);
         let mut waited = Duration::ZERO;
+        let mut ended_on_stop = false;
         let mut wait_guard = self
             .rate_wait_lock
             .lock()
             .expect("server transfer rate wait state poisoned");
         loop {
+            if stopped() {
+                ended_on_stop = true;
+                break;
+            }
             let schedule = self.rate_schedule.load(Ordering::Acquire);
             if schedule >> RATE_SCHEDULE_EPOCH_SHIFT != ticket.epoch {
                 let Some(refreshed) = self.reserve_rate(ticket.bytes) else {
@@ -1314,7 +1351,7 @@ impl ServerTransferControl {
         }
         drop(wait_guard);
         self.add_throttle_wait(waited);
-        waited
+        (waited, ended_on_stop)
     }
 
     fn add_throttle_wait(&self, waited: Duration) {
@@ -1409,6 +1446,16 @@ impl RateCharge {
 
     pub(crate) fn wait_blocking(self) -> Duration {
         self.control.wait_blocking(self.ticket)
+    }
+
+    // As `wait_blocking`, ended once `stop` is set. The stop rings this
+    // level's control through `wake_rate_waiters`.
+    pub(crate) fn wait_blocking_or_stop(self, stop: &AtomicBool) -> (Duration, bool) {
+        self.control.wait_blocking_or_stop(self.ticket, Some(stop))
+    }
+
+    pub(crate) fn control(&self) -> &Arc<ServerTransferControl> {
+        &self.control
     }
 }
 

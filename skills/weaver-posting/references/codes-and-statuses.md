@@ -10,7 +10,7 @@
 | `PREPARING` | Its inputs are checked and its recovery set is made. | no |
 | `POSTING` | Its articles are being posted. | no |
 | `CHECKING` | Every article is sent; the last checks on the server are under way. | no |
-| `PAUSED` | Paused by the operator. Staging kept. `ResumePostingJob` queues it again. | no |
+| `PAUSED` | Paused by the operator, or because its state could not be saved (`errorCode` `POSTING_SAVE_FAILED`). Staging kept. `ResumePostingJob` queues it again. | no |
 | `HELD` | Held because posting was switched off during its run, or no server may post (`errorCode` `POSTING_NO_SERVER`). Staging kept. Turning posting on, or a server that may post, queues held jobs again; `ResumePostingJob` does too. | no |
 | `POSTED` | Every article posted and its NZB written. | yes |
 | `FAILED` | Stopped by an error; `errorCode` says which. | yes |
@@ -44,7 +44,7 @@ operator, and never retry the same input.
 | `POSTING_NO_GROUPS` | `PostingPlan`, `CreatePostingJob`: no layer names a newsgroup | Ask for the groups. Offer to save them as defaults. |
 | `POSTING_NO_FROM` | `PostingPlan`, `CreatePostingJob`: no layer names a From | Ask for the From. Offer to save it as a default. |
 | `POSTING_SETTINGS_INVALID` | A setting outside what can be posted with; a profile name that is blank, has a control character or is over 128 bytes | Fix the field the message names. |
-| `POSTING_PLAN_INVALID` | The inputs cannot be planned: none, unreadable, names that cannot be posted, too many, nothing with bytes, or a PAR3 set or LZMA2 level past the host's recovery memory | Report the message. |
+| `POSTING_PLAN_INVALID` | The inputs cannot be planned: none, unreadable, names that cannot be posted, too many, nothing with bytes, or a PAR3 set or LZMA2 level past the host's recovery memory; or `CreatePostingJob` has more than 32 tags or a tag over 64 bytes | Report the message. |
 | `POSTING_PROFILE_NOT_FOUND` | `profile` names no saved profile | Re-read `PostingProfiles`. |
 | `POSTING_TOO_MANY_PROFILES` | `SavePostingProfile`: 200 profiles exist | The operator deletes one first. |
 | `POSTING_JOB_NOT_FOUND` | No posting job has that id | Re-read `PostingJobs`. |
@@ -53,11 +53,12 @@ operator, and never retry the same input.
 
 ## Job error codes
 
-`errorCode` and `errorText` on a `FAILED` or `HELD` job.
+`errorCode` and `errorText` on a `FAILED`, `HELD` or `PAUSED` job.
 
 | `errorCode` | Meaning |
 |---|---|
 | `POSTING_NO_SERVER` | Held: no news server may be posted to. A server needs **Allow posting** on (`weaver-configure`). |
+| `POSTING_SAVE_FAILED` | Paused: the job's state could not be saved during its run; the text says why. `ResumePostingJob` carries on from the last state saved. |
 | `POSTING_PLAN_INVALID` | The inputs could not be planned when the run started. |
 | `POSTING_INPUT_CHANGED` | An input changed between the plan and the post; the text names it. |
 | `POSTING_INPUT_UNREADABLE` | An input could not be read during the post. |

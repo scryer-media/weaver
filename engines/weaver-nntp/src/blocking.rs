@@ -259,6 +259,9 @@ pub struct BlockingNntpConnection {
     // The greeting was 200 ("posting allowed") rather than 201. Recorded
     // only: RFC 3977 5.1.2 calls the distinction insufficient in practice.
     greeting_allows_posting: bool,
+    // Bytes of command lines handed to the transport, over the session. A
+    // posting lane charges what its commands sent to its egress's uploads.
+    command_bytes_sent: u64,
     // Armed when session setup declined to select a group this caller
     // offered, because the server has never been shown to need one. See
     // [`crate::server_caps`].
@@ -1417,6 +1420,7 @@ impl BlockingNntpConnection {
             capabilities_round_trip: None,
             capabilities_listed: false,
             greeting_allows_posting: false,
+            command_bytes_sent: 0,
             group_probe_armed: false,
             health: None,
         };
@@ -1761,7 +1765,11 @@ impl BlockingNntpConnection {
 
     fn write_command_frame_with_timeout(&mut self, cmd: &Command, timeout: Duration) -> Result<()> {
         let encoded = cmd.encode();
-        self.write_bytes_with_timeout(&encoded, timeout)
+        self.write_bytes_with_timeout(&encoded, timeout)?;
+        self.command_bytes_sent = self
+            .command_bytes_sent
+            .saturating_add(encoded.len() as u64);
+        Ok(())
     }
 
     // Hand `bytes` to the transport whole, within `timeout`.

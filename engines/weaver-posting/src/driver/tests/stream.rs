@@ -282,6 +282,7 @@ fn a_resumed_streamed_job_posts_nothing_twice_and_writes_the_same_nzb() {
     let saved: Mutex<Option<PostCheckpoint>> = Mutex::new(None);
     let sink = |checkpoint: PostCheckpoint| {
         *saved.lock().unwrap() = Some(checkpoint);
+        Ok(())
     };
     std::thread::scope(|scope| {
         let running = scope.spawn(|| {

@@ -36,16 +36,17 @@ pub fn nntp_server_pool_configs(
                 std::time::Duration::from_secs(30),
             )?;
             // A server without a posting route posts on its download route.
-            let posting_allowed = posting_enabled && server.posting_allowed;
-            let post_dialer = if posting_allowed {
-                proxy_runtime.network.nntp_post_dialer(
-                    server.id,
-                    server.connections,
-                    std::time::Duration::from_secs(30),
-                )?
-            } else {
-                None
-            };
+            let (posting_allowed, post_dialer) = post_route(
+                posting_enabled && server.posting_allowed,
+                server.id,
+                || {
+                    proxy_runtime.network.nntp_post_dialer(
+                        server.id,
+                        server.connections,
+                        std::time::Duration::from_secs(30),
+                    )
+                },
+            );
             Ok(weaver_nntp::pool::ServerPoolConfig {
                 server: weaver_nntp::ServerConfig {
                     host: server.host.clone(),
@@ -75,6 +76,31 @@ pub fn nntp_server_pool_configs(
             })
         })
         .collect()
+}
+
+// Whether a server may be posted to, and its posting dialer. A posting route
+// that cannot be built leaves the server not posted to, with no posting
+// dialer, and never falls back to the download route; its downloads go on.
+// The warning names the server's id only: the route's error may carry a
+// proxy's address or login.
+fn post_route<D, E>(
+    posting_allowed: bool,
+    server_id: impl std::fmt::Display,
+    dial: impl FnOnce() -> Result<Option<D>, E>,
+) -> (bool, Option<D>) {
+    if !posting_allowed {
+        return (false, None);
+    }
+    match dial() {
+        Ok(post_dialer) => (true, post_dialer),
+        Err(_) => {
+            tracing::warn!(
+                server = %server_id,
+                "the server's posting route could not be built; it is not posted to"
+            );
+            (false, None)
+        }
+    }
 }
 
 // Why a stored server list cannot be put in force, if it cannot: more than
@@ -721,6 +747,22 @@ mod tests {
 
         assert_eq!(posting(false), vec![(1, false, false), (2, false, false)]);
         assert_eq!(posting(true), vec![(1, true, true), (2, false, false)]);
+    }
+
+    // A posting route that cannot be built leaves its server unposted, with
+    // no posting dialer and no fall back to the download route; a server
+    // with no posting route posts on its download route; and no route is
+    // built for a server that is not posted to.
+    #[test]
+    fn a_posting_route_that_fails_leaves_its_server_unposted() {
+        let failed = post_route(true, 7, || Err::<Option<u8>, _>("dial refused".to_string()));
+        assert_eq!(failed, (false, None));
+        assert_eq!(post_route(true, 7, || Ok::<_, String>(None::<u8>)), (true, None));
+        assert_eq!(post_route(true, 7, || Ok::<_, String>(Some(1u8))), (true, Some(1)));
+        let not_posted = post_route(false, 7, || -> Result<Option<u8>, String> {
+            panic!("no route is built for a server not posted to")
+        });
+        assert_eq!(not_posted, (false, None));
     }
 
     // A list past the limit is refused in words, never a panic; fifty of

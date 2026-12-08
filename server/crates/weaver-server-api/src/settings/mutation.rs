@@ -556,7 +556,7 @@ impl SettingsMutation {
         crate::torrents::reconcile(ctx).await?;
         if let Some(enabled) = posting_update {
             let posting = ctx.data_opt::<weaver_server_core::posting::PostingService>();
-            apply_posting_switch(config, handle, posting, enabled).await?;
+            apply_posting_switch(config, db, handle, posting, enabled).await?;
         }
 
         Ok(settings)
@@ -972,27 +972,47 @@ fn decode_tracker_file(file: &str) -> Result<Vec<u8>> {
 // Posting turned on or off puts in force, or takes out, every server's
 // posting route: the routes reload so the socket ledger charges posting
 // routes only while posting is on, then a new pool generation builds or drops
-// the post dialers, as a posting route's save does. The posting service is
-// told first when posting goes off, so its run stops after the article in
-// flight before the dialers go, and last when it comes on, once they exist.
+// the post dialers, as a posting route's save does. The caller holds the
+// settings mutation lock from reading the value it changes to here, so two
+// saves of the switch never interleave.
+//
+// Off, the posting service is told first and its run under way is waited
+// for to end, after the article in flight, before the dialers go. On, the
+// service is told last, once the dialers exist; when the routes or the
+// dialers cannot be built, posting is saved off again and the error
+// returned.
 async fn apply_posting_switch(
     config: &SharedConfig,
+    db: &Database,
     handle: &SchedulerHandle,
     posting: Option<&weaver_server_core::posting::PostingService>,
     enabled: bool,
 ) -> Result<()> {
-    let switch = |on: bool| async move {
+    if !enabled && let Some(posting) = posting {
+        posting
+            .set_enabled(false)
+            .await
+            .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
+        posting.run_ended().await;
+    }
+    let built = rebuild_posting_dialers(config, handle).await;
+    if enabled {
+        if let Err(error) = built {
+            switch_posting_back_off(config, db).await?;
+            return Err(error);
+        }
         if let Some(posting) = posting {
             posting
-                .set_enabled(on)
+                .set_enabled(true)
                 .await
                 .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
         }
-        Ok::<_, async_graphql::Error>(())
-    };
-    if !enabled {
-        switch(false).await?;
     }
+    built
+}
+
+// The route reload and the new pool generation the posting switch needs.
+async fn rebuild_posting_dialers(config: &SharedConfig, handle: &SchedulerHandle) -> Result<()> {
     if let Some(runtime) = handle.proxy_runtime() {
         let _guard = runtime.mutations.lock().await;
         runtime
@@ -1003,9 +1023,18 @@ async fn apply_posting_switch(
     crate::system::runtime::rebuild_nntp_from_config(config, handle)
         .await
         .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
-    if enabled {
-        switch(true).await?;
-    }
+    Ok(())
+}
+
+// Posting saved off again, in the database and in memory, after switching
+// it on failed.
+async fn switch_posting_back_off(config: &SharedConfig, db: &Database) -> Result<()> {
+    let db = db.clone();
+    spawn_blocking_db("settings.mutation.update_settings.posting_back_off", move || {
+        db.save_posting_config(weaver_server_core::settings::PostingConfig { enabled: false })
+    })
+    .await?;
+    config.write().await.posting.enabled = false;
     Ok(())
 }
 
