@@ -7,7 +7,9 @@ pub mod delivery_rename;
 pub mod deobfuscate;
 pub mod error;
 pub mod parser;
+pub mod post_check;
 pub mod types;
+pub mod writer;
 
 pub use content_sniff::{SNIFF_BYTES, sniff_extension};
 pub use delivery_rename::{
@@ -18,9 +20,15 @@ pub use deobfuscate::{
     contains_protected_media_structure, extract_filename, is_obfuscated,
     is_protected_media_structure,
 };
-pub use error::NzbError;
+pub use error::{NzbError, NzbWriteRefusal};
 pub use parser::{
     FileParseDiagnostics, NzbNames, ParseDiagnostics, parse_nzb, parse_nzb_names_reader,
     parse_nzb_reader, parse_nzb_reader_files, parse_nzb_with_diagnostics,
 };
+pub use post_check::{
+    HashKind, HeaderProblem, MessageIdProblem, NzbCheckFault, ParseProblem, PasswordProblem,
+    PostedFile, PostedManifest, PostedPart, RoundTripBreak, SizeProblem, check_posted_nzb,
+    file_hash_tags, parse_file_hash,
+};
 pub use types::{Nzb, NzbFile, NzbMeta, NzbSegment};
+pub use writer::{SEGMENT_BYTES_LIMIT, write_nzb};
