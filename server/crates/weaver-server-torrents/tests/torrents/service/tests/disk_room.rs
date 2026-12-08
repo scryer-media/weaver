@@ -1259,21 +1259,33 @@ async fn a_magnet_is_judged_when_its_metadata_comes() {
     let service = &rig.service;
     let bytes = plain("late", 1);
     let hash = parse(&bytes).unwrap().hashes.v1.unwrap().as_string();
-    // Its one named peer is a closed loopback port: no metadata comes but
-    // the one handed over below.
+    // Its route's session is held unanswered, so its fetch waits there and
+    // cannot end on its own: no metadata comes but the one handed over
+    // below. Its one named peer is a closed loopback port.
+    rig.routes.unanswered.send_replace(true);
     let job_id = service
-        .add_opened(request(AddSource::Magnet(format!(
+        .add(request(AddSource::Magnet(format!(
             "magnet:?xt=urn:btih:{hash}&x.pe=127.0.0.1:1"
         ))))
         .await
         .unwrap();
-    // It runs: its metadata is fetched.
-    while !matches!(
-        service.inner.live.lock().await[&job_id].resolving,
-        Some(Resolving::Fetching(_))
-    ) {
-        tokio::task::yield_now().await;
-    }
+    // The add left its metadata being fetched. The metadata comes: the
+    // fetch ends, as a fetch that gave it does, and the route answers so
+    // the torrent can run once it is let go.
+    let Some(Resolving::Fetching(fetch)) = service
+        .inner
+        .live
+        .lock()
+        .await
+        .get_mut(&job_id)
+        .unwrap()
+        .resolving
+        .take()
+    else {
+        panic!("the magnet is not fetching");
+    };
+    fetch.abort();
+    rig.routes.unanswered.send_replace(false);
     service
         .resolved(job_id, Bytes::from(bytes), &[], None)
         .await
