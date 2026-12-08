@@ -159,6 +159,12 @@ Same result on a slow, loaded, shared runner as on an idle workstation. A test t
 - No deadlines or timeouts in tests, no upper bound on elapsed time. The runner bounds tests (`.config/nextest.toml`: flag at a minute, end at an hour).
 - Never fix a flake with a longer timeout, a sleep or a retry. Remove the race. If nothing observable exists to wait on, report the gap.
 
+## Local dependency patches
+
+- A `[patch]` section, or a `path` or `git` dependency on a crate outside this repository, may be used on a development branch to prove a change against a crate that is not published yet.
+- It is forbidden in a release. No release branch, release commit or tag carries one: the crate is published first, the dependency is pinned to the published version, and the patch and its `Cargo.lock` entries are removed.
+- A change that adds one says so in its commit message and names the crate version it waits for.
+
 ## Web formatting
 
 - Everything under `apps/weaver-web` is formatted with Prettier. Run `npm run format` there before committing a web change.
