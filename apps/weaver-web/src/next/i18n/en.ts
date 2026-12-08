@@ -3437,6 +3437,12 @@ export const nextEn: LocaleDictionary = {
   "next.posting.planPayload": "Payload",
   "next.posting.planRecovery": "Recovery",
   "next.posting.planStaging": "Staging space",
+  "next.posting.planArchive": "Archive",
+  "next.posting.planEmpty": "Empty entries",
+  "next.posting.planEmptyPacked":
+    "{{files}} files and {{folders}} folders, packed in the archive",
+  "next.posting.planEmptyLeftOut":
+    "{{files}} files and {{folders}} folders, not posted",
   "next.posting.preview": "Preview",
   "next.posting.start": "Start",
   "next.posting.profileName": "Profile name",
@@ -3458,6 +3464,14 @@ export const nextEn: LocaleDictionary = {
   "next.posting.help.checkDelayMs":
     "How long to wait before checking, in milliseconds.",
   "next.posting.help.recovery": "The recovery set posted with the files.",
+  "next.posting.help.packaging":
+    "Direct posts each file as it is; 7z packs them into one archive, posted in their place, with the recovery set made over the archive.",
+  "next.posting.help.codec":
+    "How the 7z archive is coded: stored as it is, or compressed.",
+  "next.posting.help.level":
+    "The compression level: 0 to 9 for LZMA2, 1 to 22 for Zstandard.",
+  "next.posting.help.solid":
+    "Whether the 7z archive compresses its files as one stream.",
   "next.posting.help.laneCount":
     "The most connections the job posts on at once.",
   "next.posting.field.groups": "Newsgroups",
@@ -3469,6 +3483,10 @@ export const nextEn: LocaleDictionary = {
   "next.posting.field.check": "Check articles",
   "next.posting.field.checkDelayMs": "Check delay",
   "next.posting.field.recovery": "Recovery",
+  "next.posting.field.packaging": "Packaging",
+  "next.posting.field.codec": "7z codec",
+  "next.posting.field.level": "Compression level",
+  "next.posting.field.solid": "Solid archive",
   "next.posting.field.laneCount": "Connections",
   "next.posting.layer.JOB": "Set for this job",
   "next.posting.layer.PROFILE": "From the profile",
@@ -3482,6 +3500,11 @@ export const nextEn: LocaleDictionary = {
   "next.posting.obfuscation.FULL": "Full",
   "next.posting.recovery.NONE": "None",
   "next.posting.recovery.PAR_2": "PAR2",
+  "next.posting.packaging.DIRECT": "Direct",
+  "next.posting.packaging.SEVEN_Z": "7z archive",
+  "next.posting.codec.STORE": "Store",
+  "next.posting.codec.LZMA_2": "LZMA2",
+  "next.posting.codec.ZSTD": "Zstandard",
   "next.posting.reset": "Reset",
   "next.posting.defaults": "My defaults",
   "next.posting.defaultsNote":

@@ -19,8 +19,8 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use weaver_nntp::NntpClient;
 use weaver_posting::{
-    Clock, JobError, JobSeed, PostCancel, PostProgress, RESUME_FORMAT_VERSION, ResumeProgress,
-    ResumeState, plan_job,
+    ArchiveError, Clock, JobError, JobSeed, PostCancel, PostProgress, RESUME_FORMAT_VERSION,
+    ResumeProgress, ResumeState, plan_job,
 };
 use weaver_server_base::runtime::hardware_profile::HardwareProfile;
 use weaver_server_base::runtime::system_profile::SystemProfile;
@@ -208,6 +208,13 @@ pub struct CreateRequest {
 pub struct PlanPreview {
     pub size: PlanSize,
     pub settings: ResolvedSettings,
+    // In 7z mode, the one archive it posts.
+    pub archive_name: Option<String>,
+    // Its empty files and folders, and whether they are posted (packed in
+    // its archive) rather than left out.
+    pub empty_files: usize,
+    pub empty_dirs: usize,
+    pub packs_empty_entries: bool,
 }
 
 // Why a run is being stopped.
@@ -582,6 +589,10 @@ impl PostingService {
             Ok(PlanPreview {
                 size: PlanSize::of(&plan),
                 settings,
+                packs_empty_entries: plan.packs_empty_entries(),
+                empty_files: plan.empty_files.len(),
+                empty_dirs: plan.empty_dirs.len(),
+                archive_name: plan.archive.map(|archive| archive.name),
             })
         })
         .await
@@ -871,8 +882,16 @@ pub(crate) fn delete_staging(inner: &Inner, id: u64, staging: &Path) {
     let names = match inner.store.load_state(id) {
         Ok(Some((_, bytes))) => ResumeState::decode(&bytes)
             .ok()
-            .and_then(|state| state.progress.recovery)
-            .map(|files| files.into_iter().map(|file| file.name).collect())
+            .map(|state| {
+                // The archive's name comes from the plan, so one a stopped
+                // run left part-written, before its record, goes too.
+                let archive = state.plan.archive.map(|archive| archive.name);
+                let recovery = state.progress.recovery.unwrap_or_default();
+                archive
+                    .into_iter()
+                    .chain(recovery.into_iter().map(|file| file.name))
+                    .collect()
+            })
             .unwrap_or_default(),
         Ok(None) => Vec::new(),
         Err(error) => {
@@ -895,6 +914,10 @@ pub(crate) fn failure(error: &JobError) -> (String, String) {
         JobError::InputUnreadable { .. } => codes::POSTING_INPUT_UNREADABLE,
         JobError::Staging(_) => codes::POSTING_STAGING_FAILED,
         JobError::Recovery(_) | JobError::RecoveryChanged { .. } => codes::POSTING_RECOVERY_FAILED,
+        JobError::Archive(ArchiveError::InputChanged { .. }) => codes::POSTING_INPUT_CHANGED,
+        JobError::Archive(ArchiveError::Read { .. }) => codes::POSTING_INPUT_UNREADABLE,
+        JobError::Archive(_) => codes::POSTING_ARCHIVE_FAILED,
+        JobError::ArchiveChanged { .. } => codes::POSTING_ARCHIVE_CHANGED,
         JobError::Post(_) | JobError::Cancelled => codes::POSTING_POST_FAILED,
     };
     (code.to_owned(), error.to_string())

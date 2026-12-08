@@ -3626,6 +3626,29 @@ export const nextFr: LocaleDictionary = {
   "next.posting.obfuscation.FULL": "Complète",
   "next.posting.recovery.NONE": "Aucune",
   "next.posting.recovery.PAR_2": "PAR2",
+  "next.posting.packaging.DIRECT": "Direct",
+  "next.posting.packaging.SEVEN_Z": "Archive 7z",
+  "next.posting.codec.STORE": "Stocker",
+  "next.posting.codec.LZMA_2": "LZMA2",
+  "next.posting.codec.ZSTD": "Zstandard",
+  "next.posting.field.packaging": "Empaquetage",
+  "next.posting.field.codec": "Codec 7z",
+  "next.posting.field.level": "Niveau de compression",
+  "next.posting.field.solid": "Archive solide",
+  "next.posting.help.packaging":
+    "Direct publie chaque fichier tel quel ; 7z les regroupe dans une archive publiée à leur place, avec le jeu de récupération fait sur l'archive.",
+  "next.posting.help.codec":
+    "Comment l'archive 7z est codée : stockée telle quelle ou compressée.",
+  "next.posting.help.level":
+    "Le niveau de compression : 0 à 9 pour LZMA2, 1 à 22 pour Zstandard.",
+  "next.posting.help.solid":
+    "Si l'archive 7z compresse ses fichiers en un seul flux.",
+  "next.posting.planArchive": "Archive",
+  "next.posting.planEmpty": "Entrées vides",
+  "next.posting.planEmptyPacked":
+    "{{files}} fichiers et {{folders}} dossiers, regroupés dans l'archive",
+  "next.posting.planEmptyLeftOut":
+    "{{files}} fichiers et {{folders}} dossiers, non publiés",
   "next.posting.reset": "Réinitialiser",
   "next.posting.defaults": "Mes valeurs par défaut",
   "next.posting.defaultsNote":

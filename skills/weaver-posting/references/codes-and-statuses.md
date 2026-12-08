@@ -63,6 +63,8 @@ operator, and never retry the same input.
 | `POSTING_INPUT_UNREADABLE` | An input could not be read during the post. |
 | `POSTING_STAGING_FAILED` | The staging folder, or a file in it, could not be written. |
 | `POSTING_RECOVERY_FAILED` | The recovery set could not be made. |
+| `POSTING_ARCHIVE_FAILED` | A 7z job's archive could not be made. |
+| `POSTING_ARCHIVE_CHANGED` | A 7z job's archive, rebuilt on resume, differs from the one its posted articles came from; nothing more of it is posted. |
 | `POSTING_POST_FAILED` | The servers did not take the job's articles. |
 | `POSTING_STATE_UNREADABLE` | The job's saved state could not be read back. |
 | `POSTING_NZB_FAILED` | Every article posted, but the NZB could not be written. |

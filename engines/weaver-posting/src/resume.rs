@@ -2,13 +2,13 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // What a job needs to resume, as one small value its caller keeps: the
-// frozen plan, the recovery files once made, and the driver's last
-// checkpoint. No Message-ID, subject or name is stored: each is a function
-// of the seed, the file, the part and its try.
+// frozen plan, the archive and the recovery files once made, and the
+// driver's last checkpoint. No Message-ID, subject or name is stored: each
+// is a function of the seed, the file, the part and its try.
 //
-// Byte form, little-endian: the magic `WPJR`, a u16 format version (2),
-// then the plan, the recovery files (name, size and BLAKE3 hash each) and
-// the checkpoint (per file: delivered bitmap, exceptions, and the time its
+// Byte form, little-endian: the magic `WPJR`, a u16 format version (3),
+// then the plan, the archive and the recovery files (name, size and BLAKE3
+// hash each) and the checkpoint (per file: delivered bitmap, exceptions, and the time its
 // first article was accepted). Any other version is refused, and so is a
 // name or a setting the plan could not have made. A string is a u32
 // length and UTF-8 bytes; a list is a u32 count and its items; an option is
@@ -21,15 +21,18 @@ use std::time::Duration;
 
 use thiserror::Error;
 
+use crate::archive::{ArchiveInputs, Packaging, SevenZCodec, SevenZSettings};
 use crate::delivered::{DeliveredDecodeError, DeliveredParts};
 use crate::driver::{FileCheckpoint, PartException, PostCheckpoint, PostLimits};
 use crate::identity::{IdentityPlan, JobSeed, Obfuscation};
-use crate::job::{JobPlan, JobSettings, Recovery, check_job_name, validate_settings};
+use crate::job::{
+    JobPlan, JobSettings, Recovery, check_job_name, planned_archive, validate_settings,
+};
 use crate::par2_sizing::Par2Shape;
 use crate::walk::{FileTime, WalkedFile, check_name, duplicate_name};
 
 const MAGIC: &[u8; 4] = b"WPJR";
-pub const RESUME_FORMAT_VERSION: u16 = 2;
+pub const RESUME_FORMAT_VERSION: u16 = 3;
 
 // The most bytes a resume value takes.
 pub const MAX_RESUME_BYTES: usize = 16 * 1024 * 1024;
@@ -46,6 +49,8 @@ pub struct ResumeState {
 // How far a run got.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResumeProgress {
+    // In 7z mode, the archive in staging once it is written.
+    pub archive: Option<RecoveryFile>,
     // The recovery files in staging once they are all written.
     pub recovery: Option<Vec<RecoveryFile>>,
     pub posting: Option<PostCheckpoint>,
@@ -87,12 +92,11 @@ impl ResumeState {
         out.bytes(MAGIC);
         out.u16(RESUME_FORMAT_VERSION);
         write_plan(&mut out, &self.plan)?;
+        out.option(self.progress.archive.as_ref(), write_staged);
         out.option(self.progress.recovery.as_ref(), |out, files| {
             out.u32(files.len() as u32);
             for file in files {
-                out.str(&file.name);
-                out.u64(file.size);
-                out.bytes(&file.blake3);
+                write_staged(out, file);
             }
         });
         out.option(self.progress.posting.as_ref(), write_checkpoint);
@@ -116,28 +120,42 @@ impl ResumeState {
             return Err(ResumeError::Version { found });
         }
         let plan = read_plan(&mut input)?;
-        let recovery = input.option(|input| {
-            input.list(RECOVERY_LEAST, |input| {
-                let name = input.string()?;
-                if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
-                    return Err(ResumeError::Value("a recovery file is not a bare name"));
-                }
-                Ok(RecoveryFile {
-                    name,
-                    size: input.u64()?,
-                    blake3: input.take(32)?.try_into().expect("32 bytes"),
-                })
-            })
-        })?;
+        let archive = input.option(read_staged)?;
+        if archive.is_some() && plan.archive.is_none() {
+            return Err(ResumeError::Value("an archive in a direct-mode job"));
+        }
+        let recovery = input.option(|input| input.list(RECOVERY_LEAST, read_staged))?;
         let posting = input.option(read_checkpoint)?;
         if !input.0.is_empty() {
             return Err(ResumeError::Trailing(input.0.len()));
         }
         Ok(Self {
             plan,
-            progress: ResumeProgress { recovery, posting },
+            progress: ResumeProgress {
+                archive,
+                recovery,
+                posting,
+            },
         })
     }
+}
+
+fn write_staged(out: &mut Writer, file: &RecoveryFile) {
+    out.str(&file.name);
+    out.u64(file.size);
+    out.bytes(&file.blake3);
+}
+
+fn read_staged(input: &mut Reader<'_>) -> Result<RecoveryFile, ResumeError> {
+    let name = input.string()?;
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
+        return Err(ResumeError::Value("a staged file is not a bare name"));
+    }
+    Ok(RecoveryFile {
+        name,
+        size: input.u64()?,
+        blake3: input.take(32)?.try_into().expect("32 bytes"),
+    })
 }
 
 fn write_plan(out: &mut Writer, plan: &JobPlan) -> Result<(), ResumeError> {
@@ -204,12 +222,22 @@ fn read_plan(input: &mut Reader<'_>) -> Result<JobPlan, ResumeError> {
         })
     })?;
     let settings = read_settings(input)?;
+    let archive = planned_archive(
+        &name,
+        ArchiveInputs {
+            files: &files,
+            empty_files: &empty_files,
+            empty_dirs: &empty_dirs,
+        },
+        &settings,
+    );
     Ok(JobPlan {
         name,
         base,
         files,
         empty_files,
         empty_dirs,
+        archive,
         par2,
         settings,
     })
@@ -253,6 +281,20 @@ fn write_settings(out: &mut Writer, settings: &JobSettings) {
         Recovery::Par2 => 1,
     });
     out.u8(u8::from(settings.keep_staging));
+    match settings.packaging {
+        Packaging::Direct => out.u8(0),
+        Packaging::SevenZ(SevenZSettings { codec, solid }) => {
+            out.u8(1);
+            let (kind, level) = match codec {
+                SevenZCodec::Store => (0, 0),
+                SevenZCodec::Lzma2 { level } => (1, level),
+                SevenZCodec::Zstd { level } => (2, level),
+            };
+            out.u8(kind);
+            out.u8(level);
+            out.u8(u8::from(solid));
+        }
+    }
 }
 
 fn read_settings(input: &mut Reader<'_>) -> Result<JobSettings, ResumeError> {
@@ -287,6 +329,24 @@ fn read_settings(input: &mut Reader<'_>) -> Result<JobSettings, ResumeError> {
         _ => return Err(ResumeError::Value("a recovery kind")),
     };
     let keep_staging = input.flag()?;
+    let packaging = match input.u8()? {
+        0 => Packaging::Direct,
+        1 => {
+            let kind = input.u8()?;
+            let level = input.u8()?;
+            let codec = match kind {
+                0 if level == 0 => SevenZCodec::Store,
+                1 => SevenZCodec::Lzma2 { level },
+                2 => SevenZCodec::Zstd { level },
+                _ => return Err(ResumeError::Value("a 7z codec")),
+            };
+            Packaging::SevenZ(SevenZSettings {
+                codec,
+                solid: input.flag()?,
+            })
+        }
+        _ => return Err(ResumeError::Value("a packaging")),
+    };
     let settings = JobSettings {
         article_bytes,
         line_length,
@@ -304,6 +364,7 @@ fn read_settings(input: &mut Reader<'_>) -> Result<JobSettings, ResumeError> {
         limits,
         recovery,
         keep_staging,
+        packaging,
     };
     validate_settings(&settings).map_err(|error| ResumeError::Value(error.what()))?;
     Ok(settings)

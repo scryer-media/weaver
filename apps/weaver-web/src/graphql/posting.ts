@@ -32,6 +32,10 @@ const POSTING_SETTINGS_FIELDS = `
     check
     checkDelayMs
     recovery
+    packaging
+    codec
+    level
+    solid
     laneCount
     rejectedRetries
     rejectedReposts
@@ -103,6 +107,10 @@ export const POSTING_PLAN_QUERY = gql`
       payloadBytes
       recoveryBytes
       stagingBytes
+      archiveName
+      emptyFileCount
+      emptyDirCount
+      packsEmptyEntries
       settings {
         values {
           ...PostingSettingsLayerFields

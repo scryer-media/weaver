@@ -17,6 +17,7 @@ use crate::lanes::PoolLanes;
 
 mod obfuscation;
 mod resume;
+mod sevenz;
 
 // A folder of the test's own, removed when the test ends.
 pub(crate) struct Dir(pub(crate) PathBuf);

@@ -20,6 +20,7 @@ weaver-yenc = { path = "../weaver-yenc", default-features = false }
 weaver-nntp = { path = "../weaver-nntp" }
 weaver-nzb = { path = "../weaver-nzb" }
 par2-rs = { workspace = true }
+sevenz-turbo = { workspace = true, features = ["compress"] }
 blake3 = { workspace = true }
 blake3-scryer-media = { workspace = true }
 thiserror = { workspace = true }

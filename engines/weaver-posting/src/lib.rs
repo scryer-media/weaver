@@ -5,11 +5,12 @@
 // the names and ids each article goes out under, the whole-file hashes
 // folded from per-part work, which parts are done, the driver that posts a
 // set of files and writes their NZB, and the whole job around it: the walk
-// of its inputs, its PAR2 set in staging, the run, and the state a stopped
-// job resumes from. Every read and write of a file happens on the caller's
+// of its inputs, in 7z mode their archive, its PAR2 set in staging, the run,
+// and the state a stopped job resumes from. Every read and write of a file happens on the caller's
 // thread or the driver's own; time is read only through the clock a run is
 // given, and nothing here draws randomness.
 
+pub mod archive;
 #[cfg(any(test, feature = "bench-support"))]
 pub mod bench;
 pub mod buffer;
@@ -29,6 +30,10 @@ pub mod resume;
 mod staging;
 pub mod walk;
 
+pub use archive::{
+    ArchiveError, MAX_LZMA2_LEVEL, MAX_ZSTD_LEVEL, MIN_ZSTD_LEVEL, Packaging, SevenZCodec,
+    SevenZSettings, archive_name,
+};
 pub use buffer::{OverBudget, PostingBuffer, Reservation};
 pub use cancel::{PostCancel, StopSignal, Stopped};
 pub use clock::{Clock, SystemClock};
@@ -46,8 +51,9 @@ pub use geometry::{
 pub use holds::{LaneHolds, PostHold, PostHoldCode};
 pub use identity::{ArticleIdentity, FileRef, IdentityPlan, JobSeed, Obfuscation};
 pub use job::{
-    JobContext, JobError, JobPlan, JobReport, JobRun, JobSettings, Recovery, ResumeSink,
-    RunOptions, SettingsError, check_job_name, plan_job, run_job, validate_settings,
+    ArchiveProgress, JobContext, JobError, JobPlan, JobReport, JobRun, JobSettings, PlannedArchive,
+    Recovery, ResumeSink, RunOptions, SettingsError, check_job_name, plan_job, run_job,
+    validate_settings,
 };
 pub use lanes::{NoLane, PoolLanes, PostingLanes};
 pub use par2_sizing::{

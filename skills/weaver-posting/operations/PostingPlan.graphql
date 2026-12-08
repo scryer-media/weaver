@@ -12,6 +12,10 @@ query PostingPlan($input: PostingJobInput!) {
     payloadBytes
     recoveryBytes
     stagingBytes
+    archiveName
+    emptyFileCount
+    emptyDirCount
+    packsEmptyEntries
     settings {
       values {
         groups
@@ -31,6 +35,10 @@ query PostingPlan($input: PostingJobInput!) {
         busyRetryMs
         recovery
         laneCount
+        packaging
+        codec
+        level
+        solid
       }
       sources {
         field

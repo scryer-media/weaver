@@ -16,8 +16,8 @@ use weaver_server_composition::Database;
 use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity, StorageRoot};
 use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
-    NewPostingJob, PostingCounters, PostingJobRow, PostingSettings, PostingStatus, PostingStore,
-    RecoverySetting, Settle,
+    NewPostingJob, PackagingSetting, PostingCounters, PostingJobRow, PostingSettings,
+    PostingStatus, PostingStore, RecoverySetting, Settle,
 };
 use weaver_server_settings::tags::TagsQueries;
 
@@ -394,6 +394,74 @@ async fn a_created_job_posts_and_writes_its_nzb() {
     assert!(service.store().load_state(job.id).unwrap().is_none());
     assert!(!staged(&instance, job.id));
     assert!(!service.activity().presence().jobs);
+    service.shutdown().await;
+}
+
+// A 7z job's plan names its archive and stages it, its empty entries are
+// packed, and the run posts the one archive and its PAR2 set, with no input
+// name in the NZB; its staging is gone after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sevenz_job_plans_stages_and_posts_one_archive() {
+    let root = temp();
+    let files = inputs(root.path());
+    std::fs::write(root.path().join("show/empty.txt"), b"").unwrap();
+    std::fs::create_dir_all(root.path().join("show/extras")).unwrap();
+    let server = Server::start();
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+    let sevenz = |root: &Path| CreateRequest {
+        inputs: vec![root.join("show")],
+        overrides: PostingSettings {
+            packaging: Some(PackagingSetting::SevenZ),
+            ..PostingSettings::default()
+        },
+        ..request(root, &files)
+    };
+
+    let direct = service
+        .plan(CreateRequest {
+            inputs: vec![root.path().join("show")],
+            ..request(root.path(), &files)
+        })
+        .await
+        .unwrap();
+    assert_eq!(direct.archive_name, None);
+    assert!(!direct.packs_empty_entries);
+    assert_eq!((direct.empty_files, direct.empty_dirs), (1, 1));
+    assert_eq!(direct.size.staging_bytes(), direct.size.recovery_bytes);
+
+    let plan = service.plan(sevenz(root.path())).await.unwrap();
+    assert_eq!(plan.archive_name.as_deref(), Some("show.7z"));
+    assert!(plan.packs_empty_entries);
+    assert_eq!((plan.empty_files, plan.empty_dirs), (1, 1));
+    assert_eq!(plan.size.files, 2);
+    assert!(plan.size.payload_bytes > 350_000);
+    assert_eq!(
+        plan.size.staging_bytes(),
+        plan.size.payload_bytes + plan.size.recovery_bytes
+    );
+
+    let job = service.create(sevenz(root.path())).await.unwrap();
+    assert_eq!(job.total_bytes, plan.size.bytes());
+    let row = wait_status(&service, job.id, PostingStatus::Posted).await;
+    let parsed = weaver_nzb::parse_nzb(&read_nzb(&row)).unwrap();
+    let names: HashSet<String> = parsed
+        .files
+        .iter()
+        .map(|file| file.filename().unwrap().to_owned())
+        .collect();
+    assert!(names.contains("show.7z"), "{names:?}");
+    assert!(names.contains("show.par2"), "{names:?}");
+    assert!(
+        names.iter().all(|name| !name.contains("a.bin")
+            && !name.contains("b.bin")
+            && !name.contains("empty")),
+        "{names:?}"
+    );
+    let segments: usize = parsed.files.iter().map(|file| file.segments.len()).sum();
+    assert_eq!(row.counters.posted_articles, segments as u64);
+    no_repeats(&server.posted());
+    assert!(!staged(&instance, job.id));
     service.shutdown().await;
 }
 

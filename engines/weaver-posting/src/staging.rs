@@ -42,18 +42,33 @@ impl Staging {
     // Delete every file the job made. A file already gone is not an error;
     // the first other failure is returned after every file has been tried.
     pub(crate) fn delete_made(&mut self) -> std::io::Result<()> {
-        let mut first = None;
-        for path in self.made.drain() {
-            match std::fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
-                Err(error) => {
-                    first.get_or_insert(error);
-                }
+        remove_all(self.made.drain())
+    }
+
+    // Delete those of `paths` the job made, and keep the rest of its list,
+    // as `delete_made` does for every file.
+    pub(crate) fn delete_some(&mut self, paths: &[PathBuf]) -> std::io::Result<()> {
+        let made: Vec<PathBuf> = paths
+            .iter()
+            .filter(|path| self.made.remove(*path))
+            .cloned()
+            .collect();
+        remove_all(made.into_iter())
+    }
+}
+
+fn remove_all(paths: impl Iterator<Item = PathBuf>) -> std::io::Result<()> {
+    let mut first = None;
+    for path in paths {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                first.get_or_insert(error);
             }
         }
-        first.map_or(Ok(()), Err)
     }
+    first.map_or(Ok(()), Err)
 }
 
 // A job that ends any other way than through `delete_made` (an error, a

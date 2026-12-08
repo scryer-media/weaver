@@ -21,5 +21,9 @@ query PostingDefaults {
     busyRetryMs
     recovery
     laneCount
+    packaging
+    codec
+    level
+    solid
   }
 }

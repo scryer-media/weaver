@@ -52,6 +52,10 @@ interface PostingPlan {
   payloadBytes: number;
   recoveryBytes: number;
   stagingBytes: number;
+  archiveName: string | null;
+  emptyFileCount: number;
+  emptyDirCount: number;
+  packsEmptyEntries: boolean;
   settings: { values: Partial<PostingSettingsLayer> };
 }
 
@@ -370,6 +374,26 @@ export function NewPostingJob() {
             label={t("next.posting.planFiles")}
             value={formatCount(plan.fileCount)}
           />
+          {plan.archiveName ? (
+            <KeyValueRow
+              label={t("next.posting.planArchive")}
+              value={plan.archiveName}
+            />
+          ) : null}
+          {plan.emptyFileCount + plan.emptyDirCount > 0 ? (
+            <KeyValueRow
+              label={t("next.posting.planEmpty")}
+              value={t(
+                plan.packsEmptyEntries
+                  ? "next.posting.planEmptyPacked"
+                  : "next.posting.planEmptyLeftOut",
+                {
+                  files: formatCount(plan.emptyFileCount),
+                  folders: formatCount(plan.emptyDirCount),
+                },
+              )}
+            />
+          ) : null}
           <KeyValueRow
             label={t("next.posting.planArticles")}
             value={formatCount(plan.articleCount)}

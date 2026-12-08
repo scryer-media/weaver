@@ -62,6 +62,8 @@ settings when it is made; later saves do not change it.
 | `check`, `checkDelayMs` | Whether posted articles are checked on the server, and after how long. |
 | `recovery` | `NONE` or `PAR_2` (a PAR2 set posted with the files). |
 | `laneCount` | The most connections the job posts on at once; null = the connections of the servers that may post. |
+| `packaging` | `DIRECT` posts each file as it is. `SEVEN_Z` packs the inputs into one archive, `{name}.7z`, posted in their place, with the recovery set made over the archive; file names are then only inside the archive, and empty files and folders are packed instead of left out. |
+| `codec`, `level`, `solid` | A `SEVEN_Z` job's archive: `codec` `STORE`, `LZMA_2` (`level` 0 to 9) or `ZSTD` (`level` 1 to 22); `solid` compresses the files as one stream. |
 | `rejectedRetries`, `rejectedReposts`, `checkTries`, `recheckDelayMs`, `missingReposts`, `resends`, `busyRetryMs` | Retry and repost tuning. Change only on the operator's request. |
 
 `PostingPlan` returns the resolved `values` and, in `sources`, the layer
@@ -74,7 +76,10 @@ values from there; do not assume them.
   skill.
 - Every write needs the operator's yes on a plain summary of it: for a new
   job the name, base folder, inputs, file and article counts, payload and
-  staging bytes, groups, From and obfuscation from `PostingPlan`; for a job
+  staging bytes, groups, From and obfuscation from `PostingPlan`, and for a
+  `SEVEN_Z` job its `archiveName` and codec; any empty files and folders
+  (`emptyFileCount`, `emptyDirCount`), said as packed when
+  `packsEmptyEntries` is true and not posted when it is false; for a job
   action the job's id, name and status; for a save the fields before and
   after.
 - Posting publishes the files to Usenet. Articles once posted are not taken

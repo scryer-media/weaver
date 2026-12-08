@@ -32,6 +32,9 @@ function shown(
   if (field === "obfuscation")
     return t(`next.posting.obfuscation.${String(value)}`);
   if (field === "recovery") return t(`next.posting.recovery.${String(value)}`);
+  if (field === "packaging")
+    return t(`next.posting.packaging.${String(value)}`);
+  if (field === "codec") return t(`next.posting.codec.${String(value)}`);
   return String(value);
 }
 
@@ -39,13 +42,20 @@ const NUMBER_FIELDS = new Set<PostingField>([
   "articleBytes",
   "lineLength",
   "checkDelayMs",
+  "level",
   "laneCount",
 ]);
+
+/** Fields that are a switch: on, off, or taken from the layer beneath. */
+const SWITCH_FIELDS = new Set<PostingField>(["check", "solid"]);
 
 const CHOICES: Partial<Record<PostingField, readonly string[]>> = {
   obfuscation: ["NONE", "NAMES", "FULL"],
   check: ["true", "false"],
   recovery: ["NONE", "PAR_2"],
+  packaging: ["DIRECT", "SEVEN_Z"],
+  codec: ["STORE", "LZMA_2", "ZSTD"],
+  solid: ["true", "false"],
 };
 
 /**
@@ -100,20 +110,19 @@ export function LayerFields({
             { value: "", label: t("next.posting.inherit", { value: below }) },
             ...choices.map((choice) => ({
               value: choice,
-              label:
-                field === "check"
-                  ? t(
-                      choice === "true"
-                        ? "next.posting.on"
-                        : "next.posting.off",
-                    )
-                  : t(`next.posting.${field}.${choice}`),
+              label: SWITCH_FIELDS.has(field)
+                ? t(choice === "true" ? "next.posting.on" : "next.posting.off")
+                : t(`next.posting.${field}.${choice}`),
             })),
           ],
           onChange: (next) =>
             patch(
               field,
-              next === "" ? null : field === "check" ? next === "true" : next,
+              next === ""
+                ? null
+                : SWITCH_FIELDS.has(field)
+                  ? next === "true"
+                  : next,
             ),
         },
       };

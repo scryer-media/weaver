@@ -586,6 +586,11 @@ pub const POSTING_INPUT_UNREADABLE: &str = "POSTING_INPUT_UNREADABLE";
 pub const POSTING_STAGING_FAILED: &str = "POSTING_STAGING_FAILED";
 /// The recovery set could not be made.
 pub const POSTING_RECOVERY_FAILED: &str = "POSTING_RECOVERY_FAILED";
+/// A 7z job's archive could not be made.
+pub const POSTING_ARCHIVE_FAILED: &str = "POSTING_ARCHIVE_FAILED";
+/// A 7z job's rebuilt archive differs from the one its posted articles came
+/// from, so it cannot be posted on.
+pub const POSTING_ARCHIVE_CHANGED: &str = "POSTING_ARCHIVE_CHANGED";
 /// The servers did not take the job's articles.
 pub const POSTING_POST_FAILED: &str = "POSTING_POST_FAILED";
 /// The job's saved state could not be read back.

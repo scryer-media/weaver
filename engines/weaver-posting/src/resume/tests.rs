@@ -41,6 +41,7 @@ fn state() -> ResumeState {
             base,
             empty_files: vec!["set/empty".into()],
             empty_dirs: vec!["set/nothing".into()],
+            archive: None,
             par2: Some(Par2Shape {
                 slice_bytes: 716_800,
                 input_blocks: 71,
@@ -50,6 +51,7 @@ fn state() -> ResumeState {
             settings,
         },
         progress: ResumeProgress {
+            archive: None,
             recovery: Some(vec![
                 RecoveryFile {
                     name: "set.par2".into(),
@@ -106,11 +108,70 @@ fn a_state_decodes_to_itself() {
     assert_eq!(ResumeState::decode(&bytes).unwrap(), fresh);
 }
 
+// The 7z state of a job decodes to itself, codec, level, solid and the
+// archive it wrote with it, and its planned archive is derived again.
+fn sevenz_state(codec: SevenZCodec, solid: bool) -> ResumeState {
+    let mut state = state();
+    state.plan.settings.packaging = Packaging::SevenZ(SevenZSettings { codec, solid });
+    let plan = &state.plan;
+    state.plan.archive = planned_archive(
+        &plan.name,
+        ArchiveInputs {
+            files: &plan.files,
+            empty_files: &plan.empty_files,
+            empty_dirs: &plan.empty_dirs,
+        },
+        &plan.settings,
+    );
+    state.progress.archive = Some(RecoveryFile {
+        name: "set.7z".into(),
+        size: 50_176_123,
+        blake3: [0x3c; 32],
+    });
+    state
+}
+
+#[test]
+fn a_sevenz_state_decodes_to_itself() {
+    for (codec, solid) in [
+        (SevenZCodec::Store, false),
+        (SevenZCodec::Lzma2 { level: 9 }, true),
+        (SevenZCodec::Zstd { level: 22 }, false),
+    ] {
+        let state = sevenz_state(codec, solid);
+        let archive = state.plan.archive.as_ref().unwrap();
+        assert_eq!(archive.name, "set.7z");
+        assert!(archive.estimate_bytes > 70 * 716_800 + 1);
+        let bytes = state.encode().unwrap();
+        assert_eq!(ResumeState::decode(&bytes).unwrap(), state);
+    }
+}
+
+// An archive recorded for a direct-mode job, or a level past its codec's, is
+// refused.
+#[test]
+fn a_sevenz_state_no_plan_could_make_is_refused() {
+    let mut direct = sevenz_state(SevenZCodec::Store, false);
+    direct.plan.settings.packaging = Packaging::Direct;
+    direct.plan.archive = None;
+    let bytes = direct.encode().unwrap();
+    assert_eq!(
+        ResumeState::decode(&bytes),
+        Err(ResumeError::Value("an archive in a direct-mode job"))
+    );
+    let level = sevenz_state(SevenZCodec::Zstd { level: 23 }, false);
+    let bytes = level.encode().unwrap();
+    assert_eq!(
+        ResumeState::decode(&bytes),
+        Err(ResumeError::Value("a compression level"))
+    );
+}
+
 #[test]
 fn an_older_newer_or_unknown_version_is_refused() {
     let mut bytes = state().encode().unwrap();
-    assert_eq!(bytes[4..6], 2u16.to_le_bytes());
-    for found in [1u16, 3] {
+    assert_eq!(bytes[4..6], 3u16.to_le_bytes());
+    for found in [1u16, 2, 4] {
         bytes[4..6].copy_from_slice(&found.to_le_bytes());
         assert_eq!(
             ResumeState::decode(&bytes),
@@ -156,7 +217,7 @@ fn a_recovery_name_outside_staging_is_refused() {
     let bytes = state.encode().unwrap();
     assert_eq!(
         ResumeState::decode(&bytes),
-        Err(ResumeError::Value("a recovery file is not a bare name"))
+        Err(ResumeError::Value("a staged file is not a bare name"))
     );
 }
 

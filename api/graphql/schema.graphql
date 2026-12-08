@@ -3713,6 +3713,24 @@ input PostProcessingSettingsInput {
 }
 
 """
+How a 7z job's archive is coded.
+"""
+enum PostingCodec {
+	"""
+	Stored, not compressed.
+	"""
+	STORE
+	"""
+	LZMA2, levels 0 to 9.
+	"""
+	LZMA_2
+	"""
+	Zstandard, levels 1 to 22.
+	"""
+	ZSTD
+}
+
+"""
 Why a running posting job sends nothing now. A live value, not a status.
 """
 type PostingHold {
@@ -3826,6 +3844,10 @@ type PostingJobSettings {
 	busyRetryMs: Int
 	recovery: PostingRecovery
 	laneCount: Int
+	packaging: PostingPackaging
+	codec: PostingCodec
+	level: Int
+	solid: Boolean
 }
 
 """
@@ -3871,6 +3893,19 @@ input PostingJobSettingsInput {
 	The most connections the job posts on at once.
 	"""
 	laneCount: Int
+	packaging: PostingPackaging
+	"""
+	A 7z job's codec.
+	"""
+	codec: PostingCodec
+	"""
+	The compressing codec's level; a stored archive takes none.
+	"""
+	level: Int
+	"""
+	Whether a 7z job's files are compressed as one stream.
+	"""
+	solid: Boolean
 }
 
 """
@@ -3934,26 +3969,63 @@ enum PostingObfuscation {
 }
 
 """
+How a job's files are posted.
+"""
+enum PostingPackaging {
+	"""
+	Each file posted as it is.
+	"""
+	DIRECT
+	"""
+	The files packed into one 7z archive, which is posted in their place.
+	"""
+	SEVEN_Z
+}
+
+"""
 What a posting job would be, before it is made.
 """
 type PostingPlan {
 	"""
-	The files it posts, recovery files not counted.
+	The files it posts, recovery files not counted. In 7z mode, the
+	files packed into its archive.
 	"""
 	fileCount: Int!
 	"""
 	The articles it posts, recovery articles counted.
 	"""
 	articleCount: Int!
+	"""
+	The bytes of its files; in 7z mode the archive's estimate, which for
+	a compressing codec is the uncompressed size.
+	"""
 	payloadBytes: Int!
 	"""
 	The recovery set's bytes, estimated from its shape.
 	"""
 	recoveryBytes: Int!
 	"""
-	The disk space staging needs while it runs.
+	The disk space staging needs while it runs: the recovery set, and in
+	7z mode the archive.
 	"""
 	stagingBytes: Int!
+	"""
+	In 7z mode, the one archive it posts, `{name}.7z`; null otherwise.
+	"""
+	archiveName: String
+	"""
+	Empty files among its inputs.
+	"""
+	emptyFileCount: Int!
+	"""
+	Empty folders among its inputs.
+	"""
+	emptyDirCount: Int!
+	"""
+	Whether its empty files and folders are posted, packed in its 7z
+	archive. In direct mode they are left out.
+	"""
+	packsEmptyEntries: Boolean!
 	settings: PostingResolvedSettings!
 }
 

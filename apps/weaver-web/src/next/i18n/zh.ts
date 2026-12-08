@@ -3278,6 +3278,27 @@ export const nextZh: LocaleDictionary = {
   "next.posting.obfuscation.FULL": "完全",
   "next.posting.recovery.NONE": "无",
   "next.posting.recovery.PAR_2": "PAR2",
+  "next.posting.packaging.DIRECT": "直接",
+  "next.posting.packaging.SEVEN_Z": "7z 压缩包",
+  "next.posting.codec.STORE": "仅存储",
+  "next.posting.codec.LZMA_2": "LZMA2",
+  "next.posting.codec.ZSTD": "Zstandard",
+  "next.posting.field.packaging": "打包方式",
+  "next.posting.field.codec": "7z 编码",
+  "next.posting.field.level": "压缩级别",
+  "next.posting.field.solid": "固实压缩",
+  "next.posting.help.packaging":
+    "直接方式按原样发布每个文件；7z 将它们打包成一个压缩包代为发布，恢复集针对压缩包制作。",
+  "next.posting.help.codec": "7z 压缩包的编码方式：原样存储或压缩。",
+  "next.posting.help.level":
+    "压缩级别：LZMA2 为 0 到 9，Zstandard 为 1 到 22。",
+  "next.posting.help.solid": "7z 压缩包是否将其文件作为一个流压缩。",
+  "next.posting.planArchive": "压缩包",
+  "next.posting.planEmpty": "空条目",
+  "next.posting.planEmptyPacked":
+    "{{files}} 个文件和 {{folders}} 个文件夹，打包在压缩包中",
+  "next.posting.planEmptyLeftOut":
+    "{{files}} 个文件和 {{folders}} 个文件夹，不发布",
   "next.posting.reset": "重置",
   "next.posting.defaults": "我的默认值",
   "next.posting.defaultsNote":

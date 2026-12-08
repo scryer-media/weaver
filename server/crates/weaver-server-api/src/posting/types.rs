@@ -6,8 +6,8 @@ use chrono::{DateTime, Utc};
 use weaver_server_core::Database;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::posting::store::{
-    BUILT_IN_LANES, Layer, ObfuscationSetting, PostingJobRow, PostingProfile, PostingSettings,
-    PostingStatus, RecoverySetting, ResolvedSettings,
+    BUILT_IN_LANES, CodecSetting, Layer, ObfuscationSetting, PackagingSetting, PostingJobRow,
+    PostingProfile, PostingSettings, PostingStatus, RecoverySetting, ResolvedSettings,
 };
 use weaver_server_core::posting::{LiveProgress, PlanPreview, PostingService};
 use weaver_server_core::tags::TagsQueries;
@@ -130,6 +130,66 @@ impl From<PostingRecoveryGql> for RecoverySetting {
     }
 }
 
+/// How a job's files are posted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "PostingPackaging")]
+pub enum PostingPackagingGql {
+    /// Each file posted as it is.
+    Direct,
+    /// The files packed into one 7z archive, which is posted in their place.
+    SevenZ,
+}
+
+impl From<PackagingSetting> for PostingPackagingGql {
+    fn from(value: PackagingSetting) -> Self {
+        match value {
+            PackagingSetting::Direct => Self::Direct,
+            PackagingSetting::SevenZ => Self::SevenZ,
+        }
+    }
+}
+
+impl From<PostingPackagingGql> for PackagingSetting {
+    fn from(value: PostingPackagingGql) -> Self {
+        match value {
+            PostingPackagingGql::Direct => Self::Direct,
+            PostingPackagingGql::SevenZ => Self::SevenZ,
+        }
+    }
+}
+
+/// How a 7z job's archive is coded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "PostingCodec")]
+pub enum PostingCodecGql {
+    /// Stored, not compressed.
+    Store,
+    /// LZMA2, levels 0 to 9.
+    Lzma2,
+    /// Zstandard, levels 1 to 22.
+    Zstd,
+}
+
+impl From<CodecSetting> for PostingCodecGql {
+    fn from(value: CodecSetting) -> Self {
+        match value {
+            CodecSetting::Store => Self::Store,
+            CodecSetting::Lzma2 => Self::Lzma2,
+            CodecSetting::Zstd => Self::Zstd,
+        }
+    }
+}
+
+impl From<PostingCodecGql> for CodecSetting {
+    fn from(value: PostingCodecGql) -> Self {
+        match value {
+            PostingCodecGql::Store => Self::Store,
+            PostingCodecGql::Lzma2 => Self::Lzma2,
+            PostingCodecGql::Zstd => Self::Zstd,
+        }
+    }
+}
+
 /// Which layer a resolved posting setting came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
 #[graphql(name = "PostingSettingLayer")]
@@ -184,6 +244,13 @@ pub struct PostingSettingsInput {
     pub recovery: Option<PostingRecoveryGql>,
     /// The most connections the job posts on at once.
     pub lane_count: Option<u32>,
+    pub packaging: Option<PostingPackagingGql>,
+    /// A 7z job's codec.
+    pub codec: Option<PostingCodecGql>,
+    /// The compressing codec's level; a stored archive takes none.
+    pub level: Option<u8>,
+    /// Whether a 7z job's files are compressed as one stream.
+    pub solid: Option<bool>,
 }
 
 impl From<PostingSettingsInput> for PostingSettings {
@@ -206,6 +273,10 @@ impl From<PostingSettingsInput> for PostingSettings {
             busy_retry_ms: input.busy_retry_ms,
             recovery: input.recovery.map(Into::into),
             lane_count: input.lane_count,
+            packaging: input.packaging.map(Into::into),
+            codec: input.codec.map(Into::into),
+            level: input.level,
+            solid: input.solid,
         }
     }
 }
@@ -233,6 +304,10 @@ pub struct PostingSettingsGql {
     pub busy_retry_ms: Option<u64>,
     pub recovery: Option<PostingRecoveryGql>,
     pub lane_count: Option<u32>,
+    pub packaging: Option<PostingPackagingGql>,
+    pub codec: Option<PostingCodecGql>,
+    pub level: Option<u8>,
+    pub solid: Option<bool>,
 }
 
 impl From<PostingSettings> for PostingSettingsGql {
@@ -255,6 +330,10 @@ impl From<PostingSettings> for PostingSettingsGql {
             busy_retry_ms: settings.busy_retry_ms,
             recovery: settings.recovery.map(Into::into),
             lane_count: settings.lane_count,
+            packaging: settings.packaging.map(Into::into),
+            codec: settings.codec.map(Into::into),
+            level: settings.level,
+            solid: settings.solid,
         }
     }
 }
@@ -279,7 +358,7 @@ pub struct PostingResolvedSettingsGql {
 
 impl From<ResolvedSettings> for PostingResolvedSettingsGql {
     fn from(resolved: ResolvedSettings) -> Self {
-        let mut sources = Vec::with_capacity(17);
+        let mut sources = Vec::with_capacity(21);
         let mut source = |field: &str, layer: Layer| {
             sources.push(PostingSettingSourceGql {
                 field: field.to_owned(),
@@ -303,6 +382,10 @@ impl From<ResolvedSettings> for PostingResolvedSettingsGql {
         source("busyRetryMs", resolved.busy_retry_ms.layer);
         source("recovery", resolved.recovery.layer);
         source("laneCount", resolved.lane_count.layer);
+        source("packaging", resolved.packaging.layer);
+        source("codec", resolved.codec.layer);
+        source("level", resolved.level.layer);
+        source("solid", resolved.solid.layer);
         let lanes = resolved.lane_count.value;
         let values = PostingSettingsGql {
             groups: Some(resolved.groups.value),
@@ -322,6 +405,10 @@ impl From<ResolvedSettings> for PostingResolvedSettingsGql {
             busy_retry_ms: Some(resolved.busy_retry_ms.value),
             recovery: Some(resolved.recovery.value.into()),
             lane_count: (lanes as usize != BUILT_IN_LANES).then_some(lanes),
+            packaging: Some(resolved.packaging.value.into()),
+            codec: Some(resolved.codec.value.into()),
+            level: Some(resolved.level.value),
+            solid: Some(resolved.solid.value),
         };
         Self { values, sources }
     }
@@ -331,15 +418,28 @@ impl From<ResolvedSettings> for PostingResolvedSettingsGql {
 #[derive(Clone, Debug, SimpleObject)]
 #[graphql(name = "PostingPlan")]
 pub struct PostingPlanGql {
-    /// The files it posts, recovery files not counted.
+    /// The files it posts, recovery files not counted. In 7z mode, the
+    /// files packed into its archive.
     pub file_count: u64,
     /// The articles it posts, recovery articles counted.
     pub article_count: u64,
+    /// The bytes of its files; in 7z mode the archive's estimate, which for
+    /// a compressing codec is the uncompressed size.
     pub payload_bytes: u64,
     /// The recovery set's bytes, estimated from its shape.
     pub recovery_bytes: u64,
-    /// The disk space staging needs while it runs.
+    /// The disk space staging needs while it runs: the recovery set, and in
+    /// 7z mode the archive.
     pub staging_bytes: u64,
+    /// In 7z mode, the one archive it posts, `{name}.7z`; null otherwise.
+    pub archive_name: Option<String>,
+    /// Empty files among its inputs.
+    pub empty_file_count: u64,
+    /// Empty folders among its inputs.
+    pub empty_dir_count: u64,
+    /// Whether its empty files and folders are posted, packed in its 7z
+    /// archive. In direct mode they are left out.
+    pub packs_empty_entries: bool,
     pub settings: PostingResolvedSettingsGql,
 }
 
@@ -351,6 +451,10 @@ impl From<PlanPreview> for PostingPlanGql {
             payload_bytes: preview.size.payload_bytes,
             recovery_bytes: preview.size.recovery_bytes,
             staging_bytes: preview.size.staging_bytes(),
+            archive_name: preview.archive_name,
+            empty_file_count: preview.empty_files as u64,
+            empty_dir_count: preview.empty_dirs as u64,
+            packs_empty_entries: preview.packs_empty_entries,
             settings: preview.settings.into(),
         }
     }

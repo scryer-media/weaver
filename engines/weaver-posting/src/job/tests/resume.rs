@@ -16,7 +16,7 @@ use super::*;
 // and then holds its call until the test lets it go, so the run can post
 // nothing past the mark saved before it.
 #[derive(Default)]
-struct Saved {
+pub(super) struct Saved {
     hold_at: Option<usize>,
     // The states, the posting checkpoints among them, and whether the
     // held call is let go.
@@ -25,7 +25,7 @@ struct Saved {
 }
 
 impl Saved {
-    fn sink(self: &Arc<Self>) -> ResumeSink {
+    pub(super) fn sink(self: &Arc<Self>) -> ResumeSink {
         let saved = Arc::clone(self);
         Arc::new(move |state: &ResumeState| {
             let bytes = state.encode().expect("the state encodes");
@@ -48,7 +48,7 @@ impl Saved {
         self.changed.notify_all();
     }
 
-    fn last(&self) -> ResumeState {
+    pub(super) fn last(&self) -> ResumeState {
         let saved = self.state.lock().unwrap();
         ResumeState::decode(saved.0.last().expect("a state was saved")).unwrap()
     }
@@ -111,7 +111,7 @@ enum StopAt {
 }
 
 // A window of four parts, so the mark moves several times in the run.
-fn resumable(staging: &Path, saved: &Arc<Saved>) -> RunOptions {
+pub(super) fn resumable(staging: &Path, saved: &Arc<Saved>) -> RunOptions {
     let mut options = options(staging);
     options.resume_sink = Some(saved.sink());
     options.checkpoint_window = 4;
@@ -303,7 +303,11 @@ fn a_job_stopped_mid_check_resumes_to_the_same_nzb_rebuilding_staging() {
 
 // Stop a run of the 14.2 set while the server holds its reply to `reply`,
 // with one connection. Returns the server and the last state saved.
-fn stopped_at_reply(plan: &JobPlan, staging: &Path, reply: usize) -> (Server, ResumeState) {
+pub(super) fn stopped_at_reply(
+    plan: &JobPlan,
+    staging: &Path,
+    reply: usize,
+) -> (Server, ResumeState) {
     let saved = Arc::new(Saved::default());
     let first = Harness::new(
         Script {

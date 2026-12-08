@@ -3554,6 +3554,29 @@ export const nextJa: LocaleDictionary = {
   "next.posting.obfuscation.FULL": "完全",
   "next.posting.recovery.NONE": "なし",
   "next.posting.recovery.PAR_2": "PAR2",
+  "next.posting.packaging.DIRECT": "そのまま",
+  "next.posting.packaging.SEVEN_Z": "7z アーカイブ",
+  "next.posting.codec.STORE": "無圧縮",
+  "next.posting.codec.LZMA_2": "LZMA2",
+  "next.posting.codec.ZSTD": "Zstandard",
+  "next.posting.field.packaging": "パッケージ",
+  "next.posting.field.codec": "7z コーデック",
+  "next.posting.field.level": "圧縮レベル",
+  "next.posting.field.solid": "ソリッドアーカイブ",
+  "next.posting.help.packaging":
+    "そのままは各ファイルをそのまま投稿します。7z はファイルを 1 つのアーカイブにまとめて代わりに投稿し、リカバリーセットはアーカイブに対して作ります。",
+  "next.posting.help.codec":
+    "7z アーカイブの符号化方法です。無圧縮で格納するか、圧縮します。",
+  "next.posting.help.level":
+    "圧縮レベルです。LZMA2 は 0〜9、Zstandard は 1〜22 です。",
+  "next.posting.help.solid":
+    "7z アーカイブがファイルを 1 つのストリームとして圧縮するかどうかです。",
+  "next.posting.planArchive": "アーカイブ",
+  "next.posting.planEmpty": "空の項目",
+  "next.posting.planEmptyPacked":
+    "ファイル {{files}} 個とフォルダー {{folders}} 個、アーカイブに格納",
+  "next.posting.planEmptyLeftOut":
+    "ファイル {{files}} 個とフォルダー {{folders}} 個、投稿しません",
   "next.posting.reset": "リセット",
   "next.posting.defaults": "既定値",
   "next.posting.defaultsNote":
