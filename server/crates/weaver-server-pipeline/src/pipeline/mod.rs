@@ -720,6 +720,9 @@ impl DownloadFailureKind {
 // The wait an article refused for the login records for its one-second retry.
 pub const AUTH_WAIT_REASON: &str = "NNTP authentication blocked";
 
+// The wait of a job every server of which posting has filled.
+pub const CONNECTIONS_POSTING_WAIT_REASON: &str = "connections_posting";
+
 // What a refusal for want of a selected group (412) says about the article.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GroupRefusal {
@@ -2249,6 +2252,11 @@ pub struct Pipeline {
     // its order; `None` outside one. Read by the rotation hint, which keeps
     // an article off its hinted server only while one of these could take it.
     pub(super) download_pass_fill_servers: Option<weaver_nntp::ServerSet>,
+    // The servers the last dispatch pass found filled by posting: no free
+    // permit, no idle download lane, and a posting lane holding a permit.
+    // Read once per pass; a job's wait and the stall watchdog test their
+    // own servers against it until the next pass.
+    pub(super) download_pass_posting_filled: weaver_nntp::ServerSet,
     // The provider policy sampled once at the top of the dispatch pass running
     // now, read by every candidate of the pass; `None` outside one.
     pub(super) download_pass_provider_policy:

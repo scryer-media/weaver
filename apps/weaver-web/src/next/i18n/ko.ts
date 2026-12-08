@@ -881,6 +881,8 @@ export const nextKo: LocaleDictionary = {
   "next.status.wait.fetch_waiting": "트래커에서 피어 없음",
   "next.status.wait.login_refused":
     "대기 중: {{server}}에 의해 로그인이 거부됨",
+  "next.status.wait.connections_posting":
+    "연결 대기 중: 업로드가 모든 연결을 사용 중",
   "next.status.diskShort": "디스크에 쓰는 중",
   "next.status.diskWriting":
     "디스크에 쓰는 중 · {{volume}}에 {{waiting}} 대기 중 · {{rate}}",

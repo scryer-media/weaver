@@ -740,3 +740,106 @@ async fn a_seated_batch_that_never_answers_stops_explaining_the_stall() {
     assert_eq!(field(&heard[0], "job_id"), Some("40033"), "{}", heard[0]);
     assert_eq!(kicks(&pipeline), 1);
 }
+
+// Every connection of the one server is held by a posting lane, for longer
+// than the kick and release windows together. The stalled job says it waits
+// for posting, nothing is logged as a stall, nothing is kicked or released,
+// and no queued article is booked missing. Once posting lets the connection
+// go, the stall nothing explains any more is logged, kicked at the kick
+// window and released at the release window, as any other.
+#[tokio::test]
+async fn a_job_posting_has_filled_the_servers_of_waits_and_is_never_kicked_or_released() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = stalled_pipeline(&temp_dir).await;
+    assert!(recovery(&pipeline));
+    let job_id = JobId(40034);
+    insert_stalled_job(&mut pipeline, job_id, 3).await;
+    let not_found_before = not_found(&pipeline);
+    let lines = LivenessLines::default();
+    let _capture = tracing::subscriber::set_default(lines.clone());
+    let pool = Arc::clone(client_of(&pipeline).pool());
+    let posting = pool
+        .hold_post_lane_for_test(weaver_nntp::ServerId(0))
+        .expect("the server's one permit is free");
+
+    let t0 = Instant::now();
+    let posting_ends = t0
+        + DOWNLOAD_DISPATCH_STALL_KICK_AFTER
+        + DOWNLOAD_DISPATCH_STALL_RELEASE_AFTER
+        + 2 * DOWNLOAD_DISPATCH_STALL_KICK_AFTER;
+    let mut at = t0;
+    let mut last = t0;
+    while at <= posting_ends {
+        dispatch_at(&mut pipeline, at);
+        assert_eq!(
+            wait_reason(&pipeline, job_id, login_view(&pipeline)).as_deref(),
+            Some("connections_posting")
+        );
+        last = at;
+        at += Duration::from_secs(40);
+    }
+
+    // Booked missing first, the bug this guards; the rest after.
+    assert_eq!(
+        not_found(&pipeline),
+        not_found_before,
+        "no article booked missing"
+    );
+    assert_eq!(queued(&pipeline, job_id), 3);
+    assert_eq!(kicks(&pipeline), 0);
+    assert_eq!(releases(&pipeline), 0);
+    assert!(lines.take().is_empty(), "no stall is reported");
+
+    drop(posting);
+    dispatch_at(&mut pipeline, last + DOWNLOAD_DISPATCH_STALL_LOG_INTERVAL);
+    assert_eq!(wait_reason(&pipeline, job_id, login_view(&pipeline)), None);
+    let heard = lines.take();
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    assert_eq!(field(&heard[0], "job_id"), Some("40034"), "{}", heard[0]);
+    assert_eq!(kicks(&pipeline), 0);
+
+    let kicked_at = last + DOWNLOAD_DISPATCH_STALL_KICK_AFTER;
+    dispatch_at(&mut pipeline, kicked_at);
+    assert_eq!(kicks(&pipeline), 1);
+    assert_eq!(releases(&pipeline), 0);
+    dispatch_at(
+        &mut pipeline,
+        kicked_at + DOWNLOAD_DISPATCH_STALL_RELEASE_AFTER,
+    );
+    assert_eq!(releases(&pipeline), 1);
+    assert_eq!(queued(&pipeline, job_id), 0);
+    assert_eq!(not_found(&pipeline) - not_found_before, 3);
+}
+
+// A job waits for posting only while every server it may use is filled by
+// it. With two servers and posting holding the one connection of the
+// first, the job may still use the second and waits for nothing; posting
+// holding both, it waits for posting.
+#[tokio::test]
+async fn a_job_waits_for_posting_only_while_posting_fills_every_server_it_may_use() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = verification_pipeline(&temp_dir, true).await;
+    let job_id = JobId(40035);
+    insert_stalled_job(&mut pipeline, job_id, 2).await;
+    let pool = Arc::clone(client_of(&pipeline).pool());
+
+    assert!(read_posting_filled(&mut pipeline).is_empty());
+    let first = pool
+        .hold_post_lane_for_test(weaver_nntp::ServerId(0))
+        .expect("the first server's one permit is free");
+    assert_eq!(read_posting_filled(&mut pipeline), vec![0]);
+    assert_eq!(wait_reason(&pipeline, job_id, login_view(&pipeline)), None);
+
+    let second = pool
+        .hold_post_lane_for_test(weaver_nntp::ServerId(1))
+        .expect("the second server's one permit is free");
+    assert_eq!(read_posting_filled(&mut pipeline), vec![0, 1]);
+    assert_eq!(
+        wait_reason(&pipeline, job_id, login_view(&pipeline)).as_deref(),
+        Some("connections_posting")
+    );
+
+    drop((first, second));
+    assert!(read_posting_filled(&mut pipeline).is_empty());
+    assert_eq!(wait_reason(&pipeline, job_id, login_view(&pipeline)), None);
+}

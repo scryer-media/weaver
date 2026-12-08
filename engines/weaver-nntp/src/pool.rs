@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::sync::Mutex as SyncMutex;
 use std::sync::MutexGuard as SyncMutexGuard;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
@@ -80,6 +80,9 @@ pub struct NntpPool {
     retention_days: Vec<u32>,
     // Maximum connections per server (parallel to configs).
     max_connections: Vec<usize>,
+    // Per server, how many posting lanes hold one of its permits now; see
+    // [`NntpPool::post_lanes_held`].
+    post_lanes_held: Vec<Arc<AtomicUsize>>,
     // Per-server deadline (unix epoch ms, `0` = none) before which fresh
     // connects are skipped because the provider refused the last one.
     over_limit_until: Vec<AtomicU64>,
@@ -212,6 +215,41 @@ impl BlockingConnectionPermit {
             ),
         }
     }
+}
+
+// One posting lane counted against its server in
+// [`NntpPool::post_lanes_held`]: the count goes up when this is made and down
+// when it drops, however the lane ends, a panic included. A posting lane
+// holds one beside its connection permit for as long as it holds the permit.
+pub struct PostLaneHold {
+    held: Arc<AtomicUsize>,
+}
+
+impl PostLaneHold {
+    fn new(held: Arc<AtomicUsize>) -> Self {
+        held.fetch_add(1, Ordering::AcqRel);
+        Self { held }
+    }
+
+    // A hold counted nowhere, for lane tests outside any pool.
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Self {
+        Self::new(Arc::new(AtomicUsize::new(0)))
+    }
+}
+
+impl Drop for PostLaneHold {
+    fn drop(&mut self) {
+        self.held.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+// A server permit taken and counted as a posting lane's, with no connection,
+// for tests that need a server filled by posting. Both go back on drop.
+#[cfg(any(test, feature = "test-support"))]
+pub struct PostLaneForTest {
+    _hold: PostLaneHold,
+    _permit: OwnedSemaphorePermit,
 }
 
 // How long fresh connects to a server pause after the provider first answers
@@ -639,6 +677,9 @@ impl NntpPool {
             fill: (0..server_count).filter(|idx| !backfill[*idx]).collect(),
             backfill,
             retention_days,
+            post_lanes_held: (0..server_count)
+                .map(|_| Arc::new(AtomicUsize::new(0)))
+                .collect(),
             max_connections,
             over_limit_until,
             over_limit_episodes,
@@ -1001,6 +1042,34 @@ impl NntpPool {
         idx < self.semaphores.len()
             && self.route_available(idx)
             && self.semaphores[idx].available_permits() > 0
+    }
+
+    // How many posting lanes hold one of `server`'s permits now, dialling
+    // or open. One atomic read: no lock, and no socket is looked at. 0 for
+    // a server the pool does not have.
+    pub fn post_lanes_held(&self, server: ServerId) -> usize {
+        self.post_lanes_held
+            .get(server.0)
+            .map_or(0, |held| held.load(Ordering::Acquire))
+    }
+
+    // Count a posting lane against `server` until the hold drops.
+    pub(crate) fn hold_post_lane(&self, server: ServerId) -> PostLaneHold {
+        PostLaneHold::new(Arc::clone(&self.post_lanes_held[server.0]))
+    }
+
+    // Take one of `server`'s permits as a posting lane would, counted in
+    // [`Self::post_lanes_held`], with no connection. None while every
+    // permit is held.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_post_lane_for_test(&self, server: ServerId) -> Option<PostLaneForTest> {
+        let permit = Arc::clone(self.semaphores.get(server.0)?)
+            .try_acquire_owned()
+            .ok()?;
+        Some(PostLaneForTest {
+            _hold: self.hold_post_lane(server),
+            _permit: permit,
+        })
     }
 
     // A posting lane found every one of `server`'s permits held: ask one

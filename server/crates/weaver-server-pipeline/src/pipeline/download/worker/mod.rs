@@ -379,6 +379,28 @@ impl Pipeline {
         idle_by_server
     }
 
+    // The servers posting has filled now: no free permit, no idle download
+    // lane to take a lease, and at least one posting lane holding a permit.
+    // One atomic read per server; the idle lanes are counted only when some
+    // server is otherwise filled.
+    pub(in crate::pipeline) fn servers_filled_by_posting(&self) -> weaver_nntp::ServerSet {
+        let pool = self.nntp.pool();
+        let filled: weaver_nntp::ServerSet = (0..pool.server_count())
+            .filter(|idx| {
+                pool.post_lanes_held(weaver_nntp::ServerId(*idx)) > 0
+                    && pool.server_load(*idx).0 == 0
+            })
+            .collect();
+        if filled.is_empty() {
+            return filled;
+        }
+        let idle = self.idle_download_lanes_by_server();
+        filled
+            .iter()
+            .filter(|idx| !idle.contains_key(idx))
+            .collect()
+    }
+
     // Whether `server` can still seat one more connection this pass: an idle
     // connection or a free permit beyond what the pass has already sent it.
     pub(in crate::pipeline) fn pass_has_seat(
@@ -692,6 +714,9 @@ impl Pipeline {
         // Lanes already connected and waiting in the actor are answered
         // before any dial: an established socket outranks a new one.
         self.service_held_download_refills();
+        // Read once for the pass: every job's posting wait and the stall
+        // watchdog test their own servers against this set.
+        self.download_pass_posting_filled = self.servers_filled_by_posting();
         if paused || self.shared_state.schedule_replay_paused() || self.rate_limiter.should_wait() {
             if paused || self.shared_state.schedule_replay_paused() {
                 self.download_dispatch_liveness_since = None;
@@ -779,14 +804,8 @@ impl Pipeline {
             });
             slot_holders.sort_unstable();
             let mut ineligible_jobs = Vec::new();
-            // Whether a job holding a slot has work dispatch could hand out
-            // and is not. A slot held by a job with none (verifying, repairing
-            // or extracting, its recovery parked) is held by design, so jobs
-            // waiting behind it are not a dispatch stall.
-            let mut holder_has_dispatchable_work = false;
             for (i, jid) in slot_holders.iter().map(|(i, jid)| (*i, jid)) {
                 if let Some(s) = self.jobs.get(jid) {
-                    holder_has_dispatchable_work |= Self::has_dispatchable_work(s);
                     let status_allows_dispatch = Self::status_allows_download_dispatch(&s.status);
                     let download_pipeline_draining = !s.articles.has_queued_download_work()
                         && status_allows_dispatch
@@ -868,6 +887,13 @@ impl Pipeline {
                     }
                 }
             }
+            // Whether a job holding a slot has work dispatch could hand out
+            // and no hold explains: the jobs left above, past the draining,
+            // the scripts, the full disk and a paused or finished status. A
+            // slot held by a job with none (verifying, repairing or
+            // extracting, its recovery parked) is held by design, so jobs
+            // waiting behind it are not a dispatch stall.
+            let holder_unexplained = !ineligible_jobs.is_empty();
             for (job_id, idx, status, queue_len, parked_recovery_len, status_allows_dispatch) in
                 ineligible_jobs
             {
@@ -894,21 +920,38 @@ impl Pipeline {
             // so the map holds only jobs that can still stall.
             self.dispatch_ineligible_log_throttle
                 .retain(|job_id| self.jobs.contains_key(job_id));
-            let waiting = self.jobs.len().saturating_sub(self.nzb_admitted.len());
-            if waiting > 0
-                && (slot_holders.is_empty() || holder_has_dispatchable_work)
-                && let Some(suppressed_since_last) = self.dispatch_slot_wait_log_throttle.admit_at(
-                    (),
-                    DISPATCH_INELIGIBLE_LOG_INTERVAL,
-                    now,
-                )
-            {
-                warn!(
-                    waiting,
-                    slots_held = self.nzb_admitted.len(),
-                    suppressed_since_last,
-                    "dispatch stall: jobs wait for a slot while no job holding one downloads"
-                );
+            // Jobs wait for a slot only while every slot is taken, by a job
+            // holding one or one whose slot is being written. A job between
+            // its submit and its admission is taking a slot, and a job paused
+            // has let its slot go on purpose: neither waits for one.
+            let slots_taken = self.nzb_admitted.len() + self.nzb_admitting.len();
+            if holder_unexplained {
+                let slots = self.admission_slots();
+                let waiting = if slots > 0 && slots_taken >= slots {
+                    self.jobs
+                        .iter()
+                        .filter(|(id, state)| {
+                            state.run_state != crate::RunState::Paused
+                                && !self.nzb_admitted.contains(*id)
+                                && !self.nzb_admitting.contains(*id)
+                        })
+                        .count()
+                } else {
+                    0
+                };
+                if waiting > 0
+                    && let Some(suppressed_since_last) = self
+                        .dispatch_slot_wait_log_throttle
+                        .admit_at((), DISPATCH_INELIGIBLE_LOG_INTERVAL, now)
+                {
+                    warn!(
+                        waiting,
+                        slots_held = self.nzb_admitted.len(),
+                        slots_taken,
+                        suppressed_since_last,
+                        "dispatch stall: jobs wait for a slot while no job holding one downloads"
+                    );
+                }
             }
         }
 

@@ -915,6 +915,8 @@ export const nextFr: LocaleDictionary = {
   "next.status.wait.fetch_waiting": "Aucun pair des trackers",
   "next.status.wait.login_refused":
     "En attente : connexion refusée par {{server}}",
+  "next.status.wait.connections_posting":
+    "En attente d'une connexion : les envois les utilisent toutes",
   "next.status.diskShort": "Écriture sur le disque",
   "next.status.diskWriting":
     "Écriture sur le disque · {{waiting}} en attente sur {{volume}} · {{rate}}",

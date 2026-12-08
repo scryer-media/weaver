@@ -135,6 +135,12 @@ pub fn report_holds(pipeline: &mut Pipeline) {
     pipeline.report_changed_dispatch_holds();
 }
 
+// Read the servers posting has filled, as a dispatch pass does first.
+pub fn read_posting_filled(pipeline: &mut Pipeline) -> weaver_nntp::ServerSet {
+    pipeline.download_pass_posting_filled = pipeline.servers_filled_by_posting();
+    pipeline.download_pass_posting_filled
+}
+
 pub fn dispatch_wake(pipeline: &Pipeline) -> bool {
     pipeline.download_dispatch_wake
 }
