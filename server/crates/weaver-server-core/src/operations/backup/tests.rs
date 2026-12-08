@@ -484,6 +484,9 @@ async fn postgres_export_and_import_use_the_portable_sqlite_backup() {
     let target_config = target.load_config().unwrap();
     assert_eq!(target_config.data_dir, "/old/data");
     assert_eq!(target_config.servers[0].host, "news.example.com");
+    // The source allows posting; a legacy import never does.
+    assert!(sample_config().servers[0].posting_allowed);
+    assert!(!target_config.servers[0].posting_allowed);
     assert_eq!(target_config.categories[0].name, "tv");
 
     drop(source);
