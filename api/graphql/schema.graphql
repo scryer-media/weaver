@@ -9232,6 +9232,12 @@ type UploadJob {
 	"""
 	nzbBlake3: String
 	"""
+	The NZB is a failed job's: it lists only the articles accepted before
+	the job failed, and its head carries `x-weaver-incomplete`. False for
+	a posted job's NZB, and when there is none.
+	"""
+	nzbIncomplete: Boolean!
+	"""
 	Its progress while a run is under way for it; null otherwise.
 	"""
 	progress: PostingProgress

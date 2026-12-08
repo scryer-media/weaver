@@ -3195,6 +3195,7 @@ export const nextZh: LocaleDictionary = {
   "next.posting.jobGone": "未找到任务",
   "next.posting.jobGoneBody": "此发帖任务已不存在。",
   "next.posting.downloadNzb": "下载 NZB",
+  "next.posting.downloadFailedNzb": "下载失败的 NZB",
   "next.posting.nzbFailed": "无法下载 NZB。",
   "next.posting.nzbSaved": "已保存 {{name}}。",
   "next.posting.remove": "移除任务",

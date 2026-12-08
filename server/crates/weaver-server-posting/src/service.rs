@@ -38,6 +38,7 @@ use weaver_server_posting_store::{
 use crate::activity::UploadActivity;
 use crate::clock::PostingClock;
 use crate::files;
+use crate::retention;
 use crate::sizing::PlanSize;
 
 const MIB: u64 = 1024 * 1024;
@@ -800,6 +801,27 @@ impl PostingService {
         self.inner.changed();
         self.inner.wake.notify_one();
         Ok(())
+    }
+
+    // Prune the jobs settled more than `days` before `now_ms`, with their
+    // NZB files, for the history retention: how many went. When any went,
+    // the presence of jobs is read again and the change count moves, as on
+    // a remove; a pass with nothing due writes and publishes nothing.
+    pub async fn prune_settled(&self, days: u32, now_ms: i64) -> Result<usize, PostingError> {
+        let inner = Arc::clone(&self.inner);
+        let pruned = blocking(move || {
+            let pruned = retention::prune_settled(&inner.store, days, now_ms)?;
+            if pruned > 0 {
+                let control = inner.control();
+                inner.refresh_activity(&control);
+            }
+            Ok(pruned)
+        })
+        .await?;
+        if pruned > 0 {
+            self.inner.changed();
+        }
+        Ok(pruned)
     }
 
     // Remove job `id`, settled or not running: its row, state, tags,

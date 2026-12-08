@@ -67,6 +67,12 @@ impl UploadPolicy for PostingUploadPolicy {
         }
     }
 
+    fn article(&self, egress: u32, started: bool) {
+        if let Some(policy) = self.policy.upgrade() {
+            policy.posting_upload().article(egress, started);
+        }
+    }
+
     // The egresses' own changes, and posting's global grant opening or
     // closing.
     fn changes(&self) -> UploadChange {

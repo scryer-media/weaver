@@ -1467,8 +1467,8 @@ async fn a_restore_brings_back_posting_settings_and_routes_but_no_upload_job() {
             total_bytes: 10,
             total_articles: 1,
             staging_bytes: 0,
-            format_version: 1,
-            state: vec![1],
+            plan_format: 1,
+            plan: vec![1],
             tags: vec!["posted".into()],
         })
         .unwrap();

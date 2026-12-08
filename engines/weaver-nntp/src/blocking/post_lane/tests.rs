@@ -1937,3 +1937,61 @@ fn the_offered_deadline_covers_the_largest_encoding() {
     let start = Instant::now();
     assert!(article_deadline(start, bound) >= article_deadline(start, raw as usize * 2));
 }
+
+// Each article start and end a lane reports to its egress's upload policy.
+#[derive(Default)]
+struct ArticlesSeen(std::sync::Mutex<Vec<bool>>);
+
+impl crate::upload::UploadPolicy for ArticlesSeen {
+    fn admit(&self, _egress: u32) -> std::result::Result<crate::upload::UploadGrant, UploadHold> {
+        Ok(crate::upload::UploadGrant::default())
+    }
+
+    fn charge(&self, _egress: u32, _bytes: u64) {}
+
+    fn lane(&self, _egress: u32, _opened: bool) {}
+
+    fn article(&self, _egress: u32, started: bool) {
+        self.0.lock().unwrap().push(started);
+    }
+
+    fn changes(&self) -> UploadChange {
+        Box::pin(std::future::pending())
+    }
+}
+
+// An article starts once the server offers to take it, and ends when it is
+// finished or dropped unfinished: once each.
+#[test]
+fn an_article_is_counted_from_the_offer_to_its_end() {
+    let (config, server) = spawn_server(
+        LISTS_POST,
+        vec![
+            Step::Answer("POST", b"340 send article\r\n"),
+            Step::TakeArticle(b"240 <a@example.invalid> article posted\r\n"),
+            Step::Answer("POST", b"340 send article\r\n"),
+            Step::HangUpMidArticle(5),
+        ],
+    );
+    let seen = Arc::new(ArticlesSeen::default());
+    config
+        .dialer
+        .egress_controls
+        .set_upload_policy(seen.clone());
+
+    let mut lane = BlockingPostLane::connect(&config).unwrap();
+    assert!(seen.0.lock().unwrap().is_empty());
+    let mut in_flight = lane.begin_post(1000).unwrap();
+    assert_eq!(*seen.0.lock().unwrap(), [true]);
+    in_flight.write(b"Subject: a\r\n\r\nbody\r\n").unwrap();
+    in_flight.finish().unwrap();
+    assert_eq!(*seen.0.lock().unwrap(), [true, false]);
+
+    let mut in_flight = lane.begin_post(1000).unwrap();
+    in_flight.write(b"From:").unwrap();
+    drop(in_flight);
+    assert_eq!(*seen.0.lock().unwrap(), [true, false, true, false]);
+
+    let _ = finish(lane, server);
+    server_caps::forget(&config.host, config.port);
+}

@@ -3489,6 +3489,7 @@ export const nextPt: LocaleDictionary = {
   "next.posting.jobGone": "Tarefa não encontrada",
   "next.posting.jobGoneBody": "Esta tarefa de publicação já não existe.",
   "next.posting.downloadNzb": "Transferir NZB",
+  "next.posting.downloadFailedNzb": "Transferir NZB falhado",
   "next.posting.nzbFailed": "Não foi possível transferir o NZB.",
   "next.posting.nzbSaved": "{{name}} guardado.",
   "next.posting.remove": "Remover tarefa",

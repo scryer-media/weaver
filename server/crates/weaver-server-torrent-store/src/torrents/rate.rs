@@ -516,12 +516,21 @@ mod tests {
         rates.add(&other, 2, both(None, Some(1_000_000)));
         assert_eq!(limits(&one), (None, Some(1_000_000)));
 
+        // An open lane with no article holds its probe only.
         posting.lane(1, true);
         rates.set(both(None, None));
-        assert_eq!(limits(&one), (None, Some(500_000)));
-        assert_eq!(posting.egress_grant(1), Some(500_000));
+        assert_eq!(limits(&one), (None, Some(990_000)));
+        assert_eq!(posting.egress_grant(1), Some(10_000));
         assert_eq!(limits(&other), (None, Some(1_000_000)));
 
+        // An article under way takes what seeding, sending nothing, leaves.
+        posting.article(1, true);
+        rates.set(both(None, None));
+        assert_eq!(limits(&one), (None, Some(10_000)));
+        assert_eq!(posting.egress_grant(1), Some(990_000));
+        assert_eq!(limits(&other), (None, Some(1_000_000)));
+
+        posting.article(1, false);
         posting.lane(1, false);
         rates.set(both(None, None));
         assert_eq!(limits(&one), (None, Some(1_000_000)));

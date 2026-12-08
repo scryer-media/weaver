@@ -22,19 +22,49 @@ pub fn nzb_path(data_dir: &Path, id: u64) -> PathBuf {
         .join(format!("{id}.nzb"))
 }
 
+// Where a failed job's NZB, of only the articles that were accepted, is
+// kept: beside the NZBs of posted jobs, under its own suffix.
+pub fn failed_nzb_path(data_dir: &Path, id: u64) -> PathBuf {
+    data_dir
+        .join("posting")
+        .join("nzb")
+        .join(format!("{id}{FAILED_NZB_SUFFIX}"))
+}
+
+// The suffix a failed job's NZB is kept and served under.
+pub const FAILED_NZB_SUFFIX: &str = ".failed.nzb";
+
 // Write job `id`'s NZB under a temporary name, then move it into place: its
 // path, length and BLAKE3 hash.
 pub fn write_nzb(data_dir: &Path, id: u64, nzb: &[u8]) -> std::io::Result<(String, u64, [u8; 32])> {
-    let path = nzb_path(data_dir, id);
+    write_atomic(data_dir, &nzb_path(data_dir, id), nzb)
+}
+
+// `write_nzb` for a failed job's NZB, at `failed_nzb_path`.
+pub fn write_failed_nzb(
+    data_dir: &Path,
+    id: u64,
+    nzb: &[u8],
+) -> std::io::Result<(String, u64, [u8; 32])> {
+    write_atomic(data_dir, &failed_nzb_path(data_dir, id), nzb)
+}
+
+fn write_atomic(
+    data_dir: &Path,
+    path: &Path,
+    nzb: &[u8],
+) -> std::io::Result<(String, u64, [u8; 32])> {
     let parent = path.parent().unwrap_or(data_dir);
     std::fs::create_dir_all(parent)?;
-    let temp = parent.join(format!("{id}.nzb.part"));
+    let mut temp_name = path.file_name().unwrap_or_default().to_os_string();
+    temp_name.push(".part");
+    let temp = parent.join(temp_name);
     {
         let mut file = std::fs::File::create(&temp)?;
         file.write_all(nzb)?;
         file.sync_all()?;
     }
-    if let Err(error) = std::fs::rename(&temp, &path) {
+    if let Err(error) = std::fs::rename(&temp, path) {
         let _ = std::fs::remove_file(&temp);
         return Err(error);
     }
@@ -106,9 +136,9 @@ pub fn remove_par2_residue(staging: &Path) {
 }
 
 // Before a job's first start: delete what an earlier job of the same id
-// left in its staging folder, and its NZB. Neither existing is fine. Links
-// in the folder are removed, never followed.
-pub fn clear_leftovers(staging: &Path, nzb: &Path) {
+// left in its staging folder, and its NZBs. None existing is fine. Links in
+// the folder are removed, never followed.
+pub fn clear_leftovers(staging: &Path, nzbs: &[PathBuf]) {
     match std::fs::remove_dir_all(staging) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -116,7 +146,9 @@ pub fn clear_leftovers(staging: &Path, nzb: &Path) {
             tracing::warn!(path = %staging.display(), %error, "could not clear a posting staging folder left before");
         }
     }
-    delete_file(nzb);
+    for nzb in nzbs {
+        delete_file(nzb);
+    }
 }
 
 // Remove a job's staging folder when it is empty.

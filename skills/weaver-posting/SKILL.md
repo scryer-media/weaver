@@ -132,7 +132,10 @@ values from there; do not assume them.
 
 5. **NZB**: once `POSTED`,
    `sh "$S"/scripts/fetch-nzb.sh <id> <file.nzb> <nzbBlake3>` to a file the
-   operator names. Leave out the hash when `b3sum` is missing.
+   operator names. Leave out the hash when `b3sum` is missing. A `FAILED`
+   job that had articles accepted keeps an NZB of only those
+   (`nzbIncomplete` true, `nzbLength` set): fetch it the same way, and tell
+   the operator it is not the whole upload.
 
 6. **Defaults and profiles** (ADMIN).
    - Read `PostingDefaults` or `PostingProfiles` → `before.json`.

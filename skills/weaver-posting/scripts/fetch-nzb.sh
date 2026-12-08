@@ -1,5 +1,6 @@
 #!/bin/sh
-# Download a posted job's NZB to one file the operator names.
+# Download a job's NZB to one file the operator names: a posted job's, or a
+# failed job's NZB of only the articles accepted before it failed.
 #
 #   fetch-nzb.sh <job-id> <file.nzb> [expected-blake3]
 #

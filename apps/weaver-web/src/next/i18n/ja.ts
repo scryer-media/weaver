@@ -3466,6 +3466,7 @@ export const nextJa: LocaleDictionary = {
   "next.posting.jobGone": "ジョブが見つかりません",
   "next.posting.jobGoneBody": "この投稿ジョブはもう存在しません。",
   "next.posting.downloadNzb": "NZB をダウンロード",
+  "next.posting.downloadFailedNzb": "失敗した NZB をダウンロード",
   "next.posting.nzbFailed": "NZB をダウンロードできませんでした。",
   "next.posting.nzbSaved": "{{name}} を保存しました。",
   "next.posting.remove": "ジョブを削除",

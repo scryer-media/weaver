@@ -4,8 +4,9 @@
 // Settled upload jobs follow the history retention: those settled longer
 // ago than it keeps go in batches through the `(settled_at)` index, with
 // their tags, state and NZB file. Unsettled jobs are kept until they
-// settle. Runs in the history retention pass; blocks on the database and
-// the filesystem.
+// settle. Runs in the history retention pass, through
+// `PostingService::prune_settled`; blocks on the database and the
+// filesystem.
 
 use std::path::Path;
 
@@ -21,13 +22,17 @@ pub const PRUNE_BATCH: usize = 500;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 // Prune jobs settled more than `days` before `now_ms`: how many went.
-// `days` of 0 keeps every job, as it keeps all history.
-pub fn prune_settled_uploads(db: &Database, days: u32, now_ms: i64) -> Result<usize, StateError> {
+// `days` of 0 keeps every job, as it keeps all history. Nothing due writes
+// nothing.
+pub(crate) fn prune_settled(
+    store: &PostingStore<Database>,
+    days: u32,
+    now_ms: i64,
+) -> Result<usize, StateError> {
     if days == 0 {
         return Ok(0);
     }
     let before = now_ms.saturating_sub(i64::from(days).saturating_mul(DAY_MS));
-    let store = PostingStore::new(db.clone());
     let mut pruned = 0;
     loop {
         let batch = store.prune_settled(before, PRUNE_BATCH)?;

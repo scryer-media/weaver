@@ -3503,6 +3503,7 @@ export const nextEs: LocaleDictionary = {
   "next.posting.jobGone": "Trabajo no encontrado",
   "next.posting.jobGoneBody": "Este trabajo de publicación ya no existe.",
   "next.posting.downloadNzb": "Descargar NZB",
+  "next.posting.downloadFailedNzb": "Descargar NZB fallido",
   "next.posting.nzbFailed": "No se pudo descargar el NZB.",
   "next.posting.nzbSaved": "{{name}} guardado.",
   "next.posting.remove": "Quitar trabajo",
