@@ -1716,6 +1716,7 @@ impl NetworkRuntime {
             egress_controls: self.egress_controls.clone(),
             runtime: self.handle.clone(),
             server: id,
+            direction: Default::default(),
         }))
     }
     pub async fn reload(&self) -> Result<(), String> {

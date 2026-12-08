@@ -703,6 +703,7 @@ fn a_probe_behind_a_full_route_is_inconclusive_there_and_seated_once() {
         egress_controls: Arc::new(weaver_nntp::transfer::ServerTransferRegistry::new()),
         runtime: runtime.handle().clone(),
         server: 0,
+        direction: Default::default(),
     });
     let nntp = Arc::new(weaver_nntp::client::NntpClient::new(
         weaver_nntp::client::NntpClientConfig::single(
@@ -830,6 +831,7 @@ fn lanes_behind_a_full_route_wait_for_a_freed_socket_and_one_dials_per_socket() 
         egress_controls: Arc::new(weaver_nntp::transfer::ServerTransferRegistry::new()),
         runtime: runtime.handle().clone(),
         server: 0,
+        direction: Default::default(),
     });
     let nntp = Arc::new(weaver_nntp::client::NntpClient::new(
         weaver_nntp::client::NntpClientConfig::single(
@@ -847,7 +849,10 @@ fn lanes_behind_a_full_route_wait_for_a_freed_socket_and_one_dials_per_socket() 
     let (event_tx, mut events) = mpsc::channel(LANES * 2);
     let (refill_tx, _refill_rx) = mpsc::channel(4);
     let (parked_tx, _parked_rx) = mpsc::channel(4);
-    let mut waiting = nntp.pool().route_line_waiting(weaver_nntp::ServerId(0));
+    let mut waiting = nntp.pool().route_line_waiting(
+        weaver_nntp::ServerId(0),
+        weaver_nntp::pool::RouteRole::Download,
+    );
     // One lane at a time, each in line before the next starts: lanes dialling
     // at once contend for the pool's health lock, and one that loses its
     // tries gives its work back instead of joining the line.

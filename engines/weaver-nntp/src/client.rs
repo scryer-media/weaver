@@ -16,7 +16,8 @@ use crate::error::NntpError;
 use crate::fused_yenc::FusedArticleBody;
 use crate::health::{CooldownReason, ServerState};
 use crate::pool::{
-    BodyServerAvailability, FreshConnectAdmission, NntpPool, PoolConfig, ServerId, ServerPoolConfig,
+    BodyServerAvailability, FreshConnectAdmission, NntpPool, PoolConfig, RouteRole, ServerId,
+    ServerPoolConfig,
 };
 use crate::tls::TransportReadStats;
 use crate::transfer::QuotaRejection;
@@ -237,6 +238,16 @@ impl std::error::Error for BlockingBodyLaneAcquireError {}
 enum LaneKind {
     Body,
     Post,
+}
+
+impl LaneKind {
+    // The route the lane dials on.
+    fn role(self) -> RouteRole {
+        match self {
+            Self::Body => RouteRole::Download,
+            Self::Post => RouteRole::Post,
+        }
+    }
 }
 
 // Why one server's leased dial (`NntpClient::dial_blocking_lane`) opened no
@@ -932,7 +943,7 @@ impl NntpClient {
         if idx >= self.pool.server_count() {
             return Err(BlockingBodyLaneAcquireError::NoEligibleServer);
         }
-        let route_available = self.pool.route_available(idx);
+        let route_available = self.pool.route_available_for(idx, RouteRole::Post);
         let usable = health.is_available(idx)
             && route_available
             && !matches!(
@@ -982,9 +993,9 @@ impl NntpClient {
         config_for: impl FnOnce(ServerId) -> crate::Result<Option<ServerConfig>>,
         connect: impl FnOnce(&ServerConfig, crate::pool::BlockingConnectionPermit) -> crate::Result<L>,
     ) -> std::result::Result<L, LaneDialRefusal> {
-        let Some(permit) = self
-            .pool
-            .try_acquire_blocking_permit_uncontended(server, demanded)
+        let Some(permit) =
+            self.pool
+                .try_acquire_blocking_permit_uncontended(server, demanded, kind.role())
         else {
             return Err(LaneDialRefusal::Contended);
         };
@@ -1018,7 +1029,8 @@ impl NntpClient {
             .with_blocking_connect_admission(server, probe, || connect(&config, permit))
         {
             Ok(lane) => {
-                self.pool.note_provider_admitted(server, admission);
+                self.pool
+                    .note_provider_admitted_on(server, kind.role(), admission);
                 Ok(lane)
             }
             Err(error) => {

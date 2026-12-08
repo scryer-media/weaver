@@ -2799,6 +2799,7 @@ fn routed_socket_preserves_implicit_tls_and_starttls_body_delivery() {
             egress_controls: std::sync::Arc::new(crate::transfer::ServerTransferRegistry::new()),
             runtime: runtime.handle().clone(),
             server: 1,
+            direction: Default::default(),
         });
         let mut connection = connect_with_backend(&config, NntpTlsBackend::ManualRustls);
         connection.select_group("alt.test").unwrap();

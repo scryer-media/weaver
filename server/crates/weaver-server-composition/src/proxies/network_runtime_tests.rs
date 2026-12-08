@@ -1780,6 +1780,7 @@ async fn a_wireguard_chain_downloads_four_concurrent_bulk_streams() {
                         server: 1,
                         leg: 0,
                         probing: false,
+                        direction: weaver_tunnel::pipe::NntpDirection::Download,
                     },
                     addresses: Vec::new(),
                 })

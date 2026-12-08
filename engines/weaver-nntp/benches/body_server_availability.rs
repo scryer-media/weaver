@@ -32,6 +32,7 @@ fn idle_route(runtime: &tokio::runtime::Runtime) -> Arc<RouteDialer> {
         egress_controls: Arc::new(ServerTransferRegistry::new()),
         runtime: runtime.handle().clone(),
         server: 0,
+        direction: Default::default(),
     })
 }
 

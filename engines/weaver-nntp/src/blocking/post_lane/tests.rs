@@ -1112,6 +1112,7 @@ fn counted_route(runtime: &tokio::runtime::Runtime) -> (Arc<RouteDialer>, Arc<Co
         egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
         runtime: runtime.handle().clone(),
         server: 1,
+        direction: Default::default(),
     });
     (dialer, counted)
 }
@@ -1343,6 +1344,7 @@ fn a_refused_posting_dial_is_recorded_as_a_body_dial_is() {
             egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
             runtime: runtime.handle().clone(),
             server: 1,
+            direction: Default::default(),
         })
     };
 
@@ -1573,5 +1575,393 @@ fn a_named_223_or_a_221_answers_the_recovery_probe() {
             .filter(|line| line.starts_with("HEAD "))
             .count();
         assert_eq!(heads, usize::from(id.contains("late")));
+    }
+}
+
+// A posting route of its own.
+
+use crate::pool::RouteRole;
+use weaver_tunnel::pipe::{NntpDirection, SocketClass};
+
+// A divider that gives usenet no share of a tunnel: each take is refused,
+// and the refusal presses.
+struct NoShare;
+
+impl weaver_tunnel::pipe::SocketDivider for NoShare {
+    fn shares(&self, _: u64) -> [u64; weaver_tunnel::pipe::SIDES] {
+        [0; weaver_tunnel::pipe::SIDES]
+    }
+
+    fn share_out(&self, _: u64, shares: &[u64], _: &[Option<u64>], _: &[u64]) -> Vec<u64> {
+        shares.to_vec()
+    }
+
+    fn presses(&self, used: u64, given: u64) -> bool {
+        used >= given
+    }
+}
+
+fn full_tunnel() -> Arc<weaver_tunnel::pipe::SessionSockets> {
+    const MTU: u16 = 1420;
+    Arc::new(weaver_tunnel::pipe::SessionSockets::new(
+        weaver_tunnel::pipe::SocketBudget {
+            bytes: weaver_tunnel::pipe::overhead_bytes(MTU),
+            reserve: 0,
+            torrent_kept: 0,
+            mtu: MTU,
+        },
+        Arc::new(NoShare),
+    ))
+}
+
+// A route a test opens, closes and fills. Its legs take what `targets`
+// says. While `full` it has no room: it names `freed` as the slot that
+// rings, and refuses a dial with `freed` and the demand its own tunnel's
+// refusal leaves. Otherwise it dials the loopback leg. It counts its dials
+// and the times it is asked for room, and keeps the direction of each
+// socket it is asked for.
+struct ScriptedRoute {
+    leg: Arc<AddressPlanned>,
+    targets: tokio::sync::watch::Sender<Vec<u16>>,
+    full: std::sync::atomic::AtomicBool,
+    freed: Arc<tokio::sync::Notify>,
+    tunnel: Arc<weaver_tunnel::pipe::SessionSockets>,
+    dials: AtomicUsize,
+    rooms: AtomicUsize,
+    directions: std::sync::Mutex<Vec<NntpDirection>>,
+}
+
+impl ScriptedRoute {
+    fn note(&self, purpose: &weaver_tunnel::pipe::Purpose) {
+        if let weaver_tunnel::pipe::Purpose::Nntp { direction, .. } = purpose {
+            self.directions.lock().unwrap().push(*direction);
+        }
+    }
+
+    fn dials(&self) -> usize {
+        self.dials.load(Ordering::SeqCst)
+    }
+
+    fn rooms(&self) -> usize {
+        self.rooms.load(Ordering::SeqCst)
+    }
+
+    fn directions(&self) -> Vec<NntpDirection> {
+        self.directions.lock().unwrap().clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl weaver_tunnel::pipe::Dialer for ScriptedRoute {
+    fn leg_targets(&self) -> Option<tokio::sync::watch::Receiver<Vec<u16>>> {
+        Some(self.targets.subscribe())
+    }
+    fn room(
+        &self,
+        purpose: &weaver_tunnel::pipe::Purpose,
+    ) -> std::result::Result<(), Vec<Arc<tokio::sync::Notify>>> {
+        self.rooms.fetch_add(1, Ordering::SeqCst);
+        self.note(purpose);
+        if self.full.load(Ordering::SeqCst) {
+            Err(vec![Arc::clone(&self.freed)])
+        } else {
+            Ok(())
+        }
+    }
+    async fn dial(
+        &self,
+        target: &weaver_tunnel::pipe::Target,
+    ) -> std::result::Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
+        self.dials.fetch_add(1, Ordering::SeqCst);
+        self.note(&target.purpose);
+        if !self.full.load(Ordering::SeqCst) {
+            return self.leg.dial(target).await;
+        }
+        let refused = match self
+            .tunnel
+            .take(SocketClass::Nntp, weaver_tunnel::pipe::stream_bytes(None))
+        {
+            Err(refused) => refused,
+            Ok(_) => panic!("a tunnel with no share hands out no socket"),
+        };
+        Err(weaver_tunnel::pipe::DialError::AtCapacity(
+            weaver_tunnel::pipe::Capacity {
+                waits: vec![Arc::clone(&self.freed)],
+                demand: refused.demand.into_iter().collect(),
+            },
+        ))
+    }
+    async fn resolve(
+        &self,
+        host: &str,
+    ) -> std::result::Result<weaver_tunnel::pipe::Resolution, weaver_tunnel::pipe::DialError> {
+        self.leg.resolve(host).await
+    }
+    fn budget(&self) -> Duration {
+        self.leg.budget()
+    }
+    fn describe(&self) -> String {
+        format!("scripted {}", self.leg.describe())
+    }
+}
+
+// A route with legs taking `targets`, and the script behind it.
+fn scripted_route(
+    runtime: &tokio::runtime::Runtime,
+    targets: Vec<u16>,
+) -> (Arc<RouteDialer>, Arc<ScriptedRoute>) {
+    let scripted = Arc::new(ScriptedRoute {
+        leg: AddressPlanned::loopback_for_tests("scripted route", UNREACHED),
+        targets: tokio::sync::watch::channel(targets).0,
+        full: std::sync::atomic::AtomicBool::new(false),
+        freed: Arc::new(tokio::sync::Notify::new()),
+        tunnel: full_tunnel(),
+        dials: AtomicUsize::new(0),
+        rooms: AtomicUsize::new(0),
+        directions: std::sync::Mutex::new(Vec::new()),
+    });
+    let dialer = Arc::new(RouteDialer {
+        inner: scripted.clone(),
+        plan: None,
+        egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
+        runtime: runtime.handle().clone(),
+        server: 1,
+        direction: Default::default(),
+    });
+    (dialer, scripted)
+}
+
+// The sockets a server's route for `role` holds or is dialling.
+fn route_sockets_held(client: &NntpClient, role: RouteRole) -> usize {
+    let snapshot = client.pool().route_socket_snapshot(0, role);
+    snapshot.physical + snapshot.dialing
+}
+
+// Each route is up or down on its own: a posting route with no leg taking
+// connections refuses a posting lane while BODY lanes open on the download
+// route, and a download route with none refuses BODY lanes while posting
+// lanes open on the posting route. The route that is down is never dialled.
+#[test]
+fn each_route_is_up_or_down_on_its_own() {
+    for post_down in [true, false] {
+        let runtime = runtime();
+        let (port, server) = spawn_pool_server(1, b"340 send it\r\n", b"240 ok\r\n");
+        let (up, down) = (vec![2], vec![0]);
+        let (download, download_route) =
+            scripted_route(&runtime, if post_down { up.clone() } else { down.clone() });
+        let (post, post_route) = scripted_route(&runtime, if post_down { down } else { up });
+        let client = pool_client(port, 2, download, Some(post));
+
+        let pool = client.pool();
+        assert_eq!(pool.route_available_for(0, RouteRole::Post), !post_down);
+        assert_eq!(pool.route_available_for(0, RouteRole::Download), post_down);
+        if post_down {
+            let refused = refused_with(acquire_post(&client), "the posting route is down");
+            assert!(
+                matches!(refused, BlockingBodyLaneAcquireError::NoEligibleServer),
+                "{refused:?}"
+            );
+            drop(acquire_body(&client).expect("the download route is up"));
+        } else {
+            let refused = refused_with(acquire_body(&client), "the download route is down");
+            assert!(
+                matches!(refused, BlockingBodyLaneAcquireError::NoEligibleServer),
+                "{refused:?}"
+            );
+            drop(acquire_post(&client).expect("the posting route is up"));
+        }
+        assert_eq!(
+            (post_route.dials(), download_route.dials()),
+            (usize::from(!post_down), usize::from(post_down))
+        );
+        drop(client);
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+}
+
+// A full posting route refuses a posting lane with the posting route's
+// demand and slot: its tunnel presses, the download route's does not, and
+// the lane that joins the posting route's line is let go when the posting
+// route rings with room. The line never asks the download route for room,
+// and a ring of the download route's slot is not one it hears.
+#[test]
+fn a_full_posting_route_presses_and_waits_on_its_own_room() {
+    let runtime = runtime();
+    let (port, server) = spawn_pool_server(2, b"340 send it\r\n", b"240 ok\r\n");
+    let (download, download_route) = scripted_route(&runtime, vec![1]);
+    let (post, post_route) = scripted_route(&runtime, vec![1]);
+    post_route.full.store(true, Ordering::SeqCst);
+    let client = pool_client(port, 2, download, Some(post));
+    let pool = client.pool();
+
+    let mut route_demand = Vec::new();
+    let error = match client.acquire_blocking_post_lane(ServerId(0), &mut route_demand) {
+        Err(BlockingBodyLaneAcquireError::RouteCapacity(error)) => error,
+        other => panic!("a full posting route refuses for room: {:?}", other.err()),
+    };
+    assert_eq!(route_demand.len(), 1, "the posting route's demand is kept");
+    assert!(post_route.tunnel.pressing(SocketClass::Nntp));
+    assert!(!download_route.tunnel.pressing(SocketClass::Nntp));
+    let slots = error
+        .route_room_slots()
+        .expect("the refusal names its slot");
+    assert_eq!(slots.len(), 1);
+    assert!(Arc::ptr_eq(&slots[0], &post_route.freed));
+    assert!(!Arc::ptr_eq(&slots[0], &download_route.freed));
+
+    let post_waiting = pool.route_line_waiting(ServerId(0), RouteRole::Post);
+    let download_waiting = pool.route_line_waiting(ServerId(0), RouteRole::Download);
+    let turn = pool
+        .join_route_line(ServerId(0), RouteRole::Post, &error, false)
+        .expect("the refusal names a slot that rings");
+    drop(error);
+    assert_eq!(*post_waiting.borrow(), 1);
+    assert_eq!(*download_waiting.borrow(), 0);
+
+    download_route.freed.notify_waiters();
+    post_route.full.store(false, Ordering::SeqCst);
+    post_route.freed.notify_waiters();
+    assert_eq!(turn.wait_blocking(std::future::pending::<()>()), Ok(true));
+    assert_eq!(
+        download_route.rooms(),
+        0,
+        "the posting route's line never asks the download route"
+    );
+    assert!(post_route.rooms() >= 1);
+    drop(turn);
+
+    drop(route_demand);
+    assert!(!post_route.tunnel.pressing(SocketClass::Nntp));
+    let lane = acquire_post(&client).expect("the posting route has room again");
+    let body = acquire_body(&client).expect("the download route kept its room");
+    assert_eq!((post_route.dials(), download_route.dials()), (2, 1));
+    drop((lane, body));
+    drop(client);
+    assert_eq!(server.join().unwrap().len(), 2);
+}
+
+// A server with no posting route has one route state, read by both roles.
+// One with a posting route has two, the posting one dialling uploads.
+#[test]
+fn without_a_posting_route_both_roles_read_one_route_state() {
+    let runtime = runtime();
+    let (download, _) = counted_route(&runtime);
+    let client = pool_client(119, 1, download, None);
+    let pool = client.pool();
+    let (downloads, posts) = (
+        pool.route(0, RouteRole::Download),
+        pool.route(0, RouteRole::Post),
+    );
+    assert!(std::ptr::eq(downloads, posts));
+    assert!(Arc::ptr_eq(&downloads.dialer, &posts.dialer));
+    assert!(Arc::ptr_eq(&downloads.line, &posts.line));
+    assert!(Arc::ptr_eq(&downloads.sockets, &posts.sockets));
+    assert_eq!(posts.dialer.direction, NntpDirection::Download);
+
+    let (download, _) = counted_route(&runtime);
+    let (post, _) = counted_route(&runtime);
+    let client = pool_client(119, 1, download, Some(post));
+    let pool = client.pool();
+    let (downloads, posts) = (
+        pool.route(0, RouteRole::Download),
+        pool.route(0, RouteRole::Post),
+    );
+    assert!(!Arc::ptr_eq(&downloads.dialer, &posts.dialer));
+    assert!(!Arc::ptr_eq(&downloads.line, &posts.line));
+    assert!(!Arc::ptr_eq(&downloads.sockets, &posts.sockets));
+    assert_eq!(downloads.dialer.direction, NntpDirection::Download);
+    assert_eq!(posts.dialer.direction, NntpDirection::Upload);
+}
+
+// A posting socket takes one of the posting route's leg slots, not the
+// download route's: with one posting slot, a second posting lane is
+// refused for local capacity while a BODY lane still opens on the download
+// route's legs. The posting route is asked for upload sockets only.
+#[test]
+fn a_posting_socket_takes_a_posting_leg_slot() {
+    let runtime = runtime();
+    let (port, server) = spawn_pool_server(2, b"340 send it\r\n", b"240 ok\r\n");
+    let (download, download_route) = scripted_route(&runtime, vec![2]);
+    let (post, post_route) = scripted_route(&runtime, vec![1]);
+    let client = pool_client(port, 3, download, Some(post));
+    let pool = client.pool();
+    assert_eq!(pool.route_socket_snapshot(0, RouteRole::Post).limit, 1);
+    assert_eq!(pool.route_socket_snapshot(0, RouteRole::Download).limit, 2);
+
+    let lane = acquire_post(&client).expect("the posting route has a slot");
+    assert_eq!(
+        (
+            route_sockets_held(&client, RouteRole::Post),
+            route_sockets_held(&client, RouteRole::Download)
+        ),
+        (1, 0)
+    );
+    let refused = refused_with(
+        acquire_post(&client),
+        "the posting route's one slot is taken",
+    );
+    assert!(
+        matches!(refused, BlockingBodyLaneAcquireError::LocalCapacity),
+        "{refused:?}"
+    );
+    assert_eq!(post_route.dials(), 1);
+
+    let body = acquire_body(&client).expect("the download route's slots are its own");
+    assert_eq!(
+        (
+            route_sockets_held(&client, RouteRole::Post),
+            route_sockets_held(&client, RouteRole::Download)
+        ),
+        (1, 1)
+    );
+    assert!(
+        post_route
+            .directions()
+            .iter()
+            .all(|direction| *direction == NntpDirection::Upload)
+    );
+    assert!(
+        download_route
+            .directions()
+            .iter()
+            .all(|direction| *direction == NntpDirection::Download)
+    );
+    drop((lane, body));
+    drop(client);
+    assert_eq!(server.join().unwrap().len(), 2);
+}
+
+// A posting lane that is its server's recovery probe ends the recovery on
+// the server's first answer to POST: a 340, a 440 or 500 refusing it, or a
+// 441 turning the article down.
+#[test]
+fn a_posting_probe_leaves_recovery_on_its_post_answer() {
+    let cases: [(&'static [u8], &'static [u8]); 4] = [
+        (b"340 send it\r\n", b"240 ok\r\n"),
+        (b"340 send it\r\n", b"441 posting failed\r\n"),
+        (b"440 posting not permitted\r\n", b"240 ok\r\n"),
+        (b"500 command not recognized\r\n", b"240 ok\r\n"),
+    ];
+    for (offer, reply) in cases {
+        let runtime = runtime();
+        let (port, server) = spawn_pool_server(1, offer, reply);
+        let (download, _) = counted_route(&runtime);
+        let client = pool_client(port, 1, download, None);
+        let pool = client.pool();
+        pool.quarantine_for_transport_for_test(0);
+        pool.expire_quarantine_for_test(0);
+
+        let mut lane = acquire_post(&client).expect("the lapsed quarantine admits its probe");
+        assert!(pool.requires_recovery(0), "the probe has not answered yet");
+        let (article, _) = last_part_article("<probe@example.invalid>", b"payload", 1);
+        let _ = lane.post(&article);
+        assert!(
+            !pool.requires_recovery(0),
+            "{} answered the probe",
+            String::from_utf8_lossy(offer)
+        );
+        lane.quit();
+        drop(client);
+        server.join().unwrap();
     }
 }

@@ -262,6 +262,12 @@ impl BlockingPostLane {
             .conn
             .read_response()
             .map_err(at(PostPoint::BeforeArticle))?;
+        // The server answered its command: for a server in recovery whose
+        // probe this lane is, that is the answer the probe waits for. A
+        // refusal of posting says nothing against the server.
+        if answers_recovery(offer.code.raw()) {
+            self.conn.note_answered();
+        }
         if offer.code.raw() != 340 {
             let error = NntpError::from_status(offer.code, &offer.message);
             if matches!(
@@ -295,6 +301,9 @@ impl BlockingPostLane {
             .conn
             .read_response()
             .map_err(at(PostPoint::AwaitingReply))?;
+        if answers_recovery(reply.code.raw()) {
+            self.conn.note_answered();
+        }
         if reply.code.raw() == 240 {
             return Ok(Posted {
                 server_message_id: named_message_id(&reply.message),
@@ -333,6 +342,13 @@ impl BlockingPostLane {
             let _ = self.conn.quit();
         }
     }
+}
+
+// Replies to POST, or to the article after it, that show a server in
+// recovery working: the offer (340), a refusal to take posts (440, 500), and
+// a post it turned down (441).
+fn answers_recovery(code: u16) -> bool {
+    matches!(code, 340 | 440 | 441 | 500)
 }
 
 const ARTICLE_TERMINATOR: &[u8] = b".\r\n";

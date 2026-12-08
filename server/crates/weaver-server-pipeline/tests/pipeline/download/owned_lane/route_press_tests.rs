@@ -86,6 +86,7 @@ fn client_with_a_behind(route: Arc<GatedTunnel>, port: u16) -> Arc<weaver_nntp::
             egress_controls: Arc::new(weaver_nntp::transfer::ServerTransferRegistry::new()),
             runtime: direct.runtime.clone(),
             server: 1,
+            direction: Default::default(),
         }),
         ..Default::default()
     };

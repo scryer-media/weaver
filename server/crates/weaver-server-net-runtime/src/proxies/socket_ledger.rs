@@ -69,6 +69,7 @@ pub fn usenet_socket_bytes() -> u64 {
         server: 0,
         leg: 0,
         probing: false,
+        direction: weaver_tunnel::pipe::NntpDirection::Download,
     }))
 }
 

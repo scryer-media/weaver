@@ -915,6 +915,7 @@ async fn cooldown_skips_are_not_evidence_and_fatal_stops_fallback() {
         server: 1,
         leg: 0,
         probing: false,
+        direction: super::NntpDirection::Download,
     };
     assert!(matches!(
         ladder.dial(&target).await,
@@ -2508,6 +2509,7 @@ fn usenet(target: &mut Target) {
         server: 1,
         leg: 0,
         probing: false,
+        direction: super::NntpDirection::Download,
     };
 }
 
@@ -2739,6 +2741,7 @@ async fn a_spent_session_budget_changes_only_the_usenet_room_answer() {
             server: 1,
             leg: 0,
             probing: false,
+            direction: super::NntpDirection::Download,
         },
         Purpose::NntpProbe { server: 1, leg: 0 },
     ] {
@@ -3355,6 +3358,7 @@ async fn a_full_socket_share_is_at_capacity_and_leaves_the_others_alone() {
                 server: 1,
                 leg: 0,
                 probing: false,
+                direction: super::NntpDirection::Download,
             }))
             .await,
         Err(DialError::AtCapacity(_))
@@ -4059,6 +4063,7 @@ async fn a_chained_dial_takes_its_own_share_of_the_tunnel_beneath() {
         server: 1,
         leg: 0,
         probing: false,
+        direction: super::NntpDirection::Download,
     };
     let peer = Target {
         purpose: Purpose::Torrent,
@@ -4110,6 +4115,7 @@ async fn a_probes_room_is_the_cooling_rung_it_dials() {
         server: 1,
         leg: 0,
         probing,
+        direction: super::NntpDirection::Download,
     };
     let waits = ladder.room(&nntp(false)).unwrap_err();
     assert!(Arc::ptr_eq(&waits[0], &freed));
@@ -4131,6 +4137,7 @@ async fn a_dial_that_skipped_a_cooling_rung_wakes_when_its_cooldown_ends() {
         server: 1,
         leg: 0,
         probing: false,
+        direction: super::NntpDirection::Download,
     };
     let waits = ladder.room(&nntp).unwrap_err();
     assert!(waits.iter().any(|wait| Arc::ptr_eq(wait, &freed)));
@@ -4164,6 +4171,7 @@ async fn a_cooling_rung_that_is_full_gives_its_share_signal_too() {
             server: 1,
             leg: 0,
             probing: false,
+            direction: super::NntpDirection::Download,
         })
         .unwrap_err();
     assert_eq!(waits.len(), 3);
@@ -4639,8 +4647,8 @@ fn aimed(purpose: Purpose) -> Target {
 
 // Every dial through a tunnel asks for the buffers its traffic needs: a
 // usenet connection or a test of a usenet server the receive buffer the
-// profile sets and the command-sized send buffer, everything else the
-// tunnel's own sizes. Each profile's receive buffer reaches the next usenet
+// profile sets and the command-sized send buffer, a posting connection the
+// same sizes turned round, everything else the tunnel's own sizes. Each profile's receive buffer reaches the next usenet
 // dial; a stream dialled before a change keeps what it was dialled with, and
 // nothing is dialled again for it.
 //
@@ -4655,14 +4663,25 @@ async fn a_dial_through_a_tunnel_asks_for_the_buffers_of_its_traffic() {
         server: 1,
         leg: 0,
         probing: false,
+        direction: super::NntpDirection::Download,
+    };
+    let upload = Purpose::Nntp {
+        server: 1,
+        leg: 0,
+        probing: false,
+        direction: super::NntpDirection::Upload,
     };
     let probe = Purpose::NntpProbe { server: 1, leg: 0 };
     let sized = |receive| Some(TcpBuffers::new(receive, 64 * 1024));
+    // A posting socket turns the sizes round: it sends articles and reads
+    // short replies.
+    let turned = |receive| Some(TcpBuffers::new(64 * 1024, receive));
 
     // Before any profile is in force, a usenet socket asks for 1 MiB.
     let cases = [
         (nntp.clone(), sized(1024 * 1024)),
         (probe.clone(), sized(1024 * 1024)),
+        (upload.clone(), turned(1024 * 1024)),
         (
             Purpose::ProxyEndpoint {
                 proxy: 4,
@@ -4689,6 +4708,7 @@ async fn a_dial_through_a_tunnel_asks_for_the_buffers_of_its_traffic() {
         set_usenet_receive_bytes(receive);
         open.push(hop.dial(&aimed(nntp.clone())).await.unwrap());
         hop.dial(&aimed(probe.clone())).await.unwrap();
+        hop.dial(&aimed(upload.clone())).await.unwrap();
     }
     let asked = provider.0.lock().unwrap().clone();
     assert_eq!(
@@ -4696,10 +4716,13 @@ async fn a_dial_through_a_tunnel_asks_for_the_buffers_of_its_traffic() {
         vec![
             sized(256 * 1024),
             sized(256 * 1024),
+            turned(256 * 1024),
             sized(1024 * 1024),
             sized(1024 * 1024),
+            turned(1024 * 1024),
             sized(4 * 1024 * 1024),
             sized(4 * 1024 * 1024),
+            turned(4 * 1024 * 1024),
         ]
     );
     assert_eq!(USENET_SEND_BYTES, 64 * 1024);
@@ -4721,6 +4744,7 @@ async fn a_direct_usenet_dial_is_not_sized_by_the_profile() {
                 server: 1,
                 leg: 0,
                 probing: false,
+                direction: super::NntpDirection::Download,
             },
             ..target(address)
         })
@@ -4850,6 +4874,7 @@ fn named_usenet() -> Target {
             server: 1,
             leg: 0,
             probing: false,
+            direction: super::NntpDirection::Download,
         },
         addresses: Vec::new(),
     }

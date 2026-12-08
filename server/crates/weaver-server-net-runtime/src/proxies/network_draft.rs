@@ -79,6 +79,7 @@ impl DraftNetworkRoute {
             egress_controls: self.isolated.egress_controls.clone(),
             runtime: self.handle.clone(),
             server,
+            direction: Default::default(),
         }))
     }
     pub fn bridge_for_leg(&self, position: usize) -> Result<Arc<Bridge>, String> {

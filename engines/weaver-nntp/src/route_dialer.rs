@@ -107,6 +107,9 @@ pub struct RouteDialer {
     pub egress_controls: Arc<crate::transfer::ServerTransferRegistry>,
     pub runtime: tokio::runtime::Handle,
     pub server: u32,
+    // Which way the route's connections carry articles: a posting route
+    // uploads, and the tunnel sizes its sockets' buffers for that.
+    pub direction: weaver_tunnel::pipe::NntpDirection,
 }
 impl std::fmt::Debug for RouteDialer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -155,6 +158,7 @@ impl RouteDialer {
             egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
             runtime: runtime.handle().clone(),
             server: 0,
+            direction: Default::default(),
         })
     }
 }
@@ -164,6 +168,7 @@ impl RouteDialer {
             server: self.server,
             leg: 0,
             probing: false,
+            direction: self.direction,
         }
     }
 
@@ -245,6 +250,7 @@ mod tests {
             egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
             runtime: tokio::runtime::Handle::current(),
             server: 1,
+            direction: Default::default(),
         };
         let started = inner.0.notified();
         let dial = tokio::spawn(async move { route.dial(&ServerConfig::default()).await });

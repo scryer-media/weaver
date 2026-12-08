@@ -1848,7 +1848,12 @@ pub fn run_owned_lane(
                 (
                     Err(weaver_nntp::client::BlockingBodyLaneAcquireError::RouteCapacity(error)),
                     Some(server),
-                ) => nntp.pool().join_route_line(server, error, turn.is_some()),
+                ) => nntp.pool().join_route_line(
+                    server,
+                    weaver_nntp::pool::RouteRole::Download,
+                    error,
+                    turn.is_some(),
+                ),
                 _ => None,
             };
             let Some(joined) = joined else {

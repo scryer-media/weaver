@@ -271,6 +271,7 @@ fn a_two_mib_usenet_buffer_is_charged_what_the_tunnel_always_holds_for_it() {
         server: 1,
         leg: 0,
         probing: false,
+        direction: weaver_tunnel::pipe::NntpDirection::Download,
     })
     .expect("a usenet socket asks its own buffers");
     assert_eq!(buffers.receive(), receive);
