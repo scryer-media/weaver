@@ -54,6 +54,9 @@ struct Script {
     server_id: Option<(PartKey, String)>,
     // Hang up on every STAT.
     close_on_stat: bool,
+    // Answer 480 until AUTHINFO USER and PASS give this username and
+    // password.
+    login: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +97,8 @@ struct ServerState {
     articles: usize,
     // STATs answered by hanging up.
     stats_refused: usize,
+    // Each AUTHINFO PASS, and whether it was accepted.
+    logins: Vec<bool>,
     gate_open: bool,
 }
 
@@ -226,6 +231,10 @@ fn serve(mut socket: TcpStream, conn: usize, shared: &ServerShared) {
         return;
     }
     let mut reader = BufReader::new(socket.try_clone().unwrap());
+    let login = shared.lock().script.login.clone();
+    // Logged in, or no login asked; and the username given, if any.
+    let mut logged_in = login.is_none();
+    let mut user: Option<String> = None;
     loop {
         let mut line = String::new();
         match reader.read_line(&mut line) {
@@ -241,6 +250,25 @@ fn serve(mut socket: TcpStream, conn: usize, shared: &ServerShared) {
         } else if upper == "QUIT" {
             let _ = socket.write_all(b"205 closing\r\n");
             return;
+        } else if upper.starts_with("AUTHINFO USER ") {
+            user = Some(line["AUTHINFO USER ".len()..].to_string());
+            b"381 password required\r\n".to_vec()
+        } else if upper.starts_with("AUTHINFO PASS ") {
+            let pass = &line["AUTHINFO PASS ".len()..];
+            let accepted = login
+                .as_ref()
+                .is_some_and(|(name, password)| user.as_deref() == Some(name) && pass == password);
+            let mut state = shared.lock();
+            state.logins.push(accepted);
+            shared.changed.notify_all();
+            if accepted {
+                logged_in = true;
+                b"281 authentication accepted\r\n".to_vec()
+            } else {
+                b"481 authentication failed\r\n".to_vec()
+            }
+        } else if !logged_in {
+            b"480 authentication required\r\n".to_vec()
         } else if upper == "POST" {
             match post(&mut socket, &mut reader, conn, shared) {
                 Some(answer) => answer,
@@ -1002,6 +1030,186 @@ fn a_full_posting_route_holds_the_job_in_its_line_until_room_rings() {
         );
     });
     assert_eq!(harness.server.lock().connections, 1);
+}
+
+// A job that does not check: each part is delivered at its 240, no STAT
+// reaches the server, and the NZB still describes the post.
+#[test]
+fn a_job_without_checks_sends_no_stat_and_its_nzb_holds() {
+    let files = make_files(&[40_000, 3 * 65_536]);
+    let harness = Harness::new(Script::default(), 2);
+    let mut job = job(&files, 2);
+    job.check = false;
+    job.check_delay = Duration::from_secs(5);
+    let posted = harness.run(&job).expect("the job is delivered");
+    let state = harness.server.lock();
+    assert!(
+        !state
+            .events
+            .iter()
+            .any(|event| matches!(event, Event::Stat { .. })),
+        "no STAT is sent"
+    );
+    assert_eq!(state.articles().len(), 4);
+    assert_eq!(harness.clock.now(), Duration::ZERO);
+    assert_eq!(harness.progress.parts_delivered.load(Ordering::SeqCst), 4);
+    let ids = nzb_ids(&posted);
+    for (index, file) in files.files.iter().enumerate() {
+        let parts = FileParts::new(file.size, job.article_bytes).unwrap();
+        for part in 0..parts.count() {
+            assert_eq!(ids[index][part as usize], message_id(&job, index, part, 0));
+        }
+    }
+}
+
+// The bench's run, unchecked on real time: every file's articles reach the
+// loopback server, and the report counts them.
+#[test]
+fn the_bench_posts_its_files_to_a_loopback_server() {
+    use crate::bench::{BenchArgs, DEFAULT_GROUP, bench_client, run_bench};
+
+    let files = make_files(&[40_000, 3 * 65_536]);
+    let server = Server::start(Script::default());
+    let args = BenchArgs {
+        port: server.port,
+        login: None,
+        files: files.files.iter().map(|file| file.path.clone()).collect(),
+        lanes: 2,
+        article_bytes: MIN_ARTICLE_BYTES,
+        group: DEFAULT_GROUP.into(),
+        check: false,
+        nzb: Some(files.dir.join("bench.nzb")),
+    };
+    let client = bench_client(&args).unwrap();
+    let report = run_bench(&args, &client, &crate::clock::SystemClock::new())
+        .expect("the bench run completes");
+    assert_eq!(report.files, 2);
+    assert_eq!(report.bytes, 40_000 + 3 * 65_536);
+    assert_eq!(report.articles, 4);
+    assert!(report.bytes_posted > report.bytes);
+    assert_eq!(
+        report.buffer_high_water_bytes,
+        2 * lane_scratch_bytes(DEFAULT_LINE_LENGTH).unwrap()
+    );
+    let line = report.to_string();
+    for key in [
+        "files=2 ",
+        "bytes=",
+        "articles=4 ",
+        "wall_seconds=",
+        "bytes_posted=",
+        "MiB_per_second=",
+        "buffer_high_water_bytes=",
+    ] {
+        assert!(line.contains(key), "{line}");
+    }
+    let state = server.lock();
+    assert_eq!(state.articles().len(), 4);
+    assert!(
+        !state
+            .events
+            .iter()
+            .any(|event| matches!(event, Event::Stat { .. }))
+    );
+    let nzb = std::fs::read(files.dir.join("bench.nzb")).unwrap();
+    assert_eq!(parse_nzb(&nzb).unwrap().files.len(), 2);
+}
+
+// The bench's run with checks: the article is checked once its delay has
+// passed on the clock it is given.
+#[test]
+fn the_bench_checks_what_it_posts_when_asked() {
+    use crate::bench::{BenchArgs, DEFAULT_GROUP, bench_client, run_bench};
+
+    let files = make_files(&[50_000]);
+    let server = Server::start(Script::default());
+    let args = BenchArgs {
+        port: server.port,
+        login: None,
+        files: vec![files.files[0].path.clone()],
+        lanes: 1,
+        article_bytes: MIN_ARTICLE_BYTES,
+        group: DEFAULT_GROUP.into(),
+        check: true,
+        nzb: None,
+    };
+    let client = bench_client(&args).unwrap();
+    let clock = ManualClock::default();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| run_bench(&args, &client, &clock));
+        clock.wait_for_waiter(DEFAULT_CHECK_DELAY);
+        clock.advance_to(DEFAULT_CHECK_DELAY);
+        let report = running.join().unwrap().expect("the bench run completes");
+        assert_eq!(report.articles, 1);
+    });
+    let state = server.lock();
+    let id = match &state.articles()[..] {
+        [(_, _, id, _, true)] => id.clone(),
+        other => panic!("one article is held: {other:?}"),
+    };
+    assert_eq!(state.stats(&id), vec![true]);
+}
+
+// A bench run against a server that answers 480 until AUTHINFO, logging in
+// with `password_in_file` written to a file of the test's own.
+fn bench_with_login(
+    files: &Files,
+    password_in_file: &str,
+) -> (Server, Result<crate::bench::BenchReport, String>) {
+    use crate::bench::{BenchArgs, BenchLogin, DEFAULT_GROUP, bench_client, run_bench};
+
+    let server = Server::start(Script {
+        login: Some(("bench-user".into(), "test-password-1".into())),
+        ..Script::default()
+    });
+    let password_file = files.dir.join("password.txt");
+    std::fs::write(&password_file, password_in_file).unwrap();
+    let args = BenchArgs {
+        port: server.port,
+        login: Some(BenchLogin {
+            username: "bench-user".into(),
+            password_file,
+        }),
+        files: vec![files.files[0].path.clone()],
+        lanes: 1,
+        article_bytes: MIN_ARTICLE_BYTES,
+        group: DEFAULT_GROUP.into(),
+        check: false,
+        nzb: None,
+    };
+    let client = bench_client(&args).unwrap();
+    let result = run_bench(&args, &client, &crate::clock::SystemClock::new());
+    (server, result)
+}
+
+// The bench logs in with the password from its file, trailing newline
+// trimmed, and posts.
+#[test]
+fn the_bench_logs_in_with_its_password_file_and_posts() {
+    let files = make_files(&[50_000]);
+    let (server, result) = bench_with_login(&files, "test-password-1\n");
+    let report = result.expect("the bench run completes");
+    assert_eq!(report.articles, 1);
+    let state = server.lock();
+    assert_eq!(state.logins, vec![true]);
+    assert_eq!(state.articles().len(), 1);
+}
+
+// A wrong password stops the run as a refused account, and the error does
+// not carry the password.
+#[test]
+fn the_bench_with_a_wrong_password_stops_for_credentials_without_showing_it() {
+    let files = make_files(&[50_000]);
+    let (server, result) = bench_with_login(&files, "wrong-password-2\n");
+    let error = result.expect_err("the login is refused");
+    assert!(
+        error.contains(&format!("{:?}", PostDisposition::WaitForCredentials)),
+        "{error}"
+    );
+    assert!(!error.contains("wrong-password-2"), "{error}");
+    let state = server.lock();
+    assert_eq!(state.logins, vec![false]);
+    assert!(state.articles().is_empty());
 }
 
 // A posting buffer that fits two lanes' scratch, with four lanes asked: two

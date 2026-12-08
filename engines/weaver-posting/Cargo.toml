@@ -7,6 +7,14 @@ edition.workspace = true
 license-file.workspace = true
 repository.workspace = true
 
+[features]
+# The `post_bench` example: posting to a news server on this machine.
+bench-support = ["weaver-nntp/test-support"]
+
+[[example]]
+name = "post_bench"
+required-features = ["bench-support"]
+
 [dependencies]
 weaver-yenc = { path = "../weaver-yenc", default-features = false }
 weaver-nntp = { path = "../weaver-nntp" }

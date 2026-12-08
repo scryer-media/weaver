@@ -35,12 +35,26 @@ pub fn pool_client(
     download: Arc<RouteDialer>,
     post: Option<Arc<RouteDialer>>,
 ) -> NntpClient {
+    pool_client_with_login(port, max_connections, download, post, None)
+}
+
+// The same, logging in with `login` (username, password) when one is given.
+pub fn pool_client_with_login(
+    port: u16,
+    max_connections: usize,
+    download: Arc<RouteDialer>,
+    post: Option<Arc<RouteDialer>>,
+    login: Option<(String, String)>,
+) -> NntpClient {
+    let (username, password) = login.unzip();
     NntpClient::new(NntpClientConfig {
         servers: vec![ServerPoolConfig {
             server: ServerConfig {
                 host: "127.0.0.1".into(),
                 port,
                 tls: false,
+                username,
+                password,
                 pipelining: PipeliningCapability::Known(false),
                 connect_timeout: UNREACHED,
                 command_timeout: UNREACHED,

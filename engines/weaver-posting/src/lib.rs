@@ -8,6 +8,8 @@
 // given do I/O; it reads time only through the clock it is given, and
 // nothing here draws randomness.
 
+#[cfg(any(test, feature = "bench-support"))]
+pub mod bench;
 pub mod buffer;
 pub mod cancel;
 pub mod clock;

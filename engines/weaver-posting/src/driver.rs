@@ -11,8 +11,9 @@
 // is read. A file's last part carries the whole file's CRC32 on its `=yend`
 // line, so it is offered only once every other part of the file has its CRC
 // recorded. A posted article is checked with STAT once the check delay has
-// passed, and counts as delivered only when the check finds it. A thread
-// with no part to post takes the checks that are due.
+// passed, and counts as delivered only when the check finds it; a job that
+// does not check counts it delivered at its 240. A thread with no part to
+// post takes the checks that are due.
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -114,6 +115,10 @@ pub struct PostJob {
     // The `Date` of every article and the date of every NZB file.
     pub date_unix: u64,
     pub lane_count: usize,
+    // Check every posted article with STAT before it counts as delivered.
+    // Without checks a part is delivered when its 240 arrives, and a lost
+    // reply is sent again rather than asked about.
+    pub check: bool,
     pub check_delay: Duration,
     pub limits: PostLimits,
 }
@@ -134,6 +139,7 @@ impl PostJob {
             groups,
             date_unix,
             lane_count,
+            check: true,
             check_delay: DEFAULT_CHECK_DELAY,
             limits: PostLimits::default(),
         }
@@ -1123,7 +1129,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                 // that is the one checked and written to the NZB.
                 let message_id = posted.server_message_id.unwrap_or(message_id);
                 let due = self.clock.now() + job.check_delay;
-                state.checks.push_back(Check {
+                let check = Check {
                     post,
                     kind: CheckKind::Delivery,
                     message_id,
@@ -1131,7 +1137,12 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                     try_number: 1,
                     due,
                     lane_failures: 0,
-                });
+                };
+                if job.check {
+                    state.checks.push_back(check);
+                } else {
+                    state.deliver(&check, self.progress);
+                }
                 drop(state);
                 self.shared.woken.notify_all();
                 return;
@@ -1154,6 +1165,11 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
         match verdict.disposition {
             PostDisposition::ResendSameId => state.resend(job, post, error),
             PostDisposition::WaitForConnectionRoom if failure.point != PostPoint::AwaitingReply => {
+                state.resend(job, post, error)
+            }
+            PostDisposition::CheckBeforeResend | PostDisposition::WaitForConnectionRoom
+                if !job.check =>
+            {
                 state.resend(job, post, error)
             }
             PostDisposition::CheckBeforeResend | PostDisposition::WaitForConnectionRoom => {
