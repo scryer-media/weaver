@@ -112,6 +112,9 @@ struct Volume {
     name: Option<String>,
     // How many times what its front reads as has changed.
     changes: u64,
+    // How many times what arrived of it has changed: a scan of its spans
+    // kept stands while this does.
+    held: u64,
 }
 
 impl Volume {
@@ -510,6 +513,9 @@ pub struct Par3 {
     // packet of these sets. Not kept across a restart: the bytes past the
     // hole are offered again.
     searches: Searches<par3_rs::FingerprintHasher>,
+    // What the last repair's read of the volumes found, for the next to
+    // scan only the volumes that changed since. Not kept across a restart.
+    scans: volumes::Scans,
 }
 
 // The packets each volume's kept front held when it was last scanned, and
@@ -554,6 +560,7 @@ impl Par3 {
             fronts: Mutex::new(Fronts::default()),
             known_sets: 0,
             searches: Searches::default(),
+            scans: volumes::Scans::default(),
         }
     }
 
@@ -706,9 +713,7 @@ impl Par3 {
         self.refused_blocks > 0
             && self.last.is_none()
             && self.settled.is_empty()
-            && self
-                .reach()
-                .is_some_and(|reach| self.refused_rows <= reach)
+            && self.reach().is_some_and(|reach| self.refused_rows <= reach)
     }
 
     // The volumes wanted whole now, by index: those that bring the rows
@@ -1085,6 +1090,7 @@ impl Object for Par3 {
     ) {
         let volume = self.volume(delivery.volume);
         volume.arrived.write(delivery.range(), delivery.provenance);
+        volume.held += 1;
         let Ok(offset) = usize::try_from(delivery.offset) else {
             return;
         };
@@ -1151,6 +1157,7 @@ impl Object for Par3 {
     fn unposted(&mut self, volume: VolumeIndex, range: ByteRange) {
         if let Some(found) = self.volumes.get_mut(volume.0 as usize) {
             found.arrived.erase(range);
+            found.held += 1;
             found.closed = false;
             found.changes += 1;
         }
@@ -1500,27 +1507,90 @@ impl Recovery for Par3 {
         access: &mut dyn MemberAccess,
         budget: weaver_graph::Budget,
     ) -> RepairOutcome {
+        let outcome = self.repaired(access, budget);
+        // What the read found is kept for the next; the pieces of the
+        // volumes it held go with it.
+        self.scans.let_go_pieces();
+        outcome
+    }
+
+    fn outcome(&self) -> Option<RepairOutcome> {
+        if let Some(short) = self.refused_short() {
+            return Some(short);
+        }
+        match self.last? {
+            Ruling::Reached(outcome) => Some(outcome),
+            Ruling::Short { closed }
+            | Ruling::Undescribed {
+                closed,
+                waiting: true,
+            } => (self.closed() == closed).then_some(RepairOutcome::Waiting),
+            Ruling::Undescribed { waiting: false, .. } => Some(RepairOutcome::Unread),
+        }
+    }
+
+    fn sets(&self, out: &mut Vec<SetRuling>) {
+        // A bind since the last repair voids its rulings with its outcome,
+        // as a wait that is over does.
+        let current = self.outcome().is_some();
+        out.extend(self.ruled.iter().map(|ruled| SetRuling {
+            outcome: ruled.outcome.filter(|_| current),
+            ..ruled.clone()
+        }));
+    }
+
+    // A repair that read no set whole, and has no volume left that may
+    // describe one, bound nothing: what it describes never arrived whole.
+    fn unbound(&self, out: &mut Vec<Unbound>) {
+        if self.bound.is_empty()
+            && matches!(self.last, Some(Ruling::Undescribed { waiting: false, .. }))
+        {
+            out.push(Unbound {
+                id: None,
+                reason: UnboundReason::Undescribed,
+            });
+        }
+    }
+}
+
+impl Par3 {
+    fn repaired(
+        &mut self,
+        access: &mut dyn MemberAccess,
+        budget: weaver_graph::Budget,
+    ) -> RepairOutcome {
         if let Some(short) = self.refused_short() {
             return short;
         }
         // Every readable span of every volume, scanned one at a time a piece
         // at a time; a span that does not read back whole is left out. The
         // data and recovery blocks stay in the volumes until spent.
-        let spans = self
+        let held = self
             .volumes
             .iter()
             .enumerate()
-            .flat_map(|(index, volume)| {
-                readable(&volume.arrived)
-                    .into_iter()
-                    .map(move |span| (VolumeIndex(index as u32), span))
+            .map(|(index, volume)| {
+                (
+                    VolumeIndex(index as u32),
+                    volume.held,
+                    readable(&volume.arrived),
+                )
             })
+            .filter(|(_, _, spans)| !spans.is_empty())
             .collect();
+        let grant = self.workspace(&budget);
         let volumes::Read {
             sets,
             payloads,
             volumes,
-        } = volumes::read(spans, ScanLimits::default(), MAX_SETS, access);
+        } = volumes::read_kept(
+            &mut self.scans,
+            held,
+            ScanLimits::default(),
+            MAX_SETS,
+            grant,
+            access,
+        );
         // With no set described by anything read, the object waits on a
         // volume that may carry a description while damage shows; with no
         // damage, or none left open, it checked nothing.
@@ -1616,43 +1686,5 @@ impl Recovery for Par3 {
             reached => Ruling::Reached(reached),
         });
         outcome
-    }
-
-    fn outcome(&self) -> Option<RepairOutcome> {
-        if let Some(short) = self.refused_short() {
-            return Some(short);
-        }
-        match self.last? {
-            Ruling::Reached(outcome) => Some(outcome),
-            Ruling::Short { closed }
-            | Ruling::Undescribed {
-                closed,
-                waiting: true,
-            } => (self.closed() == closed).then_some(RepairOutcome::Waiting),
-            Ruling::Undescribed { waiting: false, .. } => Some(RepairOutcome::Unread),
-        }
-    }
-
-    fn sets(&self, out: &mut Vec<SetRuling>) {
-        // A bind since the last repair voids its rulings with its outcome,
-        // as a wait that is over does.
-        let current = self.outcome().is_some();
-        out.extend(self.ruled.iter().map(|ruled| SetRuling {
-            outcome: ruled.outcome.filter(|_| current),
-            ..ruled.clone()
-        }));
-    }
-
-    // A repair that read no set whole, and has no volume left that may
-    // describe one, bound nothing: what it describes never arrived whole.
-    fn unbound(&self, out: &mut Vec<Unbound>) {
-        if self.bound.is_empty()
-            && matches!(self.last, Some(Ruling::Undescribed { waiting: false, .. }))
-        {
-            out.push(Unbound {
-                id: None,
-                reason: UnboundReason::Undescribed,
-            });
-        }
     }
 }

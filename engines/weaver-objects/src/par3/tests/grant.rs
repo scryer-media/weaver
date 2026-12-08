@@ -15,7 +15,7 @@ use weaver_graph::recovery::{MemberAccess, RepairOutcome};
 use weaver_graph::{Budget, ByteRange, MemberId, ObjectId, Recovery, VolumeIndex};
 
 use super::super::rebuild::{DECODED, HELD};
-use super::super::volumes::{self, SCAN_PEAK};
+use super::super::volumes::{self, SCAN_PEAK, SCAN_WINDOW};
 use super::super::{MAX_SETS, Par3};
 use crate::par3::columns::WHOLE;
 use crate::testing::{Job, Store, par3_set, payload};
@@ -144,9 +144,9 @@ fn an_fft_decode_runs_within_the_memory_granted() {
 }
 
 // Two blocks lost in a cohort of sixteen recovery blocks read two of them,
-// not the sixteen: each is read whole to authenticate and again as the
-// decoder takes it, so what the damaged repair reads past the clean one is
-// under five blocks' worth.
+// not the sixteen, and each once: read whole to authenticate, it stays held
+// while the decoder takes it a stripe at a time, so what the damaged repair
+// reads past the clean one is two blocks and their packets' headers.
 #[test]
 fn an_fft_cohort_reads_as_many_recovery_blocks_as_it_lost() {
     let (clean, scanned) = fft_repair(&[], Budget::default());
@@ -154,7 +154,7 @@ fn an_fft_cohort_reads_as_many_recovery_blocks_as_it_lost() {
     let (outcome, read) = fft_repair(&[2, 9], Budget::default());
     assert_eq!(outcome, RepairOutcome::Repaired { slices: 2 });
     let spent = read - scanned;
-    assert!((2 * MIB..5 * MIB).contains(&spent), "{spent}");
+    assert!((2 * MIB..2 * MIB + MIB / 16).contains(&spent), "{spent}");
 }
 
 // One damaged block of many: the intact extents are not held for copying,
@@ -179,13 +179,39 @@ fn only_intact_extents_an_unproven_one_names_are_held() {
     assert_eq!(HELD.with(std::cell::Cell::get), 0);
 }
 
-// The most a read of the volume holds of what it scanned.
-fn scan_peak(store: &mut Store, volume: VolumeIndex) -> usize {
+// What a read of the volume under `grant` held of what it scanned: the
+// scanner's budget at its peak, what it kept once the volume was scanned,
+// and the most the window's pieces held; with the recovery blocks found.
+struct Scanned {
+    peak: u64,
+    kept: u64,
+    window: u64,
+    recovery: usize,
+}
+
+impl Scanned {
+    // What the scan held beyond the descriptions it kept.
+    fn beyond_kept(&self) -> u64 {
+        self.peak - self.kept + self.window
+    }
+}
+
+fn scanned(store: &mut Store, volume: VolumeIndex, grant: u64) -> Scanned {
     let len = store.volumes[&volume].len() as u64;
     let spans = vec![(volume, ByteRange::new(0, len))];
-    let read = volumes::read(spans, ScanLimits::default(), MAX_SETS, store);
+    let read = volumes::read(spans, ScanLimits::default(), MAX_SETS, grant, store);
     assert_eq!(read.sets.len(), 1);
-    SCAN_PEAK.with(std::cell::Cell::get)
+    let (peak, kept) = SCAN_PEAK.with(std::cell::Cell::get);
+    Scanned {
+        peak: peak as u64,
+        kept: kept as u64,
+        window: SCAN_WINDOW.with(std::cell::Cell::get),
+        recovery: read.payloads[0].recovery.len(),
+    }
+}
+
+fn scan_peak(store: &mut Store, volume: VolumeIndex) -> u64 {
+    scanned(store, volume, u64::MAX).peak
 }
 
 // A span of eight copies of the index holds one copy of its description:
@@ -211,5 +237,42 @@ fn a_span_of_many_description_copies_holds_one() {
     store.volumes.insert(VolumeIndex(1), once);
     let many = scan_peak(&mut store, VolumeIndex(0));
     let one = scan_peak(&mut store, VolumeIndex(1));
-    assert!(many <= one + 2 * index.len(), "{many} {one}");
+    assert!(many <= one + 2 * index.len() as u64, "{many} {one}");
+}
+
+// A volume far longer than a read-ahead, scanned under a grant narrower
+// than one: what the scan holds beyond the descriptions it keeps is within
+// the grant and one copy of them, where scanned as wide as it reads it is
+// past the grant, and it finds the same set and recovery blocks.
+#[test]
+fn a_scan_holds_within_the_grant_beyond_the_descriptions_it_keeps() {
+    let grant = 256 << 10;
+    let body = payload(94, (4 * MIB) as usize);
+    let fft = CreationCodec::Fft {
+        capacity_log2: 4,
+        interleave: 0,
+    };
+    let files = made("scan", &[("scan.bin", &body)], 256 << 10, fft, Some(16));
+    let mut store = Store::default();
+    let joined: Vec<u8> = files.iter().flat_map(|(_, bytes)| bytes.clone()).collect();
+    assert!(joined.len() as u64 > 2 * MIB);
+    store.volumes.insert(VolumeIndex(0), joined);
+    let wide = scanned(&mut store, VolumeIndex(0), u64::MAX);
+    let narrow = scanned(&mut store, VolumeIndex(0), grant);
+    assert!(wide.beyond_kept() > grant, "{}", wide.beyond_kept());
+    // A copy of a description met again is held while it hashes, then let
+    // go: at most one copy more of what is kept.
+    let narrowed = narrow.beyond_kept();
+    assert!(
+        narrowed <= grant + narrow.kept,
+        "{narrowed} {}",
+        narrow.kept
+    );
+    assert_eq!(narrow.kept, wide.kept);
+    assert_eq!(narrow.recovery, wide.recovery);
+    assert!(narrow.recovery > 0);
+    // No grant at all still reads it, a header and a block's name at a time.
+    let least = scanned(&mut store, VolumeIndex(0), 0);
+    assert_eq!(least.kept, wide.kept);
+    assert_eq!(least.recovery, wide.recovery);
 }

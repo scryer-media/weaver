@@ -11,9 +11,11 @@ mod indexes;
 #[cfg(unix)]
 mod measure;
 mod past_hole;
+mod raise;
 mod readback;
 mod rebuild_absent;
 mod recovery_contracts;
+mod scans;
 
 #[test]
 fn changed_source_invalidates_both_par3_rulings() {
