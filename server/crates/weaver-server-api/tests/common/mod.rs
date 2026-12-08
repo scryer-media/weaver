@@ -324,6 +324,7 @@ impl TestHarness {
             torrent_availability: weaver_server_core::torrents::TorrentAvailability::AVAILABLE,
             usage_recorder: usage_recorder.clone(),
             vpn_accounts,
+            posting: None,
         });
 
         Self {

@@ -1,0 +1,778 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// The posting service: the operator's actions on posting jobs, and the one
+// runner that posts them. An action writes through the store and rings the
+// runner; it never waits for a run. The runner sleeps until it is rung and
+// runs one job at a time, oldest first.
+//
+// Every action takes the control lock for its writes, as the runner does to
+// start a job and to settle it, so a job is never both started and changed
+// by an action. The lock is held for database writes only, never for a run.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use tokio::sync::{Notify, watch};
+use tokio::task::JoinHandle;
+use weaver_nntp::NntpClient;
+use weaver_posting::{
+    Clock, JobError, JobSeed, PostCancel, PostProgress, RESUME_FORMAT_VERSION, ResumeProgress,
+    ResumeState, plan_job,
+};
+use weaver_server_base::runtime::hardware_profile::HardwareProfile;
+use weaver_server_base::runtime::system_profile::SystemProfile;
+use weaver_server_composition::Database;
+use weaver_server_db::persistence::StateError;
+use weaver_server_disk::operations::disk::StorageCapacity;
+use weaver_server_jobs::jobs::model as codes;
+use weaver_server_posting_store::{
+    NewPostingJob, PostingCounters, PostingJobRow, PostingSettings, PostingStatus, PostingStore,
+    ResolveError, ResolvedSettings, Settle, StoreError, check_layer, resolve,
+};
+
+use crate::activity::PostingActivity;
+use crate::clock::PostingClock;
+use crate::files;
+use crate::sizing::PlanSize;
+
+const MIB: u64 = 1024 * 1024;
+
+// The posting buffer each hardware profile sizes.
+pub fn buffer_bytes_for(profile: HardwareProfile) -> u64 {
+    match profile {
+        HardwareProfile::Efficient => 32 * MIB,
+        HardwareProfile::Balanced => 64 * MIB,
+        HardwareProfile::Performance => 128 * MIB,
+    }
+}
+
+// The memory a run is given: the posting buffer, and PAR2 creation's
+// workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunMemory {
+    pub buffer_bytes: u64,
+    pub par2_bytes: usize,
+}
+
+impl RunMemory {
+    // What `profile` gives a run on `machine`, or the Balanced profile's
+    // share before a profile is in force: its posting buffer, and the
+    // repair workspace for PAR2 creation.
+    pub fn of(profile: Option<HardwareProfile>, machine: &SystemProfile) -> Self {
+        let profile = profile.unwrap_or(HardwareProfile::Balanced);
+        Self {
+            buffer_bytes: buffer_bytes_for(profile),
+            par2_bytes: usize::try_from(profile.tuning(machine).repair_memory_bytes)
+                .unwrap_or(usize::MAX),
+        }
+    }
+}
+
+impl Default for RunMemory {
+    fn default() -> Self {
+        Self {
+            buffer_bytes: buffer_bytes_for(HardwareProfile::Balanced),
+            par2_bytes: (64 * MIB) as usize,
+        }
+    }
+}
+
+pub type NntpSource = Arc<dyn Fn() -> Option<Arc<NntpClient>> + Send + Sync>;
+
+// What the service runs over.
+pub struct PostingEnv {
+    // Staging goes under `posting/{job id}` here.
+    pub intermediate_dir: PathBuf,
+    // NZBs go under `posting/nzb` here.
+    pub data_dir: PathBuf,
+    // The disks a start is judged on; `None` judges none.
+    pub capacity: Option<Arc<StorageCapacity>>,
+    // Free space every start leaves on its disk.
+    pub reserve: u64,
+    // The live news client, and a count that moves each time it is rebuilt.
+    pub nntp: NntpSource,
+    pub nntp_changes: Option<watch::Receiver<u64>>,
+    pub memory: Arc<dyn Fn() -> RunMemory + Send + Sync>,
+    // A fresh job seed.
+    pub seeds: Arc<dyn Fn() -> [u8; 32] + Send + Sync>,
+    pub clock: Arc<PostingClock>,
+}
+
+impl PostingEnv {
+    pub fn new(intermediate_dir: PathBuf, data_dir: PathBuf, nntp: NntpSource) -> Self {
+        Self {
+            intermediate_dir,
+            data_dir,
+            capacity: None,
+            reserve: 0,
+            nntp,
+            nntp_changes: None,
+            memory: Arc::new(RunMemory::default),
+            seeds: Arc::new(fresh_seed),
+            clock: Arc::new(PostingClock::system()),
+        }
+    }
+}
+
+fn fresh_seed() -> [u8; 32] {
+    let mut seed = [0; 32];
+    if let Err(error) = getrandom::fill(&mut seed) {
+        // Without the system's randomness a seed from the clock still keeps
+        // one job's Message-IDs apart from another's.
+        tracing::warn!(%error, "no system randomness for a posting seed; using the clock");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        seed = *blake3::hash(&now.as_nanos().to_le_bytes()).as_bytes();
+    }
+    seed
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PostingError {
+    #[error("posting is switched off")]
+    Disabled,
+    #[error(transparent)]
+    Resolve(#[from] ResolveError),
+    #[error("{0}")]
+    SettingsInvalid(String),
+    #[error("{0}")]
+    PlanInvalid(String),
+    #[error("there is no posting profile called {0:?}")]
+    ProfileNotFound(String),
+    #[error("there is no posting job {0}")]
+    JobNotFound(u64),
+    #[error("posting job {id} is {status}: it cannot be {action}")]
+    JobState {
+        id: u64,
+        status: &'static str,
+        action: &'static str,
+    },
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    State(#[from] StateError),
+    #[error("a posting task ended early: {0}")]
+    Task(String),
+}
+
+impl PostingError {
+    // The stable code a caller decides on, where the error has one.
+    pub fn code(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Disabled => codes::POSTING_DISABLED,
+            Self::Resolve(ResolveError::NoGroups) => codes::POSTING_NO_GROUPS,
+            Self::Resolve(ResolveError::NoFrom) => codes::POSTING_NO_FROM,
+            Self::SettingsInvalid(_) => codes::POSTING_SETTINGS_INVALID,
+            Self::PlanInvalid(_) => codes::POSTING_PLAN_INVALID,
+            Self::ProfileNotFound(_) => codes::POSTING_PROFILE_NOT_FOUND,
+            Self::JobNotFound(_) => codes::POSTING_JOB_NOT_FOUND,
+            Self::JobState { .. } => codes::POSTING_JOB_STATE,
+            Self::Store(StoreError::TooManyProfiles) => codes::POSTING_TOO_MANY_PROFILES,
+            Self::Store(StoreError::ProfileName(_)) => codes::POSTING_SETTINGS_INVALID,
+            Self::Store(_) | Self::State(_) | Self::Task(_) => return None,
+        })
+    }
+}
+
+// A job to make: where its inputs are, and the settings it overrides.
+#[derive(Debug, Clone, Default)]
+pub struct CreateRequest {
+    pub name: String,
+    pub base_dir: PathBuf,
+    pub inputs: Vec<PathBuf>,
+    pub profile: Option<String>,
+    pub overrides: PostingSettings,
+    pub tags: Vec<String>,
+}
+
+// What a job would be, before it is made.
+#[derive(Debug, Clone)]
+pub struct PlanPreview {
+    pub size: PlanSize,
+    pub settings: ResolvedSettings,
+}
+
+// Why a run is being stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum StopReason {
+    None = 0,
+    Pause = 1,
+    Hold = 2,
+    Cancel = 3,
+    Shutdown = 4,
+}
+
+impl StopReason {
+    fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Pause,
+            2 => Self::Hold,
+            3 => Self::Cancel,
+            4 => Self::Shutdown,
+            _ => Self::None,
+        }
+    }
+}
+
+// The job a run is under way for: its counts, read in place by queries.
+pub struct LiveJob {
+    pub id: u64,
+    pub(crate) progress: PostProgress,
+    pub(crate) cancel: PostCancel,
+    phase: AtomicU8,
+    stop: AtomicU8,
+    // What earlier runs did, and when this one began on the run clock.
+    base: PostingCounters,
+    began: Duration,
+}
+
+// A running job's progress, as a query reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveProgress {
+    pub phase: PostingStatus,
+    // Articles delivered, earlier runs included.
+    pub posted_articles: u64,
+    // Articles this run has sent, delivered or not yet checked.
+    pub sent_articles: u64,
+    pub bytes: u64,
+    pub failed_tries: u64,
+    pub reposts: u64,
+    pub elapsed_ms: u64,
+}
+
+impl LiveJob {
+    pub(crate) fn new(id: u64, base: PostingCounters, began: Duration) -> Self {
+        Self {
+            id,
+            progress: PostProgress::default(),
+            cancel: PostCancel::new(),
+            phase: AtomicU8::new(PostingStatus::Preparing.code() as u8),
+            stop: AtomicU8::new(StopReason::None as u8),
+            base,
+            began,
+        }
+    }
+
+    pub(crate) fn phase(&self) -> PostingStatus {
+        PostingStatus::from_code(i64::from(self.phase.load(Ordering::Acquire)))
+            .unwrap_or(PostingStatus::Preparing)
+    }
+
+    // Move to `phase`: whether it moved.
+    pub(crate) fn set_phase(&self, phase: PostingStatus) -> bool {
+        self.phase.swap(phase.code() as u8, Ordering::AcqRel) != phase.code() as u8
+    }
+
+    pub(crate) fn stop_reason(&self) -> StopReason {
+        StopReason::from_u8(self.stop.load(Ordering::Acquire))
+    }
+
+    // Stop the run for `reason`: the first reason given stands.
+    pub(crate) fn stop(&self, reason: StopReason) {
+        let _ = self.stop.compare_exchange(
+            StopReason::None as u8,
+            reason as u8,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        self.cancel.cancel();
+    }
+
+    pub(crate) fn counters(&self, clock: &PostingClock) -> PostingCounters {
+        let progress = &self.progress;
+        let run = clock.now().saturating_sub(self.began);
+        PostingCounters {
+            posted_articles: progress.parts_delivered.load(Ordering::Acquire),
+            failed_tries: self.base.failed_tries + progress.failures.load(Ordering::Acquire),
+            reposts: self.base.reposts + progress.reposts.load(Ordering::Acquire),
+            elapsed_ms: self.base.elapsed_ms + u64::try_from(run.as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+
+    pub fn snapshot(&self, clock: &PostingClock) -> LiveProgress {
+        let counters = self.counters(clock);
+        LiveProgress {
+            phase: self.phase(),
+            posted_articles: counters.posted_articles,
+            sent_articles: self.progress.parts_posted.load(Ordering::Acquire),
+            bytes: self.progress.bytes_posted.load(Ordering::Acquire),
+            failed_tries: counters.failed_tries,
+            reposts: counters.reposts,
+            elapsed_ms: counters.elapsed_ms,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Control {
+    pub(crate) running: Option<Arc<LiveJob>>,
+    // The start-up read for a switched-on service is done.
+    pub(crate) recovered: bool,
+}
+
+pub(crate) struct Inner {
+    pub(crate) store: PostingStore<Database>,
+    pub(crate) env: PostingEnv,
+    pub(crate) activity: PostingActivity,
+    pub(crate) enabled: AtomicBool,
+    pub(crate) stopping: AtomicBool,
+    pub(crate) wake: Notify,
+    pub(crate) control: Mutex<Control>,
+    // Moves at each change of a job the runner or an action made.
+    pub(crate) changes: watch::Sender<u64>,
+    // Some job was held for want of a server that may post.
+    pub(crate) held_for_servers: AtomicBool,
+    // Moves at the end of each look the runner takes at the queue.
+    pub(crate) looks: watch::Sender<u64>,
+    runner: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Inner {
+    pub(crate) fn control(&self) -> MutexGuard<'_, Control> {
+        self.control.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn changed(&self) {
+        self.changes
+            .send_modify(|count| *count = count.wrapping_add(1));
+    }
+
+    // The activity counts from one `EXISTS` and the running job.
+    pub(crate) fn refresh_activity(&self, control: &Control) {
+        let jobs = match self.store.any_unsettled() {
+            Ok(any) => usize::from(any),
+            Err(error) => {
+                tracing::warn!(%error, "could not read whether posting jobs remain");
+                return;
+            }
+        };
+        self.activity.set(
+            jobs.max(usize::from(control.running.is_some())),
+            usize::from(control.running.is_some()),
+        );
+    }
+
+    // Jobs a run was under way for go back to the queue, and held jobs too,
+    // once the service is on: one read of the unsettled counts, and a write
+    // only for what is there.
+    pub(crate) fn recover(&self, control: &mut Control) -> Result<(), StateError> {
+        let counts = self.store.unsettled_counts()?;
+        if counts.interrupted > 0 {
+            self.store.move_all(
+                &[
+                    PostingStatus::Preparing,
+                    PostingStatus::Posting,
+                    PostingStatus::Checking,
+                ],
+                PostingStatus::Queued,
+                None,
+            )?;
+        }
+        if counts.held > 0 {
+            self.store
+                .move_all(&[PostingStatus::Held], PostingStatus::Queued, None)?;
+        }
+        control.recovered = true;
+        self.held_for_servers.store(false, Ordering::Release);
+        Ok(())
+    }
+}
+
+// The posting service. Cloned handles share one runner.
+#[derive(Clone)]
+pub struct PostingService {
+    pub(crate) inner: Arc<Inner>,
+}
+
+async fn blocking<T, F>(f: F) -> Result<T, PostingError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, PostingError> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|error| PostingError::Task(error.to_string()))?
+}
+
+impl PostingService {
+    // The service over `db`, switched on or off. Off, it reads one `EXISTS`
+    // for the presence of jobs and builds nothing else; on, it recovers the
+    // jobs a run was under way for and starts its runner.
+    pub async fn start(db: Database, env: PostingEnv, enabled: bool) -> Self {
+        let service = Self {
+            inner: Arc::new(Inner {
+                store: PostingStore::new(db),
+                env,
+                activity: PostingActivity::default(),
+                enabled: AtomicBool::new(enabled),
+                stopping: AtomicBool::new(false),
+                wake: Notify::new(),
+                control: Mutex::new(Control::default()),
+                changes: watch::channel(0).0,
+                held_for_servers: AtomicBool::new(false),
+                looks: watch::channel(0).0,
+                runner: Mutex::new(None),
+            }),
+        };
+        let inner = Arc::clone(&service.inner);
+        let started = blocking(move || {
+            let mut control = inner.control();
+            if enabled {
+                inner.recover(&mut control)?;
+            }
+            inner.refresh_activity(&control);
+            Ok(())
+        })
+        .await;
+        if let Err(error) = started {
+            tracing::warn!(%error, "posting jobs could not be read at start");
+        }
+        if enabled {
+            service.ensure_runner();
+            service.inner.wake.notify_one();
+        }
+        service
+    }
+
+    fn ensure_runner(&self) {
+        let mut runner = self
+            .inner
+            .runner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if runner.is_none() {
+            *runner = Some(tokio::spawn(crate::runner::run(Arc::clone(&self.inner))));
+        }
+    }
+
+    pub fn store(&self) -> &PostingStore<Database> {
+        &self.inner.store
+    }
+
+    pub fn activity(&self) -> PostingActivity {
+        self.inner.activity.clone()
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.inner.enabled.load(Ordering::Acquire)
+    }
+
+    // A count that moves at each change of a job's row the service makes.
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.inner.changes.subscribe()
+    }
+
+    // The progress of job `id`, while a run is under way for it.
+    pub fn live(&self, id: u64) -> Option<LiveProgress> {
+        let control = self.inner.control();
+        control
+            .running
+            .as_ref()
+            .filter(|live| live.id == id)
+            .map(|live| live.snapshot(&self.inner.env.clock))
+    }
+
+    // Posting switched on or off. Off, a run under way stops after the
+    // article in flight, its staging kept, and its job is held. On, held
+    // jobs go back to the queue and the runner is rung.
+    pub async fn set_enabled(&self, on: bool) -> Result<(), PostingError> {
+        let was = self.inner.enabled.swap(on, Ordering::AcqRel);
+        if on {
+            let inner = Arc::clone(&self.inner);
+            blocking(move || {
+                let mut control = inner.control();
+                inner.recover(&mut control)?;
+                inner.refresh_activity(&control);
+                Ok(())
+            })
+            .await?;
+            self.inner.changed();
+            self.ensure_runner();
+            self.inner.wake.notify_one();
+        } else if was {
+            if let Some(live) = &self.inner.control().running {
+                live.stop(StopReason::Hold);
+            }
+            self.inner.wake.notify_one();
+        }
+        Ok(())
+    }
+
+    // The settings `request` resolves to, and what its plan would post.
+    pub async fn plan(&self, request: CreateRequest) -> Result<PlanPreview, PostingError> {
+        let inner = Arc::clone(&self.inner);
+        blocking(move || {
+            let settings = resolved(&inner, &request)?;
+            let date = inner.env.clock.unix_time().as_secs();
+            let plan = plan_job(
+                &request.name,
+                &request.base_dir,
+                &request.inputs,
+                settings.job_settings(JobSeed([0; 32]), date),
+            )
+            .map_err(|error| PostingError::PlanInvalid(error.to_string()))?;
+            Ok(PlanPreview {
+                size: PlanSize::of(&plan),
+                settings,
+            })
+        })
+        .await
+    }
+
+    // Make a job: its settings resolved and frozen with a fresh seed into
+    // its plan, queued. Refused while posting is off.
+    pub async fn create(&self, request: CreateRequest) -> Result<PostingJobRow, PostingError> {
+        if !self.enabled() {
+            return Err(PostingError::Disabled);
+        }
+        let inner = Arc::clone(&self.inner);
+        let row = blocking(move || {
+            let settings = resolved(&inner, &request)?;
+            let clock = &inner.env.clock;
+            let seed = JobSeed((inner.env.seeds)());
+            let plan = plan_job(
+                &request.name,
+                &request.base_dir,
+                &request.inputs,
+                settings.job_settings(seed, clock.unix_time().as_secs()),
+            )
+            .map_err(|error| PostingError::PlanInvalid(error.to_string()))?;
+            let size = PlanSize::of(&plan);
+            let state = ResumeState {
+                plan,
+                progress: ResumeProgress::default(),
+            }
+            .encode()
+            .map_err(|error| PostingError::PlanInvalid(error.to_string()))?;
+            let control = inner.control();
+            let id = inner.store.create(NewPostingJob {
+                name: request.name.clone(),
+                created_at: clock.unix_ms(),
+                profile_name: request.profile.clone(),
+                base_dir: request.base_dir.to_string_lossy().into_owned(),
+                total_bytes: size.bytes(),
+                total_articles: size.articles(),
+                format_version: RESUME_FORMAT_VERSION,
+                state,
+                tags: request.tags.clone(),
+            })?;
+            inner.refresh_activity(&control);
+            drop(control);
+            inner.store.job(id)?.ok_or(PostingError::JobNotFound(id))
+        })
+        .await?;
+        self.inner.changed();
+        self.inner.wake.notify_one();
+        Ok(row)
+    }
+
+    // Pause job `id`: a run under way stops after the article in flight,
+    // its staging kept; a queued or held job waits for a resume.
+    pub async fn pause(&self, id: u64) -> Result<(), PostingError> {
+        let inner = Arc::clone(&self.inner);
+        blocking(move || {
+            let control = inner.control();
+            if let Some(live) = control.running.as_ref().filter(|live| live.id == id) {
+                live.stop(StopReason::Pause);
+                return Ok(());
+            }
+            let moved = inner.store.set_status(
+                id,
+                &[PostingStatus::Queued, PostingStatus::Held],
+                PostingStatus::Paused,
+                None,
+            )?;
+            if !moved {
+                return Err(refused(&inner, id, "paused"));
+            }
+            Ok(())
+        })
+        .await?;
+        self.inner.changed();
+        self.inner.wake.notify_one();
+        Ok(())
+    }
+
+    // Resume job `id`, paused or held: it goes back to the queue.
+    pub async fn resume(&self, id: u64) -> Result<(), PostingError> {
+        if !self.enabled() {
+            return Err(PostingError::Disabled);
+        }
+        let inner = Arc::clone(&self.inner);
+        blocking(move || {
+            let _control = inner.control();
+            let moved = inner.store.set_status(
+                id,
+                &[PostingStatus::Paused, PostingStatus::Held],
+                PostingStatus::Queued,
+                None,
+            )?;
+            if !moved {
+                return Err(refused(&inner, id, "resumed"));
+            }
+            Ok(())
+        })
+        .await?;
+        self.inner.changed();
+        self.inner.wake.notify_one();
+        Ok(())
+    }
+
+    // Cancel job `id`: a run under way stops; the staging its state lists
+    // is deleted, and the job settles cancelled.
+    pub async fn cancel(&self, id: u64) -> Result<(), PostingError> {
+        let inner = Arc::clone(&self.inner);
+        blocking(move || {
+            let control = inner.control();
+            if let Some(live) = control.running.as_ref().filter(|live| live.id == id) {
+                live.stop(StopReason::Cancel);
+                return Ok(());
+            }
+            let row = inner.store.job(id)?.ok_or(PostingError::JobNotFound(id))?;
+            if row.status.settled() {
+                return Err(refused(&inner, id, "cancelled"));
+            }
+            delete_staging(&inner, id);
+            inner.store.settle(
+                id,
+                Settle {
+                    status: PostingStatus::Cancelled,
+                    settled_at: inner.env.clock.unix_ms(),
+                    counters: row.counters,
+                    total_articles: None,
+                    error: None,
+                    nzb: None,
+                },
+            )?;
+            inner.refresh_activity(&control);
+            Ok(())
+        })
+        .await?;
+        self.inner.changed();
+        self.inner.wake.notify_one();
+        Ok(())
+    }
+
+    // Remove job `id`, settled or not running: its row, state, tags,
+    // staging and NZB file go. The row it had.
+    pub async fn remove(&self, id: u64) -> Result<PostingJobRow, PostingError> {
+        let inner = Arc::clone(&self.inner);
+        let row = blocking(move || {
+            let control = inner.control();
+            if control.running.as_ref().is_some_and(|live| live.id == id) {
+                return Err(refused(&inner, id, "removed"));
+            }
+            let row = inner.store.job(id)?.ok_or(PostingError::JobNotFound(id))?;
+            if !row.status.removable() {
+                return Err(refused(&inner, id, "removed"));
+            }
+            if !row.status.settled() {
+                delete_staging(&inner, id);
+            }
+            let Some(removed) = inner.store.remove(id)? else {
+                return Err(refused(&inner, id, "removed"));
+            };
+            if let Some(path) = &removed.nzb_path {
+                files::delete_file(std::path::Path::new(path));
+            }
+            inner.refresh_activity(&control);
+            Ok(removed)
+        })
+        .await?;
+        self.inner.changed();
+        Ok(row)
+    }
+
+    // Stop the runner: a run under way stops after the article in flight,
+    // its staging and state kept, its row as it stands; the next start
+    // queues it again.
+    pub async fn shutdown(&self) {
+        self.inner.stopping.store(true, Ordering::Release);
+        if let Some(live) = &self.inner.control().running {
+            live.stop(StopReason::Shutdown);
+        }
+        self.inner.wake.notify_one();
+        let runner = self
+            .inner
+            .runner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(runner) = runner {
+            let _ = runner.await;
+        }
+    }
+}
+
+// Why an action on job `id` was refused: it is not there, or not in a
+// state the action applies to.
+fn refused(inner: &Inner, id: u64, action: &'static str) -> PostingError {
+    match inner.store.job(id) {
+        Ok(Some(row)) => PostingError::JobState {
+            id,
+            status: row.status.as_str(),
+            action,
+        },
+        Ok(None) => PostingError::JobNotFound(id),
+        Err(error) => PostingError::State(error),
+    }
+}
+
+// The settings `request` resolves to over its profile and the saved
+// defaults.
+fn resolved(inner: &Inner, request: &CreateRequest) -> Result<ResolvedSettings, PostingError> {
+    check_layer(&request.overrides)
+        .map_err(|error| PostingError::SettingsInvalid(error.to_string()))?;
+    let profile = match &request.profile {
+        Some(name) => {
+            inner
+                .store
+                .profile(name)?
+                .ok_or_else(|| PostingError::ProfileNotFound(name.clone()))?
+                .settings
+        }
+        None => PostingSettings::default(),
+    };
+    let defaults = inner.store.defaults()?;
+    Ok(resolve(&request.overrides, &profile, &defaults)?)
+}
+
+// Delete the staging job `id`'s state lists, and its folder once empty.
+pub(crate) fn delete_staging(inner: &Inner, id: u64) {
+    let staging = files::staging_dir(&inner.env.intermediate_dir, id);
+    let names = match inner.store.load_state(id) {
+        Ok(Some((_, bytes))) => ResumeState::decode(&bytes)
+            .ok()
+            .and_then(|state| state.progress.recovery)
+            .map(|files| files.into_iter().map(|file| file.name).collect())
+            .unwrap_or_default(),
+        Ok(None) => Vec::new(),
+        Err(error) => {
+            tracing::warn!(id, %error, "could not read a posting job's state to delete its staging");
+            Vec::new()
+        }
+    };
+    files::delete_staged(&staging, &names);
+}
+
+// The code and text a failed run settles with.
+pub(crate) fn failure(error: &JobError) -> (String, String) {
+    let code = match error {
+        JobError::Name(_)
+        | JobError::Settings(_)
+        | JobError::Walk(_)
+        | JobError::NoFiles
+        | JobError::Sizing(_) => codes::POSTING_PLAN_INVALID,
+        JobError::InputChanged { .. } => codes::POSTING_INPUT_CHANGED,
+        JobError::InputUnreadable { .. } => codes::POSTING_INPUT_UNREADABLE,
+        JobError::Staging(_) => codes::POSTING_STAGING_FAILED,
+        JobError::Recovery(_) | JobError::RecoveryChanged { .. } => codes::POSTING_RECOVERY_FAILED,
+        JobError::Post(_) | JobError::Cancelled => codes::POSTING_POST_FAILED,
+    };
+    (code.to_owned(), error.to_string())
+}

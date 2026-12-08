@@ -489,6 +489,9 @@ pub fn post_files_resumable<L: PostingLanes, C: Clock>(
         output_capacity: (scratch as usize) - READ_CHUNK_BYTES,
     };
     std::thread::scope(|scope| {
+        if saves {
+            scope.spawn(|| run.save_thread());
+        }
         for _ in 0..lane_count {
             scope.spawn(|| run.lane_thread());
         }
@@ -1169,8 +1172,6 @@ enum Work {
         before_last: Option<u32>,
     },
     Checks(Vec<Check>),
-    // Hand a checkpoint to the sink.
-    Save(PostCheckpoint, Vec<Post>),
     Exit,
 }
 
@@ -1284,14 +1285,6 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                     drop(state);
                     self.shared.woken.notify_all();
                 }
-                Work::Save(checkpoint, held) => {
-                    let mark = checkpoint.mark;
-                    if let Some(sink) = self.sink {
-                        sink(checkpoint);
-                    }
-                    self.shared.lock().saved(mark, held);
-                    self.shared.woken.notify_all();
-                }
                 Work::Checks(checks) => {
                     let held = match self.ensure_lane(&mut lane) {
                         Ok(held) => held,
@@ -1352,11 +1345,14 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                 return Work::Exit;
             }
             let now = self.clock.now();
-            if state.save_due(now) {
-                let (checkpoint, held) = state.take_checkpoint(now);
-                return Work::Save(checkpoint, held);
+            let due = state.save_due(now);
+            let taken = state.take_post();
+            // A part taken, or one held at the mark, can make a save due:
+            // the save thread hears of it.
+            if !due && state.save_due(now) {
+                self.shared.woken.notify_all();
             }
-            if let Some(post) = state.take_post() {
+            if let Some(post) = taken {
                 let file = &state.files[post.file as usize];
                 let count = file.parts.count();
                 let hashed = file.hashed.get(post.part);
@@ -1386,10 +1382,35 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
             if !checks.is_empty() {
                 return Work::Checks(checks);
             }
-            let deadline = match (state.next_due(), state.save_deadline()) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
+            let deadline = state.next_due();
+            state = self.clock.wait(&self.shared.woken, state, deadline);
+        }
+    }
+
+    // The job's saves, on a thread of their own: no lane thread holds its
+    // connection while the sink writes. A part posted under a new id, or
+    // offered past the mark, still waits until the sink has seen it.
+    fn save_thread(&self) {
+        let Some(sink) = self.sink else {
+            return;
+        };
+        let mut state = self.shared.lock();
+        loop {
+            if state.finished() || self.cancel.is_cancelled() {
+                return;
+            }
+            let now = self.clock.now();
+            if state.save_due(now) {
+                let (checkpoint, held) = state.take_checkpoint(now);
+                drop(state);
+                let mark = checkpoint.mark;
+                sink(checkpoint);
+                state = self.shared.lock();
+                state.saved(mark, held);
+                self.shared.woken.notify_all();
+                continue;
+            }
+            let deadline = state.save_deadline();
             state = self.clock.wait(&self.shared.woken, state, deadline);
         }
     }

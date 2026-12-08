@@ -554,8 +554,9 @@ impl SettingsMutation {
                 .map_err(watch_folder_error)?;
         }
         crate::torrents::reconcile(ctx).await?;
-        if posting_update.is_some() {
-            apply_posting_switch(config, handle).await?;
+        if let Some(enabled) = posting_update {
+            let posting = ctx.data_opt::<weaver_server_core::posting::PostingService>();
+            apply_posting_switch(config, handle, posting, enabled).await?;
         }
 
         Ok(settings)
@@ -971,8 +972,27 @@ fn decode_tracker_file(file: &str) -> Result<Vec<u8>> {
 // Posting turned on or off puts in force, or takes out, every server's
 // posting route: the routes reload so the socket ledger charges posting
 // routes only while posting is on, then a new pool generation builds or drops
-// the post dialers, as a posting route's save does.
-async fn apply_posting_switch(config: &SharedConfig, handle: &SchedulerHandle) -> Result<()> {
+// the post dialers, as a posting route's save does. The posting service is
+// told first when posting goes off, so its run stops after the article in
+// flight before the dialers go, and last when it comes on, once they exist.
+async fn apply_posting_switch(
+    config: &SharedConfig,
+    handle: &SchedulerHandle,
+    posting: Option<&weaver_server_core::posting::PostingService>,
+    enabled: bool,
+) -> Result<()> {
+    let switch = |on: bool| async move {
+        if let Some(posting) = posting {
+            posting
+                .set_enabled(on)
+                .await
+                .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
+        }
+        Ok::<_, async_graphql::Error>(())
+    };
+    if !enabled {
+        switch(false).await?;
+    }
     if let Some(runtime) = handle.proxy_runtime() {
         let _guard = runtime.mutations.lock().await;
         runtime
@@ -983,6 +1003,9 @@ async fn apply_posting_switch(config: &SharedConfig, handle: &SchedulerHandle) -
     crate::system::runtime::rebuild_nntp_from_config(config, handle)
         .await
         .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
+    if enabled {
+        switch(true).await?;
+    }
     Ok(())
 }
 

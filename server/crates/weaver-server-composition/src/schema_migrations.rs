@@ -430,6 +430,80 @@ mod tests {
         assert_eq!(allowed, vec![(1, false), (2, false)]);
     }
 
+    // 0146: the posting tables come in empty over a database at 145, take a
+    // job, its state and a profile, and serve the job reads by index.
+    #[tokio::test]
+    async fn migration_146_adds_the_posting_tables() {
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(145), true)
+            .await
+            .unwrap();
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            146,
+            146,
+        )
+        .await
+        .unwrap();
+
+        let jobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM posting_jobs")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(jobs, 0);
+        sqlx::query(
+            "INSERT INTO posting_jobs (id, name, status, created_at, base_dir)
+             VALUES (10000, 'job', 0, 1, '/base')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO posting_job_state (job_id, format_version, state) VALUES (10000, 2, X'00')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO posting_profiles (name, settings) VALUES ('p', '{\"version\":1}')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let duplicate =
+            sqlx::query("INSERT INTO posting_profiles (name, settings) VALUES ('p', '{}')")
+                .execute(&pool)
+                .await;
+        assert!(duplicate.is_err(), "a profile name is unique");
+
+        for (sql, index) in [
+            (
+                "EXPLAIN QUERY PLAN SELECT id FROM posting_jobs WHERE status = 0 ORDER BY id LIMIT 1",
+                "posting_jobs_status_id",
+            ),
+            (
+                "EXPLAIN QUERY PLAN SELECT id FROM posting_jobs WHERE settled_at < 5 ORDER BY settled_at LIMIT 10",
+                "posting_jobs_settled_at",
+            ),
+        ] {
+            let plan: Vec<(i64, i64, i64, String)> =
+                sqlx::query_as(sql).fetch_all(&pool).await.unwrap();
+            assert!(
+                plan.iter().any(|(_, _, _, detail)| detail.contains(index)),
+                "{sql}: {plan:?}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn migration_135_deletes_the_stored_signing_secret() {
         let catalog = embedded_catalog().unwrap();
@@ -841,7 +915,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 145);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 146);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)

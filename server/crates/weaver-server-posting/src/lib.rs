@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// Posting jobs: a class of its own beside downloads and torrents. The
+// service keeps the jobs in their own tables and runs one at a time over
+// the live news servers; nothing of it enters the download queue.
+
+mod activity;
+mod clock;
+mod files;
+mod lanes;
+mod retention;
+mod runner;
+mod service;
+mod sizing;
+
+#[cfg(test)]
+mod tests;
+
+pub use activity::{PostingActivity, PostingCounts};
+pub use clock::PostingClock;
+pub use files::nzb_path;
+pub use retention::{PRUNE_BATCH, prune_settled_posting};
+pub use service::{
+    CreateRequest, LiveProgress, NntpSource, PlanPreview, PostingEnv, PostingError, PostingService,
+    RunMemory, buffer_bytes_for,
+};
+pub use sizing::PlanSize;
+pub use weaver_server_posting_store as store;

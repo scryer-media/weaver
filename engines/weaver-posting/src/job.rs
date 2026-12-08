@@ -33,7 +33,6 @@ use crate::driver::{
     PostResume, PostedJob, post_files_resumable,
 };
 use crate::geometry::{DEFAULT_ARTICLE_BYTES, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES};
-use weaver_nntp::post_article::{MAX_HEADER_LINE_OCTETS, MAX_LINE_LENGTH, MIN_LINE_LENGTH};
 use crate::identity::IdentityPlan;
 use crate::lanes::PostingLanes;
 use crate::par2_sizing::{Par2Shape, Par2SizingError, par2_shape};
@@ -41,6 +40,7 @@ use crate::recovery::{Par2Request, RecoveryError, StagedFile, create_par2, hash_
 use crate::resume::{RecoveryFile, ResumeProgress, ResumeState};
 use crate::staging::Staging;
 use crate::walk::{FileTime, WalkError, WalkedFile, walk_inputs};
+use weaver_nntp::post_article::{MAX_HEADER_LINE_OCTETS, MAX_LINE_LENGTH, MIN_LINE_LENGTH};
 
 // What protects the payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,9 +106,13 @@ pub enum SettingsError {
     Group(String),
     #[error("the Newsgroups line is over {MAX_HEADER_LINE_OCTETS} octets")]
     GroupsTooLong,
-    #[error("the From value is empty, over {MAX_HEADER_LINE_OCTETS} octets, or holds a CR, LF or NUL")]
+    #[error(
+        "the From value is empty, over {MAX_HEADER_LINE_OCTETS} octets, or holds a CR, LF or NUL"
+    )]
     From,
-    #[error("the Message-ID domain is empty or holds whitespace, a bracket, an @ or a control character")]
+    #[error(
+        "the Message-ID domain is empty or holds whitespace, a bracket, an @ or a control character"
+    )]
     Domain,
 }
 

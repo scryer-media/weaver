@@ -1,0 +1,526 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// The posting runner: one task that sleeps until it is rung, then runs the
+// oldest queued job to its end on a blocking thread, and looks again. It is
+// rung by an action on a job, the switch, a rebuilt news client, and a disk
+// reading while a job waits for room. A look that finds nothing to run
+// writes nothing and publishes nothing.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use tokio::sync::watch;
+use weaver_nntp::NntpClient;
+use weaver_nntp::pool::ServerId;
+use weaver_posting::{
+    JobContext, JobError, PostingBuffer, RESUME_FORMAT_VERSION, ResumeSink, ResumeState,
+    RunOptions, run_job,
+};
+use weaver_server_db::persistence::StateError;
+use weaver_server_disk::operations::disk::{StorageCapacity, StorageRoot};
+use weaver_server_disk::operations::start_rule::{StartRefused, StartRule, StartWait};
+use weaver_server_jobs::jobs::model as codes;
+use weaver_server_posting_store::{PostingCounters, PostingStatus, Settle};
+
+use crate::files;
+use crate::lanes::{ServerLanes, posting_servers};
+use crate::service::{Inner, LiveJob, StopReason, delete_staging, failure};
+use crate::sizing::PlanSize;
+
+// What a look at the queue came to.
+enum Turn {
+    // Nothing to run.
+    Idle,
+    // A job ran, or was moved on: look again.
+    Again,
+    // The oldest job waits for room on its disk.
+    WaitDisk,
+}
+
+// A job ready to start, and what it runs over.
+struct Ready {
+    id: u64,
+    state: ResumeState,
+    base: PostingCounters,
+    client: Arc<NntpClient>,
+    servers: Vec<ServerId>,
+    connections: usize,
+}
+
+enum Pick {
+    Idle,
+    Again,
+    Ready(Box<Ready>),
+}
+
+// Why a run did not post its job.
+enum Failure {
+    Job(JobError),
+    Nzb(std::io::Error),
+    Panicked(String),
+}
+
+struct RunEnd {
+    outcome: Result<(String, u64, [u8; 32]), Failure>,
+    articles: u64,
+}
+
+// The runner's wait for room on the intermediate disk.
+struct DiskWait {
+    capacity: Option<Arc<StorageCapacity>>,
+    rule: StartRule,
+    wait: StartWait,
+}
+
+impl DiskWait {
+    fn held(&self) -> Option<&Arc<StorageCapacity>> {
+        self.capacity.as_ref().filter(|_| self.wait.held())
+    }
+
+    fn release(&mut self) {
+        if let Some(capacity) = &self.capacity {
+            self.wait.wait(capacity, self.rule, false);
+        }
+    }
+}
+
+pub(crate) async fn run(inner: Arc<Inner>) {
+    let mut nntp = inner.env.nntp_changes.clone();
+    let mut disk = DiskWait {
+        capacity: inner.env.capacity.clone(),
+        rule: StartRule {
+            working: StorageRoot::Intermediate,
+            output: StorageRoot::Intermediate,
+            reserve: inner.env.reserve,
+        },
+        wait: StartWait::default(),
+    };
+    let mut buffer: Option<Arc<PostingBuffer>> = None;
+    loop {
+        if inner.stopping.load(Ordering::Acquire) {
+            break;
+        }
+        if inner.enabled.load(Ordering::Acquire) {
+            let turned = turn(&inner, &mut buffer, &mut disk).await;
+            inner
+                .looks
+                .send_modify(|looks| *looks = looks.wrapping_add(1));
+            match turned {
+                Turn::Again => continue,
+                Turn::Idle => {
+                    // Nothing is left to run: the buffer goes.
+                    buffer = None;
+                    disk.release();
+                }
+                Turn::WaitDisk => {}
+            }
+        } else {
+            buffer = None;
+            disk.release();
+        }
+        if inner.stopping.load(Ordering::Acquire) {
+            break;
+        }
+        wait(&inner, &mut nntp, &mut disk).await;
+    }
+    disk.release();
+}
+
+// Sleep until there may be something to do.
+async fn wait(inner: &Arc<Inner>, nntp: &mut Option<watch::Receiver<u64>>, disk: &mut DiskWait) {
+    loop {
+        let held = disk.held().cloned();
+        let rung = async {
+            match &held {
+                Some(capacity) => capacity.rung().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            () = inner.wake.notified() => return,
+            moved = changed(nntp) => {
+                if !moved {
+                    *nntp = None;
+                    continue;
+                }
+                // A rebuilt client may have a server that posts: jobs held
+                // for want of one go back to the queue.
+                if inner.enabled.load(Ordering::Acquire)
+                    && inner.held_for_servers.load(Ordering::Acquire)
+                {
+                    requeue_held(inner).await;
+                    return;
+                }
+            }
+            () = rung => {
+                if let Some(capacity) = &held
+                    && disk.wait.ring(capacity, disk.rule)
+                {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+// The client count moved: `false` once its sender is gone.
+async fn changed(nntp: &mut Option<watch::Receiver<u64>>) -> bool {
+    match nntp {
+        Some(receiver) => receiver.changed().await.is_ok(),
+        None => std::future::pending().await,
+    }
+}
+
+async fn requeue_held(inner: &Arc<Inner>) {
+    let held = Arc::clone(inner);
+    let requeued = tokio::task::spawn_blocking(move || {
+        let mut control = held.control();
+        held.recover(&mut control)
+    })
+    .await;
+    match requeued {
+        Ok(Ok(())) => inner.changed(),
+        Ok(Err(error)) => tracing::warn!(%error, "held posting jobs could not be queued again"),
+        Err(error) => tracing::warn!(%error, "the posting requeue task ended early"),
+    }
+}
+
+async fn turn(
+    inner: &Arc<Inner>,
+    buffer: &mut Option<Arc<PostingBuffer>>,
+    disk: &mut DiskWait,
+) -> Turn {
+    let picking = Arc::clone(inner);
+    let ready = match tokio::task::spawn_blocking(move || pick(&picking)).await {
+        Ok(Ok(Pick::Ready(ready))) => *ready,
+        Ok(Ok(Pick::Idle)) => return Turn::Idle,
+        Ok(Ok(Pick::Again)) => return Turn::Again,
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "the posting queue could not be read");
+            return Turn::Idle;
+        }
+        Err(error) => {
+            tracing::warn!(%error, "the posting queue task ended early");
+            return Turn::Idle;
+        }
+    };
+
+    // The staging the run writes is promised on its disk before it starts.
+    let need = PlanSize::of(&ready.state.plan).staging_bytes();
+    let booked = match &disk.capacity {
+        None => (0, 0),
+        Some(capacity) => match disk
+            .rule
+            .book_on(capacity, StorageRoot::Intermediate, need, need)
+        {
+            Ok(booked) => {
+                disk.release();
+                booked
+            }
+            Err(answer) => {
+                if let Some(refused) = StartRefused::of(answer, need) {
+                    tracing::info!(
+                        id = ready.id,
+                        need,
+                        ?refused,
+                        "a posting job waits for room for its staging"
+                    );
+                    disk.wait.kept(capacity, disk.rule, refused);
+                }
+                return Turn::WaitDisk;
+            }
+        },
+    };
+    let give_back = |disk: &DiskWait| {
+        if let Some(capacity) = &disk.capacity {
+            disk.rule.give_back(capacity, booked.0, booked.1);
+        }
+    };
+
+    let memory = (inner.env.memory)();
+    let buffer =
+        Arc::clone(buffer.get_or_insert_with(|| Arc::new(PostingBuffer::new(memory.buffer_bytes))));
+    let starting = Arc::clone(inner);
+    let (id, base) = (ready.id, ready.base);
+    let started = tokio::task::spawn_blocking(move || {
+        let mut control = starting.control();
+        if !starting.enabled.load(Ordering::Acquire) || starting.stopping.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let began = weaver_posting::Clock::now(&*starting.env.clock);
+        if !starting.store.start(id, starting.env.clock.unix_ms())? {
+            return Ok(None);
+        }
+        let live = Arc::new(LiveJob::new(id, base, began));
+        control.running = Some(Arc::clone(&live));
+        starting.refresh_activity(&control);
+        Ok::<_, StateError>(Some(live))
+    })
+    .await;
+    let live = match started {
+        Ok(Ok(Some(live))) => live,
+        Ok(Ok(None)) => {
+            give_back(disk);
+            return Turn::Again;
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(id, %error, "a posting job could not be started");
+            give_back(disk);
+            return Turn::Idle;
+        }
+        Err(error) => {
+            tracing::warn!(id, %error, "the posting start task ended early");
+            give_back(disk);
+            return Turn::Idle;
+        }
+    };
+    inner.changed();
+
+    let running = Arc::clone(inner);
+    let run_live = Arc::clone(&live);
+    let end = tokio::task::spawn_blocking(move || {
+        execute(&running, &run_live, ready, &buffer, memory.par2_bytes)
+    })
+    .await
+    .unwrap_or_else(|error| RunEnd {
+        outcome: Err(Failure::Panicked(error.to_string())),
+        articles: 0,
+    });
+
+    let finishing = Arc::clone(inner);
+    if let Err(error) = tokio::task::spawn_blocking(move || finish(&finishing, &live, end)).await {
+        tracing::warn!(id, %error, "the posting settle task ended early");
+    }
+    give_back(disk);
+    inner.changed();
+    Turn::Again
+}
+
+// The oldest queued job, with what it runs over; or why none runs now.
+fn pick(inner: &Inner) -> Result<Pick, StateError> {
+    let Some(id) = inner.store.next_queued()? else {
+        return Ok(Pick::Idle);
+    };
+    let client = (inner.env.nntp)();
+    let (servers, connections) = client.as_deref().map(posting_servers).unwrap_or_default();
+    let Some(client) = client.filter(|_| !servers.is_empty() && connections > 0) else {
+        // No server may post: every queued job is held until one may.
+        let _control = inner.control();
+        inner.store.move_all(
+            &[PostingStatus::Queued],
+            PostingStatus::Held,
+            Some((
+                codes::POSTING_NO_SERVER.to_owned(),
+                "no news server may be posted to".to_owned(),
+            )),
+        )?;
+        inner.held_for_servers.store(true, Ordering::Release);
+        inner.changed();
+        return Ok(Pick::Idle);
+    };
+    let state = match inner.store.load_state(id)? {
+        Some((version, bytes)) if version == i64::from(RESUME_FORMAT_VERSION) => {
+            ResumeState::decode(&bytes).map_err(|error| error.to_string())
+        }
+        Some((version, _)) => Err(format!("the saved state is format {version}")),
+        None => Err("the job has no saved state".to_owned()),
+    };
+    let state = match state {
+        Ok(state) => state,
+        Err(text) => {
+            let control = inner.control();
+            let counters = inner
+                .store
+                .job(id)?
+                .map(|row| row.counters)
+                .unwrap_or_default();
+            inner.store.settle(
+                id,
+                Settle {
+                    status: PostingStatus::Failed,
+                    settled_at: inner.env.clock.unix_ms(),
+                    counters,
+                    total_articles: None,
+                    error: Some((codes::POSTING_STATE_UNREADABLE.to_owned(), text)),
+                    nzb: None,
+                },
+            )?;
+            inner.refresh_activity(&control);
+            inner.changed();
+            return Ok(Pick::Again);
+        }
+    };
+    let base = inner
+        .store
+        .job(id)?
+        .map(|row| row.counters)
+        .unwrap_or_default();
+    Ok(Pick::Ready(Box::new(Ready {
+        id,
+        state,
+        base,
+        client,
+        servers,
+        connections,
+    })))
+}
+
+// The sink a run saves its state to: the state with the job's frozen lane
+// count and staging choice, the row's counters, and its status once it
+// moves on to posting, in one write.
+fn sink(inner: Arc<Inner>, live: Arc<LiveJob>, lanes: usize, keep_staging: bool) -> ResumeSink {
+    Arc::new(move |state: &ResumeState| {
+        let mut saved = state.clone();
+        saved.plan.settings.lane_count = lanes;
+        saved.plan.settings.keep_staging = keep_staging;
+        let posting = state.progress.recovery.is_some() || state.progress.posting.is_some();
+        let status =
+            (posting && live.set_phase(PostingStatus::Posting)).then_some(PostingStatus::Posting);
+        let bytes = match saved.encode() {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                tracing::warn!(id = live.id, %error, "a posting job's state could not be saved");
+                return;
+            }
+        };
+        let counters = live.counters(&inner.env.clock);
+        if let Err(error) =
+            inner
+                .store
+                .save_progress(live.id, RESUME_FORMAT_VERSION, bytes, counters, status)
+        {
+            tracing::warn!(id = live.id, %error, "a posting job's state could not be saved");
+        }
+        if status.is_some() {
+            inner.changed();
+        }
+    })
+}
+
+// Run the job's plan over the servers that may post, then write its NZB.
+fn execute(
+    inner: &Arc<Inner>,
+    live: &Arc<LiveJob>,
+    ready: Ready,
+    buffer: &PostingBuffer,
+    par2_bytes: usize,
+) -> RunEnd {
+    let Ready {
+        state,
+        client,
+        servers,
+        connections,
+        ..
+    } = ready;
+    let ResumeState { mut plan, progress } = state;
+    let lanes = plan.settings.lane_count;
+    let keep_staging = plan.settings.keep_staging;
+    // The run takes no more lanes than the servers have connections, and
+    // keeps its staging when it is stopped, so a pause or hold resumes
+    // from it.
+    plan.settings.lane_count = lanes.min(connections).max(1);
+    plan.settings.keep_staging = true;
+    let mut options = RunOptions::new(
+        files::staging_dir(&inner.env.intermediate_dir, live.id),
+        par2_bytes,
+    );
+    options.resume_from = Some(progress);
+    options.resume_sink = Some(sink(
+        Arc::clone(inner),
+        Arc::clone(live),
+        lanes,
+        keep_staging,
+    ));
+    let lanes = ServerLanes::new(&client, &servers);
+    let context = JobContext {
+        lanes: &lanes,
+        clock: &*inner.env.clock,
+        buffer,
+        progress: &live.progress,
+        cancel: &live.cancel,
+    };
+    let run = run_job(&plan, &options, &context);
+    let outcome = match run.outcome {
+        Ok(posted) => {
+            files::write_nzb(&inner.env.data_dir, live.id, &posted.nzb).map_err(Failure::Nzb)
+        }
+        Err(error) => Err(Failure::Job(error)),
+    };
+    RunEnd {
+        outcome,
+        articles: run.report.articles,
+    }
+}
+
+// Write how a run ended.
+fn finish(inner: &Inner, live: &LiveJob, end: RunEnd) {
+    let id = live.id;
+    let mut control = inner.control();
+    control.running = None;
+    let counters = live.counters(&inner.env.clock);
+    let now = inner.env.clock.unix_ms();
+    let staging = files::staging_dir(&inner.env.intermediate_dir, id);
+    let settle = |status, error, nzb, total_articles| {
+        inner.store.settle(
+            id,
+            Settle {
+                status,
+                settled_at: now,
+                counters,
+                total_articles,
+                error,
+                nzb,
+            },
+        )
+    };
+    let written = match end.outcome {
+        Ok(nzb) => {
+            files::remove_if_empty(&staging);
+            settle(PostingStatus::Posted, None, Some(nzb), Some(end.articles))
+        }
+        Err(Failure::Job(JobError::Cancelled)) => match live.stop_reason() {
+            StopReason::Pause => inner
+                .store
+                .stopped(id, PostingStatus::Paused, counters, None),
+            StopReason::Cancel => {
+                delete_staging(inner, id);
+                settle(PostingStatus::Cancelled, None, None, None)
+            }
+            // The row stays as it is; the next start queues it again.
+            StopReason::Shutdown => Ok(()),
+            StopReason::Hold | StopReason::None => {
+                inner.store.stopped(id, PostingStatus::Held, counters, None)
+            }
+        },
+        Err(Failure::Job(error)) => {
+            files::remove_if_empty(&staging);
+            settle(PostingStatus::Failed, Some(failure(&error)), None, None)
+        }
+        Err(Failure::Nzb(error)) => {
+            files::remove_if_empty(&staging);
+            settle(
+                PostingStatus::Failed,
+                Some((
+                    codes::POSTING_NZB_FAILED.to_owned(),
+                    format!("the NZB could not be written: {error}"),
+                )),
+                None,
+                None,
+            )
+        }
+        Err(Failure::Panicked(text)) => {
+            files::remove_if_empty(&staging);
+            settle(
+                PostingStatus::Failed,
+                Some((codes::POSTING_POST_FAILED.to_owned(), text)),
+                None,
+                None,
+            )
+        }
+    };
+    if let Err(error) = written {
+        tracing::warn!(id, %error, "how a posting run ended could not be saved");
+    }
+    inner.refresh_activity(&control);
+}

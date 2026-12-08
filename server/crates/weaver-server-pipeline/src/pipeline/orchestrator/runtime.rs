@@ -303,6 +303,7 @@ impl Pipeline {
         }
         crate::post_processing::events::wake_queue(db.clone());
         let nntp = Arc::new(nntp);
+        shared_state.set_nntp_client(Arc::clone(&nntp));
         shared_state.set_nntp_runtime_activation(NntpRuntimeActivation {
             generation: 0,
             configured_connections: total_connections,

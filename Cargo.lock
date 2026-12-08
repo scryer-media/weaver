@@ -6999,6 +6999,8 @@ dependencies = [
  "weaver-server-migrations",
  "weaver-server-orchestration",
  "weaver-server-pipeline",
+ "weaver-server-posting",
+ "weaver-server-posting-store",
  "weaver-server-settings",
  "weaver-server-torrents",
  "weaver-torrent",
@@ -7330,6 +7332,41 @@ dependencies = [
  "windows-sys 0.101.0",
  "zip",
  "zstd",
+]
+
+[[package]]
+name = "weaver-server-posting"
+version = "0.17.8"
+dependencies = [
+ "blake3",
+ "getrandom 0.4.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "weaver-nntp",
+ "weaver-nzb",
+ "weaver-posting",
+ "weaver-server-base",
+ "weaver-server-composition",
+ "weaver-server-db",
+ "weaver-server-disk",
+ "weaver-server-jobs",
+ "weaver-server-posting-store",
+ "weaver-server-settings",
+]
+
+[[package]]
+name = "weaver-server-posting-store"
+version = "0.17.8"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "weaver-posting",
+ "weaver-server-db",
+ "weaver-server-jobs",
+ "weaver-server-settings",
 ]
 
 [[package]]

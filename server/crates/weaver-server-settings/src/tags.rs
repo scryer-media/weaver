@@ -332,17 +332,19 @@ fn stored_ids(job_ids: &[JobId]) -> Result<Vec<i64>, StateError> {
     Ok(ids)
 }
 
-// The ids among `ids` of a job Weaver has: queued, a torrent, or in history.
+// The ids among `ids` of a job Weaver has: queued, a torrent, in history,
+// or a posting job.
 async fn known_jobs_tx(tx: &mut SqlTx<'_>, ids: &[i64]) -> Result<Vec<i64>, StateError> {
     let mut known = BTreeSet::new();
-    for chunk in ids.chunks(max_rows_for_tx(tx, 3)) {
+    for chunk in ids.chunks(max_rows_for_tx(tx, 4)) {
         let (placeholders, args) = id_args(chunk);
         let sql = format!(
             "SELECT job_id FROM active_jobs WHERE job_id IN ({placeholders})
              UNION SELECT job_id FROM torrents WHERE job_id IN ({placeholders})
-             UNION SELECT job_id FROM job_history WHERE job_id IN ({placeholders})"
+             UNION SELECT job_id FROM job_history WHERE job_id IN ({placeholders})
+             UNION SELECT id AS job_id FROM posting_jobs WHERE id IN ({placeholders})"
         );
-        let args: Vec<SqlArg> = args.iter().cloned().cycle().take(args.len() * 3).collect();
+        let args: Vec<SqlArg> = args.iter().cloned().cycle().take(args.len() * 4).collect();
         for row in tx.fetch_all(&sql, &args).await? {
             known.insert(row.i64("job_id")?);
         }
@@ -594,6 +596,18 @@ async fn tags_of_jobs_tx(
         .into_iter()
         .map(|(id, tags)| (id as u64, sorted_tags(tags)))
         .collect())
+}
+
+// `tags`, cleaned, go on each job `job_ids` names, made as they do, in the
+// caller's transaction: for a job written in that same transaction. The
+// caller tells the tag cache once it commits.
+pub async fn put_job_tags_tx(
+    tx: &mut SqlTx<'_>,
+    job_ids: &[i64],
+    tags: &[String],
+) -> Result<(), StateError> {
+    let tags = clean_tags(tags.iter().map(String::as_str));
+    put_tags_tx(tx, job_ids, &tags).await
 }
 
 // Every tag row of the jobs `job_ids` names goes, with their history.

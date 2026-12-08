@@ -54,6 +54,8 @@ weaver-server-migrations = { path = "../weaver-server-migrations" }
 weaver-server-composition = { path = "../weaver-server-composition" }
 weaver-server-pipeline = { path = "../weaver-server-pipeline" }
 weaver-server-orchestration = { path = "../weaver-server-orchestration" }
+weaver-server-posting = { path = "../weaver-server-posting" }
+weaver-server-posting-store = { path = "../weaver-server-posting-store" }
 weaver-server-settings = { path = "../weaver-server-settings" }
 weaver-server-torrents = { path = "../weaver-server-torrents" }
 weaver-torrent = { workspace = true }

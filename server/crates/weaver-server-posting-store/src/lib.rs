@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// Posting jobs as the database keeps them: their rows, the resume state each
+// unsettled job carries, and the saved posting settings (the defaults and
+// named profiles) a new job's settings resolve through.
+
+pub mod model;
+pub mod settings;
+pub mod store;
+
+pub use model::{
+    NewPostingJob, PostingCounters, PostingJobRow, PostingStatus, Settle, StatusCounts,
+};
+pub use settings::{
+    BUILT_IN_LANES, Layer, MAX_PROFILE_NAME_BYTES, MAX_PROFILES, MAX_SETTINGS_BYTES,
+    ObfuscationSetting, POSTING_DEFAULTS_KEY, PostingSettings, RecoverySetting, ResolveError,
+    Resolved, ResolvedSettings, SETTINGS_VERSION, SettingsDecodeError, check_layer,
+    check_profile_name, decode_settings, encode_settings, resolve,
+};
+pub use store::{PostingProfile, PostingStore, StoreError};

@@ -312,6 +312,7 @@ pub(crate) async fn run(
     // both write through them.
     let volume_writers = std::sync::Arc::new(weaver_server_core::operations::VolumeWriters::new());
     let volume_buffers = std::sync::Arc::new(weaver_server_core::operations::VolumeBuffers::new());
+    let (posting_data_dir, posting_intermediate_dir) = (data_dir.clone(), intermediate_dir.clone());
     let mut pipeline = Pipeline::new(
         event_tx,
         nntp,
@@ -408,6 +409,34 @@ pub(crate) async fn run(
             }
         })
         .await;
+    // The posting service is built either way. Off, it reads one `EXISTS`
+    // for the presence of jobs and runs nothing; the settings switch turns it
+    // on and off.
+    let posting = {
+        use weaver_server_core::posting::{PostingEnv, PostingService, RunMemory};
+        let enabled = shared_config.read().await.posting.enabled;
+        let nntp_handle = handle.clone();
+        let mut env = PostingEnv::new(
+            posting_intermediate_dir,
+            posting_data_dir,
+            Arc::new(move || nntp_handle.nntp_client()),
+        );
+        env.capacity = Some(Arc::clone(&storage_capacity));
+        env.reserve = pipeline.graph_budget().limits.min_free_bytes;
+        env.nntp_changes = Some(handle.subscribe_nntp_clients());
+        let memory_handle = handle.clone();
+        let machine = Arc::clone(&system_profile);
+        env.memory = Arc::new(move || {
+            let profile = memory_handle
+                .hardware_profile_in_force()
+                .map(|in_force| in_force.active);
+            let machine = machine
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            RunMemory::of(profile, &machine)
+        });
+        PostingService::start(db.clone(), env, enabled).await
+    };
     let scheduled_resume =
         weaver_server_api::ScheduledResumeCoordinator::new(db.clone(), handle.clone());
 
@@ -566,6 +595,7 @@ pub(crate) async fn run(
             torrent_availability,
             usage_recorder: Some(Arc::clone(&usage_recorder)),
             vpn_accounts: Some(vpn_accounts.clone()),
+            posting: Some(posting.clone()),
         },
         backup.clone(),
     );
@@ -742,6 +772,7 @@ pub(crate) async fn run(
                 waited_shutdown_write("backup in progress", backup.shutdown()),
                 waited_shutdown_write("schedule actions", schedule_task.shutdown()),
             );
+            stop_posting(&posting).await;
             stop_torrents(torrents.as_ref()).await;
             // A route the shutdown takes down is not down.
             if let Some(task) = &route_events {
@@ -785,6 +816,7 @@ pub(crate) async fn run(
             // server failing it. The torrent client stops first, before the
             // routes it rides go away. The pipeline's flag setting waits on
             // nothing, so it has no bound.
+            stop_posting(&posting).await;
             stop_torrents(torrents.as_ref()).await;
             handle.shutdown().await.ok();
             // A route the shutdown takes down is not down.
@@ -846,6 +878,7 @@ pub(crate) async fn run(
         waited_shutdown_write("schedule actions", schedule_task.shutdown()),
     );
     // Before the network stops; see the HTTP shutdown arm above.
+    stop_posting(&posting).await;
     stop_torrents(torrents.as_ref()).await;
     handle.shutdown().await.ok();
     // A route the shutdown takes down is not down.
@@ -901,6 +934,12 @@ async fn stop_torrents(torrents: Option<&weaver_server_core::torrents::service::
     if let Some(torrents) = torrents {
         torrents.stop().await;
     }
+}
+
+// The posting run stops after the article in flight, its state and staging
+// kept for the next start, before the routes it posts on go away.
+async fn stop_posting(posting: &weaver_server_core::posting::PostingService) {
+    bounded_shutdown_step("posting", posting.shutdown()).await;
 }
 
 // Start-up says once how many jobs it queued for restoration; each job's own

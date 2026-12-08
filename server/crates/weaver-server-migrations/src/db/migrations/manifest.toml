@@ -2139,3 +2139,20 @@ kind = "sql"
 file = "migrations/0145_server_posting_allowed/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 146
+description = "posting jobs, their state and profiles"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0146_posting_jobs/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0146_posting_jobs/postgres.sql"
+engine = "postgres"
+scope = "all"

@@ -1,0 +1,42 @@
+-- Posting jobs: their own class beside downloads and torrents. Times are
+-- milliseconds since the Unix epoch. Nothing to backfill.
+CREATE TABLE posting_jobs (
+    id               BIGINT PRIMARY KEY NOT NULL,
+    name             TEXT NOT NULL,
+    status           BIGINT NOT NULL,
+    created_at       BIGINT NOT NULL,
+    started_at       BIGINT,
+    settled_at       BIGINT,
+    profile_name     TEXT,
+    base_dir         TEXT NOT NULL,
+    total_bytes      BIGINT NOT NULL DEFAULT 0,
+    total_articles   BIGINT NOT NULL DEFAULT 0,
+    posted_articles  BIGINT NOT NULL DEFAULT 0,
+    failed_tries     BIGINT NOT NULL DEFAULT 0,
+    reposts          BIGINT NOT NULL DEFAULT 0,
+    elapsed_ms       BIGINT NOT NULL DEFAULT 0,
+    error_code       TEXT,
+    error_text       TEXT,
+    nzb_path         TEXT,
+    nzb_len          BIGINT,
+    nzb_blake3       BYTEA
+);
+-- The runnable read and the list by status.
+CREATE INDEX posting_jobs_status_id ON posting_jobs (status, id);
+-- Retention of settled jobs.
+CREATE INDEX posting_jobs_settled_at ON posting_jobs (settled_at);
+
+-- A job's plan and progress as the posting engine encodes them, read by
+-- the job's id only. Gone once the job settles.
+CREATE TABLE posting_job_state (
+    job_id          BIGINT PRIMARY KEY NOT NULL,
+    format_version  BIGINT NOT NULL,
+    state           BYTEA NOT NULL
+);
+
+-- Saved posting settings by name: sparse JSON with a version field.
+CREATE TABLE posting_profiles (
+    id        BIGSERIAL PRIMARY KEY,
+    name      TEXT NOT NULL UNIQUE,
+    settings  TEXT NOT NULL
+);

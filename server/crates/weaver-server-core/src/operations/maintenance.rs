@@ -59,6 +59,7 @@ async fn run_history_retention(db: &Database, config: &SharedConfig) {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs() as i64);
+    let posting_db = db.clone();
     let db = db.clone();
     match tokio::task::spawn_blocking(move || db.prune_history_by_age(days, now)).await {
         Ok(Ok(0)) => {}
@@ -74,6 +75,25 @@ async fn run_history_retention(db: &Database, config: &SharedConfig) {
         }
         Err(error) => {
             tracing::warn!(error = %error, "history retention worker panicked");
+        }
+    }
+
+    // Settled posting jobs follow the same setting, with their NZB files.
+    let now_ms = now.saturating_mul(1000);
+    match tokio::task::spawn_blocking(move || {
+        crate::posting::prune_settled_posting(&posting_db, days, now_ms)
+    })
+    .await
+    {
+        Ok(Ok(0)) => {}
+        Ok(Ok(pruned)) => {
+            tracing::info!(days, pruned, "removed posting jobs past their retention");
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(error = %error, "posting retention pass failed");
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, "posting retention worker panicked");
         }
     }
 }

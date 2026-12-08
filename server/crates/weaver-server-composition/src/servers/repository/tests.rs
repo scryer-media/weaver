@@ -96,8 +96,16 @@ fn replacing_servers_deletes_the_removed_servers_routes() {
         assert_eq!(db.saved_routing_policy(Consumer::Server(id)).unwrap(), None);
         assert_eq!(db.saved_routing_policy(Consumer::Post(id)).unwrap(), None);
     }
-    assert!(db.saved_routing_policy(Consumer::Server(2)).unwrap().is_some());
-    assert!(db.saved_routing_policy(Consumer::Post(2)).unwrap().is_some());
+    assert!(
+        db.saved_routing_policy(Consumer::Server(2))
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        db.saved_routing_policy(Consumer::Post(2))
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]

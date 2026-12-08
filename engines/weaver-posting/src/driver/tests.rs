@@ -1390,6 +1390,65 @@ fn cancel_lets_the_article_in_flight_finish_and_starts_nothing_new() {
     assert!(harness.progress.bytes_posted.load(Ordering::SeqCst) > 0);
 }
 
+// The sink writes on a thread of its own: while it saves, the job's only
+// lane goes on posting. The save for deliveries comes due while the second
+// article's reply is held; the sink returns only once a third article has
+// arrived, which a lane busy saving could never send.
+#[test]
+fn a_save_does_not_hold_the_lane() {
+    let files = make_files(&[4 * 65_536]);
+    let harness = Harness::new(
+        Script {
+            gate_reply: Some(2),
+            ..Script::default()
+        },
+        1,
+    );
+    let mut job = job(&files, 1);
+    job.check = false;
+    let interval = Duration::from_secs(10);
+    let calls = AtomicUsize::new(0);
+    let (entered, saving) = std::sync::mpsc::channel::<()>();
+    let entered = Mutex::new(entered);
+    let sink = |_checkpoint: PostCheckpoint| {
+        // The first save moves the mark past every part; the second is the
+        // save for deliveries.
+        if calls.fetch_add(1, Ordering::SeqCst) == 1 {
+            entered.lock().unwrap().send(()).unwrap();
+            drop(harness.server.wait_until(|state| state.articles >= 3));
+        }
+    };
+    let lanes = PoolLanes::new(&harness.client, ServerId(0));
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| {
+            post_files_resumable(
+                &job,
+                &lanes,
+                &harness.clock,
+                &harness.buffer,
+                &harness.progress,
+                &harness.cancel,
+                PostResume {
+                    sink: Some(&sink),
+                    window: 64,
+                    interval,
+                    ..PostResume::NONE
+                },
+            )
+        });
+        drop(
+            harness
+                .server
+                .wait_until(|state| state.events.contains(&Event::Held)),
+        );
+        harness.clock.advance_to(interval);
+        saving.recv().unwrap();
+        harness.server.open_gate();
+        run.join().unwrap().expect("the job is delivered");
+    });
+    assert!(calls.load(Ordering::SeqCst) >= 2);
+}
+
 // A job that saves offers no part past the mark its sink last saw, and
 // posts a part under a new id only once its sink has seen that id. A
 // missing part is reposted under its next id, and the checkpoint holding

@@ -1,0 +1,890 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// The posting tables' statements. Every write is one transaction through
+// the writer gate; every read goes to the read executor. Lists page in SQL
+// on an index: the unfiltered list on the primary key, a list by status and
+// the runnable read on `(status, id)`, retention on `(settled_at)`. The
+// resume state is read by its job's id alone.
+//
+// Each call blocks its thread on the database: callers on the async
+// runtime call it from a blocking task.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use weaver_posting::MAX_RESUME_BYTES;
+use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, max_rows_for_tx};
+use weaver_server_jobs::jobs::job_id_reservation::reserve_next_job_id_tx;
+use weaver_server_settings::tags::{TagStore, delete_job_tags_tx, put_job_tags_tx};
+
+use crate::model::{
+    FIRST_SETTLED_CODE, NewPostingJob, PostingCounters, PostingJobRow, PostingStatus, Settle,
+    StatusCounts,
+};
+use crate::settings::{
+    MAX_PROFILES, POSTING_DEFAULTS_KEY, PostingSettings, SettingsDecodeError, check_profile_name,
+    decode_settings, encode_settings,
+};
+
+const JOB_COLUMNS: &str = "id, name, status, created_at, started_at, settled_at, profile_name, \
+     base_dir, total_bytes, total_articles, posted_articles, failed_tries, reposts, elapsed_ms, \
+     error_code, error_text, nzb_path, nzb_len, nzb_blake3";
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error(transparent)]
+    State(#[from] StateError),
+    #[error("the job's resume state is {0} bytes, over the {MAX_RESUME_BYTES} byte bound")]
+    StateTooLarge(usize),
+    #[error(transparent)]
+    Settings(#[from] SettingsDecodeError),
+    #[error("there are {MAX_PROFILES} posting profiles already")]
+    TooManyProfiles,
+    #[error("a posting profile cannot be called {0:?}")]
+    ProfileName(String),
+}
+
+// A saved profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostingProfile {
+    pub id: i64,
+    pub name: String,
+    pub settings: PostingSettings,
+}
+
+// The posting tables of one database, and a count of the write
+// transactions made through this handle and its clones.
+#[derive(Clone)]
+pub struct PostingStore<D> {
+    db: D,
+    writes: Arc<AtomicU64>,
+}
+
+fn corrupt(what: &str, value: impl std::fmt::Display) -> StateError {
+    StateError::Database(format!("stored posting {what} is not valid: {value}"))
+}
+
+fn count(row: &SqlRow, column: &str) -> Result<u64, StateError> {
+    let value = row.i64(column)?;
+    u64::try_from(value).map_err(|_| corrupt(column, value))
+}
+
+fn job_from_row(row: &SqlRow) -> Result<PostingJobRow, StateError> {
+    let status = row.i64("status")?;
+    let nzb_blake3 = row
+        .opt_bytes("nzb_blake3")?
+        .map(|bytes| {
+            <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| corrupt("NZB hash", bytes.len()))
+        })
+        .transpose()?;
+    Ok(PostingJobRow {
+        id: count(row, "id")?,
+        name: row.text("name")?,
+        status: PostingStatus::from_code(status).ok_or_else(|| corrupt("status", status))?,
+        created_at: row.i64("created_at")?,
+        started_at: row.opt_i64("started_at")?,
+        settled_at: row.opt_i64("settled_at")?,
+        profile_name: row.opt_text("profile_name")?,
+        base_dir: row.text("base_dir")?,
+        total_bytes: count(row, "total_bytes")?,
+        total_articles: count(row, "total_articles")?,
+        counters: PostingCounters {
+            posted_articles: count(row, "posted_articles")?,
+            failed_tries: count(row, "failed_tries")?,
+            reposts: count(row, "reposts")?,
+            elapsed_ms: count(row, "elapsed_ms")?,
+        },
+        error_code: row.opt_text("error_code")?,
+        error_text: row.opt_text("error_text")?,
+        nzb_path: row.opt_text("nzb_path")?,
+        nzb_len: row
+            .opt_i64("nzb_len")?
+            .map(|len| u64::try_from(len).map_err(|_| corrupt("NZB length", len)))
+            .transpose()?,
+        nzb_blake3,
+    })
+}
+
+fn db_i64(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+fn id_list(ids: &[u64]) -> (String, Vec<SqlArg>) {
+    (
+        vec!["{}"; ids.len()].join(", "),
+        ids.iter().map(|&id| SqlArg::I64(db_i64(id))).collect(),
+    )
+}
+
+fn counter_args(counters: &PostingCounters) -> [SqlArg; 4] {
+    [
+        SqlArg::I64(db_i64(counters.posted_articles)),
+        SqlArg::I64(db_i64(counters.failed_tries)),
+        SqlArg::I64(db_i64(counters.reposts)),
+        SqlArg::I64(db_i64(counters.elapsed_ms)),
+    ]
+}
+
+impl<D> PostingStore<D>
+where
+    D: TagStore + Clone + Send + Sync + 'static,
+{
+    pub fn new(db: D) -> Self {
+        Self {
+            db,
+            writes: Arc::default(),
+        }
+    }
+
+    pub fn database(&self) -> &D {
+        &self.db
+    }
+
+    // Write transactions made so far.
+    pub fn writes(&self) -> u64 {
+        self.writes.load(Ordering::Relaxed)
+    }
+
+    fn wrote(&self) {
+        self.writes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    // Write `job` under a new job id, with its state and tags, in one
+    // transaction. Its id.
+    pub fn create(&self, job: NewPostingJob) -> Result<u64, StoreError> {
+        if job.state.len() > MAX_RESUME_BYTES {
+            return Err(StoreError::StateTooLarge(job.state.len()));
+        }
+        let tagged = !job.tags.is_empty();
+        let _writer = tagged.then(|| self.db.tag_cache().lock_writer());
+        let datastore = self.db.datastore();
+        let job = Arc::new(job);
+        let id = self.db.run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "posting.create_job", |tx| {
+                let job = Arc::clone(&job);
+                Box::pin(async move {
+                    let id = reserve_next_job_id_tx(tx).await?;
+                    let id = db_i64(id);
+                    tx.execute(
+                        "INSERT INTO posting_jobs (id, name, status, created_at, profile_name, \
+                         base_dir, total_bytes, total_articles) \
+                         VALUES ({}, {}, {}, {}, {}, {}, {}, {})",
+                        &[
+                            SqlArg::I64(id),
+                            SqlArg::Text(job.name.clone()),
+                            SqlArg::I64(PostingStatus::Queued.code()),
+                            SqlArg::I64(job.created_at),
+                            SqlArg::OptText(job.profile_name.clone()),
+                            SqlArg::Text(job.base_dir.clone()),
+                            SqlArg::I64(db_i64(job.total_bytes)),
+                            SqlArg::I64(db_i64(job.total_articles)),
+                        ],
+                    )
+                    .await?;
+                    tx.execute(
+                        "INSERT INTO posting_job_state (job_id, format_version, state) \
+                         VALUES ({}, {}, {})",
+                        &[
+                            SqlArg::I64(id),
+                            SqlArg::I64(i64::from(job.format_version)),
+                            SqlArg::Bytes(job.state.clone()),
+                        ],
+                    )
+                    .await?;
+                    if !job.tags.is_empty() {
+                        put_job_tags_tx(tx, &[id], &job.tags).await?;
+                    }
+                    Ok(id as u64)
+                })
+            })
+            .await
+        })?;
+        self.wrote();
+        if tagged {
+            self.db.tag_cache().changed();
+        }
+        Ok(id)
+    }
+
+    // A page of jobs, newest first: those after `after` (an id), at most
+    // `limit`, of `status` when one is given. Served by the primary key, or
+    // by `(status, id)` with a status.
+    pub fn list(
+        &self,
+        status: Option<PostingStatus>,
+        after: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<PostingJobRow>, StateError> {
+        let mut clauses = Vec::new();
+        let mut args = Vec::new();
+        if let Some(status) = status {
+            clauses.push("status = {}");
+            args.push(SqlArg::I64(status.code()));
+        }
+        if let Some(after) = after {
+            clauses.push("id < {}");
+            args.push(SqlArg::I64(db_i64(after)));
+        }
+        let filter = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", clauses.join(" AND "))
+        };
+        args.push(SqlArg::I64(db_i64(limit as u64)));
+        let sql =
+            format!("SELECT {JOB_COLUMNS} FROM posting_jobs {filter} ORDER BY id DESC LIMIT {{}}");
+        let datastore = self.db.datastore();
+        self.db.run_sql_blocking_read(async move {
+            SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args)
+                .await?
+                .iter()
+                .map(job_from_row)
+                .collect()
+        })
+    }
+
+    pub fn job(&self, id: u64) -> Result<Option<PostingJobRow>, StateError> {
+        let datastore = self.db.datastore();
+        self.db.run_sql_blocking_read(async move {
+            SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                &format!("SELECT {JOB_COLUMNS} FROM posting_jobs WHERE id = {{}}"),
+                &[SqlArg::I64(db_i64(id))],
+            )
+            .await?
+            .as_ref()
+            .map(job_from_row)
+            .transpose()
+        })
+    }
+
+    // The oldest queued job, by `(status, id)`.
+    pub fn next_queued(&self) -> Result<Option<u64>, StateError> {
+        let datastore = self.db.datastore();
+        self.db.run_sql_blocking_read(async move {
+            SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT id FROM posting_jobs WHERE status = {} ORDER BY id LIMIT 1",
+                &[SqlArg::I64(PostingStatus::Queued.code())],
+            )
+            .await?
+            .map(|row| count(&row, "id"))
+            .transpose()
+        })
+    }
+
+    // Whether any job is unsettled: one `EXISTS` ranging on `(status, id)`.
+    pub fn any_unsettled(&self) -> Result<bool, StateError> {
+        let datastore = self.db.datastore();
+        self.db.run_sql_blocking_read(async move {
+            let row = SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM posting_jobs WHERE status < {FIRST_SETTLED_CODE}) \
+                     AS found"
+                ),
+                &[],
+            )
+            .await?;
+            Ok(row.map(|row| row.i64("found")).transpose()?.unwrap_or(0) != 0)
+        })
+    }
+
+    // Unsettled jobs counted by status: one `GROUP BY` ranging on
+    // `(status, id)`.
+    pub fn unsettled_counts(&self) -> Result<StatusCounts, StateError> {
+        let datastore = self.db.datastore();
+        self.db.run_sql_blocking_read(async move {
+            let rows = SqlRuntime::fetch_all(
+                datastore.read_exec(),
+                &format!(
+                    "SELECT status, COUNT(*) AS jobs FROM posting_jobs \
+                     WHERE status < {FIRST_SETTLED_CODE} GROUP BY status"
+                ),
+                &[],
+            )
+            .await?;
+            let mut counts = StatusCounts::default();
+            for row in &rows {
+                let status = row.i64("status")?;
+                let status =
+                    PostingStatus::from_code(status).ok_or_else(|| corrupt("status", status))?;
+                let jobs = count(row, "jobs")? as usize;
+                counts.unsettled += jobs;
+                if !matches!(status, PostingStatus::Paused | PostingStatus::Held) {
+                    counts.active += jobs;
+                }
+                if status.running() {
+                    counts.interrupted += jobs;
+                }
+                if status == PostingStatus::Held {
+                    counts.held += jobs;
+                }
+            }
+            Ok(counts)
+        })
+    }
+
+    // Jobs in `from` move to `to` in one statement, with `error` as their
+    // error, or none: how many did.
+    pub fn move_all(
+        &self,
+        from: &[PostingStatus],
+        to: PostingStatus,
+        error: Option<(String, String)>,
+    ) -> Result<u64, StateError> {
+        let datastore = self.db.datastore();
+        let codes = from
+            .iter()
+            .map(|status| status.code().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (code, text) = error.unzip();
+        let moved = self.db.run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "posting.move_all", |tx| {
+                let sql = format!(
+                    "UPDATE posting_jobs SET status = {{}}, error_code = {{}}, error_text = {{}} \
+                     WHERE status IN ({codes})"
+                );
+                let args = [
+                    SqlArg::I64(to.code()),
+                    SqlArg::OptText(code.clone()),
+                    SqlArg::OptText(text.clone()),
+                ];
+                Box::pin(async move { tx.execute(&sql, &args).await })
+            })
+            .await
+        })?;
+        self.wrote();
+        Ok(moved)
+    }
+
+    // Job `id` moves to `to` when it is in one of `from`, with `error` as
+    // its error, or none. Whether it moved.
+    pub fn set_status(
+        &self,
+        id: u64,
+        from: &[PostingStatus],
+        to: PostingStatus,
+        error: Option<(String, String)>,
+    ) -> Result<bool, StateError> {
+        let datastore = self.db.datastore();
+        let codes = from
+            .iter()
+            .map(|status| status.code().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (code, text) = error.unzip();
+        let moved = self.db.run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "posting.set_status", |tx| {
+                let sql = format!(
+                    "UPDATE posting_jobs SET status = {{}}, error_code = {{}}, error_text = {{}} \
+                     WHERE id = {{}} AND status IN ({codes})"
+                );
+                let args = [
+                    SqlArg::I64(to.code()),
+                    SqlArg::OptText(code.clone()),
+                    SqlArg::OptText(text.clone()),
+                    SqlArg::I64(db_i64(id)),
+                ];
+                Box::pin(async move { tx.execute(&sql, &args).await })
+            })
+            .await
+        })?;
+        self.wrote();
+        Ok(moved > 0)
+    }
+
+    // A queued job `id` starts preparing at `now`: whether it was queued.
+    pub fn start(&self, id: u64, now: i64) -> Result<bool, StateError> {
+        let datastore = self.db.datastore();
+        let started = self.db.run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "posting.start_job", |tx| {
+                Box::pin(async move {
+                    tx.execute(
+                        "UPDATE posting_jobs SET status = {}, error_code = NULL, error_text = NULL, \
+                         started_at = COALESCE(started_at, {}) WHERE id = {} AND status = {}",
+                        &[
+                            SqlArg::I64(PostingStatus::Preparing.code()),
+                            SqlArg::I64(now),
+                            SqlArg::I64(db_i64(id)),
+                            SqlArg::I64(PostingStatus::Queued.code()),
+                        ],
+                    )
+                    .await
+                })
+            })
+            .await
+        })?;
+        self.wrote();
+        Ok(started > 0)
+    }
+
+    // Job `id`'s resume state: its format version and bytes.
+    pub fn load_state(&self, id: u64) -> Result<Option<(i64, Vec<u8>)>, StateError> {
+        let datastore = self.db.datastore();
+        self.db.run_sql_blocking_read(async move {
+            SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT format_version, state FROM posting_job_state WHERE job_id = {}",
+                &[SqlArg::I64(db_i64(id))],
+            )
+            .await?
+            .map(|row| Ok((row.i64("format_version")?, row.bytes("state")?)))
+            .transpose()
+        })
+    }
+
+    // A resume save: the state, the row's counters and, when it moved, its
+    // status, in one transaction.
+    pub fn save_progress(
+        &self,
+        id: u64,
+        format_version: u16,
+        state: Vec<u8>,
+        counters: PostingCounters,
+        status: Option<PostingStatus>,
+    ) -> Result<(), StoreError> {
+        if state.len() > MAX_RESUME_BYTES {
+            return Err(StoreError::StateTooLarge(state.len()));
+        }
+        let datastore = self.db.datastore();
+        let state = Arc::new(state);
+        self.db.run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "posting.save_progress", |tx| {
+                let state = Arc::clone(&state);
+                Box::pin(async move {
+                    tx.execute(
+                        "INSERT INTO posting_job_state (job_id, format_version, state) \
+                         VALUES ({}, {}, {}) ON CONFLICT(job_id) DO UPDATE SET \
+                         format_version = excluded.format_version, state = excluded.state",
+                        &[
+                            SqlArg::I64(db_i64(id)),
+                            SqlArg::I64(i64::from(format_version)),
+                            SqlArg::Bytes(state.to_vec()),
+                        ],
+                    )
+                    .await?;
+                    let [posted, failed, reposts, elapsed] = counter_args(&counters);
+                    match status {
+                        Some(status) => {
+                            tx.execute(
+                                "UPDATE posting_jobs SET posted_articles = {}, failed_tries = {}, \
+                                 reposts = {}, elapsed_ms = {}, status = {} WHERE id = {}",
+                                &[
+                                    posted,
+                                    failed,
+                                    reposts,
+                                    elapsed,
+                                    SqlArg::I64(status.code()),
+                                    SqlArg::I64(db_i64(id)),
+                                ],
+                            )
+                            .await?
+                        }
+                        None => {
+                            tx.execute(
+                                "UPDATE posting_jobs SET posted_articles = {}, failed_tries = {}, \
+                                 reposts = {}, elapsed_ms = {} WHERE id = {}",
+                                &[posted, failed, reposts, elapsed, SqlArg::I64(db_i64(id))],
+                            )
+                            .await?
+                        }
+                    };
+                    Ok(())
+                })
+            })
+            .await
+        })?;
+        self.wrote();
+        Ok(())
+    }
+
+    // A run of job `id` stopped short of settling it: its counters and
+    // status, the state kept.
+    pub fn stopped(
+        &self,
+        id: u64,
+        status: PostingStatus,
+        counters: PostingCounters,
+        error: Option<(String, String)>,
+    ) -> Result<(), StateError> {
+        let datastore = self.db.datastore();
+        let (code, text) = error.unzip();
+        self.db.run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "posting.stop_job", |tx| {
+                let [posted, failed, reposts, elapsed] = counter_args(&counters);
+                let args = [
+                    SqlArg::I64(status.code()),
+                    posted,
+                    failed,
+                    reposts,
+                    elapsed,
+                    SqlArg::OptText(code.clone()),
+                    SqlArg::OptText(text.clone()),
+                    SqlArg::I64(db_i64(id)),
+                ];
+                Box::pin(async move {
+                    tx.execute(
+                        "UPDATE posting_jobs SET status = {}, posted_articles = {}, \
+                         failed_tries = {}, reposts = {}, elapsed_ms = {}, error_code = {}, \
+                         error_text = {} WHERE id = {}",
+                        &args,
+                    )
+                    .await?;
+                    Ok(())
+                })
+            })
+            .await
+        })?;
+        self.wrote();
+        Ok(())
+    }
+
+    // Job `id` settles: its row says how, and its resume state goes.
+    pub fn settle(&self, id: u64, settle: Settle) -> Result<(), StateError> {
+        let datastore = self.db.datastore();
+        let settle = Arc::new(settle);
+        self.db.run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "posting.settle_job", |tx| {
+                let settle = Arc::clone(&settle);
+                Box::pin(async move {
+                    let [posted, failed, reposts, elapsed] = counter_args(&settle.counters);
+                    let (code, text) = settle.error.clone().unzip();
+                    let (nzb_path, nzb_len, nzb_blake3) = match &settle.nzb {
+                        Some((path, len, hash)) => {
+                            (Some(path.clone()), Some(db_i64(*len)), Some(hash.to_vec()))
+                        }
+                        None => (None, None, None),
+                    };
+                    tx.execute(
+                        "UPDATE posting_jobs SET status = {}, settled_at = {}, \
+                         posted_articles = {}, failed_tries = {}, reposts = {}, elapsed_ms = {}, \
+                         total_articles = COALESCE({}, total_articles), error_code = {}, \
+                         error_text = {}, nzb_path = {}, nzb_len = {}, nzb_blake3 = {} \
+                         WHERE id = {}",
+                        &[
+                            SqlArg::I64(settle.status.code()),
+                            SqlArg::I64(settle.settled_at),
+                            posted,
+                            failed,
+                            reposts,
+                            elapsed,
+                            SqlArg::OptI64(settle.total_articles.map(db_i64)),
+                            SqlArg::OptText(code),
+                            SqlArg::OptText(text),
+                            SqlArg::OptText(nzb_path),
+                            SqlArg::OptI64(nzb_len),
+                            SqlArg::OptBytes(nzb_blake3),
+                            SqlArg::I64(db_i64(id)),
+                        ],
+                    )
+                    .await?;
+                    tx.execute(
+                        "DELETE FROM posting_job_state WHERE job_id = {}",
+                        &[SqlArg::I64(db_i64(id))],
+                    )
+                    .await?;
+                    Ok(())
+                })
+            })
+            .await
+        })?;
+        self.wrote();
+        Ok(())
+    }
+
+    // Job `id` goes, with its state and tags, when it may be removed: the
+    // row it had, or `None` when there was none or it was running.
+    pub fn remove(&self, id: u64) -> Result<Option<PostingJobRow>, StateError> {
+        let _writer = self.db.tag_cache().lock_writer();
+        let datastore = self.db.datastore();
+        let removable = PostingStatus::ALL
+            .into_iter()
+            .filter(|status| status.removable())
+            .map(|status| status.code().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let removed = self.db.run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "posting.remove_job", |tx| {
+                let removable = removable.clone();
+                Box::pin(async move {
+                    let Some(row) = tx
+                        .fetch_optional(
+                            &format!(
+                                "SELECT {JOB_COLUMNS} FROM posting_jobs \
+                                 WHERE id = {{}} AND status IN ({removable})"
+                            ),
+                            &[SqlArg::I64(db_i64(id))],
+                        )
+                        .await?
+                    else {
+                        return Ok(None);
+                    };
+                    let row = job_from_row(&row)?;
+                    tx.execute(
+                        "DELETE FROM posting_job_state WHERE job_id = {}",
+                        &[SqlArg::I64(db_i64(id))],
+                    )
+                    .await?;
+                    delete_job_tags_tx(tx, &[db_i64(id)]).await?;
+                    tx.execute(
+                        "DELETE FROM posting_jobs WHERE id = {}",
+                        &[SqlArg::I64(db_i64(id))],
+                    )
+                    .await?;
+                    Ok(Some(row))
+                })
+            })
+            .await
+        })?;
+        if removed.is_some() {
+            self.wrote();
+            self.db.tag_cache().jobs_deleted(&[id]);
+        }
+        Ok(removed)
+    }
+
+    // Up to `limit` jobs settled before `before` (milliseconds since the
+    // epoch) go, with their tags and any state: each one's id and NZB
+    // path. A read through `(settled_at)` first; nothing is written when
+    // none is due.
+    pub fn prune_settled(
+        &self,
+        before: i64,
+        limit: usize,
+    ) -> Result<Vec<(u64, Option<String>)>, StateError> {
+        let datastore = self.db.datastore();
+        let due = self.db.run_sql_blocking_read(async move {
+            SqlRuntime::fetch_all(
+                datastore.read_exec(),
+                "SELECT id, nzb_path FROM posting_jobs WHERE settled_at < {} \
+                 ORDER BY settled_at LIMIT {}",
+                &[SqlArg::I64(before), SqlArg::I64(db_i64(limit as u64))],
+            )
+            .await?
+            .iter()
+            .map(|row| Ok((count(row, "id")?, row.opt_text("nzb_path")?)))
+            .collect::<Result<Vec<_>, StateError>>()
+        })?;
+        if due.is_empty() {
+            return Ok(due);
+        }
+        let ids: Arc<Vec<u64>> = Arc::new(due.iter().map(|(id, _)| *id).collect());
+        let _writer = self.db.tag_cache().lock_writer();
+        let datastore = self.db.datastore();
+        let deleted = Arc::clone(&ids);
+        self.db.run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "posting.prune_settled", |tx| {
+                let ids = Arc::clone(&deleted);
+                Box::pin(async move {
+                    for chunk in ids.chunks(max_rows_for_tx(tx, 1)) {
+                        let (placeholders, args) = id_list(chunk);
+                        tx.execute(
+                            &format!(
+                                "DELETE FROM posting_job_state WHERE job_id IN ({placeholders})"
+                            ),
+                            &args,
+                        )
+                        .await?;
+                        let signed: Vec<i64> = chunk.iter().map(|&id| db_i64(id)).collect();
+                        delete_job_tags_tx(tx, &signed).await?;
+                        tx.execute(
+                            &format!("DELETE FROM posting_jobs WHERE id IN ({placeholders})"),
+                            &args,
+                        )
+                        .await?;
+                    }
+                    Ok(())
+                })
+            })
+            .await
+        })?;
+        self.wrote();
+        self.db.tag_cache().jobs_deleted(&ids);
+        Ok(due)
+    }
+
+    // Every profile, by name. At most `MAX_PROFILES` exist.
+    pub fn profiles(&self) -> Result<Vec<PostingProfile>, StoreError> {
+        let datastore = self.db.datastore();
+        let rows = self.db.run_sql_blocking_read(async move {
+            SqlRuntime::fetch_all(
+                datastore.read_exec(),
+                "SELECT id, name, settings FROM posting_profiles ORDER BY name LIMIT {}",
+                &[SqlArg::I64(MAX_PROFILES as i64)],
+            )
+            .await?
+            .iter()
+            .map(|row| Ok((row.i64("id")?, row.text("name")?, row.text("settings")?)))
+            .collect::<Result<Vec<_>, StateError>>()
+        })?;
+        rows.into_iter()
+            .map(|(id, name, settings)| {
+                Ok(PostingProfile {
+                    id,
+                    name,
+                    settings: decode_settings(&settings)?,
+                })
+            })
+            .collect()
+    }
+
+    pub fn profile(&self, name: &str) -> Result<Option<PostingProfile>, StoreError> {
+        let datastore = self.db.datastore();
+        let name = name.to_owned();
+        let row = self.db.run_sql_blocking_read(async move {
+            SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT id, name, settings FROM posting_profiles WHERE name = {}",
+                &[SqlArg::Text(name)],
+            )
+            .await?
+            .map(|row| {
+                Ok::<_, StateError>((row.i64("id")?, row.text("name")?, row.text("settings")?))
+            })
+            .transpose()
+        })?;
+        row.map(|(id, name, settings)| {
+            Ok(PostingProfile {
+                id,
+                name,
+                settings: decode_settings(&settings)?,
+            })
+        })
+        .transpose()
+    }
+
+    // Save profile `name`, made when there is none, refused past
+    // `MAX_PROFILES`.
+    pub fn save_profile(
+        &self,
+        name: &str,
+        settings: &PostingSettings,
+    ) -> Result<PostingProfile, StoreError> {
+        if !check_profile_name(name) {
+            return Err(StoreError::ProfileName(name.to_owned()));
+        }
+        let text = encode_settings(settings)?;
+        let datastore = self.db.datastore();
+        let owned = name.to_owned();
+        let saved = self.db.run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "posting.save_profile", |tx| {
+                let name = owned.clone();
+                let text = text.clone();
+                Box::pin(async move {
+                    let there = tx
+                        .fetch_optional(
+                            "SELECT id FROM posting_profiles WHERE name = {}",
+                            &[SqlArg::Text(name.clone())],
+                        )
+                        .await?;
+                    if there.is_none() {
+                        let made = tx
+                            .fetch_optional("SELECT COUNT(*) AS made FROM posting_profiles", &[])
+                            .await?
+                            .map(|row| row.i64("made"))
+                            .transpose()?
+                            .unwrap_or(0);
+                        if made >= MAX_PROFILES as i64 {
+                            return Ok(None);
+                        }
+                    }
+                    tx.execute(
+                        "INSERT INTO posting_profiles (name, settings) VALUES ({}, {}) \
+                         ON CONFLICT(name) DO UPDATE SET settings = excluded.settings",
+                        &[SqlArg::Text(name.clone()), SqlArg::Text(text)],
+                    )
+                    .await?;
+                    let id = tx
+                        .fetch_optional(
+                            "SELECT id FROM posting_profiles WHERE name = {}",
+                            &[SqlArg::Text(name)],
+                        )
+                        .await?
+                        .map(|row| row.i64("id"))
+                        .transpose()?
+                        .unwrap_or_default();
+                    Ok(Some(id))
+                })
+            })
+            .await
+        })?;
+        let Some(id) = saved else {
+            return Err(StoreError::TooManyProfiles);
+        };
+        self.wrote();
+        Ok(PostingProfile {
+            id,
+            name: name.to_owned(),
+            settings: settings.clone(),
+        })
+    }
+
+    // Whether profile `name` was there to delete.
+    pub fn delete_profile(&self, name: &str) -> Result<bool, StateError> {
+        let datastore = self.db.datastore();
+        let name = name.to_owned();
+        let deleted = self.db.run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "posting.delete_profile", |tx| {
+                let name = name.clone();
+                Box::pin(async move {
+                    tx.execute(
+                        "DELETE FROM posting_profiles WHERE name = {}",
+                        &[SqlArg::Text(name)],
+                    )
+                    .await
+                })
+            })
+            .await
+        })?;
+        self.wrote();
+        Ok(deleted > 0)
+    }
+
+    // The saved defaults: empty when none were saved.
+    pub fn defaults(&self) -> Result<PostingSettings, StoreError> {
+        let datastore = self.db.datastore();
+        let text = self.db.run_sql_blocking_read(async move {
+            SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT value FROM settings WHERE key = {}",
+                &[SqlArg::Text(POSTING_DEFAULTS_KEY.to_owned())],
+            )
+            .await?
+            .map(|row| row.text("value"))
+            .transpose()
+        })?;
+        Ok(match text {
+            Some(text) => decode_settings(&text)?,
+            None => PostingSettings::default(),
+        })
+    }
+
+    pub fn save_defaults(&self, settings: &PostingSettings) -> Result<(), StoreError> {
+        let text = encode_settings(settings)?;
+        let datastore = self.db.datastore();
+        self.db.run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "posting.save_defaults", |tx| {
+                let text = text.clone();
+                Box::pin(async move {
+                    tx.execute(
+                        "INSERT INTO settings (key, value) VALUES ({}, {}) \
+                         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        &[
+                            SqlArg::Text(POSTING_DEFAULTS_KEY.to_owned()),
+                            SqlArg::Text(text),
+                        ],
+                    )
+                    .await?;
+                    Ok(())
+                })
+            })
+            .await
+        })?;
+        self.wrote();
+        Ok(())
+    }
+}

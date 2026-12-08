@@ -1,0 +1,663 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use weaver_nntp::NntpClient;
+use weaver_nntp::pool_fixtures::pool_client;
+use weaver_nntp::route_dialer::RouteDialer;
+use weaver_server_base::jobs::ids::JobId;
+use weaver_server_composition::Database;
+use weaver_server_jobs::jobs::model as codes;
+use weaver_server_posting_store::{
+    NewPostingJob, PostingCounters, PostingJobRow, PostingSettings, PostingStatus, PostingStore,
+    Settle,
+};
+use weaver_server_settings::tags::TagsQueries;
+
+use crate::clock::PostingClock;
+use crate::service::{CreateRequest, PostingEnv, PostingService};
+use crate::{nzb_path, prune_settled_posting};
+
+// The date every job here is planned at.
+const DATE: Duration = Duration::from_secs(1_700_000_000);
+
+// What the loopback server has been sent, and the reply it holds back.
+#[derive(Default)]
+struct Received {
+    // Every Message-ID posted, in order, repeats included.
+    posted: Vec<String>,
+    held: HashSet<String>,
+    // The ordinal of the post whose reply waits until the gate opens.
+    hold_at: Option<usize>,
+    holding: bool,
+}
+
+struct Server {
+    port: u16,
+    received: Arc<(Mutex<Received>, Condvar)>,
+}
+
+impl Server {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let received = Arc::new((Mutex::new(Received::default()), Condvar::new()));
+        let shared = Arc::clone(&received);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { return };
+                let shared = Arc::clone(&shared);
+                std::thread::spawn(move || serve(stream, &shared));
+            }
+        });
+        Self { port, received }
+    }
+
+    // Hold the reply to the `ordinal`th post until `open`.
+    fn hold_at(&self, ordinal: usize) {
+        self.received.0.lock().unwrap().hold_at = Some(ordinal);
+    }
+
+    // Block until a reply is held back.
+    fn wait_holding(&self) {
+        let (lock, cond) = &*self.received;
+        let mut received = lock.lock().unwrap();
+        while !received.holding {
+            received = cond.wait(received).unwrap();
+        }
+    }
+
+    fn open(&self) {
+        let (lock, cond) = &*self.received;
+        lock.lock().unwrap().hold_at = None;
+        cond.notify_all();
+    }
+
+    fn posted(&self) -> Vec<String> {
+        self.received.0.lock().unwrap().posted.clone()
+    }
+
+    fn client(&self) -> Arc<NntpClient> {
+        Arc::new(pool_client(
+            self.port,
+            1,
+            RouteDialer::direct_for_tests(),
+            Some(RouteDialer::direct_for_tests()),
+        ))
+    }
+}
+
+fn serve(stream: TcpStream, shared: &(Mutex<Received>, Condvar)) {
+    let mut writer = stream.try_clone().unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut say = |text: &str| writer.write_all(text.as_bytes()).is_ok();
+    if !say("200 posting allowed\r\n") {
+        return;
+    }
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            return;
+        }
+        let command = line.trim_end();
+        let upper = command.to_ascii_uppercase();
+        let reply = if upper == "CAPABILITIES" {
+            "101 Capability list:\r\nVERSION 2\r\nREADER\r\nPOST\r\n.\r\n".to_owned()
+        } else if upper == "MODE READER" {
+            "200 reader\r\n".to_owned()
+        } else if upper == "QUIT" {
+            let _ = say("205 closing\r\n");
+            return;
+        } else if upper == "POST" {
+            if !say("340 send article\r\n") {
+                return;
+            }
+            let Some(id) = article(&mut reader) else {
+                return;
+            };
+            let (lock, cond) = shared;
+            let mut received = lock.lock().unwrap();
+            received.posted.push(id.clone());
+            received.held.insert(id);
+            if received.hold_at == Some(received.posted.len()) {
+                received.holding = true;
+                cond.notify_all();
+                while received.hold_at.is_some() {
+                    received = cond.wait(received).unwrap();
+                }
+                received.holding = false;
+            }
+            "240 article posted\r\n".to_owned()
+        } else if upper.starts_with("STAT ") {
+            let id = command[5..]
+                .trim()
+                .trim_start_matches('<')
+                .trim_end_matches('>');
+            if shared.0.lock().unwrap().held.contains(id) {
+                format!("223 0 <{id}>\r\n")
+            } else {
+                "430 no such article\r\n".to_owned()
+            }
+        } else {
+            "500 unknown command\r\n".to_owned()
+        };
+        if !say(&reply) {
+            return;
+        }
+    }
+}
+
+// Read one article up to its end line: its Message-ID.
+fn article(reader: &mut BufReader<TcpStream>) -> Option<String> {
+    let mut id = None;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line).ok()? == 0 {
+            return None;
+        }
+        if line == b".\r\n" {
+            return id;
+        }
+        if id.is_none()
+            && let Some(rest) = line.strip_prefix(b"Message-ID: ")
+        {
+            let text = String::from_utf8_lossy(rest);
+            id = Some(
+                text.trim()
+                    .trim_start_matches('<')
+                    .trim_end_matches('>')
+                    .to_owned(),
+            );
+        }
+    }
+}
+
+fn temp() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap()
+}
+
+fn bytes(len: usize, seed: u32) -> Vec<u8> {
+    let mut state = seed;
+    (0..len)
+        .map(|_| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (state >> 16) as u8
+        })
+        .collect()
+}
+
+// Two files of several articles each, under `root/show`.
+fn inputs(root: &Path) -> Vec<PathBuf> {
+    let show = root.join("show");
+    std::fs::create_dir_all(&show).unwrap();
+    [("a.bin", 200_000, 1), ("b.bin", 150_000, 2)]
+        .iter()
+        .map(|(name, len, seed)| {
+            let path = show.join(name);
+            std::fs::write(&path, bytes(*len, *seed)).unwrap();
+            path
+        })
+        .collect()
+}
+
+fn defaults() -> PostingSettings {
+    PostingSettings {
+        groups: Some(vec!["alt.binaries.test".to_owned()]),
+        from: Some("poster <poster@example.invalid>".to_owned()),
+        article_bytes: Some(64 * 1024),
+        check_delay_ms: Some(0),
+        check_tries: Some(1),
+        ..PostingSettings::default()
+    }
+}
+
+// One instance: its database, folders and news client.
+struct Instance {
+    db: Database,
+    work: tempfile::TempDir,
+    client: Option<Arc<NntpClient>>,
+}
+
+impl Instance {
+    fn new(db: Database, client: Option<Arc<NntpClient>>) -> Self {
+        Self {
+            db,
+            work: temp(),
+            client,
+        }
+    }
+
+    fn intermediate(&self) -> PathBuf {
+        self.work.path().join("intermediate")
+    }
+
+    fn data(&self) -> PathBuf {
+        self.work.path().join("data")
+    }
+
+    fn env(&self) -> PostingEnv {
+        let client = self.client.clone();
+        let mut env = PostingEnv::new(
+            self.intermediate(),
+            self.data(),
+            Arc::new(move || client.clone()),
+        );
+        env.seeds = Arc::new(|| [7; 32]);
+        env.clock = Arc::new(PostingClock::fixed_unix(DATE));
+        env
+    }
+
+    // The service, with the saved defaults every job here resolves from.
+    async fn start(&self, enabled: bool) -> PostingService {
+        let db = self.db.clone();
+        blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
+        PostingService::start(self.db.clone(), self.env(), enabled).await
+    }
+}
+
+fn request(root: &Path, inputs: &[PathBuf]) -> CreateRequest {
+    CreateRequest {
+        name: "show".to_owned(),
+        base_dir: root.to_path_buf(),
+        inputs: inputs.to_vec(),
+        ..CreateRequest::default()
+    }
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    tokio::task::spawn_blocking(f).await.unwrap()
+}
+
+async fn row(service: &PostingService, id: u64) -> Option<PostingJobRow> {
+    let service = service.clone();
+    blocking(move || service.store().job(id).unwrap()).await
+}
+
+// Wait until job `id`'s row meets `done`.
+async fn wait_for(
+    service: &PostingService,
+    id: u64,
+    done: impl Fn(&PostingJobRow) -> bool,
+) -> PostingJobRow {
+    let mut changes = service.subscribe();
+    loop {
+        changes.borrow_and_update();
+        if let Some(row) = row(service, id).await
+            && done(&row)
+        {
+            return row;
+        }
+        changes.changed().await.unwrap();
+    }
+}
+
+async fn wait_status(service: &PostingService, id: u64, status: PostingStatus) -> PostingJobRow {
+    wait_for(service, id, |row| row.status == status).await
+}
+
+async fn wait_holding(server: &Arc<Server>) {
+    let server = Arc::clone(server);
+    blocking(move || server.wait_holding()).await;
+}
+
+async fn job_tags(db: &Database, id: u64) -> Vec<String> {
+    let db = db.clone();
+    blocking(move || db.job_tags(JobId(id)).unwrap()).await
+}
+
+fn read_nzb(row: &PostingJobRow) -> Vec<u8> {
+    let bytes = std::fs::read(row.nzb_path.as_ref().expect("an NZB path")).unwrap();
+    assert_eq!(row.nzb_len, Some(bytes.len() as u64));
+    assert_eq!(row.nzb_blake3, Some(*blake3::hash(&bytes).as_bytes()));
+    bytes
+}
+
+fn segments(nzb: &[u8]) -> usize {
+    weaver_nzb::parse_nzb(nzb)
+        .unwrap()
+        .files
+        .iter()
+        .map(|file| file.segments.len())
+        .sum()
+}
+
+fn no_repeats(posted: &[String]) {
+    let unique: HashSet<&String> = posted.iter().collect();
+    assert_eq!(unique.len(), posted.len(), "a Message-ID was posted twice");
+}
+
+fn staged(instance: &Instance, id: u64) -> bool {
+    let staging = crate::files::staging_dir(&instance.intermediate(), id);
+    std::fs::read_dir(staging).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+fn memory_db() -> Database {
+    Database::open_in_memory().unwrap()
+}
+
+// The NZB an uninterrupted run of the same job gives.
+async fn reference_nzb(root: &Path, inputs: &[PathBuf]) -> Vec<u8> {
+    let server = Server::start();
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+    let job = service.create(request(root, inputs)).await.unwrap();
+    let row = wait_status(&service, job.id, PostingStatus::Posted).await;
+    let nzb = read_nzb(&row);
+    no_repeats(&server.posted());
+    service.shutdown().await;
+    nzb
+}
+
+// A created job runs to Posted; its NZB file matches the row's length and
+// hash and names every input, and its state row and staging are gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_created_job_posts_and_writes_its_nzb() {
+    let root = temp();
+    let files = inputs(root.path());
+    let server = Server::start();
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    assert_eq!(job.status, PostingStatus::Queued);
+    let row = wait_status(&service, job.id, PostingStatus::Posted).await;
+
+    let nzb = read_nzb(&row);
+    assert_eq!(
+        row.nzb_path.as_deref(),
+        nzb_path(&instance.data(), job.id).to_str()
+    );
+    let parsed = weaver_nzb::parse_nzb(&nzb).unwrap();
+    let names: HashSet<String> = parsed
+        .files
+        .iter()
+        .map(|file| file.filename().unwrap().to_owned())
+        .collect();
+    assert!(
+        names.contains("show/a.bin") && names.contains("show/b.bin"),
+        "{names:?}"
+    );
+    let segments: usize = parsed.files.iter().map(|file| file.segments.len()).sum();
+    assert_eq!(row.counters.posted_articles, segments as u64);
+    assert_eq!(row.total_articles, segments as u64);
+    assert_eq!(server.posted().len(), segments);
+    no_repeats(&server.posted());
+    assert!(service.store().load_state(job.id).unwrap().is_none());
+    assert!(!staged(&instance, job.id));
+    assert!(!service.activity().presence().jobs);
+    service.shutdown().await;
+}
+
+// One job runs at a time: a second waits Queued until the first settles.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_job_waits_for_the_first() {
+    let root = temp();
+    let files = inputs(root.path());
+    let server = Arc::new(Server::start());
+    server.hold_at(3);
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+
+    let first = service.create(request(root.path(), &files)).await.unwrap();
+    let second = service.create(request(root.path(), &files)).await.unwrap();
+    wait_holding(&server).await;
+    let running = row(&service, first.id).await.unwrap();
+    assert_eq!(running.status, PostingStatus::Posting);
+    let waiting = row(&service, second.id).await.unwrap();
+    assert_eq!(waiting.status, PostingStatus::Queued);
+    assert!(waiting.started_at.is_none());
+    assert!(service.live(first.id).is_some());
+    assert!(service.live(second.id).is_none());
+
+    server.open();
+    wait_status(&service, first.id, PostingStatus::Posted).await;
+    wait_status(&service, second.id, PostingStatus::Posted).await;
+    service.shutdown().await;
+}
+
+// Pause mid-post keeps the staging and state; resume ends with the NZB an
+// uninterrupted run gives, and no Message-ID posted twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pause_then_resume_posts_the_same_nzb() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    let server = Arc::new(Server::start());
+    server.hold_at(3);
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    wait_holding(&server).await;
+
+    service.pause(job.id).await.unwrap();
+    server.open();
+    let paused = wait_status(&service, job.id, PostingStatus::Paused).await;
+    assert!(paused.settled_at.is_none());
+    assert!(server.posted().len() < segments(&reference));
+    assert!(service.store().load_state(job.id).unwrap().is_some());
+    assert!(staged(&instance, job.id));
+
+    service.resume(job.id).await.unwrap();
+    let row = wait_status(&service, job.id, PostingStatus::Posted).await;
+    assert_eq!(read_nzb(&row), reference);
+    no_repeats(&server.posted());
+    service.shutdown().await;
+}
+
+// A restart mid-post resumes from the saved state: the same NZB, and no
+// Message-ID posted twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_mid_post_resumes() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    let server = Arc::new(Server::start());
+    server.hold_at(3);
+    let folder = temp();
+    let path = folder.path().join("weaver.db");
+    let first = Instance::new(Database::open(&path).unwrap(), Some(server.client()));
+    let service = first.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    wait_holding(&server).await;
+
+    // The shutdown waits for the article in flight.
+    let stopping = {
+        let service = service.clone();
+        tokio::spawn(async move { service.shutdown().await })
+    };
+    server.open();
+    stopping.await.unwrap();
+    assert_eq!(
+        row(&service, job.id).await.unwrap().status,
+        PostingStatus::Posting
+    );
+    assert!(server.posted().len() < segments(&reference));
+    drop(service);
+
+    let second = Instance {
+        db: Database::open(&path).unwrap(),
+        work: first.work,
+        client: Some(server.client()),
+    };
+    let service = second.start(true).await;
+    let row = wait_status(&service, job.id, PostingStatus::Posted).await;
+    assert_eq!(read_nzb(&row), reference);
+    no_repeats(&server.posted());
+    service.shutdown().await;
+}
+
+// Plan 21.5 test 3: posting switched off mid-post holds the job with its
+// staging kept; switched on, it resumes to the same NZB.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn switch_off_holds_and_switch_on_resumes() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    let server = Arc::new(Server::start());
+    server.hold_at(3);
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    wait_holding(&server).await;
+
+    service.set_enabled(false).await.unwrap();
+    server.open();
+    let held = wait_status(&service, job.id, PostingStatus::Held).await;
+    assert!(held.settled_at.is_none());
+    assert!(server.posted().len() < segments(&reference));
+    assert!(staged(&instance, job.id));
+    let refused = service
+        .create(request(root.path(), &files))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Some(codes::POSTING_DISABLED));
+
+    service.set_enabled(true).await.unwrap();
+    let row = wait_status(&service, job.id, PostingStatus::Posted).await;
+    assert_eq!(read_nzb(&row), reference);
+    no_repeats(&server.posted());
+    service.shutdown().await;
+}
+
+// A wake with nothing to run writes nothing and publishes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_wake_writes_nothing() {
+    let server = Server::start();
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+    let inner = Arc::clone(&service.inner);
+    let mut looks = inner.looks.subscribe();
+    looks.wait_for(|looks| *looks >= 1).await.unwrap();
+    let writes = service.store().writes();
+    let changes = *service.subscribe().borrow();
+
+    let seen = *looks.borrow_and_update();
+    inner.wake.notify_one();
+    looks.wait_for(|looks| *looks > seen).await.unwrap();
+
+    assert_eq!(service.store().writes(), writes);
+    assert_eq!(*service.subscribe().borrow(), changes);
+    service.shutdown().await;
+}
+
+// With no server that may post, a job is held with a code saying so, and
+// removing it removes its row, state and tags.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_server_holds_and_remove_takes_state_and_tags() {
+    let root = temp();
+    let files = inputs(root.path());
+    let instance = Instance::new(memory_db(), None);
+    let service = instance.start(true).await;
+    let mut job = request(root.path(), &files);
+    job.tags = vec!["mine".to_owned()];
+    let job = service.create(job).await.unwrap();
+
+    let held = wait_status(&service, job.id, PostingStatus::Held).await;
+    assert_eq!(held.error_code.as_deref(), Some(codes::POSTING_NO_SERVER));
+    assert_eq!(
+        job_tags(&instance.db, job.id).await,
+        vec!["mine".to_owned()]
+    );
+
+    service.remove(job.id).await.unwrap();
+    assert!(row(&service, job.id).await.is_none());
+    assert!(service.store().load_state(job.id).unwrap().is_none());
+    assert!(job_tags(&instance.db, job.id).await.is_empty());
+    service.shutdown().await;
+}
+
+// Removing a posted job removes its row, tags and NZB file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removing_a_posted_job_removes_its_nzb() {
+    let root = temp();
+    let files = inputs(root.path());
+    let server = Server::start();
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+    let mut job = request(root.path(), &files);
+    job.tags = vec!["mine".to_owned()];
+    let job = service.create(job).await.unwrap();
+    let posted = wait_status(&service, job.id, PostingStatus::Posted).await;
+    let path = PathBuf::from(posted.nzb_path.unwrap());
+    assert!(path.exists());
+
+    service.remove(job.id).await.unwrap();
+    assert!(row(&service, job.id).await.is_none());
+    assert!(!path.exists());
+    assert!(job_tags(&instance.db, job.id).await.is_empty());
+    service.shutdown().await;
+}
+
+// Retention prunes settled rows past the setting with their NZB files, and
+// keeps recent and unsettled ones.
+#[test]
+fn retention_prunes_settled_rows_past_the_setting() {
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+    let db = memory_db();
+    let store = PostingStore::new(db.clone());
+    let folder = temp();
+    let create = |name: &str| {
+        store
+            .create(NewPostingJob {
+                name: name.to_owned(),
+                created_at: 0,
+                profile_name: None,
+                base_dir: "/in".to_owned(),
+                total_bytes: 1,
+                total_articles: 1,
+                format_version: 1,
+                state: vec![1, 2, 3],
+                tags: Vec::new(),
+            })
+            .unwrap()
+    };
+    let settle = |id: u64, at: i64| {
+        let path = folder.path().join(format!("{id}.nzb"));
+        std::fs::write(&path, b"nzb").unwrap();
+        store
+            .settle(
+                id,
+                Settle {
+                    status: PostingStatus::Posted,
+                    settled_at: at,
+                    counters: PostingCounters::default(),
+                    total_articles: None,
+                    error: None,
+                    nzb: Some((path.to_string_lossy().into_owned(), 3, [0; 32])),
+                },
+            )
+            .unwrap();
+        path
+    };
+    let old = create("old");
+    let recent = create("recent");
+    let unsettled = create("unsettled");
+    let old_file = settle(old, DAY_MS);
+    let recent_file = settle(recent, 9 * DAY_MS);
+    let now = 10 * DAY_MS;
+
+    // Off: nothing goes.
+    assert_eq!(prune_settled_posting(&db, 0, now).unwrap(), 0);
+    assert!(store.job(old).unwrap().is_some());
+
+    assert_eq!(prune_settled_posting(&db, 7, now).unwrap(), 1);
+    assert!(store.job(old).unwrap().is_none());
+    assert!(!old_file.exists());
+    assert!(store.job(recent).unwrap().is_some());
+    assert!(recent_file.exists());
+    assert_eq!(
+        store.job(unsettled).unwrap().unwrap().status,
+        PostingStatus::Queued
+    );
+}

@@ -821,6 +821,44 @@ mod tests {
         .await;
     }
 
+    // 0146: the posting tables come in empty over a database at 145 and
+    // take a job, its state and a profile.
+    #[tokio::test]
+    async fn postgres_0146_adds_the_posting_tables_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 145, |_pool| async move {}).await;
+            let jobs: i64 = sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM posting_jobs")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(jobs, 0);
+            sqlx::query(
+                "INSERT INTO posting_jobs (id, name, status, created_at, base_dir)
+                 VALUES (10000, 'job', 0, 1, '/base')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO posting_job_state (job_id, format_version, state)
+                 VALUES (10000, 2, '\\x00'::bytea)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO posting_profiles (name, settings) VALUES ('p', '{}')")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let duplicate =
+                sqlx::query("INSERT INTO posting_profiles (name, settings) VALUES ('p', '{}')")
+                    .execute(&pool)
+                    .await;
+            assert!(duplicate.is_err(), "a profile name is unique");
+        })
+        .await;
+    }
+
     async fn insert_v26_history_row(pool: &PgPool, job_id: i64, metadata: Option<&str>) {
         sqlx::query(
             "INSERT INTO job_history

@@ -24,6 +24,8 @@ members = [
     "server/crates/weaver-server-pipeline",
     "server/crates/weaver-server-orchestration",
     "server/crates/weaver-server-torrents",
+    "server/crates/weaver-server-posting-store",
+    "server/crates/weaver-server-posting",
     "server/crates/weaver-server-api",
     "engines/weaver-nntp",
     "engines/weaver-tunnel",

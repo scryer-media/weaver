@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// A posting job's row and the states it moves through.
+
+// Where a posting job stands. The stored value is the code; it never
+// changes once released.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PostingStatus {
+    // Waiting its turn.
+    Queued,
+    // Its inputs checked and its recovery set made.
+    Preparing,
+    Posting,
+    // Every article sent; the last checks are under way.
+    Checking,
+    // Paused by the operator.
+    Paused,
+    // Held because posting is off or no server may post.
+    Held,
+    Posted,
+    Failed,
+    Cancelled,
+}
+
+impl PostingStatus {
+    pub const ALL: [Self; 9] = [
+        Self::Queued,
+        Self::Preparing,
+        Self::Posting,
+        Self::Checking,
+        Self::Paused,
+        Self::Held,
+        Self::Posted,
+        Self::Failed,
+        Self::Cancelled,
+    ];
+
+    pub const fn code(self) -> i64 {
+        match self {
+            Self::Queued => 0,
+            Self::Preparing => 1,
+            Self::Posting => 2,
+            Self::Checking => 3,
+            Self::Paused => 4,
+            Self::Held => 5,
+            Self::Posted => 6,
+            Self::Failed => 7,
+            Self::Cancelled => 8,
+        }
+    }
+
+    pub fn from_code(code: i64) -> Option<Self> {
+        Self::ALL.into_iter().find(|status| status.code() == code)
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Preparing => "preparing",
+            Self::Posting => "posting",
+            Self::Checking => "checking",
+            Self::Paused => "paused",
+            Self::Held => "held",
+            Self::Posted => "posted",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    // Done: nothing more happens to the job but its removal.
+    pub const fn settled(self) -> bool {
+        matches!(self, Self::Posted | Self::Failed | Self::Cancelled)
+    }
+
+    // A run of the job is under way.
+    pub const fn running(self) -> bool {
+        matches!(self, Self::Preparing | Self::Posting | Self::Checking)
+    }
+
+    // The operator may remove the job: settled, or not running.
+    pub const fn removable(self) -> bool {
+        self.settled() || matches!(self, Self::Queued | Self::Paused | Self::Held)
+    }
+}
+
+// Every unsettled status has a code under this one, every settled status
+// one at or above it: the statements that ask for unsettled jobs range on
+// the `(status, id)` index with it.
+pub(crate) const FIRST_SETTLED_CODE: i64 = 6;
+
+// One posting job as listed: no resume state, no NZB.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostingJobRow {
+    pub id: u64,
+    pub name: String,
+    pub status: PostingStatus,
+    // Milliseconds since the Unix epoch.
+    pub created_at: i64,
+    pub started_at: Option<i64>,
+    pub settled_at: Option<i64>,
+    pub profile_name: Option<String>,
+    pub base_dir: String,
+    pub total_bytes: u64,
+    pub total_articles: u64,
+    pub counters: PostingCounters,
+    pub error_code: Option<String>,
+    pub error_text: Option<String>,
+    pub nzb_path: Option<String>,
+    pub nzb_len: Option<u64>,
+    pub nzb_blake3: Option<[u8; 32]>,
+}
+
+// What a job's runs have done, as last saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PostingCounters {
+    pub posted_articles: u64,
+    pub failed_tries: u64,
+    pub reposts: u64,
+    pub elapsed_ms: u64,
+}
+
+// A job to write: its row and its first resume state.
+#[derive(Debug, Clone)]
+pub struct NewPostingJob {
+    pub name: String,
+    pub created_at: i64,
+    pub profile_name: Option<String>,
+    pub base_dir: String,
+    pub total_bytes: u64,
+    pub total_articles: u64,
+    // The engine's encoded `ResumeState` and its format version.
+    pub format_version: u16,
+    pub state: Vec<u8>,
+    pub tags: Vec<String>,
+}
+
+// How a job ended.
+#[derive(Debug, Clone)]
+pub struct Settle {
+    pub status: PostingStatus,
+    pub settled_at: i64,
+    pub counters: PostingCounters,
+    // The articles the NZB lists, once it is written.
+    pub total_articles: Option<u64>,
+    pub error: Option<(String, String)>,
+    // Path, length and BLAKE3 of the NZB written.
+    pub nzb: Option<(String, u64, [u8; 32])>,
+}
+
+// Unsettled jobs by status: how many in all, and how many are neither
+// paused nor held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StatusCounts {
+    pub unsettled: usize,
+    pub active: usize,
+    // Of the active, those a run was under way for.
+    pub interrupted: usize,
+    pub held: usize,
+}
