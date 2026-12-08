@@ -3,11 +3,16 @@
 
 use async_graphql::{ComplexObject, Context, Enum, InputObject, Result, SimpleObject};
 use chrono::{DateTime, Utc};
+use weaver_server_core::Database;
+use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::posting::store::{
     BUILT_IN_LANES, Layer, ObfuscationSetting, PostingJobRow, PostingProfile, PostingSettings,
     PostingStatus, RecoverySetting, ResolvedSettings,
 };
 use weaver_server_core::posting::{LiveProgress, PlanPreview, PostingService};
+use weaver_server_core::tags::TagsQueries;
+
+use crate::observability::{spawn_blocking_with, state_error};
 
 /// Where a posting job stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
@@ -437,6 +442,10 @@ pub struct PostingJobGql {
     /// it is read on its own.
     #[graphql(skip)]
     pub live: Option<Option<LiveProgress>>,
+    /// Its tags as a page read them for every job at once; `None` when it
+    /// is read on its own.
+    #[graphql(skip)]
+    pub page_tags: Option<Vec<String>>,
 }
 
 impl From<PostingJobRow> for PostingJobGql {
@@ -461,6 +470,7 @@ impl From<PostingJobRow> for PostingJobGql {
             nzb_length: row.nzb_len,
             nzb_blake3: row.nzb_blake3.map(hex::encode),
             live: None,
+            page_tags: None,
         }
     }
 }
@@ -476,6 +486,18 @@ impl PostingJobGql {
                 .and_then(|service| service.live(self.id)),
         };
         Ok(live.map(Into::into))
+    }
+
+    /// Its tags, in tag order.
+    async fn tags(&self, ctx: &Context<'_>) -> Result<Vec<String>> {
+        if let Some(tags) = &self.page_tags {
+            return Ok(tags.clone());
+        }
+        let db = ctx.data::<Database>()?.clone();
+        let id = JobId(self.id);
+        spawn_blocking_with(move || db.job_tags(id), state_error)
+            .await
+            .map_err(Into::into)
     }
 }
 

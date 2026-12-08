@@ -74,6 +74,7 @@ export const POSTING_JOB_QUERY = gql`
       elapsedMs
       errorText
       nzbLength
+      tags
       progress {
         phase
         postedArticles

@@ -757,3 +757,207 @@ fn retention_prunes_settled_rows_past_the_setting() {
         PostingStatus::Queued
     );
 }
+
+// The service over a folder source the test can change, with the saved
+// defaults.
+async fn start_with_folders(instance: &Instance) -> (PostingService, Arc<Mutex<PostingFolders>>) {
+    let folders = Arc::new(Mutex::new(PostingFolders {
+        intermediate: instance.intermediate(),
+        data: instance.data(),
+    }));
+    let mut env = instance.env();
+    let source = Arc::clone(&folders);
+    env.folders = Arc::new(move || source.lock().unwrap().clone());
+    let db = instance.db.clone();
+    blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+    (service, folders)
+}
+
+// A job paused mid-post, with the intermediate folder changed after it.
+async fn paused_then_moved(
+    instance: &Instance,
+    server: &Arc<Server>,
+    root: &Path,
+    files: &[PathBuf],
+    moved: &Path,
+) -> (PostingService, u64) {
+    let (service, folders) = start_with_folders(instance).await;
+    let job = service.create(request(root, files)).await.unwrap();
+    wait_holding(server).await;
+    service.pause(job.id).await.unwrap();
+    server.open();
+    let paused = wait_status(&service, job.id, PostingStatus::Paused).await;
+    assert_eq!(
+        paused.staging_dir.as_deref(),
+        crate::files::staging_dir(&instance.intermediate(), job.id).to_str()
+    );
+    assert!(staged(instance, job.id));
+    folders.lock().unwrap().intermediate = moved.join("intermediate");
+    (service, job.id)
+}
+
+// A job keeps the staging folder it recorded at its first start: a change
+// of the intermediate folder after it does not move it. Its resume reads
+// its staging from there and gives the NZB an uninterrupted run gives, and
+// the start clears only par2-rs's in-progress outputs from that folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_started_job_keeps_its_staging_folder_when_the_setting_changes() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+    let server = Arc::new(Server::start());
+    server.hold_at(3);
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let moved = temp();
+    let (service, id) =
+        paused_then_moved(&instance, &server, root.path(), &files, moved.path()).await;
+
+    let staging = crate::files::staging_dir(&instance.intermediate(), id);
+    let residue = staging.join(".par2-create-4242-1765000000000000000-1-0.tmp");
+    let backup = staging.join(".par2-create-backup-4242-1765000000000000000-1-0.tmp");
+    let other = staging.join("other.tmp");
+    std::fs::write(&residue, b"partial").unwrap();
+    std::fs::create_dir(&backup).unwrap();
+    std::fs::write(&other, b"not par2-rs's").unwrap();
+
+    service.resume(id).await.unwrap();
+    let posted = wait_status(&service, id, PostingStatus::Posted).await;
+    assert_eq!(read_nzb(&posted), reference);
+    assert_eq!(posted.staging_dir.as_deref(), staging.to_str());
+    assert!(!residue.exists());
+    assert!(backup.is_dir());
+    assert!(other.exists());
+    assert!(!crate::files::staging_dir(&moved.path().join("intermediate"), id).exists());
+    service.shutdown().await;
+}
+
+// Cancel deletes the staging from the folder the job recorded, not from
+// the intermediate folder the settings name now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_deletes_the_recorded_staging_after_the_setting_changes() {
+    let root = temp();
+    let files = inputs(root.path());
+    let server = Arc::new(Server::start());
+    server.hold_at(3);
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let moved = temp();
+    let (service, id) =
+        paused_then_moved(&instance, &server, root.path(), &files, moved.path()).await;
+
+    service.cancel(id).await.unwrap();
+    assert_eq!(
+        row(&service, id).await.unwrap().status,
+        PostingStatus::Cancelled
+    );
+    assert!(!crate::files::staging_dir(&instance.intermediate(), id).exists());
+    service.shutdown().await;
+}
+
+// Only par2-rs's stage file name is taken for residue.
+#[test]
+fn only_par2_stage_names_are_residue() {
+    use crate::files::is_par2_stage_name;
+    assert!(is_par2_stage_name(".par2-create-1-2-3-4.tmp"));
+    assert!(is_par2_stage_name(
+        ".par2-create-4242-1765000000000000000-12-99.tmp"
+    ));
+    for name in [
+        ".par2-create-backup-1-2-3-4.tmp",
+        ".par2-create-quarantine-1-2-3-4.tmp",
+        ".par2-create-1-2-3.tmp",
+        ".par2-create-1-2-3-4-5.tmp",
+        ".par2-create-1-2-3-4.par2",
+        ".par2-create-1--3-4.tmp",
+        "par2-create-1-2-3-4.tmp",
+        "show.par2",
+        "show.vol00+01.par2",
+        ".par2-create-1-2-3-x.tmp",
+    ] {
+        assert!(!is_par2_stage_name(name), "{name}");
+    }
+}
+
+// The disk-fit pick: the least queued staging is read from the index
+// alone, and the oldest fitting job by an index search, never a scan.
+#[test]
+fn the_disk_fit_pick_reads_by_index() {
+    use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    use weaver_server_posting_store::store::{LEAST_QUEUED_STAGING_SQL, NEXT_QUEUED_FITTING_SQL};
+
+    let held = memory_db();
+    let db = &*held;
+    let plan = |sql: &str, args: Vec<SqlArg>| -> Vec<String> {
+        let datastore = db.datastore();
+        let explained = format!("EXPLAIN QUERY PLAN {sql}");
+        db.run_sql_blocking_read(async move {
+            SqlRuntime::fetch_all(datastore.read_exec(), &explained, &args)
+                .await?
+                .iter()
+                .map(|row| row.text("detail"))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap()
+    };
+    let queued = || SqlArg::I64(PostingStatus::Queued.code());
+
+    let least = plan(LEAST_QUEUED_STAGING_SQL, vec![queued()]);
+    assert!(
+        least
+            .iter()
+            .any(|step| step.contains("COVERING INDEX posting_jobs_status_staging")),
+        "{least:?}"
+    );
+    let fitting = plan(NEXT_QUEUED_FITTING_SQL, vec![queued(), SqlArg::I64(1000)]);
+    assert!(
+        fitting
+            .iter()
+            .any(|step| step.starts_with("SEARCH posting_jobs")),
+        "{fitting:?}"
+    );
+    assert!(
+        !fitting
+            .iter()
+            .any(|step| step.starts_with("SCAN posting_jobs")),
+        "{fitting:?}"
+    );
+}
+
+// The pick answers "nothing fits" from the least staging alone, and
+// otherwise gives the oldest queued job that fits.
+#[test]
+fn the_disk_fit_pick_gives_the_oldest_job_that_fits() {
+    let store = PostingStore::new(memory_db());
+    let create = |staging_bytes: u64| {
+        store
+            .create(NewPostingJob {
+                name: "job".to_owned(),
+                created_at: 0,
+                profile_name: None,
+                base_dir: "/in".to_owned(),
+                total_bytes: 1,
+                total_articles: 1,
+                staging_bytes,
+                format_version: 1,
+                state: vec![1],
+                tags: Vec::new(),
+            })
+            .unwrap()
+    };
+    let large = create(100);
+    let small = create(50);
+    let smaller = create(40);
+
+    assert_eq!(store.next_queued(None).unwrap(), Some(large));
+    assert_eq!(store.next_queued(Some(39)).unwrap(), None);
+    assert_eq!(store.next_queued(Some(45)).unwrap(), Some(smaller));
+    assert_eq!(store.next_queued(Some(60)).unwrap(), Some(small));
+    assert_eq!(store.next_queued(Some(100)).unwrap(), Some(large));
+
+    // A first start records the folder; a later one keeps it.
+    assert_eq!(
+        store.start(small, 1, "/first").unwrap().as_deref(),
+        Some("/first")
+    );
+    assert_eq!(store.start(small, 2, "/second").unwrap(), None);
+}

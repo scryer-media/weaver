@@ -14,6 +14,7 @@ import {
   type PostingPresence,
 } from "../src/next/data/posting-shown.ts";
 import {
+  connectionTestKey,
   EMPTY_LAYER,
   fieldLayer,
   jobInput,
@@ -159,4 +160,27 @@ test("actions follow the service's rules", () => {
   assert.equal(postingRemovable("CHECKING"), false);
   assert.equal(postingRemovable("PAUSED"), true);
   assert.equal(postingRemovable("FAILED"), true);
+});
+
+test("a connection test result stands only while the fields it tested hold", () => {
+  const server = { host: "news.example", port: 563 };
+  const posting = { allowed: true, route: null };
+  const byPosting = connectionTestKey(server, posting, true);
+  const byDownload = connectionTestKey(server, posting, false);
+
+  // A server field changed: both results go.
+  const moved = { ...server, port: 443 };
+  assert.notEqual(connectionTestKey(moved, posting, true), byPosting);
+  assert.notEqual(connectionTestKey(moved, posting, false), byDownload);
+
+  // A posting field changed: only the test by the posting route goes.
+  const off = { ...posting, allowed: false };
+  assert.notEqual(connectionTestKey(server, off, true), byPosting);
+  assert.equal(connectionTestKey(server, off, false), byDownload);
+
+  // Nothing changed: both stand.
+  assert.equal(
+    connectionTestKey({ ...server }, { ...posting }, true),
+    byPosting,
+  );
 });

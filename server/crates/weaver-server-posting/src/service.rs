@@ -695,7 +695,9 @@ impl PostingService {
             if row.status.settled() {
                 return Err(refused(&inner, id, "cancelled"));
             }
-            delete_staging(&inner, id, &staging_now(&inner, id));
+            if let Some(staging) = staging_of(&row) {
+                delete_staging(&inner, id, &staging);
+            }
             inner.store.settle(
                 id,
                 Settle {
@@ -729,8 +731,8 @@ impl PostingService {
             if !row.status.removable() {
                 return Err(refused(&inner, id, "removed"));
             }
-            if !row.status.settled() {
-                delete_staging(&inner, id, &staging_now(&inner, id));
+            if let Some(staging) = staging_of(&row).filter(|_| !row.status.settled()) {
+                delete_staging(&inner, id, &staging);
             }
             let Some(removed) = inner.store.remove(id)? else {
                 return Err(refused(&inner, id, "removed"));
@@ -851,10 +853,10 @@ fn resolved(inner: &Inner, request: &CreateRequest) -> Result<ResolvedSettings, 
     Ok(resolve(&request.overrides, &profile, &defaults)?)
 }
 
-// Job `id`'s staging folder under the intermediate folder the settings
-// name now.
-pub(crate) fn staging_now(inner: &Inner, id: u64) -> PathBuf {
-    files::staging_dir(&(inner.env.folders)().intermediate, id)
+// The staging folder a job recorded when it first started; none for a job
+// that never started.
+pub(crate) fn staging_of(row: &PostingJobRow) -> Option<PathBuf> {
+    row.staging_dir.as_deref().map(PathBuf::from)
 }
 
 // Delete the staging job `id`'s state lists from `staging`, and the folder

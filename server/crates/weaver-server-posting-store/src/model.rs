@@ -109,6 +109,9 @@ pub struct PostingJobRow {
     pub nzb_path: Option<String>,
     pub nzb_len: Option<u64>,
     pub nzb_blake3: Option<[u8; 32]>,
+    // The folder its staging is in, fixed when it first started; none for
+    // a job that never started, which has no staging.
+    pub staging_dir: Option<String>,
 }
 
 // What a job's runs have done, as last saved.

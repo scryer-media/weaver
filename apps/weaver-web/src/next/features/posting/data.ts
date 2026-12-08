@@ -258,3 +258,16 @@ export function draftReady(draft: PostingJobDraft): boolean {
 export function postingNzbPath(id: number): string {
   return `api/posting/jobs/${id}/nzb`;
 }
+
+/**
+ * What a server connection test tried, as a key: the server's fields, and
+ * the posting fields too when it left by the posting route. A result
+ * stands only while the editor's fields give the same key.
+ */
+export function connectionTestKey(
+  server: unknown,
+  posting: unknown,
+  postingRoute: boolean,
+): string {
+  return JSON.stringify(postingRoute ? { server, posting } : { server });
+}

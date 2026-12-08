@@ -2,6 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use async_graphql::{Context, Object, Result};
+use weaver_server_core::Database;
+use weaver_server_core::jobs::ids::JobId;
+use weaver_server_core::tags::TagsQueries;
 
 use super::types::{
     PostingJobGql, PostingJobInputGql, PostingJobPageGql, PostingJobStatusGql, PostingPlanGql,
@@ -9,6 +12,7 @@ use super::types::{
 };
 use super::{built, on, posting_error, request_of, required};
 use crate::auth::{ControlGuard, ReadGuard};
+use crate::observability::{spawn_blocking_with, state_error};
 
 /// The posting jobs a `postingJobs` page holds when `first` is not given.
 pub const DEFAULT_POSTING_PAGE: usize = 50;
@@ -53,6 +57,14 @@ impl PostingQuery {
             let ids: Vec<u64> = items.iter().map(|item| item.id).collect();
             for (item, live) in items.iter_mut().zip(service.live_of(&ids)) {
                 item.live = Some(live);
+            }
+        }
+        if ctx.look_ahead().field("items").field("tags").exists() && !items.is_empty() {
+            let db = ctx.data::<Database>()?.clone();
+            let ids: Vec<JobId> = items.iter().map(|item| JobId(item.id)).collect();
+            let mut tags = spawn_blocking_with(move || db.tags_of_jobs(&ids), state_error).await?;
+            for item in &mut items {
+                item.page_tags = Some(tags.remove(&item.id).unwrap_or_default());
             }
         }
         Ok(PostingJobPageGql { items, next_after })

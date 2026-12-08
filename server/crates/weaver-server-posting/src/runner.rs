@@ -7,6 +7,7 @@
 // reading while a job waits for room. A look that finds nothing to run
 // writes nothing and publishes nothing.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -25,7 +26,7 @@ use weaver_server_posting_store::{PostingCounters, PostingStatus, Settle};
 
 use crate::files;
 use crate::lanes::{ServerLanes, posting_servers};
-use crate::service::{Inner, LiveJob, PostingFolders, StopReason, delete_staging, failure};
+use crate::service::{Inner, LiveJob, StopReason, delete_staging, failure};
 use crate::sizing::PlanSize;
 
 // What a look at the queue came to.
@@ -64,6 +65,14 @@ enum Failure {
 struct RunEnd {
     outcome: Result<(String, u64, [u8; 32]), Failure>,
     articles: u64,
+}
+
+// The folders one run writes in: the staging folder the job recorded at
+// its first start, and the data folder as the settings name it now.
+#[derive(Clone)]
+struct RunFolders {
+    staging: PathBuf,
+    data: PathBuf,
 }
 
 // The runner's wait for room on the intermediate disk.
@@ -269,15 +278,27 @@ async fn turn(
             return Ok(None);
         }
         let began = weaver_posting::Clock::now(&*starting.env.clock);
-        if !starting.store.start(id, starting.env.clock.unix_ms())? {
+        // The folders as the settings name them at this start. A job keeps
+        // the staging folder it recorded at its first start for its whole
+        // life; a later change of the intermediate folder moves only jobs
+        // that have not started.
+        let folders = (starting.env.folders)();
+        let fresh = files::staging_dir(&folders.intermediate, id);
+        let Some(staging) =
+            starting
+                .store
+                .start(id, starting.env.clock.unix_ms(), &fresh.to_string_lossy())?
+        else {
             return Ok(None);
-        }
+        };
         let live = Arc::new(LiveJob::new(id, base, began));
         control.running = Some(Arc::clone(&live));
         starting.refresh_activity(&control);
         drop(control);
-        // The folders as the settings name them at this start.
-        let folders = (starting.env.folders)();
+        let folders = RunFolders {
+            staging: PathBuf::from(staging),
+            data: folders.data,
+        };
         Ok::<_, StateError>(Some((live, folders)))
     })
     .await;
@@ -438,7 +459,7 @@ fn execute(
     inner: &Arc<Inner>,
     live: &Arc<LiveJob>,
     ready: Ready,
-    folders: &PostingFolders,
+    folders: &RunFolders,
     buffer: &PostingBuffer,
     par2_bytes: usize,
 ) -> RunEnd {
@@ -457,10 +478,10 @@ fn execute(
     // success and on failure, and by the service on cancel and remove.
     plan.settings.lane_count = lanes.min(connections).max(1);
     plan.settings.keep_staging = true;
-    let mut options = RunOptions::new(
-        files::staging_dir(&folders.intermediate, live.id),
-        par2_bytes,
-    );
+    // A recovery run cut short by a hard kill leaves its in-progress
+    // outputs behind; none of them is resumed from.
+    files::remove_par2_residue(&folders.staging);
+    let mut options = RunOptions::new(folders.staging.clone(), par2_bytes);
     options.resume_from = Some(progress);
     options.resume_sink = Some(sink(Arc::clone(inner), Arc::clone(live), lanes));
     let lanes = ServerLanes::new(&client, &servers);
@@ -483,13 +504,13 @@ fn execute(
 }
 
 // Write how a run ended.
-fn finish(inner: &Inner, live: &LiveJob, folders: &PostingFolders, end: RunEnd) {
+fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: RunEnd) {
     let id = live.id;
     let mut control = inner.control();
     control.running = None;
     let counters = live.counters(&inner.env.clock);
     let now = inner.env.clock.unix_ms();
-    let staging = files::staging_dir(&folders.intermediate, id);
+    let staging = &folders.staging;
     let settle = |status, error, nzb, total_articles| {
         inner.store.settle(
             id,

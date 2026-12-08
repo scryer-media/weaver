@@ -43,6 +43,7 @@ import {
 } from "../../../components/RecordEditor";
 import { speedPage } from "../../../features/networking/data";
 import { PostingRouteEditor } from "../../../features/posting/PostingRouteEditor";
+import { connectionTestKey } from "../../../features/posting/data";
 import { usePostingShown } from "../../../data/use-posting-shown";
 import { SecondaryButton, Toggle } from "../../../components/controls";
 import { Cell } from "../../../components/rows";
@@ -318,13 +319,8 @@ export function ProvidersPanel() {
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
   const [submittedTestResult, setTestResult] = useState<
-    (TestResult & { values: ServerForm }) | null
+    (TestResult & { tested: string; postingRoute: boolean }) | null
   >(null);
-  const testResult =
-    submittedTestResult &&
-    JSON.stringify(submittedTestResult.values) === JSON.stringify(form)
-      ? submittedTestResult
-      : null;
   const [confirmRemove, setConfirmRemove] = useState<Server | null>(null);
   const [confirmTrust, setConfirmTrust] = useState<{
     derBase64: string;
@@ -367,6 +363,14 @@ export function ProvidersPanel() {
   }, [postingShown, posting, editingId, storedPosting]);
   // Hidden again while the editor is open: nothing of posting is sent.
   const postingForm = postingShown ? posting : null;
+  // A result is cleared once any field it tested changes, posting fields
+  // included for a test by the posting route.
+  const testResult =
+    submittedTestResult &&
+    submittedTestResult.tested ===
+      connectionTestKey(form, postingForm, submittedTestResult.postingRoute)
+      ? submittedTestResult
+      : null;
 
   // A list that could not be read says why: in place of the table when there
   // are no rows to show, on the status line beside rows the answer still held.
@@ -538,6 +542,7 @@ export function ProvidersPanel() {
       ...serverInput(provider),
       ...routeFields(provider.routing),
     };
+    const tested = connectionTestKey(provider, postingForm, postingRoute);
     // A posting test leaves by the posting route, or the download route without one.
     const result = postingRoute
       ? await testPostingConnection({
@@ -548,7 +553,11 @@ export function ProvidersPanel() {
     setTesting(false);
     setTestResult(
       result.data?.testConnection
-        ? { ...(result.data.testConnection as TestResult), values: provider }
+        ? {
+            ...(result.data.testConnection as TestResult),
+            tested,
+            postingRoute,
+          }
         : null,
     );
   };

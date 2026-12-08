@@ -95,7 +95,10 @@ pub(super) async fn job_nzb_download_handler(
                     (header::CONTENT_TYPE, "application/x-nzb".to_string()),
                     (
                         header::CONTENT_DISPOSITION,
-                        format!("attachment; filename=\"{}\"", download_filename(&job.title)),
+                        format!(
+                            "attachment; filename=\"{}\"",
+                            download_filename(&job.title, job_id)
+                        ),
                     ),
                     (header::CONTENT_LENGTH, content_length),
                 ],
@@ -155,7 +158,10 @@ pub(super) async fn posting_nzb_download_handler(
             (header::CONTENT_TYPE, "application/x-nzb".to_string()),
             (
                 header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"{}\"", download_filename(&name)),
+                format!(
+                    "attachment; filename=\"{}\"",
+                    download_filename(&name, job_id)
+                ),
             ),
             (header::CONTENT_LENGTH, length.to_string()),
         ],
@@ -386,23 +392,41 @@ fn io_status(error: std::io::Error) -> StatusCode {
     }
 }
 
-fn download_filename(title: &str) -> String {
+// The most bytes a downloaded NZB's file name takes, its `.nzb` included.
+const MAX_DOWNLOAD_FILENAME_BYTES: usize = 200;
+
+// A job's NZB file name for a Content-Disposition header: quotes, slashes,
+// backslashes and the other characters a file name cannot hold become `_`,
+// any other control character is dropped, and the name is cut to
+// `MAX_DOWNLOAD_FILENAME_BYTES` on a character boundary. A name with nothing
+// left is the job's id.
+fn download_filename(title: &str, job_id: u64) -> String {
+    const SUFFIX: &str = ".nzb";
     let trimmed = title
         .trim()
         .trim_end_matches(".nzb")
         .trim_end_matches(".NZB");
     let safe = trimmed
         .chars()
-        .map(|ch| match ch {
-            '"' | '\\' | '/' | ':' | '*' | '?' | '<' | '>' | '|' | '\r' | '\n' => '_',
-            _ => ch,
+        .filter_map(|ch| match ch {
+            '"' | '\\' | '/' | ':' | '*' | '?' | '<' | '>' | '|' | '\r' | '\n' => Some('_'),
+            ch if ch.is_control() => None,
+            _ => Some(ch),
         })
         .collect::<String>();
-    let base = safe.trim();
+    let mut base = safe.trim();
+    let room = MAX_DOWNLOAD_FILENAME_BYTES - SUFFIX.len();
+    if base.len() > room {
+        let mut end = room;
+        while !base.is_char_boundary(end) {
+            end -= 1;
+        }
+        base = base[..end].trim_end();
+    }
     if base.is_empty() {
-        "job.nzb".to_string()
+        format!("job-{job_id}{SUFFIX}")
     } else {
-        format!("{base}.nzb")
+        format!("{base}{SUFFIX}")
     }
 }
 
@@ -433,11 +457,66 @@ mod tests {
     #[test]
     fn download_filename_preserves_release_name_and_appends_suffix() {
         assert_eq!(
-            download_filename("Silver.Horizon.S05.720p.BluRay"),
+            download_filename("Silver.Horizon.S05.720p.BluRay", 1),
             "Silver.Horizon.S05.720p.BluRay.nzb"
         );
-        assert_eq!(download_filename("already.nzb"), "already.nzb");
-        assert_eq!(download_filename("  "), "job.nzb");
+        assert_eq!(download_filename("already.nzb", 1), "already.nzb");
+        assert_eq!(download_filename("  ", 7), "job-7.nzb");
+    }
+
+    // The rule before control characters and the length cap, kept to show
+    // that a name neither touches comes out byte for byte as it did.
+    fn old_download_filename(title: &str) -> String {
+        let trimmed = title
+            .trim()
+            .trim_end_matches(".nzb")
+            .trim_end_matches(".NZB");
+        let safe = trimmed
+            .chars()
+            .map(|ch| match ch {
+                '"' | '\\' | '/' | ':' | '*' | '?' | '<' | '>' | '|' | '\r' | '\n' => '_',
+                _ => ch,
+            })
+            .collect::<String>();
+        let base = safe.trim();
+        if base.is_empty() {
+            "job.nzb".to_string()
+        } else {
+            format!("{base}.nzb")
+        }
+    }
+
+    #[test]
+    fn download_filename_keeps_names_that_need_no_change() {
+        for title in [
+            "Silver.Horizon.S05.720p.BluRay",
+            "already.nzb",
+            "Shouty.NZB",
+            "  padded name  ",
+            "a \"quoted\" / slashed \\ name: *?<>|",
+            "line\r\nbreak",
+            "Ünïcödé 名前 ✓",
+            &"x".repeat(196),
+        ] {
+            assert_eq!(
+                download_filename(title, 1),
+                old_download_filename(title),
+                "{title:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn download_filename_drops_controls_and_caps_the_length() {
+        assert_eq!(download_filename("a\u{0}b\u{7}c\td\u{1b}", 1), "abcd.nzb");
+        assert_eq!(download_filename("\u{0}\u{1}", 9), "job-9.nzb");
+        let long = download_filename(&"y".repeat(500), 1);
+        assert_eq!(long.len(), 200);
+        assert!(long.ends_with(".nzb"));
+        // A cut never splits a character.
+        let wide = download_filename(&"名".repeat(100), 1);
+        assert!(wide.len() <= 200);
+        assert_eq!(wide, format!("{}.nzb", "名".repeat(65)));
     }
 
     #[test]

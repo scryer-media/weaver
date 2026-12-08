@@ -27,7 +27,9 @@ use tokio::sync::watch;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database;
-use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx, max_rows_for_tx};
+use weaver_server_db::persistence::sql_runtime::{
+    SqlArg, SqlRuntime, SqlTx, max_rows_for_engine, max_rows_for_tx,
+};
 
 /// A tag as given, trimmed; `None` when it is not a tag: empty, or with a
 /// comma in it (qBittorrent `Tag::isValid`).
@@ -626,6 +628,7 @@ pub trait TagsQueries {
     fn tag_revision(&self) -> u64;
     fn subscribe_tag_changes(&self) -> watch::Receiver<u64>;
     fn job_tags(&self, job_id: JobId) -> Result<Vec<String>, StateError>;
+    fn tags_of_jobs(&self, job_ids: &[JobId]) -> Result<HashMap<u64, Vec<String>>, StateError>;
     fn made_tags(&self) -> Result<Vec<String>, StateError>;
     fn create_tags<'a>(&self, tags: impl IntoIterator<Item = &'a str>) -> Result<(), StateError>;
     fn delete_tags<'a>(&self, tags: impl IntoIterator<Item = &'a str>) -> Result<(), StateError>;
@@ -729,6 +732,54 @@ impl<T: TagStore> TagsQueries for T {
             .collect::<Result<Vec<_>, _>>()
         })?;
         Ok(sorted_tags(tags))
+    }
+
+    /// The tags of each job `job_ids` names, in [`tag_order`]; a job with
+    /// none is left out. From the tags in memory when nothing changed them
+    /// since, else read by the jobs' ids on the table's key, one statement
+    /// per bind limit, never every job's.
+    fn tags_of_jobs(&self, job_ids: &[JobId]) -> Result<HashMap<u64, Vec<String>>, StateError> {
+        if let Some(snapshot) = self.cached_tag_snapshot() {
+            return Ok(job_ids
+                .iter()
+                .filter_map(|&id| {
+                    let tags = snapshot.of(id);
+                    (!tags.is_empty()).then(|| (id.0, tags.to_vec()))
+                })
+                .collect());
+        }
+        let ids: Vec<i64> = job_ids
+            .iter()
+            .filter_map(|id| i64::try_from(id.0).ok())
+            .collect();
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let datastore = self.datastore();
+        let rows = self.run_sql_blocking_read(async move {
+            let mut rows = Vec::new();
+            for chunk in ids.chunks(max_rows_for_engine(datastore.engine(), 1)) {
+                let (placeholders, args) = id_args(chunk);
+                for row in SqlRuntime::fetch_all(
+                    datastore.read_exec(),
+                    &format!("SELECT job_id, tag FROM job_tags WHERE job_id IN ({placeholders})"),
+                    &args,
+                )
+                .await?
+                {
+                    rows.push((row.i64("job_id")?, row.text("tag")?));
+                }
+            }
+            Ok(rows)
+        })?;
+        let mut by_job: HashMap<u64, Vec<String>> = HashMap::new();
+        for (id, tag) in rows {
+            by_job.entry(id as u64).or_default().push(tag);
+        }
+        Ok(by_job
+            .into_iter()
+            .map(|(id, tags)| (id, sorted_tags(tags)))
+            .collect())
     }
 
     /// Every tag made, in [`tag_order`]. From the tags in memory when

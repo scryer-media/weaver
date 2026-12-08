@@ -3754,6 +3754,10 @@ type PostingJob {
 	Its progress while a run is under way for it; null otherwise.
 	"""
 	progress: PostingProgress
+	"""
+	Its tags, in tag order.
+	"""
+	tags: [String!]!
 }
 
 """

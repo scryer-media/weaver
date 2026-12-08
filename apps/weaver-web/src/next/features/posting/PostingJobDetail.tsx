@@ -65,6 +65,7 @@ interface PostingJobDetailData {
     errorCode: string | null;
     errorText: string | null;
     nzbLength: number | null;
+    tags: string[];
     progress: {
       phase: PostingJobStatus;
       postedArticles: number;
@@ -196,6 +197,7 @@ export function PostingJobDetail({ id }: { id: number }) {
     ],
     [t("next.posting.profile"), job.profileName ?? EM_DASH],
     [t("next.posting.baseDir"), job.baseDir],
+    [t("next.tags.title"), job.tags.length ? job.tags.join(", ") : EM_DASH],
   ];
 
   return (

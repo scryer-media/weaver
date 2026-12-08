@@ -30,7 +30,16 @@ use crate::settings::{
 
 const JOB_COLUMNS: &str = "id, name, status, created_at, started_at, settled_at, profile_name, \
      base_dir, total_bytes, total_articles, posted_articles, failed_tries, reposts, elapsed_ms, \
-     error_code, error_text, nzb_path, nzb_len, nzb_blake3";
+     error_code, error_text, nzb_path, nzb_len, nzb_blake3, staging_dir";
+
+// The disk-fit pick's statements: the least staging over the queued jobs,
+// then the oldest queued job, of all or of those that fit.
+pub const LEAST_QUEUED_STAGING_SQL: &str =
+    "SELECT MIN(staging_bytes) AS least FROM posting_jobs WHERE status = {}";
+pub const NEXT_QUEUED_SQL: &str =
+    "SELECT id FROM posting_jobs WHERE status = {} ORDER BY id LIMIT 1";
+pub const NEXT_QUEUED_FITTING_SQL: &str = "SELECT id FROM posting_jobs WHERE status = {} \
+     AND staging_bytes <= {} ORDER BY id LIMIT 1";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -106,6 +115,7 @@ fn job_from_row(row: &SqlRow) -> Result<PostingJobRow, StateError> {
             .map(|len| u64::try_from(len).map_err(|_| corrupt("NZB length", len)))
             .transpose()?,
         nzb_blake3,
+        staging_dir: row.opt_text("staging_dir")?,
     })
 }
 
@@ -281,32 +291,56 @@ where
     }
 
     // The oldest queued job, by `(status, id)`; with `fits`, the oldest
-    // whose staging needs no more than that, the rows passed over filtered
-    // in that range.
+    // whose staging needs no more than that. Whether any queued job fits is
+    // asked first, as the least staging a queued job needs, from the
+    // `(status, staging_bytes)` index alone, so a queue where nothing fits
+    // is answered without walking it; only when one fits are the queued
+    // rows walked by id, the rows passed over filtered in that range.
     pub fn next_queued(&self, fits: Option<u64>) -> Result<Option<u64>, StateError> {
+        let queued = SqlArg::I64(PostingStatus::Queued.code());
+        if let Some(fits) = fits {
+            let least = self.least_queued_staging()?;
+            if least.is_none_or(|least| least > fits) {
+                return Ok(None);
+            }
+        }
         let datastore = self.db.datastore();
         self.read_sql(async move {
-            let queued = SqlArg::I64(PostingStatus::Queued.code());
             let row = match fits {
                 None => {
-                    SqlRuntime::fetch_optional(
-                        datastore.read_exec(),
-                        "SELECT id FROM posting_jobs WHERE status = {} ORDER BY id LIMIT 1",
-                        &[queued],
-                    )
-                    .await?
+                    SqlRuntime::fetch_optional(datastore.read_exec(), NEXT_QUEUED_SQL, &[queued])
+                        .await?
                 }
                 Some(fits) => {
                     SqlRuntime::fetch_optional(
                         datastore.read_exec(),
-                        "SELECT id FROM posting_jobs WHERE status = {} \
-                         AND staging_bytes <= {} ORDER BY id LIMIT 1",
+                        NEXT_QUEUED_FITTING_SQL,
                         &[queued, SqlArg::I64(db_i64(fits))],
                     )
                     .await?
                 }
             };
             row.map(|row| count(&row, "id")).transpose()
+        })
+    }
+
+    // The least staging a queued job needs, or none with no queued job.
+    fn least_queued_staging(&self) -> Result<Option<u64>, StateError> {
+        let datastore = self.db.datastore();
+        self.read_sql(async move {
+            SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                LEAST_QUEUED_STAGING_SQL,
+                &[SqlArg::I64(PostingStatus::Queued.code())],
+            )
+            .await?
+            .map(|row| row.opt_i64("least"))
+            .transpose()
+            .map(|least| {
+                least
+                    .flatten()
+                    .map(|least| u64::try_from(least).unwrap_or(0))
+            })
         })
     }
 
@@ -432,29 +466,49 @@ where
         Ok(moved > 0)
     }
 
-    // A queued job `id` starts preparing at `now`: whether it was queued.
-    pub fn start(&self, id: u64, now: i64) -> Result<bool, StateError> {
+    // A queued job `id` starts preparing at `now`. Its staging folder is
+    // `staging` when it never started before, and the folder it recorded
+    // then when it did. The folder it runs in, or none when it was not
+    // queued.
+    pub fn start(&self, id: u64, now: i64, staging: &str) -> Result<Option<String>, StateError> {
         let datastore = self.db.datastore();
+        let staging = staging.to_owned();
         let started = self.db.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "posting.start_job", |tx| {
+                let staging = staging.clone();
                 Box::pin(async move {
-                    tx.execute(
-                        "UPDATE posting_jobs SET status = {}, error_code = NULL, error_text = NULL, \
-                         started_at = COALESCE(started_at, {}) WHERE id = {} AND status = {}",
-                        &[
-                            SqlArg::I64(PostingStatus::Preparing.code()),
-                            SqlArg::I64(now),
-                            SqlArg::I64(db_i64(id)),
-                            SqlArg::I64(PostingStatus::Queued.code()),
-                        ],
+                    let moved = tx
+                        .execute(
+                            "UPDATE posting_jobs SET status = {}, error_code = NULL, \
+                             error_text = NULL, started_at = COALESCE(started_at, {}), \
+                             staging_dir = COALESCE(staging_dir, {}) \
+                             WHERE id = {} AND status = {}",
+                            &[
+                                SqlArg::I64(PostingStatus::Preparing.code()),
+                                SqlArg::I64(now),
+                                SqlArg::Text(staging),
+                                SqlArg::I64(db_i64(id)),
+                                SqlArg::I64(PostingStatus::Queued.code()),
+                            ],
+                        )
+                        .await?;
+                    if moved == 0 {
+                        return Ok(None);
+                    }
+                    tx.fetch_optional(
+                        "SELECT staging_dir FROM posting_jobs WHERE id = {}",
+                        &[SqlArg::I64(db_i64(id))],
                     )
-                    .await
+                    .await?
+                    .map(|row| row.opt_text("staging_dir"))
+                    .transpose()
+                    .map(Option::flatten)
                 })
             })
             .await
         })?;
         self.wrote();
-        Ok(started > 0)
+        Ok(started)
     }
 
     // Job `id`'s resume state: its format version and bytes.

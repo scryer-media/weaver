@@ -13,6 +13,8 @@ CREATE TABLE posting_jobs (
     total_articles   BIGINT NOT NULL DEFAULT 0,
     -- What its staging needs on the intermediate disk, fixed at creation.
     staging_bytes    BIGINT NOT NULL DEFAULT 0,
+    -- The folder its staging is in, fixed when it first starts.
+    staging_dir      TEXT,
     posted_articles  BIGINT NOT NULL DEFAULT 0,
     failed_tries     BIGINT NOT NULL DEFAULT 0,
     reposts          BIGINT NOT NULL DEFAULT 0,
@@ -27,6 +29,9 @@ CREATE TABLE posting_jobs (
 CREATE INDEX posting_jobs_status_id ON posting_jobs (status, id);
 -- Retention of settled jobs.
 CREATE INDEX posting_jobs_settled_at ON posting_jobs (settled_at);
+-- The disk-fit pick: the least staging a queued job needs, and the queued
+-- jobs that fit.
+CREATE INDEX posting_jobs_status_staging ON posting_jobs (status, staging_bytes);
 
 -- A job's plan and progress as the posting engine encodes them, read by
 -- the job's id only. Gone once the job settles.

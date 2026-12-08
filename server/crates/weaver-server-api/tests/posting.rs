@@ -352,6 +352,59 @@ async fn a_job_page_is_one_read() {
     assert_eq!(service.store().reads() - before, 1);
 }
 
+// A job's tags, on a page and on its own; a job with none has an empty
+// list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_lists_its_tags() {
+    let harness = TestHarness::new_with_posting(true).await;
+    let service = service(&harness);
+    runner_idle(&service).await;
+    let plain = seed_jobs(&service, 1).await[0];
+    let store = service.store().clone();
+    let tagged = tokio::task::spawn_blocking(move || {
+        store
+            .create(NewPostingJob {
+                name: "tagged".to_owned(),
+                created_at: 1_700_000_000_000,
+                profile_name: None,
+                base_dir: "/posting".to_owned(),
+                total_bytes: 1,
+                total_articles: 1,
+                staging_bytes: 0,
+                format_version: 2,
+                state: vec![0],
+                tags: vec!["tv".to_owned(), "Archive".to_owned()],
+            })
+            .unwrap()
+    })
+    .await
+    .unwrap();
+
+    let before = service.store().reads();
+    let response = harness
+        .execute(&format!(
+            "{{ postingJobs {{ items {{ id tags }} }} postingJob(id: {tagged}) {{ tags }} }}"
+        ))
+        .await;
+    assert_no_errors(&response);
+    assert_eq!(service.store().reads() - before, 2);
+    let data = response_data(&response);
+    let items = data["postingJobs"]["items"].as_array().unwrap();
+    let tags_of = |id: u64| {
+        items
+            .iter()
+            .find(|item| item["id"].as_u64() == Some(id))
+            .map(|item| item["tags"].clone())
+            .unwrap()
+    };
+    assert_eq!(tags_of(tagged), serde_json::json!(["Archive", "tv"]));
+    assert_eq!(tags_of(plain), serde_json::json!([]));
+    assert_eq!(
+        data["postingJob"]["tags"],
+        serde_json::json!(["Archive", "tv"])
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn inputs_outside_the_allowed_folders_are_refused() {
     let harness = TestHarness::new_with_posting(true).await;

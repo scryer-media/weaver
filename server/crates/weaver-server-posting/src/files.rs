@@ -65,6 +65,46 @@ pub fn delete_staged(staging: &Path, names: &[String]) {
     remove_if_empty(staging);
 }
 
+// Whether `name` is an in-progress output par2-rs stages beside a PAR2
+// target: `.par2-create-{process}-{stamp}-{index}-{attempt}.tmp`, four runs
+// of digits. Its backup and quarantine folders carry a word after
+// `.par2-create-` and are not matched.
+pub fn is_par2_stage_name(name: &str) -> bool {
+    let Some(middle) = name
+        .strip_prefix(".par2-create-")
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+    else {
+        return false;
+    };
+    let mut parts = 0;
+    for part in middle.split('-') {
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return false;
+        }
+        parts += 1;
+    }
+    parts == 4
+}
+
+// Delete from a job's own staging folder the in-progress PAR2 outputs a
+// hard kill left behind, and nothing else. A folder not yet made is fine.
+pub fn remove_par2_residue(staging: &Path) {
+    let entries = match std::fs::read_dir(staging) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => {
+            tracing::warn!(path = %staging.display(), %error, "could not read a posting staging folder");
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
+        if is_file && entry.file_name().to_str().is_some_and(is_par2_stage_name) {
+            delete_file(&entry.path());
+        }
+    }
+}
+
 // Remove a job's staging folder when it is empty.
 pub fn remove_if_empty(staging: &Path) {
     match std::fs::remove_dir(staging) {
