@@ -3278,6 +3278,8 @@ export const nextZh: LocaleDictionary = {
   "next.posting.obfuscation.FULL": "完全",
   "next.posting.recovery.NONE": "无",
   "next.posting.recovery.PAR_2": "PAR2",
+  "next.posting.recovery.PAR_3": "PAR3",
+  "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 和 PAR3",
   "next.posting.packaging.DIRECT": "直接",
   "next.posting.packaging.SEVEN_Z": "7z 压缩包",
   "next.posting.codec.STORE": "仅存储",
@@ -3299,6 +3301,8 @@ export const nextZh: LocaleDictionary = {
     "{{files}} 个文件和 {{folders}} 个文件夹，打包在压缩包中",
   "next.posting.planEmptyLeftOut":
     "{{files}} 个文件和 {{folders}} 个文件夹，不发布",
+  "next.posting.planEmptyRecorded":
+    "{{files}} 个文件和 {{folders}} 个文件夹，记录在 PAR3 集中",
   "next.posting.reset": "重置",
   "next.posting.defaults": "我的默认值",
   "next.posting.defaultsNote":

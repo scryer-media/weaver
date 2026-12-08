@@ -6789,6 +6789,7 @@ dependencies = [
  "blake3",
  "blake3-scryer-media",
  "par2-rs",
+ "par3-rs",
  "sevenz-turbo",
  "thiserror 2.0.21",
  "weaver-nntp",

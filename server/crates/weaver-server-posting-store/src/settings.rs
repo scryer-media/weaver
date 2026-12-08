@@ -53,6 +53,8 @@ impl From<ObfuscationSetting> for Obfuscation {
 pub enum RecoverySetting {
     None,
     Par2,
+    Par3,
+    Par2AndPar3,
 }
 
 impl From<RecoverySetting> for Recovery {
@@ -60,6 +62,8 @@ impl From<RecoverySetting> for Recovery {
         match value {
             RecoverySetting::None => Self::None,
             RecoverySetting::Par2 => Self::Par2,
+            RecoverySetting::Par3 => Self::Par3,
+            RecoverySetting::Par2AndPar3 => Self::Par2AndPar3,
         }
     }
 }
@@ -547,5 +551,41 @@ mod tests {
             text,
             r#"{"version":1,"packaging":"seven_z","codec":"lzma2","level":7}"#
         );
+    }
+
+    // Each recovery kind resolves to the engine's, and is stored by name.
+    #[test]
+    fn each_recovery_kind_resolves_and_is_stored_by_name() {
+        let base = PostingSettings {
+            groups: Some(vec!["alt.binaries.test".into()]),
+            from: Some("me@example.invalid".into()),
+            ..PostingSettings::default()
+        };
+        let empty = PostingSettings::default();
+        for (setting, engine, stored) in [
+            (RecoverySetting::None, Recovery::None, "none"),
+            (RecoverySetting::Par2, Recovery::Par2, "par2"),
+            (RecoverySetting::Par3, Recovery::Par3, "par3"),
+            (
+                RecoverySetting::Par2AndPar3,
+                Recovery::Par2AndPar3,
+                "par2_and_par3",
+            ),
+        ] {
+            let job = PostingSettings {
+                recovery: Some(setting),
+                ..base.clone()
+            };
+            let resolved = resolve(&job, &empty, &empty).unwrap();
+            assert_eq!(resolved.job_settings(JobSeed([0; 32]), 0).recovery, engine);
+            let layer = PostingSettings {
+                recovery: Some(setting),
+                ..PostingSettings::default()
+            };
+            assert_eq!(
+                encode_settings(&layer).unwrap(),
+                format!(r#"{{"version":1,"recovery":"{stored}"}}"#)
+            );
+        }
     }
 }

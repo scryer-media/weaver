@@ -3474,6 +3474,8 @@ export const nextKo: LocaleDictionary = {
   "next.posting.obfuscation.FULL": "전체",
   "next.posting.recovery.NONE": "없음",
   "next.posting.recovery.PAR_2": "PAR2",
+  "next.posting.recovery.PAR_3": "PAR3",
+  "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 및 PAR3",
   "next.posting.packaging.DIRECT": "그대로",
   "next.posting.packaging.SEVEN_Z": "7z 압축 파일",
   "next.posting.codec.STORE": "무압축",
@@ -3497,6 +3499,8 @@ export const nextKo: LocaleDictionary = {
     "파일 {{files}}개와 폴더 {{folders}}개, 압축 파일에 포함",
   "next.posting.planEmptyLeftOut":
     "파일 {{files}}개와 폴더 {{folders}}개, 게시하지 않음",
+  "next.posting.planEmptyRecorded":
+    "파일 {{files}}개와 폴더 {{folders}}개, PAR3 세트에 기록",
   "next.posting.reset": "초기화",
   "next.posting.defaults": "내 기본값",
   "next.posting.defaultsNote":

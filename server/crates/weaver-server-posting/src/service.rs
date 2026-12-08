@@ -19,8 +19,8 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use weaver_nntp::NntpClient;
 use weaver_posting::{
-    ArchiveError, Clock, JobError, JobSeed, PostCancel, PostProgress, RESUME_FORMAT_VERSION,
-    ResumeProgress, ResumeState, plan_job,
+    ArchiveError, Clock, JobError, JobPlan, JobSeed, PostCancel, PostProgress,
+    RESUME_FORMAT_VERSION, ResumeProgress, ResumeState, par3_names, plan_job,
 };
 use weaver_server_base::runtime::hardware_profile::HardwareProfile;
 use weaver_server_base::runtime::system_profile::SystemProfile;
@@ -215,6 +215,8 @@ pub struct PlanPreview {
     pub empty_files: usize,
     pub empty_dirs: usize,
     pub packs_empty_entries: bool,
+    // Whether its PAR3 set records them instead (direct mode with PAR3).
+    pub par3_records_empty_entries: bool,
 }
 
 // Why a run is being stopped.
@@ -586,10 +588,12 @@ impl PostingService {
                 settings.job_settings(JobSeed([0; 32]), date),
             )
             .map_err(|error| PostingError::PlanInvalid(error.to_string()))?;
+            check_par3_memory(&inner, &plan)?;
             Ok(PlanPreview {
                 size: PlanSize::of(&plan),
                 settings,
                 packs_empty_entries: plan.packs_empty_entries(),
+                par3_records_empty_entries: plan.par3_records_empty_entries(),
                 empty_files: plan.empty_files.len(),
                 empty_dirs: plan.empty_dirs.len(),
                 archive_name: plan.archive.map(|archive| archive.name),
@@ -616,6 +620,7 @@ impl PostingService {
                 settings.job_settings(seed, clock.unix_time().as_secs()),
             )
             .map_err(|error| PostingError::PlanInvalid(error.to_string()))?;
+            check_par3_memory(&inner, &plan)?;
             let size = PlanSize::of(&plan);
             let state = ResumeState {
                 plan,
@@ -885,12 +890,28 @@ pub(crate) fn delete_staging(inner: &Inner, id: u64, staging: &Path) {
             .map(|state| {
                 // The archive's name comes from the plan, so one a stopped
                 // run left part-written, before its record, goes too.
+                // PAR3 files are written under their final names, known
+                // from the plan's shape, so ones a stopped run left before
+                // their record go too. In 7z mode the run sizes the set
+                // again over the archive; its names are in the record.
+                let par3 = match (&state.plan.par2, state.plan.archive.is_none()) {
+                    (Some(shape), true) if state.plan.settings.recovery.par3() => {
+                        par3_names(&state.plan.name, shape)
+                    }
+                    _ => Vec::new(),
+                };
                 let archive = state.plan.archive.map(|archive| archive.name);
                 let recovery = state.progress.recovery.unwrap_or_default();
-                archive
+                let mut names: Vec<String> = archive
                     .into_iter()
                     .chain(recovery.into_iter().map(|file| file.name))
-                    .collect()
+                    .collect();
+                for name in par3 {
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+                names
             })
             .unwrap_or_default(),
         Ok(None) => Vec::new(),
@@ -900,6 +921,22 @@ pub(crate) fn delete_staging(inner: &Inner, id: u64, staging: &Path) {
         }
     };
     files::delete_staged(staging, &names);
+}
+
+// Refuse a plan whose PAR3 set this machine cannot make: `par3-rs` holds
+// every recovery block while it reads the payload, and is held to the
+// repair memory a run is given. Refused here, the job is never made.
+fn check_par3_memory(inner: &Inner, plan: &JobPlan) -> Result<(), PostingError> {
+    let Some(need) = plan.par3_memory_bytes() else {
+        return Ok(());
+    };
+    let limit = u64::try_from((inner.env.memory)().par2_bytes).unwrap_or(u64::MAX);
+    if need > limit {
+        return Err(PostingError::PlanInvalid(format!(
+            "PAR3 creation would hold {need} bytes of recovery blocks, over the {limit} bytes this machine gives recovery creation; choose PAR2 or a smaller job"
+        )));
+    }
+    Ok(())
 }
 
 // The code and text a failed run settles with.

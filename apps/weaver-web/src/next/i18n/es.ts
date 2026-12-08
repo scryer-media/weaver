@@ -3596,6 +3596,8 @@ export const nextEs: LocaleDictionary = {
   "next.posting.obfuscation.FULL": "Completa",
   "next.posting.recovery.NONE": "Ninguna",
   "next.posting.recovery.PAR_2": "PAR2",
+  "next.posting.recovery.PAR_3": "PAR3",
+  "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 y PAR3",
   "next.posting.packaging.DIRECT": "Directo",
   "next.posting.packaging.SEVEN_Z": "Archivo 7z",
   "next.posting.codec.STORE": "Almacenar",
@@ -3619,6 +3621,8 @@ export const nextEs: LocaleDictionary = {
     "{{files}} archivos y {{folders}} carpetas, empaquetados en el archivo",
   "next.posting.planEmptyLeftOut":
     "{{files}} archivos y {{folders}} carpetas, no publicados",
+  "next.posting.planEmptyRecorded":
+    "{{files}} archivos y {{folders}} carpetas, registrados en el conjunto PAR3",
   "next.posting.reset": "Restablecer",
   "next.posting.defaults": "Mis predeterminados",
   "next.posting.defaultsNote":

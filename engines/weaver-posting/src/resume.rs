@@ -279,6 +279,8 @@ fn write_settings(out: &mut Writer, settings: &JobSettings) {
     out.u8(match settings.recovery {
         Recovery::None => 0,
         Recovery::Par2 => 1,
+        Recovery::Par3 => 2,
+        Recovery::Par2AndPar3 => 3,
     });
     out.u8(u8::from(settings.keep_staging));
     match settings.packaging {
@@ -326,6 +328,8 @@ fn read_settings(input: &mut Reader<'_>) -> Result<JobSettings, ResumeError> {
     let recovery = match input.u8()? {
         0 => Recovery::None,
         1 => Recovery::Par2,
+        2 => Recovery::Par3,
+        3 => Recovery::Par2AndPar3,
         _ => return Err(ResumeError::Value("a recovery kind")),
     };
     let keep_staging = input.flag()?;

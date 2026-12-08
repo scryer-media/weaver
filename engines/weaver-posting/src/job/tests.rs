@@ -16,6 +16,7 @@ use crate::identity::{JobSeed, Obfuscation};
 use crate::lanes::PoolLanes;
 
 mod obfuscation;
+mod par3;
 mod resume;
 mod sevenz;
 

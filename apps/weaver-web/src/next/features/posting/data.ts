@@ -65,7 +65,7 @@ export function postingRemovable(status: PostingJobStatus): boolean {
 }
 
 export type PostingObfuscation = "NONE" | "NAMES" | "FULL";
-export type PostingRecovery = "NONE" | "PAR_2";
+export type PostingRecovery = "NONE" | "PAR_2" | "PAR_3" | "PAR_2_AND_PAR_3";
 export type PostingPackaging = "DIRECT" | "SEVEN_Z";
 export type PostingCodec = "STORE" | "LZMA_2" | "ZSTD";
 export type PostingLayer = "JOB" | "PROFILE" | "DEFAULTS" | "BUILT_IN";

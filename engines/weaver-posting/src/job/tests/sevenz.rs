@@ -182,7 +182,7 @@ fn a_lost_archive_part_is_repaired_from_the_par2_over_it() {
 }
 
 // The NZB an uninterrupted run of `plan` writes.
-fn reference_nzb(plan: &JobPlan) -> Vec<u8> {
+pub(super) fn reference_nzb(plan: &JobPlan) -> Vec<u8> {
     let staging = dir("staging");
     let harness = Harness::new(Script::default(), 3);
     run(&harness, plan, &options(&staging.0))
@@ -193,7 +193,7 @@ fn reference_nzb(plan: &JobPlan) -> Vec<u8> {
 
 // Resume `state` on `server` and check the NZB is `expected` and no
 // Message-ID went out twice. Returns how often the archive read an input.
-fn resume_and_compare(
+pub(super) fn resume_and_compare(
     server: &Server,
     state: ResumeState,
     staging: &Path,

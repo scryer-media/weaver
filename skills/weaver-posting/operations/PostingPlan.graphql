@@ -16,6 +16,7 @@ query PostingPlan($input: PostingJobInput!) {
     emptyFileCount
     emptyDirCount
     packsEmptyEntries
+    par3RecordsEmptyEntries
     settings {
       values {
         groups

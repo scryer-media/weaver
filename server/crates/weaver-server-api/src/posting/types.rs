@@ -110,6 +110,11 @@ pub enum PostingRecoveryGql {
     None,
     /// A PAR2 set.
     Par2,
+    /// A PAR3 set with the PAR2 set's slice and recovery count. In direct
+    /// mode it also records the empty files and folders.
+    Par3,
+    /// A PAR2 set, then a PAR3 set.
+    Par2AndPar3,
 }
 
 impl From<RecoverySetting> for PostingRecoveryGql {
@@ -117,6 +122,8 @@ impl From<RecoverySetting> for PostingRecoveryGql {
         match value {
             RecoverySetting::None => Self::None,
             RecoverySetting::Par2 => Self::Par2,
+            RecoverySetting::Par3 => Self::Par3,
+            RecoverySetting::Par2AndPar3 => Self::Par2AndPar3,
         }
     }
 }
@@ -126,6 +133,8 @@ impl From<PostingRecoveryGql> for RecoverySetting {
         match value {
             PostingRecoveryGql::None => Self::None,
             PostingRecoveryGql::Par2 => Self::Par2,
+            PostingRecoveryGql::Par3 => Self::Par3,
+            PostingRecoveryGql::Par2AndPar3 => Self::Par2AndPar3,
         }
     }
 }
@@ -438,8 +447,12 @@ pub struct PostingPlanGql {
     /// Empty folders among its inputs.
     pub empty_dir_count: u64,
     /// Whether its empty files and folders are posted, packed in its 7z
-    /// archive. In direct mode they are left out.
+    /// archive. In direct mode they are left out, unless the PAR3 set
+    /// records them.
     pub packs_empty_entries: bool,
+    /// Whether its empty files and folders are recorded in its PAR3 set, so
+    /// a repair can make them: in direct mode with PAR3.
+    pub par3_records_empty_entries: bool,
     pub settings: PostingResolvedSettingsGql,
 }
 
@@ -455,6 +468,7 @@ impl From<PlanPreview> for PostingPlanGql {
             empty_file_count: preview.empty_files as u64,
             empty_dir_count: preview.empty_dirs as u64,
             packs_empty_entries: preview.packs_empty_entries,
+            par3_records_empty_entries: preview.par3_records_empty_entries,
             settings: preview.settings.into(),
         }
     }

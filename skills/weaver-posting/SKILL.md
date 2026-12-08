@@ -60,7 +60,7 @@ settings when it is made; later saves do not change it.
 | `articleBytes` | Payload bytes of one article. |
 | `lineLength` | yEnc line length. |
 | `check`, `checkDelayMs` | Whether posted articles are checked on the server, and after how long. |
-| `recovery` | `NONE` or `PAR_2` (a PAR2 set posted with the files). |
+| `recovery` | `NONE`, `PAR_2` (a PAR2 set posted with the files), `PAR_3` (a PAR3 set) or `PAR_2_AND_PAR_3` (a PAR2 set, then a PAR3 set). A PAR3 set that needs more memory than the host gives recovery creation is refused at plan time. |
 | `laneCount` | The most connections the job posts on at once; null = the connections of the servers that may post. |
 | `packaging` | `DIRECT` posts each file as it is. `SEVEN_Z` packs the inputs into one archive, `{name}.7z`, posted in their place, with the recovery set made over the archive; file names are then only inside the archive, and empty files and folders are packed instead of left out. |
 | `codec`, `level`, `solid` | A `SEVEN_Z` job's archive: `codec` `STORE`, `LZMA_2` (`level` 0 to 9) or `ZSTD` (`level` 1 to 22); `solid` compresses the files as one stream. |
@@ -79,7 +79,8 @@ values from there; do not assume them.
   staging bytes, groups, From and obfuscation from `PostingPlan`, and for a
   `SEVEN_Z` job its `archiveName` and codec; any empty files and folders
   (`emptyFileCount`, `emptyDirCount`), said as packed when
-  `packsEmptyEntries` is true and not posted when it is false; for a job
+  `packsEmptyEntries` is true, recorded in the PAR3 set when
+  `par3RecordsEmptyEntries` is true, and not posted otherwise; for a job
   action the job's id, name and status; for a save the fields before and
   after.
 - Posting publishes the files to Usenet. Articles once posted are not taken

@@ -22,7 +22,9 @@ use weaver_server_posting_store::{
 use weaver_server_settings::tags::TagsQueries;
 
 use crate::clock::PostingClock;
-use crate::service::{CreateRequest, LiveJob, PostingEnv, PostingFolders, PostingService};
+use crate::service::{
+    CreateRequest, LiveJob, PostingEnv, PostingFolders, PostingService, RunMemory,
+};
 use crate::{nzb_path, prune_settled_posting};
 
 // The date every job here is planned at.
@@ -462,6 +464,117 @@ async fn a_sevenz_job_plans_stages_and_posts_one_archive() {
     assert_eq!(row.counters.posted_articles, segments as u64);
     no_repeats(&server.posted());
     assert!(!staged(&instance, job.id));
+    service.shutdown().await;
+}
+
+// A PAR2-and-PAR3 job plans its empty entries into the PAR3 set, stages no
+// more than its plan booked, and posts the PAR3 set after the PAR2 set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_par3_job_stages_within_its_plan_and_posts_both_sets() {
+    let root = temp();
+    let files = inputs(root.path());
+    std::fs::write(root.path().join("show/empty.txt"), b"").unwrap();
+    std::fs::create_dir_all(root.path().join("show/extras")).unwrap();
+    let server = Arc::new(Server::start());
+    server.hold_at(3);
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+    let par3 = |root: &Path, recovery| CreateRequest {
+        inputs: vec![root.join("show")],
+        overrides: PostingSettings {
+            recovery: Some(recovery),
+            ..PostingSettings::default()
+        },
+        ..request(root, &files)
+    };
+
+    let par2 = service
+        .plan(par3(root.path(), RecoverySetting::Par2))
+        .await
+        .unwrap();
+    assert!(!par2.par3_records_empty_entries);
+    let plan = service
+        .plan(par3(root.path(), RecoverySetting::Par2AndPar3))
+        .await
+        .unwrap();
+    assert!(plan.par3_records_empty_entries);
+    assert!(!plan.packs_empty_entries);
+    assert!(plan.size.recovery_bytes > par2.size.recovery_bytes);
+
+    let job = service
+        .create(par3(root.path(), RecoverySetting::Par2AndPar3))
+        .await
+        .unwrap();
+    wait_holding(&server).await;
+    service.pause(job.id).await.unwrap();
+    server.open();
+    wait_status(&service, job.id, PostingStatus::Paused).await;
+    let staging = crate::files::staging_dir(&instance.intermediate(), job.id);
+    let mut staged_bytes = 0;
+    let mut par3_files = 0;
+    for entry in std::fs::read_dir(&staging).unwrap() {
+        let entry = entry.unwrap();
+        staged_bytes += entry.metadata().unwrap().len();
+        par3_files += usize::from(entry.file_name().to_string_lossy().ends_with(".par3"));
+    }
+    assert!(par3_files > 1);
+    assert!(
+        staged_bytes <= plan.size.staging_bytes(),
+        "{staged_bytes} > {}",
+        plan.size.staging_bytes()
+    );
+
+    service.resume(job.id).await.unwrap();
+    let row = wait_status(&service, job.id, PostingStatus::Posted).await;
+    let names: Vec<String> = weaver_nzb::parse_nzb(&read_nzb(&row))
+        .unwrap()
+        .files
+        .iter()
+        .map(|file| file.filename().unwrap().to_owned())
+        .collect();
+    let first_par3 = names.iter().position(|name| name == "show.par3").unwrap();
+    let last_par2 = names
+        .iter()
+        .rposition(|name| name.ends_with(".par2"))
+        .unwrap();
+    assert!(last_par2 < first_par3, "{names:?}");
+    no_repeats(&server.posted());
+    assert!(!staged(&instance, job.id));
+    service.shutdown().await;
+}
+
+// A PAR3 set this machine cannot hold in its recovery memory is refused at
+// plan time, and the job is never made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_par3_set_past_the_recovery_memory_is_refused_at_plan() {
+    let root = temp();
+    let files = inputs(root.path());
+    let instance = Instance::new(memory_db(), None);
+    let db = instance.db.clone();
+    blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
+    let mut env = instance.env();
+    env.memory = Arc::new(|| RunMemory {
+        buffer_bytes: 32 * 1024 * 1024,
+        par2_bytes: 4096,
+    });
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+    let request = CreateRequest {
+        overrides: PostingSettings {
+            recovery: Some(RecoverySetting::Par3),
+            ..PostingSettings::default()
+        },
+        ..request(root.path(), &files)
+    };
+    let error = service.plan(request.clone()).await.unwrap_err();
+    assert_eq!(error.code(), Some(codes::POSTING_PLAN_INVALID));
+    let error = service.create(request).await.unwrap_err();
+    assert_eq!(error.code(), Some(codes::POSTING_PLAN_INVALID));
+    let jobs = service.clone();
+    assert!(
+        blocking(move || jobs.store().list(None, None, 10).unwrap())
+            .await
+            .is_empty()
+    );
     service.shutdown().await;
 }
 

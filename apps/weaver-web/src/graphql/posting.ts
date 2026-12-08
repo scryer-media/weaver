@@ -111,6 +111,7 @@ export const POSTING_PLAN_QUERY = gql`
       emptyFileCount
       emptyDirCount
       packsEmptyEntries
+      par3RecordsEmptyEntries
       settings {
         values {
           ...PostingSettingsLayerFields

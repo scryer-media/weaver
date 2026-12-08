@@ -8,6 +8,10 @@
 // and power-of-two volumes `par2_shape` chose. `par2-rs` writes the files;
 // it stages each beside its target under a name of its own and removes that
 // stage on any failure, so the job owns only the outputs it is handed back.
+//
+// The PAR3 set takes the same slice and recovery count. `par3-rs` writes it
+// under its final names, which are known before it starts, so the job lists
+// them first.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -60,6 +64,13 @@ pub enum RecoveryError {
     NameNotUtf8 { path: PathBuf },
     #[error("PAR2 creation was given no file")]
     NoInputs,
+    #[error("PAR3 creation: {0}")]
+    Par3(par3_rs::Par3Error),
+    #[error("PAR3 creation wrote {found:?}, not the job's {expected:?}")]
+    Par3Layout {
+        expected: Vec<String>,
+        found: Vec<String>,
+    },
     #[error("cancelled")]
     Cancelled,
 }
@@ -173,6 +184,136 @@ pub fn create_par2(
         });
     }
     // The index stays first; the volumes go smallest first.
+    staged[1..].sort_by(|a, b| a.size.cmp(&b.size).then_with(|| a.name.cmp(&b.name)));
+    Ok(staged)
+}
+
+// What PAR3 creation is given beside the files.
+pub struct Par3Request<'a> {
+    pub staging: &'a Path,
+    // The index is `{stem}.par3`, each volume `{stem}.volA+B.par3`.
+    pub stem: &'a str,
+    // The PAR2 set's slice and recovery count, which the PAR3 set takes too.
+    pub shape: &'a Par2Shape,
+    // The most the encoder may hold: it keeps every recovery block.
+    pub memory_limit: u64,
+}
+
+// The bytes PAR3 creation holds for `shape`: each recovery block and one
+// block of scratch.
+pub fn par3_memory_bytes(shape: &Par2Shape) -> u64 {
+    (u64::from(shape.recovery_blocks) + 1).saturating_mul(shape.slice_bytes)
+}
+
+// The names a PAR3 set of `shape` is written under: the index, then each
+// volume in order. Volumes hold 1, 2, 4, ... blocks as the PAR2 volumes do;
+// both numbers in a name are padded to the widest of their kind. A stem
+// that ends in `.par3` is not given a second one, as `par3-rs` does.
+pub fn par3_names(stem: &str, shape: &Par2Shape) -> Vec<String> {
+    let stem = stem.strip_suffix(".par3").unwrap_or(stem);
+    let mut starts = Vec::with_capacity(shape.volumes.len());
+    let mut start = 0u64;
+    for &count in &shape.volumes {
+        starts.push(start);
+        start += u64::from(count);
+    }
+    let start_width = starts.last().map_or(1, |last| last.to_string().len());
+    let count_width = shape
+        .volumes
+        .iter()
+        .max()
+        .map_or(1, |most| most.to_string().len());
+    std::iter::once(format!("{stem}.par3"))
+        .chain(starts.iter().zip(&shape.volumes).map(|(start, count)| {
+            format!("{stem}.vol{start:0start_width$}+{count:0count_width$}.par3")
+        }))
+        .collect()
+}
+
+// Write the PAR3 set over `files` into staging, recording `empty_files` and
+// `empty_dirs` (named as the files are) so a repair makes them too. Returns
+// the index first, then the volumes by size. `par3-rs` writes straight to
+// the final names, so each is handed to `made` before creation starts.
+// Creation cannot be stopped part way; a cancel is seen before and after.
+pub fn create_par3(
+    files: &[WalkedFile],
+    empty_files: &[String],
+    empty_dirs: &[String],
+    request: &Par3Request<'_>,
+    cancel: &PostCancel,
+    made: &mut dyn FnMut(&Path),
+) -> Result<Vec<StagedFile>, RecoveryError> {
+    if files.is_empty() {
+        return Err(RecoveryError::NoInputs);
+    }
+    if cancel.is_cancelled() {
+        return Err(RecoveryError::Cancelled);
+    }
+    let base = par2_base(files);
+    let names: Vec<PathBuf> = files
+        .iter()
+        .map(|file| PathBuf::from(&file.name))
+        .chain(empty_files.iter().map(PathBuf::from))
+        .collect();
+    let directories: Vec<PathBuf> = empty_dirs.iter().map(PathBuf::from).collect();
+    let expected = par3_names(request.stem, request.shape);
+    let paths: Vec<PathBuf> = expected
+        .iter()
+        .map(|name| request.staging.join(name))
+        .collect();
+    for path in &paths {
+        made(path);
+    }
+    let options = par3_rs::create::CreateOptions::default()
+        .with_block_size(request.shape.slice_bytes)
+        .with_recovery(par3_rs::create::RecoveryAmount::Blocks(u64::from(
+            request.shape.recovery_blocks,
+        )))
+        .with_limits(
+            par3_rs::create::CreateLimits::default()
+                .with_codec(par3_rs::CodecLimits::new(request.memory_limit)),
+        )
+        // The names are the job's own in its own staging folder: one a
+        // killed run left is replaced.
+        .with_overwrite(true);
+    let report = par3_rs::create::create(
+        &par3_rs::create::InputSpec::new(&base, &names).with_directories(&directories),
+        &request.staging.join(request.stem),
+        &options,
+    )
+    .map_err(RecoveryError::Par3)?;
+    if report.files_written != paths {
+        return Err(RecoveryError::Par3Layout {
+            expected,
+            found: report
+                .files_written
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect(),
+        });
+    }
+    let mut staged = Vec::with_capacity(paths.len());
+    for (path, name) in paths.into_iter().zip(expected) {
+        if cancel.is_cancelled() {
+            return Err(RecoveryError::Cancelled);
+        }
+        let size = std::fs::metadata(&path)
+            .map_err(|source| RecoveryError::Stat {
+                path: path.clone(),
+                source,
+            })?
+            .len();
+        let blake3 = hash_file(&path).map_err(|source| RecoveryError::Read {
+            path: path.clone(),
+            source,
+        })?;
+        staged.push(StagedFile {
+            path,
+            name,
+            size,
+            blake3,
+        });
+    }
     staged[1..].sort_by(|a, b| a.size.cmp(&b.size).then_with(|| a.name.cmp(&b.name)));
     Ok(staged)
 }

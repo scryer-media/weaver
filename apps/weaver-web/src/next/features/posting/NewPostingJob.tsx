@@ -56,6 +56,7 @@ interface PostingPlan {
   emptyFileCount: number;
   emptyDirCount: number;
   packsEmptyEntries: boolean;
+  par3RecordsEmptyEntries: boolean;
   settings: { values: Partial<PostingSettingsLayer> };
 }
 
@@ -386,7 +387,9 @@ export function NewPostingJob() {
               value={t(
                 plan.packsEmptyEntries
                   ? "next.posting.planEmptyPacked"
-                  : "next.posting.planEmptyLeftOut",
+                  : plan.par3RecordsEmptyEntries
+                    ? "next.posting.planEmptyRecorded"
+                    : "next.posting.planEmptyLeftOut",
                 {
                   files: formatCount(plan.emptyFileCount),
                   folders: formatCount(plan.emptyDirCount),

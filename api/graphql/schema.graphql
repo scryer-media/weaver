@@ -4023,9 +4023,15 @@ type PostingPlan {
 	emptyDirCount: Int!
 	"""
 	Whether its empty files and folders are posted, packed in its 7z
-	archive. In direct mode they are left out.
+	archive. In direct mode they are left out, unless the PAR3 set
+	records them.
 	"""
 	packsEmptyEntries: Boolean!
+	"""
+	Whether its empty files and folders are recorded in its PAR3 set, so
+	a repair can make them: in direct mode with PAR3.
+	"""
+	par3RecordsEmptyEntries: Boolean!
 	settings: PostingResolvedSettings!
 }
 
@@ -4097,6 +4103,15 @@ enum PostingRecovery {
 	A PAR2 set.
 	"""
 	PAR_2
+	"""
+	A PAR3 set with the PAR2 set's slice and recovery count. In direct
+	mode it also records the empty files and folders.
+	"""
+	PAR_3
+	"""
+	A PAR2 set, then a PAR3 set.
+	"""
+	PAR_2_AND_PAR_3
 }
 
 """

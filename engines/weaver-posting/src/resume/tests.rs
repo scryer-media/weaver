@@ -108,6 +108,22 @@ fn a_state_decodes_to_itself() {
     assert_eq!(ResumeState::decode(&bytes).unwrap(), fresh);
 }
 
+// Each recovery kind decodes to itself.
+#[test]
+fn each_recovery_kind_decodes_to_itself() {
+    for recovery in [
+        Recovery::None,
+        Recovery::Par2,
+        Recovery::Par3,
+        Recovery::Par2AndPar3,
+    ] {
+        let mut state = state();
+        state.plan.settings.recovery = recovery;
+        let bytes = state.encode().unwrap();
+        assert_eq!(ResumeState::decode(&bytes).unwrap(), state);
+    }
+}
+
 // The 7z state of a job decodes to itself, codec, level, solid and the
 // archive it wrote with it, and its planned archive is derived again.
 fn sevenz_state(codec: SevenZCodec, solid: bool) -> ResumeState {

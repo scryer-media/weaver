@@ -3626,6 +3626,8 @@ export const nextFr: LocaleDictionary = {
   "next.posting.obfuscation.FULL": "Complète",
   "next.posting.recovery.NONE": "Aucune",
   "next.posting.recovery.PAR_2": "PAR2",
+  "next.posting.recovery.PAR_3": "PAR3",
+  "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 et PAR3",
   "next.posting.packaging.DIRECT": "Direct",
   "next.posting.packaging.SEVEN_Z": "Archive 7z",
   "next.posting.codec.STORE": "Stocker",
@@ -3649,6 +3651,8 @@ export const nextFr: LocaleDictionary = {
     "{{files}} fichiers et {{folders}} dossiers, regroupés dans l'archive",
   "next.posting.planEmptyLeftOut":
     "{{files}} fichiers et {{folders}} dossiers, non publiés",
+  "next.posting.planEmptyRecorded":
+    "{{files}} fichiers et {{folders}} dossiers, enregistrés dans le jeu PAR3",
   "next.posting.reset": "Réinitialiser",
   "next.posting.defaults": "Mes valeurs par défaut",
   "next.posting.defaultsNote":

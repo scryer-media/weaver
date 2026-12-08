@@ -40,7 +40,10 @@ use crate::geometry::{DEFAULT_ARTICLE_BYTES, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTE
 use crate::identity::IdentityPlan;
 use crate::lanes::PostingLanes;
 use crate::par2_sizing::{Par2Shape, Par2SizingError, par2_shape};
-use crate::recovery::{Par2Request, RecoveryError, StagedFile, create_par2, hash_file};
+use crate::recovery::{
+    Par2Request, Par3Request, RecoveryError, StagedFile, create_par2, create_par3, hash_file,
+    par3_memory_bytes,
+};
 use crate::resume::{RecoveryFile, ResumeProgress, ResumeState};
 use crate::staging::Staging;
 use crate::walk::{FileTime, WalkError, WalkedFile, walk_inputs};
@@ -51,6 +54,18 @@ use weaver_nntp::post_article::{MAX_HEADER_LINE_OCTETS, MAX_LINE_LENGTH, MIN_LIN
 pub enum Recovery {
     None,
     Par2,
+    Par3,
+    Par2AndPar3,
+}
+
+impl Recovery {
+    pub fn par2(self) -> bool {
+        matches!(self, Self::Par2 | Self::Par2AndPar3)
+    }
+
+    pub fn par3(self) -> bool {
+        matches!(self, Self::Par3 | Self::Par2AndPar3)
+    }
 }
 
 // Everything about a job but its inputs.
@@ -219,15 +234,17 @@ pub struct JobPlan {
     pub name: String,
     pub base: PathBuf,
     pub files: Vec<WalkedFile>,
-    // In direct mode not posted, as PAR2 cannot describe them; in 7z mode
-    // entries of the archive.
+    // In direct mode not posted, as no article can carry them: recorded in
+    // the PAR3 set when there is one, else left out. In 7z mode entries of
+    // the archive.
     pub empty_files: Vec<String>,
     pub empty_dirs: Vec<String>,
     // In 7z mode, the archive that is posted in place of the files.
     pub archive: Option<PlannedArchive>,
-    // The PAR2 set over the files, or in 7z mode over an archive of the
-    // estimated size. A run sizes the 7z set again over the archive it
-    // wrote.
+    // The recovery shape over the files, or in 7z mode over an archive of
+    // the estimated size: the PAR2 set's, and the PAR3 set takes the same
+    // slice and recovery count. A run sizes the 7z set again over the
+    // archive it wrote.
     pub par2: Option<Par2Shape>,
     pub settings: JobSettings,
 }
@@ -236,6 +253,21 @@ impl JobPlan {
     // Whether the empty files and folders are posted, as archive entries.
     pub fn packs_empty_entries(&self) -> bool {
         self.archive.is_some()
+    }
+
+    // Whether the empty files and folders are recorded in the PAR3 set, so
+    // a repair makes them: in direct mode with PAR3.
+    pub fn par3_records_empty_entries(&self) -> bool {
+        self.archive.is_none() && self.settings.recovery.par3()
+    }
+
+    // The bytes PAR3 creation will hold, when the job makes a PAR3 set. In
+    // 7z mode it is over the archive's estimate, an upper bound.
+    pub fn par3_memory_bytes(&self) -> Option<u64> {
+        self.par2
+            .as_ref()
+            .filter(|_| self.settings.recovery.par3())
+            .map(par3_memory_bytes)
     }
 }
 
@@ -338,7 +370,7 @@ pub fn plan_job(
     );
     let par2 = match settings.recovery {
         Recovery::None => None,
-        Recovery::Par2 => {
+        Recovery::Par2 | Recovery::Par3 | Recovery::Par2AndPar3 => {
             let sizes: Vec<u64> = match &archive {
                 Some(archive) => vec![archive.estimate_bytes],
                 None => walked.files.iter().map(|file| file.size).collect(),
@@ -368,7 +400,8 @@ pub type ArchiveProgress = Arc<dyn Fn(usize) + Send + Sync>;
 // where it resumes from and saves to.
 pub struct RunOptions {
     pub staging: PathBuf,
-    // The budget `par2-rs` sizes its forward-processing buffers to.
+    // The budget `par2-rs` sizes its forward-processing buffers to, and
+    // the most `par3-rs` may hold for its recovery blocks.
     pub par2_memory_limit: usize,
     pub par2_progress: Option<ProgressCallback>,
     // Told each input's index once the archive has read all of it.
@@ -559,7 +592,8 @@ fn run_staged<L: PostingLanes, C: Clock>(
     Ok(posted)
 }
 
-// The PAR2 set in staging: the files a resumed run's state lists when the
+// The recovery sets in staging, PAR2 then PAR3 as the job asks: the files
+// a resumed run's state lists when the
 // plan keeps staging and each is there at its size and hash, else written
 // again. Files the state lists are the job's own, so a set written again
 // first deletes them, and must come out as the state lists it: some of it
@@ -591,28 +625,50 @@ fn staged_recovery(
         staging.delete_some(&paths).map_err(JobError::Staging)?;
     }
     let dir = staging.dir().to_path_buf();
-    let request = Par2Request {
-        staging: &dir,
-        stem: &plan.name,
-        shape,
-        memory_limit: options.par2_memory_limit,
-        progress: options.par2_progress.clone(),
-    };
+    let recovery = plan.settings.recovery;
+    let mut made = Vec::new();
     let mut written = Vec::new();
-    let made = create_par2(payload, &request, cancel, &mut |path| {
-        staging.made(path.to_path_buf());
-        written.push(path.to_path_buf());
-    });
-    let made = match made {
-        Ok(made) => made,
-        // A set cut short is never listed in a resume state, so it is
-        // deleted now rather than kept: a resumed run writes it again.
-        Err(RecoveryError::Cancelled) => {
-            staging.delete_some(&written).map_err(JobError::Staging)?;
-            return Err(JobError::Cancelled);
-        }
-        Err(error) => return Err(JobError::Recovery(error)),
-    };
+    if recovery.par2() {
+        let request = Par2Request {
+            staging: &dir,
+            stem: &plan.name,
+            shape,
+            memory_limit: options.par2_memory_limit,
+            progress: options.par2_progress.clone(),
+        };
+        let par2 = create_par2(payload, &request, cancel, &mut |path| {
+            staging.made(path.to_path_buf());
+            written.push(path.to_path_buf());
+        });
+        made = recovery_made(par2, staging, &written)?;
+    }
+    if recovery.par3() {
+        // In direct mode the PAR3 set records the empty files and folders;
+        // in 7z mode they are in the archive it covers.
+        let (empty_files, empty_dirs) = if plan.archive.is_some() {
+            (&[][..], &[][..])
+        } else {
+            (plan.empty_files.as_slice(), plan.empty_dirs.as_slice())
+        };
+        let request = Par3Request {
+            staging: &dir,
+            stem: &plan.name,
+            shape,
+            memory_limit: u64::try_from(options.par2_memory_limit).unwrap_or(u64::MAX),
+        };
+        let par3 = create_par3(
+            payload,
+            empty_files,
+            empty_dirs,
+            &request,
+            cancel,
+            &mut |path| {
+                staging.made(path.to_path_buf());
+                written.push(path.to_path_buf());
+            },
+        );
+        made.extend(recovery_made(par3, staging, &written)?);
+    }
     if let Some(listed) = listed {
         let differs =
             (0..listed.len().max(made.len())).find_map(|at| match (listed.get(at), made.get(at)) {
@@ -630,6 +686,24 @@ fn staged_recovery(
         }
     }
     Ok(made)
+}
+
+// One recovery set's outcome. A set cut short is never listed in a resume
+// state, so what the run wrote of the recovery is deleted now rather than
+// kept: a resumed run writes it again.
+fn recovery_made(
+    made: Result<Vec<StagedFile>, RecoveryError>,
+    staging: &mut Staging,
+    written: &[PathBuf],
+) -> Result<Vec<StagedFile>, JobError> {
+    match made {
+        Ok(made) => Ok(made),
+        Err(RecoveryError::Cancelled) => {
+            staging.delete_some(written).map_err(JobError::Staging)?;
+            Err(JobError::Cancelled)
+        }
+        Err(error) => Err(JobError::Recovery(error)),
+    }
 }
 
 // The archive in staging: the one a resumed run's state lists when the plan
@@ -739,7 +813,8 @@ fn kept_recovery(dir: &Path, listed: &[RecoveryFile]) -> Option<Vec<StagedFile>>
 }
 
 // The driver's job: the payload (the files in path order, or the archive),
-// then the PAR2 index, then the volumes by size.
+// then the PAR2 index and its volumes by size, then the PAR3 index and its
+// volumes by size.
 fn post_job(plan: &JobPlan, payload: &[WalkedFile], recovery: &[StagedFile]) -> PostJob {
     let settings = &plan.settings;
     let files = payload

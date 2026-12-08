@@ -3554,6 +3554,8 @@ export const nextJa: LocaleDictionary = {
   "next.posting.obfuscation.FULL": "完全",
   "next.posting.recovery.NONE": "なし",
   "next.posting.recovery.PAR_2": "PAR2",
+  "next.posting.recovery.PAR_3": "PAR3",
+  "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 と PAR3",
   "next.posting.packaging.DIRECT": "そのまま",
   "next.posting.packaging.SEVEN_Z": "7z アーカイブ",
   "next.posting.codec.STORE": "無圧縮",
@@ -3577,6 +3579,8 @@ export const nextJa: LocaleDictionary = {
     "ファイル {{files}} 個とフォルダー {{folders}} 個、アーカイブに格納",
   "next.posting.planEmptyLeftOut":
     "ファイル {{files}} 個とフォルダー {{folders}} 個、投稿しません",
+  "next.posting.planEmptyRecorded":
+    "ファイル {{files}} 個とフォルダー {{folders}} 個、PAR3 セットに記録",
   "next.posting.reset": "リセット",
   "next.posting.defaults": "既定値",
   "next.posting.defaultsNote":

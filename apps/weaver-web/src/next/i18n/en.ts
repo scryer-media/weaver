@@ -3443,6 +3443,8 @@ export const nextEn: LocaleDictionary = {
     "{{files}} files and {{folders}} folders, packed in the archive",
   "next.posting.planEmptyLeftOut":
     "{{files}} files and {{folders}} folders, not posted",
+  "next.posting.planEmptyRecorded":
+    "{{files}} files and {{folders}} folders, recorded in the PAR3 set",
   "next.posting.preview": "Preview",
   "next.posting.start": "Start",
   "next.posting.profileName": "Profile name",
@@ -3500,6 +3502,8 @@ export const nextEn: LocaleDictionary = {
   "next.posting.obfuscation.FULL": "Full",
   "next.posting.recovery.NONE": "None",
   "next.posting.recovery.PAR_2": "PAR2",
+  "next.posting.recovery.PAR_3": "PAR3",
+  "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 and PAR3",
   "next.posting.packaging.DIRECT": "Direct",
   "next.posting.packaging.SEVEN_Z": "7z archive",
   "next.posting.codec.STORE": "Store",

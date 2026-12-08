@@ -3582,6 +3582,8 @@ export const nextPt: LocaleDictionary = {
   "next.posting.obfuscation.FULL": "Completa",
   "next.posting.recovery.NONE": "Nenhuma",
   "next.posting.recovery.PAR_2": "PAR2",
+  "next.posting.recovery.PAR_3": "PAR3",
+  "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 e PAR3",
   "next.posting.packaging.DIRECT": "Direto",
   "next.posting.packaging.SEVEN_Z": "Arquivo 7z",
   "next.posting.codec.STORE": "Armazenar",
@@ -3605,6 +3607,8 @@ export const nextPt: LocaleDictionary = {
     "{{files}} ficheiros e {{folders}} pastas, guardados no arquivo",
   "next.posting.planEmptyLeftOut":
     "{{files}} ficheiros e {{folders}} pastas, não publicados",
+  "next.posting.planEmptyRecorded":
+    "{{files}} ficheiros e {{folders}} pastas, registados no conjunto PAR3",
   "next.posting.reset": "Repor",
   "next.posting.defaults": "As minhas predefinições",
   "next.posting.defaultsNote":

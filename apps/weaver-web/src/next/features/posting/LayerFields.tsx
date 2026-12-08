@@ -52,7 +52,7 @@ const SWITCH_FIELDS = new Set<PostingField>(["check", "solid"]);
 const CHOICES: Partial<Record<PostingField, readonly string[]>> = {
   obfuscation: ["NONE", "NAMES", "FULL"],
   check: ["true", "false"],
-  recovery: ["NONE", "PAR_2"],
+  recovery: ["NONE", "PAR_2", "PAR_3", "PAR_2_AND_PAR_3"],
   packaging: ["DIRECT", "SEVEN_Z"],
   codec: ["STORE", "LZMA_2", "ZSTD"],
   solid: ["true", "false"],

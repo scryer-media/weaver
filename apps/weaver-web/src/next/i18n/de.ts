@@ -3632,6 +3632,8 @@ export const nextDe: LocaleDictionary = {
   "next.posting.obfuscation.FULL": "Voll",
   "next.posting.recovery.NONE": "Keine",
   "next.posting.recovery.PAR_2": "PAR2",
+  "next.posting.recovery.PAR_3": "PAR3",
+  "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 und PAR3",
   "next.posting.packaging.DIRECT": "Direkt",
   "next.posting.packaging.SEVEN_Z": "7z-Archiv",
   "next.posting.codec.STORE": "Speichern",
@@ -3655,6 +3657,8 @@ export const nextDe: LocaleDictionary = {
     "{{files}} Dateien und {{folders}} Ordner, im Archiv verpackt",
   "next.posting.planEmptyLeftOut":
     "{{files}} Dateien und {{folders}} Ordner, nicht gepostet",
+  "next.posting.planEmptyRecorded":
+    "{{files}} Dateien und {{folders}} Ordner, im PAR3-Satz erfasst",
   "next.posting.reset": "Zurücksetzen",
   "next.posting.defaults": "Meine Standardwerte",
   "next.posting.defaultsNote":
