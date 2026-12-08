@@ -3493,7 +3493,7 @@ export const nextPt: LocaleDictionary = {
   "next.posting.nzbSaved": "{{name}} guardado.",
   "next.posting.remove": "Remover tarefa",
   "next.posting.removeBody":
-    "Remover {{name}} e o seu NZB? Os artigos já publicados ficam nos servidores.",
+    "Remover {{name}}, o seu NZB e os seus ficheiros de preparação? Os artigos já publicados ficam nos servidores.",
   "next.posting.error": "Erro",
   "next.posting.progress": "Progresso",
   "next.posting.postedArticles": "Artigos publicados",
@@ -3513,7 +3513,7 @@ export const nextPt: LocaleDictionary = {
   "next.posting.elapsed": "Decorrido",
   "next.posting.firstRunTitle": "Antes da primeira tarefa",
   "next.posting.firstRunNote":
-    "Cada tarefa precisa de newsgroups e de um endereço From. Indique-os uma vez e ficam guardados como as suas predefinições.",
+    "Cada tarefa precisa de newsgroups e de um endereço From. Indique-os aqui para esta tarefa e guarde-os como as suas predefinições para os indicar só uma vez.",
   "next.posting.saveAsDefaults": "Guardar como as minhas predefinições",
   "next.posting.saveAsProfile": "Guardar como perfil",
   "next.posting.savedDefaults": "Predefinições guardadas.",
@@ -3599,11 +3599,29 @@ export const nextPt: LocaleDictionary = {
   "next.posting.planArchive": "Arquivo",
   "next.posting.planEmpty": "Entradas vazias",
   "next.posting.planEmptyPacked":
-    "{{files}} ficheiros e {{folders}} pastas, guardados no arquivo",
-  "next.posting.planEmptyLeftOut":
-    "{{files}} ficheiros e {{folders}} pastas, não publicados",
+    "{{files}} e {{folders}}, guardados no arquivo",
+  "next.posting.planEmptyLeftOut": "{{files}} e {{folders}}, não publicados",
   "next.posting.planEmptyRecorded":
-    "{{files}} ficheiros e {{folders}} pastas, registados no conjunto PAR3",
+    "{{files}} e {{folders}}, registados no conjunto PAR3",
+  "next.posting.cancelJob": "Cancelar tarefa",
+  "next.posting.keepJob": "Manter tarefa",
+  "next.posting.cancelBody":
+    "Cancelar {{name}}? Os seus ficheiros de preparação são eliminados. Os artigos já publicados ficam nos servidores.",
+  "next.posting.firstRunNoteJob":
+    "Cada tarefa precisa de newsgroups e de um endereço From. Indique-os aqui para esta tarefa; uma chave de administrador pode guardá-los como predefinições.",
+  "next.posting.planEmptyFiles.one": "{{count}} ficheiro",
+  "next.posting.planEmptyFiles.other": "{{count}} ficheiros",
+  "next.posting.planEmptyFolders.one": "{{count}} pasta",
+  "next.posting.planEmptyFolders.other": "{{count}} pastas",
+  "next.posting.planRecoveryNote":
+    "Os ficheiros de recuperação publicados com a tarefa: {{share}} dos dados úteis.",
+  "next.posting.planRecoveryNoteBare":
+    "Os ficheiros de recuperação publicados com a tarefa.",
+  "next.posting.range": "de {{min}} a {{max}}",
+  "next.posting.rangeAtLeast": "{{min}} ou mais",
+  "next.posting.allowed": "Permitido: {{range}}.",
+  "next.posting.invalidWhole": "Indique um número inteiro, {{range}}.",
+  "next.posting.invalidRange": "Fora do intervalo: {{range}}.",
   "next.posting.reset": "Repor",
   "next.posting.defaults": "As minhas predefinições",
   "next.posting.defaultsNote":

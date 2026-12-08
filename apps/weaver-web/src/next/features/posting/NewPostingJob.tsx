@@ -11,7 +11,7 @@ import {
   SAVE_POSTING_DEFAULTS_MUTATION,
   SAVE_POSTING_PROFILE_MUTATION,
 } from "@/graphql/posting";
-import { useTranslate } from "@/lib/context/translate-context";
+import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import type { FailedRequest } from "@/lib/refusal";
 import { DetailBlock, EmptyState, KeyValueRow } from "../../components/chrome";
 import { Dialog } from "../../components/Dialog";
@@ -30,8 +30,11 @@ import {
   jobInput,
   layerInput,
   layerOf,
+  missingRequired,
   needsFirstRun,
   parseGroups,
+  planEmptyText,
+  recoveryShare,
   type PostingJobDraft,
   type PostingSettingsLayer,
 } from "./data";
@@ -76,37 +79,74 @@ function laid(
   return layerOf({ ...layerInput(under), ...layerInput(over) });
 }
 
+/** What the recovery size is, with its share of the payload when there is one. */
+function recoveryNote(
+  t: Translate,
+  plan: { recoveryBytes: number; payloadBytes: number },
+): string {
+  const share = recoveryShare(plan.recoveryBytes, plan.payloadBytes);
+  return share === null
+    ? t("next.posting.planRecoveryNoteBare")
+    : t("next.posting.planRecoveryNote", { share });
+}
+
 /**
  * Asked before anything else while no layer names newsgroups and a From: a
- * job would be refused without them. They are saved as the defaults.
+ * job is refused without them. What is typed here is the job's own value,
+ * and a key that may save the defaults is offered to keep it as them.
  */
 function FirstRun({
+  value,
+  onChange,
   defaults,
+  admin,
   onSaved,
 }: {
+  value: PostingSettingsLayer;
+  onChange: (next: PostingSettingsLayer) => void;
   defaults: PostingSettingsLayer | null;
+  admin: boolean;
   onSaved: () => void;
 }) {
   const t = useTranslate();
-  const [groups, setGroups] = useState("");
-  const [from, setFrom] = useState("");
+  // Newsgroups are typed as a list; the text is kept as typed between changes.
+  const [groupsText, setGroupsText] = useState(value.groups?.join(", ") ?? "");
+  const groupsShown =
+    parseGroups(groupsText).join(",") === (value.groups ?? []).join(",")
+      ? groupsText
+      : (value.groups?.join(", ") ?? "");
   const [error, setError] = useState<string | null>(null);
   const [{ fetching }, saveDefaults] = useMutation(
     SAVE_POSTING_DEFAULTS_MUTATION,
   );
-  const ready = parseGroups(groups).length > 0 && from.trim() !== "";
+  const groups = value.groups ?? [];
+  const from = value.from ?? "";
+  const ready = groups.length > 0 && from.trim() !== "";
   const fields: FieldSpec[] = [
     {
       id: "posting-first-groups",
       label: t("next.posting.field.groups"),
       help: t("next.posting.help.groups"),
-      control: { kind: "text", value: groups, onChange: setGroups },
+      control: {
+        kind: "text",
+        value: groupsShown,
+        onChange: (next) => {
+          setGroupsText(next);
+          const parsed = parseGroups(next);
+          onChange({ ...value, groups: parsed.length ? parsed : null });
+        },
+      },
     },
     {
       id: "posting-first-from",
       label: t("next.posting.field.from"),
       help: t("next.posting.help.from"),
-      control: { kind: "text", value: from, onChange: setFrom },
+      control: {
+        kind: "text",
+        value: from,
+        onChange: (next) =>
+          onChange({ ...value, from: next.trim() === "" ? null : next }),
+      },
     },
   ];
   const save = async () => {
@@ -114,7 +154,7 @@ function FirstRun({
     const result = await saveDefaults({
       settings: {
         ...layerInput(defaults ?? EMPTY_LAYER),
-        groups: parseGroups(groups),
+        groups,
         from: from.trim(),
       },
     });
@@ -122,12 +162,16 @@ function FirstRun({
       setError(postingRefusal(t, result.error));
       return;
     }
+    // Kept as the defaults now, so the job takes them from there.
+    onChange({ ...value, groups: null, from: null });
     onSaved();
   };
   return (
     <DetailBlock
       title={t("next.posting.firstRunTitle")}
-      note={t("next.posting.firstRunNote")}
+      note={t(
+        admin ? "next.posting.firstRunNote" : "next.posting.firstRunNoteJob",
+      )}
     >
       <FieldRows fields={fields} />
       {error ? (
@@ -135,21 +179,27 @@ function FirstRun({
           {error}
         </p>
       ) : null}
-      <div className="flex justify-end pt-3">
-        <PrimaryButton
-          icon="save"
-          disabled={!ready || fetching}
-          onClick={() => void save()}
-        >
-          {t("next.posting.saveAsDefaults")}
-        </PrimaryButton>
-      </div>
+      {admin ? (
+        <div className="flex justify-end pt-3">
+          <PrimaryButton
+            icon="save"
+            disabled={!ready || fetching}
+            onClick={() => void save()}
+          >
+            {t("next.posting.saveAsDefaults")}
+          </PrimaryButton>
+        </div>
+      ) : null}
     </DetailBlock>
   );
 }
 
-/** A new posting job: what it posts, the settings it takes, a preview, and Start. */
-export function NewPostingJob() {
+/**
+ * A new posting job: what it posts, the settings it takes, a preview, and
+ * Start. `admin` offers to save the job's settings as the defaults or a
+ * profile, which only an admin key may do.
+ */
+export function NewPostingJob({ admin }: { admin: boolean }) {
   const t = useTranslate();
   const navigate = useNavigate();
   const client = useClient();
@@ -166,6 +216,7 @@ export function NewPostingJob() {
   const [notice, setNotice] = useState<string | null>(null);
   const [picking, setPicking] = useState<"file" | "folder" | null>(null);
   const [profileName, setProfileName] = useState<string | null>(null);
+  const [fieldsValid, setFieldsValid] = useState(true);
 
   const defaults = layers?.postingDefaults
     ? layerOf(layers.postingDefaults)
@@ -252,6 +303,8 @@ export function NewPostingJob() {
   }
 
   const adjusted = Object.keys(layerInput(draft.overrides)).length > 0;
+  const missing = missingRequired(draft.overrides, profile, defaults);
+  const canPlan = !busy && fieldsValid && draftReady(draft);
   const jobFields: FieldSpec[] = [
     {
       id: "posting-name",
@@ -348,7 +401,10 @@ export function NewPostingJob() {
         profiles.map((entry) => entry.layer),
       ) ? (
         <FirstRun
+          value={draft.overrides}
+          onChange={(overrides) => change({ overrides })}
           defaults={defaults}
+          admin={admin}
           onSaved={() =>
             void reexecuteLayers({ requestPolicy: "network-only" })
           }
@@ -367,6 +423,7 @@ export function NewPostingJob() {
           profile={profile}
           defaults={defaults}
           resolved={plan ? layerOf(plan.settings.values) : null}
+          onValidChange={setFieldsValid}
         />
       </DetailBlock>
       {plan ? (
@@ -384,17 +441,7 @@ export function NewPostingJob() {
           {plan.emptyFileCount + plan.emptyDirCount > 0 ? (
             <KeyValueRow
               label={t("next.posting.planEmpty")}
-              value={t(
-                plan.packsEmptyEntries
-                  ? "next.posting.planEmptyPacked"
-                  : plan.par3RecordsEmptyEntries
-                    ? "next.posting.planEmptyRecorded"
-                    : "next.posting.planEmptyLeftOut",
-                {
-                  files: formatCount(plan.emptyFileCount),
-                  folders: formatCount(plan.emptyDirCount),
-                },
-              )}
+              value={planEmptyText(t, plan)}
             />
           ) : null}
           <KeyValueRow
@@ -406,7 +453,14 @@ export function NewPostingJob() {
             value={formatSize(plan.payloadBytes)}
           />
           <KeyValueRow
-            label={t("next.posting.planRecovery")}
+            label={
+              <span className="flex flex-col gap-[3px]">
+                <span>{t("next.posting.planRecovery")}</span>
+                <span className="text-[12px] text-wv-faint">
+                  {recoveryNote(t, plan)}
+                </span>
+              </span>
+            }
             value={formatSize(plan.recoveryBytes)}
           />
           <KeyValueRow
@@ -431,19 +485,35 @@ export function NewPostingJob() {
           {notice}
         </p>
       ) : null}
+      {missing.length > 0 ? (
+        <p
+          role="status"
+          className="border-b border-wv-hairline px-4 py-3 text-[12.5px] text-wv-muted sm:px-[22px]"
+        >
+          {missing
+            .map((field) =>
+              t(
+                field === "groups"
+                  ? "next.posting.refusal.POSTING_NO_GROUPS"
+                  : "next.posting.refusal.POSTING_NO_FROM",
+              ),
+            )
+            .join(" ")}
+        </p>
+      ) : null}
       <div className="flex flex-wrap justify-end gap-2 px-4 py-4 sm:px-[22px]">
-        {adjusted ? (
+        {admin && adjusted ? (
           <>
             <SecondaryButton
               icon="save"
-              disabled={busy}
+              disabled={busy || !fieldsValid}
               onClick={() => void saveAsDefaults()}
             >
               {t("next.posting.saveAsDefaults")}
             </SecondaryButton>
             <SecondaryButton
               icon="save"
-              disabled={busy}
+              disabled={busy || !fieldsValid}
               onClick={() => setProfileName(draft.profile ?? "")}
             >
               {t("next.posting.saveAsProfile")}
@@ -452,14 +522,14 @@ export function NewPostingJob() {
         ) : null}
         <SecondaryButton
           icon="inspectFile"
-          disabled={busy || !draftReady(draft)}
+          disabled={!canPlan}
           onClick={() => void preview()}
         >
           {t("next.posting.preview")}
         </SecondaryButton>
         <PrimaryButton
           icon="go"
-          disabled={busy || !draftReady(draft)}
+          disabled={!canPlan || missing.length > 0}
           onClick={() => void start()}
         >
           {t("next.posting.start")}

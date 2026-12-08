@@ -3199,7 +3199,7 @@ export const nextZh: LocaleDictionary = {
   "next.posting.nzbSaved": "已保存 {{name}}。",
   "next.posting.remove": "移除任务",
   "next.posting.removeBody":
-    "移除 {{name}} 及其 NZB？已发布的文章仍保留在服务器上。",
+    "移除 {{name}} 及其 NZB 和暂存文件？已发布的文章仍保留在服务器上。",
   "next.posting.error": "错误",
   "next.posting.progress": "进度",
   "next.posting.postedArticles": "已发布文章",
@@ -3217,7 +3217,7 @@ export const nextZh: LocaleDictionary = {
   "next.posting.elapsed": "已用时间",
   "next.posting.firstRunTitle": "第一个任务之前",
   "next.posting.firstRunNote":
-    "每个任务都需要新闻组和 From 地址。填写一次后会保存为你的默认值。",
+    "每个任务都需要新闻组和 From 地址。在此为本任务填写，并保存为你的默认值，以后就无需再填。",
   "next.posting.saveAsDefaults": "保存为我的默认值",
   "next.posting.saveAsProfile": "保存为配置文件",
   "next.posting.savedDefaults": "默认值已保存。",
@@ -3294,12 +3294,27 @@ export const nextZh: LocaleDictionary = {
     "直接方式按原样发布每个文件；7z 将它们打包成一个压缩包代为发布，恢复集针对压缩包制作。",
   "next.posting.planArchive": "压缩包",
   "next.posting.planEmpty": "空条目",
-  "next.posting.planEmptyPacked":
-    "{{files}} 个文件和 {{folders}} 个文件夹，打包在压缩包中",
-  "next.posting.planEmptyLeftOut":
-    "{{files}} 个文件和 {{folders}} 个文件夹，不发布",
-  "next.posting.planEmptyRecorded":
-    "{{files}} 个文件和 {{folders}} 个文件夹，记录在 PAR3 集中",
+  "next.posting.planEmptyPacked": "{{files}}和{{folders}}，打包在压缩包中",
+  "next.posting.planEmptyLeftOut": "{{files}}和{{folders}}，不发布",
+  "next.posting.planEmptyRecorded": "{{files}}和{{folders}}，记录在 PAR3 集中",
+  "next.posting.cancelJob": "取消任务",
+  "next.posting.keepJob": "保留任务",
+  "next.posting.cancelBody":
+    "取消 {{name}}？其暂存文件会被删除。已发布的文章仍保留在服务器上。",
+  "next.posting.firstRunNoteJob":
+    "每个任务都需要新闻组和 From 地址。在此为本任务填写；只有管理员密钥可以把它们保存为默认值。",
+  "next.posting.planEmptyFiles.one": "{{count}} 个文件",
+  "next.posting.planEmptyFiles.other": "{{count}} 个文件",
+  "next.posting.planEmptyFolders.one": "{{count}} 个文件夹",
+  "next.posting.planEmptyFolders.other": "{{count}} 个文件夹",
+  "next.posting.planRecoveryNote":
+    "随任务一起发布的恢复文件，占有效数据的 {{share}}。",
+  "next.posting.planRecoveryNoteBare": "随任务一起发布的恢复文件。",
+  "next.posting.range": "{{min}} 至 {{max}}",
+  "next.posting.rangeAtLeast": "{{min}} 或以上",
+  "next.posting.allowed": "允许范围：{{range}}。",
+  "next.posting.invalidWhole": "请输入整数，{{range}}。",
+  "next.posting.invalidRange": "超出范围：{{range}}。",
   "next.posting.reset": "重置",
   "next.posting.defaults": "我的默认值",
   "next.posting.defaultsNote":

@@ -3536,7 +3536,7 @@ export const nextFr: LocaleDictionary = {
   "next.posting.nzbSaved": "{{name}} enregistré.",
   "next.posting.remove": "Retirer la tâche",
   "next.posting.removeBody":
-    "Retirer {{name}} et son NZB ? Les articles déjà publiés restent sur les serveurs.",
+    "Retirer {{name}}, son NZB et ses fichiers de préparation ? Les articles déjà publiés restent sur les serveurs.",
   "next.posting.error": "Erreur",
   "next.posting.progress": "Progression",
   "next.posting.postedArticles": "Articles publiés",
@@ -3556,7 +3556,7 @@ export const nextFr: LocaleDictionary = {
   "next.posting.elapsed": "Écoulé",
   "next.posting.firstRunTitle": "Avant la première tâche",
   "next.posting.firstRunNote":
-    "Chaque tâche a besoin de groupes de discussion et d'une adresse From. Indiquez-les une fois et ils sont enregistrés comme vos valeurs par défaut.",
+    "Chaque tâche a besoin de groupes de discussion et d'une adresse From. Indiquez-les ici pour cette tâche, et enregistrez-les comme vos valeurs par défaut pour ne les indiquer qu'une fois.",
   "next.posting.saveAsDefaults": "Enregistrer comme mes valeurs par défaut",
   "next.posting.saveAsProfile": "Enregistrer comme profil",
   "next.posting.savedDefaults": "Valeurs par défaut enregistrées.",
@@ -3643,11 +3643,29 @@ export const nextFr: LocaleDictionary = {
   "next.posting.planArchive": "Archive",
   "next.posting.planEmpty": "Entrées vides",
   "next.posting.planEmptyPacked":
-    "{{files}} fichiers et {{folders}} dossiers, regroupés dans l'archive",
-  "next.posting.planEmptyLeftOut":
-    "{{files}} fichiers et {{folders}} dossiers, non publiés",
+    "{{files}} et {{folders}}, regroupés dans l'archive",
+  "next.posting.planEmptyLeftOut": "{{files}} et {{folders}}, non publiés",
   "next.posting.planEmptyRecorded":
-    "{{files}} fichiers et {{folders}} dossiers, enregistrés dans le jeu PAR3",
+    "{{files}} et {{folders}}, enregistrés dans le jeu PAR3",
+  "next.posting.cancelJob": "Annuler la tâche",
+  "next.posting.keepJob": "Garder la tâche",
+  "next.posting.cancelBody":
+    "Annuler {{name}} ? Ses fichiers de préparation sont supprimés. Les articles déjà publiés restent sur les serveurs.",
+  "next.posting.firstRunNoteJob":
+    "Chaque tâche a besoin de groupes de discussion et d'une adresse From. Indiquez-les ici pour cette tâche ; une clé administrateur peut les enregistrer comme valeurs par défaut.",
+  "next.posting.planEmptyFiles.one": "{{count}} fichier",
+  "next.posting.planEmptyFiles.other": "{{count}} fichiers",
+  "next.posting.planEmptyFolders.one": "{{count}} dossier",
+  "next.posting.planEmptyFolders.other": "{{count}} dossiers",
+  "next.posting.planRecoveryNote":
+    "Les fichiers de récupération publiés avec la tâche : {{share}} des données utiles.",
+  "next.posting.planRecoveryNoteBare":
+    "Les fichiers de récupération publiés avec la tâche.",
+  "next.posting.range": "de {{min}} à {{max}}",
+  "next.posting.rangeAtLeast": "{{min}} ou plus",
+  "next.posting.allowed": "Autorisé : {{range}}.",
+  "next.posting.invalidWhole": "Saisissez un nombre entier, {{range}}.",
+  "next.posting.invalidRange": "Hors limites : {{range}}.",
   "next.posting.reset": "Réinitialiser",
   "next.posting.defaults": "Mes valeurs par défaut",
   "next.posting.defaultsNote":

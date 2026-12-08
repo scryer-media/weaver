@@ -3544,7 +3544,7 @@ export const nextDe: LocaleDictionary = {
   "next.posting.nzbSaved": "{{name}} gespeichert.",
   "next.posting.remove": "Auftrag entfernen",
   "next.posting.removeBody":
-    "{{name}} und seine NZB entfernen? Bereits gepostete Artikel bleiben auf den Servern.",
+    "{{name}}, seine NZB und seine Zwischendateien entfernen? Bereits gepostete Artikel bleiben auf den Servern.",
   "next.posting.error": "Fehler",
   "next.posting.progress": "Fortschritt",
   "next.posting.postedArticles": "Gepostete Artikel",
@@ -3563,7 +3563,7 @@ export const nextDe: LocaleDictionary = {
   "next.posting.elapsed": "Vergangen",
   "next.posting.firstRunTitle": "Vor dem ersten Auftrag",
   "next.posting.firstRunNote":
-    "Jeder Auftrag braucht Newsgroups und eine From-Adresse. Geben Sie sie einmal an, dann werden sie als Ihre Standardwerte gespeichert.",
+    "Jeder Auftrag braucht Newsgroups und eine From-Adresse. Geben Sie sie hier für diesen Auftrag an und speichern Sie sie als Ihre Standardwerte, um sie nur einmal anzugeben.",
   "next.posting.saveAsDefaults": "Als meine Standardwerte speichern",
   "next.posting.saveAsProfile": "Als Profil speichern",
   "next.posting.savedDefaults": "Standardwerte gespeichert.",
@@ -3649,11 +3649,29 @@ export const nextDe: LocaleDictionary = {
   "next.posting.planArchive": "Archiv",
   "next.posting.planEmpty": "Leere Einträge",
   "next.posting.planEmptyPacked":
-    "{{files}} Dateien und {{folders}} Ordner, im Archiv verpackt",
-  "next.posting.planEmptyLeftOut":
-    "{{files}} Dateien und {{folders}} Ordner, nicht gepostet",
+    "{{files}} und {{folders}}, im Archiv verpackt",
+  "next.posting.planEmptyLeftOut": "{{files}} und {{folders}}, nicht gepostet",
   "next.posting.planEmptyRecorded":
-    "{{files}} Dateien und {{folders}} Ordner, im PAR3-Satz erfasst",
+    "{{files}} und {{folders}}, im PAR3-Satz erfasst",
+  "next.posting.cancelJob": "Auftrag abbrechen",
+  "next.posting.keepJob": "Auftrag behalten",
+  "next.posting.cancelBody":
+    "{{name}} abbrechen? Seine Zwischendateien werden gelöscht. Bereits gepostete Artikel bleiben auf den Servern.",
+  "next.posting.firstRunNoteJob":
+    "Jeder Auftrag braucht Newsgroups und eine From-Adresse. Geben Sie sie hier für diesen Auftrag an; ein Admin-Schlüssel kann sie als Standardwerte speichern.",
+  "next.posting.planEmptyFiles.one": "{{count}} Datei",
+  "next.posting.planEmptyFiles.other": "{{count}} Dateien",
+  "next.posting.planEmptyFolders.one": "{{count}} Ordner",
+  "next.posting.planEmptyFolders.other": "{{count}} Ordner",
+  "next.posting.planRecoveryNote":
+    "Die mit dem Auftrag geposteten Wiederherstellungsdateien: {{share}} der Nutzdaten.",
+  "next.posting.planRecoveryNoteBare":
+    "Die mit dem Auftrag geposteten Wiederherstellungsdateien.",
+  "next.posting.range": "{{min}} bis {{max}}",
+  "next.posting.rangeAtLeast": "{{min}} oder mehr",
+  "next.posting.allowed": "Erlaubt: {{range}}.",
+  "next.posting.invalidWhole": "Geben Sie eine ganze Zahl ein, {{range}}.",
+  "next.posting.invalidRange": "Außerhalb des Bereichs: {{range}}.",
   "next.posting.reset": "Zurücksetzen",
   "next.posting.defaults": "Meine Standardwerte",
   "next.posting.defaultsNote":

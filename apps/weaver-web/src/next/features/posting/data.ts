@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { Translate } from "@/lib/context/translate-context";
+import { formatCount } from "../../data/format.ts";
+import { countLabel } from "../../i18n/labels.ts";
+
 /** Where an upload job stands, as the server names it. */
 export type UploadJobStatus =
   | "QUEUED"
@@ -259,6 +263,194 @@ export function draftReady(draft: PostingJobDraft): boolean {
     draft.baseDir.trim() !== "" &&
     draft.inputs.length > 0
   );
+}
+
+/**
+ * What the signed-in key may do on the Upload screens, as the API guards
+ * them: READ lists and reads jobs, CONTROL also previews, makes, pauses,
+ * resumes, cancels and removes them, and ADMIN also saves the defaults and
+ * profiles. Nothing until the scope is known.
+ */
+export interface PostingAbilities {
+  control: boolean;
+  admin: boolean;
+}
+
+export function postingAbilities(
+  scope: string | null | undefined,
+): PostingAbilities {
+  return {
+    control: scope === "CONTROL" || scope === "ADMIN",
+    admin: scope === "ADMIN",
+  };
+}
+
+export type PostingTab = "jobs" | "new" | "settings";
+
+/**
+ * The tabs the Upload screen offers: the jobs always, a new job only while
+ * posting is on and the key may make one, and the saved defaults and
+ * profiles only to a key that may save them.
+ */
+export function postingTabs(
+  addsOffered: boolean,
+  abilities: PostingAbilities,
+): PostingTab[] {
+  return [
+    "jobs",
+    ...(addsOffered && abilities.control ? (["new"] as const) : []),
+    ...(abilities.admin ? (["settings"] as const) : []),
+  ];
+}
+
+/** The numeric fields the form offers. */
+export type PostingNumberField =
+  "articleBytes" | "lineLength" | "checkDelayMs" | "laneCount";
+
+/**
+ * The bounds the server holds each numeric field to; `max` null where it
+ * sets none. Article size and line length are the engine's article limits,
+ * the check delay is at most an hour, and a job needs at least one
+ * connection.
+ */
+export const POSTING_NUMBER_BOUNDS: Record<
+  PostingNumberField,
+  { min: number; max: number | null }
+> = {
+  articleBytes: { min: 65_536, max: 1_048_576 },
+  lineLength: { min: 64, max: 997 },
+  checkDelayMs: { min: 0, max: 3_600_000 },
+  laneCount: { min: 1, max: null },
+};
+
+/** A numeric field as typed: its value, or why it is refused. */
+export type ParsedNumber =
+  | { value: number | null; error: null }
+  | { value: null; error: "notWhole" | "range" };
+
+/**
+ * A numeric field's text read: empty is not set, a whole number inside the
+ * field's bounds is its value, and anything else is refused.
+ */
+export function parsePostingNumber(
+  field: PostingNumberField,
+  text: string,
+): ParsedNumber {
+  const trimmed = text.trim();
+  if (trimmed === "") return { value: null, error: null };
+  if (!/^\d+$/.test(trimmed)) return { value: null, error: "notWhole" };
+  const value = Number(trimmed);
+  const { min, max } = POSTING_NUMBER_BOUNDS[field];
+  if (!Number.isSafeInteger(value) || value < min) {
+    return { value: null, error: "range" };
+  }
+  if (max !== null && value > max) return { value: null, error: "range" };
+  return { value, error: null };
+}
+
+/**
+ * The text a numeric field shows: what was typed while it is refused or
+ * still reads as the layer's value, else the layer's value.
+ */
+export function numberText(
+  field: PostingNumberField,
+  typed: string | undefined,
+  current: number | null,
+): string {
+  if (typed !== undefined) {
+    const parsed = parsePostingNumber(field, typed);
+    if (parsed.error !== null || parsed.value === current) return typed;
+  }
+  return current === null ? "" : String(current);
+}
+
+/** The numeric fields whose shown text is refused, and why; empty when the form may be saved. */
+export function refusedNumbers(
+  typed: Partial<Record<PostingNumberField, string>>,
+  layer: PostingSettingsLayer,
+): { field: PostingNumberField; error: "notWhole" | "range" }[] {
+  const refused: { field: PostingNumberField; error: "notWhole" | "range" }[] =
+    [];
+  for (const field of Object.keys(
+    POSTING_NUMBER_BOUNDS,
+  ) as PostingNumberField[]) {
+    const { error } = parsePostingNumber(
+      field,
+      numberText(field, typed[field], layer[field]),
+    );
+    if (error !== null) refused.push({ field, error });
+  }
+  return refused;
+}
+
+/**
+ * The settings with no built-in value that no layer supplies: a job is
+ * refused until each is given.
+ */
+export function missingRequired(
+  job: PostingSettingsLayer,
+  profile: PostingSettingsLayer | null,
+  defaults: PostingSettingsLayer | null,
+): ("groups" | "from")[] {
+  return (["groups", "from"] as const).filter(
+    (field) => fieldLayer(field, job, profile, defaults) === "BUILT_IN",
+  );
+}
+
+/** Whether Compress resolves to on: from the first layer that sets it, off when none does, as the server's built-in value is. */
+export function compressOn(
+  job: PostingSettingsLayer,
+  profile: PostingSettingsLayer | null,
+  defaults: PostingSettingsLayer | null,
+): boolean {
+  return job.compress ?? inheritedValue("compress", profile, defaults) ?? false;
+}
+
+/** What a plan does with its empty files and folders, each counted in its own number. */
+export function planEmptyText(
+  t: Translate,
+  plan: {
+    emptyFileCount: number;
+    emptyDirCount: number;
+    packsEmptyEntries: boolean;
+    par3RecordsEmptyEntries: boolean;
+  },
+): string {
+  const key = plan.packsEmptyEntries
+    ? "next.posting.planEmptyPacked"
+    : plan.par3RecordsEmptyEntries
+      ? "next.posting.planEmptyRecorded"
+      : "next.posting.planEmptyLeftOut";
+  return t(key, {
+    files: countLabel(t, "next.posting.planEmptyFiles", plan.emptyFileCount, {
+      count: formatCount(plan.emptyFileCount),
+    }),
+    folders: countLabel(
+      t,
+      "next.posting.planEmptyFolders",
+      plan.emptyDirCount,
+      {
+        count: formatCount(plan.emptyDirCount),
+      },
+    ),
+  });
+}
+
+/**
+ * The recovery size as a share of the payload: whole percent, or one
+ * decimal place below 10%; null for an empty payload.
+ */
+export function recoveryShare(
+  recoveryBytes: number,
+  payloadBytes: number,
+): string | null {
+  if (payloadBytes <= 0) return null;
+  const percent = (recoveryBytes / payloadBytes) * 100;
+  const shown =
+    percent < 10
+      ? (Math.round(percent * 10) / 10).toString()
+      : Math.round(percent).toString();
+  return `${shown}%`;
 }
 
 /** The path the posted NZB downloads from. */

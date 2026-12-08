@@ -3514,7 +3514,7 @@ export const nextIt: LocaleDictionary = {
   "next.posting.nzbSaved": "{{name}} salvato.",
   "next.posting.remove": "Rimuovi lavoro",
   "next.posting.removeBody":
-    "Rimuovere {{name}} e il suo NZB? Gli articoli già pubblicati restano sui server.",
+    "Rimuovere {{name}}, il suo NZB e i suoi file di preparazione? Gli articoli già pubblicati restano sui server.",
   "next.posting.error": "Errore",
   "next.posting.progress": "Avanzamento",
   "next.posting.postedArticles": "Articoli pubblicati",
@@ -3534,7 +3534,7 @@ export const nextIt: LocaleDictionary = {
   "next.posting.elapsed": "Trascorso",
   "next.posting.firstRunTitle": "Prima del primo lavoro",
   "next.posting.firstRunNote":
-    "Ogni lavoro richiede newsgroup e un indirizzo From. Indicali una volta e vengono salvati come tuoi predefiniti.",
+    "Ogni lavoro richiede newsgroup e un indirizzo From. Indicali qui per questo lavoro e salvali come tuoi predefiniti per indicarli una volta sola.",
   "next.posting.saveAsDefaults": "Salva come miei predefiniti",
   "next.posting.saveAsProfile": "Salva come profilo",
   "next.posting.savedDefaults": "Predefiniti salvati.",
@@ -3618,12 +3618,29 @@ export const nextIt: LocaleDictionary = {
     "Diretto pubblica ogni file così com'è; 7z li raccoglie in un archivio pubblicato al loro posto, con il set di recupero fatto sull'archivio.",
   "next.posting.planArchive": "Archivio",
   "next.posting.planEmpty": "Voci vuote",
-  "next.posting.planEmptyPacked":
-    "{{files}} file e {{folders}} cartelle, nell'archivio",
-  "next.posting.planEmptyLeftOut":
-    "{{files}} file e {{folders}} cartelle, non pubblicati",
+  "next.posting.planEmptyPacked": "{{files}} e {{folders}}, nell'archivio",
+  "next.posting.planEmptyLeftOut": "{{files}} e {{folders}}, non pubblicati",
   "next.posting.planEmptyRecorded":
-    "{{files}} file e {{folders}} cartelle, registrati nel set PAR3",
+    "{{files}} e {{folders}}, registrati nel set PAR3",
+  "next.posting.cancelJob": "Annulla lavoro",
+  "next.posting.keepJob": "Mantieni lavoro",
+  "next.posting.cancelBody":
+    "Annullare {{name}}? I suoi file di preparazione vengono eliminati. Gli articoli già pubblicati restano sui server.",
+  "next.posting.firstRunNoteJob":
+    "Ogni lavoro richiede newsgroup e un indirizzo From. Indicali qui per questo lavoro; una chiave di amministratore può salvarli come predefiniti.",
+  "next.posting.planEmptyFiles.one": "{{count}} file",
+  "next.posting.planEmptyFiles.other": "{{count}} file",
+  "next.posting.planEmptyFolders.one": "{{count}} cartella",
+  "next.posting.planEmptyFolders.other": "{{count}} cartelle",
+  "next.posting.planRecoveryNote":
+    "I file di recupero pubblicati con il lavoro: {{share}} dei dati utili.",
+  "next.posting.planRecoveryNoteBare":
+    "I file di recupero pubblicati con il lavoro.",
+  "next.posting.range": "da {{min}} a {{max}}",
+  "next.posting.rangeAtLeast": "{{min}} o più",
+  "next.posting.allowed": "Consentito: {{range}}.",
+  "next.posting.invalidWhole": "Inserisci un numero intero, {{range}}.",
+  "next.posting.invalidRange": "Fuori intervallo: {{range}}.",
   "next.posting.reset": "Ripristina",
   "next.posting.defaults": "I miei predefiniti",
   "next.posting.defaultsNote":

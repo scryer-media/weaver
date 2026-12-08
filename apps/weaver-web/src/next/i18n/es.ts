@@ -3507,7 +3507,7 @@ export const nextEs: LocaleDictionary = {
   "next.posting.nzbSaved": "{{name}} guardado.",
   "next.posting.remove": "Quitar trabajo",
   "next.posting.removeBody":
-    "¿Quitar {{name}} y su NZB? Los artículos ya publicados siguen en los servidores.",
+    "¿Quitar {{name}}, su NZB y sus archivos de preparación? Los artículos ya publicados siguen en los servidores.",
   "next.posting.error": "Error",
   "next.posting.progress": "Progreso",
   "next.posting.postedArticles": "Artículos publicados",
@@ -3527,7 +3527,7 @@ export const nextEs: LocaleDictionary = {
   "next.posting.elapsed": "Transcurrido",
   "next.posting.firstRunTitle": "Antes del primer trabajo",
   "next.posting.firstRunNote":
-    "Cada trabajo necesita grupos de noticias y una dirección From. Indícalos una vez y se guardan como tus valores predeterminados.",
+    "Cada trabajo necesita grupos de noticias y una dirección From. Indícalos aquí para este trabajo y guárdalos como tus valores predeterminados para indicarlos solo una vez.",
   "next.posting.saveAsDefaults": "Guardar como mis predeterminados",
   "next.posting.saveAsProfile": "Guardar como perfil",
   "next.posting.savedDefaults": "Predeterminados guardados.",
@@ -3613,11 +3613,29 @@ export const nextEs: LocaleDictionary = {
   "next.posting.planArchive": "Archivo comprimido",
   "next.posting.planEmpty": "Entradas vacías",
   "next.posting.planEmptyPacked":
-    "{{files}} archivos y {{folders}} carpetas, empaquetados en el archivo",
-  "next.posting.planEmptyLeftOut":
-    "{{files}} archivos y {{folders}} carpetas, no publicados",
+    "{{files}} y {{folders}}, empaquetados en el archivo",
+  "next.posting.planEmptyLeftOut": "{{files}} y {{folders}}, no publicados",
   "next.posting.planEmptyRecorded":
-    "{{files}} archivos y {{folders}} carpetas, registrados en el conjunto PAR3",
+    "{{files}} y {{folders}}, registrados en el conjunto PAR3",
+  "next.posting.cancelJob": "Cancelar trabajo",
+  "next.posting.keepJob": "Conservar trabajo",
+  "next.posting.cancelBody":
+    "¿Cancelar {{name}}? Se eliminan sus archivos de preparación. Los artículos ya publicados siguen en los servidores.",
+  "next.posting.firstRunNoteJob":
+    "Cada trabajo necesita grupos de noticias y una dirección From. Indícalos aquí para este trabajo; una clave de administrador puede guardarlos como valores predeterminados.",
+  "next.posting.planEmptyFiles.one": "{{count}} archivo",
+  "next.posting.planEmptyFiles.other": "{{count}} archivos",
+  "next.posting.planEmptyFolders.one": "{{count}} carpeta",
+  "next.posting.planEmptyFolders.other": "{{count}} carpetas",
+  "next.posting.planRecoveryNote":
+    "Los archivos de recuperación publicados con el trabajo: {{share}} de los datos útiles.",
+  "next.posting.planRecoveryNoteBare":
+    "Los archivos de recuperación publicados con el trabajo.",
+  "next.posting.range": "de {{min}} a {{max}}",
+  "next.posting.rangeAtLeast": "{{min}} o más",
+  "next.posting.allowed": "Permitido: {{range}}.",
+  "next.posting.invalidWhole": "Introduce un número entero, {{range}}.",
+  "next.posting.invalidRange": "Fuera de rango: {{range}}.",
   "next.posting.reset": "Restablecer",
   "next.posting.defaults": "Mis predeterminados",
   "next.posting.defaultsNote":

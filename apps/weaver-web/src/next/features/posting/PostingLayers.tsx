@@ -51,6 +51,7 @@ export function PostingLayers() {
   const [deleting, setDeleting] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  const [fieldsValid, setFieldsValid] = useState(true);
 
   if (error && !data) {
     return (
@@ -130,6 +131,7 @@ export function PostingLayers() {
             profile={null}
             defaults={null}
             resolved={null}
+            onValidChange={setFieldsValid}
           />
         ) : null}
       </DetailBlock>
@@ -204,6 +206,7 @@ export function PostingLayers() {
               profile={null}
               defaults={defaults}
               resolved={null}
+              onValidChange={setFieldsValid}
             />
           </div>
         ) : null}
@@ -224,7 +227,9 @@ export function PostingLayers() {
           <PrimaryButton
             icon="save"
             disabled={
-              busy || (editing.kind === "profile" && editing.name.trim() === "")
+              busy ||
+              !fieldsValid ||
+              (editing.kind === "profile" && editing.name.trim() === "")
             }
             onClick={() => void save()}
           >

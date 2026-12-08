@@ -3398,7 +3398,7 @@ export const nextEn: LocaleDictionary = {
   "next.posting.nzbSaved": "Saved {{name}}.",
   "next.posting.remove": "Remove job",
   "next.posting.removeBody":
-    "Remove {{name}} and its NZB? Articles already posted stay on the servers.",
+    "Remove {{name}}, its NZB and its staging files? Articles already posted stay on the servers.",
   "next.posting.error": "Error",
   "next.posting.progress": "Progress",
   "next.posting.postedArticles": "Posted articles",
@@ -3416,7 +3416,7 @@ export const nextEn: LocaleDictionary = {
   "next.posting.elapsed": "Elapsed",
   "next.posting.firstRunTitle": "Before the first job",
   "next.posting.firstRunNote":
-    "Every job needs newsgroups and a From address. Give them once and they are saved as your defaults.",
+    "Every job needs newsgroups and a From address. Give them here for this job, and save them as your defaults to give them only once.",
   "next.posting.saveAsDefaults": "Save as my defaults",
   "next.posting.saveAsProfile": "Save as profile",
   "next.posting.savedDefaults": "Defaults saved.",
@@ -3442,11 +3442,29 @@ export const nextEn: LocaleDictionary = {
   "next.posting.planArchive": "Archive",
   "next.posting.planEmpty": "Empty entries",
   "next.posting.planEmptyPacked":
-    "{{files}} files and {{folders}} folders, packed in the archive",
-  "next.posting.planEmptyLeftOut":
-    "{{files}} files and {{folders}} folders, not posted",
+    "{{files}} and {{folders}}, packed in the archive",
+  "next.posting.planEmptyLeftOut": "{{files}} and {{folders}}, not posted",
   "next.posting.planEmptyRecorded":
-    "{{files}} files and {{folders}} folders, recorded in the PAR3 set",
+    "{{files}} and {{folders}}, recorded in the PAR3 set",
+  "next.posting.cancelJob": "Cancel job",
+  "next.posting.keepJob": "Keep job",
+  "next.posting.cancelBody":
+    "Cancel {{name}}? Its staging files are deleted. Articles already posted stay on the servers.",
+  "next.posting.firstRunNoteJob":
+    "Every job needs newsgroups and a From address. Give them here for this job; an admin key can save them as the defaults.",
+  "next.posting.planEmptyFiles.one": "{{count}} file",
+  "next.posting.planEmptyFiles.other": "{{count}} files",
+  "next.posting.planEmptyFolders.one": "{{count}} folder",
+  "next.posting.planEmptyFolders.other": "{{count}} folders",
+  "next.posting.planRecoveryNote":
+    "The recovery files posted with the job: {{share}} of the payload.",
+  "next.posting.planRecoveryNoteBare":
+    "The recovery files posted with the job.",
+  "next.posting.range": "{{min}} to {{max}}",
+  "next.posting.rangeAtLeast": "{{min}} or more",
+  "next.posting.allowed": "Allowed: {{range}}.",
+  "next.posting.invalidWhole": "Enter a whole number, {{range}}.",
+  "next.posting.invalidRange": "Out of range: {{range}}.",
   "next.posting.preview": "Preview",
   "next.posting.start": "Start",
   "next.posting.profileName": "Profile name",

@@ -3470,7 +3470,7 @@ export const nextJa: LocaleDictionary = {
   "next.posting.nzbSaved": "{{name}} を保存しました。",
   "next.posting.remove": "ジョブを削除",
   "next.posting.removeBody":
-    "{{name}} とその NZB を削除しますか？投稿済みの記事はサーバーに残ります。",
+    "{{name}} とその NZB、作業用ファイルを削除しますか？投稿済みの記事はサーバーに残ります。",
   "next.posting.error": "エラー",
   "next.posting.progress": "進捗",
   "next.posting.postedArticles": "投稿した記事",
@@ -3490,7 +3490,7 @@ export const nextJa: LocaleDictionary = {
   "next.posting.elapsed": "経過時間",
   "next.posting.firstRunTitle": "最初のジョブの前に",
   "next.posting.firstRunNote":
-    "どのジョブにもニュースグループと From アドレスが必要です。一度入力すると既定値として保存されます。",
+    "どのジョブにもニュースグループと From アドレスが必要です。このジョブ用にここで入力し、既定値として保存すれば入力は一度で済みます。",
   "next.posting.saveAsDefaults": "既定値として保存",
   "next.posting.saveAsProfile": "プロファイルとして保存",
   "next.posting.savedDefaults": "既定値を保存しました。",
@@ -3570,12 +3570,29 @@ export const nextJa: LocaleDictionary = {
     "そのままは各ファイルをそのまま投稿します。7z はファイルを 1 つのアーカイブにまとめて代わりに投稿し、リカバリーセットはアーカイブに対して作ります。",
   "next.posting.planArchive": "アーカイブ",
   "next.posting.planEmpty": "空の項目",
-  "next.posting.planEmptyPacked":
-    "ファイル {{files}} 個とフォルダー {{folders}} 個、アーカイブに格納",
-  "next.posting.planEmptyLeftOut":
-    "ファイル {{files}} 個とフォルダー {{folders}} 個、投稿しません",
+  "next.posting.planEmptyPacked": "{{files}} と {{folders}}、アーカイブに格納",
+  "next.posting.planEmptyLeftOut": "{{files}} と {{folders}}、投稿しません",
   "next.posting.planEmptyRecorded":
-    "ファイル {{files}} 個とフォルダー {{folders}} 個、PAR3 セットに記録",
+    "{{files}} と {{folders}}、PAR3 セットに記録",
+  "next.posting.cancelJob": "ジョブを中止",
+  "next.posting.keepJob": "ジョブを残す",
+  "next.posting.cancelBody":
+    "{{name}} を中止しますか？作業用ファイルは削除されます。投稿済みの記事はサーバーに残ります。",
+  "next.posting.firstRunNoteJob":
+    "どのジョブにもニュースグループと From アドレスが必要です。このジョブ用にここで入力してください。既定値として保存できるのは管理者キーだけです。",
+  "next.posting.planEmptyFiles.one": "ファイル {{count}} 個",
+  "next.posting.planEmptyFiles.other": "ファイル {{count}} 個",
+  "next.posting.planEmptyFolders.one": "フォルダー {{count}} 個",
+  "next.posting.planEmptyFolders.other": "フォルダー {{count}} 個",
+  "next.posting.planRecoveryNote":
+    "ジョブと一緒に投稿されるリカバリーファイルです。ペイロードの {{share}} にあたります。",
+  "next.posting.planRecoveryNoteBare":
+    "ジョブと一緒に投稿されるリカバリーファイルです。",
+  "next.posting.range": "{{min}}〜{{max}}",
+  "next.posting.rangeAtLeast": "{{min}} 以上",
+  "next.posting.allowed": "範囲: {{range}}。",
+  "next.posting.invalidWhole": "整数を入力してください（{{range}}）。",
+  "next.posting.invalidRange": "範囲外です（{{range}}）。",
   "next.posting.reset": "リセット",
   "next.posting.defaults": "既定値",
   "next.posting.defaultsNote":

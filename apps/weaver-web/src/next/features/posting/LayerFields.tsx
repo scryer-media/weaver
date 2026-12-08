@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Translate } from "@/lib/context/translate-context";
 import { useTranslate } from "@/lib/context/translate-context";
 import { SecondaryButton } from "../../components/controls";
@@ -10,12 +10,19 @@ import {
   FieldRows,
   type FieldSpec,
 } from "../../pages/settings/framework";
+import { formatCount } from "../../data/format";
 import {
   POSTING_FIELDS,
+  POSTING_NUMBER_BOUNDS,
+  compressOn,
   fieldLayer,
   inheritedValue,
   parseGroups,
+  numberText,
+  parsePostingNumber,
+  refusedNumbers,
   type PostingField,
+  type PostingNumberField,
   type PostingSettingsLayer,
 } from "./data";
 
@@ -37,12 +44,19 @@ function shown(
   return String(value);
 }
 
-const NUMBER_FIELDS = new Set<PostingField>([
-  "articleBytes",
-  "lineLength",
-  "checkDelayMs",
-  "laneCount",
-]);
+const isNumberField = (field: PostingField): field is PostingNumberField =>
+  field in POSTING_NUMBER_BOUNDS;
+
+/** A numeric field's bounds in words: "64 to 997", or "1 or more" where the server sets no upper bound. */
+function rangeText(t: Translate, field: PostingNumberField): string {
+  const { min, max } = POSTING_NUMBER_BOUNDS[field];
+  return max === null
+    ? t("next.posting.rangeAtLeast", { min: formatCount(min) })
+    : t("next.posting.range", {
+        min: formatCount(min),
+        max: formatCount(max),
+      });
+}
 
 /** Fields that are a switch: on, off, or taken from the layer beneath. */
 const SWITCH_FIELDS = new Set<PostingField>(["check", "compress"]);
@@ -61,6 +75,10 @@ const CHOICES: Partial<Record<PostingField, readonly string[]>> = {
  * layer beneath. `profile` and `defaults` are the layers under the edited
  * one, null where there is none; `resolved` is what a plan resolved, which
  * names the built-in values.
+ *
+ * A numeric field keeps its text as typed; text that is not a whole number
+ * inside the server's bounds is refused under the field, leaves the layer as
+ * it was, and makes `onValidChange` say false until it is fixed or reset.
  */
 export function LayerFields({
   value,
@@ -68,14 +86,29 @@ export function LayerFields({
   profile,
   defaults,
   resolved,
+  onValidChange,
 }: {
   value: PostingSettingsLayer;
   onChange: (next: PostingSettingsLayer) => void;
   profile: PostingSettingsLayer | null;
   defaults: PostingSettingsLayer | null;
   resolved: PostingSettingsLayer | null;
+  onValidChange?: (valid: boolean) => void;
 }) {
   const t = useTranslate();
+  // Numeric text as typed, by field; a field not here shows its value.
+  const [typed, setTyped] = useState<
+    Partial<Record<PostingNumberField, string>>
+  >({});
+  const shownText = (field: PostingNumberField) =>
+    numberText(field, typed[field], value[field]);
+  const refused = refusedNumbers(typed, value);
+  const valid = refused.length === 0;
+  useEffect(() => {
+    onValidChange?.(valid);
+  }, [onValidChange, valid]);
+  // A form that goes away holds nothing refused.
+  useEffect(() => () => onValidChange?.(true), [onValidChange]);
   // Newsgroups are typed as a list; the text is kept as typed between changes.
   const [groupsText, setGroupsText] = useState(value.groups?.join(", ") ?? "");
   const groupsShown =
@@ -138,24 +171,18 @@ export function LayerFields({
           },
         },
       };
-    } else if (NUMBER_FIELDS.has(field)) {
-      const current = value[field];
+    } else if (isNumberField(field)) {
       inner = {
         id: `posting-${field}`,
         label,
         control: {
           kind: "text",
-          value: current === null ? "" : String(current),
+          value: shownText(field),
           placeholder: below,
           onChange: (next) => {
-            const trimmed = next.trim();
-            const number = Number(trimmed);
-            patch(
-              field,
-              trimmed === "" || !Number.isFinite(number)
-                ? null
-                : Math.max(0, Math.trunc(number)),
-            );
+            setTyped({ ...typed, [field]: next });
+            const parsed = parsePostingNumber(field, next);
+            if (parsed.error === null) patch(field, parsed.value);
           },
           className: "w-[160px] max-w-full",
         },
@@ -173,10 +200,14 @@ export function LayerFields({
         },
       };
     }
+    const error = refused.find((entry) => entry.field === field)?.error;
+    const help = t(`next.posting.help.${field}`);
     return {
       id: inner.id,
       label,
-      help: t(`next.posting.help.${field}`),
+      help: isNumberField(field)
+        ? `${help} ${t("next.posting.allowed", { range: rangeText(t, field) })}`
+        : help,
       under: t(`next.posting.layer.${layer}`),
       control: {
         kind: "custom",
@@ -191,6 +222,9 @@ export function LayerFields({
                   title={t("next.posting.reset")}
                   onClick={() => {
                     if (field === "groups") setGroupsText("");
+                    if (isNumberField(field)) {
+                      setTyped({ ...typed, [field]: undefined });
+                    }
                     patch(field, null);
                   }}
                 >
@@ -198,7 +232,17 @@ export function LayerFields({
                 </SecondaryButton>
               ) : null}
             </span>
-            {field === "compress" ? (
+            {error && isNumberField(field) ? (
+              <span role="alert" className="text-[12px] text-wv-error-text">
+                {t(
+                  error === "range"
+                    ? "next.posting.invalidRange"
+                    : "next.posting.invalidWhole",
+                  { range: rangeText(t, field) },
+                )}
+              </span>
+            ) : null}
+            {field === "compress" && compressOn(value, profile, defaults) ? (
               <span
                 role="note"
                 className="max-w-[360px] rounded-[6px] bg-wv-cell-hover px-3 py-2 text-[12px] leading-[1.5] text-wv-secondary"

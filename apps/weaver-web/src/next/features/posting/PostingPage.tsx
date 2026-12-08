@@ -8,8 +8,6 @@ import {
   useParams,
   useSearchParams,
 } from "react-router";
-import { useQuery } from "urql";
-import { POSTING_CALLER_SCOPE_QUERY } from "@/graphql/posting";
 import { useTranslate } from "@/lib/context/translate-context";
 import { Tabs } from "../../components/Tabs";
 import { SecondaryButton } from "../../components/controls";
@@ -19,40 +17,22 @@ import {
 } from "../../data/use-posting-shown";
 import { NextShell } from "../../shell/NextShell";
 import { NextRouteFallback } from "../../shell/route-states";
-import type { UploadJobStatus } from "./data";
+import { postingTabs, type PostingTab, type UploadJobStatus } from "./data";
 import { NewPostingJob } from "./NewPostingJob";
 import { PostingJobDetail } from "./PostingJobDetail";
 import { PostingJobsList, PostingStatusFilter } from "./PostingJobsList";
 import { PostingLayers } from "./PostingLayers";
-
-type PostingTab = "jobs" | "new" | "settings";
+import { usePostingAbilities } from "./use-posting-abilities";
 
 // Until the server has said whether posting is on, the screen waits.
 const pending = <NextRouteFallback />;
-
-/**
- * The tabs the Upload screen offers: the jobs always, a new job only while
- * posting is on, and the saved defaults and profiles only to an admin key.
- */
-export function postingTabs(
-  addsOffered: boolean,
-  admin: boolean,
-): PostingTab[] {
-  return [
-    "jobs",
-    ...(addsOffered ? (["new"] as const) : []),
-    ...(admin ? (["settings"] as const) : []),
-  ];
-}
 
 function PostingScreen() {
   const t = useTranslate();
   const [params, setParams] = useSearchParams();
   const addsOffered = usePostingAddsOffered();
-  const [{ data: scope }] = useQuery<{ callerScope: string }>({
-    query: POSTING_CALLER_SCOPE_QUERY,
-  });
-  const tabs = postingTabs(addsOffered, scope?.callerScope === "ADMIN");
+  const abilities = usePostingAbilities();
+  const tabs = postingTabs(addsOffered, abilities);
   const asked = params.get("tab") as PostingTab | null;
   const active: PostingTab = asked && tabs.includes(asked) ? asked : "jobs";
   const [status, setStatus] = useState<UploadJobStatus | null>(null);
@@ -78,7 +58,7 @@ function PostingScreen() {
         }
       />
       {active === "new" ? (
-        <NewPostingJob />
+        <NewPostingJob admin={abilities.admin} />
       ) : active === "settings" ? (
         <PostingLayers />
       ) : (

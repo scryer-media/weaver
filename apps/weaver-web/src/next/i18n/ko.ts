@@ -3394,7 +3394,7 @@ export const nextKo: LocaleDictionary = {
   "next.posting.nzbSaved": "{{name}}을(를) 저장했습니다.",
   "next.posting.remove": "작업 제거",
   "next.posting.removeBody":
-    "{{name}}과(와) 그 NZB를 제거할까요? 이미 게시된 기사는 서버에 남습니다.",
+    "{{name}}과(와) 그 NZB, 준비 파일을 제거할까요? 이미 게시된 기사는 서버에 남습니다.",
   "next.posting.error": "오류",
   "next.posting.progress": "진행",
   "next.posting.postedArticles": "게시한 기사",
@@ -3412,7 +3412,7 @@ export const nextKo: LocaleDictionary = {
   "next.posting.elapsed": "경과 시간",
   "next.posting.firstRunTitle": "첫 작업 전에",
   "next.posting.firstRunNote":
-    "모든 작업에는 뉴스그룹과 From 주소가 필요합니다. 한 번 입력하면 기본값으로 저장됩니다.",
+    "모든 작업에는 뉴스그룹과 From 주소가 필요합니다. 이 작업에 쓸 값을 여기에 입력하고, 기본값으로 저장하면 한 번만 입력하면 됩니다.",
   "next.posting.saveAsDefaults": "내 기본값으로 저장",
   "next.posting.saveAsProfile": "프로필로 저장",
   "next.posting.savedDefaults": "기본값을 저장했습니다.",
@@ -3490,12 +3490,28 @@ export const nextKo: LocaleDictionary = {
     "그대로는 각 파일을 있는 그대로 게시합니다. 7z는 파일을 하나의 압축 파일로 묶어 대신 게시하며, 복구 세트는 압축 파일을 대상으로 만듭니다.",
   "next.posting.planArchive": "압축 파일",
   "next.posting.planEmpty": "빈 항목",
-  "next.posting.planEmptyPacked":
-    "파일 {{files}}개와 폴더 {{folders}}개, 압축 파일에 포함",
-  "next.posting.planEmptyLeftOut":
-    "파일 {{files}}개와 폴더 {{folders}}개, 게시하지 않음",
+  "next.posting.planEmptyPacked": "{{files}} 및 {{folders}}, 압축 파일에 포함",
+  "next.posting.planEmptyLeftOut": "{{files}} 및 {{folders}}, 게시하지 않음",
   "next.posting.planEmptyRecorded":
-    "파일 {{files}}개와 폴더 {{folders}}개, PAR3 세트에 기록",
+    "{{files}} 및 {{folders}}, PAR3 세트에 기록",
+  "next.posting.cancelJob": "작업 취소",
+  "next.posting.keepJob": "작업 유지",
+  "next.posting.cancelBody":
+    "{{name}}을(를) 취소할까요? 준비 파일은 삭제됩니다. 이미 게시된 기사는 서버에 남습니다.",
+  "next.posting.firstRunNoteJob":
+    "모든 작업에는 뉴스그룹과 From 주소가 필요합니다. 이 작업에 쓸 값을 여기에 입력하세요. 기본값 저장은 관리자 키만 할 수 있습니다.",
+  "next.posting.planEmptyFiles.one": "파일 {{count}}개",
+  "next.posting.planEmptyFiles.other": "파일 {{count}}개",
+  "next.posting.planEmptyFolders.one": "폴더 {{count}}개",
+  "next.posting.planEmptyFolders.other": "폴더 {{count}}개",
+  "next.posting.planRecoveryNote":
+    "작업과 함께 게시되는 복구 파일입니다. 페이로드의 {{share}}입니다.",
+  "next.posting.planRecoveryNoteBare": "작업과 함께 게시되는 복구 파일입니다.",
+  "next.posting.range": "{{min}}~{{max}}",
+  "next.posting.rangeAtLeast": "{{min}} 이상",
+  "next.posting.allowed": "허용 범위: {{range}}.",
+  "next.posting.invalidWhole": "정수를 입력하세요 ({{range}}).",
+  "next.posting.invalidRange": "범위를 벗어났습니다 ({{range}}).",
   "next.posting.reset": "초기화",
   "next.posting.defaults": "내 기본값",
   "next.posting.defaultsNote":

@@ -18,6 +18,7 @@ import {
   saveResponseAsDownload,
 } from "@/lib/download";
 import { postingRefusal } from "./refusal";
+import { usePostingAbilities } from "./use-posting-abilities";
 import {
   DetailBlock,
   EmptyState,
@@ -140,7 +141,10 @@ export function PostingJobDetail({ id }: { id: number }) {
   const [, remove] = useMutation(REMOVE_UPLOAD_JOB_MUTATION);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [confirming, setConfirming] = useState<"cancel" | "remove" | null>(
+    null,
+  );
+  const { control } = usePostingAbilities();
 
   const job = data?.uploadJob ?? null;
   // Only this job, and only while it can still change.
@@ -240,7 +244,7 @@ export function PostingJobDetail({ id }: { id: number }) {
         }
       >
         <div className="flex flex-wrap gap-2">
-          {postingPausable(job.status) ? (
+          {control && postingPausable(job.status) ? (
             <SecondaryButton
               icon="pause"
               disabled={busy}
@@ -249,7 +253,7 @@ export function PostingJobDetail({ id }: { id: number }) {
               {t("action.pause")}
             </SecondaryButton>
           ) : null}
-          {postingResumable(job.status) ? (
+          {control && postingResumable(job.status) ? (
             <SecondaryButton
               icon="resume"
               disabled={busy}
@@ -258,11 +262,11 @@ export function PostingJobDetail({ id }: { id: number }) {
               {t("action.resume")}
             </SecondaryButton>
           ) : null}
-          {postingCancellable(job.status) ? (
+          {control && postingCancellable(job.status) ? (
             <SecondaryButton
               icon="cancelDownload"
               disabled={busy}
-              onClick={() => void act(cancel)}
+              onClick={() => setConfirming("cancel")}
             >
               {t("action.cancel")}
             </SecondaryButton>
@@ -278,11 +282,11 @@ export function PostingJobDetail({ id }: { id: number }) {
               {t("next.posting.downloadNzb")}
             </SecondaryButton>
           ) : null}
-          {postingRemovable(job.status) ? (
+          {control && postingRemovable(job.status) ? (
             <SecondaryButton
               icon="remove"
               disabled={busy}
-              onClick={() => setConfirmRemove(true)}
+              onClick={() => setConfirming("remove")}
             >
               {t("next.posting.remove")}
             </SecondaryButton>
@@ -308,19 +312,29 @@ export function PostingJobDetail({ id }: { id: number }) {
       </DetailBlock>
 
       <ConfirmDialog
-        open={confirmRemove}
+        open={confirming === "cancel"}
+        title={t("next.posting.cancelJob")}
+        note={job.name}
+        busy={busy}
+        confirmLabel={t("next.posting.cancelJob")}
+        dismissLabel={t("next.posting.keepJob")}
+        body={t("next.posting.cancelBody", { name: job.name })}
+        onConfirm={() => void act(cancel).then(() => setConfirming(null))}
+        onDismiss={() => setConfirming(null)}
+      />
+      <ConfirmDialog
+        open={confirming === "remove"}
         title={t("next.posting.remove")}
         note={job.name}
         busy={busy}
         confirmLabel={t("next.posting.remove")}
         body={t("next.posting.removeBody", { name: job.name })}
         onConfirm={() =>
-          void act(remove, () => {
-            setConfirmRemove(false);
-            void navigate("/upload");
-          })
+          void act(remove, () => void navigate("/upload")).then(() =>
+            setConfirming(null),
+          )
         }
-        onDismiss={() => setConfirmRemove(false)}
+        onDismiss={() => setConfirming(null)}
       />
     </div>
   );
