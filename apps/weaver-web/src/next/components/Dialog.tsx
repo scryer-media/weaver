@@ -11,6 +11,11 @@ import { cn } from "@/lib/utils";
  */
 const openDialogs: object[] = [];
 
+/** Whether any dialog is open, so a page's own Escape leaves it to the dialog. */
+export function anyDialogOpen(): boolean {
+  return openDialogs.length > 0;
+}
+
 /**
  * A modal panel.
  *

@@ -188,10 +188,8 @@ pub fn original_release_title(job_name: &str, metadata: &[(String, String)]) -> 
 
 fn clean_original_title(raw: &str) -> String {
     let raw = raw.trim();
-    super::strip_nzb_source_suffix(raw)
-        .unwrap_or(raw)
-        .trim()
-        .to_string()
+    let title = super::strip_nzb_source_suffix(raw).unwrap_or(raw).trim();
+    super::naming::strip_filename_password(title).to_string()
 }
 
 #[cfg(test)]

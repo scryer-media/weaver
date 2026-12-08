@@ -64,6 +64,7 @@ import {
 } from "../components/BulkBar";
 import { EmptyState, MetricCell, SectionHeader } from "../components/chrome";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { CheckRow } from "../features/networking/presentation";
 import {
   CheckBox,
   PrimaryButton,
@@ -434,6 +435,9 @@ export function DownloadsPage() {
   const [allMatching, setAllMatching] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  // The bulk cancel's choice to delete the files of its torrents too.
+  const [cancelDeletesTorrentFiles, setCancelDeletesTorrentFiles] =
+    useState(false);
   // The one row whose cancel button is waiting on confirmation.
   const [confirmRowCancel, setConfirmRowCancel] = useState<number | null>(null);
   // The one torrent whose remove is waiting on confirmation.
@@ -631,6 +635,11 @@ export function DownloadsPage() {
   );
 
   const selected = jobs.find((job) => job.id === selectedId) ?? null;
+  // A second click on the row that is open closes its inspector.
+  const toggleSelected = useCallback(
+    (id: number) => setSelectedId((current) => (current === id ? null : id)),
+    [],
+  );
 
   // Ticks hold across pages. A ticked download leaves the selection only when
   // it leaves the queue: finished, failed or removed.
@@ -784,6 +793,22 @@ export function DownloadsPage() {
       { category },
     );
 
+  const closeConfirmCancel = () => {
+    setConfirmCancel(false);
+    setCancelDeletesTorrentFiles(false);
+  };
+  // The selection may hold a torrent: every match is selected, or a ticked
+  // row is a torrent or is on another page.
+  const pickedMayHoldTorrents = (() => {
+    if (!confirmCancel || !torrentsOn) return false;
+    if (allMatching) return true;
+    const protocolOnPage = new Map(jobs.map((job) => [job.id, job.protocol]));
+    return [...picked].some((id) => {
+      const protocol = protocolOnPage.get(id);
+      return protocol === undefined || protocol === "TORRENT";
+    });
+  })();
+
   // Ticked rows leave the list the moment the cancel is sent, and any the
   // daemon refuses come back once it answers.
   const cancelPicked = async () => {
@@ -792,7 +817,7 @@ export function DownloadsPage() {
       "cancelled",
       CANCEL_QUEUE_ITEMS_MUTATION,
       "cancelQueueItems",
-      {},
+      { deleteTorrentFiles: cancelDeletesTorrentFiles },
       (target) => {
         if ("ids" in target) {
           hidden = target.ids;
@@ -809,7 +834,7 @@ export function DownloadsPage() {
         (current) => new Set([...current].filter((id) => !back.has(id))),
       );
     }
-    setConfirmCancel(false);
+    closeConfirmCancel();
   };
 
   const priorityOptions = [
@@ -1342,7 +1367,7 @@ export function DownloadsPage() {
                   selectedId={selectedId}
                   picked={picked}
                   onToggleGroup={toggleGroup}
-                  onSelect={setSelectedId}
+                  onSelect={toggleSelected}
                   onOpen={openJob}
                   onPick={togglePicked}
                   statusLabel={statusLabel}
@@ -1379,6 +1404,7 @@ export function DownloadsPage() {
           rate={ratePhase(selected.phaseProgress)?.rateBps ?? 0}
           torrent={torrents.get(selected.id) ?? null}
           onRemoved={handleRemoved}
+          onClose={() => setSelectedId(null)}
         />
       )}
 
@@ -1388,11 +1414,25 @@ export function DownloadsPage() {
         note={t("bulk.selected", { count: pickedCount })}
         busy={bulkBusy}
         destructive
-        body={t("confirm.cancelSelectedMessage")}
+        body={
+          pickedMayHoldTorrents ? (
+            <div className="flex flex-col gap-[12px]">
+              <span>{t("confirm.cancelSelectedMessage")}</span>
+              <CheckRow
+                checked={cancelDeletesTorrentFiles}
+                onChange={setCancelDeletesTorrentFiles}
+                label={t("next.downloads.cancelDeleteTorrentFiles")}
+                testId={torrentTestIds.bulkCancelDeleteFiles}
+              />
+            </div>
+          ) : (
+            t("confirm.cancelSelectedMessage")
+          )
+        }
         confirmLabel={t("next.downloads.cancelTitle")}
         dismissLabel={t("next.downloads.keepDownloading")}
         onConfirm={() => void cancelPicked()}
-        onDismiss={() => setConfirmCancel(false)}
+        onDismiss={closeConfirmCancel}
       />
 
       <ConfirmDialog

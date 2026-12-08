@@ -2913,8 +2913,10 @@ type MutationRoot {
 	resumeQueueItems(target: QueueBatchTarget!): QueueBatchResult!
 	"""
 	Cancel and remove every job the target names, as one queue change.
+	With `deleteTorrentFiles: false` the files of the torrents among them
+	stay on disk; every other job is cancelled the same either way.
 	"""
-	cancelQueueItems(target: QueueBatchTarget!): QueueBatchResult!
+	cancelQueueItems(target: QueueBatchTarget!, deleteTorrentFiles: Boolean! = true): QueueBatchResult!
 	"""
 	Move every job the target names into `category`; the empty string
 	clears it.
