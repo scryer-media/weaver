@@ -66,14 +66,14 @@ export const nextRouter = createBrowserRouter(
           ...lazyRoute(() => import("./pages/AnalyzerPage"), "AnalyzerPage"),
         },
         {
-          path: "post",
+          path: "upload",
           ...lazyRoute(
             () => import("./features/posting/PostingPage"),
             "PostingRoute",
           ),
         },
         {
-          path: "post/:id",
+          path: "upload/:id",
           ...lazyRoute(
             () => import("./features/posting/PostingPage"),
             "PostingJobRoute",

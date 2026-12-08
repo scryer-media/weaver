@@ -1,12 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// A posting job's row and the states it moves through.
+// An upload job's row and the states it moves through.
 
-// Where a posting job stands. The stored value is the code; it never
+// What an upload job uploads. The stored value is the code; it never
 // changes once released.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PostingStatus {
+pub enum UploadKind {
+    // A post to usenet.
+    Usenet,
+}
+
+impl UploadKind {
+    pub const ALL: [Self; 1] = [Self::Usenet];
+
+    pub const fn code(self) -> i64 {
+        match self {
+            Self::Usenet => 0,
+        }
+    }
+
+    pub fn from_code(code: i64) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.code() == code)
+    }
+}
+
+// Where an upload job stands. The stored value is the code; it never
+// changes once released.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UploadStatus {
     // Waiting its turn.
     Queued,
     // Its inputs checked and its recovery set made.
@@ -23,7 +45,7 @@ pub enum PostingStatus {
     Cancelled,
 }
 
-impl PostingStatus {
+impl UploadStatus {
     pub const ALL: [Self; 9] = [
         Self::Queued,
         Self::Preparing,
@@ -89,12 +111,13 @@ impl PostingStatus {
 // the `(status, id)` index with it.
 pub(crate) const FIRST_SETTLED_CODE: i64 = 6;
 
-// One posting job as listed: no resume state, no NZB.
+// One upload job as listed: no resume state, no NZB.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PostingJobRow {
+pub struct UploadJobRow {
     pub id: u64,
+    pub kind: UploadKind,
     pub name: String,
-    pub status: PostingStatus,
+    pub status: UploadStatus,
     // Milliseconds since the Unix epoch.
     pub created_at: i64,
     pub started_at: Option<i64>,
@@ -103,7 +126,7 @@ pub struct PostingJobRow {
     pub base_dir: String,
     pub total_bytes: u64,
     pub total_articles: u64,
-    pub counters: PostingCounters,
+    pub counters: UploadCounters,
     pub error_code: Option<String>,
     pub error_text: Option<String>,
     pub nzb_path: Option<String>,
@@ -116,7 +139,7 @@ pub struct PostingJobRow {
 
 // What a job's runs have done, as last saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct PostingCounters {
+pub struct UploadCounters {
     pub posted_articles: u64,
     pub failed_tries: u64,
     pub reposts: u64,
@@ -125,7 +148,8 @@ pub struct PostingCounters {
 
 // A job to write: its row and its first resume state.
 #[derive(Debug, Clone)]
-pub struct NewPostingJob {
+pub struct NewUploadJob {
+    pub kind: UploadKind,
     pub name: String,
     pub created_at: i64,
     pub profile_name: Option<String>,
@@ -143,9 +167,9 @@ pub struct NewPostingJob {
 // How a job ended.
 #[derive(Debug, Clone)]
 pub struct Settle {
-    pub status: PostingStatus,
+    pub status: UploadStatus,
     pub settled_at: i64,
-    pub counters: PostingCounters,
+    pub counters: UploadCounters,
     // The articles the NZB lists, once it is written.
     pub total_articles: Option<u64>,
     pub error: Option<(String, String)>,

@@ -1,9 +1,9 @@
-# Write. Resumes a paused or held posting job: it goes back to the queue.
+# Write. Resumes a paused or held upload job: it goes back to the queue.
 # Refused with POSTING_DISABLED while posting is off. Needs the operator's
 # yes naming the job. Scope: CONTROL.
 # Variables: {"id": 1}
-mutation ResumePostingJob($id: Int!) {
-  resumePostingJob(id: $id) {
+mutation ResumeUploadJob($id: Int!) {
+  resumeUploadJob(id: $id) {
     id
     name
     status

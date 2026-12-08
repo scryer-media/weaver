@@ -3495,7 +3495,7 @@ export const nextFr: LocaleDictionary = {
     "Indiquez une adresse From, pour cette tâche, son profil ou vos valeurs par défaut.",
 
   // Posting
-  "next.nav.post": "Publier",
+  "next.nav.upload": "Téléverser",
   "next.settings.panel.posting": "Publication Usenet",
   "next.posting.enabled": "Activé",
   "next.posting.enabledHelp":
@@ -3504,7 +3504,7 @@ export const nextFr: LocaleDictionary = {
     "Le paramètre de publication n'a pas pu être enregistré.",
   "next.posting.note": "fichiers vers Usenet",
   "next.posting.tab.jobs": "Tâches",
-  "next.posting.tab.new": "Nouvelle tâche",
+  "next.posting.tab.new": "Nouvelle publication Usenet",
   "next.posting.tab.settings": "Valeurs par défaut et profils",
   "next.posting.jobs": "Tâches de publication",
   "next.posting.listFailed":

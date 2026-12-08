@@ -19,7 +19,7 @@ import {
 } from "../../data/use-posting-shown";
 import { NextShell } from "../../shell/NextShell";
 import { NextRouteFallback } from "../../shell/route-states";
-import type { PostingJobStatus } from "./data";
+import type { UploadJobStatus } from "./data";
 import { NewPostingJob } from "./NewPostingJob";
 import { PostingJobDetail } from "./PostingJobDetail";
 import { PostingJobsList, PostingStatusFilter } from "./PostingJobsList";
@@ -31,7 +31,7 @@ type PostingTab = "jobs" | "new" | "settings";
 const pending = <NextRouteFallback />;
 
 /**
- * The tabs the Post screen offers: the jobs always, a new job only while
+ * The tabs the Upload screen offers: the jobs always, a new job only while
  * posting is on, and the saved defaults and profiles only to an admin key.
  */
 export function postingTabs(
@@ -55,7 +55,7 @@ function PostingScreen() {
   const tabs = postingTabs(addsOffered, scope?.callerScope === "ADMIN");
   const asked = params.get("tab") as PostingTab | null;
   const active: PostingTab = asked && tabs.includes(asked) ? asked : "jobs";
-  const [status, setStatus] = useState<PostingJobStatus | null>(null);
+  const [status, setStatus] = useState<UploadJobStatus | null>(null);
   const select = (tab: PostingTab) =>
     setParams(
       (next) => {
@@ -66,7 +66,7 @@ function PostingScreen() {
       { replace: true },
     );
   return (
-    <NextShell title={t("next.nav.post")} note={t("next.posting.note")}>
+    <NextShell title={t("next.nav.upload")} note={t("next.posting.note")}>
       <Tabs
         tabs={tabs.map((id) => ({ id, label: t(`next.posting.tab.${id}`) }))}
         active={active}
@@ -88,7 +88,7 @@ function PostingScreen() {
   );
 }
 
-/** The Post screen, there only while posting things show. */
+/** The Upload screen, there only while posting things show. */
 export function PostingRoute() {
   return (
     <PostingOnly fallback={<Navigate to="/" replace />} pending={pending}>
@@ -104,9 +104,9 @@ function PostingJobScreen() {
   const jobId = Number(id);
   return (
     <NextShell
-      title={t("next.nav.post")}
+      title={t("next.nav.upload")}
       controls={
-        <SecondaryButton icon="back" onClick={() => void navigate("/post")}>
+        <SecondaryButton icon="back" onClick={() => void navigate("/upload")}>
           {t("next.posting.backToJobs")}
         </SecondaryButton>
       }
@@ -114,13 +114,13 @@ function PostingJobScreen() {
       {Number.isInteger(jobId) && jobId > 0 ? (
         <PostingJobDetail key={jobId} id={jobId} />
       ) : (
-        <Navigate to="/post" replace />
+        <Navigate to="/upload" replace />
       )}
     </NextShell>
   );
 }
 
-/** One posting job's screen, there only while posting things show. */
+/** One upload job's screen, there only while posting things show. */
 export function PostingJobRoute() {
   return (
     <PostingOnly fallback={<Navigate to="/" replace />} pending={pending}>

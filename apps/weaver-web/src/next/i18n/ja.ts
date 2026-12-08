@@ -3431,7 +3431,7 @@ export const nextJa: LocaleDictionary = {
     "このジョブ、そのプロファイル、または既定値で From アドレスを指定してください。",
 
   // Posting
-  "next.nav.post": "投稿",
+  "next.nav.upload": "アップロード",
   "next.settings.panel.posting": "Usenet 投稿",
   "next.posting.enabled": "有効",
   "next.posting.enabledHelp":
@@ -3439,7 +3439,7 @@ export const nextJa: LocaleDictionary = {
   "next.posting.saveFailed": "投稿の設定を保存できませんでした。",
   "next.posting.note": "ファイルを Usenet へ",
   "next.posting.tab.jobs": "ジョブ",
-  "next.posting.tab.new": "新しいジョブ",
+  "next.posting.tab.new": "新しい Usenet 投稿",
   "next.posting.tab.settings": "既定値とプロファイル",
   "next.posting.jobs": "投稿ジョブ",
   "next.posting.listFailed": "投稿ジョブを読み込めませんでした。",

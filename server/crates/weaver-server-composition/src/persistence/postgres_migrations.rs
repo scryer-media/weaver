@@ -821,26 +821,32 @@ mod tests {
         .await;
     }
 
-    // 0146: the posting tables come in empty over a database at 145 and
-    // take a job, its state and a profile.
+    // 0146: the upload and posting tables come in empty over a database at
+    // 145 and take a job (a usenet post unless told otherwise), its state and
+    // a profile.
     #[tokio::test]
-    async fn postgres_0146_adds_the_posting_tables_when_configured() {
+    async fn postgres_0146_adds_the_upload_and_posting_tables_when_configured() {
         in_scoped_schema(|pool| async move {
             upgrade_from(&pool, 145, |_pool| async move {}).await;
-            let jobs: i64 = sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM posting_jobs")
+            let jobs: i64 = sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM upload_jobs")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
             assert_eq!(jobs, 0);
             sqlx::query(
-                "INSERT INTO posting_jobs (id, name, status, created_at, base_dir)
+                "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
                  VALUES (10000, 'job', 0, 1, '/base')",
             )
             .execute(&pool)
             .await
             .unwrap();
+            let kind: i64 = sqlx::query_scalar("SELECT kind FROM upload_jobs WHERE id = 10000")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(kind, 0, "a job is a usenet post unless told otherwise");
             sqlx::query(
-                "INSERT INTO posting_job_state (job_id, format_version, state)
+                "INSERT INTO upload_job_state (job_id, format_version, state)
                  VALUES (10000, 2, '\\x00'::bytea)",
             )
             .execute(&pool)

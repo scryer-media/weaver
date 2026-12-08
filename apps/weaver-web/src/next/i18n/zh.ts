@@ -3160,7 +3160,7 @@ export const nextZh: LocaleDictionary = {
     "请为此任务、其配置文件或你的默认值指定 From 地址。",
 
   // Posting
-  "next.nav.post": "发帖",
+  "next.nav.upload": "上传",
   "next.settings.panel.posting": "Usenet 发帖",
   "next.posting.enabled": "启用",
   "next.posting.enabledHelp":
@@ -3168,7 +3168,7 @@ export const nextZh: LocaleDictionary = {
   "next.posting.saveFailed": "无法保存发帖设置。",
   "next.posting.note": "将文件发到 Usenet",
   "next.posting.tab.jobs": "任务",
-  "next.posting.tab.new": "新任务",
+  "next.posting.tab.new": "新的 Usenet 发帖",
   "next.posting.tab.settings": "默认值和配置文件",
   "next.posting.jobs": "发帖任务",
   "next.posting.listFailed": "无法读取发帖任务。",

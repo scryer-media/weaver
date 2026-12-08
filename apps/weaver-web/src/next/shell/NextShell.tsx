@@ -495,9 +495,9 @@ const RailHead = memo(function RailHead({
       label: t("next.nav.analyzer"),
       icon: "inspectFile",
     },
-    // Post is there only while posting things show.
+    // Upload is there only while posting things show.
     ...(postingShown
-      ? [{ to: "/post", label: t("next.nav.post"), icon: "post" as const }]
+      ? [{ to: "/upload", label: t("next.nav.upload"), icon: "post" as const }]
       : []),
     { to: "/settings", label: t("nav.settings"), icon: "settings" },
   ];

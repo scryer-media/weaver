@@ -2142,7 +2142,7 @@ scope = "all"
 
 [[migration]]
 version = 146
-description = "posting jobs, their state and profiles"
+description = "upload jobs, their state and posting profiles"
 checksum_algo = "blake3"
 
 [[migration.steps]]

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-/** Where a posting job stands, as the server names it. */
-export type PostingJobStatus =
+/** Where an upload job stands, as the server names it. */
+export type UploadJobStatus =
   | "QUEUED"
   | "PREPARING"
   | "POSTING"
@@ -13,7 +13,7 @@ export type PostingJobStatus =
   | "FAILED"
   | "CANCELLED";
 
-export const POSTING_STATUSES: readonly PostingJobStatus[] = [
+export const POSTING_STATUSES: readonly UploadJobStatus[] = [
   "QUEUED",
   "PREPARING",
   "POSTING",
@@ -29,12 +29,12 @@ export const POSTING_STATUSES: readonly PostingJobStatus[] = [
 export const POSTING_PAGE_SIZE = 50;
 
 /** A job that will not change again on its own. */
-export function postingSettled(status: PostingJobStatus): boolean {
+export function postingSettled(status: UploadJobStatus): boolean {
   return status === "POSTED" || status === "FAILED" || status === "CANCELLED";
 }
 
 /** Pause is taken by a job that is waiting, held or running. */
-export function postingPausable(status: PostingJobStatus): boolean {
+export function postingPausable(status: UploadJobStatus): boolean {
   return (
     status === "QUEUED" ||
     status === "HELD" ||
@@ -45,17 +45,17 @@ export function postingPausable(status: PostingJobStatus): boolean {
 }
 
 /** Resume is taken by a paused or held job. */
-export function postingResumable(status: PostingJobStatus): boolean {
+export function postingResumable(status: UploadJobStatus): boolean {
   return status === "PAUSED" || status === "HELD";
 }
 
 /** Cancel is taken by any job not settled. */
-export function postingCancellable(status: PostingJobStatus): boolean {
+export function postingCancellable(status: UploadJobStatus): boolean {
   return !postingSettled(status);
 }
 
 /** Remove is taken by a job settled, paused, queued or held. */
-export function postingRemovable(status: PostingJobStatus): boolean {
+export function postingRemovable(status: UploadJobStatus): boolean {
   return (
     postingSettled(status) ||
     status === "PAUSED" ||
@@ -269,8 +269,8 @@ export function draftReady(draft: PostingJobDraft): boolean {
 }
 
 /** The path the posted NZB downloads from. */
-export function postingNzbPath(id: number): string {
-  return `api/posting/jobs/${id}/nzb`;
+export function uploadNzbPath(id: number): string {
+  return `api/uploads/${id}/nzb`;
 }
 
 /**

@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// Posting jobs as the database keeps them: their rows, the resume state each
+// Upload jobs as the database keeps them: their rows, the resume state each
 // unsettled job carries, and the saved posting settings (the defaults and
-// named profiles) a new job's settings resolve through.
+// named profiles) a new usenet post's settings resolve through.
 
 pub mod model;
 pub mod settings;
 pub mod store;
 
 pub use model::{
-    NewPostingJob, PostingCounters, PostingJobRow, PostingStatus, Settle, StatusCounts,
+    NewUploadJob, Settle, StatusCounts, UploadCounters, UploadJobRow, UploadKind, UploadStatus,
 };
 pub use settings::{
     BUILT_IN_LANES, BUILT_IN_LZMA2_LEVEL, BUILT_IN_ZSTD_LEVEL, CodecSetting, Layer,

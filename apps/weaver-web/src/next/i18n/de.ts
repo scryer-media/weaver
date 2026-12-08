@@ -3503,7 +3503,7 @@ export const nextDe: LocaleDictionary = {
     "Geben Sie eine From-Adresse an, für diesen Auftrag, sein Profil oder Ihre Standardwerte.",
 
   // Posting
-  "next.nav.post": "Posten",
+  "next.nav.upload": "Hochladen",
   "next.settings.panel.posting": "Usenet-Posting",
   "next.posting.enabled": "Aktiviert",
   "next.posting.enabledHelp":
@@ -3512,7 +3512,7 @@ export const nextDe: LocaleDictionary = {
     "Die Posting-Einstellung konnte nicht gespeichert werden.",
   "next.posting.note": "Dateien ins Usenet",
   "next.posting.tab.jobs": "Aufträge",
-  "next.posting.tab.new": "Neuer Auftrag",
+  "next.posting.tab.new": "Neuer Usenet-Post",
   "next.posting.tab.settings": "Standardwerte und Profile",
   "next.posting.jobs": "Posting-Aufträge",
   "next.posting.listFailed":

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-/** Whether posting is on, and the posting jobs there are, as the server says. */
-export interface PostingPresence {
+/** Whether posting is on, and the upload jobs there are, as the server says. */
+export interface UploadPresence {
   /** The settings turn posting on. */
   enabled: boolean;
-  /** There is a posting job, in any state. */
+  /** There is an upload job, in any state. */
   jobs: boolean;
-  /** A posting job is not paused or held. */
+  /** An upload job is not paused or held. */
   running: boolean;
 }
 
@@ -15,8 +15,8 @@ export interface PostingPresence {
  * Whether posting things show, as the interface knows it: "unknown" until the
  * server has said.
  *
- * Posting things (the Post screen, a server's posting switch and route) show
- * while posting is on, and also while any posting job is left, so turning
+ * Posting things (the Upload screen, a server's posting switch and route) show
+ * while posting is on, and also while any upload job is left, so turning
  * posting off never hides the jobs still there. Until the answer comes, or
  * while the read fails, they stay hidden: nothing shows and then goes, and a
  * failed read is never taken for off.
@@ -25,7 +25,7 @@ export type PostingState = "on" | "off" | "unknown";
 
 /** The state from the server's answer: none yet, or a failed read, is unknown. */
 export function postingStateFrom(
-  presence: PostingPresence | null | undefined,
+  presence: UploadPresence | null | undefined,
 ): PostingState {
   if (!presence) return "unknown";
   return presence.enabled || presence.jobs ? "on" : "off";
@@ -42,7 +42,7 @@ export function postingShown(state: PostingState): boolean {
  * one is offered, since the server refuses it.
  */
 export function postingAddsOffered(
-  presence: PostingPresence | null | undefined,
+  presence: UploadPresence | null | undefined,
 ): boolean {
   return presence?.enabled === true;
 }

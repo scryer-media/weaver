@@ -154,10 +154,11 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("torrent_file_names", ResetOnRestore, RequireEmpty),
     table!("torrent_metainfo", ResetOnRestore, RequireEmpty),
     table!("torrent_outputs", ResetOnRestore, RequireEmpty),
-    // A posting job's rows describe its staging and its NZB file, which a
-    // database restore does not bring back. Its profiles are configuration.
-    table!("posting_jobs", ResetOnRestore, RequireEmpty),
-    table!("posting_job_state", ResetOnRestore, RequireEmpty),
+    // An upload job's rows describe its staging and its NZB file, which a
+    // database restore does not bring back. Posting profiles are
+    // configuration.
+    table!("upload_jobs", ResetOnRestore, RequireEmpty),
+    table!("upload_job_state", ResetOnRestore, RequireEmpty),
     table!("posting_profiles", Export, Replace),
     // The hosts torrents have announced to outlive the torrents, and a
     // restore brings them back with the tracker rules picked from them.

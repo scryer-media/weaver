@@ -30,12 +30,12 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::StorageCapacity;
 use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
-    NewPostingJob, PostingCounters, PostingJobRow, PostingProfile, PostingSettings, PostingStatus,
-    PostingStore, ResolveError, ResolvedSettings, Settle, StoreError, check_layer, check_tags,
-    resolve,
+    NewUploadJob, PostingProfile, PostingSettings, PostingStore, ResolveError, ResolvedSettings,
+    Settle, StoreError, UploadCounters, UploadJobRow, UploadKind, UploadStatus, check_layer,
+    check_tags, resolve,
 };
 
-use crate::activity::PostingActivity;
+use crate::activity::UploadActivity;
 use crate::clock::PostingClock;
 use crate::files;
 use crate::sizing::PlanSize;
@@ -257,14 +257,14 @@ pub struct LiveJob {
     // True once the run's end is written.
     ended: watch::Sender<bool>,
     // What earlier runs did, and when this one began on the run clock.
-    base: PostingCounters,
+    base: UploadCounters,
     began: Duration,
 }
 
 // A running job's progress, as a query reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveProgress {
-    pub phase: PostingStatus,
+    pub phase: UploadStatus,
     // What holds every lane of the job now, read from memory: an upload
     // quota, a limit of zero or a route with no leg up. Not a status, and
     // never saved.
@@ -282,12 +282,12 @@ pub struct LiveProgress {
 }
 
 impl LiveJob {
-    pub(crate) fn new(id: u64, base: PostingCounters, began: Duration) -> Self {
+    pub(crate) fn new(id: u64, base: UploadCounters, began: Duration) -> Self {
         Self {
             id,
             progress: PostProgress::default(),
             cancel: PostCancel::new(),
-            phase: AtomicU8::new(PostingStatus::Preparing.code() as u8),
+            phase: AtomicU8::new(UploadStatus::Preparing.code() as u8),
             stop: AtomicU8::new(StopReason::None as u8),
             requeue: AtomicBool::new(false),
             ended: watch::channel(false).0,
@@ -298,26 +298,26 @@ impl LiveJob {
 
     // The phase the run last saved, or Checking as soon as the engine says
     // every article is sent and checks remain.
-    pub(crate) fn phase(&self) -> PostingStatus {
-        let saved = PostingStatus::from_code(i64::from(self.phase.load(Ordering::Acquire)))
-            .unwrap_or(PostingStatus::Preparing);
+    pub(crate) fn phase(&self) -> UploadStatus {
+        let saved = UploadStatus::from_code(i64::from(self.phase.load(Ordering::Acquire)))
+            .unwrap_or(UploadStatus::Preparing);
         match saved {
-            PostingStatus::Posting | PostingStatus::Checking => self.engine_phase(),
+            UploadStatus::Posting | UploadStatus::Checking => self.engine_phase(),
             other => other,
         }
     }
 
     // Posting or Checking, as the engine reports it.
-    pub(crate) fn engine_phase(&self) -> PostingStatus {
+    pub(crate) fn engine_phase(&self) -> UploadStatus {
         if self.progress.checking.load(Ordering::Acquire) {
-            PostingStatus::Checking
+            UploadStatus::Checking
         } else {
-            PostingStatus::Posting
+            UploadStatus::Posting
         }
     }
 
     // Move to `phase`: whether it moved.
-    pub(crate) fn set_phase(&self, phase: PostingStatus) -> bool {
+    pub(crate) fn set_phase(&self, phase: UploadStatus) -> bool {
         self.phase.swap(phase.code() as u8, Ordering::AcqRel) != phase.code() as u8
     }
 
@@ -362,10 +362,10 @@ impl LiveJob {
         self.ended.send_replace(true);
     }
 
-    pub(crate) fn counters(&self, clock: &PostingClock) -> PostingCounters {
+    pub(crate) fn counters(&self, clock: &PostingClock) -> UploadCounters {
         let progress = &self.progress;
         let run = clock.now().saturating_sub(self.began);
-        PostingCounters {
+        UploadCounters {
             posted_articles: progress.parts_delivered.load(Ordering::Acquire),
             failed_tries: self.base.failed_tries + progress.failures.load(Ordering::Acquire),
             reposts: self.base.reposts + progress.reposts.load(Ordering::Acquire),
@@ -399,7 +399,7 @@ pub(crate) struct Control {
 pub(crate) struct Inner {
     pub(crate) store: PostingStore<Database>,
     pub(crate) env: PostingEnv,
-    pub(crate) activity: PostingActivity,
+    pub(crate) activity: UploadActivity,
     pub(crate) enabled: AtomicBool,
     pub(crate) stopping: AtomicBool,
     pub(crate) wake: Notify,
@@ -449,18 +449,18 @@ impl Inner {
         if counts.interrupted > usize::from(running.is_some()) {
             self.store.move_all(
                 &[
-                    PostingStatus::Preparing,
-                    PostingStatus::Posting,
-                    PostingStatus::Checking,
+                    UploadStatus::Preparing,
+                    UploadStatus::Posting,
+                    UploadStatus::Checking,
                 ],
-                PostingStatus::Queued,
+                UploadStatus::Queued,
                 None,
                 running,
             )?;
         }
         if counts.held > 0 {
             self.store
-                .move_all(&[PostingStatus::Held], PostingStatus::Queued, None, None)?;
+                .move_all(&[UploadStatus::Held], UploadStatus::Queued, None, None)?;
         }
         control.recovered = true;
         self.held_for_servers.store(false, Ordering::Release);
@@ -493,7 +493,7 @@ impl PostingService {
             inner: Arc::new(Inner {
                 store: PostingStore::new(db),
                 env,
-                activity: PostingActivity::default(),
+                activity: UploadActivity::default(),
                 enabled: AtomicBool::new(enabled),
                 stopping: AtomicBool::new(false),
                 wake: Notify::new(),
@@ -539,7 +539,7 @@ impl PostingService {
         &self.inner.store
     }
 
-    pub fn activity(&self) -> PostingActivity {
+    pub fn activity(&self) -> UploadActivity {
         self.inner.activity.clone()
     }
 
@@ -661,7 +661,7 @@ impl PostingService {
 
     // Make a job: its settings resolved and frozen with a fresh seed into
     // its plan, queued. Refused while posting is off.
-    pub async fn create(&self, request: CreateRequest) -> Result<PostingJobRow, PostingError> {
+    pub async fn create(&self, request: CreateRequest) -> Result<UploadJobRow, PostingError> {
         if !self.enabled() {
             return Err(PostingError::Disabled);
         }
@@ -689,7 +689,8 @@ impl PostingService {
             .encode()
             .map_err(|error| PostingError::PlanInvalid(error.to_string()))?;
             let control = inner.control();
-            let id = inner.store.create(NewPostingJob {
+            let id = inner.store.create(NewUploadJob {
+                kind: UploadKind::Usenet,
                 name: request.name.clone(),
                 created_at: clock.unix_ms(),
                 profile_name: request.profile.clone(),
@@ -723,8 +724,8 @@ impl PostingService {
             }
             let moved = inner.store.set_status(
                 id,
-                &[PostingStatus::Queued, PostingStatus::Held],
-                PostingStatus::Paused,
+                &[UploadStatus::Queued, UploadStatus::Held],
+                UploadStatus::Paused,
                 None,
             )?;
             if !moved {
@@ -748,8 +749,8 @@ impl PostingService {
             let _control = inner.control();
             let moved = inner.store.set_status(
                 id,
-                &[PostingStatus::Paused, PostingStatus::Held],
-                PostingStatus::Queued,
+                &[UploadStatus::Paused, UploadStatus::Held],
+                UploadStatus::Queued,
                 None,
             )?;
             if !moved {
@@ -783,7 +784,7 @@ impl PostingService {
             inner.store.settle(
                 id,
                 Settle {
-                    status: PostingStatus::Cancelled,
+                    status: UploadStatus::Cancelled,
                     settled_at: inner.env.clock.unix_ms(),
                     counters: row.counters,
                     total_articles: None,
@@ -802,7 +803,7 @@ impl PostingService {
 
     // Remove job `id`, settled or not running: its row, state, tags,
     // staging and NZB file go. The row it had.
-    pub async fn remove(&self, id: u64) -> Result<PostingJobRow, PostingError> {
+    pub async fn remove(&self, id: u64) -> Result<UploadJobRow, PostingError> {
         let inner = Arc::clone(&self.inner);
         let row = blocking(move || {
             let control = inner.control();
@@ -853,15 +854,15 @@ impl PostingService {
     // A page of jobs, newest first, read off the async workers.
     pub async fn list(
         &self,
-        status: Option<PostingStatus>,
+        status: Option<UploadStatus>,
         after: Option<u64>,
         limit: usize,
-    ) -> Result<Vec<PostingJobRow>, PostingError> {
+    ) -> Result<Vec<UploadJobRow>, PostingError> {
         let inner = Arc::clone(&self.inner);
         blocking(move || Ok(inner.store.list(status, after, limit)?)).await
     }
 
-    pub async fn job(&self, id: u64) -> Result<Option<PostingJobRow>, PostingError> {
+    pub async fn job(&self, id: u64) -> Result<Option<UploadJobRow>, PostingError> {
         let inner = Arc::clone(&self.inner);
         blocking(move || Ok(inner.store.job(id)?)).await
     }
@@ -937,7 +938,7 @@ fn resolved(inner: &Inner, request: &CreateRequest) -> Result<ResolvedSettings, 
 
 // The staging folder a job recorded when it first started; none for a job
 // that never started.
-pub(crate) fn staging_of(row: &PostingJobRow) -> Option<PathBuf> {
+pub(crate) fn staging_of(row: &UploadJobRow) -> Option<PathBuf> {
     row.staging_dir.as_deref().map(PathBuf::from)
 }
 

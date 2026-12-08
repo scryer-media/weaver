@@ -1,7 +1,9 @@
--- Posting jobs: their own class beside downloads and torrents. Times are
+-- Upload jobs: their own class beside downloads and torrents. Times are
 -- milliseconds since the Unix epoch. Nothing to backfill.
-CREATE TABLE posting_jobs (
+CREATE TABLE upload_jobs (
     id               INTEGER PRIMARY KEY NOT NULL,
+    -- What the job uploads: 0 is a usenet post.
+    kind             INTEGER NOT NULL DEFAULT 0,
     name             TEXT NOT NULL,
     status           INTEGER NOT NULL,
     created_at       INTEGER NOT NULL,
@@ -26,16 +28,16 @@ CREATE TABLE posting_jobs (
     nzb_blake3       BLOB
 );
 -- The runnable read and the list by status.
-CREATE INDEX posting_jobs_status_id ON posting_jobs (status, id);
+CREATE INDEX upload_jobs_status_id ON upload_jobs (status, id);
 -- Retention of settled jobs.
-CREATE INDEX posting_jobs_settled_at ON posting_jobs (settled_at);
+CREATE INDEX upload_jobs_settled_at ON upload_jobs (settled_at);
 -- The disk-fit pick: the least staging a queued job needs, and the queued
 -- jobs that fit.
-CREATE INDEX posting_jobs_status_staging ON posting_jobs (status, staging_bytes);
+CREATE INDEX upload_jobs_status_staging ON upload_jobs (status, staging_bytes);
 
 -- A job's plan and progress as the posting engine encodes them, read by
 -- the job's id only. Gone once the job settles.
-CREATE TABLE posting_job_state (
+CREATE TABLE upload_job_state (
     job_id          INTEGER PRIMARY KEY NOT NULL,
     format_version  INTEGER NOT NULL,
     state           BLOB NOT NULL

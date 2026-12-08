@@ -56,8 +56,8 @@ import {
 } from "./torrents-shown";
 import {
   postingStateFrom,
-  type PostingPresence,
   type PostingState,
+  type UploadPresence,
 } from "./posting-shown";
 import {
   withLiveConnections,
@@ -143,7 +143,7 @@ interface LiveMetricsSnapshot {
   torrents?: TorrentPresence;
   /** What every torrent downloads and uploads, added up; `speed` is Usenet's alone. */
   torrentRates?: { downloadBps: number; uploadBps: number };
-  posting?: PostingPresence;
+  uploads?: UploadPresence;
 }
 
 /** A category as it is configured, not as the queue happens to use it. */
@@ -184,8 +184,8 @@ export interface NextData {
    * `PostingOnly`, never here.
    */
   posting: PostingState;
-  /** Whether posting is on and the posting jobs there are; undefined until known. */
-  postingPresence: PostingPresence | undefined;
+  /** Whether posting is on and the upload jobs there are; undefined until known. */
+  uploadPresence: UploadPresence | undefined;
   /** When a timed pause resumes on its own, in epoch milliseconds; null when none is set. */
   resumeAt: number | null;
   /** When the timed pause of every torrent lifts, in epoch milliseconds; null when none is set. */
@@ -260,8 +260,8 @@ const sameClasses = (left: readonly string[], right: readonly string[]) =>
   left.every((held, index) => held === right[index]);
 
 function samePresence(
-  left: TorrentPresence | PostingPresence | undefined,
-  right: TorrentPresence | PostingPresence | undefined,
+  left: TorrentPresence | UploadPresence | undefined,
+  right: TorrentPresence | UploadPresence | undefined,
 ): boolean {
   return (
     left === right ||
@@ -574,8 +574,8 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
   const torrentPresence = useSettled(snapshot?.torrents, samePresence);
   const torrents = torrentsStateFrom(torrentPresence);
   // Posting rides the same reading, and is unknown, never off, the same way.
-  const postingPresence = useSettled(snapshot?.posting, samePresence);
-  const posting = postingStateFrom(postingPresence);
+  const uploadPresence = useSettled(snapshot?.uploads, samePresence);
+  const posting = postingStateFrom(uploadPresence);
   const pageVisible = usePageVisible();
   useEffect(() => {
     if (pageVisible && torrentPresence === undefined && metricsQueryError) {
@@ -675,7 +675,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
       torrents,
       torrentPresence,
       posting,
-      postingPresence,
+      uploadPresence,
       resumeAt,
       torrentsResumeAt,
       speedLimit,
@@ -721,7 +721,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
       torrents,
       torrentPresence,
       posting,
-      postingPresence,
+      uploadPresence,
       pausedClasses,
       update,
       version,

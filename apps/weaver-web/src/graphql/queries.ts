@@ -1054,9 +1054,9 @@ const TORRENT_PRESENCE_FIELDS = `
   }
 `;
 
-/** Whether posting is on and whether there are posting jobs: what posting things show by. */
-const POSTING_PRESENCE_FIELDS = `
-  fragment PostingPresenceFields on PostingPresence {
+/** Whether posting is on and whether there are upload jobs: what posting things show by. */
+const UPLOAD_PRESENCE_FIELDS = `
+  fragment UploadPresenceFields on UploadPresence {
     enabled
     jobs
     running
@@ -1094,13 +1094,13 @@ export const LIVE_METRICS_QUERY = gql`
       downloadBps
       uploadBps
     }
-    posting: postingPresence {
-      ...PostingPresenceFields
+    uploads: uploadPresence {
+      ...UploadPresenceFields
     }
   }
   ${DOWNLOAD_BLOCK_FIELDS}
   ${TORRENT_PRESENCE_FIELDS}
-  ${POSTING_PRESENCE_FIELDS}
+  ${UPLOAD_PRESENCE_FIELDS}
 `;
 
 export const SYSTEM_INFO_QUERY = gql`
@@ -1540,14 +1540,14 @@ export const LIVE_METRICS_SUBSCRIPTION = gql`
         downloadBps
         uploadBps
       }
-      posting {
-        ...PostingPresenceFields
+      uploads {
+        ...UploadPresenceFields
       }
     }
   }
   ${DOWNLOAD_BLOCK_FIELDS}
   ${TORRENT_PRESENCE_FIELDS}
-  ${POSTING_PRESENCE_FIELDS}
+  ${UPLOAD_PRESENCE_FIELDS}
 `;
 
 export const METRICS_PAGE_SUBSCRIPTION = gql`

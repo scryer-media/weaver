@@ -22,7 +22,7 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::{StorageCapacity, StorageRoot};
 use weaver_server_disk::operations::start_rule::{StartRefused, StartRule, StartWait};
 use weaver_server_jobs::jobs::model as codes;
-use weaver_server_posting_store::{PostingCounters, PostingStatus, Settle};
+use weaver_server_posting_store::{Settle, UploadCounters, UploadStatus};
 
 use crate::files;
 use crate::lanes::{ServerLanes, posting_servers};
@@ -43,7 +43,7 @@ enum Turn {
 struct Ready {
     id: u64,
     state: ResumeState,
-    base: PostingCounters,
+    base: UploadCounters,
     // The job never started before: nothing under its id on disk is its.
     first: bool,
     client: Arc<NntpClient>,
@@ -365,8 +365,8 @@ fn pick(inner: &Inner, fits: Option<u64>) -> Result<Pick, StateError> {
         // No server may post: every queued job is held until one may.
         let _control = inner.control();
         inner.store.move_all(
-            &[PostingStatus::Queued],
-            PostingStatus::Held,
+            &[UploadStatus::Queued],
+            UploadStatus::Held,
             Some((
                 codes::POSTING_NO_SERVER.to_owned(),
                 "no news server may be posted to".to_owned(),
@@ -396,7 +396,7 @@ fn pick(inner: &Inner, fits: Option<u64>) -> Result<Pick, StateError> {
             inner.store.settle(
                 id,
                 Settle {
-                    status: PostingStatus::Failed,
+                    status: UploadStatus::Failed,
                     settled_at: inner.env.clock.unix_ms(),
                     counters,
                     total_articles: None,
@@ -540,27 +540,27 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
     let written = match end.outcome {
         Ok(nzb) => {
             delete_staging(inner, id, staging);
-            settle(PostingStatus::Posted, None, Some(nzb), Some(end.articles))
+            settle(UploadStatus::Posted, None, Some(nzb), Some(end.articles))
         }
         Err(Failure::Job(JobError::Cancelled)) => match live.stop_reason() {
             StopReason::Pause => inner
                 .store
-                .stopped(id, PostingStatus::Paused, counters, None),
+                .stopped(id, UploadStatus::Paused, counters, None),
             StopReason::Cancel => {
                 delete_staging(inner, id, staging);
-                settle(PostingStatus::Cancelled, None, None, None)
+                settle(UploadStatus::Cancelled, None, None, None)
             }
             // The row stays as it is; the next start queues it again.
             StopReason::Shutdown => Ok(()),
             // Posting came on again while the run stopped: back to the
             // queue, and the runner looks again.
             StopReason::Hold | StopReason::None if live.requeues() => {
-                let written = inner.store.stopped(id, PostingStatus::Queued, counters, None);
+                let written = inner.store.stopped(id, UploadStatus::Queued, counters, None);
                 inner.wake.notify_one();
                 written
             }
             StopReason::Hold | StopReason::None => {
-                inner.store.stopped(id, PostingStatus::Held, counters, None)
+                inner.store.stopped(id, UploadStatus::Held, counters, None)
             }
         },
         // The state could not be saved: paused with its staging kept, so a
@@ -568,16 +568,16 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
         Err(Failure::Job(error @ JobError::Post(PostJobError::StateSaveFailed(_)))) => {
             inner
                 .store
-                .stopped(id, PostingStatus::Paused, counters, Some(failure(&error)))
+                .stopped(id, UploadStatus::Paused, counters, Some(failure(&error)))
         }
         Err(Failure::Job(error)) => {
             delete_staging(inner, id, staging);
-            settle(PostingStatus::Failed, Some(failure(&error)), None, None)
+            settle(UploadStatus::Failed, Some(failure(&error)), None, None)
         }
         Err(Failure::Nzb(error)) => {
             delete_staging(inner, id, staging);
             settle(
-                PostingStatus::Failed,
+                UploadStatus::Failed,
                 Some((
                     codes::POSTING_NZB_FAILED.to_owned(),
                     format!("the NZB could not be written: {error}"),
@@ -589,7 +589,7 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
         Err(Failure::Panicked(text)) => {
             delete_staging(inner, id, staging);
             settle(
-                PostingStatus::Failed,
+                UploadStatus::Failed,
                 Some((codes::POSTING_POST_FAILED.to_owned(), text)),
                 None,
                 None,

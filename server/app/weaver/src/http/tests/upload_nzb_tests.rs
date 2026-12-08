@@ -3,12 +3,12 @@
 
 use super::*;
 use weaver_server_core::posting::store::{
-    NewPostingJob, PostingCounters, PostingStatus, PostingStore, Settle,
+    NewUploadJob, PostingStore, Settle, UploadCounters, UploadKind, UploadStatus,
 };
 
-const READ_KEY: &str = "posting-read-key";
+const READ_KEY: &str = "upload-read-key";
 
-fn posting_nzb_router(db: Database) -> Router {
+fn upload_nzb_router(db: Database) -> Router {
     let api_key_cache = ApiKeyCache::default();
     api_key_cache.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key(READ_KEY),
@@ -24,8 +24,8 @@ fn posting_nzb_router(db: Database) -> Router {
     };
     Router::new()
         .route(
-            "/api/posting/jobs/{job_id}/nzb",
-            get(jobs::posting_nzb_download_handler),
+            "/api/uploads/{job_id}/nzb",
+            get(jobs::upload_nzb_download_handler),
         )
         .layer(Extension(request_auth))
 }
@@ -53,7 +53,8 @@ async fn a_posted_jobs_nzb_is_read_with_a_read_key() {
     let hash = *blake3::hash(nzb.as_bytes()).as_bytes();
     let store = PostingStore::new(db.clone());
     let id = store
-        .create(NewPostingJob {
+        .create(NewUploadJob {
+            kind: UploadKind::Usenet,
             name: "Show/S01: \"posted\"".to_owned(),
             created_at: 0,
             profile_name: None,
@@ -70,9 +71,9 @@ async fn a_posted_jobs_nzb_is_read_with_a_read_key() {
         .settle(
             id,
             Settle {
-                status: PostingStatus::Posted,
+                status: UploadStatus::Posted,
                 settled_at: 1,
-                counters: PostingCounters::default(),
+                counters: UploadCounters::default(),
                 total_articles: Some(1),
                 error: None,
                 nzb: Some((path.to_string_lossy().into_owned(), nzb.len() as u64, hash)),
@@ -80,8 +81,8 @@ async fn a_posted_jobs_nzb_is_read_with_a_read_key() {
         )
         .unwrap();
     let row = store.job(id).unwrap().unwrap();
-    let app = posting_nzb_router(db);
-    let uri = format!("/api/posting/jobs/{id}/nzb");
+    let app = upload_nzb_router(db);
+    let uri = format!("/api/uploads/{id}/nzb");
 
     let response = get_nzb(app.clone(), &uri, Some(READ_KEY)).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -98,11 +99,6 @@ async fn a_posted_jobs_nzb_is_read_with_a_read_key() {
     let response = get_nzb(app.clone(), &uri, None).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 
-    let response = get_nzb(
-        app,
-        &format!("/api/posting/jobs/{}/nzb", id + 1),
-        Some(READ_KEY),
-    )
-    .await;
+    let response = get_nzb(app, &format!("/api/uploads/{}/nzb", id + 1), Some(READ_KEY)).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }

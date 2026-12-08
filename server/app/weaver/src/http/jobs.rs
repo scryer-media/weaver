@@ -110,11 +110,11 @@ pub(super) async fn job_nzb_download_handler(
     }
 }
 
-// A posting job's NZB, streamed from its file, under the same READ scope as
+// An upload job's NZB, streamed from its file, under the same READ scope as
 // a download's NZB, and named as one is. A job's NZB is read while posting
 // is off too, as its row is. Not found for a job with no NZB and for one
 // that is gone.
-pub(super) async fn posting_nzb_download_handler(
+pub(super) async fn upload_nzb_download_handler(
     Path(job_id): Path<u64>,
     Extension(request_auth): Extension<super::RequestAuthContext>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,

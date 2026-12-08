@@ -210,7 +210,7 @@ export function NewPostingJob() {
     setBusy(false);
     const id = (result.data as { createPostingJob?: { id: number } })
       ?.createPostingJob?.id;
-    if (id !== undefined) void navigate(`/post/${id}`);
+    if (id !== undefined) void navigate(`/upload/${id}`);
   };
 
   const saveAsDefaults = async () => {

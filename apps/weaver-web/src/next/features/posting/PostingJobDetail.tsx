@@ -6,11 +6,11 @@ import { useNavigate } from "react-router";
 import { useMutation, useQuery } from "urql";
 import { authHeaders } from "@/graphql/client";
 import {
-  CANCEL_POSTING_JOB_MUTATION,
-  PAUSE_POSTING_JOB_MUTATION,
-  POSTING_JOB_QUERY,
-  REMOVE_POSTING_JOB_MUTATION,
-  RESUME_POSTING_JOB_MUTATION,
+  CANCEL_UPLOAD_JOB_MUTATION,
+  PAUSE_UPLOAD_JOB_MUTATION,
+  REMOVE_UPLOAD_JOB_MUTATION,
+  RESUME_UPLOAD_JOB_MUTATION,
+  UPLOAD_JOB_QUERY,
 } from "@/graphql/posting";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import {
@@ -35,22 +35,22 @@ import {
 import { useVisibleInterval } from "../../data/timers";
 import {
   postingCancellable,
-  postingNzbPath,
   postingPausable,
   postingRemovable,
   postingResumable,
   postingSettled,
-  type PostingJobStatus,
+  uploadNzbPath,
+  type UploadJobStatus,
 } from "./data";
 
 /** How often an unsettled job's detail is read again, while the tab is visible. */
 export const POSTING_DETAIL_REFRESH_MS = 2_000;
 
 interface PostingJobDetailData {
-  postingJob: {
+  uploadJob: {
     id: number;
     name: string;
-    status: PostingJobStatus;
+    status: UploadJobStatus;
     createdAt: string | null;
     startedAt: string | null;
     settledAt: string | null;
@@ -67,7 +67,7 @@ interface PostingJobDetailData {
     nzbLength: number | null;
     tags: string[];
     progress: {
-      phase: PostingJobStatus;
+      phase: UploadJobStatus;
       postedArticles: number;
       sentArticles: number;
       checkedArticles: number;
@@ -111,7 +111,7 @@ async function savePostedNzb(
 ): Promise<string> {
   try {
     const response = await fetch(
-      new URL(postingNzbPath(id), document.baseURI).href,
+      new URL(uploadNzbPath(id), document.baseURI).href,
       { headers: authHeaders(), credentials: "same-origin" },
     );
     if (!response.ok) {
@@ -126,22 +126,22 @@ async function savePostedNzb(
   }
 }
 
-/** One posting job: where it stands, what it has done, and what can be done to it. */
+/** One upload job: where it stands, what it has done, and what can be done to it. */
 export function PostingJobDetail({ id }: { id: number }) {
   const t = useTranslate();
   const navigate = useNavigate();
   const [{ data, error, fetching }, reexecute] = useQuery<PostingJobDetailData>(
-    { query: POSTING_JOB_QUERY, variables: { id } },
+    { query: UPLOAD_JOB_QUERY, variables: { id } },
   );
-  const [, pause] = useMutation(PAUSE_POSTING_JOB_MUTATION);
-  const [, resume] = useMutation(RESUME_POSTING_JOB_MUTATION);
-  const [, cancel] = useMutation(CANCEL_POSTING_JOB_MUTATION);
-  const [, remove] = useMutation(REMOVE_POSTING_JOB_MUTATION);
+  const [, pause] = useMutation(PAUSE_UPLOAD_JOB_MUTATION);
+  const [, resume] = useMutation(RESUME_UPLOAD_JOB_MUTATION);
+  const [, cancel] = useMutation(CANCEL_UPLOAD_JOB_MUTATION);
+  const [, remove] = useMutation(REMOVE_UPLOAD_JOB_MUTATION);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
 
-  const job = data?.postingJob ?? null;
+  const job = data?.uploadJob ?? null;
   // Only this job, and only while it can still change.
   useVisibleInterval(
     () => void reexecute({ requestPolicy: "network-only" }),
@@ -316,7 +316,7 @@ export function PostingJobDetail({ id }: { id: number }) {
         onConfirm={() =>
           void act(remove, () => {
             setConfirmRemove(false);
-            void navigate("/post");
+            void navigate("/upload");
           })
         }
         onDismiss={() => setConfirmRemove(false)}

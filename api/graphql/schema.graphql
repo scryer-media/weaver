@@ -2756,31 +2756,31 @@ type MutationRoot {
 	"""
 	testConnection(input: ServerInput!, posting: Boolean! = false): TestConnectionResult!
 	"""
-	Make a posting job: its settings resolved over its overrides, its
-	profile, the saved defaults and the built-in values, and frozen into
-	it. Queued behind the jobs before it.
+	Make a usenet upload job: its settings resolved over its overrides,
+	its profile, the saved defaults and the built-in values, and frozen
+	into it. Queued behind the jobs before it.
 	"""
-	createPostingJob(input: PostingJobInput!): PostingJob!
+	createPostingJob(input: PostingJobInput!): UploadJob!
 	"""
-	Pause a posting job: a run under way stops after the article in
+	Pause an upload job: a run under way stops after the article in
 	flight, its staging kept. Taken while posting is off too.
 	"""
-	pausePostingJob(id: Int!): PostingJob!
+	pauseUploadJob(id: Int!): UploadJob!
 	"""
-	Resume a paused or held posting job: it goes back to the queue.
+	Resume a paused or held upload job: it goes back to the queue.
 	"""
-	resumePostingJob(id: Int!): PostingJob!
+	resumeUploadJob(id: Int!): UploadJob!
 	"""
-	Cancel a posting job: a run under way stops and its staging is
+	Cancel an upload job: a run under way stops and its staging is
 	deleted. Taken while posting is off too.
 	"""
-	cancelPostingJob(id: Int!): PostingJob!
+	cancelUploadJob(id: Int!): UploadJob!
 	"""
-	Remove a posting job that is settled, paused, queued or held: its
+	Remove an upload job that is settled, paused, queued or held: its
 	row, state, tags and NZB file. The job as it was. Taken while
 	posting is off too.
 	"""
-	removePostingJob(id: Int!): PostingJob!
+	removeUploadJob(id: Int!): UploadJob!
 	"""
 	Save the posting defaults, replacing those saved before. Jobs
 	already made keep their frozen settings.
@@ -3746,54 +3746,6 @@ type PostingHold {
 }
 
 """
-A posting job. Its counts are as last saved; `progress` reads a running
-job's counts from memory.
-"""
-type PostingJob {
-	id: Int!
-	name: String!
-	status: PostingJobStatus!
-	createdAt: DateTime
-	startedAt: DateTime
-	settledAt: DateTime
-	"""
-	The profile it was made from.
-	"""
-	profileName: String
-	"""
-	The folder its file names are relative to.
-	"""
-	baseDir: String!
-	totalBytes: Int!
-	totalArticles: Int!
-	postedArticles: Int!
-	failedTries: Int!
-	reposts: Int!
-	elapsedMs: Int!
-	"""
-	The stable code of the error it failed or was held with.
-	"""
-	errorCode: String
-	errorText: String
-	"""
-	The NZB's length in bytes, once written.
-	"""
-	nzbLength: Int
-	"""
-	The NZB's BLAKE3 hash in hex, once written.
-	"""
-	nzbBlake3: String
-	"""
-	Its progress while a run is under way for it; null otherwise.
-	"""
-	progress: PostingProgress
-	"""
-	Its tags, in tag order.
-	"""
-	tags: [String!]!
-}
-
-"""
 A posting job to make. `inputs` are files and folders inside `baseDir`,
 absolute or relative to it; `baseDir` lies inside a folder the caller
 may place downloads in.
@@ -3812,17 +3764,6 @@ input PostingJobInput {
 	refused with `POSTING_PLAN_INVALID`.
 	"""
 	tags: [String!]! = []
-}
-
-"""
-A page of posting jobs, newest first.
-"""
-type PostingJobPage {
-	items: [PostingJob!]!
-	"""
-	The `after` that asks for the next page; null on the last page.
-	"""
-	nextAfter: Int
 }
 
 """
@@ -3913,48 +3854,6 @@ input PostingJobSettingsInput {
 }
 
 """
-Where a posting job stands.
-"""
-enum PostingJobStatus {
-	"""
-	Waiting its turn.
-	"""
-	QUEUED
-	"""
-	Its inputs checked and its recovery set made.
-	"""
-	PREPARING
-	"""
-	Its articles being posted.
-	"""
-	POSTING
-	"""
-	Every article sent; the last checks are under way.
-	"""
-	CHECKING
-	"""
-	Paused by the operator.
-	"""
-	PAUSED
-	"""
-	Held because posting is off or no server may post.
-	"""
-	HELD
-	"""
-	Every article posted and its NZB written.
-	"""
-	POSTED
-	"""
-	Stopped by an error; `errorCode` says which.
-	"""
-	FAILED
-	"""
-	Cancelled by the operator.
-	"""
-	CANCELLED
-}
-
-"""
 How much of a job's names a post hides.
 """
 enum PostingObfuscation {
@@ -4040,24 +3939,6 @@ type PostingPlan {
 }
 
 """
-Whether posting is on, and the posting jobs there are.
-"""
-type PostingPresence {
-	"""
-	The settings turn posting on. While false nothing of posting runs.
-	"""
-	enabled: Boolean!
-	"""
-	There is a posting job, in any state.
-	"""
-	jobs: Boolean!
-	"""
-	A run is under way for a posting job.
-	"""
-	running: Boolean!
-}
-
-"""
 A saved posting profile.
 """
 type PostingProfile {
@@ -4069,7 +3950,7 @@ type PostingProfile {
 A running posting job's progress, read from memory.
 """
 type PostingProgress {
-	phase: PostingJobStatus!
+	phase: UploadJobStatus!
 	"""
 	Articles delivered, earlier runs included.
 	"""
@@ -4664,10 +4545,10 @@ type QueryRoot {
 	"""
 	torrentPresence: TorrentPresence!
 	"""
-	Whether posting is on and whether there are posting jobs: the same
-	reading `systemMetricsUpdates` carries as `posting`.
+	Whether posting is on and whether there are upload jobs: the same
+	reading `systemMetricsUpdates` carries as `uploads`.
 	"""
-	postingPresence: PostingPresence!
+	uploadPresence: UploadPresence!
 	"""
 	What every torrent downloads and uploads right now: the same reading
 	`systemMetricsUpdates` carries as `torrentRates`.
@@ -4761,19 +4642,19 @@ type QueryRoot {
 	"""
 	torrents(category: String, first: Int, after: String): TorrentPage!
 	"""
-	Posting jobs, newest first, or those of one status: the `first`
+	Upload jobs, newest first, or those of one status: the `first`
 	(50 when not given, at most 200) with an id below `after`, and the
 	`after` of the next page, null on the last. One job past the page is
 	read to know whether there is a next; nothing is counted. Jobs left
 	while posting is off are listed. A selected `progress` is read for
 	the whole page at once.
 	"""
-	postingJobs(first: Int, after: Int, status: PostingJobStatus): PostingJobPage!
+	uploadJobs(first: Int, after: Int, status: UploadJobStatus): UploadJobPage!
 	"""
-	One posting job by its id, while posting is on or off; null when
+	One upload job by its id, while posting is on or off; null when
 	there is none.
 	"""
-	postingJob(id: Int!): PostingJob
+	uploadJob(id: Int!): UploadJob
 	"""
 	The saved posting profiles, by name; empty while posting is off.
 	"""
@@ -7319,9 +7200,9 @@ type SystemMetricsSnapshot {
 	"""
 	torrentRates: TorrentRates!
 	"""
-	Whether posting is on and whether there are posting jobs.
+	Whether posting is on and whether there are upload jobs.
 	"""
-	posting: PostingPresence!
+	uploads: UploadPresence!
 }
 
 type SystemStatus {
@@ -9333,11 +9214,144 @@ A multipart file upload
 """
 scalar Upload
 
+"""
+An upload job. Its counts are as last saved; `progress` reads a running
+job's counts from memory.
+"""
+type UploadJob {
+	id: Int!
+	"""
+	What it uploads.
+	"""
+	kind: UploadKind!
+	name: String!
+	status: UploadJobStatus!
+	createdAt: DateTime
+	startedAt: DateTime
+	settledAt: DateTime
+	"""
+	The profile it was made from.
+	"""
+	profileName: String
+	"""
+	The folder its file names are relative to.
+	"""
+	baseDir: String!
+	totalBytes: Int!
+	totalArticles: Int!
+	postedArticles: Int!
+	failedTries: Int!
+	reposts: Int!
+	elapsedMs: Int!
+	"""
+	The stable code of the error it failed or was held with.
+	"""
+	errorCode: String
+	errorText: String
+	"""
+	The NZB's length in bytes, once written.
+	"""
+	nzbLength: Int
+	"""
+	The NZB's BLAKE3 hash in hex, once written.
+	"""
+	nzbBlake3: String
+	"""
+	Its progress while a run is under way for it; null otherwise.
+	"""
+	progress: PostingProgress
+	"""
+	Its tags, in tag order.
+	"""
+	tags: [String!]!
+}
+
+"""
+A page of upload jobs, newest first.
+"""
+type UploadJobPage {
+	items: [UploadJob!]!
+	"""
+	The `after` that asks for the next page; null on the last page.
+	"""
+	nextAfter: Int
+}
+
+"""
+Where an upload job stands.
+"""
+enum UploadJobStatus {
+	"""
+	Waiting its turn.
+	"""
+	QUEUED
+	"""
+	Its inputs checked and its recovery set made.
+	"""
+	PREPARING
+	"""
+	Its articles being posted.
+	"""
+	POSTING
+	"""
+	Every article sent; the last checks are under way.
+	"""
+	CHECKING
+	"""
+	Paused by the operator.
+	"""
+	PAUSED
+	"""
+	Held because posting is off or no server may post.
+	"""
+	HELD
+	"""
+	Every article posted and its NZB written.
+	"""
+	POSTED
+	"""
+	Stopped by an error; `errorCode` says which.
+	"""
+	FAILED
+	"""
+	Cancelled by the operator.
+	"""
+	CANCELLED
+}
+
+"""
+What an upload job uploads.
+"""
+enum UploadKind {
+	"""
+	A post to usenet.
+	"""
+	USENET
+}
+
 enum UploadOutcome {
 	UNAVAILABLE
 	MEASURED
 	FAILED
 	NO_DEMAND
+}
+
+"""
+Whether posting is on, and the upload jobs there are.
+"""
+type UploadPresence {
+	"""
+	The settings turn posting on. While false nothing of posting runs.
+	"""
+	enabled: Boolean!
+	"""
+	There is an upload job, in any state.
+	"""
+	jobs: Boolean!
+	"""
+	A run is under way for an upload job.
+	"""
+	running: Boolean!
 }
 
 type UploadResult {

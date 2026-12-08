@@ -2112,12 +2112,12 @@ fn compress_request_body(encoding: &str, payload: &[u8]) -> Vec<u8> {
 mod graphql_handler_tests;
 mod graphql_socket_tests;
 mod nzbget_version_uses_jsonrpc;
-mod posting_nzb_tests;
 mod refusal_tests;
 mod renders_prometheus_metrics_for;
 mod restart_handler_tests;
 mod setup_handler_tests;
 mod torrent_graphql;
+mod upload_nzb_tests;
 
 #[tokio::test]
 async fn stored_backup_create_challenges_only_expired_administrators() {

@@ -7,9 +7,9 @@ import { gql } from "urql";
 const ROUTE_FIELDS =
   "legs { egressId weight path { kind directFallback rungs { kind proxyId poolId chainIds } } } failover dnsProfileId";
 
-/** What a posting job's row shows in the list: no settings, no progress beyond the saved counts. */
-const POSTING_JOB_ROW_FIELDS = `
-  fragment PostingJobRowFields on PostingJob {
+/** What an upload job's row shows in the list: no settings, no progress beyond the saved counts. */
+const UPLOAD_JOB_ROW_FIELDS = `
+  fragment UploadJobRowFields on UploadJob {
     id
     name
     status
@@ -47,12 +47,12 @@ const POSTING_SETTINGS_FIELDS = `
   }
 `;
 
-/** One page of posting jobs, newest first, with what the running ones have done. */
-export const POSTING_JOBS_QUERY = gql`
-  query PostingJobs($first: Int, $after: Int, $status: PostingJobStatus) {
-    postingJobs(first: $first, after: $after, status: $status) {
+/** One page of upload jobs, newest first, with what the running ones have done. */
+export const UPLOAD_JOBS_QUERY = gql`
+  query UploadJobs($first: Int, $after: Int, $status: UploadJobStatus) {
+    uploadJobs(first: $first, after: $after, status: $status) {
       items {
-        ...PostingJobRowFields
+        ...UploadJobRowFields
         progress {
           phase
           postedArticles
@@ -61,14 +61,14 @@ export const POSTING_JOBS_QUERY = gql`
       nextAfter
     }
   }
-  ${POSTING_JOB_ROW_FIELDS}
+  ${UPLOAD_JOB_ROW_FIELDS}
 `;
 
-/** One posting job, as its detail shows it. */
-export const POSTING_JOB_QUERY = gql`
-  query PostingJob($id: Int!) {
-    postingJob(id: $id) {
-      ...PostingJobRowFields
+/** One upload job, as its detail shows it. */
+export const UPLOAD_JOB_QUERY = gql`
+  query UploadJob($id: Int!) {
+    uploadJob(id: $id) {
+      ...UploadJobRowFields
       startedAt
       settledAt
       profileName
@@ -95,7 +95,7 @@ export const POSTING_JOB_QUERY = gql`
       }
     }
   }
-  ${POSTING_JOB_ROW_FIELDS}
+  ${UPLOAD_JOB_ROW_FIELDS}
 `;
 
 /** What a job would be, before it is made. */
@@ -135,36 +135,36 @@ export const CREATE_POSTING_JOB_MUTATION = gql`
   }
 `;
 
-export const PAUSE_POSTING_JOB_MUTATION = gql`
-  mutation PausePostingJob($id: Int!) {
-    pausePostingJob(id: $id) {
+export const PAUSE_UPLOAD_JOB_MUTATION = gql`
+  mutation PauseUploadJob($id: Int!) {
+    pauseUploadJob(id: $id) {
       id
       status
     }
   }
 `;
 
-export const RESUME_POSTING_JOB_MUTATION = gql`
-  mutation ResumePostingJob($id: Int!) {
-    resumePostingJob(id: $id) {
+export const RESUME_UPLOAD_JOB_MUTATION = gql`
+  mutation ResumeUploadJob($id: Int!) {
+    resumeUploadJob(id: $id) {
       id
       status
     }
   }
 `;
 
-export const CANCEL_POSTING_JOB_MUTATION = gql`
-  mutation CancelPostingJob($id: Int!) {
-    cancelPostingJob(id: $id) {
+export const CANCEL_UPLOAD_JOB_MUTATION = gql`
+  mutation CancelUploadJob($id: Int!) {
+    cancelUploadJob(id: $id) {
       id
       status
     }
   }
 `;
 
-export const REMOVE_POSTING_JOB_MUTATION = gql`
-  mutation RemovePostingJob($id: Int!) {
-    removePostingJob(id: $id) {
+export const REMOVE_UPLOAD_JOB_MUTATION = gql`
+  mutation RemoveUploadJob($id: Int!) {
+    removeUploadJob(id: $id) {
       id
     }
   }

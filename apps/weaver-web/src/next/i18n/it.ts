@@ -3472,7 +3472,7 @@ export const nextIt: LocaleDictionary = {
     "Indica un indirizzo From, per questo lavoro, il suo profilo o i tuoi predefiniti.",
 
   // Posting
-  "next.nav.post": "Pubblica",
+  "next.nav.upload": "Carica",
   "next.settings.panel.posting": "Pubblicazione su Usenet",
   "next.posting.enabled": "Attivo",
   "next.posting.enabledHelp":
@@ -3481,7 +3481,7 @@ export const nextIt: LocaleDictionary = {
     "Non è stato possibile salvare l'impostazione di pubblicazione.",
   "next.posting.note": "file su Usenet",
   "next.posting.tab.jobs": "Lavori",
-  "next.posting.tab.new": "Nuovo lavoro",
+  "next.posting.tab.new": "Nuovo post Usenet",
   "next.posting.tab.settings": "Predefiniti e profili",
   "next.posting.jobs": "Lavori di pubblicazione",
   "next.posting.listFailed":

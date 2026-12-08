@@ -12,7 +12,7 @@ use async_graphql::Response;
 use serde_json::Value;
 use weaver_server_api::auth::CallerScope;
 use weaver_server_core::posting::PostingService;
-use weaver_server_core::posting::store::NewPostingJob;
+use weaver_server_core::posting::store::{NewUploadJob, UploadKind};
 
 use common::{TestHarness, assert_no_errors, response_data};
 
@@ -65,7 +65,8 @@ async fn seed_jobs(service: &PostingService, count: usize) -> Vec<u64> {
             .map(|n| {
                 service
                     .store()
-                    .create(NewPostingJob {
+                    .create(NewUploadJob {
+                        kind: UploadKind::Usenet,
                         name: format!("job {n}"),
                         created_at: 1_700_000_000_000,
                         profile_name: None,
@@ -86,7 +87,7 @@ async fn seed_jobs(service: &PostingService, count: usize) -> Vec<u64> {
 }
 
 fn page_ids(data: &Value) -> Vec<u64> {
-    data["postingJobs"]["items"]
+    data["uploadJobs"]["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -98,7 +99,7 @@ fn page_ids(data: &Value) -> Vec<u64> {
 const REFUSED_WHILE_OFF: [&str; 6] = [
     r#"{ postingPlan(input: { name: "x", baseDir: "/x", inputs: ["a"] }) { fileCount } }"#,
     r#"mutation { createPostingJob(input: { name: "x", baseDir: "/x", inputs: ["a"] }) { id } }"#,
-    r#"mutation { resumePostingJob(id: 1) { id } }"#,
+    r#"mutation { resumeUploadJob(id: 1) { id } }"#,
     r#"mutation { savePostingDefaults(settings: { groups: ["a.b"] }) { groups } }"#,
     r#"mutation { savePostingProfile(name: "p", settings: {}) { name } }"#,
     r#"mutation { deletePostingProfile(name: "p") }"#,
@@ -124,8 +125,8 @@ async fn posting_off_with_no_job_answers_disabled_and_empty() {
         let response = harness
             .execute(
                 r#"{
-                    postingJobs { items { id } nextAfter }
-                    postingJob(id: 1) { id }
+                    uploadJobs { items { id } nextAfter }
+                    uploadJob(id: 1) { id }
                     postingProfiles { name }
                     postingDefaults { groups }
                 }"#,
@@ -133,9 +134,9 @@ async fn posting_off_with_no_job_answers_disabled_and_empty() {
             .await;
         assert_no_errors(&response);
         let data = response_data(&response);
-        assert_eq!(data["postingJobs"]["items"], serde_json::json!([]));
-        assert!(data["postingJobs"]["nextAfter"].is_null());
-        assert!(data["postingJob"].is_null());
+        assert_eq!(data["uploadJobs"]["items"], serde_json::json!([]));
+        assert!(data["uploadJobs"]["nextAfter"].is_null());
+        assert!(data["uploadJob"].is_null());
         assert_eq!(data["postingProfiles"], serde_json::json!([]));
         assert!(data["postingDefaults"].is_null());
         refused_while_off(&harness).await;
@@ -143,7 +144,7 @@ async fn posting_off_with_no_job_answers_disabled_and_empty() {
     // With no service built, a change to a job is refused too.
     let harness = TestHarness::new().await;
     let response = harness
-        .execute("mutation { pausePostingJob(id: 1) { id } }")
+        .execute("mutation { pauseUploadJob(id: 1) { id } }")
         .await;
     assert_eq!(code(&response).as_deref(), Some("POSTING_DISABLED"));
 }
@@ -159,13 +160,16 @@ async fn a_job_left_while_posting_is_off_is_listed_and_can_be_stopped() {
 
     let response = harness
         .execute(&format!(
-            "{{ postingJobs {{ items {{ id status }} }} postingJob(id: {first}) {{ id status }} }}"
+            "{{ uploadJobs {{ items {{ id kind status }} }} \
+             uploadJob(id: {first}) {{ id kind status }} }}"
         ))
         .await;
     assert_no_errors(&response);
     let data = response_data(&response);
     assert_eq!(page_ids(&data), [second, first]);
-    assert_eq!(data["postingJob"]["status"], "QUEUED");
+    assert_eq!(data["uploadJob"]["status"], "QUEUED");
+    assert_eq!(data["uploadJob"]["kind"], "USENET");
+    assert_eq!(data["uploadJobs"]["items"][0]["kind"], "USENET");
 
     let status = |response: &Response, field: &str| {
         assert_no_errors(response);
@@ -173,24 +177,24 @@ async fn a_job_left_while_posting_is_off_is_listed_and_can_be_stopped() {
     };
     let paused = harness
         .execute(&format!(
-            "mutation {{ pausePostingJob(id: {first}) {{ status }} }}"
+            "mutation {{ pauseUploadJob(id: {first}) {{ status }} }}"
         ))
         .await;
-    assert_eq!(status(&paused, "pausePostingJob"), "PAUSED");
+    assert_eq!(status(&paused, "pauseUploadJob"), "PAUSED");
     let cancelled = harness
         .execute(&format!(
-            "mutation {{ cancelPostingJob(id: {first}) {{ status }} }}"
+            "mutation {{ cancelUploadJob(id: {first}) {{ status }} }}"
         ))
         .await;
-    assert_eq!(status(&cancelled, "cancelPostingJob"), "CANCELLED");
+    assert_eq!(status(&cancelled, "cancelUploadJob"), "CANCELLED");
     let removed = harness
         .execute(&format!(
-            "mutation {{ removePostingJob(id: {second}) {{ status }} }}"
+            "mutation {{ removeUploadJob(id: {second}) {{ status }} }}"
         ))
         .await;
-    assert_eq!(status(&removed, "removePostingJob"), "QUEUED");
+    assert_eq!(status(&removed, "removeUploadJob"), "QUEUED");
 
-    let response = harness.execute("{ postingJobs { items { id } } }").await;
+    let response = harness.execute("{ uploadJobs { items { id } } }").await;
     assert_eq!(page_ids(&response_data(&response)), [first]);
     refused_while_off(&harness).await;
 }
@@ -292,43 +296,43 @@ async fn job_pages_end_at_their_limits() {
     // Not given: 50.
     let data = response_data(
         &harness
-            .execute("{ postingJobs { items { id } nextAfter } }")
+            .execute("{ uploadJobs { items { id } nextAfter } }")
             .await,
     );
     assert_eq!(page_ids(&data), newest_first[..50]);
-    assert_eq!(data["postingJobs"]["nextAfter"], newest_first[49]);
+    assert_eq!(data["uploadJobs"]["nextAfter"], newest_first[49]);
 
     // Past the most: 200, with a next page.
     let data = response_data(
         &harness
-            .execute("{ postingJobs(first: 500) { items { id } nextAfter } }")
+            .execute("{ uploadJobs(first: 500) { items { id } nextAfter } }")
             .await,
     );
     assert_eq!(page_ids(&data), newest_first[..200]);
-    assert_eq!(data["postingJobs"]["nextAfter"], newest_first[199]);
+    assert_eq!(data["uploadJobs"]["nextAfter"], newest_first[199]);
 
     // The last page, exactly full: no next.
     let data = response_data(
         &harness
             .execute(&format!(
-                "{{ postingJobs(first: 1, after: {}) {{ items {{ id }} nextAfter }} }}",
+                "{{ uploadJobs(first: 1, after: {}) {{ items {{ id }} nextAfter }} }}",
                 newest_first[199]
             ))
             .await,
     );
     assert_eq!(page_ids(&data), newest_first[200..]);
-    assert!(data["postingJobs"]["nextAfter"].is_null());
+    assert!(data["uploadJobs"]["nextAfter"].is_null());
 
     // By status.
     let data = response_data(
         &harness
-            .execute("{ postingJobs(status: POSTED) { items { id } nextAfter } }")
+            .execute("{ uploadJobs(status: POSTED) { items { id } nextAfter } }")
             .await,
     );
     assert!(page_ids(&data).is_empty());
     let data = response_data(
         &harness
-            .execute("{ postingJobs(first: 200, status: QUEUED) { items { id } nextAfter } }")
+            .execute("{ uploadJobs(first: 200, status: QUEUED) { items { id } nextAfter } }")
             .await,
     );
     assert_eq!(page_ids(&data), newest_first[..200]);
@@ -343,7 +347,7 @@ async fn a_job_page_is_one_read() {
     let before = service.store().reads();
     let response = harness
         .execute(
-            "{ postingJobs(first: 100) { items { id name status totalBytes errorCode \
+            "{ uploadJobs(first: 100) { items { id name status totalBytes errorCode \
              nzbBlake3 progress { phase postedArticles } } nextAfter } }",
         )
         .await;
@@ -363,7 +367,8 @@ async fn a_job_lists_its_tags() {
     let store = service.store().clone();
     let tagged = tokio::task::spawn_blocking(move || {
         store
-            .create(NewPostingJob {
+            .create(NewUploadJob {
+                kind: UploadKind::Usenet,
                 name: "tagged".to_owned(),
                 created_at: 1_700_000_000_000,
                 profile_name: None,
@@ -383,13 +388,13 @@ async fn a_job_lists_its_tags() {
     let before = service.store().reads();
     let response = harness
         .execute(&format!(
-            "{{ postingJobs {{ items {{ id tags }} }} postingJob(id: {tagged}) {{ tags }} }}"
+            "{{ uploadJobs {{ items {{ id tags }} }} uploadJob(id: {tagged}) {{ tags }} }}"
         ))
         .await;
     assert_no_errors(&response);
     assert_eq!(service.store().reads() - before, 2);
     let data = response_data(&response);
-    let items = data["postingJobs"]["items"].as_array().unwrap();
+    let items = data["uploadJobs"]["items"].as_array().unwrap();
     let tags_of = |id: u64| {
         items
             .iter()
@@ -400,7 +405,7 @@ async fn a_job_lists_its_tags() {
     assert_eq!(tags_of(tagged), serde_json::json!(["Archive", "tv"]));
     assert_eq!(tags_of(plain), serde_json::json!([]));
     assert_eq!(
-        data["postingJob"]["tags"],
+        data["uploadJob"]["tags"],
         serde_json::json!(["Archive", "tv"])
     );
 }
@@ -494,7 +499,7 @@ async fn posting_job_tags_past_their_bounds_are_refused() {
             .await;
         assert_eq!(code(&response).as_deref(), Some("POSTING_PLAN_INVALID"));
     }
-    let response = harness.execute("{ postingJobs { items { id } } }").await;
+    let response = harness.execute("{ uploadJobs { items { id } } }").await;
     assert_eq!(page_ids(&response_data(&response)), Vec::<u64>::new());
 }
 
@@ -528,14 +533,14 @@ async fn the_posting_switch_goes_back_off_when_its_routes_cannot_be_built() {
     assert!(!saved);
     assert!(!service(&harness).enabled());
     let read = harness
-        .execute("{ settings { posting { enabled } } postingPresence { enabled } }")
+        .execute("{ settings { posting { enabled } } uploadPresence { enabled } }")
         .await;
     assert_no_errors(&read);
     assert_eq!(
         response_data(&read),
         serde_json::json!({
             "settings": { "posting": { "enabled": false } },
-            "postingPresence": { "enabled": false },
+            "uploadPresence": { "enabled": false },
         })
     );
 }

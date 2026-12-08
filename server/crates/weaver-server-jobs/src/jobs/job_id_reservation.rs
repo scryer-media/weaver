@@ -23,7 +23,7 @@ async fn max_seen_job_id_floor_tx(tx: &mut SqlTx<'_>) -> Result<u64, StateError>
                  UNION ALL
                  SELECT MAX(job_id) AS id FROM job_tags
                  UNION ALL
-                 SELECT MAX(id) AS id FROM posting_jobs
+                 SELECT MAX(id) AS id FROM upload_jobs
              ) ids",
             &[],
         )

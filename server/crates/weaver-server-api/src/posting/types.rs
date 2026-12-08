@@ -6,18 +6,34 @@ use chrono::{DateTime, Utc};
 use weaver_server_core::Database;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::posting::store::{
-    BUILT_IN_LANES, CodecSetting, Layer, ObfuscationSetting, PackagingSetting, PostingJobRow,
-    PostingProfile, PostingSettings, PostingStatus, RecoverySetting, ResolvedSettings,
+    BUILT_IN_LANES, CodecSetting, Layer, ObfuscationSetting, PackagingSetting, PostingProfile,
+    PostingSettings, RecoverySetting, ResolvedSettings, UploadJobRow, UploadKind, UploadStatus,
 };
 use weaver_server_core::posting::{LiveProgress, PlanPreview, PostingService};
 use weaver_server_core::tags::TagsQueries;
 
 use crate::observability::{spawn_blocking_with, state_error};
 
-/// Where a posting job stands.
+/// What an upload job uploads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
-#[graphql(name = "PostingJobStatus")]
-pub enum PostingJobStatusGql {
+#[graphql(name = "UploadKind")]
+pub enum UploadKindGql {
+    /// A post to usenet.
+    Usenet,
+}
+
+impl From<UploadKind> for UploadKindGql {
+    fn from(kind: UploadKind) -> Self {
+        match kind {
+            UploadKind::Usenet => Self::Usenet,
+        }
+    }
+}
+
+/// Where an upload job stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "UploadJobStatus")]
+pub enum UploadJobStatusGql {
     /// Waiting its turn.
     Queued,
     /// Its inputs checked and its recovery set made.
@@ -38,34 +54,34 @@ pub enum PostingJobStatusGql {
     Cancelled,
 }
 
-impl From<PostingStatus> for PostingJobStatusGql {
-    fn from(status: PostingStatus) -> Self {
+impl From<UploadStatus> for UploadJobStatusGql {
+    fn from(status: UploadStatus) -> Self {
         match status {
-            PostingStatus::Queued => Self::Queued,
-            PostingStatus::Preparing => Self::Preparing,
-            PostingStatus::Posting => Self::Posting,
-            PostingStatus::Checking => Self::Checking,
-            PostingStatus::Paused => Self::Paused,
-            PostingStatus::Held => Self::Held,
-            PostingStatus::Posted => Self::Posted,
-            PostingStatus::Failed => Self::Failed,
-            PostingStatus::Cancelled => Self::Cancelled,
+            UploadStatus::Queued => Self::Queued,
+            UploadStatus::Preparing => Self::Preparing,
+            UploadStatus::Posting => Self::Posting,
+            UploadStatus::Checking => Self::Checking,
+            UploadStatus::Paused => Self::Paused,
+            UploadStatus::Held => Self::Held,
+            UploadStatus::Posted => Self::Posted,
+            UploadStatus::Failed => Self::Failed,
+            UploadStatus::Cancelled => Self::Cancelled,
         }
     }
 }
 
-impl From<PostingJobStatusGql> for PostingStatus {
-    fn from(status: PostingJobStatusGql) -> Self {
+impl From<UploadJobStatusGql> for UploadStatus {
+    fn from(status: UploadJobStatusGql) -> Self {
         match status {
-            PostingJobStatusGql::Queued => Self::Queued,
-            PostingJobStatusGql::Preparing => Self::Preparing,
-            PostingJobStatusGql::Posting => Self::Posting,
-            PostingJobStatusGql::Checking => Self::Checking,
-            PostingJobStatusGql::Paused => Self::Paused,
-            PostingJobStatusGql::Held => Self::Held,
-            PostingJobStatusGql::Posted => Self::Posted,
-            PostingJobStatusGql::Failed => Self::Failed,
-            PostingJobStatusGql::Cancelled => Self::Cancelled,
+            UploadJobStatusGql::Queued => Self::Queued,
+            UploadJobStatusGql::Preparing => Self::Preparing,
+            UploadJobStatusGql::Posting => Self::Posting,
+            UploadJobStatusGql::Checking => Self::Checking,
+            UploadJobStatusGql::Paused => Self::Paused,
+            UploadJobStatusGql::Held => Self::Held,
+            UploadJobStatusGql::Posted => Self::Posted,
+            UploadJobStatusGql::Failed => Self::Failed,
+            UploadJobStatusGql::Cancelled => Self::Cancelled,
         }
     }
 }
@@ -495,7 +511,7 @@ impl From<PostingProfile> for PostingProfileGql {
 #[derive(Clone, Debug, SimpleObject)]
 #[graphql(name = "PostingProgress")]
 pub struct PostingProgressGql {
-    pub phase: PostingJobStatusGql,
+    pub phase: UploadJobStatusGql,
     /// Articles delivered, earlier runs included.
     pub posted_articles: u64,
     /// Articles this run has sent, delivered or not yet checked.
@@ -558,14 +574,16 @@ fn at(ms: i64) -> Option<DateTime<Utc>> {
     DateTime::<Utc>::from_timestamp_millis(ms)
 }
 
-/// A posting job. Its counts are as last saved; `progress` reads a running
+/// An upload job. Its counts are as last saved; `progress` reads a running
 /// job's counts from memory.
 #[derive(Clone, Debug, SimpleObject)]
-#[graphql(name = "PostingJob", complex)]
-pub struct PostingJobGql {
+#[graphql(name = "UploadJob", complex)]
+pub struct UploadJobGql {
     pub id: u64,
+    /// What it uploads.
+    pub kind: UploadKindGql,
     pub name: String,
-    pub status: PostingJobStatusGql,
+    pub status: UploadJobStatusGql,
     pub created_at: Option<DateTime<Utc>>,
     pub started_at: Option<DateTime<Utc>>,
     pub settled_at: Option<DateTime<Utc>>,
@@ -596,10 +614,11 @@ pub struct PostingJobGql {
     pub page_tags: Option<Vec<String>>,
 }
 
-impl From<PostingJobRow> for PostingJobGql {
-    fn from(row: PostingJobRow) -> Self {
+impl From<UploadJobRow> for UploadJobGql {
+    fn from(row: UploadJobRow) -> Self {
         Self {
             id: row.id,
+            kind: row.kind.into(),
             name: row.name,
             status: row.status.into(),
             created_at: at(row.created_at),
@@ -624,7 +643,7 @@ impl From<PostingJobRow> for PostingJobGql {
 }
 
 #[ComplexObject]
-impl PostingJobGql {
+impl UploadJobGql {
     /// Its progress while a run is under way for it; null otherwise.
     async fn progress(&self, ctx: &Context<'_>) -> Result<Option<PostingProgressGql>> {
         let live = match &self.live {
@@ -647,11 +666,11 @@ impl PostingJobGql {
     }
 }
 
-/// A page of posting jobs, newest first.
+/// A page of upload jobs, newest first.
 #[derive(Clone, Debug, SimpleObject)]
-#[graphql(name = "PostingJobPage")]
-pub struct PostingJobPageGql {
-    pub items: Vec<PostingJobGql>,
+#[graphql(name = "UploadJobPage")]
+pub struct UploadJobPageGql {
+    pub items: Vec<UploadJobGql>,
     /// The `after` that asks for the next page; null on the last page.
     pub next_after: Option<u64>,
 }

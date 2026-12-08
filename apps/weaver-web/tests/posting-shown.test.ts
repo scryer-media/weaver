@@ -11,7 +11,7 @@ import {
   postingShown,
   postingStateFrom,
   postingView,
-  type PostingPresence,
+  type UploadPresence,
 } from "../src/next/data/posting-shown.ts";
 import {
   connectionTestKey,
@@ -26,7 +26,7 @@ import {
   type PostingSettingsLayer,
 } from "../src/next/features/posting/data.ts";
 
-const presence = (enabled: boolean, jobs: boolean): PostingPresence => ({
+const presence = (enabled: boolean, jobs: boolean): UploadPresence => ({
   enabled,
   jobs,
   running: jobs,

@@ -1409,13 +1409,14 @@ async fn a_restore_brings_back_history_tags_and_every_tag_made() {
 }
 
 // A restore brings back what posting is set to: a server's leave to post
-// and its posting route, the switch, the defaults and the profiles. A
-// posting job, settled or not, is reset by the catalog's rule and does not
+// and its posting route, the switch, the defaults and the profiles. An
+// upload job, settled or not, is reset by the catalog's rule and does not
 // come back.
 #[tokio::test]
-async fn a_restore_brings_back_posting_settings_and_routes_but_no_posting_job() {
+async fn a_restore_brings_back_posting_settings_and_routes_but_no_upload_job() {
     use crate::posting::store::{
-        NewPostingJob, PostingCounters, PostingSettings, PostingStatus, PostingStore, Settle,
+        NewUploadJob, PostingSettings, PostingStore, Settle, UploadCounters, UploadKind,
+        UploadStatus,
     };
     use crate::proxies::{
         Consumer, LegPath, ProxiesPersistenceQueries, RouteLeg, RoutingPolicy, SYSTEM_EGRESS_ID,
@@ -1457,7 +1458,8 @@ async fn a_restore_brings_back_posting_settings_and_routes_but_no_posting_job() 
     };
     posting.save_profile("public", &profile).unwrap();
     let job = posting
-        .create(NewPostingJob {
+        .create(NewUploadJob {
+            kind: UploadKind::Usenet,
             name: "settled".into(),
             created_at: 1,
             profile_name: Some("public".into()),
@@ -1475,9 +1477,9 @@ async fn a_restore_brings_back_posting_settings_and_routes_but_no_posting_job() 
         .settle(
             job,
             Settle {
-                status: PostingStatus::Posted,
+                status: UploadStatus::Posted,
                 settled_at: 3,
-                counters: PostingCounters {
+                counters: UploadCounters {
                     posted_articles: 1,
                     ..Default::default()
                 },
@@ -1542,8 +1544,8 @@ async fn a_restore_brings_back_posting_settings_and_routes_but_no_posting_job() 
     assert_eq!(profiles[0].name, "public");
     assert_eq!(profiles[0].settings, profile);
     assert_eq!(restored.job(job).unwrap(), None);
-    assert_eq!(query_count(&restored_db, "posting_jobs"), 0);
-    assert_eq!(query_count(&restored_db, "posting_job_state"), 0);
+    assert_eq!(query_count(&restored_db, "upload_jobs"), 0);
+    assert_eq!(query_count(&restored_db, "upload_job_state"), 0);
 }
 
 #[tokio::test]

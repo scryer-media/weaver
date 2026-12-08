@@ -1285,14 +1285,14 @@ async fn the_posting_switch_is_off_by_default_and_each_change_rebuilds() {
     let generation = || h.handle.nntp_runtime_activation().map(|a| a.generation);
     let reloads = h.handle.proxy_runtime().unwrap().network.reloads();
     let read = h
-        .execute("{ settings { posting { enabled } } postingPresence { enabled jobs running } }")
+        .execute("{ settings { posting { enabled } } uploadPresence { enabled jobs running } }")
         .await;
     assert_no_errors(&read);
     assert_eq!(
         response_data(&read),
         serde_json::json!({
             "settings": { "posting": { "enabled": false } },
-            "postingPresence": { "enabled": false, "jobs": false, "running": false },
+            "uploadPresence": { "enabled": false, "jobs": false, "running": false },
         })
     );
     let switch = |enabled: bool| {
@@ -1312,9 +1312,9 @@ async fn the_posting_switch_is_off_by_default_and_each_change_rebuilds() {
         );
         assert!(generation() > before, "{:?} after {before:?}", generation());
         assert!(*reloads.borrow() > reloaded);
-        let presence = h.execute("{ postingPresence { enabled } }").await;
+        let presence = h.execute("{ uploadPresence { enabled } }").await;
         assert_eq!(
-            response_data(&presence)["postingPresence"]["enabled"],
+            response_data(&presence)["uploadPresence"]["enabled"],
             enabled
         );
 

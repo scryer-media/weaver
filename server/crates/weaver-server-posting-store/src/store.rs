@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// The posting tables' statements. Every write is one transaction through
+// The upload and posting tables' statements. Every write is one transaction through
 // the writer gate; every read goes to the read executor. Lists page in SQL
 // on an index: the unfiltered list on the primary key, a list by status and
 // the runnable read on `(status, id)`, retention on `(settled_at)`. The
@@ -20,25 +20,25 @@ use weaver_server_jobs::jobs::job_id_reservation::reserve_next_job_id_tx;
 use weaver_server_settings::tags::{TagStore, delete_job_tags_tx, put_job_tags_tx};
 
 use crate::model::{
-    FIRST_SETTLED_CODE, NewPostingJob, PostingCounters, PostingJobRow, PostingStatus, Settle,
-    StatusCounts,
+    FIRST_SETTLED_CODE, NewUploadJob, Settle, StatusCounts, UploadCounters, UploadJobRow,
+    UploadKind, UploadStatus,
 };
 use crate::settings::{
     MAX_PROFILES, POSTING_DEFAULTS_KEY, PostingSettings, SettingsDecodeError, check_profile_name,
     decode_settings, encode_settings,
 };
 
-const JOB_COLUMNS: &str = "id, name, status, created_at, started_at, settled_at, profile_name, \
+const JOB_COLUMNS: &str = "id, kind, name, status, created_at, started_at, settled_at, profile_name, \
      base_dir, total_bytes, total_articles, posted_articles, failed_tries, reposts, elapsed_ms, \
      error_code, error_text, nzb_path, nzb_len, nzb_blake3, staging_dir";
 
 // The disk-fit pick's statements: the least staging over the queued jobs,
 // then the oldest queued job, of all or of those that fit.
 pub const LEAST_QUEUED_STAGING_SQL: &str =
-    "SELECT MIN(staging_bytes) AS least FROM posting_jobs WHERE status = {}";
+    "SELECT MIN(staging_bytes) AS least FROM upload_jobs WHERE status = {}";
 pub const NEXT_QUEUED_SQL: &str =
-    "SELECT id FROM posting_jobs WHERE status = {} ORDER BY id LIMIT 1";
-pub const NEXT_QUEUED_FITTING_SQL: &str = "SELECT id FROM posting_jobs WHERE status = {} \
+    "SELECT id FROM upload_jobs WHERE status = {} ORDER BY id LIMIT 1";
+pub const NEXT_QUEUED_FITTING_SQL: &str = "SELECT id FROM upload_jobs WHERE status = {} \
      AND staging_bytes <= {} ORDER BY id LIMIT 1";
 
 #[derive(Debug, thiserror::Error)]
@@ -105,7 +105,8 @@ fn count(row: &SqlRow, column: &str) -> Result<u64, StateError> {
     u64::try_from(value).map_err(|_| corrupt(column, value))
 }
 
-fn job_from_row(row: &SqlRow) -> Result<PostingJobRow, StateError> {
+fn job_from_row(row: &SqlRow) -> Result<UploadJobRow, StateError> {
+    let kind = row.i64("kind")?;
     let status = row.i64("status")?;
     let nzb_blake3 = row
         .opt_bytes("nzb_blake3")?
@@ -113,10 +114,11 @@ fn job_from_row(row: &SqlRow) -> Result<PostingJobRow, StateError> {
             <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| corrupt("NZB hash", bytes.len()))
         })
         .transpose()?;
-    Ok(PostingJobRow {
+    Ok(UploadJobRow {
         id: count(row, "id")?,
+        kind: UploadKind::from_code(kind).ok_or_else(|| corrupt("kind", kind))?,
         name: row.text("name")?,
-        status: PostingStatus::from_code(status).ok_or_else(|| corrupt("status", status))?,
+        status: UploadStatus::from_code(status).ok_or_else(|| corrupt("status", status))?,
         created_at: row.i64("created_at")?,
         started_at: row.opt_i64("started_at")?,
         settled_at: row.opt_i64("settled_at")?,
@@ -124,7 +126,7 @@ fn job_from_row(row: &SqlRow) -> Result<PostingJobRow, StateError> {
         base_dir: row.text("base_dir")?,
         total_bytes: count(row, "total_bytes")?,
         total_articles: count(row, "total_articles")?,
-        counters: PostingCounters {
+        counters: UploadCounters {
             posted_articles: count(row, "posted_articles")?,
             failed_tries: count(row, "failed_tries")?,
             reposts: count(row, "reposts")?,
@@ -153,7 +155,7 @@ fn id_list(ids: &[u64]) -> (String, Vec<SqlArg>) {
     )
 }
 
-fn counter_args(counters: &PostingCounters) -> [SqlArg; 4] {
+fn counter_args(counters: &UploadCounters) -> [SqlArg; 4] {
     [
         SqlArg::I64(db_i64(counters.posted_articles)),
         SqlArg::I64(db_i64(counters.failed_tries)),
@@ -205,7 +207,7 @@ where
 
     // Write `job` under a new job id, with its state and tags, in one
     // transaction. Its id.
-    pub fn create(&self, job: NewPostingJob) -> Result<u64, StoreError> {
+    pub fn create(&self, job: NewUploadJob) -> Result<u64, StoreError> {
         if job.state.len() > MAX_RESUME_BYTES {
             return Err(StoreError::StateTooLarge(job.state.len()));
         }
@@ -215,19 +217,20 @@ where
         let datastore = self.db.datastore();
         let job = Arc::new(job);
         let id = self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "posting.create_job", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, "upload.create_job", |tx| {
                 let job = Arc::clone(&job);
                 Box::pin(async move {
                     let id = reserve_next_job_id_tx(tx).await?;
                     let id = db_i64(id);
                     tx.execute(
-                        "INSERT INTO posting_jobs (id, name, status, created_at, profile_name, \
-                         base_dir, total_bytes, total_articles, staging_bytes) \
-                         VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {})",
+                        "INSERT INTO upload_jobs (id, kind, name, status, created_at, \
+                         profile_name, base_dir, total_bytes, total_articles, staging_bytes) \
+                         VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                         &[
                             SqlArg::I64(id),
+                            SqlArg::I64(job.kind.code()),
                             SqlArg::Text(job.name.clone()),
-                            SqlArg::I64(PostingStatus::Queued.code()),
+                            SqlArg::I64(UploadStatus::Queued.code()),
                             SqlArg::I64(job.created_at),
                             SqlArg::OptText(job.profile_name.clone()),
                             SqlArg::Text(job.base_dir.clone()),
@@ -238,7 +241,7 @@ where
                     )
                     .await?;
                     tx.execute(
-                        "INSERT INTO posting_job_state (job_id, format_version, state) \
+                        "INSERT INTO upload_job_state (job_id, format_version, state) \
                          VALUES ({}, {}, {})",
                         &[
                             SqlArg::I64(id),
@@ -267,10 +270,10 @@ where
     // by `(status, id)` with a status.
     pub fn list(
         &self,
-        status: Option<PostingStatus>,
+        status: Option<UploadStatus>,
         after: Option<u64>,
         limit: usize,
-    ) -> Result<Vec<PostingJobRow>, StateError> {
+    ) -> Result<Vec<UploadJobRow>, StateError> {
         let mut clauses = Vec::new();
         let mut args = Vec::new();
         if let Some(status) = status {
@@ -288,7 +291,7 @@ where
         };
         args.push(SqlArg::I64(db_i64(limit as u64)));
         let sql =
-            format!("SELECT {JOB_COLUMNS} FROM posting_jobs {filter} ORDER BY id DESC LIMIT {{}}");
+            format!("SELECT {JOB_COLUMNS} FROM upload_jobs {filter} ORDER BY id DESC LIMIT {{}}");
         let datastore = self.db.datastore();
         self.read_sql(async move {
             SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args)
@@ -299,12 +302,12 @@ where
         })
     }
 
-    pub fn job(&self, id: u64) -> Result<Option<PostingJobRow>, StateError> {
+    pub fn job(&self, id: u64) -> Result<Option<UploadJobRow>, StateError> {
         let datastore = self.db.datastore();
         self.read_sql(async move {
             SqlRuntime::fetch_optional(
                 datastore.read_exec(),
-                &format!("SELECT {JOB_COLUMNS} FROM posting_jobs WHERE id = {{}}"),
+                &format!("SELECT {JOB_COLUMNS} FROM upload_jobs WHERE id = {{}}"),
                 &[SqlArg::I64(db_i64(id))],
             )
             .await?
@@ -321,7 +324,7 @@ where
     // is answered without walking it; only when one fits are the queued
     // rows walked by id, the rows passed over filtered in that range.
     pub fn next_queued(&self, fits: Option<u64>) -> Result<Option<u64>, StateError> {
-        let queued = SqlArg::I64(PostingStatus::Queued.code());
+        let queued = SqlArg::I64(UploadStatus::Queued.code());
         if let Some(fits) = fits {
             let least = self.least_queued_staging()?;
             if least.is_none_or(|least| least > fits) {
@@ -355,7 +358,7 @@ where
             SqlRuntime::fetch_optional(
                 datastore.read_exec(),
                 LEAST_QUEUED_STAGING_SQL,
-                &[SqlArg::I64(PostingStatus::Queued.code())],
+                &[SqlArg::I64(UploadStatus::Queued.code())],
             )
             .await?
             .map(|row| row.opt_i64("least"))
@@ -375,7 +378,7 @@ where
             let row = SqlRuntime::fetch_optional(
                 datastore.read_exec(),
                 &format!(
-                    "SELECT EXISTS (SELECT 1 FROM posting_jobs WHERE status < {FIRST_SETTLED_CODE}) \
+                    "SELECT EXISTS (SELECT 1 FROM upload_jobs WHERE status < {FIRST_SETTLED_CODE}) \
                      AS found"
                 ),
                 &[],
@@ -392,7 +395,7 @@ where
         self.read_sql(async move {
             let row = SqlRuntime::fetch_optional(
                 datastore.read_exec(),
-                "SELECT EXISTS (SELECT 1 FROM posting_jobs) AS found",
+                "SELECT EXISTS (SELECT 1 FROM upload_jobs) AS found",
                 &[],
             )
             .await?;
@@ -408,7 +411,7 @@ where
             let rows = SqlRuntime::fetch_all(
                 datastore.read_exec(),
                 &format!(
-                    "SELECT status, COUNT(*) AS jobs FROM posting_jobs \
+                    "SELECT status, COUNT(*) AS jobs FROM upload_jobs \
                      WHERE status < {FIRST_SETTLED_CODE} GROUP BY status"
                 ),
                 &[],
@@ -418,16 +421,16 @@ where
             for row in &rows {
                 let status = row.i64("status")?;
                 let status =
-                    PostingStatus::from_code(status).ok_or_else(|| corrupt("status", status))?;
+                    UploadStatus::from_code(status).ok_or_else(|| corrupt("status", status))?;
                 let jobs = count(row, "jobs")? as usize;
                 counts.unsettled += jobs;
-                if !matches!(status, PostingStatus::Paused | PostingStatus::Held) {
+                if !matches!(status, UploadStatus::Paused | UploadStatus::Held) {
                     counts.active += jobs;
                 }
                 if status.running() {
                     counts.interrupted += jobs;
                 }
-                if status == PostingStatus::Held {
+                if status == UploadStatus::Held {
                     counts.held += jobs;
                 }
             }
@@ -439,8 +442,8 @@ where
     // error, or none, all but job `except` when one is named: how many did.
     pub fn move_all(
         &self,
-        from: &[PostingStatus],
-        to: PostingStatus,
+        from: &[UploadStatus],
+        to: UploadStatus,
         error: Option<(String, String)>,
         except: Option<u64>,
     ) -> Result<u64, StateError> {
@@ -452,9 +455,9 @@ where
             .join(", ");
         let (code, text) = error.unzip();
         let moved = self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "posting.move_all", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, "upload.move_all", |tx| {
                 let mut sql = format!(
-                    "UPDATE posting_jobs SET status = {{}}, error_code = {{}}, error_text = {{}} \
+                    "UPDATE upload_jobs SET status = {{}}, error_code = {{}}, error_text = {{}} \
                      WHERE status IN ({codes})"
                 );
                 let mut args = vec![
@@ -479,8 +482,8 @@ where
     pub fn set_status(
         &self,
         id: u64,
-        from: &[PostingStatus],
-        to: PostingStatus,
+        from: &[UploadStatus],
+        to: UploadStatus,
         error: Option<(String, String)>,
     ) -> Result<bool, StateError> {
         let datastore = self.db.datastore();
@@ -491,9 +494,9 @@ where
             .join(", ");
         let (code, text) = error.unzip();
         let moved = self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "posting.set_status", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, "upload.set_status", |tx| {
                 let sql = format!(
-                    "UPDATE posting_jobs SET status = {{}}, error_code = {{}}, error_text = {{}} \
+                    "UPDATE upload_jobs SET status = {{}}, error_code = {{}}, error_text = {{}} \
                      WHERE id = {{}} AND status IN ({codes})"
                 );
                 let args = [
@@ -518,21 +521,21 @@ where
         let datastore = self.db.datastore();
         let staging = staging.to_owned();
         let started = self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "posting.start_job", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, "upload.start_job", |tx| {
                 let staging = staging.clone();
                 Box::pin(async move {
                     let moved = tx
                         .execute(
-                            "UPDATE posting_jobs SET status = {}, error_code = NULL, \
+                            "UPDATE upload_jobs SET status = {}, error_code = NULL, \
                              error_text = NULL, started_at = COALESCE(started_at, {}), \
                              staging_dir = COALESCE(staging_dir, {}) \
                              WHERE id = {} AND status = {}",
                             &[
-                                SqlArg::I64(PostingStatus::Preparing.code()),
+                                SqlArg::I64(UploadStatus::Preparing.code()),
                                 SqlArg::I64(now),
                                 SqlArg::Text(staging),
                                 SqlArg::I64(db_i64(id)),
-                                SqlArg::I64(PostingStatus::Queued.code()),
+                                SqlArg::I64(UploadStatus::Queued.code()),
                             ],
                         )
                         .await?;
@@ -540,7 +543,7 @@ where
                         return Ok(None);
                     }
                     tx.fetch_optional(
-                        "SELECT staging_dir FROM posting_jobs WHERE id = {}",
+                        "SELECT staging_dir FROM upload_jobs WHERE id = {}",
                         &[SqlArg::I64(db_i64(id))],
                     )
                     .await?
@@ -561,7 +564,7 @@ where
         self.read_sql(async move {
             SqlRuntime::fetch_optional(
                 datastore.read_exec(),
-                "SELECT format_version, state FROM posting_job_state WHERE job_id = {}",
+                "SELECT format_version, state FROM upload_job_state WHERE job_id = {}",
                 &[SqlArg::I64(db_i64(id))],
             )
             .await?
@@ -578,8 +581,8 @@ where
         id: u64,
         format_version: u16,
         state: Vec<u8>,
-        counters: PostingCounters,
-        status: Option<PostingStatus>,
+        counters: UploadCounters,
+        status: Option<UploadStatus>,
     ) -> Result<(), StoreError> {
         if state.len() > MAX_RESUME_BYTES {
             return Err(StoreError::StateTooLarge(state.len()));
@@ -587,7 +590,7 @@ where
         let datastore = self.db.datastore();
         let state = Arc::new(state);
         self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "posting.save_progress", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, "upload.save_progress", |tx| {
                 let state = Arc::clone(&state);
                 Box::pin(async move {
                     let [posted, failed, reposts, elapsed] = counter_args(&counters);
@@ -595,7 +598,7 @@ where
                         Some(status) => {
                             tx.execute(
                                 &format!(
-                                    "UPDATE posting_jobs SET posted_articles = {{}}, \
+                                    "UPDATE upload_jobs SET posted_articles = {{}}, \
                                      failed_tries = {{}}, reposts = {{}}, elapsed_ms = {{}}, \
                                      status = {{}} WHERE id = {{}} \
                                      AND status < {FIRST_SETTLED_CODE}"
@@ -614,7 +617,7 @@ where
                         None => {
                             tx.execute(
                                 &format!(
-                                    "UPDATE posting_jobs SET posted_articles = {{}}, \
+                                    "UPDATE upload_jobs SET posted_articles = {{}}, \
                                      failed_tries = {{}}, reposts = {{}}, elapsed_ms = {{}} \
                                      WHERE id = {{}} AND status < {FIRST_SETTLED_CODE}"
                                 ),
@@ -627,7 +630,7 @@ where
                         return Ok(());
                     }
                     tx.execute(
-                        "INSERT INTO posting_job_state (job_id, format_version, state) \
+                        "INSERT INTO upload_job_state (job_id, format_version, state) \
                          VALUES ({}, {}, {}) ON CONFLICT(job_id) DO UPDATE SET \
                          format_version = excluded.format_version, state = excluded.state",
                         &[
@@ -651,14 +654,14 @@ where
     pub fn stopped(
         &self,
         id: u64,
-        status: PostingStatus,
-        counters: PostingCounters,
+        status: UploadStatus,
+        counters: UploadCounters,
         error: Option<(String, String)>,
     ) -> Result<(), StateError> {
         let datastore = self.db.datastore();
         let (code, text) = error.unzip();
         self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "posting.stop_job", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, "upload.stop_job", |tx| {
                 let [posted, failed, reposts, elapsed] = counter_args(&counters);
                 let args = [
                     SqlArg::I64(status.code()),
@@ -673,7 +676,7 @@ where
                 Box::pin(async move {
                     tx.execute(
                         &format!(
-                            "UPDATE posting_jobs SET status = {{}}, posted_articles = {{}}, \
+                            "UPDATE upload_jobs SET status = {{}}, posted_articles = {{}}, \
                              failed_tries = {{}}, reposts = {{}}, elapsed_ms = {{}}, \
                              error_code = {{}}, error_text = {{}} WHERE id = {{}} \
                              AND status < {FIRST_SETTLED_CODE}"
@@ -695,7 +698,7 @@ where
         let datastore = self.db.datastore();
         let settle = Arc::new(settle);
         self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "posting.settle_job", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, "upload.settle_job", |tx| {
                 let settle = Arc::clone(&settle);
                 Box::pin(async move {
                     let [posted, failed, reposts, elapsed] = counter_args(&settle.counters);
@@ -707,7 +710,7 @@ where
                         None => (None, None, None),
                     };
                     tx.execute(
-                        "UPDATE posting_jobs SET status = {}, settled_at = {}, \
+                        "UPDATE upload_jobs SET status = {}, settled_at = {}, \
                          posted_articles = {}, failed_tries = {}, reposts = {}, elapsed_ms = {}, \
                          total_articles = COALESCE({}, total_articles), error_code = {}, \
                          error_text = {}, nzb_path = {}, nzb_len = {}, nzb_blake3 = {} \
@@ -730,7 +733,7 @@ where
                     )
                     .await?;
                     tx.execute(
-                        "DELETE FROM posting_job_state WHERE job_id = {}",
+                        "DELETE FROM upload_job_state WHERE job_id = {}",
                         &[SqlArg::I64(db_i64(id))],
                     )
                     .await?;
@@ -745,23 +748,23 @@ where
 
     // Job `id` goes, with its state and tags, when it may be removed: the
     // row it had, or `None` when there was none or it was running.
-    pub fn remove(&self, id: u64) -> Result<Option<PostingJobRow>, StateError> {
+    pub fn remove(&self, id: u64) -> Result<Option<UploadJobRow>, StateError> {
         let _writer = self.db.tag_cache().lock_writer();
         let datastore = self.db.datastore();
-        let removable = PostingStatus::ALL
+        let removable = UploadStatus::ALL
             .into_iter()
             .filter(|status| status.removable())
             .map(|status| status.code().to_string())
             .collect::<Vec<_>>()
             .join(", ");
         let removed = self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "posting.remove_job", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, "upload.remove_job", |tx| {
                 let removable = removable.clone();
                 Box::pin(async move {
                     let Some(row) = tx
                         .fetch_optional(
                             &format!(
-                                "SELECT {JOB_COLUMNS} FROM posting_jobs \
+                                "SELECT {JOB_COLUMNS} FROM upload_jobs \
                                  WHERE id = {{}} AND status IN ({removable})"
                             ),
                             &[SqlArg::I64(db_i64(id))],
@@ -772,13 +775,13 @@ where
                     };
                     let row = job_from_row(&row)?;
                     tx.execute(
-                        "DELETE FROM posting_job_state WHERE job_id = {}",
+                        "DELETE FROM upload_job_state WHERE job_id = {}",
                         &[SqlArg::I64(db_i64(id))],
                     )
                     .await?;
                     delete_job_tags_tx(tx, &[db_i64(id)]).await?;
                     tx.execute(
-                        "DELETE FROM posting_jobs WHERE id = {}",
+                        "DELETE FROM upload_jobs WHERE id = {}",
                         &[SqlArg::I64(db_i64(id))],
                     )
                     .await?;
@@ -807,7 +810,7 @@ where
         let due = self.read_sql(async move {
             SqlRuntime::fetch_all(
                 datastore.read_exec(),
-                "SELECT id, nzb_path FROM posting_jobs WHERE settled_at < {} \
+                "SELECT id, nzb_path FROM upload_jobs WHERE settled_at < {} \
                  ORDER BY settled_at LIMIT {}",
                 &[SqlArg::I64(before), SqlArg::I64(db_i64(limit as u64))],
             )
@@ -824,14 +827,14 @@ where
         let datastore = self.db.datastore();
         let deleted = Arc::clone(&ids);
         self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "posting.prune_settled", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, "upload.prune_settled", |tx| {
                 let ids = Arc::clone(&deleted);
                 Box::pin(async move {
                     for chunk in ids.chunks(max_rows_for_tx(tx, 1)) {
                         let (placeholders, args) = id_list(chunk);
                         tx.execute(
                             &format!(
-                                "DELETE FROM posting_job_state WHERE job_id IN ({placeholders})"
+                                "DELETE FROM upload_job_state WHERE job_id IN ({placeholders})"
                             ),
                             &args,
                         )
@@ -839,7 +842,7 @@ where
                         let signed: Vec<i64> = chunk.iter().map(|&id| db_i64(id)).collect();
                         delete_job_tags_tx(tx, &signed).await?;
                         tx.execute(
-                            &format!("DELETE FROM posting_jobs WHERE id IN ({placeholders})"),
+                            &format!("DELETE FROM upload_jobs WHERE id IN ({placeholders})"),
                             &args,
                         )
                         .await?;

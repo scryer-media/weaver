@@ -430,10 +430,11 @@ mod tests {
         assert_eq!(allowed, vec![(1, false), (2, false)]);
     }
 
-    // 0146: the posting tables come in empty over a database at 145, take a
-    // job, its state and a profile, and serve the job reads by index.
+    // 0146: the upload and posting tables come in empty over a database at
+    // 145, take a job (a usenet post unless told otherwise), its state and a
+    // profile, and serve the job reads by index.
     #[tokio::test]
-    async fn migration_146_adds_the_posting_tables() {
+    async fn migration_146_adds_the_upload_and_posting_tables() {
         let catalog = embedded_catalog().unwrap();
         let payload = embedded_payload_bytes().unwrap();
         let pool = SqlitePoolOptions::new()
@@ -455,20 +456,25 @@ mod tests {
         .await
         .unwrap();
 
-        let jobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM posting_jobs")
+        let jobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM upload_jobs")
             .fetch_one(&pool)
             .await
             .unwrap();
         assert_eq!(jobs, 0);
         sqlx::query(
-            "INSERT INTO posting_jobs (id, name, status, created_at, base_dir)
+            "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
              VALUES (10000, 'job', 0, 1, '/base')",
         )
         .execute(&pool)
         .await
         .unwrap();
+        let kind: i64 = sqlx::query_scalar("SELECT kind FROM upload_jobs WHERE id = 10000")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(kind, 0, "a job is a usenet post unless told otherwise");
         sqlx::query(
-            "INSERT INTO posting_job_state (job_id, format_version, state) VALUES (10000, 2, X'00')",
+            "INSERT INTO upload_job_state (job_id, format_version, state) VALUES (10000, 2, X'00')",
         )
         .execute(&pool)
         .await
@@ -487,12 +493,12 @@ mod tests {
 
         for (sql, index) in [
             (
-                "EXPLAIN QUERY PLAN SELECT id FROM posting_jobs WHERE status = 0 ORDER BY id LIMIT 1",
-                "posting_jobs_status_id",
+                "EXPLAIN QUERY PLAN SELECT id FROM upload_jobs WHERE status = 0 ORDER BY id LIMIT 1",
+                "upload_jobs_status_id",
             ),
             (
-                "EXPLAIN QUERY PLAN SELECT id FROM posting_jobs WHERE settled_at < 5 ORDER BY settled_at LIMIT 10",
-                "posting_jobs_settled_at",
+                "EXPLAIN QUERY PLAN SELECT id FROM upload_jobs WHERE settled_at < 5 ORDER BY settled_at LIMIT 10",
+                "upload_jobs_settled_at",
             ),
         ] {
             let plan: Vec<(i64, i64, i64, String)> =

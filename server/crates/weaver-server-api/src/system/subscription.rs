@@ -3,9 +3,9 @@
 
 use super::*;
 use crate::system::types::{
-    JobDownloadRate, PostingPresence, ProviderConnections, ProviderHoldoff, TorrentPresence,
+    JobDownloadRate, ProviderConnections, ProviderHoldoff, TorrentPresence, UploadPresence,
 };
-use weaver_server_core::posting::PostingActivity;
+use weaver_server_core::posting::UploadActivity;
 use weaver_server_core::torrents::service::TorrentService;
 
 #[derive(Default)]
@@ -96,7 +96,7 @@ impl SystemSubscription {
         let handle = ctx.data::<SchedulerHandle>()?.clone();
         let config = ctx.data::<SharedConfig>()?.clone();
         let torrents = ctx.data_opt::<TorrentService>().cloned();
-        let posting = ctx.data_opt::<PostingActivity>().cloned();
+        let uploads = ctx.data_opt::<UploadActivity>().cloned();
         let availability = *ctx.data::<weaver_server_core::torrents::TorrentAvailability>()?;
         let initial_metrics = handle.get_metrics();
 
@@ -104,7 +104,7 @@ impl SystemSubscription {
             let sources = Sources {
                 torrents: torrents.as_ref(),
                 availability,
-                posting: posting.as_ref(),
+                uploads: uploads.as_ref(),
             };
             let mut last =
                 build_system_metrics_snapshot(&handle, &config, sources, initial_metrics).await;
@@ -135,7 +135,7 @@ impl SystemSubscription {
 struct Sources<'a> {
     torrents: Option<&'a TorrentService>,
     availability: weaver_server_core::torrents::TorrentAvailability,
-    posting: Option<&'a PostingActivity>,
+    uploads: Option<&'a UploadActivity>,
 }
 
 async fn build_system_metrics_snapshot(
@@ -147,7 +147,7 @@ async fn build_system_metrics_snapshot(
     let Sources {
         torrents,
         availability,
-        posting,
+        uploads,
     } = sources;
     let metrics = Metrics::from(&metrics);
     let download_block = handle.get_download_block();
@@ -186,7 +186,7 @@ async fn build_system_metrics_snapshot(
         provider_connections,
         torrents: TorrentPresence::of(availability, torrents_enabled, torrents),
         torrent_rates: crate::system::types::TorrentRates::of(torrents),
-        posting: PostingPresence::of(posting_enabled, posting),
+        uploads: UploadPresence::of(posting_enabled, uploads),
     }
 }
 

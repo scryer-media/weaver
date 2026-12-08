@@ -1,11 +1,11 @@
-# Write. Removes a posting job: its row, state, tags, staging and NZB file. Not undone.
+# Write. Removes an upload job: its row, state, tags, staging and NZB file. Not undone.
 # Only a settled, paused, queued or held job; a running one is refused
 # (POSTING_JOB_STATE). The job's input files are never touched. Works while
 # posting is off. Returns the job as it was. Needs the operator's yes
 # naming the job, after any wanted NZB is saved. Scope: CONTROL.
 # Variables: {"id": 1}
-mutation RemovePostingJob($id: Int!) {
-  removePostingJob(id: $id) {
+mutation RemoveUploadJob($id: Int!) {
+  removeUploadJob(id: $id) {
     id
     name
     status

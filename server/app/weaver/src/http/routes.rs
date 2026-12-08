@@ -244,8 +244,8 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
             get(super::jobs::job_nzb_download_handler),
         )
         .route(
-            "/api/posting/jobs/{job_id}/nzb",
-            get(super::jobs::posting_nzb_download_handler),
+            "/api/uploads/{job_id}/nzb",
+            get(super::jobs::upload_nzb_download_handler),
         )
         .route(
             "/api/jobs/{job_id}/output-file",

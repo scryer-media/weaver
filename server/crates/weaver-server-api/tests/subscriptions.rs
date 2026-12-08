@@ -468,20 +468,20 @@ async fn system_metrics_updates_emit_metrics_and_global_state() {
     );
 }
 
-// Posting presence rides the metrics snapshot: sent once for each change of
-// the switch or of the posting jobs, and not while nothing changes.
+// Upload presence rides the metrics snapshot: sent once for each change of
+// the switch or of the upload jobs, and not while nothing changes.
 #[tokio::test(start_paused = true)]
-async fn posting_presence_is_sent_once_per_change() {
+async fn upload_presence_is_sent_once_per_change() {
     let h = TestHarness::new().await;
-    let activity = weaver_server_core::posting::PostingActivity::default();
+    let activity = weaver_server_core::posting::UploadActivity::default();
     let mut stream = h.schema.execute_stream(
-        Request::new("subscription { systemMetricsUpdates { posting { enabled jobs running } } }")
+        Request::new("subscription { systemMetricsUpdates { uploads { enabled jobs running } } }")
             .data(CallerScope::Read)
             .data(activity.clone()),
     );
     let presence = |response: async_graphql::Response| {
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        response.data.into_json().unwrap()["systemMetricsUpdates"]["posting"].clone()
+        response.data.into_json().unwrap()["systemMetricsUpdates"]["uploads"].clone()
     };
     let at = |enabled: bool, jobs: bool, running: bool| serde_json::json!({ "enabled": enabled, "jobs": jobs, "running": running });
 

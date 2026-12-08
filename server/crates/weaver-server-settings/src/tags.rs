@@ -335,7 +335,7 @@ fn stored_ids(job_ids: &[JobId]) -> Result<Vec<i64>, StateError> {
 }
 
 // The ids among `ids` of a job Weaver has: queued, a torrent, in history,
-// or a posting job.
+// or an upload job.
 async fn known_jobs_tx(tx: &mut SqlTx<'_>, ids: &[i64]) -> Result<Vec<i64>, StateError> {
     let mut known = BTreeSet::new();
     for chunk in ids.chunks(max_rows_for_tx(tx, 4)) {
@@ -344,7 +344,7 @@ async fn known_jobs_tx(tx: &mut SqlTx<'_>, ids: &[i64]) -> Result<Vec<i64>, Stat
             "SELECT job_id FROM active_jobs WHERE job_id IN ({placeholders})
              UNION SELECT job_id FROM torrents WHERE job_id IN ({placeholders})
              UNION SELECT job_id FROM job_history WHERE job_id IN ({placeholders})
-             UNION SELECT id AS job_id FROM posting_jobs WHERE id IN ({placeholders})"
+             UNION SELECT id AS job_id FROM upload_jobs WHERE id IN ({placeholders})"
         );
         let args: Vec<SqlArg> = args.iter().cloned().cycle().take(args.len() * 4).collect();
         for row in tx.fetch_all(&sql, &args).await? {

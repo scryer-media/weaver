@@ -3453,7 +3453,7 @@ export const nextPt: LocaleDictionary = {
     "Indique um endereço From, para esta tarefa, o seu perfil ou as suas predefinições.",
 
   // Posting
-  "next.nav.post": "Publicar",
+  "next.nav.upload": "Carregar",
   "next.settings.panel.posting": "Publicação na Usenet",
   "next.posting.enabled": "Ativado",
   "next.posting.enabledHelp":
@@ -3462,7 +3462,7 @@ export const nextPt: LocaleDictionary = {
     "Não foi possível guardar a definição de publicação.",
   "next.posting.note": "ficheiros para a Usenet",
   "next.posting.tab.jobs": "Tarefas",
-  "next.posting.tab.new": "Nova tarefa",
+  "next.posting.tab.new": "Nova publicação na Usenet",
   "next.posting.tab.settings": "Predefinições e perfis",
   "next.posting.jobs": "Tarefas de publicação",
   "next.posting.listFailed": "Não foi possível ler as tarefas de publicação.",

@@ -243,19 +243,20 @@ fn staging_cleanup_keeps_a_history_job_s_staging_until_its_record_goes() {
     assert!(!staging.exists());
 }
 
-// While posting is off the retention pass leaves posting jobs alone, even
+// While posting is off the retention pass leaves upload jobs alone, even
 // settled ones past the setting; on, it prunes them.
 #[tokio::test]
-async fn history_retention_prunes_posting_jobs_only_while_posting_is_on() {
+async fn history_retention_prunes_upload_jobs_only_while_posting_is_on() {
     use crate::posting::store::{
-        NewPostingJob, PostingCounters, PostingStatus, PostingStore, Settle,
+        NewUploadJob, PostingStore, Settle, UploadCounters, UploadKind, UploadStatus,
     };
     use crate::settings::service::SettingsServiceQueries;
 
     let db = Database::open_in_memory().unwrap();
     let store = PostingStore::new(db.clone());
     let id = store
-        .create(NewPostingJob {
+        .create(NewUploadJob {
+            kind: UploadKind::Usenet,
             name: "old".to_owned(),
             created_at: 0,
             profile_name: None,
@@ -272,9 +273,9 @@ async fn history_retention_prunes_posting_jobs_only_while_posting_is_on() {
         .settle(
             id,
             Settle {
-                status: PostingStatus::Posted,
+                status: UploadStatus::Posted,
                 settled_at: 1,
-                counters: PostingCounters::default(),
+                counters: UploadCounters::default(),
                 total_articles: None,
                 error: None,
                 nzb: None,

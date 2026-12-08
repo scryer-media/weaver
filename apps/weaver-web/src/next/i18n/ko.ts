@@ -3355,7 +3355,7 @@ export const nextKo: LocaleDictionary = {
     "이 작업, 그 프로필 또는 기본값에 From 주소를 지정하세요.",
 
   // Posting
-  "next.nav.post": "게시",
+  "next.nav.upload": "업로드",
   "next.settings.panel.posting": "Usenet 게시",
   "next.posting.enabled": "사용",
   "next.posting.enabledHelp":
@@ -3363,7 +3363,7 @@ export const nextKo: LocaleDictionary = {
   "next.posting.saveFailed": "게시 설정을 저장하지 못했습니다.",
   "next.posting.note": "파일을 Usenet으로",
   "next.posting.tab.jobs": "작업",
-  "next.posting.tab.new": "새 작업",
+  "next.posting.tab.new": "새 Usenet 게시",
   "next.posting.tab.settings": "기본값과 프로필",
   "next.posting.jobs": "게시 작업",
   "next.posting.listFailed": "게시 작업을 읽지 못했습니다.",

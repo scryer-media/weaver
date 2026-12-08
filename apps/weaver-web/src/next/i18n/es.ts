@@ -3468,7 +3468,7 @@ export const nextEs: LocaleDictionary = {
     "Indica una dirección From, para este trabajo, su perfil o tus valores predeterminados.",
 
   // Posting
-  "next.nav.post": "Publicar",
+  "next.nav.upload": "Subir",
   "next.settings.panel.posting": "Publicación en Usenet",
   "next.posting.enabled": "Activado",
   "next.posting.enabledHelp":
@@ -3476,7 +3476,7 @@ export const nextEs: LocaleDictionary = {
   "next.posting.saveFailed": "No se pudo guardar el ajuste de publicación.",
   "next.posting.note": "archivos a Usenet",
   "next.posting.tab.jobs": "Trabajos",
-  "next.posting.tab.new": "Nuevo trabajo",
+  "next.posting.tab.new": "Nueva publicación en Usenet",
   "next.posting.tab.settings": "Predeterminados y perfiles",
   "next.posting.jobs": "Trabajos de publicación",
   "next.posting.listFailed": "No se pudieron leer los trabajos de publicación.",

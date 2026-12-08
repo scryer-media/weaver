@@ -16,8 +16,8 @@ use weaver_server_composition::Database;
 use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity, StorageRoot};
 use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
-    CodecSetting, NewPostingJob, PackagingSetting, PostingCounters, PostingJobRow, PostingSettings,
-    PostingStatus, PostingStore, RecoverySetting, Settle,
+    CodecSetting, NewUploadJob, PackagingSetting, PostingSettings, PostingStore, RecoverySetting,
+    Settle, UploadCounters, UploadJobRow, UploadKind, UploadStatus,
 };
 use weaver_server_settings::tags::TagsQueries;
 
@@ -25,7 +25,7 @@ use crate::clock::PostingClock;
 use crate::service::{
     CreateRequest, LiveJob, PostingEnv, PostingFolders, PostingService, RunMemory,
 };
-use crate::{nzb_path, prune_settled_posting};
+use crate::{nzb_path, prune_settled_uploads};
 
 // The date every job here is planned at.
 const DATE: Duration = Duration::from_secs(1_700_000_000);
@@ -279,7 +279,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     tokio::task::spawn_blocking(f).await.unwrap()
 }
 
-async fn row(service: &PostingService, id: u64) -> Option<PostingJobRow> {
+async fn row(service: &PostingService, id: u64) -> Option<UploadJobRow> {
     let service = service.clone();
     blocking(move || service.store().job(id).unwrap()).await
 }
@@ -288,8 +288,8 @@ async fn row(service: &PostingService, id: u64) -> Option<PostingJobRow> {
 async fn wait_for(
     service: &PostingService,
     id: u64,
-    done: impl Fn(&PostingJobRow) -> bool,
-) -> PostingJobRow {
+    done: impl Fn(&UploadJobRow) -> bool,
+) -> UploadJobRow {
     let mut changes = service.subscribe();
     loop {
         changes.borrow_and_update();
@@ -302,7 +302,7 @@ async fn wait_for(
     }
 }
 
-async fn wait_status(service: &PostingService, id: u64, status: PostingStatus) -> PostingJobRow {
+async fn wait_status(service: &PostingService, id: u64, status: UploadStatus) -> UploadJobRow {
     wait_for(service, id, |row| row.status == status).await
 }
 
@@ -316,7 +316,7 @@ async fn job_tags(db: &Database, id: u64) -> Vec<String> {
     blocking(move || db.job_tags(JobId(id)).unwrap()).await
 }
 
-fn read_nzb(row: &PostingJobRow) -> Vec<u8> {
+fn read_nzb(row: &UploadJobRow) -> Vec<u8> {
     let bytes = std::fs::read(row.nzb_path.as_ref().expect("an NZB path")).unwrap();
     assert_eq!(row.nzb_len, Some(bytes.len() as u64));
     assert_eq!(row.nzb_blake3, Some(*blake3::hash(&bytes).as_bytes()));
@@ -352,7 +352,7 @@ async fn reference_nzb(root: &Path, inputs: &[PathBuf]) -> Vec<u8> {
     let instance = Instance::new(memory_db(), Some(server.client()));
     let service = instance.start(true).await;
     let job = service.create(request(root, inputs)).await.unwrap();
-    let row = wait_status(&service, job.id, PostingStatus::Posted).await;
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
     let nzb = read_nzb(&row);
     no_repeats(&server.posted());
     service.shutdown().await;
@@ -370,8 +370,8 @@ async fn a_created_job_posts_and_writes_its_nzb() {
     let service = instance.start(true).await;
 
     let job = service.create(request(root.path(), &files)).await.unwrap();
-    assert_eq!(job.status, PostingStatus::Queued);
-    let row = wait_status(&service, job.id, PostingStatus::Posted).await;
+    assert_eq!(job.status, UploadStatus::Queued);
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
 
     let nzb = read_nzb(&row);
     assert_eq!(
@@ -448,7 +448,7 @@ async fn a_sevenz_job_plans_stages_and_posts_one_archive() {
 
     let job = service.create(sevenz(root.path())).await.unwrap();
     assert_eq!(job.total_bytes, plan.size.bytes());
-    let row = wait_status(&service, job.id, PostingStatus::Posted).await;
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
     let parsed = weaver_nzb::parse_nzb(&read_nzb(&row)).unwrap();
     let names: HashSet<String> = parsed
         .files
@@ -511,7 +511,7 @@ async fn a_par3_job_stages_within_its_plan_and_posts_both_sets() {
     wait_holding(&server).await;
     service.pause(job.id).await.unwrap();
     server.open();
-    wait_status(&service, job.id, PostingStatus::Paused).await;
+    wait_status(&service, job.id, UploadStatus::Paused).await;
     let staging = crate::files::staging_dir(&instance.intermediate(), job.id);
     let mut staged_bytes = 0;
     let mut par3_files = 0;
@@ -528,7 +528,7 @@ async fn a_par3_job_stages_within_its_plan_and_posts_both_sets() {
     );
 
     service.resume(job.id).await.unwrap();
-    let row = wait_status(&service, job.id, PostingStatus::Posted).await;
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
     let names: Vec<String> = weaver_nzb::parse_nzb(&read_nzb(&row))
         .unwrap()
         .files
@@ -635,16 +635,16 @@ async fn a_second_job_waits_for_the_first() {
     let second = service.create(request(root.path(), &files)).await.unwrap();
     wait_holding(&server).await;
     let running = row(&service, first.id).await.unwrap();
-    assert_eq!(running.status, PostingStatus::Posting);
+    assert_eq!(running.status, UploadStatus::Posting);
     let waiting = row(&service, second.id).await.unwrap();
-    assert_eq!(waiting.status, PostingStatus::Queued);
+    assert_eq!(waiting.status, UploadStatus::Queued);
     assert!(waiting.started_at.is_none());
     assert!(service.live(first.id).is_some());
     assert!(service.live(second.id).is_none());
 
     server.open();
-    wait_status(&service, first.id, PostingStatus::Posted).await;
-    wait_status(&service, second.id, PostingStatus::Posted).await;
+    wait_status(&service, first.id, UploadStatus::Posted).await;
+    wait_status(&service, second.id, UploadStatus::Posted).await;
     service.shutdown().await;
 }
 
@@ -665,14 +665,14 @@ async fn pause_then_resume_posts_the_same_nzb() {
 
     service.pause(job.id).await.unwrap();
     server.open();
-    let paused = wait_status(&service, job.id, PostingStatus::Paused).await;
+    let paused = wait_status(&service, job.id, UploadStatus::Paused).await;
     assert!(paused.settled_at.is_none());
     assert!(server.posted().len() < segments(&reference));
     assert!(service.store().load_state(job.id).unwrap().is_some());
     assert!(staged(&instance, job.id));
 
     service.resume(job.id).await.unwrap();
-    let row = wait_status(&service, job.id, PostingStatus::Posted).await;
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
     assert_eq!(read_nzb(&row), reference);
     no_repeats(&server.posted());
     service.shutdown().await;
@@ -704,7 +704,7 @@ async fn a_restart_mid_post_resumes() {
     stopping.await.unwrap();
     assert_eq!(
         row(&service, job.id).await.unwrap().status,
-        PostingStatus::Posting
+        UploadStatus::Posting
     );
     assert!(server.posted().len() < segments(&reference));
     drop(service);
@@ -715,7 +715,7 @@ async fn a_restart_mid_post_resumes() {
         client: Some(server.client()),
     };
     let service = second.start(true).await;
-    let row = wait_status(&service, job.id, PostingStatus::Posted).await;
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
     assert_eq!(read_nzb(&row), reference);
     no_repeats(&server.posted());
     service.shutdown().await;
@@ -738,7 +738,7 @@ async fn switch_off_holds_and_switch_on_resumes() {
 
     service.set_enabled(false).await.unwrap();
     server.open();
-    let held = wait_status(&service, job.id, PostingStatus::Held).await;
+    let held = wait_status(&service, job.id, UploadStatus::Held).await;
     assert!(held.settled_at.is_none());
     assert!(server.posted().len() < segments(&reference));
     assert!(staged(&instance, job.id));
@@ -749,7 +749,7 @@ async fn switch_off_holds_and_switch_on_resumes() {
     assert_eq!(refused.code(), Some(codes::POSTING_DISABLED));
 
     service.set_enabled(true).await.unwrap();
-    let row = wait_status(&service, job.id, PostingStatus::Posted).await;
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
     assert_eq!(read_nzb(&row), reference);
     no_repeats(&server.posted());
     service.shutdown().await;
@@ -788,7 +788,7 @@ async fn no_server_holds_and_remove_takes_state_and_tags() {
     job.tags = vec!["mine".to_owned()];
     let job = service.create(job).await.unwrap();
 
-    let held = wait_status(&service, job.id, PostingStatus::Held).await;
+    let held = wait_status(&service, job.id, UploadStatus::Held).await;
     assert_eq!(held.error_code.as_deref(), Some(codes::POSTING_NO_SERVER));
     assert_eq!(
         job_tags(&instance.db, job.id).await,
@@ -837,9 +837,9 @@ async fn a_job_whose_staging_does_not_fit_is_passed_over_for_one_that_does() {
     small.overrides.recovery = Some(RecoverySetting::None);
     let small = service.create(small).await.unwrap();
 
-    wait_status(&service, small.id, PostingStatus::Posted).await;
+    wait_status(&service, small.id, UploadStatus::Posted).await;
     let waiting = row(&service, large.id).await.unwrap();
-    assert_eq!(waiting.status, PostingStatus::Queued);
+    assert_eq!(waiting.status, UploadStatus::Queued);
     assert!(waiting.started_at.is_none());
     service.shutdown().await;
 }
@@ -869,7 +869,7 @@ async fn the_folders_are_read_at_each_job_start() {
         data: moved.path().join("data"),
     };
     let job = service.create(request(root.path(), &files)).await.unwrap();
-    let posted = wait_status(&service, job.id, PostingStatus::Posted).await;
+    let posted = wait_status(&service, job.id, UploadStatus::Posted).await;
     assert_eq!(
         posted.nzb_path.as_deref(),
         nzb_path(&moved.path().join("data"), job.id).to_str()
@@ -884,16 +884,16 @@ async fn the_folders_are_read_at_each_job_start() {
 fn a_run_the_engine_reports_checking_reads_as_checking() {
     use std::sync::atomic::Ordering;
     let clock = PostingClock::fixed_unix(DATE);
-    let live = LiveJob::new(1, PostingCounters::default(), Duration::ZERO);
-    assert_eq!(live.snapshot(&clock).phase, PostingStatus::Preparing);
-    live.set_phase(PostingStatus::Posting);
-    assert_eq!(live.snapshot(&clock).phase, PostingStatus::Posting);
+    let live = LiveJob::new(1, UploadCounters::default(), Duration::ZERO);
+    assert_eq!(live.snapshot(&clock).phase, UploadStatus::Preparing);
+    live.set_phase(UploadStatus::Posting);
+    assert_eq!(live.snapshot(&clock).phase, UploadStatus::Posting);
     live.progress.checking.store(true, Ordering::Release);
     live.progress.checked.store(3, Ordering::Release);
     let snapshot = live.snapshot(&clock);
-    assert_eq!(snapshot.phase, PostingStatus::Checking);
+    assert_eq!(snapshot.phase, UploadStatus::Checking);
     assert_eq!(snapshot.checked_articles, 3);
-    assert_eq!(live.engine_phase(), PostingStatus::Checking);
+    assert_eq!(live.engine_phase(), UploadStatus::Checking);
 }
 
 // Removing a posted job removes its row, tags and NZB file.
@@ -907,7 +907,7 @@ async fn removing_a_posted_job_removes_its_nzb() {
     let mut job = request(root.path(), &files);
     job.tags = vec!["mine".to_owned()];
     let job = service.create(job).await.unwrap();
-    let posted = wait_status(&service, job.id, PostingStatus::Posted).await;
+    let posted = wait_status(&service, job.id, UploadStatus::Posted).await;
     let path = PathBuf::from(posted.nzb_path.unwrap());
     assert!(path.exists());
 
@@ -928,7 +928,8 @@ fn retention_prunes_settled_rows_past_the_setting() {
     let folder = temp();
     let create = |name: &str| {
         store
-            .create(NewPostingJob {
+            .create(NewUploadJob {
+                kind: UploadKind::Usenet,
                 name: name.to_owned(),
                 created_at: 0,
                 profile_name: None,
@@ -949,9 +950,9 @@ fn retention_prunes_settled_rows_past_the_setting() {
             .settle(
                 id,
                 Settle {
-                    status: PostingStatus::Posted,
+                    status: UploadStatus::Posted,
                     settled_at: at,
-                    counters: PostingCounters::default(),
+                    counters: UploadCounters::default(),
                     total_articles: None,
                     error: None,
                     nzb: Some((path.to_string_lossy().into_owned(), 3, [0; 32])),
@@ -968,17 +969,17 @@ fn retention_prunes_settled_rows_past_the_setting() {
     let now = 10 * DAY_MS;
 
     // Off: nothing goes.
-    assert_eq!(prune_settled_posting(&db, 0, now).unwrap(), 0);
+    assert_eq!(prune_settled_uploads(&db, 0, now).unwrap(), 0);
     assert!(store.job(old).unwrap().is_some());
 
-    assert_eq!(prune_settled_posting(&db, 7, now).unwrap(), 1);
+    assert_eq!(prune_settled_uploads(&db, 7, now).unwrap(), 1);
     assert!(store.job(old).unwrap().is_none());
     assert!(!old_file.exists());
     assert!(store.job(recent).unwrap().is_some());
     assert!(recent_file.exists());
     assert_eq!(
         store.job(unsettled).unwrap().unwrap().status,
-        PostingStatus::Queued
+        UploadStatus::Queued
     );
 }
 
@@ -1011,7 +1012,7 @@ async fn paused_then_moved(
     wait_holding(server).await;
     service.pause(job.id).await.unwrap();
     server.open();
-    let paused = wait_status(&service, job.id, PostingStatus::Paused).await;
+    let paused = wait_status(&service, job.id, UploadStatus::Paused).await;
     assert_eq!(
         paused.staging_dir.as_deref(),
         crate::files::staging_dir(&instance.intermediate(), job.id).to_str()
@@ -1046,7 +1047,7 @@ async fn a_started_job_keeps_its_staging_folder_when_the_setting_changes() {
     std::fs::write(&other, b"not par2-rs's").unwrap();
 
     service.resume(id).await.unwrap();
-    let posted = wait_status(&service, id, PostingStatus::Posted).await;
+    let posted = wait_status(&service, id, UploadStatus::Posted).await;
     assert_eq!(read_nzb(&posted), reference);
     assert_eq!(posted.staging_dir.as_deref(), staging.to_str());
     assert!(!residue.exists());
@@ -1072,7 +1073,7 @@ async fn cancel_deletes_the_recorded_staging_after_the_setting_changes() {
     service.cancel(id).await.unwrap();
     assert_eq!(
         row(&service, id).await.unwrap().status,
-        PostingStatus::Cancelled
+        UploadStatus::Cancelled
     );
     assert!(!crate::files::staging_dir(&instance.intermediate(), id).exists());
     service.shutdown().await;
@@ -1123,26 +1124,26 @@ fn the_disk_fit_pick_reads_by_index() {
         })
         .unwrap()
     };
-    let queued = || SqlArg::I64(PostingStatus::Queued.code());
+    let queued = || SqlArg::I64(UploadStatus::Queued.code());
 
     let least = plan(LEAST_QUEUED_STAGING_SQL, vec![queued()]);
     assert!(
         least
             .iter()
-            .any(|step| step.contains("COVERING INDEX posting_jobs_status_staging")),
+            .any(|step| step.contains("COVERING INDEX upload_jobs_status_staging")),
         "{least:?}"
     );
     let fitting = plan(NEXT_QUEUED_FITTING_SQL, vec![queued(), SqlArg::I64(1000)]);
     assert!(
         fitting
             .iter()
-            .any(|step| step.starts_with("SEARCH posting_jobs")),
+            .any(|step| step.starts_with("SEARCH upload_jobs")),
         "{fitting:?}"
     );
     assert!(
         !fitting
             .iter()
-            .any(|step| step.starts_with("SCAN posting_jobs")),
+            .any(|step| step.starts_with("SCAN upload_jobs")),
         "{fitting:?}"
     );
 }
@@ -1154,7 +1155,8 @@ fn the_disk_fit_pick_gives_the_oldest_job_that_fits() {
     let store = PostingStore::new(memory_db());
     let create = |staging_bytes: u64| {
         store
-            .create(NewPostingJob {
+            .create(NewUploadJob {
+                kind: UploadKind::Usenet,
                 name: "job".to_owned(),
                 created_at: 0,
                 profile_name: None,
@@ -1189,7 +1191,7 @@ fn the_disk_fit_pick_gives_the_oldest_job_that_fits() {
 // A cancelled job's staging and state are gone and it settles Cancelled.
 async fn assert_cancelled(service: &PostingService, instance: &Instance, id: u64) {
     let row = wait_for(service, id, |row| row.status.settled()).await;
-    assert_eq!(row.status, PostingStatus::Cancelled);
+    assert_eq!(row.status, UploadStatus::Cancelled);
     assert!(row.settled_at.is_some());
     assert!(!crate::files::staging_dir(&instance.intermediate(), id).exists());
     assert!(service.store().load_state(id).unwrap().is_none());
@@ -1256,14 +1258,14 @@ async fn switch_off_then_on_before_the_run_ends_queues_the_job_again() {
     // The run under way keeps its row until it ends.
     assert_eq!(
         row(&service, job.id).await.unwrap().status,
-        PostingStatus::Posting
+        UploadStatus::Posting
     );
     server.open();
     let row = wait_for(&service, job.id, |row| {
-        matches!(row.status, PostingStatus::Posted | PostingStatus::Held)
+        matches!(row.status, UploadStatus::Posted | UploadStatus::Held)
     })
     .await;
-    assert_eq!(row.status, PostingStatus::Posted);
+    assert_eq!(row.status, UploadStatus::Posted);
     assert_eq!(read_nzb(&row), reference);
     no_repeats(&server.posted());
     service.shutdown().await;
@@ -1291,7 +1293,7 @@ async fn run_ended_waits_for_the_stopped_run_to_write_its_end() {
     ended.await.unwrap();
     assert_eq!(
         row(&service, job.id).await.unwrap().status,
-        PostingStatus::Held
+        UploadStatus::Held
     );
     assert!(service.live(job.id).is_none());
     // With no run under way it returns at once.
@@ -1302,7 +1304,8 @@ async fn run_ended_waits_for_the_stopped_run_to_write_its_end() {
 // A job made to test the store's writes on, settled Posted.
 fn settled_job(store: &PostingStore<Database>) -> u64 {
     let id = store
-        .create(NewPostingJob {
+        .create(NewUploadJob {
+            kind: UploadKind::Usenet,
             name: "job".to_owned(),
             created_at: 0,
             profile_name: None,
@@ -1319,11 +1322,11 @@ fn settled_job(store: &PostingStore<Database>) -> u64 {
         .settle(
             id,
             Settle {
-                status: PostingStatus::Posted,
+                status: UploadStatus::Posted,
                 settled_at: 5,
-                counters: PostingCounters {
+                counters: UploadCounters {
                     posted_articles: 1,
-                    ..PostingCounters::default()
+                    ..UploadCounters::default()
                 },
                 total_articles: None,
                 error: None,
@@ -1340,21 +1343,21 @@ fn settled_job(store: &PostingStore<Database>) -> u64 {
 fn status_writes_never_reopen_a_settled_job() {
     let store = PostingStore::new(memory_db());
     let id = settled_job(&store);
-    let late = PostingCounters {
+    let late = UploadCounters {
         posted_articles: 9,
-        ..PostingCounters::default()
+        ..UploadCounters::default()
     };
 
     store
-        .stopped(id, PostingStatus::Held, late, None)
+        .stopped(id, UploadStatus::Held, late, None)
         .unwrap();
     store
-        .save_progress(id, 1, vec![2], late, Some(PostingStatus::Posting))
+        .save_progress(id, 1, vec![2], late, Some(UploadStatus::Posting))
         .unwrap();
     store.save_progress(id, 1, vec![3], late, None).unwrap();
 
     let row = store.job(id).unwrap().unwrap();
-    assert_eq!(row.status, PostingStatus::Posted);
+    assert_eq!(row.status, UploadStatus::Posted);
     assert_eq!(row.settled_at, Some(5));
     assert_eq!(row.counters.posted_articles, 1);
     assert!(store.load_state(id).unwrap().is_none());
@@ -1374,12 +1377,12 @@ async fn a_failed_resume_deletes_the_staging() {
     wait_holding(&server).await;
     service.pause(job.id).await.unwrap();
     server.open();
-    wait_status(&service, job.id, PostingStatus::Paused).await;
+    wait_status(&service, job.id, UploadStatus::Paused).await;
     assert!(staged(&instance, job.id));
 
     std::fs::write(&files[0], bytes(200_001, 9)).unwrap();
     service.resume(job.id).await.unwrap();
-    let row = wait_status(&service, job.id, PostingStatus::Failed).await;
+    let row = wait_status(&service, job.id, UploadStatus::Failed).await;
     assert_eq!(row.error_code.as_deref(), Some(codes::POSTING_INPUT_CHANGED));
     assert!(!crate::files::staging_dir(&instance.intermediate(), job.id).exists());
     service.shutdown().await;
@@ -1422,7 +1425,8 @@ async fn tags_past_their_bounds_are_refused_at_create() {
     let store = service.store().clone();
     blocking(move || {
         for tags in [many, long] {
-            let refused = store.create(NewPostingJob {
+            let refused = store.create(NewUploadJob {
+                kind: UploadKind::Usenet,
                 name: "job".to_owned(),
                 created_at: 0,
                 profile_name: None,
@@ -1471,7 +1475,7 @@ async fn a_first_start_clears_leftovers_of_the_same_id() {
 
     // With no server the job is held before it ever starts.
     let job = service.create(request(root.path(), &files)).await.unwrap();
-    wait_status(&service, job.id, PostingStatus::Held).await;
+    wait_status(&service, job.id, UploadStatus::Held).await;
     let staging = crate::files::staging_dir(&instance.intermediate(), job.id);
     std::fs::create_dir_all(staging.join("old")).unwrap();
     std::fs::write(staging.join("show.par2"), b"left before").unwrap();
@@ -1482,7 +1486,7 @@ async fn a_first_start_clears_leftovers_of_the_same_id() {
 
     *client.lock().unwrap() = Some(server.client());
     service.resume(job.id).await.unwrap();
-    let posted = wait_status(&service, job.id, PostingStatus::Posted).await;
+    let posted = wait_status(&service, job.id, UploadStatus::Posted).await;
     read_nzb(&posted);
     assert!(!staging.exists());
     no_repeats(&server.posted());
@@ -1501,7 +1505,7 @@ async fn a_failed_save_pauses_the_job_and_keeps_its_staging() {
     let instance = Instance::new(memory_db(), None);
     let service = instance.start(true).await;
     let job = service.create(request(root.path(), &files)).await.unwrap();
-    wait_status(&service, job.id, PostingStatus::Held).await;
+    wait_status(&service, job.id, UploadStatus::Held).await;
 
     // As a run under way: its row posting, its run installed, its staging
     // on disk.
@@ -1510,7 +1514,7 @@ async fn a_failed_save_pauses_the_job_and_keeps_its_staging() {
     blocking(move || {
         assert!(
             store
-                .set_status(id, &[PostingStatus::Held], PostingStatus::Posting, None)
+                .set_status(id, &[UploadStatus::Held], UploadStatus::Posting, None)
                 .unwrap()
         );
     })
@@ -1518,7 +1522,7 @@ async fn a_failed_save_pauses_the_job_and_keeps_its_staging() {
     let staging = crate::files::staging_dir(&instance.intermediate(), job.id);
     std::fs::create_dir_all(&staging).unwrap();
     std::fs::write(staging.join("show.par2"), b"staged").unwrap();
-    let live = Arc::new(LiveJob::new(job.id, PostingCounters::default(), Duration::ZERO));
+    let live = Arc::new(LiveJob::new(job.id, UploadCounters::default(), Duration::ZERO));
     service.inner.control().running = Some(Arc::clone(&live));
 
     let inner = Arc::clone(&service.inner);
@@ -1535,7 +1539,7 @@ async fn a_failed_save_pauses_the_job_and_keeps_its_staging() {
     blocking(move || finish(&inner, &live, &folders, end)).await;
 
     let paused = row(&service, job.id).await.unwrap();
-    assert_eq!(paused.status, PostingStatus::Paused);
+    assert_eq!(paused.status, UploadStatus::Paused);
     assert_eq!(paused.error_code.as_deref(), Some(codes::POSTING_SAVE_FAILED));
     assert!(staging.join("show.par2").exists());
     assert!(service.inner.control().running.is_none());

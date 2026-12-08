@@ -6,7 +6,7 @@ import { useNextDataSelector } from "./next-data";
 import { postingAddsOffered, postingShown, postingView } from "./posting-shown";
 
 /**
- * Whether posting things show: while posting is on or any posting job is
+ * Whether posting things show: while posting is on or any upload job is
  * left, and only once the server has said, so nothing posting-only flashes
  * in while it is read.
  *
@@ -19,9 +19,7 @@ export function usePostingShown(): boolean {
 
 /** Whether a screen offers to make a posting job: only while posting is on. */
 export function usePostingAddsOffered(): boolean {
-  return useNextDataSelector((data) =>
-    postingAddsOffered(data.postingPresence),
-  );
+  return useNextDataSelector((data) => postingAddsOffered(data.uploadPresence));
 }
 
 /**

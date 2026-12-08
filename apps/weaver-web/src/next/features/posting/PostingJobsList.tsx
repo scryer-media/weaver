@@ -4,7 +4,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { useQuery } from "urql";
-import { POSTING_JOBS_QUERY } from "@/graphql/posting";
+import { UPLOAD_JOBS_QUERY } from "@/graphql/posting";
 import { useTranslate } from "@/lib/context/translate-context";
 import { EmptyState, SectionHeader } from "../../components/chrome";
 import { SecondaryButton, Select } from "../../components/controls";
@@ -14,7 +14,7 @@ import { useVisibleInterval } from "../../data/timers";
 import {
   POSTING_PAGE_SIZE,
   POSTING_STATUSES,
-  type PostingJobStatus,
+  type UploadJobStatus,
 } from "./data";
 import { postingRefusal } from "./refusal";
 
@@ -24,23 +24,23 @@ export const POSTING_LIST_REFRESH_MS = 10_000;
 interface PostingJobRow {
   id: number;
   name: string;
-  status: PostingJobStatus;
+  status: UploadJobStatus;
   createdAt: string | null;
   totalBytes: number;
   totalArticles: number;
   postedArticles: number;
   errorCode: string | null;
-  progress: { phase: PostingJobStatus; postedArticles: number } | null;
+  progress: { phase: UploadJobStatus; postedArticles: number } | null;
 }
 
 interface PostingJobsData {
-  postingJobs: { items: PostingJobRow[]; nextAfter: number | null };
+  uploadJobs: { items: PostingJobRow[]; nextAfter: number | null };
 }
 
 const COLUMNS = "minmax(0, 1.6fr) 120px 140px 110px";
 
 /**
- * One page of posting jobs, read again on its own beat while the tab is
+ * One page of upload jobs, read again on its own beat while the tab is
  * visible: a hidden tab is not polled, and is read once when it shows again.
  */
 function PostingJobsPage({
@@ -50,7 +50,7 @@ function PostingJobsPage({
   onMore,
 }: {
   after: number | null;
-  status: PostingJobStatus | null;
+  status: UploadJobStatus | null;
   /** The newest page loaded so far: it offers the next. */
   last: boolean;
   onMore: (after: number) => void;
@@ -58,15 +58,15 @@ function PostingJobsPage({
   const t = useTranslate();
   const navigate = useNavigate();
   const [{ data, fetching, error }, reexecute] = useQuery<PostingJobsData>({
-    query: POSTING_JOBS_QUERY,
+    query: UPLOAD_JOBS_QUERY,
     variables: { first: POSTING_PAGE_SIZE, after, status },
   });
   useVisibleInterval(
     () => void reexecute({ requestPolicy: "network-only" }),
     POSTING_LIST_REFRESH_MS,
   );
-  const items = data?.postingJobs.items ?? [];
-  const nextAfter = data?.postingJobs.nextAfter ?? null;
+  const items = data?.uploadJobs.items ?? [];
+  const nextAfter = data?.uploadJobs.nextAfter ?? null;
   if (error && !data) {
     return (
       <EmptyState
@@ -97,7 +97,7 @@ function PostingJobsPage({
           <GridRow
             key={job.id}
             columns={COLUMNS}
-            onClick={() => void navigate(`/post/${job.id}`)}
+            onClick={() => void navigate(`/upload/${job.id}`)}
             className="h-10 border-b border-wv-hairline px-4 sm:px-[22px]"
           >
             <Cell title={job.name}>{job.name}</Cell>
@@ -125,8 +125,8 @@ export function PostingStatusFilter({
   value,
   onChange,
 }: {
-  value: PostingJobStatus | null;
-  onChange: (next: PostingJobStatus | null) => void;
+  value: UploadJobStatus | null;
+  onChange: (next: UploadJobStatus | null) => void;
 }) {
   const t = useTranslate();
   return (
@@ -140,24 +140,24 @@ export function PostingStatusFilter({
         })),
       ]}
       onChange={(next) =>
-        onChange(next === "" ? null : (next as PostingJobStatus))
+        onChange(next === "" ? null : (next as UploadJobStatus))
       }
       label={t("next.posting.statusFilter")}
     />
   );
 }
 
-/** The posting jobs of `status`, newest first, a page at a time. */
+/** The upload jobs of `status`, newest first, a page at a time. */
 export function PostingJobsList({
   status,
 }: {
-  status: PostingJobStatus | null;
+  status: UploadJobStatus | null;
 }) {
   const t = useTranslate();
   // The `after` of each page loaded: the first page has none. A new filter
   // starts again from the first page.
   const [loaded, setLoaded] = useState<{
-    status: PostingJobStatus | null;
+    status: UploadJobStatus | null;
     afters: (number | null)[];
   }>({ status, afters: [null] });
   const afters = loaded.status === status ? loaded.afters : [null];

@@ -81,26 +81,26 @@ async fn run_history_retention(db: &Database, config: &SharedConfig) {
         }
     }
 
-    // Settled posting jobs follow the same setting, with their NZB files.
+    // Settled upload jobs follow the same setting, with their NZB files.
     // While posting is off nothing of it is read.
     if !posting {
         return;
     }
     let now_ms = now.saturating_mul(1000);
     match tokio::task::spawn_blocking(move || {
-        crate::posting::prune_settled_posting(&posting_db, days, now_ms)
+        crate::posting::prune_settled_uploads(&posting_db, days, now_ms)
     })
     .await
     {
         Ok(Ok(0)) => {}
         Ok(Ok(pruned)) => {
-            tracing::info!(days, pruned, "removed posting jobs past their retention");
+            tracing::info!(days, pruned, "removed upload jobs past their retention");
         }
         Ok(Err(error)) => {
-            tracing::warn!(error = %error, "posting retention pass failed");
+            tracing::warn!(error = %error, "upload retention pass failed");
         }
         Err(error) => {
-            tracing::warn!(error = %error, "posting retention worker panicked");
+            tracing::warn!(error = %error, "upload retention worker panicked");
         }
     }
 }

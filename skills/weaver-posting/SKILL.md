@@ -1,6 +1,6 @@
 ---
 name: weaver-posting
-description: Posts files to Usenet through an operator's own Weaver server and manages the posting jobs - previews a job, makes it, watches it, pauses, resumes, cancels or removes it, downloads its NZB, and edits the saved posting defaults and profiles - showing every change before it is made. Use when an operator wants to upload or post files to Usenet with Weaver, check on a posting job, get a posted job's NZB, or change posting defaults or profiles.
+description: Posts files to Usenet through an operator's own Weaver server and manages the upload jobs - previews a job, makes it, watches it, pauses, resumes, cancels or removes it, downloads its NZB, and edits the saved posting defaults and profiles - showing every change before it is made. Use when an operator wants to upload or post files to Usenet with Weaver, check on an upload job, get a posted job's NZB, or change posting defaults or profiles.
 ---
 
 # Post to Usenet
@@ -17,7 +17,7 @@ operator first and waits for a yes.
   operator agrees to, so output never lands inside the skill.
 - Scope: as the table below. `READ` follows jobs and fetches NZBs; `CONTROL`
   previews, makes and changes jobs; `ADMIN` saves defaults and profiles.
-- Posting is on (`PostingPresence` → `enabled`). It is off by default. To
+- Posting is on (`UploadPresence` → `enabled`). It is off by default. To
   turn it on, or to let a news server be posted to, use `weaver-configure`.
 - Local tools: `curl`, `jq`; `b3sum` to check a downloaded NZB.
 
@@ -25,15 +25,15 @@ operator first and waits for a yes.
 
 | File | Root field | Scope |
 |---|---|---|
-| `PostingPresence` | `postingPresence` | READ |
-| `PostingJobs` | `postingJobs` | READ |
-| `PostingJob` | `postingJob` | READ |
+| `UploadPresence` | `uploadPresence` | READ |
+| `UploadJobs` | `uploadJobs` | READ |
+| `UploadJob` | `uploadJob` | READ |
 | `PostingPlan` | `postingPlan` | CONTROL |
 | `CreatePostingJob` | `createPostingJob` | CONTROL |
-| `PausePostingJob` | `pausePostingJob` | CONTROL |
-| `ResumePostingJob` | `resumePostingJob` | CONTROL |
-| `CancelPostingJob` | `cancelPostingJob` | CONTROL |
-| `RemovePostingJob` | `removePostingJob` | CONTROL |
+| `PauseUploadJob` | `pauseUploadJob` | CONTROL |
+| `ResumeUploadJob` | `resumeUploadJob` | CONTROL |
+| `CancelUploadJob` | `cancelUploadJob` | CONTROL |
+| `RemoveUploadJob` | `removeUploadJob` | CONTROL |
 | `PostingDefaults` | `postingDefaults` | READ |
 | `SavePostingDefaults` | `savePostingDefaults` | ADMIN |
 | `PostingProfiles` | `postingProfiles` | READ |
@@ -41,7 +41,7 @@ operator first and waits for a yes.
 | `DeletePostingProfile` | `deletePostingProfile` | ADMIN |
 
 Each file's leading comment gives its purpose and a variables example.
-`scripts/fetch-nzb.sh` downloads a job's NZB (`GET /api/posting/jobs/<id>/nzb`,
+`scripts/fetch-nzb.sh` downloads a job's NZB (`GET /api/uploads/<id>/nzb`,
 any scope).
 
 ## Settings
@@ -99,20 +99,20 @@ values from there; do not assume them.
 
 ## Procedure
 
-1. **Check posting**: `sh "$G" "$S"/operations/PostingPresence.graphql > presence.json`.
+1. **Check posting**: `sh "$G" "$S"/operations/UploadPresence.graphql > presence.json`.
    `enabled: false`: making, previewing and resuming jobs and saving
    settings are refused; existing jobs can still be read, paused, cancelled
    and removed. Point to `weaver-configure` to turn it on.
 
-2. **Follow jobs**: `PostingJobs` with `{"first": 50}` → `jobs.json`. Show
+2. **Follow jobs**: `UploadJobs` with `{"first": 50}` → `jobs.json`. Show
    one line per job:
 
    ```sh
-   jq -r '.data.postingJobs.items[] | "\(.id) \(.status) \(.name) \(.progress.postedArticles // .postedArticles)/\(.totalArticles) \(.errorCode // "")"' jobs.json
+   jq -r '.data.uploadJobs.items[] | "\(.id) \(.status) \(.name) \(.progress.postedArticles // .postedArticles)/\(.totalArticles) \(.errorCode // "")"' jobs.json
    ```
 
    Next page: `{"first": 50, "after": <nextAfter>}`. One job in full:
-   `PostingJob` with `{"id": N}`.
+   `UploadJob` with `{"id": N}`.
 
 3. **New job.**
    - Ask for the name, the base folder, the inputs, and a profile if any.
@@ -124,7 +124,7 @@ values from there; do not assume them.
    - Show the summary from `plan.json` (Rules). Wait for a yes.
    - Make it: `CreatePostingJob` with the same `vars.json` → `job.json`.
 
-4. **Watch a job**: re-run `PostingJob` when the operator asks, not in a
+4. **Watch a job**: re-run `UploadJob` when the operator asks, not in a
    tight loop. `progress` shows the run under way; `progress.hold` says why
    it sends nothing now (hold codes in the reference). It is done when its
    status is `POSTED`, `FAILED` or `CANCELLED`
@@ -141,9 +141,9 @@ values from there; do not assume them.
    - After a yes, run `SavePostingDefaults` or `SavePostingProfile`;
      `DeletePostingProfile` only for a profile the operator names.
 
-7. **Job actions**: `PausePostingJob`, `ResumePostingJob`,
-   `CancelPostingJob`, `RemovePostingJob` with `{"id": N}`, each after a yes
-   naming the job. Re-read `PostingJob` and report the new status.
+7. **Job actions**: `PauseUploadJob`, `ResumeUploadJob`,
+   `CancelUploadJob`, `RemoveUploadJob` with `{"id": N}`, each after a yes
+   naming the job. Re-read `UploadJob` and report the new status.
 
 ## Stop and ask
 
@@ -153,4 +153,4 @@ values from there; do not assume them.
   `weaver-configure`, with their own yes.
 - When the request needs something not covered: news servers, routes, the
   staging folder, deleting the input files. Give the web UI area instead
-  (**Settings**, **Post**).
+  (**Settings**, **Upload**).

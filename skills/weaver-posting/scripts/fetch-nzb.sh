@@ -48,7 +48,7 @@ out_dir=$(dirname -- "$out")
 part=$(mktemp "$out.part.XXXXXX")
 trap 'rm -f "$part"' EXIT HUP INT TERM
 
-url=${WEAVER_URL%/}/api/posting/jobs/$id/nzb
+url=${WEAVER_URL%/}/api/uploads/$id/nzb
 
 set +e
 status=$(printf 'header = "Authorization: Bearer %s"\n' "$WEAVER_API_KEY" \
