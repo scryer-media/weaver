@@ -269,6 +269,8 @@ async fn export_and_import_stable_state_roundtrip() {
     let restored = dest.load_config().unwrap();
     assert_eq!(restored.data_dir, "/old/data");
     assert_eq!(restored.servers.len(), 1);
+    // A legacy import never gives a server leave to post.
+    assert!(!restored.servers[0].posting_allowed);
     assert_eq!(restored.servers[0].max_download_speed, 2_000_000);
     assert_eq!(
         restored.servers[0].tls_name_mismatch_certificate_der,

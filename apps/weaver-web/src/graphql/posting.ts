@@ -84,6 +84,10 @@ export const POSTING_JOB_QUERY = gql`
         failedTries
         reposts
         elapsedMs
+        hold {
+          code
+          egress
+        }
       }
     }
   }
@@ -234,6 +238,18 @@ export const SERVER_POSTING_QUERY = gql`
       id
       postingAllowed
       postingRoute { ${ROUTE_FIELDS} }
+    }
+  }
+`;
+
+/** Which servers may post, for the networking pages: read only while posting things show. */
+export const NETWORK_POSTING_SERVERS_QUERY = gql`
+  query NetworkPostingServers {
+    servers {
+      id
+      host
+      connections
+      postingAllowed
     }
   }
 `;

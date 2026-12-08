@@ -2917,6 +2917,9 @@ export const nextJa: LocaleDictionary = {
   "next.networking.routes.type": "種類",
   "next.networking.routes.typeHttp": "HTTP",
   "next.networking.routes.typeUsenet": "Usenet",
+  "next.networking.routes.typePosting": "Usenet 投稿",
+  "next.networking.routes.sameAsDownload": "ダウンロードと同じ",
+  "next.networking.postingRoute": "{{name}}（投稿）",
   "next.networking.routes.typeTorrent": "トレント",
   "next.networking.routes.live": "ライブ",
   "next.networking.routes.empty":
@@ -3476,6 +3479,12 @@ export const nextJa: LocaleDictionary = {
   "next.posting.sentBytes": "送信量",
   "next.posting.failedTries": "失敗した試行",
   "next.posting.reposts": "再投稿",
+  "next.posting.heldBy": "保留中",
+  "next.posting.hold.POSTING_HELD_UPLOAD_QUOTA":
+    "アップロード割り当てに達しました",
+  "next.posting.hold.POSTING_HELD_UPLOAD_LIMIT_ZERO":
+    "アップロード上限がゼロです",
+  "next.posting.hold.POSTING_HELD_ROUTE_DOWN": "投稿ルートが利用できません",
   "next.posting.elapsed": "経過時間",
   "next.posting.firstRunTitle": "最初のジョブの前に",
   "next.posting.firstRunNote":

@@ -3713,6 +3713,21 @@ input PostProcessingSettingsInput {
 }
 
 """
+Why a running posting job sends nothing now. A live value, not a status.
+"""
+type PostingHold {
+	"""
+	`POSTING_HELD_UPLOAD_QUOTA`, `POSTING_HELD_UPLOAD_LIMIT_ZERO` or
+	`POSTING_HELD_ROUTE_DOWN`.
+	"""
+	code: String!
+	"""
+	The name of the egress that holds it; `None` for a route with no leg up.
+	"""
+	egress: String
+}
+
+"""
 A posting job. Its counts are as last saved; `progress` reads a running
 job's counts from memory.
 """
@@ -3992,6 +4007,10 @@ type PostingProgress {
 	failedTries: Int!
 	reposts: Int!
 	elapsedMs: Int!
+	"""
+	What holds every lane of the job now; `None` while it is sending.
+	"""
+	hold: PostingHold
 }
 
 """

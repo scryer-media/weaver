@@ -119,7 +119,8 @@ values from there; do not assume them.
    - Make it: `CreatePostingJob` with the same `vars.json` → `job.json`.
 
 4. **Watch a job**: re-run `PostingJob` when the operator asks, not in a
-   tight loop. `progress` shows the run under way. It is done when its
+   tight loop. `progress` shows the run under way; `progress.hold` says why
+   it sends nothing now (hold codes in the reference). It is done when its
    status is `POSTED`, `FAILED` or `CANCELLED`
    (`references/codes-and-statuses.md`).
 

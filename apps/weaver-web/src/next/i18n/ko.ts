@@ -2851,6 +2851,9 @@ export const nextKo: LocaleDictionary = {
   "next.networking.routes.type": "유형",
   "next.networking.routes.typeHttp": "HTTP",
   "next.networking.routes.typeUsenet": "Usenet",
+  "next.networking.routes.typePosting": "Usenet 게시",
+  "next.networking.routes.sameAsDownload": "다운로드와 동일",
+  "next.networking.postingRoute": "{{name}} (게시)",
   "next.networking.routes.typeTorrent": "토렌트",
   "next.networking.routes.live": "실시간",
   "next.networking.routes.empty":
@@ -3400,6 +3403,10 @@ export const nextKo: LocaleDictionary = {
   "next.posting.sentBytes": "보낸 양",
   "next.posting.failedTries": "실패한 시도",
   "next.posting.reposts": "재게시",
+  "next.posting.heldBy": "보류됨",
+  "next.posting.hold.POSTING_HELD_UPLOAD_QUOTA": "업로드 할당량에 도달함",
+  "next.posting.hold.POSTING_HELD_UPLOAD_LIMIT_ZERO": "업로드 제한이 0임",
+  "next.posting.hold.POSTING_HELD_ROUTE_DOWN": "게시 경로를 사용할 수 없음",
   "next.posting.elapsed": "경과 시간",
   "next.posting.firstRunTitle": "첫 작업 전에",
   "next.posting.firstRunNote":

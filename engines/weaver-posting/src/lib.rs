@@ -19,6 +19,7 @@ pub mod collector;
 pub mod delivered;
 pub mod driver;
 pub mod geometry;
+pub mod holds;
 pub mod identity;
 pub mod job;
 pub mod lanes;
@@ -42,6 +43,7 @@ pub use driver::{
 pub use geometry::{
     DEFAULT_ARTICLE_BYTES, FileParts, GeometryError, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES,
 };
+pub use holds::{LaneHolds, PostHold, PostHoldCode};
 pub use identity::{ArticleIdentity, FileRef, IdentityPlan, JobSeed, Obfuscation};
 pub use job::{
     JobContext, JobError, JobPlan, JobReport, JobRun, JobSettings, Recovery, ResumeSink,

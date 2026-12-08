@@ -742,7 +742,13 @@ impl NetworkRuntime {
                         &configuration.egresses.values().cloned().collect::<Vec<_>>(),
                     )
                     .map_err(|e| e.to_string())?;
-                policy.egress_transfer_registry()
+                let controls = policy.egress_transfer_registry();
+                // Posting's uploads are held to and charged on the egresses'
+                // policy; the registry keeps the first one it is given.
+                controls.set_upload_policy(
+                    crate::servers::posting_upload::PostingUploadPolicy::new(policy),
+                );
+                controls
             }
             None => {
                 let controls = Arc::new(weaver_nntp::transfer::ServerTransferRegistry::with_scope(

@@ -1,7 +1,9 @@
 # One posting job by id, with its counts, error and live progress. null = no such job.
 # Read while posting is on or off. `progress` is null unless a run is under
 # way for it; the counts outside it are as last saved. `nzbLength` and
-# `nzbBlake3` are set once its NZB is written. Scope: READ.
+# `nzbBlake3` are set once its NZB is written. `progress.hold` is set while
+# every lane of the run waits: its code and, for an upload hold, the egress
+# that holds it. Scope: READ.
 # Variables: {"id": 1}
 query PostingJob($id: Int!) {
   postingJob(id: $id) {
@@ -23,6 +25,7 @@ query PostingJob($id: Int!) {
     errorText
     nzbLength
     nzbBlake3
+    tags
     progress {
       phase
       postedArticles
@@ -32,6 +35,10 @@ query PostingJob($id: Int!) {
       failedTries
       reposts
       elapsedMs
+      hold {
+        code
+        egress
+      }
     }
   }
 }

@@ -7,7 +7,7 @@
 use weaver_nntp::BlockingPostLane;
 use weaver_nntp::NntpClient;
 use weaver_nntp::error::NntpError;
-use weaver_nntp::pool::ServerId;
+use weaver_nntp::pool::{RouteRole, ServerId};
 use weaver_posting::{NoLane, PoolLanes, PostingLanes, StopSignal};
 
 // The servers `client` may post to, and their connections in all.
@@ -25,12 +25,16 @@ pub fn posting_servers(client: &NntpClient) -> (Vec<ServerId>, usize) {
 }
 
 pub struct ServerLanes<'a> {
+    client: &'a NntpClient,
+    ids: Vec<ServerId>,
     servers: Vec<PoolLanes<'a>>,
 }
 
 impl<'a> ServerLanes<'a> {
     pub fn new(client: &'a NntpClient, servers: &[ServerId]) -> Self {
         Self {
+            client,
+            ids: servers.to_vec(),
             servers: servers
                 .iter()
                 .map(|&server| PoolLanes::new(client, server))
@@ -54,9 +58,11 @@ impl PostingLanes for ServerLanes<'_> {
                     refused.get_or_insert(stop);
                 }
                 Err(other) => {
-                    // Contended asks again at once; Busy waits.
+                    // Contended asks again at once; Busy waits; a route with
+                    // no leg up waits for one only when no server is busy.
                     match (&waiting, &other) {
                         (Some(NoLane::Contended), _) => {}
+                        (Some(NoLane::Busy), NoLane::RouteDown) => {}
                         _ => waiting = Some(other),
                     }
                 }
@@ -67,6 +73,13 @@ impl PostingLanes for ServerLanes<'_> {
             (None, Some(refused)) => Err(refused),
             (None, None) => Err(NoLane::Busy),
         }
+    }
+
+    // Any server's posting route coming back ends the wait.
+    fn wait_route_up(&self, stop: &StopSignal) -> bool {
+        self.client
+            .pool()
+            .wait_route_up(&self.ids, RouteRole::Post, stop.stopped())
     }
 
     fn wait_for_room(&self, error: &NntpError, stop: &StopSignal) -> bool {

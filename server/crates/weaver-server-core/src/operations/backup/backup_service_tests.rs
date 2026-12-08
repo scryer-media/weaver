@@ -1408,6 +1408,144 @@ async fn a_restore_brings_back_history_tags_and_every_tag_made() {
     );
 }
 
+// A restore brings back what posting is set to: a server's leave to post
+// and its posting route, the switch, the defaults and the profiles. A
+// posting job, settled or not, is reset by the catalog's rule and does not
+// come back.
+#[tokio::test]
+async fn a_restore_brings_back_posting_settings_and_routes_but_no_posting_job() {
+    use crate::posting::store::{
+        NewPostingJob, PostingCounters, PostingSettings, PostingStatus, PostingStore, Settle,
+    };
+    use crate::proxies::{
+        Consumer, LegPath, ProxiesPersistenceQueries, RouteLeg, RoutingPolicy, SYSTEM_EGRESS_ID,
+    };
+
+    let source_db = open_temp_db();
+    let mut source_config = sample_config();
+    let mut server = sample_server(1);
+    server.posting_allowed = true;
+    source_config.servers = vec![server];
+    source_config.posting.enabled = true;
+    source_db.save_config(&source_config).unwrap();
+    let route = RoutingPolicy {
+        legs: vec![RouteLeg {
+            egress_id: SYSTEM_EGRESS_ID,
+            weight: 100,
+            path: LegPath::Direct,
+        }],
+        ..Default::default()
+    };
+    source_db
+        .save_proxy_routing_policy(Consumer::Post(1), &route)
+        .unwrap();
+    // As stored: saving fills in the route's DNS profile.
+    let route = source_db
+        .saved_routing_policy(Consumer::Post(1))
+        .unwrap()
+        .unwrap();
+    let posting = PostingStore::new(source_db.clone());
+    let defaults = PostingSettings {
+        groups: Some(vec!["alt.binaries.test".into()]),
+        from: Some("poster <poster@example.com>".into()),
+        ..Default::default()
+    };
+    posting.save_defaults(&defaults).unwrap();
+    let profile = PostingSettings {
+        groups: Some(vec!["alt.binaries.misc".into()]),
+        ..Default::default()
+    };
+    posting.save_profile("public", &profile).unwrap();
+    let job = posting
+        .create(NewPostingJob {
+            name: "settled".into(),
+            created_at: 1,
+            profile_name: Some("public".into()),
+            base_dir: "/old/data/upload".into(),
+            total_bytes: 10,
+            total_articles: 1,
+            staging_bytes: 0,
+            format_version: 1,
+            state: vec![1],
+            tags: vec!["posted".into()],
+        })
+        .unwrap();
+    posting.start(job, 2, "/old/data/intermediate").unwrap();
+    posting
+        .settle(
+            job,
+            Settle {
+                status: PostingStatus::Posted,
+                settled_at: 3,
+                counters: PostingCounters {
+                    posted_articles: 1,
+                    ..Default::default()
+                },
+                total_articles: Some(1),
+                error: None,
+                nzb: None,
+            },
+        )
+        .unwrap();
+    assert!(posting.job(job).unwrap().is_some());
+    let (source_service, _, _) = build_service(source_db, source_config);
+    let artifact = source_service
+        .create_backup(Some("posting-secret".into()))
+        .await
+        .unwrap();
+
+    let target_root = tempfile::tempdir().unwrap();
+    let target_db = open_temp_db();
+    let mut target_config = sample_config();
+    target_config.data_dir = target_root.path().to_string_lossy().into_owned();
+    let (target_service, _, _) = build_service(target_db.clone(), target_config);
+    target_service
+        .restore_backup(
+            &artifact.path,
+            Some("posting-secret".into()),
+            RestoreOptions {
+                data_dir: target_root
+                    .path()
+                    .join("restored")
+                    .to_string_lossy()
+                    .into_owned(),
+                intermediate_dir: None,
+                complete_dir: None,
+                category_remaps: vec![CategoryRemapInput {
+                    category_name: "movies".into(),
+                    new_dest_dir: target_root
+                        .path()
+                        .join("movies")
+                        .to_string_lossy()
+                        .into_owned(),
+                }],
+            },
+        )
+        .await
+        .unwrap();
+    drop(target_service);
+
+    let (restored_db, outcome) = apply_pending_restore(target_db, target_root.path()).unwrap();
+    assert!(outcome.is_some());
+    let config = restored_db.load_config().unwrap();
+    assert!(config.posting.enabled);
+    assert_eq!(config.servers.len(), 1);
+    assert!(config.servers[0].posting_allowed);
+    assert_eq!(
+        restored_db.saved_routing_policy(Consumer::Post(1)).unwrap(),
+        Some(route)
+    );
+    let restored = PostingStore::new(restored_db.clone());
+    assert_eq!(restored.defaults().unwrap(), defaults);
+    let profiles = restored.profiles().unwrap();
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].name, "public");
+    assert_eq!(profiles[0].settings, profile);
+    assert_eq!(restored.job(job).unwrap(), None);
+    assert_eq!(query_count(&restored_db, "posting_jobs"), 0);
+    assert_eq!(query_count(&restored_db, "posting_job_state"), 0);
+}
+
 #[tokio::test]
 async fn staged_restore_rewrites_paths_without_mutating_the_live_runtime() {
     let source_db = open_temp_db();

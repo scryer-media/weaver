@@ -75,8 +75,29 @@ interface PostingJobDetailData {
       failedTries: number;
       reposts: number;
       elapsedMs: number;
+      hold: PostingHold | null;
     } | null;
   } | null;
+}
+
+/** Why a running job sends nothing now; read live, never a status. */
+interface PostingHold {
+  code: string;
+  egress: string | null;
+}
+
+const POSTING_HOLD_CODES = new Set([
+  "POSTING_HELD_UPLOAD_QUOTA",
+  "POSTING_HELD_UPLOAD_LIMIT_ZERO",
+  "POSTING_HELD_ROUTE_DOWN",
+]);
+
+/** The hold in words, with the egress that holds it when there is one. */
+function holdText(t: Translate, hold: PostingHold): string {
+  const reason = POSTING_HOLD_CODES.has(hold.code)
+    ? t(`next.posting.hold.${hold.code}`)
+    : hold.code;
+  return hold.egress ? `${reason} (${hold.egress})` : reason;
 }
 
 /**
@@ -171,6 +192,12 @@ export function PostingJobDetail({ id }: { id: number }) {
   const status = progress?.phase ?? job.status;
   const rows: [string, string][] = [
     [t("next.posting.statusColumn"), t(`next.posting.status.${status}`)],
+    ...(progress?.hold
+      ? ([[t("next.posting.heldBy"), holdText(t, progress.hold)]] as [
+          string,
+          string,
+        ][])
+      : []),
     [
       t("next.posting.postedArticles"),
       `${formatCount(progress?.postedArticles ?? job.postedArticles)} / ${formatCount(job.totalArticles)}`,

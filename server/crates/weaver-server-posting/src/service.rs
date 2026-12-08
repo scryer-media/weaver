@@ -246,9 +246,13 @@ pub struct LiveJob {
 }
 
 // A running job's progress, as a query reads it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveProgress {
     pub phase: PostingStatus,
+    // What holds every lane of the job now, read from memory: an upload
+    // quota, a limit of zero or a route with no leg up. Not a status, and
+    // never saved.
+    pub hold: Option<weaver_posting::PostHold>,
     // Articles delivered, earlier runs included.
     pub posted_articles: u64,
     // Articles this run has sent, delivered or not yet checked.
@@ -329,6 +333,7 @@ impl LiveJob {
         let counters = self.counters(clock);
         LiveProgress {
             phase: self.phase(),
+            hold: self.progress.holds.current(),
             posted_articles: counters.posted_articles,
             sent_articles: self.progress.parts_posted.load(Ordering::Acquire),
             checked_articles: self.progress.checked.load(Ordering::Acquire),
@@ -528,8 +533,9 @@ impl PostingService {
         ids.iter()
             .map(|id| {
                 running
+                    .as_ref()
                     .filter(|(running, _)| running == id)
-                    .map(|(_, progress)| progress)
+                    .map(|(_, progress)| progress.clone())
             })
             .collect()
     }

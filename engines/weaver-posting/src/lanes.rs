@@ -23,6 +23,8 @@ pub enum NoLane {
     Contended,
     // The job stopped while the lane waited.
     Ended,
+    // The posting route has no leg up: wait for one to come back.
+    RouteDown,
     // The server will not post for this job: the job stops.
     Stop {
         disposition: PostDisposition,
@@ -35,6 +37,14 @@ pub trait PostingLanes: Sync {
     // the dial is made once the route has room. The wait ends when `stop`
     // is set.
     fn acquire(&self, stop: &StopSignal) -> Result<BlockingPostLane, NoLane>;
+
+    // After `acquire` answered `RouteDown`: wait until a posting route has a
+    // leg up again, or until `stop` is set. False when there is nothing to
+    // wait on.
+    fn wait_route_up(&self, stop: &StopSignal) -> bool {
+        let _ = stop;
+        false
+    }
 
     // After a post failed for want of room, wait in the posting route's
     // line for it, or until `stop` is set. False when the failure names
@@ -105,6 +115,10 @@ impl PostingLanes for PoolLanes<'_> {
                 Err(BlockingBodyLaneAcquireError::SelectionContended) => {
                     return Err(NoLane::Contended);
                 }
+                // A route with no leg up takes no lane until one is back.
+                Err(_) if self.client.pool().route_down(self.server, RouteRole::Post) => {
+                    return Err(NoLane::RouteDown);
+                }
                 Err(_) => return Err(NoLane::Busy),
             };
             let joined = self.client.pool().join_route_line(
@@ -125,6 +139,12 @@ impl PostingLanes for PoolLanes<'_> {
                 _ => return Err(NoLane::Busy),
             }
         }
+    }
+
+    fn wait_route_up(&self, stop: &StopSignal) -> bool {
+        self.client
+            .pool()
+            .wait_route_up(&[self.server], RouteRole::Post, stop.stopped())
     }
 
     fn wait_for_room(&self, error: &NntpError, stop: &StopSignal) -> bool {

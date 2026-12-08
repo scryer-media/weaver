@@ -2982,6 +2982,9 @@ export const nextDe: LocaleDictionary = {
   "next.networking.routes.type": "Typ",
   "next.networking.routes.typeHttp": "HTTP",
   "next.networking.routes.typeUsenet": "Usenet",
+  "next.networking.routes.typePosting": "Usenet-Posting",
+  "next.networking.routes.sameAsDownload": "Wie Download",
+  "next.networking.postingRoute": "{{name}} (Posting)",
   "next.networking.routes.typeTorrent": "Torrent",
   "next.networking.routes.live": "Live",
   "next.networking.routes.empty":
@@ -3550,6 +3553,11 @@ export const nextDe: LocaleDictionary = {
   "next.posting.sentBytes": "Gesendet",
   "next.posting.failedTries": "Fehlversuche",
   "next.posting.reposts": "Erneut gepostet",
+  "next.posting.heldBy": "Angehalten",
+  "next.posting.hold.POSTING_HELD_UPLOAD_QUOTA": "Upload-Kontingent erreicht",
+  "next.posting.hold.POSTING_HELD_UPLOAD_LIMIT_ZERO": "Upload-Limit ist null",
+  "next.posting.hold.POSTING_HELD_ROUTE_DOWN":
+    "Posting-Route ist nicht verfügbar",
   "next.posting.elapsed": "Vergangen",
   "next.posting.firstRunTitle": "Vor dem ersten Auftrag",
   "next.posting.firstRunNote":

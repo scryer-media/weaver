@@ -2957,6 +2957,9 @@ export const nextIt: LocaleDictionary = {
   "next.networking.routes.type": "Tipo",
   "next.networking.routes.typeHttp": "HTTP",
   "next.networking.routes.typeUsenet": "Usenet",
+  "next.networking.routes.typePosting": "Pubblicazione Usenet",
+  "next.networking.routes.sameAsDownload": "Come il download",
+  "next.networking.postingRoute": "{{name}} (pubblicazione)",
   "next.networking.routes.typeTorrent": "Torrent",
   "next.networking.routes.live": "In tempo reale",
   "next.networking.routes.empty":
@@ -3520,6 +3523,12 @@ export const nextIt: LocaleDictionary = {
   "next.posting.sentBytes": "Inviato",
   "next.posting.failedTries": "Tentativi falliti",
   "next.posting.reposts": "Ripubblicazioni",
+  "next.posting.heldBy": "In attesa",
+  "next.posting.hold.POSTING_HELD_UPLOAD_QUOTA": "Quota di upload raggiunta",
+  "next.posting.hold.POSTING_HELD_UPLOAD_LIMIT_ZERO":
+    "Il limite di upload è zero",
+  "next.posting.hold.POSTING_HELD_ROUTE_DOWN":
+    "La rotta di pubblicazione non è disponibile",
   "next.posting.elapsed": "Trascorso",
   "next.posting.firstRunTitle": "Prima del primo lavoro",
   "next.posting.firstRunNote":

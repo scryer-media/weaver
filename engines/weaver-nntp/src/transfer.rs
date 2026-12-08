@@ -274,6 +274,8 @@ pub struct ServerTransferRegistry {
     quota_metering_overrides: RwLock<HashMap<StableServerId, bool>>,
     // BODY bytes every holder received, counted as they come off the wire.
     received: Arc<AtomicU64>,
+    // Posting's uploads through these holders, once a policy admits them.
+    upload: RwLock<Option<Arc<crate::upload::UploadMeter>>>,
 }
 
 impl Default for ServerTransferRegistry {
@@ -296,6 +298,7 @@ impl ServerTransferRegistry {
             quota_metering: AtomicBool::new(true),
             quota_metering_overrides: RwLock::new(HashMap::new()),
             received: Arc::default(),
+            upload: RwLock::new(None),
         }
     }
 
@@ -310,11 +313,31 @@ impl ServerTransferRegistry {
             quota_metering: AtomicBool::new(true),
             quota_metering_overrides: RwLock::new(HashMap::new()),
             received: Arc::default(),
+            upload: RwLock::new(None),
         }
     }
 
     pub fn scope(&self) -> TransferScope {
         self.scope
+    }
+
+    // Admit, charge and pace posting's uploads through these holders by
+    // `policy`. The first policy set stays: lanes already holding its meter
+    // keep sharing one schedule with every lane after them.
+    pub fn set_upload_policy(
+        &self,
+        policy: Arc<dyn crate::upload::UploadPolicy>,
+    ) -> Arc<crate::upload::UploadMeter> {
+        let mut upload = self.upload.write().expect("transfer registry poisoned");
+        Arc::clone(upload.get_or_insert_with(|| crate::upload::UploadMeter::new(policy)))
+    }
+
+    // What paces posting's uploads through these holders, once set.
+    pub fn upload_meter(&self) -> Option<Arc<crate::upload::UploadMeter>> {
+        self.upload
+            .read()
+            .expect("transfer registry poisoned")
+            .clone()
     }
 
     // BODY bytes every holder of this registry received since it was made,
@@ -1085,6 +1108,19 @@ impl ServerTransferControl {
 
     fn reserve_rate(&self, bytes: u64) -> Option<RateTicket> {
         self.reserve_rate_with_clock(bytes, || self.rate_now_micros())
+    }
+
+    // The rate in force, bytes per second; zero is no limit.
+    pub(crate) fn rate_bytes_per_sec(&self) -> u64 {
+        self.rate_bytes_per_sec.load(Ordering::Acquire)
+    }
+
+    // When `bytes` reserved now, on the rate schedule's clock as `now` reads
+    // it, may go; `None` without a rate.
+    #[cfg(test)]
+    pub(crate) fn reserve_rate_at(&self, bytes: u64, now: impl Fn() -> u64) -> Option<u64> {
+        self.reserve_rate_with_clock(bytes, now)
+            .map(|ticket| ticket.target_micros)
     }
 
     fn reserve_rate_with_clock(&self, bytes: u64, now: impl Fn() -> u64) -> Option<RateTicket> {

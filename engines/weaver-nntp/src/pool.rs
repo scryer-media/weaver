@@ -682,6 +682,85 @@ impl NntpPool {
         self.routes.get(server.0)?.get(role).line.join(slots, first)
     }
 
+    // Whether server `server`'s route for `role` has no leg up: every leg it
+    // reports is given no connection while it cools. A dialer that reports
+    // no leg targets (a direct path) is never down here.
+    pub fn route_down(&self, server: ServerId, role: RouteRole) -> bool {
+        self.routes
+            .get(server.0)
+            .and_then(|routes| routes.get(role).dialer.inner.leg_targets())
+            .is_some_and(|targets| targets.borrow().iter().all(|&target| target == 0))
+    }
+
+    // Block until a leg of any of `servers`' routes for `role` is up again,
+    // or until `stop` resolves: true when a leg came up. False at once when
+    // none of the routes reports legs, as nothing would ring.
+    pub fn wait_route_up<T>(
+        &self,
+        servers: &[ServerId],
+        role: RouteRole,
+        stop: impl std::future::Future<Output = T>,
+    ) -> bool {
+        let mut runtime = None;
+        let mut watches = Vec::new();
+        for server in servers {
+            let Some(route) = self.routes.get(server.0).map(|routes| routes.get(role)) else {
+                continue;
+            };
+            if let Some(targets) = route.dialer.inner.leg_targets() {
+                runtime.get_or_insert_with(|| route.dialer.runtime.clone());
+                watches.push(targets);
+            }
+        }
+        let Some(runtime) = runtime else {
+            return false;
+        };
+        let mut up = watches
+            .into_iter()
+            .map(|mut targets| {
+                Box::pin(async move {
+                    // A route whose sender is gone never comes up here.
+                    if targets
+                        .wait_for(|targets| targets.iter().any(|&target| target > 0))
+                        .await
+                        .is_err()
+                    {
+                        std::future::pending::<()>().await;
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        let any_up = std::future::poll_fn(move |context| {
+            match up
+                .iter_mut()
+                .any(|route| std::future::Future::poll(route.as_mut(), context).is_ready())
+            {
+                true => std::task::Poll::Ready(()),
+                false => std::task::Poll::Pending,
+            }
+        });
+        let came_up = runtime.block_on(async {
+            tokio::select! {
+                biased;
+                _ = stop => false,
+                _ = any_up => true,
+            }
+        });
+        // The routes' socket budgets follow their legs on a task of their
+        // own; bring them up to date now, so the dial that follows finds the
+        // leg's room rather than a budget the task has yet to widen.
+        if came_up {
+            for server in servers {
+                if let Some(route) = self.routes.get(server.0).map(|routes| routes.get(role))
+                    && let Some(targets) = route.dialer.inner.leg_targets()
+                {
+                    route.sockets.configure_legs(&targets.borrow());
+                }
+            }
+        }
+        came_up
+    }
+
     // How many lanes wait for room on server `server`'s route for `role`,
     // as it changes.
     #[cfg(any(test, feature = "test-support"))]

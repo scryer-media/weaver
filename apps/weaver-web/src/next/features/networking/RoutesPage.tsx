@@ -36,13 +36,15 @@ import { RouteEditor } from "./RouteEditor";
 import { stateLabel, StatusMark } from "./presentation";
 import { TestViaDialog } from "./TestViaDialog";
 
-/** What a consumer carries: HTTP (Default outbound, the feeds), Usenet (the servers) or torrents. */
-export type ConsumerType = "HTTP" | "USENET" | "TORRENT";
+/** What a consumer carries: HTTP (Default outbound, the feeds), Usenet (the servers), Usenet posting (a server's posting) or torrents. */
+export type ConsumerType = "HTTP" | "USENET" | "POSTING" | "TORRENT";
 
 export function consumerType(kind: ConsumerKind): ConsumerType {
   switch (kind) {
     case "SERVER":
       return "USENET";
+    case "SERVER_POSTING":
+      return "POSTING";
     case "RSS":
     case "OUTBOUND":
       return "HTTP";
@@ -56,6 +58,7 @@ export function consumerType(kind: ConsumerKind): ConsumerType {
 const TYPE_KEYS: Record<ConsumerType, string> = {
   HTTP: "next.networking.routes.typeHttp",
   USENET: "next.networking.routes.typeUsenet",
+  POSTING: "next.networking.routes.typePosting",
   TORRENT: "next.networking.routes.typeTorrent",
 };
 
@@ -194,16 +197,24 @@ export function RoutesPage({
             <Cell key="type" mono className="text-wv-secondary">
               {typeLabel(consumer)}
             </Cell>,
-            <StatusMark
-              key="live"
-              state={state}
-              label={stateLabel(t, state)}
-              detail={
-                consumer.kind === "SERVER"
-                  ? `${openCount} / ${consumer.cap}`
-                  : undefined
-              }
-            />,
+            // A posting route never saved is its server's download route.
+            consumer.sameAsDownload ? (
+              <Cell key="live" className="text-wv-secondary">
+                {t("next.networking.routes.sameAsDownload")}
+              </Cell>
+            ) : (
+              <StatusMark
+                key="live"
+                state={state}
+                label={stateLabel(t, state)}
+                detail={
+                  consumer.kind === "SERVER" ||
+                  consumer.kind === "SERVER_POSTING"
+                    ? `${openCount} / ${consumer.cap}`
+                    : undefined
+                }
+              />
+            ),
             <span
               key="edit"
               className="ml-auto flex gap-2"
@@ -269,8 +280,13 @@ export function RouteDialog({
   onClose: () => void;
 }) {
   const t = useTranslate();
+  // A posting route never saved starts from the download route it follows.
   const [route, setRoute] = useState<NetworkRoute>(
-    consumer.route ?? defaultRoute(),
+    consumer.route ??
+      (consumer.sameAsDownload
+        ? data.servers.find((server) => server.id === consumer.id)?.routing
+        : null) ??
+      defaultRoute(),
   );
   const [error, setError] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);

@@ -16,6 +16,7 @@
 // CAPABILITIES once for a server nothing is known about yet, and the answer
 // to POST itself overrides the listing either way.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,7 @@ use crate::error::{NntpError, Result};
 use crate::pool::{BlockingConnectionPermit, ServerId};
 use crate::server_caps::{self, Posting};
 use crate::transfer::StableServerId;
+use crate::upload::{UploadChange, UploadHold, UploadLane};
 
 // Slowest an article write may run before it counts as stalled. An article
 // gets this rate's time for its size, and never less than the shortest
@@ -141,6 +143,9 @@ pub struct BlockingPostLane {
     lost: Option<NntpError>,
     server_id: ServerId,
     stable_server_id: StableServerId,
+    // The egress the lane's socket was dialled on, and what admits, charges
+    // and paces posting there; none off a route that meters uploads.
+    upload: Option<UploadLane>,
     // One of the server's connection permits, held for the lane's life.
     _permit: BlockingConnectionPermit,
 }
@@ -163,12 +168,56 @@ impl BlockingPostLane {
             .observe_outcome(conn.route_outcome.as_ref());
         Self::learn_posting(&mut conn)?;
         permit.socket_slot.active();
+        let upload = config
+            .dialer
+            .egress_controls
+            .upload_meter()
+            .zip(conn.route_path.as_ref())
+            .map(|(meter, path)| {
+                UploadLane::open(meter, path.egress, config.dialer.runtime.clone())
+            });
         Ok(Self {
             conn,
             lost: None,
             server_id,
             stable_server_id,
+            upload,
             _permit: permit,
+        })
+    }
+
+    // Whether an article may start on the lane's egress now. A lane off a
+    // metered route always may.
+    pub fn upload_admitted(&self) -> std::result::Result<(), UploadHold> {
+        match &self.upload {
+            Some(upload) => upload.meter.admit(upload.egress),
+            None => Ok(()),
+        }
+    }
+
+    // What rings at the next change of the lane's egress limits, armed now:
+    // take it before asking [`Self::upload_admitted`], so no change between
+    // the two is missed.
+    pub fn upload_change(&self) -> Option<UploadChange> {
+        self.upload.as_ref().map(|upload| upload.meter.changes())
+    }
+
+    // Wait for `change` or `stop`, whichever is first: true when the limits
+    // changed.
+    pub fn wait_upload_change<T>(
+        &self,
+        change: UploadChange,
+        stop: impl Future<Output = T>,
+    ) -> bool {
+        let Some(upload) = &self.upload else {
+            return true;
+        };
+        upload.runtime.block_on(async {
+            tokio::select! {
+                biased;
+                _ = stop => false,
+                () = change => true,
+            }
         })
     }
 
@@ -401,6 +450,11 @@ pub struct PostInFlight<'a> {
 impl PostInFlight<'_> {
     // Send the next bytes of the article. A failure is at
     // [`PostPoint::Sending`], and the lane is lost.
+    //
+    // On a metered egress the bytes sent are charged to it and the lane then
+    // waits for the rate it was granted. The article's deadline moves on by
+    // every such wait, so its write budget runs only while the lane is free
+    // to send: a write held to a low grant is not a stalled one.
     pub fn write(&mut self, bytes: &[u8]) -> std::result::Result<(), PostFailure> {
         let written = if self.ended {
             Err(self
@@ -411,13 +465,22 @@ impl PostInFlight<'_> {
         } else {
             self.lane.conn.write_bytes_before(bytes, self.deadline)
         };
-        written.map_err(|error| {
-            self.ended = true;
-            self.lane.failed(PostFailure {
-                point: PostPoint::Sending,
-                error,
-            })
-        })
+        match written {
+            Ok(()) => {
+                if let Some(upload) = &self.lane.upload {
+                    let waited = upload.meter.pace(upload.egress, bytes.len());
+                    self.deadline = self.deadline.checked_add(waited).unwrap_or(self.deadline);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                self.ended = true;
+                Err(self.lane.failed(PostFailure {
+                    point: PostPoint::Sending,
+                    error,
+                }))
+            }
+        }
     }
 
     // End the article: its terminator, and the server's reply. `Ok` is the

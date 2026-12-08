@@ -47,6 +47,7 @@ pub mod socket_budget;
 pub mod tls;
 pub mod transfer;
 pub mod types;
+pub mod upload;
 pub mod uu;
 
 #[cfg(any(test, feature = "test-support"))]

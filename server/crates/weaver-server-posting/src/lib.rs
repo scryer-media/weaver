@@ -28,4 +28,6 @@ pub use service::{
 pub use sizing::PlanSize;
 // The most files, empty files and empty folders one job may hold.
 pub use weaver_posting::MAX_JOB_FILES;
+// Why a running job's lanes wait, as its live progress carries it.
+pub use weaver_posting::{PostHold, PostHoldCode};
 pub use weaver_server_posting_store as store;

@@ -526,7 +526,7 @@ fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: RunEnd) {
     };
     let written = match end.outcome {
         Ok(nzb) => {
-            files::remove_if_empty(&staging);
+            files::remove_if_empty(staging);
             settle(PostingStatus::Posted, None, Some(nzb), Some(end.articles))
         }
         Err(Failure::Job(JobError::Cancelled)) => match live.stop_reason() {
@@ -534,7 +534,7 @@ fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: RunEnd) {
                 .store
                 .stopped(id, PostingStatus::Paused, counters, None),
             StopReason::Cancel => {
-                delete_staging(inner, id, &staging);
+                delete_staging(inner, id, staging);
                 settle(PostingStatus::Cancelled, None, None, None)
             }
             // The row stays as it is; the next start queues it again.
@@ -544,11 +544,11 @@ fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: RunEnd) {
             }
         },
         Err(Failure::Job(error)) => {
-            files::remove_if_empty(&staging);
+            files::remove_if_empty(staging);
             settle(PostingStatus::Failed, Some(failure(&error)), None, None)
         }
         Err(Failure::Nzb(error)) => {
-            files::remove_if_empty(&staging);
+            files::remove_if_empty(staging);
             settle(
                 PostingStatus::Failed,
                 Some((
@@ -560,7 +560,7 @@ fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: RunEnd) {
             )
         }
         Err(Failure::Panicked(text)) => {
-            files::remove_if_empty(&staging);
+            files::remove_if_empty(staging);
             settle(
                 PostingStatus::Failed,
                 Some((codes::POSTING_POST_FAILED.to_owned(), text)),

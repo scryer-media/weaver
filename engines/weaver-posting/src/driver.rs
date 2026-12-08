@@ -52,6 +52,7 @@ use crate::clock::Clock;
 use crate::collector::{CollectorError, FileHashCollector};
 use crate::delivered::DeliveredParts;
 use crate::geometry::{DEFAULT_ARTICLE_BYTES, FileParts, GeometryError};
+use crate::holds::{LaneHolds, PostHold, PostHoldCode};
 use crate::identity::{FileRef, IdentityPlan};
 use crate::lanes::{NoLane, PostingLanes};
 
@@ -231,6 +232,8 @@ pub struct PostProgress {
     pub checked: AtomicU64,
     // Every article is sent and checks remain.
     pub checking: AtomicBool,
+    // What holds the job's lanes, while something does.
+    pub holds: LaneHolds,
 }
 
 // One posted file: per part, the Message-ID the check found and the bytes
@@ -1208,6 +1211,8 @@ enum NoLaneNow {
     Stopped,
     // Wait for a lane to come back, or for the retry time.
     Busy,
+    // The posting route has no leg up: wait for one, held.
+    RouteDown,
     // Ask again at once.
     Again,
 }
@@ -1289,8 +1294,16 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                             continue;
                         }
                     };
-                    let sent =
-                        self.send_part(Some(held), &mut scratch, post, parts, hash, before_last);
+                    if !self.admit_upload(held) {
+                        // The job stopped while the lane was held.
+                        self.shared.lock().ready.push_front(post);
+                        self.shared.woken.notify_all();
+                        continue;
+                    }
+                    let sent = {
+                        let _sending = self.progress.holds.sending();
+                        self.send_part(Some(held), &mut scratch, post, parts, hash, before_last)
+                    };
                     self.settle_post(&mut lane, post, sent);
                 }
                 Work::Measure {
@@ -1461,6 +1474,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                     return Err(NoLaneNow::Stopped);
                 }
                 Err(NoLane::Busy) => return Err(NoLaneNow::Busy),
+                Err(NoLane::RouteDown) => return Err(NoLaneNow::RouteDown),
                 Err(NoLane::Contended) => return Err(NoLaneNow::Again),
                 Err(NoLane::Ended) => return Err(NoLaneNow::Stopped),
             }
@@ -1468,11 +1482,49 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
         Ok(lane.as_mut().expect("opened above"))
     }
 
+    // Whether the lane may start an article on its egress. While its quota
+    // or a zero limit holds it, the lane waits for the egress's limits to
+    // change, with nothing polled and nothing written, and the job reports
+    // the hold. False when the job stopped first.
+    fn admit_upload(&self, lane: &BlockingPostLane) -> bool {
+        let mut holding = None;
+        loop {
+            // Armed before the question, so a change between the two wakes
+            // the wait.
+            let change = lane.upload_change();
+            let hold = match lane.upload_admitted() {
+                Ok(()) => return true,
+                Err(hold) => PostHold::from(hold),
+            };
+            let Some(change) = change else {
+                return true;
+            };
+            match &holding {
+                None => holding = Some(self.progress.holds.hold(hold)),
+                Some(holding) => holding.set(hold),
+            }
+            if !lane.wait_upload_change(change, self.shared.signal.stopped()) {
+                return false;
+            }
+        }
+    }
+
     // After the work is handed back: a busy server is waited for, a
-    // contended pick is tried again at once.
+    // contended pick is tried again at once. A route with no leg up holds
+    // the lane, reported, until a leg comes back or the job stops.
     fn after_no_lane(&self, none: NoLaneNow) {
-        if none == NoLaneNow::Busy {
-            self.wait_busy();
+        match none {
+            NoLaneNow::Busy => self.wait_busy(),
+            NoLaneNow::RouteDown => {
+                let _held = self.progress.holds.hold(PostHold {
+                    code: PostHoldCode::RouteDown,
+                    egress: None,
+                });
+                if !self.lanes.wait_route_up(&self.shared.signal) {
+                    self.wait_busy();
+                }
+            }
+            NoLaneNow::Stopped | NoLaneNow::Again => {}
         }
     }
 

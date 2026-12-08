@@ -67,5 +67,19 @@ operator, and never retry the same input.
 | `POSTING_STATE_UNREADABLE` | The job's saved state could not be read back. |
 | `POSTING_NZB_FAILED` | Every article posted, but the NZB could not be written. |
 
+## Hold codes
+
+`progress.hold` on a running job whose lanes all wait. It is read live, not a
+status, and clears by itself when the cause ends; the job stays `POSTING`.
+
+| `hold.code` | Meaning |
+|---|---|
+| `POSTING_HELD_UPLOAD_QUOTA` | The upload quota of egress `hold.egress` is past its soft or hard cap. Posting resumes when the quota resets or the cap is raised. |
+| `POSTING_HELD_UPLOAD_LIMIT_ZERO` | The upload limit of egress `hold.egress`, or the global upload limit, is zero. Posting resumes when the limit is raised. |
+| `POSTING_HELD_ROUTE_DOWN` | The posting route has no leg up; `hold.egress` is null. Posting resumes when a leg comes back. |
+
+The article in flight when a hold starts finishes; no new one starts until
+the hold ends. Changing limits is `weaver-configure`, with the operator's yes.
+
 A failed job is not retried by Weaver. A new job from the same inputs is a
 new `CreatePostingJob`, with the operator's yes.

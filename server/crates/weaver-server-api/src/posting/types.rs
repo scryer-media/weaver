@@ -389,11 +389,41 @@ pub struct PostingProgressGql {
     pub failed_tries: u64,
     pub reposts: u64,
     pub elapsed_ms: u64,
+    /// What holds every lane of the job now; `None` while it is sending.
+    pub hold: Option<PostingHoldGql>,
+}
+
+/// Why a running posting job sends nothing now. A live value, not a status.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "PostingHold")]
+pub struct PostingHoldGql {
+    /// `POSTING_HELD_UPLOAD_QUOTA`, `POSTING_HELD_UPLOAD_LIMIT_ZERO` or
+    /// `POSTING_HELD_ROUTE_DOWN`.
+    pub code: String,
+    /// The name of the egress that holds it; `None` for a route with no leg up.
+    pub egress: Option<String>,
+}
+
+impl From<weaver_server_core::posting::PostHold> for PostingHoldGql {
+    fn from(hold: weaver_server_core::posting::PostHold) -> Self {
+        let code = match hold.code {
+            weaver_server_core::posting::PostHoldCode::UploadQuota => "POSTING_HELD_UPLOAD_QUOTA",
+            weaver_server_core::posting::PostHoldCode::UploadLimitZero => {
+                "POSTING_HELD_UPLOAD_LIMIT_ZERO"
+            }
+            weaver_server_core::posting::PostHoldCode::RouteDown => "POSTING_HELD_ROUTE_DOWN",
+        };
+        Self {
+            code: code.to_string(),
+            egress: hold.egress,
+        }
+    }
 }
 
 impl From<LiveProgress> for PostingProgressGql {
     fn from(live: LiveProgress) -> Self {
         Self {
+            hold: live.hold.map(Into::into),
             phase: live.phase.into(),
             posted_articles: live.posted_articles,
             sent_articles: live.sent_articles,
@@ -479,8 +509,8 @@ impl From<PostingJobRow> for PostingJobGql {
 impl PostingJobGql {
     /// Its progress while a run is under way for it; null otherwise.
     async fn progress(&self, ctx: &Context<'_>) -> Result<Option<PostingProgressGql>> {
-        let live = match self.live {
-            Some(live) => live,
+        let live = match &self.live {
+            Some(live) => live.clone(),
             None => ctx
                 .data_opt::<PostingService>()
                 .and_then(|service| service.live(self.id)),
@@ -495,9 +525,7 @@ impl PostingJobGql {
         }
         let db = ctx.data::<Database>()?.clone();
         let id = JobId(self.id);
-        spawn_blocking_with(move || db.job_tags(id), state_error)
-            .await
-            .map_err(Into::into)
+        spawn_blocking_with(move || db.job_tags(id), state_error).await
     }
 }
 

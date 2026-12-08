@@ -12,6 +12,7 @@ use weaver_torrent::Session;
 use weaver_torrent::limits::LimitKind;
 
 use weaver_server_net::bandwidth::limits::ClassRates;
+use weaver_server_net::bandwidth::upload::{EgressUpload, UploadPartner};
 
 /// The download and upload rates torrents may move at, each shared between
 /// the open sessions by the same work-conserving predicate that shares the
@@ -33,6 +34,12 @@ struct State {
     // What each egress a session runs on allows now.
     egresses: HashMap<u32, ClassRates>,
     sessions: Vec<Held>,
+    // The other user of each egress's upload allowance, posting, which takes
+    // its part of it before the sessions share the rest.
+    partner: Option<Arc<dyn UploadPartner>>,
+    // What the open sessions sent at over the last measurement, in bytes per
+    // second.
+    sent: u64,
 }
 
 // An open session and what the split knows of it.
@@ -54,6 +61,27 @@ struct Held {
 }
 
 impl SessionRates {
+    /// Rates whose egress upload allowances are shared with `partner`
+    /// first. With no partner, or one that uses no egress, they are as
+    /// without one.
+    pub fn with_partner(partner: Option<Arc<dyn UploadPartner>>) -> Self {
+        Self {
+            state: Mutex::new(State {
+                partner,
+                ..State::default()
+            }),
+        }
+    }
+
+    /// What the open sessions sent at over the last measurement, in bytes
+    /// per second.
+    pub fn sent(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sent
+    }
+
     /// Put the torrents' rates in force on a session that just opened on
     /// egress `egress_id`, which allows `egress` now.
     pub fn add(&self, session: &Arc<Session>, egress_id: u32, egress: ClassRates) {
@@ -81,6 +109,7 @@ impl SessionRates {
         let now = Instant::now();
         state.retain_open();
         let mut received = 0;
+        let mut sent = 0u64;
         for held in &mut state.sessions {
             let Some(session) = held.session.upgrade() else {
                 continue;
@@ -101,7 +130,9 @@ impl SessionRates {
             held.seen_at = now;
             held.given = std::mem::replace(&mut held.held, held.applied);
             received += held.used.0;
+            sent = sent.saturating_add(held.used.1);
         }
+        state.sent = sent;
         received
     }
 
@@ -150,8 +181,33 @@ impl State {
         for (index, held) in self.sessions.iter().enumerate() {
             on_egress.entry(held.egress_id).or_default().push(index);
         }
-        for (egress_id, indices) in on_egress {
-            let allows = self.egresses.get(&egress_id).copied().unwrap_or_default();
+        let on_egress = on_egress.into_iter().collect::<Vec<_>>();
+        // Posting takes its part of each egress's upload allowance first, in
+        // one call for every egress.
+        let seeding = self.partner.as_ref().map(|partner| {
+            let entries = on_egress
+                .iter()
+                .map(|(egress_id, indices)| EgressUpload {
+                    egress_id: *egress_id,
+                    allowance: self
+                        .egresses
+                        .get(egress_id)
+                        .copied()
+                        .unwrap_or_default()
+                        .upload,
+                    seeding_used: indices
+                        .iter()
+                        .map(|&index| self.sessions[index].used.1)
+                        .fold(0u64, u64::saturating_add),
+                })
+                .collect::<Vec<_>>();
+            partner.share_egresses(&entries)
+        });
+        for (position, (egress_id, indices)) in on_egress.into_iter().enumerate() {
+            let mut allows = self.egresses.get(&egress_id).copied().unwrap_or_default();
+            if let Some(&upload) = seeding.as_ref().and_then(|seeding| seeding.get(position)) {
+                allows.upload = upload;
+            }
             for (index, share) in indices.iter().zip(self.shares(allows, &indices)) {
                 let rate = &mut rates[*index];
                 rate.download =
@@ -396,6 +452,81 @@ mod tests {
 
         one.stop().await;
         two.stop().await;
+        other.stop().await;
+    }
+
+    // With posting's side in place and no posting lane open, every session
+    // is held exactly as without it, over a table of global rates, egress
+    // allowances and measured use.
+    #[tokio::test(start_paused = true)]
+    async fn seeding_is_held_as_before_while_posting_runs_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let posting = Arc::new(weaver_server_net::bandwidth::upload::PostingUpload::default());
+        let old = SessionRates::default();
+        let new = SessionRates::with_partner(Some(posting.clone()));
+        let mut sessions = Vec::new();
+        for (name, egress) in [("a", 1), ("b", 1), ("c", 2)] {
+            let old_session = session(&dir.path().join(format!("old-{name}"))).await;
+            let new_session = session(&dir.path().join(format!("new-{name}"))).await;
+            old.add(&old_session, egress, ClassRates::default());
+            new.add(&new_session, egress, ClassRates::default());
+            sessions.push((old_session, new_session));
+        }
+        let globals = [None, Some(0), Some(1), Some(300_000), Some(10_000_000)];
+        let allowances = [None, Some(0), Some(7), Some(2_048), Some(5_000_000)];
+        for global in globals {
+            for allowance in allowances {
+                let allows = |egress_id| match egress_id {
+                    1 => both(Some(1_000_000), allowance),
+                    _ => both(None, allowance.map(|rate| rate / 2)),
+                };
+                old.set_egresses(allows);
+                new.set_egresses(allows);
+                old.set(both(Some(900_000), global));
+                new.set(both(Some(900_000), global));
+                for (old_session, new_session) in &sessions {
+                    assert_eq!(
+                        limits(old_session),
+                        limits(new_session),
+                        "global {global:?}, allowance {allowance:?}"
+                    );
+                }
+                assert_eq!(old.sample(), new.sample());
+                posting.sample();
+                tokio::time::advance(std::time::Duration::from_secs(1)).await;
+            }
+        }
+        for (old_session, new_session) in sessions {
+            old_session.stop().await;
+            new_session.stop().await;
+        }
+    }
+
+    // A posting lane open on an egress takes its part of the egress's upload
+    // allowance; the sessions on it share the rest, and a session on
+    // another egress is untouched.
+    #[tokio::test]
+    async fn posting_on_an_egress_takes_its_part_before_the_sessions_share() {
+        let dir = tempfile::tempdir().unwrap();
+        let posting = Arc::new(weaver_server_net::bandwidth::upload::PostingUpload::default());
+        let rates = SessionRates::with_partner(Some(posting.clone()));
+        let one = session(&dir.path().join("one")).await;
+        let other = session(&dir.path().join("other")).await;
+        rates.add(&one, 1, both(None, Some(1_000_000)));
+        rates.add(&other, 2, both(None, Some(1_000_000)));
+        assert_eq!(limits(&one), (None, Some(1_000_000)));
+
+        posting.lane(1, true);
+        rates.set(both(None, None));
+        assert_eq!(limits(&one), (None, Some(500_000)));
+        assert_eq!(posting.egress_grant(1), Some(500_000));
+        assert_eq!(limits(&other), (None, Some(1_000_000)));
+
+        posting.lane(1, false);
+        rates.set(both(None, None));
+        assert_eq!(limits(&one), (None, Some(1_000_000)));
+
+        one.stop().await;
         other.stop().await;
     }
 }

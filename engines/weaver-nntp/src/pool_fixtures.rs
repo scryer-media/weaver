@@ -153,6 +153,11 @@ impl ScriptedRoute {
     pub fn directions(&self) -> Vec<NntpDirection> {
         self.directions.lock().unwrap().clone()
     }
+
+    // Give the route's legs `targets`, as a leg cooling or coming back does.
+    pub fn set_targets(&self, targets: Vec<u16>) {
+        self.targets.send_replace(targets);
+    }
 }
 
 #[async_trait::async_trait]

@@ -1470,6 +1470,134 @@ async fn graphql_fields_that_do_not_answer_in_time_are_recorded_as_timed_out() {
     }
 }
 
+// A server's posting route reaches the package through the `servers` read
+// it already makes, and leaves it through the one pass every file takes: the
+// route's ids and states are kept, the provider's and the proxy's hosts
+// become their stand-ins, and a proxy account, a password in a URL and an
+// address become their shapes.
+#[tokio::test]
+async fn a_posting_route_ships_in_the_servers_file_with_no_host_or_credential() {
+    use weaver_server_core::proxies::{ProxyKind, ProxyProfile, ProxySecrets};
+
+    let shape = SchemaShape::current().expect("the shipped schema parses");
+    let selection = shape.root_selection("servers").expect("servers is read");
+    for field in [
+        "postingAllowed",
+        "postingRoute {",
+        "postingRouting {",
+        "postingRoutingStatus {",
+    ] {
+        assert!(selection.contains(field), "{field}: {selection}");
+    }
+
+    let db = Database::open_in_memory().expect("database");
+    db.insert_server(&from_json(serde_json::json!({
+        "id": 3, "host": "news.olaf-provider.example", "port": 563, "tls": true,
+        "username": "olaf-account", "password": "olaf-server-pass", "connections": 8,
+        "posting_allowed": true
+    })))
+    .expect("server");
+    let proxy = db
+        .save_proxy_profile(&ProxyProfile {
+            id: 0,
+            name: "Olaf Proxy".into(),
+            kind: ProxyKind::Socks5,
+            enabled: true,
+            host: "olaf-proxy.example".into(),
+            port: 1080,
+            dns_servers: Vec::new(),
+            tunnel_addresses: Vec::new(),
+            peer_public_key: None,
+            mtu: 1420,
+            keepalive_seconds: None,
+            timeout_seconds: 30,
+            host_key_fingerprint: None,
+            revision: 1,
+            natpmp: false,
+            forwarded_port: None,
+            dns_profile_id: 0,
+            secrets: ProxySecrets {
+                username: Some("olaf-proxy-user".into()),
+                password: Some("olaf-proxy-pass".into()),
+                ..ProxySecrets::default()
+            },
+        })
+        .expect("proxy");
+    let leg = serde_json::json!({
+        "egressId": 0, "weight": 100,
+        "path": { "kind": "LADDER", "directFallback": false,
+                  "rungs": [ { "kind": "PROXY", "proxyId": proxy.id, "poolId": null, "chainIds": [] } ] }
+    });
+    // The `servers` answer as the schema shapes it, the posting route one
+    // through the proxy.
+    let servers = serde_json::json!([{
+        "id": 3, "host": "news.olaf-provider.example", "port": 563, "postingAllowed": true,
+        "postingRoute": { "legs": [leg], "failover": "HOLD", "dnsProfileId": 0 },
+        "postingRouting": { "proxyIds": [proxy.id], "allowDirect": false },
+        "postingRoutingStatus": {
+            "state": "PROXY", "selectedProxyId": proxy.id,
+            "legs": [{
+                "consumer": "post:3", "position": 0, "egressId": 0, "weight": 100,
+                "target": 2, "open": 1, "opening": 0, "state": "up", "reason": null,
+                "path": leg["path"].clone(),
+                "pinnedAddress": "203.0.113.9:563", "sourceAddress": "198.51.100.7",
+                "publicAddress": "198.51.100.8", "bytesPerSecond": 0,
+                "selectedRung": 0, "selectedProxyId": proxy.id, "rungStates": ["up"],
+                "failingHops": []
+            }],
+            "failures": [{
+                "proxyId": proxy.id, "code": "PROXY_REFUSED", "params": {},
+                "message": "socks5://olaf-proxy-user:olaf-proxy-pass@olaf-proxy.example:1080 \
+                            refused news.olaf-provider.example:563"
+            }]
+        }
+    }]);
+    let components = collect_graphql_within(
+        GRAPHQL_COMPONENTS,
+        // Every field answers at once, which a passed deadline keeps.
+        tokio::time::Instant::now(),
+        |field: &'static str, _arguments| {
+            let answer = if field == "servers" {
+                servers.clone()
+            } else {
+                serde_json::json!({})
+            };
+            async move { Ok((answer, Vec::new())) }
+        },
+    )
+    .await
+    .into_iter()
+    .filter(|component| component.name == "servers.json")
+    .collect::<Vec<_>>();
+    let names = stored_names(&db).await;
+    let (components, sanitized) = sanitize_components(components, names, plain_local()).await;
+    let archive =
+        archive::build_archive(components, "0.0.0-test", "2000-01-01T00:00:00Z", sanitized)
+            .expect("archive builds");
+    let members = unpack_package(&archive);
+
+    let text = member_text(&members, "servers.json");
+    for real in ["olaf", "203.0.113.9", "198.51.100.7", "198.51.100.8"] {
+        assert!(
+            !text.to_lowercase().contains(real),
+            "{real} left the host: {text}"
+        );
+    }
+    let file = package_member_json(&members, "servers.json");
+    let server = &file["servers"][0];
+    assert_eq!(server["host"], "provider-3");
+    assert_eq!(server["postingAllowed"], true);
+    assert_eq!(
+        server["postingRoute"]["legs"][0]["path"]["rungs"][0]["proxyId"],
+        proxy.id
+    );
+    assert_eq!(server["postingRoute"]["failover"], "HOLD");
+    let status = &server["postingRoutingStatus"];
+    assert_eq!(status["legs"][0]["consumer"], "post:3");
+    assert_eq!(status["selectedProxyId"], proxy.id);
+    assert_eq!(status["failures"][0]["code"], "PROXY_REFUSED");
+}
+
 // Archives `components` as the endpoint does when the stand-in read did not
 // reach a single step and memory holds nothing.
 async fn archive_without_the_table(components: Vec<Component>) -> Vec<(String, Vec<u8>)> {

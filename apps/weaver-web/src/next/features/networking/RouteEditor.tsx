@@ -129,8 +129,8 @@ export function RouteEditor({
   dnsProfiles?: readonly DnsProfileChoice[];
 }) {
   const t = useTranslate();
-  // Only a server's connections are shared out across legs by weight.
-  const split = kind === "SERVER";
+  // Only a server's connections, downloading or posting, are shared out across legs by weight.
+  const split = kind === "SERVER" || kind === "SERVER_POSTING";
   const torrent = isTorrentConsumer(kind);
   // A lone leg is the whole route, so it is not boxed and numbered as one of several.
   const framed = value.legs.length > 1;
