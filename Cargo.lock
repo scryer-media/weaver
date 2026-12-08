@@ -5184,6 +5184,8 @@ dependencies = [
 [[package]]
 name = "sevenz-turbo"
 version = "0.31.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cbac8709331ab716f2dabbc1571ed24eadb230af0e9f02a50ceabe95b3f898a9"
 dependencies = [
  "aws-lc-rs",
  "brotli",
