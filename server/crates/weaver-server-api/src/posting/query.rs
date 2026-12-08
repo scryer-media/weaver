@@ -7,7 +7,7 @@ use super::types::{
     PostingJobGql, PostingJobInputGql, PostingJobPageGql, PostingJobStatusGql, PostingPlanGql,
     PostingProfileGql, PostingSettingsGql,
 };
-use super::{on, posting_error, request_of};
+use super::{built, on, posting_error, request_of, required};
 use crate::auth::{ControlGuard, ReadGuard};
 
 /// The posting jobs a `postingJobs` page holds when `first` is not given.
@@ -23,8 +23,9 @@ impl PostingQuery {
     /// Posting jobs, newest first, or those of one status: the `first`
     /// (50 when not given, at most 200) with an id below `after`, and the
     /// `after` of the next page, null on the last. One job past the page is
-    /// read to know whether there is a next; nothing is counted. Empty
-    /// while posting is off.
+    /// read to know whether there is a next; nothing is counted. Jobs left
+    /// while posting is off are listed. A selected `progress` is read for
+    /// the whole page at once.
     #[graphql(guard = "ReadGuard")]
     async fn posting_jobs(
         &self,
@@ -33,7 +34,7 @@ impl PostingQuery {
         after: Option<u64>,
         status: Option<PostingJobStatusGql>,
     ) -> Result<PostingJobPageGql> {
-        let Some(service) = on(ctx) else {
+        let Some(service) = built(ctx) else {
             return Ok(PostingJobPageGql {
                 items: Vec::new(),
                 next_after: None,
@@ -47,17 +48,21 @@ impl PostingQuery {
             .map_err(posting_error)?;
         let next_after = (limit > 0 && rows.len() > limit).then(|| rows[limit - 1].id);
         rows.truncate(limit);
-        Ok(PostingJobPageGql {
-            items: rows.into_iter().map(Into::into).collect(),
-            next_after,
-        })
+        let mut items: Vec<PostingJobGql> = rows.into_iter().map(Into::into).collect();
+        if ctx.look_ahead().field("items").field("progress").exists() {
+            let ids: Vec<u64> = items.iter().map(|item| item.id).collect();
+            for (item, live) in items.iter_mut().zip(service.live_of(&ids)) {
+                item.live = Some(live);
+            }
+        }
+        Ok(PostingJobPageGql { items, next_after })
     }
 
-    /// One posting job by its id; null when there is none or posting is
-    /// off.
+    /// One posting job by its id, while posting is on or off; null when
+    /// there is none.
     #[graphql(guard = "ReadGuard")]
     async fn posting_job(&self, ctx: &Context<'_>, id: u64) -> Result<Option<PostingJobGql>> {
-        let Some(service) = on(ctx) else {
+        let Some(service) = built(ctx) else {
             return Ok(None);
         };
         Ok(service
@@ -94,17 +99,15 @@ impl PostingQuery {
     }
 
     /// What a posting job would be: its inputs walked and its settings
-    /// resolved, with the layer each came from. Nothing is saved. Null
-    /// while posting is off.
+    /// resolved, with the layer each came from. Nothing is saved. Refused
+    /// with `POSTING_DISABLED` while posting is off.
     #[graphql(guard = "ControlGuard")]
     async fn posting_plan(
         &self,
         ctx: &Context<'_>,
         input: PostingJobInputGql,
     ) -> Result<Option<PostingPlanGql>> {
-        let Some(service) = on(ctx) else {
-            return Ok(None);
-        };
+        let service = required(ctx)?;
         let request = request_of(ctx, input).await?;
         Ok(Some(
             service.plan(request).await.map_err(posting_error)?.into(),

@@ -26,7 +26,7 @@ use crate::driver::{FileCheckpoint, PartException, PostCheckpoint, PostLimits};
 use crate::identity::{IdentityPlan, JobSeed, Obfuscation};
 use crate::job::{JobPlan, JobSettings, Recovery, check_job_name, validate_settings};
 use crate::par2_sizing::Par2Shape;
-use crate::walk::{FileTime, WalkedFile, check_name};
+use crate::walk::{FileTime, WalkedFile, check_name, duplicate_name};
 
 const MAGIC: &[u8; 4] = b"WPJR";
 pub const RESUME_FORMAT_VERSION: u16 = 2;
@@ -192,6 +192,9 @@ fn read_plan(input: &mut Reader<'_>) -> Result<JobPlan, ResumeError> {
     })?;
     let empty_files = input.list(STRING_LEAST, walked_name)?;
     let empty_dirs = input.list(STRING_LEAST, walked_name)?;
+    if duplicate_name(&files, &empty_files).is_some() {
+        return Err(ResumeError::Value("a file's name, twice"));
+    }
     let par2 = input.option(|input| {
         Ok(Par2Shape {
             slice_bytes: input.u64()?,

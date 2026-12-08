@@ -10,7 +10,7 @@
 // start a job and to settle it, so a job is never both started and changed
 // by an action. The lock is held for database writes only, never for a run.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -82,12 +82,21 @@ impl Default for RunMemory {
 
 pub type NntpSource = Arc<dyn Fn() -> Option<Arc<NntpClient>> + Send + Sync>;
 
+// The folders a job's files go in, as the settings name them now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostingFolders {
+    // Staging goes under `posting/{job id}` here.
+    pub intermediate: PathBuf,
+    // NZBs go under `posting/nzb` here.
+    pub data: PathBuf,
+}
+
+// Read on a blocking thread, at each job start and each staging delete.
+pub type FolderSource = Arc<dyn Fn() -> PostingFolders + Send + Sync>;
+
 // What the service runs over.
 pub struct PostingEnv {
-    // Staging goes under `posting/{job id}` here.
-    pub intermediate_dir: PathBuf,
-    // NZBs go under `posting/nzb` here.
-    pub data_dir: PathBuf,
+    pub folders: FolderSource,
     // The disks a start is judged on; `None` judges none.
     pub capacity: Option<Arc<StorageCapacity>>,
     // Free space every start leaves on its disk.
@@ -102,10 +111,15 @@ pub struct PostingEnv {
 }
 
 impl PostingEnv {
+    // An env over fixed folders; `folders` may be replaced by a source that
+    // reads the settings.
     pub fn new(intermediate_dir: PathBuf, data_dir: PathBuf, nntp: NntpSource) -> Self {
+        let folders = PostingFolders {
+            intermediate: intermediate_dir,
+            data: data_dir,
+        };
         Self {
-            intermediate_dir,
-            data_dir,
+            folders: Arc::new(move || folders.clone()),
             capacity: None,
             reserve: 0,
             nntp,
@@ -239,6 +253,8 @@ pub struct LiveProgress {
     pub posted_articles: u64,
     // Articles this run has sent, delivered or not yet checked.
     pub sent_articles: u64,
+    // Articles a check found, earlier runs included.
+    pub checked_articles: u64,
     pub bytes: u64,
     pub failed_tries: u64,
     pub reposts: u64,
@@ -258,9 +274,24 @@ impl LiveJob {
         }
     }
 
+    // The phase the run last saved, or Checking as soon as the engine says
+    // every article is sent and checks remain.
     pub(crate) fn phase(&self) -> PostingStatus {
-        PostingStatus::from_code(i64::from(self.phase.load(Ordering::Acquire)))
-            .unwrap_or(PostingStatus::Preparing)
+        let saved = PostingStatus::from_code(i64::from(self.phase.load(Ordering::Acquire)))
+            .unwrap_or(PostingStatus::Preparing);
+        match saved {
+            PostingStatus::Posting | PostingStatus::Checking => self.engine_phase(),
+            other => other,
+        }
+    }
+
+    // Posting or Checking, as the engine reports it.
+    pub(crate) fn engine_phase(&self) -> PostingStatus {
+        if self.progress.checking.load(Ordering::Acquire) {
+            PostingStatus::Checking
+        } else {
+            PostingStatus::Posting
+        }
     }
 
     // Move to `phase`: whether it moved.
@@ -300,6 +331,7 @@ impl LiveJob {
             phase: self.phase(),
             posted_articles: counters.posted_articles,
             sent_articles: self.progress.parts_posted.load(Ordering::Acquire),
+            checked_articles: self.progress.checked.load(Ordering::Acquire),
             bytes: self.progress.bytes_posted.load(Ordering::Acquire),
             failed_tries: counters.failed_tries,
             reposts: counters.reposts,
@@ -483,6 +515,25 @@ impl PostingService {
             .map(|live| live.snapshot(&self.inner.env.clock))
     }
 
+    // The progress of each of `ids`, in order, under one look at the run.
+    pub fn live_of(&self, ids: &[u64]) -> Vec<Option<LiveProgress>> {
+        let running = {
+            let control = self.inner.control();
+            control
+                .running
+                .as_ref()
+                .filter(|live| ids.contains(&live.id))
+                .map(|live| (live.id, live.snapshot(&self.inner.env.clock)))
+        };
+        ids.iter()
+            .map(|id| {
+                running
+                    .filter(|(running, _)| running == id)
+                    .map(|(_, progress)| progress)
+            })
+            .collect()
+    }
+
     // Posting switched on or off. Off, a run under way stops after the
     // article in flight, its staging kept, and its job is held. On, held
     // jobs go back to the queue and the runner is rung.
@@ -563,6 +614,7 @@ impl PostingService {
                 base_dir: request.base_dir.to_string_lossy().into_owned(),
                 total_bytes: size.bytes(),
                 total_articles: size.articles(),
+                staging_bytes: size.staging_bytes(),
                 format_version: RESUME_FORMAT_VERSION,
                 state,
                 tags: request.tags.clone(),
@@ -643,7 +695,7 @@ impl PostingService {
             if row.status.settled() {
                 return Err(refused(&inner, id, "cancelled"));
             }
-            delete_staging(&inner, id);
+            delete_staging(&inner, id, &staging_now(&inner, id));
             inner.store.settle(
                 id,
                 Settle {
@@ -678,7 +730,7 @@ impl PostingService {
                 return Err(refused(&inner, id, "removed"));
             }
             if !row.status.settled() {
-                delete_staging(&inner, id);
+                delete_staging(&inner, id, &staging_now(&inner, id));
             }
             let Some(removed) = inner.store.remove(id)? else {
                 return Err(refused(&inner, id, "removed"));
@@ -799,9 +851,15 @@ fn resolved(inner: &Inner, request: &CreateRequest) -> Result<ResolvedSettings, 
     Ok(resolve(&request.overrides, &profile, &defaults)?)
 }
 
-// Delete the staging job `id`'s state lists, and its folder once empty.
-pub(crate) fn delete_staging(inner: &Inner, id: u64) {
-    let staging = files::staging_dir(&inner.env.intermediate_dir, id);
+// Job `id`'s staging folder under the intermediate folder the settings
+// name now.
+pub(crate) fn staging_now(inner: &Inner, id: u64) -> PathBuf {
+    files::staging_dir(&(inner.env.folders)().intermediate, id)
+}
+
+// Delete the staging job `id`'s state lists from `staging`, and the folder
+// once empty.
+pub(crate) fn delete_staging(inner: &Inner, id: u64, staging: &Path) {
     let names = match inner.store.load_state(id) {
         Ok(Some((_, bytes))) => ResumeState::decode(&bytes)
             .ok()
@@ -814,7 +872,7 @@ pub(crate) fn delete_staging(inner: &Inner, id: u64) {
             Vec::new()
         }
     };
-    files::delete_staged(&staging, &names);
+    files::delete_staged(staging, &names);
 }
 
 // The code and text a failed run settles with.

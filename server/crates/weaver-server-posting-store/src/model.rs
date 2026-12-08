@@ -129,6 +129,8 @@ pub struct NewPostingJob {
     pub base_dir: String,
     pub total_bytes: u64,
     pub total_articles: u64,
+    // What its staging needs on the intermediate disk.
+    pub staging_bytes: u64,
     // The engine's encoded `ResumeState` and its format version.
     pub format_version: u16,
     pub state: Vec<u8>,

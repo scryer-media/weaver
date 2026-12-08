@@ -142,6 +142,16 @@ pub fn check_name(name: &str) -> Result<(), NameError> {
     Ok(())
 }
 
+// A name two of a job's files share, empty files counted.
+pub(crate) fn duplicate_name(files: &[WalkedFile], empty_files: &[String]) -> Option<String> {
+    let names = files.iter().map(|file| &file.name);
+    let mut all: Vec<&String> = names.chain(empty_files).collect();
+    all.sort_unstable();
+    all.windows(2)
+        .find(|pair| pair[0] == pair[1])
+        .map(|pair| pair[0].clone())
+}
+
 // Refuse a job past `MAX_JOB_FILES` entries.
 pub fn check_job_size(walked: &Walked) -> Result<(), WalkError> {
     let entries = walked.files.len() + walked.empty_files.len() + walked.empty_dirs.len();
@@ -207,13 +217,8 @@ pub fn walk_inputs(base: &Path, inputs: &[PathBuf]) -> Result<Walked, WalkError>
     walked.files.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     walked.empty_files.sort_unstable();
     walked.empty_dirs.sort_unstable();
-    let names = walked.files.iter().map(|file| &file.name);
-    let mut all: Vec<&String> = names.chain(&walked.empty_files).collect();
-    all.sort_unstable();
-    if let Some(pair) = all.windows(2).find(|pair| pair[0] == pair[1]) {
-        return Err(WalkError::Duplicate {
-            name: pair[0].clone(),
-        });
+    if let Some(name) = duplicate_name(&walked.files, &walked.empty_files) {
+        return Err(WalkError::Duplicate { name });
     }
     walked.empty_dirs.dedup();
 

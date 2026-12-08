@@ -979,6 +979,48 @@ fn an_article_the_checks_miss_is_checked_again_then_posted_again() {
     });
 }
 
+// Once every article is sent and its check waits, the job is checking,
+// and is again once an article a check missed is sent again. Each article
+// a check found counts as checked, and the job stops checking at the end.
+#[test]
+fn a_job_is_checking_once_every_article_is_sent_and_checks_remain() {
+    let files = make_files(&[50_000, 50_000]);
+    let name = files.files[1].name.clone();
+    let harness = Harness::new(
+        Script {
+            hide_first: HashSet::from([key(&name, 1)]),
+            ..Script::default()
+        },
+        1,
+    );
+    let mut job = job(&files, 1);
+    job.check_delay = Duration::from_secs(5);
+    job.limits.check_tries = 1;
+    let checking = || harness.progress.checking.load(Ordering::SeqCst);
+    let checked = || harness.progress.checked.load(Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| harness.run(&job));
+        let at = job.check_delay;
+        harness.clock.wait_for_waiter(at);
+        assert_eq!(harness.server.lock().articles().len(), 2);
+        assert!(checking());
+        assert_eq!(checked(), 0);
+        harness.clock.advance_to(at);
+
+        // The second file's article was missed and went again.
+        let at = at + job.check_delay;
+        harness.clock.wait_for_waiter(at);
+        assert_eq!(harness.server.lock().articles().len(), 3);
+        assert_eq!(checked(), 1);
+        assert!(checking());
+        harness.clock.advance_to(at);
+
+        running.join().unwrap().expect("the job is delivered");
+    });
+    assert!(!checking());
+    assert_eq!(checked(), 2);
+}
+
 // A 240 that names an id of the server's own: that id is checked and
 // written to the NZB.
 #[test]

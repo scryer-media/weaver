@@ -7,7 +7,7 @@ use weaver_server_core::posting::PostingService;
 use super::types::{
     PostingJobGql, PostingJobInputGql, PostingProfileGql, PostingSettingsGql, PostingSettingsInput,
 };
-use super::{posting_error, request_of, required};
+use super::{existing, posting_error, request_of, required};
 use crate::auth::{AdminGuard, ControlGuard, graphql_error};
 
 #[derive(Default)]
@@ -45,10 +45,10 @@ impl PostingMutation {
     }
 
     /// Pause a posting job: a run under way stops after the article in
-    /// flight, its staging kept.
+    /// flight, its staging kept. Taken while posting is off too.
     #[graphql(guard = "ControlGuard")]
     async fn pause_posting_job(&self, ctx: &Context<'_>, id: u64) -> Result<PostingJobGql> {
-        let service = required(ctx)?;
+        let service = existing(ctx)?;
         service.pause(id).await.map_err(posting_error)?;
         changed(service, id).await
     }
@@ -62,19 +62,20 @@ impl PostingMutation {
     }
 
     /// Cancel a posting job: a run under way stops and its staging is
-    /// deleted.
+    /// deleted. Taken while posting is off too.
     #[graphql(guard = "ControlGuard")]
     async fn cancel_posting_job(&self, ctx: &Context<'_>, id: u64) -> Result<PostingJobGql> {
-        let service = required(ctx)?;
+        let service = existing(ctx)?;
         service.cancel(id).await.map_err(posting_error)?;
         changed(service, id).await
     }
 
     /// Remove a posting job that is settled, paused, queued or held: its
-    /// row, state, tags and NZB file. The job as it was.
+    /// row, state, tags and NZB file. The job as it was. Taken while
+    /// posting is off too.
     #[graphql(guard = "ControlGuard")]
     async fn remove_posting_job(&self, ctx: &Context<'_>, id: u64) -> Result<PostingJobGql> {
-        let service = required(ctx)?;
+        let service = existing(ctx)?;
         Ok(service.remove(id).await.map_err(posting_error)?.into())
     }
 

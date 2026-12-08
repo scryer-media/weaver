@@ -28,7 +28,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -227,6 +227,10 @@ pub struct PostProgress {
     pub failures: AtomicU64,
     // Posts of a part under a Message-ID after its first.
     pub reposts: AtomicU64,
+    // Articles a check found, earlier runs included.
+    pub checked: AtomicU64,
+    // Every article is sent and checks remain.
+    pub checking: AtomicBool,
 }
 
 // One posted file: per part, the Message-ID the check found and the bytes
@@ -420,6 +424,12 @@ pub fn post_files_resumable<L: PostingLanes, C: Clock>(
     progress
         .parts_delivered
         .fetch_add(delivered, Ordering::AcqRel);
+    // A job's settings do not change between runs: with checks on, a part
+    // an earlier run delivered was found by a check.
+    if job.check {
+        progress.checked.fetch_add(delivered, Ordering::AcqRel);
+    }
+    let unchecked = checks_now.len() as u64;
     let saves = resume.sink.is_some();
 
     let signal = Arc::new(StopSignal::new());
@@ -434,6 +444,7 @@ pub fn post_files_resumable<L: PostingLanes, C: Clock>(
             files,
             starts,
             delivered,
+            unchecked,
             hashed: 0,
             total,
             stop: None,
@@ -907,6 +918,9 @@ struct State {
     // Each file's first part, counted over the job.
     starts: Vec<u64>,
     delivered: u64,
+    // Parts sent and not yet delivered that only a check can decide: those
+    // a server took, and those a checkpoint's STAT is deciding.
+    unchecked: u64,
     // Parts whose CRC32 and pieces are recorded.
     hashed: u64,
     total: u64,
@@ -921,6 +935,12 @@ struct State {
 impl State {
     fn finished(&self) -> bool {
         self.stop.is_some() || (self.delivered == self.total && self.hashed == self.total)
+    }
+
+    // Every part is sent and only checks remain.
+    fn note_checking(&self, progress: &PostProgress) {
+        let checking = self.unchecked > 0 && self.delivered + self.unchecked == self.total;
+        progress.checking.store(checking, Ordering::Release);
     }
 
     fn ordinal(&self, post: &Post) -> u64 {
@@ -1019,8 +1039,11 @@ impl State {
         if last {
             self.files[index].last_awaiting = false;
         }
+        self.unchecked = self.unchecked.saturating_sub(1);
         if found {
-            self.deliver(check, progress, at);
+            if self.deliver(check, progress, at) {
+                progress.checked.fetch_add(1, Ordering::AcqRel);
+            }
         } else if !last {
             self.ready.push_back(check.post);
         }
@@ -1112,7 +1135,8 @@ impl State {
     // read for its hashes and article size; a last part of several is
     // queued by its release. A file with no acceptance on record, its
     // article accepted in a run that did not save it, takes `at`.
-    fn deliver(&mut self, check: &Check, progress: &PostProgress, at: u64) {
+    // Returns whether the part was not delivered before.
+    fn deliver(&mut self, check: &Check, progress: &PostProgress, at: u64) -> bool {
         let part = check.post.part;
         let file = &mut self.files[check.post.file as usize];
         if file.accepted(at) {
@@ -1132,7 +1156,9 @@ impl State {
                     ..check.post
                 });
             }
+            return true;
         }
+        false
     }
 
     fn fail(&mut self, job: &PostJob, post: Post, why: PartFailure) {
@@ -1685,6 +1711,8 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                 };
                 if job.check {
                     state.checks.push_back(check);
+                    state.unchecked += 1;
+                    state.note_checking(self.progress);
                 } else {
                     state.deliver(&check, self.progress, at);
                 }
@@ -1763,11 +1791,18 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
         let mut state = self.shared.lock();
         for (check, &found) in checks.into_iter().zip(found) {
             match (check.kind, found) {
-                (CheckKind::Delivery, true) => state.deliver(&check, self.progress, at),
+                (CheckKind::Delivery, true) => {
+                    state.unchecked = state.unchecked.saturating_sub(1);
+                    if state.deliver(&check, self.progress, at) {
+                        self.progress.checked.fetch_add(1, Ordering::AcqRel);
+                    }
+                }
                 (CheckKind::BeforeResend, true) => {
                     // The post whose reply was lost arrived.
                     self.progress.parts_posted.fetch_add(1, Ordering::AcqRel);
-                    state.deliver(&check, self.progress, at);
+                    if state.deliver(&check, self.progress, at) {
+                        self.progress.checked.fetch_add(1, Ordering::AcqRel);
+                    }
                 }
                 (CheckKind::BeforeResend, false) => {
                     state.resend(job, check.post, "the reply to the post was lost".into());
@@ -1786,6 +1821,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                 }
                 (CheckKind::Delivery, false) => {
                     self.progress.failures.fetch_add(1, Ordering::AcqRel);
+                    state.unchecked = state.unchecked.saturating_sub(1);
                     let mut post = check.post;
                     if post.tries.missing_reposts < job.limits.missing_reposts {
                         post.tries.missing_reposts += 1;
@@ -1798,6 +1834,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                 }
             }
         }
+        state.note_checking(self.progress);
         drop(state);
         self.shared.woken.notify_all();
     }

@@ -22,8 +22,8 @@ pub use clock::PostingClock;
 pub use files::nzb_path;
 pub use retention::{PRUNE_BATCH, prune_settled_posting};
 pub use service::{
-    CreateRequest, LiveProgress, NntpSource, PlanPreview, PostingEnv, PostingError, PostingService,
-    RunMemory, buffer_bytes_for,
+    CreateRequest, FolderSource, LiveProgress, NntpSource, PlanPreview, PostingEnv, PostingError,
+    PostingFolders, PostingService, RunMemory, buffer_bytes_for,
 };
 pub use sizing::PlanSize;
 // The most files, empty files and empty folders one job may hold.

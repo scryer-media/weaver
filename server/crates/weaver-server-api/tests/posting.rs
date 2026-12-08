@@ -72,6 +72,7 @@ async fn seed_jobs(service: &PostingService, count: usize) -> Vec<u64> {
                         base_dir: "/posting".to_owned(),
                         total_bytes: 1,
                         total_articles: 1,
+                        staging_bytes: 0,
                         format_version: 2,
                         state: vec![0],
                         tags: Vec::new(),
@@ -93,8 +94,29 @@ fn page_ids(data: &Value) -> Vec<u64> {
         .collect()
 }
 
+// What only an enabled service takes, refused with `POSTING_DISABLED`.
+const REFUSED_WHILE_OFF: [&str; 6] = [
+    r#"{ postingPlan(input: { name: "x", baseDir: "/x", inputs: ["a"] }) { fileCount } }"#,
+    r#"mutation { createPostingJob(input: { name: "x", baseDir: "/x", inputs: ["a"] }) { id } }"#,
+    r#"mutation { resumePostingJob(id: 1) { id } }"#,
+    r#"mutation { savePostingDefaults(settings: { groups: ["a.b"] }) { groups } }"#,
+    r#"mutation { savePostingProfile(name: "p", settings: {}) { name } }"#,
+    r#"mutation { deletePostingProfile(name: "p") }"#,
+];
+
+async fn refused_while_off(harness: &TestHarness) {
+    for request in REFUSED_WHILE_OFF {
+        let response = harness.execute(request).await;
+        assert_eq!(
+            code(&response).as_deref(),
+            Some("POSTING_DISABLED"),
+            "{request}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn posting_off_answers_disabled_and_empty() {
+async fn posting_off_with_no_job_answers_disabled_and_empty() {
     for harness in [
         TestHarness::new_with_posting(false).await,
         TestHarness::new().await,
@@ -106,7 +128,6 @@ async fn posting_off_answers_disabled_and_empty() {
                     postingJob(id: 1) { id }
                     postingProfiles { name }
                     postingDefaults { groups }
-                    postingPlan(input: { name: "x", baseDir: "/x", inputs: ["a"] }) { fileCount }
                 }"#,
             )
             .await;
@@ -117,23 +138,61 @@ async fn posting_off_answers_disabled_and_empty() {
         assert!(data["postingJob"].is_null());
         assert_eq!(data["postingProfiles"], serde_json::json!([]));
         assert!(data["postingDefaults"].is_null());
-        assert!(data["postingPlan"].is_null());
-
-        for mutation in [
-            r#"mutation { createPostingJob(input: { name: "x", baseDir: "/x", inputs: ["a"] }) { id } }"#,
-            r#"mutation { resumePostingJob(id: 1) { id } }"#,
-            r#"mutation { pausePostingJob(id: 1) { id } }"#,
-            r#"mutation { savePostingDefaults(settings: { groups: ["a.b"] }) { groups } }"#,
-            r#"mutation { savePostingProfile(name: "p", settings: {}) { name } }"#,
-        ] {
-            let response = harness.execute(mutation).await;
-            assert_eq!(
-                code(&response).as_deref(),
-                Some("POSTING_DISABLED"),
-                "{mutation}"
-            );
-        }
+        refused_while_off(&harness).await;
     }
+    // With no service built, a change to a job is refused too.
+    let harness = TestHarness::new().await;
+    let response = harness
+        .execute("mutation { pausePostingJob(id: 1) { id } }")
+        .await;
+    assert_eq!(code(&response).as_deref(), Some("POSTING_DISABLED"));
+}
+
+// A job left while posting is off is listed, read, paused, cancelled and
+// removed; nothing new starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_left_while_posting_is_off_is_listed_and_can_be_stopped() {
+    let harness = TestHarness::new_with_posting(false).await;
+    let service = service(&harness);
+    let ids = seed_jobs(&service, 2).await;
+    let (first, second) = (ids[0], ids[1]);
+
+    let response = harness
+        .execute(&format!(
+            "{{ postingJobs {{ items {{ id status }} }} postingJob(id: {first}) {{ id status }} }}"
+        ))
+        .await;
+    assert_no_errors(&response);
+    let data = response_data(&response);
+    assert_eq!(page_ids(&data), [second, first]);
+    assert_eq!(data["postingJob"]["status"], "QUEUED");
+
+    let status = |response: &Response, field: &str| {
+        assert_no_errors(response);
+        response_data(response)[field]["status"].clone()
+    };
+    let paused = harness
+        .execute(&format!(
+            "mutation {{ pausePostingJob(id: {first}) {{ status }} }}"
+        ))
+        .await;
+    assert_eq!(status(&paused, "pausePostingJob"), "PAUSED");
+    let cancelled = harness
+        .execute(&format!(
+            "mutation {{ cancelPostingJob(id: {first}) {{ status }} }}"
+        ))
+        .await;
+    assert_eq!(status(&cancelled, "cancelPostingJob"), "CANCELLED");
+    let removed = harness
+        .execute(&format!(
+            "mutation {{ removePostingJob(id: {second}) {{ status }} }}"
+        ))
+        .await;
+    assert_eq!(status(&removed, "removePostingJob"), "QUEUED");
+
+    let response = harness.execute("{ postingJobs { items { id } } }").await;
+    assert_eq!(page_ids(&response_data(&response)), [first]);
+    refused_while_off(&harness).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

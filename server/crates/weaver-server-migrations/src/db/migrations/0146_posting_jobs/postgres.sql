@@ -11,6 +11,8 @@ CREATE TABLE posting_jobs (
     base_dir         TEXT NOT NULL,
     total_bytes      BIGINT NOT NULL DEFAULT 0,
     total_articles   BIGINT NOT NULL DEFAULT 0,
+    -- What its staging needs on the intermediate disk, fixed at creation.
+    staging_bytes    BIGINT NOT NULL DEFAULT 0,
     posted_articles  BIGINT NOT NULL DEFAULT 0,
     failed_tries     BIGINT NOT NULL DEFAULT 0,
     reposts          BIGINT NOT NULL DEFAULT 0,

@@ -533,8 +533,51 @@ fn par2_creation_plans_its_buffers_within_the_budget() {
             progress: None,
         },
         &PostCancel::new(),
+        &mut |_| {},
     )
     .unwrap();
     assert_eq!(staged[0].name, "big.par2");
     assert_eq!(staged.len(), 1 + shape.volumes.len());
+}
+
+// A cancel while the set is hashed leaves every file it wrote listed, so
+// deleting what was made leaves staging empty.
+#[test]
+fn a_cancel_while_hashing_leaves_no_file_unlisted() {
+    let root = dir("tree");
+    let staging_dir = dir("staging");
+    std::fs::write(root.0.join("big.bin"), bytes(40 * 65_536, 5)).unwrap();
+    let plan = plan_job(
+        "big",
+        &root.0,
+        std::slice::from_ref(&root.0),
+        settings(Obfuscation::None),
+    )
+    .unwrap();
+    let shape = plan.par2.clone().unwrap();
+    let cancel = PostCancel::new();
+    let mut staging = crate::staging::Staging::open(&staging_dir.0).unwrap();
+    let made = crate::recovery::create_par2(
+        &plan.files,
+        &crate::recovery::Par2Request {
+            staging: &staging_dir.0,
+            stem: "big",
+            shape: &shape,
+            memory_limit: 1024 * 1024,
+            progress: None,
+        },
+        &cancel,
+        &mut |path| {
+            // The set is written: cancel before the first file is hashed.
+            cancel.cancel();
+            staging.made(path.to_path_buf());
+        },
+    );
+    assert!(matches!(
+        made,
+        Err(crate::recovery::RecoveryError::Cancelled)
+    ));
+    assert!(std::fs::read_dir(&staging_dir.0).unwrap().next().is_some());
+    staging.delete_made().unwrap();
+    assert_eq!(std::fs::read_dir(&staging_dir.0).unwrap().count(), 0);
 }

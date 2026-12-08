@@ -18,17 +18,31 @@ use weaver_server_core::settings::SharedConfig;
 use crate::auth::{graphql_error, invalid_input};
 use types::PostingJobInputGql;
 
-// The posting service, while posting is on. Off, or not built, there is
-// none, and reads answer empty.
-fn on<'a>(ctx: &'a Context<'_>) -> Option<&'a PostingService> {
+// The posting service, on or off; none when it was not built. Jobs that
+// exist are read, paused, cancelled and removed while posting is off.
+fn built<'a>(ctx: &'a Context<'_>) -> Option<&'a PostingService> {
     ctx.data_opt::<PostingService>()
-        .filter(|service| service.enabled())
 }
 
-// The posting service for a change, refused under its code while posting
-// is off.
+// The posting service for a change only an enabled service makes (a new
+// job, a resume, a plan, saved settings), refused under its code while
+// posting is off.
 fn required<'a>(ctx: &'a Context<'_>) -> Result<&'a PostingService> {
-    on(ctx).ok_or_else(|| graphql_error(POSTING_DISABLED, "posting is switched off"))
+    built(ctx)
+        .filter(|service| service.enabled())
+        .ok_or_else(|| graphql_error(POSTING_DISABLED, "posting is switched off"))
+}
+
+// The posting service while posting is on: saved settings read empty
+// while it is off.
+fn on<'a>(ctx: &'a Context<'_>) -> Option<&'a PostingService> {
+    built(ctx).filter(|service| service.enabled())
+}
+
+// The posting service for a change to a job that exists, refused under
+// `POSTING_DISABLED` only when it was not built.
+fn existing<'a>(ctx: &'a Context<'_>) -> Result<&'a PostingService> {
+    built(ctx).ok_or_else(|| graphql_error(POSTING_DISABLED, "posting is switched off"))
 }
 
 fn posting_error(error: PostingError) -> async_graphql::Error {

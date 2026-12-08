@@ -472,21 +472,27 @@ fn staged_recovery(
         }
         staging.delete_made().map_err(JobError::Staging)?;
     }
+    let dir = staging.dir().to_path_buf();
     let request = Par2Request {
-        staging: staging.dir(),
+        staging: &dir,
         stem: &plan.name,
         shape,
         memory_limit: options.par2_memory_limit,
         progress: options.par2_progress.clone(),
     };
-    let made = match create_par2(&plan.files, &request, cancel) {
+    let made = create_par2(&plan.files, &request, cancel, &mut |path| {
+        staging.made(path.to_path_buf());
+    });
+    let made = match made {
         Ok(made) => made,
-        Err(RecoveryError::Cancelled) => return Err(JobError::Cancelled),
+        // A set cut short is never listed in a resume state, so it is
+        // deleted now rather than kept: a resumed run writes it again.
+        Err(RecoveryError::Cancelled) => {
+            staging.delete_made().map_err(JobError::Staging)?;
+            return Err(JobError::Cancelled);
+        }
         Err(error) => return Err(JobError::Recovery(error)),
     };
-    for file in &made {
-        staging.made(file.path.clone());
-    }
     if let Some(listed) = listed {
         let differs =
             (0..listed.len().max(made.len())).find_map(|at| match (listed.get(at), made.get(at)) {

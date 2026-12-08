@@ -188,8 +188,8 @@ where
                     let id = db_i64(id);
                     tx.execute(
                         "INSERT INTO posting_jobs (id, name, status, created_at, profile_name, \
-                         base_dir, total_bytes, total_articles) \
-                         VALUES ({}, {}, {}, {}, {}, {}, {}, {})",
+                         base_dir, total_bytes, total_articles, staging_bytes) \
+                         VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {})",
                         &[
                             SqlArg::I64(id),
                             SqlArg::Text(job.name.clone()),
@@ -199,6 +199,7 @@ where
                             SqlArg::Text(job.base_dir.clone()),
                             SqlArg::I64(db_i64(job.total_bytes)),
                             SqlArg::I64(db_i64(job.total_articles)),
+                            SqlArg::I64(db_i64(job.staging_bytes)),
                         ],
                     )
                     .await?;
@@ -279,18 +280,33 @@ where
         })
     }
 
-    // The oldest queued job, by `(status, id)`.
-    pub fn next_queued(&self) -> Result<Option<u64>, StateError> {
+    // The oldest queued job, by `(status, id)`; with `fits`, the oldest
+    // whose staging needs no more than that, the rows passed over filtered
+    // in that range.
+    pub fn next_queued(&self, fits: Option<u64>) -> Result<Option<u64>, StateError> {
         let datastore = self.db.datastore();
         self.read_sql(async move {
-            SqlRuntime::fetch_optional(
-                datastore.read_exec(),
-                "SELECT id FROM posting_jobs WHERE status = {} ORDER BY id LIMIT 1",
-                &[SqlArg::I64(PostingStatus::Queued.code())],
-            )
-            .await?
-            .map(|row| count(&row, "id"))
-            .transpose()
+            let queued = SqlArg::I64(PostingStatus::Queued.code());
+            let row = match fits {
+                None => {
+                    SqlRuntime::fetch_optional(
+                        datastore.read_exec(),
+                        "SELECT id FROM posting_jobs WHERE status = {} ORDER BY id LIMIT 1",
+                        &[queued],
+                    )
+                    .await?
+                }
+                Some(fits) => {
+                    SqlRuntime::fetch_optional(
+                        datastore.read_exec(),
+                        "SELECT id FROM posting_jobs WHERE status = {} \
+                         AND staging_bytes <= {} ORDER BY id LIMIT 1",
+                        &[queued, SqlArg::I64(db_i64(fits))],
+                    )
+                    .await?
+                }
+            };
+            row.map(|row| count(&row, "id")).transpose()
         })
     }
 

@@ -85,11 +85,13 @@ pub struct Par2Request<'a> {
 }
 
 // Write the PAR2 set over `files` into staging. Returns the index first,
-// then the volumes by size.
+// then the volumes by size. `made` is handed each file written, before any
+// is hashed.
 pub fn create_par2(
     files: &[WalkedFile],
     request: &Par2Request<'_>,
     cancel: &PostCancel,
+    made: &mut dyn FnMut(&Path),
 ) -> Result<Vec<StagedFile>, RecoveryError> {
     if files.is_empty() {
         return Err(RecoveryError::NoInputs);
@@ -138,6 +140,11 @@ pub fn create_par2(
 
     if outcome.output_paths.is_empty() {
         return Err(RecoveryError::NoOutputs);
+    }
+    // Every output is counted as made before any is read, so a cancel or a
+    // failure while hashing leaves none unlisted.
+    for path in &outcome.output_paths {
+        made(path);
     }
     let mut staged = Vec::with_capacity(outcome.output_paths.len());
     for path in outcome.output_paths {

@@ -25,7 +25,7 @@ use weaver_server_posting_store::{PostingCounters, PostingStatus, Settle};
 
 use crate::files;
 use crate::lanes::{ServerLanes, posting_servers};
-use crate::service::{Inner, LiveJob, StopReason, delete_staging, failure};
+use crate::service::{Inner, LiveJob, PostingFolders, StopReason, delete_staging, failure};
 use crate::sizing::PlanSize;
 
 // What a look at the queue came to.
@@ -191,46 +191,66 @@ async fn turn(
     buffer: &mut Option<Arc<PostingBuffer>>,
     disk: &mut DiskWait,
 ) -> Turn {
-    let picking = Arc::clone(inner);
-    let ready = match tokio::task::spawn_blocking(move || pick(&picking)).await {
-        Ok(Ok(Pick::Ready(ready))) => *ready,
-        Ok(Ok(Pick::Idle)) => return Turn::Idle,
-        Ok(Ok(Pick::Again)) => return Turn::Again,
-        Ok(Err(error)) => {
-            tracing::warn!(%error, "the posting queue could not be read");
-            return Turn::Idle;
-        }
-        Err(error) => {
-            tracing::warn!(%error, "the posting queue task ended early");
-            return Turn::Idle;
-        }
-    };
-
     // The staging the run writes is promised on its disk before it starts.
-    let need = PlanSize::of(&ready.state.plan).staging_bytes();
-    let booked = match &disk.capacity {
-        None => (0, 0),
-        Some(capacity) => match disk
+    // As a download start does, a job that does not fit is passed over for
+    // the oldest after it that does: one that needs less than the room the
+    // refusal showed, or less than the most the disk ever holds. Without a
+    // fresh reading nothing starts. Once none fits, the queue waits for the
+    // disk.
+    let mut fits = None::<u64>;
+    let (ready, booked) = loop {
+        let picking = Arc::clone(inner);
+        let ready = match tokio::task::spawn_blocking(move || pick(&picking, fits)).await {
+            Ok(Ok(Pick::Ready(ready))) => *ready,
+            Ok(Ok(Pick::Idle)) if fits.is_some() => return Turn::WaitDisk,
+            Ok(Ok(Pick::Idle)) => return Turn::Idle,
+            Ok(Ok(Pick::Again)) => return Turn::Again,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "the posting queue could not be read");
+                return Turn::Idle;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the posting queue task ended early");
+                return Turn::Idle;
+            }
+        };
+        let need = PlanSize::of(&ready.state.plan).staging_bytes();
+        let Some(capacity) = &disk.capacity else {
+            break (ready, (0, 0));
+        };
+        match disk
             .rule
             .book_on(capacity, StorageRoot::Intermediate, need, need)
         {
             Ok(booked) => {
                 disk.release();
-                booked
+                break (ready, booked);
             }
             Err(answer) => {
-                if let Some(refused) = StartRefused::of(answer, need) {
-                    tracing::info!(
-                        id = ready.id,
-                        need,
-                        ?refused,
-                        "a posting job waits for room for its staging"
-                    );
-                    disk.wait.kept(capacity, disk.rule, refused);
-                }
-                return Turn::WaitDisk;
+                let Some(refused) = StartRefused::of(answer, need) else {
+                    return Turn::WaitDisk;
+                };
+                tracing::info!(
+                    id = ready.id,
+                    need,
+                    ?refused,
+                    "a posting job waits for room for its staging"
+                );
+                disk.wait.kept(capacity, disk.rule, refused);
+                let bound = match refused {
+                    StartRefused::Short {
+                        room: Some(room), ..
+                    } => room,
+                    StartRefused::TooSmall { most, .. } => most,
+                    StartRefused::Short { room: None, .. } => return Turn::WaitDisk,
+                };
+                // Each job looked at next needs less than this one did.
+                let Some(less) = need.checked_sub(1) else {
+                    return Turn::WaitDisk;
+                };
+                fits = Some(bound.min(less).min(fits.unwrap_or(u64::MAX)));
             }
-        },
+        }
     };
     let give_back = |disk: &DiskWait| {
         if let Some(capacity) = &disk.capacity {
@@ -255,11 +275,14 @@ async fn turn(
         let live = Arc::new(LiveJob::new(id, base, began));
         control.running = Some(Arc::clone(&live));
         starting.refresh_activity(&control);
-        Ok::<_, StateError>(Some(live))
+        drop(control);
+        // The folders as the settings name them at this start.
+        let folders = (starting.env.folders)();
+        Ok::<_, StateError>(Some((live, folders)))
     })
     .await;
-    let live = match started {
-        Ok(Ok(Some(live))) => live,
+    let (live, folders) = match started {
+        Ok(Ok(Some(started))) => started,
         Ok(Ok(None)) => {
             give_back(disk);
             return Turn::Again;
@@ -279,8 +302,16 @@ async fn turn(
 
     let running = Arc::clone(inner);
     let run_live = Arc::clone(&live);
+    let run_folders = folders.clone();
     let end = tokio::task::spawn_blocking(move || {
-        execute(&running, &run_live, ready, &buffer, memory.par2_bytes)
+        execute(
+            &running,
+            &run_live,
+            ready,
+            &run_folders,
+            &buffer,
+            memory.par2_bytes,
+        )
     })
     .await
     .unwrap_or_else(|error| RunEnd {
@@ -289,7 +320,9 @@ async fn turn(
     });
 
     let finishing = Arc::clone(inner);
-    if let Err(error) = tokio::task::spawn_blocking(move || finish(&finishing, &live, end)).await {
+    if let Err(error) =
+        tokio::task::spawn_blocking(move || finish(&finishing, &live, &folders, end)).await
+    {
         tracing::warn!(id, %error, "the posting settle task ended early");
     }
     give_back(disk);
@@ -297,9 +330,10 @@ async fn turn(
     Turn::Again
 }
 
-// The oldest queued job, with what it runs over; or why none runs now.
-fn pick(inner: &Inner) -> Result<Pick, StateError> {
-    let Some(id) = inner.store.next_queued()? else {
+// The oldest queued job, of those whose staging needs at most `fits` when
+// it is given, with what it runs over; or why none runs now.
+fn pick(inner: &Inner, fits: Option<u64>) -> Result<Pick, StateError> {
+    let Some(id) = inner.store.next_queued(fits)? else {
         return Ok(Pick::Idle);
     };
     let client = (inner.env.nntp)();
@@ -367,16 +401,17 @@ fn pick(inner: &Inner) -> Result<Pick, StateError> {
 }
 
 // The sink a run saves its state to: the state with the job's frozen lane
-// count and staging choice, the row's counters, and its status once it
-// moves on to posting, in one write.
-fn sink(inner: Arc<Inner>, live: Arc<LiveJob>, lanes: usize, keep_staging: bool) -> ResumeSink {
+// count, the row's counters, and its status once it moves on to posting,
+// in one write.
+fn sink(inner: Arc<Inner>, live: Arc<LiveJob>, lanes: usize) -> ResumeSink {
     Arc::new(move |state: &ResumeState| {
         let mut saved = state.clone();
         saved.plan.settings.lane_count = lanes;
-        saved.plan.settings.keep_staging = keep_staging;
+        // Posting once it moves on to posting, and Checking while the
+        // engine says every article is sent and checks remain.
         let posting = state.progress.recovery.is_some() || state.progress.posting.is_some();
-        let status =
-            (posting && live.set_phase(PostingStatus::Posting)).then_some(PostingStatus::Posting);
+        let phase = live.engine_phase();
+        let status = (posting && live.set_phase(phase)).then_some(phase);
         let bytes = match saved.encode() {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -403,6 +438,7 @@ fn execute(
     inner: &Arc<Inner>,
     live: &Arc<LiveJob>,
     ready: Ready,
+    folders: &PostingFolders,
     buffer: &PostingBuffer,
     par2_bytes: usize,
 ) -> RunEnd {
@@ -415,23 +451,18 @@ fn execute(
     } = ready;
     let ResumeState { mut plan, progress } = state;
     let lanes = plan.settings.lane_count;
-    let keep_staging = plan.settings.keep_staging;
     // The run takes no more lanes than the servers have connections, and
-    // keeps its staging when it is stopped, so a pause or hold resumes
-    // from it.
+    // keeps its staging when it is stopped, so a pause, hold or restart
+    // resumes from it. A settled run's staging is deleted by the engine on
+    // success and on failure, and by the service on cancel and remove.
     plan.settings.lane_count = lanes.min(connections).max(1);
     plan.settings.keep_staging = true;
     let mut options = RunOptions::new(
-        files::staging_dir(&inner.env.intermediate_dir, live.id),
+        files::staging_dir(&folders.intermediate, live.id),
         par2_bytes,
     );
     options.resume_from = Some(progress);
-    options.resume_sink = Some(sink(
-        Arc::clone(inner),
-        Arc::clone(live),
-        lanes,
-        keep_staging,
-    ));
+    options.resume_sink = Some(sink(Arc::clone(inner), Arc::clone(live), lanes));
     let lanes = ServerLanes::new(&client, &servers);
     let context = JobContext {
         lanes: &lanes,
@@ -442,9 +473,7 @@ fn execute(
     };
     let run = run_job(&plan, &options, &context);
     let outcome = match run.outcome {
-        Ok(posted) => {
-            files::write_nzb(&inner.env.data_dir, live.id, &posted.nzb).map_err(Failure::Nzb)
-        }
+        Ok(posted) => files::write_nzb(&folders.data, live.id, &posted.nzb).map_err(Failure::Nzb),
         Err(error) => Err(Failure::Job(error)),
     };
     RunEnd {
@@ -454,13 +483,13 @@ fn execute(
 }
 
 // Write how a run ended.
-fn finish(inner: &Inner, live: &LiveJob, end: RunEnd) {
+fn finish(inner: &Inner, live: &LiveJob, folders: &PostingFolders, end: RunEnd) {
     let id = live.id;
     let mut control = inner.control();
     control.running = None;
     let counters = live.counters(&inner.env.clock);
     let now = inner.env.clock.unix_ms();
-    let staging = files::staging_dir(&inner.env.intermediate_dir, id);
+    let staging = files::staging_dir(&folders.intermediate, id);
     let settle = |status, error, nzb, total_articles| {
         inner.store.settle(
             id,
@@ -484,7 +513,7 @@ fn finish(inner: &Inner, live: &LiveJob, end: RunEnd) {
                 .store
                 .stopped(id, PostingStatus::Paused, counters, None),
             StopReason::Cancel => {
-                delete_staging(inner, id);
+                delete_staging(inner, id, &staging);
                 settle(PostingStatus::Cancelled, None, None, None)
             }
             // The row stays as it is; the next start queues it again.

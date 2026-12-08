@@ -13,15 +13,16 @@ use weaver_nntp::pool_fixtures::pool_client;
 use weaver_nntp::route_dialer::RouteDialer;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_composition::Database;
+use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity, StorageRoot};
 use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
     NewPostingJob, PostingCounters, PostingJobRow, PostingSettings, PostingStatus, PostingStore,
-    Settle,
+    RecoverySetting, Settle,
 };
 use weaver_server_settings::tags::TagsQueries;
 
 use crate::clock::PostingClock;
-use crate::service::{CreateRequest, PostingEnv, PostingService};
+use crate::service::{CreateRequest, LiveJob, PostingEnv, PostingFolders, PostingService};
 use crate::{nzb_path, prune_settled_posting};
 
 // The date every job here is planned at.
@@ -577,6 +578,100 @@ async fn no_server_holds_and_remove_takes_state_and_tags() {
     service.shutdown().await;
 }
 
+// As a download start does, the oldest job whose staging does not fit on
+// its disk is passed over for a later one that fits, and waits Queued.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_whose_staging_does_not_fit_is_passed_over_for_one_that_does() {
+    const RESERVE: u64 = 1 << 20;
+    let root = temp();
+    let files = inputs(root.path());
+    let server = Server::start();
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let capacity = StorageCapacity::with_probe(
+        [0, 1, 2].map(|_| instance.work.path().to_path_buf()),
+        Duration::from_secs(365 * 24 * 60 * 60),
+        Arc::new(|_: &Path| {
+            Ok(DiskSpace {
+                total_bytes: 1 << 40,
+                available_bytes: RESERVE + 1000,
+            })
+        }),
+    );
+    for root in StorageRoot::ALL {
+        capacity.wait_for_probes(root, 1);
+    }
+    let mut env = instance.env();
+    env.capacity = Some(Arc::new(capacity));
+    env.reserve = RESERVE;
+    let db = instance.db.clone();
+    blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+
+    // The built-in recovery set needs more than the 1000 bytes left.
+    let large = service.create(request(root.path(), &files)).await.unwrap();
+    let mut small = request(root.path(), &files);
+    small.overrides.recovery = Some(RecoverySetting::None);
+    let small = service.create(small).await.unwrap();
+
+    wait_status(&service, small.id, PostingStatus::Posted).await;
+    let waiting = row(&service, large.id).await.unwrap();
+    assert_eq!(waiting.status, PostingStatus::Queued);
+    assert!(waiting.started_at.is_none());
+    service.shutdown().await;
+}
+
+// The folders are read at each job start: a job made after they change
+// writes its NZB under the new data folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_folders_are_read_at_each_job_start() {
+    let root = temp();
+    let files = inputs(root.path());
+    let server = Server::start();
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let moved = temp();
+    let folders = Arc::new(Mutex::new(PostingFolders {
+        intermediate: instance.intermediate(),
+        data: instance.data(),
+    }));
+    let mut env = instance.env();
+    let source = Arc::clone(&folders);
+    env.folders = Arc::new(move || source.lock().unwrap().clone());
+    let db = instance.db.clone();
+    blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+
+    *folders.lock().unwrap() = PostingFolders {
+        intermediate: moved.path().join("intermediate"),
+        data: moved.path().join("data"),
+    };
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    let posted = wait_status(&service, job.id, PostingStatus::Posted).await;
+    assert_eq!(
+        posted.nzb_path.as_deref(),
+        nzb_path(&moved.path().join("data"), job.id).to_str()
+    );
+    read_nzb(&posted);
+    service.shutdown().await;
+}
+
+// A run the engine reports as checking reads as Checking, with its count
+// of articles checked.
+#[test]
+fn a_run_the_engine_reports_checking_reads_as_checking() {
+    use std::sync::atomic::Ordering;
+    let clock = PostingClock::fixed_unix(DATE);
+    let live = LiveJob::new(1, PostingCounters::default(), Duration::ZERO);
+    assert_eq!(live.snapshot(&clock).phase, PostingStatus::Preparing);
+    live.set_phase(PostingStatus::Posting);
+    assert_eq!(live.snapshot(&clock).phase, PostingStatus::Posting);
+    live.progress.checking.store(true, Ordering::Release);
+    live.progress.checked.store(3, Ordering::Release);
+    let snapshot = live.snapshot(&clock);
+    assert_eq!(snapshot.phase, PostingStatus::Checking);
+    assert_eq!(snapshot.checked_articles, 3);
+    assert_eq!(live.engine_phase(), PostingStatus::Checking);
+}
+
 // Removing a posted job removes its row, tags and NZB file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn removing_a_posted_job_removes_its_nzb() {
@@ -616,6 +711,7 @@ fn retention_prunes_settled_rows_past_the_setting() {
                 base_dir: "/in".to_owned(),
                 total_bytes: 1,
                 total_articles: 1,
+                staging_bytes: 0,
                 format_version: 1,
                 state: vec![1, 2, 3],
                 tags: Vec::new(),

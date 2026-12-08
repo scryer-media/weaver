@@ -177,8 +177,6 @@ pub struct PostingSettingsInput {
     pub resends: Option<u32>,
     pub busy_retry_ms: Option<u64>,
     pub recovery: Option<PostingRecoveryGql>,
-    /// Whether staged recovery files are kept after the post.
-    pub keep_staging: Option<bool>,
     /// The most connections the job posts on at once.
     pub lane_count: Option<u32>,
 }
@@ -202,7 +200,6 @@ impl From<PostingSettingsInput> for PostingSettings {
             resends: input.resends,
             busy_retry_ms: input.busy_retry_ms,
             recovery: input.recovery.map(Into::into),
-            keep_staging: input.keep_staging,
             lane_count: input.lane_count,
         }
     }
@@ -230,7 +227,6 @@ pub struct PostingSettingsGql {
     pub resends: Option<u32>,
     pub busy_retry_ms: Option<u64>,
     pub recovery: Option<PostingRecoveryGql>,
-    pub keep_staging: Option<bool>,
     pub lane_count: Option<u32>,
 }
 
@@ -253,7 +249,6 @@ impl From<PostingSettings> for PostingSettingsGql {
             resends: settings.resends,
             busy_retry_ms: settings.busy_retry_ms,
             recovery: settings.recovery.map(Into::into),
-            keep_staging: settings.keep_staging,
             lane_count: settings.lane_count,
         }
     }
@@ -279,7 +274,7 @@ pub struct PostingResolvedSettingsGql {
 
 impl From<ResolvedSettings> for PostingResolvedSettingsGql {
     fn from(resolved: ResolvedSettings) -> Self {
-        let mut sources = Vec::with_capacity(18);
+        let mut sources = Vec::with_capacity(17);
         let mut source = |field: &str, layer: Layer| {
             sources.push(PostingSettingSourceGql {
                 field: field.to_owned(),
@@ -302,7 +297,6 @@ impl From<ResolvedSettings> for PostingResolvedSettingsGql {
         source("resends", resolved.resends.layer);
         source("busyRetryMs", resolved.busy_retry_ms.layer);
         source("recovery", resolved.recovery.layer);
-        source("keepStaging", resolved.keep_staging.layer);
         source("laneCount", resolved.lane_count.layer);
         let lanes = resolved.lane_count.value;
         let values = PostingSettingsGql {
@@ -322,7 +316,6 @@ impl From<ResolvedSettings> for PostingResolvedSettingsGql {
             resends: Some(resolved.resends.value),
             busy_retry_ms: Some(resolved.busy_retry_ms.value),
             recovery: Some(resolved.recovery.value.into()),
-            keep_staging: Some(resolved.keep_staging.value),
             lane_count: (lanes as usize != BUILT_IN_LANES).then_some(lanes),
         };
         Self { values, sources }
@@ -384,6 +377,8 @@ pub struct PostingProgressGql {
     pub posted_articles: u64,
     /// Articles this run has sent, delivered or not yet checked.
     pub sent_articles: u64,
+    /// Articles a check found, earlier runs included.
+    pub checked_articles: u64,
     /// Bytes this run has sent.
     pub bytes: u64,
     pub failed_tries: u64,
@@ -397,6 +392,7 @@ impl From<LiveProgress> for PostingProgressGql {
             phase: live.phase.into(),
             posted_articles: live.posted_articles,
             sent_articles: live.sent_articles,
+            checked_articles: live.checked_articles,
             bytes: live.bytes,
             failed_tries: live.failed_tries,
             reposts: live.reposts,
@@ -437,6 +433,10 @@ pub struct PostingJobGql {
     pub nzb_length: Option<u64>,
     /// The NZB's BLAKE3 hash in hex, once written.
     pub nzb_blake3: Option<String>,
+    /// Its progress as a page read it for every job at once; `None` when
+    /// it is read on its own.
+    #[graphql(skip)]
+    pub live: Option<Option<LiveProgress>>,
 }
 
 impl From<PostingJobRow> for PostingJobGql {
@@ -460,6 +460,7 @@ impl From<PostingJobRow> for PostingJobGql {
             error_text: row.error_text,
             nzb_length: row.nzb_len,
             nzb_blake3: row.nzb_blake3.map(hex::encode),
+            live: None,
         }
     }
 }
@@ -468,10 +469,13 @@ impl From<PostingJobRow> for PostingJobGql {
 impl PostingJobGql {
     /// Its progress while a run is under way for it; null otherwise.
     async fn progress(&self, ctx: &Context<'_>) -> Result<Option<PostingProgressGql>> {
-        Ok(ctx
-            .data_opt::<PostingService>()
-            .and_then(|service| service.live(self.id))
-            .map(Into::into))
+        let live = match self.live {
+            Some(live) => live,
+            None => ctx
+                .data_opt::<PostingService>()
+                .and_then(|service| service.live(self.id)),
+        };
+        Ok(live.map(Into::into))
     }
 }
 

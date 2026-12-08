@@ -312,7 +312,6 @@ pub(crate) async fn run(
     // both write through them.
     let volume_writers = std::sync::Arc::new(weaver_server_core::operations::VolumeWriters::new());
     let volume_buffers = std::sync::Arc::new(weaver_server_core::operations::VolumeBuffers::new());
-    let (posting_data_dir, posting_intermediate_dir) = (data_dir.clone(), intermediate_dir.clone());
     let mut pipeline = Pipeline::new(
         event_tx,
         nntp,
@@ -413,14 +412,31 @@ pub(crate) async fn run(
     // for the presence of jobs and runs nothing; the settings switch turns it
     // on and off.
     let posting = {
-        use weaver_server_core::posting::{PostingEnv, PostingService, RunMemory};
-        let enabled = shared_config.read().await.posting.enabled;
+        use weaver_server_core::posting::{PostingEnv, PostingFolders, PostingService, RunMemory};
+        let (enabled, intermediate, data) = {
+            let config = shared_config.read().await;
+            (
+                config.posting.enabled,
+                PathBuf::from(config.intermediate_dir()),
+                PathBuf::from(&config.data_dir),
+            )
+        };
         let nntp_handle = handle.clone();
         let mut env = PostingEnv::new(
-            posting_intermediate_dir,
-            posting_data_dir,
+            intermediate,
+            data,
             Arc::new(move || nntp_handle.nntp_client()),
         );
+        // The folders are read from the settings at each job start, on the
+        // service's blocking threads.
+        let folders_config = shared_config.clone();
+        env.folders = Arc::new(move || {
+            let config = folders_config.blocking_read();
+            PostingFolders {
+                intermediate: PathBuf::from(config.intermediate_dir()),
+                data: PathBuf::from(&config.data_dir),
+            }
+        });
         env.capacity = Some(Arc::clone(&storage_capacity));
         env.reserve = pipeline.graph_budget().limits.min_free_bytes;
         env.nntp_changes = Some(handle.subscribe_nntp_clients());

@@ -189,6 +189,23 @@ fn a_file_name_the_walk_could_not_make_is_refused() {
     );
 }
 
+// Two files of one name, or a file and an empty file, are refused as the
+// walk refuses them.
+#[test]
+fn a_name_listed_twice_is_refused() {
+    let mut files = state();
+    files.plan.files[1].name = files.plan.files[0].name.clone();
+    let mut empty = state();
+    empty.plan.empty_files = vec![empty.plan.files[0].name.clone()];
+    for state in [files, empty] {
+        let bytes = state.encode().unwrap();
+        assert_eq!(
+            ResumeState::decode(&bytes),
+            Err(ResumeError::Value("a file's name, twice"))
+        );
+    }
+}
+
 // Settings `plan_job` would refuse are refused on decode by the same check.
 type SettingsCase = (fn(&mut JobSettings), &'static str);
 

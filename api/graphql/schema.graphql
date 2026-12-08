@@ -2763,7 +2763,7 @@ type MutationRoot {
 	createPostingJob(input: PostingJobInput!): PostingJob!
 	"""
 	Pause a posting job: a run under way stops after the article in
-	flight, its staging kept.
+	flight, its staging kept. Taken while posting is off too.
 	"""
 	pausePostingJob(id: Int!): PostingJob!
 	"""
@@ -2772,12 +2772,13 @@ type MutationRoot {
 	resumePostingJob(id: Int!): PostingJob!
 	"""
 	Cancel a posting job: a run under way stops and its staging is
-	deleted.
+	deleted. Taken while posting is off too.
 	"""
 	cancelPostingJob(id: Int!): PostingJob!
 	"""
 	Remove a posting job that is settled, paused, queued or held: its
-	row, state, tags and NZB file. The job as it was.
+	row, state, tags and NZB file. The job as it was. Taken while
+	posting is off too.
 	"""
 	removePostingJob(id: Int!): PostingJob!
 	"""
@@ -3805,7 +3806,6 @@ type PostingJobSettings {
 	resends: Int
 	busyRetryMs: Int
 	recovery: PostingRecovery
-	keepStaging: Boolean
 	laneCount: Int
 }
 
@@ -3848,10 +3848,6 @@ input PostingJobSettingsInput {
 	resends: Int
 	busyRetryMs: Int
 	recovery: PostingRecovery
-	"""
-	Whether staged recovery files are kept after the post.
-	"""
-	keepStaging: Boolean
 	"""
 	The most connections the job posts on at once.
 	"""
@@ -3981,6 +3977,10 @@ type PostingProgress {
 	Articles this run has sent, delivered or not yet checked.
 	"""
 	sentArticles: Int!
+	"""
+	Articles a check found, earlier runs included.
+	"""
+	checkedArticles: Int!
 	"""
 	Bytes this run has sent.
 	"""
@@ -4650,13 +4650,14 @@ type QueryRoot {
 	Posting jobs, newest first, or those of one status: the `first`
 	(50 when not given, at most 200) with an id below `after`, and the
 	`after` of the next page, null on the last. One job past the page is
-	read to know whether there is a next; nothing is counted. Empty
-	while posting is off.
+	read to know whether there is a next; nothing is counted. Jobs left
+	while posting is off are listed. A selected `progress` is read for
+	the whole page at once.
 	"""
 	postingJobs(first: Int, after: Int, status: PostingJobStatus): PostingJobPage!
 	"""
-	One posting job by its id; null when there is none or posting is
-	off.
+	One posting job by its id, while posting is on or off; null when
+	there is none.
 	"""
 	postingJob(id: Int!): PostingJob
 	"""
@@ -4669,8 +4670,8 @@ type QueryRoot {
 	postingDefaults: PostingJobSettings
 	"""
 	What a posting job would be: its inputs walked and its settings
-	resolved, with the layer each came from. Nothing is saved. Null
-	while posting is off.
+	resolved, with the layer each came from. Nothing is saved. Refused
+	with `POSTING_DISABLED` while posting is off.
 	"""
 	postingPlan(input: PostingJobInput!): PostingPlan
 	"""

@@ -100,8 +100,6 @@ pub struct PostingSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recovery: Option<RecoverySetting>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub keep_staging: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub lane_count: Option<u32>,
 }
 
@@ -199,7 +197,6 @@ pub struct ResolvedSettings {
     pub resends: Resolved<u32>,
     pub busy_retry_ms: Resolved<u64>,
     pub recovery: Resolved<RecoverySetting>,
-    pub keep_staging: Resolved<bool>,
     pub lane_count: Resolved<u32>,
 }
 
@@ -281,7 +278,6 @@ pub fn resolve(
         resends: with_built_in!(resends, limits.resends),
         busy_retry_ms: with_built_in!(busy_retry_ms, millis(limits.busy_retry)),
         recovery: with_built_in!(recovery, RecoverySetting::Par2),
-        keep_staging: with_built_in!(keep_staging, false),
         lane_count: with_built_in!(lane_count, BUILT_IN_LANES as u32),
     })
 }
@@ -313,7 +309,9 @@ impl ResolvedSettings {
                 busy_retry: Duration::from_millis(self.busy_retry_ms.value),
             },
             recovery: self.recovery.value.into(),
-            keep_staging: self.keep_staging.value,
+            // The service keeps a job's staging across a pause, a hold and
+            // a restart, and deletes it when the job settles or goes.
+            keep_staging: true,
         }
     }
 }
