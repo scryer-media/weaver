@@ -28,6 +28,7 @@ import {
   type TorrentSummaryData,
 } from "@/lib/torrents";
 import { Eyebrow } from "@/next/components/chrome";
+import { ConfirmDialog } from "@/next/components/ConfirmDialog";
 import { anyDialogOpen } from "@/next/components/Dialog";
 import {
   DangerButton,
@@ -314,6 +315,8 @@ export function DownloadInspector({
     SET_TORRENT_FORCED_MUTATION,
   );
   const [removingTorrent, setRemovingTorrent] = useState(false);
+  // A usenet job's removal waits on this confirmation.
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [, recheckTorrent] = useMutation(RECHECK_TORRENT_MUTATION);
   const [filesMissing, setFilesMissing] = useState(false);
   const navigate = useNavigate();
@@ -622,21 +625,36 @@ export function DownloadInspector({
               setRemovingTorrent(true);
               return;
             }
-            // The row leaves the queue only once the daemon has accepted the removal.
-            void cancelJob({ id: job.id }).then((result) => {
-              if (result.error || result.data?.cancelJob !== true) {
-                setFailure(
-                  result.error?.message ?? t("next.inspector.removeFailed"),
-                );
-                return;
-              }
-              onRemoved(job.id);
-            });
+            setConfirmingRemove(true);
           }}
         >
           {t("next.inspector.removeDownload")}
         </DangerButton>
       </div>
+      <ConfirmDialog
+        open={confirmingRemove}
+        title={t("next.job.cancelTitle")}
+        note={job.displayTitle || job.name}
+        destructive
+        busy={cancelState.fetching}
+        body={t("next.job.cancelBody")}
+        confirmLabel={t("next.job.cancelTitle")}
+        dismissLabel={t("next.downloads.keepDownloading")}
+        onConfirm={() => {
+          // The row leaves the queue only once the daemon has accepted the removal.
+          void cancelJob({ id: job.id }).then((result) => {
+            setConfirmingRemove(false);
+            if (result.error || result.data?.cancelJob !== true) {
+              setFailure(
+                result.error?.message ?? t("next.inspector.removeFailed"),
+              );
+              return;
+            }
+            onRemoved(job.id);
+          });
+        }}
+        onDismiss={() => setConfirmingRemove(false)}
+      />
       <FilesMissingDialog
         open={filesMissing}
         note={job.displayTitle || job.name}
