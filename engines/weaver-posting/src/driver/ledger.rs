@@ -136,6 +136,10 @@ pub(super) struct Opened {
     pub(super) delivered: DeliveredParts,
     // Parts a checkpoint's STAT decides: read, but not shipped in order.
     pub(super) routed: DeliveredParts,
+    // Parts a server accepted under the try on record, in this run,
+    // whether or not a check has found them since; a part a check finds
+    // missing leaves it. For a failed job's NZB.
+    pub(super) accepted: DeliveredParts,
     pub(super) encoded_bytes: Vec<u32>,
 }
 
@@ -621,6 +625,7 @@ impl State {
             start,
             delivered: DeliveredParts::new(count),
             routed: DeliveredParts::new(count),
+            accepted: DeliveredParts::new(count),
             encoded_bytes: vec![0; count as usize],
         };
         let mut checks = Vec::new();
@@ -910,6 +915,9 @@ impl State {
         let file = &mut self.files[post.file as usize];
         file.attempts.insert(post.part, post.attempt);
         file.server_ids.remove(&post.part);
+        if let Some(opened) = file.opened.as_mut() {
+            opened.accepted.clear(post.part);
+        }
         if self.save.enabled {
             self.save.held.push(post);
         } else {
@@ -1178,6 +1186,13 @@ impl State {
             }
             _ => message_id,
         };
+        // Listed in a failed job's NZB from here, at the size it was sent.
+        if let Some(opened) = self.files[post.file as usize].opened.as_mut() {
+            opened.accepted.set(post.part);
+            if encoded_bytes > 0 {
+                opened.encoded_bytes[post.part as usize] = encoded_bytes;
+            }
+        }
         let check = Check {
             post,
             kind: CheckKind::Delivery,
@@ -1333,6 +1348,10 @@ impl State {
                     progress.failures.fetch_add(1, Ordering::AcqRel);
                     self.unchecked = self.unchecked.saturating_sub(1);
                     let mut post = check.post;
+                    // Found missing: no longer listed as accepted.
+                    if let Some(opened) = self.files[post.file as usize].opened.as_mut() {
+                        opened.accepted.clear(post.part);
+                    }
                     match next_attempt(job, &post) {
                         Some(attempt)
                             if post.tries.missing_reposts < job.limits.missing_reposts =>

@@ -35,7 +35,7 @@ use crate::clock::Clock;
 use crate::geometry::FileParts;
 use crate::identity::FileRef;
 use crate::resume::RecoveryFile;
-use crate::walk::open_walked;
+use crate::walk::{OpenWalkedError, open_walked};
 
 // A signal one pipeline worker gives the others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -414,11 +414,17 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
                 .find(|(index, _)| *index == post.file)
                 .map(|(_, path)| path)
                 .expect("a worker reads only its opened files");
-            let opened =
-                open_walked(path, parts.file_size()).map_err(|source| PostJobError::Open {
+            let opened = open_walked(path, parts.file_size()).map_err(|error| match error {
+                OpenWalkedError::SizeChanged { found } => PostJobError::SizeChanged {
+                    name: name.clone(),
+                    expected: parts.file_size(),
+                    found,
+                },
+                OpenWalkedError::Io(source) => PostJobError::Open {
                     name: name.clone(),
                     source,
-                })?;
+                },
+            })?;
             reader.open = Some((post.file, opened));
         }
         let (_, file) = reader.open.as_ref().expect("opened above");

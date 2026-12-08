@@ -62,6 +62,23 @@ impl DeliveredParts {
         true
     }
 
+    // Mark 0-based part `index` not delivered; true if it was.
+    //
+    // # Panics
+    //
+    // If `index` is not below `parts()`.
+    pub fn clear(&mut self, index: u32) -> bool {
+        assert!(index < self.parts, "part {index} of {}", self.parts);
+        let word = &mut self.words[(index / 64) as usize];
+        let bit = 1u64 << (index % 64);
+        if *word & bit == 0 {
+            return false;
+        }
+        *word &= !bit;
+        self.delivered -= 1;
+        true
+    }
+
     // Whether part `index` is delivered; false past the end.
     pub fn get(&self, index: u32) -> bool {
         index < self.parts && self.words[(index / 64) as usize] & (1u64 << (index % 64)) != 0

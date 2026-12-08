@@ -233,24 +233,32 @@ pub fn walk_inputs(base: &Path, inputs: &[PathBuf]) -> Result<Walked, WalkError>
     Ok(walked)
 }
 
+// Why a walked file was not opened.
+#[derive(Debug)]
+pub(crate) enum OpenWalkedError {
+    // A regular file, no longer of the walked size: a changed input.
+    SizeChanged { found: u64 },
+    // Not opened, or not a regular file.
+    Io(std::io::Error),
+}
+
 // Open a walked file to read it, confirming from the open handle that it is
 // still a regular file of the `size` the walk found.
-pub(crate) fn open_walked(path: &Path, size: u64) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_walked(path: &Path, size: u64) -> Result<std::fs::File, OpenWalkedError> {
     #[cfg(test)]
     crate::driver::read_log::opened(path);
-    let file = std::fs::File::open(path)?;
-    let metadata = file.metadata()?;
+    let file = std::fs::File::open(path).map_err(OpenWalkedError::Io)?;
+    let metadata = file.metadata().map_err(OpenWalkedError::Io)?;
     if !metadata.file_type().is_file() {
-        return Err(std::io::Error::new(
+        return Err(OpenWalkedError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "not a regular file",
-        ));
+        )));
     }
     if metadata.len() != size {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("{} bytes, not {size}", metadata.len()),
-        ));
+        return Err(OpenWalkedError::SizeChanged {
+            found: metadata.len(),
+        });
     }
     Ok(file)
 }

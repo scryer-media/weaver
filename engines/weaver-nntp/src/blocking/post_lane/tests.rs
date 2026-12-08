@@ -1999,13 +1999,23 @@ fn an_article_is_counted_from_the_offer_to_its_end() {
 // A BODY lane gone idle as an owned download lane does: its recall hands
 // back its socket id and drops the lane, permit and all. The ids recalled
 // are kept.
-fn idle_download_lane(
-    lane: crate::blocking::BlockingBodyLane,
-) -> (
-    Arc<std::sync::Mutex<Option<crate::blocking::BlockingBodyLane>>>,
-    Arc<std::sync::Mutex<Vec<u64>>>,
-) {
-    let owned = Arc::new(std::sync::Mutex::new(Some(lane)));
+struct IdleDownloadLane {
+    owned: Arc<std::sync::Mutex<Option<crate::blocking::BlockingBodyLane>>>,
+    recalled: Arc<std::sync::Mutex<Vec<u64>>>,
+}
+
+impl IdleDownloadLane {
+    fn held(&self) -> bool {
+        self.owned.lock().unwrap().is_some()
+    }
+
+    fn recalled(&self) -> Vec<u64> {
+        self.recalled.lock().unwrap().clone()
+    }
+}
+
+fn idle_download_lane(lane: crate::blocking::BlockingBodyLane) -> IdleDownloadLane {
+    let owned = Arc::new(std::sync::Mutex::new(None));
     let recalled = Arc::new(std::sync::Mutex::new(Vec::new()));
     let hook = {
         let owned = Arc::clone(&owned);
@@ -2015,8 +2025,17 @@ fn idle_download_lane(
             drop(owned.lock().unwrap().take());
         })
     };
-    owned.lock().unwrap().as_ref().unwrap().mark_idle(hook);
-    (owned, recalled)
+    // A waiting post recalls the lane as it registers, so the recall may
+    // run before the lane is parked: a lane already recalled is dropped.
+    lane.mark_idle(hook);
+    let mut parked = owned.lock().unwrap();
+    if recalled.lock().unwrap().is_empty() {
+        *parked = Some(lane);
+    } else {
+        drop(lane);
+    }
+    drop(parked);
+    IdleDownloadLane { owned, recalled }
 }
 
 // An idle download lane holds the server's one permit. A posting lane that
@@ -2035,15 +2054,15 @@ fn a_posting_lane_recalls_an_idle_download_lane_for_its_permit() {
 
     let body = acquire_body(&client).unwrap();
     let first = body.socket_id();
-    let (owned, recalled) = idle_download_lane(body);
+    let idle = idle_download_lane(body);
     let refused = refused_with(acquire_post(&client), "the idle lane holds the permit");
     assert!(
         matches!(refused, BlockingBodyLaneAcquireError::LocalCapacity),
         "{refused:?}"
     );
     assert!(pool.recall_idle_download_lane(ServerId(0)));
-    assert_eq!(*recalled.lock().unwrap(), vec![first]);
-    assert!(owned.lock().unwrap().is_none());
+    assert_eq!(idle.recalled(), vec![first]);
+    assert!(!idle.held());
     let post = acquire_post(&client).expect("the recalled lane's permit opens a posting lane");
     assert_eq!((post_dials.dials(), download_dials.dials()), (1, 1));
     assert!(
@@ -2083,6 +2102,11 @@ fn a_busy_download_lane_is_waited_for_never_recalled() {
         !pool.wait_permit_returned(&[ServerId(0)], std::future::ready(())),
         "a stop ends the wait"
     );
+    assert_eq!(
+        pool.socket_budget_snapshot(0).post_waiters,
+        0,
+        "a stop ends the count"
+    );
     std::thread::scope(|scope| {
         let waiting =
             scope.spawn(|| pool.wait_permit_returned(&[ServerId(0)], std::future::pending::<()>()));
@@ -2103,10 +2127,146 @@ fn a_free_permit_recalls_no_idle_download_lane() {
     let (download, _) = counted_route(&runtime);
     let client = pool_client(port, 2, download, None);
 
-    let (owned, recalled) = idle_download_lane(acquire_body(&client).unwrap());
+    let idle = idle_download_lane(acquire_body(&client).unwrap());
     assert!(!client.pool().recall_idle_download_lane(ServerId(0)));
-    assert!(recalled.lock().unwrap().is_empty());
-    drop(owned.lock().unwrap().take());
+    assert!(idle.recalled().is_empty());
+    drop(idle.owned.lock().unwrap().take());
     drop(client);
     assert_eq!(server.join().unwrap().len(), 1);
+}
+
+// Wait until `count` posts wait for a permit of the server: the budget
+// publishes each change, so nothing here depends on time.
+fn wait_post_waiters(runtime: &tokio::runtime::Runtime, client: &NntpClient, count: usize) {
+    let sockets = &client.pool().route(0, RouteRole::Download).sockets;
+    let mut changed = sockets.subscribe();
+    runtime.block_on(async {
+        while sockets.snapshot().post_waiters != count {
+            changed.changed().await.unwrap();
+        }
+    });
+}
+
+// A post waits while the one permit is held by a download lane with work in
+// flight. When that lane goes idle, it is recalled for the waiting post as
+// it registers its recall, with no idle release to wait out, and the post
+// opens on the permit it gives back.
+#[test]
+fn a_waiting_post_recalls_a_download_lane_as_it_goes_idle() {
+    let runtime = runtime();
+    let (port, server) = spawn_pool_server(2, b"340 send it\r\n", b"240 ok\r\n");
+    let (download, _) = counted_route(&runtime);
+    let client = pool_client(port, 1, download, None);
+    let pool = client.pool();
+
+    let body = acquire_body(&client).unwrap();
+    body.mark_active();
+    let first = body.socket_id();
+    refused_with(acquire_post(&client), "the busy lane holds the permit");
+    std::thread::scope(|scope| {
+        let waiting =
+            scope.spawn(|| pool.wait_permit_returned(&[ServerId(0)], std::future::pending::<()>()));
+        wait_post_waiters(&runtime, &client, 1);
+        let idle = idle_download_lane(body);
+        assert_eq!(idle.recalled(), vec![first]);
+        assert!(!idle.held());
+        assert!(
+            waiting.join().unwrap(),
+            "the recalled lane's permit came back"
+        );
+    });
+    wait_post_waiters(&runtime, &client, 0);
+    let post = acquire_post(&client).expect("the returned permit opens a posting lane");
+    drop(post);
+    drop(client);
+    assert_eq!(server.join().unwrap().len(), 2);
+}
+
+// The lane goes idle after the post found no permit but before its wait
+// began. The wait recalls it as it begins, so the post is not left waiting.
+// With no post waiting, the idle lane keeps its connection.
+#[test]
+fn a_lane_idle_before_the_wait_begins_is_recalled_as_it_begins() {
+    let runtime = runtime();
+    let (port, server) = spawn_pool_server(2, b"340 send it\r\n", b"240 ok\r\n");
+    let (download, download_dials) = counted_route(&runtime);
+    let client = pool_client(port, 1, download, None);
+    let pool = client.pool();
+
+    let body = acquire_body(&client).unwrap();
+    body.mark_active();
+    let first = body.socket_id();
+    let refused = refused_with(acquire_post(&client), "the busy lane holds the permit");
+    assert!(
+        matches!(refused, BlockingBodyLaneAcquireError::LocalCapacity),
+        "{refused:?}"
+    );
+    assert!(!pool.recall_idle_download_lane(ServerId(0)));
+    let idle = idle_download_lane(body);
+    assert!(idle.recalled().is_empty(), "no post waits yet");
+    assert!(idle.held());
+    assert!(pool.wait_permit_returned(&[ServerId(0)], std::future::pending::<()>()));
+    assert_eq!(idle.recalled(), vec![first]);
+    assert!(!idle.held());
+    assert_eq!(pool.socket_budget_snapshot(0).post_waiters, 0);
+    let post = acquire_post(&client).expect("the returned permit opens a posting lane");
+    assert_eq!(download_dials.dials(), 2);
+    drop(post);
+    drop(client);
+    assert_eq!(server.join().unwrap().len(), 2);
+}
+
+// Two posts wait while both permits are held by busy download lanes. One
+// lane going idle is recalled once: one post opens on its permit, the other
+// waits on, and the lane still busy is not taken. Its permit, when it comes
+// back, opens the second post.
+#[test]
+fn one_idle_lane_serves_one_of_two_waiting_posts() {
+    let runtime = runtime();
+    let (port, server) = spawn_pool_server(4, b"340 send it\r\n", b"240 ok\r\n");
+    let (download, _) = counted_route(&runtime);
+    let client = pool_client(port, 2, download, None);
+    let pool = client.pool();
+
+    let first = acquire_body(&client).unwrap();
+    first.mark_active();
+    let second = acquire_body(&client).unwrap();
+    second.mark_active();
+    let first_id = first.socket_id();
+    // A post as the posting worker runs it: lease, or wait for a permit and
+    // try again.
+    let post = || loop {
+        match acquire_post(&client) {
+            Ok(lane) => return lane,
+            Err(BlockingBodyLaneAcquireError::LocalCapacity) => {
+                assert!(pool.wait_permit_returned(&[ServerId(0)], std::future::pending::<()>()));
+            }
+            Err(error) => panic!("{error:?}"),
+        }
+    };
+    let (opened, opened_rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let posts = [0, 1].map(|_| {
+            let opened = opened.clone();
+            scope.spawn(move || {
+                let lane = post();
+                opened.send(()).unwrap();
+                lane
+            })
+        });
+        wait_post_waiters(&runtime, &client, 2);
+        let idle = idle_download_lane(first);
+        opened_rx.recv().unwrap();
+        // The post left waiting counts again after any retry it made.
+        wait_post_waiters(&runtime, &client, 1);
+        assert_eq!(idle.recalled(), vec![first_id]);
+        assert!(opened_rx.try_recv().is_err(), "one post still waits");
+        drop(second);
+        opened_rx.recv().unwrap();
+        for post in posts {
+            drop(post.join().unwrap());
+        }
+    });
+    drop(client);
+    assert_eq!(server.join().unwrap().len(), 4);
 }

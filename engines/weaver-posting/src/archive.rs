@@ -28,7 +28,7 @@ use thiserror::Error;
 use crate::cancel::PostCancel;
 use crate::identity::JobSeed;
 use crate::sniff::Sniffer;
-use crate::walk::{WalkedFile, open_walked};
+use crate::walk::{OpenWalkedError, WalkedFile, open_walked};
 
 // The LZMA2 level a compressed member is coded at.
 pub const LZMA2_LEVEL: u32 = 3;
@@ -508,15 +508,16 @@ impl Read for InputReader<'_> {
 // Open a member to read it: not a regular file of its walked size is a
 // changed input.
 pub(crate) fn open_input(file: &WalkedFile) -> Result<File, ArchiveError> {
-    open_walked(&file.path, file.size).map_err(|source| {
-        if source.kind() == std::io::ErrorKind::InvalidData {
-            ArchiveError::InputChanged {
-                name: file.name.clone(),
-            }
-        } else {
+    open_walked(&file.path, file.size).map_err(|error| match error {
+        OpenWalkedError::Io(source) if source.kind() != std::io::ErrorKind::InvalidData => {
             ArchiveError::Read {
                 name: file.name.clone(),
                 source,
+            }
+        }
+        OpenWalkedError::SizeChanged { .. } | OpenWalkedError::Io(_) => {
+            ArchiveError::InputChanged {
+                name: file.name.clone(),
             }
         }
     })
