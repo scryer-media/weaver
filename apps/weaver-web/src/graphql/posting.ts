@@ -76,6 +76,7 @@ export const UPLOAD_JOB_QUERY = gql`
       elapsedMs
       errorText
       nzbLength
+      nzbIncomplete
       tags
       progress {
         phase

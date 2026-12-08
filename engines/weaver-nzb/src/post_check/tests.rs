@@ -996,3 +996,73 @@ fn the_part_count_is_read_with_or_without_the_size() {
     );
     assert_eq!(subject_part_total("[1/2] - \"a.mkv\" yEnc 30000000"), None);
 }
+
+// A failed job's NZB: the incomplete entry first, and only some parts.
+
+fn failed_nzb() -> Nzb {
+    let manifest = manifest();
+    let mut nzb = nzb_for(&manifest);
+    nzb.meta.tags.insert(
+        0,
+        (INCOMPLETE_META.to_owned(), INCOMPLETE_META_VALUE.to_owned()),
+    );
+    nzb.files[0].segments.truncate(1);
+    nzb.files.truncate(2);
+    nzb
+}
+
+#[test]
+fn a_failed_jobs_nzb_is_well_formed_and_says_it_is_incomplete() {
+    let written = text(&failed_nzb());
+    assert!(
+        written.contains("<meta type=\"x-weaver-incomplete\">true</meta>"),
+        "{written}"
+    );
+    assert_eq!(
+        written.matches("x-weaver-incomplete").count(),
+        1,
+        "{written}"
+    );
+    let faults = check_nzb_well_formed(written.as_bytes());
+    assert!(faults.is_empty(), "{faults:?}");
+    let parsed = crate::parse_nzb(written.as_bytes()).unwrap();
+    assert!(is_incomplete(&parsed.meta));
+    assert!(!is_incomplete(&nzb_for(&manifest()).meta));
+}
+
+#[test]
+fn the_well_formed_check_refuses_what_the_parser_refuses_or_drops() {
+    assert!(matches!(
+        check_nzb_well_formed(b"not an nzb").as_slice(),
+        [NzbCheckFault::Parse {
+            file: None,
+            problem: ParseProblem::Refused(_)
+        }]
+    ));
+    let written = text(&failed_nzb());
+    let doc = edited(
+        &written,
+        "</segments>",
+        "\t<segment bytes=\"0\" number=\"9\">dropped@example.invalid</segment>\n\t\t</segments>",
+    );
+    assert_eq!(
+        check_nzb_well_formed(doc.as_bytes()),
+        [NzbCheckFault::Parse {
+            file: None,
+            problem: ParseProblem::DroppedSegments(1)
+        }]
+    );
+}
+
+#[test]
+fn the_well_formed_check_refuses_a_message_id_listed_twice() {
+    let written = text(&failed_nzb());
+    let doc = edited(&written, ">b1@example.invalid<", ">a1@example.invalid<");
+    assert_eq!(
+        check_nzb_well_formed(doc.as_bytes()),
+        [NzbCheckFault::Parse {
+            file: None,
+            problem: ParseProblem::DuplicateMessageIds(1)
+        }]
+    );
+}

@@ -111,9 +111,10 @@ pub(super) async fn job_nzb_download_handler(
 }
 
 // An upload job's NZB, streamed from its file, under the same READ scope as
-// a download's NZB, and named as one is. A job's NZB is read while posting
-// is off too, as its row is. Not found for a job with no NZB and for one
-// that is gone.
+// a download's NZB, and named as one is. A failed job's NZB, of only the
+// articles accepted before it failed, is named with `.failed.nzb`. A job's
+// NZB is read while posting is off too, as its row is. Not found for a job
+// with no NZB and for one that is gone.
 pub(super) async fn upload_nzb_download_handler(
     Path(job_id): Path<u64>,
     Extension(request_auth): Extension<super::RequestAuthContext>,
@@ -142,8 +143,16 @@ pub(super) async fn upload_nzb_download_handler(
         Ok(Ok(row)) => row,
         _ => return super::coded_status_response(StatusCode::INTERNAL_SERVER_ERROR),
     };
-    let Some((name, path)) = row.and_then(|row| Some((row.name, row.nzb_path?))) else {
+    let Some((name, path, incomplete)) = row.and_then(|row| {
+        let incomplete = row.nzb_incomplete();
+        Some((row.name, row.nzb_path?, incomplete))
+    }) else {
         return super::coded_status_response(StatusCode::NOT_FOUND);
+    };
+    let suffix = if incomplete {
+        weaver_server_core::posting::FAILED_NZB_SUFFIX
+    } else {
+        NZB_SUFFIX
     };
     let file = match tokio::fs::File::open(&path).await {
         Ok(file) => file,
@@ -160,7 +169,7 @@ pub(super) async fn upload_nzb_download_handler(
                 header::CONTENT_DISPOSITION,
                 format!(
                     "attachment; filename=\"{}\"",
-                    download_filename(&name, job_id)
+                    download_filename_with(&name, job_id, suffix)
                 ),
             ),
             (header::CONTENT_LENGTH, length.to_string()),
@@ -400,8 +409,14 @@ const MAX_DOWNLOAD_FILENAME_BYTES: usize = 200;
 // any other control character is dropped, and the name is cut to
 // `MAX_DOWNLOAD_FILENAME_BYTES` on a character boundary. A name with nothing
 // left is the job's id.
+const NZB_SUFFIX: &str = ".nzb";
+
 fn download_filename(title: &str, job_id: u64) -> String {
-    const SUFFIX: &str = ".nzb";
+    download_filename_with(title, job_id, NZB_SUFFIX)
+}
+
+// `download_filename` ending in `suffix`, which the length cap leaves whole.
+fn download_filename_with(title: &str, job_id: u64, suffix: &str) -> String {
     let trimmed = title
         .trim()
         .trim_end_matches(".nzb")
@@ -415,7 +430,7 @@ fn download_filename(title: &str, job_id: u64) -> String {
         })
         .collect::<String>();
     let mut base = safe.trim();
-    let room = MAX_DOWNLOAD_FILENAME_BYTES - SUFFIX.len();
+    let room = MAX_DOWNLOAD_FILENAME_BYTES - suffix.len();
     if base.len() > room {
         let mut end = room;
         while !base.is_char_boundary(end) {
@@ -424,9 +439,9 @@ fn download_filename(title: &str, job_id: u64) -> String {
         base = base[..end].trim_end();
     }
     if base.is_empty() {
-        format!("job-{job_id}{SUFFIX}")
+        format!("job-{job_id}{suffix}")
     } else {
-        format!("{base}{SUFFIX}")
+        format!("{base}{suffix}")
     }
 }
 
@@ -517,6 +532,25 @@ mod tests {
         let wide = download_filename(&"名".repeat(100), 1);
         assert!(wide.len() <= 200);
         assert_eq!(wide, format!("{}.nzb", "名".repeat(65)));
+    }
+
+    #[test]
+    fn a_failed_nzb_is_named_with_its_suffix_kept_whole() {
+        assert_eq!(
+            download_filename_with("Show.S01", 1, ".failed.nzb"),
+            "Show.S01.failed.nzb"
+        );
+        assert_eq!(
+            download_filename_with("Show.S01.nzb", 1, ".failed.nzb"),
+            "Show.S01.failed.nzb"
+        );
+        assert_eq!(
+            download_filename_with(" ", 4, ".failed.nzb"),
+            "job-4.failed.nzb"
+        );
+        let long = download_filename_with(&"y".repeat(500), 1, ".failed.nzb");
+        assert_eq!(long.len(), 200);
+        assert!(long.ends_with(".failed.nzb"));
     }
 
     #[test]

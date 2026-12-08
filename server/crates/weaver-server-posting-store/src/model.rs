@@ -137,6 +137,14 @@ pub struct UploadJobRow {
     pub staging_dir: Option<String>,
 }
 
+impl UploadJobRow {
+    // The job's NZB lists only the articles accepted before it failed: a
+    // failed job keeps an NZB only of that kind.
+    pub fn nzb_incomplete(&self) -> bool {
+        self.status == UploadStatus::Failed && self.nzb_path.is_some()
+    }
+}
+
 // What a job's runs have done, as last saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct UploadCounters {

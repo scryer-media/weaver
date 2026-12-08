@@ -32,7 +32,7 @@ use crate::clock::Clock;
 use crate::driver::{
     CheckpointSink, DEFAULT_CHECK_DELAY, DEFAULT_CHECKPOINT_INTERVAL, DEFAULT_CHECKPOINT_WINDOW,
     DEFAULT_LINE_LENGTH, Feed, Gate, Halt, PipelineWorker, PostCheckpoint, PostFile, PostJob,
-    PostJobError, PostLimits, PostProgress, PostResume, PostedJob, Run,
+    PostJobError, PostLimits, PostProgress, PostResume, PostedJob, Run, mark_incomplete,
 };
 use crate::geometry::{DEFAULT_ARTICLE_BYTES, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES};
 use crate::identity::IdentityPlan;
@@ -490,6 +490,10 @@ pub struct JobContext<'a, L, C> {
 pub struct JobRun {
     pub outcome: Result<PostedJob, JobError>,
     pub report: JobReport,
+    // When the run failed after a server accepted some of its articles: the
+    // NZB of the accepted parts, its head marked with `INCOMPLETE_META`.
+    // Never set on a cancel or for a job that succeeded.
+    pub failed_nzb: Option<Vec<u8>>,
 }
 
 // Run `plan` to its end.
@@ -499,10 +503,15 @@ pub fn run_job<L: PostingLanes, C: Clock>(
     context: &JobContext<'_, L, C>,
 ) -> JobRun {
     let started = context.clock.now();
-    let outcome = run(plan, options, context);
+    let mut failed_nzb = None;
+    let outcome = run(plan, options, context, &mut failed_nzb);
+    if matches!(outcome, Ok(_) | Err(JobError::Cancelled)) {
+        failed_nzb = None;
+    }
     let progress = context.progress;
     JobRun {
         outcome,
+        failed_nzb,
         report: JobReport {
             articles: progress.parts_delivered.load(Ordering::Acquire),
             bytes: progress.bytes_posted.load(Ordering::Acquire),
@@ -517,12 +526,16 @@ fn run<L: PostingLanes, C: Clock>(
     plan: &JobPlan,
     options: &RunOptions,
     context: &JobContext<'_, L, C>,
+    failed_nzb: &mut Option<Vec<u8>>,
 ) -> Result<PostedJob, JobError> {
     confirm_inputs(plan)?;
     let mut staging = Staging::open(&options.staging).map_err(JobError::Staging)?;
-    match run_staged(plan, options, context, &mut staging) {
+    match run_staged(plan, options, context, &mut staging, failed_nzb) {
         Ok(posted) => {
-            staging.delete_made().map_err(JobError::Staging)?;
+            if let Err(error) = staging.delete_made() {
+                *failed_nzb = mark_incomplete(&posted.nzb);
+                return Err(JobError::Staging(error));
+            }
             Ok(posted)
         }
         Err(JobError::Cancelled) if plan.settings.keep_staging => {
@@ -579,6 +592,7 @@ fn run_staged<L: PostingLanes, C: Clock>(
     options: &RunOptions,
     context: &JobContext<'_, L, C>,
     staging: &mut Staging,
+    failed_nzb: &mut Option<Vec<u8>>,
 ) -> Result<PostedJob, JobError> {
     let prior = options.resume_from.as_ref();
     let sets = recovery_sets(plan);
@@ -660,12 +674,15 @@ fn run_staged<L: PostingLanes, C: Clock>(
             interval: options.checkpoint_interval,
         },
     };
-    let posted = match run.post(&owners, workers) {
+    let posted = match run.post_keeping_accepted(&owners, workers, Some(failed_nzb)) {
         Ok(posted) => posted,
         Err(Halt::Worker(error)) => return Err(error),
         Err(Halt::Post(error)) => return Err(post_error(error)),
     };
-    confirm_inputs(plan)?;
+    if let Err(error) = confirm_inputs(plan) {
+        *failed_nzb = mark_incomplete(&posted.nzb);
+        return Err(error);
+    }
     Ok(posted)
 }
 

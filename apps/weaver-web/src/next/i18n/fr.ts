@@ -3532,6 +3532,7 @@ export const nextFr: LocaleDictionary = {
   "next.posting.jobGone": "Tâche introuvable",
   "next.posting.jobGoneBody": "Cette tâche de publication n'existe plus.",
   "next.posting.downloadNzb": "Télécharger le NZB",
+  "next.posting.downloadFailedNzb": "Télécharger le NZB en échec",
   "next.posting.nzbFailed": "Le NZB n'a pas pu être téléchargé.",
   "next.posting.nzbSaved": "{{name}} enregistré.",
   "next.posting.remove": "Retirer la tâche",

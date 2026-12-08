@@ -329,6 +329,10 @@ impl BlockingPostLane {
         if let Err(failure) = self.offer() {
             return Err(self.failed(failure));
         }
+        // The article takes its grant as it starts; it ends when it drops.
+        if let Some(upload) = &self.upload {
+            upload.meter.article(upload.egress, true);
+        }
         // One deadline for the article, its terminator and the flush.
         let deadline = article_deadline(Instant::now(), article_bytes);
         Ok(PostInFlight {
@@ -574,6 +578,9 @@ impl Drop for PostInFlight<'_> {
     fn drop(&mut self) {
         if !self.ended {
             self.lane.lose(NntpError::ConnectionClosed);
+        }
+        if let Some(upload) = &self.lane.upload {
+            upload.meter.article(upload.egress, false);
         }
     }
 }

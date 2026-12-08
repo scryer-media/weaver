@@ -3540,6 +3540,7 @@ export const nextDe: LocaleDictionary = {
   "next.posting.jobGone": "Auftrag nicht gefunden",
   "next.posting.jobGoneBody": "Dieser Posting-Auftrag existiert nicht mehr.",
   "next.posting.downloadNzb": "NZB herunterladen",
+  "next.posting.downloadFailedNzb": "Fehlgeschlagenes NZB herunterladen",
   "next.posting.nzbFailed": "Die NZB konnte nicht heruntergeladen werden.",
   "next.posting.nzbSaved": "{{name}} gespeichert.",
   "next.posting.remove": "Auftrag entfernen",

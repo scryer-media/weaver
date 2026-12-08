@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::error::{NzbError, NzbWriteRefusal};
-use crate::parser::parse_nzb_with_diagnostics;
-use crate::types::{Nzb, NzbFile};
+use crate::parser::{ParseDiagnostics, parse_nzb_with_diagnostics};
+use crate::types::{Nzb, NzbFile, NzbMeta};
 use crate::writer::{SEGMENT_BYTES_LIMIT, write_nzb};
 
 // One file as it was posted.
@@ -293,11 +293,62 @@ pub enum HeaderProblem {
     GroupsDiffer,
 }
 
-// Check a written NZB against what was posted. An empty list is a good NZB.
-pub fn check_posted_nzb(bytes: &[u8], manifest: &PostedManifest) -> Vec<NzbCheckFault> {
-    let mut faults = Vec::new();
+// The head entry a failed job's NZB carries, once, as its first tag: the
+// document lists only the articles that were accepted before the job failed,
+// and is not the whole upload. A complete NZB never carries it.
+pub const INCOMPLETE_META: &str = "x-weaver-incomplete";
+// The value written under `INCOMPLETE_META`.
+pub const INCOMPLETE_META_VALUE: &str = "true";
 
-    // (1) The parser takes the document whole.
+// Whether a parsed head says the document is a failed job's NZB.
+pub fn is_incomplete(meta: &NzbMeta) -> bool {
+    meta.tags.iter().any(|(key, _)| key == INCOMPLETE_META)
+}
+
+// Check that a written NZB is well formed, without a manifest: the parser
+// takes it whole, drops nothing, lists no message-ID twice, and writing it
+// back gives the same value and bytes. These are the checks that hold for a
+// failed job's NZB, which describes only part of the upload. An empty list is
+// a well-formed NZB.
+pub fn check_nzb_well_formed(bytes: &[u8]) -> Vec<NzbCheckFault> {
+    let mut faults = Vec::new();
+    let Some((nzb, diagnostics)) = parse_whole(bytes, &mut faults) else {
+        return faults;
+    };
+    for (index, notes) in diagnostics.files.iter().enumerate() {
+        if notes.duplicate_message_ids > 0 {
+            faults.push(NzbCheckFault::Parse {
+                file: Some(index),
+                problem: ParseProblem::DuplicateMessageIds(notes.duplicate_message_ids),
+            });
+        }
+    }
+    if let Some(broken) = round_trip(&nzb) {
+        faults.push(NzbCheckFault::RoundTrip(broken));
+    }
+    let mut seen = HashSet::<&str>::new();
+    let mut repeated = HashSet::<&str>::new();
+    for segment in nzb.files.iter().flat_map(|file| &file.segments) {
+        for id in &segment.message_ids {
+            if !seen.insert(id.as_str()) {
+                repeated.insert(id.as_str());
+            }
+        }
+    }
+    if !repeated.is_empty() {
+        faults.push(NzbCheckFault::Parse {
+            file: None,
+            problem: ParseProblem::DuplicateMessageIds(
+                u32::try_from(repeated.len()).unwrap_or(u32::MAX),
+            ),
+        });
+    }
+    faults
+}
+
+// (1) The parser takes the document whole: a refusal, dropped segments and
+// dropped files are faults. `None` when the parser refused it.
+fn parse_whole(bytes: &[u8], faults: &mut Vec<NzbCheckFault>) -> Option<(Nzb, ParseDiagnostics)> {
     let (nzb, diagnostics) = match parse_nzb_with_diagnostics(bytes) {
         Ok(parsed) => parsed,
         Err(error) => {
@@ -305,7 +356,7 @@ pub fn check_posted_nzb(bytes: &[u8], manifest: &PostedManifest) -> Vec<NzbCheck
                 file: None,
                 problem: ParseProblem::Refused(error.to_string()),
             });
-            return faults;
+            return None;
         }
     };
     let dropped_segments = diagnostics
@@ -328,6 +379,17 @@ pub fn check_posted_nzb(bytes: &[u8], manifest: &PostedManifest) -> Vec<NzbCheck
             problem: ParseProblem::DroppedFiles(diagnostics.files_without_segments),
         });
     }
+    Some((nzb, diagnostics))
+}
+
+// Check a written NZB against what was posted. An empty list is a good NZB.
+pub fn check_posted_nzb(bytes: &[u8], manifest: &PostedManifest) -> Vec<NzbCheckFault> {
+    let mut faults = Vec::new();
+
+    // (1) The parser takes the document whole.
+    let Some((nzb, diagnostics)) = parse_whole(bytes, &mut faults) else {
+        return faults;
+    };
 
     // Every posted ID, to the file and part it was posted for, built once.
     let mut posted = HashMap::<&str, (usize, u32)>::new();

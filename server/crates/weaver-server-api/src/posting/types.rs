@@ -564,6 +564,10 @@ pub struct UploadJobGql {
     pub nzb_length: Option<u64>,
     /// The NZB's BLAKE3 hash in hex, once written.
     pub nzb_blake3: Option<String>,
+    /// The NZB is a failed job's: it lists only the articles accepted before
+    /// the job failed, and its head carries `x-weaver-incomplete`. False for
+    /// a posted job's NZB, and when there is none.
+    pub nzb_incomplete: bool,
     /// Its progress as a page read it for every job at once; `None` when
     /// it is read on its own.
     #[graphql(skip)]
@@ -576,6 +580,7 @@ pub struct UploadJobGql {
 
 impl From<UploadJobRow> for UploadJobGql {
     fn from(row: UploadJobRow) -> Self {
+        let nzb_incomplete = row.nzb_incomplete();
         Self {
             id: row.id,
             kind: row.kind.into(),
@@ -594,6 +599,7 @@ impl From<UploadJobRow> for UploadJobGql {
             elapsed_ms: row.counters.elapsed_ms,
             error_code: row.error_code,
             error_text: row.error_text,
+            nzb_incomplete,
             nzb_length: row.nzb_len,
             nzb_blake3: row.nzb_blake3.map(hex::encode),
             live: None,

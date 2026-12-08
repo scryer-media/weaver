@@ -3394,6 +3394,7 @@ export const nextEn: LocaleDictionary = {
   "next.posting.jobGone": "Job not found",
   "next.posting.jobGoneBody": "This upload job no longer exists.",
   "next.posting.downloadNzb": "Download NZB",
+  "next.posting.downloadFailedNzb": "Download failed NZB",
   "next.posting.nzbFailed": "The NZB could not be downloaded.",
   "next.posting.nzbSaved": "Saved {{name}}.",
   "next.posting.remove": "Remove job",

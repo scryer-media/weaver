@@ -3390,6 +3390,7 @@ export const nextKo: LocaleDictionary = {
   "next.posting.jobGone": "작업을 찾을 수 없음",
   "next.posting.jobGoneBody": "이 게시 작업은 더 이상 없습니다.",
   "next.posting.downloadNzb": "NZB 다운로드",
+  "next.posting.downloadFailedNzb": "실패한 NZB 다운로드",
   "next.posting.nzbFailed": "NZB를 다운로드하지 못했습니다.",
   "next.posting.nzbSaved": "{{name}}을(를) 저장했습니다.",
   "next.posting.remove": "작업 제거",
