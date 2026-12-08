@@ -10,7 +10,7 @@ use super::super::time_left;
 use super::*;
 use crate::connection::PipeliningCapability;
 use crate::fused_yenc::FusedArticleBody;
-use crate::post_article::{PostHeaders, PostPart, build_article};
+use crate::post_article::{PostHeaders, PostPart, build_article, write_head, write_tail};
 use crate::transfer::{QuotaRejection, ServerTransferSnapshot, StableServerId, TransferScope};
 use weaver_yenc::CrcVerification;
 
@@ -2002,4 +2002,105 @@ fn a_posting_probe_leaves_recovery_on_its_post_answer() {
         drop(client);
         server.join().unwrap();
     }
+}
+
+// An article sent in pieces as it is encoded reaches the server as the
+// article `build_article` builds.
+#[test]
+fn an_article_sent_as_it_is_encoded_arrives_as_built() {
+    let raw: Vec<u8> = (0..300_000u32).map(|i| (i * 31 + i / 7) as u8).collect();
+    let (built, pcrc32) = last_part_article("<pieces@example.invalid>", &raw, 0x1234_5678);
+    let (config, server) = spawn_server(
+        LISTS_POST,
+        vec![
+            Step::Answer("POST", b"340 send article\r\n"),
+            Step::TakeArticle(b"240 <server@example.invalid> article posted\r\n"),
+        ],
+    );
+    let newsgroups = vec!["alt.binaries.test".to_string()];
+    let headers = PostHeaders {
+        from: "Poster <poster@example.invalid>",
+        newsgroups: &newsgroups,
+        subject: "[1/1] - \"file.bin\" yEnc (2/2)",
+        message_id: "<pieces@example.invalid>",
+        date_unix: 1_796_670_000,
+    };
+    let part = PostPart {
+        name: "file.bin",
+        file_size: 750_000 + raw.len() as u64,
+        part: 2,
+        total_parts: 2,
+        begin: 750_000,
+        line_length: 128,
+        file_crc32: Some(0x1234_5678),
+    };
+
+    let mut lane = BlockingPostLane::connect(&config).unwrap();
+    let mut in_flight = lane.begin_post(raw.len() as u64).unwrap();
+    let mut out = Vec::new();
+    write_head(&headers, &part, raw.len() as u64, &mut out).unwrap();
+    in_flight.write(&out).unwrap();
+    let mut encoder = weaver_yenc::BodyEncoder::new(part.line_length).unwrap();
+    for piece in raw.chunks(65_536) {
+        out.clear();
+        encoder.encode(piece, &mut out).unwrap();
+        in_flight.write(&out).unwrap();
+    }
+    out.clear();
+    encoder.finish(&mut out).unwrap();
+    write_tail(&part, pcrc32, raw.len() as u64, Some(0x1234_5678), &mut out).unwrap();
+    in_flight.write(&out).unwrap();
+    let posted = in_flight.finish().unwrap();
+    assert_eq!(
+        posted.server_message_id.as_deref(),
+        Some("server@example.invalid")
+    );
+    assert!(lane.is_healthy());
+
+    let seen = finish(lane, server);
+    assert!(seen.articles == vec![built]);
+    assert_eq!(seen.after_steps, b"QUIT\r\n");
+    server_caps::forget(&config.host, config.port);
+}
+
+// An article left without its end leaves the server inside it: the lane is
+// lost, and the next offer fails before anything is sent.
+#[test]
+fn an_article_dropped_unfinished_loses_the_lane() {
+    let (config, server) = spawn_server(
+        LISTS_POST,
+        vec![
+            Step::Answer("POST", b"340 send article\r\n"),
+            Step::HangUpMidArticle(5),
+        ],
+    );
+
+    let mut lane = BlockingPostLane::connect(&config).unwrap();
+    let mut in_flight = lane.begin_post(1000).unwrap();
+    in_flight.write(b"From:").unwrap();
+    drop(in_flight);
+    assert!(!lane.is_healthy());
+    let Err(failure) = lane.begin_post(1000) else {
+        panic!("a lost lane offered an article");
+    };
+    assert_eq!(failure.point, PostPoint::BeforeArticle);
+
+    let seen = finish(lane, server);
+    assert_eq!(seen.articles, vec![b"From:".to_vec()]);
+    assert_eq!(seen.commands, ["CAPABILITIES", "POST"]);
+    server_caps::forget(&config.host, config.port);
+}
+
+// The deadline set when the article is offered covers the most bytes its raw
+// part can encode to, at the shortest line a posted article may have.
+#[test]
+fn the_offered_deadline_covers_the_largest_encoding() {
+    let raw = 750_000u64;
+    let bound = encoded_upper_bound(raw);
+    assert!(
+        bound >= weaver_yenc::encode_max_len(raw as usize, crate::post_article::MIN_LINE_LENGTH)
+    );
+    assert!(bound >= weaver_yenc::encode_max_len(raw as usize, 128));
+    let start = Instant::now();
+    assert!(article_deadline(start, bound) >= article_deadline(start, raw as usize * 2));
 }

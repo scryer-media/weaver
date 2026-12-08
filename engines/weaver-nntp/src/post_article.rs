@@ -113,6 +113,55 @@ pub fn build_article(
     })
 }
 
+// Append the head of one article to `out`: its header lines, the empty line,
+// and the `=ybegin` and `=ypart` lines of a part of `part_bytes` bytes. The
+// body and `write_tail` follow it. `part.file_crc32` is not read: the tail
+// carries the file's CRC. Nothing is appended when the article is refused.
+pub fn write_head(
+    headers: &PostHeaders,
+    part: &PostPart,
+    part_bytes: u64,
+    out: &mut Vec<u8>,
+) -> Result<(), PostArticleError> {
+    check(headers, part, part_bytes, None)?;
+    head(headers, part, part_bytes, out);
+    Ok(())
+}
+
+// Append the tail of one article to `out`: the CRLF ending the body's last
+// line and the `=yend` line of a part of `part_bytes` bytes whose CRC32 is
+// `pcrc32`. `file_crc32` is the whole file's CRC32, written as `crc32=` on
+// a last part: required on the last part of a file of several parts and
+// refused on any other part. A file of one part writes its part CRC there
+// itself; a value given for it must equal that CRC. Nothing is appended when
+// the tail is refused.
+pub fn write_tail(
+    part: &PostPart,
+    pcrc32: u32,
+    part_bytes: u64,
+    file_crc32: Option<u32>,
+    out: &mut Vec<u8>,
+) -> Result<(), PostArticleError> {
+    check_file_crc(part, file_crc32)?;
+    let file_crc32 = match (part.total_parts, file_crc32) {
+        (1, None) => pcrc32,
+        (1, Some(given)) if given == pcrc32 => given,
+        (1, Some(given)) => return Err(PostArticleError::FileCrcMismatch { given, pcrc32 }),
+        // `check_file_crc` has refused every other combination.
+        (_, given) => given.unwrap_or_default(),
+    };
+    let _ = write!(
+        out,
+        "\r\n=yend size={} part={} pcrc32={:08x}",
+        part_bytes, part.part, pcrc32
+    );
+    if part.part == part.total_parts {
+        let _ = write!(out, " crc32={file_crc32:08x}");
+    }
+    out.extend_from_slice(b"\r\n");
+    Ok(())
+}
+
 // The framing around one encoder call. `encode` appends the yEnc body of
 // `raw` to `out` as one call that ends the article.
 fn build_with(
@@ -123,8 +172,32 @@ fn build_with(
     encode: impl FnOnce(&[u8], &mut Vec<u8>) -> Result<usize, EncodeError>,
 ) -> Result<BuiltArticle, PostArticleError> {
     out.clear();
-    check(headers, part, raw)?;
+    let len = raw.len() as u64;
+    check(headers, part, len, Some(part.file_crc32))?;
+    let body_start = head(headers, part, len, out);
 
+    let mut crc = Crc32::new();
+    crc.update(raw);
+    let pcrc32 = crc.finalize();
+    if let Err(error) = encode(raw, out) {
+        out.clear();
+        return Err(PostArticleError::Encode(error.to_string()));
+    }
+    if let Err(error) = write_tail(part, pcrc32, len, part.file_crc32, out) {
+        out.clear();
+        return Err(error);
+    }
+
+    Ok(BuiltArticle {
+        pcrc32,
+        body_bytes: out.len() - body_start,
+    })
+}
+
+// Append the header lines, the empty line and the yEnc framing of a checked
+// part to `out`, and return where the body section (`=ybegin`) starts.
+fn head(headers: &PostHeaders, part: &PostPart, len: u64, out: &mut Vec<u8>) -> usize {
+    let head_start = out.len();
     header_line(out, "From", headers.from);
     out.extend_from_slice(b"Newsgroups: ");
     for (index, group) in headers.newsgroups.iter().enumerate() {
@@ -142,30 +215,15 @@ fn build_with(
     write_rfc5322_date(out, headers.date_unix);
     out.extend_from_slice(b"\r\n");
     debug_assert!(
-        out.split(|&byte| byte == b'\n')
+        out[head_start..]
+            .split(|&byte| byte == b'\n')
             .all(|line| line.first() != Some(&b'.')),
         "a header line begins with a dot"
     );
     out.extend_from_slice(b"\r\n");
     let body_start = out.len();
-
-    let mut crc = Crc32::new();
-    crc.update(raw);
-    let pcrc32 = crc.finalize();
-    let file_crc32 = match (part.total_parts, part.file_crc32) {
-        (1, None) => pcrc32,
-        (1, Some(given)) if given == pcrc32 => given,
-        (1, Some(given)) => {
-            out.clear();
-            return Err(PostArticleError::FileCrcMismatch { given, pcrc32 });
-        }
-        // `check` has refused every other combination.
-        (_, given) => given.unwrap_or_default(),
-    };
-    let is_last = part.part == part.total_parts;
-    let len = raw.len() as u64;
-    // The yEnc framing `weaver_yenc::encode_part` writes, with the whole
-    // file's CRC added to `=yend` when it is known.
+    // The yEnc framing `weaver_yenc::encode_part` writes; the tail adds the
+    // whole file's CRC to `=yend` when it is known.
     let _ = write!(
         out,
         "=ybegin part={} total={} line={} size={} name={}\r\n=ypart begin={} end={}\r\n",
@@ -177,27 +235,17 @@ fn build_with(
         part.begin + 1,
         part.begin + len,
     );
-    if let Err(error) = encode(raw, out) {
-        out.clear();
-        return Err(PostArticleError::Encode(error.to_string()));
-    }
-    let _ = write!(
-        out,
-        "\r\n=yend size={} part={} pcrc32={:08x}",
-        len, part.part, pcrc32
-    );
-    if is_last {
-        let _ = write!(out, " crc32={file_crc32:08x}");
-    }
-    out.extend_from_slice(b"\r\n");
-
-    Ok(BuiltArticle {
-        pcrc32,
-        body_bytes: out.len() - body_start,
-    })
+    body_start
 }
 
-fn check(headers: &PostHeaders, part: &PostPart, raw: &[u8]) -> Result<(), PostArticleError> {
+// `file_crc32` is `Some(value)` to check the file CRC32 rules too, in their
+// place among the others, and `None` to leave them to the tail.
+fn check(
+    headers: &PostHeaders,
+    part: &PostPart,
+    len: u64,
+    file_crc32: Option<Option<u32>>,
+) -> Result<(), PostArticleError> {
     check_value("From", headers.from)?;
     check_value("Subject", headers.subject)?;
     let message_id = bare_message_id(headers.message_id);
@@ -234,7 +282,7 @@ fn check(headers: &PostHeaders, part: &PostPart, raw: &[u8]) -> Result<(), PostA
             line_length: part.line_length,
         });
     }
-    if raw.is_empty() {
+    if len == 0 {
         return Err(PostArticleError::EmptyPart);
     }
     if part.part == 0 || part.part > part.total_parts {
@@ -243,9 +291,29 @@ fn check(headers: &PostHeaders, part: &PostPart, raw: &[u8]) -> Result<(), PostA
             total_parts: part.total_parts,
         });
     }
+    if let Some(file_crc32) = file_crc32 {
+        check_file_crc(part, file_crc32)?;
+    }
+    if part
+        .begin
+        .checked_add(len)
+        .is_none_or(|end| end > part.file_size)
+    {
+        return Err(PostArticleError::PartOutsideFile {
+            begin: part.begin,
+            len,
+            file_size: part.file_size,
+        });
+    }
+    Ok(())
+}
+
+// The file CRC32 rules: required on the last part of a file of several
+// parts, refused on any other part.
+fn check_file_crc(part: &PostPart, file_crc32: Option<u32>) -> Result<(), PostArticleError> {
     if part.total_parts > 1 {
         let is_last = part.part == part.total_parts;
-        match (is_last, part.file_crc32) {
+        match (is_last, file_crc32) {
             (true, None) => {
                 return Err(PostArticleError::FileCrcMissing {
                     part: part.part,
@@ -260,18 +328,6 @@ fn check(headers: &PostHeaders, part: &PostPart, raw: &[u8]) -> Result<(), PostA
             }
             _ => {}
         }
-    }
-    let len = raw.len() as u64;
-    if part
-        .begin
-        .checked_add(len)
-        .is_none_or(|end| end > part.file_size)
-    {
-        return Err(PostArticleError::PartOutsideFile {
-            begin: part.begin,
-            len,
-            file_size: part.file_size,
-        });
     }
     Ok(())
 }

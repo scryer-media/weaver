@@ -53,8 +53,8 @@ use crate::types::{ArticleId, Capabilities, Response};
 
 mod post_lane;
 pub use post_lane::{
-    BlockingPostLane, POST_WRITE_FLOOR_BYTES_PER_SEC, PostDisposition, PostFailure, PostPoint,
-    PostVerdict, Posted, post_verdict,
+    BlockingPostLane, POST_WRITE_FLOOR_BYTES_PER_SEC, PostDisposition, PostFailure, PostInFlight,
+    PostPoint, PostVerdict, Posted, post_verdict,
 };
 
 const MIN_TIMEOUT: Duration = Duration::from_secs(1);

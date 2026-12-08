@@ -230,6 +230,30 @@ impl BlockingPostLane {
     // terminator. `Ok` is the server's 240, with the Message-ID the server
     // named in it, if it named one.
     pub fn post(&mut self, article: &[u8]) -> std::result::Result<Posted, PostFailure> {
+        let mut in_flight = self.begin(article.len())?;
+        in_flight.write(article)?;
+        in_flight.finish()
+    }
+
+    // Offer one article that is sent as it is encoded: POST, and the 340.
+    // The article's bytes follow through [`PostInFlight::write`], its head
+    // (`post_article::write_head`), body and tail
+    // (`post_article::write_tail`) in order, and
+    // [`PostInFlight::finish`] ends it. The article's one deadline is set
+    // here, from the most bytes a part of `raw_part_bytes` raw bytes can take
+    // once encoded, at the shortest line a posted article may have.
+    pub fn begin_post(
+        &mut self,
+        raw_part_bytes: u64,
+    ) -> std::result::Result<PostInFlight<'_>, PostFailure> {
+        self.begin(encoded_upper_bound(raw_part_bytes))
+    }
+
+    // POST and its 340, for an article of at most `article_bytes` bytes.
+    fn begin(
+        &mut self,
+        article_bytes: usize,
+    ) -> std::result::Result<PostInFlight<'_>, PostFailure> {
         if !self.is_healthy() {
             let error = self
                 .lost
@@ -240,18 +264,36 @@ impl BlockingPostLane {
                 error,
             });
         }
-        let failure = match self.post_once(article) {
-            Ok(posted) => return Ok(posted),
-            Err(failure) => failure,
-        };
-        if !failure.verdict().keep_connection {
-            self.conn.poisoned = true;
-            self.lost = Some(clone_nntp_error(&failure.error));
+        if let Err(failure) = self.offer() {
+            return Err(self.failed(failure));
         }
-        Err(failure)
+        // One deadline for the article, its terminator and the flush.
+        let deadline = article_deadline(Instant::now(), article_bytes);
+        Ok(PostInFlight {
+            lane: self,
+            deadline,
+            ended: false,
+        })
     }
 
-    fn post_once(&mut self, article: &[u8]) -> std::result::Result<Posted, PostFailure> {
+    // A failure of this lane's POST: a connection the server left in an
+    // unknown place is not used again.
+    fn failed(&mut self, failure: PostFailure) -> PostFailure {
+        if !failure.verdict().keep_connection {
+            self.lose(clone_nntp_error(&failure.error));
+        }
+        failure
+    }
+
+    fn lose(&mut self, error: NntpError) {
+        self.conn.poisoned = true;
+        if self.lost.is_none() {
+            self.lost = Some(error);
+        }
+    }
+
+    // POST, and the server's offer to take the article (340).
+    fn offer(&mut self) -> std::result::Result<(), PostFailure> {
         let at = |point| move |error| PostFailure { point, error };
 
         self.conn
@@ -288,15 +330,17 @@ impl BlockingPostLane {
             });
         }
         server_caps::note_posting_accepted(&self.conn.host, self.conn.port);
+        Ok(())
+    }
 
-        // One deadline for the article, its terminator and the flush.
-        let deadline = article_deadline(Instant::now(), article.len());
+    // The terminator, and the server's reply to the article.
+    fn end_article(&mut self, deadline: Instant) -> std::result::Result<Posted, PostFailure> {
+        let at = |point| move |error| PostFailure { point, error };
+
         self.conn
-            .write_bytes_before(article, deadline)
-            .and_then(|()| self.conn.write_bytes_before(ARTICLE_TERMINATOR, deadline))
+            .write_bytes_before(ARTICLE_TERMINATOR, deadline)
             .and_then(|()| self.conn.flush_commands_before(deadline))
             .map_err(at(PostPoint::Sending))?;
-
         let reply = self
             .conn
             .read_response()
@@ -344,6 +388,69 @@ impl BlockingPostLane {
     }
 }
 
+// One article being sent on a posting lane, after the server's 340. Dropped
+// without [`PostInFlight::finish`], the server is left in the middle of an
+// article, so the lane is lost.
+pub struct PostInFlight<'a> {
+    lane: &'a mut BlockingPostLane,
+    deadline: Instant,
+    // The article ended: finished, or failed and the lane lost.
+    ended: bool,
+}
+
+impl PostInFlight<'_> {
+    // Send the next bytes of the article. A failure is at
+    // [`PostPoint::Sending`], and the lane is lost.
+    pub fn write(&mut self, bytes: &[u8]) -> std::result::Result<(), PostFailure> {
+        let written = if self.ended {
+            Err(self
+                .lane
+                .lost
+                .as_ref()
+                .map_or(NntpError::ConnectionClosed, clone_nntp_error))
+        } else {
+            self.lane.conn.write_bytes_before(bytes, self.deadline)
+        };
+        written.map_err(|error| {
+            self.ended = true;
+            self.lane.failed(PostFailure {
+                point: PostPoint::Sending,
+                error,
+            })
+        })
+    }
+
+    // End the article: its terminator, and the server's reply. `Ok` is the
+    // server's 240, with the Message-ID the server named in it, if it named
+    // one.
+    pub fn finish(mut self) -> std::result::Result<Posted, PostFailure> {
+        if self.ended {
+            let error = self
+                .lane
+                .lost
+                .as_ref()
+                .map_or(NntpError::ConnectionClosed, clone_nntp_error);
+            return Err(PostFailure {
+                point: PostPoint::Sending,
+                error,
+            });
+        }
+        self.ended = true;
+        let deadline = self.deadline;
+        self.lane
+            .end_article(deadline)
+            .map_err(|failure| self.lane.failed(failure))
+    }
+}
+
+impl Drop for PostInFlight<'_> {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.lane.lose(NntpError::ConnectionClosed);
+        }
+    }
+}
+
 // Replies to POST, or to the article after it, that show a server in
 // recovery working: the offer (340), a refusal to take posts (440, 500), and
 // a post it turned down (441).
@@ -352,6 +459,21 @@ fn answers_recovery(code: u16) -> bool {
 }
 
 const ARTICLE_TERMINATOR: &[u8] = b".\r\n";
+
+// Most bytes the head of a posted article takes: its header lines and the
+// `=ybegin` and `=ypart` lines. Only an article's write deadline reads it.
+const HEAD_ALLOWANCE_BYTES: usize = 8 * 1024;
+
+// The most bytes an article of `raw_part_bytes` raw bytes takes with its head
+// and tail, yEnc-encoded at the shortest line a posted article may have.
+fn encoded_upper_bound(raw_part_bytes: u64) -> usize {
+    let raw = usize::try_from(raw_part_bytes).unwrap_or(usize::MAX / 4);
+    weaver_yenc::encode_max_len(
+        raw.min(usize::MAX / 4),
+        crate::post_article::MIN_LINE_LENGTH,
+    )
+    .saturating_add(HEAD_ALLOWANCE_BYTES)
+}
 
 // When the write of an article of `len` bytes, started at `start`, must be
 // done: its bytes and terminator at the floor rate.

@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use weaver_yenc::crc::Crc32;
 use weaver_yenc::{CrcVerification, EncoderTier, encode_body_with_tier, encode_max_len};
 
 fn groups() -> Vec<String> {
@@ -597,4 +598,85 @@ fn no_built_article_ever_needs_dot_stuffing() {
             assert_sendable_unstuffed(&out, &format!("detected, line {line_length}, {label}"));
         }
     }
+}
+
+// The head, the body encoded in pieces and the tail make the article
+// `build_article` builds, byte for byte, for every part kind.
+#[test]
+fn head_pieces_and_tail_make_the_built_article() {
+    let newsgroups = groups();
+    let raw: Vec<u8> = (0..70_000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    let len = raw.len() as u64;
+    let mut crc = Crc32::new();
+    crc.update(&raw);
+    let file_crc = crc.finalize();
+    let one = || PostPart {
+        file_size: len,
+        total_parts: 1,
+        ..part(len)
+    };
+    let last = PostPart {
+        part: 2,
+        begin: len,
+        file_crc32: Some(0x0bad_cafe),
+        ..part(len * 2)
+    };
+    for (kind, part, file_crc32) in [
+        ("one part", one(), None),
+        ("one part, crc given", one(), Some(file_crc)),
+        ("first of two", part(len * 2), None),
+        ("last of two", last, Some(0x0bad_cafe)),
+    ] {
+        let mut built = Vec::new();
+        let whole = build_article(&headers(&newsgroups), &part, &raw, &mut built).unwrap();
+        for step in [1, 61, 128, 4096, 65_536] {
+            let mut out = Vec::new();
+            write_head(&headers(&newsgroups), &part, raw.len() as u64, &mut out).unwrap();
+            let mut encoder = weaver_yenc::BodyEncoder::new(part.line_length).unwrap();
+            let mut crc = Crc32::new();
+            for piece in raw.chunks(step) {
+                crc.update(piece);
+                encoder.encode(piece, &mut out).unwrap();
+            }
+            encoder.finish(&mut out).unwrap();
+            let pcrc32 = crc.finalize();
+            assert_eq!(pcrc32, whole.pcrc32, "{kind}, pieces of {step}");
+            write_tail(&part, pcrc32, raw.len() as u64, file_crc32, &mut out).unwrap();
+            assert!(out == built, "{kind}, pieces of {step}");
+        }
+    }
+}
+
+#[test]
+fn a_refused_head_or_tail_appends_nothing() {
+    let newsgroups = groups();
+    let mut out = b"kept".to_vec();
+    assert_eq!(
+        write_head(&headers(&newsgroups), &part(1000), 0, &mut out),
+        Err(PostArticleError::EmptyPart)
+    );
+    let mut last = part(1300);
+    last.part = 2;
+    last.begin = 1000;
+    assert_eq!(
+        write_tail(&last, 1, 300, None, &mut out),
+        Err(PostArticleError::FileCrcMissing {
+            part: 2,
+            total_parts: 2
+        })
+    );
+    let one = PostPart {
+        total_parts: 1,
+        ..part(300)
+    };
+    assert_eq!(
+        write_tail(&one, 1, 300, Some(2), &mut out),
+        Err(PostArticleError::FileCrcMismatch {
+            given: 2,
+            pcrc32: 1
+        })
+    );
+    assert_eq!(out, b"kept");
 }

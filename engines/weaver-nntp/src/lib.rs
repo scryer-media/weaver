@@ -70,7 +70,9 @@ pub use connection::{PipeliningCapability, ServerConfig};
 pub use error::{NntpError, Result};
 pub use health::{CooldownReason, HealthConfig, HealthTracker, ServerHealth, ServerState};
 pub use pool::{NntpPool, PoolConfig, ServerId, ServerIdentity, ServerPoolConfig};
-pub use post_article::{BuiltArticle, PostArticleError, PostHeaders, PostPart, build_article};
+pub use post_article::{
+    BuiltArticle, PostArticleError, PostHeaders, PostPart, build_article, write_head, write_tail,
+};
 pub use server_caps::Posting;
 pub use server_set::{MAX_PROVIDERS, ServerRemap, ServerSet};
 pub use tls::TlsCipherPreference;
