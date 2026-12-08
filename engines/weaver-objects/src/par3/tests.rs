@@ -2,16 +2,20 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 mod bounded;
+mod cohorts;
 mod columns;
 mod elimination;
 mod facts;
+mod grant;
 mod indexes;
 #[cfg(unix)]
 mod measure;
 mod past_hole;
+mod raise;
 mod readback;
 mod rebuild_absent;
 mod recovery_contracts;
+mod scans;
 
 #[test]
 fn changed_source_invalidates_both_par3_rulings() {
@@ -1398,7 +1402,7 @@ fn now(job: &Job<Par3>) -> Vec<VolumeIndex> {
 fn named(job: &Job<Par3>, raised: &[VolumeIndex]) -> Vec<u64> {
     raised
         .iter()
-        .map(|volume| job.object.volumes[volume.0 as usize].named_blocks.unwrap())
+        .map(|volume| job.object.volumes[volume.0 as usize].named_rows.unwrap())
         .collect()
 }
 
