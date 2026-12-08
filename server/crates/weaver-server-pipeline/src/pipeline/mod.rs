@@ -465,12 +465,27 @@ pub struct DownloadLaneRefillRequest {
     // `download_lanes_active{mode="sequential"}`. Lanes therefore carry the
     // booked mode forward and update it from each granted lease.
     pub(super) current_mode: DownloadLaneMode,
+    // On the ask a lane makes once its pipe is dry, after a park for want of
+    // work that ended an idle hold: when that hold began. The ask is held
+    // only for what is left of the same window, so a lane out of work is
+    // held for `DOWNLOAD_REFILL_IDLE_HOLD` in all, not once per ask.
+    pub(super) idle_since: Option<Instant>,
     pub response_tx: oneshot::Sender<DownloadLaneRefillResponse>,
+}
+
+impl DownloadLaneRefillRequest {
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    pub fn idle_since(&self) -> Option<Instant> {
+        self.idle_since
+    }
 }
 
 pub struct DownloadLaneRefillResponse {
     pub lease: Option<DownloadBatchLease>,
     pub park_reason: LaneParkReason,
+    // Set on a park for want of work that ended an idle hold: when the hold
+    // began. The lane hands it back on its next ask.
+    pub idle_since: Option<Instant>,
 }
 
 pub struct DownloadLaneParked {

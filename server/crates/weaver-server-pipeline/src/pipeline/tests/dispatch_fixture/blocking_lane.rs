@@ -88,7 +88,7 @@ impl LaneGuard {
             Some(request) = self.pipeline.download_refill_rx.recv() => {
                 LaneProgress::RefillDeclined(request.response_tx.send(DownloadLaneRefillResponse {
                     lease: None,
-                    park_reason: LaneParkReason::NoWork,
+                    park_reason: LaneParkReason::NoWork, idle_since: None,
                 }).is_ok())
             }
             Some(_) = self.pipeline.download_lane_parked_rx.recv() => LaneProgress::Parked,

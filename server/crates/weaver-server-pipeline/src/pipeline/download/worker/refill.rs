@@ -151,7 +151,18 @@ impl Pipeline {
         &mut self,
         request: DownloadLaneRefillRequest,
     ) {
-        self.answer_download_lane_refill(request, Instant::now(), None);
+        self.handle_download_lane_refill_request_at(request, Instant::now());
+    }
+
+    pub(in crate::pipeline) fn handle_download_lane_refill_request_at(
+        &mut self,
+        request: DownloadLaneRefillRequest,
+        now: Instant,
+    ) {
+        // A lane's ask after a park that ended an idle hold carries when that
+        // hold began: it is held only for what is left of the same window.
+        let held_since = request.idle_since;
+        self.answer_download_lane_refill(request, now, held_since);
         #[cfg(any(test, feature = "pipeline-test-fixtures"))]
         self.audit_lane_holdings();
     }
@@ -160,10 +171,13 @@ impl Pipeline {
     // dispatch pass, which is where a wake lands, and from the periodic tick
     // so a hold expires even when nothing else wakes the actor.
     pub(in crate::pipeline) fn service_held_download_refills(&mut self) {
+        self.service_held_download_refills_at(Instant::now());
+    }
+
+    pub(in crate::pipeline) fn service_held_download_refills_at(&mut self, now: Instant) {
         if self.held_download_refills.is_empty() {
             return;
         }
-        let now = Instant::now();
         // Whether every idle hold would hear the same answer again. Asked
         // once for the pass, and only when a hold is idle.
         let volumes_refuse = self
@@ -350,6 +364,7 @@ impl Pipeline {
             let _ = request.response_tx.send(DownloadLaneRefillResponse {
                 lease: None,
                 park_reason: LaneParkReason::Error,
+                idle_since: None,
             });
         }
     }
@@ -374,6 +389,7 @@ impl Pipeline {
             let _ = request.response_tx.send(DownloadLaneRefillResponse {
                 lease: None,
                 park_reason: LaneParkReason::Error,
+                idle_since: None,
             });
             return;
         }
@@ -484,6 +500,7 @@ impl Pipeline {
         match response_tx.send(DownloadLaneRefillResponse {
             lease: Some(lease),
             park_reason: LaneParkReason::NoWork,
+            idle_since: None,
         }) {
             Ok(()) => {
                 self.rebook_download_lane_owner(
@@ -667,6 +684,12 @@ impl Pipeline {
         }
     }
 
+    // How long a lane out of work is held in all.
+    #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
+    pub(in crate::pipeline) fn download_refill_idle_hold_for_test() -> Duration {
+        DOWNLOAD_REFILL_IDLE_HOLD
+    }
+
     // Whether a held refill waits for its volume's room.
     #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
     pub(in crate::pipeline) fn room_held_download_refills_for_test(&self) -> usize {
@@ -723,9 +746,14 @@ impl Pipeline {
                 .sum::<usize>(),
             "download lane refill denied; lane parking"
         );
+        // A park for want of work that ended an idle hold tells the lane
+        // when the hold began, so its next ask is held only for the rest of
+        // that window. Every other park starts no window.
+        let idle_since = held_since.filter(|_| reason == LaneParkReason::NoWork);
         let _ = request.response_tx.send(DownloadLaneRefillResponse {
             lease: None,
             park_reason: reason,
+            idle_since,
         });
         self.update_queue_metrics();
     }

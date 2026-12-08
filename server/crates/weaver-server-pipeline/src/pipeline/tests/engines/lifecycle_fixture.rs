@@ -244,7 +244,7 @@ pub async fn run_seated_lanes(pipeline: &mut Pipeline) {
             Some(request) = pipeline.download_refill_rx.recv() => {
                 let _ = request.response_tx.send(crate::pipeline::DownloadLaneRefillResponse {
                     lease: None,
-                    park_reason: crate::pipeline::download::LaneParkReason::NoWork,
+                    park_reason: crate::pipeline::download::LaneParkReason::NoWork, idle_since: None,
                 });
             }
             Some(parked) = pipeline.download_lane_parked_rx.recv() => {
