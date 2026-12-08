@@ -303,6 +303,17 @@ impl Pipeline {
             && self.download_lane_is_live(request.lane_id)
             && now.saturating_duration_since(since) < DOWNLOAD_REFILL_IDLE_HOLD
             && !self.probe_waits_for_seat_on(request.server_idx)
+            && !self.post_waits_for_permit_on(request.server_idx)
+    }
+
+    // Whether a post waits for a permit of `server_idx` that no idle lane
+    // has been recalled for. A lane out of work there parks at once, keeping
+    // its socket, so the post's recall takes it rather than an idle hold
+    // keeping the permit for the window.
+    fn post_waits_for_permit_on(&self, server_idx: usize) -> bool {
+        self.nntp
+            .pool()
+            .post_waits_for_permit(weaver_nntp::pool::ServerId(server_idx))
     }
 
     // Articles `lane_id` has been handed and not yet produced a result for.
@@ -606,8 +617,9 @@ impl Pipeline {
     // A refill nothing could be cut for right now. The lane keeps its
     // socket and waits in the actor for the next wake — unless another
     // server could serve queued work now, in which case the slot this lane
-    // is holding is worth more to a dial there than to a wait here, or the
-    // hold has already run its course.
+    // is holding is worth more to a dial there than to a wait here, or a
+    // post waits for a permit of this server, or the hold has already run
+    // its course.
     fn hold_or_park_idle_download_lane_refill(
         &mut self,
         request: DownloadLaneRefillRequest,
@@ -617,7 +629,10 @@ impl Pipeline {
     ) {
         let since = held_since.unwrap_or(now);
         let hold_expired = now.saturating_duration_since(since) >= DOWNLOAD_REFILL_IDLE_HOLD;
-        if hold_expired || self.servable_work_on_other_server(request.server_idx, pressure) {
+        if hold_expired
+            || self.servable_work_on_other_server(request.server_idx, pressure)
+            || self.post_waits_for_permit_on(request.server_idx)
+        {
             self.park_download_lane_refill(request, LaneParkReason::NoWork, held_since, now);
             return;
         }

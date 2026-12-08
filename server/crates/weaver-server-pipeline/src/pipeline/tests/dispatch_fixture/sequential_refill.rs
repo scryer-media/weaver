@@ -25,6 +25,11 @@ impl RefillAnswer {
     pub fn yielded_to_probe(&self) -> bool {
         self.reason == LaneParkReason::ProbeYield
     }
+
+    // Parked for want of work: the lane keeps its socket and goes idle.
+    pub fn parked_for_no_work(&self) -> bool {
+        self.reason == LaneParkReason::NoWork
+    }
 }
 
 impl SequentialRefill {
@@ -323,5 +328,10 @@ impl DispatchFixture {
 
     pub fn age_held_refills_past_idle_window(&mut self) {
         self.0.age_held_download_refills_past_idle_window_for_test();
+    }
+
+    // The client whose pool the lanes and posts share.
+    pub fn nntp_client(&self) -> Arc<weaver_nntp::NntpClient> {
+        Arc::clone(&self.0.nntp)
     }
 }

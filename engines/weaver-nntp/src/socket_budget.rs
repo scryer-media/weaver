@@ -437,6 +437,13 @@ impl SocketBudget {
         asked
     }
 
+    // Whether a post waits for a permit of this server that no recall has
+    // served yet. Reads the two counts only.
+    pub(crate) fn post_waits_unserved(&self) -> bool {
+        let state = self.state.lock().expect("socket budget poisoned");
+        state.post_waiters > state.served
+    }
+
     // Count a post waiting for a permit of this server until the returned
     // guard drops. Taken under the same lock, an idle socket is recalled for
     // it at once, so one that went idle before the wait began is not missed;

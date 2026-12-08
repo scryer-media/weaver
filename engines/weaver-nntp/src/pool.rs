@@ -1015,6 +1015,18 @@ impl NntpPool {
             && self.route(idx, RouteRole::Download).sockets.recall_idle()
     }
 
+    // Whether a post waits for one of `server`'s permits that no idle
+    // download lane has been recalled for yet. A download lane that runs out
+    // of work on that server parks at once then, so its recall serves the
+    // post instead of an idle hold keeping the permit.
+    pub fn post_waits_for_permit(&self, server: ServerId) -> bool {
+        server.0 < self.semaphores.len()
+            && self
+                .route(server.0, RouteRole::Download)
+                .sockets
+                .post_waits_unserved()
+    }
+
     // Block until a permit of one of `servers` is back in the pool, or
     // `stop` is ready. The permit is taken as it comes back and let go at
     // once, so the caller's next lease finds it: the wait ends on the return
