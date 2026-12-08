@@ -1178,8 +1178,10 @@ impl Recovery for Par3 {
     }
 
     // By path or bare name, where only a unique match binds; or by content,
-    // for a member no described name answers to, which takes the described
-    // name.
+    // for a member no described name answers to. A member under the
+    // described path keeps its name; one under only the bare name of a path
+    // that runs through folders, or found by content, takes the described
+    // path.
     fn bind(&mut self, namespace: &mut Namespace, renamed: &mut Vec<MemberId>) {
         self.newly.clear();
         if self.shown.bind(namespace, self.id) {
@@ -1234,9 +1236,27 @@ impl Recovery for Par3 {
             }
             bound.insert(path, member);
         }
-        // A member bound under its own name keeps it, and takes the
-        // described length as `Namespace::take_described` says, once the
-        // set's blocks verify.
+        // A member bound by its bare name to a path that runs through
+        // folders takes the whole path, as one identified by content does;
+        // its length stays as `Namespace::take_described` settles it.
+        let bare: Vec<(MemberId, &str)> = bound
+            .iter()
+            .filter_map(|(path, &member)| {
+                let name = &namespace.get(member)?.name;
+                (name != path).then_some((member, path.as_str()))
+            })
+            .collect();
+        for (member, path) in bare {
+            if let Some(record) = namespace.get(member) {
+                before.entry(member).or_insert_with(|| record.name.clone());
+            }
+            if namespace.rename(member, path).is_some() {
+                renamed.push(member);
+            }
+        }
+        // A member bound under the described path itself keeps the name it
+        // arrived under, and takes the described length as
+        // `Namespace::take_described` says, once the set's blocks verify.
         let verified = matches!(
             self.last,
             Some(Ruling::Reached(

@@ -304,6 +304,28 @@ async fn files_posted_from_folders_are_delivered_at_their_described_paths() {
     assert_eq!(view.outcomes, vec![Some(RepairOutcome::Clean)]);
 }
 
+// A file the set describes under a folder, posted under its bare name: it
+// is bound by that name and delivered at its described path, folders and
+// all.
+#[tokio::test]
+async fn a_file_posted_under_its_bare_name_is_delivered_at_its_described_path() {
+    let notes = payload(2 * ARTICLE + 11, 70);
+    let described: [(&str, &[u8]); 1] = [("set/b/notes.txt", &notes)];
+    let mut posts = vec![Post::plain("notes.txt", notes.clone())];
+    posts.extend(par3_set("set", &described, 2));
+    let graph = run(&Scenario::new(posts)).await;
+    assert_fetched_once(&graph);
+    assert_delivers(&graph, &described);
+    let view = graph.graph();
+    assert_eq!(
+        view.claims.keys().collect::<Vec<_>>(),
+        ["set/b/notes.txt"],
+        "the namespace renamed the member"
+    );
+    assert!(claims_all(&view.claims, Claim::Complete));
+    assert_eq!(view.outcomes, vec![Some(RepairOutcome::Clean)]);
+}
+
 // A damaged article inside a hex-named file: the one interior block that
 // fails leaves the rest of it to name it, and the set repairs it.
 #[tokio::test]
