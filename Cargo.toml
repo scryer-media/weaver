@@ -190,7 +190,7 @@ windows-sys = { version = "0.101", default-features = false }
 # authenticates the index packet, and the verifiers and repairer take the
 # caller's `ReadStrategy`. `blake3` is named because `default-features = false`
 # leaves it off; it builds no GPU code. `wgpu` and `crypto-rust` stay off.
-par2-rs = { version = "0.15.0", default-features = false, features = ["crypto-aws-lc", "blake3"] }
+par2-rs = { version = "0.15.1", default-features = false, features = ["crypto-aws-lc", "blake3"] }
 # Native PAR3 verification and repair; shares CPU arithmetic with PAR2.
 # 0.4.1 is a floor, not just a preference: before it, a session alone on the
 # budget that could not fit its own admitted packets was reported as peer
