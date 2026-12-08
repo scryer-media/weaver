@@ -117,30 +117,10 @@ It stops while recovery is blocked, changes a completed source on disk, resumes,
 and requires byte-exact repair with no completed-source refetch. This tests fresh
 verification after restart, not durable evidence replay.
 
-`TestPar3DirectRestartE2E` restarts after a durable direct coverage checkpoint
-exists and before recovery arrives. Plain RAR and encrypted RAR with an NZB
-password must resume, repair and finalize without demotion, volume materialization
-or completed-source refetch. Additional cases change a member partial while the
-first process is stopped. Changed encrypted plaintext affects the reconstructed
-CBC chain: the positive case has 24 official recovery blocks, while eight blocks
-must produce an explicit insufficient-recovery failure without publishing output.
-Cancellation cases stop while recovery is blocked and require the existing
-`FAILED`/`CANCELLED` history contract, no delivered output, no further requests,
-and removal of active job and coverage rows. Crash cases interrupt the repaired
-coverage barrier before persistence and after publication, then start a third
-process. Both require byte-exact repaired archive installation before the crash;
-a published checkpoint must resume without refetching completed source volumes.
-The pre-persistence interruption may refetch because no checkpoint survived.
-
-The API-password case also passes. It checks that the initial override is stored
-using the existing AES-256-GCM encryption envelope before restarting, then requires
-byte-exact repair and preserved direct extraction. Startup requires the same key;
-missing, incorrect or corrupted encryption keys/values are covered by Rust tests.
-
 Run these additional suites with the same binary variables:
 
 ```sh
-go test -mod=readonly ./internal/weaver -run '^TestPar3(Geometry|DirectRestart|Restart)E2E$' -count=1 -v -timeout 20m
+go test -mod=readonly ./internal/weaver -run '^TestPar3(Geometry|Restart)E2E$' -count=1 -v -timeout 20m
 ```
 
 `TestPar3MixedE2E` uses the same binary variables plus the installed official
@@ -178,13 +158,11 @@ The directory move requires no hard links or clean-payload copying.
 Data-only jobs finish. Releasing recovery then completes the first job, with
 byte-exact output and healthy history for all three.
 
-To run the native matrix, supply the binaries above and include the existing
-PAR2 regression binary variable:
+To run the native matrix, supply the binaries above:
 
 ```sh
-WEAVER_DIRECT_UNPACK_E2E_BIN=/absolute/path/to/weaver \
-  go test -mod=readonly ./internal/weaver \
-  -run '^Test(Par3(Archive|Geometry|Mixed|DirectRestart|OutputRestart|Restart|Inside|InsideRestart|InsideStagingRestart|NameRestart|Concurrent)?E2E|DirectUnpackE2E)$' \
+go test -mod=readonly ./internal/weaver \
+  -run '^TestPar3(Archive|Geometry|Mixed|OutputRestart|Restart|Inside|InsideRestart|InsideStagingRestart|NameRestart|Concurrent)?E2E$' \
   -count=1 -v -timeout 20m
 ```
 
