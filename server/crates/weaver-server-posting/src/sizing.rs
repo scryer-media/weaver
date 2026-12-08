@@ -3,11 +3,10 @@
 
 // What a plan will take before it runs: the articles it posts and the
 // staging its archive and recovery sets need. Neither is written until the
-// job runs, so both are estimates from the PAR2 shape, which the PAR3 set
-// shares, made a little over the packet sizes so the staging need is not
-// under what is written.
+// job runs, so both are estimates from each set's shape, made a little over
+// the packet sizes so the staging need is not under what is written.
 
-use weaver_posting::{FileParts, JobPlan, Par2Shape};
+use weaver_posting::{FileParts, JobPlan, Par2Shape, Par3Shape};
 
 // A PAR2 packet's header.
 const PACKET_HEADER: u64 = 64;
@@ -68,9 +67,8 @@ const PAR3_RECOVERY_BODY: u64 = 40;
 
 // The bytes of the packets every PAR3 file of the set carries. Each name is
 // counted whole and each `/` as a folder, so shared folders are counted
-// more than once; the PAR2 input block count is at least PAR3's, which
-// packs small tails together.
-fn par3_common_bytes(plan: &JobPlan, posted: &[(&str, u64)], shape: &Par2Shape) -> u64 {
+// more than once.
+fn par3_common_bytes(plan: &JobPlan, posted: &[(&str, u64)], shape: &Par3Shape) -> u64 {
     let mut names: Vec<&str> = posted.iter().map(|&(name, _)| name).collect();
     if plan.par3_records_empty_entries() {
         names.extend(plan.empty_files.iter().map(String::as_str));
@@ -85,18 +83,16 @@ fn par3_common_bytes(plan: &JobPlan, posted: &[(&str, u64)], shape: &Par2Shape) 
         + PAR3_SET_PACKETS
         + entries * PAR3_PER_ENTRY
         + name_bytes
-        + PAR3_PER_BLOCK * u64::from(shape.input_blocks)
+        + PAR3_PER_BLOCK * shape.input_blocks
 }
 
 // The size of each recovery file a plan's sets will have: the PAR2 index
 // then each volume, then the PAR3 index then each volume. A PAR3 volume of
-// `n` blocks repeats the common packets `log2(n)` more times.
+// `n` rows holds a recovery block per cohort a row, and repeats the common
+// packets `log2(n)` more times.
 fn recovery_sizes(plan: &JobPlan, posted: &[(&str, u64)]) -> Vec<u64> {
-    let Some(shape) = &plan.par2 else {
-        return Vec::new();
-    };
     let mut sizes = Vec::new();
-    if plan.settings.recovery.par2() {
+    if let Some(shape) = &plan.par2 {
         let critical = critical_bytes(posted, shape);
         let slice = PACKET_HEADER + RECOVERY_BODY + shape.slice_bytes;
         sizes.push(critical);
@@ -107,14 +103,15 @@ fn recovery_sizes(plan: &JobPlan, posted: &[(&str, u64)]) -> Vec<u64> {
                 .map(|&blocks| critical + u64::from(blocks) * slice),
         );
     }
-    if plan.settings.recovery.par3() {
+    if let Some(shape) = &plan.par3 {
         let common = par3_common_bytes(plan, posted, shape);
-        let block = PAR3_HEADER + PAR3_RECOVERY_BODY + shape.slice_bytes;
+        let block = PAR3_HEADER + PAR3_RECOVERY_BODY + shape.block_bytes;
         sizes.push(common);
         sizes.extend(
-            shape.volumes.iter().map(|&blocks| {
-                common * (1 + u64::from(blocks.ilog2())) + u64::from(blocks) * block
-            }),
+            shape
+                .volumes()
+                .into_iter()
+                .map(|rows| common * (1 + u64::from(rows.ilog2())) + rows * shape.cohorts * block),
         );
     }
     sizes

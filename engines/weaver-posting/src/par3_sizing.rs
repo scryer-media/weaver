@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// The PAR3 set of a post: block size, input and recovery blocks, cohorts.
+//
+// A block is one article's bytes, whatever the input's size, so a lost
+// article costs one recovery block. PAR3 has no input block limit to grow
+// the block against. The input blocks are counted as `par3-rs` lays the
+// files out with no deduplication: every whole block, and each file's tail
+// packed behind an earlier tail with room for it, a tail under 40 bytes
+// taking no block. The recovery count is the PAR2 shape's curve over these
+// blocks, then completed to whole rows of the FFT geometry `par3-rs`
+// resolves for it (`fft_geometry_for`), so the count planned is the count
+// written. Volumes hold 1, 2, 4, ... rows, the last holding the remainder; a
+// row is one recovery block per cohort.
+
+use par3_rs::creation::{CreationCodec, fft_geometry_for};
+use par3_rs::fft::FftGeometry;
+use thiserror::Error;
+
+use crate::geometry::{MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES, check_article_bytes};
+use crate::par2_sizing::recovery_blocks;
+
+// A tail shorter than this is stored in its file's description, not in a
+// block.
+const INLINE_TAIL_BYTES: u64 = 40;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Par3Shape {
+    // The job's article size.
+    pub block_bytes: u64,
+    pub input_blocks: u64,
+    // A whole number of rows: a multiple of `cohorts`.
+    pub recovery_blocks: u64,
+    // The FFT geometry's cohorts; one unless the set is interleaved.
+    pub cohorts: u64,
+}
+
+impl Par3Shape {
+    // Recovery rows: one recovery block per cohort each.
+    pub fn rows(&self) -> u64 {
+        self.recovery_blocks / self.cohorts.max(1)
+    }
+
+    // Rows per volume, in order: 1, 2, 4, ..., then the rest.
+    pub fn volumes(&self) -> Vec<u64> {
+        let mut volumes = Vec::new();
+        let mut left = self.rows();
+        let mut size = 1u64;
+        while left > 0 {
+            let take = size.min(left);
+            volumes.push(take);
+            left -= take;
+            size = size.saturating_mul(2);
+        }
+        volumes
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum Par3SizingError {
+    #[error("the files fill no PAR3 block: each is empty or under 40 bytes")]
+    NoBlocks,
+    #[error(
+        "article size {article_bytes} is outside {MIN_ARTICLE_BYTES}..={MAX_ARTICLE_BYTES} bytes"
+    )]
+    ArticleBytes { article_bytes: u64 },
+    #[error(
+        "{input_blocks} input blocks is past the {} the recovery curve counts",
+        u32::MAX
+    )]
+    TooManyInputBlocks { input_blocks: u64 },
+    #[error("a {block_bytes}-byte block does not fit the set's 2-byte field")]
+    NotFieldAligned { block_bytes: u64 },
+    // `par3-rs` refuses the geometry.
+    #[error("{0}")]
+    Geometry(String),
+}
+
+// Size the PAR3 set over files of `file_sizes` bytes, posted in articles of
+// `article_bytes`.
+pub fn par3_shape(file_sizes: &[u64], article_bytes: u64) -> Result<Par3Shape, Par3SizingError> {
+    check_article_bytes(article_bytes)
+        .map_err(|_| Par3SizingError::ArticleBytes { article_bytes })?;
+    let input_blocks = par3_input_blocks(file_sizes, article_bytes);
+    if input_blocks == 0 {
+        return Err(Par3SizingError::NoBlocks);
+    }
+    let curve_input = u32::try_from(input_blocks)
+        .map_err(|_| Par3SizingError::TooManyInputBlocks { input_blocks })?;
+    par3_shape_for(
+        article_bytes,
+        input_blocks,
+        u64::from(recovery_blocks(curve_input)),
+    )
+}
+
+// The shape of a set of `input_blocks` blocks of `block_bytes` asking for
+// `wanted` recovery blocks: the geometry `par3-rs` resolves, with the count
+// completed to whole rows. Refused where `par3-rs` would refuse to plan it.
+pub fn par3_shape_for(
+    block_bytes: u64,
+    input_blocks: u64,
+    wanted: u64,
+) -> Result<Par3Shape, Par3SizingError> {
+    let (codec, recovery_blocks) = fft_geometry_for(input_blocks, 0, wanted)
+        .map_err(|error| Par3SizingError::Geometry(error.to_string()))?;
+    let CreationCodec::Fft {
+        capacity_log2,
+        interleave,
+    } = codec
+    else {
+        return Err(Par3SizingError::Geometry(format!(
+            "an unexpected codec {codec:?}"
+        )));
+    };
+    let cohorts = interleave + 1;
+    let geometry = FftGeometry::new(input_blocks.div_ceil(cohorts), capacity_log2)
+        .map_err(|error| Par3SizingError::Geometry(error.to_string()))?;
+    if geometry.field_bytes() == 2 && !geometry.is_trivial() && !block_bytes.is_multiple_of(2) {
+        return Err(Par3SizingError::NotFieldAligned { block_bytes });
+    }
+    Ok(Par3Shape {
+        block_bytes,
+        input_blocks,
+        recovery_blocks,
+        cohorts,
+    })
+}
+
+// The blocks `par3-rs` lays files of `file_sizes` bytes out in, at
+// `block_bytes` a block, with no deduplication. Tails go longest first; each
+// takes the first earlier tail, in the order they were placed, that is still
+// last in its block and leaves room for it, and that tail then closes. A
+// tail that fits nowhere opens a block.
+pub fn par3_input_blocks(file_sizes: &[u64], block_bytes: u64) -> u64 {
+    let block = block_bytes.max(1);
+    let mut blocks: u64 = file_sizes.iter().map(|&len| len / block).sum();
+    let mut tails: Vec<u64> = file_sizes
+        .iter()
+        .map(|&len| len % block)
+        .filter(|&tail| tail >= INLINE_TAIL_BYTES)
+        .collect();
+    tails.sort_unstable_by(|a, b| b.cmp(a));
+    // The room behind each placed tail, under a max tree, as `par3-rs` keeps
+    // it, so the first slot that fits is found without a scan.
+    let mut slots = Slots::with_leaves(tails.len());
+    let mut used = Vec::with_capacity(tails.len());
+    for tail in tails {
+        let at = match slots.take_first(tail) {
+            Some(slot) => used[slot],
+            None => {
+                blocks += 1;
+                0
+            }
+        };
+        let now = at + tail;
+        used.push(now);
+        slots.set(used.len() - 1, block - now);
+    }
+    blocks
+}
+
+// Spare room per slot, in placement order, under a max tree.
+struct Slots {
+    tree: Vec<u64>,
+    leaves: usize,
+}
+
+impl Slots {
+    fn with_leaves(count: usize) -> Self {
+        let leaves = count.next_power_of_two().max(1);
+        Self {
+            tree: vec![0; 2 * leaves],
+            leaves,
+        }
+    }
+
+    // The first slot with at least `room` spare; it closes.
+    fn take_first(&mut self, room: u64) -> Option<usize> {
+        if self.tree[1] < room {
+            return None;
+        }
+        let mut node = 1;
+        while node < self.leaves {
+            node = if self.tree[2 * node] >= room {
+                2 * node
+            } else {
+                2 * node + 1
+            };
+        }
+        let slot = node - self.leaves;
+        self.set(slot, 0);
+        Some(slot)
+    }
+
+    fn set(&mut self, slot: usize, room: u64) {
+        let mut node = slot + self.leaves;
+        self.tree[node] = room;
+        while node > 1 {
+            node /= 2;
+            self.tree[node] = self.tree[2 * node].max(self.tree[2 * node + 1]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

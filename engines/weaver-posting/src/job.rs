@@ -38,6 +38,9 @@ use crate::geometry::{DEFAULT_ARTICLE_BYTES, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTE
 use crate::identity::IdentityPlan;
 use crate::lanes::PostingLanes;
 use crate::par2_sizing::{Par2Shape, Par2SizingError, par2_shape};
+use crate::par3_sizing::{
+    Par3Shape, Par3SizingError, par3_input_blocks, par3_shape, par3_shape_for,
+};
 use crate::recovery::{
     Par2Request, Par3Request, RecoveryError, StagedFile, create_par2, create_par3, hash_file,
     par2_names, par3_memory_bytes, par3_names,
@@ -292,11 +295,12 @@ pub struct JobPlan {
     pub empty_dirs: Vec<String>,
     // In 7z mode, the archive that is posted in place of the files.
     pub archive: Option<PlannedArchive>,
-    // The recovery shape over the files, or in 7z mode over an archive of
-    // the estimated size: the PAR2 set's, and the PAR3 set takes the same
-    // slice and recovery count. A run sizes the 7z set again over the
-    // archive it wrote.
+    // Each recovery set's shape over the files, or in 7z mode over an
+    // archive of the estimated size, when the job makes that set. A run
+    // sizes a 7z set again over the archive it wrote, keeping the planned
+    // recovery count.
     pub par2: Option<Par2Shape>,
+    pub par3: Option<Par3Shape>,
     pub settings: JobSettings,
 }
 
@@ -317,10 +321,7 @@ impl JobPlan {
     // The memory PAR3 creation needs, when the job makes a PAR3 set. In 7z
     // mode it is over the archive's estimate, an upper bound.
     pub fn par3_memory_bytes(&self) -> Option<u64> {
-        let shape = self
-            .par2
-            .as_ref()
-            .filter(|_| self.settings.recovery.par3())?;
+        let shape = self.par3.as_ref()?;
         let (inputs, name_bytes) = match &self.archive {
             Some(archive) => (1, archive.name.len() as u64),
             None => (
@@ -367,6 +368,8 @@ pub enum JobError {
     NoFiles,
     #[error("PAR2: {0}")]
     Sizing(#[from] Par2SizingError),
+    #[error("PAR3: {0}")]
+    Par3Sizing(#[from] Par3SizingError),
     #[error("{name} changed since the job was planned")]
     InputChanged { name: String },
     #[error("archive: {0}")]
@@ -429,16 +432,20 @@ pub fn plan_job(
             ))
         }
     };
-    let par2 = match settings.recovery {
-        Recovery::None => None,
-        Recovery::Par2 | Recovery::Par3 | Recovery::Par2AndPar3 => {
-            let sizes: Vec<u64> = match &archive {
-                Some(archive) => vec![archive.estimate_bytes],
-                None => walked.files.iter().map(|file| file.size).collect(),
-            };
-            Some(par2_shape(&sizes, settings.article_bytes)?)
-        }
+    let sizes: Vec<u64> = match &archive {
+        Some(archive) => vec![archive.estimate_bytes],
+        None => walked.files.iter().map(|file| file.size).collect(),
     };
+    let par2 = settings
+        .recovery
+        .par2()
+        .then(|| par2_shape(&sizes, settings.article_bytes))
+        .transpose()?;
+    let par3 = settings
+        .recovery
+        .par3()
+        .then(|| par3_shape(&sizes, settings.article_bytes))
+        .transpose()?;
     Ok(JobPlan {
         name: name.to_owned(),
         base: base.to_path_buf(),
@@ -447,6 +454,7 @@ pub fn plan_job(
         empty_dirs: walked.empty_dirs,
         archive,
         par2,
+        par3,
         settings,
     })
 }
@@ -564,18 +572,14 @@ struct RecoverySet {
 
 // The job's recovery sets, PAR2 then PAR3 as it asks.
 fn recovery_sets(plan: &JobPlan) -> Vec<RecoverySet> {
-    let Some(shape) = &plan.par2 else {
-        return Vec::new();
-    };
-    let recovery = plan.settings.recovery;
     let mut sets = Vec::new();
-    if recovery.par2() {
+    if let Some(shape) = &plan.par2 {
         sets.push(RecoverySet {
             kind: SetKind::Par2,
             names: par2_names(&plan.name, shape),
         });
     }
-    if recovery.par3() {
+    if let Some(shape) = &plan.par3 {
         sets.push(RecoverySet {
             kind: SetKind::Par3,
             names: par3_names(&plan.name, shape),
@@ -797,24 +801,17 @@ fn staged_set(
             .delete_some(&paths)
             .map_err(JobError::Staging)?;
     }
-    let planned = plan.par2.as_ref().expect("a recovery set has a shape");
-    // In 7z mode the set covers the archive as written, in as many slices as
+    // In 7z mode the set covers the archive as written, in as many blocks as
     // it takes; the recovery blocks stay as planned over its estimate.
     let archive_only;
-    let (files, empty_files, shape): (&[WalkedFile], &[String], Par2Shape) =
+    let (files, empty_files, archive_size): (&[WalkedFile], &[String], Option<u64>) =
         match work.archive_file.get() {
             Some(archive) => {
                 archive_only = [archive.clone()];
-                let input_blocks = archive.size.div_ceil(planned.slice_bytes.max(1));
-                let shape = Par2Shape {
-                    input_blocks: u32::try_from(input_blocks).unwrap_or(u32::MAX),
-                    ..planned.clone()
-                };
-                (&archive_only, &[], shape)
+                (&archive_only, &[], Some(archive.size))
             }
-            None => (&plan.files, &plan.empty_files, planned.clone()),
+            None => (&plan.files, &plan.empty_files, None),
         };
-    let shape = &shape;
     let mut written = Vec::new();
     let mut made_one = |path: &Path| {
         lock(work.staging).made(path.to_path_buf());
@@ -822,20 +819,42 @@ fn staged_set(
     };
     let made = match work.set.kind {
         SetKind::Par2 => {
+            let planned = plan.par2.as_ref().expect("a PAR2 set has a shape");
+            let shape = match archive_size {
+                Some(size) => Par2Shape {
+                    input_blocks: u32::try_from(size.div_ceil(planned.slice_bytes.max(1)))
+                        .unwrap_or(u32::MAX),
+                    ..planned.clone()
+                },
+                None => planned.clone(),
+            };
             let request = Par2Request {
                 staging: &dir,
                 stem: &plan.name,
-                shape,
+                shape: &shape,
                 memory_limit: work.options.par2_memory_limit,
                 progress: work.options.par2_progress.clone(),
             };
             create_par2(files, &request, cancel, &mut made_one)
         }
         SetKind::Par3 => {
+            let planned = plan.par3.as_ref().expect("a PAR3 set has a shape");
+            let shape = match archive_size {
+                // The geometry is resolved again over the archive's blocks;
+                // a set whose volumes then differ from the planned names is
+                // refused as any other mismatch is.
+                Some(size) => par3_shape_for(
+                    planned.block_bytes,
+                    par3_input_blocks(&[size], planned.block_bytes),
+                    planned.recovery_blocks,
+                )
+                .map_err(|error| JobError::Recovery(RecoveryError::Par3Shape(error)))?,
+                None => planned.clone(),
+            };
             let request = Par3Request {
                 staging: &dir,
                 stem: &plan.name,
-                shape,
+                shape: &shape,
                 memory_limit: work.options.par2_memory_limit,
                 progress: work.options.par2_progress.clone(),
             };

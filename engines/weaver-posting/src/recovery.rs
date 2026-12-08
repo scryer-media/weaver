@@ -9,8 +9,8 @@
 // it stages each beside its target under a name of its own and removes that
 // stage on any failure, so the job owns only the outputs it is handed back.
 //
-// The PAR3 set takes the same slice and recovery count. `par3-rs` plans it
-// first, which names every output before a byte is written; the job checks
+// The PAR3 set has its own shape, `par3_shape`'s: a block of the article
+// size and its recovery count over those blocks. `par3-rs` plans it first, which names every output before a byte is written; the job checks
 // those names against its own, then has the plan write the set into staging
 // under its memory budget, its cancel and its progress callback.
 
@@ -25,6 +25,7 @@ use thiserror::Error;
 
 use crate::cancel::PostCancel;
 use crate::par2_sizing::Par2Shape;
+use crate::par3_sizing::Par3Shape;
 use crate::walk::WalkedFile;
 
 // One file the job made in staging, with its BLAKE3 hash as written.
@@ -67,6 +68,8 @@ pub enum RecoveryError {
     NoInputs,
     #[error("PAR3 creation: {0}")]
     Par3(par3_rs::runtime::EngineError),
+    #[error("PAR3 over the archive: {0}")]
+    Par3Shape(crate::par3_sizing::Par3SizingError),
     #[error("PAR3 creation wrote {found:?}, not the job's {expected:?}")]
     Par3Layout {
         expected: Vec<String>,
@@ -237,8 +240,7 @@ pub struct Par3Request<'a> {
     pub staging: &'a Path,
     // The index is `{stem}.par3`, each volume `{stem}.volA+B.par3`.
     pub stem: &'a str,
-    // The PAR2 set's slice and recovery count, which the PAR3 set takes too.
-    pub shape: &'a Par2Shape,
+    pub shape: &'a Par3Shape,
     // The budget `par3-rs` plans and writes in. Recovery rows that do not
     // fit beside its other buffers go to a scratch file in staging.
     pub memory_limit: usize,
@@ -252,14 +254,15 @@ pub struct Par3Request<'a> {
 // refused when its machine gives creation less. The plan itself cannot be
 // built before the job runs: it reads every input, and in 7z mode the
 // archive does not exist yet.
-pub fn par3_memory_bytes(shape: &Par2Shape, inputs: u64, name_bytes: u64) -> u64 {
+pub fn par3_memory_bytes(shape: &Par3Shape, inputs: u64, name_bytes: u64) -> u64 {
     // `CreationPlan::build`'s estimate: 4 KiB, 128 bytes a recovery block
     // and four per byte of creator text, then per input 2 KiB, 16 bytes a
-    // byte of name and 1 KiB a block. Each input's blocks round up.
+    // byte of name and 1 KiB a block. Each input's blocks round up, so
+    // packed tails count once per input here.
     let creator = par3_rs::create::CreateOptions::default_creator().len() as u64;
-    let blocks = u64::from(shape.input_blocks).saturating_add(inputs);
+    let blocks = shape.input_blocks.saturating_add(inputs);
     let plan = 4096u64
-        .saturating_add(u64::from(shape.recovery_blocks).saturating_mul(128))
+        .saturating_add(shape.recovery_blocks.saturating_mul(128))
         .saturating_add(creator.saturating_mul(4))
         .saturating_add(inputs.saturating_mul(2048))
         .saturating_add(name_bytes.saturating_mul(16))
@@ -272,27 +275,28 @@ pub fn par3_memory_bytes(shape: &Par2Shape, inputs: u64, name_bytes: u64) -> u64
 const PAR3_WORKING_BYTES: u64 = 16 << 20;
 
 // The names a PAR3 set of `shape` is written under: the index, then each
-// volume in order. Volumes hold 1, 2, 4, ... blocks as the PAR2 volumes do;
-// both numbers in a name are padded to the widest of their kind, as
-// `CreationPlan::output_paths` names them. A stem that ends in `.par3` is
-// not given a second one. The names are needed before the plan can be made,
-// so the job reckons them here and checks them against the plan's.
-pub fn par3_names(stem: &str, shape: &Par2Shape) -> Vec<String> {
+// volume in order. Volumes hold 1, 2, 4, ... rows, and a name counts rows,
+// not recovery blocks (a row is a block per cohort); both numbers in a name
+// are padded to the widest of their kind, as `CreationPlan::output_paths`
+// names them. A stem that ends in `.par3` is not given a second one. The
+// names are needed before the plan can be made, so the job reckons them
+// here and checks them against the plan's.
+pub fn par3_names(stem: &str, shape: &Par3Shape) -> Vec<String> {
     let stem = par3_stem(stem);
-    let mut starts = Vec::with_capacity(shape.volumes.len());
+    let volumes = shape.volumes();
+    let mut starts = Vec::with_capacity(volumes.len());
     let mut start = 0u64;
-    for &count in &shape.volumes {
+    for &count in &volumes {
         starts.push(start);
-        start += u64::from(count);
+        start += count;
     }
     let start_width = starts.last().map_or(1, |last| last.to_string().len());
-    let count_width = shape
-        .volumes
+    let count_width = volumes
         .iter()
         .max()
         .map_or(1, |most| most.to_string().len());
     std::iter::once(format!("{stem}.par3"))
-        .chain(starts.iter().zip(&shape.volumes).map(|(start, count)| {
+        .chain(starts.iter().zip(&volumes).map(|(start, count)| {
             format!("{stem}.vol{start:0start_width$}+{count:0count_width$}.par3")
         }))
         .collect()
@@ -338,7 +342,7 @@ pub fn create_par3(
         let scan_bytes = files.iter().map(|file| file.size).sum();
         Arc::new(Par3Progress::new(
             callback,
-            request.shape.slice_bytes,
+            request.shape.block_bytes,
             scan_bytes,
         ))
     });
@@ -365,8 +369,8 @@ pub fn create_par3(
         });
     }
     let options = CreationOptions {
-        block_size: request.shape.slice_bytes,
-        recovery_count: u64::from(request.shape.recovery_blocks),
+        block_size: request.shape.block_bytes,
+        recovery_count: request.shape.recovery_blocks,
         volumes: VolumeLayout::Variable,
         execution,
         ..CreationOptions::default()
@@ -396,7 +400,7 @@ pub fn create_par3(
         progress.encode_total(
             requirements
                 .recovery_count
-                .saturating_mul(request.shape.slice_bytes),
+                .saturating_mul(request.shape.block_bytes),
         );
     }
     let written = plan.execute(&stem, &work).map_err(par3_error)?;
@@ -524,12 +528,12 @@ fn par3_error(error: par3_rs::runtime::EngineError) -> RecoveryError {
 
 // PAR3 creation's progress, told to the job's callback in the shape PAR2
 // creation tells it: the source scan, then the recovery encode, each in
-// bytes and in blocks of the set's slice, each rising to its total.
+// bytes and in blocks of the set's block size, each rising to its total.
 // `par3-rs` reports each hashed chunk and each encode as a scope of its
 // own, counting from zero; the scopes' advances are summed here.
 struct Par3Progress {
     callback: ProgressCallback,
-    slice_bytes: u64,
+    block_bytes: u64,
     state: std::sync::Mutex<Par3ProgressState>,
 }
 
@@ -544,10 +548,10 @@ struct Par3ProgressState {
 }
 
 impl Par3Progress {
-    fn new(callback: ProgressCallback, slice_bytes: u64, scan_bytes: u64) -> Self {
+    fn new(callback: ProgressCallback, block_bytes: u64, scan_bytes: u64) -> Self {
         Self {
             callback,
-            slice_bytes: slice_bytes.max(1),
+            block_bytes: block_bytes.max(1),
             state: std::sync::Mutex::new(Par3ProgressState {
                 scan: (0, scan_bytes),
                 encode: (0, 0),
@@ -604,7 +608,7 @@ impl Par3Progress {
         counts.0 = counts.0.saturating_add(step);
         let (done, total) = *counts;
         let blocks =
-            |bytes: u64| u32::try_from(bytes.div_ceil(self.slice_bytes)).unwrap_or(u32::MAX);
+            |bytes: u64| u32::try_from(bytes.div_ceil(self.block_bytes)).unwrap_or(u32::MAX);
         // Told under the lock, so the counts reach the callback in order.
         (self.callback)(par2_rs::ProgressUpdate {
             stage: par2_rs::ProgressStage::Creating,

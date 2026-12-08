@@ -23,6 +23,7 @@ pub mod identity;
 pub mod job;
 pub mod lanes;
 pub mod par2_sizing;
+pub mod par3_sizing;
 pub mod recovery;
 pub mod resume;
 mod sevenz;
@@ -59,6 +60,7 @@ pub use lanes::{NoLane, PoolLanes, PostingLanes};
 pub use par2_sizing::{
     MAX_INPUT_BLOCKS, Par2Shape, Par2SizingError, TARGET_INPUT_BLOCKS, par2_shape, recovery_blocks,
 };
+pub use par3_sizing::{Par3Shape, Par3SizingError, par3_input_blocks, par3_shape, par3_shape_for};
 pub use recovery::{
     PAR3_WORK_DIR, RecoveryError, StagedFile, par2_names, par3_memory_bytes, par3_names,
 };

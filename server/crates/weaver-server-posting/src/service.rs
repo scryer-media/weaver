@@ -956,11 +956,11 @@ fn staged_names(saved: weaver_server_posting_store::SavedState) -> Vec<String> {
     if let Some(archive) = &plan.archive {
         names.insert(archive.name.clone());
     }
-    if let (Some(shape), true) = (&plan.par2, plan.archive.is_none()) {
-        if plan.settings.recovery.par2() {
+    if plan.archive.is_none() {
+        if let Some(shape) = &plan.par2 {
             names.extend(par2_names(&plan.name, shape));
         }
-        if plan.settings.recovery.par3() {
+        if let Some(shape) = &plan.par3 {
             names.extend(par3_names(&plan.name, shape));
         }
     }
@@ -1017,7 +1017,8 @@ pub(crate) fn failure(error: &JobError) -> (String, String) {
         | JobError::Settings(_)
         | JobError::Walk(_)
         | JobError::NoFiles
-        | JobError::Sizing(_) => codes::POSTING_PLAN_INVALID,
+        | JobError::Sizing(_)
+        | JobError::Par3Sizing(_) => codes::POSTING_PLAN_INVALID,
         JobError::InputChanged { .. } => codes::POSTING_INPUT_CHANGED,
         JobError::InputUnreadable { .. } => codes::POSTING_INPUT_UNREADABLE,
         JobError::Staging(_) => codes::POSTING_STAGING_FAILED,

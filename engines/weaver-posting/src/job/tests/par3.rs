@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// PAR3: a set made with the PAR2 set's slice and recovery count, posted
+// PAR3: a set of article-sized blocks with its own recovery count, posted
 // after any PAR2 files, that repairs a lost part, records the empty files in
 // direct mode, and is written again byte for byte on resume. Repairs run
 // through the `par3-rs` repair session, the engine Weaver's download side
@@ -20,7 +20,8 @@ use super::resume::{Settle, stopped_at_reply};
 use super::sevenz::{reference_nzb, resume_and_compare};
 use super::*;
 use crate::archive::SevenZSettings;
-use crate::par2_sizing::volumes;
+use crate::par2_sizing::par2_shape;
+use crate::par3_sizing::{Par3Shape, par3_input_blocks, par3_shape, par3_shape_for};
 
 fn par3_settings(recovery: Recovery) -> JobSettings {
     let mut settings = settings(Obfuscation::None);
@@ -60,8 +61,16 @@ fn par3_set(carriers: &[PathBuf]) -> Par3Set {
 // repair session; a set that is not complete is repaired in place. Returns
 // what the session found before any repair.
 fn session_repair(carriers: &[PathBuf], out: &Path) -> RepairStatus {
+    session_repair_in(carriers, out, ExecutionOptions::default())
+}
+
+// `session_repair` under `execution`'s budget.
+fn session_repair_in(
+    carriers: &[PathBuf],
+    out: &Path,
+    execution: ExecutionOptions,
+) -> RepairStatus {
     let set = par3_set(carriers);
-    let execution = ExecutionOptions::default();
     let mut access = DiskSourceAccess::with_options(execution.clone());
     for (index, file) in set.files().iter().enumerate() {
         access.insert(SourceId(index as u64), out.join(file.path()));
@@ -101,34 +110,36 @@ fn session_repair(carriers: &[PathBuf], out: &Path) -> RepairStatus {
 }
 
 // The names come out as `par3-rs` writes them: both numbers padded to the
-// widest of their kind, the volumes holding 1, 2, 4, ... blocks.
+// widest of their kind, the volumes holding 1, 2, 4, ... rows, an
+// interleaved set's names counting rows, not blocks.
 #[test]
 fn par3_names_pad_like_the_creator() {
-    let shape = Par2Shape {
-        slice_bytes: 4,
-        input_blocks: 100,
-        recovery_blocks: 20,
-        volumes: volumes(20),
-    };
-    assert_eq!(shape.volumes, [1, 2, 4, 8, 5]);
-    assert_eq!(
-        crate::recovery::par3_names("set", &shape),
-        [
-            "set.par3",
-            "set.vol00+1.par3",
-            "set.vol01+2.par3",
-            "set.vol03+4.par3",
-            "set.vol07+8.par3",
-            "set.vol15+5.par3",
-        ]
-    );
-    assert_eq!(
-        crate::recovery::par3_names("set.par3", &shape)[0],
-        "set.par3"
-    );
+    let expected = [
+        "set.par3",
+        "set.vol00+1.par3",
+        "set.vol01+2.par3",
+        "set.vol03+4.par3",
+        "set.vol07+8.par3",
+        "set.vol15+5.par3",
+    ];
+    for cohorts in [1, 2, 3] {
+        let shape = Par3Shape {
+            block_bytes: 4,
+            input_blocks: 100,
+            recovery_blocks: 20 * cohorts,
+            cohorts,
+        };
+        assert_eq!(shape.volumes(), [1, 2, 4, 8, 5]);
+        assert_eq!(crate::recovery::par3_names("set", &shape), expected);
+        assert_eq!(
+            crate::recovery::par3_names("set.par3", &shape)[0],
+            "set.par3"
+        );
+    }
 }
 
-// The plan takes the PAR2 shape for PAR3 too, and says the empty entries
+// The plan sizes PAR3 on its own, at the article size, and PAR2 only when
+// the job makes it, as `par2_shape` always has. It says the empty entries
 // are recorded in PAR3 only in direct mode.
 #[test]
 fn a_par3_plan_records_empty_entries_in_direct_mode_only() {
@@ -137,11 +148,18 @@ fn a_par3_plan_records_empty_entries_in_direct_mode_only() {
     let par2 = plan_set(&root.0, par3_settings(Recovery::Par2));
     assert!(!par2.par3_records_empty_entries());
     assert_eq!(par2.par3_memory_bytes(), None);
+    assert_eq!(par2.par3, None);
+    let sizes: Vec<u64> = par2.files.iter().map(|file| file.size).collect();
+    let article = par2.settings.article_bytes;
+    assert_eq!(par2.par2, Some(par2_shape(&sizes, article).unwrap()));
     for recovery in [Recovery::Par3, Recovery::Par2AndPar3] {
         let plan = plan_set(&root.0, par3_settings(recovery));
-        assert_eq!(plan.par2, par2.par2);
+        let expected_par2 = recovery.par2().then(|| par2.par2.clone().unwrap());
+        assert_eq!(plan.par2, expected_par2);
+        assert_eq!(plan.par3, Some(par3_shape(&sizes, article).unwrap()));
+        assert_eq!(plan.par3.as_ref().unwrap().block_bytes, article);
         assert!(plan.par3_records_empty_entries());
-        let shape = plan.par2.as_ref().unwrap();
+        let shape = plan.par3.as_ref().unwrap();
         let names: u64 = plan
             .files
             .iter()
@@ -178,7 +196,7 @@ fn par3_only_and_with_par2_post_a_set_that_repairs_a_lost_part() {
         let files = make_set(&root.0);
         std::fs::write(staging.0.join("foreign.txt"), b"not the job's").unwrap();
         let plan = plan_set(&root.0, par3_settings(recovery));
-        let shape = plan.par2.clone().unwrap();
+        let shape = plan.par3.clone().unwrap();
         let harness = Harness::new(Script::default(), 3);
         let posted = run(&harness, &plan, &options(&staging.0))
             .outcome
@@ -190,7 +208,7 @@ fn par3_only_and_with_par2_post_a_set_that_repairs_a_lost_part() {
         assert_eq!(names[..at], payload[..]);
         if recovery.par2() {
             assert_eq!(names[at], "set.par2");
-            at += 1 + shape.volumes.len();
+            at += 1 + plan.par2.as_ref().unwrap().volumes.len();
             assert!(
                 names[..at]
                     .iter()
@@ -199,7 +217,7 @@ fn par3_only_and_with_par2_post_a_set_that_repairs_a_lost_part() {
             );
         }
         assert_eq!(names[at], "set.par3", "{recovery:?}");
-        assert_eq!(names.len(), at + 1 + shape.volumes.len());
+        assert_eq!(names.len(), at + 1 + shape.volumes().len());
         assert!(names[at..].iter().all(|name| name.ends_with(".par3")));
         let mut expected = crate::recovery::par3_names("set", &shape);
         expected[1..].sort();
@@ -230,8 +248,8 @@ fn par3_only_and_with_par2_post_a_set_that_repairs_a_lost_part() {
         damaged(&out.0);
         let carriers = par3_carriers(&posted.nzb, &out.0);
         let set = par3_set(&carriers);
-        assert_eq!(set.block_size(), shape.slice_bytes);
-        assert_eq!(set.recovery_blocks().len() as u32, shape.recovery_blocks);
+        assert_eq!(set.block_size(), plan.settings.article_bytes);
+        assert_eq!(set.recovery_blocks().len() as u64, shape.recovery_blocks);
         let described: Vec<&str> = set.files().iter().map(|file| file.path()).collect();
         assert!(described.contains(&"set/empty.bin"), "{described:?}");
         let directories: Vec<&str> = set.directories().iter().map(|dir| dir.path()).collect();
@@ -401,7 +419,7 @@ fn create_big(
         &crate::recovery::Par3Request {
             staging,
             stem: "big",
-            shape: plan.par2.as_ref().unwrap(),
+            shape: plan.par3.as_ref().unwrap(),
             memory_limit,
             progress,
         },
@@ -479,7 +497,7 @@ fn a_par3_run_after_a_kill_starts_clean_and_leaves_only_the_set() {
     let root = dir("tree");
     let staging = dir("staging");
     let plan = big_plan(&root.0, 40 * 65_536);
-    let names = crate::par3_names("big", plan.par2.as_ref().unwrap());
+    let names = crate::par3_names("big", plan.par3.as_ref().unwrap());
     let work = staging.0.join(crate::PAR3_WORK_DIR);
     std::fs::create_dir_all(work.join("recovery-spool")).unwrap();
     for stray in [names[0].as_str(), names[1].as_str(), ".par3-repair-0.tmp"] {
@@ -533,7 +551,7 @@ fn par3_progress_rises_to_each_total() {
     let root = dir("tree");
     let staging = dir("staging");
     let plan = big_plan(&root.0, 40 * 65_536 + 77);
-    let shape = plan.par2.clone().unwrap();
+    let shape = plan.par3.clone().unwrap();
     let updates = Arc::new(Mutex::new(Vec::new()));
     let progress: ProgressCallback = {
         let updates = Arc::clone(&updates);
@@ -548,7 +566,7 @@ fn par3_progress_rises_to_each_total() {
         &mut |_| {},
     )
     .unwrap();
-    assert_eq!(staged.len(), 1 + shape.volumes.len());
+    assert_eq!(staged.len(), 1 + shape.volumes().len());
     let updates = updates.lock().unwrap();
     let phases: Vec<par2_rs::ProgressPhase> = updates.iter().map(|update| update.phase).collect();
     let scanned = phases
@@ -562,10 +580,7 @@ fn par3_progress_rises_to_each_total() {
             .all(|phase| *phase == par2_rs::ProgressPhase::RecoveryEncode),
         "{phases:?}"
     );
-    let totals = [
-        40 * 65_536 + 77,
-        u64::from(shape.recovery_blocks) * shape.slice_bytes,
-    ];
+    let totals = [40 * 65_536 + 77, shape.recovery_blocks * shape.block_bytes];
     for (part, total) in [&updates[..scanned], &updates[scanned..]]
         .into_iter()
         .zip(totals)
@@ -578,7 +593,7 @@ fn par3_progress_rises_to_each_total() {
         for update in part {
             assert_eq!(update.stage, par2_rs::ProgressStage::Creating);
             assert_eq!(update.total_bytes, Some(total));
-            assert_eq!(u64::from(update.total), total.div_ceil(shape.slice_bytes));
+            assert_eq!(u64::from(update.total), total.div_ceil(shape.block_bytes));
         }
         let last = part.last().unwrap();
         assert_eq!(last.bytes_processed, total);
@@ -600,7 +615,7 @@ fn a_created_par3_set_verifies_and_repairs_a_damaged_file() {
         &crate::recovery::Par3Request {
             staging: &staging.0,
             stem: "set",
-            shape: plan.par2.as_ref().unwrap(),
+            shape: plan.par3.as_ref().unwrap(),
             memory_limit: 16 << 20,
             progress: None,
         },
@@ -623,10 +638,94 @@ fn a_created_par3_set_verifies_and_repairs_a_damaged_file() {
     assert_eq!(session_repair(&carriers, &root.0), RepairStatus::Complete);
 }
 
+// A job of 4,001 small files and one of two articles: PAR2 grows its slice
+// to two articles so that every file is one block, as it always has; PAR3
+// keeps the article. The set made at that block repairs the large file with
+// one article of it lost.
+#[test]
+fn a_par3_set_of_article_blocks_repairs_one_lost_article() {
+    let root = dir("tree");
+    let staging = dir("staging");
+    let set = root.0.join("set");
+    std::fs::create_dir_all(&set).unwrap();
+    let article = crate::geometry::MIN_ARTICLE_BYTES;
+    let large = bytes(2 * article as usize, 9);
+    std::fs::write(set.join("large.bin"), &large).unwrap();
+    for index in 0..4_001u32 {
+        let folder = set.join(format!("part {}", index / 800));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join(format!("small {index:04}.bin")),
+            bytes(50, index),
+        )
+        .unwrap();
+    }
+    let mut settings = par3_settings(Recovery::Par2AndPar3);
+    settings.article_bytes = article;
+    let plan = plan_set(&root.0, settings);
+    let sizes: Vec<u64> = plan.files.iter().map(|file| file.size).collect();
+
+    let par2 = plan.par2.clone().unwrap();
+    assert_eq!(par2, par2_shape(&sizes, article).unwrap());
+    assert_eq!(
+        (par2.slice_bytes, par2.input_blocks, par2.recovery_blocks),
+        (2 * article, 4_002, 402)
+    );
+    assert_eq!(par2.volumes, [1, 2, 4, 8, 16, 32, 64, 128, 147]);
+
+    // Two blocks of the large file, and the 50-byte tails packed 1,310 to
+    // a block.
+    let shape = plan.par3.clone().unwrap();
+    assert_eq!(shape, par3_shape(&sizes, article).unwrap());
+    assert_eq!(
+        (shape.block_bytes, shape.input_blocks, shape.cohorts),
+        (article, 6, 1)
+    );
+    let staged = crate::recovery::create_par3(
+        &plan.files,
+        &plan.empty_files,
+        &crate::recovery::Par3Request {
+            staging: &staging.0,
+            stem: "set",
+            shape: &shape,
+            memory_limit: 64 << 20,
+            progress: None,
+        },
+        &PostCancel::new(),
+        &mut |_| {},
+    )
+    .unwrap();
+    let carriers: Vec<PathBuf> = staged.iter().map(|file| file.path.clone()).collect();
+    let made = par3_set(&carriers);
+    assert_eq!(made.block_size(), article);
+    assert_eq!(made.recovery_blocks().len() as u64, shape.recovery_blocks);
+    // The 4,002 file descriptions take more metadata than the default
+    // budget admits.
+    let repair = || {
+        let mut execution = ExecutionOptions::default();
+        execution.memory = par3_rs::runtime::MemoryBudget::new(1 << 30);
+        execution.retained_bytes = 1 << 30;
+        session_repair_in(&carriers, &root.0, execution)
+    };
+    assert_eq!(repair(), RepairStatus::Complete);
+
+    // The large file's second article, lost.
+    let mut damaged = large.clone();
+    for byte in &mut damaged[article as usize..] {
+        *byte = 0;
+    }
+    std::fs::write(set.join("large.bin"), &damaged).unwrap();
+    assert_eq!(repair(), RepairStatus::Ready);
+    assert_eq!(std::fs::read(set.join("large.bin")).unwrap(), large);
+    assert_eq!(repair(), RepairStatus::Complete);
+}
+
 // The names the job plans for a PAR3 set are the names the creation plan
-// gives its outputs: one file, many, files in folders, no recovery, and a
-// recovery count past the input blocks, under a stem with and without
-// `.par3`.
+// gives its outputs: one file, many, files in folders, no recovery, a
+// recovery count past the input blocks, and 100,000 and 1,000,000 input
+// blocks at 10% recovery (interleaved over 2 and 18 cohorts), under a stem
+// with and without `.par3`. The shape's blocks, cohorts and recovery count
+// are the plan's.
 #[test]
 fn par3_names_are_the_creation_plan_output_paths() {
     let many: Vec<(String, usize)> = (0..40)
@@ -641,47 +740,67 @@ fn par3_names_are_the_creation_plan_output_paths() {
     .into_iter()
     .map(|(name, len)| (name.to_owned(), len))
     .collect();
-    let cases: [(&str, Vec<(String, usize)>, u64, u32); 5] = [
-        ("one file", vec![("one.bin".to_owned(), 1000)], 100, 3),
-        ("many files", many, 64, 17),
-        ("folders", folders, 32, 9),
-        ("no recovery", vec![("one.bin".to_owned(), 1000)], 100, 0),
+    // Two-byte blocks of zeros: a million blocks in 2 MB.
+    let zeros = |blocks: usize| vec![("zero.bin".to_owned(), 2 * blocks)];
+    let cases: [(&str, Vec<(String, usize)>, u64, u64, u64); 7] = [
+        ("one file", vec![("one.bin".to_owned(), 1000)], 100, 3, 1),
+        ("many files", many, 64, 17, 1),
+        ("folders", folders, 32, 9, 1),
+        ("no recovery", vec![("one.bin".to_owned(), 1000)], 100, 0, 1),
         (
             "large recovery",
             vec![("one.bin".to_owned(), 4000)],
             4,
             30_000,
+            1,
         ),
+        ("100,000 blocks", zeros(100_000), 2, 10_000, 2),
+        ("1,000,000 blocks", zeros(1_000_000), 2, 100_000, 18),
     ];
-    for (case, inputs, slice_bytes, recovery_blocks) in cases {
+    for (case, inputs, block_bytes, wanted, cohorts) in cases {
         let mut access = MemorySourceAccess::default();
         let mut sources = Vec::new();
-        let mut input_blocks = 0;
+        let mut sizes = Vec::new();
         for (index, (name, len)) in inputs.iter().enumerate() {
             let source = SourceId(index as u64);
-            access.insert(source, 1, bytes(*len, index as u32).into());
+            let data = match block_bytes {
+                2 => vec![0; *len],
+                _ => bytes(*len, index as u32),
+            };
+            access.insert(source, 1, data.into());
             sources.push(CreationSource {
                 name: name.clone(),
                 source,
             });
-            input_blocks += (*len as u64).div_ceil(slice_bytes) as u32;
+            sizes.push(*len as u64);
         }
-        let shape = Par2Shape {
-            slice_bytes,
-            input_blocks,
-            recovery_blocks,
-            volumes: volumes(recovery_blocks),
-        };
+        let input_blocks = par3_input_blocks(&sizes, block_bytes);
+        let shape = par3_shape_for(block_bytes, input_blocks, wanted).unwrap();
+        assert_eq!(shape.cohorts, cohorts, "{case}");
+        assert!(
+            (wanted..wanted + cohorts).contains(&shape.recovery_blocks),
+            "{case}: {shape:?}"
+        );
+        // The plan keeps a kilobyte a block before it starts.
+        let mut execution = ExecutionOptions::default();
+        execution.retained_bytes = 2 << 30;
+        execution.memory = par3_rs::runtime::MemoryBudget::new(2 << 30);
         let options = CreationOptions {
-            block_size: slice_bytes,
-            recovery_count: u64::from(recovery_blocks),
+            block_size: block_bytes,
+            recovery_count: wanted,
             volumes: VolumeLayout::Variable,
+            execution,
             ..CreationOptions::default()
         };
         let plan = CreationPlan::build(Arc::new(access), &sources, options).unwrap();
+        let requirements = plan.requirements();
         assert_eq!(
-            plan.requirements().recovery_count,
-            u64::from(recovery_blocks),
+            (
+                requirements.blocks,
+                requirements.cohorts,
+                requirements.recovery_count
+            ),
+            (shape.input_blocks, shape.cohorts, shape.recovery_blocks),
             "{case}"
         );
         let planned: Vec<String> = plan
@@ -730,13 +849,12 @@ fn par3_memory_bytes_is_enough_to_make_the_set() {
         if case == "large" {
             // More recovery than the job would plan, so the rows outgrow
             // the budget.
-            let shape = plan.par2.as_mut().unwrap();
-            shape.recovery_blocks = 100;
-            shape.volumes = volumes(100);
+            let shape = plan.par3.as_mut().unwrap();
+            *shape = par3_shape_for(shape.block_bytes, shape.input_blocks, 100).unwrap();
         }
-        let shape = plan.par2.clone().unwrap();
+        let shape = plan.par3.clone().unwrap();
         let need = plan.par3_memory_bytes().unwrap();
-        let rows = u64::from(shape.recovery_blocks) * shape.slice_bytes;
+        let rows = shape.recovery_blocks * shape.block_bytes;
         if case == "large" {
             assert!(rows > need, "{case}: {rows} rows fit in {need}");
         }
@@ -754,7 +872,7 @@ fn par3_memory_bytes_is_enough_to_make_the_set() {
             &mut |_| {},
         )
         .unwrap_or_else(|error| panic!("{case}: {error} in {need} bytes"));
-        assert_eq!(staged.len(), 1 + shape.volumes.len(), "{case}");
+        assert_eq!(staged.len(), 1 + shape.volumes().len(), "{case}");
         let mut written: Vec<String> = staged.iter().map(|file| file.name.clone()).collect();
         written.sort();
         assert_eq!(names_in(&staging.0), written, "{case}");

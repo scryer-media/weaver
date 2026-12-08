@@ -3964,8 +3964,9 @@ enum PostingRecovery {
 	"""
 	PAR_2
 	"""
-	A PAR3 set with the PAR2 set's slice and recovery count. In direct
-	mode it also records the empty files and folders.
+	A PAR3 set whose blocks are the article size, so a lost article
+	costs one recovery block. In direct mode it also records the empty
+	files and folders.
 	"""
 	PAR_3
 	"""
