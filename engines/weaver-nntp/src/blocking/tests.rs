@@ -704,6 +704,33 @@ fn a_probe_batch_heads_only_the_articles_stat_missed() {
     assert!(heads[0].contains("gone@silver.horizon"));
 }
 
+// The download side takes any 223 as found, a bare one included, and asks
+// no HEAD for it.
+#[test]
+fn a_bare_223_counts_as_found_for_the_download_probe() {
+    let (port, seen, handle) =
+        spawn_blocking_probe_server(&[], b"223\r\n", b"430 no such article\r\n");
+    let config = probe_config(port);
+    crate::server_caps::forget(&config.host, config.port);
+
+    let mut conn = BlockingNntpConnection::connect(&config).unwrap();
+    let verdicts = conn
+        .probe_exists(&["<bare@silver.horizon>".to_string()])
+        .unwrap();
+    drop(conn);
+    handle.join().unwrap();
+    crate::server_caps::forget(&config.host, config.port);
+
+    assert_eq!(verdicts, vec![true]);
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .all(|line| !line.to_ascii_uppercase().starts_with("HEAD ")),
+        "a 223 is final on the download side"
+    );
+}
+
 // A 500 to STAT means the server does not implement it. The batch is settled
 // with HEAD instead, the fact is remembered, and the connection is untouched.
 #[test]

@@ -7,13 +7,15 @@
 // purpose tag and the file, part and attempt it is for, so a resumed job
 // derives the same values and no two purposes share output.
 //
-// | Level | Subject                        | yEnc name    | From       | Message-ID domain        |
-// |-------|--------------------------------|--------------|------------|--------------------------|
-// | None  | `[n/N] - "real" yEnc (p/P)`    | real name    | configured | configured, else per job |
-// | Names | `[n/N] - "derived" yEnc (p/P)` | derived name | configured | configured, else per job |
-// | Full  | 32 derived characters          | derived name | derived    | configured, else per article |
+// | Level | Subject                          | yEnc name    | From       | Message-ID domain        |
+// |-------|----------------------------------|--------------|------------|--------------------------|
+// | None  | `[n/N] - "real" yEnc (p/P) S`    | real name    | configured | configured, else per job |
+// | Names | `[n/N] - "derived" yEnc (p/P) S` | derived name | configured | configured, else per job |
+// | Full  | 32 derived characters            | derived name | derived    | configured, else per article |
 //
-// The NZB subject always carries the real name.
+// `S` is the file's size in bytes. A subject's name has every `"` removed;
+// the yEnc name keeps the name as it is. The NZB subject always carries the
+// real name.
 
 use std::fmt;
 
@@ -61,6 +63,8 @@ pub struct FileRef<'a> {
     pub total_files: u32,
     pub real_name: &'a str,
     pub parts: u32,
+    // The file's size in bytes.
+    pub file_size: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,14 +266,18 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
-// `[n/N] - "name" yEnc (p/P)`, with `n` zero-padded to the width of `N`.
+// `[n/N] - "name" yEnc (p/P) size`, with `n` zero-padded to the width of
+// `N`, `size` the file's bytes, and every `"` removed from the name so the
+// quotes around it stay the only ones.
 fn subject(file: &FileRef, name: &str, part: u32) -> String {
     let width = file.total_files.to_string().len();
+    let name = name.replace('"', "");
     format!(
-        "[{:0width$}/{}] - \"{name}\" yEnc ({part}/{})",
+        "[{:0width$}/{}] - \"{name}\" yEnc ({part}/{}) {}",
         file.index + 1,
         file.total_files,
         file.parts,
+        file.file_size,
     )
 }
 

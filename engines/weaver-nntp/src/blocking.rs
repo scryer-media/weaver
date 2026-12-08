@@ -54,7 +54,7 @@ use crate::types::{ArticleId, Capabilities, Response};
 mod post_lane;
 pub use post_lane::{
     BlockingPostLane, POST_WRITE_FLOOR_BYTES_PER_SEC, PostDisposition, PostFailure, PostPoint,
-    PostVerdict, post_verdict,
+    PostVerdict, Posted, post_verdict,
 };
 
 const MIN_TIMEOUT: Duration = Duration::from_secs(1);
@@ -2114,13 +2114,24 @@ impl BlockingNntpConnection {
     // [`NntpError::CommandNotRecognized`] rather than a list of false
     // missing verdicts.
     pub fn probe_exists(&mut self, message_ids: &[String]) -> Result<Vec<bool>> {
+        self.probe_exists_with(message_ids, StatProof::AnyReply)
+    }
+
+    // `probe_exists`, with `proof` saying what a STAT 223 must carry to count
+    // as the article found. A 223 that does not prove it is a miss, which
+    // HEAD then settles as any other miss.
+    pub(crate) fn probe_exists_with(
+        &mut self,
+        message_ids: &[String],
+        proof: StatProof,
+    ) -> Result<Vec<bool>> {
         if message_ids.is_empty() {
             return Ok(Vec::new());
         }
 
         let mut stat_verdict = None;
         if crate::server_caps::supports_stat(&self.host, self.port) {
-            match self.stat_batch(message_ids) {
+            match self.stat_batch(message_ids, proof) {
                 Ok(results) => stat_verdict = Some(results),
                 // The server has just retired STAT, which `stat_batch` has
                 // recorded. HEAD alone has to settle the batch now.
@@ -2173,14 +2184,18 @@ impl BlockingNntpConnection {
     }
 
     // One pipelined STAT batch.
-    fn stat_batch(&mut self, message_ids: &[String]) -> Result<Vec<bool>> {
+    fn stat_batch(&mut self, message_ids: &[String], proof: StatProof) -> Result<Vec<bool>> {
         let ids: Vec<&str> = message_ids.iter().map(String::as_str).collect();
-        self.probe_batch(&ids, Command::Stat, Self::classify_stat_response)
+        self.probe_batch(&ids, Command::Stat, |conn, response, id| {
+            conn.classify_stat_response(response, id, proof)
+        })
     }
 
     // One pipelined HEAD batch, used to second-guess a STAT miss.
     fn head_batch(&mut self, message_ids: &[&str]) -> Result<Vec<bool>> {
-        self.probe_batch(message_ids, Command::Head, Self::classify_head_response)
+        self.probe_batch(message_ids, Command::Head, |conn, response, _| {
+            conn.classify_head_response(response)
+        })
     }
 
     // Ask `command` of every id, in one write where the server pipelines,
@@ -2198,7 +2213,7 @@ impl BlockingNntpConnection {
         &mut self,
         message_ids: &[&str],
         command: fn(ArticleId) -> Command,
-        classify: fn(&mut Self, &Response) -> Result<Result<bool>>,
+        mut classify: impl FnMut(&mut Self, &Response, &str) -> Result<Result<bool>>,
     ) -> Result<Vec<bool>> {
         let mut results = vec![false; message_ids.len()];
         let mut refusal = None;
@@ -2223,7 +2238,7 @@ impl BlockingNntpConnection {
                     // Any other answer: the login holds.
                     self.login_unproven = false;
                 }
-                match classify(self, &response)? {
+                match classify(self, &response, message_ids[index])? {
                     Ok(exists) => results[index] = exists,
                     Err(error) => {
                         let _ = refusal.get_or_insert(error);
@@ -2286,12 +2301,21 @@ impl BlockingNntpConnection {
     //
     // The outer result is the socket failing; the inner one is the server's
     // answer, a verdict or a refusal. 451 is the article missing, beside 430
-    // and 423, as it is at a BODY.
-    fn classify_stat_response(&mut self, response: &Response) -> Result<Result<bool>> {
+    // and 423, as it is at a BODY. Under [`StatProof::NamedArticle`] a 223
+    // counts as found only when its text names `message_id`.
+    fn classify_stat_response(
+        &mut self,
+        response: &Response,
+        message_id: &str,
+        proof: StatProof,
+    ) -> Result<Result<bool>> {
         Ok(match response.code.raw() {
             223 => {
                 self.note_answered();
-                Ok(true)
+                Ok(match proof {
+                    StatProof::AnyReply => true,
+                    StatProof::NamedArticle => stat_names_article(&response.message, message_id),
+                })
             }
             430 | 423 | 451 => Ok(false),
             code if crate::server_caps::is_command_unsupported(code) => {
@@ -3732,6 +3756,35 @@ where
     }
     crate::fused_yenc::add_cpu_delta(output_callback_cpu, cpu_started);
     Ok(())
+}
+
+// What a STAT 223 must carry to count as the article found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StatProof {
+    // Any 223: the download side's existence probe.
+    AnyReply,
+    // A 223 whose text is `n <id>` with the asked article's id. Some
+    // providers answer a bare 223 for an article they do not hold, so a
+    // poster checking its own articles does not take one as proof.
+    NamedArticle,
+}
+
+// Whether a 223's text (`n <id> ...`) names `message_id`, compared exactly
+// without the angle brackets.
+fn stat_names_article(text: &str, message_id: &str) -> bool {
+    let asked = message_id
+        .strip_prefix('<')
+        .and_then(|id| id.strip_suffix('>'))
+        .unwrap_or(message_id);
+    let Some((number, rest)) = text.split_once(' ') else {
+        return false;
+    };
+    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    rest.strip_prefix('<')
+        .and_then(|rest| rest.split_once('>'))
+        .is_some_and(|(named, _)| named == asked)
 }
 
 // Whether an error is the server refusing the command itself (500/501)

@@ -617,11 +617,16 @@ fn check_file(
 ) {
     let name = || posted.name.clone();
 
-    // (4) Both readers name the file as it was posted.
+    // (4) Both readers name the file as it was posted. A subject carries the
+    // name with every `"` removed, and the readers trim the spaces at its
+    // edges, so the name is compared in that form.
     let filename = file.filename();
     let extracted = file.extract_filename().map(|(name, _)| name);
-    if filename != Some(posted.name.as_str()) || extracted.as_deref() != Some(posted.name.as_str())
-    {
+    let subject_name = posted.name.replace('"', "");
+    let subject_name = subject_name.trim_matches(' ');
+    let reads_back =
+        |read: Option<&str>| read.map(|read| read.trim_matches(' ')) == Some(subject_name);
+    if !reads_back(filename) || !reads_back(extracted.as_deref()) {
         faults.push(NzbCheckFault::Name {
             file: index,
             name: name(),
@@ -741,8 +746,15 @@ fn check_file(
     }
 }
 
-// `N` of a subject ending in `(1/N)`.
+// `N` of a subject ending in `(1/N)`, or in `(1/N) size` with the file's
+// size in decimal after it.
 fn subject_part_total(subject: &str) -> Option<u32> {
+    let subject = subject.trim_end();
+    let without_size = subject.trim_end_matches(|c: char| c.is_ascii_digit());
+    let subject = match without_size.strip_suffix(' ') {
+        Some(rest) if without_size.len() < subject.len() => rest,
+        _ => subject,
+    };
     let inside = subject.trim_end().strip_suffix(')')?;
     let open = inside.rfind('(')?;
     let (first, total) = inside[open + 1..].split_once('/')?;

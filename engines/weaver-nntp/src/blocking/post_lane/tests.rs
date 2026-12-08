@@ -983,7 +983,9 @@ const UNREACHED: Duration = Duration::from_secs(3600);
 // a thread of its own: it greets with 200, answers CAPABILITIES with a
 // listing that names POST, MODE READER with 200, QUIT with 205, and POST
 // with `offer`. After a 340 offer it reads the article and answers
-// `reply`. Anything else is answered 500. What each connection read comes
+// `reply`. STAT names an article held when its id holds "held" and is
+// 430 otherwise; HEAD is 221 for every id. Anything else is answered 500.
+// What each connection read comes
 // back in the order the connections were accepted.
 fn spawn_pool_server(
     connections: usize,
@@ -1037,6 +1039,23 @@ fn serve_pool_connection(mut socket: TcpStream, offer: &[u8], reply: &[u8]) -> S
             }
             seen.articles.push(read_article(&mut reader));
             reply
+        } else if let Some(id) = line.strip_prefix("STAT ") {
+            // Held when its id says so, named in the 223.
+            let stat = if id.contains("held") {
+                format!("223 0 {id}\r\n")
+            } else {
+                "430 no such article\r\n".to_string()
+            };
+            if socket.write_all(stat.as_bytes()).is_err() {
+                return seen;
+            }
+            continue;
+        } else if let Some(id) = line.strip_prefix("HEAD ") {
+            let head = format!("221 0 {id}\r\nMessage-ID: {id}\r\n.\r\n");
+            if socket.write_all(head.as_bytes()).is_err() {
+                return seen;
+            }
+            continue;
         } else {
             b"500 command not recognized\r\n"
         };
@@ -1415,5 +1434,144 @@ fn refused_with<T>(
     match acquired {
         Ok(_) => panic!("{why}"),
         Err(error) => error,
+    }
+}
+
+// A 240 that begins with `<id>` names the id the server filed the article
+// under; anything else names none.
+#[test]
+fn a_240_names_the_server_message_id_only_in_leading_brackets() {
+    let cases: [(&'static [u8], Option<&str>); 5] = [
+        (b"240 article posted\r\n", None),
+        (
+            b"240 <small@example.invalid> article posted\r\n",
+            Some("small@example.invalid"),
+        ),
+        (
+            b"240 <other@news.example> ok\r\n",
+            Some("other@news.example"),
+        ),
+        (b"240 <id@host>junk after it\r\n", Some("id@host")),
+        (b"240 <unterminated@host\r\n", None),
+    ];
+    for (reply, expected) in cases {
+        let (config, server) = spawn_server(
+            LISTS_POST,
+            vec![
+                Step::Answer("POST", b"340 send article\r\n"),
+                Step::TakeArticle(reply),
+            ],
+        );
+        let mut lane = BlockingPostLane::connect(&config).unwrap();
+        let posted = lane.post(&small_article()).unwrap();
+        assert_eq!(
+            posted.server_message_id.as_deref(),
+            expected,
+            "{:?}",
+            String::from_utf8_lossy(reply)
+        );
+        finish(lane, server);
+        server_caps::forget(&config.host, config.port);
+    }
+}
+
+// Run `check_posted` for one id against a server answering `steps`, and
+// return the verdict and the commands the server read.
+fn check_one(steps: Vec<Step>) -> (Vec<bool>, Vec<String>) {
+    let (config, server) = spawn_server(LISTS_POST, steps);
+    let mut lane = BlockingPostLane::connect(&config).unwrap();
+    let verdicts = lane
+        .check_posted(&["<mine@example.invalid>".to_string()])
+        .unwrap();
+    let seen = finish(lane, server);
+    server_caps::forget(&config.host, config.port);
+    (verdicts, seen.commands)
+}
+
+const HEAD_221: &[u8] = b"221 0 <mine@example.invalid>\r\nSubject: s\r\n.\r\n";
+
+// A bare 223 proves nothing to a poster: HEAD decides.
+#[test]
+fn a_bare_223_is_settled_by_head() {
+    let (verdicts, commands) = check_one(vec![
+        Step::Answer("STAT <mine@example.invalid>", b"223\r\n"),
+        Step::Answer("HEAD <mine@example.invalid>", HEAD_221),
+    ]);
+    assert_eq!(verdicts, [true]);
+    assert!(commands.iter().any(|line| line.starts_with("HEAD ")));
+
+    let (verdicts, _) = check_one(vec![
+        Step::Answer("STAT <mine@example.invalid>", b"223\r\n"),
+        Step::Answer("HEAD <mine@example.invalid>", b"430 no such article\r\n"),
+    ]);
+    assert_eq!(verdicts, [false]);
+}
+
+// A 223 naming the article is proof, and no HEAD is asked.
+#[test]
+fn a_223_naming_the_article_is_found_without_head() {
+    let (verdicts, commands) = check_one(vec![Step::Answer(
+        "STAT <mine@example.invalid>",
+        b"223 0 <mine@example.invalid> article exists\r\n",
+    )]);
+    assert_eq!(verdicts, [true]);
+    assert!(!commands.iter().any(|line| line.starts_with("HEAD ")));
+}
+
+// A 223 naming another article is a miss, which HEAD decides.
+#[test]
+fn a_223_naming_another_article_is_settled_by_head() {
+    for (head, expected) in [(HEAD_221, true), (&b"430 no such article\r\n"[..], false)] {
+        let (verdicts, commands) = check_one(vec![
+            Step::Answer(
+                "STAT <mine@example.invalid>",
+                b"223 0 <someone-else@example.invalid>\r\n",
+            ),
+            Step::Answer("HEAD <mine@example.invalid>", head),
+        ]);
+        assert_eq!(verdicts, [expected]);
+        assert!(commands.iter().any(|line| line.starts_with("HEAD ")));
+    }
+}
+
+// With no HEAD to ask, a bare 223 stays a miss.
+#[test]
+fn a_bare_223_without_head_is_missing() {
+    let (verdicts, _) = check_one(vec![
+        Step::Answer("STAT <mine@example.invalid>", b"223\r\n"),
+        Step::Answer(
+            "HEAD <mine@example.invalid>",
+            b"500 command not recognized\r\n",
+        ),
+    ]);
+    assert_eq!(verdicts, [false]);
+}
+
+// A posting lane that is its server's recovery probe ends the recovery
+// when a check is answered with a 223 naming the article, or with a 221.
+#[test]
+fn a_named_223_or_a_221_answers_the_recovery_probe() {
+    for id in ["<held@example.invalid>", "<late@example.invalid>"] {
+        let runtime = runtime();
+        let (port, server) = spawn_pool_server(1, b"340 send it\r\n", b"240 ok\r\n");
+        let (download, _) = counted_route(&runtime);
+        let client = pool_client(port, 1, download, None);
+        let pool = client.pool();
+        pool.quarantine_for_transport_for_test(0);
+        pool.expire_quarantine_for_test(0);
+
+        let mut lane = acquire_post(&client).expect("the lapsed quarantine admits its probe");
+        assert!(pool.requires_recovery(0), "the probe has not answered yet");
+        assert_eq!(lane.check_posted(&[id.to_string()]).unwrap(), [true]);
+        assert!(!pool.requires_recovery(0), "{id} answered the probe");
+        lane.quit();
+        drop(client);
+        let seen = server.join().unwrap();
+        let heads = seen[0]
+            .commands
+            .iter()
+            .filter(|line| line.starts_with("HEAD "))
+            .count();
+        assert_eq!(heads, usize::from(id.contains("late")));
     }
 }

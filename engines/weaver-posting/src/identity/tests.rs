@@ -26,6 +26,7 @@ fn file(index: u32) -> FileRef<'static> {
         total_files: 12,
         real_name: REAL,
         parts: 40,
+        file_size: 30_000_000,
     }
 }
 
@@ -125,7 +126,7 @@ fn none_posts_the_real_name_and_the_configured_from() {
     let identity = plan(Obfuscation::None).article(&file(2), 4, 0);
     assert_eq!(
         identity.subject,
-        "[03/12] - \"Holiday.Movie.2024.mkv\" yEnc (5/40)"
+        "[03/12] - \"Holiday.Movie.2024.mkv\" yEnc (5/40) 30000000"
     );
     assert_eq!(identity.yenc_name, REAL);
     assert_eq!(identity.from, FROM);
@@ -146,7 +147,7 @@ fn names_posts_one_derived_name_per_file() {
     );
     assert_eq!(
         first.subject,
-        format!("[03/12] - \"{}\" yEnc (1/40)", first.yenc_name)
+        format!("[03/12] - \"{}\" yEnc (1/40) 30000000", first.yenc_name)
     );
     assert_eq!(first.from, FROM);
     assert_ne!(plan.article(&file(3), 0, 0).yenc_name, first.yenc_name);
@@ -190,7 +191,7 @@ fn the_nzb_subject_is_always_the_real_name() {
     for level in LEVELS {
         assert_eq!(
             plan(level).nzb_subject(&file(0)),
-            "[01/12] - \"Holiday.Movie.2024.mkv\" yEnc (1/40)"
+            "[01/12] - \"Holiday.Movie.2024.mkv\" yEnc (1/40) 30000000"
         );
     }
 }
@@ -203,8 +204,9 @@ fn the_file_number_pads_to_the_file_count() {
         total_files: 1,
         real_name: "a.bin",
         parts: 1,
+        file_size: 7,
     };
-    assert_eq!(plan.nzb_subject(&one), "[1/1] - \"a.bin\" yEnc (1/1)");
+    assert_eq!(plan.nzb_subject(&one), "[1/1] - \"a.bin\" yEnc (1/1) 7");
     let many = FileRef {
         index: 6,
         total_files: 1_000,
@@ -212,23 +214,49 @@ fn the_file_number_pads_to_the_file_count() {
     };
     assert_eq!(
         plan.nzb_subject(&many),
-        "[0007/1000] - \"a.bin\" yEnc (1/1)"
+        "[0007/1000] - \"a.bin\" yEnc (1/1) 7"
     );
 }
 
 #[test]
 fn none_subjects_read_back_as_the_real_name() {
     let plan = plan(Obfuscation::None);
-    for name in [REAL, "Some Show S01E02 (1080p).mkv", "a.b.c.part01.rar"] {
+    for name in [
+        REAL,
+        "Some Show S01E02 (1080p).mkv",
+        "a.b.c.part01.rar",
+        "A \"Quoted\" Name.mkv",
+        "Trailing space .mkv ",
+    ] {
         let file = FileRef {
             real_name: name,
             ..file(0)
         };
         for subject in [plan.article(&file, 3, 0).subject, plan.nzb_subject(&file)] {
             let (read, _) = weaver_nzb::extract_filename(&subject).unwrap();
-            assert_eq!(read, name, "{subject}");
+            assert_eq!(read, name.replace('"', "").trim(), "{subject}");
         }
     }
+}
+
+// A quote in the name leaves the subject; the yEnc name keeps it.
+#[test]
+fn quotes_leave_the_subject_and_stay_in_the_yenc_name() {
+    let plan = plan(Obfuscation::None);
+    let file = FileRef {
+        real_name: "The \"Best\" Cut.mkv",
+        ..file(0)
+    };
+    let identity = plan.article(&file, 0, 0);
+    assert_eq!(
+        identity.subject,
+        "[01/12] - \"The Best Cut.mkv\" yEnc (1/40) 30000000"
+    );
+    assert_eq!(identity.yenc_name, "The \"Best\" Cut.mkv");
+    assert_eq!(
+        plan.nzb_subject(&file),
+        "[01/12] - \"The Best Cut.mkv\" yEnc (1/40) 30000000"
+    );
 }
 
 #[test]

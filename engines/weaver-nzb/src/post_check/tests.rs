@@ -64,8 +64,14 @@ fn manifest() -> PostedManifest {
     }
 }
 
-fn subject(index: usize, count: usize, name: &str, parts: usize) -> String {
-    format!("[{}/{count}] - \"{name}\" yEnc (1/{parts})", index + 1)
+// The subject a poster writes: the name with every `"` removed, and the
+// file's size after the part count.
+fn subject(index: usize, count: usize, name: &str, parts: usize, size: u64) -> String {
+    let name = name.replace('"', "");
+    format!(
+        "[{}/{count}] - \"{name}\" yEnc (1/{parts}) {size}",
+        index + 1
+    )
 }
 
 fn hash_tags(manifest: &PostedManifest) -> Vec<(String, String)> {
@@ -95,7 +101,7 @@ fn nzb_for(manifest: &PostedManifest) -> Nzb {
             .enumerate()
             .map(|(index, file)| NzbFile {
                 poster: "Poster <poster@example.invalid>".to_owned(),
-                subject: subject(index, count, &file.name, file.parts.len()),
+                subject: subject(index, count, &file.name, file.parts.len(), file.size),
                 date: 1_796_670_000,
                 groups: manifest.groups.clone(),
                 segments: file
@@ -302,7 +308,7 @@ fn a_missing_file_is_a_files_fault() {
 fn a_subject_naming_another_file_is_a_name_fault() {
     let manifest = manifest();
     let mut nzb = nzb_for(&manifest);
-    nzb.files[1].subject = subject(1, 3, "other.nfo", 1);
+    nzb.files[1].subject = subject(1, 3, "other.nfo", 1, 10);
     assert_eq!(
         check(&text(&nzb), &manifest),
         [NzbCheckFault::Name {
@@ -338,7 +344,7 @@ fn a_delivered_part_missing_from_the_document_is_a_parts_fault() {
 fn a_subject_counting_other_parts_is_a_parts_fault() {
     let manifest = manifest();
     let mut nzb = nzb_for(&manifest);
-    nzb.files[2].subject = subject(2, 3, &manifest.files[2].name, 2);
+    nzb.files[2].subject = subject(2, 3, &manifest.files[2].name, 2, manifest.files[2].size);
     assert_eq!(
         check(&text(&nzb), &manifest),
         [NzbCheckFault::Parts {
@@ -649,17 +655,9 @@ fn hash_entries_match_a_name_with_surrounding_whitespace() {
             .iter()
             .any(|(_, value)| value.ends_with("  trailing space.nfo"))
     );
-    // Every hash entry matches. The subject readers trim the name too, so the
-    // name check is the one fault such a name leaves.
-    assert_eq!(
-        check(&text(&nzb), &manifest),
-        [NzbCheckFault::Name {
-            file: 1,
-            name: "trailing space.nfo ".to_owned(),
-            filename: Some("trailing space.nfo".to_owned()),
-            extracted: Some("trailing space.nfo".to_owned()),
-        }]
-    );
+    // Every hash entry matches, and the name check compares the name as the
+    // subject readers trim it, so the document checks clean.
+    assert_eq!(check(&text(&nzb), &manifest), []);
 }
 
 #[test]
@@ -881,7 +879,7 @@ const NAMES: [&str; 8] = [
 #[test]
 fn every_reader_takes_the_real_name_from_our_subject() {
     for name in NAMES {
-        let subject = subject(2, 10, name, 5);
+        let subject = subject(2, 10, name, 5, 4_700_000);
         let file = NzbFile {
             poster: "p".to_owned(),
             subject: subject.clone(),
@@ -922,22 +920,79 @@ fn every_name_passes_the_check_through_the_writer() {
     assert!(faults.is_empty(), "{faults:?}");
 }
 
-#[test]
-fn a_name_with_a_double_quote_is_cut_at_the_quote_by_every_reader() {
-    let name = "a\"b.mkv";
-    let subject = subject(0, 1, name, 1);
-    let file = NzbFile {
+// Names the subject rule changes: quotes leave it, and edge spaces are
+// trimmed by the readers that trim.
+const CHANGED_NAMES: [&str; 3] = ["a\"b.mkv", "The \"Best\" Cut.mkv", "Trailing space.mkv "];
+
+fn file_with_subject(subject: &str) -> NzbFile {
+    NzbFile {
         poster: "p".to_owned(),
-        subject: subject.clone(),
+        subject: subject.to_owned(),
         date: 0,
         groups: vec![],
         segments: vec![],
-    };
-    assert_eq!(file.filename(), Some("a"));
+    }
+}
+
+// With every quote removed from the subject, each reader takes the name
+// without its quotes. Weaver's two readers and SABnzbd also trim the
+// spaces at its edges; NZBGet keeps them.
+#[test]
+fn every_reader_takes_a_changed_name_without_its_quotes() {
+    for name in CHANGED_NAMES {
+        let subject = subject(0, 1, name, 1, 7);
+        let unquoted = name.replace('"', "");
+        let trimmed = unquoted.trim_matches(' ');
+        let file = file_with_subject(&subject);
+        assert_eq!(file.filename(), Some(trimmed), "{subject}");
+        assert_eq!(
+            file.extract_filename().map(|(n, _)| n).as_deref(),
+            Some(trimmed),
+            "{subject}"
+        );
+        assert_eq!(sabnzbd_subject_name(&subject), trimmed, "{subject}");
+        assert_eq!(nzbget_subject_name(&subject), unquoted, "{subject}");
+    }
+}
+
+// A name with quotes or an edge space checks clean when its subject was
+// built by the rule.
+#[test]
+fn a_changed_name_passes_the_check_through_the_writer() {
+    let mut manifest = manifest();
+    manifest.files = CHANGED_NAMES
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            posted_file(
+                name,
+                10,
+                1000,
+                vec![delivered_part(
+                    &[format!("q{index}@example.invalid").as_str()],
+                    44,
+                )],
+            )
+        })
+        .collect();
+    let faults = check(&text(&nzb_for(&manifest)), &manifest);
+    assert!(faults.is_empty(), "{faults:?}");
+}
+
+// The part count is read with the size after it, and without one.
+#[test]
+fn the_part_count_is_read_with_or_without_the_size() {
     assert_eq!(
-        file.extract_filename().map(|(n, _)| n).as_deref(),
-        Some("a")
+        subject_part_total("[1/2] - \"a.mkv\" yEnc (1/40) 30000000"),
+        Some(40)
     );
-    assert_eq!(sabnzbd_subject_name(&subject), "a");
-    assert_eq!(nzbget_subject_name(&subject), "a");
+    assert_eq!(
+        subject_part_total("[1/2] - \"a.mkv\" yEnc (1/40)"),
+        Some(40)
+    );
+    assert_eq!(
+        subject_part_total("[1/2] - \"a (1/3).mkv\" yEnc (1/7) 12"),
+        Some(7)
+    );
+    assert_eq!(subject_part_total("[1/2] - \"a.mkv\" yEnc 30000000"), None);
 }

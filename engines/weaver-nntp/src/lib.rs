@@ -59,7 +59,7 @@ pub use address_plan::{
 };
 pub use blocking::{
     BlockingBodyLane, BlockingLaneStats, BlockingNntpConnection, BlockingPostLane,
-    POST_WRITE_FLOOR_BYTES_PER_SEC, PostDisposition, PostFailure, PostPoint, PostVerdict,
+    POST_WRITE_FLOOR_BYTES_PER_SEC, PostDisposition, PostFailure, PostPoint, PostVerdict, Posted,
     post_verdict,
 };
 pub use client::{

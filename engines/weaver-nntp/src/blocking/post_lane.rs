@@ -118,6 +118,22 @@ pub fn post_verdict(failure: &PostFailure) -> PostVerdict {
     }
 }
 
+// A post the server took (240).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Posted {
+    // The Message-ID the server named at the start of its 240 text
+    // (`<id>`), without brackets. A server may file the article under an
+    // id of its own; the caller compares it with the one it sent.
+    pub server_message_id: Option<String>,
+}
+
+// The id inside a leading `<...>` of a 240's text, if the text begins
+// with one. An unterminated or empty `<` names none.
+fn named_message_id(text: &str) -> Option<String> {
+    let (id, _) = text.strip_prefix('<')?.split_once('>')?;
+    (!id.is_empty()).then(|| id.to_string())
+}
+
 // An owned blocking connection that posts.
 pub struct BlockingPostLane {
     conn: BlockingNntpConnection,
@@ -211,8 +227,9 @@ impl BlockingPostLane {
     }
 
     // Offer one article built by `post_article::build_article`, without its
-    // terminator. `Ok` is the server's 240.
-    pub fn post(&mut self, article: &[u8]) -> std::result::Result<(), PostFailure> {
+    // terminator. `Ok` is the server's 240, with the Message-ID the server
+    // named in it, if it named one.
+    pub fn post(&mut self, article: &[u8]) -> std::result::Result<Posted, PostFailure> {
         if !self.is_healthy() {
             let error = self
                 .lost
@@ -224,7 +241,7 @@ impl BlockingPostLane {
             });
         }
         let failure = match self.post_once(article) {
-            Ok(()) => return Ok(()),
+            Ok(posted) => return Ok(posted),
             Err(failure) => failure,
         };
         if !failure.verdict().keep_connection {
@@ -234,7 +251,7 @@ impl BlockingPostLane {
         Err(failure)
     }
 
-    fn post_once(&mut self, article: &[u8]) -> std::result::Result<(), PostFailure> {
+    fn post_once(&mut self, article: &[u8]) -> std::result::Result<Posted, PostFailure> {
         let at = |point| move |error| PostFailure { point, error };
 
         self.conn
@@ -279,7 +296,9 @@ impl BlockingPostLane {
             .read_response()
             .map_err(at(PostPoint::AwaitingReply))?;
         if reply.code.raw() == 240 {
-            return Ok(());
+            return Ok(Posted {
+                server_message_id: named_message_id(&reply.message),
+            });
         }
         Err(PostFailure {
             point: PostPoint::AwaitingReply,
@@ -293,6 +312,19 @@ impl BlockingPostLane {
             return Err(clone_nntp_error(error));
         }
         self.conn.probe_exists(message_ids)
+    }
+
+    // Which of the articles this poster sent the server holds. As
+    // `probe_exists`, except that a STAT 223 counts only when its text
+    // names the article (`n <id>`): some providers answer a bare 223 for
+    // an article they do not hold. Such a reply is a miss, which HEAD then
+    // settles.
+    pub fn check_posted(&mut self, message_ids: &[String]) -> Result<Vec<bool>> {
+        if let Some(error) = &self.lost {
+            return Err(clone_nntp_error(error));
+        }
+        self.conn
+            .probe_exists_with(message_ids, super::StatProof::NamedArticle)
     }
 
     // End the session: QUIT on a healthy connection, a plain close otherwise.
