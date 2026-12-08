@@ -253,6 +253,7 @@ mod tests {
             seeding: None,
             upload_cap: None,
             torrent: Default::default(),
+            posting: Default::default(),
             data_dir: "/tmp/weaver".to_string(),
             hardware_profile: None,
             intermediate_dir: None,

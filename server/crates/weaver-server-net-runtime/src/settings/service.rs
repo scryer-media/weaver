@@ -13,8 +13,8 @@ use weaver_server_settings::categories::queries::CategoriesQueries;
 use weaver_server_settings::categories::service::CategoriesServiceInternalQueries;
 use weaver_server_settings::settings::model::{
     Config, DeliveryNamingOverrides, DirectStoreOverrides, Leaf, MetricsConfig, PeerTransport,
-    PeerTransports, PerJobSeries, RetryOverrides, SeedTimeCounting, SeedingAction, SeedingGoalMode,
-    SeedingPolicy, TorrentConfig, TorrentEncryption,
+    PeerTransports, PerJobSeries, PostingConfig, RetryOverrides, SeedTimeCounting, SeedingAction,
+    SeedingGoalMode, SeedingPolicy, TorrentConfig, TorrentEncryption,
 };
 use weaver_server_settings::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_settings::settings::queries::SettingsInternalQueries;
@@ -38,6 +38,9 @@ pub const RETIRED_SETTING_KEYS: &[&str] = &[
 
 // The torrent listen port. Absent until the first load draws one.
 const BASE_PORT_KEY: &str = "torrent.base_port";
+
+// Whether usenet posting is on. Absent is off.
+pub const POSTING_ENABLED_KEY: &str = "posting.enabled";
 
 /// The environment variable that pins the torrent listen port for a run.
 /// It is read once at start-up and handed to the database
@@ -81,6 +84,7 @@ pub trait SettingsServiceQueries {
     fn save_seeding_policy(&self, policy: Option<&SeedingPolicy>) -> Result<(), StateError>;
     fn save_upload_cap(&self, cap: Option<u64>) -> Result<(), StateError>;
     fn save_torrent_config(&self, torrent: &TorrentConfig) -> Result<(), StateError>;
+    fn save_posting_config(&self, posting: PostingConfig) -> Result<(), StateError>;
     fn save_config(&self, config: &Config) -> Result<(), StateError>;
 }
 
@@ -301,6 +305,9 @@ impl SettingsServiceQueries for SqlDatabase {
             seeding,
             upload_cap,
             torrent,
+            posting: PostingConfig {
+                enabled: parsed_setting(&settings, POSTING_ENABLED_KEY).unwrap_or(false),
+            },
             config_path: None,
         })
     }
@@ -349,6 +356,10 @@ impl SettingsServiceQueries for SqlDatabase {
             Some(cap) => self.set_setting(SEEDING_UPLOAD_CAP, &cap.to_string()),
             None => self.delete_setting(SEEDING_UPLOAD_CAP),
         }
+    }
+
+    fn save_posting_config(&self, posting: PostingConfig) -> Result<(), StateError> {
+        self.set_setting(POSTING_ENABLED_KEY, &posting.enabled.to_string())
     }
 
     fn save_torrent_config(&self, torrent: &TorrentConfig) -> Result<(), StateError> {
@@ -582,6 +593,7 @@ impl SettingsServiceQueries for SqlDatabase {
         self.save_seeding_policy(config.seeding.as_ref())?;
         self.save_upload_cap(config.upload_cap)?;
         self.save_torrent_config(&config.torrent)?;
+        self.save_posting_config(config.posting)?;
 
         self.replace_servers(&config.servers)?;
         self.replace_categories(&config.categories)?;

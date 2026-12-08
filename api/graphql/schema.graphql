@@ -1480,6 +1480,7 @@ type GeneralSettings {
 	"""
 	uploadCap: Int
 	torrent: TorrentSettings!
+	posting: PostingSettings!
 }
 
 input GeneralSettingsInput {
@@ -1503,6 +1504,7 @@ input GeneralSettingsInput {
 	"""
 	uploadCap: Int
 	torrent: TorrentSettingsInput
+	posting: PostingSettingsInput
 }
 
 type GlobalQueueState {
@@ -3670,6 +3672,42 @@ input PostProcessingSettingsInput {
 	globalScriptsRun: GlobalScriptsRun
 }
 
+"""
+Whether posting is on, and the posting jobs there are.
+"""
+type PostingPresence {
+	"""
+	The settings turn posting on. While false nothing of posting runs.
+	"""
+	enabled: Boolean!
+	"""
+	There is a posting job, in any state.
+	"""
+	jobs: Boolean!
+	"""
+	A posting job is not paused or held.
+	"""
+	running: Boolean!
+}
+
+"""
+Posting to Usenet servers.
+"""
+type PostingSettings {
+	"""
+	Posting is on. Off by default; while off nothing of posting runs,
+	and the posting routes and per-server allows saved stay stored.
+	"""
+	enabled: Boolean!
+}
+
+"""
+A change to the posting settings; an omitted field keeps its value.
+"""
+input PostingSettingsInput {
+	enabled: Boolean
+}
+
 enum Protocol {
 	NZB
 	TORRENT
@@ -4155,6 +4193,11 @@ type QueryRoot {
 	reading `systemMetricsUpdates` carries as `torrents`.
 	"""
 	torrentPresence: TorrentPresence!
+	"""
+	Whether posting is on and whether there are posting jobs: the same
+	reading `systemMetricsUpdates` carries as `posting`.
+	"""
+	postingPresence: PostingPresence!
 	"""
 	What every torrent downloads and uploads right now: the same reading
 	`systemMetricsUpdates` carries as `torrentRates`.
@@ -5872,6 +5915,11 @@ type Server {
 	Whether that server follows the client's cipher order (null when unknown).
 	"""
 	tlsHonorsClientCipherOrder: Boolean
+	"""
+	Whether the operator allows posting to this server. Posting also
+	needs `posting.enabled` on.
+	"""
+	postingAllowed: Boolean!
 	route: Route!
 	routing: RoutingPolicy! @deprecated(reason: "Use route for the full route; routing is the first-leg projection.")
 	routingStatus: RoutingStatus!
@@ -5913,6 +5961,11 @@ type ServerDetails {
 	Whether that server follows the client's cipher order (null when unknown).
 	"""
 	tlsHonorsClientCipherOrder: Boolean
+	"""
+	Whether the operator allows posting to this server. Posting also
+	needs `posting.enabled` on.
+	"""
+	postingAllowed: Boolean!
 	route: Route!
 	routing: RoutingPolicy! @deprecated(reason: "Use route for the full route; routing is the first-leg projection.")
 	routingStatus: RoutingStatus!
@@ -6168,6 +6221,11 @@ input ServerInput {
 	normal hostname-verification failure.
 	"""
 	tlsNameMismatchCertificateDerBase64: String
+	"""
+	Whether the operator allows posting to this server. Omitted, an
+	update keeps the stored value and an add is false.
+	"""
+	postingAllowed: Boolean
 }
 
 """
@@ -6762,6 +6820,10 @@ type SystemMetricsSnapshot {
 	`metrics.currentDownloadSpeed`, which counts Usenet alone.
 	"""
 	torrentRates: TorrentRates!
+	"""
+	Whether posting is on and whether there are posting jobs.
+	"""
+	posting: PostingPresence!
 }
 
 type SystemStatus {

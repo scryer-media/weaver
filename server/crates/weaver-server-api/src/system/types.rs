@@ -461,6 +461,8 @@ pub struct SystemMetricsSnapshot {
     /// What every torrent downloads and uploads right now, beside
     /// `metrics.currentDownloadSpeed`, which counts Usenet alone.
     pub torrent_rates: TorrentRates,
+    /// Whether posting is on and whether there are posting jobs.
+    pub posting: PostingPresence,
 }
 
 /// The rates of every torrent added up, in bytes per second.
@@ -527,6 +529,32 @@ impl TorrentPresence {
             running: presence.running,
             winding_down: wind_down.is_some(),
             wind_down,
+        }
+    }
+}
+
+/// Whether posting is on, and the posting jobs there are.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, SimpleObject)]
+pub struct PostingPresence {
+    /// The settings turn posting on. While false nothing of posting runs.
+    pub enabled: bool,
+    /// There is a posting job, in any state.
+    pub jobs: bool,
+    /// A posting job is not paused or held.
+    pub running: bool,
+}
+
+impl PostingPresence {
+    // Two atomic loads; false while no posting service keeps the counts.
+    pub(crate) fn of(
+        enabled: bool,
+        activity: Option<&weaver_server_core::posting::PostingActivity>,
+    ) -> Self {
+        let counts = activity.map_or_default(|activity| activity.presence());
+        Self {
+            enabled,
+            jobs: counts.jobs,
+            running: counts.running,
         }
     }
 }

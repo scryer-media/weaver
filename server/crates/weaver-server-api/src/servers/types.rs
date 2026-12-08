@@ -233,6 +233,9 @@ pub struct Server {
     pub tls_cipher_suite: Option<String>,
     /// Whether that server follows the client's cipher order (null when unknown).
     pub tls_honors_client_cipher_order: Option<bool>,
+    /// Whether the operator allows posting to this server. Posting also
+    /// needs `posting.enabled` on.
+    pub posting_allowed: bool,
 }
 
 impl Server {
@@ -259,6 +262,7 @@ impl Server {
             ),
             tls_cipher_suite: None,
             tls_honors_client_cipher_order: None,
+            posting_allowed: s.posting_allowed,
         }
     }
 
@@ -303,6 +307,9 @@ pub struct ServerDetails {
     pub tls_cipher_suite: Option<String>,
     /// Whether that server follows the client's cipher order (null when unknown).
     pub tls_honors_client_cipher_order: Option<bool>,
+    /// Whether the operator allows posting to this server. Posting also
+    /// needs `posting.enabled` on.
+    pub posting_allowed: bool,
 }
 
 impl ServerDetails {
@@ -334,6 +341,7 @@ impl ServerDetails {
             ),
             tls_cipher_suite: None,
             tls_honors_client_cipher_order: None,
+            posting_allowed: s.posting_allowed,
         }
     }
 
@@ -390,6 +398,9 @@ pub struct ServerInput {
     /// Base64 DER for one explicitly adopted certificate used only after a
     /// normal hostname-verification failure.
     pub tls_name_mismatch_certificate_der_base64: Option<String>,
+    /// Whether the operator allows posting to this server. Omitted, an
+    /// update keeps the stored value and an add is false.
+    pub posting_allowed: Option<bool>,
 }
 
 #[derive(Debug, Clone, SimpleObject)]

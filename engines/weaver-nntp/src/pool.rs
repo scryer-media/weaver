@@ -385,6 +385,9 @@ pub struct ServerPoolConfig {
     // The server's posting route. `None` posts through `server.dialer`, the
     // download route.
     pub post_dialer: Option<Arc<crate::route_dialer::RouteDialer>>,
+    // Whether the server may be posted to. A server that may not refuses
+    // every posting lane before it dials.
+    pub posting_allowed: bool,
 }
 
 // What makes a pool's server the same server in the next pool: see
@@ -415,6 +418,7 @@ impl ServerPoolConfig {
             backfill: false,
             retention_days: 0,
             post_dialer: None,
+            posting_allowed: true,
         }
     }
 }
@@ -544,7 +548,7 @@ impl NntpPool {
                     &shutdown,
                 )
             });
-            routes.push(ServerRoutes::new(download, post));
+            routes.push(ServerRoutes::new(download, post, spc.posting_allowed));
             if let Some(control) = &spc.transfer_control {
                 assert_eq!(
                     spc.stable_id,
@@ -930,6 +934,13 @@ impl NntpPool {
         self.routes
             .get(idx)
             .is_some_and(|routes| routes.get(role).available())
+    }
+
+    // Whether server `idx` may be posted to.
+    pub fn posting_allowed(&self, idx: usize) -> bool {
+        self.routes
+            .get(idx)
+            .is_some_and(|routes| routes.posting_allowed())
     }
 
     // Close every idle download lane's socket across all servers.

@@ -559,6 +559,11 @@ const TORRENT_CLASS: ClassNames = ClassNames {
     }),
 };
 
+/// The GraphQL error code of a posting request refused because the
+/// `posting.enabled` setting is off. Posting is not a download class, so it
+/// has no `ClassNames` of its own.
+pub const POSTING_DISABLED: &str = "POSTING_DISABLED";
+
 impl Protocol {
     pub const fn names(self) -> &'static ClassNames {
         match self {

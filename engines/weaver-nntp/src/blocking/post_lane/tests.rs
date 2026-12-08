@@ -1214,6 +1214,28 @@ fn a_posting_lane_dials_the_posting_route() {
     assert_eq!(server.join().unwrap().len(), 2);
 }
 
+// A server that may not be posted to refuses every posting lane before any
+// route is dialled, and its BODY lanes still dial.
+#[test]
+fn a_server_not_allowed_posting_refuses_a_lane_without_a_dial() {
+    let runtime = runtime();
+    let (port, server) = spawn_pool_server(1, b"340 send it\r\n", b"240 ok\r\n");
+    let (download, download_dials) = counted_route(&runtime);
+    let client = pool_client_posting_not_allowed(port, download);
+
+    let refused = acquire_post(&client).err().expect("posting is not allowed");
+    assert!(matches!(
+        refused,
+        BlockingBodyLaneAcquireError::Other(NntpError::PostingNotPermitted)
+    ));
+    assert_eq!(download_dials.dials(), 0);
+    let body = acquire_body(&client).unwrap();
+    assert_eq!(download_dials.dials(), 1);
+    drop(body);
+    drop(client);
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
 // With no posting route, the posting lane is dialled on the download route.
 #[test]
 fn a_posting_lane_without_a_posting_route_dials_the_download_route() {

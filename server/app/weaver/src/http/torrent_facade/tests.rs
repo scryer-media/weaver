@@ -131,6 +131,7 @@ fn config(complete_dir: &std::path::Path) -> SharedConfig {
     Arc::new(RwLock::new(Config {
         upload_cap: None,
         seeding: None,
+        posting: Default::default(),
         torrent: TorrentConfig {
             enabled: true,
             ..TorrentConfig::default()

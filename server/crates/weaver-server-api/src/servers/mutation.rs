@@ -447,6 +447,7 @@ struct NormalizedServerInput {
     download_quota: weaver_server_core::servers::ServerDownloadQuotaConfig,
     tls_ca_cert: Option<PathBuf>,
     tls_name_mismatch_certificate_der: Option<Vec<u8>>,
+    posting_allowed: bool,
 }
 
 impl NormalizedServerInput {
@@ -503,6 +504,11 @@ impl NormalizedServerInput {
             download_quota,
             tls_ca_cert: normalize_optional_string(input.tls_ca_cert).map(PathBuf::from),
             tls_name_mismatch_certificate_der,
+            // Left out, an update keeps what is stored and an add is off.
+            posting_allowed: input
+                .posting_allowed
+                .or_else(|| fallback.map(|server| server.posting_allowed))
+                .unwrap_or(false),
         })
     }
 
@@ -536,6 +542,7 @@ impl NormalizedServerInput {
             download_quota: self.download_quota.clone(),
             tls_ca_cert: self.tls_ca_cert.clone(),
             tls_name_mismatch_certificate_der: self.tls_name_mismatch_certificate_der.clone(),
+            posting_allowed: self.posting_allowed,
         }
     }
 }
@@ -871,6 +878,7 @@ mod tests {
             seeding: None,
             upload_cap: None,
             torrent: Default::default(),
+            posting: Default::default(),
             data_dir: "/tmp/weaver".to_string(),
             hardware_profile: None,
             intermediate_dir: None,
@@ -913,6 +921,7 @@ mod tests {
             download_quota: None,
             tls_ca_cert: None,
             tls_name_mismatch_certificate_der_base64: None,
+            posting_allowed: None,
         }
     }
 
@@ -1026,6 +1035,7 @@ mod tests {
                                 weaver_server_core::servers::ServerDownloadQuotaConfig::default(),
                             tls_ca_cert: None,
                             tls_name_mismatch_certificate_der: None,
+                            posting_allowed: false,
                         });
                     },
                 )

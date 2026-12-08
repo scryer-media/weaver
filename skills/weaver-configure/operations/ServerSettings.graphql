@@ -25,6 +25,7 @@ query ServerSettings($id: Int!) {
     }
     tlsCaCert
     tlsNameMismatchCertificateDerBase64
+    postingAllowed
     postingRoute {
       failover
       dnsProfileId

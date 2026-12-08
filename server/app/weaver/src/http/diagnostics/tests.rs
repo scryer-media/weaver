@@ -878,6 +878,7 @@ fn empty_config(data_dir: &str) -> weaver_server_core::settings::model::Config {
         bandwidth: Default::default(),
         seeding: None,
         torrent: Default::default(),
+        posting: Default::default(),
         upload_cap: None,
         cleanup_after_extract: None,
         delete_failed_job_files: None,

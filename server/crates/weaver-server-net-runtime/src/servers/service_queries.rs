@@ -115,8 +115,8 @@ impl ServersServiceInternalQueries for SqlDatabase {
                             )?;
                             tx.execute(
                                 "INSERT INTO servers
-                                    (id, host, port, tls, username, password, connections, active, supports_pipelining, pipelining_depth, priority, backfill, retention_days, max_download_speed, download_quota_enabled, download_quota_limit_bytes, download_quota_period, download_quota_reset_time_minutes_local, download_quota_weekly_reset_weekday, download_quota_monthly_reset_day, tls_ca_cert, tls_name_mismatch_certificate_der)
-                                 VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+                                    (id, host, port, tls, username, password, connections, active, supports_pipelining, pipelining_depth, priority, backfill, retention_days, max_download_speed, download_quota_enabled, download_quota_limit_bytes, download_quota_period, download_quota_reset_time_minutes_local, download_quota_weekly_reset_weekday, download_quota_monthly_reset_day, tls_ca_cert, tls_name_mismatch_certificate_der, posting_allowed)
+                                 VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
                                  ON CONFLICT(id) DO UPDATE SET
                                     host = excluded.host,
                                     port = excluded.port,
@@ -138,7 +138,8 @@ impl ServersServiceInternalQueries for SqlDatabase {
                                     download_quota_weekly_reset_weekday = excluded.download_quota_weekly_reset_weekday,
                                     download_quota_monthly_reset_day = excluded.download_quota_monthly_reset_day,
                                     tls_ca_cert = excluded.tls_ca_cert,
-                                    tls_name_mismatch_certificate_der = excluded.tls_name_mismatch_certificate_der",
+                                    tls_name_mismatch_certificate_der = excluded.tls_name_mismatch_certificate_der,
+                                    posting_allowed = excluded.posting_allowed",
                                 &args,
                             )
                             .await?;

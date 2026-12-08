@@ -98,7 +98,7 @@ impl ServersPersistenceQueries for SqlDatabase {
                         download_quota_period = {}, download_quota_reset_time_minutes_local = {},
                         download_quota_weekly_reset_weekday = {},
                         download_quota_monthly_reset_day = {}, tls_ca_cert = {},
-                        tls_name_mismatch_certificate_der = {}
+                        tls_name_mismatch_certificate_der = {}, posting_allowed = {}
                   WHERE id = {}",
                         &args,
                     )
@@ -239,8 +239,8 @@ impl ServersPersistenceLocalQueries for SqlDatabase {
             }
             tx.execute(
                 "INSERT INTO servers
-                    (id, host, port, tls, username, password, connections, active, supports_pipelining, pipelining_depth, priority, backfill, retention_days, max_download_speed, download_quota_enabled, download_quota_limit_bytes, download_quota_period, download_quota_reset_time_minutes_local, download_quota_weekly_reset_weekday, download_quota_monthly_reset_day, tls_ca_cert, tls_name_mismatch_certificate_der)
-                 VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                    (id, host, port, tls, username, password, connections, active, supports_pipelining, pipelining_depth, priority, backfill, retention_days, max_download_speed, download_quota_enabled, download_quota_limit_bytes, download_quota_period, download_quota_reset_time_minutes_local, download_quota_weekly_reset_weekday, download_quota_monthly_reset_day, tls_ca_cert, tls_name_mismatch_certificate_der, posting_allowed)
+                 VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                 &args,
             )
             .await?;
@@ -481,5 +481,6 @@ pub(crate) fn server_args(
         SqlArg::I64(i64::from(record.download_quota_monthly_reset_day)),
         SqlArg::OptText(record.tls_ca_cert),
         SqlArg::OptBytes(record.tls_name_mismatch_certificate_der),
+        SqlArg::Bool(record.posting_allowed),
     ])
 }

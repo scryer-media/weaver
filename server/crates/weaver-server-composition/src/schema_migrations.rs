@@ -382,6 +382,54 @@ mod tests {
         assert_eq!(old, 0);
     }
 
+    // 0145: a server kept before it may not be posted to, and neither may
+    // one added after it that does not say.
+    #[tokio::test]
+    async fn migration_145_leaves_every_server_not_allowed_posting() {
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(144), true)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO servers (id, host, port, tls, connections, active, priority, backfill)
+             VALUES (1, 'news.example.test', 563, 1, 8, 1, 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            145,
+            145,
+        )
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "INSERT INTO servers (id, host, port, tls, connections, active, priority, backfill)
+             VALUES (2, 'news2.example.test', 563, 1, 8, 1, 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let allowed: Vec<(i64, bool)> =
+            sqlx::query_as("SELECT id, posting_allowed FROM servers ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(allowed, vec![(1, false), (2, false)]);
+    }
+
     #[tokio::test]
     async fn migration_135_deletes_the_stored_signing_secret() {
         let catalog = embedded_catalog().unwrap();
@@ -793,7 +841,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 144);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 145);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -861,7 +909,9 @@ mod tests {
         pool.close().await;
         let db = crate::Database::open(&db_path).unwrap();
         db.validate_backup_catalog().unwrap();
-        assert_eq!(db.list_servers().unwrap().len(), 1);
+        let servers = db.list_servers().unwrap();
+        assert_eq!(servers.len(), 1);
+        assert!(!servers[0].posting_allowed);
     }
 
     #[tokio::test]

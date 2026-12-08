@@ -789,6 +789,38 @@ mod tests {
         .await;
     }
 
+    // 0145: a server kept before it may not be posted to, and neither may
+    // one added after it that does not say.
+    #[tokio::test]
+    async fn postgres_0145_leaves_every_server_not_allowed_posting_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 144, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO servers (id, host, port, tls, connections, active, priority, backfill)
+                     VALUES (1, 'news.example.test', 563, TRUE, 8, TRUE, 0, FALSE)",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            sqlx::query(
+                "INSERT INTO servers (id, host, port, tls, connections, active, priority, backfill)
+                 VALUES (2, 'news2.example.test', 563, TRUE, 8, TRUE, 0, FALSE)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let allowed: Vec<(i64, bool)> =
+                sqlx::query_as("SELECT id::BIGINT, posting_allowed FROM servers ORDER BY id")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(allowed, vec![(1, false), (2, false)]);
+        })
+        .await;
+    }
+
     async fn insert_v26_history_row(pool: &PgPool, job_id: i64, metadata: Option<&str>) {
         sqlx::query(
             "INSERT INTO job_history

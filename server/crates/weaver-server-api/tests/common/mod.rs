@@ -180,6 +180,7 @@ impl TestHarness {
             upload_cap: None,
             seeding: None,
             torrent,
+            posting: Default::default(),
             data_dir: tempdir.path().to_string_lossy().to_string(),
             intermediate_dir: None,
             complete_dir: None,

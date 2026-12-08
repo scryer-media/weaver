@@ -7,9 +7,12 @@ use crate::{NntpRuntimeActivation, SchedulerError, SchedulerHandle};
 // Pool settings for every active server, in dial order. Startup and every
 // rebuild take their NNTP client from here, so a server's route, adopted
 // certificate and proven pipelining depth apply from the first connection
-// after a restart exactly as they do after a change.
+// after a restart exactly as they do after a change. With posting off no
+// server gets a posting route or may be posted to, whatever is saved; with
+// it on, a server may be posted to only when the operator allowed it.
 pub fn nntp_server_pool_configs(
     configured_servers: &[crate::servers::ServerConfig],
+    posting_enabled: bool,
     proxy_runtime: &crate::proxies::ProxyRuntime,
     transfer_registry: &weaver_nntp::transfer::ServerTransferRegistry,
     buffer_profile: weaver_nntp::connection::NntpBufferProfile,
@@ -33,11 +36,16 @@ pub fn nntp_server_pool_configs(
                 std::time::Duration::from_secs(30),
             )?;
             // A server without a posting route posts on its download route.
-            let post_dialer = proxy_runtime.network.nntp_post_dialer(
-                server.id,
-                server.connections,
-                std::time::Duration::from_secs(30),
-            )?;
+            let posting_allowed = posting_enabled && server.posting_allowed;
+            let post_dialer = if posting_allowed {
+                proxy_runtime.network.nntp_post_dialer(
+                    server.id,
+                    server.connections,
+                    std::time::Duration::from_secs(30),
+                )?
+            } else {
+                None
+            };
             Ok(weaver_nntp::pool::ServerPoolConfig {
                 server: weaver_nntp::ServerConfig {
                     host: server.host.clone(),
@@ -63,6 +71,7 @@ pub fn nntp_server_pool_configs(
                 stable_id: StableServerId(server.id),
                 transfer_control: Some(transfer_registry.control(StableServerId(server.id))),
                 post_dialer,
+                posting_allowed,
             })
         })
         .collect()
@@ -112,7 +121,10 @@ pub async fn rebuild_nntp_from_config(
         .proxy_runtime()
         .ok_or_else(|| SchedulerError::Internal("proxy runtime unavailable".to_string()))?;
 
-    let configured_servers = config.read().await.servers.clone();
+    let (configured_servers, posting_enabled) = {
+        let config = config.read().await;
+        (config.servers.clone(), config.posting.enabled)
+    };
     let registry = std::sync::Arc::clone(&policy_registry);
     let servers = configured_servers.clone();
     let memory = tokio::task::spawn_blocking(move || {
@@ -134,6 +146,7 @@ pub async fn rebuild_nntp_from_config(
 
     let servers = nntp_server_pool_configs(
         &configured_servers,
+        posting_enabled,
         &proxy_runtime,
         &transfer_registry,
         weaver_nntp::connection::NntpBufferProfile::adaptive(
@@ -205,6 +218,7 @@ mod tests {
             supports_pipelining: true,
             pipelining_depth: None,
             tls_name_mismatch_certificate_der: None,
+            posting_allowed: false,
             priority: 0,
             backfill: false,
             retention_days: 0,
@@ -245,6 +259,7 @@ mod tests {
             upload_cap: None,
             seeding: None,
             torrent: Default::default(),
+            posting: Default::default(),
             data_dir: "/tmp/weaver-runtime-reload-test".to_string(),
             hardware_profile: None,
             intermediate_dir: None,
@@ -285,6 +300,7 @@ mod tests {
             upload_cap: None,
             seeding: None,
             torrent: Default::default(),
+            posting: Default::default(),
             data_dir: "/tmp/weaver-runtime-reload-missing-policy-test".to_string(),
             hardware_profile: None,
             intermediate_dir: None,
@@ -665,6 +681,48 @@ mod tests {
         assert_eq!(db.list_schedules().unwrap(), rules[1..]);
     }
 
+    // With posting off no server has a posting route or may be posted to,
+    // whatever is saved. With it on, only a server the operator allowed
+    // does, on the route saved for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn posting_follows_the_switch_and_each_servers_allow() {
+        use crate::servers::persistence::PostingRouteChange;
+        let db = Database::open_in_memory().unwrap();
+        let direct = crate::proxies::RoutingPolicy {
+            allow_direct: true,
+            dns_profile_id: Some(crate::proxies::SYSTEM_DNS_PROFILE_ID),
+            ..Default::default()
+        };
+        let mut allowed = server(1);
+        allowed.posting_allowed = true;
+        let servers = [allowed, server(2)];
+        for server in &servers {
+            db.insert_server_with_routing(server, None, &PostingRouteChange::Save(direct.clone()))
+                .unwrap();
+        }
+        let proxies =
+            crate::proxies::ProxyRuntime::new(db.clone(), tokio::runtime::Handle::current())
+                .unwrap();
+        let registry = weaver_nntp::transfer::ServerTransferRegistry::new();
+        let profile = weaver_nntp::connection::NntpBufferProfile::adaptive(1 << 30, 4);
+        let posting = |enabled| {
+            nntp_server_pool_configs(&servers, enabled, &proxies, &registry, profile)
+                .unwrap()
+                .iter()
+                .map(|pool| {
+                    (
+                        pool.stable_id.0,
+                        pool.posting_allowed,
+                        pool.post_dialer.is_some(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(posting(false), vec![(1, false, false), (2, false, false)]);
+        assert_eq!(posting(true), vec![(1, true, true), (2, false, false)]);
+    }
+
     // A list past the limit is refused in words, never a panic; fifty of
     // it build their pool.
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
@@ -689,7 +747,8 @@ mod tests {
         let registry = weaver_nntp::transfer::ServerTransferRegistry::new();
         let profile = weaver_nntp::connection::NntpBufferProfile::adaptive(1 << 30, 100);
 
-        let Err(refused) = nntp_server_pool_configs(&sixty, &proxies, &registry, profile) else {
+        let Err(refused) = nntp_server_pool_configs(&sixty, false, &proxies, &registry, profile)
+        else {
             panic!("a list past the limit builds no pool");
         };
         assert_eq!(
@@ -697,7 +756,7 @@ mod tests {
             "60 servers are stored and Weaver takes at most 50; delete 10 of them"
         );
 
-        let servers = nntp_server_pool_configs(fifty, &proxies, &registry, profile).unwrap();
+        let servers = nntp_server_pool_configs(fifty, false, &proxies, &registry, profile).unwrap();
         let client = nntp_client(servers).unwrap();
         // The pool holds the enabled servers of the list.
         assert_eq!(client.pool().server_count(), 25);

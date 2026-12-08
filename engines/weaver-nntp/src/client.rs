@@ -943,6 +943,13 @@ impl NntpClient {
         if idx >= self.pool.server_count() {
             return Err(BlockingBodyLaneAcquireError::NoEligibleServer);
         }
+        // A server not allowed posts refuses as one that takes no posts
+        // does, and nothing is dialled.
+        if !self.pool.posting_allowed(idx) {
+            return Err(BlockingBodyLaneAcquireError::Other(
+                NntpError::PostingNotPermitted,
+            ));
+        }
         let route_available = self.pool.route_available_for(idx, RouteRole::Post);
         let usable = health.is_available(idx)
             && route_available

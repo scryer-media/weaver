@@ -322,6 +322,7 @@ impl DiagnosticsSources {
             bandwidth: Default::default(),
             seeding: None,
             torrent: Default::default(),
+            posting: Default::default(),
             upload_cap: None,
             cleanup_after_extract: None,
             delete_failed_job_files: None,

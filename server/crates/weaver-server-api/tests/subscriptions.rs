@@ -468,6 +468,50 @@ async fn system_metrics_updates_emit_metrics_and_global_state() {
     );
 }
 
+// Posting presence rides the metrics snapshot: sent once for each change of
+// the switch or of the posting jobs, and not while nothing changes.
+#[tokio::test(start_paused = true)]
+async fn posting_presence_is_sent_once_per_change() {
+    let h = TestHarness::new().await;
+    let activity = weaver_server_core::posting::PostingActivity::default();
+    let mut stream = h.schema.execute_stream(
+        Request::new("subscription { systemMetricsUpdates { posting { enabled jobs running } } }")
+            .data(CallerScope::Read)
+            .data(activity.clone()),
+    );
+    let presence = |response: async_graphql::Response| {
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        response.data.into_json().unwrap()["systemMetricsUpdates"]["posting"].clone()
+    };
+    let at = |enabled: bool, jobs: bool, running: bool| serde_json::json!({ "enabled": enabled, "jobs": jobs, "running": running });
+
+    assert_eq!(
+        presence(stream.next().await.unwrap()),
+        at(false, false, false)
+    );
+    // Unchanged: many ticks pass and nothing is sent.
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert!(stream.next().now_or_never().is_none());
+
+    h.config.write().await.posting.enabled = true;
+    assert_eq!(
+        presence(stream.next().await.unwrap()),
+        at(true, false, false)
+    );
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert!(stream.next().now_or_never().is_none());
+
+    activity.set(1, 1);
+    assert_eq!(presence(stream.next().await.unwrap()), at(true, true, true));
+    activity.set(1, 0);
+    assert_eq!(
+        presence(stream.next().await.unwrap()),
+        at(true, true, false)
+    );
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert!(stream.next().now_or_never().is_none());
+}
+
 // A disk figure moving reaches the live metrics and pushes no queue page;
 // which job waits on which disk moving pushes the page.
 #[tokio::test(start_paused = true)]

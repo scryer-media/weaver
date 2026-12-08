@@ -49,6 +49,7 @@ fn test_server(port: u16, tls: bool, login: Option<(&str, &str)>) -> ServerConfi
         download_quota: crate::servers::ServerDownloadQuotaConfig::default(),
         tls_ca_cert: None,
         tls_name_mismatch_certificate_der: None,
+        posting_allowed: false,
     }
 }
 

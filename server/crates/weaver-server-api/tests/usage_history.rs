@@ -699,6 +699,7 @@ fn quota_server(id: u32, host: &str) -> weaver_server_core::servers::ServerConfi
         supports_pipelining: false,
         pipelining_depth: None,
         tls_name_mismatch_certificate_der: None,
+        posting_allowed: false,
         priority: 0,
         backfill: false,
         retention_days: 0,

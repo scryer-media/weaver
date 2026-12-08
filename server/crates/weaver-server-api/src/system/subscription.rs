@@ -3,8 +3,9 @@
 
 use super::*;
 use crate::system::types::{
-    JobDownloadRate, ProviderConnections, ProviderHoldoff, TorrentPresence,
+    JobDownloadRate, PostingPresence, ProviderConnections, ProviderHoldoff, TorrentPresence,
 };
+use weaver_server_core::posting::PostingActivity;
 use weaver_server_core::torrents::service::TorrentService;
 
 #[derive(Default)]
@@ -95,14 +96,18 @@ impl SystemSubscription {
         let handle = ctx.data::<SchedulerHandle>()?.clone();
         let config = ctx.data::<SharedConfig>()?.clone();
         let torrents = ctx.data_opt::<TorrentService>().cloned();
+        let posting = ctx.data_opt::<PostingActivity>().cloned();
         let availability = *ctx.data::<weaver_server_core::torrents::TorrentAvailability>()?;
         let initial_metrics = handle.get_metrics();
 
         Ok(async_stream::stream! {
-            let torrents = torrents.as_ref();
+            let sources = Sources {
+                torrents: torrents.as_ref(),
+                availability,
+                posting: posting.as_ref(),
+            };
             let mut last =
-                build_system_metrics_snapshot(&handle, &config, torrents, availability, initial_metrics)
-                    .await;
+                build_system_metrics_snapshot(&handle, &config, sources, initial_metrics).await;
             yield last.clone();
 
             let mut interval = tokio::time::interval(METRICS_UPDATE_INTERVAL);
@@ -112,8 +117,7 @@ impl SystemSubscription {
                 interval.tick().await;
                 let metrics = handle.get_metrics();
                 let snapshot =
-                    build_system_metrics_snapshot(&handle, &config, torrents, availability, metrics)
-                        .await;
+                    build_system_metrics_snapshot(&handle, &config, sources, metrics).await;
                 // An idle server's gauges sit still; a tick that would send
                 // the client exactly what it already has sends nothing.
                 if snapshot == last {
@@ -126,18 +130,34 @@ impl SystemSubscription {
     }
 }
 
+// What the snapshot reads beside the scheduler and the settings.
+#[derive(Clone, Copy)]
+struct Sources<'a> {
+    torrents: Option<&'a TorrentService>,
+    availability: weaver_server_core::torrents::TorrentAvailability,
+    posting: Option<&'a PostingActivity>,
+}
+
 async fn build_system_metrics_snapshot(
     handle: &SchedulerHandle,
     config: &SharedConfig,
-    torrents: Option<&TorrentService>,
-    availability: weaver_server_core::torrents::TorrentAvailability,
+    sources: Sources<'_>,
     metrics: weaver_server_core::MetricsSnapshot,
 ) -> SystemMetricsSnapshot {
+    let Sources {
+        torrents,
+        availability,
+        posting,
+    } = sources;
     let metrics = Metrics::from(&metrics);
     let download_block = handle.get_download_block();
-    let (speed_limit_bytes_per_sec, torrents_enabled) = {
+    let (speed_limit_bytes_per_sec, torrents_enabled, posting_enabled) = {
         let config = config.read().await;
-        (config.bandwidth.download_bps, config.torrent.enabled)
+        (
+            config.bandwidth.download_bps,
+            config.torrent.enabled,
+            config.posting.enabled,
+        )
     };
     let pool = handle.nntp_pool();
     let provider_holdoffs = pool.as_deref().map_or_default(provider_holdoffs);
@@ -166,6 +186,7 @@ async fn build_system_metrics_snapshot(
         provider_connections,
         torrents: TorrentPresence::of(availability, torrents_enabled, torrents),
         torrent_rates: crate::system::types::TorrentRates::of(torrents),
+        posting: PostingPresence::of(posting_enabled, posting),
     }
 }
 

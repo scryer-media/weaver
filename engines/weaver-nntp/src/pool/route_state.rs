@@ -121,10 +121,16 @@ pub(crate) struct ServerRoutes {
     // The dialer posting connections dial with: the posting route's own,
     // or the download route's dialling uploads when there is none.
     post_dialer: Arc<RouteDialer>,
+    // Whether the server may be posted to at all.
+    posting_allowed: bool,
 }
 
 impl ServerRoutes {
-    pub(crate) fn new(download: RouteState, post: Option<RouteState>) -> Self {
+    pub(crate) fn new(
+        download: RouteState,
+        post: Option<RouteState>,
+        posting_allowed: bool,
+    ) -> Self {
         let post_dialer = match &post {
             Some(post) => Arc::clone(&post.dialer),
             None => upload_dialer(&download.dialer),
@@ -133,7 +139,12 @@ impl ServerRoutes {
             download,
             post,
             post_dialer,
+            posting_allowed,
         }
+    }
+
+    pub(crate) fn posting_allowed(&self) -> bool {
+        self.posting_allowed
     }
 
     // The dialer a posting connection dials with.

@@ -33,6 +33,7 @@ pub use weaver_server_settings::categories;
 pub mod application_upgrade;
 pub mod operations;
 pub mod persistence;
+pub mod posting;
 pub mod proxies;
 pub mod support;
 pub use weaver_server_torrents::{speed_test, torrents};

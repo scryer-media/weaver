@@ -168,6 +168,21 @@ pub struct GeneralSettings {
     /// The global upload cap in bytes per second; absent is none.
     pub upload_cap: Option<u64>,
     pub torrent: TorrentSettings,
+    pub posting: PostingSettings,
+}
+
+/// Posting to Usenet servers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, SimpleObject)]
+pub struct PostingSettings {
+    /// Posting is on. Off by default; while off nothing of posting runs,
+    /// and the posting routes and per-server allows saved stay stored.
+    pub enabled: bool,
+}
+
+/// A change to the posting settings; an omitted field keeps its value.
+#[derive(Debug, Clone, Copy, InputObject)]
+pub struct PostingSettingsInput {
+    pub enabled: Option<bool>,
 }
 
 #[derive(Debug, InputObject)]
@@ -190,6 +205,7 @@ pub struct GeneralSettingsInput {
     /// The global upload cap in bytes per second; null removes it.
     pub upload_cap: MaybeUndefined<u64>,
     pub torrent: Option<TorrentSettingsInput>,
+    pub posting: Option<PostingSettingsInput>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SimpleObject)]
@@ -2072,6 +2088,9 @@ impl From<&weaver_server_core::settings::Config> for GeneralSettings {
             seeding: cfg.seeding.map(Into::into),
             upload_cap: cfg.upload_cap,
             torrent: (&cfg.torrent).into(),
+            posting: PostingSettings {
+                enabled: cfg.posting.enabled,
+            },
         }
     }
 }

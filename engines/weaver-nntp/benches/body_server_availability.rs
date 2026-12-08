@@ -53,6 +53,7 @@ fn test_pool(server_count: usize, runtime: &tokio::runtime::Runtime) -> NntpPool
             retention_days: 0,
             transfer_control: None,
             post_dialer: None,
+            posting_allowed: false,
         })
         .collect();
     NntpPool::new(PoolConfig {

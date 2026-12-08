@@ -46,6 +46,22 @@ pub fn pool_client_with_login(
     post: Option<Arc<RouteDialer>>,
     login: Option<(String, String)>,
 ) -> NntpClient {
+    pool_client_built(port, max_connections, download, post, login, true)
+}
+
+// A client of one plain server that may not be posted to.
+pub fn pool_client_posting_not_allowed(port: u16, download: Arc<RouteDialer>) -> NntpClient {
+    pool_client_built(port, 1, download, None, None, false)
+}
+
+fn pool_client_built(
+    port: u16,
+    max_connections: usize,
+    download: Arc<RouteDialer>,
+    post: Option<Arc<RouteDialer>>,
+    login: Option<(String, String)>,
+    posting_allowed: bool,
+) -> NntpClient {
     let (username, password) = login.unzip();
     NntpClient::new(NntpClientConfig {
         servers: vec![ServerPoolConfig {
@@ -62,6 +78,7 @@ pub fn pool_client_with_login(
             },
             max_connections,
             post_dialer: post,
+            posting_allowed,
             ..ServerPoolConfig::default()
         }],
         max_idle_age: Duration::from_secs(30),

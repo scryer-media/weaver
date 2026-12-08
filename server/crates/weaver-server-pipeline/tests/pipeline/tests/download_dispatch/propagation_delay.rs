@@ -1863,6 +1863,7 @@ async fn queued_work_behind_quota_blocked_fills_shows_the_server_quota_block() {
             stable_id: weaver_nntp::transfer::StableServerId(31),
             transfer_control: Some(std::sync::Arc::clone(&control)),
             post_dialer: None,
+            posting_allowed: false,
             max_connections: 1,
             group: 0,
             backfill: false,

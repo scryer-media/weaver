@@ -1276,6 +1276,58 @@ async fn a_proxy_save_rebuilds_usenet_connections_only_for_a_proxy_a_server_rout
     h.handle.proxy_runtime().unwrap().stop_all().await;
 }
 
+// Posting is off on a fresh database. Turning it on or off reloads the
+// routes and rebuilds the usenet connections, as a posting route's save
+// does; saving the value it already has does neither.
+#[tokio::test]
+async fn the_posting_switch_is_off_by_default_and_each_change_rebuilds() {
+    let h = harness().await;
+    let generation = || h.handle.nntp_runtime_activation().map(|a| a.generation);
+    let reloads = h.handle.proxy_runtime().unwrap().network.reloads();
+    let read = h
+        .execute("{ settings { posting { enabled } } postingPresence { enabled jobs running } }")
+        .await;
+    assert_no_errors(&read);
+    assert_eq!(
+        response_data(&read),
+        serde_json::json!({
+            "settings": { "posting": { "enabled": false } },
+            "postingPresence": { "enabled": false, "jobs": false, "running": false },
+        })
+    );
+    let switch = |enabled: bool| {
+        format!(
+            "mutation {{ updateSettings(input: {{ posting: {{ enabled: {enabled} }} }}) {{ posting {{ enabled }} }} }}"
+        )
+    };
+
+    for enabled in [true, false] {
+        let before = generation();
+        let reloaded = *reloads.borrow();
+        let result = h.execute(&switch(enabled)).await;
+        assert_no_errors(&result);
+        assert_eq!(
+            response_data(&result)["updateSettings"]["posting"]["enabled"],
+            enabled
+        );
+        assert!(generation() > before, "{:?} after {before:?}", generation());
+        assert!(*reloads.borrow() > reloaded);
+        let presence = h.execute("{ postingPresence { enabled } }").await;
+        assert_eq!(
+            response_data(&presence)["postingPresence"]["enabled"],
+            enabled
+        );
+
+        // The same value again changes nothing.
+        let before = generation();
+        let reloaded = *reloads.borrow();
+        assert_no_errors(&h.execute(&switch(enabled)).await);
+        assert_eq!(generation(), before);
+        assert_eq!(*reloads.borrow(), reloaded);
+    }
+    h.handle.proxy_runtime().unwrap().stop_all().await;
+}
+
 // A server's posting route is saved with the server, read back, kept by an
 // update that leaves it out, cleared by null, and deleted with the server.
 // It takes the refusals a download route takes, and the same scope.

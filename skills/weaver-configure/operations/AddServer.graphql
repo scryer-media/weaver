@@ -18,6 +18,7 @@ mutation AddServer($input: ServerInput!) {
     maxDownloadSpeed
     supportsPipelining
     tlsCipherSuite
+    postingAllowed
     postingRoute {
       failover
     }

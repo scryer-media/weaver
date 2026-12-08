@@ -1252,6 +1252,7 @@ async fn nzbget_status_and_listgroups_support_sonarr_progress_queries() {
             download_quota: Default::default(),
             tls_ca_cert: None,
             tls_name_mismatch_certificate_der: None,
+            posting_allowed: false,
         });
     let app = nzbget_test_router(
         Database::open_in_memory().unwrap(),
@@ -3716,6 +3717,7 @@ async fn nzbget_servervolumes_report_quota_window_usage() {
         download_quota: Default::default(),
         tls_ca_cert: None,
         tls_name_mismatch_certificate_der: None,
+        posting_allowed: false,
     })
     .unwrap();
     db.upsert_server_download_usage(&weaver_server_core::servers::ServerDownloadUsage {

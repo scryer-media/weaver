@@ -784,6 +784,14 @@ pub fn tracker_host(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_owned())
 }
 
+// Usenet posting (`[posting]`). Off until the operator turns it on; while it
+// is off nothing of posting runs, whatever is saved for it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PostingConfig {
+    pub enabled: bool,
+}
+
 // The torrent client (`[torrent]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

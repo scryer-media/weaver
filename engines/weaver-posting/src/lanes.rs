@@ -90,6 +90,12 @@ impl PostingLanes for PoolLanes<'_> {
                         message: error.to_string(),
                     });
                 }
+                Err(BlockingBodyLaneAcquireError::Other(NntpError::PostingNotPermitted)) => {
+                    return Err(NoLane::Stop {
+                        disposition: PostDisposition::ServerRefusesPosting,
+                        message: NntpError::PostingNotPermitted.to_string(),
+                    });
+                }
                 Err(BlockingBodyLaneAcquireError::Other(NntpError::TlsRequired)) => {
                     return Err(NoLane::Stop {
                         disposition: PostDisposition::ServerConfiguration,

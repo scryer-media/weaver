@@ -273,6 +273,11 @@ impl SettingsMutation {
             }
             None => None,
         };
+        // Posting turned on or off; a value it already has is no change.
+        let posting_update = match input.posting.and_then(|posting| posting.enabled) {
+            Some(enabled) if enabled != config.read().await.posting.enabled => Some(enabled),
+            _ => None,
+        };
         let should_reconcile_watch_folder = watch_folder_update.is_some();
         let should_update_paths =
             !normalized_intermediate_dir.is_undefined() || !normalized_complete_dir.is_undefined();
@@ -292,6 +297,7 @@ impl SettingsMutation {
             upload_cap_update,
             delete_failed_job_files,
             history_retention_days,
+            posting_update,
         );
         let settings_persist = {
             let db = db.clone();
@@ -411,6 +417,11 @@ impl SettingsMutation {
                         if let Some(days) = persist_input.13 {
                             db.set_setting("history_retention_days", &days.to_string())?;
                         }
+                        if let Some(enabled) = persist_input.14 {
+                            db.save_posting_config(weaver_server_core::settings::PostingConfig {
+                                enabled,
+                            })?;
+                        }
                         Ok(())
                     },
                 )
@@ -490,6 +501,9 @@ impl SettingsMutation {
                 if let Some(ref torrent) = torrent_update {
                     cfg.torrent = torrent.clone();
                 }
+                if let Some(enabled) = posting_update {
+                    cfg.posting.enabled = enabled;
+                }
 
                 let runtime_paths = should_update_paths.then(|| {
                     (
@@ -540,6 +554,9 @@ impl SettingsMutation {
                 .map_err(watch_folder_error)?;
         }
         crate::torrents::reconcile(ctx).await?;
+        if posting_update.is_some() {
+            apply_posting_switch(config, handle).await?;
+        }
 
         Ok(settings)
     }
@@ -951,6 +968,24 @@ fn decode_tracker_file(file: &str) -> Result<Vec<u8>> {
         .map_err(|_| invalid_input("The tracker file is not base64."))
 }
 
+// Posting turned on or off puts in force, or takes out, every server's
+// posting route: the routes reload so the socket ledger charges posting
+// routes only while posting is on, then a new pool generation builds or drops
+// the post dialers, as a posting route's save does.
+async fn apply_posting_switch(config: &SharedConfig, handle: &SchedulerHandle) -> Result<()> {
+    if let Some(runtime) = handle.proxy_runtime() {
+        let _guard = runtime.mutations.lock().await;
+        runtime
+            .reload()
+            .await
+            .map_err(|error| graphql_error("INTERNAL", error))?;
+    }
+    crate::system::runtime::rebuild_nntp_from_config(config, handle)
+        .await
+        .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
+    Ok(())
+}
+
 fn normalize_settings_path_update(input: &MaybeUndefined<String>) -> MaybeUndefined<String> {
     match input {
         MaybeUndefined::Undefined => MaybeUndefined::Undefined,
@@ -1097,6 +1132,7 @@ mod tests {
             seeding: None,
             upload_cap: None,
             torrent: Default::default(),
+            posting: Default::default(),
             data_dir: "/tmp/weaver".to_string(),
             hardware_profile: None,
             intermediate_dir: None,

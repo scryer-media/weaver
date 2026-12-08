@@ -5,12 +5,14 @@ use crate::proxies::ProxiesDnsPersistenceQueries;
 use crate::proxies::ProxiesNetworkPersistenceQueries;
 use crate::proxies::ProxiesPersistenceQueries;
 use crate::servers::queries::ServersQueries;
+use crate::settings::service::POSTING_ENABLED_KEY;
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex, RwLock},
     time::Duration,
 };
 use weaver_nntp::route_dialer::{AddressPlanned, RouteDialer};
+use weaver_server_settings::settings::queries::SettingsQueries;
 use weaver_tunnel::endpoint_names::EndpointNames;
 use weaver_tunnel::{
     Http3TunnelProvider, SshTunnelProvider, TunnelProvider, WireGuardTunnelProvider,
@@ -121,14 +123,29 @@ impl Configuration {
                 .collect(),
             dns: Arc::new(db.load_dns().map_err(|e| e.to_string())?),
         };
-        let connections: HashMap<u32, u16> = db
+        let servers: Vec<_> = db
             .list_servers()
             .map_err(|e| e.to_string())?
             .into_iter()
             .filter(|server| server.active)
+            .collect();
+        let connections: HashMap<u32, u16> = servers
+            .iter()
             .map(|server| (server.id, server.connections))
             .collect();
-        configuration.socket_ledger = configuration.ledger(&connections);
+        // A posting route charges its tunnel only while it can post: posting
+        // is on and its server allows it. Off, it holds no socket.
+        let posting_enabled = SettingsQueries::get_setting(&**db, POSTING_ENABLED_KEY)
+            .map_err(|e| e.to_string())?
+            .and_then(|value| value.parse::<bool>().ok())
+            .unwrap_or(false);
+        let posting: HashSet<u32> = servers
+            .iter()
+            .filter(|server| posting_enabled && server.posting_allowed)
+            .map(|server| server.id)
+            .collect();
+        configuration.socket_ledger =
+            configuration.ledger_where(&connections, |id| posting.contains(&id));
         let mut missing = Vec::new();
         for (consumer, policy) in &configuration.policies {
             // A route whose DNS profile cannot be used resolves nothing, and
@@ -262,10 +279,23 @@ impl Configuration {
         }
     }
     pub fn ledger(&self, connections: &HashMap<u32, u16>) -> HashMap<SessionPath, TunnelSockets> {
+        self.ledger_where(connections, |_| true)
+    }
+    // The ledger with server `id`'s posting route charged only where
+    // `posts(id)` holds.
+    fn ledger_where(
+        &self,
+        connections: &HashMap<u32, u16>,
+        posts: impl Fn(u32) -> bool,
+    ) -> HashMap<SessionPath, TunnelSockets> {
         let routes: Vec<_> = self
             .policies
             .iter()
             .filter_map(|(key, policy)| Consumer::from_key(key).map(|c| (c, policy.route())))
+            .filter(|(consumer, _)| match consumer {
+                Consumer::Post(id) => posts(*id),
+                _ => true,
+            })
             .collect();
         socket_ledger(&routes, &self.profiles, &self.pools, connections)
     }

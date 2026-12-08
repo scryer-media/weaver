@@ -194,6 +194,19 @@ impl SystemQuery {
             ctx.data_opt::<weaver_server_core::torrents::service::TorrentService>(),
         ))
     }
+    /// Whether posting is on and whether there are posting jobs: the same
+    /// reading `systemMetricsUpdates` carries as `posting`.
+    #[graphql(guard = "ReadGuard")]
+    async fn posting_presence(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<crate::system::types::PostingPresence> {
+        let enabled = ctx.data::<SharedConfig>()?.read().await.posting.enabled;
+        Ok(crate::system::types::PostingPresence::of(
+            enabled,
+            ctx.data_opt::<weaver_server_core::posting::PostingActivity>(),
+        ))
+    }
     /// What every torrent downloads and uploads right now: the same reading
     /// `systemMetricsUpdates` carries as `torrentRates`.
     #[graphql(guard = "ReadGuard")]
