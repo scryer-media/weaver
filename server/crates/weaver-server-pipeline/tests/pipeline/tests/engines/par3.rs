@@ -274,6 +274,36 @@ async fn obfuscated_names_are_renamed_by_par3() {
     assert!(graph.reads > 0, "identifying a member reads it back");
 }
 
+// A folder posted with a PAR3 set over it: the set describes each file by
+// its path below the folder, and each arrives under that path with its
+// separators made `_`, as ingest names it. Each is known by its bytes and
+// delivered at its described path, folders and all.
+#[tokio::test]
+async fn files_posted_from_folders_are_delivered_at_their_described_paths() {
+    let large = payload(3 * ARTICLE, 68);
+    let readme = payload(2 * ARTICLE + 7, 69);
+    let described: [(&str, &[u8]); 2] = [
+        ("set/big/large.log", &large),
+        ("set/docs/deeper/nested/readme.txt", &readme),
+    ];
+    let mut posts = vec![
+        Post::plain("set_big_large.log", large.clone()),
+        Post::plain("set_docs_deeper_nested_readme.txt", readme.clone()),
+    ];
+    posts.extend(par3_set("set", &described, 2));
+    let graph = run(&Scenario::new(posts)).await;
+    assert_fetched_once(&graph);
+    assert_delivers(&graph, &described);
+    let view = graph.graph();
+    assert_eq!(
+        view.claims.keys().collect::<Vec<_>>(),
+        ["set/big/large.log", "set/docs/deeper/nested/readme.txt"],
+        "the namespace renamed both members"
+    );
+    assert!(claims_all(&view.claims, Claim::Complete));
+    assert_eq!(view.outcomes, vec![Some(RepairOutcome::Clean)]);
+}
+
 // A damaged article inside a hex-named file: the one interior block that
 // fails leaves the rest of it to name it, and the set repairs it.
 #[tokio::test]

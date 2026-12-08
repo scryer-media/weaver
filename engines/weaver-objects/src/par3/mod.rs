@@ -771,14 +771,30 @@ impl Par3 {
         let files: Vec<&FileLayout> = layouts.iter().flat_map(BlockLayout::files).collect();
         let candidates = identity::Candidates::new(&files, |path| self.free(path));
         let mut read = 0;
+        // The members of each content, in member order, by the paths that
+        // content is described at.
+        let mut alike: BTreeMap<&[&str], Vec<MemberId>> = BTreeMap::new();
         for (&member, unnamed) in &self.unnamed {
             if !unnamed.complete || !unnamed.intact || self.identified.contains_key(&member) {
                 continue;
             }
             let len = unnamed.length;
-            if let Some(path) = candidates.identify(access, member, len, &mut read) {
-                self.identified.insert(member, path.to_owned());
+            if let Some(paths) = candidates.identify(access, member, len, &mut read) {
+                alike.entry(paths).or_default().push(member);
             }
+        }
+        // One member to one path: the paths of a content no member was
+        // identified as before take its members in turn, in the sets'
+        // order. Members past its paths stay unidentified, and paths past
+        // its members stay absent.
+        let had: BTreeSet<&str> = self.identified.values().map(String::as_str).collect();
+        let mut paired = Vec::new();
+        for (paths, members) in alike {
+            let open = paths.iter().filter(|path| !had.contains(*path));
+            paired.extend(members.into_iter().zip(open));
+        }
+        for (member, path) in paired {
+            self.identified.insert(member, (*path).to_owned());
         }
         // A member with no intact byte has nothing to say what it is, so it
         // is what is left, as a PAR2 member no slice named is. The repair

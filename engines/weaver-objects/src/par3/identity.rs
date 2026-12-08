@@ -2,12 +2,15 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Which described file a member is, by its bytes, when no described name
-// answers to it. The member's whole fingerprint names the one free
-// description that carries it; failing that, as a PAR2 member is known by a
-// slice it holds, the one free description of its length one of whose blocks
-// it holds intact at that block's place. A hole or damage elsewhere in the
-// member does not hide what it is. A match proposes a name only; the set
-// still verifies and repairs the member as any other it binds.
+// answers to it. The member's whole fingerprint names the free descriptions
+// that carry it; failing that, as a PAR2 member is known by a slice it
+// holds, the free descriptions of its length one of whose blocks it holds
+// intact at that block's place, when they are all of one content. A hole or
+// damage elsewhere in the member does not hide what it is. A described path
+// may run through folders, as PAR2's may: the name ledger places it. Files
+// of one content under several paths are each a match, and the object pairs
+// them with the members of that content one to one. A match proposes a name
+// only; the set still verifies and repairs the member as any other it binds.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,9 +41,9 @@ pub(super) struct Eligible<'a> {
     files: Vec<&'a FileLayout>,
     // Their bytes together, what reading each for a block may cost.
     total: u64,
-    // What a member whose whole fingerprint is one of theirs is: the path
-    // every file of that fingerprint shares, or none when two differ.
-    by_fingerprint: BTreeMap<Fingerprint, Option<&'a str>>,
+    // What a member whose whole fingerprint is one of theirs may be: every
+    // distinct path of a file of that fingerprint, in the sets' order.
+    by_fingerprint: BTreeMap<Fingerprint, Vec<&'a str>>,
     // The positions in `files` of those with a fingerprinted block, the
     // only ones a block read can match.
     with_blocks: Vec<usize>,
@@ -55,7 +58,7 @@ impl<'a> Eligible<'a> {
         }
         let by_fingerprint = grouped
             .into_iter()
-            .map(|(fingerprint, files)| (fingerprint, one_path(files.into_iter())))
+            .map(|(fingerprint, files)| (fingerprint, paths(&files)))
             .collect();
         let with_blocks = files
             .iter()
@@ -92,14 +95,15 @@ impl<'a> Candidates<'a> {
         }
     }
 
-    // The described path the member of `len` bytes is.
+    // The described paths the member of `len` bytes may be, each of one
+    // content, in the sets' order.
     pub(super) fn identify(
         &self,
         access: &mut dyn MemberAccess,
         member: MemberId,
         len: u64,
         read: &mut u64,
-    ) -> Option<&'a str> {
+    ) -> Option<&[&'a str]> {
         let eligible = self.eligible.get(&len)?;
         identify(
             eligible,
@@ -113,18 +117,19 @@ impl<'a> Candidates<'a> {
     }
 }
 
-// The one of `eligible`, the free files of the member's length it can be
-// identified as, that the member is. Each file looked at is counted in
-// `work`: one look for a whole-file match, one per file tried for a block.
-pub(super) fn identify<'a>(
-    eligible: &Eligible<'a>,
+// The paths of `eligible`, the free files of the member's length it can be
+// identified as, that the member may be: those of the one content it is.
+// Each file looked at is counted in `work`: one look for a whole-file
+// match, one per file tried for a block.
+pub(super) fn identify<'e, 'a>(
+    eligible: &'e Eligible<'a>,
     fingerprints: &BTreeSet<Fingerprint>,
     access: &mut dyn MemberAccess,
     member: MemberId,
     len: u64,
     read: &mut u64,
     work: &mut u64,
-) -> Option<&'a str> {
+) -> Option<&'e [&'a str]> {
     if eligible.files.is_empty() {
         return None;
     }
@@ -132,7 +137,7 @@ pub(super) fn identify<'a>(
     match whole {
         Some(whole) if fingerprints.contains(&whole) => {
             *work += 1;
-            eligible.by_fingerprint.get(&whole).copied().flatten()
+            eligible.by_fingerprint.get(&whole).map(Vec::as_slice)
         }
         _ => {
             if eligible.total > READ_LIMIT.saturating_sub(*read) {
@@ -148,29 +153,43 @@ pub(super) fn identify<'a>(
                 .inspect(|_| *work += 1)
                 .filter(|file| holds_block_of(access, member, file, read))
                 .collect();
-            one_path(matched.into_iter())
+            // Files that differ may share a block, so a block held says
+            // which file only when every file holding it is one path or of
+            // one content.
+            let (first, rest) = matched.split_first()?;
+            if rest.iter().any(|other| other.path != first.path)
+                && rest
+                    .iter()
+                    .any(|other| other.fingerprint != first.fingerprint)
+            {
+                return None;
+            }
+            eligible
+                .by_fingerprint
+                .get(&first.fingerprint)
+                .map(Vec::as_slice)
         }
     }
 }
 
-// The path every matched file shares; none when nothing matched, or when
-// two matched files have different paths: compatible aliases need
-// independent output identities.
-fn one_path<'a>(mut matched: impl Iterator<Item = &'a FileLayout>) -> Option<&'a str> {
-    let file = matched.next()?;
-    if matched.any(|other| other.path != file.path) {
-        return None;
-    }
-    Some(&file.path)
+// The distinct paths of `files`, in their order: a path two sets describe
+// is one file.
+fn paths<'a>(files: &[&'a FileLayout]) -> Vec<&'a str> {
+    let mut seen = BTreeSet::new();
+    files
+        .iter()
+        .map(|file| file.path.as_str())
+        .filter(|path| seen.insert(*path))
+        .collect()
 }
 
 // A description a member can be identified as: its length, content that
-// can be fingerprinted, a flat path, and every byte of it protected.
+// can be fingerprinted, and every byte of it protected. Its path may run
+// through folders.
 pub(super) fn eligible(file: &FileLayout, len: u64) -> bool {
     file.len == len
         && file.len != 0
         && file.fingerprint != [0; 16]
-        && !file.path.contains('/')
         && !file
             .extents
             .iter()
