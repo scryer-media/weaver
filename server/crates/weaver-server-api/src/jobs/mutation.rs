@@ -881,13 +881,23 @@ impl JobsMutation {
         run_batch(ctx, &target, QueueBatchOp::Resume).await
     }
     /// Cancel and remove every job the target names, as one queue change.
+    /// With `deleteTorrentFiles: false` the files of the torrents among them
+    /// stay on disk; every other job is cancelled the same either way.
     #[graphql(guard = "ControlGuard")]
     async fn cancel_queue_items(
         &self,
         ctx: &Context<'_>,
         target: QueueBatchTarget,
+        #[graphql(default = true)] delete_torrent_files: bool,
     ) -> Result<QueueBatchResult> {
-        run_batch(ctx, &target, QueueBatchOp::Cancel).await
+        run_batch(
+            ctx,
+            &target,
+            QueueBatchOp::Cancel {
+                delete_torrent_files,
+            },
+        )
+        .await
     }
     /// Move every job the target names into `category`; the empty string
     /// clears it.

@@ -186,6 +186,7 @@ export const nextKo: LocaleDictionary = {
   "next.downloads.setPriority": "우선순위 설정",
   "next.downloads.setCategory": "카테고리 설정",
   "next.downloads.cancelTitle": "다운로드 취소",
+  "next.downloads.cancelDeleteTorrentFiles": "토렌트의 파일도 삭제",
   "next.downloads.keepDownloading": "계속 다운로드",
   "next.downloads.bulk.paused.one": "다운로드 1개 일시정지함",
   "next.downloads.bulk.paused.other": "다운로드 {{count}}개 일시정지함",

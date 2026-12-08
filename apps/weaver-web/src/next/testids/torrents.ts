@@ -96,5 +96,8 @@ export const torrentIds = {
 
   // The remove dialog's choice to delete the files too.
   removeDeleteFiles: "torrent-remove-delete-files",
+
+  // The bulk cancel dialog's choice to delete the files of its torrents too.
+  bulkCancelDeleteFiles: "downloads-bulk-cancel-delete-torrent-files",
 } as const;
 // testids:end
