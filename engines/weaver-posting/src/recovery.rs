@@ -9,9 +9,10 @@
 // it stages each beside its target under a name of its own and removes that
 // stage on any failure, so the job owns only the outputs it is handed back.
 //
-// The PAR3 set takes the same slice and recovery count. `par3-rs` writes it
-// under its final names, which are known before it starts, so the job lists
-// them first.
+// The PAR3 set takes the same slice and recovery count. `par3-rs` plans it
+// first, which names every output before a byte is written; the job checks
+// those names against its own, then has the plan write the set into staging
+// under its memory budget, its cancel and its progress callback.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -65,7 +66,7 @@ pub enum RecoveryError {
     #[error("PAR2 creation was given no file")]
     NoInputs,
     #[error("PAR3 creation: {0}")]
-    Par3(par3_rs::Par3Error),
+    Par3(par3_rs::runtime::EngineError),
     #[error("PAR3 creation wrote {found:?}, not the job's {expected:?}")]
     Par3Layout {
         expected: Vec<String>,
@@ -77,6 +78,12 @@ pub enum RecoveryError {
     Names {
         expected: Vec<String>,
         found: Vec<String>,
+    },
+    #[error("{from} to {to}: {source}")]
+    Move {
+        from: PathBuf,
+        to: PathBuf,
+        source: std::io::Error,
     },
     #[error("cancelled")]
     Cancelled,
@@ -232,22 +239,46 @@ pub struct Par3Request<'a> {
     pub stem: &'a str,
     // The PAR2 set's slice and recovery count, which the PAR3 set takes too.
     pub shape: &'a Par2Shape,
-    // The most the encoder may hold: it keeps every recovery block.
-    pub memory_limit: u64,
+    // The budget `par3-rs` plans and writes in. Recovery rows that do not
+    // fit beside its other buffers go to a scratch file in staging.
+    pub memory_limit: usize,
+    pub progress: Option<ProgressCallback>,
 }
 
-// The bytes PAR3 creation holds for `shape`: each recovery block and one
-// block of scratch.
-pub fn par3_memory_bytes(shape: &Par2Shape) -> u64 {
-    (u64::from(shape.recovery_blocks) + 1).saturating_mul(shape.slice_bytes)
+// The memory PAR3 creation needs beside the rows it may spill: what
+// `par3-rs` charges for its plan of `inputs` files whose names take
+// `name_bytes`, with `shape`'s blocks and recovery count, and the buffers it
+// writes and encodes with. A budget of this much makes the set; the job is
+// refused when its machine gives creation less. The plan itself cannot be
+// built before the job runs: it reads every input, and in 7z mode the
+// archive does not exist yet.
+pub fn par3_memory_bytes(shape: &Par2Shape, inputs: u64, name_bytes: u64) -> u64 {
+    // `CreationPlan::build`'s estimate: 4 KiB, 128 bytes a recovery block
+    // and four per byte of creator text, then per input 2 KiB, 16 bytes a
+    // byte of name and 1 KiB a block. Each input's blocks round up.
+    let creator = par3_rs::create::CreateOptions::default_creator().len() as u64;
+    let blocks = u64::from(shape.input_blocks).saturating_add(inputs);
+    let plan = 4096u64
+        .saturating_add(u64::from(shape.recovery_blocks).saturating_mul(128))
+        .saturating_add(creator.saturating_mul(4))
+        .saturating_add(inputs.saturating_mul(2048))
+        .saturating_add(name_bytes.saturating_mul(16))
+        .saturating_add(blocks.saturating_mul(1024));
+    plan.saturating_add(PAR3_WORKING_BYTES)
 }
+
+// The buffers creation takes beside its plan when the recovery rows spill:
+// its read, encode and write stripes, codec tables and worker stacks.
+const PAR3_WORKING_BYTES: u64 = 16 << 20;
 
 // The names a PAR3 set of `shape` is written under: the index, then each
 // volume in order. Volumes hold 1, 2, 4, ... blocks as the PAR2 volumes do;
-// both numbers in a name are padded to the widest of their kind. A stem
-// that ends in `.par3` is not given a second one, as `par3-rs` does.
+// both numbers in a name are padded to the widest of their kind, as
+// `CreationPlan::output_paths` names them. A stem that ends in `.par3` is
+// not given a second one. The names are needed before the plan can be made,
+// so the job reckons them here and checks them against the plan's.
 pub fn par3_names(stem: &str, shape: &Par2Shape) -> Vec<String> {
-    let stem = stem.strip_suffix(".par3").unwrap_or(stem);
+    let stem = par3_stem(stem);
     let mut starts = Vec::with_capacity(shape.volumes.len());
     let mut start = 0u64;
     for &count in &shape.volumes {
@@ -267,70 +298,132 @@ pub fn par3_names(stem: &str, shape: &Par2Shape) -> Vec<String> {
         .collect()
 }
 
-// Write the PAR3 set over `files` into staging, recording `empty_files` and
-// `empty_dirs` (named as the files are) so a repair makes them too. Returns
-// the index first, then the volumes by size. `par3-rs` writes straight to
-// the final names, so each is handed to `made` before creation starts.
-// Creation cannot be stopped part way; a cancel is seen before and after.
+fn par3_stem(stem: &str) -> &str {
+    stem.strip_suffix(".par3").unwrap_or(stem)
+}
+
+// Write the PAR3 set over `files` into staging, recording `empty_files`
+// (named as the files are) so a repair makes them too. Returns the index
+// first, then the volumes by size. The plan names its outputs before it
+// writes; they must be the job's. The set is written whole in the job's work
+// folder (`PAR3_WORK_DIR` in staging) and only then moved to its names in
+// staging, so no file of it sits at a set name before the set is complete.
+// `made` is handed each output as it reaches its name. A cancel stops
+// creation part way. The work folder is gone on every return.
 pub fn create_par3(
     files: &[WalkedFile],
     empty_files: &[String],
-    empty_dirs: &[String],
     request: &Par3Request<'_>,
     cancel: &PostCancel,
     made: &mut dyn FnMut(&Path),
 ) -> Result<Vec<StagedFile>, RecoveryError> {
+    use par3_rs::creation::{CreationOptions, CreationPlan, CreationSource, VolumeLayout};
+    use par3_rs::runtime::{ExecutionOptions, MemoryBudget};
+    use par3_rs::source::{DiskSourceAccess, SourceId};
+
     if files.is_empty() {
         return Err(RecoveryError::NoInputs);
     }
+    let mut execution = ExecutionOptions::for_creation();
+    execution.memory = MemoryBudget::new(request.memory_limit);
+    execution.retained_bytes = request.memory_limit;
+    let _on_cancel = {
+        let token = execution.cancel.clone();
+        cancel.on_cancel(Arc::new(move || token.cancel()))
+    };
     if cancel.is_cancelled() {
         return Err(RecoveryError::Cancelled);
     }
-    let base = par2_base(files);
-    let names: Vec<PathBuf> = files
-        .iter()
-        .map(|file| PathBuf::from(&file.name))
-        .chain(empty_files.iter().map(PathBuf::from))
-        .collect();
-    let directories: Vec<PathBuf> = empty_dirs.iter().map(PathBuf::from).collect();
-    let expected = par3_names(request.stem, request.shape);
-    let paths: Vec<PathBuf> = expected
-        .iter()
-        .map(|name| request.staging.join(name))
-        .collect();
-    for path in &paths {
-        made(path);
+    let progress = request.progress.clone().map(|callback| {
+        let scan_bytes = files.iter().map(|file| file.size).sum();
+        Arc::new(Par3Progress::new(
+            callback,
+            request.shape.slice_bytes,
+            scan_bytes,
+        ))
+    });
+    if let Some(progress) = &progress {
+        let progress = Arc::clone(progress);
+        execution.progress = Some(par3_rs::runtime::ProgressCallback::new(move |event| {
+            progress.event(event);
+        }));
     }
-    let options = par3_rs::create::CreateOptions::default()
-        .with_block_size(request.shape.slice_bytes)
-        .with_recovery(par3_rs::create::RecoveryAmount::Blocks(u64::from(
-            request.shape.recovery_blocks,
-        )))
-        .with_limits(
-            par3_rs::create::CreateLimits::default()
-                .with_codec(par3_rs::CodecLimits::new(request.memory_limit)),
-        )
-        // The names are the job's own in its own staging folder: one a
-        // killed run left is replaced.
-        .with_overwrite(true);
-    let report = par3_rs::create::create(
-        &par3_rs::create::InputSpec::new(&base, &names).with_directories(&directories),
-        &request.staging.join(request.stem),
-        &options,
-    )
-    .map_err(RecoveryError::Par3)?;
-    if report.files_written != paths {
+
+    let base = par2_base(files);
+    let mut access = DiskSourceAccess::with_options(execution.clone());
+    let mut sources = Vec::with_capacity(files.len() + empty_files.len());
+    let names = files
+        .iter()
+        .map(|file| file.name.as_str())
+        .chain(empty_files.iter().map(String::as_str));
+    for (index, name) in names.enumerate() {
+        let source = SourceId(index as u64);
+        access.insert(source, base.join(name));
+        sources.push(CreationSource {
+            name: name.to_owned(),
+            source,
+        });
+    }
+    let options = CreationOptions {
+        block_size: request.shape.slice_bytes,
+        recovery_count: u64::from(request.shape.recovery_blocks),
+        volumes: VolumeLayout::Variable,
+        execution,
+        ..CreationOptions::default()
+    };
+    let plan = CreationPlan::build(Arc::new(access), &sources, options).map_err(par3_error)?;
+
+    // The plan writes into the job's own work folder, never staging: a run
+    // killed at any point leaves its files there, where the next run and the
+    // job's cleanup remove them whole.
+    let work = request.staging.join(PAR3_WORK_DIR);
+    let _work = WorkDir::fresh(&work)?;
+    let stem = work.join(par3_stem(request.stem));
+    let expected = par3_names(request.stem, request.shape);
+    let paths: Vec<PathBuf> = plan.output_paths(&stem).collect();
+    let found: Vec<String> = paths
+        .iter()
+        .map(|path| {
+            path.file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+        })
+        .collect();
+    if found != expected {
+        return Err(RecoveryError::Par3Layout { expected, found });
+    }
+    if let Some(progress) = &progress {
+        let requirements = plan.requirements();
+        progress.encode_total(
+            requirements
+                .recovery_count
+                .saturating_mul(request.shape.slice_bytes),
+        );
+    }
+    let written = plan.execute(&stem, &work).map_err(par3_error)?;
+    drop(plan);
+    if written != paths {
         return Err(RecoveryError::Par3Layout {
             expected,
-            found: report
-                .files_written
+            found: written
                 .iter()
                 .map(|path| path.display().to_string())
                 .collect(),
         });
     }
-    let mut staged = Vec::with_capacity(paths.len());
-    for (path, name) in paths.into_iter().zip(expected) {
+    if cancel.is_cancelled() {
+        return Err(RecoveryError::Cancelled);
+    }
+    // The whole set is written: each output moves to its name in staging,
+    // and is counted as made as it lands, so a failure part way leaves none
+    // unlisted.
+    let mut placed = Vec::with_capacity(written.len());
+    for (from, name) in written.iter().zip(&expected) {
+        let to = request.staging.join(name);
+        place_exclusive(from, &to, made)?;
+        placed.push(to);
+    }
+    let mut staged = Vec::with_capacity(placed.len());
+    for (path, name) in placed.into_iter().zip(expected) {
         if cancel.is_cancelled() {
             return Err(RecoveryError::Cancelled);
         }
@@ -353,6 +446,175 @@ pub fn create_par3(
     }
     staged[1..].sort_by(|a, b| a.size.cmp(&b.size).then_with(|| a.name.cmp(&b.name)));
     Ok(staged)
+}
+
+// The folder in a job's staging that PAR3 creation writes into before the
+// set moves to its names. It is the job's own: the job's staging cleanup
+// removes it by this exact name.
+pub const PAR3_WORK_DIR: &str = ".par3-work";
+
+// The job's PAR3 work folder for one run: whatever a killed run left in it is
+// removed first, and the folder is removed when this is dropped.
+struct WorkDir<'a>(&'a Path);
+
+impl<'a> WorkDir<'a> {
+    fn fresh(path: &'a Path) -> Result<Self, RecoveryError> {
+        remove_work_dir(path)?;
+        std::fs::create_dir(path).map_err(|source| RecoveryError::Stat {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for WorkDir<'_> {
+    fn drop(&mut self) {
+        let _ = remove_work_dir(self.0);
+    }
+}
+
+fn remove_work_dir(path: &Path) -> Result<(), RecoveryError> {
+    match std::fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(RecoveryError::Stat {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+// Move `from` to `to` without ever replacing a file at `to`. A file at `to`
+// is one a killed run left at the job's own name in its own staging, listed
+// nowhere, and goes first. The move is a hard link then an unlink of the
+// source, which fails rather than replaces, as `par3-rs` installs its
+// outputs. `made` is told of `to` as soon as it exists.
+fn place_exclusive(
+    from: &Path,
+    to: &Path,
+    made: &mut dyn FnMut(&Path),
+) -> Result<(), RecoveryError> {
+    let moved = |source| RecoveryError::Move {
+        from: from.to_path_buf(),
+        to: to.to_path_buf(),
+        source,
+    };
+    match std::fs::remove_file(to) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(RecoveryError::Stat {
+                path: to.to_path_buf(),
+                source,
+            });
+        }
+    }
+    std::fs::hard_link(from, to).map_err(moved)?;
+    made(to);
+    std::fs::remove_file(from).map_err(moved)
+}
+
+fn par3_error(error: par3_rs::runtime::EngineError) -> RecoveryError {
+    match error {
+        par3_rs::runtime::EngineError::Cancelled => RecoveryError::Cancelled,
+        other => RecoveryError::Par3(other),
+    }
+}
+
+// PAR3 creation's progress, told to the job's callback in the shape PAR2
+// creation tells it: the source scan, then the recovery encode, each in
+// bytes and in blocks of the set's slice, each rising to its total.
+// `par3-rs` reports each hashed chunk and each encode as a scope of its
+// own, counting from zero; the scopes' advances are summed here.
+struct Par3Progress {
+    callback: ProgressCallback,
+    slice_bytes: u64,
+    state: std::sync::Mutex<Par3ProgressState>,
+}
+
+struct Par3ProgressState {
+    scan: (u64, u64),
+    encode: (u64, u64),
+    // Once the encode starts, the scan is over: a later read of a source
+    // is the encode's, not the scan's.
+    encoding: bool,
+    // Each open scope's count so far.
+    scopes: std::collections::HashMap<u64, u64>,
+}
+
+impl Par3Progress {
+    fn new(callback: ProgressCallback, slice_bytes: u64, scan_bytes: u64) -> Self {
+        Self {
+            callback,
+            slice_bytes: slice_bytes.max(1),
+            state: std::sync::Mutex::new(Par3ProgressState {
+                scan: (0, scan_bytes),
+                encode: (0, 0),
+                encoding: false,
+                scopes: std::collections::HashMap::new(),
+            }),
+        }
+    }
+
+    fn encode_total(&self, bytes: u64) {
+        self.lock().encode.1 = bytes;
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Par3ProgressState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn event(&self, event: par3_rs::runtime::ProgressEvent) {
+        use par3_rs::runtime::{ProgressPhase as Phase, Stage};
+        let mut state = self.lock();
+        let phase = match event.stage {
+            Stage::Verify if !state.encoding => par2_rs::ProgressPhase::SourceScan,
+            Stage::Encode => {
+                state.encoding = true;
+                par2_rs::ProgressPhase::RecoveryEncode
+            }
+            _ => return,
+        };
+        let step = match event.phase {
+            Phase::Begin => {
+                state.scopes.insert(event.operation, 0);
+                return;
+            }
+            Phase::End => {
+                state.scopes.remove(&event.operation);
+                return;
+            }
+            Phase::Advance => {
+                let seen = state.scopes.entry(event.operation).or_insert(0);
+                let step = event.completed.saturating_sub(*seen);
+                *seen = event.completed.max(*seen);
+                step
+            }
+        };
+        if step == 0 {
+            return;
+        }
+        let counts = match phase {
+            par2_rs::ProgressPhase::SourceScan => &mut state.scan,
+            _ => &mut state.encode,
+        };
+        counts.0 = counts.0.saturating_add(step);
+        let (done, total) = *counts;
+        let blocks =
+            |bytes: u64| u32::try_from(bytes.div_ceil(self.slice_bytes)).unwrap_or(u32::MAX);
+        // Told under the lock, so the counts reach the callback in order.
+        (self.callback)(par2_rs::ProgressUpdate {
+            stage: par2_rs::ProgressStage::Creating,
+            current: blocks(done),
+            total: blocks(total),
+            bytes_processed: done,
+            total_bytes: Some(total),
+            phase,
+        });
+    }
 }
 
 // The BLAKE3 hash of the file at `path`.

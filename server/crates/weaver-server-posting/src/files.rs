@@ -9,6 +9,8 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use weaver_posting::PAR3_WORK_DIR;
+
 // A job's staging folder.
 pub fn staging_dir(intermediate: &Path, id: u64) -> PathBuf {
     intermediate.join("posting").join(id.to_string())
@@ -56,13 +58,28 @@ pub fn delete_file(path: &Path) {
     }
 }
 
-// Delete the files named in a job's staging folder, then the folder when
-// nothing else is in it. Only names the job's state lists are deleted.
+// Delete the files named in a job's staging folder and its PAR3 work
+// folder, then the staging folder when nothing else is in it. Only names the
+// job's state lists, and the work folder by its exact name, are deleted.
 pub fn delete_staged(staging: &Path, names: &[String]) {
     for name in names {
         delete_file(&staging.join(name));
     }
+    remove_par3_work(staging);
     remove_if_empty(staging);
+}
+
+// Remove a job's PAR3 work folder whole. It holds only what PAR3 creation
+// wrote for the job; one not there is fine.
+pub fn remove_par3_work(staging: &Path) {
+    let work = staging.join(PAR3_WORK_DIR);
+    match std::fs::remove_dir_all(&work) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            tracing::warn!(path = %work.display(), %error, "could not delete a PAR3 work folder");
+        }
+    }
 }
 
 // Whether `name` is an in-progress output par2-rs stages beside a PAR2
@@ -86,9 +103,11 @@ pub fn is_par2_stage_name(name: &str) -> bool {
     parts == 4
 }
 
-// Delete from a job's own staging folder the in-progress PAR2 outputs a
-// hard kill left behind, and nothing else. A folder not yet made is fine.
-pub fn remove_par2_residue(staging: &Path) {
+// Delete from a job's own staging folder the in-progress recovery outputs
+// a hard kill left behind: par2-rs's stage files and the PAR3 work folder,
+// and nothing else. A folder not yet made is fine.
+pub fn remove_recovery_residue(staging: &Path) {
+    remove_par3_work(staging);
     let entries = match std::fs::read_dir(staging) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,

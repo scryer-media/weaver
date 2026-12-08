@@ -306,19 +306,33 @@ impl JobPlan {
         self.archive.is_some()
     }
 
-    // Whether the empty files and folders are recorded in the PAR3 set, so
-    // a repair makes them: in direct mode with PAR3.
+    // Whether the empty files are recorded in the PAR3 set, so a repair
+    // makes them: in direct mode with PAR3. `par3-rs`'s creation plan
+    // describes only the folders that hold a file, so an empty folder is
+    // not recorded.
     pub fn par3_records_empty_entries(&self) -> bool {
         self.archive.is_none() && self.settings.recovery.par3()
     }
 
-    // The bytes PAR3 creation will hold, when the job makes a PAR3 set. In
-    // 7z mode it is over the archive's estimate, an upper bound.
+    // The memory PAR3 creation needs, when the job makes a PAR3 set. In 7z
+    // mode it is over the archive's estimate, an upper bound.
     pub fn par3_memory_bytes(&self) -> Option<u64> {
-        self.par2
+        let shape = self
+            .par2
             .as_ref()
-            .filter(|_| self.settings.recovery.par3())
-            .map(par3_memory_bytes)
+            .filter(|_| self.settings.recovery.par3())?;
+        let (inputs, name_bytes) = match &self.archive {
+            Some(archive) => (1, archive.name.len() as u64),
+            None => (
+                (self.files.len() + self.empty_files.len()) as u64,
+                self.files
+                    .iter()
+                    .map(|file| file.name.len() as u64)
+                    .chain(self.empty_files.iter().map(|name| name.len() as u64))
+                    .sum(),
+            ),
+        };
+        Some(par3_memory_bytes(shape, inputs, name_bytes))
     }
 
     // The bytes the archive's LZMA2 coder holds for its largest compressed
@@ -450,8 +464,9 @@ pub type ArchiveProgress = Arc<dyn Fn(usize) + Send + Sync>;
 pub struct RunOptions {
     pub staging: PathBuf,
     // The budget `par2-rs` sizes its forward-processing buffers to, and
-    // the most `par3-rs` may hold for its recovery blocks.
+    // the budget `par3-rs` plans and writes in.
     pub par2_memory_limit: usize,
+    // Told PAR2 creation's progress, and PAR3 creation's in the same shape.
     pub par2_progress: Option<ProgressCallback>,
     // Told each input's index once the archive has read all of it.
     pub archive_progress: Option<ArchiveProgress>,
@@ -786,7 +801,7 @@ fn staged_set(
     // In 7z mode the set covers the archive as written, in as many slices as
     // it takes; the recovery blocks stay as planned over its estimate.
     let archive_only;
-    let (files, empty_files, empty_dirs, shape): (&[WalkedFile], &[String], &[String], Par2Shape) =
+    let (files, empty_files, shape): (&[WalkedFile], &[String], Par2Shape) =
         match work.archive_file.get() {
             Some(archive) => {
                 archive_only = [archive.clone()];
@@ -795,14 +810,9 @@ fn staged_set(
                     input_blocks: u32::try_from(input_blocks).unwrap_or(u32::MAX),
                     ..planned.clone()
                 };
-                (&archive_only, &[], &[], shape)
+                (&archive_only, &[], shape)
             }
-            None => (
-                &plan.files,
-                &plan.empty_files,
-                &plan.empty_dirs,
-                planned.clone(),
-            ),
+            None => (&plan.files, &plan.empty_files, planned.clone()),
         };
     let shape = &shape;
     let mut written = Vec::new();
@@ -826,16 +836,10 @@ fn staged_set(
                 staging: &dir,
                 stem: &plan.name,
                 shape,
-                memory_limit: u64::try_from(work.options.par2_memory_limit).unwrap_or(u64::MAX),
+                memory_limit: work.options.par2_memory_limit,
+                progress: work.options.par2_progress.clone(),
             };
-            create_par3(
-                files,
-                empty_files,
-                empty_dirs,
-                &request,
-                cancel,
-                &mut made_one,
-            )
+            create_par3(files, empty_files, &request, cancel, &mut made_one)
         }
     };
     let made = match made {

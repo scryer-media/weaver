@@ -1099,6 +1099,42 @@ async fn cancel_deletes_the_recorded_staging_after_the_setting_changes() {
     service.shutdown().await;
 }
 
+// A job's staging cleanup, on settle and on restart, removes its PAR3 work
+// folder whole, and nothing in staging the job does not own.
+#[test]
+fn staging_cleanup_removes_the_par3_work_folder() {
+    let fill = |staging: &std::path::Path| {
+        let work = staging.join(weaver_posting::PAR3_WORK_DIR);
+        std::fs::create_dir_all(work.join("recovery-spool")).unwrap();
+        std::fs::write(work.join("show.vol0+1.par3"), b"part").unwrap();
+        std::fs::write(work.join("recovery-spool").join("spool"), b"spool").unwrap();
+        std::fs::write(staging.join("show.par3"), b"set").unwrap();
+        std::fs::write(staging.join("other"), b"not the job's").unwrap();
+        work
+    };
+
+    let settled = temp();
+    let work = fill(settled.path());
+    crate::files::delete_staged(settled.path(), &["show.par3".to_owned()]);
+    assert!(!work.exists());
+    assert!(!settled.path().join("show.par3").exists());
+    assert!(settled.path().join("other").exists());
+
+    let restarted = temp();
+    let work = fill(restarted.path());
+    crate::files::remove_recovery_residue(restarted.path());
+    assert!(!work.exists());
+    assert!(restarted.path().join("show.par3").exists());
+    assert!(restarted.path().join("other").exists());
+
+    let emptied = temp();
+    let work = fill(emptied.path());
+    std::fs::remove_file(emptied.path().join("other")).unwrap();
+    crate::files::delete_staged(emptied.path(), &["show.par3".to_owned()]);
+    assert!(!work.exists());
+    assert!(!emptied.path().exists());
+}
+
 // Only par2-rs's stage file name is taken for residue.
 #[test]
 fn only_par2_stage_names_are_residue() {

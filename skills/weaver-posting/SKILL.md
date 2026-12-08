@@ -79,8 +79,9 @@ values from there; do not assume them.
   staging bytes, groups, From and obfuscation from `PostingPlan`, and for a
   `SEVEN_Z` job its `archiveName` and whether it compresses; any empty files and folders
   (`emptyFileCount`, `emptyDirCount`), said as packed when
-  `packsEmptyEntries` is true, recorded in the PAR3 set when
-  `par3RecordsEmptyEntries` is true, and not posted otherwise; for a job
+  `packsEmptyEntries` is true, the empty files recorded in the PAR3 set
+  and the empty folders not posted when `par3RecordsEmptyEntries` is true,
+  and not posted otherwise; for a job
   action the job's id, name and status; for a save the fields before and
   after.
 - Posting publishes the files to Usenet. Articles once posted are not taken
