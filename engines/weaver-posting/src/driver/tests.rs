@@ -56,6 +56,11 @@ pub(crate) struct Script {
     // Answer this part's 240 naming an id of the server's own, and file the
     // article under it.
     pub(crate) server_id: Option<(PartKey, String)>,
+    // Hang up on these POSTs (1-based, counted over all connections) before
+    // the 340.
+    pub(crate) hang_offers: HashSet<usize>,
+    // Answer these POSTs (1-based, counted over all connections) with 400.
+    pub(crate) unavailable_offers: HashSet<usize>,
     // Hang up on every STAT.
     pub(crate) close_on_stat: bool,
     // The first STAT answers 430 whatever is held, and so does a HEAD for
@@ -363,6 +368,12 @@ fn post(
     let offer = shared.push(&mut state, Event::Offer { conn });
     if state.script.refuse_offers {
         return Some(b"440 posting not permitted\r\n".to_vec());
+    }
+    if state.script.hang_offers.contains(&number) {
+        return None;
+    }
+    if state.script.unavailable_offers.contains(&number) {
+        return Some(b"400 service unavailable\r\n".to_vec());
     }
     if state.script.gate_offer == Some(number) {
         shared.hold(state);
@@ -704,15 +715,83 @@ impl Harness {
 
     fn run(&self, job: &PostJob) -> Result<PostedJob, PostJobError> {
         let lanes = PoolLanes::new(&self.client, ServerId(0));
+        self.run_on(job, &lanes)
+    }
+
+    fn run_on<L: PostingLanes>(&self, job: &PostJob, lanes: &L) -> Result<PostedJob, PostJobError> {
         post_files(
             job,
-            &lanes,
+            lanes,
             &self.clock,
             &self.buffer,
             &self.progress,
             &self.cancel,
         )
     }
+
+    // Lanes from the server that note the clock's time at each dial.
+    fn dial_log(&self) -> DialLog<'_> {
+        DialLog {
+            inner: PoolLanes::new(&self.client, ServerId(0)),
+            clock: &self.clock,
+            dials: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+pub(crate) struct DialLog<'a> {
+    inner: PoolLanes<'a>,
+    clock: &'a ManualClock,
+    dials: Mutex<Vec<Duration>>,
+}
+
+impl DialLog<'_> {
+    fn dials(&self) -> Vec<Duration> {
+        self.dials
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn note(&self) {
+        let now = self.clock.now();
+        self.dials
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(now);
+    }
+}
+
+impl PostingLanes for DialLog<'_> {
+    fn acquire(&self, stop: &StopSignal) -> Result<BlockingPostLane, NoLane> {
+        self.note();
+        self.inner.acquire(stop)
+    }
+
+    fn servers(&self) -> Vec<ServerId> {
+        self.inner.servers()
+    }
+
+    fn acquire_from(
+        &self,
+        servers: &[ServerId],
+        stop: &StopSignal,
+    ) -> Result<BlockingPostLane, NoLane> {
+        self.note();
+        self.inner.acquire_from(servers, stop)
+    }
+
+    fn wait_route_up(&self, stop: &StopSignal) -> bool {
+        self.inner.wait_route_up(stop)
+    }
+
+    fn wait_for_room(&self, error: &NntpError, stop: &StopSignal) -> bool {
+        self.inner.wait_for_room(error, stop)
+    }
+}
+
+fn secs(seconds: &[u64]) -> Vec<Duration> {
+    seconds.iter().map(|&at| Duration::from_secs(at)).collect()
 }
 
 // The ids the NZB gives each part of each file.
@@ -876,7 +955,14 @@ fn an_article_cut_off_while_sent_goes_again_under_its_id_on_a_new_lane() {
     );
     let mut job = job(&files, 1);
     job.article_bytes = DEFAULT_ARTICLE_BYTES;
-    let posted = harness.run(&job).expect("the job is delivered");
+    let posted = std::thread::scope(|scope| {
+        let running = scope.spawn(|| harness.run(&job));
+        // The new lane waits out the server's first backoff.
+        harness.clock.wait_for_waiter(REDIAL_FIRST);
+        harness.clock.advance_to(REDIAL_FIRST);
+        running.join().unwrap()
+    })
+    .expect("the job is delivered");
 
     let id = message_id(&job, 0, 0, 0);
     let state = harness.server.lock();
@@ -1456,9 +1542,10 @@ fn cancel_ends_a_wait_for_a_check_not_yet_due() {
 }
 
 // A server that hangs up on every STAT: the check is taken again on a new
-// lane until the resends are spent, then the part fails unchecked.
+// lane after each backoff, and spends none of the resends, so the part never
+// fails; only the cancel ends the job.
 #[test]
-fn a_check_whose_lane_fails_every_time_fails_its_part() {
+fn a_check_whose_connection_is_lost_every_time_backs_off_and_never_fails() {
     let files = make_files(&[50_000]);
     let harness = Harness::new(
         Script {
@@ -1468,18 +1555,170 @@ fn a_check_whose_lane_fails_every_time_fails_its_part() {
         1,
     );
     let mut job = job(&files, 1);
-    job.limits.resends = 2;
-    match harness.run(&job) {
-        Err(PostJobError::PartFailed {
-            part,
-            why: PartFailure::Unchecked(_),
-            ..
-        }) => assert_eq!(part, 1),
-        other => panic!("the part fails unchecked: {other:?}"),
-    }
+    job.limits.resends = 0;
+    let lanes = harness.dial_log();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| harness.run_on(&job, &lanes));
+        for at in secs(&[1, 3]) {
+            harness.clock.wait_for_waiter(at);
+            harness.clock.advance_to(at);
+        }
+        harness.clock.wait_for_waiter(Duration::from_secs(7));
+        harness.cancel.cancel();
+        assert!(matches!(
+            running.join().unwrap(),
+            Err(PostJobError::Cancelled)
+        ));
+    });
+    assert_eq!(lanes.dials(), secs(&[0, 1, 3]));
     let state = harness.server.lock();
     assert_eq!(state.stats_refused, 3, "the first check and two more");
     assert_eq!(state.articles().len(), 1, "the article is not posted again");
+}
+
+// Five connections in a row lost before the article, then one that takes
+// it: the job posts, and none of the five spent a resend.
+#[test]
+fn connections_lost_before_the_article_spend_none_of_its_resends() {
+    let files = make_files(&[50_000]);
+    let harness = Harness::new(
+        Script {
+            hang_offers: (1..=5).collect(),
+            ..Script::default()
+        },
+        1,
+    );
+    let mut job = job(&files, 1);
+    job.limits.resends = 0;
+    let lanes = harness.dial_log();
+    let posted = std::thread::scope(|scope| {
+        let running = scope.spawn(|| harness.run_on(&job, &lanes));
+        for at in secs(&[1, 3, 7, 15, 31]) {
+            harness.clock.wait_for_waiter(at);
+            harness.clock.advance_to(at);
+        }
+        running.join().unwrap()
+    })
+    .expect("the job is delivered");
+
+    let id = message_id(&job, 0, 0, 0);
+    assert_eq!(nzb_ids(&posted)[0][0], id);
+    let state = harness.server.lock();
+    assert_eq!(state.offers(), 6);
+    assert_eq!(state.articles().len(), 1);
+    assert_eq!(harness.progress.failures.load(Ordering::SeqCst), 5);
+    assert_eq!(harness.progress.reposts.load(Ordering::SeqCst), 0);
+}
+
+// Each connection fault in a row doubles the wait before the server's next
+// new lane, from one second up to a minute.
+#[test]
+fn redials_after_connection_faults_double_up_to_a_minute() {
+    let files = make_files(&[50_000]);
+    let harness = Harness::new(
+        Script {
+            hang_offers: (1..=8).collect(),
+            ..Script::default()
+        },
+        1,
+    );
+    let job = job(&files, 1);
+    let lanes = harness.dial_log();
+    let posted = std::thread::scope(|scope| {
+        let running = scope.spawn(|| harness.run_on(&job, &lanes));
+        for at in secs(&[1, 3, 7, 15, 31, 63, 123, 183]) {
+            harness.clock.wait_for_waiter(at);
+            harness.clock.advance_to(at);
+        }
+        running.join().unwrap()
+    });
+    posted.expect("the job is delivered");
+    assert_eq!(lanes.dials(), secs(&[0, 1, 3, 7, 15, 31, 63, 123, 183]));
+    assert_eq!(harness.server.lock().offers(), 9);
+}
+
+// An article the server takes ends its backoff: the next fault waits one
+// second again, not the doubled wait.
+#[test]
+fn an_accepted_article_resets_the_redial_wait() {
+    let files = make_files(&[3 * 65_536]);
+    let harness = Harness::new(
+        Script {
+            // The first part's first two offers, then the second part's
+            // first, on the lane the first part went out on.
+            hang_offers: HashSet::from([1, 2, 4]),
+            ..Script::default()
+        },
+        1,
+    );
+    let job = job(&files, 1);
+    let lanes = harness.dial_log();
+    let posted = std::thread::scope(|scope| {
+        let running = scope.spawn(|| harness.run_on(&job, &lanes));
+        for at in secs(&[1, 3, 4]) {
+            harness.clock.wait_for_waiter(at);
+            harness.clock.advance_to(at);
+        }
+        running.join().unwrap()
+    });
+    posted.expect("the job is delivered");
+    assert_eq!(lanes.dials(), secs(&[0, 1, 3, 4]));
+    assert_eq!(harness.server.lock().articles().len(), 3);
+}
+
+// A cancel while the only thread waits out a backoff ends the job at once:
+// the clock never moves and nothing more is dialled.
+#[test]
+fn cancel_ends_a_backoff_wait() {
+    let files = make_files(&[50_000]);
+    let harness = Harness::new(
+        Script {
+            hang_offers: HashSet::from([1]),
+            ..Script::default()
+        },
+        1,
+    );
+    let job = job(&files, 1);
+    let lanes = harness.dial_log();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| harness.run_on(&job, &lanes));
+        harness.clock.wait_for_waiter(REDIAL_FIRST);
+        harness.cancel.cancel();
+        assert!(matches!(
+            running.join().unwrap(),
+            Err(PostJobError::Cancelled)
+        ));
+    });
+    assert_eq!(harness.clock.now(), Duration::ZERO);
+    assert_eq!(lanes.dials(), secs(&[0]));
+    assert_eq!(harness.server.lock().offers(), 1);
+}
+
+// A resend that follows the server's answer (400 to the POST) still counts:
+// past the resends the part fails, and no backoff holds the new lanes.
+#[test]
+fn a_resend_after_a_server_answer_counts_and_fails_past_the_limit() {
+    let files = make_files(&[50_000]);
+    let harness = Harness::new(
+        Script {
+            unavailable_offers: HashSet::from([1, 2, 3]),
+            ..Script::default()
+        },
+        1,
+    );
+    let mut job = job(&files, 1);
+    job.limits.resends = 2;
+    let lanes = harness.dial_log();
+    match harness.run_on(&job, &lanes) {
+        Err(PostJobError::PartFailed {
+            part,
+            why: PartFailure::Resends(_),
+            ..
+        }) => assert_eq!(part, 1),
+        other => panic!("the part fails its resends: {other:?}"),
+    }
+    assert_eq!(harness.server.lock().offers(), 3);
+    assert_eq!(lanes.dials(), secs(&[0, 0, 0]));
 }
 
 // Cancel while an article is sent: the article finishes and is counted, and

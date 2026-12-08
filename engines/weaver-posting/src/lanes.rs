@@ -38,6 +38,25 @@ pub trait PostingLanes: Sync {
     // is set.
     fn acquire(&self, stop: &StopSignal) -> Result<BlockingPostLane, NoLane>;
 
+    // The servers lanes come from, when the lanes name them. The job keeps
+    // a redial backoff for each server, and asks `acquire_from` for a lane
+    // from those not backing off. None named: a new lane waits while any
+    // server the job posted to is backing off.
+    fn servers(&self) -> Vec<ServerId> {
+        Vec::new()
+    }
+
+    // `acquire`, from one of `servers`: some of `Self::servers`, at least
+    // one.
+    fn acquire_from(
+        &self,
+        servers: &[ServerId],
+        stop: &StopSignal,
+    ) -> Result<BlockingPostLane, NoLane> {
+        let _ = servers;
+        self.acquire(stop)
+    }
+
     // After `acquire` answered `RouteDown`: wait until a posting route has a
     // leg up again, or until `stop` is set. False when there is nothing to
     // wait on.
@@ -139,6 +158,10 @@ impl PostingLanes for PoolLanes<'_> {
                 _ => return Err(NoLane::Busy),
             }
         }
+    }
+
+    fn servers(&self) -> Vec<ServerId> {
+        vec![self.server]
     }
 
     fn wait_route_up(&self, stop: &StopSignal) -> bool {

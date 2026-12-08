@@ -41,6 +41,7 @@ use std::time::Duration;
 
 use blake3_scryer_media::Piece;
 use thiserror::Error;
+use weaver_nntp::pool::ServerId;
 use weaver_nntp::post_article::{
     MAX_LINE_LENGTH, MIN_LINE_LENGTH, PostArticleError, PostHeaders, PostPart, write_head,
     write_tail,
@@ -88,6 +89,11 @@ pub const DEFAULT_CHECKPOINT_WINDOW: u32 = 1024;
 
 // The most often a checkpoint is saved for deliveries alone.
 pub const DEFAULT_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(30);
+
+// How long a server's new lanes wait after its first connection fault in a
+// row. Each fault after it doubles the wait, up to `REDIAL_CAP`.
+pub const REDIAL_FIRST: Duration = Duration::from_secs(1);
+pub const REDIAL_CAP: Duration = Duration::from_secs(60);
 
 // Where a job stood when it was last saved.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,8 +202,12 @@ pub struct PostLimits {
     pub recheck_delay: Duration,
     // A missing article is posted this many times under a new Message-ID.
     pub missing_reposts: u32,
-    // An article whose connection failed under it is sent again this many
-    // times.
+    // An article is sent again under its id this many times after a server
+    // answer: a reply that asks for it again, or a check that does not find
+    // it after its reply was lost. A check is taken again as often after an
+    // answer that is not its findings. A connection lost before the article,
+    // while it is sent, or under a check counts against no article; the
+    // server's new lanes back off instead.
     pub resends: u32,
     // With no lane to be had, a thread asks again after this long, or as
     // soon as another thread gives one back.
@@ -595,6 +605,7 @@ pub fn post_files_sourced<L: PostingLanes, C: Clock>(
             stop: None,
             signal: Arc::clone(&signal),
             lane_returns: 0,
+            redials: Vec::new(),
             streams: Streams::new(&streamed),
             save: SaveState {
                 enabled: saves,
@@ -658,6 +669,7 @@ pub fn post_files_sourced<L: PostingLanes, C: Clock>(
         output_capacity: (scratch as usize) - READ_CHUNK_BYTES,
         held: &held,
         hand_off: lane_count as u64,
+        servers: lanes.servers(),
     };
     std::thread::scope(|scope| {
         if saves {
@@ -1096,6 +1108,35 @@ struct SaveState {
     failures: u32,
 }
 
+// One server's connection faults in a row, and when its next new lane may be
+// dialled.
+#[derive(Debug, Clone, Copy, Default)]
+struct Redial {
+    faults: u32,
+    not_before: Option<Duration>,
+}
+
+// Whether `error` is the connection failing, not the server answering.
+fn connection_fault(error: &NntpError) -> bool {
+    matches!(
+        error,
+        NntpError::Route(_)
+            | NntpError::Io(_)
+            | NntpError::Tls(_)
+            | NntpError::Timeout
+            | NntpError::ConnectionClosed
+            | NntpError::ServerDisconnectedMidBody
+            | NntpError::TruncatedMultilineBody
+            | NntpError::SoftTimeout(_)
+    )
+}
+
+// The wait before a new lane after `faults` connection faults in a row.
+fn redial_delay(faults: u32) -> Duration {
+    let doublings = faults.saturating_sub(1).min(31);
+    REDIAL_FIRST.saturating_mul(1 << doublings).min(REDIAL_CAP)
+}
+
 struct State {
     // The next part before a file's last to post, in file order.
     next_file: usize,
@@ -1123,6 +1164,8 @@ struct State {
     signal: Arc<StopSignal>,
     // Bumped each time a thread gives a lane back or discards one.
     lane_returns: u64,
+    // Each server's redial backoff, by its pool index.
+    redials: Vec<Redial>,
     // Streamed files' parts: which have arrived, and where each is held.
     streams: Streams,
     save: SaveState,
@@ -1288,6 +1331,51 @@ impl State {
             self.stop = Some(error);
         }
         self.signal.stop();
+    }
+
+    fn redial(&self, server: ServerId) -> Redial {
+        self.redials.get(server.0).copied().unwrap_or_default()
+    }
+
+    // A connection to `server` failed at `now`: its next new lane waits.
+    fn connection_faulted(&mut self, server: ServerId, now: Duration) {
+        if self.redials.len() <= server.0 {
+            self.redials.resize(server.0 + 1, Redial::default());
+        }
+        let redial = &mut self.redials[server.0];
+        redial.faults = redial.faults.saturating_add(1);
+        redial.not_before = Some(now.saturating_add(redial_delay(redial.faults)));
+    }
+
+    // `server` accepted an article or answered a check: its backoff ends.
+    fn server_answered(&mut self, server: ServerId) {
+        if let Some(redial) = self.redials.get_mut(server.0) {
+            *redial = Redial::default();
+        }
+    }
+
+    fn backing_off(&self, server: ServerId, now: Duration) -> bool {
+        self.redial(server).not_before.is_some_and(|at| at > now)
+    }
+
+    // Until when a new lane waits at `now`, if it does. With `servers`
+    // named, it waits only while every one of them is backing off, until the
+    // first of them may be dialled; with none named, while any server is,
+    // until the last may be.
+    fn redial_wait(&self, servers: &[ServerId], now: Duration) -> Option<Duration> {
+        if servers.is_empty() {
+            return self
+                .redials
+                .iter()
+                .filter_map(|redial| redial.not_before.filter(|&at| at > now))
+                .max();
+        }
+        let mut soonest: Option<Duration> = None;
+        for &server in servers {
+            let at = self.redial(server).not_before.filter(|&at| at > now)?;
+            soonest = Some(soonest.map_or(at, |soonest| soonest.min(at)));
+        }
+        soonest
     }
 
     // The next part to post: a part waiting to be tried again or released,
@@ -1478,6 +1566,9 @@ enum NoLaneNow {
     RouteDown,
     // Ask again at once.
     Again,
+    // Every server a lane may come from is backing off after connection
+    // faults: wait until one may be dialled.
+    BackingOff,
 }
 
 // What came of one offer of a part.
@@ -1518,6 +1609,8 @@ struct Run<'a, 'b, L, C> {
     held: &'a Mutex<Reservation<'b>>,
     // How many parts the producer may run ahead of the next one offered.
     hand_off: u64,
+    // The servers lanes come from, when the lanes name them.
+    servers: Vec<ServerId>,
 }
 
 // One lane thread's buffers, allocated once and used for every part.
@@ -1562,6 +1655,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
                             continue;
                         }
                     };
+                    let server = lane_held.server_id();
                     if !self.admit_upload(lane_held) {
                         // The job stopped while the lane was held.
                         self.shared.lock().ready.push_front(post);
@@ -1579,7 +1673,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
                         };
                         self.send_part(Some(lane_held), &mut scratch, article)
                     };
-                    self.settle_post(&mut lane, post, sent);
+                    self.settle_post(&mut lane, server, post, sent);
                 }
                 Work::Measure {
                     post,
@@ -1625,11 +1719,12 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
                         .iter()
                         .map(|check| check.message_id.clone())
                         .collect();
+                    let server = held.server_id();
                     match held.check_posted(&ids) {
-                        Ok(found) => self.settle_checks(checks, &found),
+                        Ok(found) => self.settle_checks(server, checks, &found),
                         Err(error) => {
                             self.discard(&mut lane);
-                            self.check_lane_failed(checks, &error.to_string());
+                            self.check_lane_failed(server, checks, &error);
                         }
                     }
                 }
@@ -1641,15 +1736,23 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
         }
     }
 
-    // The lane failed under a batch of checks: each is taken again first,
-    // unless its lane has failed under it more than the resends allow.
-    fn check_lane_failed(&self, checks: Vec<Check>, error: &str) {
+    // The lane failed under a batch of checks: each is taken again first.
+    // A lost connection counts against no check and backs the server off;
+    // after an answer that is not the findings, a check whose lane has
+    // failed under it more than the resends allow fails its part.
+    fn check_lane_failed(&self, server: ServerId, checks: Vec<Check>, error: &NntpError) {
         let job = self.job;
+        let fault = connection_fault(error);
         let mut state = self.shared.lock();
+        if fault {
+            state.connection_faulted(server, self.clock.now());
+        }
         for mut check in checks.into_iter().rev() {
-            check.lane_failures += 1;
+            if !fault {
+                check.lane_failures += 1;
+            }
             if check.lane_failures > job.limits.resends {
-                state.fail(job, check.post, PartFailure::Unchecked(error.to_owned()));
+                state.fail(job, check.post, PartFailure::Unchecked(error.to_string()));
             } else {
                 state.checks_now.push_front(check);
             }
@@ -1764,13 +1867,36 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
         }
     }
 
-    // This thread's lane, opened if it has none.
+    // This thread's lane, opened if it has none. A new lane comes only from
+    // a server that is not backing off.
     fn ensure_lane<'l>(
         &self,
         lane: &'l mut Option<BlockingPostLane>,
     ) -> Result<&'l mut BlockingPostLane, NoLaneNow> {
         if lane.is_none() {
-            match self.lanes.acquire(&self.shared.signal) {
+            let clear = {
+                let state = self.shared.lock();
+                let now = self.clock.now();
+                if state.redial_wait(&self.servers, now).is_some() {
+                    return Err(NoLaneNow::BackingOff);
+                }
+                let backing_off = self
+                    .servers
+                    .iter()
+                    .any(|&server| state.backing_off(server, now));
+                backing_off.then(|| {
+                    self.servers
+                        .iter()
+                        .copied()
+                        .filter(|&server| !state.backing_off(server, now))
+                        .collect::<Vec<_>>()
+                })
+            };
+            let acquired = match &clear {
+                Some(servers) => self.lanes.acquire_from(servers, &self.shared.signal),
+                None => self.lanes.acquire(&self.shared.signal),
+            };
+            match acquired {
                 Ok(acquired) => *lane = Some(acquired),
                 Err(NoLane::Stop {
                     disposition,
@@ -1834,7 +1960,20 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
                     self.wait_busy();
                 }
             }
+            NoLaneNow::BackingOff => self.wait_redial(),
             NoLaneNow::Stopped | NoLaneNow::Again => {}
+        }
+    }
+
+    // Wait until a server a new lane may come from is past its backoff, or
+    // the job ends.
+    fn wait_redial(&self) {
+        let mut state = self.shared.lock();
+        while !state.finished() && !self.cancel.is_cancelled() {
+            let Some(until) = state.redial_wait(&self.servers, self.clock.now()) else {
+                return;
+            };
+            state = self.clock.wait(&self.shared.woken, state, Some(until));
         }
     }
 
@@ -2179,7 +2318,13 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
         }
     }
 
-    fn settle_post(&self, lane: &mut Option<BlockingPostLane>, post: Post, sent: Sent) {
+    fn settle_post(
+        &self,
+        lane: &mut Option<BlockingPostLane>,
+        server: ServerId,
+        post: Post,
+        sent: Sent,
+    ) {
         let (message_id, encoded_bytes, result) = match sent {
             Sent::Answered {
                 message_id,
@@ -2202,6 +2347,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
                 self.progress.parts_posted.fetch_add(1, Ordering::AcqRel);
                 let at = self.clock.unix_time().as_secs();
                 let mut state = self.shared.lock();
+                state.server_answered(server);
                 if state.files[post.file as usize].accepted(at) {
                     state.save.dirty = true;
                 }
@@ -2268,6 +2414,16 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
         }
         let mut state = self.shared.lock();
         match verdict.disposition {
+            // The connection failed before the article or while it was
+            // sent: the server said nothing of it. It goes again as it was,
+            // and the server's new lanes back off.
+            PostDisposition::ResendSameId
+                if failure.point != PostPoint::AwaitingReply
+                    && connection_fault(&failure.error) =>
+            {
+                state.connection_faulted(server, self.clock.now());
+                state.ready.push_front(post);
+            }
             PostDisposition::ResendSameId => state.resend(job, post, error),
             PostDisposition::WaitForConnectionRoom if failure.point != PostPoint::AwaitingReply => {
                 state.resend(job, post, error)
@@ -2314,11 +2470,12 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
         self.shared.woken.notify_all();
     }
 
-    fn settle_checks(&self, checks: Vec<Check>, found: &[bool]) {
+    fn settle_checks(&self, server: ServerId, checks: Vec<Check>, found: &[bool]) {
         let job = self.job;
         let now = self.clock.now();
         let at = self.clock.unix_time().as_secs();
         let mut state = self.shared.lock();
+        state.server_answered(server);
         for (check, &found) in checks.into_iter().zip(found) {
             match (check.kind, found) {
                 (CheckKind::Delivery, true) => {
