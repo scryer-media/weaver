@@ -2741,12 +2741,18 @@ type MutationRoot {
 	resetServerDownloadQuotaUsage(id: Int!): Server!
 	"""
 	Test a saved NNTP server using its decrypted persisted credentials.
+	With `posting`, the test runs over the route the server posts on: its
+	posting route, or its download route when it has none. The test logs
+	in and never posts.
 	"""
-	testConfiguredServerConnection(id: Int!): TestConnectionResult!
+	testConfiguredServerConnection(id: Int!, posting: Boolean! = false): TestConnectionResult!
 	"""
-	Test connectivity to an NNTP server without saving it.
+	Test connectivity to an NNTP server without saving it. With
+	`posting`, the test runs over the input's posting route, or over its
+	download route when the input gives none. The test logs in and never
+	posts.
 	"""
-	testConnection(input: ServerInput!): TestConnectionResult!
+	testConnection(input: ServerInput!, posting: Boolean! = false): TestConnectionResult!
 	"""
 	Make tags no job carries yet. Answers every tag.
 	"""
@@ -3411,6 +3417,7 @@ enum NetworkConsumerKind {
 	TORRENT_DEFAULT
 	TORRENT_CATEGORY
 	TORRENT_TRACKER
+	SERVER_POSTING
 }
 
 """
@@ -5868,6 +5875,17 @@ type Server {
 	route: Route!
 	routing: RoutingPolicy! @deprecated(reason: "Use route for the full route; routing is the first-leg projection.")
 	routingStatus: RoutingStatus!
+	"""
+	The route the server's posts leave on, or null when it posts on its
+	download route.
+	"""
+	postingRoute: Route
+	postingRouting: RoutingPolicy @deprecated(reason: "Use postingRoute for the full route; postingRouting is the first-leg projection.")
+	"""
+	The posting route's state, or null when the server posts on its
+	download route.
+	"""
+	postingRoutingStatus: RoutingStatus
 }
 
 type ServerDetails {
@@ -5898,6 +5916,17 @@ type ServerDetails {
 	route: Route!
 	routing: RoutingPolicy! @deprecated(reason: "Use route for the full route; routing is the first-leg projection.")
 	routingStatus: RoutingStatus!
+	"""
+	The route the server's posts leave on, or null when it posts on its
+	download route.
+	"""
+	postingRoute: Route
+	postingRouting: RoutingPolicy @deprecated(reason: "Use postingRoute for the full route; postingRouting is the first-leg projection.")
+	"""
+	The posting route's state, or null when the server posts on its
+	download route.
+	"""
+	postingRoutingStatus: RoutingStatus
 }
 
 type ServerDownloadQuota {
@@ -6098,6 +6127,17 @@ type ServerHealth {
 input ServerInput {
 	routing: RoutingPolicyInput
 	route: RouteInput
+	"""
+	The route the server's posts leave on, as `routing` gives the download
+	route. Omitted keeps the saved posting route; null deletes it, and the
+	server then posts on its download route.
+	"""
+	postingRouting: RoutingPolicyInput
+	"""
+	The posting route in full, as `route` gives the download route.
+	Omitted keeps the saved posting route; null deletes it.
+	"""
+	postingRoute: RouteInput
 	host: String!
 	port: Int!
 	tls: Boolean!

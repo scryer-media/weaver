@@ -25,6 +25,10 @@ last column says so.
 | `tlsCaCert` | String | null | **cleared** | Path, on the Weaver host, to a PEM CA certificate to trust for this server. Blank = none. |
 | `tlsNameMismatchCertificateDerBase64` | String | null | **cleared** | One adopted certificate, base64 DER, 1 to 65536 bytes, accepted only after a hostname mismatch. Needs `tls: true`. |
 | `route`, `routing` | – | – | kept | Out of scope. Never send them. |
+| `postingRoute`, `postingRouting` | – | – | kept | The route the server's posts leave on. Out of scope. Never send them: null deletes the posting route. |
+
+`ServerSettings` and the saves return `postingRoute`: null means the server
+posts on its download route.
 
 Weaver never returns the password, and this skill never reads the
 username back.

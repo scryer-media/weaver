@@ -451,6 +451,9 @@ impl RoutingPolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Consumer {
     Server(u32),
+    // A server's posting route. Without one saved, the server posts on its
+    // download route.
+    Post(u32),
     Rss(u32),
     // Default outbound: everything Weaver fetches over HTTP that is not a
     // server, a feed or a speed test. It always exists and has cap 1.
@@ -462,6 +465,7 @@ impl Consumer {
     pub fn key(self) -> String {
         match self {
             Self::Server(id) => format!("server:{id}"),
+            Self::Post(id) => format!("post:{id}"),
             Self::Rss(id) => format!("rss:{id}"),
             Self::Outbound => "outbound".into(),
             Self::Torrent(TorrentScope::Default) => "torrent:default".into(),
@@ -590,6 +594,9 @@ impl Consumer {
         }
         if let Some(rest) = key.strip_prefix("server:") {
             return id(rest).map(Self::Server);
+        }
+        if let Some(rest) = key.strip_prefix("post:") {
+            return id(rest).map(Self::Post);
         }
         key.strip_prefix("rss:").and_then(id).map(Self::Rss)
     }

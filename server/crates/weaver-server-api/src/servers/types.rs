@@ -359,6 +359,13 @@ impl From<&weaver_server_core::servers::ServerConfig> for ServerDetails {
 pub struct ServerInput {
     pub routing: Option<crate::proxies::RoutingPolicyInput>,
     pub route: Option<crate::networking::RouteInput>,
+    /// The route the server's posts leave on, as `routing` gives the download
+    /// route. Omitted keeps the saved posting route; null deletes it, and the
+    /// server then posts on its download route.
+    pub posting_routing: async_graphql::MaybeUndefined<crate::proxies::RoutingPolicyInput>,
+    /// The posting route in full, as `route` gives the download route.
+    /// Omitted keeps the saved posting route; null deletes it.
+    pub posting_route: async_graphql::MaybeUndefined<crate::networking::RouteInput>,
     pub host: String,
     pub port: u16,
     pub tls: bool,

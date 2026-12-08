@@ -515,6 +515,9 @@ pub struct ServerTransferControl {
     id: StableServerId,
     scope: TransferScope,
     pub(crate) socket_budget: Arc<crate::socket_budget::SocketBudget>,
+    // The sockets of the server's posting route, when it has one of its own,
+    // shared across pool generations as the download route's are.
+    pub(crate) post_socket_budget: Arc<crate::socket_budget::SocketBudget>,
     pub(crate) recovery: Arc<crate::recovery::RecoveryGate>,
     state: Mutex<TransferState>,
     blocking_changed: Condvar,
@@ -614,6 +617,7 @@ impl ServerTransferControl {
             id,
             scope,
             socket_budget: crate::socket_budget::SocketBudget::new(0),
+            post_socket_budget: crate::socket_budget::SocketBudget::new(0),
             recovery: Arc::default(),
             state: Mutex::new(TransferState {
                 initialized: false,

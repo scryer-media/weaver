@@ -1540,7 +1540,7 @@ impl NetworkRuntime {
         let mut pool_versions = Vec::new();
         let stage: Arc<dyn Dialer> = match &leg.path {
             LegPath::Direct => {
-                if matches!(consumer, Consumer::Server(_)) {
+                if matches!(consumer, Consumer::Server(_) | Consumer::Post(_)) {
                     #[expect(
                         clippy::disallowed_methods,
                         reason = "a server's direct leg is its route"
@@ -1719,6 +1719,40 @@ impl NetworkRuntime {
             direction: Default::default(),
         }))
     }
+    // Server `id`'s posting route, when one is saved: its connections
+    // upload. Without one the server posts on its download route, and this
+    // is `None`.
+    pub fn nntp_post_dialer(
+        &self,
+        id: u32,
+        cap: u16,
+        timeout: Duration,
+    ) -> Result<Option<Arc<RouteDialer>>, String> {
+        let saved = self
+            .configuration
+            .read()
+            .expect("network configuration")
+            .policies
+            .contains_key(&Consumer::Post(id).key());
+        if !saved {
+            return Ok(None);
+        }
+        let route = self.route(Consumer::Post(id), cap, timeout)?;
+        let plan = route
+            .legs
+            .read()
+            .expect("network route legs")
+            .iter()
+            .find_map(|leg| leg.address_plan.as_ref().map(|plan| plan.plan.clone()));
+        Ok(Some(Arc::new(RouteDialer {
+            inner: route.weighted.clone(),
+            plan,
+            egress_controls: self.egress_controls.clone(),
+            runtime: self.handle.clone(),
+            server: id,
+            direction: weaver_tunnel::pipe::NntpDirection::Upload,
+        })))
+    }
     pub async fn reload(&self) -> Result<(), String> {
         let db = self.db.clone();
         let policy = self.quota_policy.clone();
@@ -1760,7 +1794,7 @@ impl NetworkRuntime {
         config
             .consumer_labels
             .iter()
-            .filter(|(consumer, ..)| matches!(consumer, Consumer::Server(_)))
+            .filter(|(consumer, ..)| matches!(consumer, Consumer::Server(_) | Consumer::Post(_)))
             .filter_map(|(consumer, ..)| config.policies.get(&consumer.key()))
             .any(|policy| {
                 policy.route().legs.iter().any(|leg| match &leg.path {

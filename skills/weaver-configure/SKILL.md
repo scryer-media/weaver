@@ -50,9 +50,9 @@ Each file's leading comment gives its purpose and a variables example.
 - Updates replace the record. Build the input from the stored state, change
   only the agreed fields (`references/servers.md`,
   `references/categories.md`).
-- Never send `route`, `routing` or a category's torrent fields, never set a
-  new adopted certificate, never reset quota usage. Give the web UI area
-  instead.
+- Never send `route`, `routing`, `postingRoute`, `postingRouting` or a
+  category's torrent fields, never set a new adopted certificate, never
+  reset quota usage. Give the web UI area instead.
 - Never remove a server or category. Give the operator the web UI path
   (references, "Removing").
 - Every response to a file; read with jq.

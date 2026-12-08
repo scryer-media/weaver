@@ -79,7 +79,13 @@ impl DraftNetworkRoute {
             egress_controls: self.isolated.egress_controls.clone(),
             runtime: self.handle.clone(),
             server,
-            direction: Default::default(),
+            // A posting route's draft dials as its connections will: as
+            // uploads.
+            direction: if matches!(self.consumer, Consumer::Post(_)) {
+                weaver_tunnel::pipe::NntpDirection::Upload
+            } else {
+                Default::default()
+            },
         }))
     }
     pub fn bridge_for_leg(&self, position: usize) -> Result<Arc<Bridge>, String> {

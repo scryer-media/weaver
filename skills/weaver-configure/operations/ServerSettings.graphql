@@ -1,6 +1,7 @@
 # One news server's saved settings, the base for UpdateServer's input
 # (includes the adopted certificate the list only fingerprints). No username
-# or password. null = no server with this id. Scope: ADMIN.
+# or password. null = no server with this id. postingRoute null = the server
+# posts on its download route. Scope: ADMIN.
 # Variables: {"id": 1}
 query ServerSettings($id: Int!) {
   server(id: $id) {
@@ -24,5 +25,9 @@ query ServerSettings($id: Int!) {
     }
     tlsCaCert
     tlsNameMismatchCertificateDerBase64
+    postingRoute {
+      failover
+      dnsProfileId
+    }
   }
 }

@@ -240,7 +240,9 @@ pub fn socket_ledger(
     let mut carried: HashSet<(SessionPath, Vec<u32>)> = HashSet::new();
     for (consumer, route) in routes {
         let targets = match consumer {
-            Consumer::Server(id) => connections.get(id).map(|&count| {
+            // A posting route's connections share the server's one cap with
+            // its download route's, so both charge the server's count.
+            Consumer::Server(id) | Consumer::Post(id) => connections.get(id).map(|&count| {
                 let healthy = vec![true; route.legs.len()];
                 (
                     count,
@@ -275,7 +277,7 @@ pub fn socket_ledger(
                         Consumer::Torrent(_) => {
                             torrents.insert((key, TorrentSession::of(&leg.path, pooled)));
                         }
-                        Consumer::Server(id) => {
+                        Consumer::Server(id) | Consumer::Post(id) => {
                             if let Some((count, targets)) = &targets {
                                 let ask = if pooled || route.failover == Failover::Redistribute {
                                     *count

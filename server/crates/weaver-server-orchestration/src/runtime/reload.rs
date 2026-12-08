@@ -32,6 +32,12 @@ pub fn nntp_server_pool_configs(
                 server.connections,
                 std::time::Duration::from_secs(30),
             )?;
+            // A server without a posting route posts on its download route.
+            let post_dialer = proxy_runtime.network.nntp_post_dialer(
+                server.id,
+                server.connections,
+                std::time::Duration::from_secs(30),
+            )?;
             Ok(weaver_nntp::pool::ServerPoolConfig {
                 server: weaver_nntp::ServerConfig {
                     host: server.host.clone(),
@@ -56,7 +62,7 @@ pub fn nntp_server_pool_configs(
                 retention_days: server.retention_days,
                 stable_id: StableServerId(server.id),
                 transfer_control: Some(transfer_registry.control(StableServerId(server.id))),
-                post_dialer: None,
+                post_dialer,
             })
         })
         .collect()

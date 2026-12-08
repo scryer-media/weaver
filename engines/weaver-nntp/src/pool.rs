@@ -531,11 +531,15 @@ impl NntpPool {
                 &shutdown,
             );
             // A posting route keeps sockets of its own, under the server's
-            // one connection cap, and its connections upload.
+            // one connection cap, and its connections upload. Its budget
+            // lives with the transfer control, as the download route's does.
             let post = spc.post_dialer.as_ref().map(|post| {
                 RouteState::new(
                     upload_dialer(post),
-                    crate::socket_budget::SocketBudget::new(spc.max_connections),
+                    spc.transfer_control.as_ref().map_or_else(
+                        || crate::socket_budget::SocketBudget::new(spc.max_connections),
+                        |control| Arc::clone(&control.post_socket_budget),
+                    ),
                     spc.max_connections,
                     &shutdown,
                 )
@@ -4063,6 +4067,46 @@ mod tests {
         config.servers[0].server.dialer = route(Arc::clone(&download));
         config.servers[0].post_dialer = Some(route(Arc::clone(&post)));
         (NntpPool::new(config), download, post)
+    }
+
+    // A pool built again for a server with a transfer control keeps the
+    // posting route's sockets, as it keeps the download route's.
+    #[test]
+    fn a_rebuilt_pool_keeps_the_posting_routes_socket_budget() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let registry = crate::transfer::ServerTransferRegistry::new();
+        let control = registry.control(StableServerId::default());
+        let build = || {
+            let (pool, _, _) = two_route_pool(&runtime);
+            let mut config = test_pool_config(2);
+            config.servers[0].server.dialer = Arc::clone(&pool.configs[0].dialer);
+            config.servers[0].post_dialer = Some(Arc::clone(pool.routes[0].post_dialer()));
+            config.servers[0].transfer_control = Some(Arc::clone(&control));
+            NntpPool::new(config)
+        };
+        let first = build();
+        first.note_fresh_connect_outcome_on(
+            ServerId(0),
+            RouteRole::Post,
+            FreshConnectAdmission::Open,
+            &Err::<(), _>(NntpError::TooManyConnections),
+        );
+        let second = build();
+        let refusals =
+            |pool: &NntpPool, role| pool.route_socket_snapshot(0, role).provider_refusals;
+        assert_eq!(
+            (
+                refusals(&second, RouteRole::Post),
+                refusals(&second, RouteRole::Download)
+            ),
+            (1, 0)
+        );
+        assert!(Arc::ptr_eq(
+            &first.routes[0].get(RouteRole::Post).sockets,
+            &second.routes[0].get(RouteRole::Post).sockets
+        ));
     }
 
     // A provider refusing a posting connect is booked on the posting route's
