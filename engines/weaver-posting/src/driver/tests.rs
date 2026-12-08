@@ -24,43 +24,47 @@ use crate::lanes::PoolLanes;
 const LISTS_POST: &[u8] = b"101 Capability list:\r\nVERSION 2\r\nREADER\r\nPOST\r\n.\r\n";
 
 // A part as the server sees it: the yEnc name and the 1-based part number.
-type PartKey = (String, u32);
+pub(crate) type PartKey = (String, u32);
 
-fn key(name: &str, part: u32) -> PartKey {
+pub(crate) fn key(name: &str, part: u32) -> PartKey {
     (name.to_string(), part)
 }
 
 // What the scripted server does other than take every article.
 #[derive(Default)]
-struct Script {
+pub(crate) struct Script {
+    // Greet with 201 ("no posting") rather than 200.
+    pub(crate) greet_no_posting: bool,
     // Answer every POST with 440.
-    refuse_offers: bool,
+    pub(crate) refuse_offers: bool,
     // Hold the 340 of this POST (1-based, counted over all connections)
     // until the gate opens.
-    gate_offer: Option<usize>,
+    pub(crate) gate_offer: Option<usize>,
     // Hold the reply to this article (1-based) until the gate opens.
-    gate_reply: Option<usize>,
+    pub(crate) gate_reply: Option<usize>,
+    // Hold the answer to this STAT (1-based) until the gate opens.
+    pub(crate) gate_stat: Option<usize>,
     // Hang up inside this part's article once, after its `=ybegin` line.
-    hang_mid: Option<PartKey>,
+    pub(crate) hang_mid: Option<PartKey>,
     // Read this part's article whole once, keep it or not, and hang up
     // without a reply.
-    hang_after: Option<(PartKey, bool)>,
+    pub(crate) hang_after: Option<(PartKey, bool)>,
     // Answer 441 to this part's articles this many times.
-    reject: HashMap<PartKey, u32>,
+    pub(crate) reject: HashMap<PartKey, u32>,
     // The first Message-ID this part is posted under is never found.
-    hide_first: HashSet<PartKey>,
+    pub(crate) hide_first: HashSet<PartKey>,
     // Answer this part's 240 naming an id of the server's own, and file the
     // article under it.
-    server_id: Option<(PartKey, String)>,
+    pub(crate) server_id: Option<(PartKey, String)>,
     // Hang up on every STAT.
-    close_on_stat: bool,
+    pub(crate) close_on_stat: bool,
     // Answer 480 until AUTHINFO USER and PASS give this username and
     // password.
-    login: Option<(String, String)>,
+    pub(crate) login: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Event {
+pub(crate) enum Event {
     Offer {
         conn: usize,
     },
@@ -85,16 +89,20 @@ enum Event {
 }
 
 #[derive(Default)]
-struct ServerState {
+pub(crate) struct ServerState {
     script: Script,
-    events: Vec<Event>,
+    pub(crate) events: Vec<Event>,
     // Articles held, by the id they are filed under: the bytes after the
     // empty line ending the head, and the whole article's length.
-    store: HashMap<String, (Vec<u8>, usize)>,
+    pub(crate) store: HashMap<String, (Vec<u8>, usize)>,
+    // The head of each article held, by the id it is filed under.
+    pub(crate) heads: HashMap<String, Vec<u8>>,
     hidden: HashSet<String>,
     connections: usize,
     offers: usize,
-    articles: usize,
+    pub(crate) articles: usize,
+    // STATs asked, answered or held.
+    pub(crate) stats_asked: usize,
     // STATs answered by hanging up.
     stats_refused: usize,
     // Each AUTHINFO PASS, and whether it was accepted.
@@ -103,11 +111,11 @@ struct ServerState {
 }
 
 impl ServerState {
-    fn offers(&self) -> usize {
+    pub(crate) fn offers(&self) -> usize {
         self.offers
     }
 
-    fn articles(&self) -> Vec<(usize, usize, String, PartKey, bool)> {
+    pub(crate) fn articles(&self) -> Vec<(usize, usize, String, PartKey, bool)> {
         self.events
             .iter()
             .filter_map(|event| match event {
@@ -123,7 +131,7 @@ impl ServerState {
             .collect()
     }
 
-    fn stats(&self, id: &str) -> Vec<bool> {
+    pub(crate) fn stats(&self, id: &str) -> Vec<bool> {
         self.events
             .iter()
             .filter_map(|event| match event {
@@ -138,18 +146,18 @@ impl ServerState {
     }
 }
 
-struct ServerShared {
+pub(crate) struct ServerShared {
     state: Mutex<ServerState>,
     changed: Condvar,
 }
 
-struct Server {
-    port: u16,
+pub(crate) struct Server {
+    pub(crate) port: u16,
     shared: Arc<ServerShared>,
 }
 
 impl Server {
-    fn start(script: Script) -> Self {
+    pub(crate) fn start(script: Script) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let shared = Arc::new(ServerShared {
@@ -176,12 +184,12 @@ impl Server {
         Self { port, shared }
     }
 
-    fn lock(&self) -> MutexGuard<'_, ServerState> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, ServerState> {
         self.shared.lock()
     }
 
     // The state once `until` holds of it.
-    fn wait_until(
+    pub(crate) fn wait_until(
         &self,
         mut until: impl FnMut(&ServerState) -> bool,
     ) -> MutexGuard<'_, ServerState> {
@@ -196,7 +204,7 @@ impl Server {
         state
     }
 
-    fn open_gate(&self) {
+    pub(crate) fn open_gate(&self) {
         self.lock().gate_open = true;
         self.shared.changed.notify_all();
     }
@@ -227,7 +235,12 @@ impl ServerShared {
 }
 
 fn serve(mut socket: TcpStream, conn: usize, shared: &ServerShared) {
-    if socket.write_all(b"200 posting allowed\r\n").is_err() {
+    let greeting: &[u8] = if shared.lock().script.greet_no_posting {
+        b"201 no posting\r\n"
+    } else {
+        b"200 posting allowed\r\n"
+    };
+    if socket.write_all(greeting).is_err() {
         return;
     }
     let mut reader = BufReader::new(socket.try_clone().unwrap());
@@ -282,6 +295,10 @@ fn serve(mut socket: TcpStream, conn: usize, shared: &ServerShared) {
                     state.stats_refused += 1;
                     shared.changed.notify_all();
                     return;
+                }
+                state.stats_asked += 1;
+                if state.script.gate_stat == Some(state.stats_asked) {
+                    shared.hold(state);
                 }
             }
             let found = held(shared, &id);
@@ -416,6 +433,9 @@ fn post(
         }
         let length = article.len();
         state
+            .heads
+            .insert(filed_as.clone(), article[..body_at].to_vec());
+        state
             .store
             .insert(filed_as, (article[body_at..].to_vec(), length));
     }
@@ -464,7 +484,7 @@ fn ybegin_key(line: &str) -> PartKey {
 // A clock the test moves. It keeps the deadlines threads wait for, so a test
 // can wait until a thread waits on one.
 #[derive(Default)]
-struct ManualClock {
+pub(crate) struct ManualClock {
     state: Mutex<ClockState>,
     moved: Condvar,
 }
@@ -625,17 +645,17 @@ fn crc32(bytes: &[u8]) -> u32 {
     crc.finalize()
 }
 
-struct Harness {
-    server: Server,
-    client: NntpClient,
-    clock: ManualClock,
-    buffer: PostingBuffer,
-    progress: PostProgress,
-    cancel: PostCancel,
+pub(crate) struct Harness {
+    pub(crate) server: Server,
+    pub(crate) client: NntpClient,
+    pub(crate) clock: ManualClock,
+    pub(crate) buffer: PostingBuffer,
+    pub(crate) progress: PostProgress,
+    pub(crate) cancel: PostCancel,
 }
 
 impl Harness {
-    fn new(script: Script, connections: usize) -> Self {
+    pub(crate) fn new(script: Script, connections: usize) -> Self {
         let server = Server::start(script);
         let client = pool_client(
             server.port,

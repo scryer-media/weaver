@@ -1,0 +1,506 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use std::collections::HashSet;
+use std::io::{Seek, SeekFrom, Write};
+use std::sync::atomic::AtomicUsize;
+
+use par2_rs::{Par2RepairStatus, Par2Repairer, Par2RepairerOptions};
+use weaver_nntp::pool::ServerId;
+use weaver_nzb::parse_nzb;
+
+use super::*;
+use crate::driver::tests::{Harness, Script, ServerState, key};
+use crate::geometry::MIN_ARTICLE_BYTES;
+use crate::identity::{JobSeed, Obfuscation};
+use crate::lanes::PoolLanes;
+
+// A folder of the test's own, removed when the test ends.
+pub(crate) struct Dir(pub(crate) PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(crate) fn dir(label: &str) -> Dir {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "weaver-posting-job-{label}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&path).unwrap();
+    Dir(path)
+}
+
+// Bytes of every value, the ones yEnc escapes included.
+pub(crate) fn bytes(len: usize, seed: u32) -> Vec<u8> {
+    let mut state = seed;
+    (0..len)
+        .map(|_| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (state >> 16) as u8
+        })
+        .collect()
+}
+
+// The folder `set` of scenario 14.2: an empty file, a 1-byte file, names
+// with spaces and non-ASCII characters, a file of several parts in a
+// subfolder, and an empty folder. Returns each file with bytes, by name.
+pub(crate) fn make_set(root: &Path) -> Vec<(String, Vec<u8>)> {
+    let files = [
+        ("set/one.bin", 1, 11),
+        ("set/with spaces.bin", 70_000, 12),
+        ("set/ünïcødé ✓.bin", 100_000, 13),
+        ("set/sub/multi.bin", 3 * 65_536 + 123, 14),
+    ];
+    let mut out = Vec::new();
+    for (name, len, seed) in files {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let data = bytes(len, seed);
+        std::fs::write(&path, &data).unwrap();
+        out.push((name.to_owned(), data));
+    }
+    std::fs::write(root.join("set/empty.bin"), b"").unwrap();
+    std::fs::create_dir_all(root.join("set/nothing")).unwrap();
+    out.sort();
+    out
+}
+
+pub(crate) fn settings(obfuscation: Obfuscation) -> JobSettings {
+    let identity = IdentityPlan {
+        seed: JobSeed([9; 32]),
+        obfuscation,
+        from: "poster <poster@example.invalid>".into(),
+        domain: Some("example.invalid".into()),
+    };
+    let mut settings =
+        JobSettings::new(identity, vec!["alt.binaries.test".into()], 1_700_000_000, 3);
+    settings.article_bytes = MIN_ARTICLE_BYTES;
+    settings.check_delay = Duration::ZERO;
+    // A check that misses reposts at once, so no test waits on the clock.
+    settings.limits.check_tries = 1;
+    settings
+}
+
+pub(crate) fn options(staging: &Path) -> RunOptions {
+    RunOptions {
+        staging: staging.to_path_buf(),
+        par2_memory_limit: 16 * 1024 * 1024,
+        par2_progress: None,
+    }
+}
+
+pub(crate) fn run(harness: &Harness, plan: &JobPlan, options: &RunOptions) -> JobRun {
+    let lanes = PoolLanes::new(&harness.client, ServerId(0));
+    let context = JobContext {
+        lanes: &lanes,
+        clock: &harness.clock,
+        buffer: &harness.buffer,
+        progress: &harness.progress,
+        cancel: &harness.cancel,
+    };
+    run_job(plan, options, &context)
+}
+
+// Rebuild every file the NZB names from the articles the server holds,
+// with Weaver's NZB parser and yEnc decoder, into `out`. A file is written
+// under its name from the NZB subject, or under its yEnc name when
+// `yenc_names`; a part whose articles are gone is left as a hole of zeros.
+pub(crate) fn rebuild(
+    nzb: &[u8],
+    state: &ServerState,
+    out: &Path,
+    yenc_names: bool,
+) -> Vec<String> {
+    let parsed = parse_nzb(nzb).expect("the NZB parses");
+    let mut names = Vec::new();
+    for file in &parsed.files {
+        let mut name = file.filename().expect("a name").to_owned();
+        let mut size = None;
+        let mut parts = Vec::new();
+        for segment in &file.segments {
+            let Some((body, _)) = state.store.get(segment.message_id()) else {
+                continue;
+            };
+            let mut decoded = vec![0; weaver_yenc::max_decoded_len(body.len())];
+            let result = weaver_yenc::decode(body, &mut decoded).expect("the article decodes");
+            decoded.truncate(result.bytes_written);
+            if yenc_names {
+                name = result.metadata.name.clone();
+            }
+            size = Some(result.metadata.size);
+            let at = result.metadata.begin.map_or(0, |begin| begin - 1);
+            parts.push((at, decoded));
+        }
+        let path = out.join(&name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut written = std::fs::File::create(&path).unwrap();
+        written.set_len(size.expect("some part is held")).unwrap();
+        for (at, data) in parts {
+            written.seek(SeekFrom::Start(at)).unwrap();
+            written.write_all(&data).unwrap();
+        }
+        names.push(name);
+    }
+    names
+}
+
+// Each file the job made in staging, by name.
+fn staged_names(staging: &Path) -> HashSet<String> {
+    std::fs::read_dir(staging)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect()
+}
+
+// The par2 set's file names in the NZB, index first.
+fn par2_names(nzb: &[u8]) -> Vec<String> {
+    parse_nzb(nzb)
+        .unwrap()
+        .files
+        .iter()
+        .map(|file| file.filename().unwrap().to_owned())
+        .filter(|name| name.ends_with(".par2"))
+        .collect()
+}
+
+// Scenario 14.2: a folder posts as its files and a PAR2 set over them, one
+// NZB names every file, and each file rebuilds from the stored articles
+// byte for byte, the PAR2 files included. Staging keeps only the file the
+// test put there.
+#[test]
+fn a_folder_posts_with_par2_and_rebuilds_byte_for_byte() {
+    let root = dir("tree");
+    let staging = dir("staging");
+    let out = dir("out");
+    let files = make_set(&root.0);
+    std::fs::write(staging.0.join("foreign.txt"), b"not the job's").unwrap();
+
+    let plan = plan_job(
+        "set",
+        &root.0,
+        &[PathBuf::from("set")],
+        settings(Obfuscation::None),
+    )
+    .unwrap();
+    assert_eq!(plan.empty_files, ["set/empty.bin"]);
+    assert_eq!(plan.empty_dirs, ["set/nothing"]);
+    let shape = plan.par2.clone().unwrap();
+    assert_eq!(shape.slice_bytes, MIN_ARTICLE_BYTES);
+
+    let harness = Harness::new(Script::default(), 3);
+    let run = run(&harness, &plan, &options(&staging.0));
+    let posted = run.outcome.expect("the job is posted");
+
+    let names: Vec<&str> = posted.files.iter().map(|file| file.name.as_str()).collect();
+    let mut expected: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+    expected.push("set.par2");
+    assert_eq!(&names[..expected.len()], &expected[..]);
+    assert_eq!(names.len(), expected.len() + shape.volumes.len());
+    let par2 = par2_names(&posted.nzb);
+    assert_eq!(par2.len(), 1 + shape.volumes.len());
+
+    let state = harness.server.lock();
+    let rebuilt = rebuild(&posted.nzb, &state, &out.0, false);
+    assert_eq!(rebuilt, names);
+    for (name, data) in &files {
+        assert_eq!(&std::fs::read(out.0.join(name)).unwrap(), data, "{name}");
+    }
+    let articles: u64 = posted
+        .files
+        .iter()
+        .map(|file| file.message_ids.len() as u64)
+        .sum();
+    assert_eq!(run.report.articles, articles);
+    assert_eq!(
+        state.articles as u64, articles,
+        "every article went out once"
+    );
+    assert_eq!(run.report.reposts, 0);
+    assert_eq!(run.report.failures, 0);
+    assert!(run.report.bytes >= state.store.values().map(|(_, len)| *len as u64).sum());
+    drop(state);
+
+    // The rebuilt PAR2 set verifies the rebuilt files.
+    let outcome = Par2Repairer::new(Par2RepairerOptions::new(
+        out.0.clone(),
+        vec![out.0.join("set.par2")],
+    ))
+    .verify_or_repair()
+    .unwrap();
+    assert_eq!(outcome.status, Par2RepairStatus::Verified);
+    assert_eq!(outcome.files_complete, files.len() as u32);
+
+    assert_eq!(
+        staged_names(&staging.0),
+        HashSet::from(["foreign.txt".to_owned()])
+    );
+}
+
+// A source part whose articles are lost is restored by the PAR2 set posted
+// with it.
+#[test]
+fn a_lost_source_part_is_repaired_from_the_posted_par2() {
+    let root = dir("tree");
+    let staging = dir("staging");
+    let out = dir("out");
+    let files = make_set(&root.0);
+    let plan = plan_job(
+        "set",
+        &root.0,
+        &[PathBuf::from("set")],
+        settings(Obfuscation::None),
+    )
+    .unwrap();
+    let harness = Harness::new(Script::default(), 2);
+    let posted = run(&harness, &plan, &options(&staging.0))
+        .outcome
+        .expect("the job is posted");
+
+    let multi = posted
+        .files
+        .iter()
+        .find(|file| file.name == "set/sub/multi.bin")
+        .unwrap();
+    let mut state = harness.server.lock();
+    state.store.remove(&multi.message_ids[1]).unwrap();
+    rebuild(&posted.nzb, &state, &out.0, false);
+    drop(state);
+    let (_, data) = files
+        .iter()
+        .find(|(name, _)| name == "set/sub/multi.bin")
+        .unwrap();
+    assert_ne!(
+        &std::fs::read(out.0.join("set/sub/multi.bin")).unwrap(),
+        data
+    );
+
+    let par2: Vec<PathBuf> = par2_names(&posted.nzb)
+        .iter()
+        .map(|name| out.0.join(name))
+        .collect();
+    let outcome = Par2Repairer::new(Par2RepairerOptions::new(out.0.clone(), par2))
+        .verify_or_repair()
+        .unwrap();
+    assert_eq!(outcome.status, Par2RepairStatus::Repaired);
+    for (name, data) in &files {
+        assert_eq!(&std::fs::read(out.0.join(name)).unwrap(), data, "{name}");
+    }
+}
+
+// Scenario 14.3: the server takes every article but loses a chosen 3% of
+// them. The job ends posted, its NZB holds only ids the server finds, and
+// each loss is a repost in the report.
+#[test]
+fn a_server_losing_three_percent_after_accepting_ends_posted_with_reposts() {
+    let root = dir("tree");
+    let staging = dir("staging");
+    let mut data = Vec::new();
+    for index in 0..4 {
+        let name = format!("file{index}.bin");
+        let bytes = bytes(25 * 65_536, 20 + index);
+        std::fs::write(root.0.join(&name), &bytes).unwrap();
+        data.push(name);
+    }
+    let plan = plan_job(
+        "lossy",
+        &root.0,
+        std::slice::from_ref(&root.0),
+        settings(Obfuscation::None),
+    )
+    .unwrap();
+    // 100 source articles; 3 of them are lost after the server takes them.
+    let lost: HashSet<_> = [
+        key("file0.bin", 7),
+        key("file2.bin", 1),
+        key("file3.bin", 25),
+    ]
+    .into_iter()
+    .collect();
+    let harness = Harness::new(
+        Script {
+            hide_first: lost.clone(),
+            ..Script::default()
+        },
+        3,
+    );
+    let run = run(&harness, &plan, &options(&staging.0));
+    let posted = run.outcome.expect("the job is posted");
+    assert_eq!(run.report.reposts, 3);
+    assert_eq!(run.report.failures, 3);
+
+    let state = harness.server.lock();
+    let nzb = parse_nzb(&posted.nzb).unwrap();
+    let mut ids = 0;
+    for segment in nzb.files.iter().flat_map(|file| &file.segments) {
+        for id in &segment.message_ids {
+            ids += 1;
+            assert_eq!(state.stats(id).last(), Some(&true), "{id} passes STAT");
+        }
+    }
+    assert_eq!(ids as u64, run.report.articles);
+    let reposted = state
+        .articles()
+        .into_iter()
+        .filter(|(_, _, _, at, _)| lost.contains(at))
+        .count();
+    assert_eq!(reposted, 6, "each lost part went out twice");
+    assert!(staged_names(&staging.0).is_empty());
+}
+
+// Scenario 14.4: a server that greets with 201 and answers 440 fails the
+// job at once with that reason, after one offer per lane at most, and the
+// staged PAR2 set is deleted.
+#[test]
+fn a_server_refusing_posts_fails_the_job_at_once() {
+    let root = dir("tree");
+    let staging = dir("staging");
+    make_set(&root.0);
+    let plan = plan_job(
+        "set",
+        &root.0,
+        &[PathBuf::from("set")],
+        settings(Obfuscation::None),
+    )
+    .unwrap();
+    let harness = Harness::new(
+        Script {
+            greet_no_posting: true,
+            refuse_offers: true,
+            ..Script::default()
+        },
+        3,
+    );
+    let run = run(&harness, &plan, &options(&staging.0));
+    match run.outcome {
+        Err(JobError::Post(PostJobError::Stopped { disposition, .. })) => {
+            assert_eq!(
+                disposition,
+                weaver_nntp::PostDisposition::ServerRefusesPosting
+            );
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    let state = harness.server.lock();
+    assert!(state.offers() <= plan.settings.lane_count);
+    assert_eq!(state.articles, 0);
+    assert!(staged_names(&staging.0).is_empty());
+}
+
+// Scenario 14.7: an input that changes size between plan and post fails the
+// job naming it, before anything is staged or posted.
+#[test]
+fn an_input_that_changes_size_fails_the_job_naming_it() {
+    let root = dir("tree");
+    let staging = dir("staging");
+    make_set(&root.0);
+    let plan = plan_job(
+        "set",
+        &root.0,
+        &[PathBuf::from("set")],
+        settings(Obfuscation::None),
+    )
+    .unwrap();
+    std::fs::write(root.0.join("set/with spaces.bin"), bytes(70_001, 12)).unwrap();
+    let harness = Harness::new(Script::default(), 2);
+    let run = run(&harness, &plan, &options(&staging.0));
+    assert!(
+        matches!(&run.outcome, Err(JobError::InputChanged { name }) if name == "set/with spaces.bin"),
+        "{:?}",
+        run.outcome
+    );
+    assert_eq!(harness.server.lock().offers(), 0);
+    assert!(staged_names(&staging.0).is_empty());
+}
+
+// A cancelled job deletes what it staged and leaves the rest.
+#[test]
+fn a_cancelled_job_deletes_its_staged_files_only() {
+    let root = dir("tree");
+    let staging = dir("staging");
+    make_set(&root.0);
+    std::fs::write(staging.0.join("set.par2.keep"), b"not the job's").unwrap();
+    let plan = plan_job(
+        "set",
+        &root.0,
+        &[PathBuf::from("set")],
+        settings(Obfuscation::None),
+    )
+    .unwrap();
+    let harness = Harness::new(
+        Script {
+            gate_reply: Some(2),
+            ..Script::default()
+        },
+        2,
+    );
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| run(&harness, &plan, &options(&staging.0)));
+        drop(
+            harness
+                .server
+                .wait_until(|state| state.events.contains(&crate::driver::tests::Event::Held)),
+        );
+        assert!(staged_names(&staging.0).contains("set.par2"));
+        harness.cancel.cancel();
+        harness.server.open_gate();
+        let run = running.join().unwrap();
+        assert!(
+            matches!(run.outcome, Err(JobError::Cancelled)),
+            "{:?}",
+            run.outcome
+        );
+    });
+    assert_eq!(
+        staged_names(&staging.0),
+        HashSet::from(["set.par2.keep".to_owned()])
+    );
+}
+
+// The forward-processing buffers PAR2 creation plans fit the budget the run
+// gives it.
+#[test]
+fn par2_creation_plans_its_buffers_within_the_budget() {
+    let root = dir("tree");
+    let staging = dir("staging");
+    std::fs::write(root.0.join("big.bin"), bytes(40 * 65_536, 5)).unwrap();
+    let plan = plan_job(
+        "big",
+        &root.0,
+        std::slice::from_ref(&root.0),
+        settings(Obfuscation::None),
+    )
+    .unwrap();
+    let shape = plan.par2.clone().unwrap();
+    let limit = 1024 * 1024;
+    let mut creation = par2_rs::Par2CreatorOptions::with_output(
+        staging.0.join("big.par2"),
+        Some(root.0.clone()),
+        vec![root.0.join("big.bin")],
+    );
+    creation.block_sizing = par2_rs::BlockSizing::Bytes(shape.slice_bytes);
+    creation.recovery_amount = par2_rs::RecoveryAmount::Count(shape.recovery_blocks);
+    creation.memory_limit = Some(limit);
+    let planned = par2_rs::Par2Creator::new(creation).plan().unwrap();
+    assert_eq!(planned.memory.processing_buffer_limit_bytes, limit);
+    assert!(planned.memory.processing_peak_bytes <= limit);
+
+    let staged = crate::recovery::create_par2(
+        &plan.files,
+        &crate::recovery::Par2Request {
+            staging: &staging.0,
+            stem: "big",
+            shape: &shape,
+            memory_limit: limit,
+            progress: None,
+        },
+        &PostCancel::new(),
+    )
+    .unwrap();
+    assert_eq!(staged[0].name, "big.par2");
+    assert_eq!(staged.len(), 1 + shape.volumes.len());
+}

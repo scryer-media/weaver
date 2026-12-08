@@ -152,6 +152,11 @@ pub struct PostProgress {
     pub parts_posted: AtomicU64,
     pub parts_delivered: AtomicU64,
     pub bytes_posted: AtomicU64,
+    // Tries of an article that did not deliver it: a refusal (441), a send
+    // or reply lost with its connection, or a check that did not find it.
+    pub failures: AtomicU64,
+    // Posts of a part under a Message-ID after its first.
+    pub reposts: AtomicU64,
 }
 
 // One posted file: per part, the Message-ID the check found and the bytes
@@ -1149,6 +1154,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
             }
             Err(failure) => failure,
         };
+        self.progress.failures.fetch_add(1, Ordering::AcqRel);
         let verdict = failure.verdict();
         if !verdict.keep_connection {
             self.discard(lane);
@@ -1191,6 +1197,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                 } else if post.tries.rejected_reposts < job.limits.rejected_reposts {
                     post.tries.rejected_reposts += 1;
                     post.attempt += 1;
+                    self.progress.reposts.fetch_add(1, Ordering::AcqRel);
                     state.ready.push_front(post);
                 } else {
                     state.fail(job, post, PartFailure::Rejected(error));
@@ -1225,6 +1232,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                     state.resend(job, check.post, "the reply to the post was lost".into());
                 }
                 (CheckKind::Delivery, false) if check.try_number < job.limits.check_tries => {
+                    self.progress.failures.fetch_add(1, Ordering::AcqRel);
                     state.rechecks.push_back(Check {
                         try_number: check.try_number + 1,
                         due: now + job.limits.recheck_delay,
@@ -1233,10 +1241,12 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                     });
                 }
                 (CheckKind::Delivery, false) => {
+                    self.progress.failures.fetch_add(1, Ordering::AcqRel);
                     let mut post = check.post;
                     if post.tries.missing_reposts < job.limits.missing_reposts {
                         post.tries.missing_reposts += 1;
                         post.attempt += 1;
+                        self.progress.reposts.fetch_add(1, Ordering::AcqRel);
                         state.ready.push_front(post);
                     } else {
                         state.fail(job, post, PartFailure::Missing);
@@ -1286,5 +1296,7 @@ fn read_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> std::io::Result<
     Ok(())
 }
 
+// The loopback server, clock and harness here are shared with the job's
+// tests.
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

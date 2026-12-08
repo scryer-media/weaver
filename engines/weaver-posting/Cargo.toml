@@ -19,6 +19,7 @@ required-features = ["bench-support"]
 weaver-yenc = { path = "../weaver-yenc", default-features = false }
 weaver-nntp = { path = "../weaver-nntp" }
 weaver-nzb = { path = "../weaver-nzb" }
+par2-rs = { workspace = true }
 blake3 = { workspace = true }
 blake3-scryer-media = { workspace = true }
 thiserror = { workspace = true }

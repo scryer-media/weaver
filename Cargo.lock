@@ -6788,6 +6788,7 @@ version = "0.17.8"
 dependencies = [
  "blake3",
  "blake3-scryer-media",
+ "par2-rs",
  "thiserror 2.0.21",
  "weaver-nntp",
  "weaver-nzb",

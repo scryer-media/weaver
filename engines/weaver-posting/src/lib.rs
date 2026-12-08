@@ -3,10 +3,11 @@
 
 // A posting job: how files split into articles, how the PAR2 set is sized,
 // the names and ids each article goes out under, the whole-file hashes
-// folded from per-part work, which parts are done, and the driver that posts
-// a set of files and writes their NZB. Only the driver and the lanes it is
-// given do I/O; it reads time only through the clock it is given, and
-// nothing here draws randomness.
+// folded from per-part work, which parts are done, the driver that posts a
+// set of files and writes their NZB, and the whole job around it: the walk
+// of its inputs, its PAR2 set in staging, and the run. Every read and write
+// of a file happens on the caller's thread or the driver's own; time is read
+// only through the clock a run is given, and nothing here draws randomness.
 
 #[cfg(any(test, feature = "bench-support"))]
 pub mod bench;
@@ -18,8 +19,12 @@ pub mod delivered;
 pub mod driver;
 pub mod geometry;
 pub mod identity;
+pub mod job;
 pub mod lanes;
 pub mod par2_sizing;
+pub mod recovery;
+mod staging;
+pub mod walk;
 
 pub use buffer::{OverBudget, PostingBuffer, Reservation};
 pub use cancel::{PostCancel, StopSignal, Stopped};
@@ -35,7 +40,13 @@ pub use geometry::{
     DEFAULT_ARTICLE_BYTES, FileParts, GeometryError, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES,
 };
 pub use identity::{ArticleIdentity, FileRef, IdentityPlan, JobSeed, Obfuscation};
+pub use job::{
+    JobContext, JobError, JobPlan, JobReport, JobRun, JobSettings, Recovery, RunOptions, plan_job,
+    run_job,
+};
 pub use lanes::{NoLane, PoolLanes, PostingLanes};
 pub use par2_sizing::{
     MAX_INPUT_BLOCKS, Par2Shape, Par2SizingError, TARGET_INPUT_BLOCKS, par2_shape, recovery_blocks,
 };
+pub use recovery::{RecoveryError, StagedFile};
+pub use walk::{FileTime, WalkError, Walked, WalkedFile, walk_inputs};
