@@ -620,7 +620,7 @@ impl Pipeline {
     }
 
     // How many jobs may hold a slot now: none while downloads are held.
-    fn admission_slots(&self) -> usize {
+    pub(in crate::pipeline) fn admission_slots(&self) -> usize {
         self.shared_state.queue.read(|inner| {
             let globals = &inner.globals;
             match globals.holds_downloads() {

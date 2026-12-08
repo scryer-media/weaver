@@ -24,7 +24,7 @@ use super::{BlockingNntpConnection, MIN_TIMEOUT, clone_nntp_error};
 use crate::commands::Command;
 use crate::connection::ServerConfig;
 use crate::error::{NntpError, Result};
-use crate::pool::{BlockingConnectionPermit, ServerId};
+use crate::pool::{BlockingConnectionPermit, PostLaneHold, ServerId};
 use crate::server_caps::{self, Posting};
 use crate::transfer::StableServerId;
 use crate::upload::{UploadChange, UploadHold, UploadLane, UploadStop};
@@ -148,17 +148,22 @@ pub struct BlockingPostLane {
     upload: Option<UploadLane>,
     // One of the server's connection permits, held for the lane's life.
     _permit: BlockingConnectionPermit,
+    // The lane counted as posting on its server for as long as it holds
+    // the permit; dropped after it.
+    _post_hold: PostLaneHold,
 }
 
 impl BlockingPostLane {
     // Connect through the config's route on a permit the pool granted and
     // log in, then learn whether the server lists POST if nothing is known
-    // about it yet. The permit is held until the lane is dropped.
+    // about it yet. The permit and its posting hold are kept until the lane
+    // is dropped, and dropped together if the connect fails.
     pub fn connect_leased(
         server_id: ServerId,
         stable_server_id: StableServerId,
         config: &ServerConfig,
         permit: BlockingConnectionPermit,
+        post_hold: PostLaneHold,
     ) -> Result<Self> {
         let mut conn = BlockingNntpConnection::connect(config)?;
         conn.health = Some(Arc::clone(&permit.health_lease.0));
@@ -183,6 +188,7 @@ impl BlockingPostLane {
             stable_server_id,
             upload,
             _permit: permit,
+            _post_hold: post_hold,
         })
     }
 
@@ -229,6 +235,7 @@ impl BlockingPostLane {
             StableServerId::default(),
             config,
             BlockingConnectionPermit::for_tests(),
+            PostLaneHold::for_tests(),
         )
     }
 

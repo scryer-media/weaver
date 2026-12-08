@@ -892,12 +892,15 @@ impl NntpClient {
             true,
             LaneKind::Post,
             |server| self.pool.blocking_post_connect_config(server).map(Some),
+            // The permit counts as posting's from the moment it is granted,
+            // through the dial, until the lane drops it.
             |config, permit| {
                 crate::blocking::BlockingPostLane::connect_leased(
                     server,
                     self.pool.stable_server_id(server).unwrap_or_default(),
                     config,
                     permit,
+                    self.pool.hold_post_lane(server),
                 )
             },
         );

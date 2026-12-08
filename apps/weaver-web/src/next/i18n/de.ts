@@ -928,6 +928,8 @@ export const nextDe: LocaleDictionary = {
   "next.status.wait.fetch_waiting": "Keine Peers von Trackern",
   "next.status.wait.login_refused":
     "Wartet: Anmeldung abgelehnt von {{server}}",
+  "next.status.wait.connections_posting":
+    "Wartet auf eine Verbindung: Uploads belegen alle",
   "next.status.diskShort": "Schreibt auf die Festplatte",
   "next.status.diskWriting":
     "Schreibt auf die Festplatte · {{waiting}} wartend auf {{volume}} · {{rate}}",

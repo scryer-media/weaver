@@ -67,7 +67,8 @@ impl Pipeline {
     // articles other than a probe hold — or the soft byte-pressure delay every job shares. A job
     // whose articles are being built, or all of whose queued download work
     // waits on a fill server refusing the login
-    // ([`Self::job_login_refusal_wait`]), or any job while a health probe
+    // ([`Self::job_login_refusal_wait`]), or every server it may use filled
+    // by posting ([`Self::job_waits_for_posting`]), or any job while a health probe
     // batch answers on the lanes it was yielded, waits until now, so the
     // stall counts from now while that lasts; a job with other queued work that
     // does not wait on the login is not explained by it. A
@@ -140,6 +141,14 @@ impl Pipeline {
                 waits.insert(job_id, now);
                 continue;
             }
+            // A job every server of which posting has filled waits for a
+            // posting lane to give a permit back, which has no deadline
+            // either: the clock restarts while it lasts, and none of the
+            // job's articles is called unservable for it.
+            if self.job_waits_for_posting(job_id) {
+                waits.insert(job_id, now);
+                continue;
+            }
             // A health probe batch answering on the lanes holds the seats
             // every job's articles would take, so it explains every stalled
             // job's wait, not only its own job's. Like a read it has no
@@ -169,6 +178,20 @@ impl Pipeline {
             }
         }
         waits
+    }
+
+    // Whether there is a stalled job, one dispatch would serve, and every
+    // such job waits for posting ([`Self::job_waits_for_posting`]). Nothing
+    // is walked while posting has filled no server.
+    fn every_stalled_job_waits_for_posting(&self) -> bool {
+        if self.download_pass_posting_filled.is_empty() {
+            return false;
+        }
+        let stalled = self.download_scheduler_eligible_jobs();
+        !stalled.is_empty()
+            && stalled
+                .iter()
+                .all(|job_id| self.job_waits_for_posting(*job_id))
     }
 
     // The servers a new download lane could be sent to right now, asked the
@@ -585,6 +608,13 @@ impl Pipeline {
         // is reported a whole interval later. Asked only when the line is
         // due, not on every pass.
         if self.post_probes.answering(now) {
+            self.download_dispatch_liveness_since = Some(now);
+            return;
+        }
+        // Every stalled job waits on servers posting has filled: the
+        // connections are busy uploading, which is no stall either, and the
+        // clock starts over the same way.
+        if self.every_stalled_job_waits_for_posting() {
             self.download_dispatch_liveness_since = Some(now);
             return;
         }

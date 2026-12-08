@@ -902,6 +902,8 @@ export const nextJa: LocaleDictionary = {
   "next.status.wait.fetch_waiting": "トラッカーからピアなし",
   "next.status.wait.login_refused":
     "待機中: {{server}} によりログインが拒否されました",
+  "next.status.wait.connections_posting":
+    "接続待ち: アップロードがすべての接続を使用中",
   "next.status.diskShort": "ディスクに書き込み中",
   "next.status.diskWriting":
     "ディスクに書き込み中 · {{volume}} で {{waiting}} 待機中 · {{rate}}",

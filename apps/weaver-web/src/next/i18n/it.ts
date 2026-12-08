@@ -909,6 +909,8 @@ export const nextIt: LocaleDictionary = {
   "next.status.wait.fetch_waiting": "Nessun peer dai tracker",
   "next.status.wait.login_refused":
     "In attesa: accesso rifiutato da {{server}}",
+  "next.status.wait.connections_posting":
+    "In attesa di una connessione: i caricamenti le usano tutte",
   "next.status.diskShort": "Scrittura su disco",
   "next.status.diskWriting":
     "Scrittura su disco · {{waiting}} in attesa su {{volume}} · {{rate}}",
