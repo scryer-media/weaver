@@ -455,6 +455,12 @@ async fn the_global_pause_reaches_the_torrents() {
         scope,
         owner,
     };
+    // The paused torrent shows its resume data being checked until its
+    // engine has it in hand; once paused there it stays so.
+    view_once(&rig.service, kept, |view| {
+        (view.state, view.stated) == (TorrentState::Paused, None)
+    })
+    .await;
     for (holds, stopped) in [
         (vec![Hold::manual(HoldOwner::All)], (true, false)),
         (
