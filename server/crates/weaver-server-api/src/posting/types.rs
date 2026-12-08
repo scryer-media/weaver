@@ -488,10 +488,12 @@ pub struct PostingProgressGql {
 #[graphql(name = "PostingHold")]
 pub struct PostingHoldGql {
     /// `POSTING_HELD_UPLOAD_QUOTA`, `POSTING_HELD_UPLOAD_LIMIT_ZERO`,
-    /// `POSTING_HELD_ROUTE_DOWN` or `POSTING_HELD_SERVER_UNREACHABLE`.
+    /// `POSTING_HELD_ROUTE_DOWN`, `POSTING_HELD_SERVER_UNREACHABLE` or
+    /// `POSTING_HELD_CONNECTIONS_BUSY`.
     pub code: String,
     /// The name of the egress that holds it; `None` for a route with no leg
-    /// up and for a server that cannot be reached.
+    /// up, for a server that cannot be reached and for connections all in
+    /// use.
     pub egress: Option<String>,
 }
 
@@ -505,6 +507,9 @@ impl From<weaver_server_core::posting::PostHold> for PostingHoldGql {
             weaver_server_core::posting::PostHoldCode::RouteDown => "POSTING_HELD_ROUTE_DOWN",
             weaver_server_core::posting::PostHoldCode::ServerUnreachable => {
                 "POSTING_HELD_SERVER_UNREACHABLE"
+            }
+            weaver_server_core::posting::PostHoldCode::ConnectionsBusy => {
+                "POSTING_HELD_CONNECTIONS_BUSY"
             }
         };
         Self {

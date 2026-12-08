@@ -3510,6 +3510,8 @@ export const nextPt: LocaleDictionary = {
     "A rota de publicação está indisponível",
   "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
     "Servidor inacessível; a tentar novamente",
+  "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
+    "Todas as ligações ao servidor estão em uso; a aguardar uma",
   "next.posting.elapsed": "Decorrido",
   "next.posting.firstRunTitle": "Antes da primeira tarefa",
   "next.posting.firstRunNote":

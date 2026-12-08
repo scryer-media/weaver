@@ -3214,6 +3214,8 @@ export const nextZh: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_ROUTE_DOWN": "发布路由不可用",
   "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
     "无法连接服务器；仍在重试",
+  "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
+    "服务器连接均在使用中；正在等待空闲连接",
   "next.posting.elapsed": "已用时间",
   "next.posting.firstRunTitle": "第一个任务之前",
   "next.posting.firstRunNote":

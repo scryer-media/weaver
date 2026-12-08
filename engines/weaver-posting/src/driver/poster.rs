@@ -22,12 +22,16 @@ use crate::identity::FileRef;
 use crate::lanes::{NoLane, PostingLanes};
 
 // Why a worker has no lane for its work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum NoLaneNow {
     // The job is stopped.
     Stopped,
     // Wait for a lane to come back, or for the retry time.
     Busy,
+    // Every connection of `servers` is taken: wait for one to come back.
+    // `held` when they are all taken by work in flight, so the wait is
+    // reported; not when an idle download lane was asked to give one up.
+    Full { held: bool, servers: Vec<ServerId> },
     // The posting route has no leg up: wait for one, held.
     RouteDown,
     // Ask again at once.
@@ -367,6 +371,12 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                     return Err(NoLaneNow::Stopped);
                 }
                 Err(NoLane::Busy) => return Err(NoLaneNow::Busy),
+                Err(NoLane::Full { recalled, servers }) => {
+                    return Err(NoLaneNow::Full {
+                        held: !recalled,
+                        servers,
+                    });
+                }
                 Err(NoLane::RouteDown) => return Err(NoLaneNow::RouteDown),
                 Err(NoLane::Contended) => return Err(NoLaneNow::Again),
                 Err(NoLane::Ended) => return Err(NoLaneNow::Stopped),
@@ -404,10 +414,27 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
 
     // After the work is handed back: a busy server is waited for, a
     // contended pick is tried again at once. A route with no leg up holds
-    // the lane, reported, until a leg comes back or the job stops.
+    // the lane, reported, until a leg comes back or the job stops. A full
+    // server is waited on until one of its connections comes back; while
+    // all of them do work, the wait is reported.
     fn after_no_lane(&self, none: NoLaneNow) {
         match none {
             NoLaneNow::Busy => self.wait_busy(),
+            NoLaneNow::Full { held, servers } => {
+                let _held = held.then(|| {
+                    self.run.progress.holds.hold(PostHold {
+                        code: PostHoldCode::ConnectionsBusy,
+                        egress: None,
+                    })
+                });
+                if !self
+                    .run
+                    .lanes
+                    .wait_for_lane(&servers, &self.ledger.shared.signal)
+                {
+                    self.wait_busy();
+                }
+            }
             NoLaneNow::RouteDown => {
                 let _held = self.run.progress.holds.hold(PostHold {
                     code: PostHoldCode::RouteDown,

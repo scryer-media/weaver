@@ -64,11 +64,29 @@ impl ServerLanes<'_> {
                     refused.get_or_insert(stop);
                 }
                 Err(other) => {
-                    // Contended asks again at once; Busy waits; a route with
-                    // no leg up waits for one only when no server is busy.
+                    // Contended asks again at once; Busy waits; Full waits
+                    // for a permit, held only when no server recalled an
+                    // idle lane for it; a route with no leg up waits for one
+                    // only when no server is busy or full.
                     match (&waiting, &other) {
                         (Some(NoLane::Contended), _) => {}
-                        (Some(NoLane::Busy), NoLane::RouteDown) => {}
+                        (Some(NoLane::Busy), NoLane::RouteDown | NoLane::Full { .. }) => {}
+                        (Some(NoLane::Full { .. }), NoLane::RouteDown) => {}
+                        (
+                            Some(NoLane::Full {
+                                recalled: before,
+                                servers,
+                            }),
+                            NoLane::Full {
+                                recalled: now,
+                                servers: more,
+                            },
+                        ) => {
+                            waiting = Some(NoLane::Full {
+                                recalled: *before || *now,
+                                servers: servers.iter().chain(more).copied().collect(),
+                            });
+                        }
                         _ => waiting = Some(other),
                     }
                 }
@@ -106,6 +124,15 @@ impl PostingLanes for ServerLanes<'_> {
         self.client
             .pool()
             .wait_route_up(&self.ids, RouteRole::Post, stop.stopped())
+    }
+
+    // A permit coming back on any of the full servers ends the wait.
+    fn wait_for_lane(&self, servers: &[ServerId], stop: &StopSignal) -> bool {
+        !stop.is_stopped()
+            && self
+                .client
+                .pool()
+                .wait_permit_returned(servers, stop.stopped())
     }
 
     fn wait_for_room(&self, error: &NntpError, stop: &StopSignal) -> bool {
