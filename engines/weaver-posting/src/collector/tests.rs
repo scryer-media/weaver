@@ -179,11 +179,11 @@ fn pieces_made_chunk_by_chunk_give_the_whole_file_hash() {
     const CHUNK: usize = 64 * 1024;
     let bytes = data(3 * 100_000 + 4_321);
     let parts = FileParts::new(bytes.len() as u64, 100_000).unwrap();
+    let mut pieces = Vec::new();
     for order in orders(parts.count()) {
         let mut collector = FileHashCollector::new(parts);
         for &part_index in &order {
             let range = parts.range(part_index);
-            let mut pieces = Vec::new();
             let mut at = range.start;
             while at < range.end {
                 let end = (at + CHUNK as u64).min(range.end);
@@ -191,7 +191,10 @@ fn pieces_made_chunk_by_chunk_give_the_whole_file_hash() {
                 pieces.push(Piece::new(at, chunk, end == parts.file_size()));
                 at = end;
             }
-            collector.record_part_pieces(part_index, pieces).unwrap();
+            collector
+                .record_part_pieces(part_index, &mut pieces)
+                .unwrap();
+            assert!(pieces.is_empty(), "the pieces are drained");
             let raw = &bytes[range.start as usize..range.end as usize];
             collector.record_crc(part_index, crc32(raw)).unwrap();
         }
@@ -208,11 +211,14 @@ fn part_pieces_must_cover_the_part_in_order() {
     let mut collector = FileHashCollector::new(parts);
     let piece = |from: usize, to: usize| Piece::new(from as u64, &bytes[from..to], false);
     assert_eq!(
-        collector.record_part_pieces(1, vec![piece(100_000, 150_000), piece(160_000, 200_000)]),
+        collector.record_part_pieces(
+            1,
+            &mut vec![piece(100_000, 150_000), piece(160_000, 200_000)]
+        ),
         Err(CollectorError::PiecesNotContiguous { part_index: 1 })
     );
     assert_eq!(
-        collector.record_part_pieces(1, vec![piece(100_000, 150_000)]),
+        collector.record_part_pieces(1, &mut vec![piece(100_000, 150_000)]),
         Err(CollectorError::PieceLength {
             part_index: 1,
             end: 150_000,
@@ -220,10 +226,13 @@ fn part_pieces_must_cover_the_part_in_order() {
         })
     );
     collector
-        .record_part_pieces(1, vec![piece(100_000, 150_000), piece(150_000, 200_000)])
+        .record_part_pieces(
+            1,
+            &mut vec![piece(100_000, 150_000), piece(150_000, 200_000)],
+        )
         .unwrap();
     assert_eq!(
-        collector.record_part_pieces(1, vec![piece(100_000, 200_000)]),
+        collector.record_part_pieces(1, &mut vec![piece(100_000, 200_000)]),
         Err(CollectorError::DuplicatePiece { part_index: 1 })
     );
 }

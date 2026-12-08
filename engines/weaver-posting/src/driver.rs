@@ -17,13 +17,16 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use blake3_scryer_media::Piece;
 use thiserror::Error;
-use weaver_nntp::post_article::{PostArticleError, PostHeaders, PostPart, write_head, write_tail};
+use weaver_nntp::post_article::{
+    MAX_LINE_LENGTH, MIN_LINE_LENGTH, PostArticleError, PostHeaders, PostPart, write_head,
+    write_tail,
+};
 use weaver_nntp::{BlockingPostLane, PostDisposition, PostFailure, PostPoint, Posted};
 use weaver_nzb::{
     Nzb, NzbCheckFault, NzbError, NzbFile, NzbMeta, NzbSegment, PostedFile, PostedManifest,
@@ -33,6 +36,7 @@ use weaver_yenc::crc::Crc32;
 use weaver_yenc::{BodyEncoder, crc32_combine};
 
 use crate::buffer::{OverBudget, PostingBuffer};
+use crate::cancel::{PostCancel, StopSignal};
 use crate::clock::Clock;
 use crate::collector::{CollectorError, FileHashCollector};
 use crate::delivered::DeliveredParts;
@@ -170,6 +174,8 @@ pub enum PartFailure {
     Missing,
     // Its connection failed under it every time it was sent.
     Resends(String),
+    // The connection failed under its check every time it was checked.
+    Unchecked(String),
 }
 
 #[derive(Debug, Error)]
@@ -178,7 +184,7 @@ pub enum PostJobError {
     NoFiles,
     #[error("the job has no lane")]
     NoLanes,
-    #[error("line length {0} cannot be encoded in pieces")]
+    #[error("line length {0} is outside {MIN_LINE_LENGTH}..={MAX_LINE_LENGTH}")]
     LineLength(usize),
     #[error("{name}: {source}")]
     Geometry { name: String, source: GeometryError },
@@ -232,8 +238,12 @@ pub enum PostJobError {
 
 // The bytes one lane's scratch takes from the posting buffer: one chunk read
 // from disk and the most a chunk's encoding, with the end of its article,
-// can take.
+// can take. A line length an article may not have is refused: past
+// `MAX_LINE_LENGTH` an escape at a line's end could carry it over 998 octets.
 pub fn lane_scratch_bytes(line_length: usize) -> Result<u64, PostJobError> {
+    if !(MIN_LINE_LENGTH..=MAX_LINE_LENGTH).contains(&line_length) {
+        return Err(PostJobError::LineLength(line_length));
+    }
     let encoder =
         BodyEncoder::new(line_length).map_err(|_| PostJobError::LineLength(line_length))?;
     Ok((READ_CHUNK_BYTES + output_bytes(&encoder)) as u64)
@@ -244,16 +254,20 @@ fn output_bytes(encoder: &BodyEncoder) -> usize {
 }
 
 // Post `job`'s files on lanes from `lanes`, and write their NZB. The NZB is
-// returned only when `check_posted_nzb` finds no fault in it. `cancel` is
-// read between articles: an article being sent is finished and recorded,
-// and nothing new starts.
+// returned only when `check_posted_nzb` finds no fault in it. A cancel ends
+// every wait at once; an article being sent is finished and recorded, and
+// nothing new starts.
+//
+// The lanes' scratch is reserved from `buffer` here, as one reservation: at
+// least one lane's worth, waited for, and as many more of the job's lanes as
+// fit now. Only the lanes that fit are started.
 pub fn post_files<L: PostingLanes, C: Clock>(
     job: &PostJob,
     lanes: &L,
     clock: &C,
     buffer: &PostingBuffer,
     progress: &PostProgress,
-    cancel: &AtomicBool,
+    cancel: &PostCancel,
 ) -> Result<PostedJob, PostJobError> {
     if job.files.is_empty() {
         return Err(PostJobError::NoFiles);
@@ -294,6 +308,7 @@ pub fn post_files<L: PostingLanes, C: Clock>(
         files.push(FileState::new(parts));
     }
 
+    let signal = Arc::new(StopSignal::new());
     let shared = Arc::new(Shared {
         state: Mutex::new(State {
             next_file: 0,
@@ -306,9 +321,11 @@ pub fn post_files<L: PostingLanes, C: Clock>(
             delivered: 0,
             total,
             stop: None,
+            signal: Arc::clone(&signal),
             lane_returns: 0,
         }),
         woken: Condvar::new(),
+        signal,
     });
     let weak = Arc::downgrade(&shared);
     clock.on_move(Arc::new(move || {
@@ -317,36 +334,56 @@ pub fn post_files<L: PostingLanes, C: Clock>(
             shared.woken.notify_all();
         }
     }));
+    let weak = Arc::downgrade(&shared);
+    let on_cancel = cancel.on_cancel(Arc::new(move || {
+        if let Some(shared) = weak.upgrade() {
+            let _held = shared.lock();
+            shared.signal.stop();
+            shared.woken.notify_all();
+        }
+    }));
+    if cancel.is_cancelled() {
+        shared.signal.stop();
+    }
+
+    let mut reservation = buffer.reserve(scratch).map_err(PostJobError::Buffer)?;
+    let mut lane_count = 1;
+    while lane_count < job.lane_count && reservation.try_grow(scratch) {
+        lane_count += 1;
+    }
     let run = Run {
         job,
         lanes,
         clock,
-        buffer,
         progress,
         cancel,
         shared: &shared,
-        scratch,
+        output_capacity: (scratch as usize) - READ_CHUNK_BYTES,
     };
     std::thread::scope(|scope| {
-        for _ in 0..job.lane_count {
+        for _ in 0..lane_count {
             scope.spawn(|| run.lane_thread());
         }
     });
+    drop(reservation);
+    drop(on_cancel);
 
-    let state = match Arc::try_unwrap(shared) {
-        Ok(shared) => shared
-            .state
-            .into_inner()
-            .unwrap_or_else(PoisonError::into_inner),
-        Err(_) => unreachable!("every lane thread has ended"),
+    let (stop, files, delivered, total) = {
+        let mut state = shared.lock();
+        (
+            state.stop.take(),
+            std::mem::take(&mut state.files),
+            state.delivered,
+            state.total,
+        )
     };
-    if let Some(stop) = state.stop {
+    if let Some(stop) = stop {
         return Err(stop);
     }
-    if state.delivered < state.total {
+    if delivered < total {
         return Err(PostJobError::Cancelled);
     }
-    finish_job(job, state.files)
+    finish_job(job, files)
 }
 
 // The delivered files, their NZB, and the check that it describes them.
@@ -451,6 +488,8 @@ fn finish_job(job: &PostJob, files: Vec<FileState>) -> Result<PostedJob, PostJob
 struct Shared {
     state: Mutex<State>,
     woken: Condvar,
+    // Set on a cancel or a stop; ends a wait in the posting route's line.
+    signal: Arc<StopSignal>,
 }
 
 impl Shared {
@@ -495,6 +534,8 @@ struct Check {
     // 1-based check of the article.
     try_number: u32,
     due: Duration,
+    // How often the lane failed under this check.
+    lane_failures: u32,
 }
 
 struct FileState {
@@ -540,6 +581,8 @@ struct State {
     delivered: u64,
     total: u64,
     stop: Option<PostJobError>,
+    // Set when the job stops, so a wait for a lane ends with it.
+    signal: Arc<StopSignal>,
     // Bumped each time a thread gives a lane back or discards one.
     lane_returns: u64,
 }
@@ -553,6 +596,7 @@ impl State {
         if self.stop.is_none() {
             self.stop = Some(error);
         }
+        self.signal.stop();
     }
 
     // The next part to post: a part waiting to be tried again or released,
@@ -682,35 +726,31 @@ struct Run<'a, L, C> {
     job: &'a PostJob,
     lanes: &'a L,
     clock: &'a C,
-    buffer: &'a PostingBuffer,
     progress: &'a PostProgress,
-    cancel: &'a AtomicBool,
+    cancel: &'a PostCancel,
     shared: &'a Shared,
-    scratch: u64,
+    // The encoded output a lane's scratch has room for.
+    output_capacity: usize,
 }
 
 // One lane thread's buffers, allocated once and used for every part.
 struct Scratch {
     input: Vec<u8>,
     output: Vec<u8>,
+    // The BLAKE3 pieces of the part being read, drained when recorded.
+    pieces: Vec<Piece>,
     // The file last read, kept open for its next part.
     open: Option<(u32, File)>,
 }
 
 impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
     fn lane_thread(&self) {
-        let reservation = match self.buffer.reserve(self.scratch) {
-            Ok(reservation) => reservation,
-            Err(error) => {
-                self.shared.lock().stop_with(PostJobError::Buffer(error));
-                self.shared.woken.notify_all();
-                return;
-            }
-        };
-        let output_capacity = reservation.bytes() as usize - READ_CHUNK_BYTES;
         let mut scratch = Scratch {
             input: vec![0; READ_CHUNK_BYTES],
-            output: Vec::with_capacity(output_capacity),
+            output: Vec::with_capacity(self.output_capacity),
+            pieces: Vec::with_capacity(
+                (self.job.article_bytes / READ_CHUNK_BYTES as u64) as usize + 1,
+            ),
             open: None,
         };
         let mut lane: Option<BlockingPostLane> = None;
@@ -757,14 +797,9 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                         .collect();
                     match held.check_posted(&ids) {
                         Ok(found) => self.settle_checks(checks, &found),
-                        Err(_) => {
+                        Err(error) => {
                             self.discard(&mut lane);
-                            let mut state = self.shared.lock();
-                            for check in checks.into_iter().rev() {
-                                state.checks_now.push_front(check);
-                            }
-                            drop(state);
-                            self.shared.woken.notify_all();
+                            self.check_lane_failed(checks, &error.to_string());
                         }
                     }
                 }
@@ -774,8 +809,23 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
             self.lanes.give_back(lane);
             self.lane_returned();
         }
-        drop(scratch);
-        drop(reservation);
+    }
+
+    // The lane failed under a batch of checks: each is taken again first,
+    // unless its lane has failed under it more than the resends allow.
+    fn check_lane_failed(&self, checks: Vec<Check>, error: &str) {
+        let job = self.job;
+        let mut state = self.shared.lock();
+        for mut check in checks.into_iter().rev() {
+            check.lane_failures += 1;
+            if check.lane_failures > job.limits.resends {
+                state.fail(job, check.post, PartFailure::Unchecked(error.to_owned()));
+            } else {
+                state.checks_now.push_front(check);
+            }
+        }
+        drop(state);
+        self.shared.woken.notify_all();
     }
 
     // Wait for the next thing to do: a part to post, else checks that are
@@ -783,7 +833,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
     fn next_work(&self) -> Work {
         let mut state = self.shared.lock();
         loop {
-            if state.finished() || self.cancel.load(Ordering::Acquire) {
+            if state.finished() || self.cancel.is_cancelled() {
                 return Work::Exit;
             }
             if let Some(post) = state.take_post() {
@@ -816,7 +866,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
         lane: &'l mut Option<BlockingPostLane>,
     ) -> Result<&'l mut BlockingPostLane, NoLaneNow> {
         if lane.is_none() {
-            match self.lanes.acquire() {
+            match self.lanes.acquire(&self.shared.signal) {
                 Ok(acquired) => *lane = Some(acquired),
                 Err(NoLane::Stop {
                     disposition,
@@ -831,6 +881,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                 }
                 Err(NoLane::Busy) => return Err(NoLaneNow::Busy),
                 Err(NoLane::Contended) => return Err(NoLaneNow::Again),
+                Err(NoLane::Ended) => return Err(NoLaneNow::Stopped),
             }
         }
         Ok(lane.as_mut().expect("opened above"))
@@ -853,7 +904,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
         while !state.finished()
             && state.lane_returns == returns
             && self.clock.now() < deadline
-            && !self.cancel.load(Ordering::Acquire)
+            && !self.cancel.is_cancelled()
         {
             state = self.clock.wait(&self.shared.woken, state, Some(deadline));
         }
@@ -955,7 +1006,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
 
         let mut encoder = BodyEncoder::new(job.line_length).expect("checked at the job's start");
         let mut crc = Crc32::new();
-        let mut pieces = Vec::new();
+        scratch.pieces.clear();
         let mut at = range.start;
         while at < range.end {
             let take = (range.end - at).min(READ_CHUNK_BYTES as u64) as usize;
@@ -971,7 +1022,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
             let end = at + take as u64;
             crc.update(chunk);
             if hash {
-                pieces.push(Piece::new(at, chunk, end == file.size));
+                scratch.pieces.push(Piece::new(at, chunk, end == file.size));
             }
             output.clear();
             encoder
@@ -1003,7 +1054,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
         // The whole part was read: its CRC32 and pieces are recorded now,
         // whatever the server answers.
         if hash {
-            self.record_hashes(post, crc.finalize(), pieces);
+            self.record_hashes(post, crc.finalize(), &mut scratch.pieces);
         }
         Sent::Answered {
             message_id: identity.message_id,
@@ -1012,7 +1063,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
         }
     }
 
-    fn record_hashes(&self, post: Post, pcrc32: u32, pieces: Vec<Piece>) {
+    fn record_hashes(&self, post: Post, pcrc32: u32, pieces: &mut Vec<Piece>) {
         let mut state = self.shared.lock();
         let file = &mut state.files[post.file as usize];
         if !file.hashed.set(post.part) {
@@ -1079,6 +1130,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                     encoded_bytes,
                     try_number: 1,
                     due,
+                    lane_failures: 0,
                 });
                 drop(state);
                 self.shared.woken.notify_all();
@@ -1095,7 +1147,8 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
             // Room is waited for in the posting route's line when the
             // failure names it; else the lane that is opened next waits as
             // any lane does.
-            self.lanes.wait_for_room(&failure.error);
+            self.lanes
+                .wait_for_room(&failure.error, &self.shared.signal);
         }
         let mut state = self.shared.lock();
         match verdict.disposition {
@@ -1111,6 +1164,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                     encoded_bytes,
                     try_number: 1,
                     due: Duration::ZERO,
+                    lane_failures: 0,
                 });
             }
             PostDisposition::Rejected => {
@@ -1158,6 +1212,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                     state.rechecks.push_back(Check {
                         try_number: check.try_number + 1,
                         due: now + job.limits.recheck_delay,
+                        lane_failures: 0,
                         ..check
                     });
                 }

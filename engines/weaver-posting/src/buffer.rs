@@ -87,6 +87,18 @@ impl Reservation<'_> {
     pub fn bytes(&self) -> u64 {
         self.bytes
     }
+
+    // Take `bytes` more if they fit now. Never waits.
+    pub fn try_grow(&mut self, bytes: u64) -> bool {
+        let mut used = self.buffer.used();
+        if *used + bytes > self.buffer.budget {
+            return false;
+        }
+        *used += bytes;
+        self.buffer.high_water.fetch_max(*used, Ordering::AcqRel);
+        self.bytes += bytes;
+        true
+    }
 }
 
 impl Drop for Reservation<'_> {
@@ -119,5 +131,19 @@ mod tests {
         assert_eq!(buffer.in_use(), 0);
         assert!(buffer.high_water() <= 100);
         assert!(buffer.high_water() >= 50);
+    }
+
+    #[test]
+    fn a_reservation_grows_only_by_what_is_free_now() {
+        let buffer = PostingBuffer::new(100);
+        let other = buffer.reserve(30).unwrap();
+        let mut reservation = buffer.reserve(30).unwrap();
+        assert!(reservation.try_grow(30));
+        assert!(!reservation.try_grow(30));
+        assert_eq!(reservation.bytes(), 60);
+        assert_eq!(buffer.in_use(), 90);
+        assert_eq!(buffer.high_water(), 90);
+        drop((other, reservation));
+        assert_eq!(buffer.in_use(), 0);
     }
 }

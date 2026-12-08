@@ -9,6 +9,7 @@
 // nothing here draws randomness.
 
 pub mod buffer;
+pub mod cancel;
 pub mod clock;
 pub mod collector;
 pub mod delivered;
@@ -19,6 +20,7 @@ pub mod lanes;
 pub mod par2_sizing;
 
 pub use buffer::{OverBudget, PostingBuffer, Reservation};
+pub use cancel::{PostCancel, StopSignal, Stopped};
 pub use clock::{Clock, SystemClock};
 pub use collector::{CollectorError, FileHashCollector, FileHashes, hash_part};
 pub use delivered::{DeliveredDecodeError, DeliveredParts};

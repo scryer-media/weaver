@@ -649,6 +649,78 @@ fn head_pieces_and_tail_make_the_built_article() {
     }
 }
 
+// The longest line length an article may have keeps every body line within
+// 998 octets, even when each byte is escaped and an escape ends a line; one
+// past it is refused by both ways of building an article.
+#[test]
+fn no_body_line_passes_998_octets_at_the_longest_line_length() {
+    let newsgroups = groups();
+    // 0xD6 encodes to NUL, so every byte is escaped. A plain byte in front
+    // moves the escapes across each line's end in turn.
+    for shift in 0..2usize {
+        let mut raw = vec![0x41u8; shift];
+        raw.extend(std::iter::repeat_n(0xD6u8, 8 * MAX_LINE_LENGTH + 3));
+        let mut posted = part(raw.len() as u64);
+        posted.line_length = MAX_LINE_LENGTH;
+
+        let mut built = Vec::new();
+        build_article(&headers(&newsgroups), &posted, &raw, &mut built).unwrap();
+        let mut streamed = Vec::new();
+        write_head(
+            &headers(&newsgroups),
+            &posted,
+            raw.len() as u64,
+            &mut streamed,
+        )
+        .unwrap();
+        let mut encoder = weaver_yenc::BodyEncoder::new(MAX_LINE_LENGTH).unwrap();
+        let mut crc = Crc32::new();
+        for piece in raw.chunks(61) {
+            crc.update(piece);
+            encoder.encode(piece, &mut streamed).unwrap();
+        }
+        encoder.finish(&mut streamed).unwrap();
+        write_tail(
+            &posted,
+            crc.finalize(),
+            raw.len() as u64,
+            None,
+            &mut streamed,
+        )
+        .unwrap();
+        assert!(streamed == built, "shift {shift}: the two ways agree");
+
+        let longest = built
+            .split(|&byte| byte == b'\n')
+            .map(|line| line.strip_suffix(b"\r").unwrap_or(line).len())
+            .max()
+            .unwrap();
+        assert!(longest <= 998, "shift {shift}: a line of {longest} octets");
+        assert!(
+            longest > MAX_LINE_LENGTH,
+            "shift {shift}: an escape ends a line"
+        );
+    }
+
+    let raw = vec![0xD6u8; 4 * MAX_LINE_LENGTH];
+    let mut over = part(raw.len() as u64);
+    over.line_length = MAX_LINE_LENGTH + 1;
+    let line_length = MAX_LINE_LENGTH + 1;
+    assert_eq!(
+        build_article(&headers(&newsgroups), &over, &raw, &mut Vec::new()),
+        Err(PostArticleError::LineLength { line_length })
+    );
+    assert_eq!(
+        write_head(
+            &headers(&newsgroups),
+            &over,
+            raw.len() as u64,
+            &mut Vec::new()
+        ),
+        Err(PostArticleError::LineLength { line_length })
+    );
+}
+
 #[test]
 fn a_refused_head_or_tail_appends_nothing() {
     let newsgroups = groups();

@@ -11,6 +11,8 @@ use weaver_nntp::error::NntpError;
 use weaver_nntp::pool::{RouteRole, ServerId};
 use weaver_nntp::route_line::{RouteTurn, held_until_routed};
 
+use crate::cancel::StopSignal;
+
 // Why no lane came.
 #[derive(Debug)]
 pub enum NoLane {
@@ -19,6 +21,8 @@ pub enum NoLane {
     Busy,
     // The pool's choice of server was busy for a moment: ask again at once.
     Contended,
+    // The job stopped while the lane waited.
+    Ended,
     // The server will not post for this job: the job stops.
     Stop {
         disposition: PostDisposition,
@@ -28,12 +32,14 @@ pub enum NoLane {
 
 pub trait PostingLanes: Sync {
     // A posting lane. A full posting route is waited on in its line, and
-    // the dial is made once the route has room.
-    fn acquire(&self) -> Result<BlockingPostLane, NoLane>;
+    // the dial is made once the route has room. The wait ends when `stop`
+    // is set.
+    fn acquire(&self, stop: &StopSignal) -> Result<BlockingPostLane, NoLane>;
 
     // After a post failed for want of room, wait in the posting route's
-    // line for it. False when the failure names nothing that rings.
-    fn wait_for_room(&self, error: &NntpError) -> bool;
+    // line for it, or until `stop` is set. False when the failure names
+    // nothing that rings, or the job stopped.
+    fn wait_for_room(&self, error: &NntpError, stop: &StopSignal) -> bool;
 
     // A lane the job is done with, its connection in step.
     fn give_back(&self, lane: BlockingPostLane) {
@@ -59,12 +65,15 @@ impl<'a> PoolLanes<'a> {
 }
 
 impl PostingLanes for PoolLanes<'_> {
-    fn acquire(&self) -> Result<BlockingPostLane, NoLane> {
+    fn acquire(&self, stop: &StopSignal) -> Result<BlockingPostLane, NoLane> {
         // The route's demand is kept while the lane waits in its line, so
         // the lane presses on the route until its next dial.
         let mut route_demand = Vec::new();
         let mut turn: Option<RouteTurn> = None;
         loop {
+            if stop.is_stopped() {
+                return Err(NoLane::Ended);
+            }
             // A turn from the line is given up once the route hands the dial
             // its socket; one refused again comes back to keep its place.
             let (dialled, kept) = held_until_routed(turn.take(), || {
@@ -104,17 +113,18 @@ impl PostingLanes for PoolLanes<'_> {
             // Joined before the turn just given is let go, so a lane let go
             // and refused again keeps the head of the line.
             turn = Some(joined);
-            match turn
-                .as_ref()
-                .map(|turn| turn.wait_blocking(std::future::pending::<()>()))
-            {
+            match turn.as_ref().map(|turn| turn.wait_blocking(stop.stopped())) {
                 Some(Ok(true)) => {}
+                Some(Err(())) => return Err(NoLane::Ended),
                 _ => return Err(NoLane::Busy),
             }
         }
     }
 
-    fn wait_for_room(&self, error: &NntpError) -> bool {
+    fn wait_for_room(&self, error: &NntpError, stop: &StopSignal) -> bool {
+        if stop.is_stopped() {
+            return false;
+        }
         let Some(turn) =
             self.client
                 .pool()
@@ -122,6 +132,6 @@ impl PostingLanes for PoolLanes<'_> {
         else {
             return false;
         };
-        matches!(turn.wait_blocking(std::future::pending::<()>()), Ok(true))
+        matches!(turn.wait_blocking(stop.stopped()), Ok(true))
     }
 }

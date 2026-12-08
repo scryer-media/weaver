@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -52,6 +52,8 @@ struct Script {
     // Answer this part's 240 naming an id of the server's own, and file the
     // article under it.
     server_id: Option<(PartKey, String)>,
+    // Hang up on every STAT.
+    close_on_stat: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +92,8 @@ struct ServerState {
     connections: usize,
     offers: usize,
     articles: usize,
+    // STATs answered by hanging up.
+    stats_refused: usize,
     gate_open: bool,
 }
 
@@ -244,6 +248,14 @@ fn serve(mut socket: TcpStream, conn: usize, shared: &ServerShared) {
             }
         } else if let Some(id) = line.strip_prefix("STAT ") {
             let id = id.trim_start_matches('<').trim_end_matches('>').to_string();
+            {
+                let mut state = shared.lock();
+                if state.script.close_on_stat {
+                    state.stats_refused += 1;
+                    shared.changed.notify_all();
+                    return;
+                }
+            }
             let found = held(shared, &id);
             let mut state = shared.lock();
             shared.push(
@@ -591,7 +603,7 @@ struct Harness {
     clock: ManualClock,
     buffer: PostingBuffer,
     progress: PostProgress,
-    cancel: AtomicBool,
+    cancel: PostCancel,
 }
 
 impl Harness {
@@ -613,7 +625,7 @@ impl Harness {
             clock: ManualClock::default(),
             buffer: PostingBuffer::new(64 * 1024 * 1024),
             progress: PostProgress::default(),
-            cancel: AtomicBool::new(false),
+            cancel: PostCancel::new(),
         }
     }
 
@@ -992,10 +1004,11 @@ fn a_full_posting_route_holds_the_job_in_its_line_until_room_rings() {
     assert_eq!(harness.server.lock().connections, 1);
 }
 
-// A posting buffer that fits two lanes' scratch, with four lanes asked: the
-// buffer is never passed, and the job completes.
+// A posting buffer that fits two lanes' scratch, with four lanes asked: two
+// lanes run, so at most two connections are ever opened, the buffer is
+// filled and never passed, and the job completes.
 #[test]
-fn lanes_past_the_posting_buffer_wait_for_it_and_the_job_completes() {
+fn lanes_past_the_posting_buffer_are_not_started_and_the_job_completes() {
     let files = make_files(&[40_000, 3 * 65_536, 2 * 65_536 + 7]);
     let mut harness = Harness::new(Script::default(), 4);
     let scratch = lane_scratch_bytes(DEFAULT_LINE_LENGTH).unwrap();
@@ -1003,9 +1016,104 @@ fn lanes_past_the_posting_buffer_wait_for_it_and_the_job_completes() {
     let job = job(&files, 4);
     let posted = harness.run(&job).expect("the job is delivered");
     assert_eq!(posted.files.len(), 3);
-    assert!(harness.buffer.high_water() <= 2 * scratch);
-    assert!(harness.buffer.high_water() >= scratch);
+    assert!(harness.server.lock().connections <= 2);
+    assert_eq!(harness.buffer.high_water(), 2 * scratch);
     assert_eq!(harness.buffer.in_use(), 0);
+}
+
+// The largest line length a lane takes is the largest an article may have.
+#[test]
+fn a_lane_takes_line_lengths_up_to_the_article_bound_only() {
+    assert!(lane_scratch_bytes(MAX_LINE_LENGTH).is_ok());
+    assert!(matches!(
+        lane_scratch_bytes(MAX_LINE_LENGTH + 1),
+        Err(PostJobError::LineLength(length)) if length == MAX_LINE_LENGTH + 1
+    ));
+    assert!(matches!(
+        lane_scratch_bytes(MIN_LINE_LENGTH - 1),
+        Err(PostJobError::LineLength(_))
+    ));
+}
+
+// Cancel while a thread waits in the posting route's line: the wait ends,
+// the job ends cancelled, and nothing is dialled.
+#[test]
+fn cancel_ends_a_wait_in_the_posting_routes_line() {
+    let runtime = runtime();
+    let files = make_files(&[50_000]);
+    let server = Server::start(Script::default());
+    let (download, _) = scripted_route(&runtime, vec![1]);
+    let (post, post_route) = scripted_route(&runtime, vec![1]);
+    post_route.full.store(true, Ordering::SeqCst);
+    let client = pool_client(server.port, 2, download, Some(post));
+    let harness = Harness::with(server, client);
+    let job = job(&files, 2);
+    let mut waiting = harness
+        .client
+        .pool()
+        .route_line_waiting(ServerId(0), RouteRole::Post);
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| harness.run(&job));
+        runtime
+            .block_on(waiting.wait_for(|waiting| *waiting >= 1))
+            .unwrap();
+        let dials = post_route.dials();
+        harness.cancel.cancel();
+        assert!(matches!(
+            running.join().unwrap(),
+            Err(PostJobError::Cancelled)
+        ));
+        assert_eq!(post_route.dials(), dials, "nothing is dialled");
+    });
+    assert_eq!(harness.server.lock().connections, 0);
+}
+
+// Cancel while every thread waits for a check that is not yet due: the job
+// ends cancelled, and the clock never moves.
+#[test]
+fn cancel_ends_a_wait_for_a_check_not_yet_due() {
+    let files = make_files(&[50_000]);
+    let harness = Harness::new(Script::default(), 2);
+    let mut job = job(&files, 2);
+    job.check_delay = Duration::from_secs(5);
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| harness.run(&job));
+        harness.clock.wait_for_waiter(job.check_delay);
+        harness.cancel.cancel();
+        assert!(matches!(
+            running.join().unwrap(),
+            Err(PostJobError::Cancelled)
+        ));
+    });
+    assert_eq!(harness.clock.now(), Duration::ZERO);
+    assert_eq!(harness.server.lock().articles().len(), 1);
+}
+
+// A server that hangs up on every STAT: the check is taken again on a new
+// lane until the resends are spent, then the part fails unchecked.
+#[test]
+fn a_check_whose_lane_fails_every_time_fails_its_part() {
+    let files = make_files(&[50_000]);
+    let harness = Harness::new(
+        Script {
+            close_on_stat: true,
+            ..Script::default()
+        },
+        1,
+    );
+    let mut job = job(&files, 1);
+    job.limits.resends = 2;
+    match harness.run(&job) {
+        Err(PostJobError::PartFailed {
+            part,
+            why: PartFailure::Unchecked(_),
+            ..
+        }) => assert_eq!(part, 1),
+        other => panic!("the part fails unchecked: {other:?}"),
+    }
+    let state = harness.server.lock();
+    assert_eq!(state.stats_refused, 3, "the first check and two more");
+    assert_eq!(state.articles().len(), 1, "the article is not posted again");
 }
 
 // Cancel while an article is sent: the article finishes and is counted, and
@@ -1028,7 +1136,7 @@ fn cancel_lets_the_article_in_flight_finish_and_starts_nothing_new() {
                 .server
                 .wait_until(|state| state.position(&Event::Held).is_some()),
         );
-        harness.cancel.store(true, Ordering::SeqCst);
+        harness.cancel.cancel();
         harness.server.open_gate();
         assert!(matches!(
             running.join().unwrap(),

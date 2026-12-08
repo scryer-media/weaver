@@ -150,22 +150,25 @@ impl FileHashCollector {
         if start < self.assembler.offset() || self.pieces_waiting.contains_key(&start) {
             return Err(CollectorError::DuplicatePiece { part_index });
         }
-        self.place(start, vec![piece]);
+        self.place(start, &mut vec![piece]);
         Ok(())
     }
 
     // A part's BLAKE3 pieces, made in order over spans of the part that
     // follow each other from its start to its end, as a part read in chunks
     // makes them. The part's last piece ends the file when the part does.
+    // `pieces` is drained, its room kept for the caller's next part; only a
+    // part that arrives ahead of the one the hash is at is copied out to
+    // wait.
     pub fn record_part_pieces(
         &mut self,
         part_index: u32,
-        pieces: Vec<Piece>,
+        pieces: &mut Vec<Piece>,
     ) -> Result<(), CollectorError> {
         self.check_part(part_index)?;
         let range = self.parts.range(part_index);
         let mut at = range.start;
-        for piece in &pieces {
+        for piece in pieces.iter() {
             if piece.start() != at {
                 return Err(CollectorError::PiecesNotContiguous { part_index });
             }
@@ -186,14 +189,19 @@ impl FileHashCollector {
     }
 
     // Push a part's pieces if the assembler is at its start, else keep them
-    // until it is; then every kept part that now follows.
-    fn place(&mut self, start: u64, pieces: Vec<Piece>) {
+    // until it is; then every kept part that now follows. `pieces` is left
+    // empty.
+    fn place(&mut self, start: u64, pieces: &mut Vec<Piece>) {
         if start == self.assembler.offset() {
-            for piece in &pieces {
-                self.assembler.push(piece);
+            for piece in pieces.drain(..) {
+                self.assembler.push(&piece);
             }
         } else {
-            self.pieces_waiting.insert(start, pieces);
+            // Moved into storage of their own, so the caller keeps its
+            // buffer for the next part.
+            let mut waiting = Vec::with_capacity(pieces.len());
+            waiting.append(pieces);
+            self.pieces_waiting.insert(start, waiting);
         }
         while let Some(next) = self.pieces_waiting.remove(&self.assembler.offset()) {
             for piece in &next {
