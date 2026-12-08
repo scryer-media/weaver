@@ -91,7 +91,9 @@ fn par3_binding_by_name_grows_with_the_files_and_members_not_their_product() {
     // looks.
     assert!(large_work <= 4 * small_work, "{small_work} -> {large_work}");
     // Thousands of files and members none of whose names answer: each is
-    // looked at no more than twice.
+    // looked at no more than twice: each file once for the names it
+    // answers to and once to bind, each member once for its name and once
+    // to find it unnamed.
     let n = 4_096;
     let files: Vec<(String, String, u64)> = (0..n)
         .map(|at| (format!("{at}.bin"), format!("{at}.bin"), 100))
@@ -102,7 +104,7 @@ fn par3_binding_by_name_grows_with_the_files_and_members_not_their_product() {
     }
     let mut work = 0;
     by_name(&as_described(&files), others(&namespace), &mut work);
-    assert_eq!(work, 3 * n, "{work} looks for {n} files and members");
+    assert_eq!(work, 4 * n, "{work} looks for {n} files and members");
 }
 
 // With as many unnamed members as files, none of them fitting, every file

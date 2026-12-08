@@ -302,18 +302,24 @@ impl<'n> Names<'n> {
         Self(names)
     }
 
-    // The names the file answers to that members carry, each once.
-    fn answering(&self, file: Described<'_>) -> impl Iterator<Item = (MemberId, usize)> {
+    // The names the file answers to that members carry, each once. Its bare
+    // name counts only when `by_bare`, that is when no other described path
+    // answers to that name too.
+    fn answering(
+        &self,
+        file: Described<'_>,
+        by_bare: bool,
+    ) -> impl Iterator<Item = (MemberId, usize)> {
         let path = self.0.get(file.path);
-        let name = (file.name != file.path)
+        let name = (by_bare && file.name != file.path)
             .then(|| self.0.get(file.name))
             .flatten();
         path.into_iter().chain(name).copied()
     }
 
     // The one member that answers to the file, when only one does.
-    fn only(&self, file: Described<'_>) -> Option<MemberId> {
-        let mut answering = self.answering(file);
+    fn only(&self, file: Described<'_>, by_bare: bool) -> Option<MemberId> {
+        let mut answering = self.answering(file, by_bare);
         match (answering.next(), answering.next()) {
             (Some((member, 1)), None) => Some(member),
             _ => None,
@@ -321,8 +327,34 @@ impl<'n> Names<'n> {
     }
 
     // Whether any member answers to the file.
-    fn carried(&self, file: Described<'_>) -> bool {
-        self.answering(file).next().is_some()
+    fn carried(&self, file: Described<'_>, by_bare: bool) -> bool {
+        self.answering(file, by_bare).next().is_some()
+    }
+}
+
+// Each path and bare name of the described files, with the first path it
+// answers to and whether it answers to more than one. A bare name shared by
+// files in several folders, or equal to another file's path, answers to
+// more than one.
+struct Answers<'f>(BTreeMap<&'f str, (&'f str, bool)>);
+
+impl<'f> Answers<'f> {
+    fn of(files: &[Described<'f>], work: &mut u64) -> Self {
+        let mut answers: BTreeMap<&'f str, (&'f str, bool)> = BTreeMap::new();
+        for &file in files {
+            *work += 1;
+            let bare = (file.name != file.path).then_some(file.name);
+            for key in std::iter::once(file.path).chain(bare) {
+                let (first, many) = answers.entry(key).or_insert((file.path, false));
+                *many |= *first != file.path;
+            }
+        }
+        Self(answers)
+    }
+
+    // Whether the name answers to exactly one described path.
+    fn one(&self, name: &str) -> bool {
+        self.0.get(name).is_some_and(|(_, many)| !many)
     }
 }
 
@@ -351,20 +383,25 @@ where
         others().map(|member| (member.name.as_str(), member.id)),
         work,
     );
+    let answers = Answers::of(files, work);
     let mut bound = BTreeMap::new();
     let mut described = BTreeMap::new();
-    // Every path and bare name a described file answers to, and the length
-    // of each path.
+    // Every path, and every bare name that answers to one path only, and the
+    // length of each path. A member under a bare name that answers to
+    // several paths is bound by neither; its content says which it is.
     let mut answered: BTreeSet<&str> = BTreeSet::new();
     let mut lengths: BTreeMap<&'f str, u64> = BTreeMap::new();
     for &file in files {
         *work += 1;
-        if let Some(member) = names.only(file) {
+        let by_bare = answers.one(file.name);
+        if let Some(member) = names.only(file, by_bare) {
             bound.insert(file.path.to_owned(), member);
         }
-        described.insert(file.path.to_owned(), names.carried(file));
+        described.insert(file.path.to_owned(), names.carried(file, by_bare));
         answered.insert(file.path);
-        answered.insert(file.name);
+        if by_bare {
+            answered.insert(file.name);
+        }
         lengths.entry(file.path).or_insert(file.size);
     }
     // The lengths of the files no member answers to.
