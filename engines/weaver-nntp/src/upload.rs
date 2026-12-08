@@ -57,6 +57,9 @@ pub trait UploadPolicy: Send + Sync {
     fn charge(&self, egress: u32, bytes: u64);
     // A posting lane opened on `egress`, or closed.
     fn lane(&self, egress: u32, opened: bool);
+    // An article started sending on `egress`, after the server's offer, or
+    // ended. What `admit` answers may change with it.
+    fn article(&self, _egress: u32, _started: bool) {}
     // Ready at the next change of what `admit` answers; armed when made, so
     // a change after it is made and before it is awaited is not missed.
     fn changes(&self) -> UploadChange;
@@ -143,6 +146,18 @@ impl UploadMeter {
 
     pub(crate) fn lane(&self, egress: u32, opened: bool) {
         self.policy.lane(egress, opened);
+    }
+
+    // An article started on `egress`, or ended. At its start the grant the
+    // policy then answers is put in force, for it and every lane on the
+    // egress; a hold answered after the offer is not one for an article
+    // already offered.
+    pub(crate) fn article(&self, egress: u32, started: bool) {
+        self.policy.article(egress, started);
+        if started && let Ok(grant) = self.policy.admit(egress) {
+            pace_at(&self.global, grant.global);
+            pace_at(&self.egresses.control(StableServerId(egress)), grant.egress);
+        }
     }
 
     // When the bytes charged by `writes` on `egress` may go, each write's

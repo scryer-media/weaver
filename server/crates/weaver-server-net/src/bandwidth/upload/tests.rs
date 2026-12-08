@@ -76,9 +76,11 @@ async fn run_global(upload: &PostingUpload, seeding_wants: u64) -> (u64, u64) {
 async fn seeding_and_posting_share_the_global_limit_evenly_and_lend_what_they_leave() {
     let upload = PostingUpload::default();
     upload.lane(EGRESS, true);
+    upload.article(EGRESS, true);
     assert_eq!(run_global(&upload, 2_000_000).await, (2_400_000, 7_600_000));
     assert_eq!(run_global(&upload, CAP).await, (5_000_000, 5_000_000));
     // Posting idle: seeding has the limit back.
+    upload.article(EGRESS, false);
     upload.lane(EGRESS, false);
     upload.sample();
     assert_eq!(upload.share_global(Some(CAP), true, CAP), Some(CAP));
@@ -89,6 +91,7 @@ async fn seeding_and_posting_share_the_global_limit_evenly_and_lend_what_they_le
 async fn seeding_and_posting_share_an_egress_evenly_and_lend_what_they_leave() {
     let upload = PostingUpload::default();
     upload.lane(EGRESS, true);
+    upload.article(EGRESS, true);
     let run = async |wants: u64| {
         let mut seeding_used = 0;
         let mut grants = (0, 0);
@@ -147,4 +150,142 @@ fn charges_count_per_egress_and_names_fall_back_to_the_id() {
     assert_eq!(upload.sent(2), 0);
     assert_eq!(upload.name(EGRESS), "Home");
     assert_eq!(upload.name(2), "2");
+}
+
+// An open lane with no article in flight holds a hundredth of the limit and
+// seeding the rest. An article starting takes posting's grant at once, and
+// the shares give it that until a measurement shows posting sending. Once
+// its last article ends, with none started since the last measurement, the
+// lane is back to the hundredth, however much it sent before.
+#[tokio::test(start_paused = true)]
+async fn an_open_lane_holds_a_hundredth_and_an_article_takes_its_grant_when_it_starts() {
+    let upload = PostingUpload::default();
+    upload.sample();
+    upload.lane(EGRESS, true);
+    assert_eq!(
+        upload.share_global(Some(CAP), true, CAP),
+        Some(CAP - CAP / 100)
+    );
+    assert_eq!(upload.global_grant(), Some(CAP / 100));
+
+    upload.article(EGRESS, true);
+    assert_eq!(upload.global_grant(), Some(5_000_000));
+    assert_eq!(upload.share_global(Some(CAP), true, CAP), Some(5_000_000));
+    assert_eq!(upload.global_grant(), Some(5_000_000));
+
+    // Measured sending, it keeps its share.
+    upload.charge(EGRESS, 5_000_000);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    upload.sample();
+    assert_eq!(upload.share_global(Some(CAP), true, CAP), Some(5_000_000));
+
+    // Its article ended, none started since the measurement: the lane is
+    // idle, though it sent its whole share over the last one.
+    upload.article(EGRESS, false);
+    assert_eq!(
+        upload.share_global(Some(CAP), true, CAP),
+        Some(CAP - CAP / 100)
+    );
+    assert_eq!(upload.global_grant(), Some(CAP / 100));
+
+    // An article started and ended between two measurements counts until
+    // the next one.
+    upload.article(EGRESS, true);
+    upload.article(EGRESS, false);
+    assert_eq!(upload.share_global(Some(CAP), true, CAP), Some(5_000_000));
+    tokio::time::advance(Duration::from_secs(1)).await;
+    upload.sample();
+    assert_eq!(
+        upload.share_global(Some(CAP), true, CAP),
+        Some(CAP - CAP / 100)
+    );
+}
+
+// The same on one egress seeding runs on; another egress is left alone.
+#[tokio::test(start_paused = true)]
+async fn an_open_lane_on_an_egress_holds_a_hundredth_until_an_article_starts_there() {
+    let upload = PostingUpload::default();
+    upload.sample();
+    upload.lane(EGRESS, true);
+    upload.lane(2, true);
+    let entries = |used: u64| {
+        [
+            EgressUpload {
+                egress_id: EGRESS,
+                allowance: Some(CAP),
+                seeding_used: used,
+            },
+            EgressUpload {
+                egress_id: 2,
+                allowance: Some(CAP),
+                seeding_used: used,
+            },
+        ]
+    };
+    let idle = Some(CAP - CAP / 100);
+    assert_eq!(upload.share_egresses(&entries(CAP)), vec![idle, idle]);
+    assert_eq!(upload.egress_grant(EGRESS), Some(CAP / 100));
+
+    upload.article(EGRESS, true);
+    assert_eq!(upload.egress_grant(EGRESS), Some(5_000_000));
+    assert_eq!(upload.egress_grant(2), Some(CAP / 100));
+    assert_eq!(
+        upload.share_egresses(&entries(CAP)),
+        vec![Some(5_000_000), idle]
+    );
+
+    upload.article(EGRESS, false);
+    upload.charge(EGRESS, 5_000_000);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    upload.sample();
+    assert_eq!(upload.share_egresses(&entries(CAP)), vec![idle, idle]);
+    assert_eq!(upload.egress_grant(EGRESS), Some(CAP / 100));
+}
+
+// Seeding wanting less than its share leaves posting the rest at the start
+// of an article, and a grant of no limit or a zero limit is left as it is.
+#[tokio::test(start_paused = true)]
+async fn an_article_starting_takes_what_seeding_leaves_and_keeps_no_limit_and_zero() {
+    let upload = PostingUpload::default();
+    upload.sample();
+    upload.lane(EGRESS, true);
+    upload.share_global(Some(CAP), true, 2_000_000);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    upload.sample();
+    upload.share_global(Some(CAP), true, 2_000_000);
+    assert_eq!(upload.global_grant(), Some(CAP / 100));
+    upload.article(EGRESS, true);
+    assert_eq!(upload.global_grant(), Some(7_600_000));
+    upload.article(EGRESS, false);
+
+    for cap in [None, Some(0)] {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        upload.sample();
+        upload.share_global(cap, true, CAP);
+        upload.article(EGRESS, true);
+        assert_eq!(upload.global_grant(), cap);
+        upload.article(EGRESS, false);
+    }
+}
+
+// Seeding sending nothing on an egress: an idle lane leaves it all but the
+// hundredth, and an article starting there takes all but seeding's probe.
+#[test]
+fn an_article_on_an_egress_seeding_leaves_idle_takes_all_but_its_probe() {
+    let upload = PostingUpload::default();
+    let entry = [EgressUpload {
+        egress_id: EGRESS,
+        allowance: Some(1_000_000),
+        seeding_used: 0,
+    }];
+    upload.lane(EGRESS, true);
+    assert_eq!(upload.share_egresses(&entry), vec![Some(990_000)]);
+    assert_eq!(upload.egress_grant(EGRESS), Some(10_000));
+    upload.article(EGRESS, true);
+    assert_eq!(upload.egress_grant(EGRESS), Some(990_000));
+    assert_eq!(upload.share_egresses(&entry), vec![Some(10_000)]);
+    upload.article(EGRESS, false);
+    upload.lane(EGRESS, false);
+    upload.sample();
+    assert_eq!(upload.share_egresses(&entry), vec![Some(1_000_000)]);
 }

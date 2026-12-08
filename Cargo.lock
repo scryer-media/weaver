@@ -3821,9 +3821,9 @@ dependencies = [
 
 [[package]]
 name = "par2-rs"
-version = "0.15.0"
+version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d5aaf40565edb142574c5aa4920ef53e3dff843ed22c92730ca29a1b19029f4"
+checksum = "ae6074d4876b10df5c67a65fc2a794355e7166dbee65d17f6ff54c02bd131cb9"
 dependencies = [
  "blake3",
  "blake3-scryer-media",

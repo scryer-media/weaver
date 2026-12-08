@@ -16,9 +16,17 @@ use crate::cancel::StopSignal;
 // Why no lane came.
 #[derive(Debug)]
 pub enum NoLane {
-    // None now, for a reason that clears by itself: every connection is in
-    // use, the server is held off or recovering.
+    // None now, for a reason that clears by itself: the server is held off
+    // or recovering.
     Busy,
+    // Every connection permit of `servers` is held. `recalled` when an idle
+    // download lane holding one was asked to close for this lane; else every
+    // permit is held by work in flight. Either way a permit's return on one
+    // of `servers` ends the wait (`PostingLanes::wait_for_lane`).
+    Full {
+        recalled: bool,
+        servers: Vec<ServerId>,
+    },
     // The pool's choice of server was busy for a moment: ask again at once.
     Contended,
     // The job stopped while the lane waited.
@@ -62,6 +70,14 @@ pub trait PostingLanes: Sync {
     // wait on.
     fn wait_route_up(&self, stop: &StopSignal) -> bool {
         let _ = stop;
+        false
+    }
+
+    // After `acquire` answered `Full`: wait until a connection permit of
+    // one of its `servers` is back, or until `stop` is set. False when there
+    // is nothing to wait on.
+    fn wait_for_lane(&self, servers: &[ServerId], stop: &StopSignal) -> bool {
+        let _ = (servers, stop);
         false
     }
 
@@ -138,6 +154,14 @@ impl PostingLanes for PoolLanes<'_> {
                 Err(_) if self.client.pool().route_down(self.server, RouteRole::Post) => {
                     return Err(NoLane::RouteDown);
                 }
+                // Every permit is held: an idle download lane gives its
+                // permit up for this one, a busy one is waited for.
+                Err(BlockingBodyLaneAcquireError::LocalCapacity) => {
+                    return Err(NoLane::Full {
+                        recalled: self.client.pool().recall_idle_download_lane(self.server),
+                        servers: vec![self.server],
+                    });
+                }
                 Err(_) => return Err(NoLane::Busy),
             };
             let joined = self.client.pool().join_route_line(
@@ -168,6 +192,14 @@ impl PostingLanes for PoolLanes<'_> {
         self.client
             .pool()
             .wait_route_up(&[self.server], RouteRole::Post, stop.stopped())
+    }
+
+    fn wait_for_lane(&self, servers: &[ServerId], stop: &StopSignal) -> bool {
+        !stop.is_stopped()
+            && self
+                .client
+                .pool()
+                .wait_permit_returned(servers, stop.stopped())
     }
 
     fn wait_for_room(&self, error: &NntpError, stop: &StopSignal) -> bool {

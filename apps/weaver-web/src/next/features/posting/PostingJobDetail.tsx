@@ -66,6 +66,8 @@ interface PostingJobDetailData {
     errorCode: string | null;
     errorText: string | null;
     nzbLength: number | null;
+    /** A failed job's NZB, of only the articles accepted before it failed. */
+    nzbIncomplete: boolean;
     tags: string[];
     progress: {
       phase: UploadJobStatus;
@@ -92,6 +94,7 @@ const POSTING_HOLD_CODES = new Set([
   "POSTING_HELD_UPLOAD_LIMIT_ZERO",
   "POSTING_HELD_ROUTE_DOWN",
   "POSTING_HELD_SERVER_UNREACHABLE",
+  "POSTING_HELD_CONNECTIONS_BUSY",
 ]);
 
 /** The hold in words, with the egress that holds it when there is one. */
@@ -103,13 +106,15 @@ function holdText(t: Translate, hold: PostingHold): string {
 }
 
 /**
- * The posted NZB, fetched rather than linked: the route wants the session's
- * auth header, which a plain anchor cannot carry.
+ * The job's NZB, fetched rather than linked: the route wants the session's
+ * auth header, which a plain anchor cannot carry. A failed job's NZB is
+ * saved under the `.failed.nzb` name the route gives it.
  */
-async function savePostedNzb(
+async function saveJobNzb(
   t: Translate,
   id: number,
   name: string,
+  incomplete: boolean,
 ): Promise<string> {
   try {
     const response = await fetch(
@@ -121,7 +126,8 @@ async function savePostedNzb(
         await readDownloadErrorMessage(response, t("next.posting.nzbFailed")),
       );
     }
-    await saveResponseAsDownload(response, `${name}.nzb`);
+    const file = `${name}${incomplete ? ".failed.nzb" : ".nzb"}`;
+    await saveResponseAsDownload(response, file);
     return t("next.posting.nzbSaved", { name });
   } catch (error) {
     return error instanceof Error ? error.message : t("next.posting.nzbFailed");
@@ -274,15 +280,20 @@ export function PostingJobDetail({ id }: { id: number }) {
               {t("action.cancel")}
             </SecondaryButton>
           ) : null}
-          {job.status === "POSTED" && job.nzbLength !== null ? (
+          {job.nzbLength !== null &&
+          (job.status === "POSTED" || job.nzbIncomplete) ? (
             <SecondaryButton
               icon="downloadFile"
               disabled={busy}
               onClick={() =>
-                void savePostedNzb(t, job.id, job.name).then(setNotice)
+                void saveJobNzb(t, job.id, job.name, job.nzbIncomplete).then(
+                  setNotice,
+                )
               }
             >
-              {t("next.posting.downloadNzb")}
+              {job.nzbIncomplete
+                ? t("next.posting.downloadFailedNzb")
+                : t("next.posting.downloadNzb")}
             </SecondaryButton>
           ) : null}
           {control && postingRemovable(job.status) ? (

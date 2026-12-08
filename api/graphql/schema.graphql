@@ -3718,12 +3718,14 @@ Why a running posting job sends nothing now. A live value, not a status.
 type PostingHold {
 	"""
 	`POSTING_HELD_UPLOAD_QUOTA`, `POSTING_HELD_UPLOAD_LIMIT_ZERO`,
-	`POSTING_HELD_ROUTE_DOWN` or `POSTING_HELD_SERVER_UNREACHABLE`.
+	`POSTING_HELD_ROUTE_DOWN`, `POSTING_HELD_SERVER_UNREACHABLE` or
+	`POSTING_HELD_CONNECTIONS_BUSY`.
 	"""
 	code: String!
 	"""
 	The name of the egress that holds it; `None` for a route with no leg
-	up and for a server that cannot be reached.
+	up, for a server that cannot be reached and for connections all in
+	use.
 	"""
 	egress: String
 }
@@ -9232,6 +9234,12 @@ type UploadJob {
 	The NZB's BLAKE3 hash in hex, once written.
 	"""
 	nzbBlake3: String
+	"""
+	The NZB is a failed job's: it lists only the articles accepted before
+	the job failed, and its head carries `x-weaver-incomplete`. False for
+	a posted job's NZB, and when there is none.
+	"""
+	nzbIncomplete: Boolean!
 	"""
 	Its progress while a run is under way for it; null otherwise.
 	"""

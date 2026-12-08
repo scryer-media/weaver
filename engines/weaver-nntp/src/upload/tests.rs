@@ -13,6 +13,8 @@ struct Told {
     answers: Mutex<HashMap<u32, Result<UploadGrant, UploadHold>>>,
     charged: Mutex<HashMap<u32, u64>>,
     lanes: AtomicU64,
+    // Each article start and end, in order.
+    articles: Mutex<Vec<(u32, bool)>>,
 }
 
 impl Told {
@@ -50,6 +52,10 @@ impl UploadPolicy for Told {
         } else {
             self.lanes.fetch_sub(1, Ordering::SeqCst);
         }
+    }
+
+    fn article(&self, egress: u32, started: bool) {
+        self.articles.lock().unwrap().push((egress, started));
     }
 
     fn changes(&self) -> UploadChange {
@@ -234,4 +240,42 @@ fn a_registry_keeps_its_first_upload_policy() {
     assert_eq!(first.lanes.load(Ordering::SeqCst), 1);
     drop(lane);
     assert_eq!(first.lanes.load(Ordering::SeqCst), 0);
+}
+
+// An article starting puts in force the grant the policy answers then, for
+// every lane on the egress. Its end puts nothing in force, and a hold
+// answered after the offer leaves the article the rate it had.
+#[test]
+fn an_article_starting_puts_the_grant_then_answered_in_force() {
+    let policy = Arc::new(Told::default());
+    policy.answer(1, grant(Some(1_000), Some(2_000)));
+    let meter = UploadMeter::new(policy.clone());
+    meter.admit(1).unwrap();
+    let control = meter.egresses.control(StableServerId(1));
+    assert_eq!(control.rate_bytes_per_sec(), 1_000);
+    assert_eq!(meter.global.rate_bytes_per_sec(), 2_000);
+
+    policy.answer(1, grant(Some(50_000), Some(80_000)));
+    meter.article(1, true);
+    assert_eq!(control.rate_bytes_per_sec(), 50_000);
+    assert_eq!(meter.global.rate_bytes_per_sec(), 80_000);
+
+    policy.answer(1, grant(Some(7), Some(7)));
+    meter.article(1, false);
+    assert_eq!(control.rate_bytes_per_sec(), 50_000);
+
+    policy.answer(
+        1,
+        Err(UploadHold {
+            code: UploadHoldCode::Quota,
+            egress: "Home".into(),
+        }),
+    );
+    meter.article(1, true);
+    assert_eq!(control.rate_bytes_per_sec(), 50_000);
+    assert_eq!(meter.global.rate_bytes_per_sec(), 80_000);
+    assert_eq!(
+        *policy.articles.lock().unwrap(),
+        [(1, true), (1, false), (1, true)]
+    );
 }

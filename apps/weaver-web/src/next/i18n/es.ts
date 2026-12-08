@@ -3503,6 +3503,7 @@ export const nextEs: LocaleDictionary = {
   "next.posting.jobGone": "Trabajo no encontrado",
   "next.posting.jobGoneBody": "Este trabajo de publicación ya no existe.",
   "next.posting.downloadNzb": "Descargar NZB",
+  "next.posting.downloadFailedNzb": "Descargar NZB fallido",
   "next.posting.nzbFailed": "No se pudo descargar el NZB.",
   "next.posting.nzbSaved": "{{name}} guardado.",
   "next.posting.remove": "Quitar trabajo",
@@ -3524,6 +3525,8 @@ export const nextEs: LocaleDictionary = {
     "La ruta de publicación no está disponible",
   "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
     "No se puede acceder al servidor; se sigue reintentando",
+  "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
+    "Todas las conexiones del servidor están en uso; esperando una",
   "next.posting.elapsed": "Transcurrido",
   "next.posting.firstRunTitle": "Antes del primer trabajo",
   "next.posting.firstRunNote":

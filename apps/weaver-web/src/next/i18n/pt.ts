@@ -3489,6 +3489,7 @@ export const nextPt: LocaleDictionary = {
   "next.posting.jobGone": "Tarefa não encontrada",
   "next.posting.jobGoneBody": "Esta tarefa de publicação já não existe.",
   "next.posting.downloadNzb": "Transferir NZB",
+  "next.posting.downloadFailedNzb": "Transferir NZB falhado",
   "next.posting.nzbFailed": "Não foi possível transferir o NZB.",
   "next.posting.nzbSaved": "{{name}} guardado.",
   "next.posting.remove": "Remover tarefa",
@@ -3510,6 +3511,8 @@ export const nextPt: LocaleDictionary = {
     "A rota de publicação está indisponível",
   "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
     "Servidor inacessível; a tentar novamente",
+  "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
+    "Todas as ligações ao servidor estão em uso; a aguardar uma",
   "next.posting.elapsed": "Decorrido",
   "next.posting.firstRunTitle": "Antes da primeira tarefa",
   "next.posting.firstRunNote":

@@ -223,7 +223,9 @@ pub fn par3_set_sized(base: &str, files: &[(&str, &[u8])], size: u64, blocks: u6
     let names: Vec<std::path::PathBuf> = files
         .iter()
         .map(|(name, bytes)| {
-            std::fs::write(source.path().join(name), bytes).unwrap();
+            let path = source.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
             std::path::PathBuf::from(name)
         })
         .collect();

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Seek, SeekFrom, Write};
 use std::sync::atomic::AtomicUsize;
 
@@ -500,6 +500,183 @@ fn a_server_losing_three_percent_after_accepting_ends_posted_with_reposts() {
         .count();
     assert_eq!(reposted, 6, "each lost part went out twice");
     assert!(staged_names(&staging.0).is_empty());
+}
+
+// A job whose last part is refused for good fails, and its run hands back
+// the NZB of what the server accepted first: every earlier part, under the id
+// the server holds, and nothing for the refused part, its head marked
+// incomplete once. One lane and a buffer of one article post the parts in
+// order, so every earlier part is answered before the last is offered.
+#[test]
+fn a_job_failing_after_accepted_articles_hands_back_their_nzb_marked_incomplete() {
+    let root = dir("tree");
+    let staging = dir("staging");
+    for index in 0..2 {
+        let name = format!("file{index}.bin");
+        std::fs::write(root.0.join(&name), bytes(3 * 65_536, 40 + index)).unwrap();
+    }
+    let mut job_settings = settings(Obfuscation::None);
+    job_settings.recovery = Recovery::None;
+    job_settings.lane_count = 1;
+    job_settings.check = false;
+    let plan = plan_job(
+        "failing",
+        &root.0,
+        std::slice::from_ref(&root.0),
+        job_settings,
+    )
+    .unwrap();
+    let mut harness = Harness::new(
+        Script {
+            reject: HashMap::from([(key("file1.bin", 3), u32::MAX)]),
+            ..Script::default()
+        },
+        1,
+    );
+    harness.buffer = PostingBuffer::new(
+        crate::driver::article_reservation_bytes(
+            plan.settings.article_bytes,
+            plan.settings.line_length,
+            64,
+        )
+        .unwrap(),
+    );
+    let run = run(&harness, &plan, &options(&staging.0));
+    assert!(
+        matches!(
+            &run.outcome,
+            Err(JobError::Post(PostJobError::PartFailed { .. }))
+        ),
+        "{:?}",
+        run.outcome.as_ref().err()
+    );
+    let failed = run.failed_nzb.expect("a failed NZB");
+    let text = String::from_utf8(failed.clone()).unwrap();
+    assert_eq!(
+        text.matches("<meta type=\"x-weaver-incomplete\">true</meta>")
+            .count(),
+        1,
+        "{text}"
+    );
+    assert!(weaver_nzb::check_nzb_well_formed(&failed).is_empty());
+    let nzb = parse_nzb(&failed).unwrap();
+    assert!(weaver_nzb::is_incomplete(&nzb.meta));
+    let state = harness.server.lock();
+    let stored: HashSet<String> = state
+        .articles()
+        .into_iter()
+        .filter(|(_, _, _, _, stored)| *stored)
+        .map(|(_, _, id, _, _)| id)
+        .collect();
+    let listed: Vec<(String, u32, String)> = nzb
+        .files
+        .iter()
+        .flat_map(|file| {
+            let name = file.filename().unwrap().to_owned();
+            file.segments.iter().map(move |segment| {
+                (
+                    name.clone(),
+                    segment.number,
+                    segment.message_id().to_owned(),
+                )
+            })
+        })
+        .collect();
+    // The three parts of file0, and the two of file1 before its refused
+    // last part (parts are numbered from 1).
+    let numbers: Vec<(String, u32)> = listed
+        .iter()
+        .map(|(name, number, _)| (name.clone(), *number))
+        .collect();
+    assert_eq!(
+        numbers,
+        [
+            ("file0.bin".to_owned(), 1),
+            ("file0.bin".to_owned(), 2),
+            ("file0.bin".to_owned(), 3),
+            ("file1.bin".to_owned(), 1),
+            ("file1.bin".to_owned(), 2),
+        ]
+    );
+    for (_, _, id) in &listed {
+        assert!(stored.contains(id), "{id} is held by the server");
+    }
+    assert_eq!(listed.len(), stored.len());
+    assert_eq!(listed.len() as u64, run.report.articles);
+}
+
+// A job whose every article was accepted but which failed after its NZB was
+// made hands back that NZB marked incomplete: the same files and ids, and the
+// mark once, first in the head.
+#[test]
+fn a_complete_nzb_marked_incomplete_keeps_every_id_and_carries_the_mark_once() {
+    let root = dir("tree");
+    let staging = dir("staging");
+    std::fs::write(root.0.join("whole.bin"), bytes(2 * 65_536, 60)).unwrap();
+    let mut job_settings = settings(Obfuscation::None);
+    job_settings.recovery = Recovery::None;
+    let plan = plan_job(
+        "whole",
+        &root.0,
+        std::slice::from_ref(&root.0),
+        job_settings,
+    )
+    .unwrap();
+    let harness = Harness::new(Script::default(), 1);
+    let posted = run(&harness, &plan, &options(&staging.0))
+        .outcome
+        .expect("the job is posted");
+    let marked = crate::driver::mark_incomplete(&posted.nzb).expect("a marked NZB");
+    let again = crate::driver::mark_incomplete(&marked).expect("marked again");
+    assert_eq!(marked, again, "the mark is written once");
+    let before = parse_nzb(&posted.nzb).unwrap();
+    let after = parse_nzb(&marked).unwrap();
+    assert!(!weaver_nzb::is_incomplete(&before.meta));
+    assert_eq!(
+        after.meta.tags.first(),
+        Some(&("x-weaver-incomplete".to_owned(), "true".to_owned()))
+    );
+    assert_eq!(after.meta.tags[1..], before.meta.tags[..]);
+    assert_eq!(after.files, before.files);
+}
+
+// A job refused at its first article has nothing accepted, and hands back no
+// NZB.
+#[test]
+fn a_job_failing_before_any_article_is_accepted_hands_back_no_nzb() {
+    let root = dir("tree");
+    let staging = dir("staging");
+    std::fs::write(root.0.join("only.bin"), bytes(65_536, 50)).unwrap();
+    let mut job_settings = settings(Obfuscation::None);
+    job_settings.recovery = Recovery::None;
+    job_settings.lane_count = 1;
+    let plan = plan_job(
+        "refused",
+        &root.0,
+        std::slice::from_ref(&root.0),
+        job_settings,
+    )
+    .unwrap();
+    let harness = Harness::new(
+        Script {
+            reject: HashMap::from([(key("only.bin", 1), u32::MAX)]),
+            ..Script::default()
+        },
+        1,
+    );
+    let run = run(&harness, &plan, &options(&staging.0));
+    assert!(run.outcome.is_err());
+    assert!(run.failed_nzb.is_none());
+    assert_eq!(
+        harness
+            .server
+            .lock()
+            .articles()
+            .iter()
+            .filter(|a| a.4)
+            .count(),
+        0
+    );
 }
 
 // Scenario 14.4: a server that greets with 201 and answers 440 fails the

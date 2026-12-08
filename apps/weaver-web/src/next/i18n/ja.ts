@@ -3466,6 +3466,7 @@ export const nextJa: LocaleDictionary = {
   "next.posting.jobGone": "ジョブが見つかりません",
   "next.posting.jobGoneBody": "この投稿ジョブはもう存在しません。",
   "next.posting.downloadNzb": "NZB をダウンロード",
+  "next.posting.downloadFailedNzb": "失敗した NZB をダウンロード",
   "next.posting.nzbFailed": "NZB をダウンロードできませんでした。",
   "next.posting.nzbSaved": "{{name}} を保存しました。",
   "next.posting.remove": "ジョブを削除",
@@ -3487,6 +3488,8 @@ export const nextJa: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_ROUTE_DOWN": "投稿ルートが利用できません",
   "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
     "サーバーに接続できません。再試行を続けています",
+  "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
+    "サーバー接続がすべて使用中です。空きを待っています",
   "next.posting.elapsed": "経過時間",
   "next.posting.firstRunTitle": "最初のジョブの前に",
   "next.posting.firstRunNote":

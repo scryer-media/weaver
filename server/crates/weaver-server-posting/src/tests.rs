@@ -22,10 +22,11 @@ use weaver_server_posting_store::{
 use weaver_server_settings::tags::TagsQueries;
 
 use crate::clock::PostingClock;
+use crate::nzb_path;
+use crate::retention::prune_settled;
 use crate::service::{
     CreateRequest, LiveJob, PostingEnv, PostingFolders, PostingService, RunMemory,
 };
-use crate::{nzb_path, prune_settled_uploads};
 
 // The date every job here is planned at.
 const DATE: Duration = Duration::from_secs(1_700_000_000);
@@ -39,6 +40,9 @@ struct Received {
     // The ordinal of the post whose reply waits until the gate opens.
     hold_at: Option<usize>,
     holding: bool,
+    // From this post's ordinal on, every post is refused with 441 and not
+    // held.
+    reject_from: Option<usize>,
 }
 
 struct Server {
@@ -80,6 +84,15 @@ impl Server {
         let (lock, cond) = &*self.received;
         lock.lock().unwrap().hold_at = None;
         cond.notify_all();
+    }
+
+    // Refuse every post from the `ordinal`th on.
+    fn reject_from(&self, ordinal: usize) {
+        self.received.0.lock().unwrap().reject_from = Some(ordinal);
+    }
+
+    fn held(&self) -> HashSet<String> {
+        self.received.0.lock().unwrap().held.clone()
     }
 
     fn posted(&self) -> Vec<String> {
@@ -128,6 +141,16 @@ fn serve(stream: TcpStream, shared: &(Mutex<Received>, Condvar)) {
             let (lock, cond) = shared;
             let mut received = lock.lock().unwrap();
             received.posted.push(id.clone());
+            if received
+                .reject_from
+                .is_some_and(|from| received.posted.len() >= from)
+            {
+                drop(received);
+                if !say("441 posting failed\r\n") {
+                    return;
+                }
+                continue;
+            }
             received.held.insert(id);
             if received.hold_at == Some(received.posted.len()) {
                 received.holding = true;
@@ -989,10 +1012,10 @@ fn retention_prunes_settled_rows_past_the_setting() {
     let now = 10 * DAY_MS;
 
     // Off: nothing goes.
-    assert_eq!(prune_settled_uploads(&db, 0, now).unwrap(), 0);
+    assert_eq!(prune_settled(&store, 0, now).unwrap(), 0);
     assert!(store.job(old).unwrap().is_some());
 
-    assert_eq!(prune_settled_uploads(&db, 7, now).unwrap(), 1);
+    assert_eq!(prune_settled(&store, 7, now).unwrap(), 1);
     assert!(store.job(old).unwrap().is_none());
     assert!(!old_file.exists());
     assert!(store.job(recent).unwrap().is_some());
@@ -1001,6 +1024,36 @@ fn retention_prunes_settled_rows_past_the_setting() {
         store.job(unsettled).unwrap().unwrap().status,
         UploadStatus::Queued
     );
+}
+
+// Retention that prunes the last upload job reads the presence of jobs
+// again and moves the change count, as a remove does; a pass with nothing
+// due moves neither and writes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retention_pruning_the_last_job_clears_the_presence_of_jobs() {
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+    let instance = Instance::new(memory_db(), None);
+    let db = instance.db.clone();
+    let id = blocking(move || settled_job(&PostingStore::new(db))).await;
+    let service = instance.start(true).await;
+    assert!(service.activity().presence().jobs);
+    let mut changes = service.subscribe();
+    changes.borrow_and_update();
+    let writes = service.store().writes();
+
+    // Nothing due: no write, no change, presence as it was.
+    assert_eq!(service.prune_settled(7, 5).await.unwrap(), 0);
+    assert!(!changes.has_changed().unwrap());
+    assert_eq!(service.store().writes(), writes);
+    assert!(service.activity().presence().jobs);
+
+    assert_eq!(service.prune_settled(7, 30 * DAY_MS).await.unwrap(), 1);
+    assert!(row(&service, id).await.is_none());
+    assert!(changes.has_changed().unwrap());
+    let presence = service.activity().presence();
+    assert!(!presence.jobs);
+    assert!(!presence.running);
+    service.shutdown().await;
 }
 
 // The service over a folder source the test can change, with the saved
@@ -1495,6 +1548,112 @@ async fn a_failed_resume_deletes_the_staging() {
     service.shutdown().await;
 }
 
+// A request whose job fails fast on a refused post: one lane, no checks, no
+// recovery set, and no retry or repost of a refused article.
+fn failing_request(root: &Path, inputs: &[PathBuf]) -> CreateRequest {
+    CreateRequest {
+        overrides: PostingSettings {
+            check: Some(false),
+            recovery: Some(RecoverySetting::None),
+            rejected_retries: Some(0),
+            rejected_reposts: Some(0),
+            lane_count: Some(1),
+            ..PostingSettings::default()
+        },
+        ..request(root, inputs)
+    }
+}
+
+// A job that fails after the server accepted some of its articles settles
+// Failed with an NZB of exactly those articles, kept under the failed name
+// and marked incomplete once in its head.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_failing_after_accepted_articles_keeps_their_nzb_marked_failed() {
+    let root = temp();
+    let files = inputs(root.path());
+    let server = Server::start();
+    server.reject_from(5);
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+    let job = service
+        .create(failing_request(root.path(), &files))
+        .await
+        .unwrap();
+    let row = wait_status(&service, job.id, UploadStatus::Failed).await;
+
+    assert!(row.nzb_incomplete());
+    assert_eq!(
+        row.nzb_path.as_deref(),
+        crate::files::failed_nzb_path(&instance.data(), job.id).to_str()
+    );
+    assert!(!nzb_path(&instance.data(), job.id).exists());
+    let nzb = read_nzb(&row);
+    let text = String::from_utf8(nzb.clone()).unwrap();
+    assert_eq!(
+        text.matches("<meta type=\"x-weaver-incomplete\">true</meta>")
+            .count(),
+        1,
+        "{text}"
+    );
+    assert!(weaver_nzb::check_nzb_well_formed(&nzb).is_empty());
+    let parsed = weaver_nzb::parse_nzb(&nzb).unwrap();
+    let listed: HashSet<String> = parsed
+        .files
+        .iter()
+        .flat_map(|file| &file.segments)
+        .map(|segment| segment.message_id().to_owned())
+        .collect();
+    // Exactly the four posts the server took, no other id.
+    assert_eq!(listed.len(), segments(&nzb));
+    assert_eq!(listed, server.held());
+    assert_eq!(listed.len(), 4);
+    service.shutdown().await;
+}
+
+// A job whose first post is refused has nothing accepted: it settles Failed
+// with no NZB, as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_failing_before_any_article_is_accepted_keeps_no_nzb() {
+    let root = temp();
+    let files = inputs(root.path());
+    let server = Server::start();
+    server.reject_from(1);
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+    let job = service
+        .create(failing_request(root.path(), &files))
+        .await
+        .unwrap();
+    let row = wait_status(&service, job.id, UploadStatus::Failed).await;
+    assert!(server.held().is_empty());
+    assert_eq!(row.nzb_path, None);
+    assert_eq!(row.nzb_len, None);
+    assert!(!row.nzb_incomplete());
+    assert!(!crate::files::failed_nzb_path(&instance.data(), job.id).exists());
+    service.shutdown().await;
+}
+
+// Removing a failed job deletes its failed NZB with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removing_a_failed_job_deletes_its_failed_nzb() {
+    let root = temp();
+    let files = inputs(root.path());
+    let server = Server::start();
+    server.reject_from(3);
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+    let job = service
+        .create(failing_request(root.path(), &files))
+        .await
+        .unwrap();
+    let row = wait_status(&service, job.id, UploadStatus::Failed).await;
+    let path = PathBuf::from(row.nzb_path.clone().expect("a failed NZB"));
+    assert!(path.exists());
+    service.remove(job.id).await.unwrap();
+    assert!(!path.exists());
+    service.shutdown().await;
+}
+
 // Posting off with only settled jobs still reports that posting jobs
 // exist, and none running.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1646,6 +1805,7 @@ async fn a_failed_save_pauses_the_job_and_keeps_its_staging() {
             "the state could not be written".to_owned(),
         )))),
         articles: 0,
+        failed_nzb: None,
     };
     blocking(move || finish(&inner, &live, &folders, end)).await;
 

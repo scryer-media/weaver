@@ -27,12 +27,13 @@ pub fn spawn_maintenance_worker(
     handle: SchedulerHandle,
     config: SharedConfig,
     startup_disk_work: StartupDiskGate,
+    posting: crate::posting::PostingService,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         startup_disk_work.wait().await;
         run_maintenance_pass(db.clone(), staging_roots(&complete_dir, &config).await).await;
         run_job_files_sweep(&handle, &config).await;
-        run_history_retention(&db, &config).await;
+        run_history_retention(&db, &config, &posting).await;
 
         let mut interval = tokio::time::interval_at(
             tokio::time::Instant::now() + MAINTENANCE_INTERVAL,
@@ -44,15 +45,19 @@ pub fn spawn_maintenance_worker(
             interval.tick().await;
             run_maintenance_pass(db.clone(), staging_roots(&complete_dir, &config).await).await;
             run_job_files_sweep(&handle, &config).await;
-            run_history_retention(&db, &config).await;
+            run_history_retention(&db, &config, &posting).await;
         }
     })
 }
 
 // History entries older than the retention setting go to the durable delete
 // queue, without their files.
-async fn run_history_retention(db: &Database, config: &SharedConfig) {
-    let (days, posting) = {
+async fn run_history_retention(
+    db: &Database,
+    config: &SharedConfig,
+    posting: &crate::posting::PostingService,
+) {
+    let (days, posting_on) = {
         let config = config.read().await;
         (config.history_retention_days(), config.posting.enabled)
     };
@@ -62,7 +67,6 @@ async fn run_history_retention(db: &Database, config: &SharedConfig) {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs() as i64);
-    let posting_db = db.clone();
     let db = db.clone();
     match tokio::task::spawn_blocking(move || db.prune_history_by_age(days, now)).await {
         Ok(Ok(0)) => {}
@@ -81,26 +85,20 @@ async fn run_history_retention(db: &Database, config: &SharedConfig) {
         }
     }
 
-    // Settled upload jobs follow the same setting, with their NZB files.
+    // Settled upload jobs follow the same setting, with their NZB files,
+    // through the posting service so the presence of jobs follows a prune.
     // While posting is off nothing of it is read.
-    if !posting {
+    if !posting_on {
         return;
     }
     let now_ms = now.saturating_mul(1000);
-    match tokio::task::spawn_blocking(move || {
-        crate::posting::prune_settled_uploads(&posting_db, days, now_ms)
-    })
-    .await
-    {
-        Ok(Ok(0)) => {}
-        Ok(Ok(pruned)) => {
+    match posting.prune_settled(days, now_ms).await {
+        Ok(0) => {}
+        Ok(pruned) => {
             tracing::info!(days, pruned, "removed upload jobs past their retention");
         }
-        Ok(Err(error)) => {
-            tracing::warn!(error = %error, "upload retention pass failed");
-        }
         Err(error) => {
-            tracing::warn!(error = %error, "upload retention worker panicked");
+            tracing::warn!(error = %error, "upload retention pass failed");
         }
     }
 }

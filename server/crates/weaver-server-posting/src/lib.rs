@@ -19,8 +19,8 @@ mod tests;
 
 pub use activity::{UploadActivity, UploadCounts};
 pub use clock::PostingClock;
-pub use files::nzb_path;
-pub use retention::{PRUNE_BATCH, prune_settled_uploads};
+pub use files::{FAILED_NZB_SUFFIX, failed_nzb_path, nzb_path};
+pub use retention::PRUNE_BATCH;
 pub use service::{
     CreateRequest, FolderSource, LiveProgress, NntpSource, PlanPreview, PostingEnv, PostingError,
     PostingFolders, PostingService, RunMemory, buffer_bytes_for,

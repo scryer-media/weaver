@@ -3532,6 +3532,7 @@ export const nextFr: LocaleDictionary = {
   "next.posting.jobGone": "Tâche introuvable",
   "next.posting.jobGoneBody": "Cette tâche de publication n'existe plus.",
   "next.posting.downloadNzb": "Télécharger le NZB",
+  "next.posting.downloadFailedNzb": "Télécharger le NZB en échec",
   "next.posting.nzbFailed": "Le NZB n'a pas pu être téléchargé.",
   "next.posting.nzbSaved": "{{name}} enregistré.",
   "next.posting.remove": "Retirer la tâche",
@@ -3553,6 +3554,8 @@ export const nextFr: LocaleDictionary = {
     "La route de publication est indisponible",
   "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
     "Serveur injoignable ; nouvelles tentatives en cours",
+  "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
+    "Toutes les connexions au serveur sont occupées ; en attente",
   "next.posting.elapsed": "Écoulé",
   "next.posting.firstRunTitle": "Avant la première tâche",
   "next.posting.firstRunNote":

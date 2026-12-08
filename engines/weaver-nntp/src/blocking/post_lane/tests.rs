@@ -1937,3 +1937,176 @@ fn the_offered_deadline_covers_the_largest_encoding() {
     let start = Instant::now();
     assert!(article_deadline(start, bound) >= article_deadline(start, raw as usize * 2));
 }
+
+// Each article start and end a lane reports to its egress's upload policy.
+#[derive(Default)]
+struct ArticlesSeen(std::sync::Mutex<Vec<bool>>);
+
+impl crate::upload::UploadPolicy for ArticlesSeen {
+    fn admit(&self, _egress: u32) -> std::result::Result<crate::upload::UploadGrant, UploadHold> {
+        Ok(crate::upload::UploadGrant::default())
+    }
+
+    fn charge(&self, _egress: u32, _bytes: u64) {}
+
+    fn lane(&self, _egress: u32, _opened: bool) {}
+
+    fn article(&self, _egress: u32, started: bool) {
+        self.0.lock().unwrap().push(started);
+    }
+
+    fn changes(&self) -> UploadChange {
+        Box::pin(std::future::pending())
+    }
+}
+
+// An article starts once the server offers to take it, and ends when it is
+// finished or dropped unfinished: once each.
+#[test]
+fn an_article_is_counted_from_the_offer_to_its_end() {
+    let (config, server) = spawn_server(
+        LISTS_POST,
+        vec![
+            Step::Answer("POST", b"340 send article\r\n"),
+            Step::TakeArticle(b"240 <a@example.invalid> article posted\r\n"),
+            Step::Answer("POST", b"340 send article\r\n"),
+            Step::HangUpMidArticle(5),
+        ],
+    );
+    let seen = Arc::new(ArticlesSeen::default());
+    config
+        .dialer
+        .egress_controls
+        .set_upload_policy(seen.clone());
+
+    let mut lane = BlockingPostLane::connect(&config).unwrap();
+    assert!(seen.0.lock().unwrap().is_empty());
+    let mut in_flight = lane.begin_post(1000).unwrap();
+    assert_eq!(*seen.0.lock().unwrap(), [true]);
+    in_flight.write(b"Subject: a\r\n\r\nbody\r\n").unwrap();
+    in_flight.finish().unwrap();
+    assert_eq!(*seen.0.lock().unwrap(), [true, false]);
+
+    let mut in_flight = lane.begin_post(1000).unwrap();
+    in_flight.write(b"From:").unwrap();
+    drop(in_flight);
+    assert_eq!(*seen.0.lock().unwrap(), [true, false, true, false]);
+
+    let _ = finish(lane, server);
+    server_caps::forget(&config.host, config.port);
+}
+
+// A BODY lane gone idle as an owned download lane does: its recall hands
+// back its socket id and drops the lane, permit and all. The ids recalled
+// are kept.
+fn idle_download_lane(
+    lane: crate::blocking::BlockingBodyLane,
+) -> (
+    Arc<std::sync::Mutex<Option<crate::blocking::BlockingBodyLane>>>,
+    Arc<std::sync::Mutex<Vec<u64>>>,
+) {
+    let owned = Arc::new(std::sync::Mutex::new(Some(lane)));
+    let recalled = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hook = {
+        let owned = Arc::clone(&owned);
+        let recalled = Arc::clone(&recalled);
+        Arc::new(move |id| {
+            recalled.lock().unwrap().push(id);
+            drop(owned.lock().unwrap().take());
+        })
+    };
+    owned.lock().unwrap().as_ref().unwrap().mark_idle(hook);
+    (owned, recalled)
+}
+
+// An idle download lane holds the server's one permit. A posting lane that
+// finds none asks it to close through the recall its owner registered, on
+// the download route although the posting lane has a route of its own,
+// and the permit it gives back opens the posting lane at once. The next
+// download lease opens a fresh connection, as after an idle release.
+#[test]
+fn a_posting_lane_recalls_an_idle_download_lane_for_its_permit() {
+    let runtime = runtime();
+    let (port, server) = spawn_pool_server(3, b"340 send it\r\n", b"240 ok\r\n");
+    let (download, download_dials) = counted_route(&runtime);
+    let (post_route, post_dials) = counted_route(&runtime);
+    let client = pool_client(port, 1, download, Some(post_route));
+    let pool = client.pool();
+
+    let body = acquire_body(&client).unwrap();
+    let first = body.socket_id();
+    let (owned, recalled) = idle_download_lane(body);
+    let refused = refused_with(acquire_post(&client), "the idle lane holds the permit");
+    assert!(
+        matches!(refused, BlockingBodyLaneAcquireError::LocalCapacity),
+        "{refused:?}"
+    );
+    assert!(pool.recall_idle_download_lane(ServerId(0)));
+    assert_eq!(*recalled.lock().unwrap(), vec![first]);
+    assert!(owned.lock().unwrap().is_none());
+    let post = acquire_post(&client).expect("the recalled lane's permit opens a posting lane");
+    assert_eq!((post_dials.dials(), download_dials.dials()), (1, 1));
+    assert!(
+        !pool.recall_idle_download_lane(ServerId(0)),
+        "no idle download lane is left to ask"
+    );
+    drop(post);
+
+    let body = acquire_body(&client).expect("a download lease after the recall opens a lane");
+    assert_ne!(body.socket_id(), first);
+    assert_eq!(download_dials.dials(), 2);
+    drop(body);
+    drop(client);
+    assert_eq!(server.join().unwrap().len(), 3);
+}
+
+// A download lane with work in flight is never recalled. A posting lane
+// waits for its permit; the wait ends on the permit's return, and the
+// posting lane opens.
+#[test]
+fn a_busy_download_lane_is_waited_for_never_recalled() {
+    let runtime = runtime();
+    let (port, server) = spawn_pool_server(2, b"340 send it\r\n", b"240 ok\r\n");
+    let (download, _) = counted_route(&runtime);
+    let client = pool_client(port, 1, download, None);
+    let pool = client.pool();
+
+    let body = acquire_body(&client).unwrap();
+    body.mark_active();
+    let refused = refused_with(acquire_post(&client), "the busy lane holds the permit");
+    assert!(
+        matches!(refused, BlockingBodyLaneAcquireError::LocalCapacity),
+        "{refused:?}"
+    );
+    assert!(!pool.recall_idle_download_lane(ServerId(0)));
+    assert!(
+        !pool.wait_permit_returned(&[ServerId(0)], std::future::ready(())),
+        "a stop ends the wait"
+    );
+    std::thread::scope(|scope| {
+        let waiting =
+            scope.spawn(|| pool.wait_permit_returned(&[ServerId(0)], std::future::pending::<()>()));
+        drop(body);
+        assert!(waiting.join().unwrap(), "the permit came back");
+    });
+    let post = acquire_post(&client).expect("the returned permit opens a posting lane");
+    drop(post);
+    drop(client);
+    assert_eq!(server.join().unwrap().len(), 2);
+}
+
+// With a permit free, no idle download lane is asked to close.
+#[test]
+fn a_free_permit_recalls_no_idle_download_lane() {
+    let runtime = runtime();
+    let (port, server) = spawn_pool_server(1, b"340 send it\r\n", b"240 ok\r\n");
+    let (download, _) = counted_route(&runtime);
+    let client = pool_client(port, 2, download, None);
+
+    let (owned, recalled) = idle_download_lane(acquire_body(&client).unwrap());
+    assert!(!client.pool().recall_idle_download_lane(ServerId(0)));
+    assert!(recalled.lock().unwrap().is_empty());
+    drop(owned.lock().unwrap().take());
+    drop(client);
+    assert_eq!(server.join().unwrap().len(), 1);
+}

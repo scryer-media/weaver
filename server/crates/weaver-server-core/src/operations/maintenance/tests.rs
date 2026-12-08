@@ -264,8 +264,8 @@ async fn history_retention_prunes_upload_jobs_only_while_posting_is_on() {
             total_bytes: 1,
             total_articles: 1,
             staging_bytes: 0,
-            format_version: 1,
-            state: vec![1],
+            plan_format: 1,
+            plan: vec![1],
             tags: Vec::new(),
         })
         .unwrap();
@@ -286,11 +286,18 @@ async fn history_retention_prunes_upload_jobs_only_while_posting_is_on() {
     config.history_retention_days = Some(1);
     config.posting.enabled = false;
     let config: SharedConfig = std::sync::Arc::new(tokio::sync::RwLock::new(config));
+    let temp = tempfile::tempdir().unwrap();
+    let env = crate::posting::PostingEnv::new(
+        temp.path().join("intermediate"),
+        temp.path().join("data"),
+        std::sync::Arc::new(|| None),
+    );
+    let posting = crate::posting::PostingService::start(db.clone(), env, true).await;
 
-    run_history_retention(&db, &config).await;
+    run_history_retention(&db, &config, &posting).await;
     assert!(store.job(id).unwrap().is_some());
 
     config.write().await.posting.enabled = true;
-    run_history_retention(&db, &config).await;
+    run_history_retention(&db, &config, &posting).await;
     assert!(store.job(id).unwrap().is_none());
 }

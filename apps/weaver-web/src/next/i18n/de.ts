@@ -3540,6 +3540,7 @@ export const nextDe: LocaleDictionary = {
   "next.posting.jobGone": "Auftrag nicht gefunden",
   "next.posting.jobGoneBody": "Dieser Posting-Auftrag existiert nicht mehr.",
   "next.posting.downloadNzb": "NZB herunterladen",
+  "next.posting.downloadFailedNzb": "Fehlgeschlagenes NZB herunterladen",
   "next.posting.nzbFailed": "Die NZB konnte nicht heruntergeladen werden.",
   "next.posting.nzbSaved": "{{name}} gespeichert.",
   "next.posting.remove": "Auftrag entfernen",
@@ -3560,6 +3561,8 @@ export const nextDe: LocaleDictionary = {
     "Posting-Route ist nicht verfügbar",
   "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
     "Server nicht erreichbar; es wird weiter versucht",
+  "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
+    "Alle Serververbindungen sind belegt; es wird auf eine gewartet",
   "next.posting.elapsed": "Vergangen",
   "next.posting.firstRunTitle": "Vor dem ersten Auftrag",
   "next.posting.firstRunNote":

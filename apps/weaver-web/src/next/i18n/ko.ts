@@ -3390,6 +3390,7 @@ export const nextKo: LocaleDictionary = {
   "next.posting.jobGone": "작업을 찾을 수 없음",
   "next.posting.jobGoneBody": "이 게시 작업은 더 이상 없습니다.",
   "next.posting.downloadNzb": "NZB 다운로드",
+  "next.posting.downloadFailedNzb": "실패한 NZB 다운로드",
   "next.posting.nzbFailed": "NZB를 다운로드하지 못했습니다.",
   "next.posting.nzbSaved": "{{name}}을(를) 저장했습니다.",
   "next.posting.remove": "작업 제거",
@@ -3409,6 +3410,8 @@ export const nextKo: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_ROUTE_DOWN": "게시 경로를 사용할 수 없음",
   "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
     "서버에 연결할 수 없음, 계속 재시도 중",
+  "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
+    "서버 연결이 모두 사용 중, 빈 연결을 기다리는 중",
   "next.posting.elapsed": "경과 시간",
   "next.posting.firstRunTitle": "첫 작업 전에",
   "next.posting.firstRunNote":

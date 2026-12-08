@@ -43,8 +43,9 @@ use thiserror::Error;
 use weaver_nntp::PostDisposition;
 use weaver_nntp::post_article::{MAX_LINE_LENGTH, MIN_LINE_LENGTH, PostArticleError};
 use weaver_nzb::{
-    Nzb, NzbCheckFault, NzbError, NzbFile, NzbMeta, NzbSegment, PostedFile, PostedManifest,
-    PostedPart, check_posted_nzb, file_hash_tags, write_nzb,
+    INCOMPLETE_META, INCOMPLETE_META_VALUE, Nzb, NzbCheckFault, NzbError, NzbFile, NzbMeta,
+    NzbSegment, PostedFile, PostedManifest, PostedPart, check_nzb_well_formed, check_posted_nzb,
+    file_hash_tags, parse_nzb, write_nzb,
 };
 use weaver_yenc::BodyEncoder;
 
@@ -557,6 +558,18 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
         owners: &[u32],
         workers: Vec<PipelineWorker<'s, 'a, C, E>>,
     ) -> Result<PostedJob, Halt<E>> {
+        self.post_keeping_accepted(owners, workers, None)
+    }
+
+    // `post`, and when the run fails on a part or a worker after a server
+    // accepted some of its articles, or its NZB fails its checks, the NZB of
+    // what was accepted into `accepted`: see `accepted_nzb`.
+    pub(crate) fn post_keeping_accepted<'s, E: Send>(
+        &self,
+        owners: &[u32],
+        workers: Vec<PipelineWorker<'s, 'a, C, E>>,
+        mut accepted: Option<&mut Option<Vec<u8>>>,
+    ) -> Result<PostedJob, Halt<E>> {
         let job = self.job;
         if job.files.is_empty() {
             return Err(Halt::Post(PostJobError::NoFiles));
@@ -647,8 +660,15 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
         let worker_error = worker_error
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner);
-        match ledger.into_finished() {
-            Ok(files) => self.finish(files).map_err(Halt::Post),
+        let shared = Arc::clone(&ledger.shared);
+        let ended = ledger.into_finished();
+        if let (Some(slot), Err(Ended::Stopped(_) | Ended::WorkerFailed)) =
+            (accepted.as_deref_mut(), &ended)
+        {
+            *slot = self.accepted_nzb(&shared.lock());
+        }
+        match ended {
+            Ok(files) => self.finish(files, accepted).map_err(Halt::Post),
             Err(Ended::Stopped(error)) => Err(Halt::Post(error)),
             Err(Ended::WorkerFailed) => match worker_error {
                 Some(error) => Err(Halt::Worker(error)),
@@ -658,8 +678,84 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
         }
     }
 
+    // The NZB of a run that failed: each opened file's parts a server
+    // accepted, under the id it accepted, whose article size is known. A part
+    // an earlier run delivered whose article this run has not read again has
+    // no size, and is left out. The head carries `INCOMPLETE_META` first, then
+    // the whole-file hashes of the listed files read whole. `None` when
+    // nothing qualifies, or the document is not well formed.
+    fn accepted_nzb(&self, state: &ledger::State) -> Option<Vec<u8>> {
+        let job = self.job;
+        let total_files = u32::try_from(job.files.len()).unwrap_or(u32::MAX);
+        let mut nzb_files = Vec::new();
+        let mut hash_entries = Vec::new();
+        for (index, (file, held)) in job.files.iter().zip(&state.files).enumerate() {
+            let Some(opened) = held.opened.as_ref() else {
+                continue;
+            };
+            let reference = FileRef {
+                index: u32::try_from(index).unwrap_or(u32::MAX),
+                total_files,
+                real_name: &file.name,
+                parts: opened.parts.count(),
+                file_size: opened.parts.file_size(),
+            };
+            let segments: Vec<NzbSegment> = (0..opened.parts.count())
+                .filter_map(|part| {
+                    let bytes = opened.encoded_bytes.get(part as usize).copied()?;
+                    if !opened.delivered.get(part) || bytes == 0 {
+                        return None;
+                    }
+                    let message_id = match held.server_ids.get(&part) {
+                        Some(id) => id.clone(),
+                        None => {
+                            job.identity
+                                .article(&reference, part, held.attempt(part))
+                                .message_id
+                        }
+                    };
+                    Some(NzbSegment {
+                        number: part + 1,
+                        bytes,
+                        message_ids: vec![message_id],
+                    })
+                })
+                .collect();
+            if segments.is_empty() {
+                continue;
+            }
+            if let Some(hashes) = held.hashes {
+                hash_entries.push((file.name.as_str(), hashes.crc32, hashes.blake3));
+            }
+            nzb_files.push(NzbFile {
+                poster: job.identity.article(&reference, 0, held.attempt(0)).from,
+                subject: job.identity.nzb_subject(&reference),
+                date: held.first_accepted.unwrap_or(job.date_unix),
+                groups: job.groups.clone(),
+                segments,
+            });
+        }
+        if nzb_files.is_empty() {
+            return None;
+        }
+        incomplete_nzb(Nzb {
+            meta: NzbMeta {
+                title: job.title.clone(),
+                tags: file_hash_tags(&hash_entries),
+                ..NzbMeta::default()
+            },
+            files: nzb_files,
+        })
+    }
+
     // The delivered files, their NZB, and the check that it describes them.
-    fn finish(&self, files: Vec<FinishedFile>) -> Result<PostedJob, PostJobError> {
+    // An NZB that fails the check goes to `accepted`, marked incomplete, when
+    // it is well formed.
+    fn finish(
+        &self,
+        files: Vec<FinishedFile>,
+        accepted: Option<&mut Option<Vec<u8>>>,
+    ) -> Result<PostedJob, PostJobError> {
         let job = self.job;
         let total_files = u32::try_from(job.files.len()).unwrap_or(u32::MAX);
         let mut delivered = Vec::with_capacity(files.len());
@@ -737,6 +833,9 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
         let bytes = write_nzb(&nzb).map_err(PostJobError::NzbUnwritable)?;
         let faults = check_posted_nzb(&bytes, &manifest);
         if !faults.is_empty() {
+            if let Some(slot) = accepted {
+                *slot = incomplete_nzb(nzb);
+            }
             return Err(PostJobError::NzbFaults(faults));
         }
         Ok(PostedJob {
@@ -744,6 +843,24 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
             nzb: bytes,
         })
     }
+}
+
+// `nzb` written as a failed job's NZB: `INCOMPLETE_META` as the head's first
+// tag, once. `None` when it cannot be written or is not well formed.
+fn incomplete_nzb(mut nzb: Nzb) -> Option<Vec<u8>> {
+    nzb.meta.tags.retain(|(key, _)| key != INCOMPLETE_META);
+    nzb.meta.tags.insert(
+        0,
+        (INCOMPLETE_META.to_owned(), INCOMPLETE_META_VALUE.to_owned()),
+    );
+    let bytes = write_nzb(&nzb).ok()?;
+    check_nzb_well_formed(&bytes).is_empty().then_some(bytes)
+}
+
+// A complete NZB, `bytes`, written again as a failed job's NZB: for a job
+// whose every article was accepted but which failed after its NZB was made.
+pub(crate) fn mark_incomplete(bytes: &[u8]) -> Option<Vec<u8>> {
+    incomplete_nzb(parse_nzb(bytes).ok()?)
 }
 
 // The loopback server, clock and harness here are shared with the job's

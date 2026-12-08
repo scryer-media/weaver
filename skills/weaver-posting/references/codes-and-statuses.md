@@ -81,6 +81,7 @@ status, and clears by itself when the cause ends; the job stays `POSTING`.
 | `POSTING_HELD_UPLOAD_LIMIT_ZERO` | The upload limit of egress `hold.egress`, or the global upload limit, is zero. Posting resumes when the limit is raised. |
 | `POSTING_HELD_ROUTE_DOWN` | The posting route has no leg up; `hold.egress` is null. Posting resumes when a leg comes back. |
 | `POSTING_HELD_SERVER_UNREACHABLE` | A server has dropped or refused connections for five minutes with no article accepted; `hold.egress` is null. Weaver keeps redialling once a minute and posting resumes when the server takes an article. |
+| `POSTING_HELD_CONNECTIONS_BUSY` | Every connection of the server is in use by work in flight, downloads included; `hold.egress` is null. A connection a download holds while idle is given up for the post at once and does not hold the job. Posting resumes as soon as a connection comes back. |
 
 The article in flight when a hold starts finishes; no new one starts until
 the hold ends. Changing limits is `weaver-configure`, with the operator's yes.

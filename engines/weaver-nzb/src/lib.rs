@@ -26,9 +26,10 @@ pub use parser::{
     parse_nzb_reader, parse_nzb_reader_files, parse_nzb_with_diagnostics,
 };
 pub use post_check::{
-    HashKind, HeaderProblem, MessageIdProblem, NzbCheckFault, ParseProblem, PasswordProblem,
-    PostedFile, PostedManifest, PostedPart, RoundTripBreak, SizeProblem, check_posted_nzb,
-    file_hash_tags, parse_file_hash,
+    HashKind, HeaderProblem, INCOMPLETE_META, INCOMPLETE_META_VALUE, MessageIdProblem,
+    NzbCheckFault, ParseProblem, PasswordProblem, PostedFile, PostedManifest, PostedPart,
+    RoundTripBreak, SizeProblem, check_nzb_well_formed, check_posted_nzb, file_hash_tags,
+    is_incomplete, parse_file_hash,
 };
 pub use types::{Nzb, NzbFile, NzbMeta, NzbSegment};
 pub use writer::{SEGMENT_BYTES_LIMIT, write_nzb};

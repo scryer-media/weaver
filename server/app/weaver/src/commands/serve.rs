@@ -656,6 +656,7 @@ pub(crate) async fn run(
         handle.clone(),
         shared_config.clone(),
         startup_disk_work.clone(),
+        posting.clone(),
     );
 
     // The UI's restart button reaches the serve loop through this handle; the

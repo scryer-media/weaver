@@ -69,6 +69,9 @@ pub(crate) enum Failure {
 pub(crate) struct RunEnd {
     pub(crate) outcome: Result<(String, u64, [u8; 32]), Failure>,
     pub(crate) articles: u64,
+    // A run that settles Failed after a server accepted some of its
+    // articles: the NZB of those, written at `files::failed_nzb_path`.
+    pub(crate) failed_nzb: Option<(String, u64, [u8; 32])>,
 }
 
 // The folders one run writes in: the staging folder the job recorded at
@@ -342,6 +345,7 @@ async fn turn(
     .unwrap_or_else(|error| RunEnd {
         outcome: Err(Failure::Panicked(error.to_string())),
         articles: 0,
+        failed_nzb: None,
     });
 
     let finishing = Arc::clone(inner);
@@ -506,7 +510,13 @@ fn execute(
     // an earlier job of the same id left there (after a restore resets the
     // jobs) is not resumed from or kept.
     if first {
-        files::clear_leftovers(&folders.staging, &files::nzb_path(&folders.data, live.id));
+        files::clear_leftovers(
+            &folders.staging,
+            &[
+                files::nzb_path(&folders.data, live.id),
+                files::failed_nzb_path(&folders.data, live.id),
+            ],
+        );
     }
     // A recovery run cut short by a hard kill leaves its in-progress
     // outputs behind; none of them is resumed from.
@@ -523,14 +533,38 @@ fn execute(
         cancel: &live.cancel,
     };
     let run = run_job(&plan, &options, &context);
+    let mut failed_nzb = None;
     let outcome = match run.outcome {
         Ok(posted) => files::write_nzb(&folders.data, live.id, &posted.nzb).map_err(Failure::Nzb),
-        Err(error) => Err(Failure::Job(error)),
+        Err(error) => {
+            // Only a run that settles Failed keeps the NZB of what was
+            // accepted: a paused run resumes and writes the whole one.
+            if settles_failed(&error)
+                && let Some(nzb) = &run.failed_nzb
+            {
+                match files::write_failed_nzb(&folders.data, live.id, nzb) {
+                    Ok(written) => failed_nzb = Some(written),
+                    Err(write_error) => {
+                        tracing::warn!(id = live.id, %write_error, "a failed posting job's NZB could not be written");
+                    }
+                }
+            }
+            Err(Failure::Job(error))
+        }
     };
     RunEnd {
         outcome,
         articles: run.report.articles,
+        failed_nzb,
     }
+}
+
+// Whether `finish` settles a run that ended with `error` as Failed.
+fn settles_failed(error: &JobError) -> bool {
+    !matches!(
+        error,
+        JobError::Cancelled | JobError::Post(PostJobError::StateSaveFailed(_))
+    )
 }
 
 // Write how a run ended.
@@ -591,7 +625,12 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
             .stopped(id, UploadStatus::Paused, counters, Some(failure(&error))),
         Err(Failure::Job(error)) => {
             delete_staging(inner, id, staging);
-            settle(UploadStatus::Failed, Some(failure(&error)), None, None)
+            settle(
+                UploadStatus::Failed,
+                Some(failure(&error)),
+                end.failed_nzb,
+                None,
+            )
         }
         Err(Failure::Nzb(error)) => {
             delete_staging(inner, id, staging);
