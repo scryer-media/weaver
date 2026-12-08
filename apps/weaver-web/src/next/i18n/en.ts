@@ -3414,6 +3414,8 @@ export const nextEn: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_ROUTE_DOWN": "Posting route is down",
   "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
     "Server cannot be reached; still retrying",
+  "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
+    "All server connections are in use; waiting for one",
   "next.posting.elapsed": "Elapsed",
   "next.posting.firstRunTitle": "Before the first job",
   "next.posting.firstRunNote":

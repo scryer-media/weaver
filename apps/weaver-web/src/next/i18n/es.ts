@@ -3525,6 +3525,8 @@ export const nextEs: LocaleDictionary = {
     "La ruta de publicación no está disponible",
   "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
     "No se puede acceder al servidor; se sigue reintentando",
+  "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
+    "Todas las conexiones del servidor están en uso; esperando una",
   "next.posting.elapsed": "Transcurrido",
   "next.posting.firstRunTitle": "Antes del primer trabajo",
   "next.posting.firstRunNote":

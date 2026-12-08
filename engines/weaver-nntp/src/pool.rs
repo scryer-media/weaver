@@ -1003,6 +1003,61 @@ impl NntpPool {
             && self.semaphores[idx].available_permits() > 0
     }
 
+    // A posting lane found every one of `server`'s permits held: ask one
+    // idle download lane holding a permit to close, through the recall its
+    // owner registered on the download route's sockets when it went idle.
+    // Its permit comes back when the owner drops it. A lane with work in
+    // flight has no recall and is never asked. True when one was asked.
+    pub fn recall_idle_download_lane(&self, server: ServerId) -> bool {
+        let idx = server.0;
+        idx < self.semaphores.len()
+            && self.semaphores[idx].available_permits() == 0
+            && self.route(idx, RouteRole::Download).sockets.recall_idle()
+    }
+
+    // Block until a permit of one of `servers` is back in the pool, or
+    // `stop` is ready. The permit is taken as it comes back and let go at
+    // once, so the caller's next lease finds it: the wait ends on the return
+    // itself, with nothing polled. False when `stop` came first, or there is
+    // no such server.
+    pub fn wait_permit_returned<T>(
+        &self,
+        servers: &[ServerId],
+        stop: impl std::future::Future<Output = T>,
+    ) -> bool {
+        let known: Vec<usize> = servers
+            .iter()
+            .map(|server| server.0)
+            .filter(|&idx| idx < self.semaphores.len())
+            .collect();
+        let Some(&first) = known.first() else {
+            return false;
+        };
+        let runtime = self.route(first, RouteRole::Post).dialer.runtime.clone();
+        let mut returned = known
+            .into_iter()
+            .map(|idx| Box::pin(Arc::clone(&self.semaphores[idx]).acquire_owned()))
+            .collect::<Vec<_>>();
+        let any_returned = std::future::poll_fn(move |context| {
+            for permit in &mut returned {
+                if let std::task::Poll::Ready(permit) =
+                    std::future::Future::poll(permit.as_mut(), context)
+                {
+                    // A closed semaphore returns nothing to wait for.
+                    return std::task::Poll::Ready(permit.is_ok());
+                }
+            }
+            std::task::Poll::Pending
+        });
+        runtime.block_on(async {
+            tokio::select! {
+                biased;
+                _ = stop => false,
+                returned = any_returned => returned,
+            }
+        })
+    }
+
     // Whether server `idx`'s download route takes connections now.
     pub fn route_available(&self, idx: usize) -> bool {
         self.route_available_for(idx, RouteRole::Download)

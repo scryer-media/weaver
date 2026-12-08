@@ -3561,6 +3561,8 @@ export const nextDe: LocaleDictionary = {
     "Posting-Route ist nicht verfügbar",
   "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
     "Server nicht erreichbar; es wird weiter versucht",
+  "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
+    "Alle Serververbindungen sind belegt; es wird auf eine gewartet",
   "next.posting.elapsed": "Vergangen",
   "next.posting.firstRunTitle": "Vor dem ersten Auftrag",
   "next.posting.firstRunNote":

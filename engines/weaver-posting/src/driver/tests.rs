@@ -2578,3 +2578,71 @@ fn a_failed_save_is_tried_again_and_the_job_goes_on() {
 
 mod pipeline;
 mod upload;
+
+// A download lane of the server the job posts to, holding one of its
+// connection permits, its work in flight.
+fn download_lane(harness: &Harness) -> weaver_nntp::blocking::BlockingBodyLane {
+    let lane = harness
+        .client
+        .try_acquire_blocking_body_lane(&[], weaver_nntp::ServerSet::EMPTY)
+        .expect("a free permit opens a download lane");
+    lane.mark_active();
+    lane
+}
+
+// The server's one connection is held by an idle download lane: the job's
+// lane asks it to close, through the recall its owner registered, and takes
+// its connection at once. Nothing waits on the clock and nothing is held.
+#[test]
+fn a_post_takes_an_idle_download_lanes_connection_at_once() {
+    let files = make_files(&[2 * 65_536]);
+    let harness = Harness::new(Script::default(), 1);
+    let lane = download_lane(&harness);
+    let owned = Arc::new(Mutex::new(Some(lane)));
+    let recalls = Arc::new(AtomicUsize::new(0));
+    let hook = {
+        let owned = Arc::clone(&owned);
+        let recalls = Arc::clone(&recalls);
+        Arc::new(move |_id| {
+            recalls.fetch_add(1, Ordering::SeqCst);
+            drop(owned.lock().unwrap().take());
+        })
+    };
+    owned.lock().unwrap().as_ref().unwrap().mark_idle(hook);
+
+    let job = job(&files, 1);
+    harness.run(&job).expect("the job is delivered");
+    assert_eq!(recalls.load(Ordering::SeqCst), 1);
+    assert!(owned.lock().unwrap().is_none());
+    assert_eq!(harness.clock.now(), Duration::ZERO);
+    assert_eq!(harness.progress.holds.current(), None);
+    assert_eq!(harness.server.lock().articles().len(), 2);
+}
+
+// The server's one connection does download work: the job's lane waits,
+// the job is held as every connection busy, and nothing is offered. When
+// the download lane lets its connection go, the hold clears and the job
+// posts, with no clock advance.
+#[test]
+fn a_post_waits_held_while_every_connection_does_work_then_posts() {
+    let files = make_files(&[2 * 65_536]);
+    let harness = Harness::new(Script::default(), 1);
+    let lane = download_lane(&harness);
+    let job = job(&files, 1);
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| harness.run(&job));
+        assert_eq!(
+            harness.progress.holds.wait_held(),
+            PostHold {
+                code: PostHoldCode::ConnectionsBusy,
+                egress: None,
+            }
+        );
+        assert_eq!(harness.server.lock().offers(), 0);
+        drop(lane);
+        running.join().unwrap().expect("the job is delivered");
+    });
+    assert_eq!(harness.clock.now(), Duration::ZERO);
+    assert_eq!(harness.progress.holds.current(), None);
+    assert_eq!(harness.server.lock().articles().len(), 2);
+}

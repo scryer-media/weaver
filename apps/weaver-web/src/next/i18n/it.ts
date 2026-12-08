@@ -3532,6 +3532,8 @@ export const nextIt: LocaleDictionary = {
     "La rotta di pubblicazione non è disponibile",
   "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
     "Server non raggiungibile; nuovi tentativi in corso",
+  "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
+    "Tutte le connessioni al server sono in uso; in attesa di una",
   "next.posting.elapsed": "Trascorso",
   "next.posting.firstRunTitle": "Prima del primo lavoro",
   "next.posting.firstRunNote":
