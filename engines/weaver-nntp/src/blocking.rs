@@ -51,6 +51,12 @@ use crate::transfer::{
 };
 use crate::types::{ArticleId, Capabilities, Response};
 
+mod post_lane;
+pub use post_lane::{
+    BlockingPostLane, POST_WRITE_FLOOR_BYTES_PER_SEC, PostDisposition, PostFailure, PostPoint,
+    PostVerdict, post_verdict,
+};
+
 const MIN_TIMEOUT: Duration = Duration::from_secs(1);
 #[cfg(not(windows))]
 const S2N_BLOCKING_IO_SLICE: Duration = Duration::from_millis(100);
@@ -244,6 +250,12 @@ pub struct BlockingNntpConnection {
     // Command-to-status-line time of the CAPABILITIES exchange session setup
     // made, when it made one.
     capabilities_round_trip: Option<Duration>,
+    // That exchange was answered with a listing (101), which `capabilities`
+    // now holds.
+    capabilities_listed: bool,
+    // The greeting was 200 ("posting allowed") rather than 201. Recorded
+    // only: RFC 3977 5.1.2 calls the distinction insufficient in practice.
+    greeting_allows_posting: bool,
     // Armed when session setup declined to select a group this caller
     // offered, because the server has never been shown to need one. See
     // [`crate::server_caps`].
@@ -1400,6 +1412,8 @@ impl BlockingNntpConnection {
             checkpoint_plan: CheckpointPlan::None,
             last_response_line_wait: Duration::ZERO,
             capabilities_round_trip: None,
+            capabilities_listed: false,
+            greeting_allows_posting: false,
             group_probe_armed: false,
             health: None,
         };
@@ -1422,7 +1436,7 @@ impl BlockingNntpConnection {
         }
         debug!(code = greeting.code.raw(), msg = %greeting.message, "received blocking NNTP greeting");
         match greeting.code.raw() {
-            200 | 201 => {}
+            200 | 201 => conn.greeting_allows_posting = greeting.code.raw() == 200,
             400 | 502 => {
                 return Err(NntpError::from_login_status(
                     greeting.code,
@@ -1519,6 +1533,11 @@ impl BlockingNntpConnection {
         &self.capabilities
     }
 
+    // Whether the greeting was 200 rather than 201. Nothing acts on it.
+    pub fn greeting_allows_posting(&self) -> bool {
+        self.greeting_allows_posting
+    }
+
     // How long the CAPABILITIES command session setup sent took to answer;
     // `None` when setup sent none.
     pub fn capabilities_round_trip(&self) -> Option<Duration> {
@@ -1590,14 +1609,26 @@ impl BlockingNntpConnection {
 
     fn fetch_capabilities(&mut self) -> Result<()> {
         let started = Instant::now();
-        let resp = self.send_command(&Command::Capabilities)?;
+        let listing = self.request_capabilities()?;
         self.capabilities_round_trip = Some(started.elapsed());
-        if resp.code.raw() == 101 {
-            let data = self.read_multiline_data()?;
-            self.capabilities = Capabilities::parse(&data);
-            trace!(caps = ?self.capabilities, "parsed blocking NNTP capabilities");
+        if let Some(listing) = listing {
+            self.capabilities = listing;
+            self.capabilities_listed = true;
         }
         Ok(())
+    }
+
+    // Ask CAPABILITIES and parse the listing. `None` when the server answers
+    // with anything but a listing; the connection is in step either way.
+    fn request_capabilities(&mut self) -> Result<Option<Capabilities>> {
+        let resp = self.send_command(&Command::Capabilities)?;
+        if resp.code.raw() != 101 {
+            return Ok(None);
+        }
+        let data = self.read_multiline_data()?;
+        let listing = Capabilities::parse(&data);
+        trace!(caps = ?listing, "parsed blocking NNTP capabilities");
+        Ok(Some(listing))
     }
 
     fn authenticate(&mut self, username: &str, password: &str) -> Result<()> {
@@ -1727,14 +1758,16 @@ impl BlockingNntpConnection {
 
     fn write_command_frame_with_timeout(&mut self, cmd: &Command, timeout: Duration) -> Result<()> {
         let encoded = cmd.encode();
-        self.transport
-            .write_all(&encoded, timeout)
-            .inspect_err(|_| {
-                if let Some(outcome) = &self.route_outcome {
-                    outcome.failed();
-                }
-            })?;
-        Ok(())
+        self.write_bytes_with_timeout(&encoded, timeout)
+    }
+
+    // Hand `bytes` to the transport whole, within `timeout`.
+    fn write_bytes_with_timeout(&mut self, bytes: &[u8], timeout: Duration) -> Result<()> {
+        self.transport.write_all(bytes, timeout).inspect_err(|_| {
+            if let Some(outcome) = &self.route_outcome {
+                outcome.failed();
+            }
+        })
     }
 
     fn write_command_frame_with_active_budget(
@@ -2922,15 +2955,35 @@ impl BlockingManualTlsStream {
         }
     }
 
-    fn write_all(&mut self, bytes: &[u8], timeout: Duration) -> Result<()> {
+    // rustls queues at most `DEFAULT_BUFFER_LIMIT` (64 KiB) of plaintext and
+    // takes only part of a write past it, so a write larger than that (an
+    // article) is fed in what the queue accepts, and the queue is drained to
+    // the socket between pieces.
+    fn write_all(&mut self, mut bytes: &[u8], timeout: Duration) -> Result<()> {
         self.tcp
             .set_write_timeout(Some(timeout))
             .map_err(NntpError::Io)?;
-        self.session
-            .buffer_plaintext(bytes)
-            .map_err(NntpError::Io)?;
-        self.stats.tls_send_calls += 1;
-        self.flush_outbound().map_err(NntpError::Io)
+        loop {
+            let taken = self
+                .session
+                .buffer_plaintext_partial(bytes)
+                .map_err(NntpError::Io)?;
+            self.stats.tls_send_calls += 1;
+            let queued = self.session.has_outbound();
+            bytes = &bytes[taken..];
+            self.flush_outbound().map_err(NntpError::Io)?;
+            if bytes.is_empty() {
+                return Ok(());
+            }
+            if taken == 0 && !queued {
+                // Nothing was waiting to make room for, so another try
+                // would take nothing either.
+                return Err(NntpError::Io(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "TLS session took no plaintext",
+                )));
+            }
+        }
     }
 
     fn flush(&mut self, timeout: Duration) -> Result<()> {
@@ -3530,6 +3583,10 @@ fn clone_nntp_error(error: &NntpError) -> NntpError {
         },
         NntpError::AccessDenied => NntpError::AccessDenied,
         NntpError::TlsRequired => NntpError::TlsRequired,
+        NntpError::PostingNotPermitted => NntpError::PostingNotPermitted,
+        NntpError::PostingFailed { message } => NntpError::PostingFailed {
+            message: message.clone(),
+        },
         NntpError::PoolExhausted => NntpError::PoolExhausted,
         NntpError::PoolShutdown => NntpError::PoolShutdown,
         NntpError::Stopped => NntpError::Stopped,

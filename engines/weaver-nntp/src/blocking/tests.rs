@@ -1465,6 +1465,42 @@ fn blocking_starttls_refusal_fails_the_connect() {
     handle.join().unwrap();
 }
 
+// A write far past rustls's 64 KiB plaintext queue goes out whole, in
+// pieces, on the manual rustls stream. Each line is a command the server
+// does not know, so one 500 per line proves every line arrived intact and
+// in order, and the GROUP after them proves the session is still in step.
+#[test]
+fn blocking_rustls_writes_past_the_plaintext_queue() {
+    const LINE: usize = 1024;
+    const LINES: usize = 1229; // 1.2 MiB
+    let (config, handle, ca_path) = spawn_tls_nntp_server(Vec::new());
+    let mut conn = connect_with_backend(&config, NntpTlsBackend::ManualRustls);
+    assert!(matches!(conn.transport, BlockingTransport::Rustls(_)));
+
+    let mut payload = Vec::with_capacity(LINE * LINES);
+    for index in 0..LINES {
+        let start = payload.len();
+        payload.extend_from_slice(format!("XUNKNOWN {index} ").as_bytes());
+        payload.resize(start + LINE - 2, b'a' + (index % 26) as u8);
+        payload.extend_from_slice(b"\r\n");
+    }
+    assert!(payload.len() >= 1200 * 1024);
+    let sends_before = conn.stats().tls_send_calls;
+    conn.write_bytes_with_timeout(&payload, Duration::from_secs(5))
+        .unwrap();
+    conn.flush_commands().unwrap();
+    assert!(conn.stats().tls_send_calls - sends_before > 1);
+
+    for index in 0..LINES {
+        let response = conn.read_response().unwrap();
+        assert_eq!(response.code.raw(), 500, "line {index}");
+    }
+    conn.select_group("alt.test").unwrap();
+    conn.quit().unwrap();
+    handle.join().unwrap();
+    let _ = std::fs::remove_file(ca_path);
+}
+
 #[test]
 fn blocking_rustls_reads_single_body_response() {
     tls_lane_reads_single_body_response(NntpTlsBackend::ManualRustls);

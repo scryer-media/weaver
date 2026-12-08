@@ -1354,6 +1354,9 @@ fn cooldown_reason(err: &NntpError) -> Option<CooldownReason> {
         // it here strands every download behind a 10 s transient cooldown when
         // only one server is configured.
         NntpError::AcquireTimeout(_) => None,
+        // A refused post is the server's answer about posting; the
+        // connection that carried it is in step.
+        NntpError::PostingNotPermitted | NntpError::PostingFailed { .. } => None,
         _ => None,
     }
 }

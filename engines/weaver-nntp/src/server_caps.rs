@@ -9,8 +9,11 @@
 // AUTHINFO USER/PASS — four round trips including the TCP handshake. Nothing
 // else is ever sent at setup, and in particular `MODE READER` never is: it is
 // only meaningful to a dual-mode (transit + reader) server that starts in
-// transit mode, weaver never posts or feeds, and paying a fifth round trip on
-// every connection to every provider to guard against that is a bad trade.
+// transit mode, weaver never feeds, and RFC 3977 forbids it after AUTHINFO.
+// Paying a fifth round trip on every connection to every provider to guard
+// against that is a bad trade. A posting connection asks `CAPABILITIES`
+// once per server instead, and the server's answer to `POST` itself is what
+// settles whether it takes posts.
 //
 // What is recorded here instead is the far narrower set of things a server
 // can only tell us by refusing something:
@@ -21,6 +24,8 @@
 // - It does not implement `STAT`, or does not implement `HEAD` (500).
 //   The existence probe uses whichever of the two the server does answer, and
 //   settles for the one verdict when only one is available.
+// - Whether it takes posts: what its `CAPABILITIES` listing says, and then
+//   what it answered to `POST` (340, or 440 or 500).
 //
 // Refusals of this kind are answers, not faults: the connection that received
 // one is still perfectly healthy and keeps being used.
@@ -41,6 +46,8 @@ pub struct ServerCapabilities {
     pub stat: bool,
     // The server answers `HEAD`. Assumed until it says otherwise.
     pub head: bool,
+    // What the server has shown about taking posts.
+    pub posting: Posting,
 }
 
 impl Default for ServerCapabilities {
@@ -49,8 +56,31 @@ impl Default for ServerCapabilities {
             requires_group: false,
             stat: true,
             head: true,
+            posting: Posting::Unknown,
         }
     }
+}
+
+// What one server has shown about taking posts.
+//
+// The `CAPABILITIES` listing is advisory (RFC 3977 5.1.2: the greeting, and
+// so any up-front claim, "has turned out in practice to be insufficient"),
+// so it only ever fills in `Unknown`. The server's answer to `POST` is the
+// final word: a 340 is `Accepted` whatever the listing said, and a later 440
+// or 500 is `Refused` whatever came before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Posting {
+    // Nothing is known yet.
+    #[default]
+    Unknown,
+    // The `CAPABILITIES` listing has a `POST` line.
+    Advertised,
+    // The `CAPABILITIES` listing has no `POST` line.
+    NotAdvertised,
+    // The server answered `POST` with 340.
+    Accepted,
+    // The server answered `POST` with 440 or 500.
+    Refused,
 }
 
 // Whether `code` is a server saying it does not implement the command at all,
@@ -139,6 +169,44 @@ pub fn note_head_unsupported(host: &str, port: u16) -> bool {
     })
 }
 
+// What this host has shown about taking posts.
+pub fn posting_for(host: &str, port: u16) -> Posting {
+    capabilities_for(host, port).posting
+}
+
+// Record what this host's `CAPABILITIES` listing says about `POST`. Only an
+// `Unknown` host moves: the listing never overrides an answer to `POST`.
+pub fn note_posting_advertised(host: &str, port: u16, advertised: bool) {
+    update(host, port, |caps| {
+        if caps.posting == Posting::Unknown {
+            caps.posting = if advertised {
+                Posting::Advertised
+            } else {
+                Posting::NotAdvertised
+            };
+        }
+        false
+    });
+}
+
+// Record that this host answered `POST` with 340.
+pub fn note_posting_accepted(host: &str, port: u16) {
+    update(host, port, |caps| {
+        caps.posting = Posting::Accepted;
+        false
+    });
+}
+
+// Record that this host answered `POST` with 440 or 500. Returns true the
+// first time, so the caller can log it exactly once.
+pub fn note_posting_refused(host: &str, port: u16) -> bool {
+    update(host, port, |caps| {
+        let changed = caps.posting != Posting::Refused;
+        caps.posting = Posting::Refused;
+        changed
+    })
+}
+
 fn update(host: &str, port: u16, apply: impl FnOnce(&mut ServerCapabilities) -> bool) -> bool {
     let mut map = match registry().write() {
         Ok(map) => map,
@@ -170,6 +238,54 @@ mod tests {
         assert!(!caps.requires_group);
         assert!(caps.stat);
         assert!(caps.head);
+        assert_eq!(caps.posting, Posting::Unknown);
+    }
+
+    #[test]
+    fn the_listing_only_fills_in_an_unknown_server() {
+        let host = "listing.invalid";
+        forget(host, 119);
+        note_posting_advertised(host, 119, false);
+        assert_eq!(posting_for(host, 119), Posting::NotAdvertised);
+        // A second listing does not change the first.
+        note_posting_advertised(host, 119, true);
+        assert_eq!(posting_for(host, 119), Posting::NotAdvertised);
+        assert_eq!(posting_for(host, 563), Posting::Unknown, "ports differ");
+
+        forget(host, 119);
+        note_posting_advertised(host, 119, true);
+        assert_eq!(posting_for(host, 119), Posting::Advertised);
+        forget(host, 119);
+    }
+
+    #[test]
+    fn the_answer_to_post_is_the_final_word() {
+        let host = "answers.invalid";
+        forget(host, 119);
+        // A 340 overrides a listing without POST.
+        note_posting_advertised(host, 119, false);
+        note_posting_accepted(host, 119);
+        assert_eq!(posting_for(host, 119), Posting::Accepted);
+        // A listing after the answer changes nothing.
+        note_posting_advertised(host, 119, false);
+        assert_eq!(posting_for(host, 119), Posting::Accepted);
+        // A later refusal overrides the 340, once.
+        assert!(note_posting_refused(host, 119));
+        assert!(!note_posting_refused(host, 119));
+        assert_eq!(posting_for(host, 119), Posting::Refused);
+        // And a 340 after that overrides the refusal.
+        note_posting_accepted(host, 119);
+        assert_eq!(posting_for(host, 119), Posting::Accepted);
+        assert!(note_posting_refused(host, 119));
+        // A refusal overrides an advertised listing too.
+        forget(host, 119);
+        note_posting_advertised(host, 119, true);
+        assert!(note_posting_refused(host, 119));
+        assert_eq!(posting_for(host, 119), Posting::Refused);
+        // Posting knowledge leaves the other facts alone.
+        let caps = capabilities_for(host, 119);
+        assert!(caps.stat && caps.head && !caps.requires_group);
+        forget(host, 119);
     }
 
     #[test]

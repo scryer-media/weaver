@@ -360,6 +360,18 @@ impl RustlsSession {
         self.tls.writer().write_all(bytes)
     }
 
+    // Queue as much of `bytes` as the session's outbound limit takes and
+    // return how much that was. Zero means the queue is full: drain it with
+    // `next_outbound` and offer the rest again.
+    pub(crate) fn buffer_plaintext_partial(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.tls.writer().write(bytes)
+    }
+
+    // Whether encrypted bytes are waiting for `next_outbound`.
+    pub(crate) fn has_outbound(&self) -> bool {
+        self.tls.wants_write()
+    }
+
     // Next chunk of pending outbound TLS bytes, or `None` once drained.
     pub(crate) fn next_outbound(&mut self) -> io::Result<Option<Vec<u8>>> {
         if !self.tls.wants_write() {

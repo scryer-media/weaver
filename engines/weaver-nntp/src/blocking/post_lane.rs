@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// A posting lane: one owned blocking connection that offers built articles
+// with POST, one at a time.
+//
+// POST is never pipelined (RFC 3977 6.3.1.1). The lane sends POST, waits for
+// 340, writes the article and its terminator, and waits for 240 before the
+// next POST. Where a failure happened decides what is safe next, so every
+// failure carries its point: before the article (nothing was sent), while
+// sending (the terminator never left), or awaiting the reply (the server may
+// hold the article). [`post_verdict`] turns a failure and its point into what
+// the caller does with the article and with the connection.
+//
+// Whether a server takes posts is kept in `server_caps`. The lane asks
+// CAPABILITIES once for a server nothing is known about yet, and the answer
+// to POST itself overrides the listing either way.
+
+use std::time::Duration;
+
+use super::{BlockingNntpConnection, MIN_TIMEOUT, clone_nntp_error};
+use crate::commands::Command;
+use crate::connection::ServerConfig;
+use crate::error::{NntpError, Result};
+use crate::server_caps::{self, Posting};
+
+// Slowest an article write may run before it counts as stalled. An article
+// gets this rate's time for its size, and never less than the shortest
+// command timeout.
+pub const POST_WRITE_FLOOR_BYTES_PER_SEC: u64 = 32 * 1024;
+
+// Where in one POST a failure happened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PostPoint {
+    // Before the 340: no byte of the article was sent.
+    BeforeArticle,
+    // While the article was being sent: the terminator never left.
+    Sending,
+    // After the terminator, before the reply: the server may hold it.
+    AwaitingReply,
+}
+
+// One failed POST.
+#[derive(Debug)]
+pub struct PostFailure {
+    pub point: PostPoint,
+    pub error: NntpError,
+}
+
+impl PostFailure {
+    pub fn verdict(&self) -> PostVerdict {
+        post_verdict(self)
+    }
+}
+
+// What a failed POST means for its article.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PostDisposition {
+    // The server takes no posts. Stop posting to it.
+    ServerRefusesPosting,
+    // The server refused this article (441). Its text is in the error.
+    Rejected,
+    // The server's settings forbid this session (483).
+    ServerConfiguration,
+    // The account was refused; wait for the credentials to change.
+    WaitForCredentials,
+    // The server has no room for the connection; wait for one.
+    WaitForConnectionRoom,
+    // The server cannot hold the article; send it again under the same id.
+    ResendSameId,
+    // The server may hold the article; check for it before sending again.
+    CheckBeforeResend,
+}
+
+// A failed POST's disposition, and whether its connection may post again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PostVerdict {
+    pub disposition: PostDisposition,
+    pub keep_connection: bool,
+}
+
+// What a failure means for its article. A connection is kept only when the
+// server answered the POST itself in step; every other failure leaves the
+// session in an unknown place and drops it.
+pub fn post_verdict(failure: &PostFailure) -> PostVerdict {
+    let (disposition, keep_connection) = match (&failure.error, failure.point) {
+        (
+            NntpError::PostingNotPermitted | NntpError::CommandNotRecognized,
+            PostPoint::BeforeArticle,
+        ) => (PostDisposition::ServerRefusesPosting, true),
+        (NntpError::PostingFailed { .. }, PostPoint::BeforeArticle | PostPoint::AwaitingReply) => {
+            (PostDisposition::Rejected, true)
+        }
+        (NntpError::TlsRequired, _) => (PostDisposition::ServerConfiguration, false),
+        (
+            NntpError::AuthenticationFailed
+            | NntpError::AuthenticationRejected
+            | NntpError::AccessDenied,
+            _,
+        ) => (PostDisposition::WaitForCredentials, false),
+        (NntpError::TooManyConnections | NntpError::ServerOverLimit { .. }, _) => {
+            (PostDisposition::WaitForConnectionRoom, false)
+        }
+        (NntpError::UnexpectedResponse { .. } | NntpError::MalformedResponse(_), _) => {
+            (PostDisposition::CheckBeforeResend, false)
+        }
+        (_, PostPoint::BeforeArticle | PostPoint::Sending) => {
+            (PostDisposition::ResendSameId, false)
+        }
+        (_, PostPoint::AwaitingReply) => (PostDisposition::CheckBeforeResend, false),
+    };
+    PostVerdict {
+        disposition,
+        keep_connection,
+    }
+}
+
+// An owned blocking connection that posts.
+pub struct BlockingPostLane {
+    conn: BlockingNntpConnection,
+    // The failure that dropped the connection, once one has.
+    lost: Option<NntpError>,
+}
+
+impl BlockingPostLane {
+    // Connect through the config's route and log in, then learn whether the
+    // server lists POST if nothing is known about it yet.
+    pub fn connect(config: &ServerConfig) -> Result<Self> {
+        Self::from_connection(BlockingNntpConnection::connect(config)?)
+    }
+
+    fn from_connection(mut conn: BlockingNntpConnection) -> Result<Self> {
+        if server_caps::posting_for(&conn.host, conn.port) == Posting::Unknown {
+            let advertised = if conn.capabilities_listed {
+                Some(conn.capabilities.supports_post())
+            } else if conn.capabilities_round_trip.is_some() {
+                // Asked at setup and answered without a listing.
+                None
+            } else {
+                // Kept apart from the connection's own listing, which also
+                // decides pipelining.
+                conn.request_capabilities()?
+                    .map(|listing| listing.supports_post())
+            };
+            if let Some(advertised) = advertised {
+                server_caps::note_posting_advertised(&conn.host, conn.port, advertised);
+            }
+        }
+        Ok(Self { conn, lost: None })
+    }
+
+    // What is known about whether this lane's server takes posts.
+    pub fn posting(&self) -> Posting {
+        server_caps::posting_for(&self.conn.host, self.conn.port)
+    }
+
+    // Whether the greeting was 200, "posting allowed". Recorded only.
+    pub fn greeting_allows_posting(&self) -> bool {
+        self.conn.greeting_allows_posting()
+    }
+
+    // Whether the lane can post again.
+    pub fn is_healthy(&self) -> bool {
+        self.lost.is_none() && !self.conn.poisoned
+    }
+
+    // Offer one article built by `post_article::build_article`, without its
+    // terminator. `Ok` is the server's 240.
+    pub fn post(&mut self, article: &[u8]) -> std::result::Result<(), PostFailure> {
+        if !self.is_healthy() {
+            let error = self
+                .lost
+                .as_ref()
+                .map_or(NntpError::ConnectionClosed, clone_nntp_error);
+            return Err(PostFailure {
+                point: PostPoint::BeforeArticle,
+                error,
+            });
+        }
+        let failure = match self.post_once(article) {
+            Ok(()) => return Ok(()),
+            Err(failure) => failure,
+        };
+        if !failure.verdict().keep_connection {
+            self.conn.poisoned = true;
+            self.lost = Some(clone_nntp_error(&failure.error));
+        }
+        Err(failure)
+    }
+
+    fn post_once(&mut self, article: &[u8]) -> std::result::Result<(), PostFailure> {
+        let at = |point| move |error| PostFailure { point, error };
+
+        self.conn
+            .write_command_frame(&Command::Post)
+            .and_then(|()| self.conn.flush_commands())
+            .map_err(at(PostPoint::BeforeArticle))?;
+        let offer = self
+            .conn
+            .read_response()
+            .map_err(at(PostPoint::BeforeArticle))?;
+        if offer.code.raw() != 340 {
+            let error = NntpError::from_status(offer.code, &offer.message);
+            if matches!(
+                error,
+                NntpError::PostingNotPermitted | NntpError::CommandNotRecognized
+            ) && server_caps::note_posting_refused(&self.conn.host, self.conn.port)
+            {
+                tracing::warn!(
+                    host = %self.conn.host,
+                    port = self.conn.port,
+                    code = offer.code.raw(),
+                    "server refuses posting"
+                );
+            }
+            return Err(PostFailure {
+                point: PostPoint::BeforeArticle,
+                error,
+            });
+        }
+        server_caps::note_posting_accepted(&self.conn.host, self.conn.port);
+
+        let budget = write_budget(article.len());
+        self.conn
+            .write_bytes_with_timeout(article, budget)
+            .and_then(|()| self.conn.write_bytes_with_timeout(b".\r\n", budget))
+            .and_then(|()| self.conn.flush_commands_with_timeout(budget))
+            .map_err(at(PostPoint::Sending))?;
+
+        let reply = self
+            .conn
+            .read_response()
+            .map_err(at(PostPoint::AwaitingReply))?;
+        if reply.code.raw() == 240 {
+            return Ok(());
+        }
+        Err(PostFailure {
+            point: PostPoint::AwaitingReply,
+            error: NntpError::from_status(reply.code, &reply.message),
+        })
+    }
+
+    // Which of `message_ids` the server holds, on this lane's connection.
+    pub fn probe_exists(&mut self, message_ids: &[String]) -> Result<Vec<bool>> {
+        if let Some(error) = &self.lost {
+            return Err(clone_nntp_error(error));
+        }
+        self.conn.probe_exists(message_ids)
+    }
+
+    // End the session: QUIT on a healthy connection, a plain close otherwise.
+    pub fn quit(mut self) {
+        if self.is_healthy() {
+            let _ = self.conn.quit();
+        }
+    }
+}
+
+// Time allowed for one article's write at the floor rate.
+fn write_budget(len: usize) -> Duration {
+    let millis = (len as u128 * 1000) / u128::from(POST_WRITE_FLOOR_BYTES_PER_SEC);
+    Duration::from_millis(u64::try_from(millis).unwrap_or(u64::MAX)).max(MIN_TIMEOUT)
+}
+
+#[cfg(test)]
+mod tests;

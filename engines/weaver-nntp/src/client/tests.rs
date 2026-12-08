@@ -1040,6 +1040,18 @@ fn transient_failure_recording_counts_soft_timeouts() {
     );
 }
 
+// A refused post is an answer about posting, never a server fault.
+#[test]
+fn posting_refusals_do_not_cool_the_server() {
+    assert_eq!(cooldown_reason(&NntpError::PostingNotPermitted), None);
+    assert_eq!(
+        cooldown_reason(&NntpError::PostingFailed {
+            message: "duplicate".into()
+        }),
+        None
+    );
+}
+
 // Failing to obtain a connection is local capacity, not a server fault:
 // it must never cool the server down.
 #[test]
