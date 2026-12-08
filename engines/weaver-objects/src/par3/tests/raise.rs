@@ -94,17 +94,19 @@ pub(super) fn bring_but(job: &mut Job<Par3>, volume: VolumeIndex, bytes: &[u8], 
     job.object.volume_closed(volume, &mut Vec::new());
 }
 
-// The set with every volume's head in hand, and one.bin arriving whole but
-// for `damaged`, whose blocks came wrong.
-pub(super) fn damaged(
-    damaged: &[u64],
-) -> (
+// The job, its member, the set's volumes, its files and the member's true
+// bytes.
+pub(super) type Damaged = (
     Job<Par3>,
     weaver_graph::MemberId,
     Vec<VolumeIndex>,
     Vec<(String, Vec<u8>)>,
     Vec<u8>,
-) {
+);
+
+// The set with every volume's head in hand, and one.bin arriving whole but
+// for `damaged`, whose blocks came wrong.
+pub(super) fn damaged(damaged: &[u64]) -> Damaged {
     let one = payload(81, (BLOCKS * BLOCK) as usize);
     let files = two_cohorts(&one);
     assert_eq!(files.len(), 5, "{:?}", names(&files));
