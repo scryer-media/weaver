@@ -43,6 +43,8 @@ struct Received {
     // From this post's ordinal on, every post is refused with 441 and not
     // held.
     reject_from: Option<usize>,
+    // How many STATs were asked.
+    stats: usize,
 }
 
 struct Server {
@@ -97,6 +99,10 @@ impl Server {
 
     fn posted(&self) -> Vec<String> {
         self.received.0.lock().unwrap().posted.clone()
+    }
+
+    fn stats(&self) -> usize {
+        self.received.0.lock().unwrap().stats
     }
 
     fn client(&self) -> Arc<NntpClient> {
@@ -166,7 +172,9 @@ fn serve(stream: TcpStream, shared: &(Mutex<Received>, Condvar)) {
                 .trim()
                 .trim_start_matches('<')
                 .trim_end_matches('>');
-            if shared.0.lock().unwrap().held.contains(id) {
+            let mut received = shared.0.lock().unwrap();
+            received.stats += 1;
+            if received.held.contains(id) {
                 format!("223 0 <{id}>\r\n")
             } else {
                 "430 no such article\r\n".to_owned()
@@ -1604,6 +1612,45 @@ async fn a_job_failing_after_accepted_articles_keeps_their_nzb_marked_failed() {
         .map(|segment| segment.message_id().to_owned())
         .collect();
     // Exactly the four posts the server took, no other id.
+    assert_eq!(listed.len(), segments(&nzb));
+    assert_eq!(listed, server.held());
+    assert_eq!(listed.len(), 4);
+    service.shutdown().await;
+}
+
+// With checks on and none due yet, a job that fails after the server
+// accepted some of its articles keeps an NZB of every one of them, though
+// no check has confirmed any.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_failing_before_its_checks_keeps_an_nzb_of_the_accepted_articles() {
+    let root = temp();
+    let files = inputs(root.path());
+    let server = Server::start();
+    server.reject_from(5);
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+    let mut request = failing_request(root.path(), &files);
+    request.overrides.check = Some(true);
+    request.overrides.check_delay_ms = Some(60 * 60 * 1000);
+    let job = service.create(request).await.unwrap();
+    let row = wait_status(&service, job.id, UploadStatus::Failed).await;
+
+    assert_eq!(server.stats(), 0, "no check was due");
+    assert!(row.nzb_incomplete());
+    assert_eq!(
+        row.nzb_path.as_deref(),
+        crate::files::failed_nzb_path(&instance.data(), job.id).to_str()
+    );
+    let nzb = read_nzb(&row);
+    assert!(weaver_nzb::check_nzb_well_formed(&nzb).is_empty());
+    let parsed = weaver_nzb::parse_nzb(&nzb).unwrap();
+    assert!(weaver_nzb::is_incomplete(&parsed.meta));
+    let listed: HashSet<String> = parsed
+        .files
+        .iter()
+        .flat_map(|file| &file.segments)
+        .map(|segment| segment.message_id().to_owned())
+        .collect();
     assert_eq!(listed.len(), segments(&nzb));
     assert_eq!(listed, server.held());
     assert_eq!(listed.len(), 4);

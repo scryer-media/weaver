@@ -795,6 +795,17 @@ impl OwnedDownloadLanePool {
         }
         asked
     }
+
+    // `warm`, for tests outside the crate.
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    pub fn warm_for_test(
+        &self,
+        nntp: &Arc<weaver_nntp::NntpClient>,
+        seat: weaver_nntp::pool::ServerId,
+        limit: usize,
+    ) -> usize {
+        self.warm(nntp, weaver_nntp::ServerSet::EMPTY, 750_000, seat, limit)
+    }
 }
 
 // Hand `work` to the worker `claimed` for it; when none was idle, start one

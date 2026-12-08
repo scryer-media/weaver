@@ -679,9 +679,12 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
     }
 
     // The NZB of a run that failed: each opened file's parts a server
-    // accepted, under the id it accepted, whose article size is known. A part
-    // an earlier run delivered whose article this run has not read again has
-    // no size, and is left out. The head carries `INCOMPLETE_META` first, then
+    // accepted, whether or not a check has found them yet, under the id it
+    // accepted, whose article size is known. A part a check found missing is
+    // left out. A part an earlier run delivered whose article this run has
+    // not read again has no size, and is left out, as is a part an earlier
+    // run sent that this run's check has not answered: the checkpoint keeps
+    // neither size. The head carries `INCOMPLETE_META` first, then
     // the whole-file hashes of the listed files read whole. `None` when
     // nothing qualifies, or the document is not well formed.
     fn accepted_nzb(&self, state: &ledger::State) -> Option<Vec<u8>> {
@@ -703,7 +706,7 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
             let segments: Vec<NzbSegment> = (0..opened.parts.count())
                 .filter_map(|part| {
                     let bytes = opened.encoded_bytes.get(part as usize).copied()?;
-                    if !opened.delivered.get(part) || bytes == 0 {
+                    if !(opened.delivered.get(part) || opened.accepted.get(part)) || bytes == 0 {
                         return None;
                     }
                     let message_id = match held.server_ids.get(&part) {

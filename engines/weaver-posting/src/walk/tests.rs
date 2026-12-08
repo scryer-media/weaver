@@ -122,9 +122,14 @@ fn a_walked_file_opens_only_as_a_regular_file_of_its_size() {
     write(&root.0, "a.bin", 4);
     std::fs::create_dir_all(root.0.join("folder")).unwrap();
     assert!(open_walked(&root.0.join("a.bin"), 4).is_ok());
-    let error = open_walked(&root.0.join("a.bin"), 5).unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-    assert!(open_walked(&root.0.join("folder"), 0).is_err());
+    assert!(matches!(
+        open_walked(&root.0.join("a.bin"), 5),
+        Err(OpenWalkedError::SizeChanged { found: 4 })
+    ));
+    assert!(matches!(
+        open_walked(&root.0.join("folder"), 0),
+        Err(OpenWalkedError::Io(error)) if error.kind() == std::io::ErrorKind::InvalidData
+    ));
 }
 
 // A lone file beside an empty folder keeps its path, so the folder's name

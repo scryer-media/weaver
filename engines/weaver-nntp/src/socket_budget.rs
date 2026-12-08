@@ -32,6 +32,7 @@ pub struct SocketBudgetSnapshot {
     pub closing: usize,
     pub local_denials: u64,
     pub provider_refusals: u64,
+    pub post_waiters: usize,
 }
 
 struct Entry {
@@ -92,6 +93,31 @@ struct State {
     entries: BTreeMap<u64, Entry>,
     local_denials: u64,
     provider_refusals: u64,
+    // Posts waiting for a permit of this server, and the idle sockets
+    // recalled for them whose permit no waiting post has taken yet.
+    post_waiters: usize,
+    served: usize,
+}
+
+impl State {
+    // One idle socket recalled for each waiting post a recall has not
+    // served yet. A socket with work in flight has no recall, so it is
+    // never taken.
+    fn recall_for_waiters(&mut self) -> Vec<(u64, Recall)> {
+        let mut recalls = Vec::new();
+        while self.post_waiters > self.served {
+            let Some(recalled) = self.entries.iter_mut().find_map(|(&id, entry)| {
+                let recall = entry.recall.take()?;
+                entry.phase = SocketPhase::Closing;
+                Some((id, recall))
+            }) else {
+                break;
+            };
+            self.served += 1;
+            recalls.push(recalled);
+        }
+        recalls
+    }
 }
 
 pub(crate) struct SocketBudget {
@@ -411,6 +437,25 @@ impl SocketBudget {
         asked
     }
 
+    // Count a post waiting for a permit of this server until the returned
+    // guard drops. Taken under the same lock, an idle socket is recalled for
+    // it at once, so one that went idle before the wait began is not missed;
+    // one that goes idle later is recalled as it registers its recall.
+    pub(crate) fn wait_for_permit(self: &Arc<Self>) -> PostWaiter {
+        let recalls = {
+            let mut state = self.state.lock().expect("socket budget poisoned");
+            state.post_waiters += 1;
+            state.recall_for_waiters()
+        };
+        self.publish();
+        for (id, recall) in recalls {
+            recall(id);
+        }
+        PostWaiter {
+            budget: Arc::clone(self),
+        }
+    }
+
     pub(crate) fn snapshot(&self) -> SocketBudgetSnapshot {
         let state = self.state.lock().expect("socket budget poisoned");
         let mut snapshot = SocketBudgetSnapshot {
@@ -418,6 +463,7 @@ impl SocketBudget {
             physical: state.entries.len(),
             local_denials: state.local_denials,
             provider_refusals: state.provider_refusals,
+            post_waiters: state.post_waiters,
             ..SocketBudgetSnapshot::default()
         };
         for entry in state.entries.values() {
@@ -429,6 +475,25 @@ impl SocketBudget {
             }
         }
         snapshot
+    }
+}
+
+// A post counted as waiting for a permit; dropping it ends the count, on
+// every exit from the wait. A post that leaves also takes one recall's
+// credit with it: a recalled socket's permit goes to the first waiter, so
+// the count may recall one idle socket too many, never one too few.
+pub(crate) struct PostWaiter {
+    budget: Arc<SocketBudget>,
+}
+
+impl Drop for PostWaiter {
+    fn drop(&mut self) {
+        {
+            let mut state = self.budget.state.lock().expect("socket budget poisoned");
+            state.post_waiters = state.post_waiters.saturating_sub(1);
+            state.served = state.served.saturating_sub(1);
+        }
+        self.budget.publish();
     }
 }
 
@@ -606,9 +671,16 @@ impl SocketSlot {
             && (entry.retiring.load(Ordering::Acquire) || entry.gives_back());
         let recalled = if closes {
             entry.phase = SocketPhase::Closing;
-            entry.recall.take()
+            entry.recall.take().map(|recall| (self.id, recall))
         } else {
             None
+        };
+        // A socket going idle while a post waits for a permit is recalled
+        // for it now, through the recall it just registered.
+        let for_waiters = if recalled.is_none() && phase == SocketPhase::OwnedIdle {
+            state.recall_for_waiters()
+        } else {
+            Vec::new()
         };
         drop(state);
         self.budget.publish();
@@ -616,8 +688,8 @@ impl SocketSlot {
         if let Some(outcome) = connected {
             outcome.connected();
         }
-        if let Some(recall) = recalled {
-            recall(self.id);
+        for (id, recall) in recalled.into_iter().chain(for_waiters) {
+            recall(id);
         }
     }
 }

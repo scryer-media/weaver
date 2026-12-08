@@ -1018,8 +1018,11 @@ impl NntpPool {
     // Block until a permit of one of `servers` is back in the pool, or
     // `stop` is ready. The permit is taken as it comes back and let go at
     // once, so the caller's next lease finds it: the wait ends on the return
-    // itself, with nothing polled. False when `stop` came first, or there is
-    // no such server.
+    // itself, with nothing polled. While it waits, the post is counted on
+    // each server's download sockets, so an idle download lane is recalled
+    // for it, whether it went idle before the wait began or goes idle during
+    // it; a lane with work in flight is waited for. False when `stop` came
+    // first, or there is no such server.
     pub fn wait_permit_returned<T>(
         &self,
         servers: &[ServerId],
@@ -1033,7 +1036,22 @@ impl NntpPool {
         let Some(&first) = known.first() else {
             return false;
         };
+        // A permit already free ends the wait; no idle lane is asked for it.
+        if known
+            .iter()
+            .any(|&idx| self.semaphores[idx].available_permits() > 0)
+        {
+            return true;
+        }
         let runtime = self.route(first, RouteRole::Post).dialer.runtime.clone();
+        let _waiting = known
+            .iter()
+            .map(|&idx| {
+                self.route(idx, RouteRole::Download)
+                    .sockets
+                    .wait_for_permit()
+            })
+            .collect::<Vec<_>>();
         let mut returned = known
             .into_iter()
             .map(|idx| Box::pin(Arc::clone(&self.semaphores[idx]).acquire_owned()))

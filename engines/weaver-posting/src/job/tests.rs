@@ -10,7 +10,7 @@ use weaver_nntp::pool::ServerId;
 use weaver_nzb::parse_nzb;
 
 use super::*;
-use crate::driver::tests::{Harness, MANUAL_CLOCK_EPOCH, Script, ServerState, key};
+use crate::driver::tests::{Event, Harness, MANUAL_CLOCK_EPOCH, Script, ServerState, key};
 use crate::geometry::MIN_ARTICLE_BYTES;
 use crate::identity::{JobSeed, Obfuscation};
 use crate::lanes::PoolLanes;
@@ -605,6 +605,107 @@ fn a_job_failing_after_accepted_articles_hands_back_their_nzb_marked_incomplete(
     assert_eq!(listed.len() as u64, run.report.articles);
 }
 
+// With checks on, a job that fails before any check is due still hands back
+// the NZB of every part the server accepted: none is confirmed yet, each is
+// listed under the id the server took, and the head is marked incomplete
+// once. The clock never reaches the check delay, so no STAT is sent.
+#[test]
+fn a_job_failing_before_its_checks_lists_every_accepted_part() {
+    let root = dir("tree");
+    let staging = dir("staging");
+    for index in 0..2 {
+        let name = format!("file{index}.bin");
+        std::fs::write(root.0.join(&name), bytes(3 * 65_536, 70 + index)).unwrap();
+    }
+    let mut job_settings = settings(Obfuscation::None);
+    job_settings.recovery = Recovery::None;
+    job_settings.lane_count = 1;
+    job_settings.check = true;
+    job_settings.check_delay = Duration::from_secs(60 * 60);
+    let plan = plan_job(
+        "unchecked",
+        &root.0,
+        std::slice::from_ref(&root.0),
+        job_settings,
+    )
+    .unwrap();
+    let mut harness = Harness::new(
+        Script {
+            reject: HashMap::from([(key("file1.bin", 3), u32::MAX)]),
+            ..Script::default()
+        },
+        1,
+    );
+    harness.buffer = PostingBuffer::new(
+        crate::driver::article_reservation_bytes(
+            plan.settings.article_bytes,
+            plan.settings.line_length,
+            64,
+        )
+        .unwrap(),
+    );
+    let run = run(&harness, &plan, &options(&staging.0));
+    assert!(
+        matches!(
+            &run.outcome,
+            Err(JobError::Post(PostJobError::PartFailed { .. }))
+        ),
+        "{:?}",
+        run.outcome.as_ref().err()
+    );
+    let failed = run.failed_nzb.expect("a failed NZB of the accepted parts");
+    let text = String::from_utf8(failed.clone()).unwrap();
+    assert_eq!(
+        text.matches("<meta type=\"x-weaver-incomplete\">true</meta>")
+            .count(),
+        1,
+        "{text}"
+    );
+    let nzb = parse_nzb(&failed).unwrap();
+    let state = harness.server.lock();
+    let stored: HashSet<String> = state
+        .articles()
+        .into_iter()
+        .filter(|(_, _, _, _, stored)| *stored)
+        .map(|(_, _, id, _, _)| id)
+        .collect();
+    let listed: Vec<(String, u32, String, u32)> = nzb
+        .files
+        .iter()
+        .flat_map(|file| {
+            let name = file.filename().unwrap().to_owned();
+            file.segments.iter().map(move |segment| {
+                (
+                    name.clone(),
+                    segment.number,
+                    segment.message_id().to_owned(),
+                    segment.bytes,
+                )
+            })
+        })
+        .collect();
+    let numbers: Vec<(&str, u32)> = listed
+        .iter()
+        .map(|(name, number, _, _)| (name.as_str(), *number))
+        .collect();
+    assert_eq!(
+        numbers,
+        [
+            ("file0.bin", 1),
+            ("file0.bin", 2),
+            ("file0.bin", 3),
+            ("file1.bin", 1),
+            ("file1.bin", 2),
+        ]
+    );
+    for (_, _, id, bytes) in &listed {
+        assert!(stored.contains(id), "{id} is held by the server");
+        assert!(state.stats(id).is_empty(), "{id} was never checked");
+        assert!(*bytes > 0, "{id} carries the size it was sent at");
+    }
+    assert_eq!(listed.len(), stored.len());
+}
+
 // A job whose every article was accepted but which failed after its NZB was
 // made hands back that NZB marked incomplete: the same files and ids, and the
 // mark once, first in the head.
@@ -742,6 +843,84 @@ fn an_input_that_changes_size_fails_the_job_naming_it() {
     );
     assert_eq!(harness.server.lock().offers(), 0);
     assert!(staged_names(&staging.0).is_empty());
+}
+
+// A job of two files posted on one lane with a buffer of one article: the
+// reply to its first article is held, so the second file is not opened
+// yet, while `change` acts on it. Then the gate opens and the job runs on.
+fn run_changing_the_second_file_mid_job(change: impl FnOnce(&Path)) -> JobRun {
+    let root = dir("tree");
+    let staging = dir("staging");
+    std::fs::write(root.0.join("file0.bin"), bytes(2 * 65_536, 80)).unwrap();
+    std::fs::write(root.0.join("file1.bin"), bytes(65_536, 81)).unwrap();
+    let mut job_settings = settings(Obfuscation::None);
+    job_settings.recovery = Recovery::None;
+    job_settings.lane_count = 1;
+    job_settings.check = false;
+    let plan = plan_job(
+        "changing",
+        &root.0,
+        std::slice::from_ref(&root.0),
+        job_settings,
+    )
+    .unwrap();
+    let mut harness = Harness::new(
+        Script {
+            gate_reply: Some(1),
+            ..Script::default()
+        },
+        1,
+    );
+    harness.buffer = PostingBuffer::new(
+        crate::driver::article_reservation_bytes(
+            plan.settings.article_bytes,
+            plan.settings.line_length,
+            64,
+        )
+        .unwrap(),
+    );
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| run(&harness, &plan, &options(&staging.0)));
+        drop(
+            harness
+                .server
+                .wait_until(|state| state.events.contains(&Event::Held)),
+        );
+        change(&root.0.join("file1.bin"));
+        harness.server.open_gate();
+        running.join().unwrap()
+    })
+}
+
+// An input that changes size after the job checked it, found as its file is
+// opened to be read, fails the job as a changed input naming it.
+#[test]
+fn an_input_that_changes_size_before_it_is_opened_fails_as_changed() {
+    let run = run_changing_the_second_file_mid_job(|path| {
+        std::fs::write(path, bytes(65_537, 81)).unwrap();
+    });
+    assert!(
+        matches!(&run.outcome, Err(JobError::InputChanged { name }) if name == "file1.bin"),
+        "{:?}",
+        run.outcome
+    );
+}
+
+// An input that cannot be opened for another reason keeps its own error.
+#[test]
+fn an_input_gone_before_it_is_opened_fails_as_unopened() {
+    let run = run_changing_the_second_file_mid_job(|path| {
+        std::fs::remove_file(path).unwrap();
+    });
+    assert!(
+        matches!(
+            &run.outcome,
+            Err(JobError::Post(PostJobError::Open { name, source }))
+                if name == "file1.bin" && source.kind() == std::io::ErrorKind::NotFound
+        ),
+        "{:?}",
+        run.outcome
+    );
 }
 
 // An input swapped for a link to a file of the same size and modified time
