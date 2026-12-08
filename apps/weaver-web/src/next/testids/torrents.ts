@@ -55,6 +55,7 @@ export const torrentIds = {
   // The queue inspector's link to the job's screen and its remove.
   inspectorOpenDetail: "inspector-open-detail",
   inspectorRemove: "inspector-remove",
+  inspectorClose: "inspector-close",
 
   // A torrent job's header; each button carries the action it offers.
   jobPause: "torrent-job-pause",

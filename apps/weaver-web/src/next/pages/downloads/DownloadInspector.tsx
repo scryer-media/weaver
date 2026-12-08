@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import { useClient, useMutation, useQuery } from "urql";
 import {
@@ -28,6 +28,7 @@ import {
   type TorrentSummaryData,
 } from "@/lib/torrents";
 import { Eyebrow } from "@/next/components/chrome";
+import { anyDialogOpen } from "@/next/components/Dialog";
 import {
   DangerButton,
   SecondaryButton,
@@ -263,6 +264,7 @@ export function DownloadInspector({
   rate,
   torrent = null,
   onRemoved,
+  onClose,
 }: {
   job: JobData;
   eta: string;
@@ -270,7 +272,29 @@ export function DownloadInspector({
   /** The torrent behind a torrent job, once it has been read. */
   torrent?: TorrentSummaryData | null;
   onRemoved: (id: number) => void;
+  /** Closes the inspector: its close button, or Escape. */
+  onClose: () => void;
 }) {
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
+  // Escape closes the inspector, unless a dialog, a menu or a field takes it.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (anyDialogOpen()) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target?.isContentEditable ||
+        target?.closest("input, textarea, select")
+      )
+        return;
+      onCloseRef.current();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
   const isTorrent = job.protocol === "TORRENT";
   const t = useTranslate();
   const statusLabel = useStatusLabel();
@@ -387,7 +411,19 @@ export function DownloadInspector({
     <aside className="flex max-h-[46vh] min-h-0 w-full flex-none flex-col border-t border-wv-line-strong bg-wv-input xl:max-h-none xl:w-[344px] xl:border-t-0 xl:border-l">
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
         <div className="flex flex-none flex-col gap-3 border-b border-wv-hairline px-5 py-[22px]">
-          <Eyebrow tone="rail">{t("next.inspector.selected")}</Eyebrow>
+          <div className="-mt-[5px] -mr-[9px] flex items-center justify-between">
+            <Eyebrow tone="rail">{t("next.inspector.selected")}</Eyebrow>
+            <button
+              type="button"
+              onClick={onClose}
+              data-testid={torrentIds.inspectorClose}
+              aria-label={t("next.networking.close")}
+              title={t("next.networking.close")}
+              className="flex size-7 flex-none cursor-pointer items-center justify-center text-wv-muted hover:text-wv-fg"
+            >
+              <Icon name="close" size={16} />
+            </button>
+          </div>
           <div className="font-wv-title text-[15px] leading-[1.35] font-semibold tracking-[-0.01em] text-wv-strong">
             {job.displayTitle || job.name}
           </div>

@@ -635,6 +635,11 @@ export function DownloadsPage() {
   );
 
   const selected = jobs.find((job) => job.id === selectedId) ?? null;
+  // A second click on the row that is open closes its inspector.
+  const toggleSelected = useCallback(
+    (id: number) => setSelectedId((current) => (current === id ? null : id)),
+    [],
+  );
 
   // Ticks hold across pages. A ticked download leaves the selection only when
   // it leaves the queue: finished, failed or removed.
@@ -1362,7 +1367,7 @@ export function DownloadsPage() {
                   selectedId={selectedId}
                   picked={picked}
                   onToggleGroup={toggleGroup}
-                  onSelect={setSelectedId}
+                  onSelect={toggleSelected}
                   onOpen={openJob}
                   onPick={togglePicked}
                   statusLabel={statusLabel}
@@ -1399,6 +1404,7 @@ export function DownloadsPage() {
           rate={ratePhase(selected.phaseProgress)?.rateBps ?? 0}
           torrent={torrents.get(selected.id) ?? null}
           onRemoved={handleRemoved}
+          onClose={() => setSelectedId(null)}
         />
       )}
 
