@@ -352,6 +352,93 @@ fn bad_values_are_refused_naming_the_header() {
 }
 
 // A fixed-seed generator, so a failure reproduces.
+#[test]
+fn a_message_id_must_be_local_at_domain() {
+    let newsgroups = groups();
+    for bad in [
+        "no-at-sign",
+        "@domain.invalid",
+        "local@",
+        "a@b@c",
+        "two words@example.invalid",
+        "tab\there@example.invalid",
+        "a<b@example.invalid",
+        "a@b>c",
+        "<<a@b>>",
+        "a@b\u{a0}c",
+    ] {
+        let mut with = headers(&newsgroups);
+        with.message_id = bad;
+        let mut out = b"stale".to_vec();
+        assert_eq!(
+            build_article(&with, &part(4), b"data", &mut out),
+            Err(PostArticleError::BadMessageId),
+            "{bad:?}"
+        );
+        assert!(out.is_empty());
+    }
+    for good in ["a@b", "<a@b>", "x.y-z_1@news.example.invalid"] {
+        let mut with = headers(&newsgroups);
+        with.message_id = good;
+        build_article(&with, &part(4), b"data", &mut Vec::new()).unwrap();
+    }
+}
+
+#[test]
+fn a_header_line_over_998_octets_is_refused_naming_the_header() {
+    let raw = b"data";
+    // "Subject: " is 9 octets, so 989 octets of value is the longest line.
+    let longest = "s".repeat(989);
+    let newsgroups = groups();
+    let mut with = headers(&newsgroups);
+    with.subject = &longest;
+    build_article(&with, &part(4), raw, &mut Vec::new()).unwrap();
+    let over = "s".repeat(990);
+    with.subject = &over;
+    assert_eq!(
+        build_article(&with, &part(4), raw, &mut Vec::new()),
+        Err(PostArticleError::HeaderTooLong {
+            header: "Subject",
+            octets: 999
+        })
+    );
+
+    let from = "f".repeat(993);
+    let mut with = headers(&newsgroups);
+    with.from = &from;
+    assert_eq!(
+        build_article(&with, &part(4), raw, &mut Vec::new()),
+        Err(PostArticleError::HeaderTooLong {
+            header: "From",
+            octets: 999
+        })
+    );
+
+    // "Message-ID: <" and ">" are 14 octets around the ID.
+    let id = format!("{}@b", "l".repeat(983));
+    let mut with = headers(&newsgroups);
+    with.message_id = &id;
+    assert_eq!(
+        build_article(&with, &part(4), raw, &mut Vec::new()),
+        Err(PostArticleError::HeaderTooLong {
+            header: "Message-ID",
+            octets: 999
+        })
+    );
+
+    // "Newsgroups: " is 12 octets; the commas count.
+    let many: Vec<String> = (0..100).map(|i| format!("alt.bin.{i:02}")).collect();
+    let octets = 12 + many.iter().map(String::len).sum::<usize>() + many.len() - 1;
+    assert!(octets > MAX_HEADER_LINE_OCTETS);
+    assert_eq!(
+        build_article(&headers(&many), &part(4), raw, &mut Vec::new()),
+        Err(PostArticleError::HeaderTooLong {
+            header: "Newsgroups",
+            octets
+        })
+    );
+}
+
 fn xorshift(seed: &mut u64) -> u64 {
     *seed ^= *seed << 13;
     *seed ^= *seed >> 7;

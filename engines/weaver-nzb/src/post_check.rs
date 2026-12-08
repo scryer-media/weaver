@@ -180,21 +180,29 @@ impl HashKind {
 // The head entries carrying each file's whole-file hashes, for
 // `NzbMeta::tags` after any other tags: one `crc32` entry per file, in the
 // order given, then one `blake3` entry per file. A value is the lowercase hex
-// hash, two spaces and the file's name, as a checksum file writes it.
+// hash, two spaces and the file's name, as a checksum file writes it. The
+// name is written without surrounding whitespace, which the parser would trim
+// from the value anyway.
 pub fn file_hash_tags(files: &[(&str, u32, [u8; 32])]) -> Vec<(String, String)> {
     let crc32 = files.iter().map(|(name, crc32, _)| {
         (
             HashKind::Crc32.key().to_owned(),
-            format!("{}  {name}", hex(&crc32.to_be_bytes())),
+            format!("{}  {}", hex(&crc32.to_be_bytes()), hash_name(name)),
         )
     });
     let blake3 = files.iter().map(|(name, _, blake3)| {
         (
             HashKind::Blake3.key().to_owned(),
-            format!("{}  {name}", hex(blake3)),
+            format!("{}  {}", hex(blake3), hash_name(name)),
         )
     });
     crc32.chain(blake3).collect()
+}
+
+// A file's name as a hash entry carries it: trimmed as the parser trims a
+// meta value.
+fn hash_name(name: &str) -> &str {
+    name.trim()
 }
 
 // One hash entry's value back into its hash bytes and name: lowercase hex of
@@ -449,14 +457,14 @@ fn check_hashes(
     manifest: &PostedManifest,
     faults: &mut Vec<NzbCheckFault>,
 ) {
-    // A name posted twice cannot be told apart in the head: its entries are
-    // neither matched nor missed, and the name is the fault.
+    // Entries are matched on the trimmed name. A name posted twice, after
+    // that trim, cannot be told apart in the head: its entries are neither
+    // matched nor missed, and the name is the fault.
     let mut by_name = HashMap::<&str, usize>::with_capacity(manifest.files.len());
     let mut duplicated = HashSet::<&str>::new();
     for (index, file) in manifest.files.iter().enumerate() {
-        if by_name.insert(file.name.as_str(), index).is_some()
-            && duplicated.insert(file.name.as_str())
-        {
+        let name = hash_name(&file.name);
+        if by_name.insert(name, index).is_some() && duplicated.insert(name) {
             faults.push(NzbCheckFault::DuplicateName {
                 name: file.name.clone(),
             });
@@ -478,7 +486,8 @@ fn check_hashes(
         let name = parsed
             .as_ref()
             .map(|(_, name)| *name)
-            .or_else(|| value.split_once("  ").map(|(_, name)| name));
+            .or_else(|| value.split_once("  ").map(|(_, name)| name))
+            .map(hash_name);
         if name.is_some_and(|name| duplicated.contains(name)) {
             continue;
         }
@@ -538,7 +547,7 @@ fn check_hashes(
     }
 
     for (index, kinds) in seen.iter().enumerate() {
-        if duplicated.contains(manifest.files[index].name.as_str()) {
+        if duplicated.contains(hash_name(&manifest.files[index].name)) {
             continue;
         }
         for kind in [HashKind::Crc32, HashKind::Blake3] {

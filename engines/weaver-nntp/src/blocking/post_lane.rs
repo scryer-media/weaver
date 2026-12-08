@@ -16,7 +16,7 @@
 // CAPABILITIES once for a server nothing is known about yet, and the answer
 // to POST itself overrides the listing either way.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{BlockingNntpConnection, MIN_TIMEOUT, clone_nntp_error};
 use crate::commands::Command;
@@ -220,11 +220,12 @@ impl BlockingPostLane {
         }
         server_caps::note_posting_accepted(&self.conn.host, self.conn.port);
 
-        let budget = write_budget(article.len());
+        // One deadline for the article, its terminator and the flush.
+        let deadline = article_deadline(Instant::now(), article.len());
         self.conn
-            .write_bytes_with_timeout(article, budget)
-            .and_then(|()| self.conn.write_bytes_with_timeout(b".\r\n", budget))
-            .and_then(|()| self.conn.flush_commands_with_timeout(budget))
+            .write_bytes_before(article, deadline)
+            .and_then(|()| self.conn.write_bytes_before(ARTICLE_TERMINATOR, deadline))
+            .and_then(|()| self.conn.flush_commands_before(deadline))
             .map_err(at(PostPoint::Sending))?;
 
         let reply = self
@@ -254,6 +255,15 @@ impl BlockingPostLane {
             let _ = self.conn.quit();
         }
     }
+}
+
+const ARTICLE_TERMINATOR: &[u8] = b".\r\n";
+
+// When the write of an article of `len` bytes, started at `start`, must be
+// done: its bytes and terminator at the floor rate.
+fn article_deadline(start: Instant, len: usize) -> Instant {
+    let budget = write_budget(len.saturating_add(ARTICLE_TERMINATOR.len()));
+    start.checked_add(budget).unwrap_or(start + MIN_TIMEOUT)
 }
 
 // Time allowed for one article's write at the floor rate.

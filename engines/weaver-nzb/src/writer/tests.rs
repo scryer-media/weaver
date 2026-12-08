@@ -148,6 +148,18 @@ fn repeated_tag_keys_read_back_in_order() {
 }
 
 #[test]
+fn a_tag_key_with_escaped_characters_reads_back_unchanged() {
+    let mut nzb = sample();
+    nzb.meta
+        .tags
+        .insert(0, ("a&b <\"c\">".to_owned(), "v".to_owned()));
+    let first = write_nzb(&nzb).unwrap();
+    let parsed = parse_nzb(&first).unwrap();
+    assert_eq!(parsed, nzb);
+    assert_eq!(write_nzb(&parsed).unwrap(), first);
+}
+
+#[test]
 fn passwords_are_written_the_first_first() {
     let mut nzb = sample();
     nzb.meta.passwords = vec!["second".to_owned(), "first secret".to_owned()];

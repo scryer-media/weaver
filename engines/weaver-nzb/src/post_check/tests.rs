@@ -240,13 +240,21 @@ fn a_repeated_message_id_in_a_file_is_a_parse_fault() {
 #[test]
 fn a_document_that_changes_when_rewritten_is_a_round_trip_fault() {
     let manifest = manifest();
-    let mut nzb = nzb_for(&manifest);
-    // The parser takes a meta `type` as written, unescaped, so a key with an
-    // ampersand grows on every write.
-    nzb.meta.tags.insert(0, ("a&b".to_owned(), "v".to_owned()));
-    assert_eq!(
-        check(&text(&nzb), &manifest),
-        [NzbCheckFault::RoundTrip(RoundTripBreak::ValuesDiffer)]
+    let written = text(&nzb_for(&manifest));
+    // The parser resolves a reference to a character XML forbids, which the
+    // writer then refuses to write back.
+    let doc = edited(
+        &written,
+        "<head>\n",
+        "<head>\n\t\t<meta type=\"note\">a&#1;b</meta>\n",
+    );
+    let faults = check(&doc, &manifest);
+    assert!(
+        matches!(
+            faults.as_slice(),
+            [NzbCheckFault::RoundTrip(RoundTripBreak::Unwritable(_))]
+        ),
+        "{faults:?}"
     );
 }
 
@@ -627,6 +635,53 @@ fn a_posted_name_used_twice_is_a_duplicate_name_fault() {
         [NzbCheckFault::DuplicateName {
             name: manifest.files[0].name.clone()
         }]
+    );
+}
+
+#[test]
+fn hash_entries_match_a_name_with_surrounding_whitespace() {
+    let mut manifest = manifest();
+    manifest.files[1].name = "trailing space.nfo ".to_owned();
+    let nzb = nzb_for(&manifest);
+    assert!(
+        nzb.meta
+            .tags
+            .iter()
+            .any(|(_, value)| value.ends_with("  trailing space.nfo"))
+    );
+    // Every hash entry matches. The subject readers trim the name too, so the
+    // name check is the one fault such a name leaves.
+    assert_eq!(
+        check(&text(&nzb), &manifest),
+        [NzbCheckFault::Name {
+            file: 1,
+            name: "trailing space.nfo ".to_owned(),
+            filename: Some("trailing space.nfo".to_owned()),
+            extracted: Some("trailing space.nfo".to_owned()),
+        }]
+    );
+}
+
+#[test]
+fn names_equal_once_trimmed_are_a_duplicate_name_fault() {
+    let mut manifest = manifest();
+    manifest.files[1].name = format!("{} ", manifest.files[0].name);
+    let nzb = nzb_for(&manifest);
+    let faults = check(&text(&nzb), &manifest);
+    assert!(
+        faults.contains(&NzbCheckFault::DuplicateName {
+            name: manifest.files[1].name.clone()
+        }),
+        "{faults:?}"
+    );
+    assert!(
+        !faults.iter().any(|fault| matches!(
+            fault,
+            NzbCheckFault::HashMissing { .. }
+                | NzbCheckFault::HashExtra { .. }
+                | NzbCheckFault::HashOrder
+        )),
+        "{faults:?}"
     );
 }
 

@@ -21,6 +21,9 @@ use weaver_yenc::{EncodeError, encode_body_append};
 pub const MIN_LINE_LENGTH: usize = 64;
 pub const MAX_LINE_LENGTH: usize = 997;
 
+// The longest header line, without its CRLF (RFC 5322 section 2.1.1).
+pub const MAX_HEADER_LINE_OCTETS: usize = 998;
+
 // The header values of one article.
 pub struct PostHeaders<'a> {
     pub from: &'a str,
@@ -66,6 +69,10 @@ pub enum PostArticleError {
     EmptyValue { header: &'static str },
     #[error("{header} contains a CR, LF or NUL")]
     ForbiddenByte { header: &'static str },
+    #[error("Message-ID is not one local part, an @ and a domain without whitespace or brackets")]
+    BadMessageId,
+    #[error("the {header} line is {octets} octets, over {MAX_HEADER_LINE_OCTETS}")]
+    HeaderTooLong { header: &'static str, octets: usize },
     #[error("Newsgroups names no group")]
     NoNewsgroups,
     #[error("Newsgroups entry {group:?} is empty or contains a comma or whitespace")]
@@ -193,7 +200,9 @@ fn build_with(
 fn check(headers: &PostHeaders, part: &PostPart, raw: &[u8]) -> Result<(), PostArticleError> {
     check_value("From", headers.from)?;
     check_value("Subject", headers.subject)?;
-    check_value("Message-ID", bare_message_id(headers.message_id))?;
+    let message_id = bare_message_id(headers.message_id);
+    check_value("Message-ID", message_id)?;
+    check_message_id(message_id)?;
     check_value("yEnc name", part.name)?;
     if headers.newsgroups.is_empty() {
         return Err(PostArticleError::NoNewsgroups);
@@ -204,6 +213,20 @@ fn check(headers: &PostHeaders, part: &PostPart, raw: &[u8]) -> Result<(), PostA
             return Err(PostArticleError::BadNewsgroup {
                 group: group.clone(),
             });
+        }
+    }
+    let newsgroups_len =
+        headers.newsgroups.iter().map(String::len).sum::<usize>() + headers.newsgroups.len() - 1;
+    for (header, value_len) in [
+        ("From", headers.from.len()),
+        ("Newsgroups", newsgroups_len),
+        ("Subject", headers.subject.len()),
+        // Written bracketed.
+        ("Message-ID", message_id.len() + 2),
+    ] {
+        let octets = header.len() + 2 + value_len;
+        if octets > MAX_HEADER_LINE_OCTETS {
+            return Err(PostArticleError::HeaderTooLong { header, octets });
         }
     }
     if !(MIN_LINE_LENGTH..=MAX_LINE_LENGTH).contains(&part.line_length) {
@@ -261,6 +284,22 @@ fn check_value(header: &'static str, value: &str) -> Result<(), PostArticleError
         return Err(PostArticleError::ForbiddenByte { header });
     }
     Ok(())
+}
+
+// `local@domain`: one `@`, something on each side, and no whitespace or angle
+// bracket anywhere.
+fn check_message_id(message_id: &str) -> Result<(), PostArticleError> {
+    let well_formed = !message_id
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch == '<' || ch == '>')
+        && message_id.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty() && !domain.is_empty() && !domain.contains('@')
+        });
+    if well_formed {
+        Ok(())
+    } else {
+        Err(PostArticleError::BadMessageId)
+    }
 }
 
 fn header_line(out: &mut Vec<u8>, name: &str, value: &str) {

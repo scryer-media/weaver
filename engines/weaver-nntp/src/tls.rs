@@ -355,12 +355,7 @@ impl RustlsSession {
         self.tls.is_handshaking()
     }
 
-    // Queue plaintext for encryption; drain the result with `next_outbound`.
-    pub(crate) fn buffer_plaintext(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.tls.writer().write_all(bytes)
-    }
-
-    // Queue as much of `bytes` as the session's outbound limit takes and
+    // Queue plaintext for encryption: as much of `bytes` as the session's outbound limit takes and
     // return how much that was. Zero means the queue is full: drain it with
     // `next_outbound` and offer the rest again.
     pub(crate) fn buffer_plaintext_partial(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -650,9 +645,27 @@ impl ManualTlsStream {
         }
     }
 
-    async fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.session.buffer_plaintext(bytes)?;
-        self.flush_tls().await
+    // rustls queues a bounded amount of plaintext, so a large write is fed
+    // in the pieces the queue takes, each drained to the socket before the
+    // next.
+    async fn write_all(&mut self, mut bytes: &[u8]) -> io::Result<()> {
+        loop {
+            let taken = self.session.buffer_plaintext_partial(bytes)?;
+            let queued = self.session.has_outbound();
+            bytes = &bytes[taken..];
+            self.flush_tls().await?;
+            if bytes.is_empty() {
+                return Ok(());
+            }
+            if taken == 0 && !queued {
+                // Nothing was waiting to make room for, so another try
+                // would take nothing either.
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "TLS session took no plaintext",
+                ));
+            }
+        }
     }
 
     async fn flush(&mut self) -> io::Result<()> {
@@ -1980,6 +1993,44 @@ mod tests {
         std::fs::write(&ca_path, cert_pem).expect("write s2n probe CA PEM");
 
         (Arc::new(server_config), ca_path)
+    }
+
+    // More plaintext than rustls queues at once (64 KiB) goes out whole.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn manual_tls_writes_past_the_plaintext_queue() {
+        use tokio::io::AsyncReadExt;
+
+        const PAYLOAD_BYTES: usize = 1_200_000;
+        let payload: Vec<u8> = (0..PAYLOAD_BYTES)
+            .map(|i| (i * 7 + i / 251) as u8)
+            .collect();
+        let (client_config, server_config) = rustls_test_configs();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (received_tx, received_rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut tls = TlsAcceptor::from(server_config)
+                .accept(socket)
+                .await
+                .unwrap();
+            let mut received = vec![0u8; PAYLOAD_BYTES];
+            tls.read_exact(&mut received).await.unwrap();
+            let _ = received_tx.send(received);
+        });
+
+        let tcp = weaver_tunnel::test_support::loopback::connect(addr)
+            .await
+            .unwrap();
+        let server_name = ServerName::try_from("localhost").unwrap();
+        let mut stream = ManualTlsStream::connect(tcp, client_config, server_name)
+            .await
+            .unwrap();
+        stream.write_all(&payload).await.unwrap();
+        stream.flush().await.unwrap();
+
+        assert!(received_rx.await.unwrap() == payload);
     }
 
     #[cfg(not(windows))]

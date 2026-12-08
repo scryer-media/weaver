@@ -97,6 +97,9 @@ struct BlockingS2nStream {
     _config: RawS2nConfig,
     // Stable address for the s2n callback contexts, even when the lane moves.
     tcp: Box<BlockingSocket>,
+    // The socket timeout set at connect; a deadline write shortens it for its
+    // last slice and puts it back.
+    io_slice: Duration,
     stats: BlockingLaneStats,
 }
 
@@ -1770,6 +1773,27 @@ impl BlockingNntpConnection {
         })
     }
 
+    // Hand `bytes` to the transport whole, before `deadline`. Each socket
+    // call waits at most the time left, so a peer that takes a trickle
+    // forever still ends at the deadline.
+    fn write_bytes_before(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+        self.transport
+            .write_all_before(bytes, deadline)
+            .inspect_err(|_| {
+                if let Some(outcome) = &self.route_outcome {
+                    outcome.failed();
+                }
+            })
+    }
+
+    fn flush_commands_before(&mut self, deadline: Instant) -> Result<()> {
+        self.transport.flush_before(deadline).inspect_err(|_| {
+            if let Some(outcome) = &self.route_outcome {
+                outcome.failed();
+            }
+        })
+    }
+
     fn write_command_frame_with_active_budget(
         &mut self,
         cmd: &Command,
@@ -2822,6 +2846,24 @@ impl BlockingTransport {
         }
     }
 
+    fn write_all_before(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+        match self {
+            BlockingTransport::Plain(tcp) => socket_write_all_before(tcp, bytes, deadline),
+            BlockingTransport::Rustls(inner) => inner.write_all_before(bytes, deadline),
+            #[cfg(not(windows))]
+            BlockingTransport::S2n(inner) => inner.write_all_before(bytes, deadline),
+        }
+    }
+
+    fn flush_before(&mut self, deadline: Instant) -> Result<()> {
+        match self {
+            BlockingTransport::Plain(tcp) => socket_flush_before(tcp, deadline),
+            BlockingTransport::Rustls(inner) => inner.flush_before(deadline),
+            #[cfg(not(windows))]
+            BlockingTransport::S2n(inner) => inner.flush_before(deadline),
+        }
+    }
+
     fn lane_stats_mut(&mut self) -> Option<&mut BlockingLaneStats> {
         match self {
             BlockingTransport::Plain(_) => None,
@@ -2830,6 +2872,57 @@ impl BlockingTransport {
             BlockingTransport::S2n(inner) => Some(&mut inner.stats),
         }
     }
+}
+
+// The time left before `deadline` at `now`; `None` once none is left.
+fn time_left(deadline: Instant, now: Instant) -> Option<Duration> {
+    deadline
+        .checked_duration_since(now)
+        .filter(|left| !left.is_zero())
+}
+
+// Write `bytes` whole before `deadline`, each socket call waiting at most the
+// time left.
+fn socket_write_all_before(
+    socket: &mut BlockingSocket,
+    mut bytes: &[u8],
+    deadline: Instant,
+) -> Result<()> {
+    while !bytes.is_empty() {
+        let left = time_left(deadline, Instant::now()).ok_or(NntpError::Timeout)?;
+        socket
+            .set_write_timeout(Some(left))
+            .map_err(NntpError::Io)?;
+        match socket.write(bytes) {
+            Ok(0) => {
+                return Err(NntpError::Io(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "socket took no bytes",
+                )));
+            }
+            Ok(n) => bytes = &bytes[n..],
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::Interrupted
+                        | io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                ) => {}
+            Err(error) => return Err(NntpError::Io(error)),
+        }
+    }
+    Ok(())
+}
+
+fn socket_flush_before(socket: &mut BlockingSocket, deadline: Instant) -> Result<()> {
+    let left = time_left(deadline, Instant::now()).ok_or(NntpError::Timeout)?;
+    socket
+        .set_write_timeout(Some(left))
+        .map_err(NntpError::Io)?;
+    socket.flush().map_err(|error| match error.kind() {
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => NntpError::Timeout,
+        _ => NntpError::Io(error),
+    })
 }
 
 impl BlockingManualTlsStream {
@@ -2992,6 +3085,38 @@ impl BlockingManualTlsStream {
             .map_err(NntpError::Io)?;
         self.flush_outbound().map_err(NntpError::Io)
     }
+
+    // `write_all` with one deadline for the whole write: every socket call
+    // waits at most the time left.
+    fn write_all_before(&mut self, mut bytes: &[u8], deadline: Instant) -> Result<()> {
+        loop {
+            let taken = self
+                .session
+                .buffer_plaintext_partial(bytes)
+                .map_err(NntpError::Io)?;
+            self.stats.tls_send_calls += 1;
+            let queued = self.session.has_outbound();
+            bytes = &bytes[taken..];
+            self.flush_before(deadline)?;
+            if bytes.is_empty() {
+                return Ok(());
+            }
+            if taken == 0 && !queued {
+                return Err(NntpError::Io(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "TLS session took no plaintext",
+                )));
+            }
+        }
+    }
+
+    fn flush_before(&mut self, deadline: Instant) -> Result<()> {
+        while let Some(outbound) = self.session.next_outbound().map_err(NntpError::Io)? {
+            socket_write_all_before(&mut self.tcp, &outbound, deadline)?;
+            self.stats.socket_writes += 1;
+        }
+        socket_flush_before(&mut self.tcp, deadline)
+    }
 }
 
 #[cfg(not(windows))]
@@ -3057,6 +3182,7 @@ impl BlockingS2nStream {
             conn,
             _config: config,
             tcp,
+            io_slice,
             stats: BlockingLaneStats::default(),
         };
         stream.configure(host)?;
@@ -3233,6 +3359,87 @@ impl BlockingS2nStream {
             .to_str()
             .ok()
             .map(str::to_string)
+    }
+
+    // `write_all` with one deadline for the bytes and the flush together. The
+    // socket waits at most one I/O slice per call, cut to the time left for
+    // the last slice.
+    fn write_all_before(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+        let result = self
+            .send_before(bytes, deadline)
+            .and_then(|()| self.flush_until(deadline));
+        let restored = self
+            .tcp
+            .set_write_timeout(Some(self.io_slice))
+            .map_err(NntpError::Io);
+        result.and(restored)
+    }
+
+    fn flush_before(&mut self, deadline: Instant) -> Result<()> {
+        let result = self.flush_until(deadline);
+        let restored = self
+            .tcp
+            .set_write_timeout(Some(self.io_slice))
+            .map_err(NntpError::Io);
+        result.and(restored)
+    }
+
+    // Shorten the socket's write wait to the time left when that is less
+    // than one slice; `Timeout` once none is left.
+    fn wait_at_most_time_left(&mut self, deadline: Instant) -> Result<()> {
+        let left = time_left(deadline, Instant::now()).ok_or(NntpError::Timeout)?;
+        if left < self.io_slice {
+            self.tcp
+                .set_write_timeout(Some(left))
+                .map_err(NntpError::Io)?;
+        }
+        Ok(())
+    }
+
+    fn send_before(&mut self, mut bytes: &[u8], deadline: Instant) -> Result<()> {
+        while !bytes.is_empty() {
+            self.wait_at_most_time_left(deadline)?;
+            let mut blocked = s2n::s2n_blocked_status::NOT_BLOCKED;
+            let n = unsafe {
+                s2n::s2n_send(
+                    self.conn.as_ptr(),
+                    bytes.as_ptr().cast(),
+                    bytes.len() as isize,
+                    &mut blocked,
+                )
+            };
+            if n > 0 {
+                self.stats.tls_send_calls += 1;
+                bytes = &bytes[n as usize..];
+                continue;
+            }
+            if n == 0 {
+                return Err(NntpError::Io(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "s2n write returned zero",
+                )));
+            }
+            if s2n_retryable_blocked() {
+                continue;
+            }
+            return Err(s2n_last_error("send", blocked));
+        }
+        Ok(())
+    }
+
+    fn flush_until(&mut self, deadline: Instant) -> Result<()> {
+        loop {
+            self.wait_at_most_time_left(deadline)?;
+            let mut blocked = s2n::s2n_blocked_status::NOT_BLOCKED;
+            let rc = unsafe { s2n::s2n_flush(self.conn.as_ptr(), &mut blocked) };
+            if rc >= 0 {
+                return Ok(());
+            }
+            if s2n_retryable_blocked() {
+                continue;
+            }
+            return Err(s2n_last_error("flush", blocked));
+        }
     }
 
     fn write_all(&mut self, mut bytes: &[u8], timeout: Duration) -> Result<()> {

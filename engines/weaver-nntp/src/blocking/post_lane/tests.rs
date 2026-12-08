@@ -6,6 +6,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
+use super::super::time_left;
 use super::*;
 use crate::connection::PipeliningCapability;
 use crate::fused_yenc::FusedArticleBody;
@@ -762,6 +763,36 @@ fn the_write_budget_scales_with_size_above_the_floor() {
         write_budget(floor * 10 + floor / 2),
         Duration::from_millis(10_500)
     );
+}
+
+#[test]
+fn one_deadline_covers_the_article_and_its_terminator() {
+    let start = Instant::now();
+    let floor = POST_WRITE_FLOOR_BYTES_PER_SEC as usize;
+    // The terminator's three bytes count toward the same budget.
+    assert_eq!(
+        article_deadline(start, floor * 10 - 3),
+        start + Duration::from_secs(10)
+    );
+    assert_eq!(
+        article_deadline(start, floor * 10),
+        start + write_budget(floor * 10 + 3)
+    );
+    assert_eq!(article_deadline(start, 0), start + MIN_TIMEOUT);
+}
+
+#[test]
+fn the_time_left_shrinks_to_none_at_the_deadline() {
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(10);
+    assert_eq!(time_left(deadline, start), Some(Duration::from_secs(10)));
+    assert_eq!(
+        time_left(deadline, start + Duration::from_millis(9_999)),
+        Some(Duration::from_millis(1))
+    );
+    // A zero wait would mean "no timeout" to a socket, so none is left.
+    assert_eq!(time_left(deadline, deadline), None);
+    assert_eq!(time_left(deadline, deadline + Duration::from_secs(1)), None);
 }
 
 // Every error class, so the table below covers every variant.
