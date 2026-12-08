@@ -15,6 +15,9 @@ use crate::geometry::MIN_ARTICLE_BYTES;
 use crate::identity::{JobSeed, Obfuscation};
 use crate::lanes::PoolLanes;
 
+mod obfuscation;
+mod resume;
+
 // A folder of the test's own, removed when the test ends.
 pub(crate) struct Dir(pub(crate) PathBuf);
 
@@ -87,11 +90,7 @@ pub(crate) fn settings(obfuscation: Obfuscation) -> JobSettings {
 }
 
 pub(crate) fn options(staging: &Path) -> RunOptions {
-    RunOptions {
-        staging: staging.to_path_buf(),
-        par2_memory_limit: 16 * 1024 * 1024,
-        par2_progress: None,
-    }
+    RunOptions::new(staging.to_path_buf(), 16 * 1024 * 1024)
 }
 
 pub(crate) fn run(harness: &Harness, plan: &JobPlan, options: &RunOptions) -> JobRun {

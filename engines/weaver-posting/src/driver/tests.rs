@@ -151,6 +151,7 @@ pub(crate) struct ServerShared {
     changed: Condvar,
 }
 
+#[derive(Clone)]
 pub(crate) struct Server {
     pub(crate) port: u16,
     shared: Arc<ServerShared>,
@@ -656,7 +657,11 @@ pub(crate) struct Harness {
 
 impl Harness {
     pub(crate) fn new(script: Script, connections: usize) -> Self {
-        let server = Server::start(script);
+        Self::on(Server::start(script), connections)
+    }
+
+    // A harness of its own (client, clock, progress, cancel) on `server`.
+    pub(crate) fn on(server: Server, connections: usize) -> Self {
         let client = pool_client(
             server.port,
             connections,
@@ -1376,4 +1381,76 @@ fn cancel_lets_the_article_in_flight_finish_and_starts_nothing_new() {
     assert_eq!(state.articles().len(), 1);
     assert_eq!(harness.progress.parts_posted.load(Ordering::SeqCst), 1);
     assert!(harness.progress.bytes_posted.load(Ordering::SeqCst) > 0);
+}
+
+// A job that saves offers no part past the mark its sink last saw, and
+// posts a part under a new id only once its sink has seen that id. A
+// missing part is reposted under its next id, and the checkpoint holding
+// that try was saved while the new id had not gone out.
+#[test]
+fn a_saving_job_offers_within_its_mark_and_saves_a_new_id_before_posting_it() {
+    let files = make_files(&[6 * 65_536, 3 * 65_536]);
+    let name = files.files[0].name.clone();
+    let harness = Harness::new(
+        Script {
+            hide_first: HashSet::from([key(&name, 2)]),
+            ..Script::default()
+        },
+        2,
+    );
+    let mut job = job(&files, 2);
+    job.limits.check_tries = 1;
+    let next = message_id(&job, 0, 1, 1);
+    // Each checkpoint, with the parts offered when it was saved.
+    let saves: Mutex<Vec<(PostCheckpoint, usize, bool)>> = Mutex::new(Vec::new());
+    let sink = |checkpoint: PostCheckpoint| {
+        let state = harness.server.lock();
+        let sent_next = state.articles().iter().any(|(_, _, id, _, _)| *id == next);
+        let offered = state.offers();
+        drop(state);
+        saves.lock().unwrap().push((checkpoint, offered, sent_next));
+    };
+    let lanes = PoolLanes::new(&harness.client, ServerId(0));
+    let posted = post_files_resumable(
+        &job,
+        &lanes,
+        &harness.clock,
+        &harness.buffer,
+        &harness.progress,
+        &harness.cancel,
+        PostResume {
+            sink: Some(&sink),
+            window: 2,
+            ..PostResume::NONE
+        },
+    )
+    .expect("the job is delivered");
+    assert_eq!(nzb_ids(&posted)[0][1], next);
+
+    let saves = saves.into_inner().unwrap();
+    // The mark never moves back, and no offer passes the mark saved before
+    // it (one more for the repost).
+    assert!(saves.len() >= 2, "{} saves", saves.len());
+    for pair in saves.windows(2) {
+        let (later, offered, _) = &pair[1];
+        assert!(
+            *offered as u64 <= pair[0].0.mark + 1,
+            "{offered} offers, mark {}",
+            pair[0].0.mark
+        );
+        assert!(later.mark >= pair[0].0.mark);
+    }
+    let (saved, _, sent_next) = saves
+        .iter()
+        .find(|(checkpoint, _, _)| !checkpoint.files[0].exceptions.is_empty())
+        .expect("the new try was saved");
+    assert!(!sent_next, "saved before it went out");
+    assert_eq!(
+        saved.files[0].exceptions,
+        [PartException {
+            part: 1,
+            attempt: 1,
+            server_id: None
+        }]
+    );
 }

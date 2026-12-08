@@ -1,0 +1,471 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// What a job needs to resume, as one small value its caller keeps: the
+// frozen plan, the recovery files once made, and the driver's last
+// checkpoint. No Message-ID, subject or name is stored: each is a function
+// of the seed, the file, the part and its try.
+//
+// Byte form, little-endian: the magic `WPJR`, a u16 format version (1),
+// then the plan, the recovery files and the checkpoint. A string is a u32
+// length and UTF-8 bytes; a list is a u32 count and its items; an option is
+// a byte, 0 or 1, before its value; a duration is u64 seconds and u32
+// nanoseconds; a delivered bitmap is a u32 length and the bitmap's own byte
+// form. The whole value is at most `MAX_RESUME_BYTES`, written or read.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use thiserror::Error;
+
+use crate::delivered::{DeliveredDecodeError, DeliveredParts};
+use crate::driver::{FileCheckpoint, PartException, PostCheckpoint, PostLimits};
+use crate::identity::{IdentityPlan, JobSeed, Obfuscation};
+use crate::job::{JobPlan, JobSettings, Recovery};
+use crate::par2_sizing::Par2Shape;
+use crate::walk::{FileTime, WalkedFile};
+
+const MAGIC: &[u8; 4] = b"WPJR";
+pub const RESUME_FORMAT_VERSION: u16 = 1;
+
+// The most bytes a resume value takes.
+pub const MAX_RESUME_BYTES: usize = 16 * 1024 * 1024;
+
+// The longest id a server may name (RFC 5536).
+const MAX_SERVER_ID_BYTES: usize = 250;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeState {
+    pub plan: JobPlan,
+    pub progress: ResumeProgress,
+}
+
+// How far a run got.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResumeProgress {
+    // The recovery files in staging once they are all written.
+    pub recovery: Option<Vec<RecoveryFile>>,
+    pub posting: Option<PostCheckpoint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryFile {
+    // A bare file name in the staging folder.
+    pub name: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ResumeError {
+    #[error("the value is {len} bytes, past the {MAX_RESUME_BYTES} it may take")]
+    TooLarge { len: usize },
+    #[error("the value is not a posting job's resume state")]
+    Magic,
+    #[error("format version {found} is not {RESUME_FORMAT_VERSION}")]
+    Version { found: u16 },
+    #[error("the value ends early")]
+    Truncated,
+    #[error("{0} bytes follow the value")]
+    Trailing(usize),
+    #[error("a name is not UTF-8")]
+    NotUtf8,
+    #[error("the job's folder {0:?} is not UTF-8")]
+    BaseNotUtf8(PathBuf),
+    #[error("{0}")]
+    Value(&'static str),
+    #[error("a delivered bitmap: {0}")]
+    Delivered(#[from] DeliveredDecodeError),
+}
+
+impl ResumeState {
+    pub fn encode(&self) -> Result<Vec<u8>, ResumeError> {
+        let mut out = Writer(Vec::new());
+        out.bytes(MAGIC);
+        out.u16(RESUME_FORMAT_VERSION);
+        write_plan(&mut out, &self.plan)?;
+        out.option(self.progress.recovery.as_ref(), |out, files| {
+            out.u32(files.len() as u32);
+            for file in files {
+                out.str(&file.name);
+                out.u64(file.size);
+            }
+        });
+        out.option(self.progress.posting.as_ref(), write_checkpoint);
+        let bytes = out.0;
+        if bytes.len() > MAX_RESUME_BYTES {
+            return Err(ResumeError::TooLarge { len: bytes.len() });
+        }
+        Ok(bytes)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, ResumeError> {
+        if bytes.len() > MAX_RESUME_BYTES {
+            return Err(ResumeError::TooLarge { len: bytes.len() });
+        }
+        let mut input = Reader(bytes);
+        if input.take(MAGIC.len())? != MAGIC {
+            return Err(ResumeError::Magic);
+        }
+        let found = input.u16()?;
+        if found != RESUME_FORMAT_VERSION {
+            return Err(ResumeError::Version { found });
+        }
+        let plan = read_plan(&mut input)?;
+        let recovery = input.option(|input| {
+            input.list(|input| {
+                let name = input.string()?;
+                if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
+                    return Err(ResumeError::Value("a recovery file is not a bare name"));
+                }
+                Ok(RecoveryFile {
+                    name,
+                    size: input.u64()?,
+                })
+            })
+        })?;
+        let posting = input.option(read_checkpoint)?;
+        if !input.0.is_empty() {
+            return Err(ResumeError::Trailing(input.0.len()));
+        }
+        Ok(Self {
+            plan,
+            progress: ResumeProgress { recovery, posting },
+        })
+    }
+}
+
+fn write_plan(out: &mut Writer, plan: &JobPlan) -> Result<(), ResumeError> {
+    out.str(&plan.name);
+    let base = plan
+        .base
+        .to_str()
+        .ok_or_else(|| ResumeError::BaseNotUtf8(plan.base.clone()))?;
+    out.str(base);
+    out.u32(plan.files.len() as u32);
+    for file in &plan.files {
+        out.str(&file.name);
+        out.u64(file.size);
+        out.u64(file.modified.secs as u64);
+        out.u32(file.modified.nanos);
+    }
+    out.strs(&plan.empty_files);
+    out.strs(&plan.empty_dirs);
+    out.option(plan.par2.as_ref(), |out, shape| {
+        out.u64(shape.slice_bytes);
+        out.u32(shape.input_blocks);
+        out.u32(shape.recovery_blocks);
+        out.u32(shape.volumes.len() as u32);
+        for &volume in &shape.volumes {
+            out.u32(volume);
+        }
+    });
+    write_settings(out, &plan.settings);
+    Ok(())
+}
+
+fn read_plan(input: &mut Reader<'_>) -> Result<JobPlan, ResumeError> {
+    let name = input.string()?;
+    let base = PathBuf::from(input.string()?);
+    let files = input.list(|input| {
+        let name = input.string()?;
+        let size = input.u64()?;
+        let secs = input.u64()? as i64;
+        let nanos = input.u32()?;
+        if nanos >= 1_000_000_000 {
+            return Err(ResumeError::Value("a modified time's nanoseconds"));
+        }
+        Ok(WalkedFile {
+            path: base.join(&name),
+            name,
+            size,
+            modified: FileTime { secs, nanos },
+        })
+    })?;
+    let empty_files = input.list(Reader::string)?;
+    let empty_dirs = input.list(Reader::string)?;
+    let par2 = input.option(|input| {
+        Ok(Par2Shape {
+            slice_bytes: input.u64()?,
+            input_blocks: input.u32()?,
+            recovery_blocks: input.u32()?,
+            volumes: input.list(Reader::u32)?,
+        })
+    })?;
+    let settings = read_settings(input)?;
+    Ok(JobPlan {
+        name,
+        base,
+        files,
+        empty_files,
+        empty_dirs,
+        par2,
+        settings,
+    })
+}
+
+fn write_settings(out: &mut Writer, settings: &JobSettings) {
+    out.u64(settings.article_bytes);
+    out.u32(settings.line_length as u32);
+    let identity = &settings.identity;
+    out.bytes(&identity.seed.0);
+    out.u8(match identity.obfuscation {
+        Obfuscation::None => 0,
+        Obfuscation::Names => 1,
+        Obfuscation::Full => 2,
+    });
+    out.str(&identity.from);
+    out.option(identity.domain.as_ref(), |out, domain| out.str(domain));
+    out.strs(&settings.groups);
+    out.u64(settings.date_unix);
+    out.u32(settings.lane_count as u32);
+    out.u8(u8::from(settings.check));
+    out.duration(settings.check_delay);
+    let limits = &settings.limits;
+    out.u32(limits.rejected_retries);
+    out.u32(limits.rejected_reposts);
+    out.u32(limits.check_tries);
+    out.duration(limits.recheck_delay);
+    out.u32(limits.missing_reposts);
+    out.u32(limits.resends);
+    out.duration(limits.busy_retry);
+    out.u8(match settings.recovery {
+        Recovery::None => 0,
+        Recovery::Par2 => 1,
+    });
+    out.u8(u8::from(settings.keep_staging));
+}
+
+fn read_settings(input: &mut Reader<'_>) -> Result<JobSettings, ResumeError> {
+    let article_bytes = input.u64()?;
+    let line_length = input.u32()? as usize;
+    let seed = JobSeed(input.take(32)?.try_into().expect("32 bytes"));
+    let obfuscation = match input.u8()? {
+        0 => Obfuscation::None,
+        1 => Obfuscation::Names,
+        2 => Obfuscation::Full,
+        _ => return Err(ResumeError::Value("an obfuscation level")),
+    };
+    let from = input.string()?;
+    let domain = input.option(Reader::string)?;
+    let groups = input.list(Reader::string)?;
+    let date_unix = input.u64()?;
+    let lane_count = input.u32()? as usize;
+    let check = input.flag()?;
+    let check_delay = input.duration()?;
+    let limits = PostLimits {
+        rejected_retries: input.u32()?,
+        rejected_reposts: input.u32()?,
+        check_tries: input.u32()?,
+        recheck_delay: input.duration()?,
+        missing_reposts: input.u32()?,
+        resends: input.u32()?,
+        busy_retry: input.duration()?,
+    };
+    let recovery = match input.u8()? {
+        0 => Recovery::None,
+        1 => Recovery::Par2,
+        _ => return Err(ResumeError::Value("a recovery kind")),
+    };
+    let keep_staging = input.flag()?;
+    Ok(JobSettings {
+        article_bytes,
+        line_length,
+        identity: IdentityPlan {
+            seed,
+            obfuscation,
+            from,
+            domain,
+        },
+        groups,
+        date_unix,
+        lane_count,
+        check,
+        check_delay,
+        limits,
+        recovery,
+        keep_staging,
+    })
+}
+
+fn write_checkpoint(out: &mut Writer, checkpoint: &PostCheckpoint) {
+    out.u64(checkpoint.mark);
+    out.u32(checkpoint.files.len() as u32);
+    for file in &checkpoint.files {
+        let bitmap = file.delivered.to_bytes();
+        out.u32(bitmap.len() as u32);
+        out.bytes(&bitmap);
+        out.u32(file.exceptions.len() as u32);
+        for exception in &file.exceptions {
+            out.u32(exception.part);
+            out.u32(exception.attempt);
+            out.option(exception.server_id.as_ref(), |out, id| out.str(id));
+        }
+    }
+}
+
+fn read_checkpoint(input: &mut Reader<'_>) -> Result<PostCheckpoint, ResumeError> {
+    let mark = input.u64()?;
+    let files = input.list(|input| {
+        let len = input.u32()? as usize;
+        let delivered = DeliveredParts::from_bytes(input.take(len)?)?;
+        let exceptions = input.list(|input| {
+            let part = input.u32()?;
+            let attempt = input.u32()?;
+            let server_id = input.option(Reader::string)?;
+            if server_id
+                .as_ref()
+                .is_some_and(|id| id.is_empty() || id.len() > MAX_SERVER_ID_BYTES)
+            {
+                return Err(ResumeError::Value("a server's id"));
+            }
+            if part >= delivered.parts() {
+                return Err(ResumeError::Value("an exception past its file's parts"));
+            }
+            Ok(PartException {
+                part,
+                attempt,
+                server_id,
+            })
+        })?;
+        Ok(FileCheckpoint {
+            delivered,
+            exceptions,
+        })
+    })?;
+    Ok(PostCheckpoint { mark, files })
+}
+
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+
+    fn u8(&mut self, value: u8) {
+        self.0.push(value);
+    }
+
+    fn u16(&mut self, value: u16) {
+        self.bytes(&value.to_le_bytes());
+    }
+
+    fn u32(&mut self, value: u32) {
+        self.bytes(&value.to_le_bytes());
+    }
+
+    fn u64(&mut self, value: u64) {
+        self.bytes(&value.to_le_bytes());
+    }
+
+    fn str(&mut self, value: &str) {
+        self.u32(value.len() as u32);
+        self.bytes(value.as_bytes());
+    }
+
+    fn strs(&mut self, values: &[String]) {
+        self.u32(values.len() as u32);
+        for value in values {
+            self.str(value);
+        }
+    }
+
+    fn duration(&mut self, value: Duration) {
+        self.u64(value.as_secs());
+        self.u32(value.subsec_nanos());
+    }
+
+    fn option<T>(&mut self, value: Option<&T>, write: impl FnOnce(&mut Self, &T)) {
+        match value {
+            None => self.u8(0),
+            Some(value) => {
+                self.u8(1);
+                write(self, value);
+            }
+        }
+    }
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, len: usize) -> Result<&'a [u8], ResumeError> {
+        if self.0.len() < len {
+            return Err(ResumeError::Truncated);
+        }
+        let (taken, rest) = self.0.split_at(len);
+        self.0 = rest;
+        Ok(taken)
+    }
+
+    fn u8(&mut self) -> Result<u8, ResumeError> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn flag(&mut self) -> Result<bool, ResumeError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(ResumeError::Value("a flag")),
+        }
+    }
+
+    fn u16(&mut self) -> Result<u16, ResumeError> {
+        Ok(u16::from_le_bytes(self.take(2)?.try_into().expect("2")))
+    }
+
+    fn u32(&mut self) -> Result<u32, ResumeError> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().expect("4")))
+    }
+
+    fn u64(&mut self) -> Result<u64, ResumeError> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().expect("8")))
+    }
+
+    fn string(&mut self) -> Result<String, ResumeError> {
+        let len = self.u32()? as usize;
+        let bytes = self.take(len)?;
+        String::from_utf8(bytes.to_vec()).map_err(|_| ResumeError::NotUtf8)
+    }
+
+    fn duration(&mut self) -> Result<Duration, ResumeError> {
+        let secs = self.u64()?;
+        let nanos = self.u32()?;
+        if nanos >= 1_000_000_000 {
+            return Err(ResumeError::Value("a duration's nanoseconds"));
+        }
+        Ok(Duration::new(secs, nanos))
+    }
+
+    // A count, then that many items. The count is not trusted for an
+    // allocation: every item takes at least a byte, so a count past the
+    // bytes left is refused first.
+    fn list<T>(
+        &mut self,
+        mut item: impl FnMut(&mut Self) -> Result<T, ResumeError>,
+    ) -> Result<Vec<T>, ResumeError> {
+        let count = self.u32()? as usize;
+        if count > self.0.len() {
+            return Err(ResumeError::Truncated);
+        }
+        let mut items = Vec::with_capacity(count);
+        for _ in 0..count {
+            items.push(item(self)?);
+        }
+        Ok(items)
+    }
+
+    fn option<T>(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Result<T, ResumeError>,
+    ) -> Result<Option<T>, ResumeError> {
+        if self.flag()? {
+            read(self).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

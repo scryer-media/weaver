@@ -10,11 +10,15 @@
 // recorded, writes the PAR2 set into the staging folder, posts every file
 // through `post_files`, and confirms the inputs once more before the NZB is
 // handed back. Whatever the end (posted, failed or cancelled), the files the
-// run made in staging are deleted by the list it kept. Everything runs on
-// the caller's thread and the driver's own threads; nothing here is async.
+// run made in staging are deleted by the list it kept, except that a plan
+// which keeps staging leaves them after a cancel. A run given a sink hands
+// it the job's resume state as it goes; a run given that state's progress
+// takes up where it stood. Everything runs on the caller's thread and the
+// driver's own threads; nothing here is async.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use par2_rs::ProgressCallback;
@@ -24,14 +28,16 @@ use crate::buffer::PostingBuffer;
 use crate::cancel::PostCancel;
 use crate::clock::Clock;
 use crate::driver::{
-    DEFAULT_CHECK_DELAY, DEFAULT_LINE_LENGTH, PostFile, PostJob, PostJobError, PostLimits,
-    PostProgress, PostedJob, post_files,
+    DEFAULT_CHECK_DELAY, DEFAULT_CHECKPOINT_INTERVAL, DEFAULT_CHECKPOINT_WINDOW,
+    DEFAULT_LINE_LENGTH, PostCheckpoint, PostFile, PostJob, PostJobError, PostLimits, PostProgress,
+    PostResume, PostedJob, post_files_resumable,
 };
 use crate::geometry::DEFAULT_ARTICLE_BYTES;
 use crate::identity::IdentityPlan;
 use crate::lanes::PostingLanes;
 use crate::par2_sizing::{Par2Shape, Par2SizingError, par2_shape};
 use crate::recovery::{Par2Request, RecoveryError, StagedFile, create_par2};
+use crate::resume::{RecoveryFile, ResumeProgress, ResumeState};
 use crate::staging::Staging;
 use crate::walk::{FileTime, WalkError, WalkedFile, walk_inputs};
 
@@ -43,7 +49,7 @@ pub enum Recovery {
 }
 
 // Everything about a job but its inputs.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobSettings {
     pub article_bytes: u64,
     pub line_length: usize,
@@ -55,6 +61,10 @@ pub struct JobSettings {
     pub check_delay: Duration,
     pub limits: PostLimits,
     pub recovery: Recovery,
+    // A cancelled run leaves the recovery files it staged, and a resumed
+    // run posts them as they are. Otherwise a cancel deletes them, and a
+    // resumed run writes them again.
+    pub keep_staging: bool,
 }
 
 impl JobSettings {
@@ -75,13 +85,14 @@ impl JobSettings {
             check_delay: DEFAULT_CHECK_DELAY,
             limits: PostLimits::default(),
             recovery: Recovery::Par2,
+            keep_staging: false,
         }
     }
 }
 
 // A job fixed before anything is read: its files, their sizes and modified
 // times, and its PAR2 shape.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobPlan {
     // Names the PAR2 set: `{name}.par2`.
     pub name: String,
@@ -169,12 +180,37 @@ pub fn plan_job(
     })
 }
 
-// Where a run puts its files, and how much memory PAR2 creation may take.
+// Called with the job's resume state as it moves on, at a bounded rate.
+pub type ResumeSink = Arc<dyn Fn(&ResumeState) + Send + Sync>;
+
+// Where a run puts its files, how much memory PAR2 creation may take, and
+// where it resumes from and saves to.
 pub struct RunOptions {
     pub staging: PathBuf,
     // The budget `par2-rs` sizes its forward-processing buffers to.
     pub par2_memory_limit: usize,
     pub par2_progress: Option<ProgressCallback>,
+    // The progress of the last resume state a sink was given, for a run of
+    // that state's plan.
+    pub resume_from: Option<ResumeProgress>,
+    pub resume_sink: Option<ResumeSink>,
+    // See `PostResume`.
+    pub checkpoint_window: u32,
+    pub checkpoint_interval: Duration,
+}
+
+impl RunOptions {
+    pub fn new(staging: PathBuf, par2_memory_limit: usize) -> Self {
+        Self {
+            staging,
+            par2_memory_limit,
+            par2_progress: None,
+            resume_from: None,
+            resume_sink: None,
+            checkpoint_window: DEFAULT_CHECKPOINT_WINDOW,
+            checkpoint_interval: DEFAULT_CHECKPOINT_INTERVAL,
+        }
+    }
 }
 
 // What a run is given to post with.
@@ -219,37 +255,86 @@ fn run<L: PostingLanes, C: Clock>(
 ) -> Result<PostedJob, JobError> {
     confirm_inputs(plan)?;
     let mut staging = Staging::open(&options.staging).map_err(JobError::Staging)?;
+    match run_staged(plan, options, context, &mut staging) {
+        Ok(posted) => {
+            staging.delete_made().map_err(JobError::Staging)?;
+            Ok(posted)
+        }
+        Err(JobError::Cancelled) if plan.settings.keep_staging => {
+            staging.keep();
+            Err(JobError::Cancelled)
+        }
+        // Dropping the staging deletes what the run made.
+        Err(error) => Err(error),
+    }
+}
+
+fn run_staged<L: PostingLanes, C: Clock>(
+    plan: &JobPlan,
+    options: &RunOptions,
+    context: &JobContext<'_, L, C>,
+    staging: &mut Staging,
+) -> Result<PostedJob, JobError> {
+    let prior = options.resume_from.as_ref();
+    // The state the sink is given: the plan before anything is made, the
+    // recovery files once they are, then each checkpoint the driver saves.
+    let state = options.resume_sink.as_ref().map(|sink| {
+        let state = ResumeState {
+            plan: plan.clone(),
+            progress: prior.cloned().unwrap_or_default(),
+        };
+        sink(&state);
+        (Mutex::new(state), sink)
+    });
     let recovery = match &plan.par2 {
         None => Vec::new(),
-        Some(shape) => {
-            let request = Par2Request {
-                staging: staging.dir(),
-                stem: &plan.name,
-                shape,
-                memory_limit: options.par2_memory_limit,
-                progress: options.par2_progress.clone(),
-            };
-            match create_par2(&plan.files, &request, context.cancel) {
-                Ok(made) => {
-                    for file in &made {
-                        staging.made(file.path.clone());
-                    }
-                    made
-                }
-                Err(RecoveryError::Cancelled) => return Err(JobError::Cancelled),
-                Err(error) => return Err(JobError::Recovery(error)),
-            }
+        Some(shape) => staged_recovery(
+            plan,
+            shape,
+            options,
+            prior.and_then(|prior| prior.recovery.as_deref()),
+            staging,
+            context.cancel,
+        )?,
+    };
+    if let (Some((state, sink)), Some(_)) = (&state, &plan.par2) {
+        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        let listed: Vec<RecoveryFile> = recovery
+            .iter()
+            .map(|file| RecoveryFile {
+                name: file.name.clone(),
+                size: file.size,
+            })
+            .collect();
+        if state.progress.recovery.as_ref() != Some(&listed) {
+            state.progress.recovery = Some(listed);
+            sink(&state);
+        }
+    }
+    let save = |checkpoint: PostCheckpoint| {
+        if let Some((state, sink)) = &state {
+            let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.progress.posting = Some(checkpoint);
+            sink(&state);
         }
     };
 
     let job = post_job(plan, &recovery);
-    let posted = post_files(
+    let posted = post_files_resumable(
         &job,
         context.lanes,
         context.clock,
         context.buffer,
         context.progress,
         context.cancel,
+        PostResume {
+            prior: prior.and_then(|prior| prior.posting.as_ref()),
+            sink: state
+                .is_some()
+                .then_some(&save as &(dyn Fn(PostCheckpoint) + Sync)),
+            window: options.checkpoint_window,
+            interval: options.checkpoint_interval,
+        },
     );
     let posted = match posted {
         Ok(posted) => posted,
@@ -258,8 +343,59 @@ fn run<L: PostingLanes, C: Clock>(
         Err(error) => return Err(JobError::Post(error)),
     };
     confirm_inputs(plan)?;
-    staging.delete_made().map_err(JobError::Staging)?;
     Ok(posted)
+}
+
+// The PAR2 set in staging: the files a resumed run's state lists when the
+// plan keeps staging and each is there at its size, else written again.
+// Files the state lists are the job's own, so a set written again first
+// deletes them.
+fn staged_recovery(
+    plan: &JobPlan,
+    shape: &Par2Shape,
+    options: &RunOptions,
+    listed: Option<&[RecoveryFile]>,
+    staging: &mut Staging,
+    cancel: &PostCancel,
+) -> Result<Vec<StagedFile>, JobError> {
+    if let Some(listed) = listed {
+        let staged: Vec<StagedFile> = listed
+            .iter()
+            .map(|file| StagedFile {
+                path: staging.dir().join(&file.name),
+                name: file.name.clone(),
+                size: file.size,
+            })
+            .collect();
+        for file in &staged {
+            staging.made(file.path.clone());
+        }
+        let whole = staged.iter().all(|file| {
+            std::fs::symlink_metadata(&file.path)
+                .is_ok_and(|found| found.is_file() && found.len() == file.size)
+        });
+        if plan.settings.keep_staging && whole {
+            return Ok(staged);
+        }
+        staging.delete_made().map_err(JobError::Staging)?;
+    }
+    let request = Par2Request {
+        staging: staging.dir(),
+        stem: &plan.name,
+        shape,
+        memory_limit: options.par2_memory_limit,
+        progress: options.par2_progress.clone(),
+    };
+    match create_par2(&plan.files, &request, cancel) {
+        Ok(made) => {
+            for file in &made {
+                staging.made(file.path.clone());
+            }
+            Ok(made)
+        }
+        Err(RecoveryError::Cancelled) => Err(JobError::Cancelled),
+        Err(error) => Err(JobError::Recovery(error)),
+    }
 }
 
 // The driver's job: the payload in path order, then the PAR2 index, then

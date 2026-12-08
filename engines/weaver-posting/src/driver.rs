@@ -14,8 +14,18 @@
 // passed, and counts as delivered only when the check finds it; a job that
 // does not check counts it delivered at its 240. A thread with no part to
 // post takes the checks that are due.
+//
+// A job that saves checkpoints hands its sink, at a bounded rate, which
+// parts are delivered, which went out under an id other than their first,
+// and a mark: no part at or past it, counting the job's parts file by file,
+// has been offered. A part is offered only below the mark the sink last
+// saw, and a part is posted under a new id only once the sink has seen it.
+// A run that starts from a checkpoint posts no delivered part again: it
+// reads each to recompute its hashes and article size, and asks the server
+// with STAT about each part below the mark that was not delivered, posting
+// only the ones it does not hold.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -59,6 +69,59 @@ const TAIL_BYTES: usize = 256;
 
 // Most due checks sent on a lane together, as one pipelined batch.
 const CHECK_BATCH: usize = 64;
+
+// How far past the next part in order a checkpoint moves the mark.
+pub const DEFAULT_CHECKPOINT_WINDOW: u32 = 1024;
+
+// The most often a checkpoint is saved for deliveries alone.
+pub const DEFAULT_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(30);
+
+// Where a job stood when it was last saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostCheckpoint {
+    // Parts are counted over the job's files in order. No part at or past
+    // the mark has been offered.
+    pub mark: u64,
+    pub files: Vec<FileCheckpoint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileCheckpoint {
+    pub delivered: DeliveredParts,
+    // By part: each part whose id is not its first try's.
+    pub exceptions: Vec<PartException>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartException {
+    // 0-based.
+    pub part: u32,
+    // The try whose seed-derived id the part goes out under.
+    pub attempt: u32,
+    // The id the server filed the part under, when it named its own.
+    pub server_id: Option<String>,
+}
+
+// What a run starts from, and where it saves.
+#[derive(Clone, Copy)]
+pub struct PostResume<'a> {
+    pub prior: Option<&'a PostCheckpoint>,
+    pub sink: Option<&'a (dyn Fn(PostCheckpoint) + Sync)>,
+    // A save moves the mark this many parts past the next part in order,
+    // and is made again once half of them are taken.
+    pub window: u32,
+    // With deliveries not yet saved, a save at least this often.
+    pub interval: Duration,
+}
+
+impl PostResume<'_> {
+    pub const NONE: PostResume<'static> = PostResume {
+        prior: None,
+        sink: None,
+        window: DEFAULT_CHECKPOINT_WINDOW,
+        interval: DEFAULT_CHECKPOINT_INTERVAL,
+    };
+}
 
 // One file to post: where it is read from, the name it is posted under, and
 // its size, which must still be its size on disk.
@@ -245,6 +308,8 @@ pub enum PostJobError {
     NzbUnwritable(NzbError),
     #[error("the written NZB does not describe the post: {} faults", .0.len())]
     NzbFaults(Vec<NzbCheckFault>),
+    #[error("the checkpoint does not fit the job: {0}")]
+    Checkpoint(String),
 }
 
 // The bytes one lane's scratch takes from the posting buffer: one chunk read
@@ -280,6 +345,27 @@ pub fn post_files<L: PostingLanes, C: Clock>(
     progress: &PostProgress,
     cancel: &PostCancel,
 ) -> Result<PostedJob, PostJobError> {
+    post_files_resumable(
+        job,
+        lanes,
+        clock,
+        buffer,
+        progress,
+        cancel,
+        PostResume::NONE,
+    )
+}
+
+// `post_files`, starting from `resume.prior` and saving to `resume.sink`.
+pub fn post_files_resumable<L: PostingLanes, C: Clock>(
+    job: &PostJob,
+    lanes: &L,
+    clock: &C,
+    buffer: &PostingBuffer,
+    progress: &PostProgress,
+    cancel: &PostCancel,
+    resume: PostResume<'_>,
+) -> Result<PostedJob, PostJobError> {
     if job.files.is_empty() {
         return Err(PostJobError::NoFiles);
     }
@@ -294,6 +380,7 @@ pub fn post_files<L: PostingLanes, C: Clock>(
         }));
     }
     let mut files = Vec::with_capacity(job.files.len());
+    let mut starts = Vec::with_capacity(job.files.len());
     let mut total = 0u64;
     for file in &job.files {
         let parts = FileParts::new(file.size, job.article_bytes).map_err(|source| {
@@ -315,9 +402,18 @@ pub fn post_files<L: PostingLanes, C: Clock>(
                 found,
             });
         }
+        starts.push(total);
         total += u64::from(parts.count());
         files.push(FileState::new(parts));
     }
+    let (delivered, mark, checks_now) = match resume.prior {
+        Some(prior) => apply_checkpoint(job, &mut files, &starts, total, prior)?,
+        None => (0, 0, VecDeque::new()),
+    };
+    progress
+        .parts_delivered
+        .fetch_add(delivered, Ordering::AcqRel);
+    let saves = resume.sink.is_some();
 
     let signal = Arc::new(StopSignal::new());
     let shared = Arc::new(Shared {
@@ -325,15 +421,28 @@ pub fn post_files<L: PostingLanes, C: Clock>(
             next_file: 0,
             next_part: 0,
             ready: VecDeque::new(),
-            checks_now: VecDeque::new(),
+            checks_now,
             checks: VecDeque::new(),
             rechecks: VecDeque::new(),
             files,
-            delivered: 0,
+            starts,
+            delivered,
+            hashed: 0,
             total,
             stop: None,
             signal: Arc::clone(&signal),
             lane_returns: 0,
+            save: SaveState {
+                enabled: saves,
+                mark: if saves { mark } else { u64::MAX },
+                window: u64::from(resume.window.max(2)),
+                interval: resume.interval,
+                saving: false,
+                blocked: false,
+                dirty: false,
+                last: clock.now(),
+                held: Vec::new(),
+            },
         }),
         woken: Condvar::new(),
         signal,
@@ -368,6 +477,7 @@ pub fn post_files<L: PostingLanes, C: Clock>(
         clock,
         progress,
         cancel,
+        sink: resume.sink,
         shared: &shared,
         output_capacity: (scratch as usize) - READ_CHUNK_BYTES,
     };
@@ -379,28 +489,137 @@ pub fn post_files<L: PostingLanes, C: Clock>(
     drop(reservation);
     drop(on_cancel);
 
-    let (stop, files, delivered, total) = {
+    let (stop, files, done) = {
         let mut state = shared.lock();
         (
             state.stop.take(),
             std::mem::take(&mut state.files),
-            state.delivered,
-            state.total,
+            state.delivered == state.total && state.hashed == state.total,
         )
     };
     if let Some(stop) = stop {
         return Err(stop);
     }
-    if delivered < total {
+    if !done {
         return Err(PostJobError::Cancelled);
     }
     finish_job(job, files)
 }
 
+// Take a checkpoint in: its delivered parts with their ids, the tries each
+// part is on, and a STAT for each part below its mark it does not hold.
+// Returns the parts delivered, the mark, and those checks.
+fn apply_checkpoint(
+    job: &PostJob,
+    files: &mut [FileState],
+    starts: &[u64],
+    total: u64,
+    prior: &PostCheckpoint,
+) -> Result<(u64, u64, VecDeque<Check>), PostJobError> {
+    if prior.files.len() != files.len() {
+        return Err(PostJobError::Checkpoint(format!(
+            "{} files, the job has {}",
+            prior.files.len(),
+            files.len()
+        )));
+    }
+    if prior.mark > total {
+        return Err(PostJobError::Checkpoint(format!(
+            "mark {} past the job's {total} parts",
+            prior.mark
+        )));
+    }
+    let total_files = u32::try_from(job.files.len()).unwrap_or(u32::MAX);
+    let mut delivered = 0u64;
+    let mut checks = VecDeque::new();
+    for (index, ((state, saved), posted)) in files
+        .iter_mut()
+        .zip(&prior.files)
+        .zip(&job.files)
+        .enumerate()
+    {
+        let count = state.parts.count();
+        if saved.delivered.parts() != count {
+            return Err(PostJobError::Checkpoint(format!(
+                "{} has {count} parts, the checkpoint {}",
+                posted.name,
+                saved.delivered.parts()
+            )));
+        }
+        for exception in &saved.exceptions {
+            if exception.part >= count {
+                return Err(PostJobError::Checkpoint(format!(
+                    "part {} of {} is past its {count}",
+                    exception.part + 1,
+                    posted.name
+                )));
+            }
+            if exception.attempt > 0 {
+                state.attempts.insert(exception.part, exception.attempt);
+            }
+            if let Some(id) = &exception.server_id {
+                state.server_ids.insert(exception.part, id.clone());
+            }
+        }
+        let reference = FileRef {
+            index: index as u32,
+            total_files,
+            real_name: &posted.name,
+            parts: count,
+            file_size: posted.size,
+        };
+        let start = starts[index];
+        for part in 0..count {
+            let attempt = state.attempt(part);
+            let id = || match state.server_ids.get(&part) {
+                Some(id) => id.clone(),
+                None => job.identity.article(&reference, part, attempt).message_id,
+            };
+            if saved.delivered.get(part) {
+                state.message_ids[part as usize] = id();
+                delivered += 1;
+            } else if start + u64::from(part) < prior.mark {
+                // Offered, perhaps: asked about before it is posted.
+                checks.push_back(Check {
+                    post: Post {
+                        file: index as u32,
+                        part,
+                        attempt,
+                        tries: Tries::default(),
+                    },
+                    kind: CheckKind::Resume,
+                    message_id: id(),
+                    encoded_bytes: 0,
+                    try_number: 1,
+                    due: Duration::ZERO,
+                    lane_failures: 0,
+                });
+                state.routed.set(part);
+                if count > 1 && part + 1 == count {
+                    state.last_awaiting = true;
+                }
+            }
+        }
+        state.delivered = saved.delivered.clone();
+    }
+    Ok((delivered, prior.mark, checks))
+}
+
 // The delivered files, their NZB, and the check that it describes them.
 fn finish_job(job: &PostJob, files: Vec<FileState>) -> Result<PostedJob, PostJobError> {
+    let total_files = u32::try_from(job.files.len()).unwrap_or(u32::MAX);
     let mut delivered = Vec::with_capacity(files.len());
-    for (file, state) in job.files.iter().zip(files) {
+    // Each file's poster: the From of its first article.
+    let mut posters = Vec::with_capacity(files.len());
+    for (index, (file, state)) in job.files.iter().zip(files).enumerate() {
+        let reference = FileRef {
+            index: u32::try_from(index).unwrap_or(u32::MAX),
+            total_files,
+            real_name: &file.name,
+            parts: state.parts.count(),
+            file_size: file.size,
+        };
+        posters.push(job.identity.article(&reference, 0, state.attempt(0)).from);
         let hashes = state
             .hashes
             .finish()
@@ -417,7 +636,6 @@ fn finish_job(job: &PostJob, files: Vec<FileState>) -> Result<PostedJob, PostJob
         });
     }
 
-    let total_files = u32::try_from(job.files.len()).unwrap_or(u32::MAX);
     let hash_entries: Vec<(&str, u32, [u8; 32])> = delivered
         .iter()
         .map(|file| (file.name.as_str(), file.crc32, file.blake3))
@@ -431,8 +649,9 @@ fn finish_job(job: &PostJob, files: Vec<FileState>) -> Result<PostedJob, PostJob
             .files
             .iter()
             .zip(&delivered)
+            .zip(posters)
             .enumerate()
-            .map(|(index, (file, posted))| {
+            .map(|(index, ((file, posted), poster))| {
                 let reference = FileRef {
                     index: u32::try_from(index).unwrap_or(u32::MAX),
                     total_files,
@@ -441,7 +660,7 @@ fn finish_job(job: &PostJob, files: Vec<FileState>) -> Result<PostedJob, PostJob
                     file_size: file.size,
                 };
                 NzbFile {
-                    poster: job.identity.from.clone(),
+                    poster,
                     subject: job.identity.nzb_subject(&reference),
                     date: job.date_unix,
                     groups: job.groups.clone(),
@@ -534,6 +753,9 @@ enum CheckKind {
     // The reply to a post was lost: is the article there before it is sent
     // again?
     BeforeResend,
+    // A part below a checkpoint's mark, not delivered: was it posted before
+    // the run stopped?
+    Resume,
 }
 
 #[derive(Debug, Clone)]
@@ -559,6 +781,16 @@ struct FileState {
     delivered: DeliveredParts,
     message_ids: Vec<String>,
     encoded_bytes: Vec<u32>,
+    // The try of each part past its first, and the id the server filed a
+    // part under when it named its own: few, so kept by part.
+    attempts: HashMap<u32, u32>,
+    server_ids: HashMap<u32, String>,
+    // Parts a checkpoint's STAT decides: never taken in order.
+    routed: DeliveredParts,
+    // The last part waits for its STAT.
+    last_awaiting: bool,
+    // The last part of several is queued.
+    last_released: bool,
 }
 
 impl FileState {
@@ -572,8 +804,63 @@ impl FileState {
             delivered: DeliveredParts::new(count),
             message_ids: vec![String::new(); count as usize],
             encoded_bytes: vec![0; count as usize],
+            attempts: HashMap::new(),
+            server_ids: HashMap::new(),
+            routed: DeliveredParts::new(count),
+            last_awaiting: false,
+            last_released: false,
         }
     }
+
+    fn attempt(&self, part: u32) -> u32 {
+        self.attempts.get(&part).copied().unwrap_or(0)
+    }
+
+    fn is_last_of_several(&self, part: u32) -> bool {
+        let count = self.parts.count();
+        count > 1 && part + 1 == count
+    }
+
+    fn checkpoint(&self) -> FileCheckpoint {
+        let mut parts: Vec<u32> = self
+            .attempts
+            .keys()
+            .chain(self.server_ids.keys())
+            .copied()
+            .collect();
+        parts.sort_unstable();
+        parts.dedup();
+        FileCheckpoint {
+            delivered: self.delivered.clone(),
+            exceptions: parts
+                .into_iter()
+                .map(|part| PartException {
+                    part,
+                    attempt: self.attempt(part),
+                    server_id: self.server_ids.get(&part).cloned(),
+                })
+                .collect(),
+        }
+    }
+}
+
+// Checkpoint saving.
+struct SaveState {
+    enabled: bool,
+    // No part at or past this is offered; the sink has seen it.
+    mark: u64,
+    window: u64,
+    interval: Duration,
+    // A thread is handing a checkpoint to the sink.
+    saving: bool,
+    // A part waits for the mark to move.
+    blocked: bool,
+    // Deliveries or ids the sink has not seen.
+    dirty: bool,
+    // When the last checkpoint was taken.
+    last: Duration,
+    // Parts to post under a new id once the sink has seen it.
+    held: Vec<Post>,
 }
 
 struct State {
@@ -589,18 +876,129 @@ struct State {
     checks: VecDeque<Check>,
     rechecks: VecDeque<Check>,
     files: Vec<FileState>,
+    // Each file's first part, counted over the job.
+    starts: Vec<u64>,
     delivered: u64,
+    // Parts whose CRC32 and pieces are recorded.
+    hashed: u64,
     total: u64,
     stop: Option<PostJobError>,
     // Set when the job stops, so a wait for a lane ends with it.
     signal: Arc<StopSignal>,
     // Bumped each time a thread gives a lane back or discards one.
     lane_returns: u64,
+    save: SaveState,
 }
 
 impl State {
     fn finished(&self) -> bool {
-        self.stop.is_some() || self.delivered == self.total
+        self.stop.is_some() || (self.delivered == self.total && self.hashed == self.total)
+    }
+
+    fn ordinal(&self, post: &Post) -> u64 {
+        self.starts[post.file as usize] + u64::from(post.part)
+    }
+
+    // The next part in order, counted over the job.
+    fn frontier(&self) -> u64 {
+        self.starts
+            .get(self.next_file)
+            .map_or(self.total, |start| start + u64::from(self.next_part))
+    }
+
+    fn save_due(&self, now: Duration) -> bool {
+        let save = &self.save;
+        save.enabled
+            && !save.saving
+            && self.stop.is_none()
+            && (!save.held.is_empty()
+                || (save.mark < self.total
+                    && (save.blocked || self.frontier() + save.window / 2 >= save.mark))
+                || (save.dirty && now >= save.last + save.interval))
+    }
+
+    // When a save for deliveries alone falls due, if one is waiting.
+    fn save_deadline(&self) -> Option<Duration> {
+        let save = &self.save;
+        (save.enabled && save.dirty && !save.saving).then(|| save.last + save.interval)
+    }
+
+    // A checkpoint for the sink, its mark moved a window past the next part
+    // in order, and the parts it lets go out under new ids.
+    fn take_checkpoint(&mut self, now: Duration) -> (PostCheckpoint, Vec<Post>) {
+        let mark = (self.frontier() + self.save.window)
+            .min(self.total)
+            .max(self.save.mark);
+        self.save.saving = true;
+        self.save.dirty = false;
+        self.save.last = now;
+        let checkpoint = PostCheckpoint {
+            mark,
+            files: self.files.iter().map(FileState::checkpoint).collect(),
+        };
+        (checkpoint, std::mem::take(&mut self.save.held))
+    }
+
+    // The sink has seen a checkpoint with `mark` and the tries of `held`.
+    fn saved(&mut self, mark: u64, held: Vec<Post>) {
+        self.save.saving = false;
+        self.save.blocked = false;
+        self.save.mark = self.save.mark.max(mark);
+        for post in held.into_iter().rev() {
+            self.ready.push_front(post);
+        }
+    }
+
+    // `post` goes out again under its next id: at once, or when a job that
+    // saves has saved that id.
+    fn repost(&mut self, post: Post) {
+        let file = &mut self.files[post.file as usize];
+        file.attempts.insert(post.part, post.attempt);
+        file.server_ids.remove(&post.part);
+        if self.save.enabled {
+            self.save.held.push(post);
+        } else {
+            self.ready.push_front(post);
+        }
+    }
+
+    // Queue file `index`'s last part once every part before it has its
+    // CRC32 and no STAT is deciding it.
+    fn release_last(&mut self, index: usize) {
+        let file = &mut self.files[index];
+        let count = file.parts.count();
+        if count > 1
+            && !file.last_released
+            && !file.last_awaiting
+            && file.hashed_before_last == count - 1
+        {
+            file.last_released = true;
+            let part = count - 1;
+            let attempt = file.attempt(part);
+            self.ready.push_back(Post {
+                file: index as u32,
+                part,
+                attempt,
+                tries: Tries::default(),
+            });
+        }
+    }
+
+    // A checkpoint's STAT answered for `check`'s part.
+    fn settle_resume(&mut self, check: &Check, found: bool, progress: &PostProgress) {
+        let index = check.post.file as usize;
+        let last = self.files[index].is_last_of_several(check.post.part);
+        if last {
+            self.files[index].last_awaiting = false;
+        }
+        if found {
+            self.deliver(check, progress);
+        } else if !last {
+            self.ready.push_back(check.post);
+        }
+        if last {
+            self.release_last(index);
+        }
     }
 
     fn stop_with(&mut self, error: PostJobError) {
@@ -614,18 +1012,33 @@ impl State {
     // or else the next part in file order. A file's last part is never
     // taken in order; it is released once its file's other parts have their
     // CRC32, except in a file of one part, which is taken at once.
+    //
+    // A part at or past the saved mark waits for a save to move it.
     fn take_post(&mut self) -> Option<Post> {
-        if let Some(post) = self.ready.pop_front() {
-            return Some(post);
+        if let Some(post) = self.ready.front() {
+            if self.ordinal(post) >= self.save.mark {
+                self.save.blocked = true;
+                return None;
+            }
+            return self.ready.pop_front();
         }
         while let Some(file) = self.files.get(self.next_file) {
             let count = file.parts.count();
             let in_order = if count == 1 { 1 } else { count - 1 };
             if self.next_part < in_order {
+                let part = self.next_part;
+                if file.routed.get(part) {
+                    self.next_part += 1;
+                    continue;
+                }
+                if self.starts[self.next_file] + u64::from(part) >= self.save.mark {
+                    self.save.blocked = true;
+                    return None;
+                }
                 let post = Post {
                     file: self.next_file as u32,
-                    part: self.next_part,
-                    attempt: 0,
+                    part,
+                    attempt: file.attempt(part),
                     tries: Tries::default(),
                 };
                 self.next_part += 1;
@@ -667,13 +1080,26 @@ impl State {
         }
     }
 
+    // A part delivered without being read whole in this run is queued to be
+    // read for its hashes and article size; a last part of several is
+    // queued by its release.
     fn deliver(&mut self, check: &Check, progress: &PostProgress) {
+        let part = check.post.part;
         let file = &mut self.files[check.post.file as usize];
-        if file.delivered.set(check.post.part) {
-            file.message_ids[check.post.part as usize] = check.message_id.clone();
-            file.encoded_bytes[check.post.part as usize] = check.encoded_bytes;
+        if file.delivered.set(part) {
+            file.message_ids[part as usize] = check.message_id.clone();
+            file.encoded_bytes[part as usize] = check.encoded_bytes;
+            let read =
+                !file.hashed.get(part) && (!file.is_last_of_several(part) || file.last_released);
             self.delivered += 1;
+            self.save.dirty = true;
             progress.parts_delivered.fetch_add(1, Ordering::AcqRel);
+            if read {
+                self.ready.push_back(Post {
+                    tries: Tries::default(),
+                    ..check.post
+                });
+            }
         }
     }
 
@@ -706,7 +1132,16 @@ enum Work {
         // For a last part of several, the CRC32 of the parts before it.
         before_last: Option<u32>,
     },
+    // Read a delivered part for its hashes and article size; nothing is
+    // sent.
+    Measure {
+        post: Post,
+        parts: FileParts,
+        before_last: Option<u32>,
+    },
     Checks(Vec<Check>),
+    // Hand a checkpoint to the sink.
+    Save(PostCheckpoint, Vec<Post>),
     Exit,
 }
 
@@ -729,7 +1164,19 @@ enum Sent {
         encoded_bytes: u32,
         result: Result<Posted, PostFailure>,
     },
+    // The article was read and encoded without a lane: its size.
+    Measured {
+        encoded_bytes: u32,
+    },
     // The job cannot go on: a read or the article's own values failed.
+    Stopped(PostJobError),
+}
+
+// Why an article stopped part way.
+enum Halt {
+    // Sending it failed.
+    Failed(PostFailure),
+    // The job cannot go on.
     Stopped(PostJobError),
 }
 
@@ -739,6 +1186,7 @@ struct Run<'a, L, C> {
     clock: &'a C,
     progress: &'a PostProgress,
     cancel: &'a PostCancel,
+    sink: Option<&'a (dyn Fn(PostCheckpoint) + Sync)>,
     shared: &'a Shared,
     // The encoded output a lane's scratch has room for.
     output_capacity: usize,
@@ -785,8 +1233,35 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                             continue;
                         }
                     };
-                    let sent = self.send_part(held, &mut scratch, post, parts, hash, before_last);
+                    let sent =
+                        self.send_part(Some(held), &mut scratch, post, parts, hash, before_last);
                     self.settle_post(&mut lane, post, sent);
+                }
+                Work::Measure {
+                    post,
+                    parts,
+                    before_last,
+                } => {
+                    let sent = self.send_part(None, &mut scratch, post, parts, true, before_last);
+                    let mut state = self.shared.lock();
+                    match sent {
+                        Sent::Measured { encoded_bytes } => {
+                            state.files[post.file as usize].encoded_bytes[post.part as usize] =
+                                encoded_bytes;
+                        }
+                        Sent::Stopped(error) => state.stop_with(error),
+                        Sent::Answered { .. } => unreachable!("nothing was sent"),
+                    }
+                    drop(state);
+                    self.shared.woken.notify_all();
+                }
+                Work::Save(checkpoint, held) => {
+                    let mark = checkpoint.mark;
+                    if let Some(sink) = self.sink {
+                        sink(checkpoint);
+                    }
+                    self.shared.lock().saved(mark, held);
+                    self.shared.woken.notify_all();
                 }
                 Work::Checks(checks) => {
                     let held = match self.ensure_lane(&mut lane) {
@@ -847,26 +1322,45 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
             if state.finished() || self.cancel.is_cancelled() {
                 return Work::Exit;
             }
+            let now = self.clock.now();
+            if state.save_due(now) {
+                let (checkpoint, held) = state.take_checkpoint(now);
+                return Work::Save(checkpoint, held);
+            }
             if let Some(post) = state.take_post() {
                 let file = &state.files[post.file as usize];
                 let count = file.parts.count();
+                let hashed = file.hashed.get(post.part);
+                if file.delivered.get(post.part) && hashed {
+                    continue;
+                }
                 let before_last = (count > 1 && post.part + 1 == count).then(|| {
                     let (folded, crc) = file.hashes.folded_crc32();
                     debug_assert_eq!(folded, count - 1);
                     crc
                 });
+                if file.delivered.get(post.part) {
+                    return Work::Measure {
+                        post,
+                        parts: file.parts,
+                        before_last,
+                    };
+                }
                 return Work::Post {
                     post,
                     parts: file.parts,
-                    hash: !file.hashed.get(post.part),
+                    hash: !hashed,
                     before_last,
                 };
             }
-            let checks = state.take_checks(self.clock.now());
+            let checks = state.take_checks(now);
             if !checks.is_empty() {
                 return Work::Checks(checks);
             }
-            let deadline = state.next_due();
+            let deadline = match (state.next_due(), state.save_deadline()) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
             state = self.clock.wait(&self.shared.woken, state, deadline);
         }
     }
@@ -934,10 +1428,11 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
     }
 
     // Offer one part and send it as it is read: head, the body chunk by
-    // chunk, and the tail.
+    // chunk, and the tail. Without a lane the article is read and encoded
+    // the same way, and only its size is kept.
     fn send_part(
         &self,
-        lane: &mut BlockingPostLane,
+        lane: Option<&mut BlockingPostLane>,
         scratch: &mut Scratch,
         post: Post,
         parts: FileParts,
@@ -973,26 +1468,47 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
             line_length: job.line_length,
             file_crc32: None,
         };
-        let article_error = |source| {
-            Sent::Stopped(PostJobError::Article {
-                name: file.name.clone(),
-                part: post.part + 1,
-                source,
-            })
-        };
-
         // The head is built before the POST, so a refused value never leaves
         // the server inside an article.
         let output = &mut scratch.output;
         output.clear();
         if let Err(source) = write_head(&headers, &part, len, output) {
-            return article_error(source);
+            return Sent::Stopped(PostJobError::Article {
+                name: file.name.clone(),
+                part: post.part + 1,
+                source,
+            });
         }
         let reader = match open_file(&mut scratch.open, post.file, file) {
             Ok(reader) => reader,
             Err(error) => return Sent::Stopped(error),
         };
+        let article = Article {
+            file,
+            part: &part,
+            range,
+            hash,
+            before_last,
+            line_length: job.line_length,
+        };
+        let mut buffers = Buffers {
+            input: &mut scratch.input,
+            output,
+            pieces: &mut scratch.pieces,
+        };
 
+        let Some(lane) = lane else {
+            return match stream_article(&mut buffers, reader, &article, &mut |_| Ok(())) {
+                Ok((sent, pcrc32)) => {
+                    self.record_hashes(post, pcrc32, buffers.pieces);
+                    Sent::Measured {
+                        encoded_bytes: u32::try_from(sent).unwrap_or(u32::MAX),
+                    }
+                }
+                Err(Halt::Stopped(error)) => Sent::Stopped(error),
+                Err(Halt::Failed(_)) => unreachable!("nothing was sent"),
+            };
+        };
         let mut in_flight = match lane.begin_post(len) {
             Ok(in_flight) => in_flight,
             Err(failure) => {
@@ -1003,74 +1519,37 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                 };
             }
         };
-        let mut sent = output.len() as u64;
-        if let Err(failure) = in_flight.write(output) {
-            return Sent::Answered {
+        let progress = self.progress;
+        let streamed = stream_article(&mut buffers, reader, &article, &mut |bytes| {
+            in_flight.write(bytes)?;
+            progress
+                .bytes_posted
+                .fetch_add(bytes.len() as u64, Ordering::AcqRel);
+            Ok(())
+        });
+        match streamed {
+            Ok((sent, pcrc32)) => {
+                // The whole part was read: its CRC32 and pieces are recorded
+                // now, whatever the server answers.
+                if hash {
+                    self.record_hashes(post, pcrc32, buffers.pieces);
+                }
+                Sent::Answered {
+                    message_id: identity.message_id,
+                    encoded_bytes: u32::try_from(sent).unwrap_or(u32::MAX),
+                    result: in_flight.finish(),
+                }
+            }
+            Err(Halt::Failed(failure)) => Sent::Answered {
                 message_id: identity.message_id,
                 encoded_bytes: 0,
                 result: Err(failure),
-            };
-        }
-        self.progress
-            .bytes_posted
-            .fetch_add(output.len() as u64, Ordering::AcqRel);
-
-        let mut encoder = BodyEncoder::new(job.line_length).expect("checked at the job's start");
-        let mut crc = Crc32::new();
-        scratch.pieces.clear();
-        let mut at = range.start;
-        while at < range.end {
-            let take = (range.end - at).min(READ_CHUNK_BYTES as u64) as usize;
-            let chunk = &mut scratch.input[..take];
-            if let Err(source) = read_at(reader, chunk, at) {
+            },
+            Err(Halt::Stopped(error)) => {
                 // The lane is left inside the article and is lost with it.
                 drop(in_flight);
-                return Sent::Stopped(PostJobError::Read {
-                    name: file.name.clone(),
-                    source,
-                });
+                Sent::Stopped(error)
             }
-            let end = at + take as u64;
-            crc.update(chunk);
-            if hash {
-                scratch.pieces.push(Piece::new(at, chunk, end == file.size));
-            }
-            output.clear();
-            encoder
-                .encode(chunk, output)
-                .expect("the line length was checked");
-            if end == range.end {
-                encoder.finish(output).expect("the line length was checked");
-                let pcrc32 = crc.clone().finalize();
-                let file_crc32 = before_last.map(|before| crc32_combine(before, pcrc32, len));
-                if let Err(source) = write_tail(&part, pcrc32, len, file_crc32, output) {
-                    drop(in_flight);
-                    return article_error(source);
-                }
-            }
-            if let Err(failure) = in_flight.write(output) {
-                return Sent::Answered {
-                    message_id: identity.message_id,
-                    encoded_bytes: 0,
-                    result: Err(failure),
-                };
-            }
-            sent += output.len() as u64;
-            self.progress
-                .bytes_posted
-                .fetch_add(output.len() as u64, Ordering::AcqRel);
-            at = end;
-        }
-
-        // The whole part was read: its CRC32 and pieces are recorded now,
-        // whatever the server answers.
-        if hash {
-            self.record_hashes(post, crc.finalize(), &mut scratch.pieces);
-        }
-        Sent::Answered {
-            message_id: identity.message_id,
-            encoded_bytes: u32::try_from(sent).unwrap_or(u32::MAX),
-            result: in_flight.finish(),
         }
     }
 
@@ -1080,6 +1559,8 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
         if !file.hashed.set(post.part) {
             return;
         }
+        state.hashed += 1;
+        let file = &mut state.files[post.file as usize];
         let recorded = file
             .hashes
             .record_crc(post.part, pcrc32)
@@ -1097,12 +1578,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
             if file.hashed_before_last == count - 1 {
                 // Every part before the last has its CRC32: the last part
                 // can carry the file's.
-                state.ready.push_back(Post {
-                    file: post.file,
-                    part: count - 1,
-                    attempt: 0,
-                    tries: Tries::default(),
-                });
+                state.release_last(post.file as usize);
                 drop(state);
                 self.shared.woken.notify_all();
             }
@@ -1116,6 +1592,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                 encoded_bytes,
                 result,
             } => (message_id, encoded_bytes, result),
+            Sent::Measured { .. } => unreachable!("a part sent on a lane is answered"),
             Sent::Stopped(error) => {
                 if lane.as_ref().is_some_and(|lane| !lane.is_healthy()) {
                     self.discard(lane);
@@ -1132,7 +1609,16 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                 let mut state = self.shared.lock();
                 // The server may file the article under an id of its own:
                 // that is the one checked and written to the NZB.
-                let message_id = posted.server_message_id.unwrap_or(message_id);
+                let message_id = match posted.server_message_id {
+                    Some(server_id) if server_id != message_id => {
+                        state.files[post.file as usize]
+                            .server_ids
+                            .insert(post.part, server_id.clone());
+                        state.save.dirty = true;
+                        server_id
+                    }
+                    _ => message_id,
+                };
                 let due = self.clock.now() + job.check_delay;
                 let check = Check {
                     post,
@@ -1198,7 +1684,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                     post.tries.rejected_reposts += 1;
                     post.attempt += 1;
                     self.progress.reposts.fetch_add(1, Ordering::AcqRel);
-                    state.ready.push_front(post);
+                    state.repost(post);
                 } else {
                     state.fail(job, post, PartFailure::Rejected(error));
                 }
@@ -1231,6 +1717,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                 (CheckKind::BeforeResend, false) => {
                     state.resend(job, check.post, "the reply to the post was lost".into());
                 }
+                (CheckKind::Resume, found) => state.settle_resume(&check, found, self.progress),
                 (CheckKind::Delivery, false) if check.try_number < job.limits.check_tries => {
                     self.progress.failures.fetch_add(1, Ordering::AcqRel);
                     state.rechecks.push_back(Check {
@@ -1247,7 +1734,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                         post.tries.missing_reposts += 1;
                         post.attempt += 1;
                         self.progress.reposts.fetch_add(1, Ordering::AcqRel);
-                        state.ready.push_front(post);
+                        state.repost(post);
                     } else {
                         state.fail(job, post, PartFailure::Missing);
                     }
@@ -1257,6 +1744,84 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
         drop(state);
         self.shared.woken.notify_all();
     }
+}
+
+// One article to stream.
+struct Article<'a> {
+    file: &'a PostFile,
+    part: &'a PostPart<'a>,
+    range: std::ops::Range<u64>,
+    // Keep the BLAKE3 pieces of what is read.
+    hash: bool,
+    // For a last part of several, the CRC32 of the parts before it.
+    before_last: Option<u32>,
+    line_length: usize,
+}
+
+// A lane thread's buffers; `output` holds the article's head on the way in.
+struct Buffers<'a> {
+    input: &'a mut [u8],
+    output: &'a mut Vec<u8>,
+    pieces: &'a mut Vec<Piece>,
+}
+
+// Hand `write` the head in `buffers.output`, then the body as each chunk is
+// read and encoded, then the tail. Returns the bytes written and the part's
+// CRC32.
+fn stream_article(
+    buffers: &mut Buffers<'_>,
+    reader: &File,
+    article: &Article<'_>,
+    write: &mut dyn FnMut(&[u8]) -> Result<(), PostFailure>,
+) -> Result<(u64, u32), Halt> {
+    let file = article.file;
+    let range = article.range.clone();
+    let len = range.end - range.start;
+    let output = &mut *buffers.output;
+    write(output).map_err(Halt::Failed)?;
+    let mut sent = output.len() as u64;
+
+    let mut encoder = BodyEncoder::new(article.line_length).expect("checked at the job's start");
+    let mut crc = Crc32::new();
+    buffers.pieces.clear();
+    let mut at = range.start;
+    while at < range.end {
+        let take = (range.end - at).min(READ_CHUNK_BYTES as u64) as usize;
+        let chunk = &mut buffers.input[..take];
+        read_at(reader, chunk, at).map_err(|source| {
+            Halt::Stopped(PostJobError::Read {
+                name: file.name.clone(),
+                source,
+            })
+        })?;
+        let end = at + take as u64;
+        crc.update(chunk);
+        if article.hash {
+            buffers.pieces.push(Piece::new(at, chunk, end == file.size));
+        }
+        output.clear();
+        encoder
+            .encode(chunk, output)
+            .expect("the line length was checked");
+        if end == range.end {
+            encoder.finish(output).expect("the line length was checked");
+            let pcrc32 = crc.clone().finalize();
+            let file_crc32 = article
+                .before_last
+                .map(|before| crc32_combine(before, pcrc32, len));
+            write_tail(article.part, pcrc32, len, file_crc32, output).map_err(|source| {
+                Halt::Stopped(PostJobError::Article {
+                    name: file.name.clone(),
+                    part: article.part.part,
+                    source,
+                })
+            })?;
+        }
+        write(output).map_err(Halt::Failed)?;
+        sent += output.len() as u64;
+        at = end;
+    }
+    Ok((sent, crc.finalize()))
 }
 
 fn open_file<'f>(

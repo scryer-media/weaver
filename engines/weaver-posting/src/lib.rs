@@ -5,9 +5,10 @@
 // the names and ids each article goes out under, the whole-file hashes
 // folded from per-part work, which parts are done, the driver that posts a
 // set of files and writes their NZB, and the whole job around it: the walk
-// of its inputs, its PAR2 set in staging, and the run. Every read and write
-// of a file happens on the caller's thread or the driver's own; time is read
-// only through the clock a run is given, and nothing here draws randomness.
+// of its inputs, its PAR2 set in staging, the run, and the state a stopped
+// job resumes from. Every read and write of a file happens on the caller's
+// thread or the driver's own; time is read only through the clock a run is
+// given, and nothing here draws randomness.
 
 #[cfg(any(test, feature = "bench-support"))]
 pub mod bench;
@@ -23,6 +24,7 @@ pub mod job;
 pub mod lanes;
 pub mod par2_sizing;
 pub mod recovery;
+pub mod resume;
 mod staging;
 pub mod walk;
 
@@ -32,21 +34,25 @@ pub use clock::{Clock, SystemClock};
 pub use collector::{CollectorError, FileHashCollector, FileHashes, hash_part};
 pub use delivered::{DeliveredDecodeError, DeliveredParts};
 pub use driver::{
-    DEFAULT_CHECK_DELAY, DEFAULT_LINE_LENGTH, DeliveredFile, PartFailure, PostFile, PostJob,
-    PostJobError, PostLimits, PostProgress, PostedJob, READ_CHUNK_BYTES, lane_scratch_bytes,
-    post_files,
+    DEFAULT_CHECK_DELAY, DEFAULT_CHECKPOINT_INTERVAL, DEFAULT_CHECKPOINT_WINDOW,
+    DEFAULT_LINE_LENGTH, DeliveredFile, FileCheckpoint, PartException, PartFailure, PostCheckpoint,
+    PostFile, PostJob, PostJobError, PostLimits, PostProgress, PostResume, PostedJob,
+    READ_CHUNK_BYTES, lane_scratch_bytes, post_files, post_files_resumable,
 };
 pub use geometry::{
     DEFAULT_ARTICLE_BYTES, FileParts, GeometryError, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES,
 };
 pub use identity::{ArticleIdentity, FileRef, IdentityPlan, JobSeed, Obfuscation};
 pub use job::{
-    JobContext, JobError, JobPlan, JobReport, JobRun, JobSettings, Recovery, RunOptions, plan_job,
-    run_job,
+    JobContext, JobError, JobPlan, JobReport, JobRun, JobSettings, Recovery, ResumeSink,
+    RunOptions, plan_job, run_job,
 };
 pub use lanes::{NoLane, PoolLanes, PostingLanes};
 pub use par2_sizing::{
     MAX_INPUT_BLOCKS, Par2Shape, Par2SizingError, TARGET_INPUT_BLOCKS, par2_shape, recovery_blocks,
 };
 pub use recovery::{RecoveryError, StagedFile};
+pub use resume::{
+    MAX_RESUME_BYTES, RESUME_FORMAT_VERSION, RecoveryFile, ResumeError, ResumeProgress, ResumeState,
+};
 pub use walk::{FileTime, WalkError, Walked, WalkedFile, walk_inputs};

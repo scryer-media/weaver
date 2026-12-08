@@ -35,6 +35,11 @@ impl Staging {
         }
     }
 
+    // Leave every file the job made where it is, for a resumed run.
+    pub(crate) fn keep(&mut self) {
+        self.made.clear();
+    }
+
     // Delete every file the job made. A file already gone is not an error;
     // the first other failure is returned after every file has been tried.
     pub(crate) fn delete_made(&mut self) -> std::io::Result<()> {
