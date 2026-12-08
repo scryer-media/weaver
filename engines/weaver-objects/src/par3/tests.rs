@@ -6,6 +6,7 @@ mod cohorts;
 mod columns;
 mod elimination;
 mod facts;
+mod grant;
 mod indexes;
 #[cfg(unix)]
 mod measure;

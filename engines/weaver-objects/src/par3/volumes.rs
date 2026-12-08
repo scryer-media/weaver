@@ -448,33 +448,36 @@ impl Volumes {
     // unchecked, and its bytes are not read: each read is the one the
     // scanner asks for, so stepping over a block reads only the next
     // packet's header. `Payloads::check` authenticates the blocks once a
-    // repair needs them.
+    // repair needs them. A packet other than a recovery block that `seen` or
+    // the span itself already holds is let go as it is found, so a span of
+    // many copies of the description holds one.
     fn scan(
         &self,
-        source: &Arc<dyn SourceAccess>,
-        id: SourceId,
+        (source, id): (&Arc<dyn SourceAccess>, SourceId),
         options: &ExecutionOptions,
         limits: ScanLimits,
+        seen: &HashSet<Fingerprint>,
         access: &mut dyn MemberAccess,
     ) -> Option<Vec<IngestedPacket>> {
         self.window().scanning = true;
-        let found = self.scanned(source, id, options, limits, access);
+        let found = self.scanned((source, id), options, limits, seen, access);
         self.window().scanning = false;
         found
     }
 
     fn scanned(
         &self,
-        source: &Arc<dyn SourceAccess>,
-        id: SourceId,
+        (source, id): (&Arc<dyn SourceAccess>, SourceId),
         options: &ExecutionOptions,
         limits: ScanLimits,
+        seen: &HashSet<Fingerprint>,
         access: &mut dyn MemberAccess,
     ) -> Option<Vec<IngestedPacket>> {
         let mut scanner = PacketScanner::new(Arc::clone(source), id, options.clone(), limits)
             .ok()?
             .defer_recovery_payloads();
         let mut found = Vec::new();
+        let mut here: HashSet<Fingerprint> = HashSet::new();
         // The reads filled since the scan last moved: asked again, the
         // pieces held cannot answer it, and the span does not read back.
         let mut filled = Vec::new();
@@ -488,7 +491,10 @@ impl Volumes {
             }
             match scanner.poll() {
                 Ok(ScanEvent::Packet(packet)) => {
-                    found.push(packet);
+                    let hash = packet.hash();
+                    if recovery(&packet) || (!seen.contains(&hash) && here.insert(hash)) {
+                        found.push(packet);
+                    }
                     filled.clear();
                 }
                 Ok(ScanEvent::End) => return Some(found),
@@ -583,6 +589,12 @@ impl SourceAccess for Volumes {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    // The most the last read of the volumes held of what it scanned.
+    pub(super) static SCAN_PEAK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 // The scanner's own bounds, at the most the scan of the whole bytes let
 // one span keep, and no budget beside them: what a scan keeps is metadata,
 // and the rest is read where it lies.
@@ -613,17 +625,14 @@ pub(super) fn read(
     let mut kept: BTreeMap<InputSetId, Vec<IngestedPacket>> = BTreeMap::new();
     for at in 0..volumes.spans.len() {
         let id = SourceId(at as u64);
-        let Some(found) = volumes.scan(&source, id, &options, limits, access) else {
+        let Some(found) = volumes.scan((&source, id), &options, limits, &seen, access) else {
             continue;
         };
         for packet in found {
             // Every copy of a recovery block is kept, for its check to fall
             // back on when the first copy does not hash as its packet says.
             let first = seen.insert(packet.hash());
-            let recovery = packet
-                .payload()
-                .is_some_and(|payload| matches!(payload.kind(), PayloadKind::Recovery { .. }));
-            if !first && !recovery {
+            if !first && !recovery(&packet) {
                 continue;
             }
             if let Some(packet) = packet.metadata() {
@@ -639,6 +648,8 @@ pub(super) fn read(
             }
         }
     }
+    #[cfg(test)]
+    SCAN_PEAK.with(|peak| peak.set(options.memory.peak()));
     let empty = |volumes| Read {
         sets: Vec::new(),
         payloads: Vec::new(),
@@ -665,6 +676,13 @@ pub(super) fn read(
         payloads,
         volumes,
     }
+}
+
+// Whether the packet is a recovery block, every copy of which is kept.
+fn recovery(packet: &IngestedPacket) -> bool {
+    packet
+        .payload()
+        .is_some_and(|payload| matches!(payload.kind(), PayloadKind::Recovery { .. }))
 }
 
 // What the set carries of `found`, its data and recovery packets in the
