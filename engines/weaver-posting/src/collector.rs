@@ -39,6 +39,8 @@ pub enum CollectorError {
     },
     #[error("part {part_index} already has a piece")]
     DuplicatePiece { part_index: u32 },
+    #[error("the pieces for part {part_index} do not follow each other from the part's start")]
+    PiecesNotContiguous { part_index: u32 },
     #[error("{crcs_missing} part CRC32s and {pieces_missing} pieces have not arrived")]
     Incomplete {
         crcs_missing: u32,
@@ -72,9 +74,9 @@ pub struct FileHashCollector {
     crc_waiting: HashMap<u32, u32>,
     full_part: Crc32Combine,
     assembler: Assembler,
-    // Pieces that arrived before the part the assembler needs next, by
-    // start offset.
-    pieces_waiting: HashMap<u64, Piece>,
+    // The pieces of parts that arrived before the part the assembler needs
+    // next, by the part's start offset.
+    pieces_waiting: HashMap<u64, Vec<Piece>>,
 }
 
 impl FileHashCollector {
@@ -114,6 +116,13 @@ impl FileHashCollector {
         Ok(())
     }
 
+    // How many of the file's first parts are folded into the CRC32 so far,
+    // and that CRC32: the parts before the last, once all of them are in,
+    // give the CRC the last part's own folds onto.
+    pub fn folded_crc32(&self) -> (u32, u32) {
+        (self.crc_next, self.crc)
+    }
+
     // The whole file's CRC32, once every part's has been recorded.
     pub fn file_crc32(&self) -> Option<u32> {
         (self.crc_next == self.parts.count()).then_some(self.crc)
@@ -141,15 +150,56 @@ impl FileHashCollector {
         if start < self.assembler.offset() || self.pieces_waiting.contains_key(&start) {
             return Err(CollectorError::DuplicatePiece { part_index });
         }
+        self.place(start, vec![piece]);
+        Ok(())
+    }
+
+    // A part's BLAKE3 pieces, made in order over spans of the part that
+    // follow each other from its start to its end, as a part read in chunks
+    // makes them. The part's last piece ends the file when the part does.
+    pub fn record_part_pieces(
+        &mut self,
+        part_index: u32,
+        pieces: Vec<Piece>,
+    ) -> Result<(), CollectorError> {
+        self.check_part(part_index)?;
+        let range = self.parts.range(part_index);
+        let mut at = range.start;
+        for piece in &pieces {
+            if piece.start() != at {
+                return Err(CollectorError::PiecesNotContiguous { part_index });
+            }
+            at = piece.end();
+        }
+        if at != range.end {
+            return Err(CollectorError::PieceLength {
+                part_index,
+                end: at,
+                expected: range.end,
+            });
+        }
+        if range.start < self.assembler.offset() || self.pieces_waiting.contains_key(&range.start) {
+            return Err(CollectorError::DuplicatePiece { part_index });
+        }
+        self.place(range.start, pieces);
+        Ok(())
+    }
+
+    // Push a part's pieces if the assembler is at its start, else keep them
+    // until it is; then every kept part that now follows.
+    fn place(&mut self, start: u64, pieces: Vec<Piece>) {
         if start == self.assembler.offset() {
-            self.assembler.push(&piece);
+            for piece in &pieces {
+                self.assembler.push(piece);
+            }
         } else {
-            self.pieces_waiting.insert(start, piece);
+            self.pieces_waiting.insert(start, pieces);
         }
         while let Some(next) = self.pieces_waiting.remove(&self.assembler.offset()) {
-            self.assembler.push(&next);
+            for piece in &next {
+                self.assembler.push(piece);
+            }
         }
-        Ok(())
     }
 
     // Both hashes, once every part's CRC32 and piece has arrived.

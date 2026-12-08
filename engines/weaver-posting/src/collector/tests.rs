@@ -171,3 +171,79 @@ fn a_part_of_the_wrong_length_has_no_piece() {
     let parts = FileParts::new(3 * MIN_ARTICLE_BYTES, MIN_ARTICLE_BYTES).unwrap();
     let _ = hash_part(&parts, 1, &[0; 10]);
 }
+
+// A part's pieces made chunk by chunk, parts in any order, give the hash of
+// the file, as one piece per part does.
+#[test]
+fn pieces_made_chunk_by_chunk_give_the_whole_file_hash() {
+    const CHUNK: usize = 64 * 1024;
+    let bytes = data(3 * 100_000 + 4_321);
+    let parts = FileParts::new(bytes.len() as u64, 100_000).unwrap();
+    for order in orders(parts.count()) {
+        let mut collector = FileHashCollector::new(parts);
+        for &part_index in &order {
+            let range = parts.range(part_index);
+            let mut pieces = Vec::new();
+            let mut at = range.start;
+            while at < range.end {
+                let end = (at + CHUNK as u64).min(range.end);
+                let chunk = &bytes[at as usize..end as usize];
+                pieces.push(Piece::new(at, chunk, end == parts.file_size()));
+                at = end;
+            }
+            collector.record_part_pieces(part_index, pieces).unwrap();
+            let raw = &bytes[range.start as usize..range.end as usize];
+            collector.record_crc(part_index, crc32(raw)).unwrap();
+        }
+        let hashes = collector.finish().unwrap();
+        assert_eq!(hashes.blake3, *blake3::hash(&bytes).as_bytes(), "{order:?}");
+        assert_eq!(hashes.crc32, crc32(&bytes));
+    }
+}
+
+#[test]
+fn part_pieces_must_cover_the_part_in_order() {
+    let bytes = data(250_000);
+    let parts = FileParts::new(bytes.len() as u64, 100_000).unwrap();
+    let mut collector = FileHashCollector::new(parts);
+    let piece = |from: usize, to: usize| Piece::new(from as u64, &bytes[from..to], false);
+    assert_eq!(
+        collector.record_part_pieces(1, vec![piece(100_000, 150_000), piece(160_000, 200_000)]),
+        Err(CollectorError::PiecesNotContiguous { part_index: 1 })
+    );
+    assert_eq!(
+        collector.record_part_pieces(1, vec![piece(100_000, 150_000)]),
+        Err(CollectorError::PieceLength {
+            part_index: 1,
+            end: 150_000,
+            expected: 200_000
+        })
+    );
+    collector
+        .record_part_pieces(1, vec![piece(100_000, 150_000), piece(150_000, 200_000)])
+        .unwrap();
+    assert_eq!(
+        collector.record_part_pieces(1, vec![piece(100_000, 200_000)]),
+        Err(CollectorError::DuplicatePiece { part_index: 1 })
+    );
+}
+
+// The parts before the last fold into the CRC the last part's own folds
+// onto, to the whole file's CRC32.
+#[test]
+fn the_folded_crc_of_the_parts_before_the_last_ends_with_the_last() {
+    let bytes = data(250_000);
+    let parts = FileParts::new(bytes.len() as u64, 100_000).unwrap();
+    let mut collector = FileHashCollector::new(parts);
+    assert_eq!(collector.folded_crc32(), (0, 0));
+    collector
+        .record_crc(1, crc32(&bytes[100_000..200_000]))
+        .unwrap();
+    assert_eq!(collector.folded_crc32().0, 0);
+    collector.record_crc(0, crc32(&bytes[..100_000])).unwrap();
+    let (folded, crc) = collector.folded_crc32();
+    assert_eq!(folded, 2);
+    assert_eq!(crc, crc32(&bytes[..200_000]));
+    let last = crc32(&bytes[200_000..]);
+    assert_eq!(weaver_yenc::crc32_combine(crc, last, 50_000), crc32(&bytes));
+}

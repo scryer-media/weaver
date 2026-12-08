@@ -49,6 +49,8 @@ pub mod transfer;
 pub mod types;
 pub mod uu;
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod pool_fixtures;
 #[cfg(test)]
 mod test_support;
 

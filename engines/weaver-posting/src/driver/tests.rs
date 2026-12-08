@@ -1,0 +1,1043 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use weaver_nntp::NntpClient;
+use weaver_nntp::pool::{RouteRole, ServerId};
+use weaver_nntp::pool_fixtures::{pool_client, runtime, scripted_route};
+use weaver_nntp::route_dialer::RouteDialer;
+use weaver_nzb::parse_nzb;
+use weaver_yenc::crc::Crc32;
+
+use super::*;
+use crate::geometry::MIN_ARTICLE_BYTES;
+use crate::identity::{JobSeed, Obfuscation};
+use crate::lanes::PoolLanes;
+
+const LISTS_POST: &[u8] = b"101 Capability list:\r\nVERSION 2\r\nREADER\r\nPOST\r\n.\r\n";
+
+// A part as the server sees it: the yEnc name and the 1-based part number.
+type PartKey = (String, u32);
+
+fn key(name: &str, part: u32) -> PartKey {
+    (name.to_string(), part)
+}
+
+// What the scripted server does other than take every article.
+#[derive(Default)]
+struct Script {
+    // Answer every POST with 440.
+    refuse_offers: bool,
+    // Hold the 340 of this POST (1-based, counted over all connections)
+    // until the gate opens.
+    gate_offer: Option<usize>,
+    // Hold the reply to this article (1-based) until the gate opens.
+    gate_reply: Option<usize>,
+    // Hang up inside this part's article once, after its `=ybegin` line.
+    hang_mid: Option<PartKey>,
+    // Read this part's article whole once, keep it or not, and hang up
+    // without a reply.
+    hang_after: Option<(PartKey, bool)>,
+    // Answer 441 to this part's articles this many times.
+    reject: HashMap<PartKey, u32>,
+    // The first Message-ID this part is posted under is never found.
+    hide_first: HashSet<PartKey>,
+    // Answer this part's 240 naming an id of the server's own, and file the
+    // article under it.
+    server_id: Option<(PartKey, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Event {
+    Offer {
+        conn: usize,
+    },
+    Held,
+    Released,
+    HungUpMid {
+        conn: usize,
+        id: String,
+    },
+    Article {
+        conn: usize,
+        // The index of its POST's event.
+        offer: usize,
+        id: String,
+        key: PartKey,
+        stored: bool,
+    },
+    Stat {
+        id: String,
+        found: bool,
+    },
+}
+
+#[derive(Default)]
+struct ServerState {
+    script: Script,
+    events: Vec<Event>,
+    // Articles held, by the id they are filed under: the bytes after the
+    // empty line ending the head, and the whole article's length.
+    store: HashMap<String, (Vec<u8>, usize)>,
+    hidden: HashSet<String>,
+    connections: usize,
+    offers: usize,
+    articles: usize,
+    gate_open: bool,
+}
+
+impl ServerState {
+    fn offers(&self) -> usize {
+        self.offers
+    }
+
+    fn articles(&self) -> Vec<(usize, usize, String, PartKey, bool)> {
+        self.events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Article {
+                    conn,
+                    offer,
+                    id,
+                    key,
+                    stored,
+                } => Some((*conn, *offer, id.clone(), key.clone(), *stored)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn stats(&self, id: &str) -> Vec<bool> {
+        self.events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Stat { id: seen, found } if seen == id => Some(*found),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn position(&self, wanted: &Event) -> Option<usize> {
+        self.events.iter().position(|event| event == wanted)
+    }
+}
+
+struct ServerShared {
+    state: Mutex<ServerState>,
+    changed: Condvar,
+}
+
+struct Server {
+    port: u16,
+    shared: Arc<ServerShared>,
+}
+
+impl Server {
+    fn start(script: Script) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let shared = Arc::new(ServerShared {
+            state: Mutex::new(ServerState {
+                script,
+                ..ServerState::default()
+            }),
+            changed: Condvar::new(),
+        });
+        let accepting = Arc::clone(&shared);
+        // Left to the end of the test process: it accepts until then.
+        std::thread::spawn(move || {
+            for socket in listener.incoming() {
+                let Ok(socket) = socket else { return };
+                let shared = Arc::clone(&accepting);
+                let conn = {
+                    let mut state = shared.lock();
+                    state.connections += 1;
+                    state.connections
+                };
+                std::thread::spawn(move || serve(socket, conn, &shared));
+            }
+        });
+        Self { port, shared }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, ServerState> {
+        self.shared.lock()
+    }
+
+    // The state once `until` holds of it.
+    fn wait_until(
+        &self,
+        mut until: impl FnMut(&ServerState) -> bool,
+    ) -> MutexGuard<'_, ServerState> {
+        let mut state = self.lock();
+        while !until(&state) {
+            state = self
+                .shared
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        state
+    }
+
+    fn open_gate(&self) {
+        self.lock().gate_open = true;
+        self.shared.changed.notify_all();
+    }
+}
+
+impl ServerShared {
+    fn lock(&self) -> MutexGuard<'_, ServerState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn push(&self, state: &mut ServerState, event: Event) -> usize {
+        state.events.push(event);
+        self.changed.notify_all();
+        state.events.len() - 1
+    }
+
+    // Hold until the gate opens.
+    fn hold(&self, mut state: MutexGuard<'_, ServerState>) {
+        self.push(&mut state, Event::Held);
+        while !state.gate_open {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        self.push(&mut state, Event::Released);
+    }
+}
+
+fn serve(mut socket: TcpStream, conn: usize, shared: &ServerShared) {
+    if socket.write_all(b"200 posting allowed\r\n").is_err() {
+        return;
+    }
+    let mut reader = BufReader::new(socket.try_clone().unwrap());
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let line = line.trim_end_matches(['\r', '\n']).to_string();
+        let upper = line.to_ascii_uppercase();
+        let answer: Vec<u8> = if upper == "CAPABILITIES" {
+            LISTS_POST.to_vec()
+        } else if upper.starts_with("MODE READER") {
+            b"200 reader\r\n".to_vec()
+        } else if upper == "QUIT" {
+            let _ = socket.write_all(b"205 closing\r\n");
+            return;
+        } else if upper == "POST" {
+            match post(&mut socket, &mut reader, conn, shared) {
+                Some(answer) => answer,
+                None => return,
+            }
+        } else if let Some(id) = line.strip_prefix("STAT ") {
+            let id = id.trim_start_matches('<').trim_end_matches('>').to_string();
+            let found = held(shared, &id);
+            let mut state = shared.lock();
+            shared.push(
+                &mut state,
+                Event::Stat {
+                    id: id.clone(),
+                    found,
+                },
+            );
+            if found {
+                format!("223 0 <{id}>\r\n").into_bytes()
+            } else {
+                b"430 no such article\r\n".to_vec()
+            }
+        } else if let Some(id) = line.strip_prefix("HEAD ") {
+            let id = id.trim_start_matches('<').trim_end_matches('>').to_string();
+            if held(shared, &id) {
+                format!("221 0 <{id}>\r\nMessage-ID: <{id}>\r\n.\r\n").into_bytes()
+            } else {
+                b"430 no such article\r\n".to_vec()
+            }
+        } else {
+            b"500 unknown command\r\n".to_vec()
+        };
+        if socket.write_all(&answer).is_err() {
+            return;
+        }
+    }
+}
+
+fn held(shared: &ServerShared, id: &str) -> bool {
+    let state = shared.lock();
+    state.store.contains_key(id) && !state.hidden.contains(id)
+}
+
+// One POST: the offer, the article and the reply. `None` hangs up.
+fn post(
+    socket: &mut TcpStream,
+    reader: &mut BufReader<TcpStream>,
+    conn: usize,
+    shared: &ServerShared,
+) -> Option<Vec<u8>> {
+    let mut state = shared.lock();
+    state.offers += 1;
+    let number = state.offers;
+    let offer = shared.push(&mut state, Event::Offer { conn });
+    if state.script.refuse_offers {
+        return Some(b"440 posting not permitted\r\n".to_vec());
+    }
+    if state.script.gate_offer == Some(number) {
+        shared.hold(state);
+    } else {
+        drop(state);
+    }
+    socket.write_all(b"340 send article\r\n").ok()?;
+
+    // The article, line by line, unstuffed.
+    let mut article = Vec::new();
+    let mut id = String::new();
+    let mut part_key: Option<PartKey> = None;
+    loop {
+        let mut line = Vec::new();
+        if reader.read_until(b'\n', &mut line).ok()? == 0 {
+            return None;
+        }
+        if line == b".\r\n" {
+            break;
+        }
+        let line = if line.starts_with(b"..") {
+            &line[1..]
+        } else {
+            &line[..]
+        };
+        let text = String::from_utf8_lossy(line);
+        if let Some(value) = text.strip_prefix("Message-ID: ") {
+            id = value
+                .trim_end()
+                .trim_start_matches('<')
+                .trim_end_matches('>')
+                .to_string();
+        }
+        if part_key.is_none() && text.starts_with("=ybegin ") {
+            let found = ybegin_key(&text);
+            let mut state = shared.lock();
+            if state.script.hang_mid.as_ref() == Some(&found) {
+                state.script.hang_mid = None;
+                shared.push(
+                    &mut state,
+                    Event::HungUpMid {
+                        conn,
+                        id: id.clone(),
+                    },
+                );
+                return None;
+            }
+            part_key = Some(found);
+        }
+        article.extend_from_slice(line);
+    }
+    let part_key = part_key.expect("the article has a =ybegin line");
+    let body_at = article
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("the article has a head")
+        + 4;
+
+    let mut state = shared.lock();
+    state.articles += 1;
+    let number = state.articles;
+    let hang_after = match &state.script.hang_after {
+        Some((hang, keep)) if *hang == part_key => Some(*keep),
+        _ => None,
+    };
+    let rejected = match state.script.reject.get_mut(&part_key) {
+        Some(left) if *left > 0 => {
+            *left -= 1;
+            true
+        }
+        _ => false,
+    };
+    let server_id = match &state.script.server_id {
+        Some((at, server_id)) if *at == part_key => Some(server_id.clone()),
+        _ => None,
+    };
+    let filed_as = server_id.clone().unwrap_or_else(|| id.clone());
+    let stored = hang_after.unwrap_or(!rejected);
+    if stored {
+        if state.script.hide_first.remove(&part_key) {
+            state.hidden.insert(filed_as.clone());
+        }
+        let length = article.len();
+        state
+            .store
+            .insert(filed_as, (article[body_at..].to_vec(), length));
+    }
+    shared.push(
+        &mut state,
+        Event::Article {
+            conn,
+            offer,
+            id,
+            key: part_key,
+            stored,
+        },
+    );
+    if hang_after.is_some() {
+        state.script.hang_after = None;
+        return None;
+    }
+    if state.script.gate_reply == Some(number) {
+        shared.hold(state);
+    } else {
+        drop(state);
+    }
+    Some(match (rejected, server_id) {
+        (true, _) => b"441 posting failed\r\n".to_vec(),
+        (false, Some(server_id)) => format!("240 <{server_id}> article posted\r\n").into_bytes(),
+        (false, None) => b"240 article posted\r\n".to_vec(),
+    })
+}
+
+fn ybegin_key(line: &str) -> PartKey {
+    let part = line
+        .split_whitespace()
+        .find_map(|field| field.strip_prefix("part="))
+        .expect("a part number")
+        .parse()
+        .unwrap();
+    let name = line
+        .split_once(" name=")
+        .expect("a name")
+        .1
+        .trim_end()
+        .to_string();
+    (name, part)
+}
+
+// A clock the test moves. It keeps the deadlines threads wait for, so a test
+// can wait until a thread waits on one.
+#[derive(Default)]
+struct ManualClock {
+    state: Mutex<ClockState>,
+    moved: Condvar,
+}
+
+#[derive(Default)]
+struct ClockState {
+    now: Duration,
+    waiting: Vec<Duration>,
+    wakes: Vec<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl ManualClock {
+    fn lock(&self) -> MutexGuard<'_, ClockState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait_for_waiter(&self, deadline: Duration) {
+        let mut state = self.lock();
+        while !state.waiting.contains(&deadline) {
+            state = self
+                .moved
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn advance_to(&self, to: Duration) {
+        let wakes = {
+            let mut state = self.lock();
+            state.now = to;
+            state.wakes.clone()
+        };
+        for wake in wakes {
+            wake();
+        }
+    }
+}
+
+impl Clock for ManualClock {
+    fn now(&self) -> Duration {
+        self.lock().now
+    }
+
+    fn wait<'a, T>(
+        &self,
+        woken: &Condvar,
+        guard: MutexGuard<'a, T>,
+        deadline: Option<Duration>,
+    ) -> MutexGuard<'a, T> {
+        if let Some(deadline) = deadline {
+            let mut state = self.lock();
+            if state.now >= deadline {
+                return guard;
+            }
+            state.waiting.push(deadline);
+            self.moved.notify_all();
+        }
+        let guard = woken.wait(guard).unwrap_or_else(PoisonError::into_inner);
+        if let Some(deadline) = deadline {
+            let mut state = self.lock();
+            if let Some(at) = state.waiting.iter().position(|&wait| wait == deadline) {
+                state.waiting.swap_remove(at);
+            }
+        }
+        guard
+    }
+
+    fn on_move(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.lock().wakes.push(wake);
+    }
+}
+
+// Files written for one test, in a folder of its own.
+struct Files {
+    dir: PathBuf,
+    files: Vec<PostFile>,
+    data: Vec<Vec<u8>>,
+}
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn make_files(sizes: &[usize]) -> Files {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "weaver-posting-driver-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut seed = 0x2545_f491_u32;
+    let mut files = Vec::new();
+    let mut data = Vec::new();
+    for (index, &size) in sizes.iter().enumerate() {
+        // Every byte value, the ones yEnc escapes included.
+        let bytes: Vec<u8> = (0..size)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (seed >> 16) as u8
+            })
+            .collect();
+        let name = format!("file{index}.bin");
+        let path = dir.join(&name);
+        std::fs::write(&path, &bytes).unwrap();
+        files.push(PostFile {
+            path,
+            name,
+            size: size as u64,
+        });
+        data.push(bytes);
+    }
+    Files { dir, files, data }
+}
+
+fn identity() -> IdentityPlan {
+    IdentityPlan {
+        seed: JobSeed([7; 32]),
+        obfuscation: Obfuscation::None,
+        from: "poster <poster@example.invalid>".into(),
+        domain: Some("example.invalid".into()),
+    }
+}
+
+fn job(files: &Files, lane_count: usize) -> PostJob {
+    let mut job = PostJob::new(
+        files.files.clone(),
+        identity(),
+        vec!["alt.binaries.test".into()],
+        1_700_000_000,
+        lane_count,
+    );
+    job.article_bytes = MIN_ARTICLE_BYTES;
+    job.check_delay = Duration::ZERO;
+    job
+}
+
+// The Message-ID part `part` (0-based) of file `file` goes out under on its
+// `attempt`th try.
+fn message_id(job: &PostJob, file: usize, part: u32, attempt: u32) -> String {
+    let posted = &job.files[file];
+    let parts = FileParts::new(posted.size, job.article_bytes).unwrap();
+    let reference = FileRef {
+        index: file as u32,
+        total_files: job.files.len() as u32,
+        real_name: &posted.name,
+        parts: parts.count(),
+        file_size: posted.size,
+    };
+    job.identity.article(&reference, part, attempt).message_id
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = Crc32::new();
+    crc.update(bytes);
+    crc.finalize()
+}
+
+struct Harness {
+    server: Server,
+    client: NntpClient,
+    clock: ManualClock,
+    buffer: PostingBuffer,
+    progress: PostProgress,
+    cancel: AtomicBool,
+}
+
+impl Harness {
+    fn new(script: Script, connections: usize) -> Self {
+        let server = Server::start(script);
+        let client = pool_client(
+            server.port,
+            connections,
+            RouteDialer::direct_for_tests(),
+            None,
+        );
+        Self::with(server, client)
+    }
+
+    fn with(server: Server, client: NntpClient) -> Self {
+        Self {
+            server,
+            client,
+            clock: ManualClock::default(),
+            buffer: PostingBuffer::new(64 * 1024 * 1024),
+            progress: PostProgress::default(),
+            cancel: AtomicBool::new(false),
+        }
+    }
+
+    fn run(&self, job: &PostJob) -> Result<PostedJob, PostJobError> {
+        let lanes = PoolLanes::new(&self.client, ServerId(0));
+        post_files(
+            job,
+            &lanes,
+            &self.clock,
+            &self.buffer,
+            &self.progress,
+            &self.cancel,
+        )
+    }
+}
+
+// The ids the NZB gives each part of each file.
+fn nzb_ids(posted: &PostedJob) -> Vec<Vec<String>> {
+    let nzb = parse_nzb(&posted.nzb).expect("the NZB parses back");
+    nzb.files
+        .iter()
+        .map(|file| {
+            file.segments
+                .iter()
+                .map(|segment| {
+                    assert_eq!(segment.message_ids.len(), 1);
+                    segment.message_ids[0].clone()
+                })
+                .collect()
+        })
+        .collect()
+}
+
+// Three files of one, three and five parts over four lanes: every article
+// arrives once and decodes to its bytes, each last part carries its file's
+// CRC32, the hashes are the files', and the NZB names what arrived.
+#[test]
+fn files_of_several_parts_post_whole_over_four_lanes() {
+    let files = make_files(&[40_000, 3 * 65_536 - 1_000, 5 * 65_536]);
+    let harness = Harness::new(Script::default(), 4);
+    let job = job(&files, 4);
+    let posted = harness.run(&job).expect("the job is delivered");
+
+    let state = harness.server.lock();
+    let articles = state.articles();
+    assert_eq!(articles.len(), 9, "every article arrives once");
+    assert_eq!(state.offers(), 9);
+    let ids = nzb_ids(&posted);
+    for (index, data) in files.data.iter().enumerate() {
+        let name = &files.files[index].name;
+        let parts = FileParts::new(data.len() as u64, job.article_bytes).unwrap();
+        assert_eq!(posted.files[index].crc32, crc32(data));
+        assert_eq!(posted.files[index].blake3, *blake3::hash(data).as_bytes());
+        assert_eq!(ids[index].len(), parts.count() as usize);
+        for part in 0..parts.count() {
+            let id = message_id(&job, index, part, 0);
+            assert_eq!(ids[index][part as usize], id);
+            assert_eq!(posted.files[index].message_ids[part as usize], id);
+            assert!(articles.iter().any(|(_, _, seen, at, stored)| *seen == id
+                && *at == key(name, part + 1)
+                && *stored));
+            let (body, length) = &state.store[&id];
+            assert_eq!(
+                posted.files[index].encoded_bytes[part as usize] as usize,
+                *length
+            );
+            let mut out = vec![0; weaver_yenc::max_decoded_len(body.len())];
+            let decoded = weaver_yenc::decode(body, &mut out).unwrap();
+            let range = parts.range(part);
+            assert_eq!(
+                &out[..decoded.bytes_written],
+                &data[range.start as usize..range.end as usize]
+            );
+            assert_eq!(
+                decoded.expected_part_crc,
+                Some(crc32(&data[range.start as usize..range.end as usize]))
+            );
+            if part + 1 == parts.count() {
+                assert_eq!(decoded.expected_file_crc, Some(crc32(data)));
+            }
+        }
+    }
+    assert_eq!(harness.progress.parts_delivered.load(Ordering::SeqCst), 9);
+    assert_eq!(harness.progress.parts_posted.load(Ordering::SeqCst), 9);
+}
+
+// A file's last part is not offered while a part before it has no CRC32:
+// with a middle part's 340 held, the last part waits, and is offered only
+// after that part goes out.
+#[test]
+fn the_last_part_waits_for_the_crc_of_every_part_before_it() {
+    let files = make_files(&[4 * 65_536]);
+    let harness = Harness::new(
+        Script {
+            gate_offer: Some(2),
+            ..Script::default()
+        },
+        2,
+    );
+    let job = job(&files, 2);
+    let name = files.files[0].name.clone();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| harness.run(&job));
+        let state = harness
+            .server
+            .wait_until(|state| state.position(&Event::Held).is_some() && state.articles == 2);
+        assert_eq!(
+            state.offers(),
+            3,
+            "only the parts before the last are offered"
+        );
+        assert!(state.articles().iter().all(|(_, _, _, at, _)| at.1 != 4));
+        drop(state);
+        harness.server.open_gate();
+        let posted = running.join().unwrap().expect("the job is delivered");
+        assert_eq!(posted.files[0].crc32, crc32(&files.data[0]));
+    });
+    let state = harness.server.lock();
+    let released = state.position(&Event::Released).unwrap();
+    let last = state
+        .articles()
+        .into_iter()
+        .find(|(_, _, _, at, _)| *at == key(&name, 4))
+        .unwrap();
+    assert!(
+        last.1 > released,
+        "the last part is offered after the held part"
+    );
+}
+
+// A part the server refuses (441) is tried again under its id, then posted
+// under the next attempt's id, which the NZB carries.
+#[test]
+fn a_refused_part_is_retried_then_posted_under_its_next_id() {
+    let files = make_files(&[3 * 65_536]);
+    let name = files.files[0].name.clone();
+    let harness = Harness::new(
+        Script {
+            reject: HashMap::from([(key(&name, 2), 2)]),
+            ..Script::default()
+        },
+        2,
+    );
+    let job = job(&files, 2);
+    let posted = harness.run(&job).expect("the job is delivered");
+
+    let first = message_id(&job, 0, 1, 0);
+    let next = message_id(&job, 0, 1, 1);
+    let state = harness.server.lock();
+    let tries: Vec<(String, bool)> = state
+        .articles()
+        .into_iter()
+        .filter(|(_, _, _, at, _)| *at == key(&name, 2))
+        .map(|(_, _, id, _, stored)| (id, stored))
+        .collect();
+    assert_eq!(
+        tries,
+        vec![(first.clone(), false), (first, false), (next.clone(), true)]
+    );
+    assert_eq!(nzb_ids(&posted)[0][1], next);
+}
+
+// A connection lost while the article is sent: the same Message-ID goes out
+// again on a new lane.
+#[test]
+fn an_article_cut_off_while_sent_goes_again_under_its_id_on_a_new_lane() {
+    let files = make_files(&[300_000]);
+    let name = files.files[0].name.clone();
+    let harness = Harness::new(
+        Script {
+            hang_mid: Some(key(&name, 1)),
+            ..Script::default()
+        },
+        2,
+    );
+    let mut job = job(&files, 1);
+    job.article_bytes = DEFAULT_ARTICLE_BYTES;
+    let posted = harness.run(&job).expect("the job is delivered");
+
+    let id = message_id(&job, 0, 0, 0);
+    let state = harness.server.lock();
+    let cut = state
+        .events
+        .iter()
+        .find_map(|event| match event {
+            Event::HungUpMid { conn, id } => Some((*conn, id.clone())),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(cut.1, id);
+    let articles = state.articles();
+    assert_eq!(articles.len(), 1);
+    assert_eq!(articles[0].2, id);
+    assert_ne!(articles[0].0, cut.0, "it goes again on a new connection");
+    assert_eq!(nzb_ids(&posted)[0][0], id);
+}
+
+// A connection lost after the terminator, with the article held: STAT finds
+// it, and it is not posted again.
+#[test]
+fn an_article_held_when_its_reply_is_lost_is_not_posted_again() {
+    let files = make_files(&[50_000]);
+    let name = files.files[0].name.clone();
+    let harness = Harness::new(
+        Script {
+            hang_after: Some((key(&name, 1), true)),
+            ..Script::default()
+        },
+        2,
+    );
+    let job = job(&files, 1);
+    let posted = harness.run(&job).expect("the job is delivered");
+
+    let id = message_id(&job, 0, 0, 0);
+    let state = harness.server.lock();
+    assert_eq!(state.offers(), 1, "no second POST");
+    assert_eq!(state.stats(&id), vec![true]);
+    assert_eq!(nzb_ids(&posted)[0][0], id);
+}
+
+// The same, with the article not held: it is posted again under its id.
+#[test]
+fn an_article_missing_when_its_reply_is_lost_is_posted_again_under_its_id() {
+    let files = make_files(&[50_000]);
+    let name = files.files[0].name.clone();
+    let harness = Harness::new(
+        Script {
+            hang_after: Some((key(&name, 1), false)),
+            ..Script::default()
+        },
+        2,
+    );
+    let job = job(&files, 1);
+    let posted = harness.run(&job).expect("the job is delivered");
+
+    let id = message_id(&job, 0, 0, 0);
+    let state = harness.server.lock();
+    let ids: Vec<(String, bool)> = state
+        .articles()
+        .into_iter()
+        .map(|(_, _, id, _, stored)| (id, stored))
+        .collect();
+    assert_eq!(ids, vec![(id.clone(), false), (id.clone(), true)]);
+    assert_eq!(state.stats(&id), vec![false, true]);
+    assert_eq!(nzb_ids(&posted)[0][0], id);
+}
+
+// A posted article the check does not find after the delay is checked
+// again after the wait between checks, then posted under its next id.
+#[test]
+fn an_article_the_checks_miss_is_checked_again_then_posted_again() {
+    let files = make_files(&[50_000]);
+    let name = files.files[0].name.clone();
+    let harness = Harness::new(
+        Script {
+            hide_first: HashSet::from([key(&name, 1)]),
+            ..Script::default()
+        },
+        1,
+    );
+    let mut job = job(&files, 1);
+    job.check_delay = Duration::from_secs(5);
+    let recheck = job.limits.recheck_delay;
+    let first = message_id(&job, 0, 0, 0);
+    let next = message_id(&job, 0, 0, 1);
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| harness.run(&job));
+        let at = job.check_delay;
+        harness.clock.wait_for_waiter(at);
+        assert!(harness.server.lock().stats(&first).is_empty());
+        harness.clock.advance_to(at);
+
+        let at = at + recheck;
+        harness.clock.wait_for_waiter(at);
+        assert_eq!(harness.server.lock().stats(&first), vec![false]);
+        harness.clock.advance_to(at);
+
+        let at = at + job.check_delay;
+        harness.clock.wait_for_waiter(at);
+        {
+            let state = harness.server.lock();
+            assert_eq!(state.stats(&first), vec![false, false]);
+            assert_eq!(state.articles().len(), 2);
+            assert!(state.stats(&next).is_empty());
+        }
+        harness.clock.advance_to(at);
+
+        let posted = running.join().unwrap().expect("the job is delivered");
+        assert_eq!(nzb_ids(&posted)[0][0], next);
+        assert_eq!(harness.server.lock().stats(&next), vec![true]);
+    });
+}
+
+// A 240 that names an id of the server's own: that id is checked and
+// written to the NZB.
+#[test]
+fn the_id_a_240_names_is_the_one_checked_and_written() {
+    let files = make_files(&[50_000]);
+    let name = files.files[0].name.clone();
+    let server_id = "server-filed@example.invalid".to_string();
+    let harness = Harness::new(
+        Script {
+            server_id: Some((key(&name, 1), server_id.clone())),
+            ..Script::default()
+        },
+        1,
+    );
+    let job = job(&files, 1);
+    let posted = harness.run(&job).expect("the job is delivered");
+
+    let state = harness.server.lock();
+    assert_eq!(state.stats(&server_id), vec![true]);
+    assert!(state.stats(&message_id(&job, 0, 0, 0)).is_empty());
+    assert_eq!(nzb_ids(&posted)[0][0], server_id);
+    assert_eq!(posted.files[0].message_ids[0], server_id);
+}
+
+// A server that refuses POST (440) stops the job with that reason, and
+// nothing more is offered.
+#[test]
+fn a_server_refusing_posts_stops_the_job() {
+    let files = make_files(&[3 * 65_536]);
+    let harness = Harness::new(
+        Script {
+            refuse_offers: true,
+            ..Script::default()
+        },
+        1,
+    );
+    let job = job(&files, 1);
+    match harness.run(&job) {
+        Err(PostJobError::Stopped { disposition, .. }) => {
+            assert_eq!(disposition, PostDisposition::ServerRefusesPosting);
+        }
+        other => panic!("the job stops: {other:?}"),
+    }
+    let state = harness.server.lock();
+    assert_eq!(state.offers(), 1);
+    assert!(state.articles().is_empty());
+    assert_eq!(harness.progress.bytes_posted.load(Ordering::SeqCst), 0);
+}
+
+// A full posting route: the job waits in the route's Post line, makes no
+// dial while it waits, and goes on when the route rings with room.
+#[test]
+fn a_full_posting_route_holds_the_job_in_its_line_until_room_rings() {
+    let runtime = runtime();
+    let files = make_files(&[50_000]);
+    let server = Server::start(Script::default());
+    let (download, _) = scripted_route(&runtime, vec![1]);
+    let (post, post_route) = scripted_route(&runtime, vec![1]);
+    post_route.full.store(true, Ordering::SeqCst);
+    let client = pool_client(server.port, 2, download, Some(post));
+    let harness = Harness::with(server, client);
+    let job = job(&files, 1);
+    let mut waiting = harness
+        .client
+        .pool()
+        .route_line_waiting(ServerId(0), RouteRole::Post);
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| harness.run(&job));
+        runtime
+            .block_on(waiting.wait_for(|waiting| *waiting >= 1))
+            .unwrap();
+        let dials = post_route.dials();
+        assert_eq!(harness.server.lock().connections, 0);
+        post_route.full.store(false, Ordering::SeqCst);
+        post_route.freed.notify_waiters();
+        running.join().unwrap().expect("the job is delivered");
+        assert_eq!(
+            post_route.dials(),
+            dials + 1,
+            "one dial, once the route has room"
+        );
+    });
+    assert_eq!(harness.server.lock().connections, 1);
+}
+
+// A posting buffer that fits two lanes' scratch, with four lanes asked: the
+// buffer is never passed, and the job completes.
+#[test]
+fn lanes_past_the_posting_buffer_wait_for_it_and_the_job_completes() {
+    let files = make_files(&[40_000, 3 * 65_536, 2 * 65_536 + 7]);
+    let mut harness = Harness::new(Script::default(), 4);
+    let scratch = lane_scratch_bytes(DEFAULT_LINE_LENGTH).unwrap();
+    harness.buffer = PostingBuffer::new(2 * scratch);
+    let job = job(&files, 4);
+    let posted = harness.run(&job).expect("the job is delivered");
+    assert_eq!(posted.files.len(), 3);
+    assert!(harness.buffer.high_water() <= 2 * scratch);
+    assert!(harness.buffer.high_water() >= scratch);
+    assert_eq!(harness.buffer.in_use(), 0);
+}
+
+// Cancel while an article is sent: the article finishes and is counted, and
+// nothing new starts.
+#[test]
+fn cancel_lets_the_article_in_flight_finish_and_starts_nothing_new() {
+    let files = make_files(&[3 * 65_536]);
+    let harness = Harness::new(
+        Script {
+            gate_reply: Some(1),
+            ..Script::default()
+        },
+        1,
+    );
+    let job = job(&files, 1);
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| harness.run(&job));
+        drop(
+            harness
+                .server
+                .wait_until(|state| state.position(&Event::Held).is_some()),
+        );
+        harness.cancel.store(true, Ordering::SeqCst);
+        harness.server.open_gate();
+        assert!(matches!(
+            running.join().unwrap(),
+            Err(PostJobError::Cancelled)
+        ));
+    });
+    let state = harness.server.lock();
+    assert_eq!(state.offers(), 1);
+    assert_eq!(state.articles().len(), 1);
+    assert_eq!(harness.progress.parts_posted.load(Ordering::SeqCst), 1);
+    assert!(harness.progress.bytes_posted.load(Ordering::SeqCst) > 0);
+}

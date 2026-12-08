@@ -969,15 +969,11 @@ fn every_error_at_every_point_has_its_verdict() {
 
 // Posting lanes leased from the pool.
 
-use crate::client::{BlockingBodyLaneAcquireError, NntpClient, NntpClientConfig};
+use crate::client::{BlockingBodyLaneAcquireError, NntpClient};
 use crate::health::ServerState;
-use crate::pool::ServerPoolConfig;
+use crate::pool_fixtures::*;
 use crate::route_dialer::{AddressPlanned, RouteDialer};
 use std::sync::atomic::{AtomicUsize, Ordering};
-
-// Longer than any test runs: a script answers or closes, so no timeout
-// decides a test.
-const UNREACHED: Duration = Duration::from_secs(3600);
 
 // A news server on loopback that serves `connections` connections, each on
 // a thread of its own: it greets with 200, answers CAPABILITIES with a
@@ -1136,43 +1132,6 @@ impl weaver_tunnel::pipe::Dialer for RefusingRoute {
     fn describe(&self) -> String {
         "refusing route fixture".into()
     }
-}
-
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap()
-}
-
-// A client of one plain server on `port`, dialled through `download`, and
-// posting through `post` when one is given.
-fn pool_client(
-    port: u16,
-    max_connections: usize,
-    download: Arc<RouteDialer>,
-    post: Option<Arc<RouteDialer>>,
-) -> NntpClient {
-    NntpClient::new(NntpClientConfig {
-        servers: vec![ServerPoolConfig {
-            server: ServerConfig {
-                host: "127.0.0.1".into(),
-                port,
-                tls: false,
-                pipelining: PipeliningCapability::Known(false),
-                connect_timeout: UNREACHED,
-                command_timeout: UNREACHED,
-                ..ServerConfig::new(download)
-            },
-            max_connections,
-            post_dialer: post,
-            ..ServerPoolConfig::default()
-        }],
-        max_idle_age: Duration::from_secs(30),
-        max_retries_per_server: 1,
-        soft_timeout: Duration::from_secs(15),
-    })
 }
 
 fn acquire_post(
@@ -1582,154 +1541,6 @@ fn a_named_223_or_a_221_answers_the_recovery_probe() {
 
 use crate::pool::RouteRole;
 use weaver_tunnel::pipe::{NntpDirection, SocketClass};
-
-// A divider that gives usenet no share of a tunnel: each take is refused,
-// and the refusal presses.
-struct NoShare;
-
-impl weaver_tunnel::pipe::SocketDivider for NoShare {
-    fn shares(&self, _: u64) -> [u64; weaver_tunnel::pipe::SIDES] {
-        [0; weaver_tunnel::pipe::SIDES]
-    }
-
-    fn share_out(&self, _: u64, shares: &[u64], _: &[Option<u64>], _: &[u64]) -> Vec<u64> {
-        shares.to_vec()
-    }
-
-    fn presses(&self, used: u64, given: u64) -> bool {
-        used >= given
-    }
-}
-
-fn full_tunnel() -> Arc<weaver_tunnel::pipe::SessionSockets> {
-    const MTU: u16 = 1420;
-    Arc::new(weaver_tunnel::pipe::SessionSockets::new(
-        weaver_tunnel::pipe::SocketBudget {
-            bytes: weaver_tunnel::pipe::overhead_bytes(MTU),
-            reserve: 0,
-            torrent_kept: 0,
-            mtu: MTU,
-        },
-        Arc::new(NoShare),
-    ))
-}
-
-// A route a test opens, closes and fills. Its legs take what `targets`
-// says. While `full` it has no room: it names `freed` as the slot that
-// rings, and refuses a dial with `freed` and the demand its own tunnel's
-// refusal leaves. Otherwise it dials the loopback leg. It counts its dials
-// and the times it is asked for room, and keeps the direction of each
-// socket it is asked for.
-struct ScriptedRoute {
-    leg: Arc<AddressPlanned>,
-    targets: tokio::sync::watch::Sender<Vec<u16>>,
-    full: std::sync::atomic::AtomicBool,
-    freed: Arc<tokio::sync::Notify>,
-    tunnel: Arc<weaver_tunnel::pipe::SessionSockets>,
-    dials: AtomicUsize,
-    rooms: AtomicUsize,
-    directions: std::sync::Mutex<Vec<NntpDirection>>,
-}
-
-impl ScriptedRoute {
-    fn note(&self, purpose: &weaver_tunnel::pipe::Purpose) {
-        if let weaver_tunnel::pipe::Purpose::Nntp { direction, .. } = purpose {
-            self.directions.lock().unwrap().push(*direction);
-        }
-    }
-
-    fn dials(&self) -> usize {
-        self.dials.load(Ordering::SeqCst)
-    }
-
-    fn rooms(&self) -> usize {
-        self.rooms.load(Ordering::SeqCst)
-    }
-
-    fn directions(&self) -> Vec<NntpDirection> {
-        self.directions.lock().unwrap().clone()
-    }
-}
-
-#[async_trait::async_trait]
-impl weaver_tunnel::pipe::Dialer for ScriptedRoute {
-    fn leg_targets(&self) -> Option<tokio::sync::watch::Receiver<Vec<u16>>> {
-        Some(self.targets.subscribe())
-    }
-    fn room(
-        &self,
-        purpose: &weaver_tunnel::pipe::Purpose,
-    ) -> std::result::Result<(), Vec<Arc<tokio::sync::Notify>>> {
-        self.rooms.fetch_add(1, Ordering::SeqCst);
-        self.note(purpose);
-        if self.full.load(Ordering::SeqCst) {
-            Err(vec![Arc::clone(&self.freed)])
-        } else {
-            Ok(())
-        }
-    }
-    async fn dial(
-        &self,
-        target: &weaver_tunnel::pipe::Target,
-    ) -> std::result::Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
-        self.dials.fetch_add(1, Ordering::SeqCst);
-        self.note(&target.purpose);
-        if !self.full.load(Ordering::SeqCst) {
-            return self.leg.dial(target).await;
-        }
-        let refused = match self
-            .tunnel
-            .take(SocketClass::Nntp, weaver_tunnel::pipe::stream_bytes(None))
-        {
-            Err(refused) => refused,
-            Ok(_) => panic!("a tunnel with no share hands out no socket"),
-        };
-        Err(weaver_tunnel::pipe::DialError::AtCapacity(
-            weaver_tunnel::pipe::Capacity {
-                waits: vec![Arc::clone(&self.freed)],
-                demand: refused.demand.into_iter().collect(),
-            },
-        ))
-    }
-    async fn resolve(
-        &self,
-        host: &str,
-    ) -> std::result::Result<weaver_tunnel::pipe::Resolution, weaver_tunnel::pipe::DialError> {
-        self.leg.resolve(host).await
-    }
-    fn budget(&self) -> Duration {
-        self.leg.budget()
-    }
-    fn describe(&self) -> String {
-        format!("scripted {}", self.leg.describe())
-    }
-}
-
-// A route with legs taking `targets`, and the script behind it.
-fn scripted_route(
-    runtime: &tokio::runtime::Runtime,
-    targets: Vec<u16>,
-) -> (Arc<RouteDialer>, Arc<ScriptedRoute>) {
-    let scripted = Arc::new(ScriptedRoute {
-        leg: AddressPlanned::loopback_for_tests("scripted route", UNREACHED),
-        targets: tokio::sync::watch::channel(targets).0,
-        full: std::sync::atomic::AtomicBool::new(false),
-        freed: Arc::new(tokio::sync::Notify::new()),
-        tunnel: full_tunnel(),
-        dials: AtomicUsize::new(0),
-        rooms: AtomicUsize::new(0),
-        directions: std::sync::Mutex::new(Vec::new()),
-    });
-    let dialer = Arc::new(RouteDialer {
-        inner: scripted.clone(),
-        plan: None,
-        egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
-        runtime: runtime.handle().clone(),
-        server: 1,
-        direction: Default::default(),
-    });
-    (dialer, scripted)
-}
 
 // The sockets a server's route for `role` holds or is dialling.
 fn route_sockets_held(client: &NntpClient, role: RouteRole) -> usize {
