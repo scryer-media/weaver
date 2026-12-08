@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+import { useState } from "react";
+import { useNavigate } from "react-router";
+import { useMutation, useQuery } from "urql";
+import { authHeaders } from "@/graphql/client";
+import {
+  CANCEL_POSTING_JOB_MUTATION,
+  PAUSE_POSTING_JOB_MUTATION,
+  POSTING_JOB_QUERY,
+  REMOVE_POSTING_JOB_MUTATION,
+  RESUME_POSTING_JOB_MUTATION,
+} from "@/graphql/posting";
+import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import {
+  readDownloadErrorMessage,
+  saveResponseAsDownload,
+} from "@/lib/download";
+import { postingRefusal } from "./refusal";
+import {
+  DetailBlock,
+  EmptyState,
+  KeyValueRow,
+  StateChip,
+} from "../../components/chrome";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
+import { SecondaryButton } from "../../components/controls";
+import {
+  EM_DASH,
+  formatCount,
+  formatDuration,
+  formatSize,
+} from "../../data/format";
+import { useVisibleInterval } from "../../data/timers";
+import {
+  postingCancellable,
+  postingNzbPath,
+  postingPausable,
+  postingRemovable,
+  postingResumable,
+  postingSettled,
+  type PostingJobStatus,
+} from "./data";
+
+/** How often an unsettled job's detail is read again, while the tab is visible. */
+export const POSTING_DETAIL_REFRESH_MS = 2_000;
+
+interface PostingJobDetailData {
+  postingJob: {
+    id: number;
+    name: string;
+    status: PostingJobStatus;
+    createdAt: string | null;
+    startedAt: string | null;
+    settledAt: string | null;
+    profileName: string | null;
+    baseDir: string;
+    totalBytes: number;
+    totalArticles: number;
+    postedArticles: number;
+    failedTries: number;
+    reposts: number;
+    elapsedMs: number;
+    errorCode: string | null;
+    errorText: string | null;
+    nzbLength: number | null;
+    progress: {
+      phase: PostingJobStatus;
+      postedArticles: number;
+      sentArticles: number;
+      checkedArticles: number;
+      bytes: number;
+      failedTries: number;
+      reposts: number;
+      elapsedMs: number;
+    } | null;
+  } | null;
+}
+
+/**
+ * The posted NZB, fetched rather than linked: the route wants the session's
+ * auth header, which a plain anchor cannot carry.
+ */
+async function savePostedNzb(
+  t: Translate,
+  id: number,
+  name: string,
+): Promise<string> {
+  try {
+    const response = await fetch(
+      new URL(postingNzbPath(id), document.baseURI).href,
+      { headers: authHeaders(), credentials: "same-origin" },
+    );
+    if (!response.ok) {
+      throw new Error(
+        await readDownloadErrorMessage(response, t("next.posting.nzbFailed")),
+      );
+    }
+    await saveResponseAsDownload(response, `${name}.nzb`);
+    return t("next.posting.nzbSaved", { name });
+  } catch (error) {
+    return error instanceof Error ? error.message : t("next.posting.nzbFailed");
+  }
+}
+
+/** One posting job: where it stands, what it has done, and what can be done to it. */
+export function PostingJobDetail({ id }: { id: number }) {
+  const t = useTranslate();
+  const navigate = useNavigate();
+  const [{ data, error, fetching }, reexecute] = useQuery<PostingJobDetailData>(
+    { query: POSTING_JOB_QUERY, variables: { id } },
+  );
+  const [, pause] = useMutation(PAUSE_POSTING_JOB_MUTATION);
+  const [, resume] = useMutation(RESUME_POSTING_JOB_MUTATION);
+  const [, cancel] = useMutation(CANCEL_POSTING_JOB_MUTATION);
+  const [, remove] = useMutation(REMOVE_POSTING_JOB_MUTATION);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+
+  const job = data?.postingJob ?? null;
+  // Only this job, and only while it can still change.
+  useVisibleInterval(
+    () => void reexecute({ requestPolicy: "network-only" }),
+    job && !postingSettled(job.status) ? POSTING_DETAIL_REFRESH_MS : null,
+  );
+
+  if (error && !data) {
+    return (
+      <EmptyState
+        title={t("next.posting.jobFailed")}
+        body={postingRefusal(t, error)}
+      />
+    );
+  }
+  if (!data) {
+    return (
+      <EmptyState loading={fetching} title={t("next.common.loading")} body="" />
+    );
+  }
+  if (!job) {
+    return (
+      <EmptyState
+        title={t("next.posting.jobGone")}
+        body={t("next.posting.jobGoneBody")}
+      />
+    );
+  }
+
+  const act = async (
+    run: (variables: { id: number }) => Promise<{
+      error?: Parameters<typeof postingRefusal>[1];
+    }>,
+    after?: () => void,
+  ) => {
+    setBusy(true);
+    setNotice(null);
+    const result = await run({ id });
+    setBusy(false);
+    if (result.error) {
+      setNotice(postingRefusal(t, result.error));
+      return;
+    }
+    if (after) after();
+    else void reexecute({ requestPolicy: "network-only" });
+  };
+
+  const progress = job.progress;
+  const status = progress?.phase ?? job.status;
+  const rows: [string, string][] = [
+    [t("next.posting.statusColumn"), t(`next.posting.status.${status}`)],
+    [
+      t("next.posting.postedArticles"),
+      `${formatCount(progress?.postedArticles ?? job.postedArticles)} / ${formatCount(job.totalArticles)}`,
+    ],
+    ...(progress
+      ? ([
+          [t("next.posting.sentArticles"), formatCount(progress.sentArticles)],
+          [
+            t("next.posting.checkedArticles"),
+            formatCount(progress.checkedArticles),
+          ],
+          [t("next.posting.sentBytes"), formatSize(progress.bytes)],
+        ] as [string, string][])
+      : []),
+    [t("next.posting.size"), formatSize(job.totalBytes)],
+    [
+      t("next.posting.failedTries"),
+      formatCount(progress?.failedTries ?? job.failedTries),
+    ],
+    [t("next.posting.reposts"), formatCount(progress?.reposts ?? job.reposts)],
+    [
+      t("next.posting.elapsed"),
+      formatDuration((progress?.elapsedMs ?? job.elapsedMs) / 1000),
+    ],
+    [t("next.posting.profile"), job.profileName ?? EM_DASH],
+    [t("next.posting.baseDir"), job.baseDir],
+  ];
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      <DetailBlock
+        title={job.name}
+        right={
+          <StateChip
+            label={t(`next.posting.status.${status}`)}
+            tone={status === "FAILED" ? "bad" : "ok"}
+          />
+        }
+      >
+        <div className="flex flex-wrap gap-2">
+          {postingPausable(job.status) ? (
+            <SecondaryButton
+              icon="pause"
+              disabled={busy}
+              onClick={() => void act(pause)}
+            >
+              {t("action.pause")}
+            </SecondaryButton>
+          ) : null}
+          {postingResumable(job.status) ? (
+            <SecondaryButton
+              icon="resume"
+              disabled={busy}
+              onClick={() => void act(resume)}
+            >
+              {t("action.resume")}
+            </SecondaryButton>
+          ) : null}
+          {postingCancellable(job.status) ? (
+            <SecondaryButton
+              icon="cancelDownload"
+              disabled={busy}
+              onClick={() => void act(cancel)}
+            >
+              {t("action.cancel")}
+            </SecondaryButton>
+          ) : null}
+          {job.status === "POSTED" && job.nzbLength !== null ? (
+            <SecondaryButton
+              icon="downloadFile"
+              disabled={busy}
+              onClick={() =>
+                void savePostedNzb(t, job.id, job.name).then(setNotice)
+              }
+            >
+              {t("next.posting.downloadNzb")}
+            </SecondaryButton>
+          ) : null}
+          {postingRemovable(job.status) ? (
+            <SecondaryButton
+              icon="remove"
+              disabled={busy}
+              onClick={() => setConfirmRemove(true)}
+            >
+              {t("next.posting.remove")}
+            </SecondaryButton>
+          ) : null}
+        </div>
+        {notice ? (
+          <p role="status" className="pt-3 text-[12.5px] text-wv-muted">
+            {notice}
+          </p>
+        ) : null}
+      </DetailBlock>
+      {job.errorCode ? (
+        <DetailBlock title={t("next.posting.error")} note={job.errorCode}>
+          <p className="text-[13px] text-wv-error-text">
+            {job.errorText ?? job.errorCode}
+          </p>
+        </DetailBlock>
+      ) : null}
+      <DetailBlock title={t("next.posting.progress")}>
+        {rows.map(([label, value]) => (
+          <KeyValueRow key={label} label={label} value={value} />
+        ))}
+      </DetailBlock>
+
+      <ConfirmDialog
+        open={confirmRemove}
+        title={t("next.posting.remove")}
+        note={job.name}
+        busy={busy}
+        confirmLabel={t("next.posting.remove")}
+        body={t("next.posting.removeBody", { name: job.name })}
+        onConfirm={() =>
+          void act(remove, () => {
+            setConfirmRemove(false);
+            void navigate("/post");
+          })
+        }
+        onDismiss={() => setConfirmRemove(false)}
+      />
+    </div>
+  );
+}

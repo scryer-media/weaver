@@ -55,6 +55,11 @@ import {
   type TorrentsState,
 } from "./torrents-shown";
 import {
+  postingStateFrom,
+  type PostingPresence,
+  type PostingState,
+} from "./posting-shown";
+import {
   withLiveConnections,
   type ProviderConnections,
 } from "./provider-connections";
@@ -138,6 +143,7 @@ interface LiveMetricsSnapshot {
   torrents?: TorrentPresence;
   /** What every torrent downloads and uploads, added up; `speed` is Usenet's alone. */
   torrentRates?: { downloadBps: number; uploadBps: number };
+  posting?: PostingPresence;
 }
 
 /** A category as it is configured, not as the queue happens to use it. */
@@ -173,6 +179,13 @@ export interface NextData {
    * reads it here.
    */
   torrentPresence: TorrentPresence | undefined;
+  /**
+   * Whether posting things show. Read through `usePostingShown` or
+   * `PostingOnly`, never here.
+   */
+  posting: PostingState;
+  /** Whether posting is on and the posting jobs there are; undefined until known. */
+  postingPresence: PostingPresence | undefined;
   /** When a timed pause resumes on its own, in epoch milliseconds; null when none is set. */
   resumeAt: number | null;
   /** When the timed pause of every torrent lifts, in epoch milliseconds; null when none is set. */
@@ -246,9 +259,9 @@ const sameClasses = (left: readonly string[], right: readonly string[]) =>
   left.length === right.length &&
   left.every((held, index) => held === right[index]);
 
-function sameTorrentPresence(
-  left: TorrentPresence | undefined,
-  right: TorrentPresence | undefined,
+function samePresence(
+  left: TorrentPresence | PostingPresence | undefined,
+  right: TorrentPresence | PostingPresence | undefined,
 ): boolean {
   return (
     left === right ||
@@ -558,8 +571,11 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
   // pushed when it changes, and polled with them while the socket is down.
   // A failed read is unknown, never off; it is read again once the tab is
   // shown.
-  const torrentPresence = useSettled(snapshot?.torrents, sameTorrentPresence);
+  const torrentPresence = useSettled(snapshot?.torrents, samePresence);
   const torrents = torrentsStateFrom(torrentPresence);
+  // Posting rides the same reading, and is unknown, never off, the same way.
+  const postingPresence = useSettled(snapshot?.posting, samePresence);
+  const posting = postingStateFrom(postingPresence);
   const pageVisible = usePageVisible();
   useEffect(() => {
     if (pageVisible && torrentPresence === undefined && metricsQueryError) {
@@ -658,6 +674,8 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
       pausedClasses,
       torrents,
       torrentPresence,
+      posting,
+      postingPresence,
       resumeAt,
       torrentsResumeAt,
       speedLimit,
@@ -702,6 +720,8 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
       torrentUpSpeed,
       torrents,
       torrentPresence,
+      posting,
+      postingPresence,
       pausedClasses,
       update,
       version,

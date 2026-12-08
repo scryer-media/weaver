@@ -13,9 +13,19 @@ import {
   TEST_CONNECTION_MUTATION,
   UPDATE_SERVER_MUTATION,
 } from "@/graphql/queries";
+import {
+  SERVER_POSTING_QUERY,
+  TEST_POSTING_CONNECTION_MUTATION,
+  serverPostingQueries,
+} from "@/graphql/posting";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { LoadingMark } from "@/lib/loading-mark";
-import type { DownloadQuota } from "@/lib/networking";
+import {
+  routeInput,
+  type DownloadQuota,
+  type NetworkRoute,
+} from "@/lib/networking";
+import { draftRoute } from "@/lib/test-via";
 import {
   blockedRouting,
   directRouting,
@@ -32,6 +42,8 @@ import {
   type EditorSection,
 } from "../../../components/RecordEditor";
 import { speedPage } from "../../../features/networking/data";
+import { PostingRouteEditor } from "../../../features/posting/PostingRouteEditor";
+import { usePostingShown } from "../../../data/use-posting-shown";
 import { SecondaryButton, Toggle } from "../../../components/controls";
 import { Cell } from "../../../components/rows";
 import { settingsIds, testIds } from "../../../testids";
@@ -131,6 +143,34 @@ interface ServerForm {
   killSwitch: boolean;
   certificateDerBase64: string | null;
   certificateFingerprint: string | null;
+}
+
+/**
+ * Whether the server may be posted to, and the route its posts leave on: its
+ * own, or `null` for its download route. Read and sent only while posting
+ * shows.
+ */
+interface PostingForm {
+  allowed: boolean;
+  route: NetworkRoute | null;
+}
+
+interface ServerPosting {
+  id: number;
+  postingAllowed: boolean;
+  postingRoute: NetworkRoute | null;
+}
+
+const NEW_SERVER_POSTING: PostingForm = { allowed: false, route: null };
+
+/** What a save or a test sends of posting: nothing while posting is hidden or not yet read. */
+function postingInput(posting: PostingForm | null) {
+  return posting
+    ? {
+        postingAllowed: posting.allowed,
+        postingRoute: posting.route ? routeInput(posting.route) : null,
+      }
+    : {};
 }
 
 /**
@@ -264,6 +304,10 @@ export function ProvidersPanel() {
     RESET_SERVER_DOWNLOAD_QUOTA_USAGE_MUTATION,
   );
   const [, testConnection] = useMutation(TEST_CONNECTION_MUTATION);
+  const [, testPostingConnection] = useMutation(
+    TEST_POSTING_CONNECTION_MUTATION,
+  );
+  const postingShown = usePostingShown();
   const client = useClient();
   const navigate = useNavigate();
 
@@ -294,6 +338,35 @@ export function ProvidersPanel() {
     variables: { id: typeof editingId === "number" ? editingId : 0 },
     pause: typeof editingId !== "number",
   });
+
+  // The posting fields are a query of their own, asked only while posting
+  // shows: hidden, the editor's documents name no posting field at all.
+  const [postingQuery] = serverPostingQueries(postingShown);
+  const [{ data: postingData }] = useQuery<{ server: ServerPosting | null }>({
+    query: postingQuery ?? SERVER_POSTING_QUERY,
+    variables: { id: typeof editingId === "number" ? editingId : 0 },
+    pause: postingQuery === undefined || typeof editingId !== "number",
+  });
+  const [posting, setPosting] = useState<PostingForm | null>(null);
+  const storedPosting =
+    typeof editingId === "number" && postingData?.server?.id === editingId
+      ? postingData.server
+      : null;
+  useEffect(() => {
+    if (!postingShown || posting !== null) {
+      return;
+    }
+    if (editingId === "new") {
+      setPosting(NEW_SERVER_POSTING);
+    } else if (storedPosting) {
+      setPosting({
+        allowed: storedPosting.postingAllowed,
+        route: storedPosting.postingRoute,
+      });
+    }
+  }, [postingShown, posting, editingId, storedPosting]);
+  // Hidden again while the editor is open: nothing of posting is sent.
+  const postingForm = postingShown ? posting : null;
 
   // A list that could not be read says why: in place of the table when there
   // are no rows to show, on the status line beside rows the answer still held.
@@ -374,6 +447,7 @@ export function ProvidersPanel() {
     setConfirmRemove(null);
     setEditingId(null);
     setForm(null);
+    setPosting(null);
     setError(null);
     setTestResult(null);
   };
@@ -414,7 +488,7 @@ export function ProvidersPanel() {
     }
     setBusy(true);
     setError(null);
-    const input = serverInput(values);
+    const input = { ...serverInput(values), ...postingInput(postingForm) };
     const session = editorSession.current;
     const result =
       editingId === "new"
@@ -448,7 +522,10 @@ export function ProvidersPanel() {
     closeEditor();
   };
 
-  const runTest = async (provider: ServerForm | null = values) => {
+  const runTest = async (
+    provider: ServerForm | null = values,
+    postingRoute = false,
+  ) => {
     if (!provider) {
       return;
     }
@@ -457,9 +534,16 @@ export function ProvidersPanel() {
     setError(null);
     const session = editorSession.current;
     // A test saves nothing, so it is told the route to leave by.
-    const result = await testConnection({
-      input: { ...serverInput(provider), ...routeFields(provider.routing) },
-    });
+    const input = {
+      ...serverInput(provider),
+      ...routeFields(provider.routing),
+    };
+    // A posting test leaves by the posting route, or the download route without one.
+    const result = postingRoute
+      ? await testPostingConnection({
+          input: { ...input, ...postingInput(postingForm) },
+        })
+      : await testConnection({ input });
     if (session !== editorSession.current) return;
     setTesting(false);
     setTestResult(
@@ -798,6 +882,60 @@ export function ProvidersPanel() {
               },
             ]
           : []),
+        // Posting: there only while posting shows, and read before it is drawn.
+        ...(postingForm
+          ? [
+              {
+                id: "posting",
+                title: t("next.providers.posting"),
+                fields: [
+                  {
+                    id: "postingAllowed",
+                    label: t("next.providers.postingAllowed"),
+                    help: t("next.providers.postingAllowedHelp"),
+                    control: {
+                      kind: "toggle" as const,
+                      value: postingForm.allowed,
+                      onChange: (next: boolean) =>
+                        setPosting({ ...postingForm, allowed: next }),
+                    },
+                  },
+                ],
+                folded: {
+                  open: postingForm.allowed,
+                  fields: [
+                    {
+                      id: "postingDownloadRoute",
+                      label: t("next.providers.postingDownloadRoute"),
+                      help: t("next.providers.postingDownloadRouteHelp"),
+                      control: {
+                        kind: "toggle" as const,
+                        value: postingForm.route === null,
+                        // Off, the posting route starts as one leg out of the default egress.
+                        onChange: (next: boolean) =>
+                          setPosting({
+                            ...postingForm,
+                            route: next ? null : draftRoute([]),
+                          }),
+                      },
+                    },
+                  ],
+                },
+                body:
+                  postingForm.allowed && postingForm.route ? (
+                    <div className="px-4 py-4 sm:px-6">
+                      <PostingRouteEditor
+                        value={postingForm.route}
+                        onChange={(route) =>
+                          setPosting({ ...postingForm, route })
+                        }
+                        cap={values.connections}
+                      />
+                    </div>
+                  ) : undefined,
+              },
+            ]
+          : []),
       ]
     : [];
 
@@ -858,6 +996,15 @@ export function ProvidersPanel() {
             >
               {testing ? t("next.providers.testing") : t("next.providers.test")}
             </SecondaryButton>
+            {postingForm?.allowed ? (
+              <SecondaryButton
+                icon="test"
+                onClick={() => void runTest(values, true)}
+                disabled={testing || values?.killSwitch}
+              >
+                {t("next.providers.testPosting")}
+              </SecondaryButton>
+            ) : null}
           </>
         }
       >

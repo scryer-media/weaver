@@ -66,6 +66,20 @@ export const nextRouter = createBrowserRouter(
           ...lazyRoute(() => import("./pages/AnalyzerPage"), "AnalyzerPage"),
         },
         {
+          path: "post",
+          ...lazyRoute(
+            () => import("./features/posting/PostingPage"),
+            "PostingRoute",
+          ),
+        },
+        {
+          path: "post/:id",
+          ...lazyRoute(
+            () => import("./features/posting/PostingPage"),
+            "PostingJobRoute",
+          ),
+        },
+        {
           path: "tools/nzb-analyzer",
           element: <Navigate to="/tools/analyzer" replace />,
         },
