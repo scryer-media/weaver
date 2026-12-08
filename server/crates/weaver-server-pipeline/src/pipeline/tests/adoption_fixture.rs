@@ -196,6 +196,7 @@ async fn insert_queued_job(
             delivered: None,
             delivery_left_behind: Vec::new(),
             delivery_source: None,
+            delivery_recovery_named: None,
             working_dir: working_dir.clone(),
             downloaded_bytes: 0,
             checkpointed_download_bytes: 0,

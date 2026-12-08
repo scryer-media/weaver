@@ -7,6 +7,23 @@
 // provides heuristics to detect obfuscated filenames and enhanced subject
 // line parsing to recover real filenames from common posting formats.
 
+// Whether the name is an archive part, recovery file or NZB (`.rar`, `.par2`,
+// `.zip`, `.7z`, `.nzb`, a numeric or `.rNN` extension): a name
+// [`is_obfuscated`] never judges, since such files keep hash-like names as
+// a matter of course.
+pub fn is_archive_part_name(filename: &str) -> bool {
+    let lower = filename.to_ascii_lowercase();
+    [".rar", ".par2", ".zip", ".7z", ".nzb"]
+        .iter()
+        .any(|ext| lower.contains(ext))
+        || (lower.rfind('.').is_some_and(|dot| {
+            let ext = &lower[dot + 1..];
+            ext.len() <= 3
+                && (ext.chars().all(|c| c.is_ascii_digit())
+                    || (ext.starts_with('r') && ext[1..].chars().all(|c| c.is_ascii_digit())))
+        }))
+}
+
 // Returns `true` if the filename appears to be obfuscated (randomized hash,
 // UUID-like, or otherwise meaningless).
 //
@@ -16,17 +33,7 @@
 pub fn is_obfuscated(filename: &str) -> bool {
     // Archive files with hash-like names are normal (obfuscated archives are still
     // valid — PAR2 rename handles them). Only flag non-archive files as obfuscated.
-    let lower = filename.to_ascii_lowercase();
-    let is_archive = [".rar", ".par2", ".zip", ".7z", ".nzb"]
-        .iter()
-        .any(|ext| lower.contains(ext))
-        || (lower.rfind('.').is_some_and(|dot| {
-            let ext = &lower[dot + 1..];
-            ext.len() <= 3
-                && (ext.chars().all(|c| c.is_ascii_digit())
-                    || (ext.starts_with('r') && ext[1..].chars().all(|c| c.is_ascii_digit())))
-        }));
-    if is_archive {
+    if is_archive_part_name(filename) {
         return false;
     }
 

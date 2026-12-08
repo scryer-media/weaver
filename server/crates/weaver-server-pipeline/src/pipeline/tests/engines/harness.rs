@@ -649,6 +649,11 @@ pub struct Scenario {
     // Articles whose bodies are the post's own and whose header is
     // another post's, as `foreign` states it.
     foreign_header: Vec<(u32, u32)>,
+    // The name the job is submitted under, when not `JOB_NAME`.
+    name: Option<String>,
+    // Every pipeline the scenario prepares runs the delivery rename pass,
+    // which the harness otherwise holds off.
+    renaming: bool,
 }
 
 impl Scenario {
@@ -689,7 +694,22 @@ impl Scenario {
             headers: Vec::new(),
             foreign: Vec::new(),
             foreign_header: Vec::new(),
+            name: None,
+            renaming: false,
         }
+    }
+
+    // The job is submitted under `name`.
+    pub fn named(mut self, name: &str) -> Self {
+        self.name = Some(name.to_string());
+        self
+    }
+
+    // The delivery rename pass runs, as it does by default outside the
+    // harness.
+    pub fn renaming_deliveries(mut self) -> Self {
+        self.renaming = true;
+        self
     }
 
     // The article at `ordinal` of `file` is served as another post's.
@@ -865,6 +885,13 @@ impl Scenario {
                 )
                 .unwrap();
         }
+        if self.renaming {
+            pipeline.config.try_write().unwrap().delivery_naming =
+                Some(crate::settings::DeliveryNamingOverrides {
+                    deobfuscate_delivered_members: Some(true),
+                    enable_srrdb_lookup: None,
+                });
+        }
         if let Some(setup) = &self.setup {
             setup(pipeline);
         }
@@ -1025,7 +1052,11 @@ impl Scenario {
     pub fn spec(&self) -> JobSpec {
         let mut spec = JobSpec {
             password: self.password.clone(),
-            ..spec(JOB_NAME, &self.posts, self.article)
+            ..spec(
+                self.name.as_deref().unwrap_or(JOB_NAME),
+                &self.posts,
+                self.article,
+            )
         };
         spec.metadata.extend(self.metadata.iter().cloned());
         // An NZB that lacks an article numbers the ones it lists densely,

@@ -9,6 +9,7 @@ fn plan(job_display_name: &str) -> DeliveryNamingPlan {
     DeliveryNamingPlan {
         job_display_name: job_display_name.to_string(),
         srrdb: None,
+        recovery: Default::default(),
     }
 }
 
@@ -23,6 +24,7 @@ fn plan_with_srrdb(job_display_name: &str, member: &str, crc32: u32) -> Delivery
             crc32_by_member_path: HashMap::from([(member.to_ascii_lowercase(), crc32)]),
             proxies: Some(crate::proxies::direct_runtime()),
         }),
+        recovery: Default::default(),
     }
 }
 
@@ -232,6 +234,7 @@ fn reference_renames(root: &Path, job_display_name: &str) -> Vec<FileRename> {
             relative_path,
             bytes: *bytes,
             content_extension: *extension,
+            recovery: Default::default(),
         })
         .collect();
     let candidate = weaver_nzb::select_rename_candidate(&entries, |_| false).unwrap();
@@ -756,4 +759,68 @@ async fn the_release_index_lookup_goes_through_the_outbound_proxy() {
     );
     runtime.stop_all().await;
     served.abort();
+}
+
+// Two sets: one with readable names over `Show/large.log` and `notes.txt`,
+// one of strictly obfuscated names over `Yb5drZSkNi20UCMkb.mkv`.
+fn two_sets() -> RecoveryNames {
+    RecoveryNames {
+        sets_obfuscated: vec![false, true],
+        sets_by_path: HashMap::from([
+            ("show/large.log".to_string(), vec![0]),
+            ("notes.txt".to_string(), vec![0]),
+            ("yb5drzskni20ucmkb.mkv".to_string(), vec![1]),
+        ]),
+        length_by_path: HashMap::from([
+            ("show/large.log".to_string(), 900 * MIB),
+            ("notes.txt".to_string(), 4096),
+            ("yb5drzskni20ucmkb.mkv".to_string(), 2000 * MIB),
+        ]),
+    }
+}
+
+// The fact a resumed move keeps is the largest file a readable set
+// describes; a larger file only obfuscated sets describe is not it.
+#[test]
+fn the_largest_readable_described_file_is_the_one_kept() {
+    assert_eq!(two_sets().largest_readable(), Some("show/large.log"));
+}
+
+#[test]
+fn no_readable_set_keeps_no_file() {
+    let mut names = two_sets();
+    names.sets_obfuscated = vec![true, true];
+    assert_eq!(names.largest_readable(), None);
+    assert_eq!(RecoveryNames::default().largest_readable(), None);
+}
+
+// Files of one length: the lesser key, whatever order the map holds them.
+#[test]
+fn equal_lengths_keep_the_lesser_path() {
+    let mut names = two_sets();
+    names
+        .length_by_path
+        .insert("notes.txt".to_string(), 900 * MIB);
+    assert_eq!(names.largest_readable(), Some("notes.txt"));
+}
+
+// What a resumed move rebuilds from the kept path marks that file, in any
+// case, readable-described and every other undescribed, so the one gate in
+// the rename pass decides as the graph's sets did.
+#[test]
+fn the_kept_path_marks_only_that_file_readable_described() {
+    let kept = RecoveryNames::kept("Show/Large.log");
+    assert_eq!(
+        kept.naming("show/large.log"),
+        weaver_nzb::RecoveryNaming::DescribedReadable
+    );
+    assert_eq!(
+        kept.naming("Show/Large.log"),
+        weaver_nzb::RecoveryNaming::DescribedReadable
+    );
+    assert_eq!(
+        kept.naming("notes.txt"),
+        weaver_nzb::RecoveryNaming::Undescribed
+    );
+    assert_eq!(kept.largest_readable(), Some("show/large.log"));
 }

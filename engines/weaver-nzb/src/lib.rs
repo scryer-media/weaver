@@ -13,11 +13,11 @@ pub mod writer;
 
 pub use content_sniff::{SNIFF_BYTES, sniff_extension};
 pub use delivery_rename::{
-    DeliveredFile, PlannedRename, lacks_extension, looks_obfuscated_for_delivery,
-    plan_content_extensions, plan_renames, select_rename_candidate,
+    DeliveredFile, PlannedRename, RecoveryNaming, lacks_extension, looks_obfuscated_for_delivery,
+    plan_content_extensions, plan_renames, select_rename_candidate, set_names_obfuscated,
 };
 pub use deobfuscate::{
-    contains_protected_media_structure, extract_filename, is_obfuscated,
+    contains_protected_media_structure, extract_filename, is_archive_part_name, is_obfuscated,
     is_protected_media_structure,
 };
 pub use error::{NzbError, NzbWriteRefusal};
