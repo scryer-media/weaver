@@ -1856,7 +1856,14 @@ fn without_a_posting_route_both_roles_read_one_route_state() {
     assert!(Arc::ptr_eq(&downloads.dialer, &posts.dialer));
     assert!(Arc::ptr_eq(&downloads.line, &posts.line));
     assert!(Arc::ptr_eq(&downloads.sockets, &posts.sockets));
-    assert_eq!(posts.dialer.direction, NntpDirection::Download);
+    // Posting connections still dial as uploads, on the same route.
+    let posting = pool
+        .blocking_post_connect_config(ServerId(0))
+        .unwrap()
+        .dialer;
+    assert_eq!(posting.direction, NntpDirection::Upload);
+    assert!(Arc::ptr_eq(&posting.inner, &downloads.dialer.inner));
+    assert_eq!(downloads.dialer.direction, NntpDirection::Download);
 
     let (download, _) = counted_route(&runtime);
     let (post, _) = counted_route(&runtime);
@@ -1871,6 +1878,37 @@ fn without_a_posting_route_both_roles_read_one_route_state() {
     assert!(!Arc::ptr_eq(&downloads.sockets, &posts.sockets));
     assert_eq!(downloads.dialer.direction, NntpDirection::Download);
     assert_eq!(posts.dialer.direction, NntpDirection::Upload);
+}
+
+// A server with no posting route dials its posting connections as uploads
+// and its BODY connections as downloads, on the one route: one line and
+// one set of sockets for both.
+#[test]
+fn without_a_posting_route_posting_sockets_are_uploads() {
+    let runtime = runtime();
+    let (port, server) = spawn_pool_server(2, b"340 send it\r\n", b"240 ok\r\n");
+    let (download, route) = scripted_route(&runtime, vec![2]);
+    let client = pool_client(port, 2, download, None);
+
+    let post = acquire_post(&client).expect("the route has room for a posting lane");
+    assert_eq!(route.directions(), [NntpDirection::Upload]);
+    let body = acquire_body(&client).expect("the route has room for a BODY lane");
+    assert_eq!(
+        route.directions(),
+        [NntpDirection::Upload, NntpDirection::Download]
+    );
+    assert_eq!(route.dials(), 2);
+    let pool = client.pool();
+    let (downloads, posts) = (
+        pool.route(0, RouteRole::Download),
+        pool.route(0, RouteRole::Post),
+    );
+    assert!(Arc::ptr_eq(&downloads.line, &posts.line));
+    assert!(Arc::ptr_eq(&downloads.sockets, &posts.sockets));
+    assert_eq!(route_sockets_held(&client, RouteRole::Download), 2);
+    drop((post, body));
+    drop(client);
+    assert_eq!(server.join().unwrap().len(), 2);
 }
 
 // A posting socket takes one of the posting route's leg slots, not the

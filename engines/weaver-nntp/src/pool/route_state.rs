@@ -118,11 +118,27 @@ pub(crate) fn upload_dialer(route: &Arc<RouteDialer>) -> Arc<RouteDialer> {
 pub(crate) struct ServerRoutes {
     download: RouteState,
     post: Option<RouteState>,
+    // The dialer posting connections dial with: the posting route's own,
+    // or the download route's dialling uploads when there is none.
+    post_dialer: Arc<RouteDialer>,
 }
 
 impl ServerRoutes {
     pub(crate) fn new(download: RouteState, post: Option<RouteState>) -> Self {
-        Self { download, post }
+        let post_dialer = match &post {
+            Some(post) => Arc::clone(&post.dialer),
+            None => upload_dialer(&download.dialer),
+        };
+        Self {
+            download,
+            post,
+            post_dialer,
+        }
+    }
+
+    // The dialer a posting connection dials with.
+    pub(crate) fn post_dialer(&self) -> &Arc<RouteDialer> {
+        &self.post_dialer
     }
 
     // The route `role` takes.

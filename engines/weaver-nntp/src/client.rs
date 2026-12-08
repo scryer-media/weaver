@@ -1029,12 +1029,17 @@ impl NntpClient {
             .with_blocking_connect_admission(server, probe, || connect(&config, permit))
         {
             Ok(lane) => {
-                self.pool
-                    .note_provider_admitted_on(server, kind.role(), admission);
+                self.pool.note_provider_admitted(server, admission);
                 Ok(lane)
             }
             Err(error) => {
-                self.record_blocking_connect_failure(server.0, admission, &error, &health_lease.0);
+                self.record_blocking_connect_failure_on(
+                    server.0,
+                    kind.role(),
+                    admission,
+                    &error,
+                    &health_lease.0,
+                );
                 // Debug for every failure, and one WARN per server per
                 // window carrying how many it stands for. A lane that
                 // cannot connect is invisible otherwise: the work is
@@ -1295,9 +1300,29 @@ impl NntpClient {
         })
     }
 
+    #[cfg(test)]
     fn record_blocking_connect_failure(
         &self,
         server_idx: usize,
+        admission: FreshConnectAdmission,
+        error: &NntpError,
+        ticket: &crate::recovery::ConnectionHealth,
+    ) {
+        self.record_blocking_connect_failure_on(
+            server_idx,
+            RouteRole::Download,
+            admission,
+            error,
+            ticket,
+        );
+    }
+
+    // A failed connect of a lane on the route `role` takes, booked against
+    // the server, and an over-limit refusal on that route's sockets.
+    fn record_blocking_connect_failure_on(
+        &self,
+        server_idx: usize,
+        role: RouteRole,
         admission: FreshConnectAdmission,
         error: &NntpError,
         ticket: &crate::recovery::ConnectionHealth,
@@ -1306,7 +1331,8 @@ impl NntpClient {
             // Provider admission pressure parks new sockets, it does not make
             // the server unhealthy. Cooling the whole server here would also
             // block already-established healthy lanes from refilling.
-            self.pool.note_provider_over_limit(ServerId(server_idx));
+            self.pool
+                .note_provider_over_limit_on(ServerId(server_idx), role);
             return;
         }
         // Any other failure says nothing about the provider's limit; if this

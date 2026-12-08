@@ -1173,7 +1173,7 @@ impl NntpPool {
     }
 
     // As [`Self::note_fresh_connect_outcome`], for a connect on the route
-    // `role` takes: an admitted probe clears that route's over-limit state.
+    // `role` takes: a refusal is booked on that route's sockets.
     pub fn note_fresh_connect_outcome_on<T>(
         &self,
         server: ServerId,
@@ -1182,8 +1182,10 @@ impl NntpPool {
         result: &Result<T>,
     ) {
         match result {
-            Err(error) if dial_declined_over_limit(error) => self.note_provider_over_limit(server),
-            Ok(_) => self.note_provider_admitted_on(server, role, admission),
+            Err(error) if dial_declined_over_limit(error) => {
+                self.note_provider_over_limit_on(server, role);
+            }
+            Ok(_) => self.note_provider_admitted(server, admission),
             Err(_) => self.release_over_limit_probe(server, admission),
         }
     }
@@ -1192,19 +1194,10 @@ impl NntpPool {
     // running is over, and the next refusal starts a new one from the
     // shortest pause. Nothing happens for an [`FreshConnectAdmission::Open`]
     // connect, or for a probe whose slot has since been reset by a newer
-    // refusal or taken over by a later probe.
+    // refusal or taken over by a later probe. The provider's limit is one
+    // per server, so every route of the server hears the holdoff end,
+    // whichever route the probe dialled.
     pub fn note_provider_admitted(&self, server: ServerId, admission: FreshConnectAdmission) {
-        self.note_provider_admitted_on(server, RouteRole::Download, admission);
-    }
-
-    // As [`Self::note_provider_admitted`], for a connect on the route `role`
-    // takes: that route's dialer hears the holdoff end.
-    pub fn note_provider_admitted_on(
-        &self,
-        server: ServerId,
-        role: RouteRole,
-        admission: FreshConnectAdmission,
-    ) {
         let FreshConnectAdmission::Probe { token } = admission else {
             return;
         };
@@ -1226,7 +1219,9 @@ impl NntpPool {
         self.health_changed
             .send_modify(|revision| *revision = revision.wrapping_add(1));
         if let Some(routes) = self.routes.get(idx) {
-            routes.get(role).over_limit_cleared();
+            for (_, route) in routes.distinct() {
+                route.over_limit_cleared();
+            }
         }
         info!(
             server = idx,
@@ -1285,9 +1280,16 @@ impl NntpPool {
     // window that ends in another refusal (the probe's) doubles the next one,
     // from [`OVER_LIMIT_HOLDOFF_INITIAL`] up to [`OVER_LIMIT_HOLDOFF_MAX`].
     pub fn note_provider_over_limit(&self, server: ServerId) {
+        self.note_provider_over_limit_on(server, RouteRole::Download);
+    }
+
+    // As [`Self::note_provider_over_limit`], for a refusal of a connect on
+    // the route `role` takes: the refusal is booked on that route's
+    // sockets. The holdoff is the server's.
+    pub fn note_provider_over_limit_on(&self, server: ServerId, role: RouteRole) {
         let idx = server.0;
         if let Some(routes) = self.routes.get(idx) {
-            let budget = &routes.get(RouteRole::Download).sockets;
+            let budget = &routes.get(role).sockets;
             budget.note_provider_refusal();
         }
         let Some(deadline_slot) = self.over_limit_until.get(idx) else {
@@ -1830,7 +1832,7 @@ impl NntpPool {
     // buffers, since a posting lane reads only short replies.
     pub fn blocking_post_connect_config(&self, server: ServerId) -> Result<ServerConfig> {
         let mut config = self.blocking_connect_config(server)?;
-        config.dialer = Arc::clone(&self.route(server.0, RouteRole::Post).dialer);
+        config.dialer = Arc::clone(self.routes[server.0].post_dialer());
         config.buffer_profile = crate::connection::NntpBufferProfile::default();
         Ok(config)
     }
@@ -4010,5 +4012,124 @@ mod tests {
             "the probe is due again"
         );
         drop(held);
+    }
+
+    // A route that counts the times it hears a holdoff end.
+    #[derive(Default)]
+    struct HearsClearing(std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl weaver_tunnel::pipe::Dialer for HearsClearing {
+        async fn dial(
+            &self,
+            _: &weaver_tunnel::pipe::Target,
+        ) -> std::result::Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError>
+        {
+            Err(weaver_tunnel::pipe::DialError::Skipped(
+                "never dialled".into(),
+            ))
+        }
+        fn over_limit_cleared(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+        fn budget(&self) -> Duration {
+            Duration::from_secs(30)
+        }
+        fn describe(&self) -> String {
+            "hears clearing".into()
+        }
+    }
+
+    // A pool of one server with a download and a posting route of its own,
+    // and the two routes behind them.
+    fn two_route_pool(
+        runtime: &tokio::runtime::Runtime,
+    ) -> (NntpPool, Arc<HearsClearing>, Arc<HearsClearing>) {
+        let route = |inner: Arc<HearsClearing>| {
+            Arc::new(crate::route_dialer::RouteDialer {
+                inner,
+                plan: None,
+                egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
+                runtime: runtime.handle().clone(),
+                server: 1,
+                direction: Default::default(),
+            })
+        };
+        let (download, post) = (
+            Arc::new(HearsClearing::default()),
+            Arc::new(HearsClearing::default()),
+        );
+        let mut config = test_pool_config(2);
+        config.servers[0].server.dialer = route(Arc::clone(&download));
+        config.servers[0].post_dialer = Some(route(Arc::clone(&post)));
+        (NntpPool::new(config), download, post)
+    }
+
+    // A provider refusing a posting connect is booked on the posting route's
+    // sockets, and one refusing a download connect on the download route's.
+    // The holdoff either arms is the server's.
+    #[test]
+    fn an_over_limit_refusal_is_booked_on_the_route_dialled() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let (pool, _, _) = two_route_pool(&runtime);
+        let refusals = |role| pool.route_socket_snapshot(0, role).provider_refusals;
+        let refused: Result<()> = Err(NntpError::TooManyConnections);
+
+        pool.note_fresh_connect_outcome_on(
+            ServerId(0),
+            RouteRole::Post,
+            FreshConnectAdmission::Open,
+            &refused,
+        );
+        assert_eq!(
+            (refusals(RouteRole::Post), refusals(RouteRole::Download)),
+            (1, 0)
+        );
+        assert!(pool.is_over_limit(ServerId(0)), "the server is held off");
+
+        pool.note_fresh_connect_outcome_on(
+            ServerId(0),
+            RouteRole::Download,
+            FreshConnectAdmission::Open,
+            &refused,
+        );
+        assert_eq!(
+            (refusals(RouteRole::Post), refusals(RouteRole::Download)),
+            (1, 1)
+        );
+        pool.note_provider_over_limit(ServerId(0));
+        assert_eq!(
+            (refusals(RouteRole::Post), refusals(RouteRole::Download)),
+            (1, 2)
+        );
+    }
+
+    // The provider's limit is one per server: a probe admitted on either
+    // route ends the holdoff for both, and both routes hear it.
+    #[test]
+    fn an_admitted_probe_on_either_route_clears_both() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        for role in [RouteRole::Post, RouteRole::Download] {
+            let (pool, download, post) = two_route_pool(&runtime);
+            pool.note_provider_over_limit_on(ServerId(0), role);
+            pool.over_limit_until[0].store(unix_epoch_ms() - 1, Ordering::Release);
+            let probe = pool.admit_fresh_connect(ServerId(0)).unwrap();
+            assert!(matches!(probe, FreshConnectAdmission::Probe { .. }));
+            pool.note_fresh_connect_outcome_on::<()>(ServerId(0), role, probe, &Ok(()));
+
+            assert!(!pool.is_over_limit(ServerId(0)));
+            assert_eq!(
+                (
+                    download.0.load(Ordering::SeqCst),
+                    post.0.load(Ordering::SeqCst)
+                ),
+                (1, 1),
+                "{role:?}"
+            );
+        }
     }
 }
