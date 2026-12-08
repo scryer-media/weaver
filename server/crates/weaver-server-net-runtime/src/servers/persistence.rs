@@ -386,7 +386,7 @@ pub async fn delete_server_rows(
 }
 
 // The route keys a server owns: its download route and its posting route.
-fn server_route_keys(id: u32) -> [SqlArg; 2] {
+pub(crate) fn server_route_keys(id: u32) -> [SqlArg; 2] {
     [
         SqlArg::Text(crate::proxies::Consumer::Server(id).key()),
         SqlArg::Text(crate::proxies::Consumer::Post(id).key()),

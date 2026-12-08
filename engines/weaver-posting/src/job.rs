@@ -32,7 +32,8 @@ use crate::driver::{
     DEFAULT_LINE_LENGTH, PostCheckpoint, PostFile, PostJob, PostJobError, PostLimits, PostProgress,
     PostResume, PostedJob, post_files_resumable,
 };
-use crate::geometry::DEFAULT_ARTICLE_BYTES;
+use crate::geometry::{DEFAULT_ARTICLE_BYTES, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES};
+use weaver_nntp::post_article::{MAX_HEADER_LINE_OCTETS, MAX_LINE_LENGTH, MIN_LINE_LENGTH};
 use crate::identity::IdentityPlan;
 use crate::lanes::PostingLanes;
 use crate::par2_sizing::{Par2Shape, Par2SizingError, par2_shape};
@@ -90,6 +91,100 @@ impl JobSettings {
     }
 }
 
+// Why a job's settings cannot post.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum SettingsError {
+    #[error("article size {0} is outside {MIN_ARTICLE_BYTES}..={MAX_ARTICLE_BYTES} bytes")]
+    ArticleBytes(u64),
+    #[error("line length {0} is outside {MIN_LINE_LENGTH}..={MAX_LINE_LENGTH}")]
+    LineLength(usize),
+    #[error("the job has no lane")]
+    NoLanes,
+    #[error("the job names no newsgroup")]
+    NoGroups,
+    #[error("newsgroup {0:?} is empty or holds a comma, whitespace or a control character")]
+    Group(String),
+    #[error("the Newsgroups line is over {MAX_HEADER_LINE_OCTETS} octets")]
+    GroupsTooLong,
+    #[error("the From value is empty, over {MAX_HEADER_LINE_OCTETS} octets, or holds a CR, LF or NUL")]
+    From,
+    #[error("the Message-ID domain is empty or holds whitespace, a bracket, an @ or a control character")]
+    Domain,
+}
+
+impl SettingsError {
+    // What was refused, for a caller that names it without the value.
+    pub fn what(&self) -> &'static str {
+        match self {
+            Self::ArticleBytes(_) => "an article size",
+            Self::LineLength(_) => "a line length",
+            Self::NoLanes => "a lane count",
+            Self::NoGroups | Self::Group(_) | Self::GroupsTooLong => "a newsgroup",
+            Self::From => "a From value",
+            Self::Domain => "a Message-ID domain",
+        }
+    }
+}
+
+// Whether `settings` can post: every article of a job planned with them
+// passes the article checks for its size, line length, lanes and headers.
+pub fn validate_settings(settings: &JobSettings) -> Result<(), SettingsError> {
+    if !(MIN_ARTICLE_BYTES..=MAX_ARTICLE_BYTES).contains(&settings.article_bytes) {
+        return Err(SettingsError::ArticleBytes(settings.article_bytes));
+    }
+    if !(MIN_LINE_LENGTH..=MAX_LINE_LENGTH).contains(&settings.line_length) {
+        return Err(SettingsError::LineLength(settings.line_length));
+    }
+    if settings.lane_count == 0 {
+        return Err(SettingsError::NoLanes);
+    }
+    if settings.groups.is_empty() {
+        return Err(SettingsError::NoGroups);
+    }
+    for group in &settings.groups {
+        if group.is_empty()
+            || group
+                .chars()
+                .any(|c| c == ',' || c.is_whitespace() || c.is_control())
+        {
+            return Err(SettingsError::Group(group.clone()));
+        }
+    }
+    // "Newsgroups: " then the groups joined by commas.
+    let groups_line = "Newsgroups: ".len()
+        + settings.groups.iter().map(String::len).sum::<usize>()
+        + settings.groups.len()
+        - 1;
+    if groups_line > MAX_HEADER_LINE_OCTETS {
+        return Err(SettingsError::GroupsTooLong);
+    }
+    let from = &settings.identity.from;
+    if from.is_empty()
+        || "From: ".len() + from.len() > MAX_HEADER_LINE_OCTETS
+        || from.bytes().any(|byte| matches!(byte, b'\r' | b'\n' | 0))
+    {
+        return Err(SettingsError::From);
+    }
+    if let Some(domain) = &settings.identity.domain
+        && (domain.is_empty()
+            || domain.chars().any(|c| {
+                c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '@' | '[' | ']')
+            }))
+    {
+        return Err(SettingsError::Domain);
+    }
+    Ok(())
+}
+
+// Whether `name` can name a job: its PAR2 set, staging folder and NZB.
+pub fn check_job_name(name: &str) -> bool {
+    !(name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains(['/', '\\'])
+        || name.chars().any(char::is_control))
+}
+
 // A job fixed before anything is read: its files, their sizes and modified
 // times, and its PAR2 shape.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,6 +215,8 @@ pub struct JobReport {
 pub enum JobError {
     #[error("the job's name {0:?} cannot name a file")]
     Name(String),
+    #[error(transparent)]
+    Settings(#[from] SettingsError),
     #[error(transparent)]
     Walk(#[from] WalkError),
     #[error("the job has no file with bytes")]
@@ -154,14 +251,10 @@ pub fn plan_job(
     inputs: &[PathBuf],
     settings: JobSettings,
 ) -> Result<JobPlan, JobError> {
-    if name.is_empty()
-        || name == "."
-        || name == ".."
-        || name.contains(['/', '\\'])
-        || name.chars().any(char::is_control)
-    {
+    if !check_job_name(name) {
         return Err(JobError::Name(name.to_owned()));
     }
+    validate_settings(&settings)?;
     let walked = walk_inputs(base, inputs)?;
     if walked.files.is_empty() {
         return Err(JobError::NoFiles);

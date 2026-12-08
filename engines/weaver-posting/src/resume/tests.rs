@@ -160,6 +160,107 @@ fn a_recovery_name_outside_staging_is_refused() {
     );
 }
 
+// A name the walk could not have made is refused, wherever the plan
+// lists it.
+#[test]
+fn a_file_name_the_walk_could_not_make_is_refused() {
+    for bad in ["../x", "/abs", "a/./b", "", "a\u{1}b"] {
+        let mut files = state();
+        files.plan.files[1].name = bad.into();
+        let mut empty = state();
+        empty.plan.empty_files = vec![bad.into()];
+        let mut dirs = state();
+        dirs.plan.empty_dirs = vec![bad.into()];
+        for state in [files, empty, dirs] {
+            let bytes = state.encode().unwrap();
+            assert_eq!(
+                ResumeState::decode(&bytes),
+                Err(ResumeError::Value("a file's name")),
+                "{bad:?}"
+            );
+        }
+    }
+    let mut state = state();
+    state.plan.name = "../set".into();
+    let bytes = state.encode().unwrap();
+    assert_eq!(
+        ResumeState::decode(&bytes),
+        Err(ResumeError::Value("a job's name"))
+    );
+}
+
+// Settings `plan_job` would refuse are refused on decode by the same check.
+#[test]
+fn settings_a_plan_could_not_have_are_refused() {
+    let cases: [(fn(&mut JobSettings), &str); 7] = [
+        (|s| s.lane_count = 0, "a lane count"),
+        (|s| s.article_bytes = 0, "an article size"),
+        (|s| s.line_length = 0, "a line length"),
+        (|s| s.line_length = 10_000, "a line length"),
+        (|s| s.groups.clear(), "a newsgroup"),
+        (|s| s.groups = vec!["a,b".into()], "a newsgroup"),
+        (|s| s.identity.from.clear(), "a From value"),
+    ];
+    for (change, what) in cases {
+        let mut state = state();
+        change(&mut state.plan.settings);
+        assert_eq!(
+            crate::job::validate_settings(&state.plan.settings).map_err(|e| e.what()),
+            Err(what)
+        );
+        let bytes = state.encode().unwrap();
+        assert_eq!(ResumeState::decode(&bytes), Err(ResumeError::Value(what)));
+    }
+}
+
+// A list's count is checked against its items' least size before anything
+// is reserved: ten files cannot fit in 100 bytes, so the count is refused
+// before an item is read (an item read would refuse its empty name).
+#[test]
+fn a_count_past_what_the_bytes_left_can_hold_is_refused() {
+    let mut bytes = MAGIC.to_vec();
+    bytes.extend_from_slice(&RESUME_FORMAT_VERSION.to_le_bytes());
+    for text in ["set", "/base"] {
+        bytes.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(text.as_bytes());
+    }
+    bytes.extend_from_slice(&10u32.to_le_bytes());
+    bytes.extend_from_slice(&[0; 100]);
+    assert_eq!(ResumeState::decode(&bytes), Err(ResumeError::Truncated));
+}
+
+// A plan at the walk's bound, every name 255 bytes, with a checkpoint for
+// every file, encodes under the bound and decodes to itself.
+#[test]
+fn a_plan_at_the_job_bound_encodes() {
+    let walked = crate::walk::tests::seeded(crate::walk::MAX_JOB_FILES, 0, 0);
+    let mut state = state();
+    let base = state.plan.base.clone();
+    state.plan.files = walked
+        .files
+        .into_iter()
+        .map(|file| WalkedFile {
+            path: base.join(&file.name),
+            ..file
+        })
+        .collect();
+    state.plan.empty_files.clear();
+    state.plan.empty_dirs.clear();
+    state.progress.posting = Some(PostCheckpoint {
+        mark: 1,
+        files: (0..crate::walk::MAX_JOB_FILES)
+            .map(|_| FileCheckpoint {
+                delivered: DeliveredParts::new(1),
+                exceptions: Vec::new(),
+                first_accepted: Some(1),
+            })
+            .collect(),
+    });
+    let bytes = state.encode().unwrap();
+    assert!(bytes.len() < MAX_RESUME_BYTES / 2, "{}", bytes.len());
+    assert_eq!(ResumeState::decode(&bytes).unwrap(), state);
+}
+
 #[test]
 fn a_state_past_the_bound_is_not_encoded() {
     let mut state = state();

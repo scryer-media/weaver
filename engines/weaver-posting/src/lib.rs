@@ -45,7 +45,7 @@ pub use geometry::{
 pub use identity::{ArticleIdentity, FileRef, IdentityPlan, JobSeed, Obfuscation};
 pub use job::{
     JobContext, JobError, JobPlan, JobReport, JobRun, JobSettings, Recovery, ResumeSink,
-    RunOptions, plan_job, run_job,
+    RunOptions, SettingsError, check_job_name, plan_job, run_job, validate_settings,
 };
 pub use lanes::{NoLane, PoolLanes, PostingLanes};
 pub use par2_sizing::{
@@ -55,4 +55,7 @@ pub use recovery::{RecoveryError, StagedFile};
 pub use resume::{
     MAX_RESUME_BYTES, RESUME_FORMAT_VERSION, RecoveryFile, ResumeError, ResumeProgress, ResumeState,
 };
-pub use walk::{FileTime, WalkError, Walked, WalkedFile, walk_inputs};
+pub use walk::{
+    FileTime, MAX_JOB_FILES, NameError, WalkError, Walked, WalkedFile, check_job_size, check_name,
+    walk_inputs,
+};

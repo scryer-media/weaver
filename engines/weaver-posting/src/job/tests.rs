@@ -167,6 +167,34 @@ fn par2_names(nzb: &[u8]) -> Vec<String> {
         .collect()
 }
 
+// Settings no article could be posted under are refused before the walk.
+#[test]
+fn a_plan_with_settings_that_cannot_post_is_refused() {
+    let root = dir("settings");
+    std::fs::write(root.0.join("a.bin"), b"a").unwrap();
+    let mut lanes = settings(Obfuscation::None);
+    lanes.lane_count = 0;
+    let mut domain = settings(Obfuscation::None);
+    domain.identity.domain = Some("has space".into());
+    for (settings, expected) in [
+        (lanes, SettingsError::NoLanes),
+        (domain, SettingsError::Domain),
+    ] {
+        let error = plan_job("set", &root.0, &[root.0.join("a.bin")], settings).unwrap_err();
+        assert!(
+            matches!(&error, JobError::Settings(found) if *found == expected),
+            "{error}"
+        );
+    }
+    let planned = plan_job(
+        "set",
+        &root.0,
+        &[root.0.join("a.bin")],
+        settings(Obfuscation::None),
+    );
+    assert!(planned.is_ok());
+}
+
 // Scenario 14.2: a folder posts as its files and a PAR2 set over them, one
 // NZB names every file, and each file rebuilds from the stored articles
 // byte for byte, the PAR2 files included. Staging keeps only the file the

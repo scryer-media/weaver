@@ -111,3 +111,58 @@ fn modified_times_before_the_epoch_keep_their_order() {
     let after = UNIX_EPOCH + std::time::Duration::new(3, 9);
     assert_eq!(FileTime::of(after), FileTime { secs: 3, nanos: 9 });
 }
+
+// A seeded list of `files` files, `empty` empty files and `dirs` empty
+// folders, each name 255 bytes.
+pub(crate) fn seeded(files: usize, empty: usize, dirs: usize) -> Walked {
+    let name = |kind: char, index: usize| {
+        let mut name = format!("{kind}{index:08}");
+        name.push_str(&"n".repeat(255 - name.len()));
+        name
+    };
+    Walked {
+        files: (0..files)
+            .map(|index| WalkedFile {
+                path: PathBuf::from("/base").join(name('f', index)),
+                name: name('f', index),
+                size: 1,
+                modified: FileTime { secs: 0, nanos: 0 },
+            })
+            .collect(),
+        empty_files: (0..empty).map(|index| name('e', index)).collect(),
+        empty_dirs: (0..dirs).map(|index| name('d', index)).collect(),
+    }
+}
+
+// Files, empty files and empty folders count together toward the bound.
+#[test]
+fn a_job_at_the_bound_walks_and_one_past_it_is_refused() {
+    assert!(check_job_size(&seeded(MAX_JOB_FILES, 0, 0)).is_ok());
+    assert!(check_job_size(&seeded(MAX_JOB_FILES - 2, 1, 1)).is_ok());
+    for walked in [
+        seeded(MAX_JOB_FILES + 1, 0, 0),
+        seeded(MAX_JOB_FILES, 1, 0),
+        seeded(MAX_JOB_FILES, 0, 1),
+    ] {
+        assert!(matches!(
+            check_job_size(&walked),
+            Err(WalkError::TooManyFiles)
+        ));
+    }
+}
+
+#[test]
+fn only_a_name_the_walk_makes_passes() {
+    for good in ["a", "a/b", "set/ünï.bin", "a b/c.d", "..a", "a.."] {
+        assert_eq!(check_name(good), Ok(()), "{good}");
+    }
+    assert_eq!(check_name(""), Err(NameError::Empty));
+    for bad in [
+        "/a", "a/", "a//b", ".", "..", "a/./b", "a/../b", "../a", "a/..",
+    ] {
+        assert_eq!(check_name(bad), Err(NameError::Part), "{bad}");
+    }
+    for bad in ["a\u{0}b", "a\nb", "a/\u{ffff}"] {
+        assert_eq!(check_name(bad), Err(NameError::Forbidden), "{bad:?}");
+    }
+}

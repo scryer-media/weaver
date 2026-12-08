@@ -5,13 +5,14 @@
 // what it made, by the list it kept, and nothing else: never a sweep of the
 // folder, which may hold files that are not the job's.
 
+use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 pub(crate) struct Staging {
     dir: PathBuf,
-    // Files the job made, in the order it made them.
-    made: Vec<PathBuf>,
+    // Files the job made. Nothing reads their order.
+    made: HashSet<PathBuf>,
 }
 
 impl Staging {
@@ -20,7 +21,7 @@ impl Staging {
         std::fs::create_dir_all(dir)?;
         Ok(Self {
             dir: dir.to_path_buf(),
-            made: Vec::new(),
+            made: HashSet::new(),
         })
     }
 
@@ -30,9 +31,7 @@ impl Staging {
 
     // Count `path` as the job's own, to be deleted when the job settles.
     pub(crate) fn made(&mut self, path: PathBuf) {
-        if !self.made.contains(&path) {
-            self.made.push(path);
-        }
+        self.made.insert(path);
     }
 
     // Leave every file the job made where it is, for a resumed run.
@@ -44,7 +43,7 @@ impl Staging {
     // the first other failure is returned after every file has been tried.
     pub(crate) fn delete_made(&mut self) -> std::io::Result<()> {
         let mut first = None;
-        for path in self.made.drain(..) {
+        for path in self.made.drain() {
             match std::fs::remove_file(&path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == ErrorKind::NotFound => {}

@@ -54,6 +54,12 @@ pub enum RecoveryError {
         path: PathBuf,
         source: std::io::Error,
     },
+    #[error("PAR2 creation wrote no file")]
+    NoOutputs,
+    #[error("PAR2 creation wrote {path}, whose name is not UTF-8")]
+    NameNotUtf8 { path: PathBuf },
+    #[error("PAR2 creation was given no file")]
+    NoInputs,
     #[error("cancelled")]
     Cancelled,
 }
@@ -78,13 +84,16 @@ pub struct Par2Request<'a> {
     pub progress: Option<ProgressCallback>,
 }
 
-// Write the PAR2 set over `files`, which must not be empty, into staging.
-// Returns the index first, then the volumes by size.
+// Write the PAR2 set over `files` into staging. Returns the index first,
+// then the volumes by size.
 pub fn create_par2(
     files: &[WalkedFile],
     request: &Par2Request<'_>,
     cancel: &PostCancel,
 ) -> Result<Vec<StagedFile>, RecoveryError> {
+    if files.is_empty() {
+        return Err(RecoveryError::NoInputs);
+    }
     let base = par2_base(files);
     let token = CancellationToken::new();
     let _on_cancel = {
@@ -127,6 +136,9 @@ pub fn create_par2(
     }
     let outcome = creator.create(&plan)?;
 
+    if outcome.output_paths.is_empty() {
+        return Err(RecoveryError::NoOutputs);
+    }
     let mut staged = Vec::with_capacity(outcome.output_paths.len());
     for path in outcome.output_paths {
         let size = std::fs::metadata(&path)
@@ -135,11 +147,10 @@ pub fn create_par2(
                 source,
             })?
             .len();
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default()
-            .to_owned();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            return Err(RecoveryError::NameNotUtf8 { path });
+        };
+        let name = name.to_owned();
         if cancel.is_cancelled() {
             return Err(RecoveryError::Cancelled);
         }

@@ -89,6 +89,66 @@ pub enum WalkError {
     ForbiddenCharacter { name: String },
     #[error("{name} is named by two inputs")]
     Duplicate { name: String },
+    #[error("{name:?} is not a name of plain parts joined by /")]
+    NotPlainName { name: String },
+    #[error("the job has more than {MAX_JOB_FILES} files and folders")]
+    TooManyFiles,
+}
+
+// The most entries a job may list: files, empty files and empty folders
+// together. A plan at the bound encodes under `MAX_RESUME_BYTES`
+// (16,777,216) with room to spare for 255-byte names: a file's entry is
+// 4 (name length) + 255 + 8 (size) + 8 + 4 (modified) = 279 bytes, an empty
+// file's or folder's 4 + 255 = 259, so 20,000 entries take at most
+// 20,000 x 279 = 5,580,000 bytes. Each file's checkpoint then takes at
+// least 4 (bitmap length) + 5 (bitmap header) + 4 (exception count) +
+// 1 + 8 (first accepted) = 22 bytes, 440,000 in all, which leaves about
+// 10.7 MB for the delivered bits (one per article), exceptions, settings
+// and the recovery list.
+pub const MAX_JOB_FILES: usize = 20_000;
+
+// Why a name read from a plan is not one the walk could have made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum NameError {
+    #[error("the name is empty")]
+    Empty,
+    #[error("a part of the name is empty, `.`, `..` or not a plain name")]
+    Part,
+    #[error("the name has a character an NZB cannot hold")]
+    Forbidden,
+}
+
+// Whether `name` is a name the walk makes: not empty, its parts joined by
+// `/`, each part one plain path component (not empty, `.` or `..`, and no
+// separator or prefix of this platform), and no character an NZB cannot
+// hold. Joined to the base, such a name stays inside it.
+pub fn check_name(name: &str) -> Result<(), NameError> {
+    if name.is_empty() {
+        return Err(NameError::Empty);
+    }
+    if name.chars().any(forbidden) {
+        return Err(NameError::Forbidden);
+    }
+    for part in name.split('/') {
+        let mut components = Path::new(part).components();
+        let plain = matches!(
+            (components.next(), components.next()),
+            (Some(Component::Normal(only)), None) if only == part
+        );
+        if !plain {
+            return Err(NameError::Part);
+        }
+    }
+    Ok(())
+}
+
+// Refuse a job past `MAX_JOB_FILES` entries.
+pub fn check_job_size(walked: &Walked) -> Result<(), WalkError> {
+    let entries = walked.files.len() + walked.empty_files.len() + walked.empty_dirs.len();
+    if entries > MAX_JOB_FILES {
+        return Err(WalkError::TooManyFiles);
+    }
+    Ok(())
 }
 
 // Walk `inputs`, each a file or folder inside `base` (a relative input is
@@ -134,11 +194,14 @@ pub fn walk_inputs(base: &Path, inputs: &[PathBuf]) -> Result<Walked, WalkError>
                     format!("{name}/{part}")
                 };
                 visit(path, child, &mut walked, &mut folders)?;
+                check_job_size(&walked)?;
             }
             if !any && !name.is_empty() {
                 walked.empty_dirs.push(name);
+                check_job_size(&walked)?;
             }
         }
+        check_job_size(&walked)?;
     }
 
     walked.files.sort_unstable_by(|a, b| a.name.cmp(&b.name));
@@ -170,8 +233,10 @@ fn visit(
     walked: &mut Walked,
     folders: &mut Vec<(PathBuf, String)>,
 ) -> Result<(), WalkError> {
-    if name.chars().any(forbidden) {
-        return Err(WalkError::ForbiddenCharacter { name });
+    match check_name(&name) {
+        Ok(()) => {}
+        Err(NameError::Forbidden) => return Err(WalkError::ForbiddenCharacter { name }),
+        Err(NameError::Empty | NameError::Part) => return Err(WalkError::NotPlainName { name }),
     }
     let metadata = std::fs::symlink_metadata(&path).map_err(|source| WalkError::Unreadable {
         path: path.clone(),
@@ -238,4 +303,4 @@ fn forbidden(c: char) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

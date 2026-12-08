@@ -9,7 +9,8 @@
 // Byte form, little-endian: the magic `WPJR`, a u16 format version (2),
 // then the plan, the recovery files (name, size and BLAKE3 hash each) and
 // the checkpoint (per file: delivered bitmap, exceptions, and the time its
-// first article was accepted). Any other version is refused. A string is a u32
+// first article was accepted). Any other version is refused, and so is a
+// name or a setting the plan could not have made. A string is a u32
 // length and UTF-8 bytes; a list is a u32 count and its items; an option is
 // a byte, 0 or 1, before its value; a duration is u64 seconds and u32
 // nanoseconds; a delivered bitmap is a u32 length and the bitmap's own byte
@@ -23,9 +24,9 @@ use thiserror::Error;
 use crate::delivered::{DeliveredDecodeError, DeliveredParts};
 use crate::driver::{FileCheckpoint, PartException, PostCheckpoint, PostLimits};
 use crate::identity::{IdentityPlan, JobSeed, Obfuscation};
-use crate::job::{JobPlan, JobSettings, Recovery};
+use crate::job::{JobPlan, JobSettings, Recovery, check_job_name, validate_settings};
 use crate::par2_sizing::Par2Shape;
-use crate::walk::{FileTime, WalkedFile};
+use crate::walk::{FileTime, WalkedFile, check_name};
 
 const MAGIC: &[u8; 4] = b"WPJR";
 pub const RESUME_FORMAT_VERSION: u16 = 2;
@@ -116,7 +117,7 @@ impl ResumeState {
         }
         let plan = read_plan(&mut input)?;
         let recovery = input.option(|input| {
-            input.list(|input| {
+            input.list(RECOVERY_LEAST, |input| {
                 let name = input.string()?;
                 if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
                     return Err(ResumeError::Value("a recovery file is not a bare name"));
@@ -170,9 +171,12 @@ fn write_plan(out: &mut Writer, plan: &JobPlan) -> Result<(), ResumeError> {
 
 fn read_plan(input: &mut Reader<'_>) -> Result<JobPlan, ResumeError> {
     let name = input.string()?;
+    if !check_job_name(&name) {
+        return Err(ResumeError::Value("a job's name"));
+    }
     let base = PathBuf::from(input.string()?);
-    let files = input.list(|input| {
-        let name = input.string()?;
+    let files = input.list(FILE_LEAST, |input| {
+        let name = walked_name(input)?;
         let size = input.u64()?;
         let secs = input.u64()? as i64;
         let nanos = input.u32()?;
@@ -186,14 +190,14 @@ fn read_plan(input: &mut Reader<'_>) -> Result<JobPlan, ResumeError> {
             modified: FileTime { secs, nanos },
         })
     })?;
-    let empty_files = input.list(Reader::string)?;
-    let empty_dirs = input.list(Reader::string)?;
+    let empty_files = input.list(STRING_LEAST, walked_name)?;
+    let empty_dirs = input.list(STRING_LEAST, walked_name)?;
     let par2 = input.option(|input| {
         Ok(Par2Shape {
             slice_bytes: input.u64()?,
             input_blocks: input.u32()?,
             recovery_blocks: input.u32()?,
-            volumes: input.list(Reader::u32)?,
+            volumes: input.list(U32_LEAST, Reader::u32)?,
         })
     })?;
     let settings = read_settings(input)?;
@@ -206,6 +210,14 @@ fn read_plan(input: &mut Reader<'_>) -> Result<JobPlan, ResumeError> {
         par2,
         settings,
     })
+}
+
+// A file's or folder's name, refused unless the walk could have made it, so
+// that joined to the base it stays inside it.
+fn walked_name(input: &mut Reader<'_>) -> Result<String, ResumeError> {
+    let name = input.string()?;
+    check_name(&name).map_err(|_| ResumeError::Value("a file's name"))?;
+    Ok(name)
 }
 
 fn write_settings(out: &mut Writer, settings: &JobSettings) {
@@ -252,7 +264,7 @@ fn read_settings(input: &mut Reader<'_>) -> Result<JobSettings, ResumeError> {
     };
     let from = input.string()?;
     let domain = input.option(Reader::string)?;
-    let groups = input.list(Reader::string)?;
+    let groups = input.list(STRING_LEAST, Reader::string)?;
     let date_unix = input.u64()?;
     let lane_count = input.u32()? as usize;
     let check = input.flag()?;
@@ -272,7 +284,7 @@ fn read_settings(input: &mut Reader<'_>) -> Result<JobSettings, ResumeError> {
         _ => return Err(ResumeError::Value("a recovery kind")),
     };
     let keep_staging = input.flag()?;
-    Ok(JobSettings {
+    let settings = JobSettings {
         article_bytes,
         line_length,
         identity: IdentityPlan {
@@ -289,7 +301,9 @@ fn read_settings(input: &mut Reader<'_>) -> Result<JobSettings, ResumeError> {
         limits,
         recovery,
         keep_staging,
-    })
+    };
+    validate_settings(&settings).map_err(|error| ResumeError::Value(error.what()))?;
+    Ok(settings)
 }
 
 fn write_checkpoint(out: &mut Writer, checkpoint: &PostCheckpoint) {
@@ -311,10 +325,10 @@ fn write_checkpoint(out: &mut Writer, checkpoint: &PostCheckpoint) {
 
 fn read_checkpoint(input: &mut Reader<'_>) -> Result<PostCheckpoint, ResumeError> {
     let mark = input.u64()?;
-    let files = input.list(|input| {
+    let files = input.list(CHECKPOINT_FILE_LEAST, |input| {
         let len = input.u32()? as usize;
         let delivered = DeliveredParts::from_bytes(input.take(len)?)?;
-        let exceptions = input.list(|input| {
+        let exceptions = input.list(EXCEPTION_LEAST, |input| {
             let part = input.u32()?;
             let attempt = input.u32()?;
             let server_id = input.option(Reader::string)?;
@@ -394,6 +408,20 @@ impl Writer {
     }
 }
 
+// The fewest bytes one item of each list takes encoded.
+// A string: its u32 length.
+const STRING_LEAST: usize = 4;
+const U32_LEAST: usize = 4;
+// A file: name length, size, modified seconds and nanoseconds.
+const FILE_LEAST: usize = 4 + 8 + 8 + 4;
+// A recovery file: name length, size and BLAKE3.
+const RECOVERY_LEAST: usize = 4 + 8 + 32;
+// A file's checkpoint: bitmap length, the bitmap's version and part count,
+// exception count and the first-accepted option byte.
+const CHECKPOINT_FILE_LEAST: usize = 4 + 1 + 4 + 4 + 1;
+// An exception: part, attempt and the server option byte.
+const EXCEPTION_LEAST: usize = 4 + 4 + 1;
+
 struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
@@ -445,15 +473,17 @@ impl<'a> Reader<'a> {
         Ok(Duration::new(secs, nanos))
     }
 
-    // A count, then that many items. The count is not trusted for an
-    // allocation: every item takes at least a byte, so a count past the
-    // bytes left is refused first.
+    // A count, then that many items, each at least `least` bytes encoded.
+    // The count is not trusted for an allocation: a count whose items could
+    // not fit in the bytes left is refused before anything is reserved.
     fn list<T>(
         &mut self,
+        least: usize,
         mut item: impl FnMut(&mut Self) -> Result<T, ResumeError>,
     ) -> Result<Vec<T>, ResumeError> {
+        debug_assert!(least > 0);
         let count = self.u32()? as usize;
-        if count > self.0.len() {
+        if count > self.0.len() / least {
             return Err(ResumeError::Truncated);
         }
         let mut items = Vec::with_capacity(count);
