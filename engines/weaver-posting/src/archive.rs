@@ -155,6 +155,22 @@ pub(crate) fn content_methods(codec: SevenZCodec, lzma2_threads: u32) -> Encoder
     }
 }
 
+// The bytes the LZMA2 coder holds at `level` on one thread: its dictionary,
+// match finder tables, probability arrays and block buffers, as the coder
+// sevenz-turbo writes with estimates them for the props sevenz-turbo gives
+// the level. None for the other codecs, which hold a fixed few megabytes.
+pub fn lzma2_memory_bytes(codec: SevenZCodec) -> Option<u64> {
+    let SevenZCodec::Lzma2 { level } = codec else {
+        return None;
+    };
+    let props = lzma_turbo::LzmaEncProps::new().with_level(u32::from(level.min(MAX_LZMA2_LEVEL)));
+    // A level's props are always in range; a refusal is counted as all memory.
+    Some(
+        lzma_turbo::Lzma2Encoder::new(&props)
+            .map_or(u64::MAX, |mut encoder| encoder.mem_usage_per_thread()),
+    )
+}
+
 // The LZMA2 thread count the job's archive is written with. One thread
 // codes one stream, the same bytes on every machine; more threads code
 // dictionary-sized blocks apart, the same at any count above one but not

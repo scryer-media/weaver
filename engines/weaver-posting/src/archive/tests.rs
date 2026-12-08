@@ -209,6 +209,27 @@ fn a_cancel_while_reading_stops_the_archive() {
     }
 }
 
+// The LZMA2 memory figure is over the level's dictionary as sevenz-turbo
+// sets it, and grows with the level; the other codecs have none.
+#[test]
+fn lzma2_memory_covers_the_dictionary_of_each_level() {
+    let mut last = 0;
+    for level in 0..=MAX_LZMA2_LEVEL {
+        let codec = SevenZCodec::Lzma2 { level };
+        let memory = lzma2_memory_bytes(codec).unwrap();
+        let dictionary = content_methods(codec, LZMA2_THREADS)
+            .options
+            .as_ref()
+            .unwrap()
+            .get_lzma_dict_size();
+        assert!(memory > u64::from(dictionary), "level {level}");
+        assert!(memory >= last, "level {level}");
+        last = memory;
+    }
+    assert_eq!(lzma2_memory_bytes(SevenZCodec::Store), None);
+    assert_eq!(lzma2_memory_bytes(SevenZCodec::Zstd { level: 22 }), None);
+}
+
 // A file that grew since the plan is refused by name, not archived.
 #[test]
 fn a_file_that_changed_size_is_refused() {

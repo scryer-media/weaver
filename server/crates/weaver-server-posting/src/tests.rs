@@ -16,7 +16,7 @@ use weaver_server_composition::Database;
 use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity, StorageRoot};
 use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
-    NewPostingJob, PackagingSetting, PostingCounters, PostingJobRow, PostingSettings,
+    CodecSetting, NewPostingJob, PackagingSetting, PostingCounters, PostingJobRow, PostingSettings,
     PostingStatus, PostingStore, RecoverySetting, Settle,
 };
 use weaver_server_settings::tags::TagsQueries;
@@ -569,6 +569,46 @@ async fn a_par3_set_past_the_recovery_memory_is_refused_at_plan() {
     assert_eq!(error.code(), Some(codes::POSTING_PLAN_INVALID));
     let error = service.create(request).await.unwrap_err();
     assert_eq!(error.code(), Some(codes::POSTING_PLAN_INVALID));
+    let jobs = service.clone();
+    assert!(
+        blocking(move || jobs.store().list(None, None, 10).unwrap())
+            .await
+            .is_empty()
+    );
+    service.shutdown().await;
+}
+
+// An LZMA2 level whose coder would hold more than the machine gives archive
+// and recovery creation is refused at plan time, naming the level; a lower
+// level plans.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_lzma2_level_past_the_memory_is_refused_at_plan() {
+    let root = temp();
+    let files = inputs(root.path());
+    let instance = Instance::new(memory_db(), None);
+    let db = instance.db.clone();
+    blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
+    let mut env = instance.env();
+    env.memory = Arc::new(|| RunMemory {
+        buffer_bytes: 32 * 1024 * 1024,
+        par2_bytes: 64 * 1024 * 1024,
+    });
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+    let lzma2 = |level: u8| CreateRequest {
+        overrides: PostingSettings {
+            packaging: Some(PackagingSetting::SevenZ),
+            codec: Some(CodecSetting::Lzma2),
+            level: Some(level),
+            ..PostingSettings::default()
+        },
+        ..request(root.path(), &files)
+    };
+    let error = service.plan(lzma2(9)).await.unwrap_err();
+    assert_eq!(error.code(), Some(codes::POSTING_PLAN_INVALID));
+    assert!(error.to_string().contains("LZMA2 level 9"), "{error}");
+    let error = service.create(lzma2(9)).await.unwrap_err();
+    assert_eq!(error.code(), Some(codes::POSTING_PLAN_INVALID));
+    service.plan(lzma2(2)).await.unwrap();
     let jobs = service.clone();
     assert!(
         blocking(move || jobs.store().list(None, None, 10).unwrap())

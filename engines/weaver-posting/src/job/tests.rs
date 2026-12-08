@@ -453,6 +453,34 @@ fn an_input_that_changes_size_fails_the_job_naming_it() {
     assert!(staged_names(&staging.0).is_empty());
 }
 
+// An empty file that has bytes by the time the job runs fails it, naming the
+// file, before anything is staged or posted.
+#[test]
+fn an_empty_file_that_grew_fails_the_job_naming_it() {
+    let root = dir("tree");
+    let staging = dir("staging");
+    make_set(&root.0);
+    std::fs::write(root.0.join("set/grows.bin"), b"").unwrap();
+    let plan = plan_job(
+        "set",
+        &root.0,
+        &[PathBuf::from("set")],
+        settings(Obfuscation::None),
+    )
+    .unwrap();
+    assert!(plan.empty_files.iter().any(|name| name == "set/grows.bin"));
+    std::fs::write(root.0.join("set/grows.bin"), b"late").unwrap();
+    let harness = Harness::new(Script::default(), 2);
+    let run = run(&harness, &plan, &options(&staging.0));
+    assert!(
+        matches!(&run.outcome, Err(JobError::InputChanged { name }) if name == "set/grows.bin"),
+        "{:?}",
+        run.outcome
+    );
+    assert_eq!(harness.server.lock().offers(), 0);
+    assert!(staged_names(&staging.0).is_empty());
+}
+
 // A cancelled job deletes what it staged and leaves the rest.
 #[test]
 fn a_cancelled_job_deletes_its_staged_files_only() {

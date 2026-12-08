@@ -269,6 +269,15 @@ impl JobPlan {
             .filter(|_| self.settings.recovery.par3())
             .map(par3_memory_bytes)
     }
+
+    // The bytes the archive's LZMA2 coder holds, when the job writes one
+    // with LZMA2.
+    pub fn lzma2_memory_bytes(&self) -> Option<u64> {
+        match &self.settings.packaging {
+            Packaging::SevenZ(sevenz) => crate::archive::lzma2_memory_bytes(sevenz.codec),
+            Packaging::Direct => None,
+        }
+    }
 }
 
 // The archive a 7z-mode job posts.
@@ -845,7 +854,8 @@ fn post_job(plan: &JobPlan, payload: &[WalkedFile], recovery: &[StagedFile]) -> 
     }
 }
 
-// Every input still has the size and modified time the plan recorded.
+// Every input still has the size and modified time the plan recorded, and
+// every empty file is still empty.
 fn confirm_inputs(plan: &JobPlan) -> Result<(), JobError> {
     for file in &plan.files {
         let metadata =
@@ -863,6 +873,18 @@ fn confirm_inputs(plan: &JobPlan) -> Result<(), JobError> {
             return Err(JobError::InputChanged {
                 name: file.name.clone(),
             });
+        }
+    }
+    // An empty file is recorded by name alone, so it must still be empty.
+    for name in &plan.empty_files {
+        let metadata = std::fs::metadata(plan.base.join(name)).map_err(|source| {
+            JobError::InputUnreadable {
+                name: name.clone(),
+                source,
+            }
+        })?;
+        if metadata.len() != 0 {
+            return Err(JobError::InputChanged { name: name.clone() });
         }
     }
     Ok(())

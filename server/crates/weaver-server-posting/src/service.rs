@@ -19,8 +19,9 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use weaver_nntp::NntpClient;
 use weaver_posting::{
-    ArchiveError, Clock, JobError, JobPlan, JobSeed, PostCancel, PostProgress,
-    RESUME_FORMAT_VERSION, ResumeProgress, ResumeState, par3_names, plan_job,
+    ArchiveError, Clock, JobError, JobPlan, JobSeed, Packaging, PostCancel, PostProgress,
+    RESUME_FORMAT_VERSION, ResumeProgress, ResumeState, SevenZCodec, SevenZSettings, par3_names,
+    plan_job,
 };
 use weaver_server_base::runtime::hardware_profile::HardwareProfile;
 use weaver_server_base::runtime::system_profile::SystemProfile;
@@ -926,14 +927,25 @@ pub(crate) fn delete_staging(inner: &Inner, id: u64, staging: &Path) {
 // Refuse a plan whose PAR3 set this machine cannot make: `par3-rs` holds
 // every recovery block while it reads the payload, and is held to the
 // repair memory a run is given. Refused here, the job is never made.
+// The LZMA2 coder of a 7z job is held to the same memory.
 fn check_par3_memory(inner: &Inner, plan: &JobPlan) -> Result<(), PostingError> {
-    let Some(need) = plan.par3_memory_bytes() else {
-        return Ok(());
-    };
     let limit = u64::try_from((inner.env.memory)().par2_bytes).unwrap_or(u64::MAX);
-    if need > limit {
+    if let Some(need) = plan.par3_memory_bytes()
+        && need > limit
+    {
         return Err(PostingError::PlanInvalid(format!(
             "PAR3 creation would hold {need} bytes of recovery blocks, over the {limit} bytes this machine gives recovery creation; choose PAR2 or a smaller job"
+        )));
+    }
+    if let Some(need) = plan.lzma2_memory_bytes()
+        && need > limit
+        && let Packaging::SevenZ(SevenZSettings {
+            codec: SevenZCodec::Lzma2 { level },
+            ..
+        }) = plan.settings.packaging
+    {
+        return Err(PostingError::PlanInvalid(format!(
+            "LZMA2 level {level} would hold {need} bytes while it compresses, over the {limit} bytes this machine gives archive and recovery creation; choose a lower level or another codec"
         )));
     }
     Ok(())

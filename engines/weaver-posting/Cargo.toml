@@ -22,6 +22,7 @@ weaver-nzb = { path = "../weaver-nzb" }
 par2-rs = { workspace = true }
 par3-rs = { workspace = true }
 sevenz-turbo = { workspace = true, features = ["compress"] }
+lzma-turbo = { workspace = true, features = ["enc"] }
 blake3 = { workspace = true }
 blake3-scryer-media = { workspace = true }
 thiserror = { workspace = true }

@@ -32,7 +32,7 @@ pub mod walk;
 
 pub use archive::{
     ArchiveError, MAX_LZMA2_LEVEL, MAX_ZSTD_LEVEL, MIN_ZSTD_LEVEL, Packaging, SevenZCodec,
-    SevenZSettings, archive_name,
+    SevenZSettings, archive_name, lzma2_memory_bytes,
 };
 pub use buffer::{OverBudget, PostingBuffer, Reservation};
 pub use cancel::{PostCancel, StopSignal, Stopped};

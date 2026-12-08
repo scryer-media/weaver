@@ -6788,6 +6788,7 @@ version = "0.17.8"
 dependencies = [
  "blake3",
  "blake3-scryer-media",
+ "lzma-turbo",
  "par2-rs",
  "par3-rs",
  "sevenz-turbo",
