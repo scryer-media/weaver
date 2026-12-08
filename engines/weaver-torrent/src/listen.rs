@@ -308,12 +308,12 @@ async fn bind(
     }
 }
 
-// Whether `error` says the address was already in use.
+// Whether `error` says a socket already holds the port.
 fn is_addr_in_use(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         cause
             .downcast_ref::<std::io::Error>()
-            .is_some_and(|e| e.kind() == std::io::ErrorKind::AddrInUse)
+            .is_some_and(crate::network::port_taken)
     })
 }
 
