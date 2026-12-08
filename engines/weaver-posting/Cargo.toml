@@ -1,0 +1,18 @@
+[package]
+name = "weaver-posting"
+description = "Usenet posting plan: article geometry, PAR2 sizing, derived identities and file hashes"
+publish = false
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+weaver-yenc = { path = "../weaver-yenc", default-features = false }
+blake3 = { workspace = true }
+blake3-scryer-media = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+weaver-nzb = { path = "../weaver-nzb" }
+weaver-nntp = { path = "../weaver-nntp" }

@@ -6783,6 +6783,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "weaver-posting"
+version = "0.17.8"
+dependencies = [
+ "blake3",
+ "blake3-scryer-media",
+ "thiserror 2.0.21",
+ "weaver-nntp",
+ "weaver-nzb",
+ "weaver-yenc",
+]
+
+[[package]]
 name = "weaver-server-api"
 version = "0.17.8"
 dependencies = [

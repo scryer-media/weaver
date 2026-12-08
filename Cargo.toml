@@ -28,6 +28,7 @@ members = [
     "engines/weaver-nntp",
     "engines/weaver-tunnel",
     "engines/weaver-nzb",
+    "engines/weaver-posting",
     "engines/weaver-yenc",
     "engines/weaver-graph",
     "engines/weaver-objects",
