@@ -3470,12 +3470,6 @@ export const nextEn: LocaleDictionary = {
   "next.posting.help.recovery": "The recovery set posted with the files.",
   "next.posting.help.packaging":
     "Direct posts each file as it is; 7z packs them into one archive, posted in their place, with the recovery set made over the archive.",
-  "next.posting.help.codec":
-    "How the 7z archive is coded: stored as it is, or compressed.",
-  "next.posting.help.level":
-    "The compression level: 0 to 9 for LZMA2, 1 to 22 for Zstandard.",
-  "next.posting.help.solid":
-    "Whether the 7z archive compresses its files as one stream.",
   "next.posting.help.laneCount":
     "The most connections the job posts on at once.",
   "next.posting.field.groups": "Newsgroups",
@@ -3488,9 +3482,11 @@ export const nextEn: LocaleDictionary = {
   "next.posting.field.checkDelayMs": "Check delay",
   "next.posting.field.recovery": "Recovery",
   "next.posting.field.packaging": "Packaging",
-  "next.posting.field.codec": "7z codec",
-  "next.posting.field.level": "Compression level",
-  "next.posting.field.solid": "Solid archive",
+  "next.posting.field.compress": "Compress",
+  "next.posting.help.compress":
+    "Whether a 7z job compresses its files; off stores every file as it is.",
+  "next.posting.compressNote":
+    "Incompressible members are stored directly; compressible members are stored with LZMA2 level 3",
   "next.posting.field.laneCount": "Connections",
   "next.posting.layer.JOB": "Set for this job",
   "next.posting.layer.PROFILE": "From the profile",
@@ -3508,9 +3504,6 @@ export const nextEn: LocaleDictionary = {
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 and PAR3",
   "next.posting.packaging.DIRECT": "Direct",
   "next.posting.packaging.SEVEN_Z": "7z archive",
-  "next.posting.codec.STORE": "Store",
-  "next.posting.codec.LZMA_2": "LZMA2",
-  "next.posting.codec.ZSTD": "Zstandard",
   "next.posting.reset": "Reset",
   "next.posting.defaults": "My defaults",
   "next.posting.defaultsNote":

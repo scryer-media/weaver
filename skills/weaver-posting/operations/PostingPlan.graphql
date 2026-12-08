@@ -37,9 +37,7 @@ query PostingPlan($input: PostingJobInput!) {
         recovery
         laneCount
         packaging
-        codec
-        level
-        solid
+        compress
       }
       sources {
         field

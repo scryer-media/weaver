@@ -236,6 +236,8 @@ pub fn walk_inputs(base: &Path, inputs: &[PathBuf]) -> Result<Walked, WalkError>
 // Open a walked file to read it, confirming from the open handle that it is
 // still a regular file of the `size` the walk found.
 pub(crate) fn open_walked(path: &Path, size: u64) -> std::io::Result<std::fs::File> {
+    #[cfg(test)]
+    crate::driver::read_log::opened(path);
     let file = std::fs::File::open(path)?;
     let metadata = file.metadata()?;
     if !metadata.file_type().is_file() {

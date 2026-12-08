@@ -35,12 +35,16 @@ CREATE INDEX upload_jobs_settled_at ON upload_jobs (settled_at);
 -- jobs that fit.
 CREATE INDEX upload_jobs_status_staging ON upload_jobs (status, staging_bytes);
 
--- A job's plan and progress as the posting engine encodes them, read by
--- the job's id only. Gone once the job settles.
+-- A job's plan and checkpoint as the posting engine encodes them, each
+-- with its format version, read by the job's id only. The plan is written
+-- once with the job; the checkpoint is written as the job posts, and is
+-- null until the first save. Gone once the job settles.
 CREATE TABLE upload_job_state (
-    job_id          BIGINT PRIMARY KEY NOT NULL,
-    format_version  BIGINT NOT NULL,
-    state           BYTEA NOT NULL
+    job_id             BIGINT PRIMARY KEY NOT NULL,
+    plan_format        BIGINT NOT NULL,
+    plan               BYTEA NOT NULL,
+    checkpoint_format  BIGINT,
+    checkpoint         BYTEA
 );
 
 -- Saved posting settings by name: sparse JSON with a version field.

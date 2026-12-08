@@ -656,11 +656,15 @@ fn a_cancelled_job_deletes_its_staged_files_only() {
     );
     std::thread::scope(|scope| {
         let running = scope.spawn(|| run(&harness, &plan, &options(&staging.0)));
-        drop(
-            harness
-                .server
-                .wait_until(|state| state.events.contains(&crate::driver::tests::Event::Held)),
-        );
+        // The PAR2 set is made while the payload posts: once one of its
+        // articles is posted on the other connection, it is all in staging.
+        drop(harness.server.wait_until(|state| {
+            state.events.contains(&crate::driver::tests::Event::Held)
+                && state
+                    .articles()
+                    .iter()
+                    .any(|(_, _, _, key, _)| key.0.ends_with(".par2"))
+        }));
         assert!(staged_names(&staging.0).contains("set.par2"));
         harness.cancel.cancel();
         harness.server.open_gate();

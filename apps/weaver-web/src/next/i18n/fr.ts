@@ -3632,21 +3632,14 @@ export const nextFr: LocaleDictionary = {
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 et PAR3",
   "next.posting.packaging.DIRECT": "Direct",
   "next.posting.packaging.SEVEN_Z": "Archive 7z",
-  "next.posting.codec.STORE": "Stocker",
-  "next.posting.codec.LZMA_2": "LZMA2",
-  "next.posting.codec.ZSTD": "Zstandard",
   "next.posting.field.packaging": "Empaquetage",
-  "next.posting.field.codec": "Codec 7z",
-  "next.posting.field.level": "Niveau de compression",
-  "next.posting.field.solid": "Archive solide",
+  "next.posting.field.compress": "Compresser",
+  "next.posting.help.compress":
+    "Si une tâche 7z compresse ses fichiers ; désactivé, chaque fichier est stocké tel quel.",
+  "next.posting.compressNote":
+    "Les fichiers incompressibles sont stockés directement ; les fichiers compressibles sont stockés en LZMA2 niveau 3",
   "next.posting.help.packaging":
     "Direct publie chaque fichier tel quel ; 7z les regroupe dans une archive publiée à leur place, avec le jeu de récupération fait sur l'archive.",
-  "next.posting.help.codec":
-    "Comment l'archive 7z est codée : stockée telle quelle ou compressée.",
-  "next.posting.help.level":
-    "Le niveau de compression : 0 à 9 pour LZMA2, 1 à 22 pour Zstandard.",
-  "next.posting.help.solid":
-    "Si l'archive 7z compresse ses fichiers en un seul flux.",
   "next.posting.planArchive": "Archive",
   "next.posting.planEmpty": "Entrées vides",
   "next.posting.planEmptyPacked":

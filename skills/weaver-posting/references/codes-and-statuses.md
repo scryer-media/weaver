@@ -44,7 +44,7 @@ operator, and never retry the same input.
 | `POSTING_NO_GROUPS` | `PostingPlan`, `CreatePostingJob`: no layer names a newsgroup | Ask for the groups. Offer to save them as defaults. |
 | `POSTING_NO_FROM` | `PostingPlan`, `CreatePostingJob`: no layer names a From | Ask for the From. Offer to save it as a default. |
 | `POSTING_SETTINGS_INVALID` | A setting outside what can be posted with; a profile name that is blank, has a control character or is over 128 bytes | Fix the field the message names. |
-| `POSTING_PLAN_INVALID` | The inputs cannot be planned: none, unreadable, names that cannot be posted, too many, nothing with bytes, or a PAR3 set or LZMA2 level past the host's recovery memory; or `CreatePostingJob` has more than 32 tags or a tag over 64 bytes | Report the message. |
+| `POSTING_PLAN_INVALID` | The inputs cannot be planned: none, unreadable, names that cannot be posted, too many, nothing with bytes, or a PAR3 set or LZMA2 compression past the host's recovery memory; or `CreatePostingJob` has more than 32 tags or a tag over 64 bytes | Report the message. |
 | `POSTING_PROFILE_NOT_FOUND` | `profile` names no saved profile | Re-read `PostingProfiles`. |
 | `POSTING_TOO_MANY_PROFILES` | `SavePostingProfile`: 200 profiles exist | The operator deletes one first. |
 | `POSTING_JOB_NOT_FOUND` | No upload job has that id | Re-read `UploadJobs`. |

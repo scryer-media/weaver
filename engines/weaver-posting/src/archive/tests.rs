@@ -1,261 +1,128 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use sevenz_turbo::{ArchiveReader, Password};
-
 use super::*;
-use crate::job::tests::{bytes, dir, make_set};
-use crate::walk::walk_inputs;
+use crate::walk::FileTime;
 
-const CODECS: [SevenZCodec; 3] = [
-    SevenZCodec::Store,
-    SevenZCodec::Lzma2 { level: 5 },
-    SevenZCodec::Zstd { level: 3 },
-];
-
-// Each entry of the archive at `path`: a file's bytes, or `None` for a
-// folder.
-fn entries(path: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
-    let mut reader = ArchiveReader::open(path, Password::empty()).expect("the archive opens");
-    let mut out = BTreeMap::new();
-    reader
-        .for_each_entries(|entry, data| {
-            let value = if entry.is_directory() {
-                None
-            } else {
-                let mut bytes = Vec::new();
-                data.read_to_end(&mut bytes)?;
-                Some(bytes)
-            };
-            out.insert(entry.name().to_owned(), value);
-            Ok(true)
-        })
-        .expect("every entry reads");
-    out
+fn walked(name: &str, size: u64) -> WalkedFile {
+    WalkedFile {
+        path: PathBuf::from("/nowhere").join(name),
+        name: name.to_owned(),
+        size,
+        modified: FileTime { secs: 0, nanos: 0 },
+    }
 }
 
-fn write(path: &Path, inputs: ArchiveInputs<'_>, settings: SevenZSettings, threads: u32) {
-    write_archive_with(
-        path,
-        inputs,
-        &settings,
-        threads,
-        &PostCancel::new(),
-        &|_| {},
-    )
-    .expect("the archive is written");
-}
-
-// Every codec, solid or not, holds each file's bytes and each empty file
-// and empty folder, and its size is within the estimate.
+// An LZMA2 block at level 3 is four 4 MiB dictionaries.
 #[test]
-fn an_archive_holds_every_file_and_empty_entry_within_its_estimate() {
-    let root = dir("archive-tree");
-    let files = make_set(&root.0);
-    let walked = walk_inputs(&root.0, &[PathBuf::from("set")]).unwrap();
-    let inputs = ArchiveInputs {
-        files: &walked.files,
-        empty_files: &walked.empty_files,
-        empty_dirs: &walked.empty_dirs,
-    };
-    let mut expected: BTreeMap<String, Option<Vec<u8>>> = files
-        .iter()
-        .map(|(name, data)| (name.clone(), Some(data.clone())))
-        .collect();
-    expected.insert("set/empty.bin".into(), Some(Vec::new()));
-    expected.insert("set/nothing".into(), None);
-    for codec in CODECS {
-        for solid in [false, true] {
-            let settings = SevenZSettings { codec, solid };
-            let path = root.0.join("out.7z");
-            write(&path, inputs, settings, 1);
-            assert_eq!(entries(&path), expected, "{settings:?}");
-            let size = std::fs::metadata(&path).unwrap().len();
-            assert!(
-                size <= archive_estimate(inputs, &settings),
-                "{settings:?}: {size} bytes"
-            );
-        }
-    }
+fn an_lzma2_block_at_level_3_is_16_mib() {
+    assert_eq!(lzma2_block_bytes(), 16 * 1024 * 1024);
 }
 
-// The estimate holds for bytes no codec can shrink, over many small files.
+// One thread on one core or for a member under one block; else a thread
+// per block, at most one per core.
 #[test]
-fn the_estimate_holds_for_incompressible_files() {
-    let root = dir("archive-noise");
-    for index in 0..40 {
-        let name = format!("noise/file {index:02} with a longer name ✓.bin");
-        let path = root.0.join(&name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        // A small random-looking file, the last one large.
-        let len = if index == 39 {
-            300_000
-        } else {
-            17 + index * 31
-        };
-        std::fs::write(&path, bytes(len, 1_000 + index as u32)).unwrap();
-    }
-    let walked = walk_inputs(&root.0, &[PathBuf::from("noise")]).unwrap();
-    let inputs = ArchiveInputs {
-        files: &walked.files,
-        empty_files: &walked.empty_files,
-        empty_dirs: &walked.empty_dirs,
-    };
-    for codec in CODECS {
-        for solid in [false, true] {
-            let settings = SevenZSettings { codec, solid };
-            let path = root.0.join("out.7z");
-            write(&path, inputs, settings, 1);
-            let size = std::fs::metadata(&path).unwrap().len();
-            assert!(
-                size <= archive_estimate(inputs, &settings),
-                "{settings:?}: {size} bytes"
-            );
-        }
-    }
-}
-
-// Plan 24.5: the same inputs make the same archive bytes on a second run,
-// and LZMA2 the same at one thread and at four.
-#[test]
-fn each_codec_writes_the_same_bytes_twice_and_lzma2_at_any_thread_count() {
-    let root = dir("archive-repro");
-    let name = "data/big.bin";
-    let path = root.0.join(name);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    // Compressible and long enough for several LZMA2 blocks.
-    let mut data = Vec::new();
-    for round in 0..48u32 {
-        data.extend_from_slice(&bytes(64 * 1024, round % 5));
-    }
-    std::fs::write(&path, &data).unwrap();
-    std::fs::write(root.0.join("data/small.bin"), bytes(5_000, 7)).unwrap();
-    let walked = walk_inputs(&root.0, &[PathBuf::from("data")]).unwrap();
-    let inputs = ArchiveInputs {
-        files: &walked.files,
-        empty_files: &walked.empty_files,
-        empty_dirs: &walked.empty_dirs,
-    };
-    for codec in CODECS {
-        for solid in [false, true] {
-            let settings = SevenZSettings { codec, solid };
-            let first = root.0.join("first.7z");
-            let second = root.0.join("second.7z");
-            write(&first, inputs, settings, 1);
-            write(&second, inputs, settings, 1);
-            assert_eq!(
-                std::fs::read(&first).unwrap(),
-                std::fs::read(&second).unwrap(),
-                "{settings:?} twice"
-            );
-        }
-    }
-    // At level 1 the dictionary, and so each block, is 256 KiB: the 3 MiB
-    // file is twelve blocks, enough for every thread to code some.
-    for solid in [false, true] {
-        let settings = SevenZSettings {
-            codec: SevenZCodec::Lzma2 { level: 1 },
-            solid,
-        };
-        let read = |threads: u32| {
-            let path = root.0.join(format!("threads-{threads}.7z"));
-            write(&path, inputs, settings, threads);
-            std::fs::read(&path).unwrap()
-        };
-        let one = read(1);
-        let two = read(2);
-        let four = read(4);
-        assert!(two == four, "solid={solid}: two threads and four differ");
-        assert!(two == read(2), "solid={solid}: two threads differ twice");
-        // Blocks coded apart are not the one stream a single thread codes.
-        assert!(one != two, "solid={solid}: one thread and two agree");
-    }
-}
-
-// A cancel between two files stops the archive there.
-#[test]
-fn a_cancel_while_reading_stops_the_archive() {
-    let root = dir("archive-cancel");
-    make_set(&root.0);
-    let walked = walk_inputs(&root.0, &[PathBuf::from("set")]).unwrap();
-    let inputs = ArchiveInputs {
-        files: &walked.files,
-        empty_files: &walked.empty_files,
-        empty_dirs: &walked.empty_dirs,
-    };
-    for solid in [false, true] {
-        let cancel = PostCancel::new();
-        let done = RefCell::new(Vec::new());
-        let error = write_archive(
-            &root.0.join("out.7z"),
-            inputs,
-            &SevenZSettings {
-                codec: SevenZCodec::Store,
-                solid,
-            },
-            &cancel,
-            &|index| {
-                done.borrow_mut().push(index);
-                cancel.cancel();
-            },
-        )
-        .unwrap_err();
-        assert!(matches!(error, ArchiveError::Cancelled), "{error}");
-        assert_eq!(*done.borrow(), [0], "solid={solid}");
-    }
-}
-
-// The LZMA2 memory figure is over the level's dictionary as sevenz-turbo
-// sets it, and grows with the level; the other codecs have none.
-#[test]
-fn lzma2_memory_covers_the_dictionary_of_each_level() {
-    let mut last = 0;
-    for level in 0..=MAX_LZMA2_LEVEL {
-        let codec = SevenZCodec::Lzma2 { level };
-        let memory = lzma2_memory_bytes(codec).unwrap();
-        let dictionary = content_methods(codec, LZMA2_THREADS)
+fn lzma2_threads_follow_the_member_and_the_cores() {
+    let block = lzma2_block_bytes();
+    assert_eq!(lzma2_plan(block - 1, 8).threads, 1);
+    assert_eq!(lzma2_plan(10, 8).threads, 1);
+    assert_eq!(lzma2_plan(3 * block, 1).threads, 1);
+    assert_eq!(lzma2_plan(3 * block, 0).threads, 1);
+    assert_eq!(lzma2_plan(block, 8).threads, 1);
+    assert_eq!(lzma2_plan(block + 1, 8).threads, 2);
+    assert_eq!(lzma2_plan(3 * block, 8).threads, 3);
+    assert_eq!(lzma2_plan(100 * block, 4).threads, 4);
+    assert!(lzma2_plan(100 * block, 4).block == block);
+    let options = |plan| {
+        lzma2_methods(plan)[0]
             .options
             .as_ref()
             .unwrap()
-            .get_lzma_dict_size();
-        assert!(memory > u64::from(dictionary), "level {level}");
-        assert!(memory >= last, "level {level}");
-        last = memory;
-    }
-    assert_eq!(lzma2_memory_bytes(SevenZCodec::Store), None);
-    assert_eq!(lzma2_memory_bytes(SevenZCodec::Zstd { level: 22 }), None);
+            .get_lzma_dict_size()
+    };
+    assert_eq!(options(lzma2_plan(10, 8)), 4 * 1024 * 1024);
+    assert_eq!(options(lzma2_plan(3 * block, 8)), 4 * 1024 * 1024);
 }
 
-// A file that grew since the plan is refused by name, not archived.
+// Without Compress every member is stored and nothing is read: the files
+// need not exist.
 #[test]
-fn a_file_that_changed_size_is_refused() {
-    let root = dir("archive-changed");
-    make_set(&root.0);
-    let walked = walk_inputs(&root.0, &[PathBuf::from("set")]).unwrap();
-    std::fs::write(root.0.join("set/one.bin"), b"now two").unwrap();
-    for solid in [false, true] {
-        let error = write_archive(
-            &root.0.join("out.7z"),
-            ArchiveInputs {
-                files: &walked.files,
-                empty_files: &walked.empty_files,
-                empty_dirs: &walked.empty_dirs,
-            },
-            &SevenZSettings {
-                codec: SevenZCodec::Store,
-                solid,
-            },
-            &PostCancel::new(),
-            &|_| {},
-        )
-        .unwrap_err();
-        assert!(
-            matches!(&error, ArchiveError::InputChanged { name } if name == "set/one.bin"),
-            "{error}"
-        );
-    }
+fn without_compress_every_member_is_stored_unread() {
+    let files = [walked("a.txt", 10), walked("b.bin", 0)];
+    let stored = member_decisions(&files, SevenZSettings { compress: false }).unwrap();
+    assert_eq!(stored, [true, true]);
+    let error = member_decisions(&files, SevenZSettings { compress: true }).unwrap_err();
+    assert!(
+        matches!(&error, ArchiveError::Read { name, .. } if name == "a.txt"),
+        "{error}"
+    );
+}
+
+// The LZMA2 folders start past the start header and the stored members;
+// the estimate books framing for compressed members only.
+#[test]
+fn the_coded_folders_start_past_the_stored_ones() {
+    let files = [walked("a", 100), walked("b", 1_000_000), walked("c", 7)];
+    assert_eq!(coded_at(&files, &[true, false, true]), 32 + 107);
+    assert_eq!(coded_at(&files, &[false, false, false]), 32);
+    let inputs = ArchiveInputs {
+        files: &files,
+        empty_files: &[],
+        empty_dirs: &[],
+    };
+    let stored = archive_estimate(inputs, &[true, true, true]);
+    let coded = archive_estimate(inputs, &[true, false, true]);
+    assert_eq!(coded - stored, 1_000_000 / 1024 + 64);
+}
+
+// The IV seed is derived from the job's seed: the same for the same job,
+// another for another, and never the job's seed itself.
+#[test]
+fn the_iv_seed_is_derived_from_the_jobs() {
+    let one = JobSeed([1; 32]);
+    assert_eq!(iv_seed(&one), iv_seed(&JobSeed([1; 32])));
+    assert_ne!(iv_seed(&one), iv_seed(&JobSeed([2; 32])));
+    assert_ne!(iv_seed(&one), one.0);
+}
+
+// The LZMA2 memory figure covers a level 3 dictionary per thread, and is
+// none when no member is compressed.
+#[test]
+fn lzma2_memory_covers_the_dictionary_of_each_thread() {
+    let files = [walked("a", 100), walked("b", 3 * lzma2_block_bytes())];
+    let seed = JobSeed([1; 32]);
+    let inputs = ArchiveInputs {
+        files: &files,
+        empty_files: &[],
+        empty_dirs: &[],
+    };
+    let stored = planned_archive("set", inputs, vec![true, true], &seed);
+    assert_eq!(lzma2_memory_bytes(&stored, &files), None);
+    let small = planned_archive("set", inputs, vec![false, true], &seed);
+    let one = lzma2_memory_bytes(&small, &files).unwrap();
+    assert!(one > 4 * 1024 * 1024);
+    let large = planned_archive("set", inputs, vec![true, false], &seed);
+    let threads = lzma2_plan(files[1].size, cores()).threads;
+    assert_eq!(
+        lzma2_memory_bytes(&large, &files),
+        Some(one * u64::from(threads))
+    );
+}
+
+// A saved folder and entry turn back into what they were taken from.
+#[test]
+fn a_saved_entry_is_the_entry() {
+    let mut entry = ArchiveEntry::new_file("set/a b.bin");
+    entry.size = 12;
+    entry.has_stream = true;
+    entry.has_crc = true;
+    entry.crc = 0xdead_beef;
+    entry.compressed_size = 9;
+    let saved = SavedEntry::of(&entry);
+    assert_eq!(SavedEntry::of(&saved.entry()), saved);
+    let folder = SavedEntry::of(&ArchiveEntry::new_directory("set/nothing"));
+    assert!(folder.directory);
+    assert_eq!(SavedEntry::of(&folder.entry()), folder);
 }

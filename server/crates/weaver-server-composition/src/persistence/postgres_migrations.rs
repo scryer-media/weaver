@@ -846,8 +846,8 @@ mod tests {
                 .unwrap();
             assert_eq!(kind, 0, "a job is a usenet post unless told otherwise");
             sqlx::query(
-                "INSERT INTO upload_job_state (job_id, format_version, state)
-                 VALUES (10000, 2, '\\x00'::bytea)",
+                "INSERT INTO upload_job_state (job_id, plan_format, plan)
+                 VALUES (10000, 1, '\\x00'::bytea)",
             )
             .execute(&pool)
             .await

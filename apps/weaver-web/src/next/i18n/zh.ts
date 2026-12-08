@@ -3284,19 +3284,14 @@ export const nextZh: LocaleDictionary = {
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 和 PAR3",
   "next.posting.packaging.DIRECT": "直接",
   "next.posting.packaging.SEVEN_Z": "7z 压缩包",
-  "next.posting.codec.STORE": "仅存储",
-  "next.posting.codec.LZMA_2": "LZMA2",
-  "next.posting.codec.ZSTD": "Zstandard",
   "next.posting.field.packaging": "打包方式",
-  "next.posting.field.codec": "7z 编码",
-  "next.posting.field.level": "压缩级别",
-  "next.posting.field.solid": "固实压缩",
+  "next.posting.field.compress": "压缩",
+  "next.posting.help.compress":
+    "7z 任务是否压缩其文件；关闭时每个文件按原样存储。",
+  "next.posting.compressNote":
+    "无法压缩的文件直接存储；可压缩的文件以 LZMA2 级别 3 存储",
   "next.posting.help.packaging":
     "直接方式按原样发布每个文件；7z 将它们打包成一个压缩包代为发布，恢复集针对压缩包制作。",
-  "next.posting.help.codec": "7z 压缩包的编码方式：原样存储或压缩。",
-  "next.posting.help.level":
-    "压缩级别：LZMA2 为 0 到 9，Zstandard 为 1 到 22。",
-  "next.posting.help.solid": "7z 压缩包是否将其文件作为一个流压缩。",
   "next.posting.planArchive": "压缩包",
   "next.posting.planEmpty": "空条目",
   "next.posting.planEmptyPacked":

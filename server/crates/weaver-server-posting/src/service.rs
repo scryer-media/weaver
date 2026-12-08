@@ -19,9 +19,9 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use weaver_nntp::NntpClient;
 use weaver_posting::{
-    ArchiveError, Clock, JobError, JobPlan, JobSeed, Packaging, PostCancel, PostJobError,
-    PostProgress, RESUME_FORMAT_VERSION, ResumeProgress, ResumeState, SevenZCodec, SevenZSettings,
-    par3_names, plan_job,
+    ArchiveError, Clock, JobError, JobPlan, JobSeed, PLAN_FORMAT_VERSION, PostCancel,
+    PostCheckpoint, PostJobError, PostProgress, decode_plan, encode_plan, par2_names, par3_names,
+    plan_job,
 };
 use weaver_server_base::runtime::hardware_profile::HardwareProfile;
 use weaver_server_base::runtime::system_profile::SystemProfile;
@@ -687,12 +687,8 @@ impl PostingService {
             .map_err(|error| PostingError::PlanInvalid(error.to_string()))?;
             check_par3_memory(&inner, &plan)?;
             let size = PlanSize::of(&plan);
-            let state = ResumeState {
-                plan,
-                progress: ResumeProgress::default(),
-            }
-            .encode()
-            .map_err(|error| PostingError::PlanInvalid(error.to_string()))?;
+            let encoded =
+                encode_plan(&plan).map_err(|error| PostingError::PlanInvalid(error.to_string()))?;
             let control = inner.control();
             let id = inner.store.create(NewUploadJob {
                 kind: UploadKind::Usenet,
@@ -703,8 +699,8 @@ impl PostingService {
                 total_bytes: size.bytes(),
                 total_articles: size.articles(),
                 staging_bytes: size.staging_bytes(),
-                format_version: RESUME_FORMAT_VERSION,
-                state,
+                plan_format: PLAN_FORMAT_VERSION,
+                plan: encoded,
                 tags: request.tags.clone(),
             })?;
             inner.refresh_activity(&control);
@@ -947,39 +943,40 @@ pub(crate) fn staging_of(row: &UploadJobRow) -> Option<PathBuf> {
     row.staging_dir.as_deref().map(PathBuf::from)
 }
 
-// Delete the staging job `id`'s state lists from `staging`, and the folder
+// The names a job's files in staging may have. The archive's name and the
+// recovery files' names in direct mode come from the plan, so ones a stopped
+// run left part-written, before its checkpoint listed them, go too. In 7z
+// mode the run sizes the set again over the archive; its names are in the
+// checkpoint.
+fn staged_names(saved: weaver_server_posting_store::SavedState) -> Vec<String> {
+    let Ok(plan) = decode_plan(&saved.plan) else {
+        return Vec::new();
+    };
+    let mut names = std::collections::BTreeSet::new();
+    if let Some(archive) = &plan.archive {
+        names.insert(archive.name.clone());
+    }
+    if let (Some(shape), true) = (&plan.par2, plan.archive.is_none()) {
+        if plan.settings.recovery.par2() {
+            names.extend(par2_names(&plan.name, shape));
+        }
+        if plan.settings.recovery.par3() {
+            names.extend(par3_names(&plan.name, shape));
+        }
+    }
+    if let Some((_, bytes)) = &saved.checkpoint
+        && let Ok(checkpoint) = PostCheckpoint::decode(bytes, &plan)
+    {
+        names.extend(checkpoint.staging.into_iter().map(|file| file.name));
+    }
+    names.into_iter().collect()
+}
+
+// Delete the staging job `id`'s state names from `staging`, and the folder
 // once empty.
 pub(crate) fn delete_staging(inner: &Inner, id: u64, staging: &Path) {
     let names = match inner.store.load_state(id) {
-        Ok(Some((_, bytes))) => ResumeState::decode(&bytes)
-            .ok()
-            .map(|state| {
-                // The archive's name comes from the plan, so one a stopped
-                // run left part-written, before its record, goes too.
-                // PAR3 files are written under their final names, known
-                // from the plan's shape, so ones a stopped run left before
-                // their record go too. In 7z mode the run sizes the set
-                // again over the archive; its names are in the record.
-                let par3 = match (&state.plan.par2, state.plan.archive.is_none()) {
-                    (Some(shape), true) if state.plan.settings.recovery.par3() => {
-                        par3_names(&state.plan.name, shape)
-                    }
-                    _ => Vec::new(),
-                };
-                let archive = state.plan.archive.map(|archive| archive.name);
-                let recovery = state.progress.recovery.unwrap_or_default();
-                let mut names: Vec<String> = archive
-                    .into_iter()
-                    .chain(recovery.into_iter().map(|file| file.name))
-                    .collect();
-                for name in par3 {
-                    if !names.contains(&name) {
-                        names.push(name);
-                    }
-                }
-                names
-            })
-            .unwrap_or_default(),
+        Ok(Some(saved)) => staged_names(saved),
         Ok(None) => Vec::new(),
         Err(error) => {
             tracing::warn!(id, %error, "could not read a posting job's state to delete its staging");
@@ -1004,13 +1001,9 @@ fn check_par3_memory(inner: &Inner, plan: &JobPlan) -> Result<(), PostingError> 
     }
     if let Some(need) = plan.lzma2_memory_bytes()
         && need > limit
-        && let Packaging::SevenZ(SevenZSettings {
-            codec: SevenZCodec::Lzma2 { level },
-            ..
-        }) = plan.settings.packaging
     {
         return Err(PostingError::PlanInvalid(format!(
-            "LZMA2 level {level} would hold {need} bytes while it compresses, over the {limit} bytes this machine gives archive and recovery creation; choose a lower level or another codec"
+            "LZMA2 would hold {need} bytes while it compresses, over the {limit} bytes this machine gives archive and recovery creation; turn Compress off"
         )));
     }
     Ok(())

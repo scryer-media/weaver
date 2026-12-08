@@ -74,8 +74,8 @@ async fn seed_jobs(service: &PostingService, count: usize) -> Vec<u64> {
                         total_bytes: 1,
                         total_articles: 1,
                         staging_bytes: 0,
-                        format_version: 2,
-                        state: vec![0],
+                        plan_format: 2,
+                        plan: vec![0],
                         tags: Vec::new(),
                     })
                     .unwrap()
@@ -276,13 +276,13 @@ async fn a_job_takes_the_saved_defaults_and_keeps_them_frozen() {
     );
 
     let service = service(&harness);
-    let (_, bytes) = tokio::task::spawn_blocking(move || service.store().load_state(id))
+    let saved = tokio::task::spawn_blocking(move || service.store().load_state(id))
         .await
         .unwrap()
         .unwrap()
         .expect("the job's state");
-    let state = weaver_posting::ResumeState::decode(&bytes).unwrap();
-    assert_eq!(state.plan.settings.groups, ["alt.binaries.first"]);
+    let plan = weaver_posting::decode_plan(&saved.plan).unwrap();
+    assert_eq!(plan.settings.groups, ["alt.binaries.first"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -376,8 +376,8 @@ async fn a_job_lists_its_tags() {
                 total_bytes: 1,
                 total_articles: 1,
                 staging_bytes: 0,
-                format_version: 2,
-                state: vec![0],
+                plan_format: 2,
+                plan: vec![0],
                 tags: vec!["tv".to_owned(), "Archive".to_owned()],
             })
             .unwrap()

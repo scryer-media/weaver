@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::*;
+use sevenz_turbo::{ArchiveEntry, ArchiveWriter, BlockIv, SourceReader, stream_block};
 
-pub(crate) fn state() -> ResumeState {
+use super::*;
+use crate::archive::{lzma2_methods, lzma2_plan, stored_methods};
+
+pub(crate) fn plan() -> JobPlan {
     let identity = IdentityPlan {
         seed: JobSeed([3; 32]),
         obfuscation: Obfuscation::Names,
@@ -14,98 +17,122 @@ pub(crate) fn state() -> ResumeState {
     settings.check_delay = Duration::new(5, 250);
     settings.keep_staging = true;
     let base = PathBuf::from("/data/jobs");
+    JobPlan {
+        name: "set".into(),
+        files: vec![
+            WalkedFile {
+                path: base.join("set/a b.bin"),
+                name: "set/a b.bin".into(),
+                size: 70 * 716_800,
+                modified: FileTime {
+                    secs: -5,
+                    nanos: 999_999_999,
+                },
+            },
+            WalkedFile {
+                path: base.join("set/ünï.bin"),
+                name: "set/ünï.bin".into(),
+                size: 1,
+                modified: FileTime { secs: 7, nanos: 0 },
+            },
+        ],
+        base,
+        empty_files: vec!["set/empty".into()],
+        empty_dirs: vec!["set/nothing".into()],
+        archive: None,
+        par2: Some(Par2Shape {
+            slice_bytes: 716_800,
+            input_blocks: 71,
+            recovery_blocks: 7,
+            volumes: vec![1, 2, 4],
+        }),
+        settings,
+    }
+}
+
+pub(crate) fn checkpoint() -> PostCheckpoint {
     let mut delivered = DeliveredParts::new(70);
     for part in [0, 1, 63, 64, 69] {
         delivered.set(part);
     }
-    ResumeState {
-        plan: JobPlan {
-            name: "set".into(),
-            files: vec![
-                WalkedFile {
-                    path: base.join("set/a b.bin"),
-                    name: "set/a b.bin".into(),
-                    size: 70 * 716_800,
-                    modified: FileTime {
-                        secs: -5,
-                        nanos: 999_999_999,
+    PostCheckpoint {
+        staging: vec![
+            RecoveryFile {
+                name: "set.par2".into(),
+                size: 40_000,
+                blake3: [0xa5; 32],
+            },
+            RecoveryFile {
+                name: "set.vol0+1.par2".into(),
+                size: 760_000,
+                blake3: [0x5a; 32],
+            },
+        ],
+        files: vec![
+            FileCheckpoint {
+                delivered,
+                exceptions: vec![
+                    PartException {
+                        part: 2,
+                        attempt: 1,
+                        server_id: None,
                     },
-                },
-                WalkedFile {
-                    path: base.join("set/ünï.bin"),
-                    name: "set/ünï.bin".into(),
-                    size: 1,
-                    modified: FileTime { secs: 7, nanos: 0 },
-                },
-            ],
-            base,
-            empty_files: vec!["set/empty".into()],
-            empty_dirs: vec!["set/nothing".into()],
-            archive: None,
-            par2: Some(Par2Shape {
-                slice_bytes: 716_800,
-                input_blocks: 71,
-                recovery_blocks: 7,
-                volumes: vec![1, 2, 4],
-            }),
-            settings,
-        },
-        progress: ResumeProgress {
-            archive: None,
-            recovery: Some(vec![
-                RecoveryFile {
-                    name: "set.par2".into(),
-                    size: 40_000,
-                    blake3: [0xa5; 32],
-                },
-                RecoveryFile {
-                    name: "set.vol0+1.par2".into(),
-                    size: 760_000,
-                    blake3: [0x5a; 32],
-                },
-            ]),
-            posting: Some(PostCheckpoint {
-                mark: 66,
-                files: vec![
-                    FileCheckpoint {
-                        delivered,
-                        exceptions: vec![
-                            PartException {
-                                part: 2,
-                                attempt: 1,
-                                server_id: None,
-                            },
-                            PartException {
-                                part: 63,
-                                attempt: 0,
-                                server_id: Some("own@server".into()),
-                            },
-                        ],
-                        first_accepted: Some(1_800_000_123),
-                    },
-                    FileCheckpoint {
-                        delivered: DeliveredParts::new(1),
-                        exceptions: Vec::new(),
-                        first_accepted: None,
+                    PartException {
+                        part: 63,
+                        attempt: 0,
+                        server_id: Some("own@server".into()),
                     },
                 ],
-            }),
-        },
+                first_accepted: Some(1_800_000_123),
+                mark: 66,
+                hashes: None,
+            },
+            FileCheckpoint {
+                delivered: DeliveredParts::new(1),
+                exceptions: Vec::new(),
+                first_accepted: None,
+                mark: 1,
+                hashes: Some(WholeFileHashes {
+                    crc32: 0xdead_beef,
+                    blake3: [0x11; 32],
+                }),
+            },
+        ],
+        archive: None,
     }
 }
 
-#[test]
-fn a_state_decodes_to_itself() {
-    let state = state();
-    let bytes = state.encode().unwrap();
-    assert_eq!(ResumeState::decode(&bytes).unwrap(), state);
+fn decode(plan: &JobPlan) -> Result<JobPlan, ResumeError> {
+    decode_plan(&encode_plan(plan).unwrap())
+}
 
-    let fresh = ResumeState {
-        progress: ResumeProgress::default(),
-        ..state
-    };
+#[test]
+fn a_plan_and_a_checkpoint_each_decode_to_themselves() {
+    let plan = plan();
+    assert_eq!(decode(&plan).unwrap(), plan);
+    let checkpoint = checkpoint();
+    let bytes = checkpoint.encode().unwrap();
+    assert_eq!(PostCheckpoint::decode(&bytes, &plan).unwrap(), checkpoint);
+
+    let fresh = PostCheckpoint::default();
     let bytes = fresh.encode().unwrap();
-    assert_eq!(ResumeState::decode(&bytes).unwrap(), fresh);
+    assert_eq!(PostCheckpoint::decode(&bytes, &plan).unwrap(), fresh);
+}
+
+// A plan is not a checkpoint, nor a checkpoint a plan.
+#[test]
+fn a_plan_and_a_checkpoint_are_not_taken_for_each_other() {
+    let plan = plan();
+    let plan_bytes = encode_plan(&plan).unwrap();
+    let checkpoint_bytes = checkpoint().encode().unwrap();
+    assert_eq!(
+        PostCheckpoint::decode(&plan_bytes, &plan),
+        Err(ResumeError::Magic("checkpoint"))
+    );
+    assert_eq!(
+        decode_plan(&checkpoint_bytes),
+        Err(ResumeError::Magic("plan"))
+    );
 }
 
 // Each recovery kind decodes to itself.
@@ -117,123 +144,256 @@ fn each_recovery_kind_decodes_to_itself() {
         Recovery::Par3,
         Recovery::Par2AndPar3,
     ] {
-        let mut state = state();
-        state.plan.settings.recovery = recovery;
-        let bytes = state.encode().unwrap();
-        assert_eq!(ResumeState::decode(&bytes).unwrap(), state);
+        let mut plan = plan();
+        plan.settings.recovery = recovery;
+        assert_eq!(decode(&plan).unwrap(), plan);
     }
 }
 
-// The 7z state of a job decodes to itself, codec, level, solid and the
-// archive it wrote with it, and its planned archive is derived again.
-fn sevenz_state(codec: SevenZCodec, solid: bool) -> ResumeState {
-    let mut state = state();
-    state.plan.settings.packaging = Packaging::SevenZ(SevenZSettings { codec, solid });
-    let plan = &state.plan;
-    state.plan.archive = planned_archive(
+// The 7z plan of a job: with Compress, its first member compressed and
+// its second stored; without, both stored.
+fn sevenz_plan(compress: bool) -> JobPlan {
+    let mut plan = plan();
+    plan.settings.packaging = Packaging::SevenZ(SevenZSettings { compress });
+    let stored = vec![!compress, true];
+    plan.archive = Some(planned_archive(
         &plan.name,
         ArchiveInputs {
             files: &plan.files,
             empty_files: &plan.empty_files,
             empty_dirs: &plan.empty_dirs,
         },
-        &plan.settings,
-    );
-    state.progress.archive = Some(RecoveryFile {
-        name: "set.7z".into(),
-        size: 50_176_123,
-        blake3: [0x3c; 32],
-    });
-    state
+        stored,
+        &plan.settings.identity.seed,
+    ));
+    plan
 }
 
+// The 7z plan decodes to itself, its member decisions and where its LZMA2
+// folders start, and its estimate and IV seed are derived again.
 #[test]
-fn a_sevenz_state_decodes_to_itself() {
-    for (codec, solid) in [
-        (SevenZCodec::Store, false),
-        (SevenZCodec::Lzma2 { level: 9 }, true),
-        (SevenZCodec::Zstd { level: 22 }, false),
-    ] {
-        let state = sevenz_state(codec, solid);
-        let archive = state.plan.archive.as_ref().unwrap();
+fn a_sevenz_plan_decodes_to_itself() {
+    for compress in [false, true] {
+        let plan = sevenz_plan(compress);
+        let archive = plan.archive.as_ref().unwrap();
         assert_eq!(archive.name, "set.7z");
         assert!(archive.estimate_bytes > 70 * 716_800 + 1);
-        let bytes = state.encode().unwrap();
-        assert_eq!(ResumeState::decode(&bytes).unwrap(), state);
+        assert_eq!(decode(&plan).unwrap(), plan);
     }
 }
 
-// An archive recorded for a direct-mode job, or a level past its codec's, is
-// refused.
+// Member decisions the plan could not have made are refused: not one per
+// file, a compressed member without Compress, the LZMA2 folders placed
+// anywhere but past the stored ones, and an archive in direct mode.
 #[test]
-fn a_sevenz_state_no_plan_could_make_is_refused() {
-    let mut direct = sevenz_state(SevenZCodec::Store, false);
-    direct.plan.settings.packaging = Packaging::Direct;
-    direct.plan.archive = None;
-    let bytes = direct.encode().unwrap();
+fn a_sevenz_plan_no_plan_could_make_is_refused() {
+    let mut count = sevenz_plan(true);
+    count.archive.as_mut().unwrap().stored.push(true);
     assert_eq!(
-        ResumeState::decode(&bytes),
-        Err(ResumeError::Value("an archive in a direct-mode job"))
+        decode(&count),
+        Err(ResumeError::Value("an archive's member decisions"))
     );
-    let level = sevenz_state(SevenZCodec::Zstd { level: 23 }, false);
-    let bytes = level.encode().unwrap();
+    let mut compressed = sevenz_plan(true);
+    compressed.settings.packaging = Packaging::SevenZ(SevenZSettings { compress: false });
     assert_eq!(
-        ResumeState::decode(&bytes),
-        Err(ResumeError::Value("a compression level"))
+        decode(&compressed),
+        Err(ResumeError::Value(
+            "a compressed member in a stored archive"
+        ))
     );
+    let mut placed = sevenz_plan(true);
+    placed.archive.as_mut().unwrap().coded_at += 1;
+    assert_eq!(
+        decode(&placed),
+        Err(ResumeError::Value("where an archive's LZMA2 folders start"))
+    );
+    let mut direct = sevenz_plan(false);
+    direct.settings.packaging = Packaging::Direct;
+    assert_eq!(
+        decode(&direct),
+        Err(ResumeError::Value("an archive the packaging does not make"))
+    );
+}
+
+// How far a 7z archive of `sevenz_plan(true)` is written: its compressed
+// member coded, and its stored member started.
+fn archive_checkpoint() -> ArchiveCheckpoint {
+    let data = b"some bytes to code ".repeat(100);
+    let mut entry = ArchiveEntry::new_file("set/a b.bin");
+    entry.size = data.len() as u64;
+    let block = stream_block(
+        std::sync::Arc::new(lzma2_methods(lzma2_plan(data.len() as u64, 1))),
+        vec![entry],
+        vec![SourceReader::new(&data[..])],
+        BlockIv::Seeded {
+            seed: [1; 32],
+            index: 1,
+        },
+        &mut Vec::new(),
+    )
+    .unwrap();
+    let (record, entries) = block.into_parts();
+    let mut writer = ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+    writer.set_content_methods(stored_methods());
+    let mut stored = ArchiveEntry::new_file("set/ünï.bin");
+    stored.size = 1;
+    writer.start_stored_entry(stored).unwrap();
+    ArchiveCheckpoint {
+        streamed: vec![(SavedBlock::of(&record), SavedEntry::of(&entries[0]))],
+        total: Some(12_345),
+        writer: Some(SavedWriter::of(&writer.checkpoint().unwrap())),
+    }
+}
+
+// A checkpoint with an archive's progress decodes to itself, and is
+// refused for a job with no archive, under another format tag, and when
+// cut anywhere.
+#[test]
+fn an_archive_checkpoint_decodes_to_itself() {
+    let plan = sevenz_plan(true);
+    let mut checkpoint = checkpoint();
+    checkpoint.archive = Some(archive_checkpoint());
+    assert!(
+        checkpoint
+            .archive
+            .as_ref()
+            .unwrap()
+            .writer
+            .as_ref()
+            .unwrap()
+            .open
+            .is_some()
+    );
+    let bytes = checkpoint.encode().unwrap();
+    assert_eq!(PostCheckpoint::decode(&bytes, &plan).unwrap(), checkpoint);
+    assert_eq!(
+        PostCheckpoint::decode(&bytes, &super::tests::plan()),
+        Err(ResumeError::Value(
+            "an archive's progress for a job without one"
+        ))
+    );
+    let mut tagged = checkpoint.clone();
+    tagged.archive = None;
+    let at = tagged.encode().unwrap().len() - 1;
+    let mut other = bytes.clone();
+    // The option byte, then the tag.
+    other[at + 1] = 2;
+    assert_eq!(
+        PostCheckpoint::decode(&other, &plan),
+        Err(ResumeError::Value("an archive's progress format"))
+    );
+    for len in 0..bytes.len() {
+        assert!(
+            PostCheckpoint::decode(&bytes[..len], &plan).is_err(),
+            "cut at {len}"
+        );
+    }
+    for at in 0..bytes.len() {
+        let mut changed = bytes.clone();
+        changed[at] ^= 0x41;
+        let _ = PostCheckpoint::decode(&changed, &plan);
+    }
 }
 
 #[test]
 fn an_older_newer_or_unknown_version_is_refused() {
-    let mut bytes = state().encode().unwrap();
-    assert_eq!(bytes[4..6], 3u16.to_le_bytes());
-    for found in [1u16, 2, 4] {
-        bytes[4..6].copy_from_slice(&found.to_le_bytes());
+    let plan = plan();
+    let mut plan_bytes = encode_plan(&plan).unwrap();
+    let mut checkpoint_bytes = checkpoint().encode().unwrap();
+    assert_eq!(plan_bytes[4..6], 2u16.to_le_bytes());
+    assert_eq!(checkpoint_bytes[4..6], 2u16.to_le_bytes());
+    for found in [0u16, 1, 3] {
+        plan_bytes[4..6].copy_from_slice(&found.to_le_bytes());
+        checkpoint_bytes[4..6].copy_from_slice(&found.to_le_bytes());
+        let refused = ResumeError::Version { found, expected: 2 };
+        assert_eq!(decode_plan(&plan_bytes).unwrap_err(), refused);
         assert_eq!(
-            ResumeState::decode(&bytes),
-            Err(ResumeError::Version { found })
+            PostCheckpoint::decode(&checkpoint_bytes, &plan).unwrap_err(),
+            refused
         );
     }
-    bytes[4..6].copy_from_slice(&0u16.to_le_bytes());
-    assert_eq!(
-        ResumeState::decode(&bytes),
-        Err(ResumeError::Version { found: 0 })
-    );
 }
 
+// Neither saved value panics on any bad input: a wrong magic, every cut,
+// a trailing byte, a value past the bound, and every single byte changed.
 #[test]
 fn a_bad_value_is_refused_without_a_panic() {
-    let bytes = state().encode().unwrap();
-    assert_eq!(ResumeState::decode(b"nope"), Err(ResumeError::Magic));
-    assert_eq!(ResumeState::decode(b"WP"), Err(ResumeError::Truncated));
-    // Every cut is refused.
-    for len in 0..bytes.len() {
-        assert!(ResumeState::decode(&bytes[..len]).is_err(), "cut at {len}");
-    }
-    let mut longer = bytes.clone();
-    longer.push(0);
-    assert_eq!(ResumeState::decode(&longer), Err(ResumeError::Trailing(1)));
-    let huge = vec![0; MAX_RESUME_BYTES + 1];
+    let plan = plan();
+    let plan_bytes = encode_plan(&plan).unwrap();
+    let checkpoint_bytes = checkpoint().encode().unwrap();
+    assert_eq!(decode_plan(b"nope"), Err(ResumeError::Magic("plan")));
+    assert_eq!(decode_plan(b"WP"), Err(ResumeError::Truncated));
     assert_eq!(
-        ResumeState::decode(&huge),
-        Err(ResumeError::TooLarge {
-            len: MAX_RESUME_BYTES + 1
-        })
+        PostCheckpoint::decode(b"nope", &plan),
+        Err(ResumeError::Magic("checkpoint"))
     );
+    // Every cut is refused.
+    for len in 0..plan_bytes.len() {
+        assert!(
+            decode_plan(&plan_bytes[..len]).is_err(),
+            "plan cut at {len}"
+        );
+    }
+    for len in 0..checkpoint_bytes.len() {
+        assert!(
+            PostCheckpoint::decode(&checkpoint_bytes[..len], &plan).is_err(),
+            "checkpoint cut at {len}"
+        );
+    }
+    let mut longer = plan_bytes.clone();
+    longer.push(0);
+    assert_eq!(decode_plan(&longer), Err(ResumeError::Trailing(1)));
+    let mut longer = checkpoint_bytes.clone();
+    longer.push(0);
+    assert_eq!(
+        PostCheckpoint::decode(&longer, &plan),
+        Err(ResumeError::Trailing(1))
+    );
+    let huge = vec![0; MAX_RESUME_BYTES + 1];
+    let too_large = ResumeError::TooLarge {
+        len: MAX_RESUME_BYTES + 1,
+    };
+    assert_eq!(decode_plan(&huge).unwrap_err(), too_large);
+    assert_eq!(PostCheckpoint::decode(&huge, &plan).unwrap_err(), too_large);
+    // Any byte changed decodes or is refused; neither panics.
+    for at in 0..checkpoint_bytes.len() {
+        for flip in [0x01, 0x80, 0xff] {
+            let mut changed = checkpoint_bytes.clone();
+            changed[at] ^= flip;
+            let _ = PostCheckpoint::decode(&changed, &plan);
+        }
+    }
+    for at in 0..plan_bytes.len() {
+        let mut changed = plan_bytes.clone();
+        changed[at] ^= 0xff;
+        let _ = decode_plan(&changed);
+    }
 }
 
 #[test]
-fn a_recovery_name_outside_staging_is_refused() {
-    let mut state = state();
-    state.progress.recovery = Some(vec![RecoveryFile {
+fn a_staged_name_outside_staging_is_refused() {
+    let mut checkpoint = checkpoint();
+    checkpoint.staging = vec![RecoveryFile {
         name: "../elsewhere.par2".into(),
         size: 1,
         blake3: [0; 32],
-    }]);
-    let bytes = state.encode().unwrap();
+    }];
+    let bytes = checkpoint.encode().unwrap();
     assert_eq!(
-        ResumeState::decode(&bytes),
+        PostCheckpoint::decode(&bytes, &plan()),
         Err(ResumeError::Value("a staged file is not a bare name"))
+    );
+}
+
+// A ship mark past its file's parts is refused.
+#[test]
+fn a_mark_past_its_files_parts_is_refused() {
+    let mut checkpoint = checkpoint();
+    checkpoint.files[1].mark = 2;
+    let bytes = checkpoint.encode().unwrap();
+    assert_eq!(
+        PostCheckpoint::decode(&bytes, &plan()),
+        Err(ResumeError::Value("a ship mark past its file's parts"))
     );
 }
 
@@ -242,42 +402,36 @@ fn a_recovery_name_outside_staging_is_refused() {
 #[test]
 fn a_file_name_the_walk_could_not_make_is_refused() {
     for bad in ["../x", "/abs", "a/./b", "", "a\u{1}b"] {
-        let mut files = state();
-        files.plan.files[1].name = bad.into();
-        let mut empty = state();
-        empty.plan.empty_files = vec![bad.into()];
-        let mut dirs = state();
-        dirs.plan.empty_dirs = vec![bad.into()];
-        for state in [files, empty, dirs] {
-            let bytes = state.encode().unwrap();
+        let mut files = plan();
+        files.files[1].name = bad.into();
+        let mut empty = plan();
+        empty.empty_files = vec![bad.into()];
+        let mut dirs = plan();
+        dirs.empty_dirs = vec![bad.into()];
+        for plan in [files, empty, dirs] {
             assert_eq!(
-                ResumeState::decode(&bytes),
+                decode(&plan),
                 Err(ResumeError::Value("a file's name")),
                 "{bad:?}"
             );
         }
     }
-    let mut state = state();
-    state.plan.name = "../set".into();
-    let bytes = state.encode().unwrap();
-    assert_eq!(
-        ResumeState::decode(&bytes),
-        Err(ResumeError::Value("a job's name"))
-    );
+    let mut plan = plan();
+    plan.name = "../set".into();
+    assert_eq!(decode(&plan), Err(ResumeError::Value("a job's name")));
 }
 
 // Two files of one name, or a file and an empty file, are refused as the
 // walk refuses them.
 #[test]
 fn a_name_listed_twice_is_refused() {
-    let mut files = state();
-    files.plan.files[1].name = files.plan.files[0].name.clone();
-    let mut empty = state();
-    empty.plan.empty_files = vec![empty.plan.files[0].name.clone()];
-    for state in [files, empty] {
-        let bytes = state.encode().unwrap();
+    let mut files = plan();
+    files.files[1].name = files.files[0].name.clone();
+    let mut empty = plan();
+    empty.empty_files = vec![empty.files[0].name.clone()];
+    for plan in [files, empty] {
         assert_eq!(
-            ResumeState::decode(&bytes),
+            decode(&plan),
             Err(ResumeError::Value("a file's name, twice"))
         );
     }
@@ -298,14 +452,13 @@ fn settings_a_plan_could_not_have_are_refused() {
         (|s| s.identity.from.clear(), "a From value"),
     ];
     for (change, what) in cases {
-        let mut state = state();
-        change(&mut state.plan.settings);
+        let mut plan = plan();
+        change(&mut plan.settings);
         assert_eq!(
-            crate::job::validate_settings(&state.plan.settings).map_err(|e| e.what()),
+            crate::job::validate_settings(&plan.settings).map_err(|e| e.what()),
             Err(what)
         );
-        let bytes = state.encode().unwrap();
-        assert_eq!(ResumeState::decode(&bytes), Err(ResumeError::Value(what)));
+        assert_eq!(decode(&plan), Err(ResumeError::Value(what)));
     }
 }
 
@@ -335,26 +488,25 @@ fn a_par2_shape_no_sizing_could_make_is_refused() {
         ),
     ];
     for (change, what) in cases {
-        let mut state = state();
-        change(state.plan.par2.as_mut().unwrap());
-        let bytes = state.encode().unwrap();
-        assert_eq!(ResumeState::decode(&bytes), Err(ResumeError::Value(what)));
+        let mut plan = plan();
+        change(plan.par2.as_mut().unwrap());
+        assert_eq!(decode(&plan), Err(ResumeError::Value(what)));
     }
 }
 
 // A try past what the job's reposts allow is refused on decode.
 #[test]
 fn a_try_past_the_jobs_reposts_is_refused() {
-    let mut state = state();
-    let max = state.plan.settings.limits.max_attempt();
-    let posting = state.progress.posting.as_mut().unwrap();
-    posting.files[0].exceptions[0].attempt = max;
-    let bytes = state.encode().unwrap();
-    assert!(ResumeState::decode(&bytes).is_ok());
-    state.progress.posting.as_mut().unwrap().files[0].exceptions[0].attempt = max + 1;
-    let bytes = state.encode().unwrap();
+    let plan = plan();
+    let max = plan.settings.limits.max_attempt();
+    let mut checkpoint = checkpoint();
+    checkpoint.files[0].exceptions[0].attempt = max;
+    let bytes = checkpoint.encode().unwrap();
+    assert!(PostCheckpoint::decode(&bytes, &plan).is_ok());
+    checkpoint.files[0].exceptions[0].attempt = max + 1;
+    let bytes = checkpoint.encode().unwrap();
     assert_eq!(
-        ResumeState::decode(&bytes),
+        PostCheckpoint::decode(&bytes, &plan),
         Err(ResumeError::Value("a try past the job's reposts"))
     );
 }
@@ -362,11 +514,10 @@ fn a_try_past_the_jobs_reposts_is_refused() {
 // A wait past a day is refused on decode, before the settings are judged.
 #[test]
 fn a_wait_past_a_day_is_refused() {
-    let mut state = state();
-    state.plan.settings.check_delay = Duration::from_secs(24 * 60 * 60 + 1);
-    let bytes = state.encode().unwrap();
+    let mut plan = plan();
+    plan.settings.check_delay = Duration::from_secs(24 * 60 * 60 + 1);
     assert_eq!(
-        ResumeState::decode(&bytes),
+        decode(&plan),
         Err(ResumeError::Value("a duration past a day"))
     );
 }
@@ -376,25 +527,25 @@ fn a_wait_past_a_day_is_refused() {
 // before an item is read (an item read would refuse its empty name).
 #[test]
 fn a_count_past_what_the_bytes_left_can_hold_is_refused() {
-    let mut bytes = MAGIC.to_vec();
-    bytes.extend_from_slice(&RESUME_FORMAT_VERSION.to_le_bytes());
+    let mut bytes = PLAN_MAGIC.to_vec();
+    bytes.extend_from_slice(&PLAN_FORMAT_VERSION.to_le_bytes());
     for text in ["set", "/base"] {
         bytes.extend_from_slice(&(text.len() as u32).to_le_bytes());
         bytes.extend_from_slice(text.as_bytes());
     }
     bytes.extend_from_slice(&10u32.to_le_bytes());
     bytes.extend_from_slice(&[0; 100]);
-    assert_eq!(ResumeState::decode(&bytes), Err(ResumeError::Truncated));
+    assert_eq!(decode_plan(&bytes), Err(ResumeError::Truncated));
 }
 
-// A plan at the walk's bound, every name 255 bytes, with a checkpoint for
-// every file, encodes under the bound and decodes to itself.
+// A plan at the walk's bound, every name 255 bytes, and a checkpoint for
+// every file, each encode under the bound and decode to themselves.
 #[test]
 fn a_plan_at_the_job_bound_encodes() {
     let walked = crate::walk::tests::seeded(crate::walk::MAX_JOB_FILES, 0, 0);
-    let mut state = state();
-    let base = state.plan.base.clone();
-    state.plan.files = walked
+    let mut plan = plan();
+    let base = plan.base.clone();
+    plan.files = walked
         .files
         .into_iter()
         .map(|file| WalkedFile {
@@ -402,26 +553,38 @@ fn a_plan_at_the_job_bound_encodes() {
             ..file
         })
         .collect();
-    state.plan.empty_files.clear();
-    state.plan.empty_dirs.clear();
-    state.progress.posting = Some(PostCheckpoint {
-        mark: 1,
+    plan.empty_files.clear();
+    plan.empty_dirs.clear();
+    let bytes = encode_plan(&plan).unwrap();
+    assert!(bytes.len() < MAX_RESUME_BYTES / 2, "{}", bytes.len());
+    assert_eq!(decode_plan(&bytes).unwrap(), plan);
+    let checkpoint = PostCheckpoint {
+        staging: Vec::new(),
         files: (0..crate::walk::MAX_JOB_FILES)
             .map(|_| FileCheckpoint {
                 delivered: DeliveredParts::new(1),
                 exceptions: Vec::new(),
                 first_accepted: Some(1),
+                mark: 1,
+                hashes: Some(WholeFileHashes {
+                    crc32: 1,
+                    blake3: [1; 32],
+                }),
             })
             .collect(),
-    });
-    let bytes = state.encode().unwrap();
+        archive: None,
+    };
+    let bytes = checkpoint.encode().unwrap();
     assert!(bytes.len() < MAX_RESUME_BYTES / 2, "{}", bytes.len());
-    assert_eq!(ResumeState::decode(&bytes).unwrap(), state);
+    assert_eq!(PostCheckpoint::decode(&bytes, &plan).unwrap(), checkpoint);
 }
 
 #[test]
-fn a_state_past_the_bound_is_not_encoded() {
-    let mut state = state();
-    state.plan.empty_dirs = vec!["d".repeat(1024); MAX_RESUME_BYTES / 1024 + 1];
-    assert!(matches!(state.encode(), Err(ResumeError::TooLarge { .. })));
+fn a_plan_past_the_bound_is_not_encoded() {
+    let mut plan = plan();
+    plan.empty_dirs = vec!["d".repeat(1024); MAX_RESUME_BYTES / 1024 + 1];
+    assert!(matches!(
+        encode_plan(&plan),
+        Err(ResumeError::TooLarge { .. })
+    ));
 }

@@ -7,10 +7,10 @@
 
 use par3_rs::{Par3Set, RepairOptions, repair_set, scan_packets_from_path, verify_set};
 
-use super::resume::stopped_at_reply;
+use super::resume::{Settle, stopped_at_reply};
 use super::sevenz::{reference_nzb, resume_and_compare};
 use super::*;
-use crate::archive::{SevenZCodec, SevenZSettings};
+use crate::archive::SevenZSettings;
 use crate::par2_sizing::volumes;
 
 fn par3_settings(recovery: Recovery) -> JobSettings {
@@ -88,10 +88,7 @@ fn a_par3_plan_records_empty_entries_in_direct_mode_only() {
         );
     }
     let mut sevenz = par3_settings(Recovery::Par3);
-    sevenz.packaging = Packaging::SevenZ(SevenZSettings {
-        codec: SevenZCodec::Store,
-        solid: false,
-    });
+    sevenz.packaging = Packaging::SevenZ(SevenZSettings { compress: false });
     let plan = plan_set(&root.0, sevenz);
     assert!(plan.packs_empty_entries());
     assert!(!plan.par3_records_empty_entries());
@@ -202,10 +199,7 @@ fn a_sevenz_job_posts_a_par3_set_over_its_archive() {
     let out = dir("out");
     make_set(&root.0);
     let mut job_settings = par3_settings(Recovery::Par3);
-    job_settings.packaging = Packaging::SevenZ(SevenZSettings {
-        codec: SevenZCodec::Store,
-        solid: false,
-    });
+    job_settings.packaging = Packaging::SevenZ(SevenZSettings { compress: true });
     let plan = plan_set(&root.0, job_settings);
     let harness = Harness::new(Script::default(), 2);
     let posted = run(&harness, &plan, &options(&staging.0))
@@ -251,10 +245,15 @@ fn a_par3_job_stopped_mid_post_resumes_to_the_same_nzb() {
             let mut plan = plan.clone();
             plan.settings.keep_staging = keep_staging;
             let staging = dir("staging");
-            let (server, state) = stopped_at_reply(&plan, &staging.0, reply);
-            let listed = state.progress.recovery.as_ref().expect("a recovery list");
+            // The sets are made while the payload posts: stopped once a
+            // checkpoint lists the PAR3 set.
+            let (server, state) =
+                stopped_at_reply(&plan, &staging.0, reply, Settle::Now, |state| {
+                    state.staging.iter().any(|file| file.name == "set.par3")
+                });
+            let listed = &state.staging;
             assert!(listed.iter().any(|file| file.name == "set.par3"));
-            let posting = state.progress.posting.as_ref().expect("a checkpoint");
+            let posting = &state;
             let delivered: u32 = posting
                 .files
                 .iter()
@@ -272,7 +271,7 @@ fn a_par3_job_stopped_mid_post_resumes_to_the_same_nzb() {
             } else {
                 assert!(kept.is_empty(), "{kept:?}");
             }
-            resume_and_compare(&server, state, &staging.0, &expected);
+            resume_and_compare(&server, &plan, Some(state), &staging.0, &expected);
             assert!(staged_names(&staging.0).is_empty());
         }
     }

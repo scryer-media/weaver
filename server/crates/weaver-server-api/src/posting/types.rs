@@ -6,8 +6,8 @@ use chrono::{DateTime, Utc};
 use weaver_server_core::Database;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::posting::store::{
-    BUILT_IN_LANES, CodecSetting, Layer, ObfuscationSetting, PackagingSetting, PostingProfile,
-    PostingSettings, RecoverySetting, ResolvedSettings, UploadJobRow, UploadKind, UploadStatus,
+    BUILT_IN_LANES, Layer, ObfuscationSetting, PackagingSetting, PostingProfile, PostingSettings,
+    RecoverySetting, ResolvedSettings, UploadJobRow, UploadKind, UploadStatus,
 };
 use weaver_server_core::posting::{LiveProgress, PlanPreview, PostingService};
 use weaver_server_core::tags::TagsQueries;
@@ -183,38 +183,6 @@ impl From<PostingPackagingGql> for PackagingSetting {
     }
 }
 
-/// How a 7z job's archive is coded.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
-#[graphql(name = "PostingCodec")]
-pub enum PostingCodecGql {
-    /// Stored, not compressed.
-    Store,
-    /// LZMA2, levels 0 to 9.
-    Lzma2,
-    /// Zstandard, levels 1 to 22.
-    Zstd,
-}
-
-impl From<CodecSetting> for PostingCodecGql {
-    fn from(value: CodecSetting) -> Self {
-        match value {
-            CodecSetting::Store => Self::Store,
-            CodecSetting::Lzma2 => Self::Lzma2,
-            CodecSetting::Zstd => Self::Zstd,
-        }
-    }
-}
-
-impl From<PostingCodecGql> for CodecSetting {
-    fn from(value: PostingCodecGql) -> Self {
-        match value {
-            PostingCodecGql::Store => Self::Store,
-            PostingCodecGql::Lzma2 => Self::Lzma2,
-            PostingCodecGql::Zstd => Self::Zstd,
-        }
-    }
-}
-
 /// Which layer a resolved posting setting came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
 #[graphql(name = "PostingSettingLayer")]
@@ -270,12 +238,9 @@ pub struct PostingSettingsInput {
     /// The most connections the job posts on at once.
     pub lane_count: Option<u32>,
     pub packaging: Option<PostingPackagingGql>,
-    /// A 7z job's codec.
-    pub codec: Option<PostingCodecGql>,
-    /// The compressing codec's level; a stored archive takes none.
-    pub level: Option<u8>,
-    /// Whether a 7z job's files are compressed as one stream.
-    pub solid: Option<bool>,
+    /// Whether a 7z job compresses the members that are not already
+    /// compressed; off, every member is stored.
+    pub compress: Option<bool>,
 }
 
 impl From<PostingSettingsInput> for PostingSettings {
@@ -299,9 +264,7 @@ impl From<PostingSettingsInput> for PostingSettings {
             recovery: input.recovery.map(Into::into),
             lane_count: input.lane_count,
             packaging: input.packaging.map(Into::into),
-            codec: input.codec.map(Into::into),
-            level: input.level,
-            solid: input.solid,
+            compress: input.compress,
         }
     }
 }
@@ -330,9 +293,7 @@ pub struct PostingSettingsGql {
     pub recovery: Option<PostingRecoveryGql>,
     pub lane_count: Option<u32>,
     pub packaging: Option<PostingPackagingGql>,
-    pub codec: Option<PostingCodecGql>,
-    pub level: Option<u8>,
-    pub solid: Option<bool>,
+    pub compress: Option<bool>,
 }
 
 impl From<PostingSettings> for PostingSettingsGql {
@@ -356,9 +317,7 @@ impl From<PostingSettings> for PostingSettingsGql {
             recovery: settings.recovery.map(Into::into),
             lane_count: settings.lane_count,
             packaging: settings.packaging.map(Into::into),
-            codec: settings.codec.map(Into::into),
-            level: settings.level,
-            solid: settings.solid,
+            compress: settings.compress,
         }
     }
 }
@@ -383,7 +342,7 @@ pub struct PostingResolvedSettingsGql {
 
 impl From<ResolvedSettings> for PostingResolvedSettingsGql {
     fn from(resolved: ResolvedSettings) -> Self {
-        let mut sources = Vec::with_capacity(21);
+        let mut sources = Vec::with_capacity(19);
         let mut source = |field: &str, layer: Layer| {
             sources.push(PostingSettingSourceGql {
                 field: field.to_owned(),
@@ -408,9 +367,7 @@ impl From<ResolvedSettings> for PostingResolvedSettingsGql {
         source("recovery", resolved.recovery.layer);
         source("laneCount", resolved.lane_count.layer);
         source("packaging", resolved.packaging.layer);
-        source("codec", resolved.codec.layer);
-        source("level", resolved.level.layer);
-        source("solid", resolved.solid.layer);
+        source("compress", resolved.compress.layer);
         let lanes = resolved.lane_count.value;
         let values = PostingSettingsGql {
             groups: Some(resolved.groups.value),
@@ -431,9 +388,7 @@ impl From<ResolvedSettings> for PostingResolvedSettingsGql {
             recovery: Some(resolved.recovery.value.into()),
             lane_count: (lanes as usize != BUILT_IN_LANES).then_some(lanes),
             packaging: Some(resolved.packaging.value.into()),
-            codec: Some(resolved.codec.value.into()),
-            level: Some(resolved.level.value),
-            solid: Some(resolved.solid.value),
+            compress: Some(resolved.compress.value),
         };
         Self { values, sources }
     }
@@ -448,8 +403,9 @@ pub struct PostingPlanGql {
     pub file_count: u64,
     /// The articles it posts, recovery articles counted.
     pub article_count: u64,
-    /// The bytes of its files; in 7z mode the archive's estimate, which for
-    /// a compressing codec is the uncompressed size.
+    /// The bytes of its files; in 7z mode the archive's estimate: every
+    /// member at its size plus the 7z framing, an upper bound when members
+    /// are compressed.
     pub payload_bytes: u64,
     /// The recovery set's bytes, estimated from its shape.
     pub recovery_bytes: u64,

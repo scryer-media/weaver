@@ -62,8 +62,8 @@ async fn a_posted_jobs_nzb_is_read_with_a_read_key() {
             total_bytes: 1,
             total_articles: 1,
             staging_bytes: 0,
-            format_version: 2,
-            state: vec![0],
+            plan_format: 2,
+            plan: vec![0],
             tags: Vec::new(),
         })
         .unwrap();

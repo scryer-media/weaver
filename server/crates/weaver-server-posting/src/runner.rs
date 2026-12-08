@@ -15,8 +15,8 @@ use tokio::sync::watch;
 use weaver_nntp::NntpClient;
 use weaver_nntp::pool::ServerId;
 use weaver_posting::{
-    JobContext, JobError, PostJobError, PostingBuffer, RESUME_FORMAT_VERSION, ResumeSink,
-    ResumeState, RunOptions, run_job,
+    CHECKPOINT_FORMAT_VERSION, JobContext, JobError, JobPlan, PLAN_FORMAT_VERSION, PostCheckpoint,
+    PostJobError, PostingBuffer, ResumeSink, RunOptions, decode_plan, run_job,
 };
 use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::{StorageCapacity, StorageRoot};
@@ -42,7 +42,9 @@ enum Turn {
 // A job ready to start, and what it runs over.
 struct Ready {
     id: u64,
-    state: ResumeState,
+    plan: JobPlan,
+    // The last checkpoint saved, if any.
+    checkpoint: Option<PostCheckpoint>,
     base: UploadCounters,
     // The job never started before: nothing under its id on disk is its.
     first: bool,
@@ -225,7 +227,7 @@ async fn turn(
                 return Turn::Idle;
             }
         };
-        let need = PlanSize::of(&ready.state.plan).staging_bytes();
+        let need = PlanSize::of(&ready.plan).staging_bytes();
         let Some(capacity) = &disk.capacity else {
             break (ready, (0, 0));
         };
@@ -378,13 +380,10 @@ fn pick(inner: &Inner, fits: Option<u64>) -> Result<Pick, StateError> {
         return Ok(Pick::Idle);
     };
     let state = match inner.store.load_state(id)? {
-        Some((version, bytes)) if version == i64::from(RESUME_FORMAT_VERSION) => {
-            ResumeState::decode(&bytes).map_err(|error| error.to_string())
-        }
-        Some((version, _)) => Err(format!("the saved state is format {version}")),
+        Some(saved) => decode_saved(saved),
         None => Err("the job has no saved state".to_owned()),
     };
-    let state = match state {
+    let (plan, checkpoint) = match state {
         Ok(state) => state,
         Err(text) => {
             let control = inner.control();
@@ -416,7 +415,8 @@ fn pick(inner: &Inner, fits: Option<u64>) -> Result<Pick, StateError> {
         .unwrap_or_default();
     Ok(Pick::Ready(Box::new(Ready {
         id,
-        state,
+        plan,
+        checkpoint,
         base,
         first,
         client,
@@ -425,19 +425,37 @@ fn pick(inner: &Inner, fits: Option<u64>) -> Result<Pick, StateError> {
     })))
 }
 
-// The sink a run saves its state to: the state with the job's frozen lane
-// count, the row's counters, and its status once it moves on to posting,
-// in one write.
-fn sink(inner: Arc<Inner>, live: Arc<LiveJob>, lanes: usize) -> ResumeSink {
-    Arc::new(move |state: &ResumeState| {
-        let mut saved = state.clone();
-        saved.plan.settings.lane_count = lanes;
-        // Posting once it moves on to posting, and Checking while the
-        // engine says every article is sent and checks remain.
-        let posting = state.progress.recovery.is_some() || state.progress.posting.is_some();
+// A job's saved plan and checkpoint, each decoded under its own format
+// version. Either one unreadable leaves the job unable to resume.
+fn decode_saved(
+    saved: weaver_server_posting_store::SavedState,
+) -> Result<(JobPlan, Option<PostCheckpoint>), String> {
+    if saved.plan_format != i64::from(PLAN_FORMAT_VERSION) {
+        return Err(format!("the saved plan is format {}", saved.plan_format));
+    }
+    let plan = decode_plan(&saved.plan).map_err(|error| format!("the saved plan: {error}"))?;
+    let checkpoint = match saved.checkpoint {
+        None => None,
+        Some((format, _)) if format != i64::from(CHECKPOINT_FORMAT_VERSION) => {
+            return Err(format!("the saved checkpoint is format {format}"));
+        }
+        Some((_, bytes)) => Some(
+            PostCheckpoint::decode(&bytes, &plan)
+                .map_err(|error| format!("the saved checkpoint: {error}"))?,
+        ),
+    };
+    Ok((plan, checkpoint))
+}
+
+// The sink a run saves its checkpoint to: the checkpoint, the row's
+// counters, and its status as the engine moves it (Posting, then Checking
+// while every article is sent and checks remain), in one write. The plan
+// is never written again.
+fn sink(inner: Arc<Inner>, live: Arc<LiveJob>) -> ResumeSink {
+    Arc::new(move |checkpoint: &PostCheckpoint| {
         let phase = live.engine_phase();
-        let status = (posting && live.set_phase(phase)).then_some(phase);
-        let bytes = match saved.encode() {
+        let status = live.set_phase(phase).then_some(phase);
+        let bytes = match checkpoint.encode() {
             Ok(bytes) => bytes,
             Err(error) => {
                 tracing::warn!(id = live.id, %error, "a posting job's state could not be saved");
@@ -448,7 +466,7 @@ fn sink(inner: Arc<Inner>, live: Arc<LiveJob>, lanes: usize) -> ResumeSink {
         let saved =
             inner
                 .store
-                .save_progress(live.id, RESUME_FORMAT_VERSION, bytes, counters, status);
+                .save_progress(live.id, CHECKPOINT_FORMAT_VERSION, bytes, counters, status);
         if status.is_some() {
             inner.changed();
         }
@@ -469,14 +487,14 @@ fn execute(
     par2_bytes: usize,
 ) -> RunEnd {
     let Ready {
-        state,
+        mut plan,
+        checkpoint,
         first,
         client,
         servers,
         connections,
         ..
     } = ready;
-    let ResumeState { mut plan, progress } = state;
     let lanes = plan.settings.lane_count;
     // The run takes no more lanes than the servers have connections, and
     // keeps its staging when it is stopped, so a pause, hold or restart
@@ -494,8 +512,8 @@ fn execute(
     // outputs behind; none of them is resumed from.
     files::remove_par2_residue(&folders.staging);
     let mut options = RunOptions::new(folders.staging.clone(), par2_bytes);
-    options.resume_from = Some(progress);
-    options.resume_sink = Some(sink(Arc::clone(inner), Arc::clone(live), lanes));
+    options.resume_from = checkpoint;
+    options.resume_sink = Some(sink(Arc::clone(inner), Arc::clone(live)));
     let lanes = ServerLanes::new(&client, &servers);
     let context = JobContext {
         lanes: &lanes,

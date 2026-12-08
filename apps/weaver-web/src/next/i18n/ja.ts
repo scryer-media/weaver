@@ -3560,21 +3560,14 @@ export const nextJa: LocaleDictionary = {
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 と PAR3",
   "next.posting.packaging.DIRECT": "そのまま",
   "next.posting.packaging.SEVEN_Z": "7z アーカイブ",
-  "next.posting.codec.STORE": "無圧縮",
-  "next.posting.codec.LZMA_2": "LZMA2",
-  "next.posting.codec.ZSTD": "Zstandard",
   "next.posting.field.packaging": "パッケージ",
-  "next.posting.field.codec": "7z コーデック",
-  "next.posting.field.level": "圧縮レベル",
-  "next.posting.field.solid": "ソリッドアーカイブ",
+  "next.posting.field.compress": "圧縮",
+  "next.posting.help.compress":
+    "7z ジョブがファイルを圧縮するかどうか。オフではすべてのファイルをそのまま格納します。",
+  "next.posting.compressNote":
+    "圧縮できないファイルはそのまま格納され、圧縮できるファイルは LZMA2 レベル 3 で格納されます",
   "next.posting.help.packaging":
     "そのままは各ファイルをそのまま投稿します。7z はファイルを 1 つのアーカイブにまとめて代わりに投稿し、リカバリーセットはアーカイブに対して作ります。",
-  "next.posting.help.codec":
-    "7z アーカイブの符号化方法です。無圧縮で格納するか、圧縮します。",
-  "next.posting.help.level":
-    "圧縮レベルです。LZMA2 は 0〜9、Zstandard は 1〜22 です。",
-  "next.posting.help.solid":
-    "7z アーカイブがファイルを 1 つのストリームとして圧縮するかどうかです。",
   "next.posting.planArchive": "アーカイブ",
   "next.posting.planEmpty": "空の項目",
   "next.posting.planEmptyPacked":

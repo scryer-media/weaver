@@ -20,8 +20,8 @@ use weaver_server_jobs::jobs::job_id_reservation::reserve_next_job_id_tx;
 use weaver_server_settings::tags::{TagStore, delete_job_tags_tx, put_job_tags_tx};
 
 use crate::model::{
-    FIRST_SETTLED_CODE, NewUploadJob, Settle, StatusCounts, UploadCounters, UploadJobRow,
-    UploadKind, UploadStatus,
+    FIRST_SETTLED_CODE, NewUploadJob, SavedState, Settle, StatusCounts, UploadCounters,
+    UploadJobRow, UploadKind, UploadStatus,
 };
 use crate::settings::{
     MAX_PROFILES, POSTING_DEFAULTS_KEY, PostingSettings, SettingsDecodeError, check_profile_name,
@@ -45,7 +45,7 @@ pub const NEXT_QUEUED_FITTING_SQL: &str = "SELECT id FROM upload_jobs WHERE stat
 pub enum StoreError {
     #[error(transparent)]
     State(#[from] StateError),
-    #[error("the job's resume state is {0} bytes, over the {MAX_RESUME_BYTES} byte bound")]
+    #[error("the job's saved state is {0} bytes, over the {MAX_RESUME_BYTES} byte bound")]
     StateTooLarge(usize),
     #[error(transparent)]
     Settings(#[from] SettingsDecodeError),
@@ -208,8 +208,8 @@ where
     // Write `job` under a new job id, with its state and tags, in one
     // transaction. Its id.
     pub fn create(&self, job: NewUploadJob) -> Result<u64, StoreError> {
-        if job.state.len() > MAX_RESUME_BYTES {
-            return Err(StoreError::StateTooLarge(job.state.len()));
+        if job.plan.len() > MAX_RESUME_BYTES {
+            return Err(StoreError::StateTooLarge(job.plan.len()));
         }
         check_tags(&job.tags)?;
         let tagged = !job.tags.is_empty();
@@ -241,12 +241,12 @@ where
                     )
                     .await?;
                     tx.execute(
-                        "INSERT INTO upload_job_state (job_id, format_version, state) \
+                        "INSERT INTO upload_job_state (job_id, plan_format, plan) \
                          VALUES ({}, {}, {})",
                         &[
                             SqlArg::I64(id),
-                            SqlArg::I64(i64::from(job.format_version)),
-                            SqlArg::Bytes(job.state.clone()),
+                            SqlArg::I64(i64::from(job.plan_format)),
+                            SqlArg::Bytes(job.plan.clone()),
                         ],
                     )
                     .await?;
@@ -558,40 +558,51 @@ where
         Ok(started)
     }
 
-    // Job `id`'s resume state: its format version and bytes.
-    pub fn load_state(&self, id: u64) -> Result<Option<(i64, Vec<u8>)>, StateError> {
+    // Job `id`'s saved state: its plan and its last checkpoint.
+    pub fn load_state(&self, id: u64) -> Result<Option<SavedState>, StateError> {
         let datastore = self.db.datastore();
         self.read_sql(async move {
             SqlRuntime::fetch_optional(
                 datastore.read_exec(),
-                "SELECT format_version, state FROM upload_job_state WHERE job_id = {}",
+                "SELECT plan_format, plan, checkpoint_format, checkpoint \
+                 FROM upload_job_state WHERE job_id = {}",
                 &[SqlArg::I64(db_i64(id))],
             )
             .await?
-            .map(|row| Ok((row.i64("format_version")?, row.bytes("state")?)))
+            .map(|row| {
+                let checkpoint = match row.opt_bytes("checkpoint")? {
+                    Some(bytes) => Some((row.i64("checkpoint_format")?, bytes)),
+                    None => None,
+                };
+                Ok(SavedState {
+                    plan_format: row.i64("plan_format")?,
+                    plan: row.bytes("plan")?,
+                    checkpoint,
+                })
+            })
             .transpose()
         })
     }
 
-    // A resume save: the state, the row's counters and, when it moved, its
-    // status, in one transaction. A settled job is left as it is, its
-    // state not written again.
+    // A checkpoint save: the checkpoint, the row's counters and, when it
+    // moved, its status, in one transaction. The plan is not written. A
+    // settled job is left as it is, its checkpoint not written again.
     pub fn save_progress(
         &self,
         id: u64,
-        format_version: u16,
-        state: Vec<u8>,
+        checkpoint_format: u16,
+        checkpoint: Vec<u8>,
         counters: UploadCounters,
         status: Option<UploadStatus>,
     ) -> Result<(), StoreError> {
-        if state.len() > MAX_RESUME_BYTES {
-            return Err(StoreError::StateTooLarge(state.len()));
+        if checkpoint.len() > MAX_RESUME_BYTES {
+            return Err(StoreError::StateTooLarge(checkpoint.len()));
         }
         let datastore = self.db.datastore();
-        let state = Arc::new(state);
+        let checkpoint = Arc::new(checkpoint);
         self.db.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "upload.save_progress", |tx| {
-                let state = Arc::clone(&state);
+                let checkpoint = Arc::clone(&checkpoint);
                 Box::pin(async move {
                     let [posted, failed, reposts, elapsed] = counter_args(&counters);
                     let moved = match status {
@@ -630,13 +641,12 @@ where
                         return Ok(());
                     }
                     tx.execute(
-                        "INSERT INTO upload_job_state (job_id, format_version, state) \
-                         VALUES ({}, {}, {}) ON CONFLICT(job_id) DO UPDATE SET \
-                         format_version = excluded.format_version, state = excluded.state",
+                        "UPDATE upload_job_state SET checkpoint_format = {}, checkpoint = {} \
+                         WHERE job_id = {}",
                         &[
+                            SqlArg::I64(i64::from(checkpoint_format)),
+                            SqlArg::Bytes(checkpoint.to_vec()),
                             SqlArg::I64(db_i64(id)),
-                            SqlArg::I64(i64::from(format_version)),
-                            SqlArg::Bytes(state.to_vec()),
                         ],
                     )
                     .await?;

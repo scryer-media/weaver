@@ -24,8 +24,6 @@ mutation SavePostingDefaults($settings: PostingJobSettingsInput!) {
     recovery
     laneCount
     packaging
-    codec
-    level
-    solid
+    compress
   }
 }

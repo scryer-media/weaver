@@ -22,8 +22,6 @@ query PostingDefaults {
     recovery
     laneCount
     packaging
-    codec
-    level
-    solid
+    compress
   }
 }

@@ -10,13 +10,13 @@ pub mod settings;
 pub mod store;
 
 pub use model::{
-    NewUploadJob, Settle, StatusCounts, UploadCounters, UploadJobRow, UploadKind, UploadStatus,
+    NewUploadJob, SavedState, Settle, StatusCounts, UploadCounters, UploadJobRow, UploadKind,
+    UploadStatus,
 };
 pub use settings::{
-    BUILT_IN_LANES, BUILT_IN_LZMA2_LEVEL, BUILT_IN_ZSTD_LEVEL, CodecSetting, Layer,
-    MAX_PROFILE_NAME_BYTES, MAX_PROFILES, MAX_SETTINGS_BYTES, ObfuscationSetting,
-    POSTING_DEFAULTS_KEY, PackagingSetting, PostingSettings, RecoverySetting, ResolveError,
-    Resolved, ResolvedSettings, SETTINGS_VERSION, SettingsDecodeError, check_layer,
+    BUILT_IN_LANES, Layer, MAX_PROFILE_NAME_BYTES, MAX_PROFILES, MAX_SETTINGS_BYTES,
+    ObfuscationSetting, POSTING_DEFAULTS_KEY, PackagingSetting, PostingSettings, RecoverySetting,
+    ResolveError, Resolved, ResolvedSettings, SETTINGS_VERSION, SettingsDecodeError, check_layer,
     check_profile_name, decode_settings, encode_settings, resolve,
 };
 pub use store::{

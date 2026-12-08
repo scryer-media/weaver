@@ -18,23 +18,21 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use par2_rs::ProgressCallback;
 use thiserror::Error;
 
-use crate::archive::{
-    ArchiveError, ArchiveInputs, MAX_LZMA2_LEVEL, MAX_ZSTD_LEVEL, MIN_ZSTD_LEVEL, Packaging,
-    SevenZCodec, SevenZSettings, archive_estimate, archive_name, write_archive,
-};
+pub use crate::archive::PlannedArchive;
+use crate::archive::{ArchiveError, ArchiveInputs, Packaging, member_decisions, planned_archive};
 use crate::buffer::PostingBuffer;
 use crate::cancel::PostCancel;
 use crate::clock::Clock;
 use crate::driver::{
     CheckpointSink, DEFAULT_CHECK_DELAY, DEFAULT_CHECKPOINT_INTERVAL, DEFAULT_CHECKPOINT_WINDOW,
-    DEFAULT_LINE_LENGTH, PostCheckpoint, PostFile, PostJob, PostJobError, PostLimits, PostProgress,
-    PostResume, PostedJob, post_files_resumable,
+    DEFAULT_LINE_LENGTH, Feed, Gate, Halt, PipelineWorker, PostCheckpoint, PostFile, PostJob,
+    PostJobError, PostLimits, PostProgress, PostResume, PostedJob, Run,
 };
 use crate::geometry::{DEFAULT_ARTICLE_BYTES, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES};
 use crate::identity::IdentityPlan;
@@ -42,9 +40,10 @@ use crate::lanes::PostingLanes;
 use crate::par2_sizing::{Par2Shape, Par2SizingError, par2_shape};
 use crate::recovery::{
     Par2Request, Par3Request, RecoveryError, StagedFile, create_par2, create_par3, hash_file,
-    par3_memory_bytes,
+    par2_names, par3_memory_bytes, par3_names,
 };
-use crate::resume::{RecoveryFile, ResumeProgress, ResumeState};
+use crate::resume::RecoveryFile;
+use crate::sevenz::{ArchiveWork, sevenz_payload};
 use crate::staging::Staging;
 use crate::walk::{FileTime, WalkError, WalkedFile, walk_inputs};
 use weaver_nntp::post_article::{MAX_HEADER_LINE_OCTETS, MAX_LINE_LENGTH, MIN_LINE_LENGTH};
@@ -135,10 +134,6 @@ pub enum SettingsError {
         "the Message-ID domain is empty, over {MAX_DOMAIN_BYTES} bytes, or holds whitespace, a bracket, an @ or a control character"
     )]
     Domain,
-    #[error(
-        "compression level {0} is outside 0..={MAX_LZMA2_LEVEL} for LZMA2 or {MIN_ZSTD_LEVEL}..={MAX_ZSTD_LEVEL} for Zstandard"
-    )]
-    Level(u8),
     #[error("the check delay {0:?} is over {MAX_CHECK_DELAY:?}")]
     CheckDelay(Duration),
     #[error("the recheck delay {0:?} is over {MAX_CHECK_DELAY:?}")]
@@ -176,7 +171,6 @@ impl SettingsError {
             Self::NoGroups | Self::Group(_) | Self::GroupsTooLong => "a newsgroup",
             Self::From => "a From value",
             Self::Domain => "a Message-ID domain",
-            Self::Level(_) => "a compression level",
             Self::CheckDelay(_) => "a check delay",
             Self::RecheckDelay(_) => "a recheck delay",
             Self::BusyRetry(_) => "a busy retry",
@@ -233,16 +227,6 @@ pub fn validate_settings(settings: &JobSettings) -> Result<(), SettingsError> {
             }))
     {
         return Err(SettingsError::Domain);
-    }
-    if let Packaging::SevenZ(SevenZSettings { codec, .. }) = settings.packaging {
-        match codec {
-            SevenZCodec::Store => {}
-            SevenZCodec::Lzma2 { level } if level <= MAX_LZMA2_LEVEL => {}
-            SevenZCodec::Zstd { level } if (MIN_ZSTD_LEVEL..=MAX_ZSTD_LEVEL).contains(&level) => {}
-            SevenZCodec::Lzma2 { level } | SevenZCodec::Zstd { level } => {
-                return Err(SettingsError::Level(level));
-            }
-        }
     }
     if settings.check_delay > MAX_CHECK_DELAY {
         return Err(SettingsError::CheckDelay(settings.check_delay));
@@ -337,36 +321,12 @@ impl JobPlan {
             .map(par3_memory_bytes)
     }
 
-    // The bytes the archive's LZMA2 coder holds, when the job writes one
-    // with LZMA2.
+    // The bytes the archive's LZMA2 coder holds for its largest compressed
+    // member, when the job compresses one.
     pub fn lzma2_memory_bytes(&self) -> Option<u64> {
-        match &self.settings.packaging {
-            Packaging::SevenZ(sevenz) => crate::archive::lzma2_memory_bytes(sevenz.codec),
-            Packaging::Direct => None,
-        }
-    }
-}
-
-// The archive a 7z-mode job posts.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlannedArchive {
-    pub name: String,
-    // The most bytes it can take; see `archive_estimate`.
-    pub estimate_bytes: u64,
-}
-
-// The archive `settings` make of these inputs, if they make one.
-pub(crate) fn planned_archive(
-    name: &str,
-    inputs: ArchiveInputs<'_>,
-    settings: &JobSettings,
-) -> Option<PlannedArchive> {
-    match &settings.packaging {
-        Packaging::Direct => None,
-        Packaging::SevenZ(sevenz) => Some(PlannedArchive {
-            name: archive_name(name),
-            estimate_bytes: archive_estimate(inputs, sevenz),
-        }),
+        self.archive
+            .as_ref()
+            .and_then(|archive| crate::archive::lzma2_memory_bytes(archive, &self.files))
     }
 }
 
@@ -420,7 +380,9 @@ pub enum JobError {
     Cancelled,
 }
 
-// Walk `inputs` (files and folders inside `base`) and size the job.
+// Walk `inputs` (files and folders inside `base`) and size the job. In 7z
+// mode with compression on, the head of each file is read to decide how it
+// is coded; otherwise nothing is read.
 pub fn plan_job(
     name: &str,
     base: &Path,
@@ -435,15 +397,24 @@ pub fn plan_job(
     if walked.files.is_empty() {
         return Err(JobError::NoFiles);
     }
-    let archive = planned_archive(
-        name,
-        ArchiveInputs {
-            files: &walked.files,
-            empty_files: &walked.empty_files,
-            empty_dirs: &walked.empty_dirs,
-        },
-        &settings,
-    );
+    // In 7z mode with compression on, each member's head is read here, to
+    // decide whether it is stored.
+    let archive = match settings.packaging {
+        Packaging::Direct => None,
+        Packaging::SevenZ(sevenz) => {
+            let stored = member_decisions(&walked.files, sevenz).map_err(JobError::Archive)?;
+            Some(planned_archive(
+                name,
+                ArchiveInputs {
+                    files: &walked.files,
+                    empty_files: &walked.empty_files,
+                    empty_dirs: &walked.empty_dirs,
+                },
+                stored,
+                &settings.identity.seed,
+            ))
+        }
+    };
     let par2 = match settings.recovery {
         Recovery::None => None,
         Recovery::Par2 | Recovery::Par3 | Recovery::Par2AndPar3 => {
@@ -466,10 +437,10 @@ pub fn plan_job(
     })
 }
 
-// Called with the job's resume state as it moves on, at a bounded rate.
-// Returns why a state could not be saved; see `PostResume::sink` for what a
-// failed save means to the run.
-pub type ResumeSink = Arc<dyn Fn(&ResumeState) -> Result<(), String> + Send + Sync>;
+// Called with the job's checkpoint as it moves on, at a bounded rate and
+// only when it changed. Returns why it could not be saved; see
+// `PostResume::sink` for what a failed save means to the run.
+pub type ResumeSink = Arc<dyn Fn(&PostCheckpoint) -> Result<(), String> + Send + Sync>;
 
 // Called with an input's index once the archive has read all of it.
 pub type ArchiveProgress = Arc<dyn Fn(usize) + Send + Sync>;
@@ -484,9 +455,8 @@ pub struct RunOptions {
     pub par2_progress: Option<ProgressCallback>,
     // Told each input's index once the archive has read all of it.
     pub archive_progress: Option<ArchiveProgress>,
-    // The progress of the last resume state a sink was given, for a run of
-    // that state's plan.
-    pub resume_from: Option<ResumeProgress>,
+    // The last checkpoint a sink was given, for a run of the same plan.
+    pub resume_from: Option<PostCheckpoint>,
     pub resume_sink: Option<ResumeSink>,
     // See `PostResume`.
     pub checkpoint_window: u32,
@@ -564,6 +534,46 @@ fn run<L: PostingLanes, C: Clock>(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SetKind {
+    Par2,
+    Par3,
+}
+
+// One recovery set: its kind, and the names its files are posted under,
+// known before it is made.
+struct RecoverySet {
+    kind: SetKind,
+    names: Vec<String>,
+}
+
+// The job's recovery sets, PAR2 then PAR3 as it asks.
+fn recovery_sets(plan: &JobPlan) -> Vec<RecoverySet> {
+    let Some(shape) = &plan.par2 else {
+        return Vec::new();
+    };
+    let recovery = plan.settings.recovery;
+    let mut sets = Vec::new();
+    if recovery.par2() {
+        sets.push(RecoverySet {
+            kind: SetKind::Par2,
+            names: par2_names(&plan.name, shape),
+        });
+    }
+    if recovery.par3() {
+        sets.push(RecoverySet {
+            kind: SetKind::Par3,
+            names: par3_names(&plan.name, shape),
+        });
+    }
+    sets
+}
+
+// The payload posts from the start: a pipeline worker per part of the job
+// (the payload, then each recovery set), all started together. A recovery
+// worker makes its set once the payload's inputs are complete, while the
+// payload posts; PAR3 waits for PAR2 when the job makes both, so one set is
+// made at a time.
 fn run_staged<L: PostingLanes, C: Clock>(
     plan: &JobPlan,
     options: &RunOptions,
@@ -571,295 +581,303 @@ fn run_staged<L: PostingLanes, C: Clock>(
     staging: &mut Staging,
 ) -> Result<PostedJob, JobError> {
     let prior = options.resume_from.as_ref();
-    // The state the sink is given: the plan before anything is made, the
-    // recovery files once they are, then each checkpoint the driver saves.
-    // A save before the driver's may fail without harm: nothing is offered
-    // before the driver's first save, which carries all of it.
-    let state = options.resume_sink.as_ref().map(|sink| {
-        let state = ResumeState {
-            plan: plan.clone(),
-            progress: prior.cloned().unwrap_or_default(),
-        };
-        let _ = sink(&state);
-        (Mutex::new(state), sink)
-    });
-    // In 7z mode the archive is the payload, and the recovery set is sized
-    // over the archive as written.
-    let archive = match &plan.settings.packaging {
-        Packaging::Direct => None,
-        Packaging::SevenZ(sevenz) => Some(staged_archive(
-            plan,
-            sevenz,
-            options,
-            prior.and_then(|prior| prior.archive.as_ref()),
-            staging,
-            context.cancel,
-        )?),
+    let sets = recovery_sets(plan);
+    let job = post_job(plan, &sets, staging.dir());
+    let payload_files = match &plan.archive {
+        Some(_) => 1,
+        None => plan.files.len(),
     };
-    if let (Some((state, sink)), Some(archive)) = (&state, &archive) {
-        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
-        let listed = listed_file(archive);
-        if state.progress.archive.as_ref() != Some(&listed) {
-            state.progress.archive = Some(listed);
-            let _ = sink(&state);
-        }
+    let mut owners = vec![0u32; payload_files];
+    for (at, set) in sets.iter().enumerate() {
+        owners.extend(std::iter::repeat_n(at as u32 + 1, set.names.len()));
     }
-    let archive_input = archive.as_ref().map(|archive| WalkedFile {
-        path: archive.path.clone(),
-        name: archive.name.clone(),
-        size: archive.size,
-        modified: FileTime { secs: 0, nanos: 0 },
-    });
-    let payload = archive_input
-        .as_ref()
-        .map_or(plan.files.as_slice(), std::slice::from_ref);
-    let shape = match (&plan.par2, &archive) {
-        (Some(_), Some(archive)) => Some(par2_shape(&[archive.size], plan.settings.article_bytes)?),
-        (shape, _) => shape.clone(),
+    let save = |checkpoint: PostCheckpoint| match &options.resume_sink {
+        Some(sink) => sink(&checkpoint),
+        None => Ok(()),
     };
-    let recovery = match &shape {
-        None => Vec::new(),
-        Some(shape) => staged_recovery(
-            plan,
-            payload,
-            shape,
-            options,
-            prior.and_then(|prior| prior.recovery.as_deref()),
-            staging,
-            context.cancel,
-        )?,
-    };
-    if let (Some((state, sink)), Some(_)) = (&state, &shape) {
-        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
-        let listed: Vec<RecoveryFile> = recovery.iter().map(listed_file).collect();
-        if state.progress.recovery.as_ref() != Some(&listed) {
-            state.progress.recovery = Some(listed);
-            let _ = sink(&state);
-        }
+    let staging = Mutex::new(staging);
+    let staging = &staging;
+    // The archive once whole, in 7z mode: what the recovery sets cover.
+    let archive_file = OnceLock::new();
+    let archive_file = &archive_file;
+    let mut workers: Vec<PipelineWorker<'_, '_, C, JobError>> = Vec::with_capacity(sets.len() + 1);
+    match &plan.archive {
+        Some(archive) => workers.push(Box::new(move |feed: &Feed<'_, '_, C>| {
+            sevenz_payload(
+                feed,
+                ArchiveWork {
+                    plan,
+                    archive,
+                    staging,
+                    prior,
+                    saves: options.resume_sink.is_some(),
+                    interval: options.checkpoint_interval,
+                    progress: options.archive_progress.clone(),
+                    written: archive_file,
+                },
+            )
+        })),
+        None => workers.push(Box::new(|feed: &Feed<'_, '_, C>| {
+            direct_payload(feed, plan)
+        })),
     }
-    let save = |checkpoint: PostCheckpoint| {
-        let Some((state, sink)) = &state else {
-            return Ok(());
-        };
-        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.progress.posting = Some(checkpoint);
-        sink(&state)
-    };
-
-    let job = post_job(plan, payload, &recovery);
-    let posted = post_files_resumable(
-        &job,
-        context.lanes,
-        context.clock,
-        context.buffer,
-        context.progress,
-        context.cancel,
-        PostResume {
-            prior: prior.and_then(|prior| prior.posting.as_ref()),
-            sink: state.is_some().then_some(&save as &CheckpointSink<'_>),
+    let mut first = payload_files as u32;
+    for (at, set) in sets.iter().enumerate() {
+        let listed = listed_set(prior, set);
+        let after_par2 = at > 0 && set.kind == SetKind::Par3;
+        let set_first = first;
+        first += set.names.len() as u32;
+        workers.push(Box::new(move |feed: &Feed<'_, '_, C>| {
+            recovery_worker(
+                feed,
+                RecoveryWork {
+                    plan,
+                    options,
+                    set,
+                    first: set_first,
+                    listed: listed.as_deref(),
+                    staging,
+                    after_par2,
+                    archive_file,
+                },
+            )
+        }));
+    }
+    let run = Run {
+        job: &job,
+        lanes: context.lanes,
+        clock: context.clock,
+        buffer: context.buffer,
+        progress: context.progress,
+        cancel: context.cancel,
+        resume: PostResume {
+            prior,
+            sink: options
+                .resume_sink
+                .is_some()
+                .then_some(&save as &CheckpointSink<'_>),
             window: options.checkpoint_window,
             interval: options.checkpoint_interval,
         },
-    );
-    let posted = match posted {
+    };
+    let posted = match run.post(&owners, workers) {
         Ok(posted) => posted,
-        Err(PostJobError::Cancelled) => return Err(JobError::Cancelled),
-        Err(PostJobError::SizeChanged { name, .. }) => return Err(JobError::InputChanged { name }),
-        Err(error) => return Err(JobError::Post(error)),
+        Err(Halt::Worker(error)) => return Err(error),
+        Err(Halt::Post(error)) => return Err(post_error(error)),
     };
     confirm_inputs(plan)?;
     Ok(posted)
 }
 
-// The recovery sets in staging, PAR2 then PAR3 as the job asks: the files
-// a resumed run's state lists when the
-// plan keeps staging and each is there at its size and hash, else written
-// again. Files the state lists are the job's own, so a set written again
-// first deletes them, and must come out as the state lists it: some of it
-// may be posted already.
-fn staged_recovery(
-    plan: &JobPlan,
-    payload: &[WalkedFile],
-    shape: &Par2Shape,
-    options: &RunOptions,
-    listed: Option<&[RecoveryFile]>,
-    staging: &mut Staging,
+fn post_error(error: PostJobError) -> JobError {
+    match error {
+        PostJobError::Cancelled => JobError::Cancelled,
+        PostJobError::SizeChanged { name, .. } => JobError::InputChanged { name },
+        error => JobError::Post(error),
+    }
+}
+
+// The payload worker in direct mode: the payload's inputs are the plan's
+// files, complete from the start, and it posts them in plan order.
+fn direct_payload<C: Clock>(feed: &Feed<'_, '_, C>, plan: &JobPlan) -> Result<(), JobError> {
+    feed.raise(Gate::PayloadInputs);
+    // The files are on disk already.
+    feed.written(u64::MAX);
+    for (index, file) in plan.files.iter().enumerate() {
+        if !feed
+            .open(index as u32, &file.path, file.size)
+            .map_err(post_error)?
+        {
+            return Ok(());
+        }
+    }
+    feed.post();
+    Ok(())
+}
+
+// What a recovery worker is given.
+struct RecoveryWork<'a, 's> {
+    plan: &'a JobPlan,
+    options: &'a RunOptions,
+    set: &'a RecoverySet,
+    // The job's index of the set's first file.
+    first: u32,
+    // The set as the checkpoint the run resumed from lists it.
+    listed: Option<&'a [RecoveryFile]>,
+    staging: &'a Mutex<&'s mut Staging>,
+    // Wait for the PAR2 set to be made first.
+    after_par2: bool,
+    // In 7z mode, the archive the set covers, once it is whole.
+    archive_file: &'a OnceLock<WalkedFile>,
+}
+
+fn recovery_worker<C: Clock>(
+    feed: &Feed<'_, '_, C>,
+    work: RecoveryWork<'_, '_>,
+) -> Result<(), JobError> {
+    if !feed.wait(Gate::PayloadInputs) || (work.after_par2 && !feed.wait(Gate::Par2Made)) {
+        return Ok(());
+    }
+    let made = staged_set(&work, feed.cancel())?;
+    if work.set.kind == SetKind::Par2 {
+        feed.raise(Gate::Par2Made);
+    }
+    feed.staged(made.iter().map(listed_file).collect());
+    // The set is made whole before any of it is shipped.
+    feed.written(u64::MAX);
+    for (offset, file) in made.iter().enumerate() {
+        if !feed
+            .open(work.first + offset as u32, &file.path, file.size)
+            .map_err(post_error)?
+        {
+            return Ok(());
+        }
+    }
+    feed.post();
+    Ok(())
+}
+
+// The files of `set` the checkpoint lists, in the set's order; none when
+// it lists none of them.
+fn listed_set(prior: Option<&PostCheckpoint>, set: &RecoverySet) -> Option<Vec<RecoveryFile>> {
+    let staged = &prior?.staging;
+    let listed: Vec<RecoveryFile> = set
+        .names
+        .iter()
+        .filter_map(|name| staged.iter().find(|file| &file.name == name).cloned())
+        .collect();
+    (!listed.is_empty()).then_some(listed)
+}
+
+fn lock<'g, 's>(staging: &'g Mutex<&'s mut Staging>) -> std::sync::MutexGuard<'g, &'s mut Staging> {
+    staging.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+// A recovery set in staging: the files the checkpoint lists when the plan
+// keeps staging and each is there at its size and hash, else written again.
+// Files the checkpoint lists are the job's own, so a set written again
+// first deletes them, and must come out as the checkpoint lists it: some of
+// it may be posted already. A set must come out under the names the job
+// declared for it.
+fn staged_set(
+    work: &RecoveryWork<'_, '_>,
     cancel: &PostCancel,
 ) -> Result<Vec<StagedFile>, JobError> {
-    // Only the recovery files are deleted here: an archive staged before
-    // them stays.
-    if let Some(listed) = listed {
-        let paths: Vec<PathBuf> = listed
-            .iter()
-            .map(|file| staging.dir().join(&file.name))
-            .collect();
+    let plan = work.plan;
+    let dir = lock(work.staging).dir().to_path_buf();
+    if let Some(listed) = work.listed {
+        let paths: Vec<PathBuf> = listed.iter().map(|file| dir.join(&file.name)).collect();
+        let mut staging = lock(work.staging);
         for path in &paths {
             staging.made(path.clone());
         }
+        drop(staging);
         if plan.settings.keep_staging
-            && let Some(kept) = kept_recovery(staging.dir(), listed)
+            && listed.len() == work.set.names.len()
+            && let Some(kept) = kept_recovery(&dir, listed)
         {
             return Ok(kept);
         }
-        staging.delete_some(&paths).map_err(JobError::Staging)?;
+        lock(work.staging)
+            .delete_some(&paths)
+            .map_err(JobError::Staging)?;
     }
-    let dir = staging.dir().to_path_buf();
-    let recovery = plan.settings.recovery;
-    let mut made = Vec::new();
-    let mut written = Vec::new();
-    if recovery.par2() {
-        let request = Par2Request {
-            staging: &dir,
-            stem: &plan.name,
-            shape,
-            memory_limit: options.par2_memory_limit,
-            progress: options.par2_progress.clone(),
-        };
-        let par2 = create_par2(payload, &request, cancel, &mut |path| {
-            staging.made(path.to_path_buf());
-            written.push(path.to_path_buf());
-        });
-        made = recovery_made(par2, staging, &written)?;
-    }
-    if recovery.par3() {
-        // In direct mode the PAR3 set records the empty files and folders;
-        // in 7z mode they are in the archive it covers.
-        let (empty_files, empty_dirs) = if plan.archive.is_some() {
-            (&[][..], &[][..])
-        } else {
-            (plan.empty_files.as_slice(), plan.empty_dirs.as_slice())
-        };
-        let request = Par3Request {
-            staging: &dir,
-            stem: &plan.name,
-            shape,
-            memory_limit: u64::try_from(options.par2_memory_limit).unwrap_or(u64::MAX),
-        };
-        let par3 = create_par3(
-            payload,
-            empty_files,
-            empty_dirs,
-            &request,
-            cancel,
-            &mut |path| {
-                staging.made(path.to_path_buf());
-                written.push(path.to_path_buf());
-            },
-        );
-        made.extend(recovery_made(par3, staging, &written)?);
-    }
-    if let Some(listed) = listed {
-        let differs =
-            (0..listed.len().max(made.len())).find_map(|at| match (listed.get(at), made.get(at)) {
-                (Some(was), Some(now))
-                    if was.name == now.name && was.size == now.size && was.blake3 == now.blake3 =>
-                {
-                    None
-                }
-                (Some(was), _) => Some(was.name.clone()),
-                (None, Some(now)) => Some(now.name.clone()),
-                (None, None) => None,
-            });
-        if let Some(name) = differs {
-            return Err(JobError::RecoveryChanged { name });
-        }
-    }
-    Ok(made)
-}
-
-// One recovery set's outcome. A set cut short is never listed in a resume
-// state, so what the run wrote of the recovery is deleted now rather than
-// kept: a resumed run writes it again.
-fn recovery_made(
-    made: Result<Vec<StagedFile>, RecoveryError>,
-    staging: &mut Staging,
-    written: &[PathBuf],
-) -> Result<Vec<StagedFile>, JobError> {
-    match made {
-        Ok(made) => Ok(made),
-        Err(RecoveryError::Cancelled) => {
-            staging.delete_some(written).map_err(JobError::Staging)?;
-            Err(JobError::Cancelled)
-        }
-        Err(error) => Err(JobError::Recovery(error)),
-    }
-}
-
-// The archive in staging: the one a resumed run's state lists when the plan
-// keeps staging and it is there at its size and hash, else written again.
-// It is in the staging list before its first byte is written. One written
-// again must come out as the state lists it: some of it may be posted
-// already.
-fn staged_archive(
-    plan: &JobPlan,
-    sevenz: &SevenZSettings,
-    options: &RunOptions,
-    listed: Option<&RecoveryFile>,
-    staging: &mut Staging,
-    cancel: &PostCancel,
-) -> Result<StagedFile, JobError> {
-    let name = archive_name(&plan.name);
-    let path = staging.dir().join(&name);
-    if let Some(listed) = listed
-        && listed.name != name
-    {
-        return Err(JobError::ArchiveChanged { name });
-    }
-    staging.made(path.clone());
-    if let Some(listed) = listed
-        && plan.settings.keep_staging
-        && let Some(kept) = kept_recovery(staging.dir(), std::slice::from_ref(listed))
-    {
-        return Ok(kept.into_iter().next().expect("one file listed"));
-    }
-    let progress = options.archive_progress.clone();
-    let written = write_archive(
-        &path,
-        ArchiveInputs {
-            files: &plan.files,
-            empty_files: &plan.empty_files,
-            empty_dirs: &plan.empty_dirs,
-        },
-        sevenz,
-        cancel,
-        &|index| {
-            if let Some(progress) = &progress {
-                progress(index);
+    let planned = plan.par2.as_ref().expect("a recovery set has a shape");
+    // In 7z mode the set covers the archive as written, in as many slices as
+    // it takes; the recovery blocks stay as planned over its estimate.
+    let archive_only;
+    let (files, empty_files, empty_dirs, shape): (&[WalkedFile], &[String], &[String], Par2Shape) =
+        match work.archive_file.get() {
+            Some(archive) => {
+                archive_only = [archive.clone()];
+                let input_blocks = archive.size.div_ceil(planned.slice_bytes.max(1));
+                let shape = Par2Shape {
+                    input_blocks: u32::try_from(input_blocks).unwrap_or(u32::MAX),
+                    ..planned.clone()
+                };
+                (&archive_only, &[], &[], shape)
             }
-        },
-    );
-    match written {
-        Ok(()) => {}
-        // An archive cut short is never listed in a resume state, so it is
-        // deleted now rather than kept: a resumed run writes it again.
-        Err(ArchiveError::Cancelled) => {
-            staging
-                .delete_some(std::slice::from_ref(&path))
+            None => (
+                &plan.files,
+                &plan.empty_files,
+                &plan.empty_dirs,
+                planned.clone(),
+            ),
+        };
+    let shape = &shape;
+    let mut written = Vec::new();
+    let mut made_one = |path: &Path| {
+        lock(work.staging).made(path.to_path_buf());
+        written.push(path.to_path_buf());
+    };
+    let made = match work.set.kind {
+        SetKind::Par2 => {
+            let request = Par2Request {
+                staging: &dir,
+                stem: &plan.name,
+                shape,
+                memory_limit: work.options.par2_memory_limit,
+                progress: work.options.par2_progress.clone(),
+            };
+            create_par2(files, &request, cancel, &mut made_one)
+        }
+        SetKind::Par3 => {
+            let request = Par3Request {
+                staging: &dir,
+                stem: &plan.name,
+                shape,
+                memory_limit: u64::try_from(work.options.par2_memory_limit).unwrap_or(u64::MAX),
+            };
+            create_par3(
+                files,
+                empty_files,
+                empty_dirs,
+                &request,
+                cancel,
+                &mut made_one,
+            )
+        }
+    };
+    let made = match made {
+        Ok(made) => made,
+        // A set cut short is never listed in a checkpoint, so what the run
+        // wrote of it is deleted now rather than kept: a resumed run writes
+        // it again.
+        Err(RecoveryError::Cancelled) => {
+            lock(work.staging)
+                .delete_some(&written)
                 .map_err(JobError::Staging)?;
             return Err(JobError::Cancelled);
         }
-        Err(ArchiveError::InputChanged { name }) => return Err(JobError::InputChanged { name }),
-        Err(error) => return Err(JobError::Archive(error)),
+        Err(error) => return Err(JobError::Recovery(error)),
+    };
+    // The set may come out in another order than the names were declared
+    // in; each file goes to its declared place.
+    let mut found: Vec<&str> = made.iter().map(|file| file.name.as_str()).collect();
+    found.sort_unstable();
+    let mut expected: Vec<&str> = work.set.names.iter().map(String::as_str).collect();
+    expected.sort_unstable();
+    if found != expected {
+        return Err(JobError::Recovery(RecoveryError::Names {
+            expected: work.set.names.clone(),
+            found: made.iter().map(|file| file.name.clone()).collect(),
+        }));
     }
-    let size = std::fs::metadata(&path).map_err(JobError::Staging)?.len();
-    if cancel.is_cancelled() {
-        staging
-            .delete_some(std::slice::from_ref(&path))
-            .map_err(JobError::Staging)?;
-        return Err(JobError::Cancelled);
+    let mut made = made;
+    made.sort_by_key(|file| work.set.names.iter().position(|name| *name == file.name));
+    if let Some(listed) = work.listed {
+        let differs = listed.iter().find(|was| {
+            !made
+                .iter()
+                .any(|now| now.name == was.name && now.size == was.size && now.blake3 == was.blake3)
+        });
+        if let Some(was) = differs {
+            return Err(JobError::RecoveryChanged {
+                name: was.name.clone(),
+            });
+        }
     }
-    let blake3 = hash_file(&path).map_err(JobError::Staging)?;
-    if let Some(listed) = listed
-        && (listed.size != size || listed.blake3 != blake3)
-    {
-        return Err(JobError::ArchiveChanged { name });
-    }
-    Ok(StagedFile {
-        path,
-        name,
-        size,
-        blake3,
-    })
+    Ok(made)
 }
 
 // A staged file as a resume state lists it.
@@ -891,22 +909,37 @@ fn kept_recovery(dir: &Path, listed: &[RecoveryFile]) -> Option<Vec<StagedFile>>
         .collect()
 }
 
-// The driver's job: the payload (the files in path order, or the archive),
-// then the PAR2 index and its volumes by size, then the PAR3 index and its
-// volumes by size.
-fn post_job(plan: &JobPlan, payload: &[WalkedFile], recovery: &[StagedFile]) -> PostJob {
+// The driver's job: the payload files in path order (in 7z mode the
+// archive), then the PAR2 index
+// and its volumes by size, then the PAR3 index and its volumes by size. A
+// recovery file's size is set when its worker opens it, once it is made.
+fn post_job(plan: &JobPlan, sets: &[RecoverySet], staging: &Path) -> PostJob {
     let settings = &plan.settings;
+    let payload: Vec<PostFile> = match &plan.archive {
+        // Its size is set when its worker opens it, once it is sized.
+        Some(archive) => vec![PostFile {
+            path: staging.join(&archive.name),
+            name: archive.name.clone(),
+            size: 0,
+        }],
+        None => plan
+            .files
+            .iter()
+            .map(|file| PostFile {
+                path: file.path.clone(),
+                name: file.name.clone(),
+                size: file.size,
+            })
+            .collect(),
+    };
     let files = payload
-        .iter()
-        .map(|file| PostFile {
-            path: file.path.clone(),
-            name: file.name.clone(),
-            size: file.size,
-        })
-        .chain(recovery.iter().map(|file| PostFile {
-            path: file.path.clone(),
-            name: file.name.clone(),
-            size: file.size,
+        .into_iter()
+        .chain(sets.iter().flat_map(|set| {
+            set.names.iter().map(|name| PostFile {
+                path: staging.join(name),
+                name: name.clone(),
+                size: 0,
+            })
         }))
         .collect();
     PostJob {

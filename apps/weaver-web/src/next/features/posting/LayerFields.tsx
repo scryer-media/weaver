@@ -34,7 +34,6 @@ function shown(
   if (field === "recovery") return t(`next.posting.recovery.${String(value)}`);
   if (field === "packaging")
     return t(`next.posting.packaging.${String(value)}`);
-  if (field === "codec") return t(`next.posting.codec.${String(value)}`);
   return String(value);
 }
 
@@ -42,20 +41,18 @@ const NUMBER_FIELDS = new Set<PostingField>([
   "articleBytes",
   "lineLength",
   "checkDelayMs",
-  "level",
   "laneCount",
 ]);
 
 /** Fields that are a switch: on, off, or taken from the layer beneath. */
-const SWITCH_FIELDS = new Set<PostingField>(["check", "solid"]);
+const SWITCH_FIELDS = new Set<PostingField>(["check", "compress"]);
 
 const CHOICES: Partial<Record<PostingField, readonly string[]>> = {
   obfuscation: ["NONE", "NAMES", "FULL"],
   check: ["true", "false"],
   recovery: ["NONE", "PAR_2", "PAR_3", "PAR_2_AND_PAR_3"],
   packaging: ["DIRECT", "SEVEN_Z"],
-  codec: ["STORE", "LZMA_2", "ZSTD"],
-  solid: ["true", "false"],
+  compress: ["true", "false"],
 };
 
 /**
@@ -184,20 +181,30 @@ export function LayerFields({
       control: {
         kind: "custom",
         control: (
-          <span className="flex items-center gap-2">
-            <FieldControlView spec={inner} />
-            {layer === "JOB" ? (
-              <SecondaryButton
-                size="compact"
-                icon="reset"
-                title={t("next.posting.reset")}
-                onClick={() => {
-                  if (field === "groups") setGroupsText("");
-                  patch(field, null);
-                }}
+          <span className="flex flex-col items-start gap-2">
+            <span className="flex items-center gap-2">
+              <FieldControlView spec={inner} />
+              {layer === "JOB" ? (
+                <SecondaryButton
+                  size="compact"
+                  icon="reset"
+                  title={t("next.posting.reset")}
+                  onClick={() => {
+                    if (field === "groups") setGroupsText("");
+                    patch(field, null);
+                  }}
+                >
+                  {t("next.posting.reset")}
+                </SecondaryButton>
+              ) : null}
+            </span>
+            {field === "compress" ? (
+              <span
+                role="note"
+                className="max-w-[360px] rounded-[6px] bg-wv-cell-hover px-3 py-2 text-[12px] leading-[1.5] text-wv-secondary"
               >
-                {t("next.posting.reset")}
-              </SecondaryButton>
+                {t("next.posting.compressNote")}
+              </span>
             ) : null}
           </span>
         ),

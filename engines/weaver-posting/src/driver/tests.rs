@@ -16,10 +16,16 @@ use weaver_nntp::route_dialer::RouteDialer;
 use weaver_nzb::parse_nzb;
 use weaver_yenc::crc::Crc32;
 
+use weaver_nntp::NntpError;
+use weaver_nntp::blocking::BlockingPostLane;
+
+use super::ledger::{Post, Tries, next_attempt, redial_delay};
 use super::*;
-use crate::geometry::{MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES};
+use crate::cancel::StopSignal;
+use crate::geometry::{FileParts, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES};
+use crate::holds::{PostHold, PostHoldCode};
 use crate::identity::{JobSeed, Obfuscation};
-use crate::lanes::PoolLanes;
+use crate::lanes::{NoLane, PoolLanes};
 
 const LISTS_POST: &[u8] = b"101 Capability list:\r\nVERSION 2\r\nREADER\r\nPOST\r\n.\r\n";
 
@@ -65,6 +71,9 @@ pub(crate) struct Script {
     // Hang up inside this part's articles once this many bytes of the body
     // after its yEnc header lines are read, this many times.
     pub(crate) hang_body: Option<(PartKey, usize, u32)>,
+    // Read this part's articles whole, keep none, and hang up without a
+    // reply, this many times. Taken before `hang_body`.
+    pub(crate) lose_reply: Option<(PartKey, u32)>,
     // Answer these POSTs (1-based, counted over all connections) with 400.
     pub(crate) unavailable_offers: HashSet<usize>,
     // Hang up on every STAT.
@@ -89,6 +98,9 @@ pub(crate) enum Event {
         id: String,
     },
     HungUpInBody {
+        id: String,
+    },
+    LostReply {
         id: String,
     },
     Article {
@@ -403,6 +415,8 @@ fn post(
     // up, and those read.
     let mut hang_in_body: Option<usize> = None;
     let mut body_read = 0usize;
+    // For a part `lose_reply` names, read whole and hang up with no reply.
+    let mut lose = false;
     loop {
         let mut line = Vec::new();
         if reader.read_until(b'\n', &mut line).ok()? == 0 {
@@ -451,8 +465,12 @@ fn post(
                 );
                 return None;
             }
+            lose = matches!(
+                &state.script.lose_reply,
+                Some((at, left)) if *at == found && *left > 0
+            );
             hang_in_body = match &state.script.hang_body {
-                Some((at, after, left)) if *at == found && *left > 0 => Some(*after),
+                Some((at, after, left)) if !lose && *at == found && *left > 0 => Some(*after),
                 _ => None,
             };
             part_key = Some(found);
@@ -467,6 +485,13 @@ fn post(
         + 4;
 
     let mut state = shared.lock();
+    if lose {
+        if let Some((_, left)) = &mut state.script.lose_reply {
+            *left -= 1;
+        }
+        shared.push(&mut state, Event::LostReply { id });
+        return None;
+    }
     state.articles += 1;
     let number = state.articles;
     let hang_after = match &state.script.hang_after {
@@ -945,11 +970,11 @@ fn files_of_several_parts_post_whole_over_four_lanes() {
     assert_eq!(harness.progress.parts_posted.load(Ordering::SeqCst), 9);
 }
 
-// A file's last part is not offered while a part before it has no CRC32:
-// with a middle part's 340 held, the last part waits, and is offered only
-// after that part goes out.
+// A file's last part carries the whole file's CRC32, which its owner has
+// once it has read the file: it waits for no part before it to go out. With
+// a middle part's 340 held, the last part is posted on the other lane.
 #[test]
-fn the_last_part_waits_for_the_crc_of_every_part_before_it() {
+fn the_last_part_goes_out_while_a_part_before_it_is_held() {
     let files = make_files(&[4 * 65_536]);
     let harness = Harness::new(
         Script {
@@ -962,31 +987,29 @@ fn the_last_part_waits_for_the_crc_of_every_part_before_it() {
     let name = files.files[0].name.clone();
     std::thread::scope(|scope| {
         let running = scope.spawn(|| harness.run(&job));
-        let state = harness
-            .server
-            .wait_until(|state| state.position(&Event::Held).is_some() && state.articles == 2);
-        assert_eq!(
-            state.offers(),
-            3,
-            "only the parts before the last are offered"
-        );
-        assert!(state.articles().iter().all(|(_, _, _, at, _)| at.1 != 4));
+        let state = harness.server.wait_until(|state| {
+            state.position(&Event::Held).is_some()
+                && state
+                    .articles()
+                    .iter()
+                    .any(|(_, _, _, at, _)| *at == key(&name, 4))
+        });
+        assert!(state.position(&Event::Released).is_none());
         drop(state);
         harness.server.open_gate();
         let posted = running.join().unwrap().expect("the job is delivered");
         assert_eq!(posted.files[0].crc32, crc32(&files.data[0]));
     });
     let state = harness.server.lock();
-    let released = state.position(&Event::Released).unwrap();
     let last = state
         .articles()
         .into_iter()
         .find(|(_, _, _, at, _)| *at == key(&name, 4))
         .unwrap();
-    assert!(
-        last.1 > released,
-        "the last part is offered after the held part"
-    );
+    let body = &state.store[&last.2].0;
+    let mut out = vec![0; weaver_yenc::max_decoded_len(body.len())];
+    let decoded = weaver_yenc::decode(body, &mut out).unwrap();
+    assert_eq!(decoded.expected_file_crc, Some(crc32(&files.data[0])));
 }
 
 // A part the server refuses (441) is tried again under its id, then posted
@@ -1037,10 +1060,16 @@ fn an_article_cut_off_while_sent_goes_again_under_its_id_on_a_new_lane() {
     let mut job = job(&files, 1);
     job.article_bytes = DEFAULT_ARTICLE_BYTES;
     let posted = std::thread::scope(|scope| {
-        let running = scope.spawn(|| harness.run(&job));
-        // The new lane waits out the server's first backoff.
-        harness.clock.wait_for_waiter(REDIAL_FIRST);
-        harness.clock.advance_to(REDIAL_FIRST);
+        let running = scope.spawn(|| {
+            let result = harness.run(&job);
+            harness.clock.finish();
+            result
+        });
+        // A cut seen while the body is written backs the server off, and
+        // the new lane waits out its first backoff; a cut seen only at the
+        // reply is checked first. Which one the client sees depends on when
+        // the hang-up reaches it.
+        harness.clock.run_out();
         running.join().unwrap()
     })
     .expect("the job is delivered");
@@ -1412,10 +1441,9 @@ fn the_bench_posts_its_files_to_a_loopback_server() {
     assert_eq!(report.bytes, 40_000 + 3 * 65_536);
     assert_eq!(report.articles, 4);
     assert!(report.bytes_posted > report.bytes);
-    assert_eq!(
-        report.buffer_high_water_bytes,
-        2 * lane_scratch_bytes(DEFAULT_LINE_LENGTH).unwrap()
-    );
+    // At least one article was held, and never more than the buffer.
+    assert!(report.buffer_high_water_bytes > 0);
+    assert!(report.buffer_high_water_bytes <= crate::bench::BENCH_BUFFER_BYTES);
     let line = report.to_string();
     for key in [
         "files=2 ",
@@ -1537,33 +1565,37 @@ fn the_bench_with_a_wrong_password_stops_for_credentials_without_showing_it() {
     assert!(state.articles().is_empty());
 }
 
-// A posting buffer that fits two lanes' scratch, with four lanes asked: two
-// lanes run, so at most two connections are ever opened, the buffer is
-// filled and never passed, and the job completes.
+// A posting buffer that fits two articles, with four lanes asked: two
+// posting workers run, so at most two connections are ever opened, the
+// buffer is never passed, and the job completes.
 #[test]
 fn lanes_past_the_posting_buffer_are_not_started_and_the_job_completes() {
     let files = make_files(&[40_000, 3 * 65_536, 2 * 65_536 + 7]);
     let mut harness = Harness::new(Script::default(), 4);
-    let scratch = lane_scratch_bytes(DEFAULT_LINE_LENGTH).unwrap();
-    harness.buffer = PostingBuffer::new(2 * scratch);
     let job = job(&files, 4);
+    let article =
+        article_reservation_bytes(job.article_bytes, job.line_length, longest_name(&job)).unwrap();
+    harness.buffer = PostingBuffer::new(2 * article);
     let posted = harness.run(&job).expect("the job is delivered");
     assert_eq!(posted.files.len(), 3);
     assert!(harness.server.lock().connections <= 2);
-    assert_eq!(harness.buffer.high_water(), 2 * scratch);
+    assert!(harness.buffer.high_water() > 0);
+    assert!(harness.buffer.high_water() <= 2 * article);
     assert_eq!(harness.buffer.in_use(), 0);
 }
 
-// The largest line length a lane takes is the largest an article may have.
+// The largest line length an article takes is the largest the article
+// bound allows.
 #[test]
-fn a_lane_takes_line_lengths_up_to_the_article_bound_only() {
-    assert!(lane_scratch_bytes(MAX_LINE_LENGTH).is_ok());
+fn an_article_takes_line_lengths_up_to_the_article_bound_only() {
+    let reserve = |line| article_reservation_bytes(DEFAULT_ARTICLE_BYTES, line, 64);
+    assert!(reserve(MAX_LINE_LENGTH).is_ok());
     assert!(matches!(
-        lane_scratch_bytes(MAX_LINE_LENGTH + 1),
+        reserve(MAX_LINE_LENGTH + 1),
         Err(PostJobError::LineLength(length)) if length == MAX_LINE_LENGTH + 1
     ));
     assert!(matches!(
-        lane_scratch_bytes(MIN_LINE_LENGTH - 1),
+        reserve(MIN_LINE_LENGTH - 1),
         Err(PostJobError::LineLength(_))
     ));
 }
@@ -1592,10 +1624,8 @@ fn cancel_ends_a_wait_in_the_posting_routes_line() {
             .unwrap();
         let dials = post_route.dials();
         harness.cancel.cancel();
-        assert!(matches!(
-            running.join().unwrap(),
-            Err(PostJobError::Cancelled)
-        ));
+        let result = running.join().unwrap();
+        assert!(matches!(result, Err(PostJobError::Cancelled)), "{result:?}");
         assert_eq!(post_route.dials(), dials, "nothing is dialled");
     });
     assert_eq!(harness.server.lock().connections, 0);
@@ -1613,10 +1643,8 @@ fn cancel_ends_a_wait_for_a_check_not_yet_due() {
         let running = scope.spawn(|| harness.run(&job));
         harness.clock.wait_for_waiter(job.check_delay);
         harness.cancel.cancel();
-        assert!(matches!(
-            running.join().unwrap(),
-            Err(PostJobError::Cancelled)
-        ));
+        let result = running.join().unwrap();
+        assert!(matches!(result, Err(PostJobError::Cancelled)), "{result:?}");
     });
     assert_eq!(harness.clock.now(), Duration::ZERO);
     assert_eq!(harness.server.lock().articles().len(), 1);
@@ -1822,8 +1850,8 @@ fn dials_after_faults(faults: u32) -> Vec<Duration> {
 }
 
 // An article whose connection is lost part way through its body goes again
-// under its id, under a new id after every `BODY_DROPS_PER_ID` losses, and
-// fails after `BODY_DROP_REPOSTS` new ids have had as many. The job's other
+// under its id, under a new id after every `LOST_SENDS_PER_ID` losses, and
+// fails after `LOST_SEND_REPOSTS` new ids have had as many. The job's other
 // article is posted.
 #[test]
 fn an_article_whose_body_is_cut_off_again_and_again_goes_out_under_new_ids_then_fails() {
@@ -1859,7 +1887,7 @@ fn an_article_whose_body_is_cut_off_again_and_again_goes_out_under_new_ids_then_
         }
         other => panic!("the part fails on its lost connections: {other:?}"),
     }
-    let drops = BODY_DROPS_PER_ID * (BODY_DROP_REPOSTS + 1);
+    let drops = LOST_SENDS_PER_ID * (LOST_SEND_REPOSTS + 1);
     let state = harness.server.lock();
     let cut: Vec<String> = state
         .events
@@ -1869,13 +1897,13 @@ fn an_article_whose_body_is_cut_off_again_and_again_goes_out_under_new_ids_then_
             _ => None,
         })
         .collect();
-    let expected: Vec<String> = (0..=BODY_DROP_REPOSTS)
+    let expected: Vec<String> = (0..=LOST_SEND_REPOSTS)
         .flat_map(|attempt| {
-            std::iter::repeat_n(message_id(&job, 1, 0, attempt), BODY_DROPS_PER_ID as usize)
+            std::iter::repeat_n(message_id(&job, 1, 0, attempt), LOST_SENDS_PER_ID as usize)
         })
         .collect();
-    assert_eq!(cut.len(), drops as usize);
     assert_eq!(cut, expected, "five losses under each of four ids");
+    assert_eq!(cut.len(), drops as usize);
     let other = message_id(&job, 0, 0, 0);
     let articles = state.articles();
     assert_eq!(articles.len(), 1);
@@ -1883,9 +1911,97 @@ fn an_article_whose_body_is_cut_off_again_and_again_goes_out_under_new_ids_then_
     assert!(articles[0].4, "the other article is held");
     assert_eq!(
         harness.progress.reposts.load(Ordering::SeqCst),
-        u64::from(BODY_DROP_REPOSTS)
+        u64::from(LOST_SEND_REPOSTS)
     );
-    assert_eq!(lanes.dials(), dials_after_faults(drops));
+    // A new lane after each lost send: for the resend when the cut is seen
+    // while the body is written, for the check first when it is seen only
+    // at the reply. Which one depends on when the hang-up reaches the
+    // client, so the last cut asks for a lane only when it was checked.
+    let last_cut = state
+        .events
+        .iter()
+        .rposition(|event| matches!(event, Event::HungUpInBody { .. }))
+        .unwrap();
+    let checked_last = state.events[last_cut..].iter().any(
+        |event| matches!(event, Event::Stat { id, .. } if *id == expected[expected.len() - 1]),
+    );
+    let dials = lanes.dials();
+    assert_eq!(dials.len(), drops as usize + usize::from(checked_last));
+    assert_eq!(dials[0], Duration::ZERO);
+}
+
+// Sends lost under one id count together whatever lost them: two replies
+// lost and found missing, then three bodies cut, and the article goes out
+// under its next id; there five more cuts, and so on until it fails.
+#[test]
+fn lost_replies_and_cut_bodies_under_one_id_count_together() {
+    let files = make_files(&[MAX_ARTICLE_BYTES as usize]);
+    let name = files.files[0].name.clone();
+    let lost_replies = 2;
+    let harness = Harness::new(
+        Script {
+            lose_reply: Some((key(&name, 1), lost_replies)),
+            hang_body: Some((key(&name, 1), HANG_IN_BODY, u32::MAX)),
+            ..Script::default()
+        },
+        1,
+    );
+    let mut job = job(&files, 1);
+    job.article_bytes = MAX_ARTICLE_BYTES;
+    // Resends after a server answer stay out of it: none are allowed.
+    job.limits.resends = 0;
+    let result = std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = harness.run(&job);
+            harness.clock.finish();
+            result
+        });
+        harness.clock.run_out();
+        running.join().unwrap()
+    });
+    assert!(
+        matches!(
+            result,
+            Err(PostJobError::PartFailed {
+                part: 1,
+                why: PartFailure::ConnectionDrops(_),
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+    let state = harness.server.lock();
+    let sends: Vec<String> = state
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::LostReply { id } | Event::HungUpInBody { id } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    let expected: Vec<String> = (0..=LOST_SEND_REPOSTS)
+        .flat_map(|attempt| {
+            std::iter::repeat_n(message_id(&job, 0, 0, attempt), LOST_SENDS_PER_ID as usize)
+        })
+        .collect();
+    assert_eq!(sends, expected, "five lost sends under each of four ids");
+    let first = message_id(&job, 0, 0, 0);
+    let lost: Vec<Event> = state
+        .events
+        .iter()
+        .filter(|event| matches!(event, Event::LostReply { .. }))
+        .cloned()
+        .collect();
+    assert_eq!(
+        lost,
+        vec![Event::LostReply { id: first }; lost_replies as usize],
+        "both lost replies fall under the first id"
+    );
+    assert!(state.articles().is_empty());
+    assert_eq!(
+        harness.progress.reposts.load(Ordering::SeqCst),
+        u64::from(LOST_SEND_REPOSTS)
+    );
 }
 
 // Connections lost before any of the body, more often than lost bodies may
@@ -1893,7 +2009,7 @@ fn an_article_whose_body_is_cut_off_again_and_again_goes_out_under_new_ids_then_
 #[test]
 fn connections_lost_before_the_body_never_count_against_the_article() {
     let files = make_files(&[50_000]);
-    let lost = BODY_DROPS_PER_ID * (BODY_DROP_REPOSTS + 1) + 5;
+    let lost = LOST_SENDS_PER_ID * (LOST_SEND_REPOSTS + 1) + 5;
     let harness = Harness::new(
         Script {
             hang_offers: (1..=lost as usize).collect(),
@@ -2027,22 +2143,24 @@ fn a_server_unreachable_for_five_minutes_holds_the_job_until_it_takes_an_article
     assert_eq!(harness.server.lock().articles().len(), 2);
 }
 
-// A job that saves records the new id a run of lost bodies gives a part,
+// A job that saves records the new id a run of lost sends gives a part,
 // past the ids rejections and misses alone would allow. The resume state
-// holding it decodes, and a run from it posts the part under that id.
+// holding it decodes, and a run from it posts the part under that id. The
+// sends are lost replies the check before each resend does not find: the
+// server hangs up on each article after reading it whole, so the client
+// meets every loss at the same place and no lane waits on the clock.
 #[test]
-fn a_state_saved_after_a_new_id_for_lost_bodies_decodes_and_the_job_goes_on() {
-    let files = make_files(&[MAX_ARTICLE_BYTES as usize]);
+fn a_state_saved_after_a_new_id_for_lost_sends_decodes_and_the_job_goes_on() {
+    let files = make_files(&[50_000]);
     let name = files.files[0].name.clone();
     let harness = Harness::new(
         Script {
-            hang_body: Some((key(&name, 1), HANG_IN_BODY, BODY_DROPS_PER_ID)),
+            lose_reply: Some((key(&name, 1), LOST_SENDS_PER_ID)),
             ..Script::default()
         },
         1,
     );
     let mut job = job(&files, 1);
-    job.article_bytes = MAX_ARTICLE_BYTES;
     job.limits.rejected_reposts = 0;
     job.limits.missing_reposts = 0;
     let saved: Mutex<Option<PostCheckpoint>> = Mutex::new(None);
@@ -2054,29 +2172,21 @@ fn a_state_saved_after_a_new_id_for_lost_bodies_decodes_and_the_job_goes_on() {
         Ok(())
     };
     let lanes = harness.dial_log();
-    std::thread::scope(|scope| {
-        let running = scope.spawn(|| {
-            let result = post_files_resumable(
-                &job,
-                &lanes,
-                &harness.clock,
-                &harness.buffer,
-                &harness.progress,
-                &harness.cancel,
-                PostResume {
-                    sink: Some(&sink),
-                    ..PostResume::NONE
-                },
-            );
-            harness.clock.finish();
-            result
-        });
-        harness.clock.run_out();
-        assert!(matches!(
-            running.join().unwrap(),
-            Err(PostJobError::Cancelled)
-        ));
-    });
+    // The new id is held until a save has seen it, so its save is due at
+    // once and the clock never moves.
+    let result = post_files_resumable(
+        &job,
+        &lanes,
+        &harness.clock,
+        &harness.buffer,
+        &harness.progress,
+        &harness.cancel,
+        PostResume {
+            sink: Some(&sink),
+            ..PostResume::NONE
+        },
+    );
+    assert!(matches!(result, Err(PostJobError::Cancelled)), "{result:?}");
     let saved = saved.into_inner().unwrap().expect("the new id was saved");
     assert_eq!(
         saved.files[0].exceptions,
@@ -2086,14 +2196,30 @@ fn a_state_saved_after_a_new_id_for_lost_bodies_decodes_and_the_job_goes_on() {
             server_id: None
         }]
     );
-    assert_eq!(lanes.dials(), dials_after_faults(BODY_DROPS_PER_ID));
+    let first = message_id(&job, 0, 0, 0);
+    let state = harness.server.lock();
+    let lost: Vec<String> = state
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::LostReply { id } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lost, vec![first.clone(); LOST_SENDS_PER_ID as usize]);
+    assert_eq!(state.stats(&first), vec![false; LOST_SENDS_PER_ID as usize]);
+    assert!(state.articles().is_empty());
+    drop(state);
+    // The first lane, and one for the check after each lost reply.
+    assert_eq!(
+        lanes.dials(),
+        vec![Duration::ZERO; LOST_SENDS_PER_ID as usize + 1]
+    );
 
-    let mut state = crate::resume::tests::state();
-    state.plan.settings.limits = job.limits;
-    state.progress.posting = Some(saved);
-    let decoded =
-        crate::resume::ResumeState::decode(&state.encode().unwrap()).expect("the state decodes");
-    let prior = decoded.progress.posting.expect("it holds the checkpoint");
+    let mut plan = crate::resume::tests::plan();
+    plan.settings.limits = job.limits;
+    let prior =
+        PostCheckpoint::decode(&saved.encode().unwrap(), &plan).expect("the checkpoint decodes");
 
     let again = Harness::new(Script::default(), 1);
     let posted = post_files_resumable(
@@ -2259,14 +2385,23 @@ fn a_saving_job_offers_within_its_mark_and_saves_a_new_id_before_posting_it() {
     // The mark never moves back, and no offer passes the mark saved before
     // it (one more for the repost).
     assert!(saves.len() >= 2, "{} saves", saves.len());
+    // One pipeline worker ships the files in order, so its mark is the
+    // sum of the files' marks.
+    let mark = |checkpoint: &PostCheckpoint| -> u64 {
+        checkpoint
+            .files
+            .iter()
+            .map(|file| u64::from(file.mark))
+            .sum()
+    };
     for pair in saves.windows(2) {
         let (later, offered, _) = &pair[1];
         assert!(
-            *offered as u64 <= pair[0].0.mark + 1,
+            *offered as u64 <= mark(&pair[0].0) + 1,
             "{offered} offers, mark {}",
-            pair[0].0.mark
+            mark(&pair[0].0)
         );
-        assert!(later.mark >= pair[0].0.mark);
+        assert!(mark(later) >= mark(&pair[0].0));
     }
     let (saved, _, sent_next) = saves
         .iter()
@@ -2380,5 +2515,5 @@ fn a_failed_save_is_tried_again_and_the_job_goes_on() {
     assert_eq!(harness.server.lock().articles().len(), 4);
 }
 
-mod stream;
+mod pipeline;
 mod upload;

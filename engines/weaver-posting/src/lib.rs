@@ -2,8 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // A posting job: how files split into articles, how the PAR2 set is sized,
-// the names and ids each article goes out under, the whole-file hashes
-// folded from per-part work, which parts are done, the driver that posts a
+// the names and ids each article goes out under, which parts are done, the driver that posts a
 // set of files and writes their NZB, and the whole job around it: the walk
 // of its inputs, in 7z mode their archive, its PAR2 set in staging, the run,
 // and the state a stopped job resumes from. Every read and write of a file happens on the caller's
@@ -16,7 +15,6 @@ pub mod bench;
 pub mod buffer;
 pub mod cancel;
 pub mod clock;
-pub mod collector;
 pub mod delivered;
 pub mod driver;
 pub mod geometry;
@@ -27,24 +25,25 @@ pub mod lanes;
 pub mod par2_sizing;
 pub mod recovery;
 pub mod resume;
+mod sevenz;
+pub mod sniff;
 mod staging;
 pub mod walk;
 
 pub use archive::{
-    ArchiveError, MAX_LZMA2_LEVEL, MAX_ZSTD_LEVEL, MIN_ZSTD_LEVEL, Packaging, SevenZCodec,
-    SevenZSettings, archive_name, lzma2_memory_bytes,
+    ArchiveCheckpoint, ArchiveError, LZMA2_LEVEL, Lzma2Plan, Packaging, SavedBlock, SavedEntry,
+    SavedProgress, SavedWriter, SevenZSettings, archive_name, lzma2_block_bytes, lzma2_plan,
 };
 pub use buffer::{OverBudget, PostingBuffer, Reservation};
 pub use cancel::{PostCancel, StopSignal, Stopped};
 pub use clock::{Clock, SystemClock};
-pub use collector::{CollectorError, FileHashCollector, FileHashes, hash_part};
 pub use delivered::{DeliveredDecodeError, DeliveredParts};
 pub use driver::{
     CheckpointSink, DEFAULT_CHECK_DELAY, DEFAULT_CHECKPOINT_INTERVAL, DEFAULT_CHECKPOINT_WINDOW,
     DEFAULT_LINE_LENGTH, DeliveredFile, FileCheckpoint, MAX_SAVE_FAILURES, PartException,
-    PartFailure, PartSource, PostCheckpoint, PostFile, PostJob, PostJobError, PostLimits,
-    PostProgress, PostResume, PostedJob, READ_CHUNK_BYTES, ScratchPlan, lane_scratch_bytes,
-    post_files, post_files_resumable, post_files_sourced,
+    PartFailure, PostCheckpoint, PostFile, PostJob, PostJobError, PostLimits, PostProgress,
+    PostResume, PostedJob, READ_CHUNK_BYTES, WholeFileHashes, article_reservation_bytes,
+    post_files, post_files_resumable,
 };
 pub use geometry::{
     DEFAULT_ARTICLE_BYTES, FileParts, GeometryError, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES,
@@ -60,9 +59,10 @@ pub use lanes::{NoLane, PoolLanes, PostingLanes};
 pub use par2_sizing::{
     MAX_INPUT_BLOCKS, Par2Shape, Par2SizingError, TARGET_INPUT_BLOCKS, par2_shape, recovery_blocks,
 };
-pub use recovery::{RecoveryError, StagedFile, par3_memory_bytes, par3_names};
+pub use recovery::{RecoveryError, StagedFile, par2_names, par3_memory_bytes, par3_names};
 pub use resume::{
-    MAX_RESUME_BYTES, RESUME_FORMAT_VERSION, RecoveryFile, ResumeError, ResumeProgress, ResumeState,
+    CHECKPOINT_FORMAT_VERSION, MAX_RESUME_BYTES, PLAN_FORMAT_VERSION, RecoveryFile, ResumeError,
+    decode_plan, encode_plan,
 };
 pub use walk::{
     FileTime, MAX_JOB_FILES, NameError, WalkError, Walked, WalkedFile, check_job_size, check_name,

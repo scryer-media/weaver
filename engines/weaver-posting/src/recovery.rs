@@ -71,6 +71,13 @@ pub enum RecoveryError {
         expected: Vec<String>,
         found: Vec<String>,
     },
+    // A set whose files, in the order they are posted, are not the names the
+    // job declared for it at its start.
+    #[error("recovery creation wrote {found:?}, not the job's {expected:?}")]
+    Names {
+        expected: Vec<String>,
+        found: Vec<String>,
+    },
     #[error("cancelled")]
     Cancelled,
 }
@@ -186,6 +193,36 @@ pub fn create_par2(
     // The index stays first; the volumes go smallest first.
     staged[1..].sort_by(|a, b| a.size.cmp(&b.size).then_with(|| a.name.cmp(&b.name)));
     Ok(staged)
+}
+
+// The names a PAR2 set of `shape` is posted under: the index, then the
+// volumes smallest first, as `create_par2` returns them. Volume `i` holds
+// `shape.volumes[i]` blocks from the sum of those before it, both numbers
+// padded to the widest of their kind (the first-block number to the width
+// of the recovery block count), as `par2-rs` names them. A volume's size
+// grows with its blocks, so smallest first is fewest blocks first, by name
+// among equals.
+pub fn par2_names(stem: &str, shape: &Par2Shape) -> Vec<String> {
+    let first_width = shape.recovery_blocks.to_string().len();
+    let count_width = shape
+        .volumes
+        .iter()
+        .max()
+        .map_or(1, |most| most.to_string().len());
+    let mut first = 0u64;
+    let mut volumes: Vec<(u32, String)> = shape
+        .volumes
+        .iter()
+        .map(|&count| {
+            let name = format!("{stem}.vol{first:0first_width$}+{count:0count_width$}.par2");
+            first += u64::from(count);
+            (count, name)
+        })
+        .collect();
+    volumes.sort();
+    std::iter::once(format!("{stem}.par2"))
+        .chain(volumes.into_iter().map(|(_, name)| name))
+        .collect()
 }
 
 // What PAR3 creation is given beside the files.

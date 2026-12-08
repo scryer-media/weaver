@@ -146,7 +146,7 @@ pub struct UploadCounters {
     pub elapsed_ms: u64,
 }
 
-// A job to write: its row and its first resume state.
+// A job to write: its row and its plan.
 #[derive(Debug, Clone)]
 pub struct NewUploadJob {
     pub kind: UploadKind,
@@ -158,10 +158,19 @@ pub struct NewUploadJob {
     pub total_articles: u64,
     // What its staging needs on the intermediate disk.
     pub staging_bytes: u64,
-    // The engine's encoded `ResumeState` and its format version.
-    pub format_version: u16,
-    pub state: Vec<u8>,
+    // The engine's encoded plan and its format version, written once.
+    pub plan_format: u16,
+    pub plan: Vec<u8>,
     pub tags: Vec<String>,
+}
+
+// A job's saved state as the engine encoded it: the plan, and the last
+// checkpoint once one is saved, each with its format version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedState {
+    pub plan_format: i64,
+    pub plan: Vec<u8>,
+    pub checkpoint: Option<(i64, Vec<u8>)>,
 }
 
 // How a job ended.

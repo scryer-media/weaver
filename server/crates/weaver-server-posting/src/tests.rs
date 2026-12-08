@@ -16,8 +16,8 @@ use weaver_server_composition::Database;
 use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity, StorageRoot};
 use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
-    CodecSetting, NewUploadJob, PackagingSetting, PostingSettings, PostingStore, RecoverySetting,
-    Settle, UploadCounters, UploadJobRow, UploadKind, UploadStatus,
+    NewUploadJob, PackagingSetting, PostingSettings, PostingStore, RecoverySetting, Settle,
+    UploadCounters, UploadJobRow, UploadKind, UploadStatus,
 };
 use weaver_server_settings::tags::TagsQueries;
 
@@ -211,6 +211,12 @@ fn inputs(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+// The first post past the payload `inputs` gives at the default 64 KiB
+// articles (four parts and three). The PAR2 set is made while the payload
+// posts, and none of it is posted before it is made and saved: a run held
+// here has its set in staging.
+const FIRST_RECOVERY_POST: usize = 8;
+
 fn defaults() -> PostingSettings {
     PostingSettings {
         groups: Some(vec!["alt.binaries.test".to_owned()]),
@@ -302,8 +308,19 @@ async fn wait_for(
     }
 }
 
+// Wait until job `id` is at `status`. A job that settles at another status
+// fails the test rather than leaving it waiting.
 async fn wait_status(service: &PostingService, id: u64, status: UploadStatus) -> UploadJobRow {
-    wait_for(service, id, |row| row.status == status).await
+    let row = wait_for(service, id, |row| {
+        row.status == status || row.status.settled()
+    })
+    .await;
+    assert_eq!(
+        row.status, status,
+        "{:?}: {:?}",
+        row.error_code, row.error_text
+    );
+    row
 }
 
 async fn wait_holding(server: &Arc<Server>) {
@@ -479,7 +496,6 @@ async fn a_par3_job_stages_within_its_plan_and_posts_both_sets() {
     std::fs::write(root.path().join("show/empty.txt"), b"").unwrap();
     std::fs::create_dir_all(root.path().join("show/extras")).unwrap();
     let server = Arc::new(Server::start());
-    server.hold_at(3);
     let instance = Instance::new(memory_db(), Some(server.client()));
     let service = instance.start(true).await;
     let par3 = |root: &Path, recovery| CreateRequest {
@@ -504,6 +520,11 @@ async fn a_par3_job_stages_within_its_plan_and_posts_both_sets() {
     assert!(!plan.packs_empty_entries);
     assert!(plan.size.recovery_bytes > par2.size.recovery_bytes);
 
+    // The sets are made while the payload posts, PAR3 after PAR2, and none
+    // of a set is posted before it is made: held at the first post past the
+    // payload and the PAR2 set, the run has both sets in staging.
+    let first_par3_post = par2.size.articles() + 1;
+    server.hold_at(usize::try_from(first_par3_post).unwrap());
     let job = service
         .create(par3(root.path(), RecoverySetting::Par2AndPar3))
         .await
@@ -581,11 +602,11 @@ async fn a_par3_set_past_the_recovery_memory_is_refused_at_plan() {
     service.shutdown().await;
 }
 
-// An LZMA2 level whose coder would hold more than the machine gives archive
-// and recovery creation is refused at plan time, naming the level; a lower
-// level plans.
+// Compress, when the LZMA2 coder would hold more than the machine gives
+// archive and recovery creation, is refused at plan time, naming LZMA2; the
+// same job with Compress off plans.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_lzma2_level_past_the_memory_is_refused_at_plan() {
+async fn compress_past_the_memory_is_refused_at_plan() {
     let root = temp();
     let files = inputs(root.path());
     let instance = Instance::new(memory_db(), None);
@@ -594,24 +615,23 @@ async fn an_lzma2_level_past_the_memory_is_refused_at_plan() {
     let mut env = instance.env();
     env.memory = Arc::new(|| RunMemory {
         buffer_bytes: 32 * 1024 * 1024,
-        par2_bytes: 64 * 1024 * 1024,
+        par2_bytes: 1024 * 1024,
     });
     let service = PostingService::start(instance.db.clone(), env, true).await;
-    let lzma2 = |level: u8| CreateRequest {
+    let sevenz = |compress: bool| CreateRequest {
         overrides: PostingSettings {
             packaging: Some(PackagingSetting::SevenZ),
-            codec: Some(CodecSetting::Lzma2),
-            level: Some(level),
+            compress: Some(compress),
             ..PostingSettings::default()
         },
         ..request(root.path(), &files)
     };
-    let error = service.plan(lzma2(9)).await.unwrap_err();
+    let error = service.plan(sevenz(true)).await.unwrap_err();
     assert_eq!(error.code(), Some(codes::POSTING_PLAN_INVALID));
-    assert!(error.to_string().contains("LZMA2 level 9"), "{error}");
-    let error = service.create(lzma2(9)).await.unwrap_err();
+    assert!(error.to_string().contains("LZMA2 would hold"), "{error}");
+    let error = service.create(sevenz(true)).await.unwrap_err();
     assert_eq!(error.code(), Some(codes::POSTING_PLAN_INVALID));
-    service.plan(lzma2(2)).await.unwrap();
+    service.plan(sevenz(false)).await.unwrap();
     let jobs = service.clone();
     assert!(
         blocking(move || jobs.store().list(None, None, 10).unwrap())
@@ -657,7 +677,7 @@ async fn pause_then_resume_posts_the_same_nzb() {
     let reference = reference_nzb(root.path(), &files).await;
 
     let server = Arc::new(Server::start());
-    server.hold_at(3);
+    server.hold_at(FIRST_RECOVERY_POST);
     let instance = Instance::new(memory_db(), Some(server.client()));
     let service = instance.start(true).await;
     let job = service.create(request(root.path(), &files)).await.unwrap();
@@ -730,7 +750,7 @@ async fn switch_off_holds_and_switch_on_resumes() {
     let reference = reference_nzb(root.path(), &files).await;
 
     let server = Arc::new(Server::start());
-    server.hold_at(3);
+    server.hold_at(FIRST_RECOVERY_POST);
     let instance = Instance::new(memory_db(), Some(server.client()));
     let service = instance.start(true).await;
     let job = service.create(request(root.path(), &files)).await.unwrap();
@@ -937,8 +957,8 @@ fn retention_prunes_settled_rows_past_the_setting() {
                 total_bytes: 1,
                 total_articles: 1,
                 staging_bytes: 0,
-                format_version: 1,
-                state: vec![1, 2, 3],
+                plan_format: 1,
+                plan: vec![1, 2, 3],
                 tags: Vec::new(),
             })
             .unwrap()
@@ -1032,7 +1052,7 @@ async fn a_started_job_keeps_its_staging_folder_when_the_setting_changes() {
     let files = inputs(root.path());
     let reference = reference_nzb(root.path(), &files).await;
     let server = Arc::new(Server::start());
-    server.hold_at(3);
+    server.hold_at(FIRST_RECOVERY_POST);
     let instance = Instance::new(memory_db(), Some(server.client()));
     let moved = temp();
     let (service, id) =
@@ -1064,7 +1084,7 @@ async fn cancel_deletes_the_recorded_staging_after_the_setting_changes() {
     let root = temp();
     let files = inputs(root.path());
     let server = Arc::new(Server::start());
-    server.hold_at(3);
+    server.hold_at(FIRST_RECOVERY_POST);
     let instance = Instance::new(memory_db(), Some(server.client()));
     let moved = temp();
     let (service, id) =
@@ -1164,8 +1184,8 @@ fn the_disk_fit_pick_gives_the_oldest_job_that_fits() {
                 total_bytes: 1,
                 total_articles: 1,
                 staging_bytes,
-                format_version: 1,
-                state: vec![1],
+                plan_format: 1,
+                plan: vec![1],
                 tags: Vec::new(),
             })
             .unwrap()
@@ -1193,7 +1213,14 @@ async fn assert_cancelled(service: &PostingService, instance: &Instance, id: u64
     let row = wait_for(service, id, |row| row.status.settled()).await;
     assert_eq!(row.status, UploadStatus::Cancelled);
     assert!(row.settled_at.is_some());
-    assert!(!crate::files::staging_dir(&instance.intermediate(), id).exists());
+    let staging = crate::files::staging_dir(&instance.intermediate(), id);
+    let left: Vec<_> = std::fs::read_dir(&staging)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    assert!(!staging.exists(), "left in staging: {left:?}");
     assert!(service.store().load_state(id).unwrap().is_none());
 }
 
@@ -1313,8 +1340,8 @@ fn settled_job(store: &PostingStore<Database>) -> u64 {
             total_bytes: 1,
             total_articles: 1,
             staging_bytes: 0,
-            format_version: 1,
-            state: vec![1],
+            plan_format: 1,
+            plan: vec![1],
             tags: Vec::new(),
         })
         .unwrap();
@@ -1361,6 +1388,49 @@ fn status_writes_never_reopen_a_settled_job() {
     assert!(store.load_state(id).unwrap().is_none());
 }
 
+// A job's plan is written once, with the job; each progress save writes the
+// checkpoint alone, in its place.
+#[test]
+fn a_save_rewrites_the_checkpoint_and_never_the_plan() {
+    let store = PostingStore::new(memory_db());
+    let id = store
+        .create(NewUploadJob {
+            kind: UploadKind::Usenet,
+            name: "job".to_owned(),
+            created_at: 0,
+            profile_name: None,
+            base_dir: "/in".to_owned(),
+            total_bytes: 1,
+            total_articles: 1,
+            staging_bytes: 0,
+            plan_format: 7,
+            plan: vec![1, 2, 3],
+            tags: Vec::new(),
+        })
+        .unwrap();
+    let fresh = store.load_state(id).unwrap().expect("the job's state");
+    assert_eq!(
+        (fresh.plan_format, fresh.plan.as_slice()),
+        (7, &[1, 2, 3][..])
+    );
+    assert_eq!(fresh.checkpoint, None);
+
+    let counters = UploadCounters::default();
+    store
+        .save_progress(id, 4, vec![9], counters, Some(UploadStatus::Posting))
+        .unwrap();
+    store
+        .save_progress(id, 5, vec![8, 8], counters, None)
+        .unwrap();
+
+    let saved = store.load_state(id).unwrap().expect("the job's state");
+    assert_eq!(
+        (saved.plan_format, saved.plan.as_slice()),
+        (7, &[1, 2, 3][..])
+    );
+    assert_eq!(saved.checkpoint, Some((5, vec![8, 8])));
+}
+
 // A paused job whose input changes before its resume fails with
 // `POSTING_INPUT_CHANGED`, and its staging folder goes with it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1368,7 +1438,7 @@ async fn a_failed_resume_deletes_the_staging() {
     let root = temp();
     let files = inputs(root.path());
     let server = Arc::new(Server::start());
-    server.hold_at(3);
+    server.hold_at(FIRST_RECOVERY_POST);
     let instance = Instance::new(memory_db(), Some(server.client()));
     let service = instance.start(true).await;
     let job = service.create(request(root.path(), &files)).await.unwrap();
@@ -1435,8 +1505,8 @@ async fn tags_past_their_bounds_are_refused_at_create() {
                 total_bytes: 1,
                 total_articles: 1,
                 staging_bytes: 0,
-                format_version: 1,
-                state: vec![1],
+                plan_format: 1,
+                plan: vec![1],
                 tags,
             });
             assert!(matches!(refused, Err(StoreError::Tags(_))));
@@ -1551,5 +1621,81 @@ async fn a_failed_save_pauses_the_job_and_keeps_its_staging() {
     );
     assert!(staging.join("show.par2").exists());
     assert!(service.inner.control().running.is_none());
+    service.shutdown().await;
+}
+
+// A saved plan or checkpoint that does not decode fails its job with
+// POSTING_STATE_UNREADABLE when the job is picked, and the next job is
+// picked after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_state_that_does_not_decode_fails_its_job_as_unreadable() {
+    use weaver_posting::{CHECKPOINT_FORMAT_VERSION, PLAN_FORMAT_VERSION};
+
+    let root = temp();
+    let files = inputs(root.path());
+    let server = Server::start();
+    let instance = Instance::new(memory_db(), None);
+    let client = Arc::new(Mutex::new(None::<Arc<NntpClient>>));
+    let mut env = instance.env();
+    let source = Arc::clone(&client);
+    env.nntp = Arc::new(move || source.lock().unwrap().clone());
+    let db = instance.db.clone();
+    let bad_plan = blocking(move || {
+        let store = PostingStore::new(db);
+        store.save_defaults(&defaults()).unwrap();
+        store
+            .create(NewUploadJob {
+                kind: UploadKind::Usenet,
+                name: "job".to_owned(),
+                created_at: 0,
+                profile_name: None,
+                base_dir: "/in".to_owned(),
+                total_bytes: 1,
+                total_articles: 1,
+                staging_bytes: 0,
+                plan_format: PLAN_FORMAT_VERSION,
+                plan: vec![0xff; 16],
+                tags: Vec::new(),
+            })
+            .unwrap()
+    })
+    .await;
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+    wait_status(&service, bad_plan, UploadStatus::Held).await;
+    // A job with a plan that decodes, held with no server, given a
+    // checkpoint that does not.
+    let bad_checkpoint = service
+        .create(request(root.path(), &files))
+        .await
+        .unwrap()
+        .id;
+    wait_status(&service, bad_checkpoint, UploadStatus::Held).await;
+    let store = service.store().clone();
+    blocking(move || {
+        store
+            .save_progress(
+                bad_checkpoint,
+                CHECKPOINT_FORMAT_VERSION,
+                vec![0xff; 16],
+                UploadCounters::default(),
+                None,
+            )
+            .unwrap();
+    })
+    .await;
+
+    *client.lock().unwrap() = Some(server.client());
+    for id in [bad_plan, bad_checkpoint] {
+        service.resume(id).await.unwrap();
+    }
+    for id in [bad_plan, bad_checkpoint] {
+        let row = wait_for(&service, id, |row| row.status.settled()).await;
+        assert_eq!(row.status, UploadStatus::Failed);
+        assert_eq!(
+            row.error_code.as_deref(),
+            Some(codes::POSTING_STATE_UNREADABLE)
+        );
+    }
+    assert!(server.posted().is_empty());
     service.shutdown().await;
 }

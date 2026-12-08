@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Scenario 14.6: a run stopped at a point the server scripts, resumed from
-// the last state its sink was given, posts no Message-ID twice and ends
+// the last checkpoint its sink was given, posts no Message-ID twice and ends
 // with the NZB an uninterrupted run with the same seed writes.
 
 use std::sync::Condvar;
@@ -11,33 +11,29 @@ use crate::driver::tests::{Event, MANUAL_CLOCK_EPOCH, Server};
 
 use super::*;
 
-// Every state a run's sink was given, encoded as a caller keeps it. With
-// `hold_at`, the sink keeps that posting checkpoint (counted from one)
-// and then holds its call until the test lets it go, so the run can post
-// nothing past the mark saved before it.
+// Every checkpoint a run's sink was given, encoded as a caller keeps it.
+// With `hold_at`, the sink keeps that checkpoint (counted from one) and
+// then holds its call until the test lets it go, so the run can post
+// nothing past the marks saved before it.
 #[derive(Default)]
 pub(super) struct Saved {
     hold_at: Option<usize>,
-    // The states, the posting checkpoints among them, and whether the
-    // held call is let go.
-    state: Mutex<(Vec<Vec<u8>>, usize, bool)>,
+    // The checkpoints, and whether the held call is let go.
+    state: Mutex<(Vec<Vec<u8>>, bool)>,
     changed: Condvar,
 }
 
 impl Saved {
     pub(super) fn sink(self: &Arc<Self>) -> ResumeSink {
         let saved = Arc::clone(self);
-        Arc::new(move |state: &ResumeState| {
-            let bytes = state.encode().expect("the state encodes");
+        Arc::new(move |checkpoint: &PostCheckpoint| {
+            let bytes = checkpoint.encode().expect("the checkpoint encodes");
             let mut held = saved.state.lock().unwrap();
             held.0.push(bytes);
-            if state.progress.posting.is_some() {
-                held.1 += 1;
-                saved.changed.notify_all();
-                if saved.hold_at == Some(held.1) {
-                    while !held.2 {
-                        held = saved.changed.wait(held).unwrap();
-                    }
+            saved.changed.notify_all();
+            if saved.hold_at == Some(held.0.len()) {
+                while !held.1 {
+                    held = saved.changed.wait(held).unwrap();
                 }
             }
             Ok(())
@@ -45,13 +41,28 @@ impl Saved {
     }
 
     fn release(&self) {
-        self.state.lock().unwrap().2 = true;
+        self.state.lock().unwrap().1 = true;
         self.changed.notify_all();
     }
 
-    pub(super) fn last(&self) -> ResumeState {
+    // The last checkpoint saved, decoded for `plan`, if one was.
+    pub(super) fn last(&self, plan: &JobPlan) -> Option<PostCheckpoint> {
         let saved = self.state.lock().unwrap();
-        ResumeState::decode(saved.0.last().expect("a state was saved")).unwrap()
+        saved
+            .0
+            .last()
+            .map(|bytes| PostCheckpoint::decode(bytes, plan).expect("the checkpoint decodes"))
+    }
+
+    // Wait until the last checkpoint saved, decoded for `plan`, meets
+    // `until`.
+    fn wait_for(&self, plan: &JobPlan, until: impl Fn(&PostCheckpoint) -> bool) {
+        let mut saved = self.state.lock().unwrap();
+        while !saved.0.last().is_some_and(|bytes| {
+            until(&PostCheckpoint::decode(bytes, plan).expect("the checkpoint decodes"))
+        }) {
+            saved = self.changed.wait(saved).unwrap();
+        }
     }
 
     fn count(&self) -> usize {
@@ -119,8 +130,8 @@ pub(super) fn resumable(staging: &Path, saved: &Arc<Saved>) -> RunOptions {
     options
 }
 
-// Stop a run of the 14.2 set at `stop_at`, resume it from the last state
-// its sink saw, and compare with an uninterrupted run. With `tamper_kept`,
+// Stop a run of the 14.2 set at `stop_at`, resume it from the last
+// checkpoint its sink saw, and compare with an uninterrupted run. With `tamper_kept`,
 // a byte of a kept recovery file is changed in place before the resume.
 // Returns how often the resumed run's PAR2 creation reported progress.
 fn stop_then_resume(stop_at: StopAt, keep_staging: bool, tamper_kept: bool) -> usize {
@@ -185,6 +196,11 @@ fn stop_then_resume(stop_at: StopAt, keep_staging: bool, tamper_kept: bool) -> u
                         .server
                         .wait_until(|state| state.events.contains(&Event::Held)),
                 );
+                // The PAR2 set is made while the payload posts; once it is
+                // made, a checkpoint lists it, whatever the held reply.
+                if keep_staging {
+                    saved.wait_for(&plan, |state| !state.staging.is_empty());
+                }
                 first.cancel.cancel();
                 first.server.open_gate();
                 saved.release();
@@ -197,15 +213,17 @@ fn stop_then_resume(stop_at: StopAt, keep_staging: bool, tamper_kept: bool) -> u
             stopped.outcome
         );
     });
-    let state = saved.last();
-    assert_eq!(state.plan, plan);
+    let state = saved.last(&plan);
     match stop_at {
+        // The payload posts while the PAR2 set is made; a set cut short is
+        // never listed.
         StopAt::Recovery => {
-            assert_eq!(state.progress, ResumeProgress::default());
-            assert_eq!(first.server.lock().offers(), 0);
+            if let Some(state) = &state {
+                assert_eq!(state.staging, []);
+            }
         }
         StopAt::Reply(_) | StopAt::Stat(_) => {
-            let posting = state.progress.posting.as_ref().expect("a checkpoint");
+            let posting = state.as_ref().expect("a checkpoint");
             let delivered: u32 = posting
                 .files
                 .iter()
@@ -217,12 +235,12 @@ fn stop_then_resume(stop_at: StopAt, keep_staging: bool, tamper_kept: bool) -> u
                 .map(|file| file.delivered.parts())
                 .sum();
             assert!(delivered < total, "the job was stopped before its end");
-            assert!(posting.mark > 0);
+            assert!(posting.files.iter().any(|file| file.mark > 0));
         }
     }
     let kept: HashSet<String> = staged_names(&staging.0);
     if keep_staging {
-        let listed = state.progress.recovery.as_ref().expect("a recovery list");
+        let listed = &state.as_ref().expect("a checkpoint").staging;
         assert_eq!(kept.len(), listed.len());
         if tamper_kept {
             let path = staging.0.join(&listed.last().unwrap().name);
@@ -235,17 +253,28 @@ fn stop_then_resume(stop_at: StopAt, keep_staging: bool, tamper_kept: bool) -> u
         assert!(kept.is_empty(), "{kept:?}");
     }
 
-    // The second run, on the same server, from that state.
+    // The second run, on the same server, from that checkpoint.
     let second = Harness::on(first.server.clone(), 3);
     let resumed_gate = Arc::new(Par2Gate::default());
     let mut second_options = resumable(&staging.0, &saved);
-    second_options.resume_from = Some(state.progress);
+    // A part past its file's saved mark can only ship once a save moves the
+    // mark. How far the first run's marks got depends on how far it read
+    // ahead before the stop, so a checkpoint may leave none short.
+    let mark_short = state.as_ref().is_some_and(|state| {
+        state
+            .files
+            .iter()
+            .any(|file| file.mark < file.delivered.parts())
+    });
+    second_options.resume_from = state;
     second_options.par2_progress = Some(resumed_gate.callback());
     let saves_before = saved.count();
-    let posted = run(&second, &state.plan, &second_options)
+    let posted = run(&second, &plan, &second_options)
         .outcome
         .expect("the resumed job is posted");
-    assert!(saved.count() > saves_before);
+    if mark_short {
+        assert!(saved.count() > saves_before, "a save moved the short mark");
+    }
     assert_eq!(
         String::from_utf8_lossy(&posted.nzb),
         String::from_utf8_lossy(&expected)
@@ -302,13 +331,24 @@ fn a_job_stopped_mid_check_resumes_to_the_same_nzb_rebuilding_staging() {
     assert!(par2_calls > 0, "the PAR2 set is written again");
 }
 
+// How long `stopped_at_reply` waits on the run's clock once the reply is
+// held: not at all, or for a save of what the run has seen since its last.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Settle {
+    Now,
+    Interval,
+}
+
 // Stop a run of the 14.2 set while the server holds its reply to `reply`,
-// with one connection. Returns the server and the last state saved.
+// with one connection, once a checkpoint saved meets `until`. Returns the
+// server and the last checkpoint saved.
 pub(super) fn stopped_at_reply(
     plan: &JobPlan,
     staging: &Path,
     reply: usize,
-) -> (Server, ResumeState) {
+    settle: Settle,
+    until: impl Fn(&PostCheckpoint) -> bool,
+) -> (Server, PostCheckpoint) {
     let saved = Arc::new(Saved::default());
     let first = Harness::new(
         Script {
@@ -317,13 +357,27 @@ pub(super) fn stopped_at_reply(
         },
         1,
     );
+    let ended = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|scope| {
-        let running = scope.spawn(|| run(&first, plan, &resumable(staging, &saved)));
-        drop(
-            first
-                .server
-                .wait_until(|state| state.events.contains(&Event::Held)),
-        );
+        let running = scope.spawn(|| {
+            let outcome = run(&first, plan, &resumable(staging, &saved));
+            ended.store(true, Ordering::Release);
+            // Wakes the wait below for a run that ends before the reply.
+            first.server.open_gate();
+            outcome
+        });
+        let held = first.server.wait_until(|state| {
+            state.events.contains(&Event::Held) || ended.load(Ordering::Acquire)
+        });
+        let was_held = held.events.contains(&Event::Held);
+        drop(held);
+        if !was_held {
+            panic!("the run ended first: {:?}", running.join().unwrap().outcome);
+        }
+        if settle == Settle::Interval {
+            first.clock.advance_to(DEFAULT_CHECKPOINT_INTERVAL);
+        }
+        saved.wait_for(plan, &until);
         first.cancel.cancel();
         first.server.open_gate();
         assert!(matches!(
@@ -331,7 +385,8 @@ pub(super) fn stopped_at_reply(
             Err(JobError::Cancelled)
         ));
     });
-    (Server::clone(&first.server), saved.last())
+    let last = saved.last(plan).expect("a checkpoint was saved");
+    (Server::clone(&first.server), last)
 }
 
 // A recovery file written again for a resume that is not the one the state
@@ -348,22 +403,37 @@ fn a_rewritten_recovery_file_unlike_its_record_fails_the_job() {
     )
     .unwrap();
     let staging = dir("staging");
-    let (server, mut state) = stopped_at_reply(&plan, &staging.0, 4);
-    let listed = state.progress.recovery.as_mut().expect("a recovery list");
-    let changed = listed.last_mut().unwrap();
+    let (server, mut state) = stopped_at_reply(&plan, &staging.0, 4, Settle::Now, |state| {
+        !state.staging.is_empty()
+    });
+    let changed = state.staging.last_mut().expect("a recovery list");
     changed.blake3[0] ^= 0xff;
     let name = changed.name.clone();
-    let offers = server.lock().offers();
+    let recovery_articles = |server: &Server| {
+        server
+            .lock()
+            .articles()
+            .iter()
+            .filter(|(_, _, _, key, _)| key.0.ends_with(".par2"))
+            .count()
+    };
+    let recovery_before = recovery_articles(&server);
 
     let second = Harness::on(Server::clone(&server), 2);
     let saved = Arc::new(Saved::default());
     let mut options = resumable(&staging.0, &saved);
-    options.resume_from = Some(state.progress);
-    match run(&second, &state.plan, &options).outcome {
+    options.resume_from = Some(state);
+    match run(&second, &plan, &options).outcome {
         Err(JobError::RecoveryChanged { name: found }) => assert_eq!(found, name),
         other => panic!("{other:?}"),
     }
-    assert_eq!(server.lock().offers(), offers, "nothing more was posted");
+    // The payload posts while the set is written again; none of the set
+    // goes out.
+    assert_eq!(
+        recovery_articles(&server),
+        recovery_before,
+        "no recovery article was posted"
+    );
     assert!(staged_names(&staging.0).is_empty());
 }
 
@@ -381,24 +451,20 @@ fn nzb_dates_carry_across_a_resume() {
     )
     .unwrap();
     let staging = dir("staging");
-    let (server, state) = stopped_at_reply(&plan, &staging.0, 6);
-    let recorded: Vec<Option<u64>> = state
-        .progress
-        .posting
-        .as_ref()
-        .expect("a checkpoint")
-        .files
-        .iter()
-        .map(|file| file.first_accepted)
-        .collect();
+    // A save waits for the interval once the reply is held, so the
+    // checkpoint records the acceptances before it.
+    let (server, state) = stopped_at_reply(&plan, &staging.0, 6, Settle::Interval, |state| {
+        state.files.iter().any(|file| file.first_accepted.is_some())
+    });
+    let recorded: Vec<Option<u64>> = state.files.iter().map(|file| file.first_accepted).collect();
 
     let second = Harness::on(server, 2);
     let later = Duration::from_secs(1_000);
     second.clock.advance_to(later);
     let saved = Arc::new(Saved::default());
     let mut options = resumable(&staging.0, &saved);
-    options.resume_from = Some(state.progress);
-    let posted = run(&second, &state.plan, &options)
+    options.resume_from = Some(state);
+    let posted = run(&second, &plan, &options)
         .outcome
         .expect("the resumed job is posted");
     let dates: Vec<u64> = parse_nzb(&posted.nzb)
@@ -463,11 +529,11 @@ fn a_part_filed_under_the_servers_id_keeps_that_id_after_a_resume() {
             Err(JobError::Cancelled)
         ));
     });
-    let state = saved.last();
+    let state = saved.last(&plan);
     let second = Harness::on(Server::clone(&first.server), 2);
     let mut options = resumable(&staging.0, &saved);
-    options.resume_from = Some(state.progress);
-    let posted = run(&second, &state.plan, &options)
+    options.resume_from = state;
+    let posted = run(&second, &plan, &options)
         .outcome
         .expect("the resumed job is posted");
     let one = posted

@@ -67,7 +67,6 @@ export function postingRemovable(status: UploadJobStatus): boolean {
 export type PostingObfuscation = "NONE" | "NAMES" | "FULL";
 export type PostingRecovery = "NONE" | "PAR_2" | "PAR_3" | "PAR_2_AND_PAR_3";
 export type PostingPackaging = "DIRECT" | "SEVEN_Z";
-export type PostingCodec = "STORE" | "LZMA_2" | "ZSTD";
 export type PostingLayer = "JOB" | "PROFILE" | "DEFAULTS" | "BUILT_IN";
 
 /** One layer of posting settings; a null field is not set by the layer. */
@@ -82,9 +81,7 @@ export interface PostingSettingsLayer {
   checkDelayMs: number | null;
   recovery: PostingRecovery | null;
   packaging: PostingPackaging | null;
-  codec: PostingCodec | null;
-  level: number | null;
-  solid: boolean | null;
+  compress: boolean | null;
   laneCount: number | null;
   rejectedRetries: number | null;
   rejectedReposts: number | null;
@@ -107,9 +104,7 @@ export const POSTING_FIELDS = [
   "checkDelayMs",
   "recovery",
   "packaging",
-  "codec",
-  "level",
-  "solid",
+  "compress",
   "laneCount",
 ] as const satisfies readonly (keyof PostingSettingsLayer)[];
 
@@ -144,9 +139,7 @@ export const EMPTY_LAYER: PostingSettingsLayer = {
   checkDelayMs: null,
   recovery: null,
   packaging: null,
-  codec: null,
-  level: null,
-  solid: null,
+  compress: null,
   laneCount: null,
   rejectedRetries: null,
   rejectedReposts: null,

@@ -33,9 +33,7 @@ const POSTING_SETTINGS_FIELDS = `
     checkDelayMs
     recovery
     packaging
-    codec
-    level
-    solid
+    compress
     laneCount
     rejectedRetries
     rejectedReposts

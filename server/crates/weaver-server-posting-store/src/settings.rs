@@ -13,8 +13,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use weaver_posting::{
     DEFAULT_ARTICLE_BYTES, DEFAULT_CHECK_DELAY, DEFAULT_LINE_LENGTH, IdentityPlan, JobSeed,
-    JobSettings, MAX_LZMA2_LEVEL, Obfuscation, Packaging, PostLimits, Recovery, SettingsError,
-    SevenZCodec, SevenZSettings, validate_settings,
+    JobSettings, Obfuscation, Packaging, PostLimits, Recovery, SettingsError, SevenZSettings,
+    validate_settings,
 };
 
 // The settings key the saved defaults are kept under.
@@ -76,19 +76,6 @@ pub enum PackagingSetting {
     SevenZ,
 }
 
-// How a 7z archive codes its bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CodecSetting {
-    Store,
-    Lzma2,
-    Zstd,
-}
-
-// The level a compressing codec takes when no layer sets one.
-pub const BUILT_IN_LZMA2_LEVEL: u8 = 5;
-pub const BUILT_IN_ZSTD_LEVEL: u8 = 3;
-
 // One layer of posting settings. Durations are milliseconds.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -129,13 +116,10 @@ pub struct PostingSettings {
     pub lane_count: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub packaging: Option<PackagingSetting>,
+    // In 7z mode: members a sniff does not find compressed are coded with
+    // LZMA2; otherwise every member is stored.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub codec: Option<CodecSetting>,
-    // The compressing codec's level; a stored archive has none.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub level: Option<u8>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub solid: Option<bool>,
+    pub compress: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -234,10 +218,7 @@ pub struct ResolvedSettings {
     pub recovery: Resolved<RecoverySetting>,
     pub lane_count: Resolved<u32>,
     pub packaging: Resolved<PackagingSetting>,
-    pub codec: Resolved<CodecSetting>,
-    // With no layer's value, the resolved codec's own built-in level.
-    pub level: Resolved<u8>,
-    pub solid: Resolved<bool>,
+    pub compress: Resolved<bool>,
 }
 
 // Why a job's settings cannot resolve.
@@ -301,14 +282,6 @@ pub fn resolve(
         value: None,
         layer: Layer::BuiltIn,
     });
-    let codec = with_built_in!(codec, CodecSetting::Store);
-    let level = with_built_in!(
-        level,
-        match codec.value {
-            CodecSetting::Zstd => BUILT_IN_ZSTD_LEVEL,
-            CodecSetting::Store | CodecSetting::Lzma2 => BUILT_IN_LZMA2_LEVEL,
-        }
-    );
     Ok(ResolvedSettings {
         groups,
         from,
@@ -328,9 +301,7 @@ pub fn resolve(
         recovery: with_built_in!(recovery, RecoverySetting::Par2),
         lane_count: with_built_in!(lane_count, BUILT_IN_LANES as u32),
         packaging: with_built_in!(packaging, PackagingSetting::Direct),
-        codec,
-        level,
-        solid: with_built_in!(solid, false),
+        compress: with_built_in!(compress, false),
     })
 }
 
@@ -371,17 +342,9 @@ impl ResolvedSettings {
     fn packaging(&self) -> Packaging {
         match self.packaging.value {
             PackagingSetting::Direct => Packaging::Direct,
-            PackagingSetting::SevenZ => {
-                let level = self.level.value;
-                Packaging::SevenZ(SevenZSettings {
-                    codec: match self.codec.value {
-                        CodecSetting::Store => SevenZCodec::Store,
-                        CodecSetting::Lzma2 => SevenZCodec::Lzma2 { level },
-                        CodecSetting::Zstd => SevenZCodec::Zstd { level },
-                    },
-                    solid: self.solid.value,
-                })
-            }
+            PackagingSetting::SevenZ => Packaging::SevenZ(SevenZSettings {
+                compress: self.compress.value,
+            }),
         }
     }
 }
@@ -389,18 +352,6 @@ impl ResolvedSettings {
 // Whether the values `layer` sets can post, judged as the engine judges a
 // job's settings, with stand-ins for the groups and From it leaves unset.
 pub fn check_layer(layer: &PostingSettings) -> Result<(), SettingsError> {
-    // A level is judged as a 7z job's, against the layer's codec, or with
-    // none set, against a codec that takes it: another layer may name that.
-    let mut layer = layer.clone();
-    if let Some(level) = layer.level {
-        layer.packaging = Some(PackagingSetting::SevenZ);
-        layer.codec.get_or_insert(if level <= MAX_LZMA2_LEVEL {
-            CodecSetting::Lzma2
-        } else {
-            CodecSetting::Zstd
-        });
-    }
-    let layer = &layer;
     let stand_in = PostingSettings {
         groups: Some(vec!["alt.binaries.test".to_owned()]),
         from: Some("poster@example.invalid".to_owned()),
@@ -484,29 +435,20 @@ mod tests {
         };
         assert_eq!(check_layer(&zero_lanes), Err(SettingsError::NoLanes));
         assert_eq!(check_layer(&PostingSettings::default()), Ok(()));
-        let level = |codec, level| PostingSettings {
-            codec,
-            level: Some(level),
-            ..PostingSettings::default()
-        };
-        assert_eq!(check_layer(&level(None, 0)), Ok(()));
-        assert_eq!(check_layer(&level(None, 22)), Ok(()));
-        assert_eq!(check_layer(&level(None, 23)), Err(SettingsError::Level(23)));
-        assert_eq!(
-            check_layer(&level(Some(CodecSetting::Lzma2), 10)),
-            Err(SettingsError::Level(10))
-        );
-        assert_eq!(
-            check_layer(&level(Some(CodecSetting::Zstd), 0)),
-            Err(SettingsError::Level(0))
-        );
-        assert_eq!(check_layer(&level(Some(CodecSetting::Store), 99)), Ok(()));
+        for compress in [false, true] {
+            let layer = PostingSettings {
+                packaging: Some(PackagingSetting::SevenZ),
+                compress: Some(compress),
+                ..PostingSettings::default()
+            };
+            assert_eq!(check_layer(&layer), Ok(()));
+        }
     }
 
-    // 7z mode resolves to the engine's packaging, each compressing codec
-    // with its own built-in level when no layer sets one.
+    // 7z mode resolves to the engine's packaging, storing every member
+    // unless a layer turns Compress on.
     #[test]
-    fn packaging_resolves_with_a_level_per_codec() {
+    fn packaging_resolves_with_compress() {
         let base = PostingSettings {
             groups: Some(vec!["alt.binaries.test".into()]),
             from: Some("me@example.invalid".into()),
@@ -519,37 +461,35 @@ mod tests {
             resolved.job_settings(JobSeed([0; 32]), 0).packaging,
             Packaging::Direct
         );
-        for (codec, expected) in [
-            (CodecSetting::Store, SevenZCodec::Store),
-            (CodecSetting::Lzma2, SevenZCodec::Lzma2 { level: 5 }),
-            (CodecSetting::Zstd, SevenZCodec::Zstd { level: 3 }),
-        ] {
-            let job = PostingSettings {
-                packaging: Some(PackagingSetting::SevenZ),
-                codec: Some(codec),
-                solid: Some(true),
-                ..base.clone()
-            };
-            let resolved = resolve(&job, &empty, &empty).unwrap();
-            assert_eq!(resolved.level.layer, Layer::BuiltIn);
-            assert_eq!(
-                resolved.job_settings(JobSeed([0; 32]), 0).packaging,
-                Packaging::SevenZ(SevenZSettings {
-                    codec: expected,
-                    solid: true
-                })
-            );
-        }
+        let job = PostingSettings {
+            packaging: Some(PackagingSetting::SevenZ),
+            ..base.clone()
+        };
+        let resolved = resolve(&job, &empty, &empty).unwrap();
+        assert_eq!(resolved.compress.layer, Layer::BuiltIn);
+        assert_eq!(
+            resolved.job_settings(JobSeed([0; 32]), 0).packaging,
+            Packaging::SevenZ(SevenZSettings { compress: false })
+        );
+        let profile = PostingSettings {
+            compress: Some(true),
+            ..PostingSettings::default()
+        };
+        let resolved = resolve(&job, &profile, &empty).unwrap();
+        assert_eq!(resolved.compress.layer, Layer::Profile);
+        assert_eq!(
+            resolved.job_settings(JobSeed([0; 32]), 0).packaging,
+            Packaging::SevenZ(SevenZSettings { compress: true })
+        );
         let text = encode_settings(&PostingSettings {
             packaging: Some(PackagingSetting::SevenZ),
-            codec: Some(CodecSetting::Lzma2),
-            level: Some(7),
+            compress: Some(true),
             ..PostingSettings::default()
         })
         .unwrap();
         assert_eq!(
             text,
-            r#"{"version":1,"packaging":"seven_z","codec":"lzma2","level":7}"#
+            r#"{"version":1,"packaging":"seven_z","compress":true}"#
         );
     }
 

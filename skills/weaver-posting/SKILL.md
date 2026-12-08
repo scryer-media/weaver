@@ -63,7 +63,7 @@ settings when it is made; later saves do not change it.
 | `recovery` | `NONE`, `PAR_2` (a PAR2 set posted with the files), `PAR_3` (a PAR3 set) or `PAR_2_AND_PAR_3` (a PAR2 set, then a PAR3 set). A PAR3 set that needs more memory than the host gives recovery creation is refused at plan time. |
 | `laneCount` | The most connections the job posts on at once; null = the connections of the servers that may post. |
 | `packaging` | `DIRECT` posts each file as it is. `SEVEN_Z` packs the inputs into one archive, `{name}.7z`, posted in their place, with the recovery set made over the archive; file names are then only inside the archive, and empty files and folders are packed instead of left out. |
-| `codec`, `level`, `solid` | A `SEVEN_Z` job's archive: `codec` `STORE`, `LZMA_2` (`level` 0 to 9) or `ZSTD` (`level` 1 to 22); `solid` compresses the files as one stream. An LZMA2 level whose coder needs more memory than the host gives recovery creation is refused at plan time. |
+| `compress` | A `SEVEN_Z` job's archive. Off stores every file. On, empty files, compressed media and compressed archives are stored and every other file is compressed with LZMA2 level 3. Compress on whose LZMA2 coder needs more memory than the host gives recovery creation is refused at plan time. |
 | `rejectedRetries`, `rejectedReposts`, `checkTries`, `recheckDelayMs`, `missingReposts`, `resends`, `busyRetryMs` | Retry and repost tuning. Change only on the operator's request. |
 
 `PostingPlan` returns the resolved `values` and, in `sources`, the layer
@@ -77,7 +77,7 @@ values from there; do not assume them.
 - Every write needs the operator's yes on a plain summary of it: for a new
   job the name, base folder, inputs, file and article counts, payload and
   staging bytes, groups, From and obfuscation from `PostingPlan`, and for a
-  `SEVEN_Z` job its `archiveName` and codec; any empty files and folders
+  `SEVEN_Z` job its `archiveName` and whether it compresses; any empty files and folders
   (`emptyFileCount`, `emptyDirCount`), said as packed when
   `packsEmptyEntries` is true, recorded in the PAR3 set when
   `par3RecordsEmptyEntries` is true, and not posted otherwise; for a job

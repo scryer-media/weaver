@@ -3480,21 +3480,14 @@ export const nextKo: LocaleDictionary = {
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 및 PAR3",
   "next.posting.packaging.DIRECT": "그대로",
   "next.posting.packaging.SEVEN_Z": "7z 압축 파일",
-  "next.posting.codec.STORE": "무압축",
-  "next.posting.codec.LZMA_2": "LZMA2",
-  "next.posting.codec.ZSTD": "Zstandard",
   "next.posting.field.packaging": "패키징",
-  "next.posting.field.codec": "7z 코덱",
-  "next.posting.field.level": "압축 수준",
-  "next.posting.field.solid": "솔리드 압축",
+  "next.posting.field.compress": "압축",
+  "next.posting.help.compress":
+    "7z 작업이 파일을 압축할지 여부입니다. 끄면 모든 파일을 그대로 저장합니다.",
+  "next.posting.compressNote":
+    "압축할 수 없는 파일은 그대로 저장되고, 압축할 수 있는 파일은 LZMA2 레벨 3으로 저장됩니다",
   "next.posting.help.packaging":
     "그대로는 각 파일을 있는 그대로 게시합니다. 7z는 파일을 하나의 압축 파일로 묶어 대신 게시하며, 복구 세트는 압축 파일을 대상으로 만듭니다.",
-  "next.posting.help.codec":
-    "7z 압축 파일의 인코딩 방식입니다. 그대로 저장하거나 압축합니다.",
-  "next.posting.help.level":
-    "압축 수준입니다. LZMA2는 0~9, Zstandard는 1~22입니다.",
-  "next.posting.help.solid":
-    "7z 압축 파일이 파일들을 하나의 스트림으로 압축할지 여부입니다.",
   "next.posting.planArchive": "압축 파일",
   "next.posting.planEmpty": "빈 항목",
   "next.posting.planEmptyPacked":

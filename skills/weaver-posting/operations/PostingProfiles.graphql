@@ -24,9 +24,7 @@ query PostingProfiles {
       recovery
       laneCount
       packaging
-      codec
-      level
-      solid
+      compress
     }
   }
 }

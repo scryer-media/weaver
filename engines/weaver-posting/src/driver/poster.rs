@@ -1,0 +1,484 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// A posting worker: one thread, at most one posting lane. It takes the next
+// ready article, adds the headers its try goes out under, sends it, and hands
+// the answer to the ledger; with no article ready it takes the checks that
+// are due. It never reads a file, and lets an article's bytes go once it has
+// been sent, whatever the answer.
+
+use std::sync::atomic::Ordering;
+
+use weaver_nntp::pool::ServerId;
+use weaver_nntp::post_article::{PostHeaders, write_headers};
+use weaver_nntp::{BlockingPostLane, NntpError, PostDisposition, PostFailure};
+
+use super::ledger::{Ledger, Work, next_work};
+use super::stack::ReadyArticle;
+use super::{PostJobError, READ_CHUNK_BYTES, Run};
+use crate::clock::Clock;
+use crate::holds::{PostHold, PostHoldCode};
+use crate::identity::FileRef;
+use crate::lanes::{NoLane, PostingLanes};
+
+// Why a worker has no lane for its work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoLaneNow {
+    // The job is stopped.
+    Stopped,
+    // Wait for a lane to come back, or for the retry time.
+    Busy,
+    // The posting route has no leg up: wait for one, held.
+    RouteDown,
+    // Ask again at once.
+    Again,
+    // Every server a lane may come from is backing off after connection
+    // faults: wait until one may be dialled.
+    BackingOff,
+}
+
+// What came of one article on a lane.
+struct Sent {
+    message_id: String,
+    encoded_bytes: u32,
+    // The lane took at least one write of the article's body.
+    body_sent: bool,
+    result: Result<weaver_nntp::Posted, PostFailure>,
+}
+
+struct Worker<'r, 'a, 'b, L, C> {
+    run: &'r Run<'a, L, C>,
+    ledger: &'r Ledger<'b>,
+    // The servers lanes come from, when the lanes name them.
+    servers: Vec<ServerId>,
+    // The article's headers and `=ybegin` lines, sent as its first write.
+    head: Vec<u8>,
+}
+
+pub(super) fn posting_worker<L: PostingLanes, C: Clock>(run: &Run<'_, L, C>, ledger: &Ledger<'_>) {
+    #[cfg(test)]
+    super::read_log::posting_worker();
+    let mut worker = Worker {
+        run,
+        ledger,
+        servers: run.lanes.servers(),
+        head: Vec::with_capacity(4096),
+    };
+    worker.work();
+}
+
+impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
+    fn work(&mut self) {
+        let shared = &self.ledger.shared;
+        let mut lane: Option<BlockingPostLane> = None;
+        loop {
+            match next_work(self.run, shared) {
+                Work::Exit => break,
+                Work::Post(article) => {
+                    let held = match self.ensure_lane(&mut lane) {
+                        Ok(held) => held,
+                        Err(none) => {
+                            // Handed back first, so a worker with a lane
+                            // takes it while this one waits.
+                            shared.lock().ready.put_back(article);
+                            shared.woken.notify_all();
+                            self.after_no_lane(none);
+                            continue;
+                        }
+                    };
+                    let server = held.server_id();
+                    if !self.admit_upload(held) {
+                        // The job stopped while the lane was held.
+                        shared.lock().ready.put_back(article);
+                        shared.woken.notify_all();
+                        continue;
+                    }
+                    let post = article.post;
+                    let reserved = article.reserved;
+                    let sent = {
+                        let _sending = self.run.progress.holds.sending();
+                        self.send(held, article)
+                    };
+                    // The article's bytes go back whatever the answer: a
+                    // part sent again is read again by its owner.
+                    self.ledger.release(reserved);
+                    match sent {
+                        Ok(sent) => self.settle(&mut lane, server, post, sent),
+                        Err(error) => {
+                            if lane.as_ref().is_some_and(|lane| !lane.is_healthy()) {
+                                self.discard(&mut lane);
+                            }
+                            shared.lock().stop_with(error);
+                            shared.woken.notify_all();
+                        }
+                    }
+                }
+                Work::Checks(checks) => {
+                    let held = match self.ensure_lane(&mut lane) {
+                        Ok(held) => held,
+                        Err(none) => {
+                            let mut state = shared.lock();
+                            for check in checks.into_iter().rev() {
+                                state.checks_now.push_front(check);
+                            }
+                            drop(state);
+                            shared.woken.notify_all();
+                            self.after_no_lane(none);
+                            continue;
+                        }
+                    };
+                    let ids: Vec<String> = checks
+                        .iter()
+                        .map(|check| check.message_id.clone())
+                        .collect();
+                    let server = held.server_id();
+                    let answer = held.check_posted(&ids);
+                    let now = self.run.clock.now();
+                    match answer {
+                        Ok(found) => {
+                            let at = self.run.clock.unix_time().as_secs();
+                            shared.lock().settle_checks(
+                                self.run.job,
+                                self.run.progress,
+                                server,
+                                checks,
+                                &found,
+                                now,
+                                at,
+                            );
+                        }
+                        Err(error) => {
+                            self.discard(&mut lane);
+                            shared.lock().check_lane_failed(
+                                self.run.job,
+                                server,
+                                checks,
+                                &error,
+                                now,
+                            );
+                        }
+                    }
+                    shared.woken.notify_all();
+                }
+            }
+        }
+        if let Some(lane) = lane.take() {
+            self.run.lanes.give_back(lane);
+            self.lane_returned();
+        }
+    }
+
+    // Send one article: its headers and `=ybegin` lines, then its body, in
+    // writes of at most `READ_CHUNK_BYTES`. The headers are built before the
+    // POST, so a refused value never leaves for the server inside an
+    // article.
+    fn send(
+        &mut self,
+        lane: &mut BlockingPostLane,
+        article: ReadyArticle,
+    ) -> Result<Sent, PostJobError> {
+        let run = self.run;
+        let job = run.job;
+        let post = article.post;
+        let file = &job.files[post.file as usize];
+        let reference = FileRef {
+            index: post.file,
+            total_files: u32::try_from(job.files.len()).unwrap_or(u32::MAX),
+            real_name: &file.name,
+            parts: article.total_parts,
+            file_size: article.file_size,
+        };
+        let identity = job.identity.article(&reference, post.part, post.attempt);
+        let headers = PostHeaders {
+            from: &identity.from,
+            newsgroups: &job.groups,
+            subject: &identity.subject,
+            message_id: &identity.message_id,
+            date_unix: job.date_unix,
+        };
+        let head = &mut self.head;
+        head.clear();
+        write_headers(&headers, head).map_err(|source| PostJobError::Article {
+            name: file.name.clone(),
+            part: post.part + 1,
+            source,
+        })?;
+        head.extend_from_slice(&article.bytes[..article.ybegin_end]);
+        let message_id = identity.message_id;
+        let upload = self.ledger.shared.signal.upload();
+        let mut in_flight = match lane.begin_post_until(article.raw_len, upload) {
+            Ok(in_flight) => in_flight,
+            Err(failure) => {
+                return Ok(Sent {
+                    message_id,
+                    encoded_bytes: 0,
+                    body_sent: false,
+                    result: Err(failure),
+                });
+            }
+        };
+        let progress = run.progress;
+        let encoded_bytes = (head.len() + article.bytes.len() - article.ybegin_end) as u64;
+        // The first write is the head; each write after it that the lane
+        // took carried some of the body.
+        let mut writes = 0u64;
+        let mut wrote = |bytes: &[u8]| -> Result<(), PostFailure> {
+            in_flight.write(bytes)?;
+            writes += 1;
+            progress
+                .bytes_posted
+                .fetch_add(bytes.len() as u64, Ordering::AcqRel);
+            Ok(())
+        };
+        let mut written = wrote(head);
+        for chunk in article.bytes[article.ybegin_end..].chunks(READ_CHUNK_BYTES) {
+            if written.is_err() {
+                break;
+            }
+            written = wrote(chunk);
+        }
+        let body_sent = writes > 1;
+        Ok(match written {
+            Ok(()) => Sent {
+                message_id,
+                encoded_bytes: u32::try_from(encoded_bytes).unwrap_or(u32::MAX),
+                body_sent,
+                result: in_flight.finish(),
+            },
+            Err(failure) => Sent {
+                message_id,
+                encoded_bytes: 0,
+                body_sent,
+                result: Err(failure),
+            },
+        })
+    }
+
+    fn settle(
+        &self,
+        lane: &mut Option<BlockingPostLane>,
+        server: ServerId,
+        post: super::ledger::Post,
+        sent: Sent,
+    ) {
+        let run = self.run;
+        let shared = &self.ledger.shared;
+        let Sent {
+            message_id,
+            encoded_bytes,
+            body_sent,
+            result,
+        } = sent;
+        let failure = match result {
+            Ok(posted) => {
+                let now = run.clock.now();
+                let at = run.clock.unix_time().as_secs();
+                shared.lock().settle_accepted(
+                    run.job,
+                    run.progress,
+                    server,
+                    post,
+                    message_id,
+                    posted.server_message_id,
+                    encoded_bytes,
+                    now,
+                    at,
+                );
+                shared.woken.notify_all();
+                return;
+            }
+            Err(failure) => failure,
+        };
+        if matches!(failure.error, NntpError::Stopped) {
+            // The job stopped while the article was paced: it was cut off
+            // and its lane is lost with it. The part was not sent; a resumed
+            // run posts it under the same id.
+            self.discard(lane);
+            shared.lock().send_again(post);
+            shared.woken.notify_all();
+            return;
+        }
+        run.progress.failures.fetch_add(1, Ordering::AcqRel);
+        let verdict = failure.verdict();
+        if !verdict.keep_connection {
+            self.discard(lane);
+        }
+        if verdict.disposition == PostDisposition::WaitForConnectionRoom {
+            // Room is waited for in the posting route's line when the
+            // failure names it; else the lane that is opened next waits as
+            // any lane does.
+            run.lanes.wait_for_room(&failure.error, &shared.signal);
+        }
+        shared.lock().settle_failed(
+            run.job,
+            run.progress,
+            server,
+            post,
+            message_id,
+            encoded_bytes,
+            body_sent,
+            (&failure.error, failure.point, verdict.disposition),
+            run.clock.now(),
+        );
+        shared.woken.notify_all();
+    }
+
+    // This worker's lane, opened if it has none. A new lane comes only from
+    // a server that is not backing off.
+    fn ensure_lane<'l>(
+        &self,
+        lane: &'l mut Option<BlockingPostLane>,
+    ) -> Result<&'l mut BlockingPostLane, NoLaneNow> {
+        let shared = &self.ledger.shared;
+        if lane.is_none() {
+            let clear = {
+                let state = shared.lock();
+                let now = self.run.clock.now();
+                if state.redial_wait(&self.servers, now).is_some() {
+                    return Err(NoLaneNow::BackingOff);
+                }
+                let backing_off = self
+                    .servers
+                    .iter()
+                    .any(|&server| state.backing_off(server, now));
+                backing_off.then(|| {
+                    self.servers
+                        .iter()
+                        .copied()
+                        .filter(|&server| !state.backing_off(server, now))
+                        .collect::<Vec<_>>()
+                })
+            };
+            let acquired = match &clear {
+                Some(servers) => self.run.lanes.acquire_from(servers, &shared.signal),
+                None => self.run.lanes.acquire(&shared.signal),
+            };
+            match acquired {
+                Ok(acquired) => *lane = Some(acquired),
+                Err(NoLane::Stop {
+                    disposition,
+                    message,
+                }) => {
+                    shared.lock().stop_with(PostJobError::Stopped {
+                        disposition,
+                        message,
+                    });
+                    shared.woken.notify_all();
+                    return Err(NoLaneNow::Stopped);
+                }
+                Err(NoLane::Busy) => return Err(NoLaneNow::Busy),
+                Err(NoLane::RouteDown) => return Err(NoLaneNow::RouteDown),
+                Err(NoLane::Contended) => return Err(NoLaneNow::Again),
+                Err(NoLane::Ended) => return Err(NoLaneNow::Stopped),
+            }
+        }
+        Ok(lane.as_mut().expect("opened above"))
+    }
+
+    // Whether the lane may start an article on its egress. While its quota
+    // or a zero limit holds it, the lane waits for the egress's limits to
+    // change, with nothing polled and nothing written, and the job reports
+    // the hold. False when the job stopped first.
+    fn admit_upload(&self, lane: &BlockingPostLane) -> bool {
+        let mut holding = None;
+        loop {
+            // Armed before the question, so a change between the two wakes
+            // the wait.
+            let change = lane.upload_change();
+            let hold = match lane.upload_admitted() {
+                Ok(()) => return true,
+                Err(hold) => PostHold::from(hold),
+            };
+            let Some(change) = change else {
+                return true;
+            };
+            match &holding {
+                None => holding = Some(self.run.progress.holds.hold(hold)),
+                Some(holding) => holding.set(hold),
+            }
+            if !lane.wait_upload_change(change, self.ledger.shared.signal.stopped()) {
+                return false;
+            }
+        }
+    }
+
+    // After the work is handed back: a busy server is waited for, a
+    // contended pick is tried again at once. A route with no leg up holds
+    // the lane, reported, until a leg comes back or the job stops.
+    fn after_no_lane(&self, none: NoLaneNow) {
+        match none {
+            NoLaneNow::Busy => self.wait_busy(),
+            NoLaneNow::RouteDown => {
+                let _held = self.run.progress.holds.hold(PostHold {
+                    code: PostHoldCode::RouteDown,
+                    egress: None,
+                });
+                if !self.run.lanes.wait_route_up(&self.ledger.shared.signal) {
+                    self.wait_busy();
+                }
+            }
+            NoLaneNow::BackingOff => self.wait_redial(),
+            NoLaneNow::Stopped | NoLaneNow::Again => {}
+        }
+    }
+
+    // Wait until a server a new lane may come from is past its backoff, or
+    // the job ends. Once a server it waits on is unreachable, the lane is
+    // held, reported, for the rest of the wait.
+    fn wait_redial(&self) {
+        let shared = &self.ledger.shared;
+        let mut holding = None;
+        let mut state = shared.lock();
+        while !state.finished() && !shared.halted() {
+            let now = self.run.clock.now();
+            let Some(until) = state.redial_wait(&self.servers, now) else {
+                return;
+            };
+            let unreachable = state.unreachable_at(&self.servers, now);
+            if holding.is_none() && unreachable.is_some_and(|at| at <= now) {
+                holding = Some(self.run.progress.holds.hold(PostHold {
+                    code: PostHoldCode::ServerUnreachable,
+                    egress: None,
+                }));
+            }
+            let deadline = match unreachable {
+                Some(at) if at > now => until.min(at),
+                _ => until,
+            };
+            state = self.run.clock.wait(&shared.woken, state, Some(deadline));
+        }
+    }
+
+    // No lane now: wait until another worker gives one back, the job ends,
+    // or the retry time comes.
+    fn wait_busy(&self) {
+        let shared = &self.ledger.shared;
+        let mut state = shared.lock();
+        let returns = state.lane_returns;
+        let deadline = self
+            .run
+            .clock
+            .now()
+            .saturating_add(self.run.job.limits.busy_retry);
+        while !state.finished()
+            && state.lane_returns == returns
+            && self.run.clock.now() < deadline
+            && !shared.halted()
+        {
+            state = self.run.clock.wait(&shared.woken, state, Some(deadline));
+        }
+    }
+
+    fn discard(&self, lane: &mut Option<BlockingPostLane>) {
+        if let Some(lane) = lane.take() {
+            self.run.lanes.discard(lane);
+            self.lane_returned();
+        }
+    }
+
+    fn lane_returned(&self) {
+        let shared = &self.ledger.shared;
+        shared.lock().lane_returns += 1;
+        shared.woken.notify_all();
+    }
+}

@@ -197,6 +197,35 @@ fn build_with(
 // Append the header lines, the empty line and the yEnc framing of a checked
 // part to `out`, and return where the body section (`=ybegin`) starts.
 fn head(headers: &PostHeaders, part: &PostPart, len: u64, out: &mut Vec<u8>) -> usize {
+    header_lines(headers, out);
+    let body_start = out.len();
+    ybegin_lines(part, len, out);
+    body_start
+}
+
+// Append the header lines of one article and the empty line that ends them.
+// The yEnc body follows: `write_ybegin`, the encoded part and `write_tail`.
+// Nothing is appended when a value is refused.
+pub fn write_headers(headers: &PostHeaders, out: &mut Vec<u8>) -> Result<(), PostArticleError> {
+    check_headers(headers)?;
+    header_lines(headers, out);
+    Ok(())
+}
+
+// Append the `=ybegin` and `=ypart` lines of a part of `part_bytes` bytes.
+// `part.file_crc32` is not read: the tail carries the file's CRC. Nothing is
+// appended when the part is refused.
+pub fn write_ybegin(
+    part: &PostPart,
+    part_bytes: u64,
+    out: &mut Vec<u8>,
+) -> Result<(), PostArticleError> {
+    check_part(part, part_bytes, None)?;
+    ybegin_lines(part, part_bytes, out);
+    Ok(())
+}
+
+fn header_lines(headers: &PostHeaders, out: &mut Vec<u8>) {
     let head_start = out.len();
     header_line(out, "From", headers.from);
     out.extend_from_slice(b"Newsgroups: ");
@@ -221,9 +250,11 @@ fn head(headers: &PostHeaders, part: &PostPart, len: u64, out: &mut Vec<u8>) -> 
         "a header line begins with a dot"
     );
     out.extend_from_slice(b"\r\n");
-    let body_start = out.len();
-    // The yEnc framing `weaver_yenc::encode_part` writes; the tail adds the
-    // whole file's CRC to `=yend` when it is known.
+}
+
+// The yEnc framing `weaver_yenc::encode_part` writes; the tail adds the whole
+// file's CRC to `=yend` when it is known.
+fn ybegin_lines(part: &PostPart, len: u64, out: &mut Vec<u8>) {
     let _ = write!(
         out,
         "=ybegin part={} total={} line={} size={} name={}\r\n=ypart begin={} end={}\r\n",
@@ -235,7 +266,6 @@ fn head(headers: &PostHeaders, part: &PostPart, len: u64, out: &mut Vec<u8>) -> 
         part.begin + 1,
         part.begin + len,
     );
-    body_start
 }
 
 // `file_crc32` is `Some(value)` to check the file CRC32 rules too, in their
@@ -246,12 +276,16 @@ fn check(
     len: u64,
     file_crc32: Option<Option<u32>>,
 ) -> Result<(), PostArticleError> {
+    check_headers(headers)?;
+    check_part(part, len, file_crc32)
+}
+
+fn check_headers(headers: &PostHeaders) -> Result<(), PostArticleError> {
     check_value("From", headers.from)?;
     check_value("Subject", headers.subject)?;
     let message_id = bare_message_id(headers.message_id);
     check_value("Message-ID", message_id)?;
     check_message_id(message_id)?;
-    check_value("yEnc name", part.name)?;
     if headers.newsgroups.is_empty() {
         return Err(PostArticleError::NoNewsgroups);
     }
@@ -277,6 +311,15 @@ fn check(
             return Err(PostArticleError::HeaderTooLong { header, octets });
         }
     }
+    Ok(())
+}
+
+fn check_part(
+    part: &PostPart,
+    len: u64,
+    file_crc32: Option<Option<u32>>,
+) -> Result<(), PostArticleError> {
+    check_value("yEnc name", part.name)?;
     if !(MIN_LINE_LENGTH..=MAX_LINE_LENGTH).contains(&part.line_length) {
         return Err(PostArticleError::LineLength {
             line_length: part.line_length,

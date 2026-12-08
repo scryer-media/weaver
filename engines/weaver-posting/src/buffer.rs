@@ -22,6 +22,9 @@ pub struct PostingBuffer {
     used: Mutex<u64>,
     freed: Condvar,
     high_water: AtomicU64,
+    // Test builds: `reserve_while` calls waiting for room now.
+    #[cfg(test)]
+    waiting: AtomicU64,
 }
 
 impl PostingBuffer {
@@ -31,6 +34,20 @@ impl PostingBuffer {
             used: Mutex::new(0),
             freed: Condvar::new(),
             high_water: AtomicU64::new(0),
+            #[cfg(test)]
+            waiting: AtomicU64::new(0),
+        }
+    }
+
+    // Test builds: once a `reserve_while` waits for room.
+    #[cfg(test)]
+    pub(crate) fn wait_for_waiter(&self) {
+        let mut used = self.used();
+        while self.waiting.load(Ordering::Acquire) == 0 {
+            used = self
+                .freed
+                .wait(used)
+                .unwrap_or_else(PoisonError::into_inner);
         }
     }
 
@@ -72,6 +89,75 @@ impl PostingBuffer {
         })
     }
 
+    // `reserve`, giving up when `go_on` turns false: `None` then. `go_on` is
+    // asked under the buffer's lock, so whoever turns it false and then
+    // calls `wake_waiters` never misses this wait.
+    pub fn reserve_while(
+        &self,
+        bytes: u64,
+        go_on: &dyn Fn() -> bool,
+    ) -> Result<Option<Reservation<'_>>, OverBudget> {
+        if bytes > self.budget {
+            return Err(OverBudget {
+                asked: bytes,
+                budget: self.budget,
+            });
+        }
+        let mut used = self.used();
+        loop {
+            if !go_on() {
+                return Ok(None);
+            }
+            if *used + bytes <= self.budget {
+                break;
+            }
+            #[cfg(test)]
+            if self.waiting.fetch_add(1, Ordering::AcqRel) == 0 {
+                self.freed.notify_all();
+            }
+            used = self
+                .freed
+                .wait(used)
+                .unwrap_or_else(PoisonError::into_inner);
+            #[cfg(test)]
+            self.waiting.fetch_sub(1, Ordering::AcqRel);
+        }
+        *used += bytes;
+        self.high_water.fetch_max(*used, Ordering::AcqRel);
+        Ok(Some(Reservation {
+            buffer: self,
+            bytes,
+        }))
+    }
+
+    // `bytes` if they fit now. Never waits.
+    pub fn try_reserve(&self, bytes: u64) -> Option<Reservation<'_>> {
+        let mut used = self.used();
+        if *used + bytes > self.budget {
+            return None;
+        }
+        *used += bytes;
+        self.high_water.fetch_max(*used, Ordering::AcqRel);
+        Some(Reservation {
+            buffer: self,
+            bytes,
+        })
+    }
+
+    // A reservation of nothing, to merge others into.
+    pub(crate) fn empty(&self) -> Reservation<'_> {
+        Reservation {
+            buffer: self,
+            bytes: 0,
+        }
+    }
+
+    // Wake every `reserve_while` to ask its `go_on` again.
+    pub fn wake_waiters(&self) {
+        let _used = self.used();
+        self.freed.notify_all();
+    }
+
     fn used(&self) -> MutexGuard<'_, u64> {
         self.used.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -98,6 +184,13 @@ impl Reservation<'_> {
         self.buffer.high_water.fetch_max(*used, Ordering::AcqRel);
         self.bytes += bytes;
         true
+    }
+
+    // Take `other`'s bytes into this reservation. Both are of one buffer.
+    pub(crate) fn merge(&mut self, other: Reservation<'_>) {
+        debug_assert!(std::ptr::eq(self.buffer, other.buffer));
+        self.bytes += other.bytes;
+        std::mem::forget(other);
     }
 
     // Give back `bytes` of the reservation, at most what it holds.
@@ -155,6 +248,29 @@ mod tests {
         assert_eq!(buffer.in_use(), 90);
         assert_eq!(buffer.high_water(), 90);
         drop((other, reservation));
+        assert_eq!(buffer.in_use(), 0);
+    }
+
+    #[test]
+    fn a_wait_for_room_ends_when_told_to_stop_and_takes_nothing() {
+        let buffer = PostingBuffer::new(100);
+        let first = buffer.reserve(80).unwrap();
+        assert!(buffer.try_reserve(30).is_none());
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| {
+                buffer
+                    .reserve_while(30, &|| !stop.load(Ordering::Acquire))
+                    .unwrap()
+                    .is_none()
+            });
+            stop.store(true, Ordering::Release);
+            buffer.wake_waiters();
+            assert!(waiting.join().unwrap());
+        });
+        assert_eq!(buffer.in_use(), 80);
+        drop(first);
+        assert_eq!(buffer.try_reserve(30).map(|taken| taken.bytes()), Some(30));
         assert_eq!(buffer.in_use(), 0);
     }
 
