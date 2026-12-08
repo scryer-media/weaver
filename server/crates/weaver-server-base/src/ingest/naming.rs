@@ -3,7 +3,7 @@
 
 pub fn derive_release_name(primary: Option<&str>, secondary: Option<&str>) -> String {
     for candidate in [primary, secondary].into_iter().flatten() {
-        let trimmed = candidate.trim();
+        let trimmed = strip_filename_password(strip_nzb_suffix(candidate));
         if trimmed.is_empty() {
             continue;
         }
@@ -59,6 +59,25 @@ pub fn strip_nzb_source_suffix(value: &str) -> Option<&str> {
         }
     }
     None
+}
+
+// A title without the `{{password}}` its file name carries: what stands
+// before the braces, the way SABnzbd names such a job, so the password is in
+// no job name, title or folder. "Glass.Harbor{{key}}" is "Glass.Harbor". A
+// title with nothing before the braces is kept whole.
+pub fn strip_filename_password(title: &str) -> &str {
+    let Some(open) = title.find("{{") else {
+        return title;
+    };
+    if !title[open + 2..].contains("}}") {
+        return title;
+    }
+    let name = title[..open].trim_end_matches([' ', '.']);
+    if name.trim_start_matches([' ', '.']).is_empty() {
+        title
+    } else {
+        name
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

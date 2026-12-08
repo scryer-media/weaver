@@ -18,6 +18,12 @@ fn nzb_to_spec_extracts_password_from_filename() {
     let spec = nzb_to_spec(&nzb, path, None, vec![]);
 
     assert_eq!(spec.password, Some("mysecret".to_string()));
+    // The password names nothing.
+    assert_eq!(spec.name, "Some Release");
+    assert_eq!(
+        weaver_server_core::ingest::original_release_title(&spec.name, &spec.metadata),
+        "Some.Release"
+    );
 }
 
 #[test]
