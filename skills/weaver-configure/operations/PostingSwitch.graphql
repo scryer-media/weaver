@@ -1,0 +1,9 @@
+# Whether Usenet posting is switched on. Off by default. Scope: ADMIN.
+# Variables: none.
+query PostingSwitch {
+  settings {
+    posting {
+      enabled
+    }
+  }
+}

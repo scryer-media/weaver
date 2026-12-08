@@ -1,0 +1,25 @@
+# One page of posting jobs, newest first, optionally of one status.
+# `first` is 50 when left out, at most 200. Pass `nextAfter` as `after` for
+# the next page; null means the last page. Jobs left while posting is off
+# are listed. `progress` is null unless a run is under way. Scope: READ.
+# Variables: {"first": 50, "after": null, "status": null}
+query PostingJobs($first: Int, $after: Int, $status: PostingJobStatus) {
+  postingJobs(first: $first, after: $after, status: $status) {
+    items {
+      id
+      name
+      status
+      createdAt
+      settledAt
+      totalArticles
+      postedArticles
+      errorCode
+      progress {
+        phase
+        postedArticles
+        checkedArticles
+      }
+    }
+    nextAfter
+  }
+}

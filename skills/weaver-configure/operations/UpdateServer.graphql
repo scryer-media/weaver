@@ -5,11 +5,13 @@
 # tlsCaCert and the
 # adopted certificate are cleared; active, priority, backfill and
 # retentionDays take their defaults. An active server is tested against the
-# provider first. Needs the operator's yes naming the host. Scope: ADMIN.
+# provider first. postingAllowed lets Weaver post to it; postingRoute sets
+# the route its posts leave on, and null deletes it (posts then use the
+# download route). Needs the operator's yes naming the host. Scope: ADMIN.
 # Variables: {"id": 1, "input": {"host": "news.example.com", "port": 563,
 #   "tls": true, "connections": 30, "active": true, "priority": 0,
 #   "backfill": false, "retentionDays": 0, "tlsCaCert": null,
-#   "tlsNameMismatchCertificateDerBase64": null}}
+#   "tlsNameMismatchCertificateDerBase64": null, "postingAllowed": true}}
 mutation UpdateServer($id: Int!, $input: ServerInput!) {
   updateServer(id: $id, input: $input) {
     id

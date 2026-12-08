@@ -1,0 +1,28 @@
+# The saved posting profiles by name, each with the settings it sets.
+# Empty while posting is off. A null field is not set by the profile.
+# Scope: READ.
+# Variables: none.
+query PostingProfiles {
+  postingProfiles {
+    name
+    settings {
+      groups
+      from
+      domain
+      obfuscation
+      articleBytes
+      lineLength
+      check
+      checkDelayMs
+      rejectedRetries
+      rejectedReposts
+      checkTries
+      recheckDelayMs
+      missingReposts
+      resends
+      busyRetryMs
+      recovery
+      laneCount
+    }
+  }
+}

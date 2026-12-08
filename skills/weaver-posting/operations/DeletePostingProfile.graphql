@@ -1,0 +1,8 @@
+# Write. Deletes the posting profile `name`; answers whether there was one.
+# Jobs made from it keep their frozen settings. Refused with
+# POSTING_DISABLED while posting is off. Needs the operator's yes naming the
+# profile. Scope: ADMIN.
+# Variables: {"name": "photos"}
+mutation DeletePostingProfile($name: String!) {
+  deletePostingProfile(name: $name)
+}

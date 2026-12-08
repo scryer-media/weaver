@@ -1,0 +1,10 @@
+# Whether posting is on, whether any posting job exists, and whether one is not paused or held.
+# Scope: READ.
+# Variables: none.
+query PostingPresence {
+  postingPresence {
+    enabled
+    jobs
+    running
+  }
+}

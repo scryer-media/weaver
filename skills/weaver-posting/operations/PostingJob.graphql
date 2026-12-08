@@ -1,0 +1,37 @@
+# One posting job by id, with its counts, error and live progress. null = no such job.
+# Read while posting is on or off. `progress` is null unless a run is under
+# way for it; the counts outside it are as last saved. `nzbLength` and
+# `nzbBlake3` are set once its NZB is written. Scope: READ.
+# Variables: {"id": 1}
+query PostingJob($id: Int!) {
+  postingJob(id: $id) {
+    id
+    name
+    status
+    createdAt
+    startedAt
+    settledAt
+    profileName
+    baseDir
+    totalBytes
+    totalArticles
+    postedArticles
+    failedTries
+    reposts
+    elapsedMs
+    errorCode
+    errorText
+    nzbLength
+    nzbBlake3
+    progress {
+      phase
+      postedArticles
+      sentArticles
+      checkedArticles
+      bytes
+      failedTries
+      reposts
+      elapsedMs
+    }
+  }
+}

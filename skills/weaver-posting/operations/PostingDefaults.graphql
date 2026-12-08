@@ -1,0 +1,25 @@
+# The saved posting defaults: the layer under every job's profile and overrides.
+# A null field is not set by the defaults. The whole result is null while
+# posting is off. Durations are milliseconds. Scope: READ.
+# Variables: none.
+query PostingDefaults {
+  postingDefaults {
+    groups
+    from
+    domain
+    obfuscation
+    articleBytes
+    lineLength
+    check
+    checkDelayMs
+    rejectedRetries
+    rejectedReposts
+    checkTries
+    recheckDelayMs
+    missingReposts
+    resends
+    busyRetryMs
+    recovery
+    laneCount
+  }
+}

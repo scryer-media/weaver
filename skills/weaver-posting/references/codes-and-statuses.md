@@ -1,0 +1,71 @@
+# Posting statuses and codes
+
+## Job statuses
+
+`status` on a job; `progress.phase` while a run is under way.
+
+| Status | Meaning | Settled |
+|---|---|---|
+| `QUEUED` | Waiting its turn. Jobs start oldest first, one at a time. A job whose staging does not fit on its disk waits, and an older one that fits starts. | no |
+| `PREPARING` | Its inputs are checked and its recovery set is made. | no |
+| `POSTING` | Its articles are being posted. | no |
+| `CHECKING` | Every article is sent; the last checks on the server are under way. | no |
+| `PAUSED` | Paused by the operator. Staging kept. `ResumePostingJob` queues it again. | no |
+| `HELD` | Held because posting was switched off during its run, or no server may post (`errorCode` `POSTING_NO_SERVER`). Staging kept. Turning posting on, or a server that may post, queues held jobs again; `ResumePostingJob` does too. | no |
+| `POSTED` | Every article posted and its NZB written. | yes |
+| `FAILED` | Stopped by an error; `errorCode` says which. | yes |
+| `CANCELLED` | Cancelled by the operator. No NZB. | yes |
+
+Staging is kept while a job is paused, held or queued again after a
+restart, and deleted when the job settles or is removed.
+
+What each action takes:
+
+| Action | Taken for | While posting is off |
+|---|---|---|
+| `PausePostingJob` | a running, queued or held job | yes |
+| `ResumePostingJob` | a paused or held job | no: `POSTING_DISABLED` |
+| `CancelPostingJob` | any job not settled | yes |
+| `RemovePostingJob` | a settled, paused, queued or held job; not one with a run under way | yes |
+
+Anything else is refused with `POSTING_JOB_STATE`.
+
+## Refusal codes
+
+A refused call is a GraphQL error; `gql.sh` exits 1 and prints
+`<code> ... <message>`. Decide on the code. Show the message to the
+operator, and never retry the same input.
+
+| `extensions.code` | From | Do |
+|---|---|---|
+| `FORBIDDEN` | A key below the operation's scope; or `baseDir` outside the folders the key may place downloads in | Stop. Name the scope the table in `SKILL.md` gives, or ask for a base folder inside the download folders. |
+| `INVALID_INPUT` | `baseDir` not an absolute path, with `..`, or not an existing folder; an input outside `baseDir` or with `..`; more inputs than a job takes | Fix the paths the message names. |
+| `POSTING_DISABLED` | `PostingPlan`, `CreatePostingJob`, `ResumePostingJob`, the three settings saves: posting is off | Stop. Turning posting on is `weaver-configure` (`SetPostingSwitch`), with the operator's yes. |
+| `POSTING_NO_GROUPS` | `PostingPlan`, `CreatePostingJob`: no layer names a newsgroup | Ask for the groups. Offer to save them as defaults. |
+| `POSTING_NO_FROM` | `PostingPlan`, `CreatePostingJob`: no layer names a From | Ask for the From. Offer to save it as a default. |
+| `POSTING_SETTINGS_INVALID` | A setting outside what can be posted with; a profile name that is blank, has a control character or is over 128 bytes | Fix the field the message names. |
+| `POSTING_PLAN_INVALID` | The inputs cannot be planned: none, unreadable, names that cannot be posted, too many, or nothing with bytes | Report the message. |
+| `POSTING_PROFILE_NOT_FOUND` | `profile` names no saved profile | Re-read `PostingProfiles`. |
+| `POSTING_TOO_MANY_PROFILES` | `SavePostingProfile`: 200 profiles exist | The operator deletes one first. |
+| `POSTING_JOB_NOT_FOUND` | No posting job has that id | Re-read `PostingJobs`. |
+| `POSTING_JOB_STATE` | The job is not in a state the action takes (table above) | Re-read `PostingJob`; report its status. |
+| `INTERNAL` | The store or a task failed | Report the message. Do not repeat a write. |
+
+## Job error codes
+
+`errorCode` and `errorText` on a `FAILED` or `HELD` job.
+
+| `errorCode` | Meaning |
+|---|---|
+| `POSTING_NO_SERVER` | Held: no news server may be posted to. A server needs **Allow posting** on (`weaver-configure`). |
+| `POSTING_PLAN_INVALID` | The inputs could not be planned when the run started. |
+| `POSTING_INPUT_CHANGED` | An input changed between the plan and the post; the text names it. |
+| `POSTING_INPUT_UNREADABLE` | An input could not be read during the post. |
+| `POSTING_STAGING_FAILED` | The staging folder, or a file in it, could not be written. |
+| `POSTING_RECOVERY_FAILED` | The recovery set could not be made. |
+| `POSTING_POST_FAILED` | The servers did not take the job's articles. |
+| `POSTING_STATE_UNREADABLE` | The job's saved state could not be read back. |
+| `POSTING_NZB_FAILED` | Every article posted, but the NZB could not be written. |
+
+A failed job is not retried by Weaver. A new job from the same inputs is a
+new `CreatePostingJob`, with the operator's yes.
