@@ -3485,6 +3485,8 @@ export const nextJa: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_UPLOAD_LIMIT_ZERO":
     "アップロード上限がゼロです",
   "next.posting.hold.POSTING_HELD_ROUTE_DOWN": "投稿ルートが利用できません",
+  "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
+    "サーバーに接続できません。再試行を続けています",
   "next.posting.elapsed": "経過時間",
   "next.posting.firstRunTitle": "最初のジョブの前に",
   "next.posting.firstRunNote":

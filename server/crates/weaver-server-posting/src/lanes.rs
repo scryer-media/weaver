@@ -43,14 +43,20 @@ impl<'a> ServerLanes<'a> {
     }
 }
 
-impl PostingLanes for ServerLanes<'_> {
-    // A lane from the first server that has one now. One that refuses the
-    // job is passed over while another may still post; the job stops on a
-    // refusal only when every server refused it.
-    fn acquire(&self, stop: &StopSignal) -> Result<BlockingPostLane, NoLane> {
+impl ServerLanes<'_> {
+    // A lane from the first of the servers, or of `only` when given, that
+    // has one now.
+    fn acquire_among(
+        &self,
+        only: Option<&[ServerId]>,
+        stop: &StopSignal,
+    ) -> Result<BlockingPostLane, NoLane> {
         let mut refused = None;
         let mut waiting = None;
-        for server in &self.servers {
+        for (id, server) in self.ids.iter().zip(&self.servers) {
+            if only.is_some_and(|only| !only.contains(id)) {
+                continue;
+            }
             match server.acquire(stop) {
                 Ok(lane) => return Ok(lane),
                 Err(NoLane::Ended) => return Err(NoLane::Ended),
@@ -74,7 +80,27 @@ impl PostingLanes for ServerLanes<'_> {
             (None, None) => Err(NoLane::Busy),
         }
     }
+}
 
+impl PostingLanes for ServerLanes<'_> {
+    // A lane from the first server that has one now. One that refuses the
+    // job is passed over while another may still post; the job stops on a
+    // refusal only when every server refused it.
+    fn acquire(&self, stop: &StopSignal) -> Result<BlockingPostLane, NoLane> {
+        self.acquire_among(None, stop)
+    }
+
+    fn servers(&self) -> Vec<ServerId> {
+        self.ids.clone()
+    }
+
+    fn acquire_from(
+        &self,
+        servers: &[ServerId],
+        stop: &StopSignal,
+    ) -> Result<BlockingPostLane, NoLane> {
+        self.acquire_among(Some(servers), stop)
+    }
     // Any server's posting route coming back ends the wait.
     fn wait_route_up(&self, stop: &StopSignal) -> bool {
         self.client

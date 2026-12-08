@@ -17,7 +17,7 @@ use weaver_nzb::parse_nzb;
 use weaver_yenc::crc::Crc32;
 
 use super::*;
-use crate::geometry::MIN_ARTICLE_BYTES;
+use crate::geometry::{MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES};
 use crate::identity::{JobSeed, Obfuscation};
 use crate::lanes::PoolLanes;
 
@@ -59,6 +59,12 @@ pub(crate) struct Script {
     // Hang up on these POSTs (1-based, counted over all connections) before
     // the 340.
     pub(crate) hang_offers: HashSet<usize>,
+    // Hold these POSTs (1-based, counted over all connections) until the
+    // gate opens, then hang up before the 340.
+    pub(crate) gate_hang_offers: HashSet<usize>,
+    // Hang up inside this part's articles once this many bytes of the body
+    // after its yEnc header lines are read, this many times.
+    pub(crate) hang_body: Option<(PartKey, usize, u32)>,
     // Answer these POSTs (1-based, counted over all connections) with 400.
     pub(crate) unavailable_offers: HashSet<usize>,
     // Hang up on every STAT.
@@ -80,6 +86,9 @@ pub(crate) enum Event {
     Released,
     HungUpMid {
         conn: usize,
+        id: String,
+    },
+    HungUpInBody {
         id: String,
     },
     Article {
@@ -372,6 +381,10 @@ fn post(
     if state.script.hang_offers.contains(&number) {
         return None;
     }
+    if state.script.gate_hang_offers.contains(&number) {
+        shared.hold(state);
+        return None;
+    }
     if state.script.unavailable_offers.contains(&number) {
         return Some(b"400 service unavailable\r\n".to_vec());
     }
@@ -386,6 +399,10 @@ fn post(
     let mut article = Vec::new();
     let mut id = String::new();
     let mut part_key: Option<PartKey> = None;
+    // For a part `hang_body` names, the body bytes to read before hanging
+    // up, and those read.
+    let mut hang_in_body: Option<usize> = None;
+    let mut body_read = 0usize;
     loop {
         let mut line = Vec::new();
         if reader.read_until(b'\n', &mut line).ok()? == 0 {
@@ -393,6 +410,19 @@ fn post(
         }
         if line == b".\r\n" {
             break;
+        }
+        if let Some(after) = hang_in_body
+            && !line.starts_with(b"=y")
+        {
+            body_read += line.len();
+            if body_read >= after {
+                let mut state = shared.lock();
+                if let Some((_, _, left)) = &mut state.script.hang_body {
+                    *left -= 1;
+                }
+                shared.push(&mut state, Event::HungUpInBody { id: id.clone() });
+                return None;
+            }
         }
         let line = if line.starts_with(b"..") {
             &line[1..]
@@ -421,6 +451,10 @@ fn post(
                 );
                 return None;
             }
+            hang_in_body = match &state.script.hang_body {
+                Some((at, after, left)) if *at == found && *left > 0 => Some(*after),
+                _ => None,
+            };
             part_key = Some(found);
         }
         article.extend_from_slice(line);
@@ -522,6 +556,8 @@ struct ClockState {
     now: Duration,
     waiting: Vec<Duration>,
     wakes: Vec<Arc<dyn Fn() + Send + Sync>>,
+    // The run the test drives has returned.
+    finished: bool,
 }
 
 impl ManualClock {
@@ -536,6 +572,51 @@ impl ManualClock {
                 .moved
                 .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    // The earliest deadline past now that a thread waits on, once one does;
+    // `None` once the run is finished.
+    fn next_waiter(&self) -> Option<Duration> {
+        let mut state = self.lock();
+        loop {
+            let now = state.now;
+            if let Some(next) = state.waiting.iter().copied().filter(|&at| at > now).min() {
+                return Some(next);
+            }
+            if state.finished {
+                return None;
+            }
+            state = self
+                .moved
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    // The deadlines of `count` threads, once that many wait on one.
+    fn wait_for_waiters(&self, count: usize) -> Vec<Duration> {
+        let mut state = self.lock();
+        while state.waiting.len() < count {
+            state = self
+                .moved
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        state.waiting.clone()
+    }
+
+    // The run the test drives has returned: `next_waiter` waits no more.
+    fn finish(&self) {
+        self.lock().finished = true;
+        self.moved.notify_all();
+    }
+
+    // Move the clock to each deadline a thread waits on, in turn, until the
+    // run is finished.
+    fn run_out(&self) {
+        while let Some(at) = self.next_waiter() {
+            self.advance_to(at);
         }
     }
 
@@ -1719,6 +1800,320 @@ fn a_resend_after_a_server_answer_counts_and_fails_past_the_limit() {
     }
     assert_eq!(harness.server.lock().offers(), 3);
     assert_eq!(lanes.dials(), secs(&[0, 0, 0]));
+}
+
+// Body bytes the server reads before it hangs up in `hang_body`: past the
+// first chunk's encoding, so the lane took a write of the body. An article
+// of `MAX_ARTICLE_BYTES` is far larger than this and what the sockets
+// between can hold, so it is never sent whole.
+const HANG_IN_BODY: usize = 80_000;
+
+// The instants a lane is dialled when every one of `faults` dials in a row,
+// the first at zero, ends in a connection fault, with each fault a second or
+// more after the last.
+fn dials_after_faults(faults: u32) -> Vec<Duration> {
+    let mut at = Duration::ZERO;
+    let mut dials = vec![at];
+    for fault in 1..faults {
+        at += redial_delay(fault);
+        dials.push(at);
+    }
+    dials
+}
+
+// An article whose connection is lost part way through its body goes again
+// under its id, under a new id after every `BODY_DROPS_PER_ID` losses, and
+// fails after `BODY_DROP_REPOSTS` new ids have had as many. The job's other
+// article is posted.
+#[test]
+fn an_article_whose_body_is_cut_off_again_and_again_goes_out_under_new_ids_then_fails() {
+    let files = make_files(&[50_000, MAX_ARTICLE_BYTES as usize]);
+    let name = files.files[1].name.clone();
+    let harness = Harness::new(
+        Script {
+            hang_body: Some((key(&name, 1), HANG_IN_BODY, u32::MAX)),
+            ..Script::default()
+        },
+        1,
+    );
+    let mut job = job(&files, 1);
+    job.article_bytes = MAX_ARTICLE_BYTES;
+    let lanes = harness.dial_log();
+    let result = std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = harness.run_on(&job, &lanes);
+            harness.clock.finish();
+            result
+        });
+        harness.clock.run_out();
+        running.join().unwrap()
+    });
+    match result {
+        Err(PostJobError::PartFailed {
+            name: failed,
+            part,
+            why: PartFailure::ConnectionDrops(_),
+        }) => {
+            assert_eq!(failed, name);
+            assert_eq!(part, 1);
+        }
+        other => panic!("the part fails on its lost connections: {other:?}"),
+    }
+    let drops = BODY_DROPS_PER_ID * (BODY_DROP_REPOSTS + 1);
+    let state = harness.server.lock();
+    let cut: Vec<String> = state
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::HungUpInBody { id } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    let expected: Vec<String> = (0..=BODY_DROP_REPOSTS)
+        .flat_map(|attempt| {
+            std::iter::repeat_n(message_id(&job, 1, 0, attempt), BODY_DROPS_PER_ID as usize)
+        })
+        .collect();
+    assert_eq!(cut.len(), drops as usize);
+    assert_eq!(cut, expected, "five losses under each of four ids");
+    let other = message_id(&job, 0, 0, 0);
+    let articles = state.articles();
+    assert_eq!(articles.len(), 1);
+    assert_eq!(articles[0].2, other);
+    assert!(articles[0].4, "the other article is held");
+    assert_eq!(
+        harness.progress.reposts.load(Ordering::SeqCst),
+        u64::from(BODY_DROP_REPOSTS)
+    );
+    assert_eq!(lanes.dials(), dials_after_faults(drops));
+}
+
+// Connections lost before any of the body, more often than lost bodies may
+// be, spend nothing: the article goes out under its first id.
+#[test]
+fn connections_lost_before_the_body_never_count_against_the_article() {
+    let files = make_files(&[50_000]);
+    let lost = BODY_DROPS_PER_ID * (BODY_DROP_REPOSTS + 1) + 5;
+    let harness = Harness::new(
+        Script {
+            hang_offers: (1..=lost as usize).collect(),
+            ..Script::default()
+        },
+        1,
+    );
+    let mut job = job(&files, 1);
+    job.limits.resends = 0;
+    let lanes = harness.dial_log();
+    let posted = std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = harness.run_on(&job, &lanes);
+            harness.clock.finish();
+            result
+        });
+        harness.clock.run_out();
+        running.join().unwrap()
+    })
+    .expect("the job is delivered");
+
+    let id = message_id(&job, 0, 0, 0);
+    assert_eq!(nzb_ids(&posted)[0][0], id);
+    let state = harness.server.lock();
+    assert_eq!(state.offers(), lost as usize + 1);
+    assert_eq!(state.articles().len(), 1);
+    assert_eq!(harness.progress.reposts.load(Ordering::SeqCst), 0);
+    assert_eq!(lanes.dials(), dials_after_faults(lost + 1));
+}
+
+// Four lanes lost at the same instant count as one fault: the server's next
+// lanes wait one second, not the eight four faults would make.
+#[test]
+fn lanes_lost_in_the_same_second_move_the_wait_once() {
+    let files = make_files(&[5 * 65_536]);
+    let harness = Harness::new(
+        Script {
+            gate_hang_offers: (1..=4).collect(),
+            ..Script::default()
+        },
+        4,
+    );
+    let job = job(&files, 4);
+    let lanes = harness.dial_log();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = harness.run_on(&job, &lanes);
+            harness.clock.finish();
+            result
+        });
+        drop(harness.server.wait_until(|state| {
+            state
+                .events
+                .iter()
+                .filter(|event| **event == Event::Held)
+                .count()
+                == 4
+        }));
+        harness.server.open_gate();
+        // Every lane waits out the server's backoff from the same instant.
+        assert_eq!(harness.clock.wait_for_waiters(4), [REDIAL_FIRST; 4]);
+        harness.clock.run_out();
+        running.join().unwrap().expect("the job is delivered");
+    });
+    // A pick the pool finds contended is asked again, and logged again.
+    let dials = lanes.dials();
+    let first = dials.iter().take_while(|&&at| at == Duration::ZERO).count();
+    assert!(first >= 4, "{dials:?}");
+    assert!(dials.len() > first);
+    assert!(
+        dials[first..].iter().all(|&at| at == REDIAL_FIRST),
+        "every later dial after one second: {dials:?}"
+    );
+    let state = harness.server.lock();
+    assert_eq!(state.offers(), 9);
+    assert_eq!(state.articles().len(), 5);
+}
+
+// A server that has taken nothing for five minutes since its first fault
+// holds the job as unreachable while its lanes keep redialling a minute
+// apart. The article it then takes ends the hold: a fault right after it
+// waits a second, not held.
+#[test]
+fn a_server_unreachable_for_five_minutes_holds_the_job_until_it_takes_an_article() {
+    let files = make_files(&[2 * 65_536]);
+    // Eleven offers lost take the waits past five minutes; the twelfth is
+    // taken, and the next, the second part's first, is lost.
+    let mut lost: HashSet<usize> = (1..=11).collect();
+    lost.insert(13);
+    let harness = Harness::new(
+        Script {
+            hang_offers: lost,
+            ..Script::default()
+        },
+        1,
+    );
+    let job = job(&files, 1);
+    let lanes = harness.dial_log();
+    let after_taken = Duration::from_secs(364);
+    let held = std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = harness.run_on(&job, &lanes);
+            harness.clock.finish();
+            result
+        });
+        let mut held = None;
+        while let Some(at) = harness.clock.next_waiter() {
+            if at <= UNREACHABLE_AFTER || at == after_taken {
+                assert_eq!(harness.progress.holds.current(), None, "held before {at:?}");
+            }
+            harness.clock.advance_to(at);
+            if at == UNREACHABLE_AFTER {
+                held = Some(harness.progress.holds.wait_held());
+            }
+        }
+        running.join().unwrap().expect("the job is delivered");
+        held
+    });
+    assert_eq!(
+        held,
+        Some(PostHold {
+            code: PostHoldCode::ServerUnreachable,
+            egress: None,
+        })
+    );
+    assert_eq!(
+        lanes.dials(),
+        secs(&[0, 1, 3, 7, 15, 31, 63, 123, 183, 243, 303, 363, 364])
+    );
+    assert_eq!(harness.progress.holds.current(), None);
+    assert_eq!(harness.server.lock().articles().len(), 2);
+}
+
+// A job that saves records the new id a run of lost bodies gives a part,
+// past the ids rejections and misses alone would allow. The resume state
+// holding it decodes, and a run from it posts the part under that id.
+#[test]
+fn a_state_saved_after_a_new_id_for_lost_bodies_decodes_and_the_job_goes_on() {
+    let files = make_files(&[MAX_ARTICLE_BYTES as usize]);
+    let name = files.files[0].name.clone();
+    let harness = Harness::new(
+        Script {
+            hang_body: Some((key(&name, 1), HANG_IN_BODY, BODY_DROPS_PER_ID)),
+            ..Script::default()
+        },
+        1,
+    );
+    let mut job = job(&files, 1);
+    job.article_bytes = MAX_ARTICLE_BYTES;
+    job.limits.rejected_reposts = 0;
+    job.limits.missing_reposts = 0;
+    let saved: Mutex<Option<PostCheckpoint>> = Mutex::new(None);
+    let sink = |checkpoint: PostCheckpoint| {
+        if !checkpoint.files[0].exceptions.is_empty() {
+            *saved.lock().unwrap() = Some(checkpoint);
+            harness.cancel.cancel();
+        }
+        Ok(())
+    };
+    let lanes = harness.dial_log();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = post_files_resumable(
+                &job,
+                &lanes,
+                &harness.clock,
+                &harness.buffer,
+                &harness.progress,
+                &harness.cancel,
+                PostResume {
+                    sink: Some(&sink),
+                    ..PostResume::NONE
+                },
+            );
+            harness.clock.finish();
+            result
+        });
+        harness.clock.run_out();
+        assert!(matches!(
+            running.join().unwrap(),
+            Err(PostJobError::Cancelled)
+        ));
+    });
+    let saved = saved.into_inner().unwrap().expect("the new id was saved");
+    assert_eq!(
+        saved.files[0].exceptions,
+        [PartException {
+            part: 0,
+            attempt: 1,
+            server_id: None
+        }]
+    );
+    assert_eq!(lanes.dials(), dials_after_faults(BODY_DROPS_PER_ID));
+
+    let mut state = crate::resume::tests::state();
+    state.plan.settings.limits = job.limits;
+    state.progress.posting = Some(saved);
+    let decoded =
+        crate::resume::ResumeState::decode(&state.encode().unwrap()).expect("the state decodes");
+    let prior = decoded.progress.posting.expect("it holds the checkpoint");
+
+    let again = Harness::new(Script::default(), 1);
+    let posted = post_files_resumable(
+        &job,
+        &PoolLanes::new(&again.client, ServerId(0)),
+        &again.clock,
+        &again.buffer,
+        &again.progress,
+        &again.cancel,
+        PostResume {
+            prior: Some(&prior),
+            ..PostResume::NONE
+        },
+    )
+    .expect("the job is delivered");
+    let id = message_id(&job, 0, 0, 1);
+    assert_eq!(nzb_ids(&posted)[0][0], id);
+    let articles = again.server.lock().articles();
+    assert_eq!(articles.len(), 1);
+    assert_eq!(articles[0].2, id);
 }
 
 // Cancel while an article is sent: the article finishes and is counted, and

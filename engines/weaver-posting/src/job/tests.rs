@@ -286,8 +286,21 @@ fn settings_past_their_bounds_are_refused() {
 #[test]
 fn job_names_that_cannot_name_a_file_everywhere_are_refused() {
     for bad in [
-        "a<b", "a>b", "a:b", "a\"b", "a|b", "a?b", "a*b", "trailing.", "trailing ", "CON",
-        "con", "Nul.txt", "com1", "LPT9.tar.gz", "aux.",
+        "a<b",
+        "a>b",
+        "a:b",
+        "a\"b",
+        "a|b",
+        "a?b",
+        "a*b",
+        "trailing.",
+        "trailing ",
+        "CON",
+        "con",
+        "Nul.txt",
+        "com1",
+        "LPT9.tar.gz",
+        "aux.",
     ] {
         assert!(!check_job_name(bad), "{bad:?}");
     }

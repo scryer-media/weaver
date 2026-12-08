@@ -263,10 +263,11 @@ fn refuse_linked_folders(base: &Path, name: &str) -> Result<(), WalkError> {
     };
     for part in folders.split('/') {
         path.push(part);
-        let metadata = std::fs::symlink_metadata(&path).map_err(|source| WalkError::Unreadable {
-            path: path.clone(),
-            source,
-        })?;
+        let metadata =
+            std::fs::symlink_metadata(&path).map_err(|source| WalkError::Unreadable {
+                path: path.clone(),
+                source,
+            })?;
         if metadata.file_type().is_symlink() {
             return Err(WalkError::Symlink { path });
         }

@@ -3407,6 +3407,8 @@ export const nextKo: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_UPLOAD_QUOTA": "업로드 할당량에 도달함",
   "next.posting.hold.POSTING_HELD_UPLOAD_LIMIT_ZERO": "업로드 제한이 0임",
   "next.posting.hold.POSTING_HELD_ROUTE_DOWN": "게시 경로를 사용할 수 없음",
+  "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
+    "서버에 연결할 수 없음, 계속 재시도 중",
   "next.posting.elapsed": "경과 시간",
   "next.posting.firstRunTitle": "첫 작업 전에",
   "next.posting.firstRunNote":

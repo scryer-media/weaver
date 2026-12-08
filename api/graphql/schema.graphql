@@ -3735,12 +3735,13 @@ Why a running posting job sends nothing now. A live value, not a status.
 """
 type PostingHold {
 	"""
-	`POSTING_HELD_UPLOAD_QUOTA`, `POSTING_HELD_UPLOAD_LIMIT_ZERO` or
-	`POSTING_HELD_ROUTE_DOWN`.
+	`POSTING_HELD_UPLOAD_QUOTA`, `POSTING_HELD_UPLOAD_LIMIT_ZERO`,
+	`POSTING_HELD_ROUTE_DOWN` or `POSTING_HELD_SERVER_UNREACHABLE`.
 	"""
 	code: String!
 	"""
-	The name of the egress that holds it; `None` for a route with no leg up.
+	The name of the egress that holds it; `None` for a route with no leg
+	up and for a server that cannot be reached.
 	"""
 	egress: String
 }

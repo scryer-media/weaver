@@ -90,6 +90,7 @@ const POSTING_HOLD_CODES = new Set([
   "POSTING_HELD_UPLOAD_QUOTA",
   "POSTING_HELD_UPLOAD_LIMIT_ZERO",
   "POSTING_HELD_ROUTE_DOWN",
+  "POSTING_HELD_SERVER_UNREACHABLE",
 ]);
 
 /** The hold in words, with the egress that holds it when there is one. */

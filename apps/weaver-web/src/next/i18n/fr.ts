@@ -3551,6 +3551,8 @@ export const nextFr: LocaleDictionary = {
     "La limite d'envoi est à zéro",
   "next.posting.hold.POSTING_HELD_ROUTE_DOWN":
     "La route de publication est indisponible",
+  "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
+    "Serveur injoignable ; nouvelles tentatives en cours",
   "next.posting.elapsed": "Écoulé",
   "next.posting.firstRunTitle": "Avant la première tâche",
   "next.posting.firstRunNote":

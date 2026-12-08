@@ -3411,6 +3411,8 @@ export const nextEn: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_UPLOAD_QUOTA": "Upload quota reached",
   "next.posting.hold.POSTING_HELD_UPLOAD_LIMIT_ZERO": "Upload limit is zero",
   "next.posting.hold.POSTING_HELD_ROUTE_DOWN": "Posting route is down",
+  "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
+    "Server cannot be reached; still retrying",
   "next.posting.elapsed": "Elapsed",
   "next.posting.firstRunTitle": "Before the first job",
   "next.posting.firstRunNote":

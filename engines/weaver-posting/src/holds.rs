@@ -2,7 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Why a running job's lanes wait instead of posting: its egress's upload
-// quota or a zero limit holds them, or its route has no leg up. Kept in
+// quota or a zero limit holds them, its route has no leg up, or a server
+// has long been unreachable. Kept in
 // memory and read by whoever watches the job; nothing here is saved.
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -18,12 +19,16 @@ pub enum PostHoldCode {
     UploadLimitZero,
     // The job's posting route has no leg up.
     RouteDown,
+    // A server the lanes wait to redial has had connection faults and has
+    // accepted no article for `UNREACHABLE_AFTER`.
+    ServerUnreachable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PostHold {
     pub code: PostHoldCode,
-    // The egress that holds the lanes; none for a route with no leg up.
+    // The egress that holds the lanes; none for a route with no leg up or
+    // an unreachable server.
     pub egress: Option<String>,
 }
 

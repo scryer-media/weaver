@@ -3529,6 +3529,8 @@ export const nextIt: LocaleDictionary = {
     "Il limite di upload è zero",
   "next.posting.hold.POSTING_HELD_ROUTE_DOWN":
     "La rotta di pubblicazione non è disponibile",
+  "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
+    "Server non raggiungibile; nuovi tentativi in corso",
   "next.posting.elapsed": "Trascorso",
   "next.posting.firstRunTitle": "Prima del primo lavoro",
   "next.posting.firstRunNote":

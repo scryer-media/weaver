@@ -36,17 +36,14 @@ pub fn nntp_server_pool_configs(
                 std::time::Duration::from_secs(30),
             )?;
             // A server without a posting route posts on its download route.
-            let (posting_allowed, post_dialer) = post_route(
-                posting_enabled && server.posting_allowed,
-                server.id,
-                || {
+            let (posting_allowed, post_dialer) =
+                post_route(posting_enabled && server.posting_allowed, server.id, || {
                     proxy_runtime.network.nntp_post_dialer(
                         server.id,
                         server.connections,
                         std::time::Duration::from_secs(30),
                     )
-                },
-            );
+                });
             Ok(weaver_nntp::pool::ServerPoolConfig {
                 server: weaver_nntp::ServerConfig {
                     host: server.host.clone(),
@@ -757,8 +754,14 @@ mod tests {
     fn a_posting_route_that_fails_leaves_its_server_unposted() {
         let failed = post_route(true, 7, || Err::<Option<u8>, _>("dial refused".to_string()));
         assert_eq!(failed, (false, None));
-        assert_eq!(post_route(true, 7, || Ok::<_, String>(None::<u8>)), (true, None));
-        assert_eq!(post_route(true, 7, || Ok::<_, String>(Some(1u8))), (true, Some(1)));
+        assert_eq!(
+            post_route(true, 7, || Ok::<_, String>(None::<u8>)),
+            (true, None)
+        );
+        assert_eq!(
+            post_route(true, 7, || Ok::<_, String>(Some(1u8))),
+            (true, Some(1))
+        );
         let not_posted = post_route(false, 7, || -> Result<Option<u8>, String> {
             panic!("no route is built for a server not posted to")
         });

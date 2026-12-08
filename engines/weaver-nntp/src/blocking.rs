@@ -1766,9 +1766,7 @@ impl BlockingNntpConnection {
     fn write_command_frame_with_timeout(&mut self, cmd: &Command, timeout: Duration) -> Result<()> {
         let encoded = cmd.encode();
         self.write_bytes_with_timeout(&encoded, timeout)?;
-        self.command_bytes_sent = self
-            .command_bytes_sent
-            .saturating_add(encoded.len() as u64);
+        self.command_bytes_sent = self.command_bytes_sent.saturating_add(encoded.len() as u64);
         Ok(())
     }
 

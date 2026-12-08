@@ -3558,6 +3558,8 @@ export const nextDe: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_UPLOAD_LIMIT_ZERO": "Upload-Limit ist null",
   "next.posting.hold.POSTING_HELD_ROUTE_DOWN":
     "Posting-Route ist nicht verfügbar",
+  "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
+    "Server nicht erreichbar; es wird weiter versucht",
   "next.posting.elapsed": "Vergangen",
   "next.posting.firstRunTitle": "Vor dem ersten Auftrag",
   "next.posting.firstRunNote":

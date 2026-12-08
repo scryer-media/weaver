@@ -3212,6 +3212,8 @@ export const nextZh: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_UPLOAD_QUOTA": "已达上传配额",
   "next.posting.hold.POSTING_HELD_UPLOAD_LIMIT_ZERO": "上传限制为零",
   "next.posting.hold.POSTING_HELD_ROUTE_DOWN": "发布路由不可用",
+  "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
+    "无法连接服务器；仍在重试",
   "next.posting.elapsed": "已用时间",
   "next.posting.firstRunTitle": "第一个任务之前",
   "next.posting.firstRunNote":

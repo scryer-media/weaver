@@ -95,6 +95,23 @@ pub const DEFAULT_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(30);
 pub const REDIAL_FIRST: Duration = Duration::from_secs(1);
 pub const REDIAL_CAP: Duration = Duration::from_secs(60);
 
+// A connection fault this soon after the server's last counted one counts
+// with it: lanes that drop together move the wait once.
+pub const FAULT_MERGE_WINDOW: Duration = Duration::from_secs(1);
+
+// A server with connection faults that has accepted no article for this
+// long, counted from the last it accepted or else from its first fault,
+// holds the job's waiting lanes with `PostHoldCode::ServerUnreachable`.
+pub const UNREACHABLE_AFTER: Duration = Duration::from_secs(5 * 60);
+
+// Connections lost after some of an article's body was sent, under one
+// Message-ID, before the article goes out under its next one.
+pub const BODY_DROPS_PER_ID: u32 = 5;
+
+// New Message-IDs an article is given for lost connections before it fails
+// with `PartFailure::ConnectionDrops`.
+pub const BODY_DROP_REPOSTS: u32 = 3;
+
 // Where a job stood when it was last saved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PostCheckpoint {
@@ -205,9 +222,11 @@ pub struct PostLimits {
     // An article is sent again under its id this many times after a server
     // answer: a reply that asks for it again, or a check that does not find
     // it after its reply was lost. A check is taken again as often after an
-    // answer that is not its findings. A connection lost before the article,
-    // while it is sent, or under a check counts against no article; the
-    // server's new lanes back off instead.
+    // answer that is not its findings. A connection lost before any of the
+    // article's body was sent, or under a check, counts against no article;
+    // the server's new lanes back off instead. One lost after some of the
+    // body was sent counts against `BODY_DROPS_PER_ID` and
+    // `BODY_DROP_REPOSTS`, not here.
     pub resends: u32,
     // With no lane to be had, a thread asks again after this long, or as
     // soon as another thread gives one back.
@@ -216,9 +235,11 @@ pub struct PostLimits {
 
 impl PostLimits {
     // The last try an article may go out under: one new id for each repost
-    // a rejection or a miss allows.
+    // a rejection, a miss or lost connections allow.
     pub fn max_attempt(&self) -> u32 {
-        self.rejected_reposts.saturating_add(self.missing_reposts)
+        self.rejected_reposts
+            .saturating_add(self.missing_reposts)
+            .saturating_add(BODY_DROP_REPOSTS)
     }
 }
 
@@ -334,6 +355,10 @@ pub enum PartFailure {
     Resends(String),
     // The connection failed under its check every time it was checked.
     Unchecked(String),
+    // The connection was lost after some of its body was sent
+    // `BODY_DROPS_PER_ID` times under each of its Message-IDs, the last of
+    // `BODY_DROP_REPOSTS` new ones included.
+    ConnectionDrops(String),
 }
 
 #[derive(Debug, Error)]
@@ -955,6 +980,11 @@ struct Tries {
     rejected: u32,
     rejected_reposts: u32,
     missing_reposts: u32,
+    // Connections lost after some of the body was sent, under the part's
+    // current id.
+    body_drops: u32,
+    // New ids the part was given for those.
+    body_drop_reposts: u32,
     // The reply to a post under the part's current id was lost, so a 441
     // to it may be the server holding that post: asked with STAT first.
     reply_lost: bool,
@@ -1114,6 +1144,24 @@ struct SaveState {
 struct Redial {
     faults: u32,
     not_before: Option<Duration>,
+    // When the last fault that counted happened.
+    last_counted: Option<Duration>,
+    // When the first fault in the row happened.
+    first_fault: Option<Duration>,
+    // When the server last accepted an article; kept when the row ends.
+    last_accepted: Option<Duration>,
+}
+
+impl Redial {
+    // When the server's faults make it unreachable, if it has any.
+    fn unreachable_at(&self) -> Option<Duration> {
+        if self.faults == 0 {
+            return None;
+        }
+        self.last_accepted
+            .or(self.first_fault)
+            .map(|since| since.saturating_add(UNREACHABLE_AFTER))
+    }
 }
 
 // Whether `error` is the connection failing, not the server answering.
@@ -1337,20 +1385,91 @@ impl State {
         self.redials.get(server.0).copied().unwrap_or_default()
     }
 
-    // A connection to `server` failed at `now`: its next new lane waits.
-    fn connection_faulted(&mut self, server: ServerId, now: Duration) {
+    fn redial_mut(&mut self, server: ServerId) -> &mut Redial {
         if self.redials.len() <= server.0 {
             self.redials.resize(server.0 + 1, Redial::default());
         }
-        let redial = &mut self.redials[server.0];
+        &mut self.redials[server.0]
+    }
+
+    // A connection to `server` failed at `now`: its next new lane waits. A
+    // fault within `FAULT_MERGE_WINDOW` of the last counted one changes
+    // nothing.
+    fn connection_faulted(&mut self, server: ServerId, now: Duration) {
+        let redial = self.redial_mut(server);
+        if redial
+            .last_counted
+            .is_some_and(|last| now < last.saturating_add(FAULT_MERGE_WINDOW))
+        {
+            return;
+        }
         redial.faults = redial.faults.saturating_add(1);
         redial.not_before = Some(now.saturating_add(redial_delay(redial.faults)));
+        redial.last_counted = Some(now);
+        redial.first_fault.get_or_insert(now);
     }
 
     // `server` accepted an article or answered a check: its backoff ends.
     fn server_answered(&mut self, server: ServerId) {
         if let Some(redial) = self.redials.get_mut(server.0) {
-            *redial = Redial::default();
+            *redial = Redial {
+                last_accepted: redial.last_accepted,
+                ..Redial::default()
+            };
+        }
+    }
+
+    // `server` accepted an article at `now`.
+    fn server_accepted(&mut self, server: ServerId, now: Duration) {
+        self.server_answered(server);
+        self.redial_mut(server).last_accepted = Some(now);
+    }
+
+    // When a lane that waits for `servers` at `now` is held as unreachable:
+    // the first time one of the servers it waits on is. See `redial_wait`.
+    fn unreachable_at(&self, servers: &[ServerId], now: Duration) -> Option<Duration> {
+        let waited = |redial: &Redial| redial.not_before.is_some_and(|at| at > now);
+        if servers.is_empty() {
+            return self
+                .redials
+                .iter()
+                .filter(|redial| waited(redial))
+                .filter_map(Redial::unreachable_at)
+                .min();
+        }
+        servers
+            .iter()
+            .map(|&server| self.redial(server))
+            .filter(waited)
+            .filter_map(|redial| redial.unreachable_at())
+            .min()
+    }
+
+    // A connection was lost after some of `post`'s body was sent: it goes
+    // again under its id, under its next id after `BODY_DROPS_PER_ID` such
+    // losses, and fails once `BODY_DROP_REPOSTS` new ids have had as many.
+    fn body_dropped(
+        &mut self,
+        job: &PostJob,
+        mut post: Post,
+        error: String,
+        progress: &PostProgress,
+    ) {
+        post.tries.body_drops += 1;
+        if post.tries.body_drops < BODY_DROPS_PER_ID {
+            self.ready.push_front(post);
+            return;
+        }
+        match next_attempt(job, &post) {
+            Some(attempt) if post.tries.body_drop_reposts < BODY_DROP_REPOSTS => {
+                post.tries.body_drop_reposts += 1;
+                post.tries.body_drops = 0;
+                post.attempt = attempt;
+                post.tries.reply_lost = false;
+                progress.reposts.fetch_add(1, Ordering::AcqRel);
+                self.repost(post);
+            }
+            _ => self.fail(job, post, PartFailure::ConnectionDrops(error)),
         }
     }
 
@@ -1577,6 +1696,8 @@ enum Sent {
     Answered {
         message_id: String,
         encoded_bytes: u32,
+        // The lane took at least one write of the article's body.
+        body_sent: bool,
         result: Result<Posted, PostFailure>,
     },
     // The article was read and encoded without a lane: its size.
@@ -1966,14 +2087,28 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
     }
 
     // Wait until a server a new lane may come from is past its backoff, or
-    // the job ends.
+    // the job ends. Once a server it waits on is unreachable, the lane is
+    // held, reported, for the rest of the wait.
     fn wait_redial(&self) {
+        let mut holding = None;
         let mut state = self.shared.lock();
         while !state.finished() && !self.cancel.is_cancelled() {
-            let Some(until) = state.redial_wait(&self.servers, self.clock.now()) else {
+            let now = self.clock.now();
+            let Some(until) = state.redial_wait(&self.servers, now) else {
                 return;
             };
-            state = self.clock.wait(&self.shared.woken, state, Some(until));
+            let unreachable = state.unreachable_at(&self.servers, now);
+            if holding.is_none() && unreachable.is_some_and(|at| at <= now) {
+                holding = Some(self.progress.holds.hold(PostHold {
+                    code: PostHoldCode::ServerUnreachable,
+                    egress: None,
+                }));
+            }
+            let deadline = match unreachable {
+                Some(at) if at > now => until.min(at),
+                _ => until,
+            };
+            state = self.clock.wait(&self.shared.woken, state, Some(deadline));
         }
     }
 
@@ -2100,18 +2235,24 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
                 return Sent::Answered {
                     message_id: identity.message_id,
                     encoded_bytes: 0,
+                    body_sent: false,
                     result: Err(failure),
                 };
             }
         };
         let progress = self.progress;
+        // The first write is the head; each write after it that the lane
+        // took carried some of the body.
+        let mut writes = 0u64;
         let streamed = stream_article(&mut buffers, &reader, &article, &mut |bytes| {
             in_flight.write(bytes)?;
+            writes += 1;
             progress
                 .bytes_posted
                 .fetch_add(bytes.len() as u64, Ordering::AcqRel);
             Ok(())
         });
+        let body_sent = writes > 1;
         match streamed {
             Ok((sent, pcrc32)) => {
                 // The whole part was read: its CRC32 and pieces are recorded
@@ -2122,12 +2263,14 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
                 Sent::Answered {
                     message_id: identity.message_id,
                     encoded_bytes: u32::try_from(sent).unwrap_or(u32::MAX),
+                    body_sent,
                     result: in_flight.finish(),
                 }
             }
             Err(Halt::Failed(failure)) => Sent::Answered {
                 message_id: identity.message_id,
                 encoded_bytes: 0,
+                body_sent,
                 result: Err(failure),
             },
             Err(Halt::Stopped(error)) => {
@@ -2325,12 +2468,13 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
         post: Post,
         sent: Sent,
     ) {
-        let (message_id, encoded_bytes, result) = match sent {
+        let (message_id, encoded_bytes, body_sent, result) = match sent {
             Sent::Answered {
                 message_id,
                 encoded_bytes,
+                body_sent,
                 result,
-            } => (message_id, encoded_bytes, result),
+            } => (message_id, encoded_bytes, body_sent, result),
             Sent::Measured { .. } => unreachable!("a part sent on a lane is answered"),
             Sent::Stopped(error) => {
                 if lane.as_ref().is_some_and(|lane| !lane.is_healthy()) {
@@ -2347,7 +2491,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
                 self.progress.parts_posted.fetch_add(1, Ordering::AcqRel);
                 let at = self.clock.unix_time().as_secs();
                 let mut state = self.shared.lock();
-                state.server_answered(server);
+                state.server_accepted(server, self.clock.now());
                 if state.files[post.file as usize].accepted(at) {
                     state.save.dirty = true;
                 }
@@ -2415,14 +2559,19 @@ impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
         let mut state = self.shared.lock();
         match verdict.disposition {
             // The connection failed before the article or while it was
-            // sent: the server said nothing of it. It goes again as it was,
-            // and the server's new lanes back off.
+            // sent: the server said nothing of it, and its new lanes back
+            // off. Lost before any of the body, the article goes again as
+            // it was; after some of it, the loss counts against the article.
             PostDisposition::ResendSameId
                 if failure.point != PostPoint::AwaitingReply
                     && connection_fault(&failure.error) =>
             {
                 state.connection_faulted(server, self.clock.now());
-                state.ready.push_front(post);
+                if body_sent {
+                    state.body_dropped(job, post, error, self.progress);
+                } else {
+                    state.ready.push_front(post);
+                }
             }
             PostDisposition::ResendSameId => state.resend(job, post, error),
             PostDisposition::WaitForConnectionRoom if failure.point != PostPoint::AwaitingReply => {

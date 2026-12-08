@@ -20,8 +20,8 @@ use tokio::task::JoinHandle;
 use weaver_nntp::NntpClient;
 use weaver_posting::{
     ArchiveError, Clock, JobError, JobPlan, JobSeed, Packaging, PostCancel, PostJobError,
-    PostProgress, RESUME_FORMAT_VERSION, ResumeProgress, ResumeState, SevenZCodec, SevenZSettings, par3_names,
-    plan_job,
+    PostProgress, RESUME_FORMAT_VERSION, ResumeProgress, ResumeState, SevenZCodec, SevenZSettings,
+    par3_names, plan_job,
 };
 use weaver_server_base::runtime::hardware_profile::HardwareProfile;
 use weaver_server_base::runtime::system_profile::SystemProfile;
@@ -625,7 +625,12 @@ impl PostingService {
     // Wait until the run under way now, if any, has ended and its end is
     // written: the run's own end, with no polling.
     pub async fn run_ended(&self) {
-        let ended = self.inner.control().running.as_ref().map(|live| live.ended());
+        let ended = self
+            .inner
+            .control()
+            .running
+            .as_ref()
+            .map(|live| live.ended());
         if let Some(mut ended) = ended {
             // A closed channel means the run's job is gone with it.
             let _ = ended.wait_for(|ended| *ended).await;

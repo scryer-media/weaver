@@ -1030,9 +1030,12 @@ async fn rebuild_posting_dialers(config: &SharedConfig, handle: &SchedulerHandle
 // it on failed.
 async fn switch_posting_back_off(config: &SharedConfig, db: &Database) -> Result<()> {
     let db = db.clone();
-    spawn_blocking_db("settings.mutation.update_settings.posting_back_off", move || {
-        db.save_posting_config(weaver_server_core::settings::PostingConfig { enabled: false })
-    })
+    spawn_blocking_db(
+        "settings.mutation.update_settings.posting_back_off",
+        move || {
+            db.save_posting_config(weaver_server_core::settings::PostingConfig { enabled: false })
+        },
+    )
     .await?;
     config.write().await.posting.enabled = false;
     Ok(())

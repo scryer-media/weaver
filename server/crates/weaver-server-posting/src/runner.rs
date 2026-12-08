@@ -15,8 +15,8 @@ use tokio::sync::watch;
 use weaver_nntp::NntpClient;
 use weaver_nntp::pool::ServerId;
 use weaver_posting::{
-    JobContext, JobError, PostJobError, PostingBuffer, RESUME_FORMAT_VERSION, ResumeSink, ResumeState,
-    RunOptions, run_job,
+    JobContext, JobError, PostJobError, PostingBuffer, RESUME_FORMAT_VERSION, ResumeSink,
+    ResumeState, RunOptions, run_job,
 };
 use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::{StorageCapacity, StorageRoot};
@@ -445,9 +445,10 @@ fn sink(inner: Arc<Inner>, live: Arc<LiveJob>, lanes: usize) -> ResumeSink {
             }
         };
         let counters = live.counters(&inner.env.clock);
-        let saved = inner
-            .store
-            .save_progress(live.id, RESUME_FORMAT_VERSION, bytes, counters, status);
+        let saved =
+            inner
+                .store
+                .save_progress(live.id, RESUME_FORMAT_VERSION, bytes, counters, status);
         if status.is_some() {
             inner.changed();
         }
@@ -555,7 +556,9 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
             // Posting came on again while the run stopped: back to the
             // queue, and the runner looks again.
             StopReason::Hold | StopReason::None if live.requeues() => {
-                let written = inner.store.stopped(id, UploadStatus::Queued, counters, None);
+                let written = inner
+                    .store
+                    .stopped(id, UploadStatus::Queued, counters, None);
                 inner.wake.notify_one();
                 written
             }
@@ -565,11 +568,9 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
         },
         // The state could not be saved: paused with its staging kept, so a
         // resume carries on from the last state that was saved.
-        Err(Failure::Job(error @ JobError::Post(PostJobError::StateSaveFailed(_)))) => {
-            inner
-                .store
-                .stopped(id, UploadStatus::Paused, counters, Some(failure(&error)))
-        }
+        Err(Failure::Job(error @ JobError::Post(PostJobError::StateSaveFailed(_)))) => inner
+            .store
+            .stopped(id, UploadStatus::Paused, counters, Some(failure(&error))),
         Err(Failure::Job(error)) => {
             delete_staging(inner, id, staging);
             settle(UploadStatus::Failed, Some(failure(&error)), None, None)

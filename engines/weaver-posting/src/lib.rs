@@ -42,10 +42,9 @@ pub use delivered::{DeliveredDecodeError, DeliveredParts};
 pub use driver::{
     CheckpointSink, DEFAULT_CHECK_DELAY, DEFAULT_CHECKPOINT_INTERVAL, DEFAULT_CHECKPOINT_WINDOW,
     DEFAULT_LINE_LENGTH, DeliveredFile, FileCheckpoint, MAX_SAVE_FAILURES, PartException,
-    PartFailure, PartSource,
-    PostCheckpoint, PostFile, PostJob, PostJobError, PostLimits, PostProgress, PostResume,
-    PostedJob, READ_CHUNK_BYTES, ScratchPlan, lane_scratch_bytes, post_files, post_files_resumable,
-    post_files_sourced,
+    PartFailure, PartSource, PostCheckpoint, PostFile, PostJob, PostJobError, PostLimits,
+    PostProgress, PostResume, PostedJob, READ_CHUNK_BYTES, ScratchPlan, lane_scratch_bytes,
+    post_files, post_files_resumable, post_files_sourced,
 };
 pub use geometry::{
     DEFAULT_ARTICLE_BYTES, FileParts, GeometryError, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES,
@@ -53,8 +52,8 @@ pub use geometry::{
 pub use holds::{LaneHolds, PostHold, PostHoldCode};
 pub use identity::{ArticleIdentity, FileRef, IdentityPlan, JobSeed, Obfuscation};
 pub use job::{
-    ArchiveProgress, JobContext, JobError, JobPlan, JobReport, JobRun, JobSettings, PlannedArchive,
-    MAX_BUSY_RETRY, MAX_CHECK_DELAY, MAX_DOMAIN_BYTES, MAX_JOB_NAME_BYTES, MAX_TRIES, Recovery,
+    ArchiveProgress, JobContext, JobError, JobPlan, JobReport, JobRun, JobSettings, MAX_BUSY_RETRY,
+    MAX_CHECK_DELAY, MAX_DOMAIN_BYTES, MAX_JOB_NAME_BYTES, MAX_TRIES, PlannedArchive, Recovery,
     ResumeSink, RunOptions, SettingsError, check_job_name, plan_job, run_job, validate_settings,
 };
 pub use lanes::{NoLane, PoolLanes, PostingLanes};

@@ -271,7 +271,9 @@ fn check_par2_shape(shape: &Par2Shape, max_slice: u64) -> Result<(), ResumeError
         return Err(ResumeError::Value("a PAR2 slice size"));
     }
     if shape.slice_bytes > max_slice {
-        return Err(ResumeError::Value("a PAR2 slice size past the job's largest"));
+        return Err(ResumeError::Value(
+            "a PAR2 slice size past the job's largest",
+        ));
     }
     if u64::from(shape.input_blocks) > MAX_INPUT_BLOCKS
         || u64::from(shape.recovery_blocks) > MAX_INPUT_BLOCKS
@@ -280,7 +282,9 @@ fn check_par2_shape(shape: &Par2Shape, max_slice: u64) -> Result<(), ResumeError
     }
     let held: u64 = shape.volumes.iter().map(|&blocks| u64::from(blocks)).sum();
     if held != u64::from(shape.recovery_blocks) {
-        return Err(ResumeError::Value("PAR2 volumes that do not hold the recovery blocks"));
+        return Err(ResumeError::Value(
+            "PAR2 volumes that do not hold the recovery blocks",
+        ));
     }
     Ok(())
 }
@@ -620,4 +624,4 @@ impl<'a> Reader<'a> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

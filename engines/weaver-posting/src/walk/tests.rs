@@ -107,8 +107,7 @@ fn an_input_under_a_linked_folder_is_refused() {
     let other = dir();
     write(&other.0, "inner/movie.mkv", 5);
     std::os::unix::fs::symlink(&other.0, root.0.join("linked")).unwrap();
-    let error =
-        walk_inputs(&root.0, &[PathBuf::from("linked/inner/movie.mkv")]).unwrap_err();
+    let error = walk_inputs(&root.0, &[PathBuf::from("linked/inner/movie.mkv")]).unwrap_err();
     assert!(
         matches!(&error, WalkError::Symlink { path } if *path == root.0.join("linked")),
         "{error:?}"

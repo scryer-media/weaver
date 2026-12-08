@@ -3522,6 +3522,8 @@ export const nextEs: LocaleDictionary = {
     "El límite de subida es cero",
   "next.posting.hold.POSTING_HELD_ROUTE_DOWN":
     "La ruta de publicación no está disponible",
+  "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
+    "No se puede acceder al servidor; se sigue reintentando",
   "next.posting.elapsed": "Transcurrido",
   "next.posting.firstRunTitle": "Antes del primer trabajo",
   "next.posting.firstRunNote":

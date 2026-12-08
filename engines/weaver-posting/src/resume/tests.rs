@@ -3,7 +3,7 @@
 
 use super::*;
 
-fn state() -> ResumeState {
+pub(crate) fn state() -> ResumeState {
     let identity = IdentityPlan {
         seed: JobSeed([3; 32]),
         obfuscation: Obfuscation::Names,

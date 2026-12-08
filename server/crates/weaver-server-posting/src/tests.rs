@@ -1348,9 +1348,7 @@ fn status_writes_never_reopen_a_settled_job() {
         ..UploadCounters::default()
     };
 
-    store
-        .stopped(id, UploadStatus::Held, late, None)
-        .unwrap();
+    store.stopped(id, UploadStatus::Held, late, None).unwrap();
     store
         .save_progress(id, 1, vec![2], late, Some(UploadStatus::Posting))
         .unwrap();
@@ -1383,7 +1381,10 @@ async fn a_failed_resume_deletes_the_staging() {
     std::fs::write(&files[0], bytes(200_001, 9)).unwrap();
     service.resume(job.id).await.unwrap();
     let row = wait_status(&service, job.id, UploadStatus::Failed).await;
-    assert_eq!(row.error_code.as_deref(), Some(codes::POSTING_INPUT_CHANGED));
+    assert_eq!(
+        row.error_code.as_deref(),
+        Some(codes::POSTING_INPUT_CHANGED)
+    );
     assert!(!crate::files::staging_dir(&instance.intermediate(), job.id).exists());
     service.shutdown().await;
 }
@@ -1522,7 +1523,11 @@ async fn a_failed_save_pauses_the_job_and_keeps_its_staging() {
     let staging = crate::files::staging_dir(&instance.intermediate(), job.id);
     std::fs::create_dir_all(&staging).unwrap();
     std::fs::write(staging.join("show.par2"), b"staged").unwrap();
-    let live = Arc::new(LiveJob::new(job.id, UploadCounters::default(), Duration::ZERO));
+    let live = Arc::new(LiveJob::new(
+        job.id,
+        UploadCounters::default(),
+        Duration::ZERO,
+    ));
     service.inner.control().running = Some(Arc::clone(&live));
 
     let inner = Arc::clone(&service.inner);
@@ -1540,7 +1545,10 @@ async fn a_failed_save_pauses_the_job_and_keeps_its_staging() {
 
     let paused = row(&service, job.id).await.unwrap();
     assert_eq!(paused.status, UploadStatus::Paused);
-    assert_eq!(paused.error_code.as_deref(), Some(codes::POSTING_SAVE_FAILED));
+    assert_eq!(
+        paused.error_code.as_deref(),
+        Some(codes::POSTING_SAVE_FAILED)
+    );
     assert!(staging.join("show.par2").exists());
     assert!(service.inner.control().running.is_none());
     service.shutdown().await;
