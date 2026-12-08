@@ -2004,6 +2004,67 @@ fn lost_replies_and_cut_bodies_under_one_id_count_together() {
     );
 }
 
+// Two lost replies, each checked and found absent, and three cut bodies
+// under one id add up to `LOST_SENDS_PER_ID`: the article stops there and
+// goes out under its next id, where it is posted.
+#[test]
+fn lost_replies_and_cut_bodies_add_up_to_a_new_id() {
+    let files = make_files(&[MAX_ARTICLE_BYTES as usize]);
+    let name = files.files[0].name.clone();
+    let lost_replies = 2;
+    let cut_bodies = LOST_SENDS_PER_ID - lost_replies;
+    let harness = Harness::new(
+        Script {
+            lose_reply: Some((key(&name, 1), lost_replies)),
+            hang_body: Some((key(&name, 1), HANG_IN_BODY, cut_bodies)),
+            ..Script::default()
+        },
+        1,
+    );
+    let mut job = job(&files, 1);
+    job.article_bytes = MAX_ARTICLE_BYTES;
+    // Resends after a server answer stay out of it: none are allowed.
+    job.limits.resends = 0;
+    let result = std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = harness.run(&job);
+            harness.clock.finish();
+            result
+        });
+        harness.clock.run_out();
+        running.join().unwrap()
+    });
+    assert!(result.is_ok(), "{result:?}");
+    let first = message_id(&job, 0, 0, 0);
+    let next = message_id(&job, 0, 0, 1);
+    let state = harness.server.lock();
+    let sends: Vec<Event> = state
+        .events
+        .iter()
+        .filter(|event| matches!(event, Event::LostReply { .. } | Event::HungUpInBody { .. }))
+        .cloned()
+        .collect();
+    let expected: Vec<Event> = std::iter::repeat_n(
+        Event::LostReply { id: first.clone() },
+        lost_replies as usize,
+    )
+    .chain(std::iter::repeat_n(
+        Event::HungUpInBody { id: first.clone() },
+        cut_bodies as usize,
+    ))
+    .collect();
+    assert_eq!(sends, expected, "both causes count under the first id");
+    // Each lost reply was checked, and the server answered that the
+    // article was absent; no check ever found it.
+    let stats = state.stats(&first);
+    assert!(stats.len() >= lost_replies as usize, "{stats:?}");
+    assert!(stats.iter().all(|found| !found), "{stats:?}");
+    let articles = state.articles();
+    assert_eq!(articles.len(), 1);
+    assert_eq!(articles[0].2, next, "posted under its next id");
+    assert_eq!(harness.progress.reposts.load(Ordering::SeqCst), 1);
+}
+
 // Connections lost before any of the body, more often than lost bodies may
 // be, spend nothing: the article goes out under its first id.
 #[test]
