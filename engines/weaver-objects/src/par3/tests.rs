@@ -1398,7 +1398,7 @@ fn now(job: &Job<Par3>) -> Vec<VolumeIndex> {
 fn named(job: &Job<Par3>, raised: &[VolumeIndex]) -> Vec<u64> {
     raised
         .iter()
-        .map(|volume| job.object.volumes[volume.0 as usize].named_blocks.unwrap())
+        .map(|volume| job.object.volumes[volume.0 as usize].named_rows.unwrap())
         .collect()
 }
 

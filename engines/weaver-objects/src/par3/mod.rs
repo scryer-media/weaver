@@ -35,8 +35,8 @@ use bytes::Bytes;
 use par3_rs::layout::{BlockLayout, FileLayout};
 use par3_rs::runtime::ExecutionOptions;
 use par3_rs::{
-    ChunkDescription, Fingerprint, HEADER_SIZE, MAGIC, Packet, PacketHeader, PacketType, Par3File,
-    Par3Set, ScanLimits,
+    ChunkDescription, Fingerprint, HEADER_SIZE, MAGIC, Packet, PacketBody, PacketHeader,
+    PacketType, Par3File, Par3Set, ScanLimits,
 };
 use serde::{Deserialize, Serialize};
 use weaver_graph::recovery::{MemberAccess, RepairOutcome, SetRuling, Unbound, UnboundReason};
@@ -103,8 +103,11 @@ struct Volume {
     front: Vec<u8>,
     arrived: Coverage,
     closed: bool,
-    // The recovery blocks the volume's name says it carries.
-    named_blocks: Option<u64>,
+    // The rows the volume's name says it carries. A volume is cut and named
+    // by row, one recovery block of each cohort of its set, so it brings
+    // this many blocks to every cohort; a set of one cohort has a block a
+    // row.
+    named_rows: Option<u64>,
     // The name it was bound under, which a later volume of the set continues.
     name: Option<String>,
     // How many times what its front reads as has changed.
@@ -155,7 +158,7 @@ impl Volume {
             }
             at = at.saturating_add(header.length);
         }
-        at > 0 && self.named_blocks.unwrap_or(0) > 0
+        at > 0 && self.named_rows.unwrap_or(0) > 0
     }
 }
 
@@ -468,7 +471,10 @@ pub struct Par3 {
     described: BTreeMap<String, bool>,
     // The described path a readback identified each unnamed member as.
     identified: BTreeMap<MemberId, String>,
-    // Damaged blocks the last repair found while it waited.
+    // The rows the last repair still lacked while it waited, summed over
+    // its waiting sets: for each, its lost blocks past the recovery blocks
+    // in hand in its thinnest cohort, as if every lost block lay there. A
+    // repair counts the lost blocks but not their cohorts.
     needed: u64,
     // What the last repair came to, for the members bound then.
     last: Option<Ruling>,
@@ -488,6 +494,12 @@ pub struct Par3 {
     // either changes.
     shown: Shown,
     refused_blocks: u64,
+    // The rows those blocks need: for each set, the most of them one of its
+    // cohorts holds, summed over the sets.
+    refused_rows: u64,
+    // The most cohorts a set counted then deals its blocks round, at least
+    // one: the blocks a row of the volumes brings.
+    cohorts: u64,
     // What the kept fronts were last read as.
     fronts: Mutex<Fronts>,
     // How many sets the kept fronts described when a volume last closed: a
@@ -537,6 +549,8 @@ impl Par3 {
             memory_limit: REPAIR_MEMORY_LIMIT,
             shown: Shown::default(),
             refused_blocks: 0,
+            refused_rows: 0,
+            cohorts: 1,
             fronts: Mutex::new(Fronts::default()),
             known_sets: 0,
             searches: Searches::default(),
@@ -602,8 +616,12 @@ impl Par3 {
     // ahead of the blocks really lost. Nor is a block whose fingerprint a
     // whole block of a bound file nothing refused carries: equal
     // fingerprints are equal bytes, and the rebuild copies them.
+    // Counted by cohort as well: a block of index `i` is in cohort `i` round
+    // the set's cohorts, and only recovery of its own cohort rebuilds it.
     fn count_refused(&mut self, sets: &[Par3Set]) {
         let mut blocks = 0u64;
+        let mut rows = 0u64;
+        self.cohorts = sets.iter().map(cohorts).max().unwrap_or(1);
         for set in sets {
             let size = set.block_size();
             if size == 0 {
@@ -638,23 +656,26 @@ impl Par3 {
                 .filter(|index| fingerprint(*index).is_none_or(|sum| !held.contains(&sum)))
                 .collect();
             blocks += lost.len() as u64;
+            rows += most_in_a_cohort(lost.iter().copied(), cohorts(set));
         }
         self.refused_blocks = blocks;
+        self.refused_rows = rows;
     }
 
-    // The blocks the volumes can still bring, by what their names say. A
-    // volume that names none carries none once it is read through without
-    // showing a recovery packet; before that it says nothing, and `None`.
-    // A loss inside a volume is not counted against it, so the reach never
-    // falls short of the blocks really there.
+    // The rows the volumes can still bring, by what their names say: so
+    // many blocks to every cohort. A volume that names none carries none
+    // once it is read through without showing a recovery packet; before
+    // that it says nothing, and `None`. A loss inside a volume is not
+    // counted against it, so the reach never falls short of the rows
+    // really there.
     fn reach(&self) -> Option<u64> {
         self.volumes
             .iter()
-            .map(|volume| match volume.named_blocks {
+            .map(|volume| match volume.named_rows {
                 // Claimed by its name and nothing of it read yet: what it
                 // brings is not known.
                 _ if !volume.closed && volume.arrived.runs().next().is_none() => None,
-                Some(blocks) => Some(blocks),
+                Some(rows) => Some(rows),
                 None if volume.closed && !volume.shows_recovery() => Some(0),
                 None => None,
             })
@@ -662,20 +683,23 @@ impl Par3 {
     }
 
     // The object's ruling on what was refused: impossible once the refused
-    // blocks outrun what its volumes can bring.
+    // blocks of a cohort outrun the rows its volumes can bring.
     fn refused_short(&self) -> Option<RepairOutcome> {
         let damaged = self.refused_blocks;
         if damaged == 0 {
             return None;
         }
-        let reachable = self.reach()?;
-        (damaged > reachable).then_some(RepairOutcome::Impossible { damaged, reachable })
+        let rows = self.reach()?;
+        (self.refused_rows > rows).then_some(RepairOutcome::Impossible {
+            damaged,
+            reachable: rows.saturating_mul(self.cohorts),
+        })
     }
 
     // Whether the refusals show the object will be short before any repair
     // has said so: whole blocks of bound files will never come, no repair
     // has ruled since what it binds last changed, none has settled a set,
-    // and the blocks its volumes can bring are known and may cover them.
+    // and the rows its volumes can bring are known and may cover them.
     // Its first repair then finds the blocks in hand rather than waiting on
     // them; a repair's ruling takes over from there.
     fn refused_wanting(&self) -> bool {
@@ -684,44 +708,63 @@ impl Par3 {
             && self.settled.is_empty()
             && self
                 .reach()
-                .is_some_and(|reach| self.refused_blocks <= reach)
+                .is_some_and(|reach| self.refused_rows <= reach)
     }
 
-    // The volumes wanted whole now, by index. While the last repair waits
-    // on damaged blocks, every open one. While only the refusals show the
-    // object will be short, the fewest that bring the refused blocks past
-    // those the closed volumes hold, fewest blocks first: the order a
-    // shortfall reads them in, so none is fetched that the repair would not
-    // have asked for. Otherwise none.
+    // The volumes wanted whole now, by index: those that bring the rows
+    // still lacking. While the last repair waits on damaged blocks, the
+    // rows it lacked past the recovery it held; while only the refusals
+    // show the object will be short, the rows they need past those the
+    // closed volumes hold. Otherwise none.
+    //
+    // Smallest first until the rows are covered, then any of those taken
+    // that the rest cover without: the fewest blocks a repair would ask
+    // for. Should the named volumes not bring them all, every open volume
+    // whose name says nothing is wanted too. A repair still short once
+    // these close asks again; a closed volume is never asked twice.
     fn raised(&self) -> Vec<bool> {
-        if self.needed > 0 {
-            return vec![true; self.volumes.len()];
-        }
         let mut raised = vec![false; self.volumes.len()];
-        if !self.refused_wanting() {
+        let lacking = if self.needed > 0 {
+            self.needed
+        } else if self.refused_wanting() {
+            let held: u64 = self
+                .volumes
+                .iter()
+                .filter(|volume| volume.closed)
+                .filter_map(|volume| volume.named_rows)
+                .sum();
+            self.refused_rows.saturating_sub(held)
+        } else {
+            return raised;
+        };
+        if lacking == 0 {
             return raised;
         }
-        let held: u64 = self
-            .volumes
-            .iter()
-            .filter(|volume| volume.closed)
-            .filter_map(|volume| volume.named_blocks)
-            .sum();
-        let mut shortfall = self.refused_blocks.saturating_sub(held);
+        let rows = |index: usize| self.volumes[index].named_rows.unwrap_or(0);
         let mut order: Vec<usize> = (0..self.volumes.len())
-            .filter(|index| !self.volumes[*index].closed)
+            .filter(|index| !self.volumes[*index].closed && rows(*index) > 0)
             .collect();
-        order.sort_by_key(|index| (self.volumes[*index].named_blocks, *index));
+        order.sort_by_key(|index| (rows(*index), *index));
+        let mut brought = 0u64;
+        let mut taken = Vec::new();
         for index in order {
-            if shortfall == 0 {
+            if brought >= lacking {
                 break;
             }
-            let blocks = self.volumes[index].named_blocks.unwrap_or(0);
-            if blocks == 0 {
-                continue;
+            brought = brought.saturating_add(rows(index));
+            taken.push(index);
+        }
+        for index in taken {
+            if brought - rows(index) >= lacking {
+                brought -= rows(index);
+            } else {
+                raised[index] = true;
             }
-            shortfall = shortfall.saturating_sub(blocks);
-            raised[index] = true;
+        }
+        if brought < lacking {
+            for (index, volume) in self.volumes.iter().enumerate() {
+                raised[index] |= !volume.closed && volume.named_rows.is_none();
+            }
         }
         raised
     }
@@ -751,7 +794,7 @@ impl Par3 {
             return None;
         }
         let mut order: Vec<usize> = (0..self.volumes.len()).collect();
-        order.sort_by_key(|index| (self.volumes[*index].named_blocks, *index));
+        order.sort_by_key(|index| (self.volumes[*index].named_rows, *index));
         order.into_iter().find(|index| !self.volumes[*index].closed)
     }
 
@@ -960,6 +1003,43 @@ fn scan(bytes: &[u8], into: &mut Vec<Packet>) {
     }
 }
 
+// The cohorts a set's one FFT matrix deals its blocks round, block `i` and
+// recovery block `i` to cohort `i` round them; one under a Cauchy matrix,
+// or for a set that names no one matrix.
+fn cohorts(set: &Par3Set) -> u64 {
+    match set.matrix_packets() {
+        [only] => match only.body() {
+            PacketBody::FftMatrix(fft) => fft.interleave.saturating_add(1),
+            _ => 1,
+        },
+        _ => 1,
+    }
+}
+
+// How many of `indices` the fullest of `cohorts` cohorts holds.
+fn most_in_a_cohort(indices: impl Iterator<Item = u64>, cohorts: u64) -> u64 {
+    by_cohort(indices, cohorts).into_values().max().unwrap_or(0)
+}
+
+// How many of `indices` the emptiest of `cohorts` cohorts holds: none while
+// a cohort holds none.
+fn fewest_in_a_cohort(indices: impl Iterator<Item = u64>, cohorts: u64) -> u64 {
+    let counts = by_cohort(indices, cohorts);
+    match counts.len() as u64 == cohorts.max(1) {
+        true => counts.into_values().min().unwrap_or(0),
+        false => 0,
+    }
+}
+
+// How many of `indices` each cohort holds, for the cohorts holding any.
+fn by_cohort(indices: impl Iterator<Item = u64>, cohorts: u64) -> BTreeMap<u64, u64> {
+    let mut counts = BTreeMap::new();
+    for index in indices {
+        *counts.entry(index % cohorts.max(1)).or_insert(0) += 1;
+    }
+    counts
+}
+
 // The whole blocks a file's chunks map, each as its range in the file and
 // its input block index.
 fn whole_blocks(file: &Par3File, size: u64) -> impl Iterator<Item = (ByteRange, u64)> + '_ {
@@ -1141,7 +1221,7 @@ impl Object for Par3 {
     fn bound(&mut self, volume: VolumeIndex, name: &str, _front: &[u8], _length: Option<u64>) {
         self.searches.end(name);
         let found = self.volume(volume);
-        found.named_blocks = recovery_volume::named_blocks(name, ".par3");
+        found.named_rows = recovery_volume::named_blocks(name, ".par3");
         found.name = Some(name.to_owned());
         if matches!(
             self.last,
@@ -1367,14 +1447,13 @@ impl Recovery for Par3 {
     // Nothing is known before a readback.
     fn verdicts(&self, _member: MemberId, _out: &mut Vec<SliceVerdict>) {}
 
-    // While the last repair waits on damaged blocks, every open volume is
-    // wanted now. While it read no set whole and damage shows, the one
-    // volume that may describe them is, all of it, then the next once that
-    // one is read through without one. Otherwise every volume whose head
-    // shows it carries recovery is deferred: the rest waits until a repair
-    // is short, or until a refusal shows it will be, and then only the
-    // volumes that cover the refused blocks are (`raised`). Nothing of the
-    // deferral is kept: the same fronts say it again on every round.
+    // While it read no set whole and damage shows, the one volume that may
+    // describe them is wanted now, all of it, then the next once that one
+    // is read through without one. Otherwise every volume whose head shows
+    // it carries recovery is deferred: the rest waits until a repair is
+    // short, or until a refusal shows it will be, and then only the volumes
+    // that bring the rows lacking are (`raised`). Nothing of the deferral
+    // is kept: the same fronts say it again on every round.
     fn wants(&self, out: &mut Vec<Seek>) {
         let describing = self.describing();
         let raised = self.raised();
@@ -1505,13 +1584,18 @@ impl Recovery for Par3 {
                     access,
                 )
             };
-            if result.outcome == RepairOutcome::Waiting {
-                waiting += result.lost;
+            let usable = rebuild::usable_recovery(&set, &payloads);
+            if result.outcome == RepairOutcome::Waiting && result.lost > 0 {
+                // Every lost block may lie in the cohort holding the fewest
+                // recovery blocks; at least one row more, so a repair that
+                // waits always asks for something.
+                let held = fewest_in_a_cohort(usable.iter().copied(), cohorts(&set));
+                waiting += result.lost.saturating_sub(held).max(1);
             }
             let settled = Settled {
                 members,
                 slice_size: set.block_size(),
-                blocks_reachable: rebuild::usable_recovery(&set, &payloads).len() as u64,
+                blocks_reachable: usable.len() as u64,
                 damaged_slices: result.lost,
                 outcome: result.outcome,
             };
