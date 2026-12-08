@@ -19,8 +19,10 @@ import {
   inheritedValue,
   parseGroups,
   numberText,
+  offersReset,
   parsePostingNumber,
   refusedNumbers,
+  resetNumber,
   type PostingField,
   type PostingNumberField,
   type PostingSettingsLayer,
@@ -215,16 +217,21 @@ export function LayerFields({
           <span className="flex flex-col items-start gap-2">
             <span className="flex items-center gap-2">
               <FieldControlView spec={inner} />
-              {layer === "JOB" ? (
+              {offersReset(layer, error !== undefined) ? (
                 <SecondaryButton
                   size="compact"
                   icon="reset"
                   title={t("next.posting.reset")}
                   onClick={() => {
-                    if (field === "groups") setGroupsText("");
                     if (isNumberField(field)) {
-                      setTyped({ ...typed, [field]: undefined });
+                      // Refused text goes, and with it the error; the field
+                      // follows the layer below.
+                      const next = resetNumber(field, typed, value);
+                      setTyped(next.typed);
+                      if (next.layer !== value) onChange(next.layer);
+                      return;
                     }
+                    if (field === "groups") setGroupsText("");
                     patch(field, null);
                   }}
                 >

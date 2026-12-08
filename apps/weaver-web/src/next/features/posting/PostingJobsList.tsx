@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { useQuery } from "urql";
 import { UPLOAD_JOBS_QUERY } from "@/graphql/posting";
@@ -10,15 +10,16 @@ import { EmptyState, SectionHeader } from "../../components/chrome";
 import { SecondaryButton, Select } from "../../components/controls";
 import { Cell, GridHeader, GridRow } from "../../components/rows";
 import { formatCount, formatSize } from "../../data/format";
-import { useVisibleInterval } from "../../data/timers";
 import {
   POSTING_PAGE_SIZE,
   POSTING_STATUSES,
   type UploadJobStatus,
 } from "./data";
+import { createRefreshFanout, type RefreshFanout } from "./upload-refresh";
 import { postingRefusal } from "./refusal";
+import { useUploadRefresh } from "./use-upload-refresh";
 
-/** How often a shown page is read again, while the tab is visible. */
+/** How often a shown page is read again, while a run is under way and the tab is visible. */
 export const POSTING_LIST_REFRESH_MS = 10_000;
 
 interface PostingJobRow {
@@ -39,31 +40,33 @@ interface PostingJobsData {
 
 const COLUMNS = "minmax(0, 1.6fr) 120px 140px 110px";
 
-/**
- * One page of upload jobs, read again on its own beat while the tab is
- * visible: a hidden tab is not polled, and is read once when it shows again.
- */
+/** One page of upload jobs: read when it opens, then whenever the list refreshes. */
 function PostingJobsPage({
   after,
   status,
   last,
   onMore,
+  refresh,
 }: {
   after: number | null;
   status: UploadJobStatus | null;
   /** The newest page loaded so far: it offers the next. */
   last: boolean;
   onMore: (after: number) => void;
+  /** The list's one refresh; this page reads again each time it runs. */
+  refresh: RefreshFanout;
 }) {
   const t = useTranslate();
   const navigate = useNavigate();
   const [{ data, fetching, error }, reexecute] = useQuery<PostingJobsData>({
     query: UPLOAD_JOBS_QUERY,
     variables: { first: POSTING_PAGE_SIZE, after, status },
+    // A cached page is shown at once and read again as the section opens.
+    requestPolicy: "cache-and-network",
   });
-  useVisibleInterval(
-    () => void reexecute({ requestPolicy: "network-only" }),
-    POSTING_LIST_REFRESH_MS,
+  useEffect(
+    () => refresh.add(() => reexecute({ requestPolicy: "network-only" })),
+    [refresh, reexecute],
   );
   const items = data?.uploadJobs.items ?? [];
   const nextAfter = data?.uploadJobs.nextAfter ?? null;
@@ -161,6 +164,10 @@ export function PostingJobsList({
     afters: (number | null)[];
   }>({ status, afters: [null] });
   const afters = loaded.status === status ? loaded.afters : [null];
+  // One timer and one listener for the whole list. Each loaded page is its own
+  // query (its own `after`), so a refresh reads each loaded page once.
+  const refresh = useMemo(() => createRefreshFanout(), []);
+  useUploadRefresh(refresh.run, POSTING_LIST_REFRESH_MS);
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       <SectionHeader label={t("next.posting.jobs")} sticky={false} />
@@ -180,6 +187,7 @@ export function PostingJobsList({
           status={status}
           last={index === afters.length - 1}
           onMore={(next) => setLoaded({ status, afters: [...afters, next] })}
+          refresh={refresh}
         />
       ))}
     </div>

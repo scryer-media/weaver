@@ -37,6 +37,21 @@ export function postingSettled(status: UploadJobStatus): boolean {
   return status === "POSTED" || status === "FAILED" || status === "CANCELLED";
 }
 
+/**
+ * A job whose status can move without anyone acting on it: waiting for its
+ * turn, held until posting or server settings change, or running. A paused
+ * job moves only on an action, and a settled one not at all.
+ */
+export function postingChangesItself(status: UploadJobStatus): boolean {
+  return (
+    status === "QUEUED" ||
+    status === "HELD" ||
+    status === "PREPARING" ||
+    status === "POSTING" ||
+    status === "CHECKING"
+  );
+}
+
 /** Pause is taken by a job that is waiting, held or running. */
 export function postingPausable(status: UploadJobStatus): boolean {
   return (
@@ -381,6 +396,38 @@ export function refusedNumbers(
     if (error !== null) refused.push({ field, error });
   }
   return refused;
+}
+
+/**
+ * Whether a field offers Reset: it holds a value at this layer, or it holds
+ * refused text, saved value or not.
+ */
+export function offersReset(
+  layer: PostingLayer,
+  refusedText: boolean,
+): boolean {
+  return layer === "JOB" || refusedText;
+}
+
+/**
+ * A numeric field after Reset: its typed text gone, so no error, and no value
+ * at this layer, so it follows the layer below. `layer` is returned as given
+ * when it held no value there.
+ */
+export function resetNumber(
+  field: PostingNumberField,
+  typed: Partial<Record<PostingNumberField, string>>,
+  layer: PostingSettingsLayer,
+): {
+  typed: Partial<Record<PostingNumberField, string>>;
+  layer: PostingSettingsLayer;
+} {
+  const rest = { ...typed };
+  delete rest[field];
+  return {
+    typed: rest,
+    layer: layer[field] === null ? layer : { ...layer, [field]: null },
+  };
 }
 
 /**

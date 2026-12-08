@@ -19,6 +19,7 @@ import {
 } from "@/lib/download";
 import { postingRefusal } from "./refusal";
 import { usePostingAbilities } from "./use-posting-abilities";
+import { useUploadRefresh } from "./use-upload-refresh";
 import {
   DetailBlock,
   EmptyState,
@@ -33,18 +34,17 @@ import {
   formatDuration,
   formatSize,
 } from "../../data/format";
-import { useVisibleInterval } from "../../data/timers";
 import {
   postingCancellable,
+  postingChangesItself,
   postingPausable,
   postingRemovable,
   postingResumable,
-  postingSettled,
   uploadNzbPath,
   type UploadJobStatus,
 } from "./data";
 
-/** How often an unsettled job's detail is read again, while the tab is visible. */
+/** How often a job whose status can move by itself is read again, while the tab is visible. */
 export const POSTING_DETAIL_REFRESH_MS = 2_000;
 
 interface PostingJobDetailData {
@@ -147,10 +147,13 @@ export function PostingJobDetail({ id }: { id: number }) {
   const { control } = usePostingAbilities();
 
   const job = data?.uploadJob ?? null;
-  // Only this job, and only while it can still change.
-  useVisibleInterval(
+  // Only this job. Polled while its status can move by itself; otherwise
+  // read once on each upload presence change and on return to the tab, and
+  // after an action taken here. A job gone by then shows as not found.
+  useUploadRefresh(
     () => void reexecute({ requestPolicy: "network-only" }),
-    job && !postingSettled(job.status) ? POSTING_DETAIL_REFRESH_MS : null,
+    POSTING_DETAIL_REFRESH_MS,
+    job !== null && postingChangesItself(job.status),
   );
 
   if (error && !data) {
