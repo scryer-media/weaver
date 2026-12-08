@@ -58,6 +58,48 @@ pub(in crate::pipeline) fn member_crc32_by_path(
     by_path
 }
 
+// What the job's PAR2 and PAR3 sets describe, at every depth the graph holds
+// them: each standing set's members once, by the path each is delivered
+// under, and whether every name the set describes is strictly obfuscated.
+// Read off what the tree holds; nothing is read from disk.
+pub(in crate::pipeline) fn recovery_names(
+    job: &crate::pipeline::graph::job::GraphJob,
+) -> deobfuscate::RecoveryNames {
+    use weaver_graph::Kind;
+    let tree = job.tree();
+    let mut names = deobfuscate::RecoveryNames::default();
+    let mut covered = Vec::new();
+    for (home, set) in job.writer().sets(tree) {
+        if !matches!(tree.kind(set), Some(Kind::Par2 | Kind::Par3)) {
+            continue;
+        }
+        let Some(namespace) = tree.namespace(home) else {
+            continue;
+        };
+        covered.clear();
+        tree.covered_members(set, &mut covered);
+        let members: Vec<(&str, u64)> = covered
+            .iter()
+            .filter_map(|member| namespace.get(*member))
+            .map(|member| (member.output_name.as_str(), member.length.unwrap_or(0)))
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
+        let index = names.sets_obfuscated.len();
+        names.sets_obfuscated.push(weaver_nzb::set_names_obfuscated(
+            members.iter().map(|(path, _)| *path),
+        ));
+        for (path, length) in members {
+            let key = path.to_ascii_lowercase();
+            let known = names.length_by_path.entry(key.clone()).or_default();
+            *known = (*known).max(length);
+            names.sets_by_path.entry(key).or_default().push(index);
+        }
+    }
+    names
+}
+
 // The unwanted extension policy a final move scans its delivery under.
 pub enum DeliveryPolicySource {
     // The job's own copy, the one its graph read once and judged it by: a
@@ -1862,7 +1904,23 @@ impl Pipeline {
         Some(DeliveryNamingPlan {
             job_display_name: job_name.to_string(),
             srrdb,
+            recovery: self.delivery_recovery_names(job_id),
         })
+    }
+
+    // What the job's recovery sets say of its delivered names: read off its
+    // graph while it has one, else the one file its row kept by name when
+    // its final move began, as `delivered_verdict` falls back.
+    fn delivery_recovery_names(&self, job_id: JobId) -> deobfuscate::RecoveryNames {
+        match self.graph_jobs.get(&job_id) {
+            Some(graph) => recovery_names(graph),
+            None => self
+                .jobs
+                .get(&job_id)
+                .and_then(|state| state.delivery_recovery_named.as_deref())
+                .map(deobfuscate::RecoveryNames::kept)
+                .unwrap_or_default(),
+        }
     }
 
     // Move extracted/completed files from the intermediate working directory
@@ -2093,10 +2151,20 @@ impl Pipeline {
         let phase_counters = self.phase_begin(job_id, JobPhase::Moving, None);
         self.reserved_complete_destinations
             .insert(job_id, dest.clone());
+        let naming = self.delivery_naming_plan(job_id, &job_name).await;
         // The moving row keeps what the move leaves, relative to the working
         // directory, so a restart that finds the job elsewhere leaves the
         // same inputs.
         if let Some(state) = self.jobs.get_mut(&job_id) {
+            // And the file the rename pass keeps by its recovery set, so a
+            // move resumed without the graph keeps it too.
+            state.delivery_recovery_named = naming
+                .as_ref()
+                .and_then(|plan| plan.recovery.largest_readable())
+                .filter(|path| {
+                    path.len() <= crate::post_processing::model::MAX_RECOVERY_NAMED_PATH_BYTES
+                })
+                .map(str::to_string);
             let mut kept: Vec<PathBuf> = left_behind
                 .iter()
                 .map(|path| {
@@ -2127,7 +2195,6 @@ impl Pipeline {
         self.emit_job_event(PipelineEvent::MoveToCompleteStarted { job_id });
         self.report_job(job_id);
 
-        let naming = self.delivery_naming_plan(job_id, &job_name).await;
         self.spawn_final_move(FinalMove {
             job_id,
             working_dir,
@@ -2823,12 +2890,14 @@ impl Pipeline {
             0
         };
         let delivered = verdict.filter(|_| pipeline_failure_stage.is_none());
-        let (left_behind, source) = self.jobs.get(&job_id).map_or_default(|state| {
-            (
-                state.delivery_left_behind.clone(),
-                state.delivery_source.clone(),
-            )
-        });
+        let (left_behind, source, recovery_named) =
+            self.jobs.get(&job_id).map_or_default(|state| {
+                (
+                    state.delivery_left_behind.clone(),
+                    state.delivery_source.clone(),
+                    state.delivery_recovery_named.clone(),
+                )
+            });
         crate::post_processing::model::PostProcessingFacts {
             outcome,
             par_status,
@@ -2836,6 +2905,7 @@ impl Pipeline {
             delivered,
             left_behind,
             source,
+            recovery_named,
         }
     }
 

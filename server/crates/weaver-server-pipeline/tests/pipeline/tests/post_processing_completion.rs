@@ -463,6 +463,7 @@ async fn terminal_post_processing_context_carries_the_submission_url() {
             delivered: None,
             left_behind: Vec::new(),
             source: None,
+            recovery_named: None,
         },
     )
     .unwrap();
@@ -814,6 +815,7 @@ async fn restart_part_way_through_a_failed_jobs_scripts_resumes_them_with_its_fa
             delivered: None,
             left_behind: Vec::new(),
             source: None,
+            recovery_named: None,
         }
     );
     let before = status_env(&terminal_context(&pipeline, job_id, &facts).unwrap());

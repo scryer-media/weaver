@@ -282,6 +282,33 @@ fn a_set_out_on_loan_keeps_what_it_covered_as_it_left() {
 }
 
 #[test]
+fn a_set_lists_its_members_in_its_node_and_what_it_covered_as_it_left_while_lent() {
+    let mut job = job();
+    job.says(&[job.leaf, job.show]);
+    let listed = |tree: &Tree, set: NodeId| {
+        let mut out = Vec::new();
+        tree.covered_members(set, &mut out);
+        out.sort();
+        out
+    };
+    let mut both = vec![job.leaf, job.show];
+    both.sort();
+    assert_eq!(listed(&job.tree, job.set), both);
+    let object = job.tree.lend(job.set).expect("the set is lent");
+    // While out it answers from what it covered as it left, not from what
+    // the object says now.
+    {
+        let mut said = job.said.lock().unwrap();
+        said.covered = BTreeSet::from([job.show]);
+        said.version += 1;
+    }
+    assert_eq!(listed(&job.tree, job.set), both);
+    job.tree
+        .take_back(job.set, object, &mut job.sets, &mut Vec::new());
+    assert_eq!(listed(&job.tree, job.set), vec![job.show]);
+}
+
+#[test]
 fn a_call_that_moves_no_version_reads_no_set_again() {
     let mut job = job();
     job.says(&[job.leaf]);
