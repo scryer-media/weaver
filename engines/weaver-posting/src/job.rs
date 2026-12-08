@@ -38,9 +38,7 @@ use crate::geometry::{DEFAULT_ARTICLE_BYTES, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTE
 use crate::identity::IdentityPlan;
 use crate::lanes::PostingLanes;
 use crate::par2_sizing::{Par2Shape, Par2SizingError, par2_shape};
-use crate::par3_sizing::{
-    Par3Shape, Par3SizingError, par3_input_blocks, par3_shape, par3_shape_for,
-};
+use crate::par3_sizing::{Par3Shape, Par3SizingError, par3_input_blocks, par3_shape};
 use crate::recovery::{
     Par2Request, Par3Request, RecoveryError, StagedFile, create_par2, create_par3, hash_file,
     par2_names, par3_memory_bytes, par3_names,
@@ -297,8 +295,9 @@ pub struct JobPlan {
     pub archive: Option<PlannedArchive>,
     // Each recovery set's shape over the files, or in 7z mode over an
     // archive of the estimated size, when the job makes that set. A run
-    // sizes a 7z set again over the archive it wrote, keeping the planned
-    // recovery count.
+    // counts a 7z set's input blocks again over the archive it wrote,
+    // keeping the planned recovery count, and for PAR3 the planned geometry
+    // and so the planned names.
     pub par2: Option<Par2Shape>,
     pub par3: Option<Par3Shape>,
     pub settings: JobSettings,
@@ -857,15 +856,10 @@ fn staged_set(
         SetKind::Par3 => {
             let planned = plan.par3.as_ref().expect("a PAR3 set has a shape");
             let shape = match archive_size {
-                // The geometry is resolved again over the archive's blocks;
-                // a set whose volumes then differ from the planned names is
-                // refused as any other mismatch is.
-                Some(size) => par3_shape_for(
-                    planned.block_bytes,
-                    par3_input_blocks(&[size], planned.block_bytes),
-                    planned.recovery_blocks,
-                )
-                .map_err(|error| JobError::Recovery(RecoveryError::Par3Shape(error)))?,
+                // The planned geometry over the archive's own blocks: the
+                // names and recovery count stay as planned over the upper
+                // bound. An archive past that bound fails as a plan error.
+                Some(size) => planned.over(par3_input_blocks(&[size], planned.block_bytes))?,
                 None => planned.clone(),
             };
             let request = Par3Request {

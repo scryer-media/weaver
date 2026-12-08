@@ -184,10 +184,12 @@ fn each_recovery_kind_decodes_to_itself() {
 // count other than the curve's, in whole rows, is kept as planned.
 #[test]
 fn a_par3_shape_no_sizing_could_make_is_refused() {
-    let cases: [(fn(&mut Par3Shape), &str); 5] = [
+    let cases: [(fn(&mut Par3Shape), &str); 7] = [
         (|s| s.block_bytes += 4, "a PAR3 block size"),
         (|s| s.input_blocks += 1, "a PAR3 input block count"),
         (|s| s.cohorts = 2, "a PAR3 recovery geometry"),
+        (|s| s.capacity_log2 += 1, "a PAR3 recovery geometry"),
+        (|s| s.capacity_log2 = 16, "a PAR3 recovery geometry"),
         (
             |s| s.recovery_blocks = 70 * 32_768 + 1,
             "a PAR3 recovery geometry",
@@ -200,8 +202,36 @@ fn a_par3_shape_no_sizing_could_make_is_refused() {
         assert_eq!(decode(&plan), Err(ResumeError::Value(what)), "{what}");
     }
     let mut kept = with_recovery(Recovery::Par3);
-    kept.par3.as_mut().unwrap().recovery_blocks = 5;
+    let shape = kept.par3.as_mut().unwrap();
+    shape.recovery_blocks = 5;
+    shape.capacity_log2 = 3;
     assert_eq!(decode(&kept).unwrap(), kept);
+}
+
+// A 7z plan's PAR3 geometry, fixed over the archive's upper bound, decodes
+// to itself: an interleaved one over 60,000 blocks keeps its two cohorts and
+// each cohort's capacity.
+#[test]
+fn a_sevenz_plan_keeps_its_par3_geometry() {
+    let mut plan = sevenz_plan(false);
+    plan.files[0].size = 60_000 * plan.settings.article_bytes;
+    let archive = planned_archive(
+        &plan.name,
+        ArchiveInputs {
+            files: &plan.files,
+            empty_files: &plan.empty_files,
+            empty_dirs: &plan.empty_dirs,
+        },
+        vec![true, true],
+        &plan.settings.identity.seed,
+    );
+    plan.settings.recovery = Recovery::Par3;
+    plan.par2 = None;
+    let shape = par3_shape(&[archive.estimate_bytes], plan.settings.article_bytes).unwrap();
+    assert_eq!((shape.cohorts, shape.capacity_log2), (2, 12));
+    plan.archive = Some(archive);
+    plan.par3 = Some(shape);
+    assert_eq!(decode(&plan).unwrap(), plan);
 }
 
 // The 7z plan of a job: with Compress, its first member compressed and

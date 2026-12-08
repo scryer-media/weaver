@@ -10,8 +10,10 @@
 // packed behind an earlier tail with room for it, a tail under 40 bytes
 // taking no block. The recovery count is the PAR2 shape's curve over these
 // blocks, then completed to whole rows of the FFT geometry `par3-rs`
-// resolves for it (`fft_geometry_for`), so the count planned is the count
-// written. Volumes hold 1, 2, 4, ... rows, the last holding the remainder; a
+// resolves for it (`fft_geometry_for`). That geometry is saved with the plan
+// and handed to `par3-rs` as given, so the count and names planned are the
+// ones written, even over a 7z archive smaller than its upper bound. Volumes
+// hold 1, 2, 4, ... rows, the last holding the remainder; a
 // row is one recovery block per cohort.
 
 use par3_rs::creation::{CreationCodec, fft_geometry_for};
@@ -34,9 +36,40 @@ pub struct Par3Shape {
     pub recovery_blocks: u64,
     // The FFT geometry's cohorts; one unless the set is interleaved.
     pub cohorts: u64,
+    // Log2 of each cohort's recovery capacity.
+    pub capacity_log2: u8,
 }
 
 impl Par3Shape {
+    // The geometry the set is created with. It is fixed at plan time, so
+    // any input count up to the planned one is written under the planned
+    // names and recovery count: fewer inputs per cohort fit the same field.
+    pub fn codec(&self) -> CreationCodec {
+        CreationCodec::Fft {
+            capacity_log2: self.capacity_log2 as i8,
+            interleave: self.cohorts.saturating_sub(1),
+        }
+    }
+
+    // The planned shape over `input_blocks` real blocks, as a 7z archive
+    // smaller than its plan's upper bound lays out. Refused past the planned
+    // count, or with no block, as the planned geometry would not hold it.
+    pub fn over(&self, input_blocks: u64) -> Result<Par3Shape, Par3SizingError> {
+        if input_blocks == 0 {
+            return Err(Par3SizingError::NoBlocks);
+        }
+        if input_blocks > self.input_blocks {
+            return Err(Par3SizingError::PastPlan {
+                input_blocks,
+                planned: self.input_blocks,
+            });
+        }
+        Ok(Par3Shape {
+            input_blocks,
+            ..self.clone()
+        })
+    }
+
     // Recovery rows: one recovery block per cohort each.
     pub fn rows(&self) -> u64 {
         self.recovery_blocks / self.cohorts.max(1)
@@ -70,6 +103,8 @@ pub enum Par3SizingError {
         u32::MAX
     )]
     TooManyInputBlocks { input_blocks: u64 },
+    #[error("{input_blocks} input blocks is past the {planned} the set was planned for")]
+    PastPlan { input_blocks: u64, planned: u64 },
     #[error("a {block_bytes}-byte block does not fit the set's 2-byte field")]
     NotFieldAligned { block_bytes: u64 },
     // `par3-rs` refuses the geometry.
@@ -125,6 +160,7 @@ pub fn par3_shape_for(
         input_blocks,
         recovery_blocks,
         cohorts,
+        capacity_log2: capacity_log2 as u8,
     })
 }
 

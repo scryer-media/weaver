@@ -204,6 +204,7 @@ fn write_plan(out: &mut Writer, plan: &JobPlan) -> Result<(), ResumeError> {
         out.u64(shape.input_blocks);
         out.u64(shape.recovery_blocks);
         out.u64(shape.cohorts);
+        out.u8(shape.capacity_log2);
     });
     write_settings(out, &plan.settings);
     out.option(plan.archive.as_ref(), |out, archive| {
@@ -256,6 +257,7 @@ fn read_plan(input: &mut Reader<'_>) -> Result<JobPlan, ResumeError> {
             input_blocks: input.u64()?,
             recovery_blocks: input.u64()?,
             cohorts: input.u64()?,
+            capacity_log2: input.u8()?,
         })
     })?;
     let settings = read_settings(input)?;
@@ -320,7 +322,7 @@ fn read_plan(input: &mut Reader<'_>) -> Result<JobPlan, ResumeError> {
 
 // Refuse a PAR3 shape the sizing could not have made: a block other than
 // the article size, input blocks other than the files lay out in, no
-// recovery, or a recovery count and cohorts other than the geometry
+// recovery, or a recovery count, cohorts or capacity other than the geometry
 // `par3-rs` resolves for them. The recovery count itself is kept as planned.
 fn check_par3_shape(
     shape: &Par3Shape,

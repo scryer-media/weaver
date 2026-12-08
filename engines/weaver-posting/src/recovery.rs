@@ -68,8 +68,6 @@ pub enum RecoveryError {
     NoInputs,
     #[error("PAR3 creation: {0}")]
     Par3(par3_rs::runtime::EngineError),
-    #[error("PAR3 over the archive: {0}")]
-    Par3Shape(crate::par3_sizing::Par3SizingError),
     #[error("PAR3 creation wrote {found:?}, not the job's {expected:?}")]
     Par3Layout {
         expected: Vec<String>,
@@ -371,6 +369,9 @@ pub fn create_par3(
     let options = CreationOptions {
         block_size: request.shape.block_bytes,
         recovery_count: request.shape.recovery_blocks,
+        // The planned geometry as given, never resolved again from the
+        // blocks found, so the names and count are the planned ones.
+        codec: request.shape.codec(),
         volumes: VolumeLayout::Variable,
         execution,
         ..CreationOptions::default()

@@ -9,7 +9,9 @@
 
 use std::sync::Arc;
 
-use par3_rs::creation::{CreationOptions, CreationPlan, CreationSource, VolumeLayout};
+use par3_rs::creation::{
+    CreationOptions, CreationPlan, CreationSource, VolumeLayout, fft_geometry_for,
+};
 use par3_rs::ingest::{PacketScanner, ScanEvent};
 use par3_rs::runtime::ExecutionOptions;
 use par3_rs::session::RepairStatus;
@@ -21,7 +23,9 @@ use super::sevenz::{reference_nzb, resume_and_compare};
 use super::*;
 use crate::archive::SevenZSettings;
 use crate::par2_sizing::par2_shape;
-use crate::par3_sizing::{Par3Shape, par3_input_blocks, par3_shape, par3_shape_for};
+use crate::par3_sizing::{
+    Par3Shape, Par3SizingError, par3_input_blocks, par3_shape, par3_shape_for,
+};
 
 fn par3_settings(recovery: Recovery) -> JobSettings {
     let mut settings = settings(Obfuscation::None);
@@ -128,6 +132,7 @@ fn par3_names_pad_like_the_creator() {
             input_blocks: 100,
             recovery_blocks: 20 * cohorts,
             cohorts,
+            capacity_log2: 5,
         };
         assert_eq!(shape.volumes(), [1, 2, 4, 8, 5]);
         assert_eq!(crate::recovery::par3_names("set", &shape), expected);
@@ -313,6 +318,92 @@ fn a_sevenz_job_posts_a_par3_set_over_its_archive() {
     assert_eq!(paths, ["set.7z"]);
     assert_eq!(session_repair(&carriers, &out.0), RepairStatus::Ready);
     assert_eq!(session_repair(&carriers, &out.0), RepairStatus::Complete);
+}
+
+// A 7z job whose PAR3 geometry was planned over an upper bound of 65,529
+// blocks, one past where a single cohort holds its 8 recovery blocks, so
+// `par3-rs` interleaves two, while its archive takes a few: the set is made
+// in that geometry, under the planned names and recovery count, where
+// `FftAuto` over the archive would take one cohort, and it repairs a lost
+// archive article. An archive of 65,529 blocks is 4.3 GB at the smallest
+// article, so the bound is set on the plan.
+#[test]
+fn a_sevenz_par3_set_keeps_the_geometry_of_its_upper_bound() {
+    let root = dir("tree");
+    let staging = dir("staging");
+    let out = dir("out");
+    make_set(&root.0);
+    let mut job_settings = par3_settings(Recovery::Par3);
+    job_settings.packaging = Packaging::SevenZ(SevenZSettings { compress: false });
+    let mut plan = plan_set(&root.0, job_settings);
+    let planned = par3_shape_for(MIN_ARTICLE_BYTES, 65_529, 8).unwrap();
+    assert_eq!((planned.cohorts, planned.recovery_blocks), (2, 8));
+    assert_eq!(planned.volumes(), [1, 2, 1]);
+    plan.par3 = Some(planned.clone());
+    let harness = Harness::new(Script::default(), 2);
+    let posted = run(&harness, &plan, &options(&staging.0))
+        .outcome
+        .expect("the job is posted");
+    let par3: Vec<&str> = posted
+        .files
+        .iter()
+        .map(|file| file.name.as_str())
+        .filter(|name| name.ends_with(".par3"))
+        .collect();
+    assert_eq!(par3, crate::recovery::par3_names("set", &planned));
+    assert_eq!(
+        par3,
+        [
+            "set.par3",
+            "set.vol0+1.par3",
+            "set.vol1+2.par3",
+            "set.vol3+1.par3"
+        ]
+    );
+    let archive = posted
+        .files
+        .iter()
+        .find(|file| file.name == "set.7z")
+        .unwrap();
+    let real = archive.message_ids.len() as u64;
+    assert!((2..65_529).contains(&real), "{real}");
+    // Over the archive alone, `FftAuto` would take one cohort.
+    assert_eq!(
+        par3_shape_for(MIN_ARTICLE_BYTES, real, 8).unwrap().cohorts,
+        1
+    );
+    let mut state = harness.server.lock();
+    state.store.remove(&archive.message_ids[1]).unwrap();
+    rebuild(&posted.nzb, &state, &out.0, false);
+    drop(state);
+    let carriers = par3_carriers(&posted.nzb, &out.0);
+    assert_eq!(session_repair(&carriers, &out.0), RepairStatus::Ready);
+    assert_eq!(session_repair(&carriers, &out.0), RepairStatus::Complete);
+}
+
+// A 7z archive past the blocks its PAR3 geometry was planned for fails the
+// job as a plan error, before any set is made.
+#[test]
+fn a_sevenz_archive_past_its_planned_par3_blocks_fails_as_a_plan_error() {
+    let root = dir("tree");
+    let staging = dir("staging");
+    make_set(&root.0);
+    let mut job_settings = par3_settings(Recovery::Par3);
+    job_settings.packaging = Packaging::SevenZ(SevenZSettings { compress: false });
+    let mut plan = plan_set(&root.0, job_settings);
+    plan.par3 = Some(par3_shape_for(MIN_ARTICLE_BYTES, 1, 1).unwrap());
+    let harness = Harness::new(Script::default(), 2);
+    let outcome = run(&harness, &plan, &options(&staging.0)).outcome;
+    assert!(
+        matches!(
+            outcome,
+            Err(JobError::Par3Sizing(Par3SizingError::PastPlan {
+                planned: 1,
+                ..
+            }))
+        ),
+        "{outcome:?}"
+    );
 }
 
 // A PAR2-and-PAR3 job stopped while posting its payload, and one stopped
@@ -781,26 +872,29 @@ fn par3_names_are_the_creation_plan_output_paths() {
             (wanted..wanted + cohorts).contains(&shape.recovery_blocks),
             "{case}: {shape:?}"
         );
-        // The plan keeps a kilobyte a block before it starts.
-        let mut execution = ExecutionOptions::default();
-        execution.retained_bytes = 2 << 30;
-        execution.memory = par3_rs::runtime::MemoryBudget::new(2 << 30);
-        let options = CreationOptions {
-            block_size: block_bytes,
-            recovery_count: wanted,
-            volumes: VolumeLayout::Variable,
-            execution,
-            ..CreationOptions::default()
-        };
-        let plan = CreationPlan::build(Arc::new(access), &sources, options).unwrap();
+        // The explicit geometry is the one `FftAuto` resolves.
+        if wanted > 0 {
+            assert_eq!(
+                fft_geometry_for(input_blocks, 0, wanted).unwrap(),
+                (shape.codec(), shape.recovery_blocks),
+                "{case}"
+            );
+        }
+        let plan = explicit_plan(access, &sources, &shape);
         let requirements = plan.requirements();
         assert_eq!(
             (
                 requirements.blocks,
                 requirements.cohorts,
-                requirements.recovery_count
+                requirements.recovery_count,
+                requirements.codec,
             ),
-            (shape.input_blocks, shape.cohorts, shape.recovery_blocks),
+            (
+                shape.input_blocks,
+                shape.cohorts,
+                shape.recovery_blocks,
+                shape.codec()
+            ),
             "{case}"
         );
         let planned: Vec<String> = plan
@@ -818,6 +912,74 @@ fn par3_names_are_the_creation_plan_output_paths() {
             "{case}"
         );
     }
+}
+
+// The creation plan of `sources` under `shape`'s geometry as given, with
+// the room a plan keeps per block, a kilobyte, for a million blocks.
+fn explicit_plan(
+    access: MemorySourceAccess,
+    sources: &[CreationSource],
+    shape: &Par3Shape,
+) -> CreationPlan {
+    let mut execution = ExecutionOptions::default();
+    execution.retained_bytes = 2 << 30;
+    execution.memory = par3_rs::runtime::MemoryBudget::new(2 << 30);
+    let options = CreationOptions {
+        block_size: shape.block_bytes,
+        recovery_count: shape.recovery_blocks,
+        codec: shape.codec(),
+        volumes: VolumeLayout::Variable,
+        execution,
+        ..CreationOptions::default()
+    };
+    CreationPlan::build(Arc::new(access), sources, options).unwrap()
+}
+
+// A geometry planned for 100,000 blocks (two cohorts) is taken by
+// `par3-rs` as given for any real count from one block to the plan's: the
+// recovery count and the names stay the planned ones, though `FftAuto`
+// would pick one cohort up to 49,152 blocks. Past the plan it is refused.
+#[test]
+fn a_planned_geometry_holds_any_count_up_to_its_plan() {
+    let planned = par3_shape_for(2, 100_000, 10_000).unwrap();
+    assert_eq!(planned.cohorts, 2);
+    assert_eq!(par3_shape_for(2, 49_152, 10_000).unwrap().cohorts, 1);
+    assert_eq!(par3_shape_for(2, 49_153, 10_000).unwrap().cohorts, 2);
+    let names = crate::recovery::par3_names("set", &planned);
+    for real in [1u64, 2, 3, 49_152, 49_153, 99_999, 100_000] {
+        let shape = planned.over(real).unwrap();
+        assert_eq!(shape.input_blocks, real);
+        let mut access = MemorySourceAccess::default();
+        access.insert(SourceId(0), 1, vec![1; 2 * real as usize].into());
+        let sources = [CreationSource {
+            name: "zero.bin".to_owned(),
+            source: SourceId(0),
+        }];
+        let plan = explicit_plan(access, &sources, &shape);
+        let requirements = plan.requirements();
+        assert_eq!(
+            (
+                requirements.blocks,
+                requirements.cohorts,
+                requirements.recovery_count
+            ),
+            (real, 2, planned.recovery_blocks),
+            "{real}"
+        );
+        let paths: Vec<String> = plan
+            .output_paths(Path::new("set"))
+            .map(|path| path.to_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(paths, names, "{real}");
+    }
+    assert_eq!(
+        planned.over(100_001),
+        Err(Par3SizingError::PastPlan {
+            input_blocks: 100_001,
+            planned: 100_000
+        })
+    );
+    assert_eq!(planned.over(0), Err(Par3SizingError::NoBlocks));
 }
 
 // The memory the job reserves for PAR3 creation is enough to make the set,

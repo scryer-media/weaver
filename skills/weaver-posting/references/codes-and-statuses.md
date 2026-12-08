@@ -59,7 +59,7 @@ operator, and never retry the same input.
 |---|---|
 | `POSTING_NO_SERVER` | Held: no news server may be posted to. A server needs **Allow posting** on (`weaver-configure`). |
 | `POSTING_SAVE_FAILED` | Paused: the job's state could not be saved during its run; the text says why. `ResumeUploadJob` carries on from the last state saved. |
-| `POSTING_PLAN_INVALID` | The inputs could not be planned when the run started. |
+| `POSTING_PLAN_INVALID` | The inputs could not be planned when the run started, or a 7z archive came out larger than the PAR3 set planned for it. |
 | `POSTING_INPUT_CHANGED` | An input changed between the plan and the post; the text names it. |
 | `POSTING_INPUT_UNREADABLE` | An input could not be read during the post. |
 | `POSTING_STAGING_FAILED` | The staging folder, or a file in it, could not be written. |
