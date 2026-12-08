@@ -29,8 +29,8 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::StorageCapacity;
 use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
-    NewPostingJob, PostingCounters, PostingJobRow, PostingSettings, PostingStatus, PostingStore,
-    ResolveError, ResolvedSettings, Settle, StoreError, check_layer, resolve,
+    NewPostingJob, PostingCounters, PostingJobRow, PostingProfile, PostingSettings, PostingStatus,
+    PostingStore, ResolveError, ResolvedSettings, Settle, StoreError, check_layer, resolve,
 };
 
 use crate::activity::PostingActivity;
@@ -467,6 +467,12 @@ impl PostingService {
         self.inner.changes.subscribe()
     }
 
+    // A count that moves at the end of each look the runner takes at the
+    // queue.
+    pub fn looks(&self) -> watch::Receiver<u64> {
+        self.inner.looks.subscribe()
+    }
+
     // The progress of job `id`, while a run is under way for it.
     pub fn live(&self, id: u64) -> Option<LiveProgress> {
         let control = self.inner.control();
@@ -706,6 +712,57 @@ impl PostingService {
         if let Some(runner) = runner {
             let _ = runner.await;
         }
+    }
+
+    // A page of jobs, newest first, read off the async workers.
+    pub async fn list(
+        &self,
+        status: Option<PostingStatus>,
+        after: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<PostingJobRow>, PostingError> {
+        let inner = Arc::clone(&self.inner);
+        blocking(move || Ok(inner.store.list(status, after, limit)?)).await
+    }
+
+    pub async fn job(&self, id: u64) -> Result<Option<PostingJobRow>, PostingError> {
+        let inner = Arc::clone(&self.inner);
+        blocking(move || Ok(inner.store.job(id)?)).await
+    }
+
+    pub async fn defaults(&self) -> Result<PostingSettings, PostingError> {
+        let inner = Arc::clone(&self.inner);
+        blocking(move || Ok(inner.store.defaults()?)).await
+    }
+
+    // Save the defaults, refused when a value they set cannot post.
+    pub async fn save_defaults(&self, settings: PostingSettings) -> Result<(), PostingError> {
+        check_layer(&settings).map_err(|error| PostingError::SettingsInvalid(error.to_string()))?;
+        let inner = Arc::clone(&self.inner);
+        blocking(move || Ok(inner.store.save_defaults(&settings)?)).await
+    }
+
+    pub async fn profiles(&self) -> Result<Vec<PostingProfile>, PostingError> {
+        let inner = Arc::clone(&self.inner);
+        blocking(move || Ok(inner.store.profiles()?)).await
+    }
+
+    // Save profile `name`, refused when a value it sets cannot post.
+    pub async fn save_profile(
+        &self,
+        name: String,
+        settings: PostingSettings,
+    ) -> Result<PostingProfile, PostingError> {
+        check_layer(&settings).map_err(|error| PostingError::SettingsInvalid(error.to_string()))?;
+        let inner = Arc::clone(&self.inner);
+        blocking(move || Ok(inner.store.save_profile(&name, &settings)?)).await
+    }
+
+    // Delete profile `name`: whether there was one. Jobs made from it keep
+    // their frozen settings.
+    pub async fn delete_profile(&self, name: String) -> Result<bool, PostingError> {
+        let inner = Arc::clone(&self.inner);
+        blocking(move || Ok(inner.store.delete_profile(&name)?)).await
     }
 }
 

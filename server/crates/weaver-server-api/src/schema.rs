@@ -68,6 +68,7 @@ pub struct QueryRoot(
     settings_query::SettingsQuery,
     system_query::SystemQuery,
     crate::torrents::TorrentsQuery,
+    crate::posting::PostingQuery,
     crate::tags::TagsQuery,
     crate::vpn_providers::VpnProvidersQuery,
 );
@@ -86,6 +87,7 @@ struct ConnectivityMutations(
     auth_mutation::AuthMutation,
     rss_mutation::RssMutation,
     servers_mutation::ServersMutation,
+    crate::posting::PostingMutation,
     crate::tags::TagsMutation,
     crate::vpn_providers::VpnProvidersMutation,
 );

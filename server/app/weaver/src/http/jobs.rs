@@ -20,6 +20,7 @@ use weaver_server_core::auth::{ApiKeyCache, LoginAuthCache};
 use weaver_server_core::ingest::{decode_persisted_nzb_bytes, original_release_title};
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::security::RuntimeSecurityConfig;
+use weaver_server_core::settings::SharedConfig;
 
 const INTERNAL_OUTPUT_MARKER_NAME: &str = ".weaver-job-dir";
 
@@ -105,6 +106,66 @@ pub(super) async fn job_nzb_download_handler(
         .into_response(),
         Err(status) => super::coded_status_response(status),
     }
+}
+
+// A posting job's NZB, streamed from its file, under the same READ scope as
+// a download's NZB. Not found while posting is off, for a job with no NZB,
+// and for one that is gone.
+pub(super) async fn posting_nzb_download_handler(
+    Path(job_id): Path<u64>,
+    Extension(config): Extension<SharedConfig>,
+    Extension(request_auth): Extension<super::RequestAuthContext>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(refused) = require_read(
+        &request_auth.db,
+        &request_auth.auth_cache,
+        &request_auth.api_key_cache,
+        request_auth.session_token.0.as_str(),
+        &request_auth.security,
+        peer.map(|Extension(ConnectInfo(peer))| peer),
+        &headers,
+    )
+    .await
+    {
+        return super::refusal_response(refused, &headers);
+    }
+    if !config.read().await.posting.enabled {
+        return super::coded_status_response(StatusCode::NOT_FOUND);
+    }
+    let db = request_auth.db.clone();
+    let row = match tokio::task::spawn_blocking(move || {
+        weaver_server_core::posting::store::PostingStore::new(db).job(job_id)
+    })
+    .await
+    {
+        Ok(Ok(row)) => row,
+        _ => return super::coded_status_response(StatusCode::INTERNAL_SERVER_ERROR),
+    };
+    let Some((name, path)) = row.and_then(|row| Some((row.name, row.nzb_path?))) else {
+        return super::coded_status_response(StatusCode::NOT_FOUND);
+    };
+    let file = match tokio::fs::File::open(&path).await {
+        Ok(file) => file,
+        Err(error) => return super::coded_status_response(io_status(error)),
+    };
+    let length = match file.metadata().await {
+        Ok(metadata) => metadata.len(),
+        Err(error) => return super::coded_status_response(io_status(error)),
+    };
+    (
+        [
+            (header::CONTENT_TYPE, "application/x-nzb".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}\"", download_filename(&name)),
+            ),
+            (header::CONTENT_LENGTH, length.to_string()),
+        ],
+        Body::from_stream(ReaderStream::new(file)),
+    )
+        .into_response()
 }
 
 // The browser's own download of an output file: a plain navigation, so the

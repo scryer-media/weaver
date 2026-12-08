@@ -26,4 +26,6 @@ pub use service::{
     RunMemory, buffer_bytes_for,
 };
 pub use sizing::PlanSize;
+// The most files, empty files and empty folders one job may hold.
+pub use weaver_posting::MAX_JOB_FILES;
 pub use weaver_server_posting_store as store;

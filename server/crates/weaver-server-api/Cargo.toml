@@ -42,3 +42,5 @@ lzma-turbo = { workspace = true, features = ["enc"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
 # The loopback NNTP and HTTP sources the speed test tests run against.
 weaver-server-core = { path = "../weaver-server-core", default-features = false, features = ["test-support"] }
+# A posting job's frozen plan, decoded from its stored state.
+weaver-posting = { path = "../../../engines/weaver-posting" }

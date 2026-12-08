@@ -1,0 +1,358 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// Proving the engine types Send and Sync goes deeper than the default limit.
+#![recursion_limit = "256"]
+
+mod common;
+
+use std::path::PathBuf;
+
+use async_graphql::Response;
+use serde_json::Value;
+use weaver_server_api::auth::CallerScope;
+use weaver_server_core::posting::PostingService;
+use weaver_server_core::posting::store::NewPostingJob;
+
+use common::{TestHarness, assert_no_errors, response_data};
+
+fn code(response: &Response) -> Option<String> {
+    let error = response.errors.first()?;
+    let extensions = serde_json::to_value(&error.extensions).ok()?;
+    extensions
+        .get("code")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+fn service(harness: &TestHarness) -> PostingService {
+    harness.posting.clone().expect("a posting service")
+}
+
+// The complete folder, with `show/a.bin` in it to post.
+async fn complete_with_a_file(harness: &TestHarness) -> PathBuf {
+    let complete = PathBuf::from(harness.config.read().await.complete_dir());
+    let show = complete.join("show");
+    std::fs::create_dir_all(&show).unwrap();
+    std::fs::write(show.join("a.bin"), vec![7u8; 4096]).unwrap();
+    complete
+}
+
+fn create_mutation(base: &std::path::Path, overrides: &str) -> String {
+    format!(
+        r#"mutation {{ createPostingJob(input: {{
+            name: "show", baseDir: {base:?}, inputs: ["show"]{overrides}
+        }}) {{ id status }} }}"#,
+        base = base.to_str().unwrap(),
+    )
+}
+
+// Wait for the runner's first look at the queue, so nothing it reads after
+// is counted against a query, and rows written beside it are not run.
+async fn runner_idle(service: &PostingService) {
+    service
+        .looks()
+        .wait_for(|looks| *looks >= 1)
+        .await
+        .expect("the runner looks");
+}
+
+// `count` jobs written straight to the store, oldest first: their ids.
+async fn seed_jobs(service: &PostingService, count: usize) -> Vec<u64> {
+    let service = service.clone();
+    tokio::task::spawn_blocking(move || {
+        (0..count)
+            .map(|n| {
+                service
+                    .store()
+                    .create(NewPostingJob {
+                        name: format!("job {n}"),
+                        created_at: 1_700_000_000_000,
+                        profile_name: None,
+                        base_dir: "/posting".to_owned(),
+                        total_bytes: 1,
+                        total_articles: 1,
+                        format_version: 2,
+                        state: vec![0],
+                        tags: Vec::new(),
+                    })
+                    .unwrap()
+            })
+            .collect()
+    })
+    .await
+    .unwrap()
+}
+
+fn page_ids(data: &Value) -> Vec<u64> {
+    data["postingJobs"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_u64().unwrap())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn posting_off_answers_disabled_and_empty() {
+    for harness in [
+        TestHarness::new_with_posting(false).await,
+        TestHarness::new().await,
+    ] {
+        let response = harness
+            .execute(
+                r#"{
+                    postingJobs { items { id } nextAfter }
+                    postingJob(id: 1) { id }
+                    postingProfiles { name }
+                    postingDefaults { groups }
+                    postingPlan(input: { name: "x", baseDir: "/x", inputs: ["a"] }) { fileCount }
+                }"#,
+            )
+            .await;
+        assert_no_errors(&response);
+        let data = response_data(&response);
+        assert_eq!(data["postingJobs"]["items"], serde_json::json!([]));
+        assert!(data["postingJobs"]["nextAfter"].is_null());
+        assert!(data["postingJob"].is_null());
+        assert_eq!(data["postingProfiles"], serde_json::json!([]));
+        assert!(data["postingDefaults"].is_null());
+        assert!(data["postingPlan"].is_null());
+
+        for mutation in [
+            r#"mutation { createPostingJob(input: { name: "x", baseDir: "/x", inputs: ["a"] }) { id } }"#,
+            r#"mutation { resumePostingJob(id: 1) { id } }"#,
+            r#"mutation { pausePostingJob(id: 1) { id } }"#,
+            r#"mutation { savePostingDefaults(settings: { groups: ["a.b"] }) { groups } }"#,
+            r#"mutation { savePostingProfile(name: "p", settings: {}) { name } }"#,
+        ] {
+            let response = harness.execute(mutation).await;
+            assert_eq!(
+                code(&response).as_deref(),
+                Some("POSTING_DISABLED"),
+                "{mutation}"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_with_no_groups_in_any_layer_is_refused_by_code() {
+    let harness = TestHarness::new_with_posting(true).await;
+    let base = complete_with_a_file(&harness).await;
+    let response = harness
+        .execute(&create_mutation(
+            &base,
+            r#", overrides: { from: "poster <p@example.invalid>" }"#,
+        ))
+        .await;
+    assert_eq!(code(&response).as_deref(), Some("POSTING_NO_GROUPS"));
+    let response = harness
+        .execute(&create_mutation(
+            &base,
+            r#", overrides: { groups: ["alt.binaries.test"] }"#,
+        ))
+        .await;
+    assert_eq!(code(&response).as_deref(), Some("POSTING_NO_FROM"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_takes_the_saved_defaults_and_keeps_them_frozen() {
+    let harness = TestHarness::new_with_posting(true).await;
+    let base = complete_with_a_file(&harness).await;
+    assert_no_errors(
+        &harness
+            .execute(
+                r#"mutation { savePostingDefaults(settings: {
+                    groups: ["alt.binaries.first"], from: "poster <p@example.invalid>"
+                }) { groups } }"#,
+            )
+            .await,
+    );
+
+    let plan = harness
+        .execute(&format!(
+            r#"{{ postingPlan(input: {{ name: "show", baseDir: {base:?}, inputs: ["show"] }}) {{
+                fileCount payloadBytes
+                settings {{ values {{ groups }} sources {{ field layer }} }}
+            }} }}"#,
+            base = base.to_str().unwrap(),
+        ))
+        .await;
+    assert_no_errors(&plan);
+    let plan = response_data(&plan);
+    assert_eq!(plan["postingPlan"]["fileCount"], 1);
+    assert_eq!(plan["postingPlan"]["payloadBytes"], 4096);
+    let sources = plan["postingPlan"]["settings"]["sources"]
+        .as_array()
+        .unwrap();
+    let layer = |field: &str| {
+        sources
+            .iter()
+            .find(|source| source["field"] == field)
+            .map(|source| source["layer"].clone())
+            .unwrap()
+    };
+    assert_eq!(layer("groups"), "DEFAULTS");
+    assert_eq!(layer("articleBytes"), "BUILT_IN");
+
+    let created = harness.execute(&create_mutation(&base, "")).await;
+    assert_no_errors(&created);
+    let id = response_data(&created)["createPostingJob"]["id"]
+        .as_u64()
+        .unwrap();
+
+    assert_no_errors(
+        &harness
+            .execute(
+                r#"mutation { savePostingDefaults(settings: {
+                    groups: ["alt.binaries.second"], from: "other <o@example.invalid>"
+                }) { groups } }"#,
+            )
+            .await,
+    );
+
+    let service = service(&harness);
+    let (_, bytes) = tokio::task::spawn_blocking(move || service.store().load_state(id))
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("the job's state");
+    let state = weaver_posting::ResumeState::decode(&bytes).unwrap();
+    assert_eq!(state.plan.settings.groups, ["alt.binaries.first"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn job_pages_end_at_their_limits() {
+    let harness = TestHarness::new_with_posting(true).await;
+    let service = service(&harness);
+    runner_idle(&service).await;
+    let ids = seed_jobs(&service, 201).await;
+    let newest_first: Vec<u64> = ids.iter().rev().copied().collect();
+
+    // Not given: 50.
+    let data = response_data(
+        &harness
+            .execute("{ postingJobs { items { id } nextAfter } }")
+            .await,
+    );
+    assert_eq!(page_ids(&data), newest_first[..50]);
+    assert_eq!(data["postingJobs"]["nextAfter"], newest_first[49]);
+
+    // Past the most: 200, with a next page.
+    let data = response_data(
+        &harness
+            .execute("{ postingJobs(first: 500) { items { id } nextAfter } }")
+            .await,
+    );
+    assert_eq!(page_ids(&data), newest_first[..200]);
+    assert_eq!(data["postingJobs"]["nextAfter"], newest_first[199]);
+
+    // The last page, exactly full: no next.
+    let data = response_data(
+        &harness
+            .execute(&format!(
+                "{{ postingJobs(first: 1, after: {}) {{ items {{ id }} nextAfter }} }}",
+                newest_first[199]
+            ))
+            .await,
+    );
+    assert_eq!(page_ids(&data), newest_first[200..]);
+    assert!(data["postingJobs"]["nextAfter"].is_null());
+
+    // By status.
+    let data = response_data(
+        &harness
+            .execute("{ postingJobs(status: POSTED) { items { id } nextAfter } }")
+            .await,
+    );
+    assert!(page_ids(&data).is_empty());
+    let data = response_data(
+        &harness
+            .execute("{ postingJobs(first: 200, status: QUEUED) { items { id } nextAfter } }")
+            .await,
+    );
+    assert_eq!(page_ids(&data), newest_first[..200]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_page_is_one_read() {
+    let harness = TestHarness::new_with_posting(true).await;
+    let service = service(&harness);
+    runner_idle(&service).await;
+    seed_jobs(&service, 120).await;
+    let before = service.store().reads();
+    let response = harness
+        .execute(
+            "{ postingJobs(first: 100) { items { id name status totalBytes errorCode \
+             nzbBlake3 progress { phase postedArticles } } nextAfter } }",
+        )
+        .await;
+    assert_no_errors(&response);
+    assert_eq!(page_ids(&response_data(&response)).len(), 100);
+    assert_eq!(service.store().reads() - before, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn inputs_outside_the_allowed_folders_are_refused() {
+    let harness = TestHarness::new_with_posting(true).await;
+    let complete = complete_with_a_file(&harness).await;
+    let outside = tempfile::TempDir::new().unwrap();
+    std::fs::write(outside.path().join("b.bin"), [1u8; 16]).unwrap();
+    let outside_base = outside.path().to_str().unwrap().to_owned();
+    let defaults =
+        r#", overrides: { groups: ["alt.binaries.test"], from: "p <p@example.invalid>" }"#;
+
+    // A base folder outside the complete folder and every category's.
+    let response = harness
+        .execute_as(
+            &format!(
+                r#"mutation {{ createPostingJob(input: {{
+                    name: "x", baseDir: {outside_base:?}, inputs: ["b.bin"]{defaults}
+                }}) {{ id }} }}"#
+            ),
+            CallerScope::Control,
+        )
+        .await;
+    assert_eq!(code(&response).as_deref(), Some("FORBIDDEN"));
+
+    // An input outside its base folder, by name or by `..`.
+    for input in [format!("{outside_base}/b.bin"), "../x".to_owned()] {
+        let response = harness
+            .execute_as(
+                &format!(
+                    r#"mutation {{ createPostingJob(input: {{
+                        name: "x", baseDir: {base:?}, inputs: [{input:?}]{defaults}
+                    }}) {{ id }} }}"#,
+                    base = complete.to_str().unwrap(),
+                ),
+                CallerScope::Control,
+            )
+            .await;
+        assert_eq!(code(&response).as_deref(), Some("INVALID_INPUT"), "{input}");
+    }
+
+    // A link inside the base folder to a folder outside it.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(outside.path(), complete.join("link")).unwrap();
+        let response = harness
+            .execute_as(
+                &format!(
+                    r#"mutation {{ createPostingJob(input: {{
+                        name: "x", baseDir: {base:?}, inputs: ["link/b.bin"]{defaults}
+                    }}) {{ id }} }}"#,
+                    base = complete.to_str().unwrap(),
+                ),
+                CallerScope::Control,
+            )
+            .await;
+        assert_eq!(code(&response).as_deref(), Some("INVALID_INPUT"));
+    }
+
+    // Inside, the same caller may make it.
+    let response = harness
+        .execute_as(&create_mutation(&complete, defaults), CallerScope::Control)
+        .await;
+    assert_no_errors(&response);
+}

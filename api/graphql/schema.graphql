@@ -2756,6 +2756,45 @@ type MutationRoot {
 	"""
 	testConnection(input: ServerInput!, posting: Boolean! = false): TestConnectionResult!
 	"""
+	Make a posting job: its settings resolved over its overrides, its
+	profile, the saved defaults and the built-in values, and frozen into
+	it. Queued behind the jobs before it.
+	"""
+	createPostingJob(input: PostingJobInput!): PostingJob!
+	"""
+	Pause a posting job: a run under way stops after the article in
+	flight, its staging kept.
+	"""
+	pausePostingJob(id: Int!): PostingJob!
+	"""
+	Resume a paused or held posting job: it goes back to the queue.
+	"""
+	resumePostingJob(id: Int!): PostingJob!
+	"""
+	Cancel a posting job: a run under way stops and its staging is
+	deleted.
+	"""
+	cancelPostingJob(id: Int!): PostingJob!
+	"""
+	Remove a posting job that is settled, paused, queued or held: its
+	row, state, tags and NZB file. The job as it was.
+	"""
+	removePostingJob(id: Int!): PostingJob!
+	"""
+	Save the posting defaults, replacing those saved before. Jobs
+	already made keep their frozen settings.
+	"""
+	savePostingDefaults(settings: PostingJobSettingsInput!): PostingJobSettings!
+	"""
+	Save a posting profile under `name`, replacing one of that name.
+	"""
+	savePostingProfile(name: String!, settings: PostingJobSettingsInput!): PostingProfile!
+	"""
+	Delete the posting profile `name`: whether there was one. Jobs made
+	from it keep their frozen settings.
+	"""
+	deletePostingProfile(name: String!): Boolean!
+	"""
 	Make tags no job carries yet. Answers every tag.
 	"""
 	createTags(tags: [String!]!): [JobTag!]!
@@ -3673,6 +3712,237 @@ input PostProcessingSettingsInput {
 }
 
 """
+A posting job. Its counts are as last saved; `progress` reads a running
+job's counts from memory.
+"""
+type PostingJob {
+	id: Int!
+	name: String!
+	status: PostingJobStatus!
+	createdAt: DateTime
+	startedAt: DateTime
+	settledAt: DateTime
+	"""
+	The profile it was made from.
+	"""
+	profileName: String
+	"""
+	The folder its file names are relative to.
+	"""
+	baseDir: String!
+	totalBytes: Int!
+	totalArticles: Int!
+	postedArticles: Int!
+	failedTries: Int!
+	reposts: Int!
+	elapsedMs: Int!
+	"""
+	The stable code of the error it failed or was held with.
+	"""
+	errorCode: String
+	errorText: String
+	"""
+	The NZB's length in bytes, once written.
+	"""
+	nzbLength: Int
+	"""
+	The NZB's BLAKE3 hash in hex, once written.
+	"""
+	nzbBlake3: String
+	"""
+	Its progress while a run is under way for it; null otherwise.
+	"""
+	progress: PostingProgress
+}
+
+"""
+A posting job to make. `inputs` are files and folders inside `baseDir`,
+absolute or relative to it; `baseDir` lies inside a folder the caller
+may place downloads in.
+"""
+input PostingJobInput {
+	name: String!
+	baseDir: String!
+	inputs: [String!]!
+	"""
+	The profile whose settings it takes under its own.
+	"""
+	profile: String
+	overrides: PostingJobSettingsInput
+	tags: [String!]! = []
+}
+
+"""
+A page of posting jobs, newest first.
+"""
+type PostingJobPage {
+	items: [PostingJob!]!
+	"""
+	The `after` that asks for the next page; null on the last page.
+	"""
+	nextAfter: Int
+}
+
+"""
+One layer of posting settings; a null field is not set by the layer.
+Durations are milliseconds. `laneCount` is null when it is as many
+connections as the servers that may post have.
+"""
+type PostingJobSettings {
+	groups: [String!]
+	from: String
+	domain: String
+	obfuscation: PostingObfuscation
+	articleBytes: Int
+	lineLength: Int
+	check: Boolean
+	checkDelayMs: Int
+	rejectedRetries: Int
+	rejectedReposts: Int
+	checkTries: Int
+	recheckDelayMs: Int
+	missingReposts: Int
+	resends: Int
+	busyRetryMs: Int
+	recovery: PostingRecovery
+	keepStaging: Boolean
+	laneCount: Int
+}
+
+"""
+One layer of posting settings; a field left out is taken from the next
+layer. Durations are milliseconds.
+"""
+input PostingJobSettingsInput {
+	"""
+	The newsgroups to post to.
+	"""
+	groups: [String!]
+	"""
+	The poster's From header.
+	"""
+	from: String
+	"""
+	The domain of Message-IDs.
+	"""
+	domain: String
+	obfuscation: PostingObfuscation
+	"""
+	The payload bytes of one article.
+	"""
+	articleBytes: Int
+	"""
+	The yEnc line length.
+	"""
+	lineLength: Int
+	"""
+	Whether posted articles are checked on the server.
+	"""
+	check: Boolean
+	checkDelayMs: Int
+	rejectedRetries: Int
+	rejectedReposts: Int
+	checkTries: Int
+	recheckDelayMs: Int
+	missingReposts: Int
+	resends: Int
+	busyRetryMs: Int
+	recovery: PostingRecovery
+	"""
+	Whether staged recovery files are kept after the post.
+	"""
+	keepStaging: Boolean
+	"""
+	The most connections the job posts on at once.
+	"""
+	laneCount: Int
+}
+
+"""
+Where a posting job stands.
+"""
+enum PostingJobStatus {
+	"""
+	Waiting its turn.
+	"""
+	QUEUED
+	"""
+	Its inputs checked and its recovery set made.
+	"""
+	PREPARING
+	"""
+	Its articles being posted.
+	"""
+	POSTING
+	"""
+	Every article sent; the last checks are under way.
+	"""
+	CHECKING
+	"""
+	Paused by the operator.
+	"""
+	PAUSED
+	"""
+	Held because posting is off or no server may post.
+	"""
+	HELD
+	"""
+	Every article posted and its NZB written.
+	"""
+	POSTED
+	"""
+	Stopped by an error; `errorCode` says which.
+	"""
+	FAILED
+	"""
+	Cancelled by the operator.
+	"""
+	CANCELLED
+}
+
+"""
+How much of a job's names a post hides.
+"""
+enum PostingObfuscation {
+	"""
+	Names posted as they are.
+	"""
+	NONE
+	"""
+	File names hidden in subjects.
+	"""
+	NAMES
+	"""
+	Subjects, posters and Message-IDs hidden.
+	"""
+	FULL
+}
+
+"""
+What a posting job would be, before it is made.
+"""
+type PostingPlan {
+	"""
+	The files it posts, recovery files not counted.
+	"""
+	fileCount: Int!
+	"""
+	The articles it posts, recovery articles counted.
+	"""
+	articleCount: Int!
+	payloadBytes: Int!
+	"""
+	The recovery set's bytes, estimated from its shape.
+	"""
+	recoveryBytes: Int!
+	"""
+	The disk space staging needs while it runs.
+	"""
+	stagingBytes: Int!
+	settings: PostingResolvedSettings!
+}
+
+"""
 Whether posting is on, and the posting jobs there are.
 """
 type PostingPresence {
@@ -3688,6 +3958,92 @@ type PostingPresence {
 	A posting job is not paused or held.
 	"""
 	running: Boolean!
+}
+
+"""
+A saved posting profile.
+"""
+type PostingProfile {
+	name: String!
+	settings: PostingJobSettings!
+}
+
+"""
+A running posting job's progress, read from memory.
+"""
+type PostingProgress {
+	phase: PostingJobStatus!
+	"""
+	Articles delivered, earlier runs included.
+	"""
+	postedArticles: Int!
+	"""
+	Articles this run has sent, delivered or not yet checked.
+	"""
+	sentArticles: Int!
+	"""
+	Bytes this run has sent.
+	"""
+	bytes: Int!
+	failedTries: Int!
+	reposts: Int!
+	elapsedMs: Int!
+}
+
+"""
+The recovery set a post carries.
+"""
+enum PostingRecovery {
+	"""
+	No recovery files.
+	"""
+	NONE
+	"""
+	A PAR2 set.
+	"""
+	PAR_2
+}
+
+"""
+Settings resolved over the job, its profile, the saved defaults and the
+built-in values, with the layer each came from.
+"""
+type PostingResolvedSettings {
+	values: PostingJobSettings!
+	sources: [PostingSettingSource!]!
+}
+
+"""
+Which layer a resolved posting setting came from.
+"""
+enum PostingSettingLayer {
+	"""
+	The job's own overrides.
+	"""
+	JOB
+	"""
+	The profile the job names.
+	"""
+	PROFILE
+	"""
+	The saved posting defaults.
+	"""
+	DEFAULTS
+	"""
+	Weaver's built-in value.
+	"""
+	BUILT_IN
+}
+
+"""
+The layer one resolved setting came from.
+"""
+type PostingSettingSource {
+	"""
+	The setting's field name, as in `PostingJobSettings`.
+	"""
+	field: String!
+	layer: PostingSettingLayer!
 }
 
 """
@@ -4290,6 +4646,33 @@ type QueryRoot {
 	files are read on `torrent(id)`, and asking for them here is refused.
 	"""
 	torrents(category: String, first: Int, after: String): TorrentPage!
+	"""
+	Posting jobs, newest first, or those of one status: the `first`
+	(50 when not given, at most 200) with an id below `after`, and the
+	`after` of the next page, null on the last. One job past the page is
+	read to know whether there is a next; nothing is counted. Empty
+	while posting is off.
+	"""
+	postingJobs(first: Int, after: Int, status: PostingJobStatus): PostingJobPage!
+	"""
+	One posting job by its id; null when there is none or posting is
+	off.
+	"""
+	postingJob(id: Int!): PostingJob
+	"""
+	The saved posting profiles, by name; empty while posting is off.
+	"""
+	postingProfiles: [PostingProfile!]!
+	"""
+	The saved posting defaults; null while posting is off.
+	"""
+	postingDefaults: PostingJobSettings
+	"""
+	What a posting job would be: its inputs walked and its settings
+	resolved, with the layer each came from. Nothing is saved. Null
+	while posting is off.
+	"""
+	postingPlan(input: PostingJobInput!): PostingPlan
 	"""
 	Every tag made, in tag order, with how many jobs carry it.
 	"""

@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use async_graphql::{Context, Object, Result};
+
+use super::types::{
+    PostingJobGql, PostingJobInputGql, PostingJobPageGql, PostingJobStatusGql, PostingPlanGql,
+    PostingProfileGql, PostingSettingsGql,
+};
+use super::{on, posting_error, request_of};
+use crate::auth::{ControlGuard, ReadGuard};
+
+/// The posting jobs a `postingJobs` page holds when `first` is not given.
+pub const DEFAULT_POSTING_PAGE: usize = 50;
+/// The most posting jobs a `postingJobs` page holds.
+pub const MAX_POSTING_PAGE: usize = 200;
+
+#[derive(Default)]
+pub struct PostingQuery;
+
+#[Object]
+impl PostingQuery {
+    /// Posting jobs, newest first, or those of one status: the `first`
+    /// (50 when not given, at most 200) with an id below `after`, and the
+    /// `after` of the next page, null on the last. One job past the page is
+    /// read to know whether there is a next; nothing is counted. Empty
+    /// while posting is off.
+    #[graphql(guard = "ReadGuard")]
+    async fn posting_jobs(
+        &self,
+        ctx: &Context<'_>,
+        first: Option<u32>,
+        after: Option<u64>,
+        status: Option<PostingJobStatusGql>,
+    ) -> Result<PostingJobPageGql> {
+        let Some(service) = on(ctx) else {
+            return Ok(PostingJobPageGql {
+                items: Vec::new(),
+                next_after: None,
+            });
+        };
+        let limit = first.map_or(DEFAULT_POSTING_PAGE, |first| first as usize);
+        let limit = limit.min(MAX_POSTING_PAGE);
+        let mut rows = service
+            .list(status.map(Into::into), after, limit + 1)
+            .await
+            .map_err(posting_error)?;
+        let next_after = (limit > 0 && rows.len() > limit).then(|| rows[limit - 1].id);
+        rows.truncate(limit);
+        Ok(PostingJobPageGql {
+            items: rows.into_iter().map(Into::into).collect(),
+            next_after,
+        })
+    }
+
+    /// One posting job by its id; null when there is none or posting is
+    /// off.
+    #[graphql(guard = "ReadGuard")]
+    async fn posting_job(&self, ctx: &Context<'_>, id: u64) -> Result<Option<PostingJobGql>> {
+        let Some(service) = on(ctx) else {
+            return Ok(None);
+        };
+        Ok(service
+            .job(id)
+            .await
+            .map_err(posting_error)?
+            .map(Into::into))
+    }
+
+    /// The saved posting profiles, by name; empty while posting is off.
+    #[graphql(guard = "ReadGuard")]
+    async fn posting_profiles(&self, ctx: &Context<'_>) -> Result<Vec<PostingProfileGql>> {
+        let Some(service) = on(ctx) else {
+            return Ok(Vec::new());
+        };
+        Ok(service
+            .profiles()
+            .await
+            .map_err(posting_error)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// The saved posting defaults; null while posting is off.
+    #[graphql(guard = "ReadGuard")]
+    async fn posting_defaults(&self, ctx: &Context<'_>) -> Result<Option<PostingSettingsGql>> {
+        let Some(service) = on(ctx) else {
+            return Ok(None);
+        };
+        Ok(Some(
+            service.defaults().await.map_err(posting_error)?.into(),
+        ))
+    }
+
+    /// What a posting job would be: its inputs walked and its settings
+    /// resolved, with the layer each came from. Nothing is saved. Null
+    /// while posting is off.
+    #[graphql(guard = "ControlGuard")]
+    async fn posting_plan(
+        &self,
+        ctx: &Context<'_>,
+        input: PostingJobInputGql,
+    ) -> Result<Option<PostingPlanGql>> {
+        let Some(service) = on(ctx) else {
+            return Ok(None);
+        };
+        let request = request_of(ctx, input).await?;
+        Ok(Some(
+            service.plan(request).await.map_err(posting_error)?.into(),
+        ))
+    }
+}

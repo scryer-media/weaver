@@ -190,9 +190,11 @@ fn a_file_name_the_walk_could_not_make_is_refused() {
 }
 
 // Settings `plan_job` would refuse are refused on decode by the same check.
+type SettingsCase = (fn(&mut JobSettings), &'static str);
+
 #[test]
 fn settings_a_plan_could_not_have_are_refused() {
-    let cases: [(fn(&mut JobSettings), &str); 7] = [
+    let cases: [SettingsCase; 7] = [
         (|s| s.lane_count = 0, "a lane count"),
         (|s| s.article_bytes = 0, "an article size"),
         (|s| s.line_length = 0, "a line length"),

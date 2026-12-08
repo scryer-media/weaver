@@ -54,12 +54,14 @@ pub struct PostingProfile {
     pub settings: PostingSettings,
 }
 
-// The posting tables of one database, and a count of the write
-// transactions made through this handle and its clones.
+// The posting tables of one database, and counts of the write
+// transactions and read statements made through this handle and its
+// clones.
 #[derive(Clone)]
 pub struct PostingStore<D> {
     db: D,
     writes: Arc<AtomicU64>,
+    reads: Arc<AtomicU64>,
 }
 
 fn corrupt(what: &str, value: impl std::fmt::Display) -> StateError {
@@ -135,6 +137,7 @@ where
         Self {
             db,
             writes: Arc::default(),
+            reads: Arc::default(),
         }
     }
 
@@ -149,6 +152,22 @@ where
 
     fn wrote(&self) {
         self.writes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    // Read statements made so far.
+    pub fn reads(&self) -> u64 {
+        self.reads.load(Ordering::Relaxed)
+    }
+
+    // Run one read statement, counted.
+    #[track_caller]
+    fn read_sql<T, Fut>(&self, future: Fut) -> Result<T, StateError>
+    where
+        T: Send + 'static,
+        Fut: std::future::Future<Output = Result<T, StateError>> + Send + 'static,
+    {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        self.db.run_sql_blocking_read(future)
     }
 
     // Write `job` under a new job id, with its state and tags, in one
@@ -236,7 +255,7 @@ where
         let sql =
             format!("SELECT {JOB_COLUMNS} FROM posting_jobs {filter} ORDER BY id DESC LIMIT {{}}");
         let datastore = self.db.datastore();
-        self.db.run_sql_blocking_read(async move {
+        self.read_sql(async move {
             SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args)
                 .await?
                 .iter()
@@ -247,7 +266,7 @@ where
 
     pub fn job(&self, id: u64) -> Result<Option<PostingJobRow>, StateError> {
         let datastore = self.db.datastore();
-        self.db.run_sql_blocking_read(async move {
+        self.read_sql(async move {
             SqlRuntime::fetch_optional(
                 datastore.read_exec(),
                 &format!("SELECT {JOB_COLUMNS} FROM posting_jobs WHERE id = {{}}"),
@@ -263,7 +282,7 @@ where
     // The oldest queued job, by `(status, id)`.
     pub fn next_queued(&self) -> Result<Option<u64>, StateError> {
         let datastore = self.db.datastore();
-        self.db.run_sql_blocking_read(async move {
+        self.read_sql(async move {
             SqlRuntime::fetch_optional(
                 datastore.read_exec(),
                 "SELECT id FROM posting_jobs WHERE status = {} ORDER BY id LIMIT 1",
@@ -278,7 +297,7 @@ where
     // Whether any job is unsettled: one `EXISTS` ranging on `(status, id)`.
     pub fn any_unsettled(&self) -> Result<bool, StateError> {
         let datastore = self.db.datastore();
-        self.db.run_sql_blocking_read(async move {
+        self.read_sql(async move {
             let row = SqlRuntime::fetch_optional(
                 datastore.read_exec(),
                 &format!(
@@ -296,7 +315,7 @@ where
     // `(status, id)`.
     pub fn unsettled_counts(&self) -> Result<StatusCounts, StateError> {
         let datastore = self.db.datastore();
-        self.db.run_sql_blocking_read(async move {
+        self.read_sql(async move {
             let rows = SqlRuntime::fetch_all(
                 datastore.read_exec(),
                 &format!(
@@ -425,7 +444,7 @@ where
     // Job `id`'s resume state: its format version and bytes.
     pub fn load_state(&self, id: u64) -> Result<Option<(i64, Vec<u8>)>, StateError> {
         let datastore = self.db.datastore();
-        self.db.run_sql_blocking_read(async move {
+        self.read_sql(async move {
             SqlRuntime::fetch_optional(
                 datastore.read_exec(),
                 "SELECT format_version, state FROM posting_job_state WHERE job_id = {}",
@@ -657,7 +676,7 @@ where
         limit: usize,
     ) -> Result<Vec<(u64, Option<String>)>, StateError> {
         let datastore = self.db.datastore();
-        let due = self.db.run_sql_blocking_read(async move {
+        let due = self.read_sql(async move {
             SqlRuntime::fetch_all(
                 datastore.read_exec(),
                 "SELECT id, nzb_path FROM posting_jobs WHERE settled_at < {} \
@@ -710,7 +729,7 @@ where
     // Every profile, by name. At most `MAX_PROFILES` exist.
     pub fn profiles(&self) -> Result<Vec<PostingProfile>, StoreError> {
         let datastore = self.db.datastore();
-        let rows = self.db.run_sql_blocking_read(async move {
+        let rows = self.read_sql(async move {
             SqlRuntime::fetch_all(
                 datastore.read_exec(),
                 "SELECT id, name, settings FROM posting_profiles ORDER BY name LIMIT {}",
@@ -735,7 +754,7 @@ where
     pub fn profile(&self, name: &str) -> Result<Option<PostingProfile>, StoreError> {
         let datastore = self.db.datastore();
         let name = name.to_owned();
-        let row = self.db.run_sql_blocking_read(async move {
+        let row = self.read_sql(async move {
             SqlRuntime::fetch_optional(
                 datastore.read_exec(),
                 "SELECT id, name, settings FROM posting_profiles WHERE name = {}",
@@ -847,7 +866,7 @@ where
     // The saved defaults: empty when none were saved.
     pub fn defaults(&self) -> Result<PostingSettings, StoreError> {
         let datastore = self.db.datastore();
-        let text = self.db.run_sql_blocking_read(async move {
+        let text = self.read_sql(async move {
             SqlRuntime::fetch_optional(
                 datastore.read_exec(),
                 "SELECT value FROM settings WHERE key = {}",

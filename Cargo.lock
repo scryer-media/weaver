@@ -6821,6 +6821,7 @@ dependencies = [
  "tracing",
  "weaver-nntp",
  "weaver-nzb",
+ "weaver-posting",
  "weaver-server-core",
  "weaver-yenc",
  "zstd",

@@ -1,0 +1,501 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use async_graphql::{ComplexObject, Context, Enum, InputObject, Result, SimpleObject};
+use chrono::{DateTime, Utc};
+use weaver_server_core::posting::store::{
+    BUILT_IN_LANES, Layer, ObfuscationSetting, PostingJobRow, PostingProfile, PostingSettings,
+    PostingStatus, RecoverySetting, ResolvedSettings,
+};
+use weaver_server_core::posting::{LiveProgress, PlanPreview, PostingService};
+
+/// Where a posting job stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "PostingJobStatus")]
+pub enum PostingJobStatusGql {
+    /// Waiting its turn.
+    Queued,
+    /// Its inputs checked and its recovery set made.
+    Preparing,
+    /// Its articles being posted.
+    Posting,
+    /// Every article sent; the last checks are under way.
+    Checking,
+    /// Paused by the operator.
+    Paused,
+    /// Held because posting is off or no server may post.
+    Held,
+    /// Every article posted and its NZB written.
+    Posted,
+    /// Stopped by an error; `errorCode` says which.
+    Failed,
+    /// Cancelled by the operator.
+    Cancelled,
+}
+
+impl From<PostingStatus> for PostingJobStatusGql {
+    fn from(status: PostingStatus) -> Self {
+        match status {
+            PostingStatus::Queued => Self::Queued,
+            PostingStatus::Preparing => Self::Preparing,
+            PostingStatus::Posting => Self::Posting,
+            PostingStatus::Checking => Self::Checking,
+            PostingStatus::Paused => Self::Paused,
+            PostingStatus::Held => Self::Held,
+            PostingStatus::Posted => Self::Posted,
+            PostingStatus::Failed => Self::Failed,
+            PostingStatus::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
+impl From<PostingJobStatusGql> for PostingStatus {
+    fn from(status: PostingJobStatusGql) -> Self {
+        match status {
+            PostingJobStatusGql::Queued => Self::Queued,
+            PostingJobStatusGql::Preparing => Self::Preparing,
+            PostingJobStatusGql::Posting => Self::Posting,
+            PostingJobStatusGql::Checking => Self::Checking,
+            PostingJobStatusGql::Paused => Self::Paused,
+            PostingJobStatusGql::Held => Self::Held,
+            PostingJobStatusGql::Posted => Self::Posted,
+            PostingJobStatusGql::Failed => Self::Failed,
+            PostingJobStatusGql::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
+/// How much of a job's names a post hides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "PostingObfuscation")]
+pub enum PostingObfuscationGql {
+    /// Names posted as they are.
+    None,
+    /// File names hidden in subjects.
+    Names,
+    /// Subjects, posters and Message-IDs hidden.
+    Full,
+}
+
+impl From<ObfuscationSetting> for PostingObfuscationGql {
+    fn from(value: ObfuscationSetting) -> Self {
+        match value {
+            ObfuscationSetting::None => Self::None,
+            ObfuscationSetting::Names => Self::Names,
+            ObfuscationSetting::Full => Self::Full,
+        }
+    }
+}
+
+impl From<PostingObfuscationGql> for ObfuscationSetting {
+    fn from(value: PostingObfuscationGql) -> Self {
+        match value {
+            PostingObfuscationGql::None => Self::None,
+            PostingObfuscationGql::Names => Self::Names,
+            PostingObfuscationGql::Full => Self::Full,
+        }
+    }
+}
+
+/// The recovery set a post carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "PostingRecovery")]
+pub enum PostingRecoveryGql {
+    /// No recovery files.
+    None,
+    /// A PAR2 set.
+    Par2,
+}
+
+impl From<RecoverySetting> for PostingRecoveryGql {
+    fn from(value: RecoverySetting) -> Self {
+        match value {
+            RecoverySetting::None => Self::None,
+            RecoverySetting::Par2 => Self::Par2,
+        }
+    }
+}
+
+impl From<PostingRecoveryGql> for RecoverySetting {
+    fn from(value: PostingRecoveryGql) -> Self {
+        match value {
+            PostingRecoveryGql::None => Self::None,
+            PostingRecoveryGql::Par2 => Self::Par2,
+        }
+    }
+}
+
+/// Which layer a resolved posting setting came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "PostingSettingLayer")]
+pub enum PostingSettingLayerGql {
+    /// The job's own overrides.
+    Job,
+    /// The profile the job names.
+    Profile,
+    /// The saved posting defaults.
+    Defaults,
+    /// Weaver's built-in value.
+    BuiltIn,
+}
+
+impl From<Layer> for PostingSettingLayerGql {
+    fn from(layer: Layer) -> Self {
+        match layer {
+            Layer::Job => Self::Job,
+            Layer::Profile => Self::Profile,
+            Layer::Defaults => Self::Defaults,
+            Layer::BuiltIn => Self::BuiltIn,
+        }
+    }
+}
+
+/// One layer of posting settings; a field left out is taken from the next
+/// layer. Durations are milliseconds.
+#[derive(Clone, Debug, Default, InputObject)]
+#[graphql(name = "PostingJobSettingsInput")]
+pub struct PostingSettingsInput {
+    /// The newsgroups to post to.
+    pub groups: Option<Vec<String>>,
+    /// The poster's From header.
+    pub from: Option<String>,
+    /// The domain of Message-IDs.
+    pub domain: Option<String>,
+    pub obfuscation: Option<PostingObfuscationGql>,
+    /// The payload bytes of one article.
+    pub article_bytes: Option<u64>,
+    /// The yEnc line length.
+    pub line_length: Option<u32>,
+    /// Whether posted articles are checked on the server.
+    pub check: Option<bool>,
+    pub check_delay_ms: Option<u64>,
+    pub rejected_retries: Option<u32>,
+    pub rejected_reposts: Option<u32>,
+    pub check_tries: Option<u32>,
+    pub recheck_delay_ms: Option<u64>,
+    pub missing_reposts: Option<u32>,
+    pub resends: Option<u32>,
+    pub busy_retry_ms: Option<u64>,
+    pub recovery: Option<PostingRecoveryGql>,
+    /// Whether staged recovery files are kept after the post.
+    pub keep_staging: Option<bool>,
+    /// The most connections the job posts on at once.
+    pub lane_count: Option<u32>,
+}
+
+impl From<PostingSettingsInput> for PostingSettings {
+    fn from(input: PostingSettingsInput) -> Self {
+        Self {
+            groups: input.groups,
+            from: input.from,
+            domain: input.domain,
+            obfuscation: input.obfuscation.map(Into::into),
+            article_bytes: input.article_bytes,
+            line_length: input.line_length,
+            check: input.check,
+            check_delay_ms: input.check_delay_ms,
+            rejected_retries: input.rejected_retries,
+            rejected_reposts: input.rejected_reposts,
+            check_tries: input.check_tries,
+            recheck_delay_ms: input.recheck_delay_ms,
+            missing_reposts: input.missing_reposts,
+            resends: input.resends,
+            busy_retry_ms: input.busy_retry_ms,
+            recovery: input.recovery.map(Into::into),
+            keep_staging: input.keep_staging,
+            lane_count: input.lane_count,
+        }
+    }
+}
+
+/// One layer of posting settings; a null field is not set by the layer.
+/// Durations are milliseconds. `laneCount` is null when it is as many
+/// connections as the servers that may post have.
+#[derive(Clone, Debug, Default, SimpleObject)]
+#[graphql(name = "PostingJobSettings")]
+pub struct PostingSettingsGql {
+    pub groups: Option<Vec<String>>,
+    pub from: Option<String>,
+    pub domain: Option<String>,
+    pub obfuscation: Option<PostingObfuscationGql>,
+    pub article_bytes: Option<u64>,
+    pub line_length: Option<u32>,
+    pub check: Option<bool>,
+    pub check_delay_ms: Option<u64>,
+    pub rejected_retries: Option<u32>,
+    pub rejected_reposts: Option<u32>,
+    pub check_tries: Option<u32>,
+    pub recheck_delay_ms: Option<u64>,
+    pub missing_reposts: Option<u32>,
+    pub resends: Option<u32>,
+    pub busy_retry_ms: Option<u64>,
+    pub recovery: Option<PostingRecoveryGql>,
+    pub keep_staging: Option<bool>,
+    pub lane_count: Option<u32>,
+}
+
+impl From<PostingSettings> for PostingSettingsGql {
+    fn from(settings: PostingSettings) -> Self {
+        Self {
+            groups: settings.groups,
+            from: settings.from,
+            domain: settings.domain,
+            obfuscation: settings.obfuscation.map(Into::into),
+            article_bytes: settings.article_bytes,
+            line_length: settings.line_length,
+            check: settings.check,
+            check_delay_ms: settings.check_delay_ms,
+            rejected_retries: settings.rejected_retries,
+            rejected_reposts: settings.rejected_reposts,
+            check_tries: settings.check_tries,
+            recheck_delay_ms: settings.recheck_delay_ms,
+            missing_reposts: settings.missing_reposts,
+            resends: settings.resends,
+            busy_retry_ms: settings.busy_retry_ms,
+            recovery: settings.recovery.map(Into::into),
+            keep_staging: settings.keep_staging,
+            lane_count: settings.lane_count,
+        }
+    }
+}
+
+/// The layer one resolved setting came from.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "PostingSettingSource")]
+pub struct PostingSettingSourceGql {
+    /// The setting's field name, as in `PostingJobSettings`.
+    pub field: String,
+    pub layer: PostingSettingLayerGql,
+}
+
+/// Settings resolved over the job, its profile, the saved defaults and the
+/// built-in values, with the layer each came from.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "PostingResolvedSettings")]
+pub struct PostingResolvedSettingsGql {
+    pub values: PostingSettingsGql,
+    pub sources: Vec<PostingSettingSourceGql>,
+}
+
+impl From<ResolvedSettings> for PostingResolvedSettingsGql {
+    fn from(resolved: ResolvedSettings) -> Self {
+        let mut sources = Vec::with_capacity(18);
+        let mut source = |field: &str, layer: Layer| {
+            sources.push(PostingSettingSourceGql {
+                field: field.to_owned(),
+                layer: layer.into(),
+            });
+        };
+        source("groups", resolved.groups.layer);
+        source("from", resolved.from.layer);
+        source("domain", resolved.domain.layer);
+        source("obfuscation", resolved.obfuscation.layer);
+        source("articleBytes", resolved.article_bytes.layer);
+        source("lineLength", resolved.line_length.layer);
+        source("check", resolved.check.layer);
+        source("checkDelayMs", resolved.check_delay_ms.layer);
+        source("rejectedRetries", resolved.rejected_retries.layer);
+        source("rejectedReposts", resolved.rejected_reposts.layer);
+        source("checkTries", resolved.check_tries.layer);
+        source("recheckDelayMs", resolved.recheck_delay_ms.layer);
+        source("missingReposts", resolved.missing_reposts.layer);
+        source("resends", resolved.resends.layer);
+        source("busyRetryMs", resolved.busy_retry_ms.layer);
+        source("recovery", resolved.recovery.layer);
+        source("keepStaging", resolved.keep_staging.layer);
+        source("laneCount", resolved.lane_count.layer);
+        let lanes = resolved.lane_count.value;
+        let values = PostingSettingsGql {
+            groups: Some(resolved.groups.value),
+            from: Some(resolved.from.value),
+            domain: resolved.domain.value,
+            obfuscation: Some(resolved.obfuscation.value.into()),
+            article_bytes: Some(resolved.article_bytes.value),
+            line_length: Some(resolved.line_length.value),
+            check: Some(resolved.check.value),
+            check_delay_ms: Some(resolved.check_delay_ms.value),
+            rejected_retries: Some(resolved.rejected_retries.value),
+            rejected_reposts: Some(resolved.rejected_reposts.value),
+            check_tries: Some(resolved.check_tries.value),
+            recheck_delay_ms: Some(resolved.recheck_delay_ms.value),
+            missing_reposts: Some(resolved.missing_reposts.value),
+            resends: Some(resolved.resends.value),
+            busy_retry_ms: Some(resolved.busy_retry_ms.value),
+            recovery: Some(resolved.recovery.value.into()),
+            keep_staging: Some(resolved.keep_staging.value),
+            lane_count: (lanes as usize != BUILT_IN_LANES).then_some(lanes),
+        };
+        Self { values, sources }
+    }
+}
+
+/// What a posting job would be, before it is made.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "PostingPlan")]
+pub struct PostingPlanGql {
+    /// The files it posts, recovery files not counted.
+    pub file_count: u64,
+    /// The articles it posts, recovery articles counted.
+    pub article_count: u64,
+    pub payload_bytes: u64,
+    /// The recovery set's bytes, estimated from its shape.
+    pub recovery_bytes: u64,
+    /// The disk space staging needs while it runs.
+    pub staging_bytes: u64,
+    pub settings: PostingResolvedSettingsGql,
+}
+
+impl From<PlanPreview> for PostingPlanGql {
+    fn from(preview: PlanPreview) -> Self {
+        Self {
+            file_count: preview.size.files as u64,
+            article_count: preview.size.articles(),
+            payload_bytes: preview.size.payload_bytes,
+            recovery_bytes: preview.size.recovery_bytes,
+            staging_bytes: preview.size.staging_bytes(),
+            settings: preview.settings.into(),
+        }
+    }
+}
+
+/// A saved posting profile.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "PostingProfile")]
+pub struct PostingProfileGql {
+    pub name: String,
+    pub settings: PostingSettingsGql,
+}
+
+impl From<PostingProfile> for PostingProfileGql {
+    fn from(profile: PostingProfile) -> Self {
+        Self {
+            name: profile.name,
+            settings: profile.settings.into(),
+        }
+    }
+}
+
+/// A running posting job's progress, read from memory.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "PostingProgress")]
+pub struct PostingProgressGql {
+    pub phase: PostingJobStatusGql,
+    /// Articles delivered, earlier runs included.
+    pub posted_articles: u64,
+    /// Articles this run has sent, delivered or not yet checked.
+    pub sent_articles: u64,
+    /// Bytes this run has sent.
+    pub bytes: u64,
+    pub failed_tries: u64,
+    pub reposts: u64,
+    pub elapsed_ms: u64,
+}
+
+impl From<LiveProgress> for PostingProgressGql {
+    fn from(live: LiveProgress) -> Self {
+        Self {
+            phase: live.phase.into(),
+            posted_articles: live.posted_articles,
+            sent_articles: live.sent_articles,
+            bytes: live.bytes,
+            failed_tries: live.failed_tries,
+            reposts: live.reposts,
+            elapsed_ms: live.elapsed_ms,
+        }
+    }
+}
+
+fn at(ms: i64) -> Option<DateTime<Utc>> {
+    DateTime::<Utc>::from_timestamp_millis(ms)
+}
+
+/// A posting job. Its counts are as last saved; `progress` reads a running
+/// job's counts from memory.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "PostingJob", complex)]
+pub struct PostingJobGql {
+    pub id: u64,
+    pub name: String,
+    pub status: PostingJobStatusGql,
+    pub created_at: Option<DateTime<Utc>>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub settled_at: Option<DateTime<Utc>>,
+    /// The profile it was made from.
+    pub profile_name: Option<String>,
+    /// The folder its file names are relative to.
+    pub base_dir: String,
+    pub total_bytes: u64,
+    pub total_articles: u64,
+    pub posted_articles: u64,
+    pub failed_tries: u64,
+    pub reposts: u64,
+    pub elapsed_ms: u64,
+    /// The stable code of the error it failed or was held with.
+    pub error_code: Option<String>,
+    pub error_text: Option<String>,
+    /// The NZB's length in bytes, once written.
+    pub nzb_length: Option<u64>,
+    /// The NZB's BLAKE3 hash in hex, once written.
+    pub nzb_blake3: Option<String>,
+}
+
+impl From<PostingJobRow> for PostingJobGql {
+    fn from(row: PostingJobRow) -> Self {
+        Self {
+            id: row.id,
+            name: row.name,
+            status: row.status.into(),
+            created_at: at(row.created_at),
+            started_at: row.started_at.and_then(at),
+            settled_at: row.settled_at.and_then(at),
+            profile_name: row.profile_name,
+            base_dir: row.base_dir,
+            total_bytes: row.total_bytes,
+            total_articles: row.total_articles,
+            posted_articles: row.counters.posted_articles,
+            failed_tries: row.counters.failed_tries,
+            reposts: row.counters.reposts,
+            elapsed_ms: row.counters.elapsed_ms,
+            error_code: row.error_code,
+            error_text: row.error_text,
+            nzb_length: row.nzb_len,
+            nzb_blake3: row.nzb_blake3.map(hex::encode),
+        }
+    }
+}
+
+#[ComplexObject]
+impl PostingJobGql {
+    /// Its progress while a run is under way for it; null otherwise.
+    async fn progress(&self, ctx: &Context<'_>) -> Result<Option<PostingProgressGql>> {
+        Ok(ctx
+            .data_opt::<PostingService>()
+            .and_then(|service| service.live(self.id))
+            .map(Into::into))
+    }
+}
+
+/// A page of posting jobs, newest first.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "PostingJobPage")]
+pub struct PostingJobPageGql {
+    pub items: Vec<PostingJobGql>,
+    /// The `after` that asks for the next page; null on the last page.
+    pub next_after: Option<u64>,
+}
+
+/// A posting job to make. `inputs` are files and folders inside `baseDir`,
+/// absolute or relative to it; `baseDir` lies inside a folder the caller
+/// may place downloads in.
+#[derive(Clone, Debug, InputObject)]
+#[graphql(name = "PostingJobInput")]
+pub struct PostingJobInputGql {
+    pub name: String,
+    pub base_dir: String,
+    pub inputs: Vec<String>,
+    /// The profile whose settings it takes under its own.
+    pub profile: Option<String>,
+    pub overrides: Option<PostingSettingsInput>,
+    #[graphql(default)]
+    pub tags: Vec<String>,
+}
