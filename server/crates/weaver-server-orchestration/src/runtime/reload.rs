@@ -56,6 +56,7 @@ pub fn nntp_server_pool_configs(
                 retention_days: server.retention_days,
                 stable_id: StableServerId(server.id),
                 transfer_control: Some(transfer_registry.control(StableServerId(server.id))),
+                post_dialer: None,
             })
         })
         .collect()

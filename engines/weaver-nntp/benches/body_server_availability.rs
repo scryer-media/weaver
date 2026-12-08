@@ -51,6 +51,7 @@ fn test_pool(server_count: usize, runtime: &tokio::runtime::Runtime) -> NntpPool
             backfill: index + 1 < server_count,
             retention_days: 0,
             transfer_control: None,
+            post_dialer: None,
         })
         .collect();
     NntpPool::new(PoolConfig {

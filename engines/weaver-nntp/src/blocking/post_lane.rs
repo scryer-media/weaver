@@ -16,13 +16,16 @@
 // CAPABILITIES once for a server nothing is known about yet, and the answer
 // to POST itself overrides the listing either way.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{BlockingNntpConnection, MIN_TIMEOUT, clone_nntp_error};
 use crate::commands::Command;
 use crate::connection::ServerConfig;
 use crate::error::{NntpError, Result};
+use crate::pool::{BlockingConnectionPermit, ServerId};
 use crate::server_caps::{self, Posting};
+use crate::transfer::StableServerId;
 
 // Slowest an article write may run before it counts as stalled. An article
 // gets this rate's time for its size, and never less than the shortest
@@ -120,16 +123,59 @@ pub struct BlockingPostLane {
     conn: BlockingNntpConnection,
     // The failure that dropped the connection, once one has.
     lost: Option<NntpError>,
+    server_id: ServerId,
+    stable_server_id: StableServerId,
+    // One of the server's connection permits, held for the lane's life.
+    _permit: BlockingConnectionPermit,
 }
 
 impl BlockingPostLane {
-    // Connect through the config's route and log in, then learn whether the
-    // server lists POST if nothing is known about it yet.
-    pub fn connect(config: &ServerConfig) -> Result<Self> {
-        Self::from_connection(BlockingNntpConnection::connect(config)?)
+    // Connect through the config's route on a permit the pool granted and
+    // log in, then learn whether the server lists POST if nothing is known
+    // about it yet. The permit is held until the lane is dropped.
+    pub fn connect_leased(
+        server_id: ServerId,
+        stable_server_id: StableServerId,
+        config: &ServerConfig,
+        permit: BlockingConnectionPermit,
+    ) -> Result<Self> {
+        let mut conn = BlockingNntpConnection::connect(config)?;
+        conn.health = Some(Arc::clone(&permit.health_lease.0));
+        permit.socket_slot.set_path(conn.route_path.as_ref());
+        permit
+            .socket_slot
+            .observe_outcome(conn.route_outcome.as_ref());
+        Self::learn_posting(&mut conn)?;
+        permit.socket_slot.active();
+        Ok(Self {
+            conn,
+            lost: None,
+            server_id,
+            stable_server_id,
+            _permit: permit,
+        })
     }
 
-    fn from_connection(mut conn: BlockingNntpConnection) -> Result<Self> {
+    // A lane outside any pool, for tests of the lane itself.
+    #[cfg(test)]
+    pub(crate) fn connect(config: &ServerConfig) -> Result<Self> {
+        Self::connect_leased(
+            ServerId(0),
+            StableServerId::default(),
+            config,
+            BlockingConnectionPermit::for_tests(),
+        )
+    }
+
+    pub fn server_id(&self) -> ServerId {
+        self.server_id
+    }
+
+    pub fn stable_server_id(&self) -> StableServerId {
+        self.stable_server_id
+    }
+
+    fn learn_posting(conn: &mut BlockingNntpConnection) -> Result<()> {
         if server_caps::posting_for(&conn.host, conn.port) == Posting::Unknown {
             let advertised = if conn.capabilities_listed {
                 Some(conn.capabilities.supports_post())
@@ -146,7 +192,7 @@ impl BlockingPostLane {
                 server_caps::note_posting_advertised(&conn.host, conn.port, advertised);
             }
         }
-        Ok(Self { conn, lost: None })
+        Ok(())
     }
 
     // What is known about whether this lane's server takes posts.

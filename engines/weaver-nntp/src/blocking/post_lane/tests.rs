@@ -966,3 +966,454 @@ fn every_error_at_every_point_has_its_verdict() {
         }
     }
 }
+
+// Posting lanes leased from the pool.
+
+use crate::client::{BlockingBodyLaneAcquireError, NntpClient, NntpClientConfig};
+use crate::health::ServerState;
+use crate::pool::ServerPoolConfig;
+use crate::route_dialer::{AddressPlanned, RouteDialer};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+// Longer than any test runs: a script answers or closes, so no timeout
+// decides a test.
+const UNREACHED: Duration = Duration::from_secs(3600);
+
+// A news server on loopback that serves `connections` connections, each on
+// a thread of its own: it greets with 200, answers CAPABILITIES with a
+// listing that names POST, MODE READER with 200, QUIT with 205, and POST
+// with `offer`. After a 340 offer it reads the article and answers
+// `reply`. Anything else is answered 500. What each connection read comes
+// back in the order the connections were accepted.
+fn spawn_pool_server(
+    connections: usize,
+    offer: &'static [u8],
+    reply: &'static [u8],
+) -> (u16, JoinHandle<Vec<Seen>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    server_caps::forget("127.0.0.1", port);
+    let handle = std::thread::spawn(move || {
+        let served: Vec<JoinHandle<Seen>> = (0..connections)
+            .map(|_| {
+                let (socket, _) = listener.accept().unwrap();
+                std::thread::spawn(move || serve_pool_connection(socket, offer, reply))
+            })
+            .collect();
+        served
+            .into_iter()
+            .map(|served| served.join().unwrap())
+            .collect()
+    });
+    (port, handle)
+}
+
+fn serve_pool_connection(mut socket: TcpStream, offer: &[u8], reply: &[u8]) -> Seen {
+    socket.write_all(b"200 posting allowed\r\n").unwrap();
+    let mut reader = BufReader::new(socket.try_clone().unwrap());
+    let mut seen = Seen::default();
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => return seen,
+            Ok(_) => {}
+        }
+        let line = line.trim_end_matches(['\r', '\n']).to_string();
+        seen.commands.push(line.clone());
+        let upper = line.to_ascii_uppercase();
+        let answer: &[u8] = if upper == "CAPABILITIES" {
+            LISTS_POST
+        } else if upper.starts_with("MODE READER") {
+            b"200 reader\r\n"
+        } else if upper == "QUIT" {
+            let _ = socket.write_all(b"205 closing\r\n");
+            return seen;
+        } else if upper == "POST" {
+            if socket.write_all(offer).is_err() {
+                return seen;
+            }
+            if !offer.starts_with(b"340") {
+                continue;
+            }
+            seen.articles.push(read_article(&mut reader));
+            reply
+        } else {
+            b"500 command not recognized\r\n"
+        };
+        if socket.write_all(answer).is_err() {
+            return seen;
+        }
+    }
+}
+
+// A route that counts its dials and passes each to the loopback leg.
+struct CountedRoute {
+    leg: Arc<AddressPlanned>,
+    dials: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl weaver_tunnel::pipe::Dialer for CountedRoute {
+    async fn dial(
+        &self,
+        target: &weaver_tunnel::pipe::Target,
+    ) -> std::result::Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
+        self.dials.fetch_add(1, Ordering::SeqCst);
+        self.leg.dial(target).await
+    }
+    async fn resolve(
+        &self,
+        host: &str,
+    ) -> std::result::Result<weaver_tunnel::pipe::Resolution, weaver_tunnel::pipe::DialError> {
+        self.leg.resolve(host).await
+    }
+    fn budget(&self) -> Duration {
+        self.leg.budget()
+    }
+    fn describe(&self) -> String {
+        format!("counted {}", self.leg.describe())
+    }
+}
+
+impl CountedRoute {
+    fn dials(&self) -> usize {
+        self.dials.load(Ordering::SeqCst)
+    }
+}
+
+// A route of its own for server 1, and the counter behind it.
+fn counted_route(runtime: &tokio::runtime::Runtime) -> (Arc<RouteDialer>, Arc<CountedRoute>) {
+    let counted = Arc::new(CountedRoute {
+        leg: AddressPlanned::loopback_for_tests("counted route", UNREACHED),
+        dials: AtomicUsize::new(0),
+    });
+    let dialer = Arc::new(RouteDialer {
+        inner: counted.clone(),
+        plan: None,
+        egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
+        runtime: runtime.handle().clone(),
+        server: 1,
+    });
+    (dialer, counted)
+}
+
+// A route that refuses every dial, as a closed port does.
+struct RefusingRoute;
+
+#[async_trait::async_trait]
+impl weaver_tunnel::pipe::Dialer for RefusingRoute {
+    async fn dial(
+        &self,
+        _: &weaver_tunnel::pipe::Target,
+    ) -> std::result::Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
+        Err(weaver_tunnel::pipe::DialError::Refused(
+            std::io::Error::from(std::io::ErrorKind::ConnectionRefused),
+        ))
+    }
+    fn budget(&self) -> Duration {
+        UNREACHED
+    }
+    fn describe(&self) -> String {
+        "refusing route fixture".into()
+    }
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+// A client of one plain server on `port`, dialled through `download`, and
+// posting through `post` when one is given.
+fn pool_client(
+    port: u16,
+    max_connections: usize,
+    download: Arc<RouteDialer>,
+    post: Option<Arc<RouteDialer>>,
+) -> NntpClient {
+    NntpClient::new(NntpClientConfig {
+        servers: vec![ServerPoolConfig {
+            server: ServerConfig {
+                host: "127.0.0.1".into(),
+                port,
+                tls: false,
+                pipelining: PipeliningCapability::Known(false),
+                connect_timeout: UNREACHED,
+                command_timeout: UNREACHED,
+                ..ServerConfig::new(download)
+            },
+            max_connections,
+            post_dialer: post,
+            ..ServerPoolConfig::default()
+        }],
+        max_idle_age: Duration::from_secs(30),
+        max_retries_per_server: 1,
+        soft_timeout: Duration::from_secs(15),
+    })
+}
+
+fn acquire_post(
+    client: &NntpClient,
+) -> std::result::Result<BlockingPostLane, BlockingBodyLaneAcquireError> {
+    let mut route_demand = Vec::new();
+    client.acquire_blocking_post_lane(ServerId(0), &mut route_demand)
+}
+
+fn acquire_body(
+    client: &NntpClient,
+) -> std::result::Result<crate::blocking::BlockingBodyLane, BlockingBodyLaneAcquireError> {
+    client.try_acquire_blocking_body_lane(&[], crate::ServerSet::EMPTY)
+}
+
+// The server is untouched: healthy, nothing failed, no hold on a new
+// connection, no quarantine, not over its limit, every permit free.
+fn assert_server_untouched(client: &NntpClient) {
+    let pool = client.pool();
+    let health = pool.health().blocking_lock();
+    assert_eq!(health.server(0).failure_count, 0);
+    assert!(matches!(health.server(0).state(), ServerState::Healthy));
+    drop(health);
+    assert!(pool.connection_hold(0, true).is_none());
+    assert!(!pool.recovery_snapshot(0).quarantined);
+    assert!(!pool.is_over_limit(ServerId(0)));
+    let (free, configured) = pool.server_load(0);
+    assert_eq!(free, configured);
+}
+
+// A posting lane holds one of the server's connection permits for its life,
+// as a BODY lane does: with one permit, either lane keeps the other out
+// until it is dropped.
+#[test]
+fn a_posting_lane_and_a_body_lane_share_the_server_permits() {
+    let runtime = runtime();
+    let (port, server) = spawn_pool_server(3, b"340 send it\r\n", b"240 ok\r\n");
+    let (download, _) = counted_route(&runtime);
+    let client = pool_client(port, 1, download, None);
+
+    let post = acquire_post(&client).expect("the free permit opens a posting lane");
+    assert_eq!(post.server_id(), ServerId(0));
+    assert_eq!(client.pool().server_load(0), (0, 1));
+    let refused = refused_with(acquire_body(&client), "the posting lane holds the permit");
+    assert!(
+        matches!(refused, BlockingBodyLaneAcquireError::LocalCapacity),
+        "{refused:?}"
+    );
+    drop(post);
+    let body = acquire_body(&client).expect("the dropped posting lane gave the permit back");
+
+    let refused = refused_with(acquire_post(&client), "the BODY lane holds the permit");
+    assert!(
+        matches!(refused, BlockingBodyLaneAcquireError::LocalCapacity),
+        "{refused:?}"
+    );
+    drop(body);
+    let post = acquire_post(&client).expect("the dropped BODY lane gave the permit back");
+    drop(post);
+    drop(client);
+    assert_eq!(server.join().unwrap().len(), 3);
+}
+
+// With a posting route set, the posting lane is dialled on it and the BODY
+// lane on the download route. Each route counts the dials it was handed.
+#[test]
+fn a_posting_lane_dials_the_posting_route() {
+    let runtime = runtime();
+    let (port, server) = spawn_pool_server(2, b"340 send it\r\n", b"240 ok\r\n");
+    let (download, download_dials) = counted_route(&runtime);
+    let (post_route, post_dials) = counted_route(&runtime);
+    let client = pool_client(port, 2, download, Some(post_route));
+
+    let post = acquire_post(&client).unwrap();
+    assert_eq!((post_dials.dials(), download_dials.dials()), (1, 0));
+    let body = acquire_body(&client).unwrap();
+    assert_eq!((post_dials.dials(), download_dials.dials()), (1, 1));
+    drop((post, body));
+    drop(client);
+    assert_eq!(server.join().unwrap().len(), 2);
+}
+
+// With no posting route, the posting lane is dialled on the download route.
+#[test]
+fn a_posting_lane_without_a_posting_route_dials_the_download_route() {
+    let runtime = runtime();
+    let (port, server) = spawn_pool_server(1, b"340 send it\r\n", b"240 ok\r\n");
+    let (download, download_dials) = counted_route(&runtime);
+    let client = pool_client(port, 1, download, None);
+
+    let post = acquire_post(&client).unwrap();
+    assert_eq!(download_dials.dials(), 1);
+    drop(post);
+    drop(client);
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
+// What a refused dial left on the server, for comparing two dials.
+fn refusal_record(
+    client: &NntpClient,
+    error: &BlockingBodyLaneAcquireError,
+) -> (&'static str, u64, bool, bool, bool, bool, bool) {
+    let pool = client.pool();
+    let mut health = pool.health().blocking_lock();
+    let failures = health.server(0).failure_count;
+    let available = health.is_available(0);
+    drop(health);
+    (
+        error.kind(),
+        failures,
+        available,
+        matches!(
+            pool.connection_hold(0, true),
+            Some(crate::recovery::ConnectionHold::Until(_))
+        ),
+        pool.recovery_snapshot(0).quarantined,
+        pool.is_over_limit(ServerId(0)),
+        pool.server_load(0).0 == pool.server_load(0).1,
+    )
+}
+
+// A server that accepts `connections` connections and hangs up on each
+// before its greeting.
+fn spawn_hang_up_server(connections: usize) -> (u16, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        for _ in 0..connections {
+            drop(listener.accept().unwrap());
+        }
+    });
+    (port, handle)
+}
+
+// A server that hangs up on the dial is recorded against it the same way
+// on the posting path as on the BODY path: the same refusal class, a
+// failure in its health, the reconnect hold, and the same recovery state.
+#[test]
+fn a_dropped_posting_dial_is_recorded_as_a_body_dial_is() {
+    let runtime = runtime();
+    let (port, server) = spawn_hang_up_server(2);
+    let (download, _) = counted_route(&runtime);
+    let (post_route, post_dials) = counted_route(&runtime);
+    let posting = pool_client(port, 1, download, Some(post_route));
+    let post_error = refused_with(acquire_post(&posting), "a dropped dial opens no lane");
+    assert_eq!(post_dials.dials(), 1);
+    let (download, _) = counted_route(&runtime);
+    let body = pool_client(port, 1, download, None);
+    let body_error = refused_with(acquire_body(&body), "a dropped dial opens no lane");
+    server.join().unwrap();
+
+    let post_record = refusal_record(&posting, &post_error);
+    assert_eq!(post_record, refusal_record(&body, &body_error));
+    assert_eq!(post_record.0, "other", "{post_error:?}");
+    assert_eq!(post_record.1, 1, "the hang-up counts against the server");
+    assert!(post_record.3, "the hang-up holds the next dial back");
+}
+
+// A route that refuses the dial is recorded the same way on the posting
+// path as on the BODY path: the same refusal class, and the route's
+// refusal is no failure of the server and holds no dial back.
+#[test]
+fn a_refused_posting_dial_is_recorded_as_a_body_dial_is() {
+    let runtime = runtime();
+    let refusing = || {
+        Arc::new(RouteDialer {
+            inner: Arc::new(RefusingRoute),
+            plan: None,
+            egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
+            runtime: runtime.handle().clone(),
+            server: 1,
+        })
+    };
+
+    let posting = pool_client(119, 1, refusing(), Some(refusing()));
+    let post_error = refused_with(acquire_post(&posting), "a refused dial opens no lane");
+    let body = pool_client(119, 1, refusing(), None);
+    let body_error = refused_with(acquire_body(&body), "a refused dial opens no lane");
+
+    assert!(
+        matches!(
+            &post_error,
+            BlockingBodyLaneAcquireError::Other(NntpError::Route(_))
+        ),
+        "{post_error:?}"
+    );
+    let post_record = refusal_record(&posting, &post_error);
+    assert_eq!(post_record, refusal_record(&body, &body_error));
+    assert_eq!(
+        post_record,
+        ("other", 0, true, false, false, false, true),
+        "{post_error:?}"
+    );
+}
+
+// A server that refuses a POST (440, or 500 where POST is unknown) has
+// answered about posting, not failed: the server stays fully available,
+// and a BODY lane opens on the permit the posting lane gave back.
+#[test]
+fn a_refused_post_leaves_the_server_available() {
+    for (offer, expected) in [
+        (&b"440 posting not permitted\r\n"[..], "PostingNotPermitted"),
+        (
+            &b"500 command not recognized\r\n"[..],
+            "CommandNotRecognized",
+        ),
+    ] {
+        let runtime = runtime();
+        let (port, server) = spawn_pool_server(2, offer, b"240 ok\r\n");
+        let (download, _) = counted_route(&runtime);
+        let client = pool_client(port, 1, download, None);
+
+        let mut post = acquire_post(&client).unwrap();
+        let (article, _) = last_part_article("<refused@example.invalid>", b"payload", 1);
+        let failure = post
+            .post(&article)
+            .expect_err("the server refuses the POST");
+        assert_eq!(name(&failure.error), expected);
+        assert_eq!(failure.point, PostPoint::BeforeArticle);
+        drop(post);
+        assert_server_untouched(&client);
+
+        let body = acquire_body(&client).expect("the server takes a BODY lane");
+        drop(body);
+        assert_server_untouched(&client);
+        drop(client);
+        let seen = server.join().unwrap();
+        assert!(seen[0].articles.is_empty());
+    }
+}
+
+// A posting lane from the pool sends a built article byte for byte.
+#[test]
+fn a_leased_posting_lane_sends_the_article_byte_for_byte() {
+    let runtime = runtime();
+    let (port, server) = spawn_pool_server(1, b"340 send it\r\n", b"240 article posted\r\n");
+    let (download, _) = counted_route(&runtime);
+    let client = pool_client(port, 1, download, None);
+
+    let mut post = acquire_post(&client).unwrap();
+    let raw: Vec<u8> = (0..=255u8).cycle().take(4096).collect();
+    let (article, _) = last_part_article("<leased@example.invalid>", &raw, 0x1234_5678);
+    post.post(&article).expect("the server takes the article");
+    post.quit();
+    drop(client);
+    let seen = server.join().unwrap();
+    assert_eq!(seen[0].articles, vec![article]);
+    assert_ended_with_quit(&seen[0]);
+}
+
+fn assert_ended_with_quit(seen: &Seen) {
+    assert_eq!(seen.commands.last().map(String::as_str), Some("QUIT"));
+}
+
+// The refusal of an acquire that must not open a lane.
+fn refused_with<T>(
+    acquired: std::result::Result<T, BlockingBodyLaneAcquireError>,
+    why: &str,
+) -> BlockingBodyLaneAcquireError {
+    match acquired {
+        Ok(_) => panic!("{why}"),
+        Err(error) => error,
+    }
+}

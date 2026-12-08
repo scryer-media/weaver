@@ -39,6 +39,9 @@ pub struct NntpPool {
     #[cfg(test)]
     probe_waits: Vec<tokio::sync::watch::Sender<(u64, Option<tokio::time::Instant>)>>,
     configs: Vec<ServerConfig>,
+    // Each server's posting route, parallel to `configs`; `None` posts on
+    // the download route in `configs`.
+    post_dialers: Vec<Option<Arc<crate::route_dialer::RouteDialer>>>,
     stable_ids: Vec<StableServerId>,
     transfer_controls: Vec<Option<Arc<ServerTransferControl>>>,
     semaphores: Vec<Arc<Semaphore>>,
@@ -376,6 +379,9 @@ pub struct ServerPoolConfig {
     // Inert metadata for the pool: callers translate it into per-request
     // exclusions; carrying it here keeps it aligned with server indices.
     pub retention_days: u32,
+    // The server's posting route. `None` posts through `server.dialer`, the
+    // download route.
+    pub post_dialer: Option<Arc<crate::route_dialer::RouteDialer>>,
 }
 
 // What makes a pool's server the same server in the next pool: see
@@ -405,6 +411,7 @@ impl ServerPoolConfig {
             group: 0,
             backfill: false,
             retention_days: 0,
+            post_dialer: None,
         }
     }
 }
@@ -489,6 +496,7 @@ impl NntpPool {
             crate::ServerSet::CAPACITY
         );
         let mut configs = Vec::with_capacity(server_count);
+        let mut post_dialers = Vec::with_capacity(server_count);
         let mut stable_ids = Vec::with_capacity(server_count);
         let mut transfer_controls = Vec::with_capacity(server_count);
         let mut semaphores = Vec::with_capacity(server_count);
@@ -557,6 +565,7 @@ impl NntpPool {
             over_limit_episodes.push(SyncMutex::new(OverLimitEpisode::default()));
             semaphores.push(Arc::new(Semaphore::new(spc.max_connections)));
             configs.push(spc.server.clone());
+            post_dialers.push(spc.post_dialer.clone());
             last_connect_failure.push(Arc::new(Mutex::new(None)));
         }
 
@@ -604,6 +613,7 @@ impl NntpPool {
                 .map(|_| tokio::sync::watch::channel((0, None)).0)
                 .collect(),
             configs,
+            post_dialers,
             stable_ids,
             transfer_controls,
             semaphores,
@@ -1753,6 +1763,16 @@ impl NntpPool {
             .get(server.0)
             .cloned()
             .ok_or(NntpError::PoolExhausted)
+    }
+
+    // The config a blocking posting connection to `server` dials with: the
+    // download config, on the server's posting route when it has one.
+    pub fn blocking_post_connect_config(&self, server: ServerId) -> Result<ServerConfig> {
+        let mut config = self.blocking_connect_config(server)?;
+        if let Some(Some(post_dialer)) = self.post_dialers.get(server.0) {
+            config.dialer = Arc::clone(post_dialer);
+        }
+        Ok(config)
     }
 
     // Returns `(available_permits, configured_connections)` for the given server.
