@@ -41,9 +41,10 @@ pub use collector::{CollectorError, FileHashCollector, FileHashes, hash_part};
 pub use delivered::{DeliveredDecodeError, DeliveredParts};
 pub use driver::{
     DEFAULT_CHECK_DELAY, DEFAULT_CHECKPOINT_INTERVAL, DEFAULT_CHECKPOINT_WINDOW,
-    DEFAULT_LINE_LENGTH, DeliveredFile, FileCheckpoint, PartException, PartFailure, PostCheckpoint,
-    PostFile, PostJob, PostJobError, PostLimits, PostProgress, PostResume, PostedJob,
-    READ_CHUNK_BYTES, lane_scratch_bytes, post_files, post_files_resumable,
+    DEFAULT_LINE_LENGTH, DeliveredFile, FileCheckpoint, PartException, PartFailure, PartSource,
+    PostCheckpoint, PostFile, PostJob, PostJobError, PostLimits, PostProgress, PostResume,
+    PostedJob, READ_CHUNK_BYTES, ScratchPlan, lane_scratch_bytes, post_files, post_files_resumable,
+    post_files_sourced,
 };
 pub use geometry::{
     DEFAULT_ARTICLE_BYTES, FileParts, GeometryError, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES,

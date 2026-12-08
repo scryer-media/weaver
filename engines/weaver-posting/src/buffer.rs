@@ -99,6 +99,17 @@ impl Reservation<'_> {
         self.bytes += bytes;
         true
     }
+
+    // Give back `bytes` of the reservation, at most what it holds.
+    pub fn shrink(&mut self, bytes: u64) {
+        let bytes = bytes.min(self.bytes);
+        if bytes == 0 {
+            return;
+        }
+        *self.buffer.used() -= bytes;
+        self.bytes -= bytes;
+        self.buffer.freed.notify_all();
+    }
 }
 
 impl Drop for Reservation<'_> {
@@ -145,5 +156,19 @@ mod tests {
         assert_eq!(buffer.high_water(), 90);
         drop((other, reservation));
         assert_eq!(buffer.in_use(), 0);
+    }
+
+    #[test]
+    fn a_reservation_gives_back_part_of_itself() {
+        let buffer = PostingBuffer::new(100);
+        let mut reservation = buffer.reserve(0).unwrap();
+        assert!(reservation.try_grow(70));
+        reservation.shrink(30);
+        assert_eq!(reservation.bytes(), 40);
+        assert_eq!(buffer.in_use(), 40);
+        reservation.shrink(100);
+        assert_eq!(reservation.bytes(), 0);
+        assert_eq!(buffer.in_use(), 0);
+        assert_eq!(buffer.high_water(), 70);
     }
 }

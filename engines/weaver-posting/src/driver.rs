@@ -24,10 +24,17 @@
 // reads each to recompute its hashes and article size, and asks the server
 // with STAT about each part below the mark that was not delivered, posting
 // only the ones it does not hold.
+//
+// A file can instead be streamed: its parts arrive once, in order, from a
+// producer on a thread of its own, which runs at most a part per lane ahead
+// of the next part offered. Each streamed part's raw bytes are held from its
+// arrival until it is delivered with its hashes recorded, so a repost reads
+// them again; see `held`.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -46,7 +53,7 @@ use weaver_nzb::{
 use weaver_yenc::crc::Crc32;
 use weaver_yenc::{BodyEncoder, crc32_combine};
 
-use crate::buffer::{OverBudget, PostingBuffer};
+use crate::buffer::{OverBudget, PostingBuffer, Reservation};
 use crate::cancel::{PostCancel, StopSignal};
 use crate::clock::Clock;
 use crate::collector::{CollectorError, FileHashCollector};
@@ -55,6 +62,10 @@ use crate::geometry::{DEFAULT_ARTICLE_BYTES, FileParts, GeometryError};
 use crate::holds::{LaneHolds, PostHold, PostHoldCode};
 use crate::identity::{FileRef, IdentityPlan};
 use crate::lanes::{NoLane, PostingLanes};
+
+mod held;
+
+use held::{Held, PartReader, ScratchSpan, Streams};
 
 // Bytes of a file read, hashed, encoded and sent at a time.
 pub const READ_CHUNK_BYTES: usize = 64 * 1024;
@@ -134,6 +145,31 @@ pub struct PostFile {
     pub path: PathBuf,
     pub name: String,
     pub size: u64,
+}
+
+// Where a file's parts are read from.
+pub enum PartSource {
+    // From the file at its path, at each part's offsets, as often as a part
+    // is needed. Nothing is held.
+    Reread,
+    // Once, in order, from a producer that gives exactly the file's size in
+    // bytes. Each part is held until it passes. The file's path is not read.
+    Stream(Box<dyn Read + Send>),
+}
+
+// Where streamed parts the posting buffer has no room for are held.
+pub struct ScratchPlan<'a> {
+    // The job's staging folder.
+    pub dir: PathBuf,
+    // A scratch file takes parts until the next would pass this; at least
+    // one article.
+    pub roll_bytes: u64,
+    // The disk booked for scratch: as many scratch files as fit in it are
+    // in use at once, at least one. With none free, the producer waits for
+    // checks to let one go.
+    pub booked_bytes: u64,
+    // Told each scratch file's path before its first byte is written.
+    pub made: Option<&'a (dyn Fn(&Path) + Sync)>,
 }
 
 // How often an article is tried before the job fails.
@@ -234,6 +270,11 @@ pub struct PostProgress {
     pub checking: AtomicBool,
     // What holds the job's lanes, while something does.
     pub holds: LaneHolds,
+    // Raw bytes of streamed parts held in the posting buffer until they
+    // pass.
+    pub held_bytes: AtomicU64,
+    // Bytes of streamed parts in scratch files not yet deleted.
+    pub scratch_bytes: AtomicU64,
 }
 
 // One posted file: per part, the Message-ID the check found and the bytes
@@ -324,6 +365,10 @@ pub enum PostJobError {
     NzbFaults(Vec<NzbCheckFault>),
     #[error("the checkpoint does not fit the job: {0}")]
     Checkpoint(String),
+    #[error("the part sources do not fit the job: {0}")]
+    Sources(String),
+    #[error("scratch: {0}")]
+    Scratch(std::io::Error),
 }
 
 // The bytes one lane's scratch takes from the posting buffer: one chunk read
@@ -380,6 +425,39 @@ pub fn post_files_resumable<L: PostingLanes, C: Clock>(
     cancel: &PostCancel,
     resume: PostResume<'_>,
 ) -> Result<PostedJob, PostJobError> {
+    post_files_sourced(
+        job,
+        lanes,
+        clock,
+        buffer,
+        progress,
+        cancel,
+        resume,
+        Vec::new(),
+        None,
+    )
+}
+
+// `post_files_resumable`, with each file's parts read from its source in
+// `sources`, one per file; with none given, every file is read again from
+// disk. A job with a streamed file needs `scratch`; scratch files an earlier
+// run left in its folder are deleted first, and every scratch file the run
+// makes is deleted when it ends, whatever the end.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the job's run takes each shared part on its own"
+)]
+pub fn post_files_sourced<L: PostingLanes, C: Clock>(
+    job: &PostJob,
+    lanes: &L,
+    clock: &C,
+    buffer: &PostingBuffer,
+    progress: &PostProgress,
+    cancel: &PostCancel,
+    resume: PostResume<'_>,
+    sources: Vec<PartSource>,
+    scratch_plan: Option<ScratchPlan<'_>>,
+) -> Result<PostedJob, PostJobError> {
     if job.files.is_empty() {
         return Err(PostJobError::NoFiles);
     }
@@ -393,28 +471,59 @@ pub fn post_files_resumable<L: PostingLanes, C: Clock>(
             budget: buffer.budget(),
         }));
     }
+    if !sources.is_empty() && sources.len() != job.files.len() {
+        return Err(PostJobError::Sources(format!(
+            "{} sources for {} files",
+            sources.len(),
+            job.files.len()
+        )));
+    }
+    let mut streamed = vec![false; job.files.len()];
+    let mut producers: Vec<(u32, Box<dyn Read + Send>)> = Vec::new();
+    for (index, source) in sources.into_iter().enumerate() {
+        if let PartSource::Stream(reader) = source {
+            streamed[index] = true;
+            producers.push((index as u32, reader));
+        }
+    }
+    if !producers.is_empty() {
+        let Some(plan) = &scratch_plan else {
+            return Err(PostJobError::Sources(
+                "a streamed file needs a scratch plan".into(),
+            ));
+        };
+        if plan.roll_bytes < job.article_bytes || plan.booked_bytes < plan.roll_bytes {
+            return Err(PostJobError::Sources(format!(
+                "a scratch file of {} bytes in a booking of {} does not hold an article of {}",
+                plan.roll_bytes, plan.booked_bytes, job.article_bytes
+            )));
+        }
+        held::clear_leftovers(&plan.dir).map_err(PostJobError::Scratch)?;
+    }
     let mut files = Vec::with_capacity(job.files.len());
     let mut starts = Vec::with_capacity(job.files.len());
     let mut total = 0u64;
-    for file in &job.files {
+    for (file, &streamed) in job.files.iter().zip(&streamed) {
         let parts = FileParts::new(file.size, job.article_bytes).map_err(|source| {
             PostJobError::Geometry {
                 name: file.name.clone(),
                 source,
             }
         })?;
-        let found = std::fs::metadata(&file.path)
-            .map_err(|source| PostJobError::Open {
-                name: file.name.clone(),
-                source,
-            })?
-            .len();
-        if found != file.size {
-            return Err(PostJobError::SizeChanged {
-                name: file.name.clone(),
-                expected: file.size,
-                found,
-            });
+        if !streamed {
+            let found = std::fs::metadata(&file.path)
+                .map_err(|source| PostJobError::Open {
+                    name: file.name.clone(),
+                    source,
+                })?
+                .len();
+            if found != file.size {
+                return Err(PostJobError::SizeChanged {
+                    name: file.name.clone(),
+                    expected: file.size,
+                    found,
+                });
+            }
         }
         starts.push(total);
         total += u64::from(parts.count());
@@ -453,6 +562,7 @@ pub fn post_files_resumable<L: PostingLanes, C: Clock>(
             stop: None,
             signal: Arc::clone(&signal),
             lane_returns: 0,
+            streams: Streams::new(&streamed),
             save: SaveState {
                 enabled: saves,
                 mark: if saves { mark } else { u64::MAX },
@@ -492,6 +602,17 @@ pub fn post_files_resumable<L: PostingLanes, C: Clock>(
     while lane_count < job.lane_count && reservation.try_grow(scratch) {
         lane_count += 1;
     }
+    // Streamed parts held in the buffer, and the producer's one chunk.
+    let producer_chunk = if producers.is_empty() {
+        0
+    } else {
+        READ_CHUNK_BYTES as u64
+    };
+    let held = Mutex::new(
+        buffer
+            .reserve(producer_chunk)
+            .map_err(PostJobError::Buffer)?,
+    );
     let run = Run {
         job,
         lanes,
@@ -501,10 +622,16 @@ pub fn post_files_resumable<L: PostingLanes, C: Clock>(
         sink: resume.sink,
         shared: &shared,
         output_capacity: (scratch as usize) - READ_CHUNK_BYTES,
+        held: &held,
+        hand_off: lane_count as u64,
     };
     std::thread::scope(|scope| {
         if saves {
             scope.spawn(|| run.save_thread());
+        }
+        if let Some(plan) = scratch_plan.as_ref().filter(|_| !producers.is_empty()) {
+            let run = &run;
+            scope.spawn(move || run.produce(producers, plan));
         }
         for _ in 0..lane_count {
             scope.spawn(|| run.lane_thread());
@@ -512,6 +639,16 @@ pub fn post_files_resumable<L: PostingLanes, C: Clock>(
     });
     drop(reservation);
     drop(on_cancel);
+    {
+        // The job's own scratch files; a failure to delete one leaves it to
+        // the staging list and to the next run's clean-up.
+        let mut state = shared.lock();
+        let _ = state.streams.clear();
+        drop(state);
+        drop(held);
+        progress.held_bytes.store(0, Ordering::Release);
+        progress.scratch_bytes.store(0, Ordering::Release);
+    }
 
     let (stop, files, done) = {
         let mut state = shared.lock();
@@ -932,6 +1069,8 @@ struct State {
     signal: Arc<StopSignal>,
     // Bumped each time a thread gives a lane back or discards one.
     lane_returns: u64,
+    // Streamed files' parts: which have arrived, and where each is held.
+    streams: Streams,
     save: SaveState,
 }
 
@@ -948,6 +1087,22 @@ impl State {
 
     fn ordinal(&self, post: &Post) -> u64 {
         self.starts[post.file as usize] + u64::from(post.part)
+    }
+
+    // A streamed part delivered with its hashes recorded has passed: its
+    // held bytes are let go.
+    fn passed(&mut self, file: u32, part: u32) {
+        if !self.streams.streamed(file) {
+            return;
+        }
+        let state = &self.files[file as usize];
+        if !(state.delivered.get(part) && state.hashed.get(part)) {
+            return;
+        }
+        let ordinal = self.starts[file as usize] + u64::from(part);
+        if let Err(error) = self.streams.release(ordinal) {
+            self.stop_with(PostJobError::Scratch(error));
+        }
     }
 
     // The next part in order, counted over the job.
@@ -1067,9 +1222,17 @@ impl State {
     // taken in order; it is released once its file's other parts have their
     // CRC32, except in a file of one part, which is taken at once.
     //
-    // A part at or past the saved mark waits for a save to move it.
+    // A part at or past the saved mark waits for a save to move it. A
+    // streamed part that has not arrived waits for it, the parts after it
+    // in order with it.
     fn take_post(&mut self) -> Option<Post> {
-        if let Some(post) = self.ready.front() {
+        while let Some(post) = self.ready.front() {
+            if !self.streams.available(post.file, post.part) {
+                let post = self.ready.pop_front().expect("at the front");
+                let ordinal = self.ordinal(&post);
+                self.streams.wait(ordinal, post);
+                continue;
+            }
             if self.ordinal(post) >= self.save.mark {
                 self.save.blocked = true;
                 return None;
@@ -1084,6 +1247,9 @@ impl State {
                 if file.routed.get(part) {
                     self.next_part += 1;
                     continue;
+                }
+                if !self.streams.available(self.next_file as u32, part) {
+                    return None;
                 }
                 if self.starts[self.next_file] + u64::from(part) >= self.save.mark {
                     self.save.blocked = true;
@@ -1159,6 +1325,7 @@ impl State {
                     ..check.post
                 });
             }
+            self.passed(check.post.file, part);
             return true;
         }
         false
@@ -1192,6 +1359,8 @@ enum Work {
         hash: bool,
         // For a last part of several, the CRC32 of the parts before it.
         before_last: Option<u32>,
+        // A streamed part's bytes.
+        held: Option<Held>,
     },
     // Read a delivered part for its hashes and article size; nothing is
     // sent.
@@ -1199,6 +1368,7 @@ enum Work {
         post: Post,
         parts: FileParts,
         before_last: Option<u32>,
+        held: Option<Held>,
     },
     Checks(Vec<Check>),
     Exit,
@@ -1241,7 +1411,7 @@ enum Halt {
     Stopped(PostJobError),
 }
 
-struct Run<'a, L, C> {
+struct Run<'a, 'b, L, C> {
     job: &'a PostJob,
     lanes: &'a L,
     clock: &'a C,
@@ -1251,6 +1421,10 @@ struct Run<'a, L, C> {
     shared: &'a Shared,
     // The encoded output a lane's scratch has room for.
     output_capacity: usize,
+    // The buffer bytes streamed parts are held in.
+    held: &'a Mutex<Reservation<'b>>,
+    // How many parts the producer may run ahead of the next one offered.
+    hand_off: u64,
 }
 
 // One lane thread's buffers, allocated once and used for every part.
@@ -1263,7 +1437,7 @@ struct Scratch {
     open: Option<(u32, File)>,
 }
 
-impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
+impl<L: PostingLanes, C: Clock> Run<'_, '_, L, C> {
     fn lane_thread(&self) {
         let mut scratch = Scratch {
             input: vec![0; READ_CHUNK_BYTES],
@@ -1282,8 +1456,9 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                     parts,
                     hash,
                     before_last,
+                    held: held_bytes,
                 } => {
-                    let held = match self.ensure_lane(&mut lane) {
+                    let lane_held = match self.ensure_lane(&mut lane) {
                         Ok(held) => held,
                         Err(none) => {
                             // Handed back first, so a thread with a lane
@@ -1294,7 +1469,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                             continue;
                         }
                     };
-                    if !self.admit_upload(held) {
+                    if !self.admit_upload(lane_held) {
                         // The job stopped while the lane was held.
                         self.shared.lock().ready.push_front(post);
                         self.shared.woken.notify_all();
@@ -1302,7 +1477,14 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                     }
                     let sent = {
                         let _sending = self.progress.holds.sending();
-                        self.send_part(Some(held), &mut scratch, post, parts, hash, before_last)
+                        let article = PartWork {
+                            post,
+                            parts,
+                            hash,
+                            before_last,
+                            held: held_bytes.as_ref(),
+                        };
+                        self.send_part(Some(lane_held), &mut scratch, article)
                     };
                     self.settle_post(&mut lane, post, sent);
                 }
@@ -1310,8 +1492,16 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                     post,
                     parts,
                     before_last,
+                    held,
                 } => {
-                    let sent = self.send_part(None, &mut scratch, post, parts, true, before_last);
+                    let article = PartWork {
+                        post,
+                        parts,
+                        hash: true,
+                        before_last,
+                        held: held.as_ref(),
+                    };
+                    let sent = self.send_part(None, &mut scratch, article);
                     let mut state = self.shared.lock();
                     match sent {
                         Sent::Measured { encoded_bytes } => {
@@ -1392,12 +1582,34 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                 self.shared.woken.notify_all();
             }
             if let Some(post) = taken {
+                if state.streams.any {
+                    // The producer may run a part further ahead.
+                    self.shared.woken.notify_all();
+                }
+                let file = &state.files[post.file as usize];
+                if file.delivered.get(post.part) && file.hashed.get(post.part) {
+                    continue;
+                }
+                let held = if state.streams.streamed(post.file) {
+                    let ordinal = state.ordinal(&post);
+                    match state.streams.get(ordinal) {
+                        Some(held) => Some(held),
+                        None => {
+                            let name = self.job.files[post.file as usize].name.clone();
+                            state.stop_with(PostJobError::Sources(format!(
+                                "part {} of {name} is not held",
+                                post.part + 1
+                            )));
+                            self.shared.woken.notify_all();
+                            return Work::Exit;
+                        }
+                    }
+                } else {
+                    None
+                };
                 let file = &state.files[post.file as usize];
                 let count = file.parts.count();
                 let hashed = file.hashed.get(post.part);
-                if file.delivered.get(post.part) && hashed {
-                    continue;
-                }
                 let before_last = (count > 1 && post.part + 1 == count).then(|| {
                     let (folded, crc) = file.hashes.folded_crc32();
                     debug_assert_eq!(folded, count - 1);
@@ -1408,6 +1620,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                         post,
                         parts: file.parts,
                         before_last,
+                        held,
                     };
                 }
                 return Work::Post {
@@ -1415,6 +1628,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                     parts: file.parts,
                     hash: !hashed,
                     before_last,
+                    held,
                 };
             }
             let checks = state.take_checks(now);
@@ -1562,11 +1776,15 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
         &self,
         lane: Option<&mut BlockingPostLane>,
         scratch: &mut Scratch,
-        post: Post,
-        parts: FileParts,
-        hash: bool,
-        before_last: Option<u32>,
+        work: PartWork<'_>,
     ) -> Sent {
+        let PartWork {
+            post,
+            parts,
+            hash,
+            before_last,
+            held,
+        } = work;
         let job = self.job;
         let file = &job.files[post.file as usize];
         let count = parts.count();
@@ -1607,9 +1825,13 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                 source,
             });
         }
-        let reader = match open_file(&mut scratch.open, post.file, file) {
-            Ok(reader) => reader,
-            Err(error) => return Sent::Stopped(error),
+        let reader = match held {
+            Some(Held::Memory(bytes)) => PartReader::Memory(bytes),
+            Some(Held::Scratch { roll, offset, .. }) => PartReader::Scratch(roll, *offset),
+            None => match open_file(&mut scratch.open, post.file, file) {
+                Ok(reader) => PartReader::File(reader),
+                Err(error) => return Sent::Stopped(error),
+            },
         };
         let article = Article {
             file,
@@ -1626,7 +1848,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
         };
 
         let Some(lane) = lane else {
-            return match stream_article(&mut buffers, reader, &article, &mut |_| Ok(())) {
+            return match stream_article(&mut buffers, &reader, &article, &mut |_| Ok(())) {
                 Ok((sent, pcrc32)) => {
                     self.record_hashes(post, pcrc32, buffers.pieces);
                     Sent::Measured {
@@ -1648,7 +1870,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
             }
         };
         let progress = self.progress;
-        let streamed = stream_article(&mut buffers, reader, &article, &mut |bytes| {
+        let streamed = stream_article(&mut buffers, &reader, &article, &mut |bytes| {
             in_flight.write(bytes)?;
             progress
                 .bytes_posted
@@ -1701,14 +1923,162 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
             return;
         }
         let count = file.parts.count();
+        let mut wake = false;
         if count > 1 && post.part + 1 < count {
             file.hashed_before_last += 1;
             if file.hashed_before_last == count - 1 {
                 // Every part before the last has its CRC32: the last part
                 // can carry the file's.
                 state.release_last(post.file as usize);
-                drop(state);
+                wake = true;
+            }
+        }
+        if state.streams.streamed(post.file) {
+            state.passed(post.file, post.part);
+            self.give_back(&mut state);
+            wake = true;
+        }
+        drop(state);
+        if wake {
+            self.shared.woken.notify_all();
+        }
+    }
+
+    // Give the buffer back the bytes of parts that passed, and show what is
+    // held.
+    fn give_back(&self, state: &mut State) {
+        if !state.streams.any {
+            return;
+        }
+        let freed = state.streams.take_freed();
+        if freed > 0 {
+            self.held
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .shrink(freed);
+        }
+        self.progress
+            .held_bytes
+            .store(state.streams.held_bytes, Ordering::Release);
+        self.progress
+            .scratch_bytes
+            .store(state.streams.scratch_bytes, Ordering::Release);
+    }
+
+    // The producer: each streamed file's parts in order, each held in the
+    // buffer when it has room, else in scratch, at most `hand_off` parts
+    // ahead of the next part offered. With neither room nor a scratch file
+    // to be had, it waits for a part to pass.
+    fn produce(&self, producers: Vec<(u32, Box<dyn Read + Send>)>, plan: &ScratchPlan<'_>) {
+        let mut chunk = vec![0; READ_CHUNK_BYTES];
+        for (index, mut reader) in producers {
+            if let Err(error) = self.produce_file(index, reader.as_mut(), plan, &mut chunk) {
+                self.shared.lock().stop_with(error);
                 self.shared.woken.notify_all();
+                return;
+            }
+        }
+        let mut state = self.shared.lock();
+        if let Err(error) = state.streams.finish() {
+            state.stop_with(PostJobError::Scratch(error));
+        }
+        self.give_back(&mut state);
+        drop(state);
+        self.shared.woken.notify_all();
+    }
+
+    fn produce_file(
+        &self,
+        index: u32,
+        reader: &mut dyn Read,
+        plan: &ScratchPlan<'_>,
+        chunk: &mut [u8],
+    ) -> Result<(), PostJobError> {
+        let file = &self.job.files[index as usize];
+        let read_error = |source| PostJobError::Read {
+            name: file.name.clone(),
+            source,
+        };
+        let (parts, start) = {
+            let state = self.shared.lock();
+            (
+                state.files[index as usize].parts,
+                state.starts[index as usize],
+            )
+        };
+        for part in 0..parts.count() {
+            let range = parts.range(part);
+            let len = range.end - range.start;
+            let ordinal = start + u64::from(part);
+            let mut state = self.shared.lock();
+            let place = loop {
+                if state.finished() || self.cancel.is_cancelled() {
+                    return Ok(());
+                }
+                if ordinal < state.frontier() + self.hand_off {
+                    let fits = self
+                        .held
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .try_grow(len);
+                    if fits {
+                        break Place::Memory;
+                    }
+                    let span = state
+                        .streams
+                        .place_scratch(len, plan)
+                        .map_err(PostJobError::Scratch)?;
+                    if let Some(span) = span {
+                        self.give_back(&mut state);
+                        break Place::Scratch(span);
+                    }
+                }
+                state = self.clock.wait(&self.shared.woken, state, None);
+            };
+            drop(state);
+            let held = match place {
+                Place::Memory => {
+                    let mut bytes = vec![0; len as usize];
+                    reader.read_exact(&mut bytes).map_err(read_error)?;
+                    Held::Memory(Arc::new(bytes))
+                }
+                Place::Scratch(span) => {
+                    let mut done = 0u64;
+                    while done < len {
+                        let take = (len - done).min(chunk.len() as u64) as usize;
+                        let piece = &mut chunk[..take];
+                        reader.read_exact(piece).map_err(read_error)?;
+                        held::write_at(&span.roll, piece, span.offset + done)
+                            .map_err(PostJobError::Scratch)?;
+                        done += take as u64;
+                    }
+                    Held::Scratch {
+                        roll_id: span.roll_id,
+                        roll: span.roll,
+                        offset: span.offset,
+                    }
+                }
+            };
+            let mut state = self.shared.lock();
+            if let Some(post) = state.streams.arrive(index, ordinal, held) {
+                state.ready.push_front(post);
+            }
+            self.give_back(&mut state);
+            drop(state);
+            self.shared.woken.notify_all();
+        }
+        // The producer gives the file's size and no more.
+        let mut past = [0; 1];
+        loop {
+            match reader.read(&mut past) {
+                Ok(0) => return Ok(()),
+                Ok(_) => {
+                    return Err(read_error(std::io::Error::other(
+                        "the stream gives more bytes than the file's size",
+                    )));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(read_error(error)),
             }
         }
     }
@@ -1767,6 +2137,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                     state.note_checking(self.progress);
                 } else {
                     state.deliver(&check, self.progress, at);
+                    self.give_back(&mut state);
                 }
                 drop(state);
                 self.shared.woken.notify_all();
@@ -1887,9 +2258,25 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
             }
         }
         state.note_checking(self.progress);
+        self.give_back(&mut state);
         drop(state);
         self.shared.woken.notify_all();
     }
+}
+
+// One part for a thread to read, and post or measure.
+struct PartWork<'h> {
+    post: Post,
+    parts: FileParts,
+    hash: bool,
+    before_last: Option<u32>,
+    held: Option<&'h Held>,
+}
+
+// Where a streamed part is put while it waits to pass.
+enum Place {
+    Memory,
+    Scratch(ScratchSpan),
 }
 
 // One article to stream.
@@ -1916,7 +2303,7 @@ struct Buffers<'a> {
 // CRC32.
 fn stream_article(
     buffers: &mut Buffers<'_>,
-    reader: &File,
+    reader: &PartReader<'_>,
     article: &Article<'_>,
     write: &mut dyn FnMut(&[u8]) -> Result<(), PostFailure>,
 ) -> Result<(u64, u32), Halt> {
@@ -1934,7 +2321,7 @@ fn stream_article(
     while at < range.end {
         let take = (range.end - at).min(READ_CHUNK_BYTES as u64) as usize;
         let chunk = &mut buffers.input[..take];
-        read_at(reader, chunk, at).map_err(|source| {
+        reader.read(chunk, at, range.start).map_err(|source| {
             Halt::Stopped(PostJobError::Read {
                 name: file.name.clone(),
                 source,
