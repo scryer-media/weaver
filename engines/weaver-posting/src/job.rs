@@ -36,7 +36,7 @@ use crate::geometry::DEFAULT_ARTICLE_BYTES;
 use crate::identity::IdentityPlan;
 use crate::lanes::PostingLanes;
 use crate::par2_sizing::{Par2Shape, Par2SizingError, par2_shape};
-use crate::recovery::{Par2Request, RecoveryError, StagedFile, create_par2};
+use crate::recovery::{Par2Request, RecoveryError, StagedFile, create_par2, hash_file};
 use crate::resume::{RecoveryFile, ResumeProgress, ResumeState};
 use crate::staging::Staging;
 use crate::walk::{FileTime, WalkError, WalkedFile, walk_inputs};
@@ -137,6 +137,10 @@ pub enum JobError {
     Staging(std::io::Error),
     #[error(transparent)]
     Recovery(RecoveryError),
+    // A recovery file written again for a resumed run is not the one its
+    // state records; nothing of it is posted.
+    #[error("the recovery file {name} written again differs from the one recorded")]
+    RecoveryChanged { name: String },
     #[error(transparent)]
     Post(PostJobError),
     #[error("cancelled")]
@@ -304,6 +308,7 @@ fn run_staged<L: PostingLanes, C: Clock>(
             .map(|file| RecoveryFile {
                 name: file.name.clone(),
                 size: file.size,
+                blake3: file.blake3,
             })
             .collect();
         if state.progress.recovery.as_ref() != Some(&listed) {
@@ -347,9 +352,10 @@ fn run_staged<L: PostingLanes, C: Clock>(
 }
 
 // The PAR2 set in staging: the files a resumed run's state lists when the
-// plan keeps staging and each is there at its size, else written again.
-// Files the state lists are the job's own, so a set written again first
-// deletes them.
+// plan keeps staging and each is there at its size and hash, else written
+// again. Files the state lists are the job's own, so a set written again
+// first deletes them, and must come out as the state lists it: some of it
+// may be posted already.
 fn staged_recovery(
     plan: &JobPlan,
     shape: &Par2Shape,
@@ -359,23 +365,13 @@ fn staged_recovery(
     cancel: &PostCancel,
 ) -> Result<Vec<StagedFile>, JobError> {
     if let Some(listed) = listed {
-        let staged: Vec<StagedFile> = listed
-            .iter()
-            .map(|file| StagedFile {
-                path: staging.dir().join(&file.name),
-                name: file.name.clone(),
-                size: file.size,
-            })
-            .collect();
-        for file in &staged {
-            staging.made(file.path.clone());
+        for file in listed {
+            staging.made(staging.dir().join(&file.name));
         }
-        let whole = staged.iter().all(|file| {
-            std::fs::symlink_metadata(&file.path)
-                .is_ok_and(|found| found.is_file() && found.len() == file.size)
-        });
-        if plan.settings.keep_staging && whole {
-            return Ok(staged);
+        if plan.settings.keep_staging
+            && let Some(kept) = kept_recovery(staging.dir(), listed)
+        {
+            return Ok(kept);
         }
         staging.delete_made().map_err(JobError::Staging)?;
     }
@@ -386,16 +382,51 @@ fn staged_recovery(
         memory_limit: options.par2_memory_limit,
         progress: options.par2_progress.clone(),
     };
-    match create_par2(&plan.files, &request, cancel) {
-        Ok(made) => {
-            for file in &made {
-                staging.made(file.path.clone());
-            }
-            Ok(made)
-        }
-        Err(RecoveryError::Cancelled) => Err(JobError::Cancelled),
-        Err(error) => Err(JobError::Recovery(error)),
+    let made = match create_par2(&plan.files, &request, cancel) {
+        Ok(made) => made,
+        Err(RecoveryError::Cancelled) => return Err(JobError::Cancelled),
+        Err(error) => return Err(JobError::Recovery(error)),
+    };
+    for file in &made {
+        staging.made(file.path.clone());
     }
+    if let Some(listed) = listed {
+        let differs =
+            (0..listed.len().max(made.len())).find_map(|at| match (listed.get(at), made.get(at)) {
+                (Some(was), Some(now))
+                    if was.name == now.name && was.size == now.size && was.blake3 == now.blake3 =>
+                {
+                    None
+                }
+                (Some(was), _) => Some(was.name.clone()),
+                (None, Some(now)) => Some(now.name.clone()),
+                (None, None) => None,
+            });
+        if let Some(name) = differs {
+            return Err(JobError::RecoveryChanged { name });
+        }
+    }
+    Ok(made)
+}
+
+// The listed files, when each is in `dir` at its size and hash.
+fn kept_recovery(dir: &Path, listed: &[RecoveryFile]) -> Option<Vec<StagedFile>> {
+    listed
+        .iter()
+        .map(|file| {
+            let path = dir.join(&file.name);
+            let found = std::fs::symlink_metadata(&path).ok()?;
+            if !found.is_file() || found.len() != file.size {
+                return None;
+            }
+            (hash_file(&path).ok()? == file.blake3).then(|| StagedFile {
+                path,
+                name: file.name.clone(),
+                size: file.size,
+                blake3: file.blake3,
+            })
+        })
+        .collect()
 }
 
 // The driver's job: the payload in path order, then the PAR2 index, then
@@ -422,6 +453,7 @@ fn post_job(plan: &JobPlan, recovery: &[StagedFile]) -> PostJob {
         line_length: settings.line_length,
         identity: settings.identity.clone(),
         groups: settings.groups.clone(),
+        title: Some(plan.name.clone()),
         date_unix: settings.date_unix,
         lane_count: settings.lane_count,
         check: settings.check,

@@ -7,7 +7,7 @@
 
 use std::sync::Condvar;
 
-use crate::driver::tests::{Event, Server};
+use crate::driver::tests::{Event, MANUAL_CLOCK_EPOCH, Server};
 
 use super::*;
 
@@ -119,9 +119,10 @@ fn resumable(staging: &Path, saved: &Arc<Saved>) -> RunOptions {
 }
 
 // Stop a run of the 14.2 set at `stop_at`, resume it from the last state
-// its sink saw, and compare with an uninterrupted run. Returns how often
-// the resumed run's PAR2 creation reported progress.
-fn stop_then_resume(stop_at: StopAt, keep_staging: bool) -> usize {
+// its sink saw, and compare with an uninterrupted run. With `tamper_kept`,
+// a byte of a kept recovery file is changed in place before the resume.
+// Returns how often the resumed run's PAR2 creation reported progress.
+fn stop_then_resume(stop_at: StopAt, keep_staging: bool, tamper_kept: bool) -> usize {
     let root = dir("tree");
     make_set(&root.0);
     let mut job_settings = settings(Obfuscation::None);
@@ -222,6 +223,13 @@ fn stop_then_resume(stop_at: StopAt, keep_staging: bool) -> usize {
     if keep_staging {
         let listed = state.progress.recovery.as_ref().expect("a recovery list");
         assert_eq!(kept.len(), listed.len());
+        if tamper_kept {
+            let path = staging.0.join(&listed.last().unwrap().name);
+            let mut bytes = std::fs::read(&path).unwrap();
+            let at = bytes.len() / 2;
+            bytes[at] ^= 0xff;
+            std::fs::write(&path, bytes).unwrap();
+        }
     } else {
         assert!(kept.is_empty(), "{kept:?}");
     }
@@ -271,20 +279,145 @@ fn stop_then_resume(stop_at: StopAt, keep_staging: bool) -> usize {
 
 #[test]
 fn a_job_stopped_mid_file_resumes_to_the_same_nzb_reusing_kept_staging() {
-    let par2_calls = stop_then_resume(StopAt::Reply(4), true);
+    let par2_calls = stop_then_resume(StopAt::Reply(4), true, false);
     assert_eq!(par2_calls, 0, "the kept PAR2 set is posted as it is");
 }
 
 #[test]
+fn a_kept_recovery_file_changed_at_its_size_is_written_again() {
+    let par2_calls = stop_then_resume(StopAt::Reply(4), true, true);
+    assert!(par2_calls > 0, "the PAR2 set is written again");
+}
+
+#[test]
 fn a_job_stopped_mid_recovery_resumes_to_the_same_nzb() {
-    let par2_calls = stop_then_resume(StopAt::Recovery, false);
+    let par2_calls = stop_then_resume(StopAt::Recovery, false, false);
     assert!(par2_calls > 0, "the PAR2 set is written again");
 }
 
 #[test]
 fn a_job_stopped_mid_check_resumes_to_the_same_nzb_rebuilding_staging() {
-    let par2_calls = stop_then_resume(StopAt::Stat(3), false);
+    let par2_calls = stop_then_resume(StopAt::Stat(3), false, false);
     assert!(par2_calls > 0, "the PAR2 set is written again");
+}
+
+// Stop a run of the 14.2 set while the server holds its reply to `reply`,
+// with one connection. Returns the server and the last state saved.
+fn stopped_at_reply(plan: &JobPlan, staging: &Path, reply: usize) -> (Server, ResumeState) {
+    let saved = Arc::new(Saved::default());
+    let first = Harness::new(
+        Script {
+            gate_reply: Some(reply),
+            ..Script::default()
+        },
+        1,
+    );
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| run(&first, plan, &resumable(staging, &saved)));
+        drop(
+            first
+                .server
+                .wait_until(|state| state.events.contains(&Event::Held)),
+        );
+        first.cancel.cancel();
+        first.server.open_gate();
+        assert!(matches!(
+            running.join().unwrap().outcome,
+            Err(JobError::Cancelled)
+        ));
+    });
+    (Server::clone(&first.server), saved.last())
+}
+
+// A recovery file written again for a resume that is not the one the state
+// records fails the job by its name, before anything is posted.
+#[test]
+fn a_rewritten_recovery_file_unlike_its_record_fails_the_job() {
+    let root = dir("tree");
+    make_set(&root.0);
+    let plan = plan_job(
+        "set",
+        &root.0,
+        &[PathBuf::from("set")],
+        settings(Obfuscation::None),
+    )
+    .unwrap();
+    let staging = dir("staging");
+    let (server, mut state) = stopped_at_reply(&plan, &staging.0, 4);
+    let listed = state.progress.recovery.as_mut().expect("a recovery list");
+    let changed = listed.last_mut().unwrap();
+    changed.blake3[0] ^= 0xff;
+    let name = changed.name.clone();
+    let offers = server.lock().offers();
+
+    let second = Harness::on(Server::clone(&server), 2);
+    let saved = Arc::new(Saved::default());
+    let mut options = resumable(&staging.0, &saved);
+    options.resume_from = Some(state.progress);
+    match run(&second, &state.plan, &options).outcome {
+        Err(JobError::RecoveryChanged { name: found }) => assert_eq!(found, name),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(server.lock().offers(), offers, "nothing more was posted");
+    assert!(staged_names(&staging.0).is_empty());
+}
+
+// A file keeps the date its first accepted article gave it across a
+// resume; a file first accepted in the resumed run takes that run's time.
+#[test]
+fn nzb_dates_carry_across_a_resume() {
+    let root = dir("tree");
+    make_set(&root.0);
+    let plan = plan_job(
+        "set",
+        &root.0,
+        &[PathBuf::from("set")],
+        settings(Obfuscation::None),
+    )
+    .unwrap();
+    let staging = dir("staging");
+    let (server, state) = stopped_at_reply(&plan, &staging.0, 6);
+    let recorded: Vec<Option<u64>> = state
+        .progress
+        .posting
+        .as_ref()
+        .expect("a checkpoint")
+        .files
+        .iter()
+        .map(|file| file.first_accepted)
+        .collect();
+
+    let second = Harness::on(server, 2);
+    let later = Duration::from_secs(1_000);
+    second.clock.advance_to(later);
+    let saved = Arc::new(Saved::default());
+    let mut options = resumable(&staging.0, &saved);
+    options.resume_from = Some(state.progress);
+    let posted = run(&second, &state.plan, &options)
+        .outcome
+        .expect("the resumed job is posted");
+    let dates: Vec<u64> = parse_nzb(&posted.nzb)
+        .unwrap()
+        .files
+        .iter()
+        .map(|file| file.date)
+        .collect();
+    assert_eq!(dates.len(), recorded.len());
+    let (mut kept, mut new) = (0, 0);
+    for (date, recorded) in dates.iter().zip(&recorded) {
+        match recorded {
+            Some(at) => {
+                assert_eq!(*at, MANUAL_CLOCK_EPOCH.as_secs());
+                assert_eq!(date, at);
+                kept += 1;
+            }
+            None => {
+                assert_eq!(*date, (MANUAL_CLOCK_EPOCH + later).as_secs());
+                new += 1;
+            }
+        }
+    }
+    assert!(kept > 0 && new > 0, "{recorded:?}");
 }
 
 // A resumed run reads a part delivered before it was stopped, and posts it
@@ -310,6 +443,7 @@ fn a_part_filed_under_the_servers_id_keeps_that_id_after_a_resume() {
         },
         1,
     );
+    // Kept apart from `stopped_at_reply`: its script names the server's id.
     std::thread::scope(|scope| {
         let running = scope.spawn(|| run(&first, &plan, &resumable(&staging.0, &saved)));
         drop(

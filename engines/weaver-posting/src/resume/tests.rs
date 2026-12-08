@@ -54,10 +54,12 @@ fn state() -> ResumeState {
                 RecoveryFile {
                     name: "set.par2".into(),
                     size: 40_000,
+                    blake3: [0xa5; 32],
                 },
                 RecoveryFile {
                     name: "set.vol0+1.par2".into(),
                     size: 760_000,
+                    blake3: [0x5a; 32],
                 },
             ]),
             posting: Some(PostCheckpoint {
@@ -77,10 +79,12 @@ fn state() -> ResumeState {
                                 server_id: Some("own@server".into()),
                             },
                         ],
+                        first_accepted: Some(1_800_000_123),
                     },
                     FileCheckpoint {
                         delivered: DeliveredParts::new(1),
                         exceptions: Vec::new(),
+                        first_accepted: None,
                     },
                 ],
             }),
@@ -103,13 +107,16 @@ fn a_state_decodes_to_itself() {
 }
 
 #[test]
-fn a_newer_or_unknown_version_is_refused() {
+fn an_older_newer_or_unknown_version_is_refused() {
     let mut bytes = state().encode().unwrap();
-    bytes[4..6].copy_from_slice(&2u16.to_le_bytes());
-    assert_eq!(
-        ResumeState::decode(&bytes),
-        Err(ResumeError::Version { found: 2 })
-    );
+    assert_eq!(bytes[4..6], 2u16.to_le_bytes());
+    for found in [1u16, 3] {
+        bytes[4..6].copy_from_slice(&found.to_le_bytes());
+        assert_eq!(
+            ResumeState::decode(&bytes),
+            Err(ResumeError::Version { found })
+        );
+    }
     bytes[4..6].copy_from_slice(&0u16.to_le_bytes());
     assert_eq!(
         ResumeState::decode(&bytes),
@@ -144,6 +151,7 @@ fn a_recovery_name_outside_staging_is_refused() {
     state.progress.recovery = Some(vec![RecoveryFile {
         name: "../elsewhere.par2".into(),
         size: 1,
+        blake3: [0; 32],
     }]);
     let bytes = state.encode().unwrap();
     assert_eq!(

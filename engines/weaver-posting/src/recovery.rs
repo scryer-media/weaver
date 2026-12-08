@@ -22,12 +22,13 @@ use crate::cancel::PostCancel;
 use crate::par2_sizing::Par2Shape;
 use crate::walk::WalkedFile;
 
-// One file the job made in staging.
+// One file the job made in staging, with its BLAKE3 hash as written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StagedFile {
     pub path: PathBuf,
     pub name: String,
     pub size: u64,
+    pub blake3: [u8; 32],
 }
 
 #[derive(Debug, Error)]
@@ -42,6 +43,11 @@ pub enum RecoveryError {
         found_slice: u64,
         found_blocks: u32,
         found_volumes: Vec<u32>,
+    },
+    #[error("{path}: {source}")]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
     },
     #[error("{path}: {source}")]
     Stat {
@@ -134,11 +140,30 @@ pub fn create_par2(
             .and_then(|name| name.to_str())
             .unwrap_or_default()
             .to_owned();
-        staged.push(StagedFile { path, name, size });
+        if cancel.is_cancelled() {
+            return Err(RecoveryError::Cancelled);
+        }
+        let blake3 = hash_file(&path).map_err(|source| RecoveryError::Read {
+            path: path.clone(),
+            source,
+        })?;
+        staged.push(StagedFile {
+            path,
+            name,
+            size,
+            blake3,
+        });
     }
     // The index stays first; the volumes go smallest first.
     staged[1..].sort_by(|a, b| a.size.cmp(&b.size).then_with(|| a.name.cmp(&b.name)));
     Ok(staged)
+}
+
+// The BLAKE3 hash of the file at `path`.
+pub(crate) fn hash_file(path: &Path) -> std::io::Result<[u8; 32]> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update_reader(std::fs::File::open(path)?)?;
+    Ok(*hasher.finalize().as_bytes())
 }
 
 // The folder the files' names are relative to: each name has as many parts

@@ -10,7 +10,7 @@ use weaver_nntp::pool::ServerId;
 use weaver_nzb::parse_nzb;
 
 use super::*;
-use crate::driver::tests::{Harness, Script, ServerState, key};
+use crate::driver::tests::{Harness, MANUAL_CLOCK_EPOCH, Script, ServerState, key};
 use crate::geometry::MIN_ARTICLE_BYTES;
 use crate::identity::{JobSeed, Obfuscation};
 use crate::lanes::PoolLanes;
@@ -202,6 +202,13 @@ fn a_folder_posts_with_par2_and_rebuilds_byte_for_byte() {
     assert_eq!(names.len(), expected.len() + shape.volumes.len());
     let par2 = par2_names(&posted.nzb);
     assert_eq!(par2.len(), 1 + shape.volumes.len());
+    // The head names the job; each file is dated when its first article
+    // was accepted, on the run's clock, not the articles' `Date`.
+    let parsed = parse_nzb(&posted.nzb).unwrap();
+    assert_eq!(parsed.meta.title.as_deref(), Some("set"));
+    for file in &parsed.files {
+        assert_eq!(file.date, MANUAL_CLOCK_EPOCH.as_secs());
+    }
 
     let state = harness.server.lock();
     let rebuilt = rebuild(&posted.nzb, &state, &out.0, false);

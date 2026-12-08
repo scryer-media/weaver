@@ -5,11 +5,14 @@
 // driver reads no clock and sleeps nowhere else, so a test can drive it.
 
 use std::sync::{Arc, Condvar, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub trait Clock: Sync {
     // Time since the clock's start.
     fn now(&self) -> Duration;
+
+    // Time since the Unix epoch, for the dates a job records.
+    fn unix_time(&self) -> Duration;
 
     // Wait on `woken` with `guard` until it is notified or the clock reaches
     // `deadline`, if one is given. A wake for no reason is allowed.
@@ -49,6 +52,12 @@ impl Default for SystemClock {
 impl Clock for SystemClock {
     fn now(&self) -> Duration {
         self.start.elapsed()
+    }
+
+    fn unix_time(&self) -> Duration {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
     }
 
     fn wait<'a, T>(

@@ -90,6 +90,9 @@ pub struct FileCheckpoint {
     pub delivered: DeliveredParts,
     // By part: each part whose id is not its first try's.
     pub exceptions: Vec<PartException>,
+    // When a server first accepted one of the file's articles, in Unix
+    // seconds: the file's NZB date.
+    pub first_accepted: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,7 +178,10 @@ pub struct PostJob {
     // Message-IDs, subjects, names and From, from the job's seed.
     pub identity: IdentityPlan,
     pub groups: Vec<String>,
-    // The `Date` of every article and the date of every NZB file.
+    // The NZB's `title` head meta.
+    pub title: Option<String>,
+    // The `Date` of every article. A file's NZB date is when a server first
+    // accepted one of its articles, on the run's clock.
     pub date_unix: u64,
     pub lane_count: usize,
     // Check every posted article with STAT before it counts as delivered.
@@ -200,6 +206,7 @@ impl PostJob {
             line_length: DEFAULT_LINE_LENGTH,
             identity,
             groups,
+            title: None,
             date_unix,
             lane_count,
             check: true,
@@ -601,6 +608,7 @@ fn apply_checkpoint(
             }
         }
         state.delivered = saved.delivered.clone();
+        state.first_accepted = saved.first_accepted;
     }
     Ok((delivered, prior.mark, checks))
 }
@@ -611,7 +619,9 @@ fn finish_job(job: &PostJob, files: Vec<FileState>) -> Result<PostedJob, PostJob
     let mut delivered = Vec::with_capacity(files.len());
     // Each file's poster: the From of its first article.
     let mut posters = Vec::with_capacity(files.len());
+    let mut dates = Vec::with_capacity(files.len());
     for (index, (file, state)) in job.files.iter().zip(files).enumerate() {
+        dates.push(state.first_accepted.unwrap_or(job.date_unix));
         let reference = FileRef {
             index: u32::try_from(index).unwrap_or(u32::MAX),
             total_files,
@@ -642,6 +652,7 @@ fn finish_job(job: &PostJob, files: Vec<FileState>) -> Result<PostedJob, PostJob
         .collect();
     let nzb = Nzb {
         meta: NzbMeta {
+            title: job.title.clone(),
             tags: file_hash_tags(&hash_entries),
             ..NzbMeta::default()
         },
@@ -649,9 +660,9 @@ fn finish_job(job: &PostJob, files: Vec<FileState>) -> Result<PostedJob, PostJob
             .files
             .iter()
             .zip(&delivered)
-            .zip(posters)
+            .zip(posters.into_iter().zip(dates))
             .enumerate()
-            .map(|(index, ((file, posted), poster))| {
+            .map(|(index, ((file, posted), (poster, date)))| {
                 let reference = FileRef {
                     index: u32::try_from(index).unwrap_or(u32::MAX),
                     total_files,
@@ -662,7 +673,7 @@ fn finish_job(job: &PostJob, files: Vec<FileState>) -> Result<PostedJob, PostJob
                 NzbFile {
                     poster,
                     subject: job.identity.nzb_subject(&reference),
-                    date: job.date_unix,
+                    date,
                     groups: job.groups.clone(),
                     segments: posted
                         .message_ids
@@ -791,6 +802,8 @@ struct FileState {
     last_awaiting: bool,
     // The last part of several is queued.
     last_released: bool,
+    // See `FileCheckpoint::first_accepted`.
+    first_accepted: Option<u64>,
 }
 
 impl FileState {
@@ -809,7 +822,18 @@ impl FileState {
             routed: DeliveredParts::new(count),
             last_awaiting: false,
             last_released: false,
+            first_accepted: None,
         }
+    }
+
+    // A server accepted one of the file's articles at `at`, in Unix seconds.
+    // Returns whether that is the file's first.
+    fn accepted(&mut self, at: u64) -> bool {
+        let first = self.first_accepted.is_none();
+        if first {
+            self.first_accepted = Some(at);
+        }
+        first
     }
 
     fn attempt(&self, part: u32) -> u32 {
@@ -840,6 +864,7 @@ impl FileState {
                     server_id: self.server_ids.get(&part).cloned(),
                 })
                 .collect(),
+            first_accepted: self.first_accepted,
         }
     }
 }
@@ -985,14 +1010,14 @@ impl State {
     }
 
     // A checkpoint's STAT answered for `check`'s part.
-    fn settle_resume(&mut self, check: &Check, found: bool, progress: &PostProgress) {
+    fn settle_resume(&mut self, check: &Check, found: bool, progress: &PostProgress, at: u64) {
         let index = check.post.file as usize;
         let last = self.files[index].is_last_of_several(check.post.part);
         if last {
             self.files[index].last_awaiting = false;
         }
         if found {
-            self.deliver(check, progress);
+            self.deliver(check, progress, at);
         } else if !last {
             self.ready.push_back(check.post);
         }
@@ -1082,10 +1107,14 @@ impl State {
 
     // A part delivered without being read whole in this run is queued to be
     // read for its hashes and article size; a last part of several is
-    // queued by its release.
-    fn deliver(&mut self, check: &Check, progress: &PostProgress) {
+    // queued by its release. A file with no acceptance on record, its
+    // article accepted in a run that did not save it, takes `at`.
+    fn deliver(&mut self, check: &Check, progress: &PostProgress, at: u64) {
         let part = check.post.part;
         let file = &mut self.files[check.post.file as usize];
+        if file.accepted(at) {
+            self.save.dirty = true;
+        }
         if file.delivered.set(part) {
             file.message_ids[part as usize] = check.message_id.clone();
             file.encoded_bytes[part as usize] = check.encoded_bytes;
@@ -1606,7 +1635,11 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
         let failure = match result {
             Ok(posted) => {
                 self.progress.parts_posted.fetch_add(1, Ordering::AcqRel);
+                let at = self.clock.unix_time().as_secs();
                 let mut state = self.shared.lock();
+                if state.files[post.file as usize].accepted(at) {
+                    state.save.dirty = true;
+                }
                 // The server may file the article under an id of its own:
                 // that is the one checked and written to the NZB.
                 let message_id = match posted.server_message_id {
@@ -1632,7 +1665,7 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
                 if job.check {
                     state.checks.push_back(check);
                 } else {
-                    state.deliver(&check, self.progress);
+                    state.deliver(&check, self.progress, at);
                 }
                 drop(state);
                 self.shared.woken.notify_all();
@@ -1705,19 +1738,22 @@ impl<L: PostingLanes, C: Clock> Run<'_, L, C> {
     fn settle_checks(&self, checks: Vec<Check>, found: &[bool]) {
         let job = self.job;
         let now = self.clock.now();
+        let at = self.clock.unix_time().as_secs();
         let mut state = self.shared.lock();
         for (check, &found) in checks.into_iter().zip(found) {
             match (check.kind, found) {
-                (CheckKind::Delivery, true) => state.deliver(&check, self.progress),
+                (CheckKind::Delivery, true) => state.deliver(&check, self.progress, at),
                 (CheckKind::BeforeResend, true) => {
                     // The post whose reply was lost arrived.
                     self.progress.parts_posted.fetch_add(1, Ordering::AcqRel);
-                    state.deliver(&check, self.progress);
+                    state.deliver(&check, self.progress, at);
                 }
                 (CheckKind::BeforeResend, false) => {
                     state.resend(job, check.post, "the reply to the post was lost".into());
                 }
-                (CheckKind::Resume, found) => state.settle_resume(&check, found, self.progress),
+                (CheckKind::Resume, found) => {
+                    state.settle_resume(&check, found, self.progress, at);
+                }
                 (CheckKind::Delivery, false) if check.try_number < job.limits.check_tries => {
                     self.progress.failures.fetch_add(1, Ordering::AcqRel);
                     state.rechecks.push_back(Check {

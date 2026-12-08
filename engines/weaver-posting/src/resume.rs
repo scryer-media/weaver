@@ -6,8 +6,10 @@
 // checkpoint. No Message-ID, subject or name is stored: each is a function
 // of the seed, the file, the part and its try.
 //
-// Byte form, little-endian: the magic `WPJR`, a u16 format version (1),
-// then the plan, the recovery files and the checkpoint. A string is a u32
+// Byte form, little-endian: the magic `WPJR`, a u16 format version (2),
+// then the plan, the recovery files (name, size and BLAKE3 hash each) and
+// the checkpoint (per file: delivered bitmap, exceptions, and the time its
+// first article was accepted). Any other version is refused. A string is a u32
 // length and UTF-8 bytes; a list is a u32 count and its items; an option is
 // a byte, 0 or 1, before its value; a duration is u64 seconds and u32
 // nanoseconds; a delivered bitmap is a u32 length and the bitmap's own byte
@@ -26,7 +28,7 @@ use crate::par2_sizing::Par2Shape;
 use crate::walk::{FileTime, WalkedFile};
 
 const MAGIC: &[u8; 4] = b"WPJR";
-pub const RESUME_FORMAT_VERSION: u16 = 1;
+pub const RESUME_FORMAT_VERSION: u16 = 2;
 
 // The most bytes a resume value takes.
 pub const MAX_RESUME_BYTES: usize = 16 * 1024 * 1024;
@@ -53,6 +55,7 @@ pub struct RecoveryFile {
     // A bare file name in the staging folder.
     pub name: String,
     pub size: u64,
+    pub blake3: [u8; 32],
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -88,6 +91,7 @@ impl ResumeState {
             for file in files {
                 out.str(&file.name);
                 out.u64(file.size);
+                out.bytes(&file.blake3);
             }
         });
         out.option(self.progress.posting.as_ref(), write_checkpoint);
@@ -120,6 +124,7 @@ impl ResumeState {
                 Ok(RecoveryFile {
                     name,
                     size: input.u64()?,
+                    blake3: input.take(32)?.try_into().expect("32 bytes"),
                 })
             })
         })?;
@@ -300,6 +305,7 @@ fn write_checkpoint(out: &mut Writer, checkpoint: &PostCheckpoint) {
             out.u32(exception.attempt);
             out.option(exception.server_id.as_ref(), |out, id| out.str(id));
         }
+        out.option(file.first_accepted.as_ref(), |out, &at| out.u64(at));
     }
 }
 
@@ -327,9 +333,11 @@ fn read_checkpoint(input: &mut Reader<'_>) -> Result<PostCheckpoint, ResumeError
                 server_id,
             })
         })?;
+        let first_accepted = input.option(Reader::u64)?;
         Ok(FileCheckpoint {
             delivered,
             exceptions,
+            first_accepted,
         })
     })?;
     Ok(PostCheckpoint { mark, files })

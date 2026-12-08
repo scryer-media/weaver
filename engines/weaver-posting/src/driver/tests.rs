@@ -482,6 +482,9 @@ fn ybegin_key(line: &str) -> PartKey {
     (name, part)
 }
 
+// The Unix time a `ManualClock` starts at.
+pub(crate) const MANUAL_CLOCK_EPOCH: Duration = Duration::from_secs(1_800_000_000);
+
 // A clock the test moves. It keeps the deadlines threads wait for, so a test
 // can wait until a thread waits on one.
 #[derive(Default)]
@@ -512,7 +515,7 @@ impl ManualClock {
         }
     }
 
-    fn advance_to(&self, to: Duration) {
+    pub(crate) fn advance_to(&self, to: Duration) {
         let wakes = {
             let mut state = self.lock();
             state.now = to;
@@ -527,6 +530,10 @@ impl ManualClock {
 impl Clock for ManualClock {
     fn now(&self) -> Duration {
         self.lock().now
+    }
+
+    fn unix_time(&self) -> Duration {
+        MANUAL_CLOCK_EPOCH + self.now()
     }
 
     fn wait<'a, T>(
