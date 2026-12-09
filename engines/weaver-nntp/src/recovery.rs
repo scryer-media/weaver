@@ -16,6 +16,11 @@ struct State {
     probe: Option<u64>,
     // The quarantine is the server refusing this pool's credentials.
     credentials: bool,
+    // The quarantine came from failures of the path on the server's download
+    // route alone, with no provider answer among them. It holds the download
+    // route only: a posting route of the server's own is let through, and
+    // never as its probe.
+    path_only: bool,
     // When the present run of login refusals becomes a verdict: set by the
     // first refusal of a run and kept across the probes refused again and
     // any quarantine of another kind between them. Only a login that
@@ -203,12 +208,24 @@ impl RecoveryGate {
         self.quarantined.load(Ordering::Acquire)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn quarantine(
         &self,
         duration: Duration,
         event: Option<(u64, u64)>,
     ) -> Option<Instant> {
-        self.quarantine_as(duration, event, None)
+        self.quarantine_from(duration, event, false)
+    }
+
+    // [`Self::quarantine`], `path_only` when the download route's path
+    // failures alone produced it.
+    pub(crate) fn quarantine_from(
+        &self,
+        duration: Duration,
+        event: Option<(u64, u64)>,
+        path_only: bool,
+    ) -> Option<Instant> {
+        self.quarantine_as(duration, event, None, path_only)
             .map(|(until, _)| until)
     }
 
@@ -223,7 +240,7 @@ impl RecoveryGate {
         give_up: Duration,
         event: Option<(u64, u64)>,
     ) -> Option<(Instant, LoginRefusalRun)> {
-        self.quarantine_as(duration, event, Some(give_up))
+        self.quarantine_as(duration, event, Some(give_up), false)
             .map(|(until, run)| (until, run.unwrap_or(LoginRefusalRun::Waiting)))
     }
 
@@ -232,6 +249,7 @@ impl RecoveryGate {
         duration: Duration,
         event: Option<(u64, u64)>,
         credentials_give_up: Option<Duration>,
+        path_only: bool,
     ) -> Option<(Instant, Option<LoginRefusalRun>)> {
         let mut state = self.state.lock().expect("recovery gate poisoned");
         if event.is_some_and(|(epoch, id)| {
@@ -247,6 +265,7 @@ impl RecoveryGate {
             .expect("recovery epoch exhausted");
         state.quarantine = true;
         state.credentials = credentials_give_up.is_some();
+        state.path_only = path_only;
         let run = match credentials_give_up {
             // A failure of another kind leaves the run where it is: while it
             // holds, `credentials` is false and the server is waited for, and
@@ -468,32 +487,75 @@ impl RecoveryGate {
             .hold(demanded, Instant::now())
     }
 
+    // A provider answer was booked against the server: a quarantine running
+    // now holds its every route.
+    pub(crate) fn note_provider_answer(&self) {
+        if !self.quarantined() {
+            return;
+        }
+        let mut state = self.state.lock().expect("recovery gate poisoned");
+        if state.quarantine && state.path_only {
+            state.path_only = false;
+            drop(state);
+            self.publish();
+        }
+    }
+
+    // Admission for a connection on a posting route of the server's own. A
+    // quarantine the download route's path failures alone produced does not
+    // hold it, and it is never that quarantine's probe: what it answers says
+    // nothing of the download route. Any other quarantine admits it as
+    // [`Self::admit`] does, as the probe included.
+    pub(crate) fn admit_own_post_route(
+        self: &Arc<Self>,
+        demanded: bool,
+    ) -> Option<ConnectionHealthLease> {
+        let mut state = self.state.lock().expect("recovery gate poisoned");
+        if state.quarantine && state.path_only {
+            return Some(self.lease(&mut state, false));
+        }
+        self.admit_locked(&mut state, demanded)
+    }
+
     pub(crate) fn admit(self: &Arc<Self>, demanded: bool) -> Option<ConnectionHealthLease> {
         let mut state = self.state.lock().expect("recovery gate poisoned");
+        self.admit_locked(&mut state, demanded)
+    }
+
+    fn admit_locked(
+        self: &Arc<Self>,
+        state: &mut State,
+        demanded: bool,
+    ) -> Option<ConnectionHealthLease> {
         if !matches!(
             state.hold(demanded, Instant::now()),
             None | Some(ConnectionHold::Probe)
         ) {
             return None;
         }
+        let probe = state.quarantine;
+        Some(self.lease(state, probe))
+    }
+
+    // A new connection's lease, the quarantine's probe when `probe`.
+    fn lease(self: &Arc<Self>, state: &mut State, probe: bool) -> ConnectionHealthLease {
         state.next_id = state
             .next_id
             .checked_add(1)
             .expect("recovery identity exhausted");
         let id = state.next_id;
-        let probe = state.quarantine;
         if probe {
             // Announced by the caller once the probe has what it dials with:
             // see [`ConnectionHealthLease::announce`].
             state.probe = Some(id);
         }
-        Some(ConnectionHealthLease(Arc::new(ConnectionHealth {
+        ConnectionHealthLease(Arc::new(ConnectionHealth {
             gate: Arc::clone(self),
             epoch: state.epoch,
             id,
             probe: AtomicBool::new(probe),
             failed: AtomicBool::new(false),
-        })))
+        }))
     }
 }
 
@@ -521,6 +583,7 @@ impl ConnectionHealth {
         }
         state.quarantine = false;
         state.credentials = false;
+        state.path_only = false;
         state.refusal_verdict_at = None;
         state.refusal_verdict_reported = false;
         state.deadline = None;

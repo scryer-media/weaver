@@ -194,6 +194,7 @@ impl DispatchFixture {
                 elapsed: Duration::ZERO,
                 outcome: weaver_nntp::client::FetchAttemptOutcome::RouteLost,
                 error: Some("the tunnel stopped before this connection finished".into()),
+                path_failure: false,
             }],
             result: Err(weaver_nntp::client::DecodedBodyError::Nntp(
                 weaver_nntp::NntpError::Io(std::io::Error::new(

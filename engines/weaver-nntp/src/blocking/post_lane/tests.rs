@@ -1378,9 +1378,11 @@ fn a_dropped_posting_dial_is_recorded_as_a_body_dial_is() {
     assert!(post_record.3, "the hang-up holds the next dial back");
 }
 
-// A route that refuses the dial is recorded the same way on the posting
-// path as on the BODY path: the same refusal class, and the route's
-// refusal is no failure of the server and holds no dial back.
+// On a server with one route, a route that refuses the dial is recorded
+// the same way on the posting path as on the BODY path, and as a route
+// probe records it: the same refusal class, and the refusal, which is
+// evidence, is a path failure of the route, booked against the server and
+// holding its next dial back.
 #[test]
 fn a_refused_posting_dial_is_recorded_as_a_body_dial_is() {
     let runtime = runtime();
@@ -1395,7 +1397,7 @@ fn a_refused_posting_dial_is_recorded_as_a_body_dial_is() {
         })
     };
 
-    let posting = pool_client(119, 1, refusing(), Some(refusing()));
+    let posting = pool_client(119, 1, refusing(), None);
     let post_error = refused_with(acquire_post(&posting), "a refused dial opens no lane");
     let body = pool_client(119, 1, refusing(), None);
     let body_error = refused_with(acquire_body(&body), "a refused dial opens no lane");
@@ -1411,7 +1413,7 @@ fn a_refused_posting_dial_is_recorded_as_a_body_dial_is() {
     assert_eq!(post_record, refusal_record(&body, &body_error));
     assert_eq!(
         post_record,
-        ("other", 0, true, false, false, false, true),
+        ("other", 1, true, true, false, false, true),
         "{post_error:?}"
     );
 }
@@ -1557,6 +1559,44 @@ fn a_download_route_hang_up_leaves_a_posting_dial_admitted() {
     refused_with(acquire_body(&client), "the download route is held");
     assert_eq!(download_dials.dials(), 1, "the held route was not dialled");
     drop(post);
+    drop(client);
+    server.join().unwrap();
+}
+
+// A server quarantined by its download route's path failures alone still
+// takes posts on a posting route of its own: the posting lane dials that
+// route and posts, and is never the quarantine's probe, before the deadline
+// or after it. A download lane is refused, and the post's success leaves
+// the server quarantined.
+#[test]
+fn a_download_path_quarantine_leaves_an_own_posting_lane_posting() {
+    let runtime = runtime();
+    let (port, server) = spawn_meeting_server(vec![Meet::Serve, Meet::Serve]);
+    let (download, download_dials) = counted_route(&runtime);
+    let (post_route, post_dials) = counted_route(&runtime);
+    let client = held_client(port, download, Some(post_route), false);
+    let pool = client.pool();
+    while !pool.recovery_snapshot(0).quarantined {
+        pool.health().blocking_lock().record_failure_from(
+            0,
+            false,
+            crate::health::FailureSource::Path,
+        );
+    }
+
+    refused_with(acquire_body(&client), "the download route is quarantined");
+    for deadline_reached in [false, true] {
+        if deadline_reached {
+            pool.expire_quarantine_for_test(0);
+        }
+        let mut post = acquire_post(&client).expect("the posting route is admitted");
+        assert_eq!(pool.recovery_snapshot(0).probe_id, None, "no probe is out");
+        let (article, _) = last_part_article("<own-route@example.invalid>", b"payload", 1);
+        post.post(&article).expect("the server takes the article");
+        post.quit();
+        assert!(pool.requires_recovery(0), "the post does not end the quarantine");
+    }
+    assert_eq!((post_dials.dials(), download_dials.dials()), (2, 0));
     drop(client);
     server.join().unwrap();
 }

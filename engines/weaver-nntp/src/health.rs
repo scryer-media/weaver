@@ -79,6 +79,16 @@ pub enum DisableReason {
     FailureRatio,
 }
 
+// What a failure booked against a server's health was: the provider
+// answering, or a failure of the path to it on its download route (see
+// [`crate::pool::path_failure`]). Both move the same health; only a
+// provider answer holds a posting route of the server's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FailureSource {
+    Provider,
+    Path,
+}
+
 // How long a server that refused the login is left alone before its next
 // recovery probe. Production's value: a process runs on
 // `plan_timing::timing().login_refusal_cooldown`.
@@ -171,6 +181,9 @@ pub struct ServerHealth {
     // Where the last refused login left the server's run of refusals, for
     // the tracker to report once.
     login_refusal: Option<crate::recovery::LoginRefusalRun>,
+    // A provider answer has been booked since the server last recovered:
+    // the state it is in is not its download route's path failures alone.
+    provider_failed: bool,
 }
 
 impl ServerHealth {
@@ -199,6 +212,7 @@ impl ServerHealth {
             ratio_attempts: 0,
             ratio_failures: 0,
             login_refusal: None,
+            provider_failed: false,
         }
     }
 
@@ -225,6 +239,7 @@ impl ServerHealth {
         }
         self.state = ServerState::Healthy;
         self.recovery_attempts = 0;
+        self.provider_failed = false;
     }
 
     // Record one attempt into the failure-ratio window; returns `true` when
@@ -283,6 +298,22 @@ impl ServerHealth {
     // server would turn a 10%-flaky-but-90%-working connection into a full
     // outage. The window still counts attempts either way.
     pub fn record_failure_gated(&mut self, is_auth: bool, allow_ratio_trip: bool) {
+        self.record_failure_from(is_auth, allow_ratio_trip, FailureSource::Provider);
+    }
+
+    // [`Self::record_failure_gated`] for a failure of `source`. A login
+    // refusal is the provider's answer whatever `source` says. The kind
+    // changes nothing in the health below; it is kept only to say what the
+    // state was produced by.
+    pub(crate) fn record_failure_from(
+        &mut self,
+        is_auth: bool,
+        allow_ratio_trip: bool,
+        source: FailureSource,
+    ) {
+        if is_auth || source == FailureSource::Provider {
+            self.note_provider_answer();
+        }
         self.failure_count += 1;
         self.consecutive_failures += 1;
 
@@ -394,6 +425,20 @@ impl ServerHealth {
             reason,
             resume_degraded,
         };
+    }
+
+    // A provider answer is in the server's present run: its state, and a
+    // quarantine running now, hold every route of the server.
+    fn note_provider_answer(&mut self) {
+        self.provider_failed = true;
+        self.recovery.note_provider_answer();
+    }
+
+    // Whether a provider answer has been booked since the server last
+    // recovered. False while its state is its download route's path
+    // failures alone, which do not hold a posting route of its own.
+    pub(crate) fn provider_failed(&self) -> bool {
+        self.provider_failed
     }
 
     // Whether this server can currently accept work.
@@ -512,7 +557,10 @@ impl ServerHealth {
 
     fn quarantine(&mut self, reason: DisableReason) {
         let duration = self.compute_backoff();
-        let Some(until) = self.recovery.quarantine(duration, self.recovery_event) else {
+        let Some(until) =
+            self.recovery
+                .quarantine_from(duration, self.recovery_event, !self.provider_failed)
+        else {
             return;
         };
         self.recovery_attempts = self.recovery_attempts.saturating_add(1);
@@ -530,15 +578,35 @@ impl ServerHealth {
             self.recovery_attempts = 0;
             self.state = ServerState::Healthy;
             self.ratio_window_started = None;
+            self.provider_failed = false;
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn record_connection_outcome(
         &mut self,
         ticket: &crate::recovery::ConnectionHealth,
         success: bool,
         auth: bool,
         allow_ratio_trip: bool,
+    ) {
+        self.record_connection_outcome_from(
+            ticket,
+            success,
+            auth,
+            allow_ratio_trip,
+            FailureSource::Provider,
+        );
+    }
+
+    // [`Self::record_connection_outcome`], a failure booked as `source`.
+    pub(crate) fn record_connection_outcome_from(
+        &mut self,
+        ticket: &crate::recovery::ConnectionHealth,
+        success: bool,
+        auth: bool,
+        allow_ratio_trip: bool,
+        source: FailureSource,
     ) {
         if !success && !ticket.first_failure() {
             return;
@@ -568,7 +636,7 @@ impl ServerHealth {
                 };
             }
             self.recovery_event = Some(ticket.event_key());
-            self.record_failure_gated(auth, allow_ratio_trip);
+            self.record_failure_from(auth, allow_ratio_trip, source);
             self.recovery_event = None;
         }
     }
@@ -690,17 +758,25 @@ impl HealthTracker {
         self.board.publish(idx, self.servers[idx].state());
     }
 
+    // The outcome of a connection, a failure booked as `source`.
     pub(crate) fn record_connection_outcome(
         &mut self,
         server_idx: usize,
         ticket: &crate::recovery::ConnectionHealth,
         success: bool,
         auth: bool,
+        source: FailureSource,
     ) {
         let allow_ratio_trip = self.ratio_trip_allowed(server_idx);
         let probing = !success && ticket.probing();
         let failures_before = self.servers[server_idx].failure_count;
-        self.servers[server_idx].record_connection_outcome(ticket, success, auth, allow_ratio_trip);
+        self.servers[server_idx].record_connection_outcome_from(
+            ticket,
+            success,
+            auth,
+            allow_ratio_trip,
+            source,
+        );
         self.publish(server_idx);
         self.report_login_refusal(server_idx);
         // A ticket reports only its first failure, so the count moves once.
@@ -790,8 +866,18 @@ impl HealthTracker {
 
     // Record a failed operation for the given server.
     pub fn record_failure(&mut self, server_idx: usize, is_auth: bool) {
+        self.record_failure_from(server_idx, is_auth, FailureSource::Provider);
+    }
+
+    // [`Self::record_failure`], booked as `source`.
+    pub(crate) fn record_failure_from(
+        &mut self,
+        server_idx: usize,
+        is_auth: bool,
+        source: FailureSource,
+    ) {
         let allow_ratio_trip = self.ratio_trip_allowed(server_idx);
-        self.servers[server_idx].record_failure_gated(is_auth, allow_ratio_trip);
+        self.servers[server_idx].record_failure_from(is_auth, allow_ratio_trip, source);
         self.publish(server_idx);
         self.report_login_refusal(server_idx);
     }

@@ -332,6 +332,105 @@ pub(crate) fn path_failure(error: &NntpError) -> bool {
     }
 }
 
+// Which dial booked a failure: a lane's, or a route probe's. They book the
+// same, but for the few answers kept apart below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DialSide {
+    Lane,
+    Probe,
+}
+
+// Which reconnect hold a failed dial sets: its route's, or the one the
+// provider's answer puts on every route of the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HoldScope {
+    Route,
+    Provider,
+}
+
+// What one failed dial books, apart from an over-limit refusal, which arms
+// the holdoff and books nothing here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DialFailureBooking {
+    // A failure of the server's health, its kind, and whether it is a login
+    // refusal.
+    pub(crate) health: Option<(crate::health::FailureSource, bool)>,
+    // The reconnect hold set.
+    pub(crate) hold: Option<HoldScope>,
+}
+
+// The one rule for what a failed dial books, the lane's and the probe's.
+//
+// - A route refusal that is no evidence (a full tunnel, a skipped leg)
+//   books nothing.
+// - A path failure (see [`path_failure`]) holds the route it happened on.
+//   It is a failure of the server's health only on the download route, or
+//   on the one route of a server without a posting route of its own. A
+//   route's legs failing it (a hop, an egress, a bind) is the leg's alone,
+//   and the routing layer cools the leg: it holds the route, and the
+//   server's health does not hear of it.
+// - The provider answering (TLS, service unavailable, a login refused, an
+//   answer with no class) is a failure of the server, and holds every route.
+// - A login refused, an answer with no class, and a dial the pool turned
+//   away (no permit, shut down) set no reconnect hold on a lane; the probe
+//   holds the server after them, as it always has. Any other answer is
+//   booked by the probe as the provider's, and by a lane not at all.
+pub(crate) fn dial_failure_booking(
+    error: &NntpError,
+    own_post_route: bool,
+    side: DialSide,
+) -> DialFailureBooking {
+    use crate::health::FailureSource::{Path, Provider};
+    let none = DialFailureBooking {
+        health: None,
+        hold: None,
+    };
+    let probe = side == DialSide::Probe;
+    if dial_declined_over_limit(error) {
+        return none;
+    }
+    if let NntpError::Route(route) = error {
+        if !route.is_evidence() {
+            return none;
+        }
+        return DialFailureBooking {
+            health: (!own_post_route && !route.is_path_evidence()).then_some((Path, false)),
+            hold: Some(HoldScope::Route),
+        };
+    }
+    if path_failure(error) {
+        return DialFailureBooking {
+            health: (!own_post_route).then_some((Path, false)),
+            hold: Some(HoldScope::Route),
+        };
+    }
+    match error {
+        NntpError::Tls(_) | NntpError::ServiceUnavailable => DialFailureBooking {
+            health: Some((Provider, false)),
+            hold: Some(HoldScope::Provider),
+        },
+        error if error.is_credentials_refusal() => DialFailureBooking {
+            health: Some((Provider, true)),
+            hold: probe.then_some(HoldScope::Provider),
+        },
+        error if error.is_unclassed_setup_answer() => DialFailureBooking {
+            health: Some((Provider, false)),
+            hold: probe.then_some(HoldScope::Provider),
+        },
+        NntpError::PoolExhausted | NntpError::PoolShutdown | NntpError::AcquireTimeout(_) => {
+            DialFailureBooking {
+                health: None,
+                hold: probe.then_some(HoldScope::Provider),
+            }
+        }
+        _ if probe => DialFailureBooking {
+            health: Some((Provider, false)),
+            hold: Some(HoldScope::Provider),
+        },
+        _ => none,
+    }
+}
+
 // The pause the `refusals`th consecutive refused connect of an episode earns,
 // doubling from the plan timing's initial holdoff (production:
 // [`OVER_LIMIT_HOLDOFF_INITIAL`]) up to [`OVER_LIMIT_HOLDOFF_MAX`].
@@ -819,35 +918,45 @@ impl NntpPool {
         }
     }
 
-    // Whether `error`, failing a dial on server `idx`'s route for `role`,
-    // is that route's alone: a path failure on a posting route of its own.
-    // It holds that route's next dials, and is no failure of the server: the
-    // server's health, which ranks and cools it for downloads, and its
-    // download route never hear of it.
-    pub(crate) fn route_only_failure(
-        &self,
-        idx: usize,
-        role: RouteRole,
-        error: &NntpError,
-    ) -> bool {
+    // Whether server `idx`'s route for `role` is a posting route of its
+    // own, apart from its download route.
+    pub(crate) fn own_post_route(&self, idx: usize, role: RouteRole) -> bool {
         role == RouteRole::Post
             && self
                 .post_connect_failure
                 .get(idx)
                 .is_some_and(Option::is_some)
-            && path_failure(error)
     }
 
-    // Book a failed dial on server `idx`'s route for `role`: a path failure
-    // holds that route's next dials, the provider answering holds every
-    // route's. A server with one route has the same holds either way.
-    async fn stamp_connect_failure(&self, idx: usize, role: RouteRole, error: &NntpError) {
-        let stamp = if path_failure(error) {
-            self.path_connect_failure(idx, role)
-        } else {
-            &self.provider_connect_failure[idx]
-        };
-        *stamp.lock().await = Some(Instant::now());
+    // What a failed dial on server `idx`'s route for `role` books: see
+    // [`dial_failure_booking`].
+    pub(crate) fn dial_failure_booking(
+        &self,
+        idx: usize,
+        role: RouteRole,
+        error: &NntpError,
+        side: DialSide,
+    ) -> DialFailureBooking {
+        dial_failure_booking(error, self.own_post_route(idx, role), side)
+    }
+
+    // The reconnect stamp a hold of `scope` on server `idx`'s route for
+    // `role` sets: the route's own, or the provider's, which holds every
+    // route. A server with one route has the same holds either way.
+    fn connect_failure_stamp(
+        &self,
+        idx: usize,
+        role: RouteRole,
+        scope: HoldScope,
+    ) -> &Arc<Mutex<Option<Instant>>> {
+        match scope {
+            HoldScope::Route => self.path_connect_failure(idx, role),
+            HoldScope::Provider => &self.provider_connect_failure[idx],
+        }
+    }
+
+    async fn stamp_connect_failure(&self, idx: usize, role: RouteRole, scope: HoldScope) {
+        *self.connect_failure_stamp(idx, role, scope).lock().await = Some(Instant::now());
     }
 
     // A dial on server `idx`'s route for `role` connected: that route's
@@ -1081,7 +1190,13 @@ impl NntpPool {
                     }
                     {
                         let mut health = pool.health.lock().await;
-                        if !health.is_available(idx) {
+                        // A posting route of its own is held by a state the
+                        // provider's answers produced, not by one the
+                        // download route's path failures did.
+                        if !health.is_available(idx)
+                            && (!pool.own_post_route(idx, role)
+                                || health.server(idx).provider_failed())
+                        {
                             if let crate::health::ServerState::CoolingDown { until, .. } | crate::health::ServerState::Disabled { until, .. } = health.server(idx).state() {
                                 retry_at = Some(tokio::time::Instant::from_std(*until));
                             }
@@ -1098,7 +1213,7 @@ impl NntpPool {
                         wait_sockets = true;
                         continue;
                     };
-                    let Some(health_lease) = pool.recovery_gates[idx].admit(false) else {
+                    let Some(health_lease) = pool.admit_connection(idx, role, false) else {
                         wait_recovery = true;
                         continue;
                     };
@@ -1138,19 +1253,13 @@ impl NntpPool {
                         room_now = rang || (unheard && pool.route(idx, role).dialer.room().is_ok());
                     }
                     if let Err(error) = &result {
-                        // A path failure of a posting route of its own is
-                        // that route's alone, and says nothing of the server.
-                        let provider_evidence = !pool.route_only_failure(idx, role, error)
-                            && !matches!(error, NntpError::Route(route) if route.is_path_evidence() || !route.is_evidence());
-                        if provider_evidence && !dial_declined_over_limit(error) && !matches!(error, NntpError::PoolExhausted | NntpError::PoolShutdown | NntpError::AcquireTimeout(_)) {
-                            let auth = matches!(error, NntpError::AuthenticationFailed | NntpError::AuthenticationRejected | NntpError::AuthenticationRequired | NntpError::AccessDenied);
-                            pool.health.lock().await.record_connection_outcome(idx, &health_lease.0, false, auth);
+                        let booking = pool.dial_failure_booking(idx, role, error, DialSide::Probe);
+                        if let Some((source, auth)) = booking.health {
+                            pool.health.lock().await.record_connection_outcome(idx, &health_lease.0, false, auth, source);
                             pool.retire_quarantined_idle(idx);
                         }
-                        if !matches!(error, NntpError::Route(route) if !route.is_evidence())
-                            && !dial_declined_over_limit(error)
-                        {
-                            pool.stamp_connect_failure(idx, role, error).await;
+                        if let Some(scope) = booking.hold {
+                            pool.stamp_connect_failure(idx, role, scope).await;
                         }
                     }
                     if let Ok(connection) = result {
@@ -2037,6 +2146,20 @@ impl NntpPool {
         self.recovery_gates[idx].expire_now();
     }
 
+    // Every reconnect hold on server `idx` lapses now: each route's own,
+    // and the provider's.
+    #[cfg(test)]
+    pub(crate) fn lapse_reconnect_holds_for_test(&self, idx: usize) {
+        let stamps = [
+            Some(&self.last_connect_failure[idx]),
+            self.post_connect_failure[idx].as_ref(),
+            Some(&self.provider_connect_failure[idx]),
+        ];
+        for stamp in stamps.into_iter().flatten() {
+            *stamp.blocking_lock() = None;
+        }
+    }
+
     // Read server `idx`'s run of login refusals against `now` instead of
     // the clock.
     #[cfg(any(test, feature = "test-support"))]
@@ -2171,7 +2294,7 @@ impl NntpPool {
         // that has every permit free.
         // Except for a server refusing this pool's credentials: no probe
         // is due there, and its refusal is the answer the work gets.
-        let health_lease = self.recovery_gates[idx].admit(demanded).ok_or_else(|| {
+        let health_lease = self.admit_connection(idx, role, demanded).ok_or_else(|| {
             if self.refuses_credentials(idx) {
                 NntpError::AuthenticationRejected
             } else {
@@ -2197,6 +2320,24 @@ impl NntpPool {
         })
     }
 
+    // The recovery gate's lease for a new connection on server `idx`'s route
+    // for `role`. A posting route of its own is admitted past a quarantine
+    // the download route's path failures alone produced, and is never its
+    // probe; see [`crate::recovery::RecoveryGate::admit_own_post_route`].
+    fn admit_connection(
+        &self,
+        idx: usize,
+        role: RouteRole,
+        demanded: bool,
+    ) -> Option<crate::recovery::ConnectionHealthLease> {
+        let gate = &self.recovery_gates[idx];
+        if self.own_post_route(idx, role) {
+            gate.admit_own_post_route(demanded)
+        } else {
+            gate.admit(demanded)
+        }
+    }
+
     // Clear a server's reconnect stamp after a dial to it succeeded. A
     // delay still running ends here, early and by no clock, so the health
     // watch rings for whoever waits on that delay's end.
@@ -2207,20 +2348,10 @@ impl NntpPool {
         }
     }
 
-    // A blocking dial on server `idx`'s route for `role` failed with
-    // `error`: as [`Self::stamp_connect_failure`], from a blocking thread.
-    pub(crate) fn note_blocking_connect_failure(
-        &self,
-        idx: usize,
-        role: RouteRole,
-        error: &NntpError,
-    ) {
-        let stamp = if path_failure(error) {
-            self.path_connect_failure(idx, role)
-        } else {
-            &self.provider_connect_failure[idx]
-        };
-        *stamp.blocking_lock() = Some(Instant::now());
+    // A blocking dial on server `idx`'s route for `role` failed and holds
+    // `scope`: as [`Self::stamp_connect_failure`], from a blocking thread.
+    pub(crate) fn note_blocking_connect_failure(&self, idx: usize, role: RouteRole, scope: HoldScope) {
+        *self.connect_failure_stamp(idx, role, scope).blocking_lock() = Some(Instant::now());
     }
 
     // The route probe's dial to server `idx`, on a blocking thread: the

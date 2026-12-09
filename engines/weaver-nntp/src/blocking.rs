@@ -1162,6 +1162,11 @@ impl BlockingBodyLane {
             outcome
         };
 
+        let path_failure = matches!(
+            &result,
+            Err(DecodedBodyError::Nntp(error)) if crate::pool::path_failure(error)
+        );
+
         let result = match result {
             Err(DecodedBodyError::Nntp(
                 NntpError::ArticleNotFound
@@ -1182,6 +1187,7 @@ impl BlockingBodyLane {
                 elapsed,
                 outcome,
                 error,
+                path_failure,
             }],
             result,
         }

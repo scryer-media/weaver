@@ -5,6 +5,7 @@ use super::*;
 use crate::test_support::{
     ScriptedStep, read_command_line, spawn_scripted_server as spawn_shared_scripted_server,
 };
+use crate::health::CooldownReason;
 use crate::transfer::StableServerId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -1030,29 +1031,40 @@ fn every_tunnel_that_refused_a_lane_keeps_its_press() {
     assert!(!tunnels[0].pressing(usenet));
 }
 
+// What a lane's failed dial books on the one route of its server.
+fn lane_booking(error: &NntpError) -> crate::pool::DialFailureBooking {
+    crate::pool::dial_failure_booking(error, false, crate::pool::DialSide::Lane)
+}
+
 #[test]
 fn transient_failure_recording_counts_soft_timeouts() {
-    assert_eq!(
-        cooldown_reason(&NntpError::SoftTimeout(15)),
-        Some(CooldownReason::Transport)
-    );
-    assert_eq!(cooldown_reason(&NntpError::TooManyConnections), None);
-    assert_eq!(cooldown_reason(&NntpError::PoolExhausted), None);
-    assert_eq!(
-        cooldown_reason(&NntpError::Timeout),
-        Some(CooldownReason::Transport)
-    );
+    let path = crate::pool::DialFailureBooking {
+        health: Some((crate::health::FailureSource::Path, false)),
+        hold: Some(crate::pool::HoldScope::Route),
+    };
+    let nothing = crate::pool::DialFailureBooking {
+        health: None,
+        hold: None,
+    };
+    assert_eq!(lane_booking(&NntpError::SoftTimeout(15)), path);
+    assert_eq!(lane_booking(&NntpError::TooManyConnections), nothing);
+    assert_eq!(lane_booking(&NntpError::PoolExhausted), nothing);
+    assert_eq!(lane_booking(&NntpError::Timeout), path);
 }
 
 // A refused post is an answer about posting, never a server fault.
 #[test]
 fn posting_refusals_do_not_cool_the_server() {
-    assert_eq!(cooldown_reason(&NntpError::PostingNotPermitted), None);
+    let nothing = crate::pool::DialFailureBooking {
+        health: None,
+        hold: None,
+    };
+    assert_eq!(lane_booking(&NntpError::PostingNotPermitted), nothing);
     assert_eq!(
-        cooldown_reason(&NntpError::PostingFailed {
+        lane_booking(&NntpError::PostingFailed {
             message: "duplicate".into()
         }),
-        None
+        nothing
     );
 }
 
@@ -1060,7 +1072,13 @@ fn posting_refusals_do_not_cool_the_server() {
 // it must never cool the server down.
 #[test]
 fn acquire_timeout_is_capacity_not_transport() {
-    assert_eq!(cooldown_reason(&NntpError::AcquireTimeout(15)), None);
+    assert_eq!(
+        lane_booking(&NntpError::AcquireTimeout(15)),
+        crate::pool::DialFailureBooking {
+            health: None,
+            hold: None,
+        }
+    );
     assert_eq!(
         NntpError::AcquireTimeout(15).to_string(),
         "no connection available within 15s"

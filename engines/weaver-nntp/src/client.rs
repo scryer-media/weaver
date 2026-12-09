@@ -14,7 +14,7 @@ use crate::ServerSet;
 use crate::connection::ServerConfig;
 use crate::error::NntpError;
 use crate::fused_yenc::FusedArticleBody;
-use crate::health::{CooldownReason, ServerState};
+use crate::health::ServerState;
 use crate::pool::{
     BodyServerAvailability, FreshConnectAdmission, NntpPool, PoolConfig, RouteRole, ServerId,
     ServerPoolConfig,
@@ -386,6 +386,19 @@ pub struct FetchAttemptTrace {
     pub elapsed: Duration,
     pub outcome: FetchAttemptOutcome,
     pub error: Option<String>,
+    // The failure is one of the path to the server (see
+    // `pool::path_failure`), not the provider answering.
+    pub path_failure: bool,
+}
+
+impl FetchAttemptTrace {
+    fn failure_source(&self) -> crate::health::FailureSource {
+        if self.path_failure {
+            crate::health::FailureSource::Path
+        } else {
+            crate::health::FailureSource::Provider
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -932,8 +945,11 @@ impl NntpClient {
 
     // The server guards a posting lane keeps from the BODY selection: the
     // server is known, available in health, on its route, and neither
-    // cooling down nor disabled. A server out for refusing this pool's
-    // credentials answers with that refusal, as the BODY acquire does.
+    // cooling down nor disabled. A posting route of the server's own is held
+    // only by a state the provider's answers produced: one its download
+    // route's path failures alone produced holds downloads, not posts. A
+    // server out for refusing this pool's credentials answers with that
+    // refusal, as the BODY acquire does.
     fn post_server_guard(
         &self,
         server: ServerId,
@@ -954,12 +970,15 @@ impl NntpClient {
             ));
         }
         let route_available = self.pool.route_available_for(idx, RouteRole::Post);
-        let usable = health.is_available(idx)
-            && route_available
-            && !matches!(
+        let down = !health.is_available(idx)
+            || matches!(
                 health.server(idx).state(),
                 ServerState::CoolingDown { .. } | ServerState::Disabled { .. }
             );
+        let held = down
+            && (!self.pool.own_post_route(idx, RouteRole::Post)
+                || health.server(idx).provider_failed());
+        let usable = route_available && !held;
         drop(health);
         if usable {
             return Ok(());
@@ -1194,6 +1213,7 @@ impl NntpClient {
                         ticket,
                         success,
                         matches!(attempt.outcome, FetchAttemptOutcome::AuthenticationFailure),
+                        attempt.failure_source(),
                     );
                     if success {
                         health.record_latency(attempt.server_idx, attempt.elapsed);
@@ -1215,10 +1235,11 @@ impl NntpClient {
                         .record_failure(attempt.server_idx, true);
                 }
                 FetchAttemptOutcome::TransientFailure => {
-                    self.pool
-                        .health()
-                        .blocking_lock()
-                        .record_failure(attempt.server_idx, false);
+                    self.pool.health().blocking_lock().record_failure_from(
+                        attempt.server_idx,
+                        false,
+                        attempt.failure_source(),
+                    );
                 }
                 FetchAttemptOutcome::NotFound
                 | FetchAttemptOutcome::QuotaBlocked
@@ -1329,9 +1350,8 @@ impl NntpClient {
 
     // A failed connect of a lane on the route `role` takes. An over-limit
     // refusal is booked on that route's sockets and holds the server off.
-    // A path failure is booked on the route, and against the server unless
-    // the route is a posting route of its own. The provider answering is
-    // booked against the server, whichever route carried it.
+    // Anything else is booked as a route probe's dial books it: see
+    // [`crate::pool::dial_failure_booking`].
     fn record_blocking_connect_failure_on(
         &self,
         server_idx: usize,
@@ -1352,41 +1372,21 @@ impl NntpClient {
         // connect was the post-holdoff probe, let the next caller ask.
         self.pool
             .release_over_limit_probe(ServerId(server_idx), admission);
-        if matches!(
+        let booking = self.pool.dial_failure_booking(
+            server_idx,
+            role,
             error,
-            NntpError::AuthenticationFailed
-                | NntpError::AuthenticationRejected
-                | NntpError::AuthenticationRequired
-                | NntpError::AccessDenied
-        ) {
+            crate::pool::DialSide::Lane,
+        );
+        if let Some(scope) = booking.hold {
+            self.pool
+                .note_blocking_connect_failure(server_idx, role, scope);
+        }
+        if let Some((source, auth)) = booking.health {
             self.pool
                 .health()
                 .blocking_lock()
-                .record_connection_outcome(server_idx, ticket, false, true);
-        } else if cooldown_reason(error).is_some() {
-            // A path failure holds the route it happened on; the provider
-            // answering holds every route of the server.
-            self.pool
-                .note_blocking_connect_failure(server_idx, role, error);
-            // A path failure on a posting route of its own is that route's
-            // alone: the server's health never hears of it.
-            if !self.pool.route_only_failure(server_idx, role, error) {
-                self.pool
-                    .health()
-                    .blocking_lock()
-                    .record_connection_outcome(server_idx, ticket, false, false);
-            }
-        } else if error.is_unclassed_setup_answer() {
-            // An answer with no class, read before the lane opened (an odd
-            // greeting, a 483, an unknown AUTHINFO reply, a greeting line
-            // that does not parse), is the server refusing the connection
-            // in its own words. It counts against the server's health, which
-            // cools it once such answers repeat. The server did answer, so it
-            // takes no reconnect delay as a dropped dial does.
-            self.pool
-                .health()
-                .blocking_lock()
-                .record_connection_outcome(server_idx, ticket, false, false);
+                .record_connection_outcome(server_idx, ticket, false, auth, source);
         }
         self.pool.retire_quarantined_idle(server_idx);
     }
@@ -1560,32 +1560,6 @@ impl NntpClient {
         result.extend(rest.iter().map(|(idx, _)| *idx));
 
         result
-    }
-}
-
-fn cooldown_reason(err: &NntpError) -> Option<CooldownReason> {
-    match err {
-        NntpError::Io(_)
-        | NntpError::Timeout
-        | NntpError::ConnectionClosed
-        | NntpError::TruncatedMultilineBody
-        | NntpError::ServerDisconnectedMidBody
-        | NntpError::MalformedMultilineTerminator
-        | NntpError::ServiceUnavailable
-        | NntpError::SoftTimeout(_) => Some(CooldownReason::Transport),
-        NntpError::TooManyConnections => None,
-        // The holdoff already answers this locally; nothing reached the server.
-        NntpError::ServerOverLimit { .. } => None,
-        NntpError::PoolExhausted => None,
-        // Never obtaining a connection is our own capacity, not the server's
-        // health: nothing was sent, so the server said nothing wrong. Cooling
-        // it here strands every download behind a 10 s transient cooldown when
-        // only one server is configured.
-        NntpError::AcquireTimeout(_) => None,
-        // A refused post is the server's answer about posting; the
-        // connection that carried it is in step.
-        NntpError::PostingNotPermitted | NntpError::PostingFailed { .. } => None,
-        _ => None,
     }
 }
 
