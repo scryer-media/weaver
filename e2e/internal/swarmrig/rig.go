@@ -1,0 +1,405 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+package swarmrig
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/scryer-media/weaver/e2e/internal/trackerrig"
+)
+
+// Run directory layout, as docker-compose.swarm.yml mounts it.
+const (
+	dirCapture  = "capture" // swarm-capture and swarm-qbt-b-capture write here
+	dirQbtA     = "qbt-a"   // /qbittorrent-downloads of each qBittorrent
+	dirQbtB     = "qbt-b"
+	dirQbtC     = "qbt-c"
+	dirRqbit    = "rqbit"   // /payload of rqbit
+	dirBigly    = "biglybt" // /downloads of BiglyBT
+	dirBiglyCfg = "biglybt-config"
+	dirWebSeed  = "webseed"    // the web seed's document root
+	dirWeaver   = "weaver-src" // weaverSrc in Weaver's container
+	dirFixtures = "fixtures"
+)
+
+// weaverSrc is where Weaver's container sees dirWeaver: inside its
+// completed-downloads folder, since a torrent job's source must lie strictly
+// inside a folder the caller may place downloads in (TorrentJobInput).
+const weaverSrc = "/data/complete/swarm-src"
+
+// Prepare makes the run directory the compose file mounts, BiglyBT's config
+// included. The flow calls it before the stack starts.
+func Prepare(runDir string) error {
+	for _, d := range []string{dirCapture, dirQbtA, dirQbtB, dirQbtC, dirRqbit, dirBigly, dirWebSeed, dirWeaver, dirFixtures} {
+		if err := os.MkdirAll(filepath.Join(runDir, d), 0o777); err != nil {
+			return err
+		}
+		// The clients run as their own users; the directories are theirs to
+		// write.
+		_ = os.Chmod(filepath.Join(runDir, d), 0o777)
+	}
+	return writeBiglyConfig(filepath.Join(runDir, dirBiglyCfg))
+}
+
+// swarm is one run: every client, its address on the swarm network, and the
+// captures.
+type swarm struct {
+	cfg        Config
+	w          *weaver
+	qa, qb, qc *qbt
+	rq         *rqbit
+	bb         *bigly
+	tr         *tracker
+	weaverIPs  []string
+	nets       []*net.IPNet
+	webSeedIP  string
+	known      map[string]string
+	ruleIDs    map[string]int
+	seq        int
+}
+
+func (s *swarm) capturePath() string { return filepath.Join(s.cfg.RunDir, dirCapture, "weaver.jsonl") }
+func (s *swarm) qbCapturePath() string {
+	return filepath.Join(s.cfg.RunDir, dirCapture, "qbt-b.jsonl")
+}
+
+// events reads Weaver's capture as it stands.
+func (s *swarm) events() ([]event, error) { return readEvents(s.capturePath()) }
+
+func setup(ctx context.Context, cfg Config) (*swarm, error) {
+	s := &swarm{cfg: cfg, known: map[string]string{}, ruleIDs: map[string]int{}}
+	ip := func(service string) (string, string, error) {
+		id, err := cfg.Host.ContainerID(service)
+		if err != nil {
+			return "", "", err
+		}
+		nets, err := networks(ctx, id)
+		if err != nil {
+			return "", "", err
+		}
+		_, addr, ok := swarmNetwork(nets)
+		if !ok {
+			return "", "", fmt.Errorf("%s is not on the swarm network (%v)", service, nets)
+		}
+		return id, addr, nil
+	}
+	wid, wip, err := ip(svcWeaver)
+	if err != nil {
+		return nil, err
+	}
+	wnets, err := networks(ctx, wid)
+	if err != nil {
+		return nil, err
+	}
+	name, _, _ := swarmNetwork(wnets)
+	if s.nets, err = subnets(ctx, name); err != nil {
+		return nil, err
+	}
+	for _, addr := range wnets {
+		s.weaverIPs = append(s.weaverIPs, addr)
+	}
+	s.w = &weaver{api: cfg.Weaver, ip: wip, ctr: wid}
+	for _, svc := range []string{"nntp", "nntp2"} {
+		if id, err := cfg.Host.ContainerID(svc); err == nil {
+			if nets, err := networks(ctx, id); err == nil {
+				for _, a := range nets {
+					s.known[a] = svc
+				}
+			}
+		}
+	}
+	s.known["127.0.0.11"] = "the engine's DNS resolver"
+	hostURL := func(port string) (string, error) {
+		p, err := cfg.Host.HostPort(svcAPI, port)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("http://127.0.0.1:%d", p), nil
+	}
+	mk := func(name, service, api, dir string) (*qbt, error) {
+		_, addr, err := ip(service)
+		if err != nil {
+			return nil, err
+		}
+		base, err := hostURL(api)
+		if err != nil {
+			return nil, err
+		}
+		q := &qbt{name: name, service: service, api: trackerrig.NewQBit(base), ip: addr, dir: filepath.Join(cfg.RunDir, dir)}
+		return q, q.api.Login(ctx)
+	}
+	if s.qa, err = mk("qbt-a", svcQbtA, apiQbtA, dirQbtA); err != nil {
+		return nil, err
+	}
+	if s.qb, err = mk("qbt-b", svcQbtB, apiQbtB, dirQbtB); err != nil {
+		return nil, err
+	}
+	if s.qc, err = mk("qbt-c", svcQbtC, apiQbtC, dirQbtC); err != nil {
+		return nil, err
+	}
+	_, rip, err := ip(svcRqbit)
+	if err != nil {
+		return nil, err
+	}
+	rbase, err := hostURL(apiRqbit)
+	if err != nil {
+		return nil, err
+	}
+	s.rq = &rqbit{base: rbase, ip: rip, dir: filepath.Join(cfg.RunDir, dirRqbit), http: &http.Client{}}
+	bid, bip, err := ip(svcBiglyBT)
+	if err != nil {
+		return nil, err
+	}
+	s.bb = &bigly{container: bid, ip: bip, dir: filepath.Join(cfg.RunDir, dirBigly)}
+	tbase, err := hostURL(apiTracker)
+	if err != nil {
+		return nil, err
+	}
+	s.tr = &tracker{base: tbase, http: &http.Client{}}
+	if _, s.webSeedIP, err = ip(svcWebSeed); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// configure sets every client's discovery to the swarm: Weaver's DHT
+// bootstraps from the two qBittorrent DHT nodes only, and theirs from Weaver
+// and each other. Weaver keeps its default encryption (PREFER).
+func (s *swarm) configure(ctx context.Context) error {
+	if err := s.w.settings(weaverSettings()); err != nil {
+		return fmt.Errorf("Weaver torrent settings: %w", err)
+	}
+	for _, rule := range []map[string]any{noPEXRule(), noDHTRule()} {
+		var out struct {
+			Rules []struct {
+				ID   int    `json:"id"`
+				Name string `json:"name"`
+			} `json:"saveTrackerRule"`
+		}
+		if err := s.w.gql(opRule, map[string]any{"input": rule}, &out); err != nil {
+			return fmt.Errorf("tracker rule %s: %w", rule["name"], err)
+		}
+		for _, r := range out.Rules {
+			s.ruleIDs[r.Name] = r.ID
+		}
+	}
+	nodes := map[*qbt]string{
+		s.qa: fmt.Sprintf("%s:%d,%s:%d", svcWeaver, weaverPeer, svcQbtB, peerPort),
+		s.qb: fmt.Sprintf("%s:%d,%s:%d", svcWeaver, weaverPeer, svcQbtA, peerPort),
+	}
+	for q, n := range nodes {
+		if err := q.api.SetPreferences(ctx, map[string]any{"dht_bootstrap_nodes": n}); err != nil {
+			return fmt.Errorf("%s DHT bootstrap nodes: %w", q.name, err)
+		}
+	}
+	return nil
+}
+
+// weaverSettings is the gate's torrent settings: torrents on; DHT and PEX on
+// (their checks); LSD, UPnP and uTP off, so every peer connection is a TCP
+// stream the capture reads and no multicast leaves; the SSL listener on; DHT
+// bootstrap from the swarm only.
+func weaverSettings() map[string]any {
+	return map[string]any{
+		"enabled": true, "dht": true, "pex": true, "lsd": false, "upnp": false, "peerUtp": false, "peerTcp": true,
+		"dhtBootstrapNodes": fmt.Sprintf("%s:%d,%s:%d", svcQbtA, peerPort, svcQbtB, peerPort),
+		"sslEnabled":        true, "sslPort": weaverSSL,
+	}
+}
+
+// noPEXRule turns off Weaver's PEX, DHT and LSD for torrents on
+// tracker-nopex: Weaver learns only the peers its tracker names, and no peer
+// learns Weaver but from the tracker or from a third peer's PEX.
+func noPEXRule() map[string]any {
+	return map[string]any{"name": "swarm-nopex", "hostPatterns": []string{trackerNoPEXHost}, "pex": false, "dht": false, "lsd": false}
+}
+
+// noDHTRule turns off Weaver's DHT and LSD for torrents on tracker-nodht:
+// Weaver learns peers from its tracker and from PEX only.
+func noDHTRule() map[string]any {
+	return map[string]any{"name": "swarm-nodht", "hostPatterns": []string{trackerNoDHTHost}, "dht": false, "lsd": false}
+}
+
+// sslRule hands Weaver its peer certificate for torrents on tracker-ssl.
+func sslRule(cert, key string) map[string]any {
+	return map[string]any{"name": "swarm-ssl", "hostPatterns": []string{trackerSSLHost},
+		"ssl": map[string]any{"certificatePem": cert, "privateKeyPem": key}}
+}
+
+// fixture builds a torrent under the run's fixtures.
+func (s *swarm) fixture(spec Spec) (*Fixture, error) {
+	s.seq++
+	if spec.Seed == "" {
+		spec.Seed = "swarm-" + spec.Name
+	}
+	return Build(filepath.Join(s.cfg.RunDir, dirFixtures, fmt.Sprintf("%02d-%s", s.seq, spec.Name)), spec)
+}
+
+// place copies a fixture's payload into a client's directory, where a client
+// that adds it finds it whole.
+func place(fix *Fixture, dir string) error {
+	src, dst := filepath.Join(fix.Dir, fix.Spec.Name), filepath.Join(dir, fix.Spec.Name)
+	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(src, path)
+		target := filepath.Join(dst, rel)
+		if info.IsDir() {
+			return os.MkdirAll(target, 0o777)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o777); err != nil {
+			return err
+		}
+		return os.WriteFile(target, raw, 0o666)
+	})
+}
+
+// hashesIn hashes a fixture's files as a client saved them under dir.
+func hashesIn(fix *Fixture, dir string) map[string]string {
+	got := map[string]string{}
+	for _, f := range fix.Spec.Files {
+		path := filepath.Join(dir, fix.Spec.Name)
+		if len(fix.Spec.Files) > 1 {
+			path = filepath.Join(path, filepath.FromSlash(f.Path))
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			got[f.Path] = "unreadable: " + err.Error()
+			continue
+		}
+		sum := sha256.Sum256(raw)
+		got[f.Path] = hex.EncodeToString(sum[:])
+	}
+	return got
+}
+
+// weaverPath is where Weaver saved one of a fixture's files: the listing of
+// its storage directory is matched on the file's path inside the torrent.
+func (s *swarm) weaverFiles(ctx context.Context, t *wTorrent, fix *Fixture) (map[string]string, error) {
+	if t == nil || t.StorageDir == nil {
+		return nil, errors.New("Weaver reports no storage directory")
+	}
+	dir := *t.StorageDir
+	out, err := execIn(ctx, s.w.ctr, nil, "find", dir, "-type", "f")
+	if err != nil {
+		return nil, err
+	}
+	listing := strings.Fields(string(out))
+	got := map[string]string{}
+	for _, f := range fix.Spec.Files {
+		want := "/" + fix.Spec.Name
+		if len(fix.Spec.Files) > 1 {
+			want += "/" + f.Path
+		}
+		for _, p := range listing {
+			if strings.HasSuffix(p, want) {
+				raw, err := execIn(ctx, s.w.ctr, nil, "cat", p)
+				if err != nil {
+					return nil, err
+				}
+				sum := sha256.Sum256(raw)
+				got[f.Path] = hex.EncodeToString(sum[:])
+			}
+		}
+	}
+	return got, nil
+}
+
+// weaverFilePath is the path in Weaver's container of one fixture file.
+func (s *swarm) weaverFilePath(ctx context.Context, t *wTorrent, fix *Fixture, i int) (string, error) {
+	out, err := execIn(ctx, s.w.ctr, nil, "find", *t.StorageDir, "-type", "f")
+	if err != nil {
+		return "", err
+	}
+	want := "/" + fix.Spec.Name
+	if len(fix.Spec.Files) > 1 {
+		want += "/" + fix.Spec.Files[i].Path
+	}
+	for _, p := range strings.Fields(string(out)) {
+		if strings.HasSuffix(p, want) {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("%s not under %s", want, *t.StorageDir)
+}
+
+// weaverHolds adds the fixture to Weaver and waits for it whole, from
+// whoever holds it.
+func (s *swarm) weaverHolds(ctx context.Context, path string, fix *Fixture) (*wTorrent, error) {
+	t, err := s.w.submitFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return s.w.wait(ctx, t.ID, "holds "+fix.Spec.Name, (*wTorrent).complete)
+}
+
+// qbtSeeds places the payload with q and adds the torrent complete.
+func (s *swarm) qbtSeeds(ctx context.Context, q *qbt, fix *Fixture, torrentPath string) error {
+	if err := place(fix, q.dir); err != nil {
+		return err
+	}
+	if err := q.addFile(ctx, torrentPath, true); err != nil {
+		return err
+	}
+	_, err := q.wait(ctx, fix.AnnounceHash(), "seeds "+fix.Spec.Name, complete)
+	return err
+}
+
+// variant writes a copy of the torrent with only the announce given (none
+// when empty) beside the fixture.
+func variant(fix *Fixture, label, announce string) (string, error) {
+	path := filepath.Join(fix.Dir, fix.Spec.Name+"."+label+".torrent")
+	return path, fix.WriteVariant(path, announce)
+}
+
+func peerAddr(ip string, port int) string { return net.JoinHostPort(ip, fmt.Sprint(port)) }
+
+// qbtFromWeaver is the bytes q's peer view shows it took from Weaver.
+func (s *swarm) qbtFromWeaver(ctx context.Context, q *qbt, hash string) (int64, *qbtPeer, error) {
+	peers, err := q.peers(ctx, hash)
+	if err != nil {
+		return 0, nil, err
+	}
+	for _, p := range peers {
+		if p.IP == s.w.ip {
+			p := p
+			return p.Downloaded, &p, nil
+		}
+	}
+	return 0, nil, nil
+}
+
+func readAll(resp *http.Response) []byte {
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return raw
+}
+
+// b64File is a file's bytes in base64, for submitTorrent's metainfoBase64.
+func b64File(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(raw)
+}
+
+func since(t time.Time) int64 { return time.Since(t).Milliseconds() }
