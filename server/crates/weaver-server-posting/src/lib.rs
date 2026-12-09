@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// Usenet posting: upload jobs, a class of its own beside downloads and
+// torrents. The service keeps the jobs in their own tables and runs one at a time over
+// the live news servers; nothing of it enters the download queue.
+
+mod activity;
+mod clock;
+mod files;
+mod lanes;
+mod retention;
+mod runner;
+mod service;
+mod sizing;
+
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod torrent_store_tests;
+
+pub use activity::{UploadActivity, UploadCounts};
+pub use clock::PostingClock;
+pub use files::{FAILED_NZB_SUFFIX, delete_file, failed_nzb_path, nzb_path, write_atomic};
+pub use retention::PRUNE_BATCH;
+pub use service::{
+    CreateRequest, FolderSource, LiveProgress, NntpSource, PlanPreview, PostingEnv, PostingError,
+    PostingFolders, PostingService, RunMemory, buffer_bytes_for,
+};
+pub use sizing::PlanSize;
+// The most files, empty files and empty folders one job may hold.
+pub use weaver_posting::MAX_JOB_FILES;
+// Why a running job's lanes wait, as its live progress carries it.
+pub use weaver_posting::{PostHold, PostHoldCode};
+pub use weaver_server_posting_store as store;

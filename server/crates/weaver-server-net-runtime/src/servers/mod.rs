@@ -5,6 +5,7 @@ pub mod connectivity;
 pub use weaver_server_net::servers::latency_band;
 pub use weaver_server_net::servers::model;
 pub mod persistence;
+pub mod posting_upload;
 pub use weaver_server_net::servers::queries;
 pub use weaver_server_net::servers::record;
 pub mod repository;

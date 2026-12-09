@@ -303,6 +303,7 @@ impl Pipeline {
         }
         crate::post_processing::events::wake_queue(db.clone());
         let nntp = Arc::new(nntp);
+        shared_state.set_nntp_client(Arc::clone(&nntp));
         shared_state.set_nntp_runtime_activation(NntpRuntimeActivation {
             generation: 0,
             configured_connections: total_connections,
@@ -535,6 +536,7 @@ impl Pipeline {
             download_dispatch_stall: None,
             download_stall_recovery,
             download_pass_fill_servers: None,
+            download_pass_posting_filled: weaver_nntp::ServerSet::EMPTY,
             download_pass_provider_policy: None,
             download_retry_storm_window: None,
             download_retry_storm: None,

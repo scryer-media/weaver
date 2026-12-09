@@ -29,6 +29,7 @@ fn direct_route() -> Arc<RouteDialer> {
         egress_controls: Arc::new(ServerTransferRegistry::new()),
         runtime: tokio::runtime::Handle::current(),
         server: 0,
+        direction: Default::default(),
     })
 }
 

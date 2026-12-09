@@ -382,6 +382,230 @@ mod tests {
         assert_eq!(old, 0);
     }
 
+    // 0145: a server kept before it may not be posted to, and neither may
+    // one added after it that does not say.
+    #[tokio::test]
+    async fn migration_145_leaves_every_server_not_allowed_posting() {
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(144), true)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO servers (id, host, port, tls, connections, active, priority, backfill)
+             VALUES (1, 'news.example.test', 563, 1, 8, 1, 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            145,
+            145,
+        )
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "INSERT INTO servers (id, host, port, tls, connections, active, priority, backfill)
+             VALUES (2, 'news2.example.test', 563, 1, 8, 1, 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let allowed: Vec<(i64, bool)> =
+            sqlx::query_as("SELECT id, posting_allowed FROM servers ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(allowed, vec![(1, false), (2, false)]);
+    }
+
+    // 0146: the upload and posting tables come in empty over a database at
+    // 145, take a job (a usenet post unless told otherwise), its state and a
+    // profile, and serve the job reads by index.
+    #[tokio::test]
+    async fn migration_146_adds_the_upload_and_posting_tables() {
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(145), true)
+            .await
+            .unwrap();
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            146,
+            146,
+        )
+        .await
+        .unwrap();
+
+        let jobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM upload_jobs")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(jobs, 0);
+        sqlx::query(
+            "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+             VALUES (10000, 'job', 0, 1, '/base')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let kind: i64 = sqlx::query_scalar("SELECT kind FROM upload_jobs WHERE id = 10000")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(kind, 0, "a job is a usenet post unless told otherwise");
+        sqlx::query(
+            "INSERT INTO upload_job_state (job_id, plan_format, plan) VALUES (10000, 1, X'00')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO posting_profiles (name, settings) VALUES ('p', '{\"version\":1}')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let duplicate =
+            sqlx::query("INSERT INTO posting_profiles (name, settings) VALUES ('p', '{}')")
+                .execute(&pool)
+                .await;
+        assert!(duplicate.is_err(), "a profile name is unique");
+
+        for (sql, index) in [
+            (
+                "EXPLAIN QUERY PLAN SELECT id FROM upload_jobs WHERE status = 0 ORDER BY id LIMIT 1",
+                "upload_jobs_status_id",
+            ),
+            (
+                "EXPLAIN QUERY PLAN SELECT id FROM upload_jobs WHERE settled_at < 5 ORDER BY settled_at LIMIT 10",
+                "upload_jobs_settled_at",
+            ),
+        ] {
+            let plan: Vec<(i64, i64, i64, String)> =
+                sqlx::query_as(sql).fetch_all(&pool).await.unwrap();
+            assert!(
+                plan.iter().any(|(_, _, _, detail)| detail.contains(index)),
+                "{sql}: {plan:?}"
+            );
+        }
+    }
+
+    // 0148: torrent upload jobs keep their options in `upload_torrents`, and
+    // the pick and counts range on the kind first.
+    #[tokio::test]
+    async fn migration_148_adds_the_torrent_upload_table() {
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(147), true)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO upload_jobs (id, name, status, created_at, base_dir, staging_bytes)
+             VALUES (10000, 'job', 0, 1, '/base', 7)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            148,
+            148,
+        )
+        .await
+        .unwrap();
+
+        let kept: (i64, i64) =
+            sqlx::query_as("SELECT kind, staging_bytes FROM upload_jobs WHERE id = 10000")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            kept,
+            (0, 7),
+            "a job written before keeps its kind and staging"
+        );
+        sqlx::query(
+            "INSERT INTO upload_torrents (job_id, source_path, format, piece_length,
+             total_pieces, private, ignore_dotfiles, start_seeding, trackers, web_seeds)
+             VALUES (10000, '/base/a', 3, 16384, 1, 0, 1, 1, '[]', '[]')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let duplicate = sqlx::query(
+            "INSERT INTO upload_torrents (job_id, source_path, format, piece_length,
+             total_pieces, private, ignore_dotfiles, start_seeding, trackers, web_seeds)
+             VALUES (10000, '/base/b', 3, 16384, 1, 0, 1, 1, '[]', '[]')",
+        )
+        .execute(&pool)
+        .await;
+        assert!(duplicate.is_err(), "one torrent row per job");
+
+        for (sql, index) in [
+            (
+                "EXPLAIN QUERY PLAN SELECT id FROM upload_jobs WHERE kind = 0 AND status = 0 \
+                 ORDER BY id LIMIT 1",
+                "upload_jobs_kind_status_id",
+            ),
+            (
+                "EXPLAIN QUERY PLAN SELECT MIN(staging_bytes) FROM upload_jobs \
+                 WHERE kind = 0 AND status = 0",
+                "upload_jobs_kind_status_staging",
+            ),
+            (
+                "EXPLAIN QUERY PLAN SELECT status, COUNT(*) FROM upload_jobs \
+                 WHERE kind = 1 AND status < 6 GROUP BY status",
+                "upload_jobs_kind_status",
+            ),
+            (
+                "EXPLAIN QUERY PLAN SELECT id FROM upload_jobs WHERE status = 0 ORDER BY id DESC LIMIT 5",
+                "upload_jobs_status_id",
+            ),
+        ] {
+            let plan: Vec<(i64, i64, i64, String)> =
+                sqlx::query_as(sql).fetch_all(&pool).await.unwrap();
+            assert!(
+                plan.iter().any(|(_, _, _, detail)| detail.contains(index)),
+                "{sql}: {plan:?}"
+            );
+        }
+        let gone: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'upload_jobs_status_staging'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(gone, 0, "the kind-blind staging index is dropped");
+    }
+
     #[tokio::test]
     async fn migration_135_deletes_the_stored_signing_secret() {
         let catalog = embedded_catalog().unwrap();
@@ -793,7 +1017,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 144);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 148);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -861,7 +1085,9 @@ mod tests {
         pool.close().await;
         let db = crate::Database::open(&db_path).unwrap();
         db.validate_backup_catalog().unwrap();
-        assert_eq!(db.list_servers().unwrap().len(), 1);
+        let servers = db.list_servers().unwrap();
+        assert_eq!(servers.len(), 1);
+        assert!(!servers[0].posting_allowed);
     }
 
     #[tokio::test]

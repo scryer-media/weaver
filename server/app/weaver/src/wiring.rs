@@ -103,6 +103,7 @@ pub(crate) fn build_nntp_client(
     }
     let servers = weaver_server_core::runtime::reload::nntp_server_pool_configs(
         &config.servers,
+        config.posting.enabled,
         proxies,
         &policy_registry.transfer_registry(),
         buffer_profile,
@@ -393,6 +394,7 @@ mod tests {
             supports_pipelining: true,
             pipelining_depth: Some(4),
             tls_name_mismatch_certificate_der: Some(vec![1, 2, 3]),
+            posting_allowed: false,
             priority: 0,
             backfill: false,
             retention_days: 0,

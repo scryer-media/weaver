@@ -459,6 +459,9 @@ pub struct TorrentRecord {
     pub sequential: bool,
     // Whether each file's first and last pieces are fetched first.
     pub first_last_piece_first: bool,
+    // Whether the operator set it to super-seed; a check that ended short
+    // of a seed turned it off.
+    pub super_seeding: bool,
     // The directory it was asked to put its files under, None for its
     // category's, and how they are laid out there, None for a folder of
     // its own.

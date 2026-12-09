@@ -96,6 +96,8 @@ pub struct Config {
     pub upload_cap: Option<u64>,
     #[serde(default)]
     pub torrent: TorrentConfig,
+    #[serde(default)]
+    pub posting: PostingConfig,
     // Path to the config file on disk. Not serialized to TOML.
     #[serde(skip)]
     pub config_path: Option<PathBuf>,
@@ -289,6 +291,7 @@ mod tests {
                 supports_pipelining: false,
                 pipelining_depth: None,
                 tls_name_mismatch_certificate_der: None,
+                posting_allowed: false,
                 priority: 0,
                 backfill: false,
                 retention_days: 0,
@@ -313,6 +316,7 @@ mod tests {
             seeding: None,
             upload_cap: None,
             torrent: TorrentConfig::default(),
+            posting: PostingConfig::default(),
             config_path: None,
         }
     }

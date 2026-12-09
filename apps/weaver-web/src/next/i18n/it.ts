@@ -98,6 +98,8 @@ export const nextIt: LocaleDictionary = {
   // Shared components
   "next.common.clear": "Cancella",
   "next.common.remove": "Rimuovi",
+  "next.common.confirm": "Conferma",
+  "next.confirmOnce.dontShowAgain": "Non mostrare più",
   "next.common.edit": "Modifica",
   "next.common.on": "Sì",
   "next.common.off": "No",
@@ -909,6 +911,12 @@ export const nextIt: LocaleDictionary = {
   "next.status.wait.fetch_waiting": "Nessun peer dai tracker",
   "next.status.wait.login_refused":
     "In attesa: accesso rifiutato da {{server}}",
+  "next.status.wait.connections_posting":
+    "In attesa di una connessione: gli upload le usano tutte",
+  "next.status.wait.byte_pressure":
+    "In attesa: i dati scaricati sono ancora in scrittura",
+  "next.status.wait.no_server": "Nessun server configurato",
+  "next.status.wait.checkpoint": "Trattenuto dal suo punto di ripresa",
   "next.status.diskShort": "Scrittura su disco",
   "next.status.diskWriting":
     "Scrittura su disco · {{waiting}} in attesa su {{volume}} · {{rate}}",
@@ -2768,6 +2776,9 @@ export const nextIt: LocaleDictionary = {
   "next.torrent.removeAnyway": "Rimuovi comunque",
   "next.torrent.seedingCell": "Rapporto · upload",
   "next.torrent.force": "Forza",
+  "next.torrent.superSeeding": "Super seeding",
+  "next.torrent.superSeedingConfirm":
+    "Il super seeding non ti fa condividere di più né più velocemente. Usalo solo se stai caricando questo torrent, se il tuo tracker lo consente o se sai esattamente cosa stai facendo.",
   "next.torrent.needsCertificate": "Serve un certificato",
   "next.torrent.checkingResumeData": "Verifica dei dati di ripresa",
   "next.torrent.filesMissing": "File mancanti",
@@ -2957,6 +2968,9 @@ export const nextIt: LocaleDictionary = {
   "next.networking.routes.type": "Tipo",
   "next.networking.routes.typeHttp": "HTTP",
   "next.networking.routes.typeUsenet": "Usenet",
+  "next.networking.routes.typePosting": "Pubblicazione Usenet",
+  "next.networking.routes.sameAsDownload": "Come il download",
+  "next.networking.postingRoute": "{{name}} (pubblicazione)",
   "next.networking.routes.typeTorrent": "Torrent",
   "next.networking.routes.live": "In tempo reale",
   "next.networking.routes.empty":
@@ -3461,4 +3475,259 @@ export const nextIt: LocaleDictionary = {
     "Un server scelto non è più in elenco. Aggiorna l'elenco e scegli di nuovo.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Scegli tra 1 e {{max}} server diversi.",
+  "next.posting.refusal.POSTING_DISABLED":
+    "La pubblicazione è disattivata. Attivala nelle Impostazioni.",
+  "next.posting.refusal.POSTING_NO_GROUPS":
+    "Indica almeno un newsgroup, per questo lavoro, il suo profilo o i tuoi predefiniti.",
+  "next.posting.refusal.POSTING_NO_FROM":
+    "Indica un indirizzo From, per questo lavoro, il suo profilo o i tuoi predefiniti.",
+
+  // Posting
+  "next.nav.upload": "Carica",
+  "next.settings.panel.posting": "Pubblicazione su Usenet",
+  "next.posting.enabled": "Attivo",
+  "next.posting.enabledHelp":
+    "Pubblica file sui server che lo consentono. Disattivata, nulla della pubblicazione si mostra o viene eseguito; i lavori già creati restano in elenco.",
+  "next.posting.saveFailed":
+    "Non è stato possibile salvare l'impostazione di pubblicazione.",
+  "next.posting.note": "file su Usenet o un nuovo torrent",
+  "next.posting.tab.jobs": "Lavori",
+  "next.posting.tab.new": "Nuovo caricamento",
+  "next.posting.tab.settings": "Predefiniti e profili",
+  "next.posting.jobs": "Lavori di pubblicazione",
+  "next.posting.listFailed":
+    "Non è stato possibile leggere i lavori di pubblicazione.",
+  "next.posting.emptyTitle": "Nessun lavoro di pubblicazione",
+  "next.posting.emptyBody": "Un lavoro che avvii compare qui.",
+  "next.posting.loadMore": "Carica altri",
+  "next.posting.allStatuses": "Tutti gli stati",
+  "next.posting.statusFilter": "Stato",
+  "next.posting.name": "Nome",
+  "next.posting.statusColumn": "Stato",
+  "next.posting.progressColumn": "Avanzamento",
+  "next.posting.size": "Dimensione",
+  "next.posting.status.QUEUED": "In coda",
+  "next.posting.status.PREPARING": "In preparazione",
+  "next.posting.status.POSTING": "In pubblicazione",
+  "next.posting.status.CHECKING": "In verifica",
+  "next.posting.status.PAUSED": "In pausa",
+  "next.posting.status.HELD": "Trattenuto",
+  "next.posting.status.POSTED": "Pubblicato",
+  "next.posting.status.FAILED": "Non riuscito",
+  "next.posting.status.CANCELLED": "Annullato",
+  "next.posting.status.HASHING": "Hashing",
+  "next.posting.status.CREATED": "Creato",
+  "next.posting.kind.USENET": "Usenet",
+  "next.posting.kind.TORRENT": "Torrent",
+  "next.posting.kindChoice": "Cosa creare",
+  "next.posting.kindColumn": "Tipo",
+  "next.posting.hashedPieces": "Pezzi elaborati",
+  "next.posting.newTorrent": "Nuovo torrent",
+  "next.posting.chooseFile": "Scegli file",
+  "next.posting.chooseFolder": "Scegli cartella",
+  "next.posting.pieceSizeAuto": "Automatica",
+  "next.posting.torrent.title": "Torrent",
+  "next.posting.torrent.source": "Origine",
+  "next.posting.torrent.format": "Formato",
+  "next.posting.torrent.pieceSize": "Dimensione pezzo",
+  "next.posting.torrent.pieces": "Pezzi",
+  "next.posting.torrent.private": "Privato",
+  "next.posting.torrent.trackers": "Tracker",
+  "next.posting.torrent.webSeeds": "Web seed",
+  "next.posting.torrent.comment": "Commento",
+  "next.posting.torrent.infoSource": "Etichetta di origine",
+  "next.posting.torrent.ignoreDotfiles": "Escludi i file nascosti",
+  "next.posting.torrent.startSeeding": "Avvia il seeding",
+  "next.posting.torrent.infoHashV1": "Info hash v1",
+  "next.posting.torrent.infoHashV2": "Info hash v2",
+  "next.posting.torrent.seeding": "Seeding",
+  "next.posting.torrentFormat.HYBRID": "Ibrido (v1 + v2)",
+  "next.posting.torrentFormat.V1": "v1",
+  "next.posting.torrentFormat.V2": "v2",
+  "next.posting.openTorrent": "Apri torrent",
+  "next.posting.downloadTorrent": "Scarica .torrent",
+  "next.posting.torrentFileSaved": "{{name}}.torrent salvato.",
+  "next.posting.torrentFileFailed": "Impossibile scaricare il .torrent.",
+  "next.posting.addTrackerTorrent": "Aggiungi il .torrent del tracker",
+  "next.posting.trackerTorrentFailed":
+    "Impossibile aggiungere il .torrent del tracker.",
+  "next.posting.trackerOutcome.REPLACED":
+    "La copia del tracker ora fa seeding al posto del torrent creato.",
+  "next.posting.trackerOutcome.ALREADY_SEEDING":
+    "Già in seeding: i tracker della copia sono stati aggiunti.",
+  "next.posting.help.torrentSource":
+    "Un file o una cartella all’interno di una cartella in cui si possono salvare i download.",
+  "next.posting.help.torrentFormat":
+    "I torrent ibridi si aprono nei client v1 e v2.",
+  "next.posting.help.torrentPieceSize":
+    "Automatica la sceglie in base alla dimensione dei dati.",
+  "next.posting.help.torrentPrivate":
+    "Un torrent privato usa solo i suoi tracker: niente DHT, scambio di peer o rilevamento locale.",
+  "next.posting.help.torrentTrackers":
+    "Un URL di annuncio per riga; una riga vuota inizia il livello successivo.",
+  "next.posting.help.torrentWebSeeds": "Un URL per riga.",
+  "next.posting.help.torrentInfoSource":
+    "Scritta nelle info del torrent, dà a un torrent creato per un tracker il proprio info hash.",
+  "next.posting.help.torrentIgnoreDotfiles":
+    "File e cartelle il cui nome inizia con un punto non vengono inclusi.",
+  "next.posting.help.torrentStartSeeding":
+    "Fai seeding del torrent creato dove si trova la sua origine.",
+  "next.posting.backToJobs": "Torna ai lavori",
+  "next.posting.jobFailed":
+    "Non è stato possibile leggere il lavoro di pubblicazione.",
+  "next.posting.jobGone": "Lavoro non trovato",
+  "next.posting.jobGoneBody": "Questo lavoro di pubblicazione non esiste più.",
+  "next.posting.downloadNzb": "Scarica NZB",
+  "next.posting.downloadFailedNzb": "Scarica NZB non riuscito",
+  "next.posting.nzbFailed": "Non è stato possibile scaricare l'NZB.",
+  "next.posting.nzbSaved": "{{name}} salvato.",
+  "next.posting.remove": "Rimuovi lavoro",
+  "next.posting.removeBody":
+    "Rimuovere {{name}}, il suo NZB e i suoi file di preparazione? Gli articoli già pubblicati restano sui server.",
+  "next.posting.error": "Errore",
+  "next.posting.progress": "Avanzamento",
+  "next.posting.postedArticles": "Articoli pubblicati",
+  "next.posting.sentArticles": "Articoli inviati",
+  "next.posting.checkedArticles": "Articoli verificati",
+  "next.posting.sentBytes": "Inviato",
+  "next.posting.failedTries": "Tentativi falliti",
+  "next.posting.reposts": "Ripubblicazioni",
+  "next.posting.heldBy": "In attesa",
+  "next.posting.hold.POSTING_HELD_UPLOAD_QUOTA": "Quota di upload raggiunta",
+  "next.posting.hold.POSTING_HELD_UPLOAD_LIMIT_ZERO":
+    "Il limite di upload è zero",
+  "next.posting.hold.POSTING_HELD_ROUTE_DOWN":
+    "La rotta di pubblicazione non è disponibile",
+  "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
+    "Server non raggiungibile; nuovi tentativi in corso",
+  "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
+    "Tutte le connessioni al server sono in uso; in attesa di una",
+  "next.posting.elapsed": "Trascorso",
+  "next.posting.firstRunTitle": "Prima del primo lavoro",
+  "next.posting.firstRunNote":
+    "Ogni lavoro richiede newsgroup e un indirizzo From. Indicali qui per questo lavoro e salvali come tuoi predefiniti per indicarli una volta sola.",
+  "next.posting.saveAsDefaults": "Salva come miei predefiniti",
+  "next.posting.saveAsProfile": "Salva come profilo",
+  "next.posting.savedDefaults": "Predefiniti salvati.",
+  "next.posting.savedProfile": "Profilo {{name}} salvato.",
+  "next.posting.layersFailed":
+    "Non è stato possibile leggere i predefiniti e i profili di pubblicazione.",
+  "next.posting.baseDir": "Cartella di base",
+  "next.posting.inputs": "File e cartelle",
+  "next.posting.removeInput": "Rimuovi dal lavoro",
+  "next.posting.addFile": "Aggiungi file",
+  "next.posting.addFolder": "Aggiungi cartella",
+  "next.posting.profile": "Profilo",
+  "next.posting.noProfile": "Nessun profilo",
+  "next.posting.newJob": "Nuovo lavoro",
+  "next.posting.overrides": "Impostazioni di questo lavoro",
+  "next.posting.overridesNote": "ogni campo dice da dove viene il suo valore",
+  "next.posting.plan": "Anteprima",
+  "next.posting.planFiles": "File",
+  "next.posting.planArticles": "Articoli",
+  "next.posting.planPayload": "Dati utili",
+  "next.posting.planRecovery": "Recupero",
+  "next.posting.planStaging": "Spazio di preparazione",
+  "next.posting.preview": "Anteprima",
+  "next.posting.start": "Avvia",
+  "next.posting.profileName": "Nome del profilo",
+  "next.posting.help.name": "Il nome del lavoro, mostrato nell'elenco.",
+  "next.posting.help.baseDir":
+    "La cartella in cui si trovano gli input; i nomi pubblicati sono relativi a essa.",
+  "next.posting.help.inputs":
+    "File e cartelle dentro la cartella di base; una cartella viene pubblicata con tutto il suo contenuto.",
+  "next.posting.help.profile":
+    "Un insieme di impostazioni salvato da cui parte il lavoro.",
+  "next.posting.help.groups":
+    "I newsgroup in cui pubblicare, separati da virgole.",
+  "next.posting.help.from": "L'intestazione From di ogni articolo.",
+  "next.posting.help.domain": "Il dominio dei Message-ID degli articoli.",
+  "next.posting.help.obfuscation":
+    "Nessuno pubblica i nomi così come sono; Nomi nasconde i nomi dei file negli oggetti; Completo nasconde oggetti, mittenti e Message-ID.",
+  "next.posting.help.articleBytes": "I byte di dati utili di un articolo.",
+  "next.posting.help.lineLength": "La lunghezza di riga yEnc.",
+  "next.posting.help.check":
+    "Se gli articoli pubblicati vengono verificati sul server.",
+  "next.posting.help.checkDelayMs":
+    "Quanto attendere prima di verificare, in millisecondi.",
+  "next.posting.help.recovery": "Il set di recupero pubblicato con i file.",
+  "next.posting.help.laneCount":
+    "Il massimo di connessioni su cui il lavoro pubblica insieme.",
+  "next.posting.field.groups": "Newsgroup",
+  "next.posting.field.from": "From",
+  "next.posting.field.domain": "Dominio dei Message-ID",
+  "next.posting.field.obfuscation": "Offuscamento",
+  "next.posting.field.articleBytes": "Dimensione articolo",
+  "next.posting.field.lineLength": "Lunghezza di riga",
+  "next.posting.field.check": "Verifica articoli",
+  "next.posting.field.checkDelayMs": "Ritardo di verifica",
+  "next.posting.field.recovery": "Recupero",
+  "next.posting.field.laneCount": "Connessioni",
+  "next.posting.layer.JOB": "Impostato per questo lavoro",
+  "next.posting.layer.PROFILE": "Dal profilo",
+  "next.posting.layer.DEFAULTS": "Dai tuoi predefiniti",
+  "next.posting.layer.BUILT_IN": "Integrato",
+  "next.posting.inherit": "Eredita ({{value}})",
+  "next.posting.on": "Attivo",
+  "next.posting.off": "Disattivo",
+  "next.posting.obfuscation.NONE": "Nessuno",
+  "next.posting.obfuscation.NAMES": "Nomi",
+  "next.posting.obfuscation.FULL": "Completo",
+  "next.posting.recovery.NONE": "Nessuno",
+  "next.posting.recovery.PAR_2": "PAR2",
+  "next.posting.recovery.PAR_3": "PAR3",
+  "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 e PAR3",
+  "next.posting.packaging.DIRECT": "Diretto",
+  "next.posting.packaging.SEVEN_Z": "Archivio 7z",
+  "next.posting.field.packaging": "Impacchettamento",
+  "next.posting.field.compress": "Comprimi",
+  "next.posting.help.compress":
+    "Se un lavoro 7z comprime i suoi file; spento, ogni file è archiviato così com'è.",
+  "next.posting.compressNote":
+    "I file non comprimibili sono archiviati direttamente; quelli comprimibili sono archiviati con LZMA2 livello 3",
+  "next.posting.help.packaging":
+    "Diretto pubblica ogni file così com'è; 7z li raccoglie in un archivio pubblicato al loro posto, con il set di recupero fatto sull'archivio.",
+  "next.posting.planArchive": "Archivio",
+  "next.posting.planEmpty": "Voci vuote",
+  "next.posting.planEmptyPacked": "{{files}} e {{folders}}, nell'archivio",
+  "next.posting.planEmptyLeftOut": "{{files}} e {{folders}}, non pubblicati",
+  "next.posting.planEmptyRecorded":
+    "{{files}} e {{folders}}, registrati nel set PAR3",
+  "next.posting.cancelJob": "Annulla lavoro",
+  "next.posting.keepJob": "Mantieni lavoro",
+  "next.posting.cancelBody":
+    "Annullare {{name}}? I suoi file di preparazione vengono eliminati. Gli articoli già pubblicati restano sui server.",
+  "next.posting.firstRunNoteJob":
+    "Ogni lavoro richiede newsgroup e un indirizzo From. Indicali qui per questo lavoro; una chiave di amministratore può salvarli come predefiniti.",
+  "next.posting.planEmptyFiles.one": "{{count}} file",
+  "next.posting.planEmptyFiles.other": "{{count}} file",
+  "next.posting.planEmptyFolders.one": "{{count}} cartella",
+  "next.posting.planEmptyFolders.other": "{{count}} cartelle",
+  "next.posting.planRecoveryNote":
+    "I file di recupero pubblicati con il lavoro: {{share}} dei dati utili.",
+  "next.posting.planRecoveryNoteBare":
+    "I file di recupero pubblicati con il lavoro.",
+  "next.posting.range": "da {{min}} a {{max}}",
+  "next.posting.rangeAtLeast": "{{min}} o più",
+  "next.posting.allowed": "Consentito: {{range}}.",
+  "next.posting.invalidWhole": "Inserisci un numero intero, {{range}}.",
+  "next.posting.invalidRange": "Fuori intervallo: {{range}}.",
+  "next.posting.reset": "Ripristina",
+  "next.posting.defaults": "I miei predefiniti",
+  "next.posting.defaultsNote":
+    "usati da ogni lavoro a meno che il suo profilo o il lavoro imposti un campo",
+  "next.posting.profiles": "Profili",
+  "next.posting.addProfile": "Aggiungi profilo",
+  "next.posting.noProfiles": "Nessun profilo salvato.",
+  "next.posting.deleteProfile": "Elimina profilo",
+  "next.posting.deleteProfileBody":
+    "Eliminare il profilo {{name}}? I lavori già creati mantengono le loro impostazioni.",
+  "next.providers.posting": "Pubblicazione",
+  "next.providers.postingAllowed": "Consenti pubblicazione",
+  "next.providers.postingAllowedHelp":
+    "I lavori di pubblicazione possono pubblicare su questo server.",
+  "next.providers.postingDownloadRoute": "Usa il percorso di download",
+  "next.providers.postingDownloadRouteHelp":
+    "Disattivato, le pubblicazioni escono da un percorso proprio, impostato sotto.",
+  "next.providers.testPosting": "Prova il percorso di pubblicazione",
 };

@@ -28,6 +28,7 @@ pub struct ServerRecord {
     pub download_quota_monthly_reset_day: u8,
     pub tls_ca_cert: Option<String>,
     pub tls_name_mismatch_certificate_der: Option<Vec<u8>>,
+    pub posting_allowed: bool,
 }
 
 impl ServerRecord {
@@ -57,6 +58,7 @@ impl ServerRecord {
             },
             tls_ca_cert: self.tls_ca_cert.map(std::path::PathBuf::from),
             tls_name_mismatch_certificate_der: self.tls_name_mismatch_certificate_der,
+            posting_allowed: self.posting_allowed,
         }
     }
 
@@ -87,6 +89,7 @@ impl ServerRecord {
                 .as_ref()
                 .map(|path| path.display().to_string()),
             tls_name_mismatch_certificate_der: server.tls_name_mismatch_certificate_der.clone(),
+            posting_allowed: server.posting_allowed,
         }
     }
 }

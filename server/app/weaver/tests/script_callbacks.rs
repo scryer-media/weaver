@@ -163,6 +163,7 @@ fn config(data: &Path) -> SharedConfig {
         upload_cap: None,
         seeding: None,
         torrent: Default::default(),
+        posting: Default::default(),
         data_dir: data.to_string_lossy().into_owned(),
         intermediate_dir: None,
         complete_dir: None,

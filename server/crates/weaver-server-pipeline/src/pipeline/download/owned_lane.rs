@@ -795,6 +795,17 @@ impl OwnedDownloadLanePool {
         }
         asked
     }
+
+    // `warm`, for tests outside the crate.
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    pub fn warm_for_test(
+        &self,
+        nntp: &Arc<weaver_nntp::NntpClient>,
+        seat: weaver_nntp::pool::ServerId,
+        limit: usize,
+    ) -> usize {
+        self.warm(nntp, weaver_nntp::ServerSet::EMPTY, 750_000, seat, limit)
+    }
 }
 
 // Hand `work` to the worker `claimed` for it; when none was idle, start one
@@ -1848,7 +1859,12 @@ pub fn run_owned_lane(
                 (
                     Err(weaver_nntp::client::BlockingBodyLaneAcquireError::RouteCapacity(error)),
                     Some(server),
-                ) => nntp.pool().join_route_line(server, error, turn.is_some()),
+                ) => nntp.pool().join_route_line(
+                    server,
+                    weaver_nntp::pool::RouteRole::Download,
+                    error,
+                    turn.is_some(),
+                ),
                 _ => None,
             };
             let Some(joined) = joined else {
@@ -1968,6 +1984,8 @@ pub fn run_owned_lane(
     let mut inflight: VecDeque<(DownloadWork, Arc<LaneLeaseContext>)> = VecDeque::new();
     let mut pending_refill: Option<oneshot::Receiver<DownloadLaneRefillResponse>> = None;
     let mut refill_denied = false;
+    // When the idle hold a mid-flight denial ended began, if it ended one.
+    let mut denied_idle_since: Option<Instant> = None;
     let mut stop: Option<LaneStop> = None;
     let mut stats_mark = lane.stats();
     // The claim on the one fetch of a shared article, while its BODY is the
@@ -2013,13 +2031,17 @@ pub fn run_owned_lane(
                         // lane's results were still landing, so it gets one
                         // more chance once the pipe is actually dry; until
                         // then, do not re-ask and spin.
-                        _ => refill_denied = true,
+                        _ => {
+                            refill_denied = true;
+                            denied_idle_since = response.idle_since;
+                        }
                     }
                 }
                 Err(oneshot::error::TryRecvError::Empty) => {}
                 Err(oneshot::error::TryRecvError::Closed) => {
                     pending_refill = None;
                     refill_denied = true;
+                    denied_idle_since = None;
                 }
             }
         }
@@ -2189,6 +2211,7 @@ pub fn run_owned_lane(
                     server_idx,
                     supports_pipelining,
                     current_mode: booked_mode,
+                    idle_since: None,
                     response_tx,
                 })
                 .is_ok()
@@ -2221,6 +2244,12 @@ pub fn run_owned_lane(
                     .is_some_and(|lease| !lease.works.is_empty())
             });
             if !answered_with_work {
+                // A denial that ended an idle hold said when the hold began;
+                // the retry hands it back, so the actor holds it only for
+                // what is left of that window.
+                let idle_since = answer
+                    .as_ref()
+                    .map_or(denied_idle_since, |response| response.idle_since);
                 let (retry_tx, retry_rx) = oneshot::channel();
                 if refill_tx
                     .blocking_send(DownloadLaneRefillRequest {
@@ -2229,6 +2258,7 @@ pub fn run_owned_lane(
                         server_idx,
                         supports_pipelining,
                         current_mode: booked_mode,
+                        idle_since,
                         response_tx: retry_tx,
                     })
                     .is_err()
@@ -2262,6 +2292,7 @@ pub fn run_owned_lane(
                             .map(|work| (work, Arc::clone(&context))),
                     );
                     refill_denied = false;
+                    denied_idle_since = None;
                     continue;
                 }
                 _ => {

@@ -374,6 +374,11 @@ async fn import_stable_state_to_postgres(pool: PgPool, src: PathBuf) -> Result<(
         if *table == "job_history" {
             columns.retain(|column| !matches!(column.name.as_str(), "release_name" | "search_key"));
         }
+        // A legacy import never gives a server leave to post, as the SQLite
+        // import does not: the column keeps its default, off.
+        if *table == "servers" {
+            columns.retain(|column| column.name != "posting_allowed");
+        }
         if columns.is_empty() {
             return Err(StateError::Database(format!(
                 "restore target is missing table {table}"

@@ -51,6 +51,12 @@ pub struct TestHarness {
     // The data used recorder the schema holds, when the harness was built
     // with one.
     pub usage_recorder: Option<Arc<weaver_server_core::operations::UsageRecorder>>,
+    // The posting service the schema holds, when the harness was built with
+    // one.
+    pub posting: Option<weaver_server_core::posting::PostingService>,
+    // The torrent creation service the schema holds, built beside a posting
+    // service with no torrent client, so torrents are off for it.
+    pub torrent_create: Option<weaver_server_core::torrent_create::TorrentCreateService>,
     _scheduler_task: JoinHandle<()>,
     _tempdir: tempfile::TempDir,
 }
@@ -156,12 +162,45 @@ impl TestHarness {
         .await
     }
 
+    // Like [`TestHarness::new`] but with a posting service in the schema,
+    // switched on or off, over no news servers.
+    pub async fn new_with_posting(enabled: bool) -> Self {
+        Self::build(
+            true,
+            weaver_server_core::security::RuntimeSecurityConfig::default(),
+            None,
+            None,
+            None,
+            Some(enabled),
+        )
+        .await
+    }
+
     async fn new_with_options_and_security(
         spawn_history_delete_worker: bool,
         security: weaver_server_core::security::RuntimeSecurityConfig,
         usage_recorder: Option<Arc<weaver_server_core::operations::UsageRecorder>>,
         torrent_port_pin: Option<u16>,
         vpn_http: Option<Arc<dyn weaver_server_core::vpn_accounts::ProviderHttp>>,
+    ) -> Self {
+        Self::build(
+            spawn_history_delete_worker,
+            security,
+            usage_recorder,
+            torrent_port_pin,
+            vpn_http,
+            None,
+        )
+        .await
+    }
+
+    async fn build(
+        spawn_history_delete_worker: bool,
+        security: weaver_server_core::security::RuntimeSecurityConfig,
+        usage_recorder: Option<Arc<weaver_server_core::operations::UsageRecorder>>,
+        torrent_port_pin: Option<u16>,
+        vpn_http: Option<Arc<dyn weaver_server_core::vpn_accounts::ProviderHttp>>,
+        posting_enabled: Option<bool>,
     ) -> Self {
         let tempdir = tempfile::TempDir::new().expect("failed to create tempdir");
         let mut db = Database::open_in_memory().expect("failed to open in-memory DB");
@@ -180,6 +219,7 @@ impl TestHarness {
             upload_cap: None,
             seeding: None,
             torrent,
+            posting: Default::default(),
             data_dir: tempdir.path().to_string_lossy().to_string(),
             intermediate_dir: None,
             complete_dir: None,
@@ -268,6 +308,33 @@ impl TestHarness {
             );
         let log_buffer =
             weaver_server_core::runtime::log_buffer::LogRingBuffer::with_default_capacity();
+        let posting = match posting_enabled {
+            Some(enabled) => {
+                let env = weaver_server_core::posting::PostingEnv::new(
+                    tempdir.path().join("intermediate"),
+                    tempdir.path().to_path_buf(),
+                    Arc::new(|| None),
+                );
+                Some(
+                    weaver_server_core::posting::PostingService::start(db.clone(), env, enabled)
+                        .await,
+                )
+            }
+            None => None,
+        };
+        let torrent_create = match posting_enabled {
+            Some(_) => Some(
+                weaver_server_core::torrent_create::TorrentCreateService::start(
+                    db.clone(),
+                    weaver_server_core::torrent_create::TorrentCreateEnv::new(
+                        tempdir.path().to_path_buf(),
+                    ),
+                    None,
+                )
+                .await,
+            ),
+            None => None,
+        };
         let schema = build_schema(SchemaContext {
             handle: handle.clone(),
             pipeline_state: shared_state.clone(),
@@ -323,6 +390,8 @@ impl TestHarness {
             torrent_availability: weaver_server_core::torrents::TorrentAvailability::AVAILABLE,
             usage_recorder: usage_recorder.clone(),
             vpn_accounts,
+            posting: posting.clone(),
+            torrent_create: torrent_create.clone(),
         });
 
         Self {
@@ -339,6 +408,8 @@ impl TestHarness {
             update_check,
             log_buffer,
             usage_recorder,
+            posting,
+            torrent_create,
             _scheduler_task: scheduler_task,
             _tempdir: tempdir,
         }

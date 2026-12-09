@@ -10,7 +10,7 @@
 // be booked under.
 
 use std::sync::{Arc, atomic::Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use weaver_nntp::client::{NntpClient, NntpClientConfig};
 use weaver_server_composition::{JobId, SchedulerBlockClause};
 use weaver_server_disk::operations::disk::volume::Volume;
@@ -805,4 +805,203 @@ async fn a_job_removed_while_its_lane_is_held_for_room_leaves_no_standing_hold()
     let answer = response_rx.try_recv().expect("the idle window is over");
     assert!(answer.lease.is_none());
     assert!(pipeline.held_refills() == 0);
+}
+
+// A lane booked on a job whose queue is empty, on a server no post waits
+// for: its next ask finds no work.
+async fn lane_out_of_work(pipeline: &mut DispatchFixture, job_id: JobId) -> u64 {
+    pipeline
+        .add_files(job_id, "Out Of Work", "out-of-work", 2)
+        .await;
+    while !pipeline.ask_with_spill(0, 64, None).is_empty() {}
+    assert_eq!(queued(pipeline, job_id), 0);
+    assert!(
+        !pipeline
+            .nntp_client()
+            .pool()
+            .post_waits_for_permit(weaver_nntp::pool::ServerId(0))
+    );
+    pipeline.book_connected_lane(job_id, false)
+}
+
+// A lane out of work is held for the idle window once in all. Its first
+// ask is held for the window and parked for want of work, told when the
+// hold began; the ask it makes once its pipe is dry carries that start
+// back and is parked at once, with no second window.
+#[tokio::test]
+async fn a_lane_out_of_work_is_held_for_one_window_across_its_retry() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = DispatchFixture::scheduler(&temp_dir).await;
+    let lane_id = lane_out_of_work(&mut pipeline, JobId(41408)).await;
+    let window = DispatchFixture::idle_hold_window();
+    let start = Instant::now();
+
+    let mut first = pipeline.ask_sequential_refill_at(lane_id, None, start);
+    assert!(first.try_recv().is_err(), "the first ask is held");
+    pipeline.service_held_refills_at(start + window / 2);
+    assert!(first.try_recv().is_err(), "held within its window");
+    pipeline.service_held_refills_at(start + window);
+    let answer = first.try_recv().expect("the window is over");
+    assert!(answer.lease.is_none());
+    assert!(answer.parked_for_no_work());
+    assert_eq!(answer.idle_since(), Some(start), "told when the hold began");
+
+    let answer = pipeline
+        .ask_sequential_refill_at(lane_id, answer.idle_since(), start + window)
+        .try_recv()
+        .expect("the retry is not held for a second window");
+    assert!(answer.lease.is_none());
+    assert!(answer.parked_for_no_work());
+    assert_eq!(pipeline.held_refills(), 0);
+}
+
+// A retry after a denial that ended no idle hold (here a yield to a probe)
+// carries no start, and is held for one full window, as before.
+#[tokio::test]
+async fn a_retry_after_a_denial_without_a_hold_is_held_for_a_full_window() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = DispatchFixture::scheduler(&temp_dir).await;
+    let lane_id = lane_out_of_work(&mut pipeline, JobId(41409)).await;
+    let window = DispatchFixture::idle_hold_window();
+    let start = Instant::now();
+
+    pipeline.set_waiting_probe(0);
+    let answer = pipeline
+        .ask_sequential_refill_at(lane_id, None, start)
+        .try_recv()
+        .expect("a lane yields to a waiting probe at once");
+    assert!(answer.yielded_to_probe());
+    assert_eq!(answer.idle_since(), None, "no hold was ended");
+    pipeline.clear_waiting_probe();
+
+    let mut retry = pipeline.ask_sequential_refill_at(lane_id, answer.idle_since(), start);
+    assert!(retry.try_recv().is_err(), "the retry is held");
+    pipeline.service_held_refills_at(start + window - Duration::from_millis(1));
+    assert!(retry.try_recv().is_err(), "held for the whole window");
+    pipeline.service_held_refills_at(start + window);
+    let answer = retry.try_recv().expect("the window is over");
+    assert!(answer.parked_for_no_work());
+    assert_eq!(answer.idle_since(), Some(start));
+}
+
+// A retry that arrives with part of its window left is held only for what
+// is left of it.
+#[tokio::test]
+async fn a_retry_is_held_only_for_what_is_left_of_its_window() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = DispatchFixture::scheduler(&temp_dir).await;
+    let lane_id = lane_out_of_work(&mut pipeline, JobId(41410)).await;
+    let window = DispatchFixture::idle_hold_window();
+    let start = Instant::now();
+    let asked = start + window / 2;
+
+    let mut retry = pipeline.ask_sequential_refill_at(lane_id, Some(start), asked);
+    assert!(retry.try_recv().is_err(), "part of the window is left");
+    pipeline.service_held_refills_at(start + window - Duration::from_millis(1));
+    assert!(retry.try_recv().is_err());
+    pipeline.service_held_refills_at(start + window);
+    let answer = retry
+        .try_recv()
+        .expect("parked where the first window ends, not a window after the retry");
+    assert!(answer.lease.is_none());
+    assert!(answer.parked_for_no_work());
+    assert_eq!(answer.idle_since(), Some(start));
+    assert_eq!(pipeline.held_refills(), 0);
+}
+
+// A retry that finds work is handed the work, whatever is left of its
+// window.
+#[tokio::test]
+async fn a_retry_that_finds_work_is_handed_it() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = DispatchFixture::scheduler(&temp_dir).await;
+    let job_id = JobId(41411);
+    pipeline
+        .add_files(job_id, "Retry Finds Work", "retry-work", 2)
+        .await;
+    let lane_id = pipeline.book_connected_lane(job_id, false);
+    let window = DispatchFixture::idle_hold_window();
+    let start = Instant::now();
+
+    let lease = pipeline
+        .ask_sequential_refill_at(lane_id, Some(start), start + 2 * window)
+        .try_recv()
+        .expect("answered at once")
+        .lease
+        .expect("the retry is handed the work");
+    assert_eq!(lease.job_id(), job_id);
+    assert_eq!(pipeline.held_refills(), 0);
+}
+
+// A post waits for a permit of server 0, and download lanes hold every one.
+// A lane on that server whose refill finds nothing is not held for the idle
+// window: it parks at once for want of work, keeping its socket, so it goes
+// idle and the waiting post's recall takes it. A lane already held when the
+// post began to wait is let go on the next pass. With no post waiting, the
+// same ask is held, as before.
+#[tokio::test]
+async fn a_lane_out_of_work_is_not_held_while_a_post_waits_for_its_server() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = DispatchFixture::scheduler(&temp_dir).await;
+    let job_id = JobId(41407);
+    pipeline
+        .add_files(job_id, "Post Waits", "post-waits", 2)
+        .await;
+    while !pipeline.ask_with_spill(0, 64, None).is_empty() {}
+    assert_eq!(queued(&pipeline, job_id), 0);
+
+    // No post waits: the idle ask is held for the window.
+    let earlier = pipeline.book_connected_lane(job_id, false);
+    let mut held = pipeline.ask_sequential_refill(earlier);
+    assert!(held.try_recv().is_err(), "held while no post waits");
+    assert_eq!(pipeline.held_refills(), 1);
+
+    // Every permit of server 0 is out, and a post waits for one.
+    let nntp = pipeline.nntp_client();
+    let server = weaver_nntp::pool::ServerId(0);
+    let mut permits = Vec::new();
+    while let Ok(permit) = nntp.pool().try_acquire_blocking_permit(server) {
+        permits.push(permit);
+    }
+    assert_eq!(nntp.pool().server_load(0).0, 0, "every permit is held");
+    let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
+    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let post = std::thread::spawn({
+        let nntp = Arc::clone(&nntp);
+        move || {
+            // Polled first once the wait is counted on the server.
+            let mut told = Some(waiting_tx);
+            let stop = std::future::poll_fn(move |context| {
+                if let Some(told) = told.take() {
+                    told.send(()).unwrap();
+                }
+                std::future::Future::poll(std::pin::Pin::new(&mut stop_rx), context).map(|_| ())
+            });
+            nntp.pool().wait_permit_returned(&[server], stop)
+        }
+    });
+    waiting_rx.recv().unwrap();
+    assert_eq!(nntp.pool().socket_budget_snapshot(0).post_waiters, 1);
+
+    // A lane that runs out of work now parks at once, keeping its socket.
+    let later = pipeline.book_connected_lane(job_id, false);
+    let answer = pipeline
+        .ask_sequential_refill(later)
+        .try_recv()
+        .expect("a lane out of work is not held while a post waits for its server");
+    assert!(answer.lease.is_none());
+    assert!(answer.parked_for_no_work(), "parked idle, socket kept");
+
+    // The lane held before the post began to wait is let go on the pass.
+    pipeline.service_held_refills();
+    let answer = held
+        .try_recv()
+        .expect("a held lane is let go once a post waits for its server");
+    assert!(answer.lease.is_none());
+    assert!(answer.parked_for_no_work(), "parked idle, socket kept");
+    assert_eq!(pipeline.held_refills(), 0);
+
+    stop_tx.send(()).unwrap();
+    assert!(!post.join().unwrap(), "the post's wait ended on its stop");
+    drop(permits);
 }

@@ -265,10 +265,18 @@ impl Pipeline {
             .get(crate::jobs::Protocol::Torrent)
             .cloned();
         let torrents = torrents.as_deref().and_then(|class| class.rate());
+        // Posting is measured with seeding, the upload limit's other user.
+        let posting = self
+            .shared_state
+            .server_transfer_policy()
+            .map(|policy| policy.posting_upload().clone());
         let Some((then, before)) = self.split_sampled else {
             self.split_sampled = Some((now, usenet));
             if let Some(torrents) = torrents {
                 torrents.sample();
+            }
+            if let Some(posting) = &posting {
+                posting.sample();
             }
             return;
         };
@@ -284,6 +292,9 @@ impl Pipeline {
                 torrent: torrents.map_or(0, |torrents| torrents.sample()),
             },
         };
+        if let Some(posting) = &posting {
+            posting.sample();
+        }
         self.split_sampled = Some((now, usenet));
     }
 
@@ -323,10 +334,22 @@ impl Pipeline {
         if self.rate_limiter.rate() != rates.usenet {
             self.rate_limiter.set_rate(rates.usenet);
         }
+        // The upload limit is shared between seeding and posting. With no
+        // posting lane open seeding's part is the whole limit, as it was
+        // before posting existed.
+        let upload_cap = self.global_rate(crate::bandwidth::Direction::Upload);
+        let seeding_upload = match self.shared_state.server_transfer_policy() {
+            Some(policy) => policy.posting_upload().share_global(
+                upload_cap,
+                torrents.is_some(),
+                torrents.map_or(0, |torrents| torrents.sent()),
+            ),
+            None => upload_cap,
+        };
         if let Some(torrents) = torrents {
             torrents.set_rates(crate::bandwidth::ClassRates {
                 download: rates.torrent,
-                upload: self.global_rate(crate::bandwidth::Direction::Upload),
+                upload: seeding_upload,
             });
         }
         self.shared_state

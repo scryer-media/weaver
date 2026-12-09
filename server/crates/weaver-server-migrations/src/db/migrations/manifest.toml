@@ -2122,3 +2122,71 @@ kind = "sql"
 file = "migrations/0144_vpn_provider_accounts/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 145
+description = "allow posting per server"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0145_server_posting_allowed/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0145_server_posting_allowed/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 146
+description = "upload jobs, their state and posting profiles"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0146_posting_jobs/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0146_posting_jobs/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 147
+description = "whether a torrent super-seeds"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0147_torrent_super_seeding/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0147_torrent_super_seeding/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 148
+description = "torrent upload jobs"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0148_torrent_upload/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0148_torrent_upload/postgres.sql"
+engine = "postgres"
+scope = "all"

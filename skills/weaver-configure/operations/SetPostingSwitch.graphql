@@ -1,0 +1,13 @@
+# Write. Switches Usenet posting on or off. Every other setting keeps its value.
+# Off: a posting run under way stops after the article in flight and its job
+# is held; nothing is posted; saved posting routes and per-server allows stay
+# stored. On: held jobs go back to the queue. Needs the operator's yes.
+# Scope: ADMIN.
+# Variables: {"enabled": true}
+mutation SetPostingSwitch($enabled: Boolean!) {
+  updateSettings(input: { posting: { enabled: $enabled } }) {
+    posting {
+      enabled
+    }
+  }
+}

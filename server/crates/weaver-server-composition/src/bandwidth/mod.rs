@@ -8,6 +8,7 @@ pub use weaver_server_net::bandwidth::persistence;
 pub use weaver_server_net::bandwidth::queries;
 pub use weaver_server_net::bandwidth::rate_limiter;
 pub use weaver_server_net::bandwidth::record;
+pub use weaver_server_net::bandwidth::upload;
 pub mod repository;
 
 pub use caps::QuotaWeekday;

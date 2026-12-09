@@ -715,6 +715,15 @@ impl NetworkRuntime {
         ))
     }
 
+    /// Posting, the other user of each egress's upload allowance; none
+    /// without a policy, as then no egress limits uploads.
+    pub fn upload_partner(
+        &self,
+    ) -> Option<Arc<dyn weaver_server_net::bandwidth::upload::UploadPartner>> {
+        let policy = self.quota_policy.as_ref()?;
+        Some(policy.posting_upload().clone())
+    }
+
     /// Bytes ever uploaded over `egress_id`, as its upload count holds them.
     pub fn egress_upload_bytes(&self, egress_id: u32) -> u64 {
         self.quota_policy

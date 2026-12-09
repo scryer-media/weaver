@@ -24,7 +24,53 @@ last column says so.
 | `downloadQuota` | ServerDownloadQuotaInput | off | kept | Byte allowance; below. Sent, it replaces the whole quota. |
 | `tlsCaCert` | String | null | **cleared** | Path, on the Weaver host, to a PEM CA certificate to trust for this server. Blank = none. |
 | `tlsNameMismatchCertificateDerBase64` | String | null | **cleared** | One adopted certificate, base64 DER, 1 to 65536 bytes, accepted only after a hostname mismatch. Needs `tls: true`. |
+| `postingAllowed` | Boolean | `false` | kept | Weaver may post to this server. Posting also needs the posting switch on (`PostingSwitch`); while it is off nothing is posted to any server. |
+| `postingRoute` | RouteInput | none | kept | The route the server's posts leave on; below. `null` deletes it, and the server then posts on its download route. |
 | `route`, `routing` | – | – | kept | Out of scope. Never send them. |
+| `postingRouting` | – | – | kept | Older first-leg form of `postingRoute`. Never send it. |
+
+`ServerSettings` returns `postingRoute` in full: null means the server
+posts on its download route.
+
+## Posting
+
+- **Switch**: `PostingSwitch` reads it, `SetPostingSwitch` with
+  `{"enabled": true}` turns it on. Off by default. Off, a posting run under
+  way stops after the article in flight and its job is held; the saved
+  allows and posting routes stay stored.
+- **Allow posting**: `postingAllowed: true` on the server's update. Jobs
+  held with `POSTING_NO_SERVER` go back to the queue once a server may
+  post.
+- **Posting route**: send `postingRoute` only when the operator asks for
+  the server's posts to leave on another route than its downloads. The
+  egress, proxy, pool and chain ids come from the operator (web UI,
+  **Networking**); this skill does not list them. Shape:
+
+  ```json
+  {"legs": [{"egressId": 0, "weight": 1,
+             "path": {"ladder": {"rungs": [{"proxy": 3}], "directFallback": false}}}],
+   "failover": "REDISTRIBUTE", "dnsProfileId": null}
+  ```
+
+  A leg's `path` is one of `{"direct": true}` or `{"ladder": {...}}`; a
+  rung is one of `{"proxy": id}`, `{"pool": id}`, `{"chain": [ids]}`.
+  `dnsProfileId` null keeps a saved route's DNS profile, and is the System
+  profile for a new one.
+- To keep a posting route on update, leave `postingRoute` out. To change
+  one, build it from `ServerSettings`:
+
+  ```sh
+  jq '.data.server.postingRoute | {failover, dnsProfileId, legs: [.legs[] | {egressId, weight,
+        path: (if .path.kind == "DIRECT" then {direct: true}
+               else {ladder: {directFallback: .path.directFallback, rungs: [.path.rungs[] |
+                 if .kind == "PROXY" then {proxy: .proxyId}
+                 elif .kind == "POOL" then {pool: .poolId}
+                 else {chain: .chainIds} end]}} end)}]}' server.json > posting-route.json
+  ```
+
+- **Test it**: `TestServerConnection` with `{"id": N, "posting": true}`
+  logs in over the posting route (or the download route when there is none)
+  and never posts.
 
 Weaver never returns the password, and this skill never reads the
 username back.
@@ -56,7 +102,7 @@ Contacting the provider:
 |---|---|
 | `AddServer` | `active: true` (the default): tests before saving. A failed test saves nothing. |
 | `UpdateServer` | `active: true`: tests before saving. A failed test saves nothing. |
-| `TestServerConnection` | Always. Uses the stored login and the saved route. Saves nothing. |
+| `TestServerConnection` | Always. Uses the stored login and the saved route (the posting route with `posting: true`). Saves nothing. |
 
 Tests run over the server's saved route. A server added here gets no route
 of its own: it is tested and then used under the default route, which

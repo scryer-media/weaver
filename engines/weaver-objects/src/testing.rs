@@ -266,6 +266,7 @@ fn write_inputs(dir: &Path, files: &[(&str, &[u8])]) -> Vec<std::path::PathBuf> 
         .iter()
         .map(|(name, bytes)| {
             let path = dir.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, bytes).unwrap();
             path
         })

@@ -1,0 +1,17 @@
+# Write. Makes a torrent job: hashes a file or folder into a .torrent and seeds it.
+# Run TorrentCreatePlan with the same input first. Needs the operator's yes
+# on the plan: source, format, piece size, private, trackers. Jobs hash one
+# at a time, oldest first. With `startSeeding` true (the default) the made
+# torrent is seeded where its source lies. Refused with TORRENTS_DISABLED
+# while torrents are off. Scope: CONTROL.
+# Variables: {"input": {"sourcePath": "/data/complete/show", "private": true,
+#   "trackers": [["https://tracker.example/announce"]], "startSeeding": true, "tags": []}}
+mutation CreateTorrentJob($input: TorrentJobInput!) {
+  createTorrentJob(input: $input) {
+    id
+    kind
+    name
+    status
+    totalBytes
+  }
+}

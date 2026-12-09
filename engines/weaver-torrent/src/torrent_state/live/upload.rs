@@ -108,7 +108,7 @@ impl TorrentStateLive {
     // peer may take it to have one piece and leave (libtorrent
     // `torrent::is_upload_only`, `bt_peer_connection::write_extensions`).
     pub(super) fn is_upload_only(&self) -> bool {
-        !self.super_seeding && (self.upload_mode() || self.is_finished_and_no_active_streams())
+        !self.super_seeding() && (self.upload_mode() || self.is_finished_and_no_active_streams())
     }
 
     /// Whether the torrent is in upload mode: a write found no room, so it

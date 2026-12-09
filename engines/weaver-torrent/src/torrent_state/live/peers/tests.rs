@@ -8,6 +8,7 @@
 mod availability;
 mod connections;
 mod peer_list;
+mod super_seed;
 
 use std::time::Duration;
 

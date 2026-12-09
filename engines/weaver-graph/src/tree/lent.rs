@@ -290,6 +290,19 @@ impl Tree {
             .is_some_and(|lent| lent.covers.contains(&member))
     }
 
+    // The members the recovery object at `node` covers
+    // (`Recovery::covered_members`), as it left when it is lent out.
+    pub fn covered_members(&self, node: NodeId, out: &mut Vec<MemberId>) {
+        match self.recovery(node) {
+            Some(recovery) => recovery.covered_members(out),
+            None => {
+                if let Some(lent) = self.nodes.get(&node).and_then(|found| found.lent.as_ref()) {
+                    out.extend(lent.covers.iter().copied());
+                }
+            }
+        }
+    }
+
     // Whether the object lent from `node` covered any member when it left.
     pub fn lent_covers_any(&self, node: NodeId) -> bool {
         self.nodes

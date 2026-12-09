@@ -224,6 +224,7 @@ fn a_downloading_torrent_carries_its_speed_and_eta_to_the_queue() {
         files: Vec::new(),
         sequential: false,
         first_last_piece_first: false,
+        super_seeding: false,
         trackers: Vec::new(),
         file_have: Vec::new(),
         metadata: Vec::new(),

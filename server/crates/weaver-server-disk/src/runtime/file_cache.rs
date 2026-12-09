@@ -192,6 +192,21 @@ fn raw_cache_advice(_file: &File, _offset: u64, _len: u64, _advice: CacheAdvice)
     Ok(())
 }
 
+// Tell the system `file` is read front to back, so it reads further ahead.
+// Whether it took the advice: a platform with none, or a refusal, gives
+// false and changes nothing.
+pub fn advise_sequential(file: &File) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        raw_cache_advice(file, 0, 0, CacheAdvice::Sequential).is_ok()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = file;
+        false
+    }
+}
+
 // Ask the system to start reading `len` bytes of `file` from `offset` into
 // the page cache, without waiting for them. Whether it took the advice: a
 // platform with none, or a refusal, gives false and changes nothing.

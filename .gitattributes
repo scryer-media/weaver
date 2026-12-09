@@ -11,3 +11,6 @@ server/crates/weaver-server-core/tests/fixtures/**/*.rar filter=lfs diff=lfs mer
 
 # Captured NNTP article bodies: their CRLF line ends are the data under test.
 engines/weaver-yenc/fixtures/real-articles/** -text
+
+# Torrent files made by libtorrent: compared byte for byte.
+engines/weaver-torrent/resources/test/made/*.torrent -text

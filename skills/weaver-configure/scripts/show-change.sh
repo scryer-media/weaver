@@ -11,7 +11,8 @@
 # Output lines: "path: before -> after" ("path: value" for an add). Fields
 # the input leaves out are shown at what Weaver will store: the default or
 # cleared value, or nothing when Weaver keeps the stored value (password,
-# maxDownloadSpeed, downloadQuota, username, the route). The username and
+# maxDownloadSpeed, downloadQuota, username, the route, postingAllowed, the
+# posting route; postingAllowed left out of an add is false). The username and
 # password are never printed: a value being sent shows as <new secret>. The
 # adopted certificate shows as its length only.
 set -eu
@@ -27,13 +28,13 @@ jq -n -r --slurpfile b "$before" --slurpfile a "$after" '
   | (if $kind == "server" then
        ["host", "port", "tls", "connections", "active", "priority", "backfill",
         "retentionDays", "maxDownloadSpeed", "downloadQuota", "tlsCaCert",
-        "tlsNameMismatchCertificateDerBase64"]
+        "tlsNameMismatchCertificateDerBase64", "postingAllowed", "postingRoute"]
      else ["name", "destDir", "aliases"] end) as $fields
   | (if $kind == "server" then
        {active: true, priority: 0, backfill: false, retentionDays: 0,
         tlsCaCert: null, tlsNameMismatchCertificateDerBase64: null}
      else {destDir: null, aliases: ""} end) as $defaults
-  | ["maxDownloadSpeed", "downloadQuota"] as $kept
+  | ["maxDownloadSpeed", "downloadQuota", "postingAllowed", "postingRoute"] as $kept
   | def quota: if type == "object"
       then {enabled, limitBytes, period, resetTimeMinutesLocal,
             weeklyResetWeekday, monthlyResetDay}

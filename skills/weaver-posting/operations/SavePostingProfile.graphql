@@ -1,0 +1,32 @@
+# Write. Saves a posting profile under `name`, replacing one of that name whole.
+# A field left out is not set by the profile: to edit one, build `settings`
+# from PostingProfiles and change only what was agreed. Jobs already made
+# keep their frozen settings. Refused with POSTING_DISABLED while posting is
+# off. Needs the operator's yes on the change. Scope: ADMIN.
+# Variables: {"name": "photos", "settings": {"obfuscation": "NAMES", "recovery": "PAR_2"}}
+mutation SavePostingProfile($name: String!, $settings: PostingJobSettingsInput!) {
+  savePostingProfile(name: $name, settings: $settings) {
+    name
+    settings {
+      groups
+      from
+      domain
+      obfuscation
+      articleBytes
+      lineLength
+      check
+      checkDelayMs
+      rejectedRetries
+      rejectedReposts
+      checkTries
+      recheckDelayMs
+      missingReposts
+      resends
+      busyRetryMs
+      recovery
+      laneCount
+      packaging
+      compress
+    }
+  }
+}

@@ -1,0 +1,69 @@
+# One upload job by id, with its counts, error and live progress. null = no such job.
+# Read while posting is on or off. `progress` is null unless a run is under
+# way for it; the counts outside it are as last saved. `nzbLength` and
+# `nzbBlake3` are set once its NZB is written. `nzbIncomplete` is true for a
+# FAILED job's NZB: only the articles accepted before it failed, its head
+# marked `x-weaver-incomplete`. `progress.hold` is set while
+# every lane of the run waits: its code and, for an upload hold, the egress
+# that holds it. `torrent` is set for a torrent job: its options and, once
+# CREATED, its info hashes and the download job seeding it. Its trackers
+# show whole to CONTROL and as scheme, host and port below; its web seeds
+# lose any user, password and query below ADMIN. Scope: READ.
+# Variables: {"id": 1}
+query UploadJob($id: Int!) {
+  uploadJob(id: $id) {
+    id
+    kind
+    name
+    status
+    createdAt
+    startedAt
+    settledAt
+    profileName
+    baseDir
+    totalBytes
+    totalArticles
+    postedArticles
+    failedTries
+    reposts
+    elapsedMs
+    errorCode
+    errorText
+    nzbLength
+    nzbBlake3
+    nzbIncomplete
+    tags
+    progress {
+      phase
+      postedArticles
+      sentArticles
+      checkedArticles
+      bytes
+      failedTries
+      reposts
+      elapsedMs
+      hashedPieces
+      hold {
+        code
+        egress
+      }
+    }
+    torrent {
+      sourcePath
+      format
+      pieceLength
+      totalPieces
+      private
+      ignoreDotfiles
+      startSeeding
+      comment
+      source
+      trackers
+      webSeeds
+      infoHashV1
+      infoHashV2
+      torrentLength
+      seedJobId
+    }
+  }
+}

@@ -25,6 +25,7 @@ import {
   useTorrentsState,
 } from "../data/use-torrents-shown";
 import { torrentsAvailable } from "../data/torrents-shown";
+import { useUploadShown } from "../data/use-posting-shown";
 import { splitSpeed } from "../data/format";
 import { Eyebrow } from "../components/chrome";
 import { Icon, type IconName } from "../components/icons";
@@ -467,6 +468,7 @@ const RailHead = memo(function RailHead({
   onSettings?: () => void;
 }) {
   const t = useTranslate();
+  const uploadShown = useUploadShown();
 
   // The prototypes each wire up only their own screens, so their rails show
   // different subsets. In the product the list is always whole — otherwise
@@ -493,6 +495,10 @@ const RailHead = memo(function RailHead({
       label: t("next.nav.analyzer"),
       icon: "inspectFile",
     },
+    // Upload is there only while posting or torrents are on, or a job is left.
+    ...(uploadShown
+      ? [{ to: "/upload", label: t("next.nav.upload"), icon: "post" as const }]
+      : []),
     { to: "/settings", label: t("nav.settings"), icon: "settings" },
   ];
 

@@ -21,6 +21,7 @@ mod pipeline {
             mod bound_recovery_health;
             mod dead_posts;
             mod deep;
+            mod delivery_names;
             mod par3;
             mod plain_par2;
             mod recovery_by_bytes;

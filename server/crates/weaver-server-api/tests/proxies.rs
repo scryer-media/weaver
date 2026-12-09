@@ -1276,6 +1276,160 @@ async fn a_proxy_save_rebuilds_usenet_connections_only_for_a_proxy_a_server_rout
     h.handle.proxy_runtime().unwrap().stop_all().await;
 }
 
+// Posting is off on a fresh database. Turning it on or off reloads the
+// routes and rebuilds the usenet connections, as a posting route's save
+// does; saving the value it already has does neither.
+#[tokio::test]
+async fn the_posting_switch_is_off_by_default_and_each_change_rebuilds() {
+    let h = harness().await;
+    let generation = || h.handle.nntp_runtime_activation().map(|a| a.generation);
+    let reloads = h.handle.proxy_runtime().unwrap().network.reloads();
+    let read = h
+        .execute("{ settings { posting { enabled } } uploadPresence { enabled jobs running } }")
+        .await;
+    assert_no_errors(&read);
+    assert_eq!(
+        response_data(&read),
+        serde_json::json!({
+            "settings": { "posting": { "enabled": false } },
+            "uploadPresence": { "enabled": false, "jobs": false, "running": false },
+        })
+    );
+    let switch = |enabled: bool| {
+        format!(
+            "mutation {{ updateSettings(input: {{ posting: {{ enabled: {enabled} }} }}) {{ posting {{ enabled }} }} }}"
+        )
+    };
+
+    for enabled in [true, false] {
+        let before = generation();
+        let reloaded = *reloads.borrow();
+        let result = h.execute(&switch(enabled)).await;
+        assert_no_errors(&result);
+        assert_eq!(
+            response_data(&result)["updateSettings"]["posting"]["enabled"],
+            enabled
+        );
+        assert!(generation() > before, "{:?} after {before:?}", generation());
+        assert!(*reloads.borrow() > reloaded);
+        let presence = h.execute("{ uploadPresence { enabled } }").await;
+        assert_eq!(
+            response_data(&presence)["uploadPresence"]["enabled"],
+            enabled
+        );
+
+        // The same value again changes nothing.
+        let before = generation();
+        let reloaded = *reloads.borrow();
+        assert_no_errors(&h.execute(&switch(enabled)).await);
+        assert_eq!(generation(), before);
+        assert_eq!(*reloads.borrow(), reloaded);
+    }
+    h.handle.proxy_runtime().unwrap().stop_all().await;
+}
+
+// A server's posting route is saved with the server, read back, kept by an
+// update that leaves it out, cleared by null, and deleted with the server.
+// It takes the refusals a download route takes, and the same scope.
+#[tokio::test]
+async fn a_posting_route_is_saved_read_back_kept_cleared_and_deleted() {
+    use weaver_server_core::proxies::Consumer;
+    let h = harness().await;
+    let result = h
+        .execute(
+            r#"mutation { saveProxyProfile(input: {
+        name: "uplink", kind: HTTP_CONNECT, enabled: true, host: "127.0.0.1", port: 8080
+    }) { id } }"#,
+        )
+        .await;
+    assert_no_errors(&result);
+    let proxy = response_data(&result)["saveProxyProfile"]["id"]
+        .as_u64()
+        .unwrap();
+    let server = |posting: &str| {
+        format!(
+            r#"host:"news.fixture.invalid",port:119,tls:false,connections:2,active:false{posting}"#
+        )
+    };
+    let fields = "id postingRouting { proxyIds allowDirect } postingRoute { failover }";
+    let posting = format!(",postingRouting:{{proxyIds:[{proxy}],allowDirect:false}}");
+
+    let add = format!(
+        "mutation {{ addServer(input:{{{}}}) {{ {fields} }} }}",
+        server(&posting)
+    );
+    assert_has_errors(&h.execute_as(&add, CallerScope::Control).await);
+    let added = h.execute(&add).await;
+    assert_no_errors(&added);
+    let data = &response_data(&added)["addServer"];
+    let id = data["id"].as_u64().unwrap();
+    assert_eq!(
+        data["postingRouting"],
+        serde_json::json!({ "proxyIds": [proxy], "allowDirect": false })
+    );
+    assert!(data["postingRoute"].is_object());
+    let post = Consumer::Post(id as u32);
+    assert!(h.db.saved_routing_policy(post).unwrap().is_some());
+    assert!(h.handle.proxy_runtime().unwrap().routes_consumer(post));
+
+    let read = h
+        .execute(&format!("{{ server(id: {id}) {{ {fields} }} }}"))
+        .await;
+    assert_no_errors(&read);
+    assert_eq!(
+        response_data(&read)["server"],
+        response_data(&added)["addServer"]
+    );
+
+    // Left out: kept.
+    let update = |posting: &str| {
+        format!(
+            "mutation {{ updateServer(id: {id}, input:{{{}}}) {{ {fields} }} }}",
+            server(posting)
+        )
+    };
+    let kept = h.execute(&update("")).await;
+    assert_no_errors(&kept);
+    assert_eq!(
+        response_data(&kept)["updateServer"]["postingRouting"]["proxyIds"],
+        serde_json::json!([proxy])
+    );
+
+    // Refused as a download route would be; nothing changes.
+    for refused in [
+        ",postingRouting:{proxyIds:[999],allowDirect:false}".to_string(),
+        format!(
+            ",postingRouting:{{proxyIds:[{proxy}],allowDirect:false}},postingRoute:{{legs:[]}}"
+        ),
+    ] {
+        assert_has_errors(&h.execute(&update(&refused)).await);
+    }
+    assert!(h.db.saved_routing_policy(post).unwrap().is_some());
+
+    // null: cleared, and the server posts on its download route.
+    let cleared = h.execute(&update(",postingRouting:null")).await;
+    assert_no_errors(&cleared);
+    let data = &response_data(&cleared)["updateServer"];
+    assert!(data["postingRouting"].is_null());
+    assert!(data["postingRoute"].is_null());
+    assert_eq!(h.db.saved_routing_policy(post).unwrap(), None);
+    assert!(!h.handle.proxy_runtime().unwrap().routes_consumer(post));
+
+    // Saved again, then deleted with the server.
+    assert_no_errors(&h.execute(&update(&posting)).await);
+    assert!(h.db.saved_routing_policy(post).unwrap().is_some());
+    assert_no_errors(
+        &h.execute(&format!("mutation {{ removeServer(id: {id}) {{ id }} }}"))
+            .await,
+    );
+    assert_eq!(h.db.saved_routing_policy(post).unwrap(), None);
+    assert_no_errors(
+        &h.execute(&format!("mutation {{ deleteProxyProfile(id: {proxy}) }}"))
+            .await,
+    );
+    h.handle.proxy_runtime().unwrap().stop_all().await;
+}
+
 // A proxy selects the DNS profile that finds its own address: System or a
 // proxy name profile, never a route profile. A profile's kind is named when
 // it is created and kept, and a profile a proxy uses is not deleted.

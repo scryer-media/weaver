@@ -274,6 +274,58 @@ async fn obfuscated_names_are_renamed_by_par3() {
     assert!(graph.reads > 0, "identifying a member reads it back");
 }
 
+// A folder posted with a PAR3 set over it: the set describes each file by
+// its path below the folder, and each arrives under that path with its
+// separators made `_`, as ingest names it. Each is known by its bytes and
+// delivered at its described path, folders and all.
+#[tokio::test]
+async fn files_posted_from_folders_are_delivered_at_their_described_paths() {
+    let large = payload(3 * ARTICLE, 68);
+    let readme = payload(2 * ARTICLE + 7, 69);
+    let described: [(&str, &[u8]); 2] = [
+        ("set/big/large.log", &large),
+        ("set/docs/deeper/nested/readme.txt", &readme),
+    ];
+    let mut posts = vec![
+        Post::plain("set_big_large.log", large.clone()),
+        Post::plain("set_docs_deeper_nested_readme.txt", readme.clone()),
+    ];
+    posts.extend(par3_set("set", &described, 2));
+    let graph = run(&Scenario::new(posts)).await;
+    assert_fetched_once(&graph);
+    assert_delivers(&graph, &described);
+    let view = graph.graph();
+    assert_eq!(
+        view.claims.keys().collect::<Vec<_>>(),
+        ["set/big/large.log", "set/docs/deeper/nested/readme.txt"],
+        "the namespace renamed both members"
+    );
+    assert!(claims_all(&view.claims, Claim::Complete));
+    assert_eq!(view.outcomes, vec![Some(RepairOutcome::Clean)]);
+}
+
+// A file the set describes under a folder, posted under its bare name: it
+// is bound by that name and delivered at its described path, folders and
+// all.
+#[tokio::test]
+async fn a_file_posted_under_its_bare_name_is_delivered_at_its_described_path() {
+    let notes = payload(2 * ARTICLE + 11, 70);
+    let described: [(&str, &[u8]); 1] = [("set/b/notes.txt", &notes)];
+    let mut posts = vec![Post::plain("notes.txt", notes.clone())];
+    posts.extend(par3_set("set", &described, 2));
+    let graph = run(&Scenario::new(posts)).await;
+    assert_fetched_once(&graph);
+    assert_delivers(&graph, &described);
+    let view = graph.graph();
+    assert_eq!(
+        view.claims.keys().collect::<Vec<_>>(),
+        ["set/b/notes.txt"],
+        "the namespace renamed the member"
+    );
+    assert!(claims_all(&view.claims, Claim::Complete));
+    assert_eq!(view.outcomes, vec![Some(RepairOutcome::Clean)]);
+}
+
 // A damaged article inside a hex-named file: the one interior block that
 // fails leaves the rest of it to name it, and the set repairs it.
 #[tokio::test]
@@ -690,7 +742,8 @@ async fn a_file_a_par3_set_describes_and_the_post_withholds_is_rebuilt() {
 }
 
 // A set written under FFT Reed-Solomon, one cohort, two adjacent articles
-// damaged: the FFT recovery blocks are reachable and rebuild them.
+// damaged: the FFT recovery blocks the two rows need are fetched, and
+// rebuild them.
 #[tokio::test]
 async fn two_damaged_articles_under_an_fft_par3_set_are_repaired() {
     let lantern = payload(6 * ARTICLE, 82);
@@ -703,7 +756,7 @@ async fn two_damaged_articles_under_an_fft_par3_set_are_repaired() {
     let scenario = Scenario::new(posts).damaged(0, 1).damaged(0, 2);
     let graph = run(&scenario).await;
     assert_delivers(&graph, &[("lantern.bin", &lantern)]);
-    assert_eq!(graph.graph().blocks_reachable, 4);
+    assert_eq!(graph.graph().blocks_reachable, 2);
     assert_repaired_and_announced(&graph, &[RepairOutcome::Repaired { slices: 2 }], 2);
 }
 
@@ -865,4 +918,59 @@ async fn par3_held_recovery_volume_reads_as_fetching_repair_data() {
         held.files[&delivered("lantern.bin")] == data,
         "not repaired"
     );
+}
+
+// A set of 128 blocks dealt round two FFT cohorts, 15 rows of recovery cut
+// into volumes of 1, 2, 4 and 8 rows, and one article of the payload
+// damaged: the repair is one block short in one cohort, one row, so the
+// job fetches the volume of one row whole, and of every other volume only
+// the head it samples.
+#[tokio::test]
+async fn a_damaged_article_fetches_only_the_recovery_volume_its_rows_need() {
+    let lantern = payload(128 * ARTICLE, 87);
+    let mut posts = vec![Post::plain("lantern.bin", lantern.clone())];
+    let fft = CreationCodec::Fft {
+        capacity_log2: 5,
+        interleave: 1,
+    };
+    posts.extend(par3_coded("lantern", &[("lantern.bin", &lantern)], fft, 30));
+    let names: Vec<String> = posts.iter().map(|post| post.name.clone()).collect();
+    assert_eq!(posts.len(), 6, "{names:?}");
+    let scenario = Scenario::new(posts).damaged(0, 10);
+    let graph = run(&scenario).await;
+    assert_fetched_once(&graph);
+    assert_delivers(&graph, &[("lantern.bin", &lantern)]);
+    assert_repaired_and_announced(&graph, &[RepairOutcome::Repaired { slices: 1 }], 1);
+    // Articles fetched of each recovery volume, and how many it has.
+    let fetched: Vec<(&str, usize, usize)> = scenario
+        .posts
+        .iter()
+        .enumerate()
+        .filter(|(_, post)| post.name.contains(".vol"))
+        .map(|(file, post)| {
+            let asked = graph
+                .requests
+                .keys()
+                .filter(|(at, _)| *at == file as u32)
+                .count();
+            (
+                post.name.as_str(),
+                asked,
+                post.bytes.len().div_ceil(ARTICLE),
+            )
+        })
+        .collect();
+    let whole: Vec<&str> = fetched
+        .iter()
+        .filter(|(_, asked, articles)| asked == articles)
+        .map(|(name, ..)| *name)
+        .collect();
+    assert_eq!(whole.len(), 1, "{fetched:?}");
+    assert!(whole[0].contains(".vol0+1."), "{fetched:?}");
+    let parked: usize = fetched
+        .iter()
+        .filter(|(name, ..)| !name.contains(".vol0+1."))
+        .map(|(_, asked, _)| asked)
+        .sum();
+    assert!(parked <= 3, "{fetched:?}");
 }

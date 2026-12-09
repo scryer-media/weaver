@@ -105,12 +105,13 @@ pub(super) fn par3(facts: &Facts) -> Result<Par3, RestoreError> {
             front: Vec::new(),
             arrived: volume.arrived,
             closed: volume.closed,
-            named_blocks: volume
+            named_rows: volume
                 .name
                 .as_deref()
                 .and_then(|name| crate::recovery_volume::named_blocks(name, ".par3")),
             name: volume.name,
             changes: 0,
+            held: 0,
         })
         .collect();
     par3.set_bound(kept.bound);

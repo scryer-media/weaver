@@ -21,7 +21,7 @@ impl ServersQueries for Database {
         self.run_sql_blocking_read(async move {
             let rows = SqlRuntime::fetch_all(
                 datastore.read_exec(),
-                "SELECT id, host, port, tls, username, password, connections, active, supports_pipelining, pipelining_depth, priority, backfill, retention_days, max_download_speed, download_quota_enabled, download_quota_limit_bytes, download_quota_period, download_quota_reset_time_minutes_local, download_quota_weekly_reset_weekday, download_quota_monthly_reset_day, tls_ca_cert, tls_name_mismatch_certificate_der
+                "SELECT id, host, port, tls, username, password, connections, active, supports_pipelining, pipelining_depth, priority, backfill, retention_days, max_download_speed, download_quota_enabled, download_quota_limit_bytes, download_quota_period, download_quota_reset_time_minutes_local, download_quota_weekly_reset_weekday, download_quota_monthly_reset_day, tls_ca_cert, tls_name_mismatch_certificate_der, posting_allowed
                    FROM servers ORDER BY priority, id",
                 &[],
             )
@@ -86,6 +86,7 @@ impl ServersQueries for Database {
                         )?,
                         tls_ca_cert: row.opt_text("tls_ca_cert")?,
                         tls_name_mismatch_certificate_der: row.opt_bytes("tls_name_mismatch_certificate_der")?,
+                        posting_allowed: row.bool("posting_allowed")?,
                     };
                     record.password = maybe_decrypt(encryption_key.as_ref(), record.password);
                     Ok(record.into_config())

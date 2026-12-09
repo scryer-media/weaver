@@ -12,6 +12,7 @@ pub struct SequentialRefill(oneshot::Receiver<DownloadLaneRefillResponse>);
 pub struct RefillAnswer {
     pub lease: Option<LaneLease>,
     reason: LaneParkReason,
+    idle_since: Option<Instant>,
 }
 
 impl RefillAnswer {
@@ -19,11 +20,22 @@ impl RefillAnswer {
         Self {
             lease: reply.lease.map(LaneLease),
             reason: reply.park_reason,
+            idle_since: reply.idle_since,
         }
     }
 
     pub fn yielded_to_probe(&self) -> bool {
         self.reason == LaneParkReason::ProbeYield
+    }
+
+    // Parked for want of work: the lane keeps its socket and goes idle.
+    pub fn parked_for_no_work(&self) -> bool {
+        self.reason == LaneParkReason::NoWork
+    }
+
+    // When the idle hold this park ended began, as the lane is told it.
+    pub fn idle_since(&self) -> Option<Instant> {
+        self.idle_since
     }
 }
 
@@ -179,9 +191,45 @@ impl DispatchFixture {
                 server_idx: 0,
                 supports_pipelining: false,
                 current_mode: DownloadLaneMode::Sequential,
+                idle_since: None,
                 response_tx,
             });
         SequentialRefill(response_rx)
+    }
+
+    // As [`Self::ask_sequential_refill`], heard at `now`, carrying the start
+    // of the idle hold the lane's last denial ended, as its drain-point
+    // retry does.
+    pub fn ask_sequential_refill_at(
+        &mut self,
+        lane_id: u64,
+        idle_since: Option<Instant>,
+        now: Instant,
+    ) -> SequentialRefill {
+        let (response_tx, response_rx) = oneshot::channel();
+        self.0.handle_download_lane_refill_request_at(
+            DownloadLaneRefillRequest {
+                lane_id,
+                runtime_generation: 0,
+                server_idx: 0,
+                supports_pipelining: false,
+                current_mode: DownloadLaneMode::Sequential,
+                idle_since,
+                response_tx,
+            },
+            now,
+        );
+        SequentialRefill(response_rx)
+    }
+
+    // How long a lane out of work is held in all.
+    pub fn idle_hold_window() -> Duration {
+        Pipeline::download_refill_idle_hold_for_test()
+    }
+
+    // A pass over the held refills at `now`.
+    pub fn service_held_refills_at(&mut self, now: Instant) {
+        self.0.service_held_download_refills_at(now);
     }
 
     pub fn book_connected_lane(&mut self, id: JobId, critical: bool) -> u64 {
@@ -303,6 +351,10 @@ impl DispatchFixture {
         self.0.probe_waits_on_for_test = Some(server);
     }
 
+    pub fn clear_waiting_probe(&mut self) {
+        self.0.probe_waits_on_for_test = None;
+    }
+
     pub fn request_job_cancel(&self, id: JobId) -> bool {
         self.0.report_all_for_test();
         self.0
@@ -323,5 +375,10 @@ impl DispatchFixture {
 
     pub fn age_held_refills_past_idle_window(&mut self) {
         self.0.age_held_download_refills_past_idle_window_for_test();
+    }
+
+    // The client whose pool the lanes and posts share.
+    pub fn nntp_client(&self) -> Arc<weaver_nntp::NntpClient> {
+        Arc::clone(&self.0.nntp)
     }
 }

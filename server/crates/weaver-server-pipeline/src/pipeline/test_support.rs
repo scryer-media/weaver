@@ -253,6 +253,7 @@ pub fn admission_resources(
             bandwidth: Default::default(),
             seeding: None,
             torrent: Default::default(),
+            posting: Default::default(),
             upload_cap: None,
             watch_folder: Default::default(),
             duplicate_policy: Default::default(),

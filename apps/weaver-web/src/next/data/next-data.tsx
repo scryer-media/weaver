@@ -55,6 +55,12 @@ import {
   type TorrentsState,
 } from "./torrents-shown";
 import {
+  postingStateFrom,
+  uploadStateFrom,
+  type PostingState,
+  type UploadPresence,
+} from "./posting-shown";
+import {
   withLiveConnections,
   type ProviderConnections,
 } from "./provider-connections";
@@ -138,6 +144,7 @@ interface LiveMetricsSnapshot {
   torrents?: TorrentPresence;
   /** What every torrent downloads and uploads, added up; `speed` is Usenet's alone. */
   torrentRates?: { downloadBps: number; uploadBps: number };
+  uploads?: UploadPresence;
 }
 
 /** A category as it is configured, not as the queue happens to use it. */
@@ -173,6 +180,18 @@ export interface NextData {
    * reads it here.
    */
   torrentPresence: TorrentPresence | undefined;
+  /**
+   * Whether posting things show. Read through `usePostingShown` or
+   * `postingView`, never here.
+   */
+  posting: PostingState;
+  /**
+   * Whether the Upload section shows. Read through `useUploadShown` or
+   * `UploadOnly`, never here.
+   */
+  upload: PostingState;
+  /** Whether posting is on and the upload jobs there are; undefined until known. */
+  uploadPresence: UploadPresence | undefined;
   /** When a timed pause resumes on its own, in epoch milliseconds; null when none is set. */
   resumeAt: number | null;
   /** When the timed pause of every torrent lifts, in epoch milliseconds; null when none is set. */
@@ -246,9 +265,9 @@ const sameClasses = (left: readonly string[], right: readonly string[]) =>
   left.length === right.length &&
   left.every((held, index) => held === right[index]);
 
-function sameTorrentPresence(
-  left: TorrentPresence | undefined,
-  right: TorrentPresence | undefined,
+function samePresence(
+  left: TorrentPresence | UploadPresence | undefined,
+  right: TorrentPresence | UploadPresence | undefined,
 ): boolean {
   return (
     left === right ||
@@ -558,8 +577,12 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
   // pushed when it changes, and polled with them while the socket is down.
   // A failed read is unknown, never off; it is read again once the tab is
   // shown.
-  const torrentPresence = useSettled(snapshot?.torrents, sameTorrentPresence);
+  const torrentPresence = useSettled(snapshot?.torrents, samePresence);
   const torrents = torrentsStateFrom(torrentPresence);
+  // Posting rides the same reading, and is unknown, never off, the same way.
+  const uploadPresence = useSettled(snapshot?.uploads, samePresence);
+  const posting = postingStateFrom(uploadPresence);
+  const upload = uploadStateFrom(uploadPresence, torrentPresence);
   const pageVisible = usePageVisible();
   useEffect(() => {
     if (pageVisible && torrentPresence === undefined && metricsQueryError) {
@@ -658,6 +681,9 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
       pausedClasses,
       torrents,
       torrentPresence,
+      posting,
+      upload,
+      uploadPresence,
       resumeAt,
       torrentsResumeAt,
       speedLimit,
@@ -702,6 +728,9 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
       torrentUpSpeed,
       torrents,
       torrentPresence,
+      posting,
+      upload,
+      uploadPresence,
       pausedClasses,
       update,
       version,

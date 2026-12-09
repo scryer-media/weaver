@@ -27,7 +27,7 @@ use par3_rs::ingest::{IngestedPacket, PacketScanner, PayloadKind, PayloadRef, Sc
 use par3_rs::mount::MountKind;
 use par3_rs::runtime::{ExecutionOptions, MemoryBudget, ScanWorkBudget};
 use par3_rs::source::{SourceAccess, SourceFile, SourceId, SourceSnapshot};
-use par3_rs::{Fingerprint, InputSetId, Packet, Par3Set, ScanLimits};
+use par3_rs::{Fingerprint, HEADER_SIZE, InputSetId, Packet, Par3Set, ScanLimits};
 use weaver_graph::recovery::MemberAccess;
 use weaver_graph::{ByteRange, VolumeIndex};
 
@@ -37,6 +37,8 @@ use super::columns::{Relay, served};
 thread_local! {
     // How often a set's recovery blocks were settled again.
     pub(super) static SETTLED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    // The most the window's two pieces held at once in the last scan.
+    pub(super) static SCAN_WINDOW: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 // The most one read of a volume through the namespace takes: the scanner's
@@ -240,11 +242,20 @@ pub(super) struct Read {
 // The readable spans of the volumes as par3-rs sources, the span numbered
 // `n` being `SourceId(n)`, and the one piece of them held at a time.
 pub(super) struct Volumes {
-    spans: Vec<(VolumeIndex, ByteRange)>,
+    spans: Mutex<Spans>,
     window: Mutex<Window>,
     // While a repair session reads from a thread of its own, the way its
     // reads go back to the repair's thread.
     relay: Mutex<Option<Relay>>,
+}
+
+// The spans by number, and the numbers of spans let go, which a span placed
+// later takes: kept across repairs, the spans are as many as the volumes
+// hold at once.
+#[derive(Default)]
+struct Spans {
+    at: Vec<Option<(VolumeIndex, ByteRange)>>,
+    free: Vec<u64>,
 }
 
 // The piece held, and the read the last call found it does not hold. A
@@ -257,13 +268,54 @@ struct Window {
     bytes: Vec<u8>,
     before: Option<(SourceId, u64, Vec<u8>)>,
     missed: Option<(SourceId, u64, u64)>,
+    // The most one piece holds while a scan reads.
+    cap: u64,
     // While a scan reads, a read is answered with what a piece holds from
     // its offset on, short: the scanner reads ahead as far as it can and
     // asks for the rest, rather than for a piece already held again.
     scanning: bool,
+    // Packets a check read whole and authenticated, by where they start,
+    // held while they fit beside the next a check reads within its bound:
+    // a rebuild's reads of them, a stripe of each row in turn, read
+    // nothing more. The oldest goes first.
+    checked: BTreeMap<(SourceId, u64), Vec<u8>>,
+    checked_order: std::collections::VecDeque<(SourceId, u64)>,
+    checked_bytes: u64,
 }
 
 impl Window {
+    // Let the oldest checked packets go until `room` more bytes fit beside
+    // them within `most`.
+    fn room(&mut self, room: u64, most: u64) {
+        while self.checked_bytes + room > most {
+            let Some(key) = self.checked_order.pop_front() else {
+                return;
+            };
+            if let Some(gone) = self.checked.remove(&key) {
+                self.checked_bytes -= gone.len() as u64;
+            }
+        }
+    }
+
+    // The piece held, a packet just authenticated whole, is kept among the
+    // checked ones, within `most` with them.
+    fn keep_checked(&mut self, most: u64) {
+        let len = self.bytes.len() as u64;
+        if len > most {
+            return;
+        }
+        let Some(source) = self.source.take() else {
+            return;
+        };
+        self.room(len, most);
+        let key = (source, self.start);
+        self.checked_bytes += len;
+        self.checked_order.push_back(key);
+        if let Some(was) = self.checked.insert(key, std::mem::take(&mut self.bytes)) {
+            self.checked_bytes -= was.len() as u64;
+        }
+    }
+
     // The held bytes of `want` from `offset` of `source`, if either piece
     // holds them whole; while scanning, as many as a piece holds from
     // `offset` on.
@@ -275,7 +327,15 @@ impl Window {
             .before
             .as_ref()
             .map(|(held, start, bytes)| (*held, *start, bytes.as_slice()));
-        [current, before]
+        let checked = (!self.scanning)
+            .then(|| {
+                self.checked
+                    .range(..=(source, offset))
+                    .next_back()
+                    .map(|(&(held, start), bytes)| (held, start, bytes.as_slice()))
+            })
+            .flatten();
+        [current, before, checked]
             .into_iter()
             .flatten()
             .find(|&(held, start, bytes)| {
@@ -296,17 +356,63 @@ impl Window {
 }
 
 impl Volumes {
-    fn new(spans: Vec<(VolumeIndex, ByteRange)>) -> Self {
+    fn new() -> Self {
         Self {
-            spans,
+            spans: Mutex::new(Spans::default()),
             window: Mutex::new(Window::default()),
             relay: Mutex::new(None),
         }
     }
 
-    fn span(&self, source: SourceId) -> Option<ByteRange> {
+    fn spans(&self) -> std::sync::MutexGuard<'_, Spans> {
+        self.spans.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    // The volume and extent the span numbered `source` reads.
+    fn placed(&self, source: SourceId) -> Option<(VolumeIndex, ByteRange)> {
         let at = usize::try_from(source.0).ok()?;
-        self.spans.get(at).map(|(_, span)| *span)
+        self.spans().at.get(at).copied().flatten()
+    }
+
+    fn span(&self, source: SourceId) -> Option<ByteRange> {
+        self.placed(source).map(|(_, span)| span)
+    }
+
+    // Number `extent` of `volume` as a source, taking the number of a span
+    // let go when there is one.
+    fn place(&self, volume: VolumeIndex, extent: ByteRange) -> SourceId {
+        let mut spans = self.spans();
+        match spans.free.pop() {
+            Some(at) => {
+                spans.at[at as usize] = Some((volume, extent));
+                SourceId(at)
+            }
+            None => {
+                spans.at.push(Some((volume, extent)));
+                SourceId(spans.at.len() as u64 - 1)
+            }
+        }
+    }
+
+    // The span numbered `source` reads nothing more, and its number is free.
+    fn release(&self, source: SourceId) {
+        let mut spans = self.spans();
+        if let Some(slot) = spans
+            .at
+            .get_mut(source.0 as usize)
+            .filter(|slot| slot.is_some())
+        {
+            *slot = None;
+            spans.free.push(source.0);
+        }
+    }
+
+    // Before a read: no piece held, and a scan's pieces at most `piece`.
+    fn reset(&self, piece: u64) {
+        *self.window() = Window {
+            cap: piece,
+            ..Window::default()
+        };
     }
 
     fn window(&self) -> std::sync::MutexGuard<'_, Window> {
@@ -336,11 +442,11 @@ impl Volumes {
             let most = match on {
                 true => (2 * window.bytes.len() as u64).clamp(SCAN_PIECE, PIECE),
                 false => SCAN_PIECE,
-            };
+            }
+            .min(window.cap);
             want = want.min(most);
         }
-        let at = usize::try_from(source.0).ok()?;
-        let &(volume, span) = self.spans.get(at)?;
+        let (volume, span) = self.placed(source)?;
         let wide = want.max(least).min(span.len().saturating_sub(offset));
         let spare = window.before.take().map(|(_, _, bytes)| bytes);
         let mut bytes = match (keep, window.source.take()) {
@@ -359,6 +465,15 @@ impl Volumes {
                 window.source = Some(source);
                 window.start = offset;
                 window.bytes = bytes;
+                #[cfg(test)]
+                if window.scanning {
+                    let before = window
+                        .before
+                        .as_ref()
+                        .map_or(0, |(_, _, bytes)| bytes.len());
+                    let held = (window.bytes.len() + before) as u64;
+                    SCAN_WINDOW.with(|most| most.set(most.get().max(held)));
+                }
                 return Some(missed);
             }
             if len == want {
@@ -401,7 +516,9 @@ impl Volumes {
     // through the namespace: a first read of the payload finds where it
     // lies, and the hash reads from the piece that holds the packet, which
     // is held after, so a read of the payload that follows reads nothing.
-    // A packet longer than `whole` is not held: it is hashed as par3-rs
+    // It stays held, beside the others checked, while they fit in `whole`
+    // with the next a check reads: a rebuild reads each row a stripe at a
+    // time, every row in turn. A packet longer than `whole` is not held: it is hashed as par3-rs
     // reads it, a piece at a time, each read served through the namespace.
     pub(super) fn validate(
         &self,
@@ -417,18 +534,22 @@ impl Volumes {
             })
             .unwrap_or(false);
         }
-        {
+        let checked = {
             // Nothing held answers the first read, so it names the payload's
-            // place.
+            // place: the packets checked are set aside for it.
             let mut window = self.window();
             window.missed = None;
             window.source = None;
             window.before = None;
-        }
-        if payload.read_at(0, &mut [0; 1]).is_ok_and(|read| read > 0) {
+            window.room(payload.packet_length(), whole);
+            std::mem::take(&mut window.checked)
+        };
+        let found = payload.read_at(0, &mut [0; 1]).is_ok_and(|read| read > 0);
+        let mut window = self.window();
+        window.checked = checked;
+        if found {
             return false;
         }
-        let mut window = self.window();
         let Some((source, data, _)) = window.missed else {
             return false;
         };
@@ -438,7 +559,11 @@ impl Volumes {
         };
         window.missed = Some((source, packet, payload.packet_length()));
         drop(window);
-        self.fill(0, false, access).is_some() && payload.validate(options).is_ok()
+        let passed = self.fill(0, false, access).is_some() && payload.validate(options).is_ok();
+        if passed {
+            self.window().keep_checked(whole);
+        }
+        passed
     }
 
     // The packets of one span in order, or `None` when the span does not
@@ -448,33 +573,36 @@ impl Volumes {
     // unchecked, and its bytes are not read: each read is the one the
     // scanner asks for, so stepping over a block reads only the next
     // packet's header. `Payloads::check` authenticates the blocks once a
-    // repair needs them.
+    // repair needs them. A packet other than a recovery block that `seen` or
+    // the span itself already holds is let go as it is found, so a span of
+    // many copies of the description holds one.
     fn scan(
         &self,
-        source: &Arc<dyn SourceAccess>,
-        id: SourceId,
+        (source, id): (&Arc<dyn SourceAccess>, SourceId),
         options: &ExecutionOptions,
         limits: ScanLimits,
+        seen: &HashSet<Fingerprint>,
         access: &mut dyn MemberAccess,
     ) -> Option<Vec<IngestedPacket>> {
         self.window().scanning = true;
-        let found = self.scanned(source, id, options, limits, access);
+        let found = self.scanned((source, id), options, limits, seen, access);
         self.window().scanning = false;
         found
     }
 
     fn scanned(
         &self,
-        source: &Arc<dyn SourceAccess>,
-        id: SourceId,
+        (source, id): (&Arc<dyn SourceAccess>, SourceId),
         options: &ExecutionOptions,
         limits: ScanLimits,
+        seen: &HashSet<Fingerprint>,
         access: &mut dyn MemberAccess,
     ) -> Option<Vec<IngestedPacket>> {
         let mut scanner = PacketScanner::new(Arc::clone(source), id, options.clone(), limits)
             .ok()?
             .defer_recovery_payloads();
         let mut found = Vec::new();
+        let mut here: HashSet<Fingerprint> = HashSet::new();
         // The reads filled since the scan last moved: asked again, the
         // pieces held cannot answer it, and the span does not read back.
         let mut filled = Vec::new();
@@ -488,7 +616,10 @@ impl Volumes {
             }
             match scanner.poll() {
                 Ok(ScanEvent::Packet(packet)) => {
-                    found.push(packet);
+                    let hash = packet.hash();
+                    if recovery(&packet) || (!seen.contains(&hash) && here.insert(hash)) {
+                        found.push(packet);
+                    }
                     filled.clear();
                 }
                 Ok(ScanEvent::End) => return Some(found),
@@ -519,7 +650,7 @@ impl SourceAccess for Volumes {
     // the offset on, short); from a repair session's thread, whole
     // through the relay or not at all.
     fn read_at(&self, source: SourceId, offset: u64, out: &mut [u8]) -> io::Result<usize> {
-        let Some(span) = self.span(source) else {
+        let Some((volume, span)) = self.placed(source) else {
             return Ok(0);
         };
         let want = span.len().saturating_sub(offset).min(out.len() as u64);
@@ -528,7 +659,6 @@ impl SourceAccess for Volumes {
         }
         let relay = self.relayed().clone();
         if let Some(relay) = relay {
-            let volume = self.spans[source.0 as usize].0;
             return relay.read_volume(volume, ByteRange::at(span.start + offset, want), out);
         }
         let mut window = self.window();
@@ -583,62 +713,254 @@ impl SourceAccess for Volumes {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    // The most the last read of the volumes held of what it scanned, and
+    // what it kept of it once every span was scanned.
+    pub(super) static SCAN_PEAK: std::cell::Cell<(usize, usize)> =
+        const { std::cell::Cell::new((0, 0)) };
+}
+
+// The least a scan reads at once: a packet header and the 40 bytes after
+// it that name a recovery block, which the scanner reads in one fill to
+// step over the block. A narrower stripe does not step over one.
+const SCAN_LEAST: u64 = HEADER_SIZE as u64 + 40;
+
+// What the scanner's read-ahead and the window's two pieces hold at their
+// widest: a grant of this or more scans as wide as they read.
+const SCAN_WIDE: u64 = (64 << 10) + PIECE + 2 * PIECE;
+
 // The scanner's own bounds, at the most the scan of the whole bytes let
-// one span keep, and no budget beside them: what a scan keeps is metadata,
-// and the rest is read where it lies.
-fn options() -> ExecutionOptions {
+// one span keep, and the most one piece of the window holds. What a scan
+// keeps is metadata, one copy of each description: proportional to the set
+// and outside `grant`, it is never refused. What it holds beside that, the
+// scanner's buffers and the window's two pieces, is within `grant`: a grant
+// narrower than they read at their widest gives each half of it, the
+// scanner a stripe narrower than its default, so it reads no further ahead
+// than that stripe, and the window pieces of a quarter. Neither reads less
+// than `SCAN_LEAST` at a time, so a grant narrower than four of those is
+// passed by what they hold.
+fn options(grant: u64) -> (ExecutionOptions, u64) {
     let mut options = ExecutionOptions::default();
     options.memory = MemoryBudget::new(usize::MAX);
     options.scan_work = ScanWorkBudget::new(u64::MAX);
     options.retained_bytes =
         usize::try_from(ScanLimits::DEFAULT_MAX_RETAINED_BYTES).unwrap_or(usize::MAX);
-    options
+    if grant >= SCAN_WIDE {
+        return (options, PIECE);
+    }
+    let quarter = grant / 4;
+    options.stripe_bytes = quarter.clamp(SCAN_LEAST, (64 << 10) - 1) as usize;
+    (options, quarter.clamp(SCAN_LEAST, PIECE))
+}
+
+// What the reads of the volumes found, kept from one repair to the next:
+// each volume's spans as they were scanned, while the volume holds the
+// bytes it held then. Each span keeps what its scan found less the packets
+// other than recovery blocks a span before it already had, so what is kept
+// holds one copy of each description however many volumes repeat it.
+#[derive(Default)]
+pub(super) struct Scans {
+    volumes: Option<Arc<Volumes>>,
+    kept: BTreeMap<VolumeIndex, Kept>,
+}
+
+// A volume's spans as scanned while it held the bytes `held` counts.
+struct Kept {
+    held: u64,
+    spans: Vec<KeptSpan>,
+}
+
+struct KeptSpan {
+    extent: ByteRange,
+    source: SourceId,
+    // `None` when the span did not read back whole.
+    found: Option<Vec<IngestedPacket>>,
+}
+
+impl Scans {
+    // The pieces of the volumes the last read held go; what it found stays.
+    pub(super) fn let_go_pieces(&self) {
+        if let Some(volumes) = &self.volumes {
+            volumes.reset(PIECE);
+        }
+    }
+
+    // How many descriptions the kept spans hold, copies counted.
+    #[cfg(test)]
+    pub(super) fn descriptions(&self) -> usize {
+        self.kept
+            .values()
+            .flat_map(|kept| &kept.spans)
+            .flat_map(|span| span.found.iter().flatten())
+            .filter(|packet| packet.metadata().is_some())
+            .count()
+    }
+}
+
+impl Kept {
+    // Let the spans go, and with them the packets other than recovery
+    // blocks first found in them, which are added to `lost`.
+    fn release(self, volumes: &Volumes, lost: &mut HashSet<Fingerprint>) {
+        for span in self.spans {
+            volumes.release(span.source);
+            lost.extend(
+                span.found
+                    .iter()
+                    .flatten()
+                    .filter(|packet| !recovery(packet))
+                    .map(IngestedPacket::hash),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    // How many spans the reads of the volumes scanned.
+    pub(super) static SPANS_SCANNED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 // Every set the readable spans of the volumes describe, read through the
-// namespace, with what each carries. A job of more sets than `max_sets`
-// has none, as one whose packets describe no set whole does.
+// namespace within the repair's `grant`, with what each carries, each span
+// scanned afresh. A job of more sets than `max_sets` has none, as one whose
+// packets describe no set whole does.
+#[cfg(test)]
 pub(super) fn read(
     spans: Vec<(VolumeIndex, ByteRange)>,
     limits: ScanLimits,
     max_sets: usize,
+    grant: u64,
     access: &mut dyn MemberAccess,
 ) -> Read {
-    let volumes = Arc::new(Volumes::new(spans));
+    let mut held: Vec<(VolumeIndex, u64, Vec<ByteRange>)> = Vec::new();
+    for (volume, extent) in spans {
+        match held.last_mut() {
+            Some((last, _, extents)) if *last == volume => extents.push(extent),
+            _ => held.push((volume, 0, vec![extent])),
+        }
+    }
+    read_kept(&mut Scans::default(), held, limits, max_sets, grant, access)
+}
+
+// `read` of the readable extents of each volume, in order, by what each
+// holds: a volume holding the bytes it held at the last read is not
+// scanned again, and what its spans found then stands. A volume that
+// changed or went may have held the first copy of a packet a later span
+// let go as already found; when no span before or in its place has that
+// packet now, every volume past it is scanned again too, so the read finds
+// what a scan of every span finds.
+pub(super) fn read_kept(
+    scans: &mut Scans,
+    held: Vec<(VolumeIndex, u64, Vec<ByteRange>)>,
+    limits: ScanLimits,
+    max_sets: usize,
+    grant: u64,
+    access: &mut dyn MemberAccess,
+) -> Read {
+    let (options, piece) = options(grant);
+    let volumes = Arc::clone(
+        scans
+            .volumes
+            .get_or_insert_with(|| Arc::new(Volumes::new())),
+    );
+    volumes.reset(piece);
     let source: Arc<dyn SourceAccess> = volumes.clone();
-    let options = options();
+    #[cfg(test)]
+    SCAN_WINDOW.with(|most| most.set(0));
+    // What each volume that changed or went first found, until the read
+    // passes it.
+    let mut lost: BTreeMap<VolumeIndex, HashSet<Fingerprint>> = BTreeMap::new();
+    let now: BTreeMap<VolumeIndex, (u64, &[ByteRange])> = held
+        .iter()
+        .map(|(volume, stamp, extents)| (*volume, (*stamp, extents.as_slice())))
+        .collect();
+    let stale: Vec<VolumeIndex> = scans
+        .kept
+        .iter()
+        .filter(|&(volume, kept)| {
+            now.get(volume).is_none_or(|&(stamp, extents)| {
+                stamp != kept.held
+                    || !kept
+                        .spans
+                        .iter()
+                        .map(|span| span.extent)
+                        .eq(extents.iter().copied())
+            })
+        })
+        .map(|(volume, _)| *volume)
+        .collect();
+    for volume in stale {
+        if let Some(kept) = scans.kept.remove(&volume) {
+            kept.release(&volumes, lost.entry(volume).or_default());
+        }
+    }
     let mut seen: HashSet<Fingerprint> = HashSet::new();
     let mut metadata: Vec<Packet> = Vec::new();
     let mut carried: BTreeMap<InputSetId, Vec<IngestedPacket>> = BTreeMap::new();
     let mut kept: BTreeMap<InputSetId, Vec<IngestedPacket>> = BTreeMap::new();
-    for at in 0..volumes.spans.len() {
-        let id = SourceId(at as u64);
-        let Some(found) = volumes.scan(&source, id, &options, limits, access) else {
-            continue;
+    // Whether every volume from here on is scanned again.
+    let mut afresh = false;
+    for (volume, stamp, extents) in held {
+        afresh |= missing(&mut lost, &seen, |at| at < volume);
+        let mut entry = match scans.kept.remove(&volume) {
+            Some(cached) if !afresh => cached,
+            cached => {
+                if let Some(cached) = cached {
+                    cached.release(&volumes, &mut HashSet::new());
+                }
+                Kept {
+                    held: stamp,
+                    spans: Vec::new(),
+                }
+            }
         };
-        for packet in found {
-            // Every copy of a recovery block is kept, for its check to fall
-            // back on when the first copy does not hash as its packet says.
-            let first = seen.insert(packet.hash());
-            let recovery = packet
-                .payload()
-                .is_some_and(|payload| matches!(payload.kind(), PayloadKind::Recovery { .. }));
-            if !first && !recovery {
+        let fresh = entry.spans.is_empty();
+        for (at, extent) in extents.into_iter().enumerate() {
+            if fresh {
+                let id = volumes.place(volume, extent);
+                #[cfg(test)]
+                SPANS_SCANNED.with(|scanned| scanned.set(scanned.get() + 1));
+                let found = volumes.scan((&source, id), &options, limits, &seen, access);
+                entry.spans.push(KeptSpan {
+                    extent,
+                    source: id,
+                    found,
+                });
+            }
+            let Some(found) = entry.spans[at].found.as_mut() else {
                 continue;
-            }
-            if let Some(packet) = packet.metadata() {
-                metadata.push(packet.clone());
-            } else if packet.payload().is_some() {
-                carried
-                    .entry(packet.input_set_id())
-                    .or_default()
-                    .push(packet.clone());
-            }
-            if first {
-                kept.entry(packet.input_set_id()).or_default().push(packet);
-            }
+            };
+            // A packet a span before this one found since is let go here.
+            found.retain(|packet| {
+                // Every copy of a recovery block is kept, for its check to
+                // fall back on when the first copy does not hash as its
+                // packet says.
+                let first = seen.insert(packet.hash());
+                if !first && !recovery(packet) {
+                    return false;
+                }
+                if let Some(packet) = packet.metadata() {
+                    metadata.push(packet.clone());
+                } else if packet.payload().is_some() {
+                    carried
+                        .entry(packet.input_set_id())
+                        .or_default()
+                        .push(packet.clone());
+                }
+                if first {
+                    kept.entry(packet.input_set_id())
+                        .or_default()
+                        .push(packet.clone());
+                }
+                true
+            });
         }
+        scans.kept.insert(volume, entry);
+        afresh |= missing(&mut lost, &seen, |at| at == volume);
     }
+    #[cfg(test)]
+    SCAN_PEAK.with(|peak| peak.set((options.memory.peak(), options.memory.used())));
     let empty = |volumes| Read {
         sets: Vec::new(),
         payloads: Vec::new(),
@@ -665,6 +987,26 @@ pub(super) fn read(
         payloads,
         volumes,
     }
+}
+
+// Whether a packet `lost` holds for a volume `passed` takes is in no span
+// read so far; the volumes it takes are passed either way.
+fn missing(
+    lost: &mut BTreeMap<VolumeIndex, HashSet<Fingerprint>>,
+    seen: &HashSet<Fingerprint>,
+    passed: impl Fn(VolumeIndex) -> bool,
+) -> bool {
+    let gone: Vec<VolumeIndex> = lost.keys().copied().filter(|&at| passed(at)).collect();
+    gone.into_iter()
+        .filter_map(|volume| lost.remove(&volume))
+        .any(|hashes| !hashes.is_subset(seen))
+}
+
+// Whether the packet is a recovery block, every copy of which is kept.
+fn recovery(packet: &IngestedPacket) -> bool {
+    packet
+        .payload()
+        .is_some_and(|payload| matches!(payload.kind(), PayloadKind::Recovery { .. }))
 }
 
 // What the set carries of `found`, its data and recovery packets in the

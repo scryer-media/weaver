@@ -50,6 +50,7 @@ use weaver_server_core::settings::{
     TorrentConfig, TorrentEncryption, TorrentLimit,
 };
 use weaver_server_core::tags::split_tags;
+use weaver_server_core::torrent_create::TorrentCreateService;
 use weaver_server_core::torrents::metrics::{Published, SessionSeries};
 use weaver_server_core::torrents::model::{file_priority_number, file_priority_of};
 use weaver_server_core::torrents::service::listing::{
@@ -75,6 +76,7 @@ use weaver_server_core::torrents::{ConnectionKind, TrackerStatus};
 use super::auth::{LoginRateLimiter, login_client_id, same_origin_request};
 
 mod api;
+mod creator;
 mod sync;
 #[cfg(test)]
 mod tests;
@@ -107,6 +109,8 @@ struct Inner {
     security: RuntimeSecurityConfig,
     watch_folder: WatchFolderService,
     torrents: Option<TorrentService>,
+    // The torrent creation service, which `torrentcreator` answers from.
+    torrent_create: Option<TorrentCreateService>,
     // The one owner of disk looks; `None` makes each look its own.
     disk_space: Option<Arc<StorageCapacity>>,
     // Login cookie -> the hash of the API key it was issued for, looked up
@@ -164,6 +168,7 @@ impl TorrentFacadeContext {
         security: RuntimeSecurityConfig,
         watch_folder: WatchFolderService,
         torrents: Option<TorrentService>,
+        torrent_create: Option<TorrentCreateService>,
         rss: RssService,
         api: Api,
         disk_space: Option<Arc<StorageCapacity>>,
@@ -180,6 +185,7 @@ impl TorrentFacadeContext {
                 security,
                 watch_folder,
                 torrents,
+                torrent_create,
                 disk_space,
                 rss,
                 api,
@@ -759,8 +765,9 @@ fn need(group: &str, action: &str) -> Option<Need> {
             | "enablePlugin" | "updatePlugins",
         ) => Control,
         ("sync", "maindata" | "torrentPeers") => Read,
-        ("torrentcreator", "status" | "torrentFile") => Read,
-        ("torrentcreator", "addTask" | "deleteTask") => Control,
+        ("torrentcreator", "status") => Read,
+        // The made .torrent names its trackers and any passkey in them.
+        ("torrentcreator", "addTask" | "deleteTask" | "torrentFile") => Control,
         (
             "torrents",
             "count" | "info" | "properties" | "trackers" | "webseeds" | "files" | "pieceHashes"
@@ -1038,7 +1045,7 @@ async fn handle(
         "clientdata" if action == "load" => axum::Json(json!({})).into_response(),
         "clientdata" => unavailable("Client data"),
         "search" => unavailable("Search"),
-        _ => unavailable("Torrent creation"),
+        _ => creator::torrent_creator(&ctx, &action, &params, scope).await,
     }
 }
 
@@ -1326,8 +1333,11 @@ async fn torrents(
         "setAutoManagement" if params.flag("enable") == Some(true) => {
             unavailable("Automatic torrent management")
         }
-        "setSuperSeeding" if params.flag("value") == Some(true) => unavailable("Super seeding"),
-        "setAutoManagement" | "setSuperSeeding" => ok(),
+        "setSuperSeeding" => {
+            let on = params.flag("value").unwrap_or(false);
+            set_each(ctx, params, |_| TorrentSetting::SuperSeeding(on)).await
+        }
+        "setAutoManagement" => ok(),
         "addTrackers" => ctx.api().without_result(add_trackers(ctx, params).await),
         "editTracker" => ctx.api().edited_tracker(edit_tracker(ctx, params).await),
         "removeTrackers" => ctx.api().without_result(remove_trackers(ctx, params).await),
@@ -1825,7 +1835,7 @@ fn steady_row(
         ("category", json!(view.category.clone().unwrap_or_default())),
         // qBittorrent `serialize_torrent.cpp` joins them with ", ".
         ("tags", json!(view.tags.join(", "))),
-        ("super_seeding", json!(false)),
+        ("super_seeding", json!(view.super_seeding)),
         ("force_start", json!(view.forced)),
         ("save_path", json!(save_path)),
         ("download_path", json!("")),
@@ -4971,7 +4981,9 @@ async fn export(ctx: &TorrentFacadeContext, params: &Params, scope: CallerScope)
     } else {
         // A metainfo may be large: it is read off the async threads. A task
         // that did not finish answers as a metainfo that does not parse.
-        let read = tokio::task::spawn_blocking(move || without_web_seed_secrets(&metainfo));
+        let read = tokio::task::spawn_blocking(move || {
+            weaver_server_core::torrents::without_web_seed_secrets(&metainfo)
+        });
         match read.await.ok().flatten() {
             Some(metainfo) => bytes::Bytes::from(metainfo),
             None => {
@@ -4995,128 +5007,6 @@ async fn export(ctx: &TorrentFacadeContext, params: &Params, scope: CallerScope)
             .insert(header::CONTENT_DISPOSITION, value);
     }
     response
-}
-
-// The metainfo with its web seeds' (BEP 19 `url-list`, BEP 17
-// `httpseeds`) user names, passwords, queries and fragments taken out, and
-// a URL that does not parse left out. Every other byte is as added, so its
-// info hash is the torrent's, and bytes after the root dictionary, which
-// the add ignored, follow it unchanged. None when the root dictionary does
-// not parse.
-//
-// The web seed's path stays in this export for every caller, on purpose:
-// the operator ruled on 2026-11-17 that user name, password, query and
-// fragment are stripped and the path is kept. Do not strip the path or
-// raise this again.
-fn without_web_seed_secrets(metainfo: &[u8]) -> Option<Vec<u8>> {
-    if metainfo.first() != Some(&b'd') {
-        return None;
-    }
-    let mut out = Vec::with_capacity(metainfo.len());
-    out.push(b'd');
-    let mut at = 1;
-    while *metainfo.get(at)? != b'e' {
-        let (key, value_at) = bencoded_string(metainfo, at)?;
-        let value_end = bencoded_end(metainfo, value_at)?;
-        out.extend_from_slice(&metainfo[at..value_at]);
-        let value = &metainfo[value_at..value_end];
-        if key == b"url-list" || key == b"httpseeds" {
-            out.extend_from_slice(&web_seeds_without_secrets(value));
-        } else {
-            out.extend_from_slice(value);
-        }
-        at = value_end;
-    }
-    out.push(b'e');
-    out.extend_from_slice(&metainfo[at + 1..]);
-    Some(out)
-}
-
-// A web seed value as `without_web_seed_secrets` gives it: one URL stays
-// one string, a list stays a list of the URLs in it, and anything else is
-// an empty list.
-fn web_seeds_without_secrets(value: &[u8]) -> Vec<u8> {
-    fn bencoded(url: &str, out: &mut Vec<u8>) {
-        out.extend_from_slice(format!("{}:", url.len()).as_bytes());
-        out.extend_from_slice(url.as_bytes());
-    }
-    fn without_secrets(url: &[u8]) -> Option<String> {
-        let mut url = reqwest::Url::parse(std::str::from_utf8(url).ok()?).ok()?;
-        url.set_username("").ok()?;
-        url.set_password(None).ok()?;
-        url.set_query(None);
-        url.set_fragment(None);
-        Some(url.into())
-    }
-    let mut out = Vec::new();
-    if let Some((url, end)) = bencoded_string(value, 0)
-        && end == value.len()
-    {
-        bencoded(&without_secrets(url).unwrap_or_default(), &mut out);
-        return out;
-    }
-    out.push(b'l');
-    if value.first() == Some(&b'l') {
-        let mut at = 1;
-        while let Some(&next) = value.get(at)
-            && next != b'e'
-        {
-            let Some(end) = bencoded_end(value, at) else {
-                break;
-            };
-            if let Some((url, _)) = bencoded_string(value, at)
-                && let Some(url) = without_secrets(url)
-            {
-                bencoded(&url, &mut out);
-            }
-            at = end;
-        }
-    }
-    out.push(b'e');
-    out
-}
-
-// The bytes of the bencoded string at `at`, and where it ends.
-fn bencoded_string(buf: &[u8], at: usize) -> Option<(&[u8], usize)> {
-    let colon = at
-        + buf
-            .get(at..)?
-            .iter()
-            .take(21)
-            .position(|&byte| byte == b':')?;
-    let digits = &buf[at..colon];
-    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    let length: usize = std::str::from_utf8(digits).ok()?.parse().ok()?;
-    let end = (colon + 1).checked_add(length)?;
-    Some((buf.get(colon + 1..end)?, end))
-}
-
-// Where the bencoded value at `at` ends, its lists and dictionaries walked
-// without recursion and no deeper than `DEPTH`.
-fn bencoded_end(buf: &[u8], mut at: usize) -> Option<usize> {
-    const DEPTH: usize = 64;
-    let mut depth = 0usize;
-    loop {
-        match *buf.get(at)? {
-            b'i' => at += 2 + buf.get(at + 1..)?.iter().position(|&byte| byte == b'e')?,
-            b'l' | b'd' if depth < DEPTH => {
-                depth += 1;
-                at += 1;
-                continue;
-            }
-            b'e' if depth > 0 => {
-                depth -= 1;
-                at += 1;
-            }
-            b'0'..=b'9' => at = bencoded_string(buf, at)?.1,
-            _ => return None,
-        }
-        if depth == 0 {
-            return Some(at);
-        }
-    }
 }
 
 // Save the global limits: `None` leaves one as it is, `Some(None)` lifts

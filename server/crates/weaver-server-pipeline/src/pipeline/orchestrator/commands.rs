@@ -15,8 +15,7 @@ impl Pipeline {
     ) -> NntpRuntimeActivation {
         let new_client = Arc::new(new_client);
         let old_client = std::mem::replace(&mut self.nntp, new_client);
-        self.shared_state
-            .set_nntp_pool(Arc::clone(self.nntp.pool()));
+        self.shared_state.set_nntp_client(Arc::clone(&self.nntp));
         // Only now is the new pool the one in use: a server whose login
         // identity or configured role it changes is asked again at once,
         // by this pool and not by the one it replaces.

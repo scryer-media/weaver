@@ -131,6 +131,7 @@ fn config(complete_dir: &std::path::Path) -> SharedConfig {
     Arc::new(RwLock::new(Config {
         upload_cap: None,
         seeding: None,
+        posting: Default::default(),
         torrent: TorrentConfig {
             enabled: true,
             ..TorrentConfig::default()
@@ -214,7 +215,7 @@ async fn rig_on(
     } else {
         None
     };
-    rig_around(dir, db, torrents, security, handle, api)
+    rig_around(dir, db, torrents, None, security, handle, api)
 }
 
 // A torrent client over `db`, its files under `dir`, not yet started.
@@ -249,6 +250,7 @@ fn rig_around(
     dir: tempfile::TempDir,
     db: Database,
     torrents: Option<TorrentService>,
+    torrent_create: Option<TorrentCreateService>,
     security: RuntimeSecurityConfig,
     handle: SchedulerHandle,
     api: Api,
@@ -277,6 +279,7 @@ fn rig_around(
         security,
         WatchFolderService::new(db.clone(), handle.clone(), config.clone()),
         torrents,
+        torrent_create,
         RssService::new(handle, config.clone(), db.clone()),
         api,
         None,
@@ -312,6 +315,7 @@ async fn rig_loading(before: Rig) -> (Rig, TorrentService) {
         _dir,
         db,
         Some(torrents.clone()),
+        None,
         RuntimeSecurityConfig::default(),
         handle,
         Api::LATEST,
@@ -570,6 +574,7 @@ fn view(state: TorrentState) -> TorrentView {
         files: Vec::new(),
         sequential: false,
         first_last_piece_first: false,
+        super_seeding: false,
         file_have: Vec::new(),
         trackers: Vec::new(),
         metadata: Vec::new(),
@@ -4750,6 +4755,34 @@ async fn file_levels_and_picking_toggles_are_set_and_reported() {
     )
     .await;
     assert_eq!(picking().await, (json!(false), json!(true)));
+
+    // qBittorrent `setSuperSeedingAction`: `value` sets it on each torrent
+    // named, and `super_seeding` reads it back.
+    let super_seeding = async || rig.torrents().await[0]["super_seeding"].clone();
+    assert_eq!(super_seeding().await, json!(false));
+    let set = rig
+        .post(
+            "/api/v2/torrents/setSuperSeeding",
+            &format!("hashes={hash}&value=true"),
+        )
+        .await;
+    assert_eq!(set.status, StatusCode::OK);
+    assert_eq!(super_seeding().await, json!(true));
+    let read = rig
+        .post_as(
+            "/api/v2/torrents/setSuperSeeding",
+            &format!("hashes={hash}&value=false"),
+            READER,
+        )
+        .await;
+    assert_eq!(read.status, StatusCode::FORBIDDEN);
+    assert_eq!(super_seeding().await, json!(true));
+    rig.post(
+        "/api/v2/torrents/setSuperSeeding",
+        &format!("hashes={hash}&value=false"),
+    )
+    .await;
+    assert_eq!(super_seeding().await, json!(false));
 }
 
 // A torrent whose every file is set to priority 0 has every piece it wants
@@ -5934,6 +5967,7 @@ async fn torrents_info_filters_and_pages_as_the_whole_list() {
     assert_eq!(all[0]["name"], "00.mkv");
     assert_eq!(all[44]["name"], "44.mkv");
 }
+mod creator;
 mod rows;
 
 // Every action qBittorrent 5.3.0 takes only as a POST

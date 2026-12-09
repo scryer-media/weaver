@@ -12,18 +12,32 @@ use weaver_server_base::operations::usage_history::REMOVED_SERVER_ID_PREFIX;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlResult, SqlRuntime, SqlTx};
 
+// What a server save does to the server's posting route.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum PostingRouteChange {
+    // The stored posting route stays as it is.
+    #[default]
+    Keep,
+    // The posting route is deleted: the server posts on its download route.
+    Clear,
+    // The posting route is saved as given.
+    Save(crate::proxies::RoutingPolicy),
+}
+
 pub trait ServersPersistenceQueries {
     fn insert_server(&self, server: &ServerConfig) -> Result<(), StateError>;
     fn insert_server_with_routing(
         &self,
         server: &ServerConfig,
         routing: Option<&crate::proxies::RoutingPolicy>,
+        posting: &PostingRouteChange,
     ) -> Result<(), StateError>;
     fn update_server(&self, server: &ServerConfig) -> Result<(), StateError>;
     fn update_server_with_routing(
         &self,
         server: &ServerConfig,
         routing: Option<&crate::proxies::RoutingPolicy>,
+        posting: &PostingRouteChange,
     ) -> Result<(), StateError>;
     fn update_server_pipelining_depth(&self, id: u32, depth: Option<u8>) -> Result<(), StateError>;
     fn delete_server(&self, id: u32) -> Result<bool, StateError>;
@@ -32,25 +46,27 @@ pub trait ServersPersistenceQueries {
 
 impl ServersPersistenceQueries for SqlDatabase {
     fn insert_server(&self, server: &ServerConfig) -> Result<(), StateError> {
-        self.insert_server_with_routing(server, None)
+        self.insert_server_with_routing(server, None, &PostingRouteChange::Keep)
     }
 
     fn insert_server_with_routing(
         &self,
         server: &ServerConfig,
         routing: Option<&crate::proxies::RoutingPolicy>,
+        posting: &PostingRouteChange,
     ) -> Result<(), StateError> {
-        self.insert_server_row(server, routing, true)
+        self.insert_server_row(server, routing, posting, true)
     }
 
     fn update_server(&self, server: &ServerConfig) -> Result<(), StateError> {
-        self.update_server_with_routing(server, None)
+        self.update_server_with_routing(server, None, &PostingRouteChange::Keep)
     }
 
     fn update_server_with_routing(
         &self,
         server: &ServerConfig,
         routing: Option<&crate::proxies::RoutingPolicy>,
+        posting: &PostingRouteChange,
     ) -> Result<(), StateError> {
         use weaver_server_db::persistence::encryption::encrypt_secret_for_write;
 
@@ -62,11 +78,14 @@ impl ServersPersistenceQueries for SqlDatabase {
         let id = args.remove(0);
         args.push(id);
         let routing = routing.cloned();
-        let consumer = crate::proxies::Consumer::Server(server.id);
+        let posting = posting.clone();
+        let id = server.id;
+        let consumer = crate::proxies::Consumer::Server(id);
         self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "save_consumer_routing", |tx| {
                 let args = args.clone();
                 let routing = routing.clone();
+                let posting = posting.clone();
                 Box::pin(async move {
                     crate::proxies::lock_network(tx).await?;
                     tx.execute(
@@ -79,13 +98,14 @@ impl ServersPersistenceQueries for SqlDatabase {
                         download_quota_period = {}, download_quota_reset_time_minutes_local = {},
                         download_quota_weekly_reset_weekday = {},
                         download_quota_monthly_reset_day = {}, tls_ca_cert = {},
-                        tls_name_mismatch_certificate_der = {}
+                        tls_name_mismatch_certificate_der = {}, posting_allowed = {}
                   WHERE id = {}",
                         &args,
                     )
                     .await?;
                     crate::proxies::persistence::write_routing(tx, consumer, routing.as_ref())
                         .await?;
+                    write_posting_route(tx, id, &posting).await?;
                     Ok(())
                 })
             })
@@ -139,8 +159,8 @@ impl ServersPersistenceQueries for SqlDatabase {
                         )
                         .await?;
                     tx.execute(
-                        "DELETE FROM proxy_routes WHERE consumer = {}",
-                        &[SqlArg::Text(crate::proxies::Consumer::Server(id).key())],
+                        "DELETE FROM proxy_routes WHERE consumer IN ({}, {})",
+                        &server_route_keys(id),
                     )
                     .await?;
                     // A new server can take this id; it must not inherit the
@@ -175,7 +195,7 @@ impl ServersPersistenceInternalQueries for SqlDatabase {
     // the upgrade step that trims it can be tested.
     #[cfg(any(test, feature = "test-support"))]
     fn insert_server_past_limit(&self, server: &ServerConfig) -> Result<(), StateError> {
-        self.insert_server_row(server, None, false)
+        self.insert_server_row(server, None, &PostingRouteChange::Keep, false)
     }
 }
 
@@ -184,6 +204,7 @@ trait ServersPersistenceLocalQueries {
         &self,
         server: &ServerConfig,
         routing: Option<&crate::proxies::RoutingPolicy>,
+        posting: &PostingRouteChange,
         within_limit: bool,
     ) -> Result<(), StateError>;
 }
@@ -193,6 +214,7 @@ impl ServersPersistenceLocalQueries for SqlDatabase {
         &self,
         server: &ServerConfig,
         routing: Option<&crate::proxies::RoutingPolicy>,
+        posting: &PostingRouteChange,
         within_limit: bool,
     ) -> Result<(), StateError> {
         use weaver_server_db::persistence::encryption::encrypt_secret_for_write;
@@ -203,10 +225,13 @@ impl ServersPersistenceLocalQueries for SqlDatabase {
             .map_err(StateError::Database)?;
         let args = server_args(record, encrypted_password)?;
         let routing = routing.cloned();
-        let consumer = crate::proxies::Consumer::Server(server.id);
+        let posting = posting.clone();
+        let id = server.id;
+        let consumer = crate::proxies::Consumer::Server(id);
         self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "save_consumer_routing", |tx| {
                 let args = args.clone(); let routing = routing.clone();
+                let posting = posting.clone();
                 Box::pin(async move {
             crate::proxies::lock_network(tx).await?;
             if within_limit {
@@ -214,13 +239,14 @@ impl ServersPersistenceLocalQueries for SqlDatabase {
             }
             tx.execute(
                 "INSERT INTO servers
-                    (id, host, port, tls, username, password, connections, active, supports_pipelining, pipelining_depth, priority, backfill, retention_days, max_download_speed, download_quota_enabled, download_quota_limit_bytes, download_quota_period, download_quota_reset_time_minutes_local, download_quota_weekly_reset_weekday, download_quota_monthly_reset_day, tls_ca_cert, tls_name_mismatch_certificate_der)
-                 VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                    (id, host, port, tls, username, password, connections, active, supports_pipelining, pipelining_depth, priority, backfill, retention_days, max_download_speed, download_quota_enabled, download_quota_limit_bytes, download_quota_period, download_quota_reset_time_minutes_local, download_quota_weekly_reset_weekday, download_quota_monthly_reset_day, tls_ca_cert, tls_name_mismatch_certificate_der, posting_allowed)
+                 VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                 &args,
             )
             .await?;
             crate::proxies::persistence::write_routing(tx, consumer, routing.as_ref())
                 .await?;
+            write_posting_route(tx, id, &posting).await?;
             Ok(())
                 })
             }).await
@@ -352,11 +378,43 @@ pub async fn delete_server_rows(
         )
         .await?;
     conn.execute(
-        "DELETE FROM proxy_routes WHERE consumer = {}",
-        &[SqlArg::Text(crate::proxies::Consumer::Server(id).key())],
+        "DELETE FROM proxy_routes WHERE consumer IN ({}, {})",
+        &server_route_keys(id),
     )
     .await?;
     Ok(changed > 0)
+}
+
+// The route keys a server owns: its download route and its posting route.
+pub(crate) fn server_route_keys(id: u32) -> [SqlArg; 2] {
+    [
+        SqlArg::Text(crate::proxies::Consumer::Server(id).key()),
+        SqlArg::Text(crate::proxies::Consumer::Post(id).key()),
+    ]
+}
+
+// Apply a save's change to server `id`'s posting route, in the save's
+// transaction.
+async fn write_posting_route(
+    tx: &mut SqlTx<'_>,
+    id: u32,
+    change: &PostingRouteChange,
+) -> Result<(), StateError> {
+    let consumer = crate::proxies::Consumer::Post(id);
+    match change {
+        PostingRouteChange::Keep => Ok(()),
+        PostingRouteChange::Clear => {
+            tx.execute(
+                "DELETE FROM proxy_routes WHERE consumer = {}",
+                &[SqlArg::Text(consumer.key())],
+            )
+            .await?;
+            Ok(())
+        }
+        PostingRouteChange::Save(policy) => {
+            crate::proxies::persistence::write_routing(tx, consumer, Some(policy)).await
+        }
+    }
 }
 
 // Weaver takes at most `MAX_PROVIDERS` news servers, counted active or not:
@@ -423,5 +481,6 @@ pub(crate) fn server_args(
         SqlArg::I64(i64::from(record.download_quota_monthly_reset_day)),
         SqlArg::OptText(record.tls_ca_cert),
         SqlArg::OptBytes(record.tls_name_mismatch_certificate_der),
+        SqlArg::Bool(record.posting_allowed),
     ])
 }

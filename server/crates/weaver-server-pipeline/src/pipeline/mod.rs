@@ -465,12 +465,27 @@ pub struct DownloadLaneRefillRequest {
     // `download_lanes_active{mode="sequential"}`. Lanes therefore carry the
     // booked mode forward and update it from each granted lease.
     pub(super) current_mode: DownloadLaneMode,
+    // On the ask a lane makes once its pipe is dry, after a park for want of
+    // work that ended an idle hold: when that hold began. The ask is held
+    // only for what is left of the same window, so a lane out of work is
+    // held for `DOWNLOAD_REFILL_IDLE_HOLD` in all, not once per ask.
+    pub(super) idle_since: Option<Instant>,
     pub response_tx: oneshot::Sender<DownloadLaneRefillResponse>,
+}
+
+impl DownloadLaneRefillRequest {
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    pub fn idle_since(&self) -> Option<Instant> {
+        self.idle_since
+    }
 }
 
 pub struct DownloadLaneRefillResponse {
     pub lease: Option<DownloadBatchLease>,
     pub park_reason: LaneParkReason,
+    // Set on a park for want of work that ended an idle hold: when the hold
+    // began. The lane hands it back on its next ask.
+    pub idle_since: Option<Instant>,
 }
 
 pub struct DownloadLaneParked {
@@ -704,6 +719,9 @@ impl DownloadFailureKind {
 
 // The wait an article refused for the login records for its one-second retry.
 pub const AUTH_WAIT_REASON: &str = "NNTP authentication blocked";
+
+// The wait of a job every server of which posting has filled.
+pub const CONNECTIONS_POSTING_WAIT_REASON: &str = "connections_posting";
 
 // What a refusal for want of a selected group (412) says about the article.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -2234,6 +2252,11 @@ pub struct Pipeline {
     // its order; `None` outside one. Read by the rotation hint, which keeps
     // an article off its hinted server only while one of these could take it.
     pub(super) download_pass_fill_servers: Option<weaver_nntp::ServerSet>,
+    // The servers the last dispatch pass found filled by posting: no free
+    // permit, no idle download lane, and a posting lane holding a permit.
+    // Read once per pass; a job's wait and the stall watchdog test their
+    // own servers against it until the next pass.
+    pub(super) download_pass_posting_filled: weaver_nntp::ServerSet,
     // The provider policy sampled once at the top of the dispatch pass running
     // now, read by every candidate of the pass; `None` outside one.
     pub(super) download_pass_provider_policy:

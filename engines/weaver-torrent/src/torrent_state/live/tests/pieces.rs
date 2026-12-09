@@ -957,8 +957,10 @@ impl Harness {
         let dir =
             crate::tests::test_util::create_default_random_dir_with_torrents(2, size, Some(name));
         let torrent = crate::create_torrent(
+            crate::SourceReads::AtOnce,
             dir.path(),
             crate::CreateTorrentOptions {
+                format: crate::TorrentFormat::V1,
                 piece_length: Some(PIECE_LENGTH),
                 ..Default::default()
             },
@@ -966,8 +968,7 @@ impl Harness {
         )
         .await
         .unwrap()
-        .as_bytes()
-        .unwrap();
+        .torrent_bytes();
         let torrent = TestTorrent {
             dir,
             torrent,

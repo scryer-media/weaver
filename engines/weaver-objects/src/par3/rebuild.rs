@@ -38,6 +38,15 @@ use super::volumes::{PIECE, Payloads, Row, Volumes};
 // How much of a member one verification read takes.
 pub(super) const READ: u64 = 1 << 20;
 
+#[cfg(test)]
+thread_local! {
+    // The intact extents the last repair held for copying.
+    pub(super) static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // The limit and the peak of the budget the last FFT decode ran under.
+    pub(super) static DECODED: std::cell::Cell<Option<(usize, usize)>> =
+        const { std::cell::Cell::new(None) };
+}
+
 pub(super) struct SetRepair {
     pub(super) outcome: RepairOutcome,
     // Lost input blocks found, for the recovery asked for while waiting.
@@ -234,6 +243,7 @@ pub(super) fn repair_set(
     let mut options = ExecutionOptions::default();
     options.workers = budget.threads();
     options.read_strategy = read_strategy(budget.storage);
+    // The layout grows with the set's blocks and is held outside the grant: a floor of the set's size.
     let Ok(layout) = BlockLayout::new(set, &options).map(Arc::new) else {
         return failed(0, 0, &proven, access);
     };
@@ -243,34 +253,50 @@ pub(super) fn repair_set(
         .iter()
         .map(|file| bound.get(file.path()).copied())
         .collect();
-    let mut evidences = verify_files(&layout, &members, &options, &budget, memory, access);
-    // The extents the members proved, by fingerprint and length, and those
-    // they did not, with the member each would go back into.
-    let mut held = BTreeMap::new();
+    let evidences = verify_files(&layout, &members, &options, &budget, memory, access);
+    // The extents the members did not prove, with the member each would go
+    // back into.
     let mut unproven = Vec::new();
     let mut rewrite = BTreeSet::new();
     for (index, member) in members.iter().copied().enumerate() {
         let Some(shape) = layout.files().get(index) else {
             return failed(0, 0, &proven, access);
         };
-        let evidence = evidences[index].take();
-        if let (Some(member), Some(evidence)) = (member, &evidence) {
-            for extent in verdicted(shape, evidence, ExtentVerdict::Intact) {
-                if let Some(key) = sum(&extent) {
-                    held.entry(key).or_insert((member, extent.range));
-                }
-            }
-        }
-        match (member, evidence) {
+        match (member, &evidences[index]) {
             (_, Some(evidence)) if evidence.protected_complete() => continue,
             (Some(member), Some(evidence)) => {
-                proven.extend(damaged(shape, &evidence).map(|range| (member, range)));
-                unproven.extend(unresolved(shape, &evidence).map(|extent| (Some(member), extent)));
+                proven.extend(damaged(shape, evidence).map(|range| (member, range)));
+                unproven.extend(unresolved(shape, evidence).map(|extent| (Some(member), extent)));
             }
             (member, _) => unproven.extend(shape.extents.iter().map(|extent| (member, extent))),
         }
         rewrite.insert(index);
     }
+    // The extents the members proved that an unproven extent of a member
+    // names, by fingerprint and length: only those can be copied.
+    let wanted: BTreeSet<_> = unproven
+        .iter()
+        .filter(|(member, _)| member.is_some())
+        .filter_map(|(_, extent)| sum(extent))
+        .collect();
+    let mut held = BTreeMap::new();
+    for (index, (member, evidence)) in members.iter().copied().zip(evidences).enumerate() {
+        let (false, Some(member), Some(evidence), Some(shape)) = (
+            wanted.is_empty(),
+            member,
+            evidence,
+            layout.files().get(index),
+        ) else {
+            continue;
+        };
+        for extent in verdicted(shape, &evidence, ExtentVerdict::Intact) {
+            if let Some(key) = sum(&extent).filter(|key| wanted.contains(key)) {
+                held.entry(key).or_insert((member, extent.range));
+            }
+        }
+    }
+    #[cfg(test)]
+    HELD.with(|count| count.set(held.len()));
     // A file the namespace has no room to rebuild is solved as any other,
     // since the set's recovery blocks span it, but nothing is written into
     // it, and the set then says it could not repair what it covers.
@@ -345,11 +371,17 @@ pub(super) fn repair_set(
     let mut left_out = 0;
     loop {
         if left_out >= ONE_AT_A_TIME {
-            let need = match Matrix::of(set) {
-                Some((_, Matrix::Cauchy)) => Some(lost.len()),
-                _ => None,
+            let lost: Vec<u64> = lost.iter().copied().collect();
+            let cohorts = match Matrix::of(set) {
+                Some((_, Matrix::Fft { cohorts, .. })) => cohorts,
+                _ => 1,
             };
-            authenticate_ahead(set, payloads, volumes, need, held_whole(memory), access);
+            let need = by_cohort(&lost, cohorts)
+                .into_iter()
+                .map(|(cohort, lost)| (cohort, lost.len()))
+                .collect();
+            let whole = held_whole(memory);
+            authenticate_ahead(set, payloads, volumes, (cohorts, &need), whole, access);
         }
         let mut forgot = None;
         let mut passed = HashSet::new();
@@ -460,6 +492,7 @@ pub(super) fn repair_set(
                 lost: &lost,
                 rows,
                 limits: CodecLimits::new(memory),
+                memory,
                 whole: held_whole(memory),
                 passed: RefCell::new(HashSet::new()),
                 failed: std::cell::Cell::new(None),
@@ -515,16 +548,17 @@ pub(super) fn repair_set(
 const ONE_AT_A_TIME: u32 = 8;
 
 // Authenticate the recovery blocks a rebuild would spend before it spends
-// them: the first `need` usable ones that authenticate, or every usable one.
-// The blocks that fail are left out together and the set's blocks settled
-// once, and the blocks that took their place authenticated in turn, so a
-// set with many damaged blocks settles as often as a block has copies, not
-// once per damaged block.
+// them: in each cohort of `cohorts`, the first as many usable ones that
+// authenticate as `need` names for it, lowest first, as the rebuild takes
+// them. The blocks that fail are left out together and the set's blocks
+// settled once, and the blocks that took their place authenticated in turn,
+// so a set with many damaged blocks settles as often as a block has copies,
+// not once per damaged block.
 fn authenticate_ahead(
     set: &Par3Set,
     payloads: &mut Payloads,
     volumes: &Volumes,
-    need: Option<usize>,
+    (cohorts, need): (u64, &BTreeMap<u64, usize>),
     whole: u64,
     access: &mut dyn MemberAccess,
 ) {
@@ -535,10 +569,12 @@ fn authenticate_ahead(
     loop {
         let mut passed = HashSet::new();
         let mut failed = HashSet::new();
-        let mut sound = 0;
+        let mut sound: BTreeMap<u64, usize> = BTreeMap::new();
         for row in &payloads.recovery {
-            if need.is_some_and(|need| sound >= need) {
-                break;
+            let cohort = row.index % cohorts;
+            let sound = sound.entry(cohort).or_default();
+            if *sound >= need.get(&cohort).copied().unwrap_or(0) {
+                continue;
             }
             if row.matrix != matrix || !row.present || row.payload.len() != set.block_size() {
                 continue;
@@ -548,7 +584,7 @@ fn authenticate_ahead(
                 || volumes.validate(&row.payload, &options, whole, access)
             {
                 passed.insert(hash);
-                sound += 1;
+                *sound += 1;
             } else {
                 failed.insert(hash);
             }
@@ -971,6 +1007,8 @@ struct Solve<'a> {
     lost: &'a [u64],
     rows: &'a [u64],
     limits: CodecLimits,
+    // The memory granted the repair, which an FFT decode runs within.
+    memory: u64,
     // The longest packet a check of one holds whole.
     whole: u64,
     // The packets of the recovery blocks spent that authenticated as they
@@ -1035,7 +1073,11 @@ impl Solve<'_> {
     ) -> Option<()> {
         let span = coverage.end - coverage.start;
         let geometry = FftGeometry::new(span.div_ceil(cohorts), capacity_log2).ok()?;
-        let codec = FftCodec::new(geometry, ExecutionOptions::default()).ok()?;
+        // Within the memory granted: the codec narrows its stripes to fit.
+        let mut options = ExecutionOptions::default();
+        options.memory =
+            par3_rs::runtime::MemoryBudget::new(usize::try_from(self.memory).unwrap_or(usize::MAX));
+        let codec = FftCodec::new(geometry, options.clone()).ok()?;
         let access = RefCell::new(access);
         let rows = by_cohort(self.rows, cohorts);
         for (cohort, lost) in by_cohort(self.lost, cohorts) {
@@ -1045,9 +1087,13 @@ impl Solve<'_> {
                 .iter()
                 .map(|index| ((index - first) / cohorts) as usize)
                 .collect();
+            // As many of the cohort's rows as it lost blocks, lowest first: a
+            // row that does not authenticate is left out by the set, and the
+            // next takes its place in the rebuild begun again.
             let recovery: BTreeMap<usize, &Row> = rows
                 .get(&cohort)?
                 .iter()
+                .take(lost.len())
                 .map(|&row| Some(((row / cohorts) as usize, self.recovery(row)?)))
                 .collect::<Option<_>>()?;
             let indices: Vec<usize> = recovery.keys().copied().collect();
@@ -1088,6 +1134,8 @@ impl Solve<'_> {
                 )
                 .ok()?;
         }
+        #[cfg(test)]
+        DECODED.with(|decoded| decoded.set(Some((options.memory.limit(), options.memory.peak()))));
         Some(())
     }
 

@@ -152,6 +152,43 @@ fn usenet_asks_every_connection_unless_its_route_holds() {
     assert_eq!(ledger[&tunnel(1)].nntp, 0);
 }
 
+// A server's posting route on its own tunnel charges that tunnel, and the
+// download route's tunnel keeps its own charge. On one tunnel the two share
+// the server's one cap, so they charge it once. Without a posting route the
+// server posts on its download route and no other tunnel is charged.
+#[test]
+fn a_posting_route_charges_the_tunnel_its_posts_leave_by() {
+    let profiles = profiles(&[1, 2], &[]);
+    let connections = HashMap::from([(1, 10)]);
+    let on = |id| route(vec![Rung::Proxy { id }], Failover::Hold);
+
+    let ledger = socket_ledger(
+        &[(Consumer::Server(1), on(1)), (Consumer::Post(1), on(2))],
+        &profiles,
+        &HashMap::new(),
+        &connections,
+    );
+    assert_eq!(ledger[&tunnel(1)].nntp, 11);
+    assert_eq!(ledger[&tunnel(2)].nntp, 11);
+
+    let ledger = socket_ledger(
+        &[(Consumer::Server(1), on(1)), (Consumer::Post(1), on(1))],
+        &profiles,
+        &HashMap::new(),
+        &connections,
+    );
+    assert_eq!(ledger[&tunnel(1)].nntp, 11);
+
+    let ledger = socket_ledger(
+        &[(Consumer::Server(1), on(1))],
+        &profiles,
+        &HashMap::new(),
+        &connections,
+    );
+    assert_eq!(ledger[&tunnel(1)].nntp, 11);
+    assert!(!ledger.contains_key(&tunnel(2)));
+}
+
 // A chain of WireGuard hops is a session per hop; the connections open in
 // the last one. A SOCKS or HTTP hop, and a route with no WireGuard hop,
 // take nothing of any tunnel.
@@ -271,6 +308,7 @@ fn a_two_mib_usenet_buffer_is_charged_what_the_tunnel_always_holds_for_it() {
         server: 1,
         leg: 0,
         probing: false,
+        direction: weaver_tunnel::pipe::NntpDirection::Download,
     })
     .expect("a usenet socket asks its own buffers");
     assert_eq!(buffers.receive(), receive);
@@ -1369,6 +1407,7 @@ fn server(id: u32, connections: u16, active: bool) -> crate::servers::ServerConf
         supports_pipelining: true,
         pipelining_depth: None,
         tls_name_mismatch_certificate_der: None,
+        posting_allowed: false,
         priority: 0,
         backfill: false,
         retention_days: 0,
@@ -1391,10 +1430,11 @@ fn every_save_past_a_tunnels_fit_succeeds() {
         ..Default::default()
     };
     // 449 fit beside the reserve.
-    db.insert_server_with_routing(&server(1, 500, true), Some(&through_tunnel))
+    let keep = crate::servers::persistence::PostingRouteChange::Keep;
+    db.insert_server_with_routing(&server(1, 500, true), Some(&through_tunnel), &keep)
         .unwrap();
     db.update_server(&server(1, 1000, true)).unwrap();
-    db.insert_server_with_routing(&server(2, 100, false), Some(&through_tunnel))
+    db.insert_server_with_routing(&server(2, 100, false), Some(&through_tunnel), &keep)
         .unwrap();
     db.set_server_active(2, true).unwrap();
     db.save_proxy_routing_policy(Consumer::Torrent(TorrentScope::Default), &through_tunnel)

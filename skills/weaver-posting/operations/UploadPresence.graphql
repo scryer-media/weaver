@@ -1,0 +1,12 @@
+# Whether posting is on, whether usenet or torrent jobs exist, and whether a run of each is under way.
+# Scope: READ.
+# Variables: none.
+query UploadPresence {
+  uploadPresence {
+    enabled
+    jobs
+    running
+    torrentJobs
+    torrentRunning
+  }
+}

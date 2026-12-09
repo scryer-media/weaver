@@ -1,0 +1,799 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use weaver_server_base::clock::SystemClock;
+use weaver_server_base::jobs::ids::JobId;
+use weaver_server_composition::Database;
+use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity};
+use weaver_server_posting::UploadActivity;
+use weaver_server_posting_store::{
+    NewUploadJob, TorrentOptions, UploadJobRow, UploadKind, UploadStatus,
+};
+use weaver_server_settings::settings::model::TorrentConfig;
+use weaver_server_torrent_store::torrents::model::ContentLayout;
+use weaver_server_torrent_store::torrents::queries::TorrentsQueries;
+use weaver_server_torrents::torrents::service::{JobEnv, TorrentService, TorrentSettings};
+use weaver_server_torrents::torrents::sessions::fakes::{FakeRoutes, env};
+use weaver_server_torrents::torrents::sessions::{Routes, Sessions};
+use weaver_torrent::create::{self, HashRun, TorrentFormat, TorrentMeta};
+use weaver_torrent::storage::ReadTurns;
+
+use super::service::*;
+use super::snapshot;
+use super::{TorrentCreateEnv, TorrentCreateService, codes, torrent_path};
+
+struct Rig {
+    db: Database,
+    dir: tempfile::TempDir,
+    torrents: Option<TorrentService>,
+    service: TorrentCreateService,
+    activity: UploadActivity,
+}
+
+impl Rig {
+    // The source folder `name`, holding two files.
+    fn source(&self, name: &str) -> PathBuf {
+        let root = self.dir.path().join("media").join(name);
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("a.bin"), vec![7u8; 40_000]).unwrap();
+        std::fs::write(root.join("sub/b.bin"), vec![9u8; 70_000]).unwrap();
+        root
+    }
+
+    fn row(&self, id: u64) -> UploadJobRow {
+        self.service.store().job(id).unwrap().unwrap()
+    }
+
+    // Job `id` once settled: woken by the service's changes, no polling.
+    async fn settled(&self, id: u64) -> UploadJobRow {
+        let mut changes = self.service.subscribe();
+        loop {
+            let row = self.row(id);
+            if row.status.settled() {
+                return row;
+            }
+            changes.changed().await.unwrap();
+        }
+    }
+
+    // Job `id` once at `status`: woken by the service's changes.
+    async fn at(&self, id: u64, status: UploadStatus) -> UploadJobRow {
+        let mut changes = self.service.subscribe();
+        loop {
+            let row = self.row(id);
+            if row.status == status {
+                return row;
+            }
+            changes.changed().await.unwrap();
+        }
+    }
+
+    // Once job `id` is gone: woken by the service's changes.
+    async fn gone(&self, id: u64) {
+        let mut changes = self.service.subscribe();
+        while self.service.store().job(id).unwrap().is_some() {
+            changes.changed().await.unwrap();
+        }
+    }
+
+    // The .torrent files the service keeps, partial ones included.
+    fn torrent_files(&self) -> Vec<PathBuf> {
+        let folder = torrent_path(&self.dir.path().join("data"), 0)
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        match std::fs::read_dir(folder) {
+            Ok(entries) => entries.map(|entry| entry.unwrap().path()).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    // Job `id` once the runner has looked at the queue with it at `status`.
+    async fn looked_at(&self, id: u64, status: UploadStatus) -> UploadJobRow {
+        let mut looks = self.service.looks();
+        loop {
+            let row = self.row(id);
+            if row.status == status {
+                return row;
+            }
+            looks.changed().await.unwrap();
+        }
+    }
+}
+
+// A torrent client whose sessions reach no one, on or off, and the service
+// over it.
+async fn rig(torrents_on: bool) -> Rig {
+    rig_held(torrents_on, None).await
+}
+
+// The same, its runs held at a test's gate.
+async fn rig_held(torrents_on: bool, hold: Option<Arc<dyn Fn(RunPoint) + Send + Sync>>) -> Rig {
+    rig_on(torrents_on, hold, None).await
+}
+
+// The same, its hashes taking the read turns of `capacity`'s volumes.
+async fn rig_on(
+    torrents_on: bool,
+    hold: Option<Arc<dyn Fn(RunPoint) + Send + Sync>>,
+    capacity: Option<Arc<StorageCapacity>>,
+) -> Rig {
+    let db = Database::open_in_memory().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let torrents = if torrents_on {
+        let routes = Arc::new(FakeRoutes::default());
+        let sessions = Sessions::new(
+            routes as Arc<dyn Routes>,
+            env(&dir.path().join("sessions")),
+            db.clone(),
+        );
+        let torrents = TorrentService::new(
+            db.clone(),
+            sessions,
+            TorrentSettings {
+                upload_cap: None,
+                complete_dir: dir.path().join("complete"),
+                categories: Default::default(),
+                seeding: None,
+                torrent: TorrentConfig {
+                    enabled: true,
+                    ..TorrentConfig::default()
+                },
+            },
+            JobEnv::unbounded(),
+            Arc::new(SystemClock),
+        );
+        torrents.start().await.unwrap();
+        Some(torrents)
+    } else {
+        None
+    };
+    let mut env = TorrentCreateEnv::new(dir.path().join("data"));
+    env.hold = hold;
+    env.capacity = capacity;
+    let activity = UploadActivity::default();
+    env.activity = activity.clone();
+    let service = TorrentCreateService::start(db.clone(), env, torrents.clone()).await;
+    Rig {
+        db,
+        dir,
+        torrents,
+        service,
+        activity,
+    }
+}
+
+// A gate that holds a run at one point: `reached` hears the run come to
+// it, and the run waits there until `release` is sent or dropped.
+struct Gate {
+    reached: tokio::sync::mpsc::UnboundedReceiver<RunPoint>,
+    release: std::sync::mpsc::Sender<()>,
+}
+
+fn gate(at: RunPoint) -> (Gate, Arc<dyn Fn(RunPoint) + Send + Sync>) {
+    let (reached_tx, reached) = tokio::sync::mpsc::unbounded_channel();
+    let (release, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Mutex::new(release_rx);
+    let hold = Arc::new(move |point: RunPoint| {
+        if point == at {
+            let _ = reached_tx.send(point);
+            let _ = release_rx.lock().unwrap().recv();
+        }
+    });
+    (Gate { reached, release }, hold)
+}
+
+// Every file under `root`, by path, with its bytes.
+fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                files.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+// A torrent job written to the store as a run of an earlier start left it,
+// its saved listing `plan`.
+fn stored_job(
+    store: &weaver_server_posting_store::PostingStore<Database>,
+    source: &Path,
+    plan: Vec<u8>,
+) -> u64 {
+    store
+        .create_torrent(
+            NewUploadJob {
+                kind: UploadKind::Torrent,
+                name: "Stored".into(),
+                created_at: 1,
+                profile_name: None,
+                base_dir: String::new(),
+                total_bytes: 110_000,
+                total_articles: 7,
+                staging_bytes: 0,
+                plan_format: snapshot::SNAPSHOT_FORMAT,
+                plan,
+                tags: Vec::new(),
+            },
+            TorrentOptions {
+                source_path: source.to_string_lossy().into_owned(),
+                format: job_format(TorrentFormat::Hybrid),
+                piece_length: 16384,
+                total_pieces: 7,
+                private: false,
+                ignore_dotfiles: false,
+                start_seeding: true,
+                trackers: Vec::new(),
+                web_seeds: Vec::new(),
+                comment: None,
+                source: None,
+            },
+        )
+        .unwrap()
+}
+
+fn request(source: &Path) -> TorrentRequest {
+    TorrentRequest {
+        piece_length: Some(16384),
+        ..TorrentRequest::new(source.to_path_buf())
+    }
+}
+
+// The torrent of `source` the engine makes with `meta`, at `piece`.
+fn engine_torrent(source: &Path, piece: u32, meta: &TorrentMeta) -> Vec<u8> {
+    let listing = create::list_source(source, false).unwrap();
+    let plan = create::plan(&listing, TorrentFormat::Hybrid, Some(piece)).unwrap();
+    let progress = AtomicU64::new(0);
+    let stop = create::Stop::new();
+    let hashes = create::hash(
+        &listing,
+        &plan,
+        &HashRun {
+            threads: 1,
+            reads: create::SourceReads::AtOnce,
+            read_turns: ReadTurns::private(),
+            progress: &progress,
+            stop: &stop,
+            hints: &create::NoHints,
+        },
+    )
+    .unwrap();
+    create::finish(&listing, &plan, meta, &hashes)
+        .unwrap()
+        .torrent_bytes()
+        .to_vec()
+}
+
+#[tokio::test]
+async fn a_job_is_made_and_seeded_where_its_source_lies() {
+    let rig = rig(true).await;
+    let source = rig.source("Show.S01");
+    let job = rig.service.create(request(&source)).await.unwrap();
+    assert_eq!(job.kind, UploadKind::Torrent);
+    assert_eq!(job.name, "Show.S01");
+
+    let row = rig.settled(job.id).await;
+    assert_eq!(row.status, UploadStatus::Created, "{row:?}");
+    assert_eq!(row.error_code, None);
+    let torrent = rig.service.store().torrent(job.id).unwrap().unwrap();
+    let made = torrent.made.clone().unwrap();
+    assert!(made.info_hash_v1.is_some() && made.info_hash_v2.is_some());
+    let (name, bytes) = rig.service.torrent_file(job.id).await.unwrap();
+    assert_eq!(name, "Show.S01.torrent");
+    assert_eq!(bytes.len() as u64, made.len);
+
+    // Seeded in seed mode, in place: the files as the torrent lists them,
+    // under the source's folder.
+    let seed = JobId(torrent.seed_job_id.unwrap());
+    let record = rig.db.get_torrent(seed).unwrap().unwrap();
+    assert!(record.seed_mode);
+    assert_eq!(
+        record.save_path.as_deref(),
+        Some(source.parent().unwrap().to_str().unwrap())
+    );
+    assert_eq!(record.content_layout, Some(ContentLayout::Original));
+}
+
+#[tokio::test]
+async fn a_job_that_does_not_seed_is_created_alone() {
+    let rig = rig(true).await;
+    let source = rig.source("Alone");
+    let job = rig
+        .service
+        .create(TorrentRequest {
+            start_seeding: false,
+            ..request(&source)
+        })
+        .await
+        .unwrap();
+    let row = rig.settled(job.id).await;
+    assert_eq!(row.status, UploadStatus::Created);
+    let torrent = rig.service.store().torrent(job.id).unwrap().unwrap();
+    assert!(torrent.made.is_some());
+    assert_eq!(torrent.seed_job_id, None);
+}
+
+#[tokio::test]
+async fn a_seeding_add_that_fails_leaves_the_job_created() {
+    let rig = rig(true).await;
+    let source = rig.source("Twice");
+    let first = rig.service.create(request(&source)).await.unwrap();
+    assert_eq!(rig.settled(first.id).await.error_code, None);
+    // The same data and options make the same info hash: the client
+    // already seeds it.
+    let second = rig.service.create(request(&source)).await.unwrap();
+    let row = rig.settled(second.id).await;
+    assert_eq!(row.status, UploadStatus::Created);
+    assert_eq!(row.error_code.as_deref(), Some(codes::TORRENT_SEED_FAILED));
+    let torrent = rig.service.store().torrent(second.id).unwrap().unwrap();
+    assert!(torrent.made.is_some());
+    assert_eq!(torrent.seed_job_id, None);
+}
+
+#[tokio::test]
+async fn a_preview_lays_out_pieces_and_a_bad_piece_size_is_refused() {
+    let rig = rig(true).await;
+    let source = rig.source("Small");
+    let pieces = rig
+        .service
+        .plan(TorrentRequest {
+            piece_length: Some(16384),
+            format: TorrentFormat::V1,
+            ..request(&source)
+        })
+        .await
+        .map(|preview| preview.pieces);
+    assert_eq!(pieces.unwrap(), 7);
+    let refused = rig
+        .service
+        .create(TorrentRequest {
+            piece_length: Some(20000),
+            ..request(&source)
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Some("TORRENT_INVALID_PIECE_SIZE"));
+}
+
+#[tokio::test]
+async fn with_torrents_off_jobs_wait_and_are_refused_a_start() {
+    let rig = rig(false).await;
+    let source = rig.source("Off");
+    let refused = rig.service.create(request(&source)).await.unwrap_err();
+    assert_eq!(refused.code(), Some(codes::TORRENTS_DISABLED));
+
+    // A job a run was under way for, and a queued one, written as an
+    // earlier run left them.
+    let store = rig.service.store();
+    let listing = create::list_source(&source, false).unwrap();
+    let new_job = || stored_job(store, &source, snapshot::encode(&listing));
+    let interrupted = new_job();
+    assert!(store.begin(interrupted, 2).unwrap());
+    let queued = new_job();
+    rig.service.shutdown().await;
+    let restarted = TorrentCreateService::start(
+        rig.db.clone(),
+        TorrentCreateEnv::new(rig.dir.path().join("data")),
+        None,
+    )
+    .await;
+    let rig = Rig {
+        service: restarted,
+        ..rig
+    };
+    assert_eq!(
+        rig.looked_at(interrupted, UploadStatus::Queued)
+            .await
+            .status,
+        UploadStatus::Queued
+    );
+    // An idle runner writes nothing.
+    let writes = rig.service.store().writes();
+    rig.looked_at(queued, UploadStatus::Queued).await;
+    assert_eq!(rig.service.store().writes(), writes);
+
+    rig.service.pause(queued).await.unwrap();
+    assert_eq!(rig.row(queued).status, UploadStatus::Paused);
+    let refused = rig.service.resume(queued).await.unwrap_err();
+    assert_eq!(refused.code(), Some(codes::TORRENTS_DISABLED));
+    rig.service.cancel(queued).await.unwrap();
+    assert_eq!(rig.row(queued).status, UploadStatus::Cancelled);
+    rig.service.remove(queued).await.unwrap();
+    assert!(rig.service.store().job(queued).unwrap().is_none());
+    assert!(rig.service.store().torrent(queued).unwrap().is_none());
+    let _ = rig.torrents;
+}
+
+#[test]
+fn a_source_that_changed_since_the_job_was_made_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("src");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("a.bin"), vec![1u8; 30_000]).unwrap();
+    let listing = create::list_source(&root, false).unwrap();
+    let state = weaver_server_posting_store::SavedState {
+        plan_format: i64::from(snapshot::SNAPSHOT_FORMAT),
+        plan: snapshot::encode(&listing),
+        checkpoint: None,
+    };
+    std::fs::write(root.join("a.bin"), vec![1u8; 30_001]).unwrap();
+    let live = LiveJob::new(1, 16384);
+    let options = TorrentOptions {
+        source_path: root.to_string_lossy().into_owned(),
+        format: job_format(TorrentFormat::Hybrid),
+        piece_length: 16384,
+        total_pieces: 2,
+        private: false,
+        ignore_dotfiles: false,
+        start_seeding: false,
+        trackers: Vec::new(),
+        web_seeds: Vec::new(),
+        comment: None,
+        source: None,
+    };
+    let kept = snapshot::decode(state.plan_format, &state.plan).unwrap();
+    let error = make(&options, Some(kept), &live, None, 1, 0).unwrap_err();
+    assert_eq!(error.code(), "SOURCE_CHANGED");
+}
+
+#[tokio::test]
+async fn a_trackers_copy_of_the_same_data_seeds_in_place_of_the_made_one() {
+    let rig = rig(true).await;
+    let source = rig.source("Copy");
+    let job = rig.service.create(request(&source)).await.unwrap();
+    rig.settled(job.id).await;
+    let made_seed = rig
+        .service
+        .store()
+        .torrent(job.id)
+        .unwrap()
+        .unwrap()
+        .seed_job_id
+        .unwrap();
+
+    // The tracker's source key gives the copy its own info hash.
+    let copy = engine_torrent(
+        &source,
+        16384,
+        &TorrentMeta {
+            source: Some("TRK".into()),
+            ..TorrentMeta::default()
+        },
+    );
+    let outcome = rig.service.add_tracker_copy(job.id, copy).await.unwrap();
+    let TrackerCopyOutcome::Replaced(added) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let record = rig.db.get_torrent(added).unwrap().unwrap();
+    assert!(record.seed_mode);
+    assert!(rig.db.get_torrent(JobId(made_seed)).unwrap().is_none());
+    assert!(source.join("a.bin").exists() && source.join("sub/b.bin").exists());
+    let torrent = rig.service.store().torrent(job.id).unwrap().unwrap();
+    assert_eq!(torrent.seed_job_id, Some(added.0));
+}
+
+#[tokio::test]
+async fn a_trackers_copy_with_the_same_info_hash_adds_its_trackers() {
+    let rig = rig(true).await;
+    let source = rig.source("Same");
+    let job = rig.service.create(request(&source)).await.unwrap();
+    rig.settled(job.id).await;
+    let seed = rig
+        .service
+        .store()
+        .torrent(job.id)
+        .unwrap()
+        .unwrap()
+        .seed_job_id
+        .unwrap();
+    let copy = engine_torrent(
+        &source,
+        16384,
+        &TorrentMeta {
+            trackers: vec![vec!["https://tracker.invalid/announce".into()]],
+            ..TorrentMeta::default()
+        },
+    );
+    let outcome = rig.service.add_tracker_copy(job.id, copy).await.unwrap();
+    assert_eq!(outcome, TrackerCopyOutcome::AlreadySeeding(JobId(seed)));
+    let trackers = rig
+        .torrents
+        .as_ref()
+        .unwrap()
+        .trackers(JobId(seed))
+        .await
+        .unwrap();
+    assert!(
+        trackers
+            .iter()
+            .any(|tracker| tracker.url == "https://tracker.invalid/announce")
+    );
+}
+
+// A tracker's copy that describes other data is refused: nothing is added,
+// the made torrent seeds on, and the source is not touched.
+#[tokio::test]
+async fn a_trackers_copy_of_other_data_is_refused_and_nothing_changes() {
+    let rig = rig(true).await;
+    let source = rig.source("Other");
+    let job = rig.service.create(request(&source)).await.unwrap();
+    rig.settled(job.id).await;
+    let before = rig.service.store().torrent(job.id).unwrap().unwrap();
+    let seed = JobId(before.seed_job_id.unwrap());
+    let seeding = rig.db.list_torrents().unwrap();
+    let files = tree(&source);
+
+    let copy = engine_torrent(&source, 32768, &TorrentMeta::default());
+    let refused = rig
+        .service
+        .add_tracker_copy(job.id, copy)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Some(codes::TORRENT_COPY_DIFFERENT));
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "the file does not describe the same data as the torrent job {} made",
+            job.id
+        )
+    );
+
+    let ids = |records: &[weaver_server_torrent_store::torrents::model::TorrentRecord]| {
+        records
+            .iter()
+            .map(|record| record.job_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&rig.db.list_torrents().unwrap()), ids(&seeding));
+    assert!(rig.db.get_torrent(seed).unwrap().unwrap().seed_mode);
+    assert_eq!(
+        rig.service.store().torrent(job.id).unwrap().unwrap(),
+        before
+    );
+    let row = rig.row(job.id);
+    assert_eq!((row.status, row.error_code), (UploadStatus::Created, None));
+    assert_eq!(tree(&source), files);
+}
+
+// A job whose saved listing cannot be read back fails with its own code,
+// and the runner goes on to the next job.
+#[tokio::test]
+async fn a_job_whose_saved_listing_is_unreadable_fails_and_the_next_runs() {
+    let rig = rig(true).await;
+    let source = rig.source("Unreadable");
+    let broken = stored_job(rig.service.store(), &source, b"not a listing".to_vec());
+    let other = rig.source("Next");
+    // Making a job rings the runner, which takes the oldest first.
+    let next = rig.service.create(request(&other)).await.unwrap();
+
+    let row = rig.settled(broken).await;
+    assert_eq!(row.status, UploadStatus::Failed);
+    assert_eq!(
+        row.error_code.as_deref(),
+        Some(codes::TORRENT_STATE_UNREADABLE)
+    );
+    assert!(
+        rig.service
+            .store()
+            .torrent(broken)
+            .unwrap()
+            .unwrap()
+            .made
+            .is_none()
+    );
+    assert_eq!(rig.settled(next.id).await.status, UploadStatus::Created);
+}
+
+// A run is registered in the same look that starts it: held before its
+// hashing, the job is preparing and running, a remove is refused, and a
+// pause stops it. It waits paused, nothing hashed is kept and no .torrent
+// is left.
+#[tokio::test]
+async fn a_job_paused_while_hashing_waits_paused_with_nothing_made() {
+    let (mut gate, hold) = gate(RunPoint::Hashing);
+    let rig = rig_held(true, Some(hold)).await;
+    let source = rig.source("Paused");
+    let job = rig.service.create(request(&source)).await.unwrap();
+    gate.reached.recv().await.unwrap();
+    assert_eq!(rig.row(job.id).status, UploadStatus::Preparing);
+    assert!(rig.service.hashed_pieces(job.id).is_some());
+    let refused = rig.service.remove(job.id).await.unwrap_err();
+    assert_eq!(refused.code(), Some(codes::TORRENT_JOB_STATE));
+
+    rig.service.pause(job.id).await.unwrap();
+    gate.release.send(()).unwrap();
+    let row = rig.at(job.id, UploadStatus::Paused).await;
+    assert_eq!(row.error_code, None);
+    assert_eq!(rig.service.hashed_pieces(job.id), None, "the run ended");
+    assert!(
+        rig.service
+            .store()
+            .torrent(job.id)
+            .unwrap()
+            .unwrap()
+            .made
+            .is_none()
+    );
+    assert_eq!(rig.torrent_files(), Vec::<PathBuf>::new());
+    assert!(rig.db.list_torrents().unwrap().is_empty());
+}
+
+// A job whose hash waits for a read turn of its volume, every turn held
+// elsewhere, is paused all the same: the pause wakes the wait, and the job
+// waits paused with nothing made.
+#[tokio::test]
+async fn a_job_waiting_for_a_read_turn_is_paused() {
+    let dir = tempfile::tempdir().unwrap();
+    let capacity = Arc::new(StorageCapacity::with_probe(
+        [
+            dir.path().join("a"),
+            dir.path().join("b"),
+            dir.path().join("c"),
+        ],
+        Duration::from_secs(365 * 24 * 60 * 60),
+        Arc::new(|_| {
+            Ok(DiskSpace {
+                total_bytes: 1 << 40,
+                available_bytes: 1 << 40,
+            })
+        }),
+    ));
+    let (mut gate, hold) = gate(RunPoint::Hashing);
+    let rig = rig_on(true, Some(hold), Some(Arc::clone(&capacity))).await;
+    let source = rig.source("Waiting");
+    // The volume the hash takes its turns on, read now so the run finds
+    // the same one; every one of its turns held.
+    let volume = capacity.read_volume(&source);
+    let reads = capacity.volume_reads(&volume);
+    assert!(!reads.whole_pieces());
+    let turns = Arc::clone(reads.turns());
+    let all = u32::try_from(turns.available_permits()).unwrap();
+    let _held = turns.acquire_many_owned(all).await.unwrap();
+
+    let job = rig.service.create(request(&source)).await.unwrap();
+    gate.reached.recv().await.unwrap();
+    gate.release.send(()).unwrap();
+    rig.service.pause(job.id).await.unwrap();
+    let row = rig.at(job.id, UploadStatus::Paused).await;
+    assert_eq!(row.error_code, None);
+    assert_eq!(rig.service.hashed_pieces(job.id), None, "the run ended");
+    assert_eq!(rig.torrent_files(), Vec::<PathBuf>::new());
+}
+
+// A job deleted while hashing goes with anything it made; the source stays
+// as it was.
+#[tokio::test]
+async fn a_job_deleted_while_hashing_goes_and_the_source_stays() {
+    let (mut gate, hold) = gate(RunPoint::Hashing);
+    let rig = rig_held(true, Some(hold)).await;
+    let source = rig.source("Deleted");
+    let files = tree(&source);
+    let job = rig.service.create(request(&source)).await.unwrap();
+    gate.reached.recv().await.unwrap();
+
+    rig.service.delete(job.id).await.unwrap();
+    gate.release.send(()).unwrap();
+    rig.gone(job.id).await;
+    assert!(rig.service.store().torrent(job.id).unwrap().is_none());
+    assert_eq!(rig.service.hashed_pieces(job.id), None);
+    assert_eq!(rig.torrent_files(), Vec::<PathBuf>::new());
+    assert!(rig.db.list_torrents().unwrap().is_empty());
+    assert_eq!(tree(&source), files);
+}
+
+// A delete that comes once the hashing is done, while the seeding is
+// added, is not lost: the job goes once the add is written, with its
+// .torrent, and the source stays as it was.
+#[tokio::test]
+async fn a_job_deleted_while_its_seeding_is_added_goes() {
+    let (mut gate, hold) = gate(RunPoint::Seeding);
+    let rig = rig_held(true, Some(hold)).await;
+    let source = rig.source("Late");
+    let files = tree(&source);
+    let job = rig.service.create(request(&source)).await.unwrap();
+    gate.reached.recv().await.unwrap();
+    assert_eq!(rig.row(job.id).status, UploadStatus::Preparing);
+    assert_eq!(rig.torrent_files().len(), 1, "the .torrent is written");
+
+    rig.service.delete(job.id).await.unwrap();
+    gate.release.send(()).unwrap();
+    rig.gone(job.id).await;
+    assert!(rig.service.store().torrent(job.id).unwrap().is_none());
+    assert_eq!(rig.service.hashed_pieces(job.id), None);
+    assert_eq!(rig.torrent_files(), Vec::<PathBuf>::new());
+    assert_eq!(tree(&source), files);
+}
+
+// A pause or cancel while the seeding is added is refused and records
+// nothing: the job settles created.
+#[tokio::test]
+async fn a_pause_while_the_seeding_is_added_is_refused_and_the_job_is_created() {
+    let (mut gate, hold) = gate(RunPoint::Seeding);
+    let rig = rig_held(true, Some(hold)).await;
+    let source = rig.source("Refused");
+    let job = rig.service.create(request(&source)).await.unwrap();
+    gate.reached.recv().await.unwrap();
+
+    let paused = rig.service.pause(job.id).await.unwrap_err();
+    assert_eq!(paused.code(), Some(codes::TORRENT_JOB_STATE));
+    let cancelled = rig.service.cancel(job.id).await.unwrap_err();
+    assert_eq!(cancelled.code(), Some(codes::TORRENT_JOB_STATE));
+    gate.release.send(()).unwrap();
+    let row = rig.settled(job.id).await;
+    assert_eq!((row.status, row.error_code), (UploadStatus::Created, None));
+    let torrent = rig.service.store().torrent(job.id).unwrap().unwrap();
+    assert!(torrent.made.is_some() && torrent.seed_job_id.is_some());
+}
+
+// A refused pause leaves no stop behind: a delete after it still removes
+// the job.
+#[tokio::test]
+async fn a_refused_pause_does_not_block_a_later_delete() {
+    let (mut gate, hold) = gate(RunPoint::Seeding);
+    let rig = rig_held(true, Some(hold)).await;
+    let source = rig.source("Then");
+    let job = rig.service.create(request(&source)).await.unwrap();
+    gate.reached.recv().await.unwrap();
+
+    let paused = rig.service.pause(job.id).await.unwrap_err();
+    assert_eq!(paused.code(), Some(codes::TORRENT_JOB_STATE));
+    rig.service.delete(job.id).await.unwrap();
+    gate.release.send(()).unwrap();
+    rig.gone(job.id).await;
+    assert!(rig.service.store().torrent(job.id).unwrap().is_none());
+    assert_eq!(rig.torrent_files(), Vec::<PathBuf>::new());
+}
+
+// Whether a torrent job is left, and whether one runs, are kept for upload
+// presence, and only torrent jobs count: no usenet presence moves.
+#[tokio::test]
+async fn torrent_jobs_are_kept_for_upload_presence() {
+    let (mut gate, hold) = gate(RunPoint::Hashing);
+    let rig = rig_held(true, Some(hold)).await;
+    let activity = rig.activity.clone();
+    assert_eq!(activity.presence(), Default::default());
+    let source = rig.source("Present");
+    let job = rig.service.create(request(&source)).await.unwrap();
+    gate.reached.recv().await.unwrap();
+    let presence = activity.presence();
+    assert!(presence.torrent_jobs && presence.torrent_running);
+    assert!(!presence.jobs && !presence.running);
+    gate.release.send(()).unwrap();
+    rig.settled(job.id).await;
+    assert!(!activity.presence().torrent_running, "the run ended");
+    rig.service.remove(job.id).await.unwrap();
+    assert_eq!(activity.presence(), Default::default());
+}
+
+// Every thread reads at once only on a volume known to be solid-state; any
+// other, and a source on no known volume, is read in order by one reader.
+#[test]
+fn only_a_solid_state_volume_is_read_at_once() {
+    use weaver_server_disk::operations::disk::StorageKind;
+    use weaver_torrent::create::SourceReads;
+
+    use crate::service::source_reads;
+
+    assert_eq!(source_reads(Some(StorageKind::Solid)), SourceReads::AtOnce);
+    for kind in [
+        Some(StorageKind::Rotational),
+        Some(StorageKind::Network),
+        Some(StorageKind::Unknown),
+        None,
+    ] {
+        assert_eq!(source_reads(kind), SourceReads::InOrder, "{kind:?}");
+    }
+}

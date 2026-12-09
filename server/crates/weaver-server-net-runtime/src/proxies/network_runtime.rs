@@ -5,12 +5,14 @@ use crate::proxies::ProxiesDnsPersistenceQueries;
 use crate::proxies::ProxiesNetworkPersistenceQueries;
 use crate::proxies::ProxiesPersistenceQueries;
 use crate::servers::queries::ServersQueries;
+use crate::settings::service::POSTING_ENABLED_KEY;
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex, RwLock},
     time::Duration,
 };
 use weaver_nntp::route_dialer::{AddressPlanned, RouteDialer};
+use weaver_server_settings::settings::queries::SettingsQueries;
 use weaver_tunnel::endpoint_names::EndpointNames;
 use weaver_tunnel::{
     Http3TunnelProvider, SshTunnelProvider, TunnelProvider, WireGuardTunnelProvider,
@@ -121,14 +123,29 @@ impl Configuration {
                 .collect(),
             dns: Arc::new(db.load_dns().map_err(|e| e.to_string())?),
         };
-        let connections: HashMap<u32, u16> = db
+        let servers: Vec<_> = db
             .list_servers()
             .map_err(|e| e.to_string())?
             .into_iter()
             .filter(|server| server.active)
+            .collect();
+        let connections: HashMap<u32, u16> = servers
+            .iter()
             .map(|server| (server.id, server.connections))
             .collect();
-        configuration.socket_ledger = configuration.ledger(&connections);
+        // A posting route charges its tunnel only while it can post: posting
+        // is on and its server allows it. Off, it holds no socket.
+        let posting_enabled = SettingsQueries::get_setting(&**db, POSTING_ENABLED_KEY)
+            .map_err(|e| e.to_string())?
+            .and_then(|value| value.parse::<bool>().ok())
+            .unwrap_or(false);
+        let posting: HashSet<u32> = servers
+            .iter()
+            .filter(|server| posting_enabled && server.posting_allowed)
+            .map(|server| server.id)
+            .collect();
+        configuration.socket_ledger =
+            configuration.ledger_where(&connections, |id| posting.contains(&id));
         let mut missing = Vec::new();
         for (consumer, policy) in &configuration.policies {
             // A route whose DNS profile cannot be used resolves nothing, and
@@ -262,10 +279,23 @@ impl Configuration {
         }
     }
     pub fn ledger(&self, connections: &HashMap<u32, u16>) -> HashMap<SessionPath, TunnelSockets> {
+        self.ledger_where(connections, |_| true)
+    }
+    // The ledger with server `id`'s posting route charged only where
+    // `posts(id)` holds.
+    fn ledger_where(
+        &self,
+        connections: &HashMap<u32, u16>,
+        posts: impl Fn(u32) -> bool,
+    ) -> HashMap<SessionPath, TunnelSockets> {
         let routes: Vec<_> = self
             .policies
             .iter()
             .filter_map(|(key, policy)| Consumer::from_key(key).map(|c| (c, policy.route())))
+            .filter(|(consumer, _)| match consumer {
+                Consumer::Post(id) => posts(*id),
+                _ => true,
+            })
             .collect();
         socket_ledger(&routes, &self.profiles, &self.pools, connections)
     }
@@ -712,7 +742,13 @@ impl NetworkRuntime {
                         &configuration.egresses.values().cloned().collect::<Vec<_>>(),
                     )
                     .map_err(|e| e.to_string())?;
-                policy.egress_transfer_registry()
+                let controls = policy.egress_transfer_registry();
+                // Posting's uploads are held to and charged on the egresses'
+                // policy; the registry keeps the first one it is given.
+                controls.set_upload_policy(
+                    crate::servers::posting_upload::PostingUploadPolicy::new(policy),
+                );
+                controls
             }
             None => {
                 let controls = Arc::new(weaver_nntp::transfer::ServerTransferRegistry::with_scope(
@@ -1540,7 +1576,7 @@ impl NetworkRuntime {
         let mut pool_versions = Vec::new();
         let stage: Arc<dyn Dialer> = match &leg.path {
             LegPath::Direct => {
-                if matches!(consumer, Consumer::Server(_)) {
+                if matches!(consumer, Consumer::Server(_) | Consumer::Post(_)) {
                     #[expect(
                         clippy::disallowed_methods,
                         reason = "a server's direct leg is its route"
@@ -1716,7 +1752,42 @@ impl NetworkRuntime {
             egress_controls: self.egress_controls.clone(),
             runtime: self.handle.clone(),
             server: id,
+            direction: Default::default(),
         }))
+    }
+    // Server `id`'s posting route, when one is saved: its connections
+    // upload. Without one the server posts on its download route, and this
+    // is `None`.
+    pub fn nntp_post_dialer(
+        &self,
+        id: u32,
+        cap: u16,
+        timeout: Duration,
+    ) -> Result<Option<Arc<RouteDialer>>, String> {
+        let saved = self
+            .configuration
+            .read()
+            .expect("network configuration")
+            .policies
+            .contains_key(&Consumer::Post(id).key());
+        if !saved {
+            return Ok(None);
+        }
+        let route = self.route(Consumer::Post(id), cap, timeout)?;
+        let plan = route
+            .legs
+            .read()
+            .expect("network route legs")
+            .iter()
+            .find_map(|leg| leg.address_plan.as_ref().map(|plan| plan.plan.clone()));
+        Ok(Some(Arc::new(RouteDialer {
+            inner: route.weighted.clone(),
+            plan,
+            egress_controls: self.egress_controls.clone(),
+            runtime: self.handle.clone(),
+            server: id,
+            direction: weaver_tunnel::pipe::NntpDirection::Upload,
+        })))
     }
     pub async fn reload(&self) -> Result<(), String> {
         let db = self.db.clone();
@@ -1759,7 +1830,7 @@ impl NetworkRuntime {
         config
             .consumer_labels
             .iter()
-            .filter(|(consumer, ..)| matches!(consumer, Consumer::Server(_)))
+            .filter(|(consumer, ..)| matches!(consumer, Consumer::Server(_) | Consumer::Post(_)))
             .filter_map(|(consumer, ..)| config.policies.get(&consumer.key()))
             .any(|policy| {
                 policy.route().legs.iter().any(|leg| match &leg.path {

@@ -845,6 +845,7 @@ fn unpack_comes_from_the_torrent_then_its_rule_then_its_category_then_the_defaul
         download_limit: None,
         sequential: false,
         first_last_piece_first: false,
+        super_seeding: false,
         save_path: None,
         content_layout: None,
         files_dir: None,

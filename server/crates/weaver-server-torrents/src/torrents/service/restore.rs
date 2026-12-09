@@ -161,7 +161,9 @@ struct Joining {
     totals: TorrentTotals,
     terms: PeerTerms,
     ssl: Option<TrackerCertificate>,
-    picking: (Vec<FilePriority>, bool, bool),
+    // Its file levels, sequential, first and last pieces first, and
+    // super-seeding.
+    picking: (Vec<FilePriority>, bool, bool, bool),
     saved: ResumePeers,
     listed: Arc<[TrackerEntry]>,
     verified: Option<Option<Vec<u8>>>,
@@ -1308,6 +1310,7 @@ impl TorrentService {
                     fetch_levels(torrent),
                     torrent.record.sequential,
                     torrent.record.first_last_piece_first,
+                    torrent.record.super_seeding,
                 ),
                 // libtorrent `torrent::read_resume_data`: the saved peers
                 // are known from the start and the saved bans hold.
@@ -1437,6 +1440,7 @@ impl TorrentService {
             file_priorities: Some(picking.0),
             sequential: picking.1,
             first_last_piece_first: picking.2,
+            super_seeding: picking.3,
             tracker_handover,
             ..Default::default()
         };

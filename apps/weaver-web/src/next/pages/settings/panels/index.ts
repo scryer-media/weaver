@@ -14,6 +14,7 @@ import {
 } from "./PostProcessingPanel";
 import { ProvidersPanel } from "./ProvidersPanel";
 import { NetworkingPanel } from "./NetworkingPanel";
+import { PostingPanel } from "./PostingPanel";
 import { RssPanel } from "./RssPanel";
 import { SchedulesPanel } from "./SchedulesPanel";
 import { ScriptRunsPanel } from "./ScriptRunsPanel";
@@ -97,6 +98,12 @@ export const SETTINGS_PANELS: readonly PanelDefinition[] = [
     icon: "downloads",
     torrentOnly: true,
     Component: TorrentsPanel,
+  },
+  {
+    slug: "posting",
+    label: "next.settings.panel.posting",
+    icon: "post",
+    Component: PostingPanel,
   },
   {
     slug: "networking/overview",

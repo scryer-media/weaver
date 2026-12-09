@@ -789,6 +789,114 @@ mod tests {
         .await;
     }
 
+    // 0145: a server kept before it may not be posted to, and neither may
+    // one added after it that does not say.
+    #[tokio::test]
+    async fn postgres_0145_leaves_every_server_not_allowed_posting_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 144, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO servers (id, host, port, tls, connections, active, priority, backfill)
+                     VALUES (1, 'news.example.test', 563, TRUE, 8, TRUE, 0, FALSE)",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            sqlx::query(
+                "INSERT INTO servers (id, host, port, tls, connections, active, priority, backfill)
+                 VALUES (2, 'news2.example.test', 563, TRUE, 8, TRUE, 0, FALSE)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let allowed: Vec<(i64, bool)> =
+                sqlx::query_as("SELECT id::BIGINT, posting_allowed FROM servers ORDER BY id")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(allowed, vec![(1, false), (2, false)]);
+        })
+        .await;
+    }
+
+    // 0146: the upload and posting tables come in empty over a database at
+    // 145 and take a job (a usenet post unless told otherwise), its state and
+    // a profile.
+    #[tokio::test]
+    async fn postgres_0146_adds_the_upload_and_posting_tables_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 145, |_pool| async move {}).await;
+            let jobs: i64 = sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM upload_jobs")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(jobs, 0);
+            sqlx::query(
+                "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+                 VALUES (10000, 'job', 0, 1, '/base')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let kind: i64 = sqlx::query_scalar("SELECT kind FROM upload_jobs WHERE id = 10000")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(kind, 0, "a job is a usenet post unless told otherwise");
+            sqlx::query(
+                "INSERT INTO upload_job_state (job_id, plan_format, plan)
+                 VALUES (10000, 1, '\\x00'::bytea)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO posting_profiles (name, settings) VALUES ('p', '{}')")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let duplicate =
+                sqlx::query("INSERT INTO posting_profiles (name, settings) VALUES ('p', '{}')")
+                    .execute(&pool)
+                    .await;
+            assert!(duplicate.is_err(), "a profile name is unique");
+        })
+        .await;
+    }
+
+    // 0148: torrent upload jobs keep their options in `upload_torrents`, one
+    // row per job; a job written before keeps its kind.
+    #[tokio::test]
+    async fn postgres_0148_adds_the_torrent_upload_table_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 147, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+                     VALUES (10000, 'job', 0, 1, '/base')",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let kind: i64 = sqlx::query_scalar("SELECT kind FROM upload_jobs WHERE id = 10000")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(kind, 0);
+            let insert = "INSERT INTO upload_torrents (job_id, source_path, format, piece_length,
+                 total_pieces, private, ignore_dotfiles, start_seeding, trackers, web_seeds)
+                 VALUES (10000, '/base/a', 3, 16384, 1, 0, 1, 1, '[]', '[]')";
+            sqlx::query(insert).execute(&pool).await.unwrap();
+            assert!(
+                sqlx::query(insert).execute(&pool).await.is_err(),
+                "one torrent row per job"
+            );
+        })
+        .await;
+    }
+
     async fn insert_v26_history_row(pool: &PgPool, job_id: i64, metadata: Option<&str>) {
         sqlx::query(
             "INSERT INTO job_history

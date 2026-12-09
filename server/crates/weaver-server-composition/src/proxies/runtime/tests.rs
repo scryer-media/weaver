@@ -6,7 +6,7 @@ use crate::operations::backup::OperationsBackupQueries;
 use crate::operations::recovery::credentials::StoredCredentialQueries;
 use crate::proxies::ProxiesPersistenceQueries;
 use crate::proxies::{LegPath, RouteLeg, Rung};
-use crate::servers::persistence::ServersPersistenceQueries;
+use crate::servers::persistence::{PostingRouteChange, ServersPersistenceQueries};
 use crate::servers::queries::ServersQueries;
 mod credentials;
 mod http3;
@@ -48,6 +48,7 @@ fn server(id: u32) -> crate::servers::ServerConfig {
         supports_pipelining: true,
         pipelining_depth: None,
         tls_name_mismatch_certificate_der: None,
+        posting_allowed: false,
         priority: 0,
         backfill: false,
         retention_days: 0,
@@ -289,7 +290,7 @@ fn routing_validation_and_atomic_consumer_save_preserve_existing_policy() {
         allow_direct: false,
         ..Default::default()
     };
-    db.insert_server_with_routing(&server, Some(&policy))
+    db.insert_server_with_routing(&server, Some(&policy), &PostingRouteChange::Keep)
         .unwrap();
     // A loaded route always names its DNS profile; a new one saved without
     // one takes the System profile.
@@ -312,7 +313,8 @@ fn routing_validation_and_atomic_consumer_save_preserve_existing_policy() {
                     proxy_ids: ids,
                     allow_direct: true,
                     ..Default::default()
-                })
+                }),
+                &PostingRouteChange::Keep,
             )
             .is_err()
         );
@@ -322,6 +324,61 @@ fn routing_validation_and_atomic_consumer_save_preserve_existing_policy() {
             policy
         );
     }
+}
+
+// A posting route is saved with its server, kept by a save that leaves it
+// out, deleted by a clear, and deleted with its server. While saved it is a
+// consumer of its own.
+#[test]
+fn a_posting_route_is_saved_kept_cleared_and_deleted_with_its_server() {
+    let db = Database::open_in_memory().unwrap();
+    let mut server = server(1);
+    db.save_proxy_profile(&profile(1)).unwrap();
+    let posting = RoutingPolicy {
+        proxy_ids: vec![1],
+        allow_direct: false,
+        dns_profile_id: Some(crate::proxies::SYSTEM_DNS_PROFILE_ID),
+        ..Default::default()
+    };
+    let posted = |db: &Database| {
+        let consumer = ProxyRuntime::consumer_labels(db)
+            .unwrap()
+            .into_iter()
+            .find(|(consumer, _, _)| *consumer == Consumer::Post(1));
+        (
+            db.saved_routing_policy(Consumer::Post(1)).unwrap(),
+            consumer.map(|(_, label, _)| label),
+        )
+    };
+    db.insert_server_with_routing(&server, None, &PostingRouteChange::Save(posting.clone()))
+        .unwrap();
+    assert_eq!(
+        posted(&db),
+        (
+            Some(posting.clone()),
+            Some(format!("{} (posting)", server.host))
+        )
+    );
+    assert_eq!(db.saved_routing_policy(Consumer::Server(1)).unwrap(), None);
+
+    server.host = "new.invalid".into();
+    db.update_server_with_routing(&server, None, &PostingRouteChange::Keep)
+        .unwrap();
+    db.update_server(&server).unwrap();
+    assert_eq!(posted(&db).0, Some(posting.clone()));
+
+    db.update_server_with_routing(&server, None, &PostingRouteChange::Clear)
+        .unwrap();
+    assert_eq!(posted(&db), (None, None));
+
+    db.update_server_with_routing(&server, None, &PostingRouteChange::Save(posting.clone()))
+        .unwrap();
+    assert_eq!(posted(&db).0, Some(posting));
+    assert!(db.delete_server(1).unwrap());
+    assert_eq!(posted(&db), (None, None));
+    assert_eq!(db.saved_routing_policy(Consumer::Server(1)).unwrap(), None);
+    // The profile the posting route named is free again.
+    db.delete_proxy_profile(1).unwrap();
 }
 
 #[test]

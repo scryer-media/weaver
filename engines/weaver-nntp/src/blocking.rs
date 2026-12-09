@@ -51,6 +51,12 @@ use crate::transfer::{
 };
 use crate::types::{ArticleId, Capabilities, Response};
 
+mod post_lane;
+pub use post_lane::{
+    BlockingPostLane, POST_WRITE_FLOOR_BYTES_PER_SEC, PostDisposition, PostFailure, PostInFlight,
+    PostPoint, PostVerdict, Posted, post_verdict,
+};
+
 const MIN_TIMEOUT: Duration = Duration::from_secs(1);
 #[cfg(not(windows))]
 const S2N_BLOCKING_IO_SLICE: Duration = Duration::from_millis(100);
@@ -91,6 +97,9 @@ struct BlockingS2nStream {
     _config: RawS2nConfig,
     // Stable address for the s2n callback contexts, even when the lane moves.
     tcp: Box<BlockingSocket>,
+    // The socket timeout set at connect; a deadline write shortens it for its
+    // last slice and puts it back.
+    io_slice: Duration,
     stats: BlockingLaneStats,
 }
 
@@ -244,6 +253,15 @@ pub struct BlockingNntpConnection {
     // Command-to-status-line time of the CAPABILITIES exchange session setup
     // made, when it made one.
     capabilities_round_trip: Option<Duration>,
+    // That exchange was answered with a listing (101), which `capabilities`
+    // now holds.
+    capabilities_listed: bool,
+    // The greeting was 200 ("posting allowed") rather than 201. Recorded
+    // only: RFC 3977 5.1.2 calls the distinction insufficient in practice.
+    greeting_allows_posting: bool,
+    // Bytes of command lines handed to the transport, over the session. A
+    // posting lane charges what its commands sent to its egress's uploads.
+    command_bytes_sent: u64,
     // Armed when session setup declined to select a group this caller
     // offered, because the server has never been shown to need one. See
     // [`crate::server_caps`].
@@ -1400,6 +1418,9 @@ impl BlockingNntpConnection {
             checkpoint_plan: CheckpointPlan::None,
             last_response_line_wait: Duration::ZERO,
             capabilities_round_trip: None,
+            capabilities_listed: false,
+            greeting_allows_posting: false,
+            command_bytes_sent: 0,
             group_probe_armed: false,
             health: None,
         };
@@ -1422,7 +1443,7 @@ impl BlockingNntpConnection {
         }
         debug!(code = greeting.code.raw(), msg = %greeting.message, "received blocking NNTP greeting");
         match greeting.code.raw() {
-            200 | 201 => {}
+            200 | 201 => conn.greeting_allows_posting = greeting.code.raw() == 200,
             400 | 502 => {
                 return Err(NntpError::from_login_status(
                     greeting.code,
@@ -1519,6 +1540,11 @@ impl BlockingNntpConnection {
         &self.capabilities
     }
 
+    // Whether the greeting was 200 rather than 201. Nothing acts on it.
+    pub fn greeting_allows_posting(&self) -> bool {
+        self.greeting_allows_posting
+    }
+
     // How long the CAPABILITIES command session setup sent took to answer;
     // `None` when setup sent none.
     pub fn capabilities_round_trip(&self) -> Option<Duration> {
@@ -1590,14 +1616,26 @@ impl BlockingNntpConnection {
 
     fn fetch_capabilities(&mut self) -> Result<()> {
         let started = Instant::now();
-        let resp = self.send_command(&Command::Capabilities)?;
+        let listing = self.request_capabilities()?;
         self.capabilities_round_trip = Some(started.elapsed());
-        if resp.code.raw() == 101 {
-            let data = self.read_multiline_data()?;
-            self.capabilities = Capabilities::parse(&data);
-            trace!(caps = ?self.capabilities, "parsed blocking NNTP capabilities");
+        if let Some(listing) = listing {
+            self.capabilities = listing;
+            self.capabilities_listed = true;
         }
         Ok(())
+    }
+
+    // Ask CAPABILITIES and parse the listing. `None` when the server answers
+    // with anything but a listing; the connection is in step either way.
+    fn request_capabilities(&mut self) -> Result<Option<Capabilities>> {
+        let resp = self.send_command(&Command::Capabilities)?;
+        if resp.code.raw() != 101 {
+            return Ok(None);
+        }
+        let data = self.read_multiline_data()?;
+        let listing = Capabilities::parse(&data);
+        trace!(caps = ?listing, "parsed blocking NNTP capabilities");
+        Ok(Some(listing))
     }
 
     fn authenticate(&mut self, username: &str, password: &str) -> Result<()> {
@@ -1727,14 +1765,39 @@ impl BlockingNntpConnection {
 
     fn write_command_frame_with_timeout(&mut self, cmd: &Command, timeout: Duration) -> Result<()> {
         let encoded = cmd.encode();
+        self.write_bytes_with_timeout(&encoded, timeout)?;
+        self.command_bytes_sent = self.command_bytes_sent.saturating_add(encoded.len() as u64);
+        Ok(())
+    }
+
+    // Hand `bytes` to the transport whole, within `timeout`.
+    fn write_bytes_with_timeout(&mut self, bytes: &[u8], timeout: Duration) -> Result<()> {
+        self.transport.write_all(bytes, timeout).inspect_err(|_| {
+            if let Some(outcome) = &self.route_outcome {
+                outcome.failed();
+            }
+        })
+    }
+
+    // Hand `bytes` to the transport whole, before `deadline`. Each socket
+    // call waits at most the time left, so a peer that takes a trickle
+    // forever still ends at the deadline.
+    fn write_bytes_before(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
         self.transport
-            .write_all(&encoded, timeout)
+            .write_all_before(bytes, deadline)
             .inspect_err(|_| {
                 if let Some(outcome) = &self.route_outcome {
                     outcome.failed();
                 }
-            })?;
-        Ok(())
+            })
+    }
+
+    fn flush_commands_before(&mut self, deadline: Instant) -> Result<()> {
+        self.transport.flush_before(deadline).inspect_err(|_| {
+            if let Some(outcome) = &self.route_outcome {
+                outcome.failed();
+            }
+        })
     }
 
     fn write_command_frame_with_active_budget(
@@ -2057,13 +2120,24 @@ impl BlockingNntpConnection {
     // [`NntpError::CommandNotRecognized`] rather than a list of false
     // missing verdicts.
     pub fn probe_exists(&mut self, message_ids: &[String]) -> Result<Vec<bool>> {
+        self.probe_exists_with(message_ids, StatProof::AnyReply)
+    }
+
+    // `probe_exists`, with `proof` saying what a STAT 223 must carry to count
+    // as the article found. A 223 that does not prove it is a miss, which
+    // HEAD then settles as any other miss.
+    pub(crate) fn probe_exists_with(
+        &mut self,
+        message_ids: &[String],
+        proof: StatProof,
+    ) -> Result<Vec<bool>> {
         if message_ids.is_empty() {
             return Ok(Vec::new());
         }
 
         let mut stat_verdict = None;
         if crate::server_caps::supports_stat(&self.host, self.port) {
-            match self.stat_batch(message_ids) {
+            match self.stat_batch(message_ids, proof) {
                 Ok(results) => stat_verdict = Some(results),
                 // The server has just retired STAT, which `stat_batch` has
                 // recorded. HEAD alone has to settle the batch now.
@@ -2116,14 +2190,18 @@ impl BlockingNntpConnection {
     }
 
     // One pipelined STAT batch.
-    fn stat_batch(&mut self, message_ids: &[String]) -> Result<Vec<bool>> {
+    fn stat_batch(&mut self, message_ids: &[String], proof: StatProof) -> Result<Vec<bool>> {
         let ids: Vec<&str> = message_ids.iter().map(String::as_str).collect();
-        self.probe_batch(&ids, Command::Stat, Self::classify_stat_response)
+        self.probe_batch(&ids, Command::Stat, |conn, response, id| {
+            conn.classify_stat_response(response, id, proof)
+        })
     }
 
     // One pipelined HEAD batch, used to second-guess a STAT miss.
     fn head_batch(&mut self, message_ids: &[&str]) -> Result<Vec<bool>> {
-        self.probe_batch(message_ids, Command::Head, Self::classify_head_response)
+        self.probe_batch(message_ids, Command::Head, |conn, response, _| {
+            conn.classify_head_response(response)
+        })
     }
 
     // Ask `command` of every id, in one write where the server pipelines,
@@ -2141,7 +2219,7 @@ impl BlockingNntpConnection {
         &mut self,
         message_ids: &[&str],
         command: fn(ArticleId) -> Command,
-        classify: fn(&mut Self, &Response) -> Result<Result<bool>>,
+        mut classify: impl FnMut(&mut Self, &Response, &str) -> Result<Result<bool>>,
     ) -> Result<Vec<bool>> {
         let mut results = vec![false; message_ids.len()];
         let mut refusal = None;
@@ -2166,7 +2244,7 @@ impl BlockingNntpConnection {
                     // Any other answer: the login holds.
                     self.login_unproven = false;
                 }
-                match classify(self, &response)? {
+                match classify(self, &response, message_ids[index])? {
                     Ok(exists) => results[index] = exists,
                     Err(error) => {
                         let _ = refusal.get_or_insert(error);
@@ -2229,12 +2307,21 @@ impl BlockingNntpConnection {
     //
     // The outer result is the socket failing; the inner one is the server's
     // answer, a verdict or a refusal. 451 is the article missing, beside 430
-    // and 423, as it is at a BODY.
-    fn classify_stat_response(&mut self, response: &Response) -> Result<Result<bool>> {
+    // and 423, as it is at a BODY. Under [`StatProof::NamedArticle`] a 223
+    // counts as found only when its text names `message_id`.
+    fn classify_stat_response(
+        &mut self,
+        response: &Response,
+        message_id: &str,
+        proof: StatProof,
+    ) -> Result<Result<bool>> {
         Ok(match response.code.raw() {
             223 => {
                 self.note_answered();
-                Ok(true)
+                Ok(match proof {
+                    StatProof::AnyReply => true,
+                    StatProof::NamedArticle => stat_names_article(&response.message, message_id),
+                })
             }
             430 | 423 | 451 => Ok(false),
             code if crate::server_caps::is_command_unsupported(code) => {
@@ -2789,6 +2876,24 @@ impl BlockingTransport {
         }
     }
 
+    fn write_all_before(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+        match self {
+            BlockingTransport::Plain(tcp) => socket_write_all_before(tcp, bytes, deadline),
+            BlockingTransport::Rustls(inner) => inner.write_all_before(bytes, deadline),
+            #[cfg(not(windows))]
+            BlockingTransport::S2n(inner) => inner.write_all_before(bytes, deadline),
+        }
+    }
+
+    fn flush_before(&mut self, deadline: Instant) -> Result<()> {
+        match self {
+            BlockingTransport::Plain(tcp) => socket_flush_before(tcp, deadline),
+            BlockingTransport::Rustls(inner) => inner.flush_before(deadline),
+            #[cfg(not(windows))]
+            BlockingTransport::S2n(inner) => inner.flush_before(deadline),
+        }
+    }
+
     fn lane_stats_mut(&mut self) -> Option<&mut BlockingLaneStats> {
         match self {
             BlockingTransport::Plain(_) => None,
@@ -2797,6 +2902,57 @@ impl BlockingTransport {
             BlockingTransport::S2n(inner) => Some(&mut inner.stats),
         }
     }
+}
+
+// The time left before `deadline` at `now`; `None` once none is left.
+fn time_left(deadline: Instant, now: Instant) -> Option<Duration> {
+    deadline
+        .checked_duration_since(now)
+        .filter(|left| !left.is_zero())
+}
+
+// Write `bytes` whole before `deadline`, each socket call waiting at most the
+// time left.
+fn socket_write_all_before(
+    socket: &mut BlockingSocket,
+    mut bytes: &[u8],
+    deadline: Instant,
+) -> Result<()> {
+    while !bytes.is_empty() {
+        let left = time_left(deadline, Instant::now()).ok_or(NntpError::Timeout)?;
+        socket
+            .set_write_timeout(Some(left))
+            .map_err(NntpError::Io)?;
+        match socket.write(bytes) {
+            Ok(0) => {
+                return Err(NntpError::Io(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "socket took no bytes",
+                )));
+            }
+            Ok(n) => bytes = &bytes[n..],
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::Interrupted
+                        | io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                ) => {}
+            Err(error) => return Err(NntpError::Io(error)),
+        }
+    }
+    Ok(())
+}
+
+fn socket_flush_before(socket: &mut BlockingSocket, deadline: Instant) -> Result<()> {
+    let left = time_left(deadline, Instant::now()).ok_or(NntpError::Timeout)?;
+    socket
+        .set_write_timeout(Some(left))
+        .map_err(NntpError::Io)?;
+    socket.flush().map_err(|error| match error.kind() {
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => NntpError::Timeout,
+        _ => NntpError::Io(error),
+    })
 }
 
 impl BlockingManualTlsStream {
@@ -2922,15 +3078,35 @@ impl BlockingManualTlsStream {
         }
     }
 
-    fn write_all(&mut self, bytes: &[u8], timeout: Duration) -> Result<()> {
+    // rustls queues at most `DEFAULT_BUFFER_LIMIT` (64 KiB) of plaintext and
+    // takes only part of a write past it, so a write larger than that (an
+    // article) is fed in what the queue accepts, and the queue is drained to
+    // the socket between pieces.
+    fn write_all(&mut self, mut bytes: &[u8], timeout: Duration) -> Result<()> {
         self.tcp
             .set_write_timeout(Some(timeout))
             .map_err(NntpError::Io)?;
-        self.session
-            .buffer_plaintext(bytes)
-            .map_err(NntpError::Io)?;
-        self.stats.tls_send_calls += 1;
-        self.flush_outbound().map_err(NntpError::Io)
+        loop {
+            let taken = self
+                .session
+                .buffer_plaintext_partial(bytes)
+                .map_err(NntpError::Io)?;
+            self.stats.tls_send_calls += 1;
+            let queued = self.session.has_outbound();
+            bytes = &bytes[taken..];
+            self.flush_outbound().map_err(NntpError::Io)?;
+            if bytes.is_empty() {
+                return Ok(());
+            }
+            if taken == 0 && !queued {
+                // Nothing was waiting to make room for, so another try
+                // would take nothing either.
+                return Err(NntpError::Io(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "TLS session took no plaintext",
+                )));
+            }
+        }
     }
 
     fn flush(&mut self, timeout: Duration) -> Result<()> {
@@ -2938,6 +3114,38 @@ impl BlockingManualTlsStream {
             .set_write_timeout(Some(timeout))
             .map_err(NntpError::Io)?;
         self.flush_outbound().map_err(NntpError::Io)
+    }
+
+    // `write_all` with one deadline for the whole write: every socket call
+    // waits at most the time left.
+    fn write_all_before(&mut self, mut bytes: &[u8], deadline: Instant) -> Result<()> {
+        loop {
+            let taken = self
+                .session
+                .buffer_plaintext_partial(bytes)
+                .map_err(NntpError::Io)?;
+            self.stats.tls_send_calls += 1;
+            let queued = self.session.has_outbound();
+            bytes = &bytes[taken..];
+            self.flush_before(deadline)?;
+            if bytes.is_empty() {
+                return Ok(());
+            }
+            if taken == 0 && !queued {
+                return Err(NntpError::Io(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "TLS session took no plaintext",
+                )));
+            }
+        }
+    }
+
+    fn flush_before(&mut self, deadline: Instant) -> Result<()> {
+        while let Some(outbound) = self.session.next_outbound().map_err(NntpError::Io)? {
+            socket_write_all_before(&mut self.tcp, &outbound, deadline)?;
+            self.stats.socket_writes += 1;
+        }
+        socket_flush_before(&mut self.tcp, deadline)
     }
 }
 
@@ -3004,6 +3212,7 @@ impl BlockingS2nStream {
             conn,
             _config: config,
             tcp,
+            io_slice,
             stats: BlockingLaneStats::default(),
         };
         stream.configure(host)?;
@@ -3180,6 +3389,87 @@ impl BlockingS2nStream {
             .to_str()
             .ok()
             .map(str::to_string)
+    }
+
+    // `write_all` with one deadline for the bytes and the flush together. The
+    // socket waits at most one I/O slice per call, cut to the time left for
+    // the last slice.
+    fn write_all_before(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+        let result = self
+            .send_before(bytes, deadline)
+            .and_then(|()| self.flush_until(deadline));
+        let restored = self
+            .tcp
+            .set_write_timeout(Some(self.io_slice))
+            .map_err(NntpError::Io);
+        result.and(restored)
+    }
+
+    fn flush_before(&mut self, deadline: Instant) -> Result<()> {
+        let result = self.flush_until(deadline);
+        let restored = self
+            .tcp
+            .set_write_timeout(Some(self.io_slice))
+            .map_err(NntpError::Io);
+        result.and(restored)
+    }
+
+    // Shorten the socket's write wait to the time left when that is less
+    // than one slice; `Timeout` once none is left.
+    fn wait_at_most_time_left(&mut self, deadline: Instant) -> Result<()> {
+        let left = time_left(deadline, Instant::now()).ok_or(NntpError::Timeout)?;
+        if left < self.io_slice {
+            self.tcp
+                .set_write_timeout(Some(left))
+                .map_err(NntpError::Io)?;
+        }
+        Ok(())
+    }
+
+    fn send_before(&mut self, mut bytes: &[u8], deadline: Instant) -> Result<()> {
+        while !bytes.is_empty() {
+            self.wait_at_most_time_left(deadline)?;
+            let mut blocked = s2n::s2n_blocked_status::NOT_BLOCKED;
+            let n = unsafe {
+                s2n::s2n_send(
+                    self.conn.as_ptr(),
+                    bytes.as_ptr().cast(),
+                    bytes.len() as isize,
+                    &mut blocked,
+                )
+            };
+            if n > 0 {
+                self.stats.tls_send_calls += 1;
+                bytes = &bytes[n as usize..];
+                continue;
+            }
+            if n == 0 {
+                return Err(NntpError::Io(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "s2n write returned zero",
+                )));
+            }
+            if s2n_retryable_blocked() {
+                continue;
+            }
+            return Err(s2n_last_error("send", blocked));
+        }
+        Ok(())
+    }
+
+    fn flush_until(&mut self, deadline: Instant) -> Result<()> {
+        loop {
+            self.wait_at_most_time_left(deadline)?;
+            let mut blocked = s2n::s2n_blocked_status::NOT_BLOCKED;
+            let rc = unsafe { s2n::s2n_flush(self.conn.as_ptr(), &mut blocked) };
+            if rc >= 0 {
+                return Ok(());
+            }
+            if s2n_retryable_blocked() {
+                continue;
+            }
+            return Err(s2n_last_error("flush", blocked));
+        }
     }
 
     fn write_all(&mut self, mut bytes: &[u8], timeout: Duration) -> Result<()> {
@@ -3474,6 +3764,35 @@ where
     Ok(())
 }
 
+// What a STAT 223 must carry to count as the article found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StatProof {
+    // Any 223: the download side's existence probe.
+    AnyReply,
+    // A 223 whose text is `n <id>` with the asked article's id. Some
+    // providers answer a bare 223 for an article they do not hold, so a
+    // poster checking its own articles does not take one as proof.
+    NamedArticle,
+}
+
+// Whether a 223's text (`n <id> ...`) names `message_id`, compared exactly
+// without the angle brackets.
+fn stat_names_article(text: &str, message_id: &str) -> bool {
+    let asked = message_id
+        .strip_prefix('<')
+        .and_then(|id| id.strip_suffix('>'))
+        .unwrap_or(message_id);
+    let Some((number, rest)) = text.split_once(' ') else {
+        return false;
+    };
+    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    rest.strip_prefix('<')
+        .and_then(|rest| rest.split_once('>'))
+        .is_some_and(|(named, _)| named == asked)
+}
+
 // Whether an error is the server refusing the command itself (500/501)
 // rather than answering it.
 //
@@ -3530,6 +3849,10 @@ fn clone_nntp_error(error: &NntpError) -> NntpError {
         },
         NntpError::AccessDenied => NntpError::AccessDenied,
         NntpError::TlsRequired => NntpError::TlsRequired,
+        NntpError::PostingNotPermitted => NntpError::PostingNotPermitted,
+        NntpError::PostingFailed { message } => NntpError::PostingFailed {
+            message: message.clone(),
+        },
         NntpError::PoolExhausted => NntpError::PoolExhausted,
         NntpError::PoolShutdown => NntpError::PoolShutdown,
         NntpError::Stopped => NntpError::Stopped,

@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// Upload jobs as the database keeps them: their rows, the resume state each
+// unsettled job carries, and the saved posting settings (the defaults and
+// named profiles) a new usenet post's settings resolve through.
+
+pub mod model;
+pub mod settings;
+pub mod store;
+
+pub use model::{
+    MAX_TORRENT_TEXT_BYTES, MAX_TORRENT_TRACKERS, MAX_TORRENT_URL_BYTES, MAX_TORRENT_WEB_SEEDS,
+    MadeTorrent, NewUploadJob, RemovedFiles, SavedState, Settle, StatusCounts, TorrentJobFormat,
+    TorrentOptions, UploadCounters, UploadJobRow, UploadKind, UploadStatus, UploadTorrentRow,
+};
+pub use settings::{
+    BUILT_IN_LANES, Layer, MAX_PROFILE_NAME_BYTES, MAX_PROFILES, MAX_SETTINGS_BYTES,
+    ObfuscationSetting, POSTING_DEFAULTS_KEY, PackagingSetting, PostingSettings, RecoverySetting,
+    ResolveError, Resolved, ResolvedSettings, SETTINGS_VERSION, SettingsDecodeError, check_layer,
+    check_profile_name, decode_settings, encode_settings, resolve,
+};
+pub use store::{
+    MAX_JOB_TAGS, MAX_TAG_BYTES, PostingProfile, PostingStore, StoreError, check_tags,
+    check_torrent_options,
+};

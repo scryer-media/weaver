@@ -125,6 +125,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         http_metrics,
         restart,
         torrents,
+        torrent_create,
         torrent_availability,
         log_buffer,
     } = runtime;
@@ -180,6 +181,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         security.clone(),
         watch_folder.clone(),
         torrents,
+        torrent_create,
         rss.clone(),
         super::torrent_facade::Api::LATEST,
         Some(Arc::clone(&disk_space)),
@@ -242,6 +244,14 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         .route(
             "/api/jobs/{job_id}/nzb",
             get(super::jobs::job_nzb_download_handler),
+        )
+        .route(
+            "/api/uploads/{job_id}/nzb",
+            get(super::jobs::upload_nzb_download_handler),
+        )
+        .route(
+            "/api/uploads/{job_id}/torrent",
+            get(super::jobs::upload_torrent_download_handler),
         )
         .route(
             "/api/jobs/{job_id}/output-file",

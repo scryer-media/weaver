@@ -101,6 +101,8 @@ export const nextDe: LocaleDictionary = {
   // Shared components
   "next.common.clear": "Aufheben",
   "next.common.remove": "Entfernen",
+  "next.common.confirm": "Bestätigen",
+  "next.confirmOnce.dontShowAgain": "Nicht mehr anzeigen",
   "next.common.edit": "Bearbeiten",
   "next.common.on": "An",
   "next.common.off": "Aus",
@@ -928,6 +930,12 @@ export const nextDe: LocaleDictionary = {
   "next.status.wait.fetch_waiting": "Keine Peers von Trackern",
   "next.status.wait.login_refused":
     "Wartet: Anmeldung abgelehnt von {{server}}",
+  "next.status.wait.connections_posting":
+    "Wartet auf eine Verbindung: Uploads belegen alle",
+  "next.status.wait.byte_pressure":
+    "Wartet: geladene Daten werden noch geschrieben",
+  "next.status.wait.no_server": "Kein Server eingerichtet",
+  "next.status.wait.checkpoint": "Vom Neustart-Prüfpunkt angehalten",
   "next.status.diskShort": "Schreibt auf die Festplatte",
   "next.status.diskWriting":
     "Schreibt auf die Festplatte · {{waiting}} wartend auf {{volume}} · {{rate}}",
@@ -2793,6 +2801,9 @@ export const nextDe: LocaleDictionary = {
   "next.torrent.removeAnyway": "Trotzdem entfernen",
   "next.torrent.seedingCell": "Verhältnis · Upload",
   "next.torrent.force": "Erzwingen",
+  "next.torrent.superSeeding": "Super-Seeding",
+  "next.torrent.superSeedingConfirm":
+    "Super-Seeding bedeutet nicht, dass Sie mehr oder schneller seeden. Verwenden Sie es nur, wenn Sie diesen Torrent selbst hochladen, Ihr Tracker es erlaubt oder Sie genau wissen, was Sie tun.",
   "next.torrent.needsCertificate": "Zertifikat fehlt",
   "next.torrent.checkingResumeData": "Fortsetzungsdaten werden geprüft",
   "next.torrent.filesMissing": "Dateien fehlen",
@@ -2982,6 +2993,9 @@ export const nextDe: LocaleDictionary = {
   "next.networking.routes.type": "Typ",
   "next.networking.routes.typeHttp": "HTTP",
   "next.networking.routes.typeUsenet": "Usenet",
+  "next.networking.routes.typePosting": "Usenet-Posting",
+  "next.networking.routes.sameAsDownload": "Wie Download",
+  "next.networking.postingRoute": "{{name}} (Posting)",
   "next.networking.routes.typeTorrent": "Torrent",
   "next.networking.routes.live": "Live",
   "next.networking.routes.empty":
@@ -3492,4 +3506,260 @@ export const nextDe: LocaleDictionary = {
     "Ein gewählter Server ist nicht mehr gelistet. Aktualisieren Sie die Liste und wählen Sie erneut.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Wählen Sie zwischen 1 und {{max}} verschiedenen Servern.",
+  "next.posting.refusal.POSTING_DISABLED":
+    "Posten ist aus. Schalten Sie es in den Einstellungen ein.",
+  "next.posting.refusal.POSTING_NO_GROUPS":
+    "Geben Sie mindestens eine Newsgroup an, für diesen Auftrag, sein Profil oder Ihre Standardwerte.",
+  "next.posting.refusal.POSTING_NO_FROM":
+    "Geben Sie eine From-Adresse an, für diesen Auftrag, sein Profil oder Ihre Standardwerte.",
+
+  // Posting
+  "next.nav.upload": "Hochladen",
+  "next.settings.panel.posting": "Usenet-Posting",
+  "next.posting.enabled": "Aktiviert",
+  "next.posting.enabledHelp":
+    "Dateien auf die Server posten, die es erlauben. Aus zeigt und startet nichts vom Posten; bestehende Aufträge bleiben gelistet.",
+  "next.posting.saveFailed":
+    "Die Posting-Einstellung konnte nicht gespeichert werden.",
+  "next.posting.note": "Dateien ins Usenet oder ein neuer Torrent",
+  "next.posting.tab.jobs": "Aufträge",
+  "next.posting.tab.new": "Neuer Upload",
+  "next.posting.tab.settings": "Standardwerte und Profile",
+  "next.posting.jobs": "Posting-Aufträge",
+  "next.posting.listFailed":
+    "Die Posting-Aufträge konnten nicht gelesen werden.",
+  "next.posting.emptyTitle": "Keine Posting-Aufträge",
+  "next.posting.emptyBody": "Ein gestarteter Auftrag erscheint hier.",
+  "next.posting.loadMore": "Mehr laden",
+  "next.posting.allStatuses": "Alle Status",
+  "next.posting.statusFilter": "Status",
+  "next.posting.name": "Name",
+  "next.posting.statusColumn": "Status",
+  "next.posting.progressColumn": "Fortschritt",
+  "next.posting.size": "Größe",
+  "next.posting.status.QUEUED": "Wartend",
+  "next.posting.status.PREPARING": "Wird vorbereitet",
+  "next.posting.status.POSTING": "Wird gepostet",
+  "next.posting.status.CHECKING": "Wird geprüft",
+  "next.posting.status.PAUSED": "Pausiert",
+  "next.posting.status.HELD": "Zurückgehalten",
+  "next.posting.status.POSTED": "Gepostet",
+  "next.posting.status.FAILED": "Fehlgeschlagen",
+  "next.posting.status.CANCELLED": "Abgebrochen",
+  "next.posting.status.HASHING": "Hashen",
+  "next.posting.status.CREATED": "Erstellt",
+  "next.posting.kind.USENET": "Usenet",
+  "next.posting.kind.TORRENT": "Torrent",
+  "next.posting.kindChoice": "Was erstellt wird",
+  "next.posting.kindColumn": "Art",
+  "next.posting.hashedPieces": "Gehashte Stücke",
+  "next.posting.newTorrent": "Neuer Torrent",
+  "next.posting.chooseFile": "Datei wählen",
+  "next.posting.chooseFolder": "Ordner wählen",
+  "next.posting.pieceSizeAuto": "Automatisch",
+  "next.posting.torrent.title": "Torrent",
+  "next.posting.torrent.source": "Quelle",
+  "next.posting.torrent.format": "Format",
+  "next.posting.torrent.pieceSize": "Stückgröße",
+  "next.posting.torrent.pieces": "Stücke",
+  "next.posting.torrent.private": "Privat",
+  "next.posting.torrent.trackers": "Tracker",
+  "next.posting.torrent.webSeeds": "Web-Seeds",
+  "next.posting.torrent.comment": "Kommentar",
+  "next.posting.torrent.infoSource": "Source-Kennung",
+  "next.posting.torrent.ignoreDotfiles": "Versteckte Dateien auslassen",
+  "next.posting.torrent.startSeeding": "Seeden starten",
+  "next.posting.torrent.infoHashV1": "Info-Hash v1",
+  "next.posting.torrent.infoHashV2": "Info-Hash v2",
+  "next.posting.torrent.seeding": "Seeden",
+  "next.posting.torrentFormat.HYBRID": "Hybrid (v1 + v2)",
+  "next.posting.torrentFormat.V1": "v1",
+  "next.posting.torrentFormat.V2": "v2",
+  "next.posting.openTorrent": "Torrent öffnen",
+  "next.posting.downloadTorrent": ".torrent herunterladen",
+  "next.posting.torrentFileSaved": "{{name}}.torrent gespeichert.",
+  "next.posting.torrentFileFailed":
+    "Die .torrent-Datei konnte nicht heruntergeladen werden.",
+  "next.posting.addTrackerTorrent": ".torrent des Trackers hinzufügen",
+  "next.posting.trackerTorrentFailed":
+    "Die .torrent-Datei des Trackers konnte nicht hinzugefügt werden.",
+  "next.posting.trackerOutcome.REPLACED":
+    "Die Kopie des Trackers seedet jetzt anstelle des erstellten Torrents.",
+  "next.posting.trackerOutcome.ALREADY_SEEDING":
+    "Wird bereits geseedet: die Tracker der Kopie wurden hinzugefügt.",
+  "next.posting.help.torrentSource":
+    "Eine Datei oder ein Ordner innerhalb eines Ordners, in dem Downloads gespeichert werden dürfen.",
+  "next.posting.help.torrentFormat":
+    "Hybride Torrents öffnen sich in v1- und v2-Clients.",
+  "next.posting.help.torrentPieceSize":
+    "Automatisch wählt eine anhand der Datenmenge.",
+  "next.posting.help.torrentPrivate":
+    "Ein privater Torrent nutzt nur seine Tracker: kein DHT, kein Peer-Austausch, keine lokale Suche.",
+  "next.posting.help.torrentTrackers":
+    "Eine Announce-URL pro Zeile; eine Leerzeile beginnt die nächste Stufe.",
+  "next.posting.help.torrentWebSeeds": "Eine URL pro Zeile.",
+  "next.posting.help.torrentInfoSource":
+    "Wird in die Info des Torrents geschrieben und gibt einem für einen Tracker erstellten Torrent einen eigenen Info-Hash.",
+  "next.posting.help.torrentIgnoreDotfiles":
+    "Dateien und Ordner, deren Name mit einem Punkt beginnt, werden nicht aufgenommen.",
+  "next.posting.help.torrentStartSeeding":
+    "Den erstellten Torrent dort seeden, wo seine Quelle liegt.",
+  "next.posting.backToJobs": "Zurück zu den Aufträgen",
+  "next.posting.jobFailed": "Der Posting-Auftrag konnte nicht gelesen werden.",
+  "next.posting.jobGone": "Auftrag nicht gefunden",
+  "next.posting.jobGoneBody": "Dieser Posting-Auftrag existiert nicht mehr.",
+  "next.posting.downloadNzb": "NZB herunterladen",
+  "next.posting.downloadFailedNzb": "Fehlgeschlagenes NZB herunterladen",
+  "next.posting.nzbFailed": "Die NZB konnte nicht heruntergeladen werden.",
+  "next.posting.nzbSaved": "{{name}} gespeichert.",
+  "next.posting.remove": "Auftrag entfernen",
+  "next.posting.removeBody":
+    "{{name}}, seine NZB und seine Zwischendateien entfernen? Bereits gepostete Artikel bleiben auf den Servern.",
+  "next.posting.error": "Fehler",
+  "next.posting.progress": "Fortschritt",
+  "next.posting.postedArticles": "Gepostete Artikel",
+  "next.posting.sentArticles": "Gesendete Artikel",
+  "next.posting.checkedArticles": "Geprüfte Artikel",
+  "next.posting.sentBytes": "Gesendet",
+  "next.posting.failedTries": "Fehlversuche",
+  "next.posting.reposts": "Erneut gepostet",
+  "next.posting.heldBy": "Angehalten",
+  "next.posting.hold.POSTING_HELD_UPLOAD_QUOTA": "Upload-Kontingent erreicht",
+  "next.posting.hold.POSTING_HELD_UPLOAD_LIMIT_ZERO": "Upload-Limit ist null",
+  "next.posting.hold.POSTING_HELD_ROUTE_DOWN":
+    "Posting-Route ist nicht verfügbar",
+  "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
+    "Server nicht erreichbar; es wird weiter versucht",
+  "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
+    "Alle Serververbindungen sind belegt; es wird auf eine gewartet",
+  "next.posting.elapsed": "Vergangen",
+  "next.posting.firstRunTitle": "Vor dem ersten Auftrag",
+  "next.posting.firstRunNote":
+    "Jeder Auftrag braucht Newsgroups und eine From-Adresse. Geben Sie sie hier für diesen Auftrag an und speichern Sie sie als Ihre Standardwerte, um sie nur einmal anzugeben.",
+  "next.posting.saveAsDefaults": "Als meine Standardwerte speichern",
+  "next.posting.saveAsProfile": "Als Profil speichern",
+  "next.posting.savedDefaults": "Standardwerte gespeichert.",
+  "next.posting.savedProfile": "Profil {{name}} gespeichert.",
+  "next.posting.layersFailed":
+    "Die Posting-Standardwerte und -Profile konnten nicht gelesen werden.",
+  "next.posting.baseDir": "Basisordner",
+  "next.posting.inputs": "Dateien und Ordner",
+  "next.posting.removeInput": "Aus dem Auftrag entfernen",
+  "next.posting.addFile": "Datei hinzufügen",
+  "next.posting.addFolder": "Ordner hinzufügen",
+  "next.posting.profile": "Profil",
+  "next.posting.noProfile": "Kein Profil",
+  "next.posting.newJob": "Neuer Auftrag",
+  "next.posting.overrides": "Einstellungen für diesen Auftrag",
+  "next.posting.overridesNote": "jedes Feld zeigt, woher sein Wert kommt",
+  "next.posting.plan": "Vorschau",
+  "next.posting.planFiles": "Dateien",
+  "next.posting.planArticles": "Artikel",
+  "next.posting.planPayload": "Nutzdaten",
+  "next.posting.planRecovery": "Wiederherstellung",
+  "next.posting.planStaging": "Platz für Zwischendaten",
+  "next.posting.preview": "Vorschau",
+  "next.posting.start": "Starten",
+  "next.posting.profileName": "Profilname",
+  "next.posting.help.name": "Der Name des Auftrags, in der Liste gezeigt.",
+  "next.posting.help.baseDir":
+    "Der Ordner, in dem die Eingaben liegen; gepostete Namen sind relativ zu ihm.",
+  "next.posting.help.inputs":
+    "Dateien und Ordner im Basisordner; ein Ordner wird mit allem darin gepostet.",
+  "next.posting.help.profile":
+    "Ein gespeicherter Satz Einstellungen, von dem der Auftrag ausgeht.",
+  "next.posting.help.groups":
+    "Die Newsgroups, in die gepostet wird, durch Kommas getrennt.",
+  "next.posting.help.from": "Der From-Header jedes Artikels.",
+  "next.posting.help.domain": "Die Domain der Message-IDs der Artikel.",
+  "next.posting.help.obfuscation":
+    "Keine postet Namen wie sie sind; Namen verbirgt Dateinamen in Betreffs; Voll verbirgt Betreffs, Absender und Message-IDs.",
+  "next.posting.help.articleBytes": "Die Nutzdaten-Bytes eines Artikels.",
+  "next.posting.help.lineLength": "Die yEnc-Zeilenlänge.",
+  "next.posting.help.check":
+    "Ob gepostete Artikel auf dem Server geprüft werden.",
+  "next.posting.help.checkDelayMs":
+    "Wie lange vor dem Prüfen gewartet wird, in Millisekunden.",
+  "next.posting.help.recovery":
+    "Der Wiederherstellungssatz, der mit den Dateien gepostet wird.",
+  "next.posting.help.laneCount":
+    "Die meisten Verbindungen, auf denen der Auftrag gleichzeitig postet.",
+  "next.posting.field.groups": "Newsgroups",
+  "next.posting.field.from": "From",
+  "next.posting.field.domain": "Message-ID-Domain",
+  "next.posting.field.obfuscation": "Verschleierung",
+  "next.posting.field.articleBytes": "Artikelgröße",
+  "next.posting.field.lineLength": "Zeilenlänge",
+  "next.posting.field.check": "Artikel prüfen",
+  "next.posting.field.checkDelayMs": "Prüfverzögerung",
+  "next.posting.field.recovery": "Wiederherstellung",
+  "next.posting.field.laneCount": "Verbindungen",
+  "next.posting.layer.JOB": "Für diesen Auftrag gesetzt",
+  "next.posting.layer.PROFILE": "Aus dem Profil",
+  "next.posting.layer.DEFAULTS": "Aus Ihren Standardwerten",
+  "next.posting.layer.BUILT_IN": "Eingebaut",
+  "next.posting.inherit": "Übernehmen ({{value}})",
+  "next.posting.on": "An",
+  "next.posting.off": "Aus",
+  "next.posting.obfuscation.NONE": "Keine",
+  "next.posting.obfuscation.NAMES": "Namen",
+  "next.posting.obfuscation.FULL": "Voll",
+  "next.posting.recovery.NONE": "Keine",
+  "next.posting.recovery.PAR_2": "PAR2",
+  "next.posting.recovery.PAR_3": "PAR3",
+  "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 und PAR3",
+  "next.posting.packaging.DIRECT": "Direkt",
+  "next.posting.packaging.SEVEN_Z": "7z-Archiv",
+  "next.posting.field.packaging": "Verpackung",
+  "next.posting.field.compress": "Komprimieren",
+  "next.posting.help.compress":
+    "Ob ein 7z-Auftrag seine Dateien komprimiert; aus speichert jede Datei unverändert.",
+  "next.posting.compressNote":
+    "Nicht komprimierbare Dateien werden direkt gespeichert; komprimierbare Dateien werden mit LZMA2 Stufe 3 gespeichert",
+  "next.posting.help.packaging":
+    "Direkt postet jede Datei, wie sie ist; 7z packt sie in ein Archiv, das an ihrer Stelle gepostet wird, mit dem Wiederherstellungssatz über das Archiv.",
+  "next.posting.planArchive": "Archiv",
+  "next.posting.planEmpty": "Leere Einträge",
+  "next.posting.planEmptyPacked":
+    "{{files}} und {{folders}}, im Archiv verpackt",
+  "next.posting.planEmptyLeftOut": "{{files}} und {{folders}}, nicht gepostet",
+  "next.posting.planEmptyRecorded":
+    "{{files}} und {{folders}}, im PAR3-Satz erfasst",
+  "next.posting.cancelJob": "Auftrag abbrechen",
+  "next.posting.keepJob": "Auftrag behalten",
+  "next.posting.cancelBody":
+    "{{name}} abbrechen? Seine Zwischendateien werden gelöscht. Bereits gepostete Artikel bleiben auf den Servern.",
+  "next.posting.firstRunNoteJob":
+    "Jeder Auftrag braucht Newsgroups und eine From-Adresse. Geben Sie sie hier für diesen Auftrag an; ein Admin-Schlüssel kann sie als Standardwerte speichern.",
+  "next.posting.planEmptyFiles.one": "{{count}} Datei",
+  "next.posting.planEmptyFiles.other": "{{count}} Dateien",
+  "next.posting.planEmptyFolders.one": "{{count}} Ordner",
+  "next.posting.planEmptyFolders.other": "{{count}} Ordner",
+  "next.posting.planRecoveryNote":
+    "Die mit dem Auftrag geposteten Wiederherstellungsdateien: {{share}} der Nutzdaten.",
+  "next.posting.planRecoveryNoteBare":
+    "Die mit dem Auftrag geposteten Wiederherstellungsdateien.",
+  "next.posting.range": "{{min}} bis {{max}}",
+  "next.posting.rangeAtLeast": "{{min}} oder mehr",
+  "next.posting.allowed": "Erlaubt: {{range}}.",
+  "next.posting.invalidWhole": "Geben Sie eine ganze Zahl ein, {{range}}.",
+  "next.posting.invalidRange": "Außerhalb des Bereichs: {{range}}.",
+  "next.posting.reset": "Zurücksetzen",
+  "next.posting.defaults": "Meine Standardwerte",
+  "next.posting.defaultsNote":
+    "gelten für jeden Auftrag, außer sein Profil oder der Auftrag setzt ein Feld",
+  "next.posting.profiles": "Profile",
+  "next.posting.addProfile": "Profil hinzufügen",
+  "next.posting.noProfiles": "Keine Profile gespeichert.",
+  "next.posting.deleteProfile": "Profil löschen",
+  "next.posting.deleteProfileBody":
+    "Das Profil {{name}} löschen? Bestehende Aufträge behalten ihre Einstellungen.",
+  "next.providers.posting": "Posten",
+  "next.providers.postingAllowed": "Posten erlauben",
+  "next.providers.postingAllowedHelp":
+    "Posting-Aufträge dürfen auf diesen Server posten.",
+  "next.providers.postingDownloadRoute": "Download-Route verwenden",
+  "next.providers.postingDownloadRouteHelp":
+    "Aus verlassen Posts den Server über eine eigene Route, unten festgelegt.",
+  "next.providers.testPosting": "Posting-Route testen",
 };

@@ -87,6 +87,11 @@ pub struct SchemaContext {
     // Linked VPN provider accounts. `None` where no account can be linked
     // (tests).
     pub vpn_accounts: Option<weaver_server_core::vpn_accounts::VpnAccountsService>,
+    // The posting service, built whether posting is on or off; `None` where
+    // there is none (tests). Off, it reads one `EXISTS` and runs nothing.
+    pub posting: Option<weaver_server_core::posting::PostingService>,
+    // The torrent creation service; `None` where there is none (tests).
+    pub torrent_create: Option<weaver_server_core::torrent_create::TorrentCreateService>,
 }
 
 // Render the GraphQL SDL for the public API without constructing any runtime
@@ -203,6 +208,12 @@ pub fn build_schema_with_backup(
     let mut schema = schema.data(post_processing_executor);
     if let Some(torrents) = context.torrents {
         schema = schema.data(torrents);
+    }
+    if let Some(posting) = context.posting {
+        schema = schema.data(posting.activity()).data(posting);
+    }
+    if let Some(torrent_create) = context.torrent_create {
+        schema = schema.data(torrent_create);
     }
     schema.finish()
 }

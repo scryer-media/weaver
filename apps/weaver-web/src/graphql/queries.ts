@@ -1054,6 +1054,17 @@ const TORRENT_PRESENCE_FIELDS = `
   }
 `;
 
+/** Whether posting is on and whether there are upload jobs: what posting things show by. */
+const UPLOAD_PRESENCE_FIELDS = `
+  fragment UploadPresenceFields on UploadPresence {
+    enabled
+    jobs
+    running
+    torrentJobs
+    torrentRunning
+  }
+`;
+
 export const LIVE_METRICS_QUERY = gql`
   query LiveMetrics {
     metrics: systemMetrics {
@@ -1085,9 +1096,13 @@ export const LIVE_METRICS_QUERY = gql`
       downloadBps
       uploadBps
     }
+    uploads: uploadPresence {
+      ...UploadPresenceFields
+    }
   }
   ${DOWNLOAD_BLOCK_FIELDS}
   ${TORRENT_PRESENCE_FIELDS}
+  ${UPLOAD_PRESENCE_FIELDS}
 `;
 
 export const SYSTEM_INFO_QUERY = gql`
@@ -1527,10 +1542,14 @@ export const LIVE_METRICS_SUBSCRIPTION = gql`
         downloadBps
         uploadBps
       }
+      uploads {
+        ...UploadPresenceFields
+      }
     }
   }
   ${DOWNLOAD_BLOCK_FIELDS}
   ${TORRENT_PRESENCE_FIELDS}
+  ${UPLOAD_PRESENCE_FIELDS}
 `;
 
 export const METRICS_PAGE_SUBSCRIPTION = gql`
@@ -2047,6 +2066,8 @@ export const TORRENT_SUMMARY_UPDATES_SUBSCRIPTION = gql`
           seedTimeGoalMinutes
           seedTimeCounting
         }
+        superSeeding
+        completedAt
       }
     }
   }
@@ -2183,6 +2204,16 @@ export const SET_TORRENT_FORCED_MUTATION = gql`
     setTorrentForced(id: $id, forced: $forced) {
       id
       forced
+    }
+  }
+`;
+
+/** Super-seed a torrent, or not. */
+export const SET_TORRENT_SUPER_SEEDING_MUTATION = gql`
+  mutation SetTorrentSuperSeeding($id: Int!, $superSeeding: Boolean!) {
+    setTorrentSuperSeeding(id: $id, superSeeding: $superSeeding) {
+      id
+      superSeeding
     }
   }
 `;

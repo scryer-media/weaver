@@ -704,6 +704,33 @@ fn a_probe_batch_heads_only_the_articles_stat_missed() {
     assert!(heads[0].contains("gone@silver.horizon"));
 }
 
+// The download side takes any 223 as found, a bare one included, and asks
+// no HEAD for it.
+#[test]
+fn a_bare_223_counts_as_found_for_the_download_probe() {
+    let (port, seen, handle) =
+        spawn_blocking_probe_server(&[], b"223\r\n", b"430 no such article\r\n");
+    let config = probe_config(port);
+    crate::server_caps::forget(&config.host, config.port);
+
+    let mut conn = BlockingNntpConnection::connect(&config).unwrap();
+    let verdicts = conn
+        .probe_exists(&["<bare@silver.horizon>".to_string()])
+        .unwrap();
+    drop(conn);
+    handle.join().unwrap();
+    crate::server_caps::forget(&config.host, config.port);
+
+    assert_eq!(verdicts, vec![true]);
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .all(|line| !line.to_ascii_uppercase().starts_with("HEAD ")),
+        "a 223 is final on the download side"
+    );
+}
+
 // A 500 to STAT means the server does not implement it. The batch is settled
 // with HEAD instead, the fact is remembered, and the connection is untouched.
 #[test]
@@ -1463,6 +1490,42 @@ fn blocking_starttls_refusal_fails_the_connect() {
         "{error:?}"
     );
     handle.join().unwrap();
+}
+
+// A write far past rustls's 64 KiB plaintext queue goes out whole, in
+// pieces, on the manual rustls stream. Each line is a command the server
+// does not know, so one 500 per line proves every line arrived intact and
+// in order, and the GROUP after them proves the session is still in step.
+#[test]
+fn blocking_rustls_writes_past_the_plaintext_queue() {
+    const LINE: usize = 1024;
+    const LINES: usize = 1229; // 1.2 MiB
+    let (config, handle, ca_path) = spawn_tls_nntp_server(Vec::new());
+    let mut conn = connect_with_backend(&config, NntpTlsBackend::ManualRustls);
+    assert!(matches!(conn.transport, BlockingTransport::Rustls(_)));
+
+    let mut payload = Vec::with_capacity(LINE * LINES);
+    for index in 0..LINES {
+        let start = payload.len();
+        payload.extend_from_slice(format!("XUNKNOWN {index} ").as_bytes());
+        payload.resize(start + LINE - 2, b'a' + (index % 26) as u8);
+        payload.extend_from_slice(b"\r\n");
+    }
+    assert!(payload.len() >= 1200 * 1024);
+    let sends_before = conn.stats().tls_send_calls;
+    conn.write_bytes_with_timeout(&payload, Duration::from_secs(5))
+        .unwrap();
+    conn.flush_commands().unwrap();
+    assert!(conn.stats().tls_send_calls - sends_before > 1);
+
+    for index in 0..LINES {
+        let response = conn.read_response().unwrap();
+        assert_eq!(response.code.raw(), 500, "line {index}");
+    }
+    conn.select_group("alt.test").unwrap();
+    conn.quit().unwrap();
+    handle.join().unwrap();
+    let _ = std::fs::remove_file(ca_path);
 }
 
 #[test]
@@ -2736,6 +2799,7 @@ fn routed_socket_preserves_implicit_tls_and_starttls_body_delivery() {
             egress_controls: std::sync::Arc::new(crate::transfer::ServerTransferRegistry::new()),
             runtime: runtime.handle().clone(),
             server: 1,
+            direction: Default::default(),
         });
         let mut connection = connect_with_backend(&config, NntpTlsBackend::ManualRustls);
         connection.select_group("alt.test").unwrap();

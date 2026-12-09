@@ -174,7 +174,8 @@ pub(crate) struct PeerStates {
     #[cfg(test)]
     pub(crate) live_changed: Notify,
     // Held while a piece is handed to a peer to super-seed, so two peers
-    // are not handed one piece at once.
+    // are not handed one piece at once, and while super-seeding is turned
+    // on or off, so no piece is handed after it ends.
     super_seeding: Mutex<()>,
     // How many of `states` are web seeds, which are not on the peer list:
     // libtorrent keeps a web seed's peer in its `web_seed_t`, so it counts

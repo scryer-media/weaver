@@ -436,6 +436,7 @@ pub async fn hear_closed_lane_and_refill(
             server_idx: 0,
             supports_pipelining: false,
             current_mode: DownloadLaneMode::Sequential,
+            idle_since: None,
             response_tx,
         });
     }))

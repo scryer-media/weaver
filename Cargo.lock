@@ -3821,9 +3821,9 @@ dependencies = [
 
 [[package]]
 name = "par2-rs"
-version = "0.15.0"
+version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d5aaf40565edb142574c5aa4920ef53e3dff843ed22c92730ca29a1b19029f4"
+checksum = "ae6074d4876b10df5c67a65fc2a794355e7166dbee65d17f6ff54c02bd131cb9"
 dependencies = [
  "blake3",
  "blake3-scryer-media",
@@ -5183,9 +5183,9 @@ dependencies = [
 
 [[package]]
 name = "sevenz-turbo"
-version = "0.31.2"
+version = "0.31.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c405638810e09899441091421ee4dca64b370e341099c83123290c10c69168e1"
+checksum = "cbac8709331ab716f2dabbc1571ed24eadb230af0e9f02a50ceabe95b3f898a9"
 dependencies = [
  "aws-lc-rs",
  "brotli",
@@ -6783,6 +6783,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "weaver-posting"
+version = "0.17.8"
+dependencies = [
+ "blake3",
+ "blake3-scryer-media",
+ "lzma-turbo",
+ "par2-rs",
+ "par3-rs",
+ "sevenz-turbo",
+ "thiserror 2.0.21",
+ "weaver-nntp",
+ "weaver-nzb",
+ "weaver-yenc",
+]
+
+[[package]]
 name = "weaver-server-api"
 version = "0.17.8"
 dependencies = [
@@ -6808,6 +6824,7 @@ dependencies = [
  "tracing",
  "weaver-nntp",
  "weaver-nzb",
+ "weaver-posting",
  "weaver-server-core",
  "weaver-yenc",
  "zstd",
@@ -6986,7 +7003,10 @@ dependencies = [
  "weaver-server-migrations",
  "weaver-server-orchestration",
  "weaver-server-pipeline",
+ "weaver-server-posting",
+ "weaver-server-posting-store",
  "weaver-server-settings",
+ "weaver-server-torrent-create",
  "weaver-server-torrents",
  "weaver-torrent",
  "weaver-tunnel",
@@ -7320,6 +7340,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "weaver-server-posting"
+version = "0.17.8"
+dependencies = [
+ "blake3",
+ "getrandom 0.4.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "weaver-nntp",
+ "weaver-nzb",
+ "weaver-posting",
+ "weaver-server-base",
+ "weaver-server-composition",
+ "weaver-server-db",
+ "weaver-server-disk",
+ "weaver-server-jobs",
+ "weaver-server-posting-store",
+ "weaver-server-settings",
+]
+
+[[package]]
+name = "weaver-server-posting-store"
+version = "0.17.8"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "weaver-posting",
+ "weaver-server-db",
+ "weaver-server-jobs",
+ "weaver-server-settings",
+]
+
+[[package]]
 name = "weaver-server-postproc"
 version = "0.17.8"
 dependencies = [
@@ -7402,6 +7457,30 @@ dependencies = [
  "tokio",
  "url",
  "weaver-server-base",
+]
+
+[[package]]
+name = "weaver-server-torrent-create"
+version = "0.17.8"
+dependencies = [
+ "blake3",
+ "bytes",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "weaver-server-base",
+ "weaver-server-composition",
+ "weaver-server-db",
+ "weaver-server-disk",
+ "weaver-server-posting",
+ "weaver-server-posting-store",
+ "weaver-server-settings",
+ "weaver-server-torrent-store",
+ "weaver-server-torrents",
+ "weaver-torrent",
 ]
 
 [[package]]

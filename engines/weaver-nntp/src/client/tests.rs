@@ -735,6 +735,7 @@ fn client_behind_full_route(
         egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
         runtime: runtime.handle().clone(),
         server: 1,
+        direction: Default::default(),
     });
     let mut server = scripted_server(119, 0);
     server.server.dialer = dialer;
@@ -826,6 +827,7 @@ fn client_behind_two_routes(
                 egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
                 runtime: runtime.handle().clone(),
                 server: index as u32 + 1,
+                direction: Default::default(),
             });
             server
         })
@@ -955,6 +957,7 @@ fn client_behind_two_tunnels(
                 egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
                 runtime: runtime.handle().clone(),
                 server: index as u32 + 1,
+                direction: Default::default(),
             });
             server
         })
@@ -1037,6 +1040,18 @@ fn transient_failure_recording_counts_soft_timeouts() {
     assert_eq!(
         cooldown_reason(&NntpError::Timeout),
         Some(CooldownReason::Transport)
+    );
+}
+
+// A refused post is an answer about posting, never a server fault.
+#[test]
+fn posting_refusals_do_not_cool_the_server() {
+    assert_eq!(cooldown_reason(&NntpError::PostingNotPermitted), None);
+    assert_eq!(
+        cooldown_reason(&NntpError::PostingFailed {
+            message: "duplicate".into()
+        }),
+        None
     );
 }
 

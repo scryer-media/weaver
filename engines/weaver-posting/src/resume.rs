@@ -1,0 +1,821 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// What a job needs to resume, as two small values its caller keeps apart:
+// the plan, written once when the job is made and never again, and the
+// checkpoint, rewritten as the run goes. No Message-ID, subject or name is
+// stored: each is a function of the seed, the file, the part and its try.
+//
+// Byte form, little-endian. The plan: the magic `WPJP`, a u16 format
+// version (2), then the job's name, folder, files, PAR2 shape and settings,
+// and in 7z mode the archive's member decisions (a stored flag per file) and
+// where its LZMA2 folders start. The checkpoint: the magic `WPJC`, a u16
+// format version (2), the files the job made in staging (name, size and
+// BLAKE3 hash each, once whole), then per posted file: delivered bitmap,
+// exceptions, the time its first article was accepted, its ship mark, and
+// its whole-file CRC32 and BLAKE3 once known; then, as an option, how far a
+// 7z archive is written, after its own format tag (1): the LZMA2 folders
+// coded with their entries, the archive's length once predicted, and the
+// writer's records over the stored members with the one open. Any other
+// version or tag is refused, and so is a name, a setting or a folder the
+// plan could not have made. A string is a u32 length and UTF-8 bytes; a
+// list is a u32 count and its items; an option is a byte, 0 or 1, before its
+// value; a duration is u64 seconds and u32 nanoseconds; a delivered bitmap
+// is a u32 length and the bitmap's own byte form. Each value is at most
+// `MAX_RESUME_BYTES`, written or read.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use thiserror::Error;
+
+use crate::archive::{
+    ArchiveCheckpoint, ArchiveInputs, Packaging, SavedBlock, SavedEntry, SavedProgress,
+    SavedWriter, SevenZSettings, coded_at, planned_archive,
+};
+use crate::delivered::{DeliveredDecodeError, DeliveredParts};
+use crate::driver::{FileCheckpoint, PartException, PostCheckpoint, PostLimits, WholeFileHashes};
+use crate::identity::{IdentityPlan, JobSeed, Obfuscation};
+use crate::job::{JobPlan, JobSettings, Recovery, check_job_name, validate_settings};
+use crate::par2_sizing::{MAX_INPUT_BLOCKS, Par2Shape, max_slice_bytes};
+use crate::walk::{FileTime, WalkedFile, check_name, duplicate_name};
+
+const PLAN_MAGIC: &[u8; 4] = b"WPJP";
+const CHECKPOINT_MAGIC: &[u8; 4] = b"WPJC";
+pub const PLAN_FORMAT_VERSION: u16 = 2;
+pub const CHECKPOINT_FORMAT_VERSION: u16 = 2;
+
+// The format tag of a checkpoint's archive section.
+const ARCHIVE_FORMAT_TAG: u8 = 1;
+
+// The longest coder record a 7z folder may hold.
+const MAX_CODER_BYTES: usize = 256;
+
+// The most bytes a plan or a checkpoint takes.
+pub const MAX_RESUME_BYTES: usize = 16 * 1024 * 1024;
+
+// The longest wait a plan may hold.
+const MAX_DURATION: Duration = Duration::from_secs(24 * 60 * 60);
+
+// The longest id a server may name (RFC 5536).
+const MAX_SERVER_ID_BYTES: usize = 250;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryFile {
+    // A bare file name in the staging folder.
+    pub name: String,
+    pub size: u64,
+    pub blake3: [u8; 32],
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ResumeError {
+    #[error("the value is {len} bytes, past the {MAX_RESUME_BYTES} it may take")]
+    TooLarge { len: usize },
+    #[error("the value is not a posting job's {0}")]
+    Magic(&'static str),
+    #[error("format version {found} is not {expected}")]
+    Version { found: u16, expected: u16 },
+    #[error("the value ends early")]
+    Truncated,
+    #[error("{0} bytes follow the value")]
+    Trailing(usize),
+    #[error("a name is not UTF-8")]
+    NotUtf8,
+    #[error("the job's folder {0:?} is not UTF-8")]
+    BaseNotUtf8(PathBuf),
+    #[error("{0}")]
+    Value(&'static str),
+    #[error("a delivered bitmap: {0}")]
+    Delivered(#[from] DeliveredDecodeError),
+}
+
+// A job's plan, as it is saved once.
+pub fn encode_plan(plan: &JobPlan) -> Result<Vec<u8>, ResumeError> {
+    let mut out = Writer(Vec::new());
+    out.bytes(PLAN_MAGIC);
+    out.u16(PLAN_FORMAT_VERSION);
+    write_plan(&mut out, plan)?;
+    out.finish()
+}
+
+pub fn decode_plan(bytes: &[u8]) -> Result<JobPlan, ResumeError> {
+    let mut input = Reader::open(bytes, PLAN_MAGIC, PLAN_FORMAT_VERSION, "plan")?;
+    let plan = read_plan(&mut input)?;
+    input.end()?;
+    Ok(plan)
+}
+
+impl PostCheckpoint {
+    pub fn encode(&self) -> Result<Vec<u8>, ResumeError> {
+        let mut out = Writer(Vec::new());
+        out.bytes(CHECKPOINT_MAGIC);
+        out.u16(CHECKPOINT_FORMAT_VERSION);
+        out.u32(self.staging.len() as u32);
+        for file in &self.staging {
+            write_staged(&mut out, file);
+        }
+        write_checkpoint(&mut out, self);
+        out.option(self.archive.as_ref(), write_archive);
+        out.finish()
+    }
+
+    // A checkpoint of the job `plan` describes: a try past the plan's
+    // reposts is refused.
+    pub fn decode(bytes: &[u8], plan: &JobPlan) -> Result<Self, ResumeError> {
+        let mut input = Reader::open(
+            bytes,
+            CHECKPOINT_MAGIC,
+            CHECKPOINT_FORMAT_VERSION,
+            "checkpoint",
+        )?;
+        let staging = input.list(RECOVERY_LEAST, read_staged)?;
+        let files = read_checkpoint(&mut input)?;
+        let archive = input.option(read_archive)?;
+        if archive.is_some() && plan.archive.is_none() {
+            return Err(ResumeError::Value(
+                "an archive's progress for a job without one",
+            ));
+        }
+        let max_attempt = plan.settings.limits.max_attempt();
+        if files.iter().any(|file| {
+            file.exceptions
+                .iter()
+                .any(|exception| exception.attempt > max_attempt)
+        }) {
+            return Err(ResumeError::Value("a try past the job's reposts"));
+        }
+        input.end()?;
+        Ok(Self {
+            staging,
+            files,
+            archive,
+        })
+    }
+}
+
+fn write_staged(out: &mut Writer, file: &RecoveryFile) {
+    out.str(&file.name);
+    out.u64(file.size);
+    out.bytes(&file.blake3);
+}
+
+fn read_staged(input: &mut Reader<'_>) -> Result<RecoveryFile, ResumeError> {
+    let name = input.string()?;
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
+        return Err(ResumeError::Value("a staged file is not a bare name"));
+    }
+    Ok(RecoveryFile {
+        name,
+        size: input.u64()?,
+        blake3: input.take(32)?.try_into().expect("32 bytes"),
+    })
+}
+
+fn write_plan(out: &mut Writer, plan: &JobPlan) -> Result<(), ResumeError> {
+    out.str(&plan.name);
+    let base = plan
+        .base
+        .to_str()
+        .ok_or_else(|| ResumeError::BaseNotUtf8(plan.base.clone()))?;
+    out.str(base);
+    out.u32(plan.files.len() as u32);
+    for file in &plan.files {
+        out.str(&file.name);
+        out.u64(file.size);
+        out.u64(file.modified.secs as u64);
+        out.u32(file.modified.nanos);
+    }
+    out.strs(&plan.empty_files);
+    out.strs(&plan.empty_dirs);
+    out.option(plan.par2.as_ref(), |out, shape| {
+        out.u64(shape.slice_bytes);
+        out.u32(shape.input_blocks);
+        out.u32(shape.recovery_blocks);
+        out.u32(shape.volumes.len() as u32);
+        for &volume in &shape.volumes {
+            out.u32(volume);
+        }
+    });
+    write_settings(out, &plan.settings);
+    out.option(plan.archive.as_ref(), |out, archive| {
+        out.u32(archive.stored.len() as u32);
+        for &stored in &archive.stored {
+            out.u8(u8::from(stored));
+        }
+        out.u64(archive.coded_at);
+    });
+    Ok(())
+}
+
+fn read_plan(input: &mut Reader<'_>) -> Result<JobPlan, ResumeError> {
+    let name = input.string()?;
+    if !check_job_name(&name) {
+        return Err(ResumeError::Value("a job's name"));
+    }
+    let base = PathBuf::from(input.string()?);
+    let files = input.list(FILE_LEAST, |input| {
+        let name = walked_name(input)?;
+        let size = input.u64()?;
+        let secs = input.u64()? as i64;
+        let nanos = input.u32()?;
+        if nanos >= 1_000_000_000 {
+            return Err(ResumeError::Value("a modified time's nanoseconds"));
+        }
+        Ok(WalkedFile {
+            path: base.join(&name),
+            name,
+            size,
+            modified: FileTime { secs, nanos },
+        })
+    })?;
+    let empty_files = input.list(STRING_LEAST, walked_name)?;
+    let empty_dirs = input.list(STRING_LEAST, walked_name)?;
+    if duplicate_name(&files, &empty_files).is_some() {
+        return Err(ResumeError::Value("a file's name, twice"));
+    }
+    let par2 = input.option(|input| {
+        Ok(Par2Shape {
+            slice_bytes: input.u64()?,
+            input_blocks: input.u32()?,
+            recovery_blocks: input.u32()?,
+            volumes: input.list(U32_LEAST, Reader::u32)?,
+        })
+    })?;
+    let settings = read_settings(input)?;
+    let decisions = input.option(|input| {
+        let stored = input.list(1, Reader::flag)?;
+        let at = input.u64()?;
+        Ok((stored, at))
+    })?;
+    let archive = match (settings.packaging, decisions) {
+        (Packaging::Direct, None) => None,
+        (Packaging::SevenZ(sevenz), Some((stored, at))) => {
+            if stored.len() != files.len() {
+                return Err(ResumeError::Value("an archive's member decisions"));
+            }
+            if !sevenz.compress && stored.iter().any(|stored| !stored) {
+                return Err(ResumeError::Value(
+                    "a compressed member in a stored archive",
+                ));
+            }
+            if at != coded_at(&files, &stored) {
+                return Err(ResumeError::Value("where an archive's LZMA2 folders start"));
+            }
+            Some(planned_archive(
+                &name,
+                ArchiveInputs {
+                    files: &files,
+                    empty_files: &empty_files,
+                    empty_dirs: &empty_dirs,
+                },
+                stored,
+                &settings.identity.seed,
+            ))
+        }
+        _ => return Err(ResumeError::Value("an archive the packaging does not make")),
+    };
+    if let Some(shape) = &par2 {
+        let largest = match &archive {
+            Some(archive) => archive.estimate_bytes,
+            None => files.iter().map(|file| file.size).max().unwrap_or(0),
+        };
+        check_par2_shape(shape, max_slice_bytes(largest, settings.article_bytes))?;
+    }
+    Ok(JobPlan {
+        name,
+        base,
+        files,
+        empty_files,
+        empty_dirs,
+        archive,
+        par2,
+        settings,
+    })
+}
+
+// Refuse a PAR2 shape the sizing could not have made: a slice of no bytes,
+// not a multiple of 4 or past `max_slice`, more than `MAX_INPUT_BLOCKS`
+// input or recovery blocks, or volumes that do not hold the recovery blocks.
+fn check_par2_shape(shape: &Par2Shape, max_slice: u64) -> Result<(), ResumeError> {
+    if shape.slice_bytes == 0 || !shape.slice_bytes.is_multiple_of(4) {
+        return Err(ResumeError::Value("a PAR2 slice size"));
+    }
+    if shape.slice_bytes > max_slice {
+        return Err(ResumeError::Value(
+            "a PAR2 slice size past the job's largest",
+        ));
+    }
+    if u64::from(shape.input_blocks) > MAX_INPUT_BLOCKS
+        || u64::from(shape.recovery_blocks) > MAX_INPUT_BLOCKS
+    {
+        return Err(ResumeError::Value("a PAR2 block count"));
+    }
+    let held: u64 = shape.volumes.iter().map(|&blocks| u64::from(blocks)).sum();
+    if held != u64::from(shape.recovery_blocks) {
+        return Err(ResumeError::Value(
+            "PAR2 volumes that do not hold the recovery blocks",
+        ));
+    }
+    Ok(())
+}
+
+// A file's or folder's name, refused unless the walk could have made it, so
+// that joined to the base it stays inside it.
+fn walked_name(input: &mut Reader<'_>) -> Result<String, ResumeError> {
+    let name = input.string()?;
+    check_name(&name).map_err(|_| ResumeError::Value("a file's name"))?;
+    Ok(name)
+}
+
+fn write_settings(out: &mut Writer, settings: &JobSettings) {
+    out.u64(settings.article_bytes);
+    out.u32(settings.line_length as u32);
+    let identity = &settings.identity;
+    out.bytes(&identity.seed.0);
+    out.u8(match identity.obfuscation {
+        Obfuscation::None => 0,
+        Obfuscation::Names => 1,
+        Obfuscation::Full => 2,
+    });
+    out.str(&identity.from);
+    out.option(identity.domain.as_ref(), |out, domain| out.str(domain));
+    out.strs(&settings.groups);
+    out.u64(settings.date_unix);
+    out.u32(settings.lane_count as u32);
+    out.u8(u8::from(settings.check));
+    out.duration(settings.check_delay);
+    let limits = &settings.limits;
+    out.u32(limits.rejected_retries);
+    out.u32(limits.rejected_reposts);
+    out.u32(limits.check_tries);
+    out.duration(limits.recheck_delay);
+    out.u32(limits.missing_reposts);
+    out.u32(limits.resends);
+    out.duration(limits.busy_retry);
+    out.u8(match settings.recovery {
+        Recovery::None => 0,
+        Recovery::Par2 => 1,
+        Recovery::Par3 => 2,
+        Recovery::Par2AndPar3 => 3,
+    });
+    out.u8(u8::from(settings.keep_staging));
+    match settings.packaging {
+        Packaging::Direct => out.u8(0),
+        Packaging::SevenZ(SevenZSettings { compress }) => {
+            out.u8(1);
+            out.u8(u8::from(compress));
+        }
+    }
+}
+
+fn read_settings(input: &mut Reader<'_>) -> Result<JobSettings, ResumeError> {
+    let article_bytes = input.u64()?;
+    let line_length = input.u32()? as usize;
+    let seed = JobSeed(input.take(32)?.try_into().expect("32 bytes"));
+    let obfuscation = match input.u8()? {
+        0 => Obfuscation::None,
+        1 => Obfuscation::Names,
+        2 => Obfuscation::Full,
+        _ => return Err(ResumeError::Value("an obfuscation level")),
+    };
+    let from = input.string()?;
+    let domain = input.option(Reader::string)?;
+    let groups = input.list(STRING_LEAST, Reader::string)?;
+    let date_unix = input.u64()?;
+    let lane_count = input.u32()? as usize;
+    let check = input.flag()?;
+    let check_delay = input.duration()?;
+    let limits = PostLimits {
+        rejected_retries: input.u32()?,
+        rejected_reposts: input.u32()?,
+        check_tries: input.u32()?,
+        recheck_delay: input.duration()?,
+        missing_reposts: input.u32()?,
+        resends: input.u32()?,
+        busy_retry: input.duration()?,
+    };
+    let recovery = match input.u8()? {
+        0 => Recovery::None,
+        1 => Recovery::Par2,
+        2 => Recovery::Par3,
+        3 => Recovery::Par2AndPar3,
+        _ => return Err(ResumeError::Value("a recovery kind")),
+    };
+    let keep_staging = input.flag()?;
+    let packaging = match input.u8()? {
+        0 => Packaging::Direct,
+        1 => Packaging::SevenZ(SevenZSettings {
+            compress: input.flag()?,
+        }),
+        _ => return Err(ResumeError::Value("a packaging")),
+    };
+    let settings = JobSettings {
+        article_bytes,
+        line_length,
+        identity: IdentityPlan {
+            seed,
+            obfuscation,
+            from,
+            domain,
+        },
+        groups,
+        date_unix,
+        lane_count,
+        check,
+        check_delay,
+        limits,
+        recovery,
+        keep_staging,
+        packaging,
+    };
+    validate_settings(&settings).map_err(|error| ResumeError::Value(error.what()))?;
+    Ok(settings)
+}
+
+fn write_checkpoint(out: &mut Writer, checkpoint: &PostCheckpoint) {
+    out.u32(checkpoint.files.len() as u32);
+    for file in &checkpoint.files {
+        let bitmap = file.delivered.to_bytes();
+        out.u32(bitmap.len() as u32);
+        out.bytes(&bitmap);
+        out.u32(file.exceptions.len() as u32);
+        for exception in &file.exceptions {
+            out.u32(exception.part);
+            out.u32(exception.attempt);
+            out.option(exception.server_id.as_ref(), |out, id| out.str(id));
+        }
+        out.option(file.first_accepted.as_ref(), |out, &at| out.u64(at));
+        out.u32(file.mark);
+        out.option(file.hashes.as_ref(), |out, hashes| {
+            out.u32(hashes.crc32);
+            out.bytes(&hashes.blake3);
+        });
+    }
+}
+
+fn read_checkpoint(input: &mut Reader<'_>) -> Result<Vec<FileCheckpoint>, ResumeError> {
+    input.list(CHECKPOINT_FILE_LEAST, |input| {
+        let len = input.u32()? as usize;
+        let delivered = DeliveredParts::from_bytes(input.take(len)?)?;
+        let exceptions = input.list(EXCEPTION_LEAST, |input| {
+            let part = input.u32()?;
+            let attempt = input.u32()?;
+            let server_id = input.option(Reader::string)?;
+            if server_id
+                .as_ref()
+                .is_some_and(|id| id.is_empty() || id.len() > MAX_SERVER_ID_BYTES)
+            {
+                return Err(ResumeError::Value("a server's id"));
+            }
+            if part >= delivered.parts() {
+                return Err(ResumeError::Value("an exception past its file's parts"));
+            }
+            Ok(PartException {
+                part,
+                attempt,
+                server_id,
+            })
+        })?;
+        let first_accepted = input.option(Reader::u64)?;
+        let mark = input.u32()?;
+        if mark > delivered.parts() {
+            return Err(ResumeError::Value("a ship mark past its file's parts"));
+        }
+        let hashes = input.option(|input| {
+            Ok(WholeFileHashes {
+                crc32: input.u32()?,
+                blake3: input.take(32)?.try_into().expect("32 bytes"),
+            })
+        })?;
+        Ok(FileCheckpoint {
+            delivered,
+            exceptions,
+            first_accepted,
+            mark,
+            hashes,
+        })
+    })
+}
+
+fn write_archive(out: &mut Writer, archive: &ArchiveCheckpoint) {
+    out.u8(ARCHIVE_FORMAT_TAG);
+    out.u32(archive.streamed.len() as u32);
+    for (block, entry) in &archive.streamed {
+        write_block(out, block);
+        write_entry(out, entry);
+    }
+    out.option(archive.total.as_ref(), |out, &total| out.u64(total));
+    out.option(archive.writer.as_ref(), |out, writer| {
+        out.u32(writer.entries.len() as u32);
+        for entry in &writer.entries {
+            write_entry(out, entry);
+        }
+        out.u32(writer.blocks.len() as u32);
+        for block in &writer.blocks {
+            write_block(out, block);
+        }
+        out.option(writer.open.as_ref(), |out, open| {
+            write_entry(out, &open.entry);
+            out.u64(open.plaintext_len);
+            out.u32(open.crc);
+            out.u32(open.packed_crc);
+            out.option(open.last_block.as_ref(), |out, block| out.bytes(block));
+        });
+    });
+}
+
+fn read_archive(input: &mut Reader<'_>) -> Result<ArchiveCheckpoint, ResumeError> {
+    if input.u8()? != ARCHIVE_FORMAT_TAG {
+        return Err(ResumeError::Value("an archive's progress format"));
+    }
+    let streamed = input.list(BLOCK_LEAST + ENTRY_LEAST, |input| {
+        Ok((read_block(input)?, read_entry(input)?))
+    })?;
+    let total = input.option(Reader::u64)?;
+    let writer = input.option(|input| {
+        let entries = input.list(ENTRY_LEAST, read_entry)?;
+        let blocks = input.list(BLOCK_LEAST, read_block)?;
+        let open = input.option(|input| {
+            Ok(SavedProgress {
+                entry: read_entry(input)?,
+                plaintext_len: input.u64()?,
+                crc: input.u32()?,
+                packed_crc: input.u32()?,
+                last_block: input
+                    .option(|input| Ok(input.take(16)?.try_into().expect("16 bytes")))?,
+            })
+        })?;
+        Ok(SavedWriter {
+            entries,
+            blocks,
+            open,
+        })
+    })?;
+    Ok(ArchiveCheckpoint {
+        streamed,
+        total,
+        writer,
+    })
+}
+
+fn write_entry(out: &mut Writer, entry: &SavedEntry) {
+    out.str(&entry.name);
+    out.u8(u8::from(entry.directory));
+    out.u8(u8::from(entry.has_stream));
+    out.u64(entry.size);
+    out.option(entry.crc.as_ref(), |out, &crc| out.u32(crc));
+    out.u64(entry.compressed_size);
+}
+
+fn read_entry(input: &mut Reader<'_>) -> Result<SavedEntry, ResumeError> {
+    Ok(SavedEntry {
+        name: walked_name(input)?,
+        directory: input.flag()?,
+        has_stream: input.flag()?,
+        size: input.u64()?,
+        crc: input.option(Reader::u32)?,
+        compressed_size: input.u64()?,
+    })
+}
+
+fn write_block(out: &mut Writer, block: &SavedBlock) {
+    out.u32(block.coders.len() as u32);
+    out.bytes(&block.coders);
+    out.u64s(&block.unpack_sizes);
+    out.u32(block.crc);
+    out.u64(block.packed_len);
+    out.u32(block.packed_crc);
+    out.u64s(&block.sub_sizes);
+    out.u32(block.sub_crcs.len() as u32);
+    for &crc in &block.sub_crcs {
+        out.u32(crc);
+    }
+}
+
+// A folder's records, refused unless the writer would take them.
+fn read_block(input: &mut Reader<'_>) -> Result<SavedBlock, ResumeError> {
+    let len = input.u32()? as usize;
+    if len > MAX_CODER_BYTES {
+        return Err(ResumeError::Value("a 7z folder's coders"));
+    }
+    let block = SavedBlock {
+        coders: input.take(len)?.to_vec(),
+        unpack_sizes: input.list(U64_LEAST, Reader::u64)?,
+        crc: input.u32()?,
+        packed_len: input.u64()?,
+        packed_crc: input.u32()?,
+        sub_sizes: input.list(U64_LEAST, Reader::u64)?,
+        sub_crcs: input.list(U32_LEAST, Reader::u32)?,
+    };
+    block
+        .record()
+        .map_err(|_| ResumeError::Value("a 7z folder"))?;
+    Ok(block)
+}
+
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn finish(self) -> Result<Vec<u8>, ResumeError> {
+        if self.0.len() > MAX_RESUME_BYTES {
+            return Err(ResumeError::TooLarge { len: self.0.len() });
+        }
+        Ok(self.0)
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+
+    fn u8(&mut self, value: u8) {
+        self.0.push(value);
+    }
+
+    fn u16(&mut self, value: u16) {
+        self.bytes(&value.to_le_bytes());
+    }
+
+    fn u32(&mut self, value: u32) {
+        self.bytes(&value.to_le_bytes());
+    }
+
+    fn u64(&mut self, value: u64) {
+        self.bytes(&value.to_le_bytes());
+    }
+
+    fn str(&mut self, value: &str) {
+        self.u32(value.len() as u32);
+        self.bytes(value.as_bytes());
+    }
+
+    fn strs(&mut self, values: &[String]) {
+        self.u32(values.len() as u32);
+        for value in values {
+            self.str(value);
+        }
+    }
+
+    fn u64s(&mut self, values: &[u64]) {
+        self.u32(values.len() as u32);
+        for &value in values {
+            self.u64(value);
+        }
+    }
+
+    fn duration(&mut self, value: Duration) {
+        self.u64(value.as_secs());
+        self.u32(value.subsec_nanos());
+    }
+
+    fn option<T>(&mut self, value: Option<&T>, write: impl FnOnce(&mut Self, &T)) {
+        match value {
+            None => self.u8(0),
+            Some(value) => {
+                self.u8(1);
+                write(self, value);
+            }
+        }
+    }
+}
+
+// The fewest bytes one item of each list takes encoded.
+// A string: its u32 length.
+const STRING_LEAST: usize = 4;
+const U32_LEAST: usize = 4;
+const U64_LEAST: usize = 8;
+// An archive entry: name length, its two flags, size, the CRC option byte
+// and packed size.
+const ENTRY_LEAST: usize = 4 + 1 + 1 + 8 + 1 + 8;
+// A 7z folder: coder length, three list counts, CRC, packed length and
+// packed CRC.
+const BLOCK_LEAST: usize = 4 + 4 + 4 + 8 + 4 + 4 + 4;
+// A file: name length, size, modified seconds and nanoseconds.
+const FILE_LEAST: usize = 4 + 8 + 8 + 4;
+// A recovery file: name length, size and BLAKE3.
+const RECOVERY_LEAST: usize = 4 + 8 + 32;
+// A file's checkpoint: bitmap length, the bitmap's version and part count,
+// exception count, the first-accepted option byte, the mark and the hashes'
+// option byte.
+const CHECKPOINT_FILE_LEAST: usize = 4 + 1 + 4 + 4 + 1 + 4 + 1;
+// An exception: part, attempt and the server option byte.
+const EXCEPTION_LEAST: usize = 4 + 4 + 1;
+
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    // A reader past a value's magic and version.
+    fn open(
+        bytes: &'a [u8],
+        magic: &[u8; 4],
+        expected: u16,
+        what: &'static str,
+    ) -> Result<Self, ResumeError> {
+        if bytes.len() > MAX_RESUME_BYTES {
+            return Err(ResumeError::TooLarge { len: bytes.len() });
+        }
+        let mut input = Reader(bytes);
+        if input.take(magic.len())? != magic {
+            return Err(ResumeError::Magic(what));
+        }
+        let found = input.u16()?;
+        if found != expected {
+            return Err(ResumeError::Version { found, expected });
+        }
+        Ok(input)
+    }
+
+    fn end(&self) -> Result<(), ResumeError> {
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(ResumeError::Trailing(self.0.len()))
+        }
+    }
+
+    fn take(&mut self, len: usize) -> Result<&'a [u8], ResumeError> {
+        if self.0.len() < len {
+            return Err(ResumeError::Truncated);
+        }
+        let (taken, rest) = self.0.split_at(len);
+        self.0 = rest;
+        Ok(taken)
+    }
+
+    fn u8(&mut self) -> Result<u8, ResumeError> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn flag(&mut self) -> Result<bool, ResumeError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(ResumeError::Value("a flag")),
+        }
+    }
+
+    fn u16(&mut self) -> Result<u16, ResumeError> {
+        Ok(u16::from_le_bytes(self.take(2)?.try_into().expect("2")))
+    }
+
+    fn u32(&mut self) -> Result<u32, ResumeError> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().expect("4")))
+    }
+
+    fn u64(&mut self) -> Result<u64, ResumeError> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().expect("8")))
+    }
+
+    fn string(&mut self) -> Result<String, ResumeError> {
+        let len = self.u32()? as usize;
+        let bytes = self.take(len)?;
+        String::from_utf8(bytes.to_vec()).map_err(|_| ResumeError::NotUtf8)
+    }
+
+    fn duration(&mut self) -> Result<Duration, ResumeError> {
+        let secs = self.u64()?;
+        let nanos = self.u32()?;
+        if nanos >= 1_000_000_000 {
+            return Err(ResumeError::Value("a duration's nanoseconds"));
+        }
+        let duration = Duration::new(secs, nanos);
+        if duration > MAX_DURATION {
+            return Err(ResumeError::Value("a duration past a day"));
+        }
+        Ok(duration)
+    }
+
+    // A count, then that many items, each at least `least` bytes encoded.
+    // The count is not trusted for an allocation: a count whose items could
+    // not fit in the bytes left is refused before anything is reserved.
+    fn list<T>(
+        &mut self,
+        least: usize,
+        mut item: impl FnMut(&mut Self) -> Result<T, ResumeError>,
+    ) -> Result<Vec<T>, ResumeError> {
+        debug_assert!(least > 0);
+        let count = self.u32()? as usize;
+        if count > self.0.len() / least {
+            return Err(ResumeError::Truncated);
+        }
+        let mut items = Vec::with_capacity(count);
+        for _ in 0..count {
+            items.push(item(self)?);
+        }
+        Ok(items)
+    }
+
+    fn option<T>(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Result<T, ResumeError>,
+    ) -> Result<Option<T>, ResumeError> {
+        if self.flag()? {
+            read(self).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

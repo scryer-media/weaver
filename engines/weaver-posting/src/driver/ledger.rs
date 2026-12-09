@@ -1,0 +1,1490 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// The ledger: one record of every file the job posts, declared up front in
+// the job's order, and of every part: shipped, delivered, waiting to be
+// shipped again by its owner, or failed for good, which stops the job. Every
+// answer about an article comes here, and the rules below decide what
+// follows. The ready stack and the checks waiting for a lane live under the
+// same lock, so a posting worker waits on one thing.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use weaver_nntp::pool::ServerId;
+use weaver_nntp::{NntpError, PostDisposition, PostPoint};
+
+use super::checkpoint::SaveState;
+use super::stack::{ReadyArticle, Stack};
+use super::{
+    CHECK_BATCH, FAULT_MERGE_WINDOW, FileCheckpoint, LOST_SEND_REPOSTS, LOST_SENDS_PER_ID,
+    PartFailure, PostJob, PostJobError, PostProgress, REDIAL_CAP, REDIAL_FIRST, Run,
+    UNREACHABLE_AFTER, WholeFileHashes,
+};
+use crate::archive::ArchiveCheckpoint;
+use crate::buffer::Reservation;
+use crate::cancel::StopSignal;
+use crate::clock::Clock;
+use crate::delivered::DeliveredParts;
+use crate::geometry::FileParts;
+use crate::identity::FileRef;
+use crate::lanes::PostingLanes;
+use crate::resume::RecoveryFile;
+
+// How often a part has been tried, carried with it from try to try.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Tries {
+    pub(super) resends: u32,
+    pub(super) rejected: u32,
+    pub(super) rejected_reposts: u32,
+    pub(super) missing_reposts: u32,
+    // Sends lost under the part's current id: a connection lost after some
+    // of the body was sent, or a lost reply a check did not find.
+    pub(super) lost_sends: u32,
+    // New ids the part was given for those.
+    pub(super) lost_send_reposts: u32,
+    // The reply to a post under the part's current id was lost, so a 441
+    // to it may be the server holding that post: asked with STAT first.
+    pub(super) reply_lost: bool,
+}
+
+// A part to ship, under the Message-ID of `attempt`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Post {
+    pub(crate) file: u32,
+    pub(crate) part: u32,
+    pub(crate) attempt: u32,
+    pub(super) tries: Tries,
+}
+
+impl Post {
+    pub(super) fn first(file: u32, part: u32, attempt: u32) -> Self {
+        Self {
+            file,
+            part,
+            attempt,
+            tries: Tries::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CheckKind {
+    // The check of a posted article, due a while after its post.
+    Delivery,
+    // The reply to a post was lost: is the article there before it is sent
+    // again?
+    BeforeResend,
+    // A part below a checkpoint's mark, not delivered: was it posted before
+    // the run stopped?
+    Resume,
+    // A post under an id whose earlier reply was lost was refused (441):
+    // is the article there from the earlier post?
+    AfterRejection,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Check {
+    pub(super) post: Post,
+    pub(super) kind: CheckKind,
+    pub(super) message_id: String,
+    pub(super) encoded_bytes: u32,
+    // 1-based check of the article.
+    pub(super) try_number: u32,
+    pub(super) due: Duration,
+    // How often the lane failed under this check.
+    pub(super) lane_failures: u32,
+    // For `AfterRejection`, the server's refusal.
+    pub(super) rejection: Option<String>,
+}
+
+// What a pipeline worker does next.
+pub(super) enum Task {
+    // Read the part and ship it again. A last part of several carries its
+    // file's CRC32.
+    Resend {
+        post: Post,
+        parts: FileParts,
+        file_crc32: Option<u32>,
+    },
+    // The next part in order: read it into the file's hashes, and ship it,
+    // or only measure its article when it is delivered or a STAT decides it.
+    Fresh {
+        post: Post,
+        parts: FileParts,
+        ship: bool,
+    },
+    // Every part of the worker's files is delivered, or the job stopped.
+    Done,
+}
+
+// What a posting worker does next.
+pub(super) enum Work {
+    Post(ReadyArticle),
+    Checks(Vec<Check>),
+    // The worker's idle hold ended with nothing ready: it gives its lane
+    // back.
+    Idle,
+    Exit,
+}
+
+// A file once its owner has opened it.
+pub(super) struct Opened {
+    pub(super) parts: FileParts,
+    // The file's first part, counted over its owner's opened parts.
+    pub(super) start: u64,
+    pub(super) delivered: DeliveredParts,
+    // Parts a checkpoint's STAT decides: read, but not shipped in order.
+    pub(super) routed: DeliveredParts,
+    // Parts a server accepted under the try on record, in this run,
+    // whether or not a check has found them since; a part a check finds
+    // missing leaves it. For a failed job's NZB.
+    pub(super) accepted: DeliveredParts,
+    pub(super) encoded_bytes: Vec<u32>,
+}
+
+pub(super) struct FileState {
+    pub(super) owner: u32,
+    pub(super) opened: Option<Opened>,
+    // The checkpoint the run started from, until the file is opened.
+    pub(super) prior: Option<FileCheckpoint>,
+    // The try of each part past its first, and the id the server filed a
+    // part under when it named its own: few, so kept by part.
+    pub(super) attempts: HashMap<u32, u32>,
+    pub(super) server_ids: HashMap<u32, String>,
+    // See `FileCheckpoint::first_accepted`.
+    pub(super) first_accepted: Option<u64>,
+    // Once the owner has read the whole file.
+    pub(super) hashes: Option<WholeFileHashes>,
+}
+
+impl FileState {
+    // A server accepted one of the file's articles at `at`, in Unix seconds.
+    // Returns whether that is the file's first.
+    fn accepted(&mut self, at: u64) -> bool {
+        let first = self.first_accepted.is_none();
+        if first {
+            self.first_accepted = Some(at);
+        }
+        first
+    }
+
+    pub(super) fn attempt(&self, part: u32) -> u32 {
+        self.attempts.get(&part).copied().unwrap_or(0)
+    }
+
+    fn is_last_of_several(&self, part: u32) -> bool {
+        self.opened.as_ref().is_some_and(|opened| {
+            let count = opened.parts.count();
+            count > 1 && part + 1 == count
+        })
+    }
+}
+
+// One pipeline worker's place in the ledger.
+pub(super) struct Owner {
+    // Its files, in the job's order.
+    pub(super) files: Vec<u32>,
+    // How many of them it has opened, in order.
+    pub(super) opened: usize,
+    // Parts to read and ship again, before any fresh part.
+    pub(super) resends: VecDeque<Post>,
+    // Last parts to ship again once their file's CRC32 is known.
+    waiting_last: Vec<Post>,
+    // The next part in order: the file at `files[cursor]`, part `part`.
+    cursor: usize,
+    part: u32,
+    // Parts of its opened files, and of those delivered.
+    pub(super) total: u64,
+    delivered: u64,
+    // Its files read whole.
+    hashed: usize,
+    // No part at or past it, counted over its opened parts, is shipped;
+    // the sink has seen it.
+    pub(super) mark: u64,
+    // A part waits for the mark to move.
+    pub(super) blocked: bool,
+    // No part at or past it, counted over its opened parts, is read: the
+    // owner has not written it yet. See `Ledger::written`.
+    pub(super) written: u64,
+    // One past the furthest part, counted over its opened parts, the owner
+    // shipped out of order with `claim`.
+    ahead: u64,
+}
+
+// What `State::claim` says of one part a worker would ship out of order.
+pub(crate) enum Claim {
+    // Ship it under this try.
+    Ship(Post),
+    // Delivered, or a checkpoint's STAT decides it: not shipped, only
+    // measured under this try.
+    Skip(Post),
+    // At or past its owner's mark: not shipped until a save moves the mark.
+    NotYet,
+}
+
+// One server's connection faults in a row, and when its next new lane may be
+// dialled.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Redial {
+    faults: u32,
+    not_before: Option<Duration>,
+    // When the last fault that counted happened.
+    last_counted: Option<Duration>,
+    // When the first fault in the row happened.
+    first_fault: Option<Duration>,
+    // When the server last accepted an article; kept when the row ends.
+    last_accepted: Option<Duration>,
+}
+
+impl Redial {
+    // When the server's faults make it unreachable, if it has any.
+    fn unreachable_at(&self) -> Option<Duration> {
+        if self.faults == 0 {
+            return None;
+        }
+        self.last_accepted
+            .or(self.first_fault)
+            .map(|since| since.saturating_add(UNREACHABLE_AFTER))
+    }
+}
+
+// Whether `error` is the connection failing, not the server answering.
+pub(super) fn connection_fault(error: &NntpError) -> bool {
+    matches!(
+        error,
+        NntpError::Route(_)
+            | NntpError::Io(_)
+            | NntpError::Tls(_)
+            | NntpError::Timeout
+            | NntpError::ConnectionClosed
+            | NntpError::ServerDisconnectedMidBody
+            | NntpError::TruncatedMultilineBody
+            | NntpError::SoftTimeout(_)
+    )
+}
+
+// The wait before a new lane after `faults` connection faults in a row.
+pub(super) fn redial_delay(faults: u32) -> Duration {
+    let doublings = faults.saturating_sub(1).min(31);
+    REDIAL_FIRST.saturating_mul(1 << doublings).min(REDIAL_CAP)
+}
+
+// The try after `post`'s, unless it would pass the last try the job's
+// reposts allow.
+pub(super) fn next_attempt(job: &PostJob, post: &Post) -> Option<u32> {
+    post.attempt
+        .checked_add(1)
+        .filter(|&attempt| attempt <= job.limits.max_attempt())
+}
+
+pub(super) struct State {
+    pub(super) files: Vec<FileState>,
+    pub(super) owners: Vec<Owner>,
+    pub(super) ready: Stack,
+    // Checks before a resend, taken at once.
+    pub(super) checks_now: VecDeque<Check>,
+    // First checks and later ones, each in the order they fall due.
+    checks: VecDeque<Check>,
+    rechecks: VecDeque<Check>,
+    // Parts of the opened files, and of those delivered.
+    pub(super) total: u64,
+    delivered: u64,
+    // Parts sent and not yet delivered that only a check can decide: those
+    // a server took, and those a checkpoint's STAT is deciding.
+    unchecked: u64,
+    // Files opened, and files read whole.
+    opened: usize,
+    hashed: usize,
+    pub(super) stop: Option<PostJobError>,
+    // A pipeline worker failed: its error is the run's.
+    worker_failed: bool,
+    // The caller cancelled the run before it stopped on its own: whatever
+    // fails after the cancel, the run ends cancelled.
+    cancelled: bool,
+    // Set when the job stops, so a wait for a lane ends with it.
+    pub(super) signal: Arc<StopSignal>,
+    // Bumped each time a worker gives a lane back or discards one.
+    pub(super) lane_returns: u64,
+    // Each server's redial backoff, by its pool index.
+    redials: Vec<Redial>,
+    pub(super) save: SaveState,
+    // The files made in staging, as each is whole.
+    pub(super) staging: Vec<RecoveryFile>,
+    // Signals raised between pipeline workers; see `Gate`.
+    pub(super) gates: u32,
+    // How far the 7z archive is written, for the next checkpoint.
+    pub(super) archive: Option<ArchiveCheckpoint>,
+}
+
+pub(super) struct Shared {
+    state: Mutex<State>,
+    pub(super) woken: Condvar,
+    // Set on a cancel, a stop or the end; ends a wait in the posting route's
+    // line, and every wait of the run.
+    pub(super) signal: Arc<StopSignal>,
+}
+
+impl Shared {
+    pub(super) fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn wake(&self) {
+        let _held = self.lock();
+        self.woken.notify_all();
+    }
+
+    // The caller cancelled the run.
+    pub(super) fn cancelled(&self) {
+        let mut state = self.lock();
+        if state.stop.is_none() && !state.worker_failed {
+            state.cancelled = true;
+        }
+        self.signal.stop();
+        self.woken.notify_all();
+    }
+
+    // The run is stopping, or has ended.
+    pub(super) fn halted(&self) -> bool {
+        self.signal.is_stopped()
+    }
+}
+
+// Why a run ended short.
+pub(super) enum Ended {
+    Stopped(PostJobError),
+    WorkerFailed,
+    Cancelled,
+}
+
+pub(super) struct Ledger<'b> {
+    pub(super) shared: Arc<Shared>,
+    // The buffer bytes of every encoded article not yet sent.
+    pool: Mutex<Reservation<'b>>,
+}
+
+// A delivered file, for its NZB.
+pub(crate) struct FinishedFile {
+    pub(crate) parts: u32,
+    pub(crate) size: u64,
+    pub(crate) encoded_bytes: Vec<u32>,
+    pub(crate) first_accepted: Option<u64>,
+    pub(crate) hashes: WholeFileHashes,
+    attempts: HashMap<u32, u32>,
+    server_ids: HashMap<u32, String>,
+}
+
+impl FinishedFile {
+    pub(crate) fn attempt(&self, part: u32) -> u32 {
+        self.attempts.get(&part).copied().unwrap_or(0)
+    }
+
+    // The id the check found the part under.
+    pub(crate) fn message_id(&self, job: &PostJob, file: &FileRef, part: u32) -> String {
+        match self.server_ids.get(&part) {
+            Some(id) => id.clone(),
+            None => {
+                job.identity
+                    .article(file, part, self.attempt(part))
+                    .message_id
+            }
+        }
+    }
+}
+
+impl<'b> Ledger<'b> {
+    pub(super) fn new<L, C: Clock>(
+        run: &Run<'b, L, C>,
+        owners: &[u32],
+        owner_count: usize,
+    ) -> Self {
+        let job = run.job;
+        let saves = run.resume.sink.is_some();
+        let prior = run.resume.prior;
+        let mut owned: Vec<Owner> = (0..owner_count)
+            .map(|_| Owner {
+                files: Vec::new(),
+                opened: 0,
+                resends: VecDeque::new(),
+                waiting_last: Vec::new(),
+                cursor: 0,
+                part: 0,
+                total: 0,
+                delivered: 0,
+                hashed: 0,
+                mark: if saves { 0 } else { u64::MAX },
+                blocked: false,
+                written: 0,
+                ahead: 0,
+            })
+            .collect();
+        let files = (0..job.files.len())
+            .map(|index| {
+                let owner = owners.get(index).copied().unwrap_or(0);
+                if let Some(slot) = owned.get_mut(owner as usize) {
+                    slot.files.push(index as u32);
+                }
+                FileState {
+                    owner,
+                    opened: None,
+                    prior: prior.and_then(|prior| prior.files.get(index).cloned()),
+                    attempts: HashMap::new(),
+                    server_ids: HashMap::new(),
+                    first_accepted: None,
+                    hashes: None,
+                }
+            })
+            .collect();
+        let signal = Arc::new(StopSignal::new());
+        let state = State {
+            files,
+            owners: owned,
+            ready: Stack::default(),
+            checks_now: VecDeque::new(),
+            checks: VecDeque::new(),
+            rechecks: VecDeque::new(),
+            total: 0,
+            delivered: 0,
+            unchecked: 0,
+            opened: 0,
+            hashed: 0,
+            stop: None,
+            worker_failed: false,
+            cancelled: false,
+            signal: Arc::clone(&signal),
+            lane_returns: 0,
+            redials: Vec::new(),
+            save: SaveState::new(saves, &run.resume, run.clock.now()),
+            staging: prior.map(|prior| prior.staging.clone()).unwrap_or_default(),
+            gates: 0,
+            archive: prior.and_then(|prior| prior.archive.clone()),
+        };
+        Self {
+            shared: Arc::new(Shared {
+                state: Mutex::new(state),
+                woken: Condvar::new(),
+                signal,
+            }),
+            pool: Mutex::new(run.buffer.empty()),
+        }
+    }
+
+    // An encoded article joins the ready stack, its bytes in the pool. One
+    // that arrives once the job is stopping is let go.
+    pub(super) fn push_ready(&self, reservation: Reservation<'b>, article: ReadyArticle) {
+        if self.shared.halted() {
+            return;
+        }
+        self.pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .merge(reservation);
+        self.shared.lock().ready.push(article);
+        self.shared.woken.notify_all();
+    }
+
+    // An article is sent, whatever the answer: its bytes go back.
+    pub(super) fn release(&self, reserved: u64) {
+        self.pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .shrink(reserved);
+    }
+
+    // A pipeline worker failed: the job stops, and that worker's error is
+    // the run's.
+    pub(super) fn worker_failed(&self) {
+        let mut state = self.shared.lock();
+        if state.stop.is_none() && !state.cancelled {
+            state.worker_failed = true;
+        }
+        state.signal.stop();
+        drop(state);
+        self.shared.woken.notify_all();
+    }
+
+    // Wait until the job is done, stopped or cancelled; then stop every
+    // wait of the run.
+    pub(super) fn wait_finished<L, C: Clock>(&self, run: &Run<'_, L, C>) {
+        let mut state = self.shared.lock();
+        while !state.finished() && !self.shared.halted() {
+            state = run.clock.wait(&self.shared.woken, state, None);
+        }
+        state.signal.stop();
+        drop(state);
+        self.shared.woken.notify_all();
+    }
+
+    // The delivered files, or why the job ended short: whichever of a stop,
+    // a pipeline worker's failure or the caller's cancel came first.
+    pub(super) fn into_finished(self) -> Result<Vec<FinishedFile>, Ended> {
+        let mut state = self.shared.lock();
+        if let Some(stop) = state.stop.take() {
+            return Err(Ended::Stopped(stop));
+        }
+        if state.worker_failed {
+            return Err(Ended::WorkerFailed);
+        }
+        if !state.done() {
+            return Err(Ended::Cancelled);
+        }
+        let files = std::mem::take(&mut state.files);
+        Ok(files
+            .into_iter()
+            .map(|file| {
+                let opened = file.opened.expect("a done job opened every file");
+                FinishedFile {
+                    parts: opened.parts.count(),
+                    size: opened.parts.file_size(),
+                    encoded_bytes: opened.encoded_bytes,
+                    first_accepted: file.first_accepted,
+                    hashes: file.hashes.expect("a done job read every file"),
+                    attempts: file.attempts,
+                    server_ids: file.server_ids,
+                }
+            })
+            .collect())
+    }
+
+    // `owner` has written its input up to part `through`, counted over its
+    // opened parts: its worker reads parts below it. A worker whose input is
+    // on disk before it ships marks it all written.
+    pub(super) fn written(&self, owner: u32, through: u64) {
+        let mut state = self.shared.lock();
+        let owner = &mut state.owners[owner as usize];
+        if through > owner.written {
+            owner.written = through;
+            drop(state);
+            self.shared.woken.notify_all();
+        }
+    }
+
+    // Open file `index` for its owner at `size`: its geometry, and what the
+    // checkpoint the run started from holds of it.
+    pub(super) fn open(
+        &self,
+        job: &PostJob,
+        progress: &PostProgress,
+        index: u32,
+        size: u64,
+    ) -> Result<(), PostJobError> {
+        let name = &job.files[index as usize].name;
+        let parts =
+            FileParts::new(size, job.article_bytes).map_err(|source| PostJobError::Geometry {
+                name: name.clone(),
+                source,
+            })?;
+        let result = self.shared.lock().open(job, progress, index, parts);
+        self.shared.woken.notify_all();
+        result
+    }
+}
+
+impl State {
+    pub(super) fn finished(&self) -> bool {
+        self.stop.is_some() || self.worker_failed || self.done()
+    }
+
+    // Every file is opened, delivered and read whole.
+    fn done(&self) -> bool {
+        self.opened == self.files.len()
+            && self.delivered == self.total
+            && self.hashed == self.files.len()
+    }
+
+    // Every part is sent and only checks remain.
+    fn note_checking(&self, progress: &PostProgress) {
+        let checking = self.opened == self.files.len()
+            && self.unchecked > 0
+            && self.delivered + self.unchecked == self.total;
+        progress.checking.store(checking, Ordering::Release);
+    }
+
+    fn open(
+        &mut self,
+        job: &PostJob,
+        progress: &PostProgress,
+        index: u32,
+        parts: FileParts,
+    ) -> Result<(), PostJobError> {
+        let name = &job.files[index as usize].name;
+        let owner_index = self.files[index as usize].owner as usize;
+        let owner = &self.owners[owner_index];
+        if owner.files.get(owner.opened) != Some(&index) {
+            return Err(PostJobError::Open {
+                name: name.clone(),
+                source: std::io::Error::other("opened out of its owner's order"),
+            });
+        }
+        let count = parts.count();
+        let start = owner.total;
+        let file = &mut self.files[index as usize];
+        let mut opened = Opened {
+            parts,
+            start,
+            delivered: DeliveredParts::new(count),
+            routed: DeliveredParts::new(count),
+            accepted: DeliveredParts::new(count),
+            encoded_bytes: vec![0; count as usize],
+        };
+        let mut checks = Vec::new();
+        let mut mark = None;
+        let mut saved_hashes = None;
+        if let Some(saved) = file
+            .prior
+            .take()
+            .filter(|saved| saved.delivered.parts() > 0)
+        {
+            if saved.delivered.parts() != count {
+                return Err(PostJobError::Checkpoint(format!(
+                    "{name} has {count} parts, the checkpoint {}",
+                    saved.delivered.parts()
+                )));
+            }
+            if saved.mark > count {
+                return Err(PostJobError::Checkpoint(format!(
+                    "mark {} past the {count} parts of {name}",
+                    saved.mark
+                )));
+            }
+            for exception in &saved.exceptions {
+                if exception.part >= count {
+                    return Err(PostJobError::Checkpoint(format!(
+                        "part {} of {name} is past its {count}",
+                        exception.part + 1,
+                    )));
+                }
+                if exception.attempt > job.limits.max_attempt() {
+                    return Err(PostJobError::Checkpoint(format!(
+                        "part {} of {name} is on try {}, past the job's reposts",
+                        exception.part + 1,
+                        exception.attempt
+                    )));
+                }
+                if exception.attempt > 0 {
+                    file.attempts.insert(exception.part, exception.attempt);
+                }
+                if let Some(id) = &exception.server_id {
+                    file.server_ids.insert(exception.part, id.clone());
+                }
+            }
+            let reference = FileRef {
+                index,
+                total_files: u32::try_from(job.files.len()).unwrap_or(u32::MAX),
+                real_name: name,
+                parts: count,
+                file_size: parts.file_size(),
+            };
+            let mut from = 0;
+            while let Some(part) = saved
+                .delivered
+                .next_missing(from)
+                .filter(|&part| part < saved.mark)
+            {
+                from = part + 1;
+                // Shipped, perhaps: asked about before it is shipped again.
+                let attempt = file.attempt(part);
+                let message_id = match file.server_ids.get(&part) {
+                    Some(id) => id.clone(),
+                    None => job.identity.article(&reference, part, attempt).message_id,
+                };
+                checks.push(Check {
+                    post: Post::first(index, part, attempt),
+                    kind: CheckKind::Resume,
+                    message_id,
+                    encoded_bytes: 0,
+                    try_number: 1,
+                    due: Duration::ZERO,
+                    lane_failures: 0,
+                    rejection: None,
+                });
+                opened.routed.set(part);
+            }
+            opened.delivered = saved.delivered;
+            file.first_accepted = saved.first_accepted;
+            saved_hashes = saved.hashes;
+            mark = Some(start + u64::from(saved.mark));
+        }
+        let delivered = u64::from(opened.delivered.count());
+        file.opened = Some(opened);
+        // The hashes the checkpoint holds are checked against the ones read
+        // again; until then the file has none.
+        file.prior = saved_hashes.map(|hashes| FileCheckpoint {
+            hashes: Some(hashes),
+            ..FileCheckpoint::unopened()
+        });
+        let owner = &mut self.owners[owner_index];
+        owner.opened += 1;
+        owner.total += u64::from(count);
+        owner.delivered += delivered;
+        if let Some(mark) = mark
+            && owner.mark != u64::MAX
+        {
+            owner.mark = owner.mark.max(mark);
+        }
+        self.opened += 1;
+        self.total += u64::from(count);
+        self.delivered += delivered;
+        self.unchecked += checks.len() as u64;
+        self.checks_now.extend(checks);
+        progress
+            .parts_delivered
+            .fetch_add(delivered, Ordering::AcqRel);
+        // A job's settings do not change between runs: with checks on, a part
+        // an earlier run delivered was found by a check.
+        if job.check {
+            progress.checked.fetch_add(delivered, Ordering::AcqRel);
+        }
+        Ok(())
+    }
+
+    // The owner of file `index` has read it whole.
+    pub(super) fn hashed(&mut self, job: &PostJob, index: u32, hashes: WholeFileHashes) {
+        let file = &mut self.files[index as usize];
+        if file.hashes.is_some() {
+            return;
+        }
+        let saved = file.prior.take().and_then(|prior| prior.hashes);
+        if saved.is_some_and(|saved| saved != hashes) {
+            self.stop_with(PostJobError::Checkpoint(format!(
+                "{} does not hash as it did when it was posted",
+                job.files[index as usize].name
+            )));
+            return;
+        }
+        file.hashes = Some(hashes);
+        let owner = &mut self.owners[file.owner as usize];
+        owner.hashed += 1;
+        let mut at = 0;
+        while at < owner.waiting_last.len() {
+            if owner.waiting_last[at].file == index {
+                let post = owner.waiting_last.swap_remove(at);
+                owner.resends.push_front(post);
+            } else {
+                at += 1;
+            }
+        }
+        self.hashed += 1;
+        self.save.dirty = true;
+    }
+
+    // The article of a part read without being shipped measures `bytes`.
+    pub(super) fn measured(&mut self, post: &Post, bytes: u32) {
+        if let Some(opened) = self.files[post.file as usize].opened.as_mut() {
+            let slot = &mut opened.encoded_bytes[post.part as usize];
+            if *slot == 0 {
+                *slot = bytes;
+            }
+        }
+    }
+
+    // The next thing for `owner`'s pipeline worker: a part to ship again
+    // first, then the next part in order.
+    pub(super) fn take_task(&mut self, owner: u32) -> Option<Task> {
+        let index = owner as usize;
+        while let Some(post) = self.owners[index].resends.pop_front() {
+            let file = &self.files[post.file as usize];
+            let Some(opened) = file.opened.as_ref() else {
+                continue;
+            };
+            if opened.delivered.get(post.part) {
+                continue;
+            }
+            let parts = opened.parts;
+            let file_crc32 = if file.is_last_of_several(post.part) {
+                match file.hashes {
+                    Some(hashes) => Some(hashes.crc32),
+                    None => {
+                        self.owners[index].waiting_last.push(post);
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
+            return Some(Task::Resend {
+                post,
+                parts,
+                file_crc32,
+            });
+        }
+        loop {
+            let owner = &mut self.owners[index];
+            if owner.cursor >= owner.opened {
+                return None;
+            }
+            let file_index = owner.files[owner.cursor];
+            let file = &self.files[file_index as usize];
+            let opened = file.opened.as_ref().expect("below the owner's opened");
+            let count = opened.parts.count();
+            if owner.part >= count {
+                owner.cursor += 1;
+                owner.part = 0;
+                continue;
+            }
+            let part = owner.part;
+            if opened.start + u64::from(part) >= owner.written {
+                return None;
+            }
+            let ship = !opened.delivered.get(part) && !opened.routed.get(part);
+            if ship && opened.start + u64::from(part) >= owner.mark {
+                owner.blocked = true;
+                return None;
+            }
+            owner.part += 1;
+            return Some(Task::Fresh {
+                post: Post::first(file_index, part, file.attempt(part)),
+                parts: opened.parts,
+                ship,
+            });
+        }
+    }
+
+    // Part `part` of file `index`, which `owner` would ship before its turn
+    // in order. A part it may ship counts toward the owner's frontier, so
+    // saves move its mark past it. A part held at the mark counts too: the
+    // parts before it may all be skipped as delivered, and the next save
+    // must reach it.
+    pub(super) fn claim(&mut self, owner: u32, index: u32, part: u32) -> Claim {
+        let file = &self.files[index as usize];
+        let Some(opened) = file.opened.as_ref() else {
+            return Claim::NotYet;
+        };
+        let post = Post::first(index, part, file.attempt(part));
+        if opened.delivered.get(part) || opened.routed.get(part) {
+            return Claim::Skip(post);
+        }
+        let at = opened.start + u64::from(part);
+        let owner = &mut self.owners[owner as usize];
+        if at >= owner.mark {
+            owner.blocked = true;
+            owner.ahead = owner.ahead.max(at);
+            return Claim::NotYet;
+        }
+        owner.ahead = owner.ahead.max(at + 1);
+        Claim::Ship(post)
+    }
+
+    // `owner` read file `index` whole, out of order: its hashes are known
+    // and none of its parts is read in order again. Only its resends remain.
+    pub(super) fn read_out_of_order(
+        &mut self,
+        job: &PostJob,
+        owner: u32,
+        index: u32,
+        hashes: WholeFileHashes,
+    ) {
+        self.hashed(job, index, hashes);
+        let owner = &mut self.owners[owner as usize];
+        if owner.files.get(owner.cursor) == Some(&index) {
+            owner.cursor += 1;
+            owner.part = 0;
+        }
+    }
+
+    // Every part of `owner`'s files is read, and delivered.
+    pub(super) fn owner_done(&self, owner: u32) -> bool {
+        let owner = &self.owners[owner as usize];
+        owner.opened == owner.files.len()
+            && owner.hashed == owner.files.len()
+            && owner.delivered == owner.total
+    }
+
+    // The next part in order of `owner`, counted over its opened parts.
+    pub(super) fn frontier(&self, owner: &Owner) -> u64 {
+        let in_order = match owner.files.get(owner.cursor) {
+            Some(&index) if owner.cursor < owner.opened => self.files[index as usize]
+                .opened
+                .as_ref()
+                .map_or(owner.total, |opened| opened.start + u64::from(owner.part)),
+            _ => owner.total,
+        };
+        in_order.max(owner.ahead)
+    }
+
+    // `post` is shipped again by its owner, before its fresh parts.
+    pub(super) fn send_again(&mut self, post: Post) {
+        let owner = self.files[post.file as usize].owner as usize;
+        self.owners[owner].resends.push_front(post);
+    }
+
+    // `post` goes out again under its next id: at once, or when a job that
+    // saves has saved that id.
+    fn repost(&mut self, post: Post) {
+        let file = &mut self.files[post.file as usize];
+        file.attempts.insert(post.part, post.attempt);
+        file.server_ids.remove(&post.part);
+        if let Some(opened) = file.opened.as_mut() {
+            opened.accepted.clear(post.part);
+        }
+        if self.save.enabled {
+            self.save.held.push(post);
+        } else {
+            self.send_again(post);
+        }
+    }
+
+    // A checkpoint's STAT answered for `check`'s part.
+    fn settle_resume(&mut self, check: &Check, found: bool, progress: &PostProgress, at: u64) {
+        self.unchecked = self.unchecked.saturating_sub(1);
+        if found {
+            if self.deliver(check, progress, at) {
+                progress.checked.fetch_add(1, Ordering::AcqRel);
+            }
+        } else {
+            let owner = self.files[check.post.file as usize].owner as usize;
+            self.owners[owner].resends.push_back(check.post);
+        }
+    }
+
+    pub(super) fn stop_with(&mut self, error: PostJobError) {
+        if self.stop.is_none() && !self.worker_failed && !self.cancelled {
+            self.stop = Some(error);
+        }
+        self.signal.stop();
+    }
+
+    fn redial(&self, server: ServerId) -> Redial {
+        self.redials.get(server.0).copied().unwrap_or_default()
+    }
+
+    fn redial_mut(&mut self, server: ServerId) -> &mut Redial {
+        if self.redials.len() <= server.0 {
+            self.redials.resize(server.0 + 1, Redial::default());
+        }
+        &mut self.redials[server.0]
+    }
+
+    // A connection to `server` failed at `now`: its next new lane waits. A
+    // fault within `FAULT_MERGE_WINDOW` of the last counted one changes
+    // nothing.
+    pub(super) fn connection_faulted(&mut self, server: ServerId, now: Duration) {
+        let redial = self.redial_mut(server);
+        if redial
+            .last_counted
+            .is_some_and(|last| now < last.saturating_add(FAULT_MERGE_WINDOW))
+        {
+            return;
+        }
+        redial.faults = redial.faults.saturating_add(1);
+        redial.not_before = Some(now.saturating_add(redial_delay(redial.faults)));
+        redial.last_counted = Some(now);
+        redial.first_fault.get_or_insert(now);
+    }
+
+    // `server` accepted an article or answered a check: its backoff ends.
+    fn server_answered(&mut self, server: ServerId) {
+        if let Some(redial) = self.redials.get_mut(server.0) {
+            *redial = Redial {
+                last_accepted: redial.last_accepted,
+                ..Redial::default()
+            };
+        }
+    }
+
+    // `server` accepted an article at `now`.
+    fn server_accepted(&mut self, server: ServerId, now: Duration) {
+        self.server_answered(server);
+        self.redial_mut(server).last_accepted = Some(now);
+    }
+
+    // When a lane that waits for `servers` at `now` is held as unreachable:
+    // the first time one of the servers it waits on is. See `redial_wait`.
+    pub(super) fn unreachable_at(&self, servers: &[ServerId], now: Duration) -> Option<Duration> {
+        let waited = |redial: &Redial| redial.not_before.is_some_and(|at| at > now);
+        if servers.is_empty() {
+            return self
+                .redials
+                .iter()
+                .filter(|redial| waited(redial))
+                .filter_map(Redial::unreachable_at)
+                .min();
+        }
+        servers
+            .iter()
+            .map(|&server| self.redial(server))
+            .filter(waited)
+            .filter_map(|redial| redial.unreachable_at())
+            .min()
+    }
+
+    // A send of `post` was lost: its connection went after some of the body
+    // was sent, or its reply was lost and a check did not find it. Whatever
+    // the cause, it goes again under its id, under its next id after
+    // `LOST_SENDS_PER_ID` lost sends under one id, and fails once
+    // `LOST_SEND_REPOSTS` new ids have had as many.
+    fn send_lost(&mut self, job: &PostJob, mut post: Post, error: String, progress: &PostProgress) {
+        post.tries.lost_sends += 1;
+        if post.tries.lost_sends < LOST_SENDS_PER_ID {
+            self.send_again(post);
+            return;
+        }
+        match next_attempt(job, &post) {
+            Some(attempt) if post.tries.lost_send_reposts < LOST_SEND_REPOSTS => {
+                post.tries.lost_send_reposts += 1;
+                post.tries.lost_sends = 0;
+                post.attempt = attempt;
+                post.tries.reply_lost = false;
+                progress.reposts.fetch_add(1, Ordering::AcqRel);
+                self.repost(post);
+            }
+            _ => self.fail(job, post, PartFailure::ConnectionDrops(error)),
+        }
+    }
+
+    pub(super) fn backing_off(&self, server: ServerId, now: Duration) -> bool {
+        self.redial(server).not_before.is_some_and(|at| at > now)
+    }
+
+    // Until when a new lane waits at `now`, if it does. With `servers`
+    // named, it waits only while every one of them is backing off, until the
+    // first of them may be dialled; with none named, while any server is,
+    // until the last may be.
+    pub(super) fn redial_wait(&self, servers: &[ServerId], now: Duration) -> Option<Duration> {
+        if servers.is_empty() {
+            return self
+                .redials
+                .iter()
+                .filter_map(|redial| redial.not_before.filter(|&at| at > now))
+                .max();
+        }
+        let mut soonest: Option<Duration> = None;
+        for &server in servers {
+            let at = self.redial(server).not_before.filter(|&at| at > now)?;
+            soonest = Some(soonest.map_or(at, |soonest| soonest.min(at)));
+        }
+        soonest
+    }
+
+    // Checks to send now: checks before a resend first, then those due.
+    pub(super) fn take_checks(&mut self, now: Duration) -> Vec<Check> {
+        let mut taken = Vec::new();
+        while taken.len() < CHECK_BATCH {
+            let next = if !self.checks_now.is_empty() {
+                self.checks_now.pop_front()
+            } else if self.checks.front().is_some_and(|check| check.due <= now) {
+                self.checks.pop_front()
+            } else if self.rechecks.front().is_some_and(|check| check.due <= now) {
+                self.rechecks.pop_front()
+            } else {
+                None
+            };
+            match next {
+                Some(check) => taken.push(check),
+                None => break,
+            }
+        }
+        taken
+    }
+
+    pub(super) fn next_due(&self) -> Option<Duration> {
+        let first = self.checks.front().map(|check| check.due);
+        let later = self.rechecks.front().map(|check| check.due);
+        match (first, later) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    // A file with no acceptance on record, its article accepted in a run
+    // that did not save it, takes `at`. Returns whether the part was not
+    // delivered before.
+    fn deliver(&mut self, check: &Check, progress: &PostProgress, at: u64) -> bool {
+        let part = check.post.part;
+        let file = &mut self.files[check.post.file as usize];
+        if file.accepted(at) {
+            self.save.dirty = true;
+        }
+        let owner = file.owner as usize;
+        let Some(opened) = file.opened.as_mut() else {
+            return false;
+        };
+        if !opened.delivered.set(part) {
+            return false;
+        }
+        if check.encoded_bytes > 0 {
+            opened.encoded_bytes[part as usize] = check.encoded_bytes;
+        }
+        self.delivered += 1;
+        self.owners[owner].delivered += 1;
+        self.save.dirty = true;
+        progress.parts_delivered.fetch_add(1, Ordering::AcqRel);
+        true
+    }
+
+    fn fail(&mut self, job: &PostJob, post: Post, why: PartFailure) {
+        self.stop_with(PostJobError::PartFailed {
+            name: job.files[post.file as usize].name.clone(),
+            part: post.part + 1,
+            why,
+        });
+    }
+
+    // The server refused `post` (441): tried again under the same id, then
+    // under new ids, as the limits allow, else the part fails.
+    fn rejected(&mut self, job: &PostJob, mut post: Post, error: String, progress: &PostProgress) {
+        if post.tries.rejected < job.limits.rejected_retries {
+            post.tries.rejected += 1;
+            self.send_again(post);
+            return;
+        }
+        match next_attempt(job, &post) {
+            Some(attempt) if post.tries.rejected_reposts < job.limits.rejected_reposts => {
+                post.tries.rejected_reposts += 1;
+                post.attempt = attempt;
+                post.tries.reply_lost = false;
+                progress.reposts.fetch_add(1, Ordering::AcqRel);
+                self.repost(post);
+            }
+            _ => self.fail(job, post, PartFailure::Rejected(error)),
+        }
+    }
+
+    // Send `post` again under the same Message-ID, if its resends allow.
+    fn resend(&mut self, job: &PostJob, mut post: Post, error: String) {
+        post.tries.resends += 1;
+        if post.tries.resends > job.limits.resends {
+            self.fail(job, post, PartFailure::Resends(error));
+        } else {
+            self.send_again(post);
+        }
+    }
+
+    // A server took `post` at `now` (`at` in Unix seconds), under
+    // `message_id` or an id of its own.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the answer to one article, with its place and time"
+    )]
+    pub(super) fn settle_accepted(
+        &mut self,
+        job: &PostJob,
+        progress: &PostProgress,
+        server: ServerId,
+        post: Post,
+        message_id: String,
+        server_message_id: Option<String>,
+        encoded_bytes: u32,
+        now: Duration,
+        at: u64,
+    ) {
+        progress.parts_posted.fetch_add(1, Ordering::AcqRel);
+        self.server_accepted(server, now);
+        if self.files[post.file as usize].accepted(at) {
+            self.save.dirty = true;
+        }
+        // The server may file the article under an id of its own: that is
+        // the one checked and written to the NZB.
+        let message_id = match server_message_id {
+            Some(server_id) if server_id != message_id => {
+                self.files[post.file as usize]
+                    .server_ids
+                    .insert(post.part, server_id.clone());
+                self.save.dirty = true;
+                server_id
+            }
+            _ => message_id,
+        };
+        // Listed in a failed job's NZB from here, at the size it was sent.
+        if let Some(opened) = self.files[post.file as usize].opened.as_mut() {
+            opened.accepted.set(post.part);
+            if encoded_bytes > 0 {
+                opened.encoded_bytes[post.part as usize] = encoded_bytes;
+            }
+        }
+        let check = Check {
+            post,
+            kind: CheckKind::Delivery,
+            message_id,
+            encoded_bytes,
+            try_number: 1,
+            due: now.saturating_add(job.check_delay),
+            lane_failures: 0,
+            rejection: None,
+        };
+        if job.check {
+            self.checks.push_back(check);
+            self.unchecked += 1;
+            self.note_checking(progress);
+        } else {
+            self.deliver(&check, progress, at);
+        }
+    }
+
+    // A try of `post` failed with `disposition`; see `PostFailure::verdict`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the answer to one article, with its place and time"
+    )]
+    pub(super) fn settle_failed(
+        &mut self,
+        job: &PostJob,
+        progress: &PostProgress,
+        server: ServerId,
+        post: Post,
+        message_id: String,
+        encoded_bytes: u32,
+        body_sent: bool,
+        failure: (&NntpError, PostPoint, PostDisposition),
+        now: Duration,
+    ) {
+        let (nntp_error, point, disposition) = failure;
+        let error = nntp_error.to_string();
+        match disposition {
+            // The connection failed before the article or while it was
+            // sent: the server said nothing of it, and its new lanes back
+            // off. Lost before any of the body, the article goes again as
+            // it was; after some of it, the loss counts against the article.
+            PostDisposition::ResendSameId
+                if point != PostPoint::AwaitingReply && connection_fault(nntp_error) =>
+            {
+                self.connection_faulted(server, now);
+                if body_sent {
+                    self.send_lost(job, post, error, progress);
+                } else {
+                    self.send_again(post);
+                }
+            }
+            PostDisposition::ResendSameId => self.resend(job, post, error),
+            PostDisposition::WaitForConnectionRoom if point != PostPoint::AwaitingReply => {
+                self.resend(job, post, error)
+            }
+            // The reply was lost: one check before it is sent again, whether
+            // or not the job checks its posts.
+            PostDisposition::CheckBeforeResend | PostDisposition::WaitForConnectionRoom => {
+                self.checks_now.push_back(Check {
+                    post,
+                    kind: CheckKind::BeforeResend,
+                    message_id,
+                    encoded_bytes,
+                    try_number: 1,
+                    due: Duration::ZERO,
+                    lane_failures: 0,
+                    rejection: None,
+                });
+            }
+            // A 441 to an id whose earlier post lost its reply may mean the
+            // server holds that post: asked first.
+            PostDisposition::Rejected if post.tries.reply_lost => {
+                self.checks_now.push_back(Check {
+                    post,
+                    kind: CheckKind::AfterRejection,
+                    message_id,
+                    encoded_bytes,
+                    try_number: 1,
+                    due: Duration::ZERO,
+                    lane_failures: 0,
+                    rejection: Some(error),
+                });
+            }
+            PostDisposition::Rejected => self.rejected(job, post, error, progress),
+            PostDisposition::ServerRefusesPosting
+            | PostDisposition::ServerConfiguration
+            | PostDisposition::WaitForCredentials => {
+                self.stop_with(PostJobError::Stopped {
+                    disposition,
+                    message: error,
+                });
+            }
+        }
+    }
+
+    // A server answered a batch of checks.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the answer to one batch, with its place and time"
+    )]
+    pub(super) fn settle_checks(
+        &mut self,
+        job: &PostJob,
+        progress: &PostProgress,
+        server: ServerId,
+        checks: Vec<Check>,
+        found: &[bool],
+        now: Duration,
+        at: u64,
+    ) {
+        self.server_answered(server);
+        for (check, &found) in checks.into_iter().zip(found) {
+            match (check.kind, found) {
+                (CheckKind::Delivery, true) => {
+                    self.unchecked = self.unchecked.saturating_sub(1);
+                    if self.deliver(&check, progress, at) {
+                        progress.checked.fetch_add(1, Ordering::AcqRel);
+                    }
+                }
+                (CheckKind::BeforeResend | CheckKind::AfterRejection, true) => {
+                    // The post whose reply was lost arrived.
+                    progress.parts_posted.fetch_add(1, Ordering::AcqRel);
+                    if self.deliver(&check, progress, at) {
+                        progress.checked.fetch_add(1, Ordering::AcqRel);
+                    }
+                }
+                // The send is lost: it counts against the article as a body
+                // cut while it was sent does.
+                (CheckKind::BeforeResend, false) => {
+                    let mut post = check.post;
+                    post.tries.reply_lost = true;
+                    self.send_lost(job, post, "the reply to the post was lost".into(), progress);
+                }
+                (CheckKind::AfterRejection, false) => {
+                    let error = check.rejection.unwrap_or_default();
+                    self.rejected(job, check.post, error, progress);
+                }
+                (CheckKind::Resume, found) => {
+                    self.settle_resume(&check, found, progress, at);
+                }
+                (CheckKind::Delivery, false) if check.try_number < job.limits.check_tries => {
+                    progress.failures.fetch_add(1, Ordering::AcqRel);
+                    self.rechecks.push_back(Check {
+                        try_number: check.try_number + 1,
+                        due: now.saturating_add(job.limits.recheck_delay),
+                        lane_failures: 0,
+                        ..check
+                    });
+                }
+                (CheckKind::Delivery, false) => {
+                    progress.failures.fetch_add(1, Ordering::AcqRel);
+                    self.unchecked = self.unchecked.saturating_sub(1);
+                    let mut post = check.post;
+                    // Found missing: no longer listed as accepted.
+                    if let Some(opened) = self.files[post.file as usize].opened.as_mut() {
+                        opened.accepted.clear(post.part);
+                    }
+                    match next_attempt(job, &post) {
+                        Some(attempt)
+                            if post.tries.missing_reposts < job.limits.missing_reposts =>
+                        {
+                            post.tries.missing_reposts += 1;
+                            post.attempt = attempt;
+                            post.tries.reply_lost = false;
+                            progress.reposts.fetch_add(1, Ordering::AcqRel);
+                            self.repost(post);
+                        }
+                        _ => self.fail(job, post, PartFailure::Missing),
+                    }
+                }
+            }
+        }
+        self.note_checking(progress);
+    }
+
+    // The lane failed under a batch of checks: each is taken again first.
+    // A lost connection counts against no check and backs the server off;
+    // after an answer that is not the findings, a check whose lane has
+    // failed under it more than the resends allow fails its part.
+    pub(super) fn check_lane_failed(
+        &mut self,
+        job: &PostJob,
+        server: ServerId,
+        checks: Vec<Check>,
+        error: &NntpError,
+        now: Duration,
+    ) {
+        let fault = connection_fault(error);
+        if fault {
+            self.connection_faulted(server, now);
+        }
+        for mut check in checks.into_iter().rev() {
+            if !fault {
+                check.lane_failures += 1;
+            }
+            if check.lane_failures > job.limits.resends {
+                self.fail(job, check.post, PartFailure::Unchecked(error.to_string()));
+            } else {
+                self.checks_now.push_front(check);
+            }
+        }
+    }
+}
+
+// The next task for `owner`'s pipeline worker, waited for.
+pub(super) fn next_task<C: Clock>(shared: &Shared, clock: &C, owner: u32) -> Task {
+    let mut state = shared.lock();
+    loop {
+        if state.finished() || shared.halted() {
+            return Task::Done;
+        }
+        let now = clock.now();
+        let due = state.save_due(now);
+        let task = state.take_task(owner);
+        // A part held at the mark can make a save due: the save thread
+        // hears of it.
+        if !due && state.save_due(now) {
+            shared.woken.notify_all();
+        }
+        if let Some(task) = task {
+            return task;
+        }
+        if state.owner_done(owner) {
+            return Task::Done;
+        }
+        state = clock.wait(&shared.woken, state, None);
+    }
+}
+
+// The next thing for a posting worker: a ready article, else checks that are
+// due, else the next check's time or a change. A worker holding a lane
+// passes `idle_hold`: once that long has passed since it first found nothing
+// to do, with still nothing, it is told `Idle`.
+pub(super) fn next_work<L: PostingLanes, C: Clock>(
+    run: &Run<'_, L, C>,
+    shared: &Shared,
+    idle_hold: Option<Duration>,
+) -> Work {
+    let mut state = shared.lock();
+    let mut idle_until: Option<Duration> = None;
+    loop {
+        if state.finished() || shared.halted() {
+            return Work::Exit;
+        }
+        if let Some(article) = state.ready.take() {
+            return Work::Post(article);
+        }
+        let now = run.clock.now();
+        let checks = state.take_checks(now);
+        if !checks.is_empty() {
+            return Work::Checks(checks);
+        }
+        if let Some(hold) = idle_hold {
+            let until = *idle_until.get_or_insert_with(|| now.saturating_add(hold));
+            if now >= until {
+                return Work::Idle;
+            }
+        }
+        let deadline = match (state.next_due(), idle_until) {
+            (Some(due), Some(idle)) => Some(due.min(idle)),
+            (due, idle) => due.or(idle),
+        };
+        state = run.clock.wait(&shared.woken, state, deadline);
+    }
+}
+
+// A file is read through its path only as `open_walked` checks it.
+pub(super) fn check_regular(name: &str, path: &Path, size: u64) -> Result<(), PostJobError> {
+    // Read only through the open handle, which `open_walked` checks; a link
+    // here is refused before it is opened.
+    let metadata = std::fs::symlink_metadata(path).map_err(|source| PostJobError::Open {
+        name: name.to_owned(),
+        source,
+    })?;
+    if !metadata.file_type().is_file() {
+        return Err(PostJobError::Open {
+            name: name.to_owned(),
+            source: std::io::Error::new(std::io::ErrorKind::InvalidData, "not a regular file"),
+        });
+    }
+    let found = metadata.len();
+    if found != size {
+        return Err(PostJobError::SizeChanged {
+            name: name.to_owned(),
+            expected: size,
+            found,
+        });
+    }
+    Ok(())
+}

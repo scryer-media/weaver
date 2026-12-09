@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::sync::Mutex as SyncMutex;
 use std::sync::MutexGuard as SyncMutexGuard;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
@@ -17,6 +17,12 @@ use crate::connection::ServerConfig;
 use crate::error::{NntpError, Result};
 use crate::health::{HealthConfig, HealthTracker, ServerState};
 use crate::transfer::{ServerTransferControl, StableServerId};
+
+mod route_state;
+
+pub use route_state::RouteRole;
+pub(crate) use route_state::RouteState;
+use route_state::{ServerRoutes, upload_dialer};
 
 // Identifies a specific server in the configuration.
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq)]
@@ -39,10 +45,12 @@ pub struct NntpPool {
     #[cfg(test)]
     probe_waits: Vec<tokio::sync::watch::Sender<(u64, Option<tokio::time::Instant>)>>,
     configs: Vec<ServerConfig>,
+    // Each server's routes, parallel to `configs`: its download route, on
+    // the dialer in `configs`, and its posting route when it has one.
+    routes: Vec<ServerRoutes>,
     stable_ids: Vec<StableServerId>,
     transfer_controls: Vec<Option<Arc<ServerTransferControl>>>,
     semaphores: Vec<Arc<Semaphore>>,
-    socket_budgets: Vec<Arc<crate::socket_budget::SocketBudget>>,
     shutdown: CancellationToken,
     max_idle_age: Duration,
     health: Arc<Mutex<HealthTracker>>,
@@ -72,6 +80,9 @@ pub struct NntpPool {
     retention_days: Vec<u32>,
     // Maximum connections per server (parallel to configs).
     max_connections: Vec<usize>,
+    // Per server, how many posting lanes hold one of its permits now; see
+    // [`NntpPool::post_lanes_held`].
+    post_lanes_held: Vec<Arc<AtomicUsize>>,
     // Per-server deadline (unix epoch ms, `0` = none) before which fresh
     // connects are skipped because the provider refused the last one.
     over_limit_until: Vec<AtomicU64>,
@@ -87,8 +98,6 @@ pub struct NntpPool {
     blocking_connect_warnings: weaver_log_throttle::KeyedThrottle<usize>,
     // Cold connection admission only; established BODY lanes never touch it.
     auth_admission: Vec<AuthAdmission>,
-    // Per server, the lanes waiting for room on its full route.
-    route_lines: Vec<Arc<crate::route_line::RouteLine>>,
 }
 
 struct AuthAdmission {
@@ -206,6 +215,41 @@ impl BlockingConnectionPermit {
             ),
         }
     }
+}
+
+// One posting lane counted against its server in
+// [`NntpPool::post_lanes_held`]: the count goes up when this is made and down
+// when it drops, however the lane ends, a panic included. A posting lane
+// holds one beside its connection permit for as long as it holds the permit.
+pub struct PostLaneHold {
+    held: Arc<AtomicUsize>,
+}
+
+impl PostLaneHold {
+    fn new(held: Arc<AtomicUsize>) -> Self {
+        held.fetch_add(1, Ordering::AcqRel);
+        Self { held }
+    }
+
+    // A hold counted nowhere, for lane tests outside any pool.
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Self {
+        Self::new(Arc::new(AtomicUsize::new(0)))
+    }
+}
+
+impl Drop for PostLaneHold {
+    fn drop(&mut self) {
+        self.held.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+// A server permit taken and counted as a posting lane's, with no connection,
+// for tests that need a server filled by posting. Both go back on drop.
+#[cfg(any(test, feature = "test-support"))]
+pub struct PostLaneForTest {
+    _hold: PostLaneHold,
+    _permit: OwnedSemaphorePermit,
 }
 
 // How long fresh connects to a server pause after the provider first answers
@@ -376,6 +420,12 @@ pub struct ServerPoolConfig {
     // Inert metadata for the pool: callers translate it into per-request
     // exclusions; carrying it here keeps it aligned with server indices.
     pub retention_days: u32,
+    // The server's posting route. `None` posts through `server.dialer`, the
+    // download route.
+    pub post_dialer: Option<Arc<crate::route_dialer::RouteDialer>>,
+    // Whether the server may be posted to. A server that may not refuses
+    // every posting lane before it dials.
+    pub posting_allowed: bool,
 }
 
 // What makes a pool's server the same server in the next pool: see
@@ -405,6 +455,8 @@ impl ServerPoolConfig {
             group: 0,
             backfill: false,
             retention_days: 0,
+            post_dialer: None,
+            posting_allowed: true,
         }
     }
 }
@@ -489,6 +541,7 @@ impl NntpPool {
             crate::ServerSet::CAPACITY
         );
         let mut configs = Vec::with_capacity(server_count);
+        let mut routes = Vec::with_capacity(server_count);
         let mut stable_ids = Vec::with_capacity(server_count);
         let mut transfer_controls = Vec::with_capacity(server_count);
         let mut semaphores = Vec::with_capacity(server_count);
@@ -499,13 +552,7 @@ impl NntpPool {
         let mut max_connections = Vec::with_capacity(server_count);
         let mut over_limit_until = Vec::with_capacity(server_count);
         let mut over_limit_episodes = Vec::with_capacity(server_count);
-        let mut socket_budgets = Vec::with_capacity(server_count);
         let shutdown = CancellationToken::new();
-        let route_lines = config
-            .servers
-            .iter()
-            .map(|spc| crate::route_line::RouteLine::new(Arc::clone(&spc.server.dialer)))
-            .collect();
 
         // A config where every server is backfill has no fill tier to
         // exhaust; treat it as an all-fill config so downloads can proceed.
@@ -519,27 +566,27 @@ impl NntpPool {
                 || crate::socket_budget::SocketBudget::new(spc.max_connections),
                 |control| Arc::clone(&control.socket_budget),
             );
-            let dialer = &spc.server.dialer;
-            if let Some(mut targets) = dialer.inner.leg_targets() {
-                budget.configure_legs(&targets.borrow_and_update());
-                let watched_budget = budget.clone();
-                let mut sockets = budget.subscribe();
-                let stopped = shutdown.clone();
-                dialer.runtime.spawn(async move {
-                    loop {
-                        tokio::select! {
-                            _ = stopped.cancelled() => break,
-                            changed = targets.changed() => if changed.is_err() { break; },
-                            changed = sockets.changed() => if changed.is_err() { break; },
-                        }
-                        let current = targets.borrow_and_update().clone();
-                        watched_budget.configure_legs(&current);
-                    }
-                });
-            } else {
-                budget.configure(spc.max_connections);
-            }
-            socket_budgets.push(budget);
+            let download = RouteState::new(
+                Arc::clone(&spc.server.dialer),
+                budget,
+                spc.max_connections,
+                &shutdown,
+            );
+            // A posting route keeps sockets of its own, under the server's
+            // one connection cap, and its connections upload. Its budget
+            // lives with the transfer control, as the download route's does.
+            let post = spc.post_dialer.as_ref().map(|post| {
+                RouteState::new(
+                    upload_dialer(post),
+                    spc.transfer_control.as_ref().map_or_else(
+                        || crate::socket_budget::SocketBudget::new(spc.max_connections),
+                        |control| Arc::clone(&control.post_socket_budget),
+                    ),
+                    spc.max_connections,
+                    &shutdown,
+                )
+            });
+            routes.push(ServerRoutes::new(download, post, spc.posting_allowed));
             if let Some(control) = &spc.transfer_control {
                 assert_eq!(
                     spc.stable_id,
@@ -604,10 +651,10 @@ impl NntpPool {
                 .map(|_| tokio::sync::watch::channel((0, None)).0)
                 .collect(),
             configs,
+            routes,
             stable_ids,
             transfer_controls,
             semaphores,
-            socket_budgets,
             shutdown,
             max_idle_age: config.max_idle_age,
             health,
@@ -630,6 +677,9 @@ impl NntpPool {
             fill: (0..server_count).filter(|idx| !backfill[*idx]).collect(),
             backfill,
             retention_days,
+            post_lanes_held: (0..server_count)
+                .map(|_| Arc::new(AtomicUsize::new(0)))
+                .collect(),
             max_connections,
             over_limit_until,
             over_limit_episodes,
@@ -641,46 +691,152 @@ impl NntpPool {
                     epoch: Instant::now(),
                 })
                 .collect(),
-            route_lines,
         }
     }
 
-    // Join the line of lanes waiting for room on server `server`'s route,
-    // after its dial was refused for room with `error`. `first` when the
-    // lane was let go from the line and refused again. `None` when the
-    // refusal names nothing that rings as the route frees, or the pool is
-    // going: the lane takes the refusal.
+    // The route server `idx` takes for `role`. Panics past the pool's
+    // servers, as the other per-server vectors do.
+    pub(crate) fn route(&self, idx: usize, role: RouteRole) -> &RouteState {
+        self.routes[idx].get(role)
+    }
+
+    // Every server's download-route sockets, in server order.
+    fn download_sockets(&self) -> impl Iterator<Item = &Arc<crate::socket_budget::SocketBudget>> {
+        self.routes
+            .iter()
+            .map(|routes| &routes.get(RouteRole::Download).sockets)
+    }
+
+    // Join the line of lanes waiting for room on server `server`'s route
+    // for `role`, after its dial was refused for room with `error`. `first`
+    // when the lane was let go from the line and refused again. `None` when
+    // the refusal names nothing that rings as the route frees, or the pool
+    // is going: the lane takes the refusal.
     pub fn join_route_line(
         &self,
         server: ServerId,
+        role: RouteRole,
         error: &NntpError,
         first: bool,
     ) -> Option<crate::route_line::RouteTurn> {
         let slots = error.route_room_slots()?;
-        self.route_lines.get(server.0)?.join(slots, first)
+        self.routes.get(server.0)?.get(role).line.join(slots, first)
     }
 
-    // How many lanes wait for room on server `server`'s route, as it
-    // changes.
+    // Whether server `server`'s route for `role` has no leg up: every leg it
+    // reports is given no connection while it cools. A dialer that reports
+    // no leg targets (a direct path) is never down here.
+    pub fn route_down(&self, server: ServerId, role: RouteRole) -> bool {
+        self.routes
+            .get(server.0)
+            .and_then(|routes| routes.get(role).dialer.inner.leg_targets())
+            .is_some_and(|targets| targets.borrow().iter().all(|&target| target == 0))
+    }
+
+    // Block until a leg of any of `servers`' routes for `role` is up again,
+    // or until `stop` resolves: true when a leg came up. False at once when
+    // none of the routes reports legs, as nothing would ring.
+    pub fn wait_route_up<T>(
+        &self,
+        servers: &[ServerId],
+        role: RouteRole,
+        stop: impl std::future::Future<Output = T>,
+    ) -> bool {
+        let mut runtime = None;
+        let mut watches = Vec::new();
+        for server in servers {
+            let Some(route) = self.routes.get(server.0).map(|routes| routes.get(role)) else {
+                continue;
+            };
+            if let Some(targets) = route.dialer.inner.leg_targets() {
+                runtime.get_or_insert_with(|| route.dialer.runtime.clone());
+                watches.push(targets);
+            }
+        }
+        let Some(runtime) = runtime else {
+            return false;
+        };
+        let mut up = watches
+            .into_iter()
+            .map(|mut targets| {
+                Box::pin(async move {
+                    // A route whose sender is gone never comes up here.
+                    if targets
+                        .wait_for(|targets| targets.iter().any(|&target| target > 0))
+                        .await
+                        .is_err()
+                    {
+                        std::future::pending::<()>().await;
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        let any_up = std::future::poll_fn(move |context| {
+            match up
+                .iter_mut()
+                .any(|route| std::future::Future::poll(route.as_mut(), context).is_ready())
+            {
+                true => std::task::Poll::Ready(()),
+                false => std::task::Poll::Pending,
+            }
+        });
+        let came_up = runtime.block_on(async {
+            tokio::select! {
+                biased;
+                _ = stop => false,
+                _ = any_up => true,
+            }
+        });
+        // The routes' socket budgets follow their legs on a task of their
+        // own; bring them up to date now, so the dial that follows finds the
+        // leg's room rather than a budget the task has yet to widen.
+        if came_up {
+            for server in servers {
+                if let Some(route) = self.routes.get(server.0).map(|routes| routes.get(role))
+                    && let Some(targets) = route.dialer.inner.leg_targets()
+                {
+                    route.sockets.configure_legs(&targets.borrow());
+                }
+            }
+        }
+        came_up
+    }
+
+    // How many lanes wait for room on server `server`'s route for `role`,
+    // as it changes.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn route_line_waiting(&self, server: ServerId) -> tokio::sync::watch::Receiver<usize> {
-        self.route_lines[server.0].subscribe()
+    pub fn route_line_waiting(
+        &self,
+        server: ServerId,
+        role: RouteRole,
+    ) -> tokio::sync::watch::Receiver<usize> {
+        self.route(server.0, role).line_waiting()
     }
 
-    // How a new connection to this server picks its address.
+    // How a new connection to this server picks its address: each route
+    // with legs, the posting route included when it is a route of its own,
+    // is probed as its legs come back.
     pub(crate) fn start_route_probes(self: &Arc<Self>) {
         if self.route_probes_started.swap(true, Ordering::AcqRel) {
             return;
         }
-        for (idx, config) in self.configs.iter().enumerate() {
-            let dialer = &config.dialer;
+        for (idx, routes) in self.routes.iter().enumerate() {
+            for (role, route) in routes.distinct() {
+                self.start_route_probe(idx, role, route);
+            }
+        }
+    }
+
+    fn start_route_probe(self: &Arc<Self>, idx: usize, role: RouteRole, route: &RouteState) {
+        {
+            let dialer = &route.dialer;
             let Some(mut targets) = dialer.inner.leg_targets() else {
-                continue;
+                return;
             };
             let weak = Arc::downgrade(self);
             let stopped = self.shutdown.clone();
             let semaphore = self.semaphores[idx].clone();
-            let mut sockets = self.socket_budgets[idx].subscribe();
+            let mut sockets = route.sockets.subscribe();
             let mut recovery = self.recovery_gates[idx].subscribe();
             dialer.runtime.spawn(async move {
                 // A leg that needs a probe changes the route's leg targets
@@ -710,7 +866,9 @@ impl NntpPool {
                 loop {
                     if !first && !room_now {
                         #[cfg(test)]
-                        if let Some(pool) = weak.upgrade() {
+                        if role == RouteRole::Download
+                            && let Some(pool) = weak.upgrade()
+                        {
                             pool.probe_waits[idx].send_modify(|state| {
                                 state.0 += 1;
                                 state.1 = retry_at;
@@ -756,7 +914,7 @@ impl NntpPool {
                     let Some(pool) = weak.upgrade() else {
                         break;
                     };
-                    let route = &pool.configs[idx].dialer;
+                    let route = &pool.route(idx, role).dialer;
                     if !route.inner.needs_probe() {
                         continue;
                     }
@@ -784,8 +942,8 @@ impl NntpPool {
                         wait_permit = true;
                         continue;
                     };
-                    let Some(slot) = pool.socket_budgets[idx].try_acquire() else {
-                        pool.socket_budgets[idx].recall_idle();
+                    let Some(slot) = pool.route(idx, role).sockets.try_acquire() else {
+                        pool.route(idx, role).sockets.recall_idle();
                         wait_sockets = true;
                         continue;
                     };
@@ -794,7 +952,7 @@ impl NntpPool {
                         continue;
                     };
                     let dial_pool = Arc::clone(&pool);
-                    let dial = tokio::task::spawn_blocking(move || dial_pool.dial_route_probe(idx));
+                    let dial = tokio::task::spawn_blocking(move || dial_pool.dial_route_probe(idx, role));
                     let result = tokio::select! {
                         _ = stopped.cancelled() => break,
                         joined = dial => joined.unwrap_or(Err(NntpError::PoolShutdown)),
@@ -826,7 +984,7 @@ impl NntpPool {
                             room_waits.push((slot, notified));
                             unheard = true;
                         }
-                        room_now = rang || (unheard && pool.configs[idx].dialer.room().is_ok());
+                        room_now = rang || (unheard && pool.route(idx, role).dialer.room().is_ok());
                     }
                     if let Err(error) = &result {
                         let provider_evidence = !matches!(error, NntpError::Route(route) if route.is_path_evidence() || !route.is_evidence());
@@ -862,12 +1020,19 @@ impl NntpPool {
     // The address plan of this server's direct leg as it stands: none for
     // a server reached only through proxies.
     pub fn address_plan_snapshot(&self, server: ServerId) -> Option<AddressPlanSnapshot> {
-        self.configs
+        self.routes
             .get(server.0)?
-            .dialer
-            .plan
-            .as_ref()
-            .map(|plan| plan.snapshot())
+            .get(RouteRole::Download)
+            .address_plan_snapshot()
+    }
+
+    // The address plan of the direct leg of this server's posting route, as
+    // it stands: the download route's when the server has no posting route.
+    pub fn post_address_plan_snapshot(&self, server: ServerId) -> Option<AddressPlanSnapshot> {
+        self.routes
+            .get(server.0)?
+            .get(RouteRole::Post)
+            .address_plan_snapshot()
     }
 
     // Whether a normal (in-cap) lease could be taken right now without
@@ -879,14 +1044,136 @@ impl NntpPool {
             && self.semaphores[idx].available_permits() > 0
     }
 
-    pub fn route_available(&self, idx: usize) -> bool {
-        self.configs.get(idx).is_some_and(|config| {
-            config
-                .dialer
-                .inner
-                .leg_targets()
-                .is_none_or(|targets| targets.borrow().iter().any(|target| *target > 0))
+    // How many posting lanes hold one of `server`'s permits now, dialling
+    // or open. One atomic read: no lock, and no socket is looked at. 0 for
+    // a server the pool does not have.
+    pub fn post_lanes_held(&self, server: ServerId) -> usize {
+        self.post_lanes_held
+            .get(server.0)
+            .map_or(0, |held| held.load(Ordering::Acquire))
+    }
+
+    // Count a posting lane against `server` until the hold drops.
+    pub(crate) fn hold_post_lane(&self, server: ServerId) -> PostLaneHold {
+        PostLaneHold::new(Arc::clone(&self.post_lanes_held[server.0]))
+    }
+
+    // Take one of `server`'s permits as a posting lane would, counted in
+    // [`Self::post_lanes_held`], with no connection. None while every
+    // permit is held.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_post_lane_for_test(&self, server: ServerId) -> Option<PostLaneForTest> {
+        let permit = Arc::clone(self.semaphores.get(server.0)?)
+            .try_acquire_owned()
+            .ok()?;
+        Some(PostLaneForTest {
+            _hold: self.hold_post_lane(server),
+            _permit: permit,
         })
+    }
+
+    // A posting lane found every one of `server`'s permits held: ask one
+    // idle download lane holding a permit to close, through the recall its
+    // owner registered on the download route's sockets when it went idle.
+    // Its permit comes back when the owner drops it. A lane with work in
+    // flight has no recall and is never asked. True when one was asked.
+    pub fn recall_idle_download_lane(&self, server: ServerId) -> bool {
+        let idx = server.0;
+        idx < self.semaphores.len()
+            && self.semaphores[idx].available_permits() == 0
+            && self.route(idx, RouteRole::Download).sockets.recall_idle()
+    }
+
+    // Whether a post waits for one of `server`'s permits that no idle
+    // download lane has been recalled for yet. A download lane that runs out
+    // of work on that server parks at once then, so its recall serves the
+    // post instead of an idle hold keeping the permit.
+    pub fn post_waits_for_permit(&self, server: ServerId) -> bool {
+        server.0 < self.semaphores.len()
+            && self
+                .route(server.0, RouteRole::Download)
+                .sockets
+                .post_waits_unserved()
+    }
+
+    // Block until a permit of one of `servers` is back in the pool, or
+    // `stop` is ready. The permit is taken as it comes back and let go at
+    // once, so the caller's next lease finds it: the wait ends on the return
+    // itself, with nothing polled. While it waits, the post is counted on
+    // each server's download sockets, so an idle download lane is recalled
+    // for it, whether it went idle before the wait began or goes idle during
+    // it; a lane with work in flight is waited for. False when `stop` came
+    // first, or there is no such server.
+    pub fn wait_permit_returned<T>(
+        &self,
+        servers: &[ServerId],
+        stop: impl std::future::Future<Output = T>,
+    ) -> bool {
+        let known: Vec<usize> = servers
+            .iter()
+            .map(|server| server.0)
+            .filter(|&idx| idx < self.semaphores.len())
+            .collect();
+        let Some(&first) = known.first() else {
+            return false;
+        };
+        // A permit already free ends the wait; no idle lane is asked for it.
+        if known
+            .iter()
+            .any(|&idx| self.semaphores[idx].available_permits() > 0)
+        {
+            return true;
+        }
+        let runtime = self.route(first, RouteRole::Post).dialer.runtime.clone();
+        let _waiting = known
+            .iter()
+            .map(|&idx| {
+                self.route(idx, RouteRole::Download)
+                    .sockets
+                    .wait_for_permit()
+            })
+            .collect::<Vec<_>>();
+        let mut returned = known
+            .into_iter()
+            .map(|idx| Box::pin(Arc::clone(&self.semaphores[idx]).acquire_owned()))
+            .collect::<Vec<_>>();
+        let any_returned = std::future::poll_fn(move |context| {
+            for permit in &mut returned {
+                if let std::task::Poll::Ready(permit) =
+                    std::future::Future::poll(permit.as_mut(), context)
+                {
+                    // A closed semaphore returns nothing to wait for.
+                    return std::task::Poll::Ready(permit.is_ok());
+                }
+            }
+            std::task::Poll::Pending
+        });
+        runtime.block_on(async {
+            tokio::select! {
+                biased;
+                _ = stop => false,
+                returned = any_returned => returned,
+            }
+        })
+    }
+
+    // Whether server `idx`'s download route takes connections now.
+    pub fn route_available(&self, idx: usize) -> bool {
+        self.route_available_for(idx, RouteRole::Download)
+    }
+
+    // Whether server `idx`'s route for `role` takes connections now.
+    pub fn route_available_for(&self, idx: usize, role: RouteRole) -> bool {
+        self.routes
+            .get(idx)
+            .is_some_and(|routes| routes.get(role).available())
+    }
+
+    // Whether server `idx` may be posted to.
+    pub fn posting_allowed(&self, idx: usize) -> bool {
+        self.routes
+            .get(idx)
+            .is_some_and(|routes| routes.posting_allowed())
     }
 
     // Close every idle download lane's socket across all servers.
@@ -896,7 +1183,7 @@ impl NntpPool {
     // failures, since the servers themselves are fine.
     pub fn drain_all_idle(&self) {
         let mut total = 0usize;
-        for budget in &self.socket_budgets {
+        for budget in self.download_sockets() {
             for _ in 0..budget.snapshot().physical {
                 if !budget.recall_idle() {
                     break;
@@ -930,14 +1217,13 @@ impl NntpPool {
         stands: crate::socket_budget::GiveBackStands,
     ) -> (usize, usize) {
         let (holds, marked): (Vec<usize>, Vec<usize>) = self
-            .socket_budgets
-            .iter()
+            .download_sockets()
             .map(|budget| budget.give_back_holds(&on))
             .unzip();
         let needed = owed.saturating_sub(marked.iter().sum());
         let retired = spread_give_back(needed, &holds)
             .into_iter()
-            .zip(&self.socket_budgets)
+            .zip(self.download_sockets())
             .filter(|(ask, _)| *ask > 0)
             .map(|(ask, budget)| budget.recall_idle_on(ask, &on, &stands))
             .sum();
@@ -947,8 +1233,8 @@ impl NntpPool {
     // Shut down the pool and wait for active leases to drain.
     pub async fn shutdown(&self) {
         self.shutdown.cancel();
-        for line in &self.route_lines {
-            line.close();
+        for (_, route) in self.routes.iter().flat_map(ServerRoutes::distinct) {
+            route.line.close();
         }
 
         // Generation replacement must not let the new client race the old
@@ -1131,8 +1417,22 @@ impl NntpPool {
         admission: FreshConnectAdmission,
         result: &Result<T>,
     ) {
+        self.note_fresh_connect_outcome_on(server, RouteRole::Download, admission, result);
+    }
+
+    // As [`Self::note_fresh_connect_outcome`], for a connect on the route
+    // `role` takes: a refusal is booked on that route's sockets.
+    pub fn note_fresh_connect_outcome_on<T>(
+        &self,
+        server: ServerId,
+        role: RouteRole,
+        admission: FreshConnectAdmission,
+        result: &Result<T>,
+    ) {
         match result {
-            Err(error) if dial_declined_over_limit(error) => self.note_provider_over_limit(server),
+            Err(error) if dial_declined_over_limit(error) => {
+                self.note_provider_over_limit_on(server, role);
+            }
             Ok(_) => self.note_provider_admitted(server, admission),
             Err(_) => self.release_over_limit_probe(server, admission),
         }
@@ -1142,7 +1442,9 @@ impl NntpPool {
     // running is over, and the next refusal starts a new one from the
     // shortest pause. Nothing happens for an [`FreshConnectAdmission::Open`]
     // connect, or for a probe whose slot has since been reset by a newer
-    // refusal or taken over by a later probe.
+    // refusal or taken over by a later probe. The provider's limit is one
+    // per server, so every route of the server hears the holdoff end,
+    // whichever route the probe dialled.
     pub fn note_provider_admitted(&self, server: ServerId, admission: FreshConnectAdmission) {
         let FreshConnectAdmission::Probe { token } = admission else {
             return;
@@ -1164,8 +1466,10 @@ impl NntpPool {
         drop(episode);
         self.health_changed
             .send_modify(|revision| *revision = revision.wrapping_add(1));
-        if let Some(server) = self.configs.get(idx) {
-            server.dialer.inner.over_limit_cleared();
+        if let Some(routes) = self.routes.get(idx) {
+            for (_, route) in routes.distinct() {
+                route.over_limit_cleared();
+            }
         }
         info!(
             server = idx,
@@ -1224,8 +1528,16 @@ impl NntpPool {
     // window that ends in another refusal (the probe's) doubles the next one,
     // from [`OVER_LIMIT_HOLDOFF_INITIAL`] up to [`OVER_LIMIT_HOLDOFF_MAX`].
     pub fn note_provider_over_limit(&self, server: ServerId) {
+        self.note_provider_over_limit_on(server, RouteRole::Download);
+    }
+
+    // As [`Self::note_provider_over_limit`], for a refusal of a connect on
+    // the route `role` takes: the refusal is booked on that route's
+    // sockets. The holdoff is the server's.
+    pub fn note_provider_over_limit_on(&self, server: ServerId, role: RouteRole) {
         let idx = server.0;
-        if let Some(budget) = self.socket_budgets.get(idx) {
+        if let Some(routes) = self.routes.get(idx) {
+            let budget = &routes.get(role).sockets;
             budget.note_provider_refusal();
         }
         let Some(deadline_slot) = self.over_limit_until.get(idx) else {
@@ -1597,7 +1909,7 @@ impl NntpPool {
         server: ServerId,
         count: usize,
     ) -> Option<crate::socket_budget::ConnectionLoan> {
-        let budget = self.socket_budgets.get(server.0)?.clone();
+        let budget = Arc::clone(&self.routes.get(server.0)?.get(RouteRole::Download).sockets);
         budget.lend(count);
         Some(crate::socket_budget::ConnectionLoan::new(budget, count))
     }
@@ -1631,7 +1943,7 @@ impl NntpPool {
         server: ServerId,
         demanded: bool,
     ) -> Result<BlockingConnectionPermit> {
-        self.try_acquire_blocking_permit_uncontended(server, demanded)
+        self.try_acquire_blocking_permit_uncontended(server, demanded, RouteRole::Download)
             .unwrap_or(Err(NntpError::PoolExhausted))
     }
 
@@ -1639,11 +1951,13 @@ impl NntpPool {
     // the server's reconnect stamp was held by another caller for the
     // moment. That is a lock collision to retry at once, not a shortage:
     // nothing announces its end, so a caller that waits for an event on it
-    // waits for nothing.
+    // waits for nothing. The socket is one of the route `role` takes; the
+    // permit is one of the server's, whichever route it is for.
     pub(crate) fn try_acquire_blocking_permit_uncontended(
         &self,
         server: ServerId,
         demanded: bool,
+        role: RouteRole,
     ) -> Option<Result<BlockingConnectionPermit>> {
         let idx = server.0;
         if idx >= self.semaphores.len() {
@@ -1654,19 +1968,20 @@ impl NntpPool {
             return Some(Err(NntpError::ServerRecovering));
         }
         drop(recent_failure);
-        Some(self.acquire_blocking_permit_past_reconnect_hold(idx, demanded))
+        Some(self.acquire_blocking_permit_past_reconnect_hold(idx, demanded, role))
     }
 
     fn acquire_blocking_permit_past_reconnect_hold(
         &self,
         idx: usize,
         demanded: bool,
+        role: RouteRole,
     ) -> Result<BlockingConnectionPermit> {
         let permit = self.semaphores[idx]
             .clone()
             .try_acquire_owned()
             .map_err(|_| NntpError::PoolExhausted)?;
-        let budget = &self.socket_budgets[idx];
+        let budget = &self.route(idx, role).sockets;
         // A distinct error, not `PoolExhausted`: this refusal is the recovery
         // gate holding the tier open for one probe, and reading it as
         // saturation sends the operator looking for a permit leak on a server
@@ -1716,15 +2031,20 @@ impl NntpPool {
     // The route probe's dial to server `idx`, on a blocking thread: the
     // login latch and the over-limit holdoff admit it, and its outcome is
     // booked with both, as a download lane's dial is.
-    fn dial_route_probe(&self, idx: usize) -> Result<crate::blocking::BlockingNntpConnection> {
+    fn dial_route_probe(
+        &self,
+        idx: usize,
+        role: RouteRole,
+    ) -> Result<crate::blocking::BlockingNntpConnection> {
         let server = ServerId(idx);
+        let config = self.connect_config_for(server, role)?;
         self.with_blocking_connect_admission(server, false, || {
             let admission = self.admit_fresh_connect(server)?;
-            let result = crate::blocking::BlockingNntpConnection::connect(&self.configs[idx]);
+            let result = crate::blocking::BlockingNntpConnection::connect(&config);
             // A refusal here is the provider declining a new socket, not
             // answering for the sessions already held, so it arms the
             // holdoff and stays out of health entirely.
-            self.note_fresh_connect_outcome(server, admission, &result);
+            self.note_fresh_connect_outcome_on(server, role, admission, &result);
             result
         })
     }
@@ -1755,6 +2075,33 @@ impl NntpPool {
             .ok_or(NntpError::PoolExhausted)
     }
 
+    // The config a blocking posting connection to `server` dials with: the
+    // download config on the server's posting route, with the default read
+    // buffers, since a posting lane reads only short replies.
+    pub fn blocking_post_connect_config(&self, server: ServerId) -> Result<ServerConfig> {
+        let mut config = self.blocking_connect_config(server)?;
+        config.dialer = Arc::clone(self.routes[server.0].post_dialer());
+        config.buffer_profile = crate::connection::NntpBufferProfile::default();
+        Ok(config)
+    }
+
+    // The config a connection on the route `role` takes dials with.
+    fn connect_config_for(&self, server: ServerId, role: RouteRole) -> Result<ServerConfig> {
+        match role {
+            RouteRole::Download => self.blocking_connect_config(server),
+            RouteRole::Post => self.blocking_post_connect_config(server),
+        }
+    }
+
+    // The sockets of server `idx`'s route for `role`, as they stand.
+    pub fn route_socket_snapshot(
+        &self,
+        idx: usize,
+        role: RouteRole,
+    ) -> crate::socket_budget::SocketBudgetSnapshot {
+        self.route(idx, role).sockets.snapshot()
+    }
+
     // Returns `(available_permits, configured_connections)` for the given server.
     //
     // This is lock-free — it reads semaphore permits and the pre-stored
@@ -1767,7 +2114,7 @@ impl NntpPool {
     }
 
     pub fn socket_budget_snapshot(&self, idx: usize) -> crate::socket_budget::SocketBudgetSnapshot {
-        self.socket_budgets[idx].snapshot()
+        self.route(idx, RouteRole::Download).sockets.snapshot()
     }
 
     pub fn recovery_snapshot(&self, idx: usize) -> crate::recovery::RecoverySnapshot {
@@ -1904,8 +2251,9 @@ impl NntpPool {
 
     pub(crate) fn retire_quarantined_idle(&self, idx: usize) {
         if self.requires_recovery(idx) {
-            for _ in 0..self.socket_budgets[idx].snapshot().physical {
-                if !self.socket_budgets[idx].recall_idle() {
+            let sockets = &self.route(idx, RouteRole::Download).sockets;
+            for _ in 0..sockets.snapshot().physical {
+                if !sockets.recall_idle() {
                     break;
                 }
             }
@@ -2007,13 +2355,20 @@ mod tests {
             plan: None,
             runtime: tokio::runtime::Handle::current(),
             server: 1,
+            direction: Default::default(),
             egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
         });
         let pool = Arc::new(NntpPool::new(config));
-        let mut changed = pool.socket_budgets[0].subscribe();
+        let mut changed = pool.route(0, RouteRole::Download).sockets.subscribe();
         pool.start_route_probes();
         assert_eq!(attempts.recv().await, Some(0));
-        while pool.socket_budgets[0].snapshot().physical != 0 {
+        while pool
+            .route(0, RouteRole::Download)
+            .sockets
+            .snapshot()
+            .physical
+            != 0
+        {
             changed.changed().await.unwrap();
         }
         assert!(matches!(
@@ -2024,7 +2379,13 @@ mod tests {
         probe.targets.send_modify(|_| {});
         assert_eq!(attempts.recv().await, Some(1));
         // The dial holds its slot until the session is closed at once.
-        while pool.socket_budgets[0].snapshot().physical != 0 {
+        while pool
+            .route(0, RouteRole::Download)
+            .sockets
+            .snapshot()
+            .physical
+            != 0
+        {
             changed.changed().await.unwrap();
         }
         while checks.try_recv().is_ok() {}
@@ -2032,7 +2393,13 @@ mod tests {
         probe.targets.send_modify(|_| {});
         checks.recv().await.unwrap();
         assert_eq!(probe.attempts.load(Ordering::Acquire), 2);
-        assert_eq!(pool.socket_budgets[0].snapshot().physical, 0);
+        assert_eq!(
+            pool.route(0, RouteRole::Download)
+                .sockets
+                .snapshot()
+                .physical,
+            0
+        );
         assert!(matches!(
             pool.health.lock().await.server(0).state(),
             ServerState::Healthy
@@ -2091,6 +2458,7 @@ mod tests {
             plan: None,
             runtime: tokio::runtime::Handle::current(),
             server: 1,
+            direction: Default::default(),
             egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
         });
         let pool = Arc::new(NntpPool::new(config));
@@ -2185,6 +2553,7 @@ mod tests {
             plan: None,
             runtime: tokio::runtime::Handle::current(),
             server: 1,
+            direction: Default::default(),
             egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
         });
         let pool = Arc::new(NntpPool::new(config));
@@ -2261,6 +2630,7 @@ mod tests {
             plan: None,
             runtime: tokio::runtime::Handle::current(),
             server: 1,
+            direction: Default::default(),
             egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
         });
         let pool = Arc::new(NntpPool::new(config));
@@ -2479,6 +2849,7 @@ mod tests {
             egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
             runtime: tokio::runtime::Handle::current(),
             server: 1,
+            direction: Default::default(),
         });
         route
     }
@@ -2529,7 +2900,7 @@ mod tests {
         let on = |path: &weaver_tunnel::pipe::DialPath| path.egress == 1 && path.proxies == [3];
         let mut closed = Vec::new();
         let mut slots = Vec::new();
-        for budget in &pool.socket_budgets[..2] {
+        for budget in pool.download_sockets().take(2) {
             let (tx, rx) = std::sync::mpsc::channel::<u64>();
             for _ in 0..20 {
                 let slot = budget.try_acquire().unwrap();
@@ -2603,7 +2974,11 @@ mod tests {
         let mut connections = Vec::new();
         while tunnel.has_room(SocketClass::Nntp, peer) {
             let permit = tunnel.take(SocketClass::Nntp, peer).ok().flatten().unwrap();
-            let slot = pool.socket_budgets[0].try_acquire().unwrap();
+            let slot = pool
+                .route(0, RouteRole::Download)
+                .sockets
+                .try_acquire()
+                .unwrap();
             slot.set_path(Some(&path));
             slot.active();
             connections.push((slot, permit));
@@ -2720,7 +3095,11 @@ mod tests {
             let permit = tunnel.take(SocketClass::Nntp, peer).ok().flatten().unwrap();
             let outcome = Arc::new(ConnectionOutcome::default());
             outcome.on_connected(permit.connected_signal());
-            let slot = pool.socket_budgets[0].try_acquire().unwrap();
+            let slot = pool
+                .route(0, RouteRole::Download)
+                .sockets
+                .try_acquire()
+                .unwrap();
             slot.set_path(Some(&path));
             slot.observe_outcome(Some(&outcome));
             (slot, permit, outcome)
@@ -3624,7 +4003,13 @@ mod tests {
                     .expect("the first two connections are served")
             })
             .collect();
-        assert_eq!(pool.socket_budgets[0].snapshot().physical, 2);
+        assert_eq!(
+            pool.route(0, RouteRole::Download)
+                .sockets
+                .snapshot()
+                .physical,
+            2
+        );
 
         let dropped = client
             .try_acquire_blocking_body_lane(&[], crate::ServerSet::EMPTY)
@@ -3851,7 +4236,9 @@ mod tests {
     #[tokio::test]
     async fn a_probe_given_back_for_want_of_a_socket_is_heard_of_once() {
         let pool = Arc::new(NntpPool::new(test_pool_config(1)));
-        let held: Vec<_> = std::iter::from_fn(|| pool.socket_budgets[0].try_acquire()).collect();
+        let held: Vec<_> =
+            std::iter::from_fn(|| pool.route(0, RouteRole::Download).sockets.try_acquire())
+                .collect();
         assert!(!held.is_empty(), "the server's every socket is held");
         pool.recovery_gates[0].quarantine(Duration::ZERO, None);
         let mut changes = pool.server_health_changes();
@@ -3873,5 +4260,164 @@ mod tests {
             "the probe is due again"
         );
         drop(held);
+    }
+
+    // A route that counts the times it hears a holdoff end.
+    #[derive(Default)]
+    struct HearsClearing(std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl weaver_tunnel::pipe::Dialer for HearsClearing {
+        async fn dial(
+            &self,
+            _: &weaver_tunnel::pipe::Target,
+        ) -> std::result::Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError>
+        {
+            Err(weaver_tunnel::pipe::DialError::Skipped(
+                "never dialled".into(),
+            ))
+        }
+        fn over_limit_cleared(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+        fn budget(&self) -> Duration {
+            Duration::from_secs(30)
+        }
+        fn describe(&self) -> String {
+            "hears clearing".into()
+        }
+    }
+
+    // A pool of one server with a download and a posting route of its own,
+    // and the two routes behind them.
+    fn two_route_pool(
+        runtime: &tokio::runtime::Runtime,
+    ) -> (NntpPool, Arc<HearsClearing>, Arc<HearsClearing>) {
+        let route = |inner: Arc<HearsClearing>| {
+            Arc::new(crate::route_dialer::RouteDialer {
+                inner,
+                plan: None,
+                egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
+                runtime: runtime.handle().clone(),
+                server: 1,
+                direction: Default::default(),
+            })
+        };
+        let (download, post) = (
+            Arc::new(HearsClearing::default()),
+            Arc::new(HearsClearing::default()),
+        );
+        let mut config = test_pool_config(2);
+        config.servers[0].server.dialer = route(Arc::clone(&download));
+        config.servers[0].post_dialer = Some(route(Arc::clone(&post)));
+        (NntpPool::new(config), download, post)
+    }
+
+    // A pool built again for a server with a transfer control keeps the
+    // posting route's sockets, as it keeps the download route's.
+    #[test]
+    fn a_rebuilt_pool_keeps_the_posting_routes_socket_budget() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let registry = crate::transfer::ServerTransferRegistry::new();
+        let control = registry.control(StableServerId::default());
+        let build = || {
+            let (pool, _, _) = two_route_pool(&runtime);
+            let mut config = test_pool_config(2);
+            config.servers[0].server.dialer = Arc::clone(&pool.configs[0].dialer);
+            config.servers[0].post_dialer = Some(Arc::clone(pool.routes[0].post_dialer()));
+            config.servers[0].transfer_control = Some(Arc::clone(&control));
+            NntpPool::new(config)
+        };
+        let first = build();
+        first.note_fresh_connect_outcome_on(
+            ServerId(0),
+            RouteRole::Post,
+            FreshConnectAdmission::Open,
+            &Err::<(), _>(NntpError::TooManyConnections),
+        );
+        let second = build();
+        let refusals =
+            |pool: &NntpPool, role| pool.route_socket_snapshot(0, role).provider_refusals;
+        assert_eq!(
+            (
+                refusals(&second, RouteRole::Post),
+                refusals(&second, RouteRole::Download)
+            ),
+            (1, 0)
+        );
+        assert!(Arc::ptr_eq(
+            &first.routes[0].get(RouteRole::Post).sockets,
+            &second.routes[0].get(RouteRole::Post).sockets
+        ));
+    }
+
+    // A provider refusing a posting connect is booked on the posting route's
+    // sockets, and one refusing a download connect on the download route's.
+    // The holdoff either arms is the server's.
+    #[test]
+    fn an_over_limit_refusal_is_booked_on_the_route_dialled() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let (pool, _, _) = two_route_pool(&runtime);
+        let refusals = |role| pool.route_socket_snapshot(0, role).provider_refusals;
+        let refused: Result<()> = Err(NntpError::TooManyConnections);
+
+        pool.note_fresh_connect_outcome_on(
+            ServerId(0),
+            RouteRole::Post,
+            FreshConnectAdmission::Open,
+            &refused,
+        );
+        assert_eq!(
+            (refusals(RouteRole::Post), refusals(RouteRole::Download)),
+            (1, 0)
+        );
+        assert!(pool.is_over_limit(ServerId(0)), "the server is held off");
+
+        pool.note_fresh_connect_outcome_on(
+            ServerId(0),
+            RouteRole::Download,
+            FreshConnectAdmission::Open,
+            &refused,
+        );
+        assert_eq!(
+            (refusals(RouteRole::Post), refusals(RouteRole::Download)),
+            (1, 1)
+        );
+        pool.note_provider_over_limit(ServerId(0));
+        assert_eq!(
+            (refusals(RouteRole::Post), refusals(RouteRole::Download)),
+            (1, 2)
+        );
+    }
+
+    // The provider's limit is one per server: a probe admitted on either
+    // route ends the holdoff for both, and both routes hear it.
+    #[test]
+    fn an_admitted_probe_on_either_route_clears_both() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        for role in [RouteRole::Post, RouteRole::Download] {
+            let (pool, download, post) = two_route_pool(&runtime);
+            pool.note_provider_over_limit_on(ServerId(0), role);
+            pool.over_limit_until[0].store(unix_epoch_ms() - 1, Ordering::Release);
+            let probe = pool.admit_fresh_connect(ServerId(0)).unwrap();
+            assert!(matches!(probe, FreshConnectAdmission::Probe { .. }));
+            pool.note_fresh_connect_outcome_on::<()>(ServerId(0), role, probe, &Ok(()));
+
+            assert!(!pool.is_over_limit(ServerId(0)));
+            assert_eq!(
+                (
+                    download.0.load(Ordering::SeqCst),
+                    post.0.load(Ordering::SeqCst)
+                ),
+                (1, 1),
+                "{role:?}"
+            );
+        }
     }
 }

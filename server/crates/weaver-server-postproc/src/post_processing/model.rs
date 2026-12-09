@@ -1268,6 +1268,37 @@ pub struct PostProcessingFacts {
     // is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<std::path::PathBuf>,
+    // The delivery-relative path, lowercased, of the largest delivered file
+    // a PAR2 or PAR3 set with readable names describes, kept from the moment
+    // the final move begins: a resumed move's rename pass keeps that file's
+    // name without the graph that ruled it. A value past
+    // `MAX_RECOVERY_NAMED_PATH_BYTES`, or one that does not decode, reads as
+    // none.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "recovery_named_path"
+    )]
+    pub recovery_named: Option<String>,
+}
+
+// The longest `PostProcessingFacts::recovery_named` kept: PATH_MAX on Linux.
+pub const MAX_RECOVERY_NAMED_PATH_BYTES: usize = 4096;
+
+// `recovery_named` as kept, or none for a value too long or of another shape.
+fn recovery_named_path<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Kept {
+        Path(String),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Option::<Kept>::deserialize(deserializer)? {
+        Some(Kept::Path(path)) if path.len() <= MAX_RECOVERY_NAMED_PATH_BYTES => Some(path),
+        _ => None,
+    })
 }
 
 // How a job that delivered ended, as its graph ruled: whole or in part, the

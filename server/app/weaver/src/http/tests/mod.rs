@@ -217,6 +217,7 @@ fn test_config() -> SharedConfig {
         upload_cap: None,
         seeding: None,
         torrent: Default::default(),
+        posting: Default::default(),
         data_dir: "/tmp/weaver".to_string(),
         hardware_profile: None,
         intermediate_dir: None,
@@ -2116,6 +2117,8 @@ mod renders_prometheus_metrics_for;
 mod restart_handler_tests;
 mod setup_handler_tests;
 mod torrent_graphql;
+mod upload_nzb_tests;
+mod upload_torrent_tests;
 
 #[tokio::test]
 async fn stored_backup_create_challenges_only_expired_administrators() {

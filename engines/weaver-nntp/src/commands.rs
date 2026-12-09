@@ -60,6 +60,9 @@ pub enum Command {
     // Request the server's current date and time (RFC 3977 DATE).
     // Lightweight command suitable for health probes.
     Date,
+    // Offer an article (RFC 3977 POST). The article itself follows only
+    // after the server's 340, and this command is never pipelined.
+    Post,
 }
 
 impl Command {
@@ -106,6 +109,9 @@ impl Command {
             }
             Command::Date => {
                 buf.extend_from_slice(b"DATE");
+            }
+            Command::Post => {
+                buf.extend_from_slice(b"POST");
             }
         }
         buf.extend_from_slice(b"\r\n");
@@ -212,6 +218,14 @@ mod tests {
     #[test]
     fn encode_quit() {
         assert_eq!(Command::Quit.encode().as_ref(), b"QUIT\r\n");
+    }
+
+    #[test]
+    fn encode_post() {
+        assert_eq!(Command::Post.encode().as_ref(), b"POST\r\n");
+        // The 340 and the 240 are single lines; the article goes the other
+        // way.
+        assert!(!Command::Post.expects_multiline());
     }
 
     #[test]

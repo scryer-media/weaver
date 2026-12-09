@@ -33,6 +33,7 @@ pub mod fused_yenc;
 pub mod health;
 pub mod plan_timing;
 pub mod pool;
+pub mod post_article;
 pub mod provider_policy;
 pub mod recovery;
 pub mod response;
@@ -46,8 +47,11 @@ pub mod socket_budget;
 pub mod tls;
 pub mod transfer;
 pub mod types;
+pub mod upload;
 pub mod uu;
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod pool_fixtures;
 #[cfg(test)]
 mod test_support;
 
@@ -56,7 +60,11 @@ pub use address_plan::{
     ADDRESS_ATTEMPT_LIMIT, ADDRESS_REPLAN_INTERVAL, AddressPlanSnapshot, AddressSnapshot,
     RaceReason, SUSPECT_AFTER_FAILURES,
 };
-pub use blocking::{BlockingBodyLane, BlockingLaneStats, BlockingNntpConnection};
+pub use blocking::{
+    BlockingBodyLane, BlockingLaneStats, BlockingNntpConnection, BlockingPostLane,
+    POST_WRITE_FLOOR_BYTES_PER_SEC, PostDisposition, PostFailure, PostPoint, PostVerdict, Posted,
+    post_verdict,
+};
 pub use client::{
     BodyLaneMode, BodyServerSelection, DecodedBody, DecodedBodyError, DecodedBodyTrace, NntpClient,
 };
@@ -65,6 +73,11 @@ pub use connection::{PipeliningCapability, ServerConfig};
 pub use error::{NntpError, Result};
 pub use health::{CooldownReason, HealthConfig, HealthTracker, ServerHealth, ServerState};
 pub use pool::{NntpPool, PoolConfig, ServerId, ServerIdentity, ServerPoolConfig};
+pub use post_article::{
+    BuiltArticle, PostArticleError, PostHeaders, PostPart, build_article, write_head,
+    write_headers, write_tail, write_ybegin,
+};
+pub use server_caps::Posting;
 pub use server_set::{MAX_PROVIDERS, ServerRemap, ServerSet};
 pub use tls::TlsCipherPreference;
 pub use types::{ArticleId, Capabilities, MultiLineResponse, Response, StatusCode};

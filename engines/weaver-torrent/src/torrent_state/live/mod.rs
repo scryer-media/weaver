@@ -339,10 +339,6 @@ pub struct TorrentStateLive {
     // `session::add_extension`).
     pex: bool,
 
-    // Whether the torrent super-seeds: asked to, and a seed when this run
-    // began (libtorrent `torrent::m_super_seeding`, turned off for a torrent
-    // that is not a seed).
-    super_seeding: bool,
     // Whether the peers were last told we only upload (libtorrent tells
     // them on each change, `torrent::send_upload_only`).
     told_upload_only: AtomicBool,

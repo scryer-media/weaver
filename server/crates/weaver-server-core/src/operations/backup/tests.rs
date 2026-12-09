@@ -43,6 +43,7 @@ fn sample_config() -> Config {
         upload_cap: None,
         seeding: None,
         torrent: Default::default(),
+        posting: Default::default(),
         data_dir: "/old/data".into(),
         hardware_profile: None,
         intermediate_dir: Some("/old/data/intermediate".into()),
@@ -59,6 +60,7 @@ fn sample_config() -> Config {
             supports_pipelining: true,
             pipelining_depth: None,
             tls_name_mismatch_certificate_der: Some(vec![0x30, 0x82, 0x01, 0x0a]),
+            posting_allowed: true,
             priority: 0,
             backfill: false,
             retention_days: 0,
@@ -267,6 +269,8 @@ async fn export_and_import_stable_state_roundtrip() {
     let restored = dest.load_config().unwrap();
     assert_eq!(restored.data_dir, "/old/data");
     assert_eq!(restored.servers.len(), 1);
+    // A legacy import never gives a server leave to post.
+    assert!(!restored.servers[0].posting_allowed);
     assert_eq!(restored.servers[0].max_download_speed, 2_000_000);
     assert_eq!(
         restored.servers[0].tls_name_mismatch_certificate_der,
@@ -480,6 +484,9 @@ async fn postgres_export_and_import_use_the_portable_sqlite_backup() {
     let target_config = target.load_config().unwrap();
     assert_eq!(target_config.data_dir, "/old/data");
     assert_eq!(target_config.servers[0].host, "news.example.com");
+    // The source allows posting; a legacy import never does.
+    assert!(sample_config().servers[0].posting_allowed);
+    assert!(!target_config.servers[0].posting_allowed);
     assert_eq!(target_config.categories[0].name, "tv");
 
     drop(source);

@@ -27,12 +27,13 @@ pub fn spawn_maintenance_worker(
     handle: SchedulerHandle,
     config: SharedConfig,
     startup_disk_work: StartupDiskGate,
+    posting: crate::posting::PostingService,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         startup_disk_work.wait().await;
         run_maintenance_pass(db.clone(), staging_roots(&complete_dir, &config).await).await;
         run_job_files_sweep(&handle, &config).await;
-        run_history_retention(&db, &config).await;
+        run_history_retention(&db, &config, &posting).await;
 
         let mut interval = tokio::time::interval_at(
             tokio::time::Instant::now() + MAINTENANCE_INTERVAL,
@@ -44,15 +45,27 @@ pub fn spawn_maintenance_worker(
             interval.tick().await;
             run_maintenance_pass(db.clone(), staging_roots(&complete_dir, &config).await).await;
             run_job_files_sweep(&handle, &config).await;
-            run_history_retention(&db, &config).await;
+            run_history_retention(&db, &config, &posting).await;
         }
     })
 }
 
 // History entries older than the retention setting go to the durable delete
 // queue, without their files.
-async fn run_history_retention(db: &Database, config: &SharedConfig) {
-    let days = config.read().await.history_retention_days();
+async fn run_history_retention(
+    db: &Database,
+    config: &SharedConfig,
+    posting: &crate::posting::PostingService,
+) {
+    // Torrent jobs share the upload tables: they are pruned while either
+    // kind is on.
+    let (days, uploads_on) = {
+        let config = config.read().await;
+        (
+            config.history_retention_days(),
+            config.posting.enabled || config.torrent.enabled,
+        )
+    };
     if days == 0 {
         return;
     }
@@ -74,6 +87,24 @@ async fn run_history_retention(db: &Database, config: &SharedConfig) {
         }
         Err(error) => {
             tracing::warn!(error = %error, "history retention worker panicked");
+        }
+    }
+
+    // Settled upload jobs follow the same setting, with their NZB and
+    // .torrent files, through the posting service so the presence of jobs
+    // follows a prune. While posting and torrents are off nothing of it is
+    // read.
+    if !uploads_on {
+        return;
+    }
+    let now_ms = now.saturating_mul(1000);
+    match posting.prune_settled(days, now_ms).await {
+        Ok(0) => {}
+        Ok(pruned) => {
+            tracing::info!(days, pruned, "removed upload jobs past their retention");
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, "upload retention pass failed");
         }
     }
 }

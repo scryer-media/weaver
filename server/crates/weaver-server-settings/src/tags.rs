@@ -27,7 +27,9 @@ use tokio::sync::watch;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database;
-use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx, max_rows_for_tx};
+use weaver_server_db::persistence::sql_runtime::{
+    SqlArg, SqlRuntime, SqlTx, max_rows_for_engine, max_rows_for_tx,
+};
 
 /// A tag as given, trimmed; `None` when it is not a tag: empty, or with a
 /// comma in it (qBittorrent `Tag::isValid`).
@@ -332,17 +334,19 @@ fn stored_ids(job_ids: &[JobId]) -> Result<Vec<i64>, StateError> {
     Ok(ids)
 }
 
-// The ids among `ids` of a job Weaver has: queued, a torrent, or in history.
+// The ids among `ids` of a job Weaver has: queued, a torrent, in history,
+// or an upload job.
 async fn known_jobs_tx(tx: &mut SqlTx<'_>, ids: &[i64]) -> Result<Vec<i64>, StateError> {
     let mut known = BTreeSet::new();
-    for chunk in ids.chunks(max_rows_for_tx(tx, 3)) {
+    for chunk in ids.chunks(max_rows_for_tx(tx, 4)) {
         let (placeholders, args) = id_args(chunk);
         let sql = format!(
             "SELECT job_id FROM active_jobs WHERE job_id IN ({placeholders})
              UNION SELECT job_id FROM torrents WHERE job_id IN ({placeholders})
-             UNION SELECT job_id FROM job_history WHERE job_id IN ({placeholders})"
+             UNION SELECT job_id FROM job_history WHERE job_id IN ({placeholders})
+             UNION SELECT id AS job_id FROM upload_jobs WHERE id IN ({placeholders})"
         );
-        let args: Vec<SqlArg> = args.iter().cloned().cycle().take(args.len() * 3).collect();
+        let args: Vec<SqlArg> = args.iter().cloned().cycle().take(args.len() * 4).collect();
         for row in tx.fetch_all(&sql, &args).await? {
             known.insert(row.i64("job_id")?);
         }
@@ -596,6 +600,18 @@ async fn tags_of_jobs_tx(
         .collect())
 }
 
+// `tags`, cleaned, go on each job `job_ids` names, made as they do, in the
+// caller's transaction: for a job written in that same transaction. The
+// caller tells the tag cache once it commits.
+pub async fn put_job_tags_tx(
+    tx: &mut SqlTx<'_>,
+    job_ids: &[i64],
+    tags: &[String],
+) -> Result<(), StateError> {
+    let tags = clean_tags(tags.iter().map(String::as_str));
+    put_tags_tx(tx, job_ids, &tags).await
+}
+
 // Every tag row of the jobs `job_ids` names goes, with their history.
 pub async fn delete_job_tags_tx(tx: &mut SqlTx<'_>, job_ids: &[i64]) -> Result<(), StateError> {
     take_tags_tx(tx, job_ids, None).await
@@ -612,6 +628,7 @@ pub trait TagsQueries {
     fn tag_revision(&self) -> u64;
     fn subscribe_tag_changes(&self) -> watch::Receiver<u64>;
     fn job_tags(&self, job_id: JobId) -> Result<Vec<String>, StateError>;
+    fn tags_of_jobs(&self, job_ids: &[JobId]) -> Result<HashMap<u64, Vec<String>>, StateError>;
     fn made_tags(&self) -> Result<Vec<String>, StateError>;
     fn create_tags<'a>(&self, tags: impl IntoIterator<Item = &'a str>) -> Result<(), StateError>;
     fn delete_tags<'a>(&self, tags: impl IntoIterator<Item = &'a str>) -> Result<(), StateError>;
@@ -715,6 +732,54 @@ impl<T: TagStore> TagsQueries for T {
             .collect::<Result<Vec<_>, _>>()
         })?;
         Ok(sorted_tags(tags))
+    }
+
+    /// The tags of each job `job_ids` names, in [`tag_order`]; a job with
+    /// none is left out. From the tags in memory when nothing changed them
+    /// since, else read by the jobs' ids on the table's key, one statement
+    /// per bind limit, never every job's.
+    fn tags_of_jobs(&self, job_ids: &[JobId]) -> Result<HashMap<u64, Vec<String>>, StateError> {
+        if let Some(snapshot) = self.cached_tag_snapshot() {
+            return Ok(job_ids
+                .iter()
+                .filter_map(|&id| {
+                    let tags = snapshot.of(id);
+                    (!tags.is_empty()).then(|| (id.0, tags.to_vec()))
+                })
+                .collect());
+        }
+        let ids: Vec<i64> = job_ids
+            .iter()
+            .filter_map(|id| i64::try_from(id.0).ok())
+            .collect();
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let datastore = self.datastore();
+        let rows = self.run_sql_blocking_read(async move {
+            let mut rows = Vec::new();
+            for chunk in ids.chunks(max_rows_for_engine(datastore.engine(), 1)) {
+                let (placeholders, args) = id_args(chunk);
+                for row in SqlRuntime::fetch_all(
+                    datastore.read_exec(),
+                    &format!("SELECT job_id, tag FROM job_tags WHERE job_id IN ({placeholders})"),
+                    &args,
+                )
+                .await?
+                {
+                    rows.push((row.i64("job_id")?, row.text("tag")?));
+                }
+            }
+            Ok(rows)
+        })?;
+        let mut by_job: HashMap<u64, Vec<String>> = HashMap::new();
+        for (id, tag) in rows {
+            by_job.entry(id as u64).or_default().push(tag);
+        }
+        Ok(by_job
+            .into_iter()
+            .map(|(id, tags)| (id, sorted_tags(tags)))
+            .collect())
     }
 
     /// Every tag made, in [`tag_order`]. From the tags in memory when

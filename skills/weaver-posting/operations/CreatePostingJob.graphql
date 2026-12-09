@@ -1,0 +1,17 @@
+# Write. Makes a posting job and queues it: its files are posted to Usenet.
+# The settings are resolved as PostingPlan shows and frozen into the job.
+# Run PostingPlan with the same input first. Needs the operator's yes on the
+# plan: name, files, groups, From, servers that may post. Refused with
+# POSTING_DISABLED while posting is off. Scope: CONTROL.
+# Variables: {"input": {"name": "Holiday photos", "baseDir": "/data/complete/photos",
+#   "inputs": ["2026"], "profile": null, "overrides": {"groups": ["alt.binaries.test"]},
+#   "tags": []}}
+mutation CreatePostingJob($input: PostingJobInput!) {
+  createPostingJob(input: $input) {
+    id
+    name
+    status
+    totalBytes
+    totalArticles
+  }
+}

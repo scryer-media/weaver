@@ -153,6 +153,7 @@ fn server_crud() {
         supports_pipelining: false,
         pipelining_depth: None,
         tls_name_mismatch_certificate_der: Some(vec![0x30, 0x82, 0x01, 0x0a]),
+        posting_allowed: true,
         priority: 0,
         backfill: false,
         retention_days: 0,
@@ -179,16 +180,19 @@ fn server_crud() {
         servers[0].tls_name_mismatch_certificate_der,
         server.tls_name_mismatch_certificate_der
     );
+    assert!(servers[0].posting_allowed);
 
     let mut updated = server.clone();
     updated.connections = 20;
     updated.max_download_speed = 5_000_000;
     updated.tls_name_mismatch_certificate_der = None;
+    updated.posting_allowed = false;
     db.update_server(&updated).unwrap();
     let servers = db.list_servers().unwrap();
     assert_eq!(servers[0].connections, 20);
     assert_eq!(servers[0].max_download_speed, 5_000_000);
     assert_eq!(servers[0].tls_name_mismatch_certificate_der, None);
+    assert!(!servers[0].posting_allowed);
 
     assert!(db.delete_server(1).unwrap());
     assert!(!db.delete_server(1).unwrap());
@@ -233,6 +237,26 @@ fn the_peer_source_switches_read_on_until_saved_off() {
             "{key}"
         );
     }
+}
+
+// A fresh database holds no posting key and reads posting off. Saving it on
+// and off writes the one key, and reads back as saved.
+#[test]
+fn posting_is_off_until_turned_on() {
+    let db = Database::open_in_memory().unwrap();
+    assert!(!db.load_config().unwrap().posting.enabled);
+    assert_eq!(db.get_setting("posting.enabled").unwrap(), None);
+
+    db.save_posting_config(crate::settings::PostingConfig { enabled: true })
+        .unwrap();
+    assert!(db.load_config().unwrap().posting.enabled);
+    db.save_posting_config(crate::settings::PostingConfig::default())
+        .unwrap();
+    assert_eq!(
+        db.get_setting("posting.enabled").unwrap().as_deref(),
+        Some("false")
+    );
+    assert!(!db.load_config().unwrap().posting.enabled);
 }
 
 #[test]
@@ -301,6 +325,7 @@ fn config_roundtrip() {
             supports_pipelining: true,
             pipelining_depth: None,
             tls_name_mismatch_certificate_der: None,
+            posting_allowed: true,
             priority: 0,
             backfill: false,
             retention_days: 0,
@@ -359,11 +384,14 @@ fn config_roundtrip() {
             enable_srrdb_lookup: Some(true),
         }),
         metrics: Default::default(),
+        posting: crate::settings::PostingConfig { enabled: true },
         config_path: None,
     };
 
     db.save_config(&config).unwrap();
     let loaded = db.load_config().unwrap();
+    assert!(loaded.posting.enabled);
+    assert!(loaded.servers[0].posting_allowed);
 
     assert_eq!(loaded.data_dir, "/tmp/weaver");
     assert_eq!(

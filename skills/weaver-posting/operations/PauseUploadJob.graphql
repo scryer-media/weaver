@@ -1,0 +1,11 @@
+# Write. Pauses an upload job: a run stops after the article in flight, staging kept.
+# A queued or held job waits for a resume. Works while posting is off.
+# Needs the operator's yes naming the job. Scope: CONTROL.
+# Variables: {"id": 1}
+mutation PauseUploadJob($id: Int!) {
+  pauseUploadJob(id: $id) {
+    id
+    name
+    status
+  }
+}

@@ -300,6 +300,22 @@ pub(crate) fn draft_route(
         .map_err(route_error)
 }
 
+// Refuse a posting route the operator may not save, by its code, as
+// `draft_route` refuses a download route. Nothing is built or dialled.
+pub(crate) fn validate_posting_route(
+    ctx: &Context<'_>,
+    change: &weaver_server_core::servers::persistence::PostingRouteChange,
+) -> Result<()> {
+    use weaver_server_core::servers::persistence::PostingRouteChange;
+    let PostingRouteChange::Save(policy) = change else {
+        return Ok(());
+    };
+    runtime(ctx)?
+        .network
+        .validate_policy(policy)
+        .map_err(refusal_error)
+}
+
 // A route that could not be built, worded as it stands, under the code of
 // its kind.
 pub(crate) fn route_error(error: proxies::RouteError) -> async_graphql::Error {
@@ -579,6 +595,39 @@ fn status_for(ctx: &Context<'_>, consumer: Consumer) -> Result<RoutingStatus> {
             .collect(),
     })
 }
+// Server `id`'s saved posting route, `None` when it has none.
+async fn saved_posting_policy(
+    ctx: &Context<'_>,
+    id: u32,
+) -> Result<Option<proxies::RoutingPolicy>> {
+    let db = ctx.data::<Database>()?.clone();
+    spawn_blocking_db("network.posting_route", move || {
+        db.saved_routing_policy(Consumer::Post(id))
+    })
+    .await
+}
+async fn posting_route_for(
+    ctx: &Context<'_>,
+    id: u32,
+) -> Result<Option<crate::networking::RouteGql>> {
+    Ok(saved_posting_policy(ctx, id).await?.map(Into::into))
+}
+async fn posting_policy_for(ctx: &Context<'_>, id: u32) -> Result<Option<RoutingPolicyGql>> {
+    Ok(saved_posting_policy(ctx, id).await?.map(Into::into))
+}
+// The posting route's state, once the routes in force hold it; `None` while
+// the server posts on its download route.
+fn posting_status_for(ctx: &Context<'_>, id: u32) -> Result<Option<RoutingStatus>> {
+    let consumer = Consumer::Post(id);
+    let routed = ctx
+        .data::<SchedulerHandle>()?
+        .proxy_runtime()
+        .is_some_and(|runtime| runtime.routes_consumer(consumer));
+    if !routed {
+        return Ok(None);
+    }
+    status_for(ctx, consumer).map(Some)
+}
 #[ComplexObject]
 impl crate::servers::types::Server {
     async fn route(&self, ctx: &Context<'_>) -> Result<crate::networking::RouteGql> {
@@ -596,6 +645,25 @@ impl crate::servers::types::Server {
     }
     async fn routing_status(&self, ctx: &Context<'_>) -> Result<RoutingStatus> {
         status_for(ctx, Consumer::Server(self.id))
+    }
+    /// The route the server's posts leave on, or null when it posts on its
+    /// download route.
+    async fn posting_route(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<crate::networking::RouteGql>> {
+        posting_route_for(ctx, self.id).await
+    }
+    #[graphql(
+        deprecation = "Use postingRoute for the full route; postingRouting is the first-leg projection."
+    )]
+    async fn posting_routing(&self, ctx: &Context<'_>) -> Result<Option<RoutingPolicyGql>> {
+        posting_policy_for(ctx, self.id).await
+    }
+    /// The posting route's state, or null when the server posts on its
+    /// download route.
+    async fn posting_routing_status(&self, ctx: &Context<'_>) -> Result<Option<RoutingStatus>> {
+        posting_status_for(ctx, self.id)
     }
 }
 #[ComplexObject]
@@ -635,5 +703,24 @@ impl crate::servers::types::ServerDetails {
     }
     async fn routing_status(&self, ctx: &Context<'_>) -> Result<RoutingStatus> {
         status_for(ctx, Consumer::Server(self.id))
+    }
+    /// The route the server's posts leave on, or null when it posts on its
+    /// download route.
+    async fn posting_route(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<crate::networking::RouteGql>> {
+        posting_route_for(ctx, self.id).await
+    }
+    #[graphql(
+        deprecation = "Use postingRoute for the full route; postingRouting is the first-leg projection."
+    )]
+    async fn posting_routing(&self, ctx: &Context<'_>) -> Result<Option<RoutingPolicyGql>> {
+        posting_policy_for(ctx, self.id).await
+    }
+    /// The posting route's state, or null when the server posts on its
+    /// download route.
+    async fn posting_routing_status(&self, ctx: &Context<'_>) -> Result<Option<RoutingStatus>> {
+        posting_status_for(ctx, self.id)
     }
 }

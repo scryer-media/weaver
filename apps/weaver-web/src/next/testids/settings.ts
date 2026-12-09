@@ -60,6 +60,7 @@ export const testIds = {
   confirmAccept: "confirm-accept",
   confirmDismiss: "confirm-dismiss",
   confirmAlternative: "confirm-alternative",
+  confirmOnceRemember: "confirm-once-remember",
 
   // The file and folder picker.
   pickerPath: "picker-path",

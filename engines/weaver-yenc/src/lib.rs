@@ -44,8 +44,8 @@ pub use decode::{
     finish_streaming_article, finish_streaming_result, max_decoded_len,
 };
 pub use encode::{
-    EncodeError, EncoderTier, encode, encode_body, encode_body_append, encode_body_with_tier,
-    encode_max_len, encode_part,
+    BodyEncoder, EncodeError, EncoderTier, encode, encode_body, encode_body_append,
+    encode_body_with_tier, encode_max_len, encode_part,
 };
 pub use error::YencError;
 pub use header::extract_filename_from_subject;

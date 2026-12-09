@@ -124,6 +124,43 @@ fn recall_is_not_a_refund_and_only_targets_one_socket() {
     assert_eq!(budget.snapshot().physical, 0);
 }
 
+// A post waiting for a permit reads as unserved only until an idle socket is
+// recalled for it, and not at all once it stops waiting.
+#[test]
+fn a_waiting_post_is_unserved_until_a_recall_serves_it() {
+    let budget = SocketBudget::new(1);
+    let socket = budget.try_acquire().unwrap();
+    socket.active();
+    assert!(!budget.post_waits_unserved(), "no post waits");
+
+    let waiter = budget.wait_for_permit();
+    assert!(
+        budget.post_waits_unserved(),
+        "a busy socket is not recalled, so the post is unserved"
+    );
+    let (send, recv) = std::sync::mpsc::channel();
+    socket.idle(
+        SocketPhase::OwnedIdle,
+        Arc::new(move |id| send.send(id).unwrap()),
+    );
+    assert_eq!(recv.try_recv().unwrap(), socket.id());
+    assert!(
+        !budget.post_waits_unserved(),
+        "the recall served the waiting post"
+    );
+    drop(waiter);
+    assert!(!budget.post_waits_unserved(), "the post left");
+
+    let waiter = budget.wait_for_permit();
+    assert!(budget.post_waits_unserved(), "nothing idle to recall");
+    drop(waiter);
+    assert!(
+        !budget.post_waits_unserved(),
+        "a post that leaves unserved is not counted"
+    );
+    drop(socket);
+}
+
 #[test]
 fn cap_reduction_drains_without_replacement_growth() {
     let budget = SocketBudget::new(3);

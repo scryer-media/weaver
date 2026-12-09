@@ -466,6 +466,7 @@ async fn the_rename_pass_sees_staging_and_working_output_as_one_delivery() {
         Some(DeliveryNamingPlan {
             job_display_name: "Silver Horizon 2024".to_string(),
             srrdb: None,
+            recovery: Default::default(),
         }),
         DeliveryPolicySource::Job(Arc::new(PostProcessingSettings::default())),
         HashSet::new(),
