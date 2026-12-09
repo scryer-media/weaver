@@ -911,6 +911,10 @@ export const nextIt: LocaleDictionary = {
     "In attesa: accesso rifiutato da {{server}}",
   "next.status.wait.connections_posting":
     "In attesa di una connessione: i caricamenti le usano tutte",
+  "next.status.wait.byte_pressure":
+    "In attesa: i dati scaricati sono ancora in scrittura",
+  "next.status.wait.no_server": "Nessun server configurato",
+  "next.status.wait.checkpoint": "Trattenuto dal checkpoint di riavvio",
   "next.status.diskShort": "Scrittura su disco",
   "next.status.diskWriting":
     "Scrittura su disco · {{waiting}} in attesa su {{volume}} · {{rate}}",
