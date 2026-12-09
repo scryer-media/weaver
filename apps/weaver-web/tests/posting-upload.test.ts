@@ -6,6 +6,15 @@ import test from "node:test";
 import {
   compressOn,
   EMPTY_LAYER,
+  EMPTY_TORRENT_DRAFT,
+  offeredKinds,
+  parseTrackerTiers,
+  postingSettled,
+  TORRENT_PIECE_SIZES,
+  torrentDraftReady,
+  torrentInput,
+  uploadStatusKey,
+  uploadTorrentPath,
   missingRequired,
   numberText,
   parsePostingNumber,
@@ -39,14 +48,104 @@ test("each scope gets the posting actions its API guards allow", () => {
   });
 });
 
-test("the new-job tab needs posting on and a key that may make a job", () => {
-  const tabs = (scope: string, addsOffered: boolean) =>
-    postingTabs(addsOffered, postingAbilities(scope));
+test("the new-job tab needs posting or torrents on and a key that may make a job", () => {
+  const tabs = (scope: string, usenet: boolean, torrent = false) =>
+    postingTabs({ usenet, torrent }, postingAbilities(scope));
   assert.deepEqual(tabs("READ", true), ["jobs"]);
   assert.deepEqual(tabs("CONTROL", true), ["jobs", "new"]);
   assert.deepEqual(tabs("CONTROL", false), ["jobs"]);
+  assert.deepEqual(tabs("CONTROL", false, true), ["jobs", "new"]);
+  assert.deepEqual(tabs("READ", false, true), ["jobs"]);
   assert.deepEqual(tabs("ADMIN", true), ["jobs", "new", "settings"]);
   assert.deepEqual(tabs("ADMIN", false), ["jobs", "settings"]);
+});
+
+test("the New tab offers each kind whose switch is on, Usenet first", () => {
+  assert.deepEqual(offeredKinds({ usenet: true, torrent: true }), [
+    "USENET",
+    "TORRENT",
+  ]);
+  assert.deepEqual(offeredKinds({ usenet: false, torrent: true }), ["TORRENT"]);
+  assert.deepEqual(offeredKinds({ usenet: false, torrent: false }), []);
+});
+
+test("tracker tiers are lines, a blank line between tiers", () => {
+  assert.deepEqual(parseTrackerTiers(""), []);
+  assert.deepEqual(
+    parseTrackerTiers(
+      "\n https://a.test/announce \nhttps://b.test/announce\n\n\n\r\nudp://c.test:80\n\n",
+    ),
+    [
+      ["https://a.test/announce", "https://b.test/announce"],
+      ["udp://c.test:80"],
+    ],
+  );
+});
+
+test("a torrent job input sends only what the draft sets", () => {
+  assert.deepEqual(
+    torrentInput({ ...EMPTY_TORRENT_DRAFT, sourcePath: " /data/show " }),
+    {
+      sourcePath: "/data/show",
+      format: "HYBRID",
+      private: false,
+      ignoreDotfiles: true,
+      startSeeding: true,
+    },
+  );
+  assert.deepEqual(
+    torrentInput({
+      ...EMPTY_TORRENT_DRAFT,
+      sourcePath: "/d",
+      format: "V1",
+      pieceLength: 65_536,
+      private: true,
+      trackers: "https://a.test/announce",
+      webSeeds: " https://s.test/f \n",
+      comment: " made ",
+      source: "TRK",
+    }),
+    {
+      sourcePath: "/d",
+      format: "V1",
+      pieceLength: 65_536,
+      private: true,
+      ignoreDotfiles: true,
+      startSeeding: true,
+      trackers: [["https://a.test/announce"]],
+      webSeeds: ["https://s.test/f"],
+      comment: "made",
+      source: "TRK",
+    },
+  );
+  assert.equal(torrentDraftReady(EMPTY_TORRENT_DRAFT), false);
+  assert.equal(
+    torrentDraftReady({ ...EMPTY_TORRENT_DRAFT, sourcePath: "/d" }),
+    true,
+  );
+});
+
+test("piece sizes run from 16 KiB to 128 MiB in powers of two", () => {
+  assert.equal(TORRENT_PIECE_SIZES[0], 16_384);
+  assert.equal(TORRENT_PIECE_SIZES.at(-1), 128 * 1024 * 1024);
+  assert.equal(TORRENT_PIECE_SIZES.length, 14);
+});
+
+test("a torrent job's Preparing reads as hashing", () => {
+  assert.equal(
+    uploadStatusKey("TORRENT", "PREPARING"),
+    "next.posting.status.HASHING",
+  );
+  assert.equal(
+    uploadStatusKey("USENET", "PREPARING"),
+    "next.posting.status.PREPARING",
+  );
+  assert.equal(
+    uploadStatusKey("TORRENT", "CREATED"),
+    "next.posting.status.CREATED",
+  );
+  assert.equal(postingSettled("CREATED"), true);
+  assert.equal(uploadTorrentPath(7), "api/uploads/7/torrent");
 });
 
 test("numeric fields hold the server's bounds, inclusive", () => {

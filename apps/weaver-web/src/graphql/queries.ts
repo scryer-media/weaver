@@ -1060,6 +1060,8 @@ const UPLOAD_PRESENCE_FIELDS = `
     enabled
     jobs
     running
+    torrentJobs
+    torrentRunning
   }
 `;
 

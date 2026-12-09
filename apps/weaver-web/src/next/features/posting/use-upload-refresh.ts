@@ -7,8 +7,8 @@ import { createUploadRefresh, type UploadRefresh } from "./upload-refresh";
 
 /**
  * Reads an Upload view again as `createUploadRefresh` says, from the upload
- * presence the shell already holds. `polling` undefined polls while a run is
- * under way.
+ * presence the shell already holds. `polling` undefined polls while a run of
+ * either kind is under way.
  */
 export function useUploadRefresh(
   run: () => void,
@@ -18,9 +18,16 @@ export function useUploadRefresh(
   const presence = useNextDataSelector((data) => data.uploadPresence);
   const jobs = presence?.jobs;
   const running = presence?.running;
+  const torrentJobs = presence?.torrentJobs;
+  const torrentRunning = presence?.torrentRunning;
   const known =
-    jobs === undefined || running === undefined ? null : { jobs, running };
-  const polls = polling ?? running === true;
+    jobs === undefined ||
+    running === undefined ||
+    torrentJobs === undefined ||
+    torrentRunning === undefined
+      ? null
+      : { jobs, running, torrentJobs, torrentRunning };
+  const polls = polling ?? (running === true || torrentRunning === true);
 
   const latestRun = useRef(run);
   latestRun.current = run;
@@ -39,5 +46,5 @@ export function useUploadRefresh(
   }, [periodMs]);
   useEffect(() => {
     refresh.current?.update(latest.current.known, latest.current.polls);
-  }, [jobs, running, polls]);
+  }, [jobs, running, torrentJobs, torrentRunning, polls]);
 }

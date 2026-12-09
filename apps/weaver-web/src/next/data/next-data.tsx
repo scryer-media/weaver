@@ -56,6 +56,7 @@ import {
 } from "./torrents-shown";
 import {
   postingStateFrom,
+  uploadStateFrom,
   type PostingState,
   type UploadPresence,
 } from "./posting-shown";
@@ -181,9 +182,14 @@ export interface NextData {
   torrentPresence: TorrentPresence | undefined;
   /**
    * Whether posting things show. Read through `usePostingShown` or
-   * `PostingOnly`, never here.
+   * `postingView`, never here.
    */
   posting: PostingState;
+  /**
+   * Whether the Upload section shows. Read through `useUploadShown` or
+   * `UploadOnly`, never here.
+   */
+  upload: PostingState;
   /** Whether posting is on and the upload jobs there are; undefined until known. */
   uploadPresence: UploadPresence | undefined;
   /** When a timed pause resumes on its own, in epoch milliseconds; null when none is set. */
@@ -576,6 +582,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
   // Posting rides the same reading, and is unknown, never off, the same way.
   const uploadPresence = useSettled(snapshot?.uploads, samePresence);
   const posting = postingStateFrom(uploadPresence);
+  const upload = uploadStateFrom(uploadPresence, torrentPresence);
   const pageVisible = usePageVisible();
   useEffect(() => {
     if (pageVisible && torrentPresence === undefined && metricsQueryError) {
@@ -675,6 +682,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
       torrents,
       torrentPresence,
       posting,
+      upload,
       uploadPresence,
       resumeAt,
       torrentsResumeAt,
@@ -721,6 +729,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
       torrents,
       torrentPresence,
       posting,
+      upload,
       uploadPresence,
       pausedClasses,
       update,

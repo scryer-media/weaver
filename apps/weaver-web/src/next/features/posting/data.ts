@@ -14,6 +14,7 @@ export type UploadJobStatus =
   | "PAUSED"
   | "HELD"
   | "POSTED"
+  | "CREATED"
   | "FAILED"
   | "CANCELLED";
 
@@ -25,16 +26,38 @@ export const POSTING_STATUSES: readonly UploadJobStatus[] = [
   "PAUSED",
   "HELD",
   "POSTED",
+  "CREATED",
   "FAILED",
   "CANCELLED",
 ];
+
+/** What an upload job makes: a Usenet post or a torrent. */
+export type UploadKind = "USENET" | "TORRENT";
+
+/**
+ * The label key of a job's status. A torrent job's Preparing is its hashing,
+ * and says so.
+ */
+export function uploadStatusKey(
+  kind: UploadKind,
+  status: UploadJobStatus,
+): string {
+  return kind === "TORRENT" && status === "PREPARING"
+    ? "next.posting.status.HASHING"
+    : `next.posting.status.${status}`;
+}
 
 /** How many jobs the list reads at a time. */
 export const POSTING_PAGE_SIZE = 50;
 
 /** A job that will not change again on its own. */
 export function postingSettled(status: UploadJobStatus): boolean {
-  return status === "POSTED" || status === "FAILED" || status === "CANCELLED";
+  return (
+    status === "POSTED" ||
+    status === "CREATED" ||
+    status === "FAILED" ||
+    status === "CANCELLED"
+  );
 }
 
 /**
@@ -302,18 +325,34 @@ export function postingAbilities(
 
 export type PostingTab = "jobs" | "new" | "settings";
 
+/** Which new-job forms the server takes now: Usenet while posting is on, torrent while torrents are. */
+export interface UploadAddsOffered {
+  usenet: boolean;
+  torrent: boolean;
+}
+
+/** The kinds of new job offered, in the order the New tab shows them. */
+export function offeredKinds(offered: UploadAddsOffered): UploadKind[] {
+  return [
+    ...(offered.usenet ? (["USENET"] as const) : []),
+    ...(offered.torrent ? (["TORRENT"] as const) : []),
+  ];
+}
+
 /**
  * The tabs the Upload screen offers: the jobs always, a new job only while
- * posting is on and the key may make one, and the saved defaults and
- * profiles only to a key that may save them.
+ * posting or torrents are on and the key may make one, and the saved
+ * defaults and profiles only to a key that may save them.
  */
 export function postingTabs(
-  addsOffered: boolean,
+  offered: UploadAddsOffered,
   abilities: PostingAbilities,
 ): PostingTab[] {
   return [
     "jobs",
-    ...(addsOffered && abilities.control ? (["new"] as const) : []),
+    ...(offeredKinds(offered).length > 0 && abilities.control
+      ? (["new"] as const)
+      : []),
     ...(abilities.admin ? (["settings"] as const) : []),
   ];
 }
@@ -503,6 +542,102 @@ export function recoveryShare(
 /** The path the posted NZB downloads from. */
 export function uploadNzbPath(id: number): string {
   return `api/uploads/${id}/nzb`;
+}
+
+/** The path the made .torrent downloads from. */
+export function uploadTorrentPath(id: number): string {
+  return `api/uploads/${id}/torrent`;
+}
+
+export type TorrentCreateFormat = "V1" | "V2" | "HYBRID";
+
+/** The format a new torrent job takes unless another is chosen; the server's own default. */
+export const DEFAULT_TORRENT_FORMAT: TorrentCreateFormat = "HYBRID";
+
+/** The piece sizes offered, in bytes: 16 KiB to 128 MiB, each a power of two. */
+export const TORRENT_PIECE_SIZES: readonly number[] = Array.from(
+  { length: 14 },
+  (_, index) => 16_384 * 2 ** index,
+);
+
+/** A new torrent job as the form holds it. */
+export interface TorrentJobDraft {
+  sourcePath: string;
+  format: TorrentCreateFormat;
+  /** Bytes; null lets the server choose from the payload's size. */
+  pieceLength: number | null;
+  private: boolean;
+  /** One URL per line; a blank line starts the next tier. */
+  trackers: string;
+  /** One URL per line. */
+  webSeeds: string;
+  comment: string;
+  source: string;
+  ignoreDotfiles: boolean;
+  startSeeding: boolean;
+}
+
+export const EMPTY_TORRENT_DRAFT: TorrentJobDraft = {
+  sourcePath: "",
+  format: DEFAULT_TORRENT_FORMAT,
+  pieceLength: null,
+  private: false,
+  trackers: "",
+  webSeeds: "",
+  comment: "",
+  source: "",
+  ignoreDotfiles: true,
+  startSeeding: true,
+};
+
+/**
+ * Tracker tiers as typed: one URL per line, and a blank line between tiers.
+ * Blank lines in a row, or at either end, start no empty tier.
+ */
+export function parseTrackerTiers(text: string): string[][] {
+  const tiers: string[][] = [[]];
+  for (const line of text.split(/\r?\n/)) {
+    const url = line.trim();
+    if (url === "") {
+      if (tiers[tiers.length - 1]!.length > 0) tiers.push([]);
+    } else {
+      tiers[tiers.length - 1]!.push(url);
+    }
+  }
+  return tiers.filter((tier) => tier.length > 0);
+}
+
+/** URLs as typed, one per line, blanks dropped. */
+export function parseLines(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+}
+
+/** The torrent job input the plan and the create take: only what the draft sets. */
+export function torrentInput(draft: TorrentJobDraft) {
+  const trackers = parseTrackerTiers(draft.trackers);
+  const webSeeds = parseLines(draft.webSeeds);
+  const comment = draft.comment.trim();
+  const source = draft.source.trim();
+  return {
+    sourcePath: draft.sourcePath.trim(),
+    format: draft.format,
+    ...(draft.pieceLength !== null ? { pieceLength: draft.pieceLength } : {}),
+    private: draft.private,
+    ignoreDotfiles: draft.ignoreDotfiles,
+    startSeeding: draft.startSeeding,
+    ...(trackers.length > 0 ? { trackers } : {}),
+    ...(webSeeds.length > 0 ? { webSeeds } : {}),
+    ...(comment !== "" ? { comment } : {}),
+    ...(source !== "" ? { source } : {}),
+  };
+}
+
+/** Whether the draft names enough to plan or start: a source. */
+export function torrentDraftReady(draft: TorrentJobDraft): boolean {
+  return draft.sourcePath.trim() !== "";
 }
 
 /**

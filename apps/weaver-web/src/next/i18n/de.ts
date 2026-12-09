@@ -3512,9 +3512,9 @@ export const nextDe: LocaleDictionary = {
     "Dateien auf die Server posten, die es erlauben. Aus zeigt und startet nichts vom Posten; bestehende Aufträge bleiben gelistet.",
   "next.posting.saveFailed":
     "Die Posting-Einstellung konnte nicht gespeichert werden.",
-  "next.posting.note": "Dateien ins Usenet",
+  "next.posting.note": "Dateien ins Usenet oder ein neuer Torrent",
   "next.posting.tab.jobs": "Aufträge",
-  "next.posting.tab.new": "Neuer Usenet-Post",
+  "next.posting.tab.new": "Neuer Upload",
   "next.posting.tab.settings": "Standardwerte und Profile",
   "next.posting.jobs": "Posting-Aufträge",
   "next.posting.listFailed":
@@ -3526,7 +3526,7 @@ export const nextDe: LocaleDictionary = {
   "next.posting.statusFilter": "Status",
   "next.posting.name": "Name",
   "next.posting.statusColumn": "Status",
-  "next.posting.articles": "Artikel",
+  "next.posting.progressColumn": "Fortschritt",
   "next.posting.size": "Größe",
   "next.posting.status.QUEUED": "Wartend",
   "next.posting.status.PREPARING": "Wird vorbereitet",
@@ -3537,6 +3537,64 @@ export const nextDe: LocaleDictionary = {
   "next.posting.status.POSTED": "Gepostet",
   "next.posting.status.FAILED": "Fehlgeschlagen",
   "next.posting.status.CANCELLED": "Abgebrochen",
+  "next.posting.status.HASHING": "Hashen",
+  "next.posting.status.CREATED": "Erstellt",
+  "next.posting.kind.USENET": "Usenet",
+  "next.posting.kind.TORRENT": "Torrent",
+  "next.posting.kindChoice": "Was erstellt wird",
+  "next.posting.kindColumn": "Art",
+  "next.posting.hashedPieces": "Gehashte Stücke",
+  "next.posting.newTorrent": "Neuer Torrent",
+  "next.posting.chooseFile": "Datei wählen",
+  "next.posting.chooseFolder": "Ordner wählen",
+  "next.posting.pieceSizeAuto": "Automatisch",
+  "next.posting.torrent.title": "Torrent",
+  "next.posting.torrent.source": "Quelle",
+  "next.posting.torrent.format": "Format",
+  "next.posting.torrent.pieceSize": "Stückgröße",
+  "next.posting.torrent.pieces": "Stücke",
+  "next.posting.torrent.private": "Privat",
+  "next.posting.torrent.trackers": "Tracker",
+  "next.posting.torrent.webSeeds": "Web-Seeds",
+  "next.posting.torrent.comment": "Kommentar",
+  "next.posting.torrent.infoSource": "Source-Kennung",
+  "next.posting.torrent.ignoreDotfiles": "Versteckte Dateien auslassen",
+  "next.posting.torrent.startSeeding": "Seeden starten",
+  "next.posting.torrent.infoHashV1": "Info-Hash v1",
+  "next.posting.torrent.infoHashV2": "Info-Hash v2",
+  "next.posting.torrent.seeding": "Seeden",
+  "next.posting.torrentFormat.HYBRID": "Hybrid (v1 + v2)",
+  "next.posting.torrentFormat.V1": "v1",
+  "next.posting.torrentFormat.V2": "v2",
+  "next.posting.openTorrent": "Torrent öffnen",
+  "next.posting.downloadTorrent": ".torrent herunterladen",
+  "next.posting.torrentFileSaved": "{{name}}.torrent gespeichert.",
+  "next.posting.torrentFileFailed":
+    "Die .torrent-Datei konnte nicht heruntergeladen werden.",
+  "next.posting.addTrackerTorrent": ".torrent des Trackers hinzufügen",
+  "next.posting.trackerTorrentFailed":
+    "Die .torrent-Datei des Trackers konnte nicht hinzugefügt werden.",
+  "next.posting.trackerOutcome.REPLACED":
+    "Die Kopie des Trackers seedet jetzt anstelle des erstellten Torrents.",
+  "next.posting.trackerOutcome.ALREADY_SEEDING":
+    "Wird bereits geseedet: die Tracker der Kopie wurden hinzugefügt.",
+  "next.posting.help.torrentSource":
+    "Eine Datei oder ein Ordner innerhalb eines Ordners, in dem Downloads gespeichert werden dürfen.",
+  "next.posting.help.torrentFormat":
+    "Hybride Torrents öffnen sich in v1- und v2-Clients.",
+  "next.posting.help.torrentPieceSize":
+    "Automatisch wählt eine anhand der Datenmenge.",
+  "next.posting.help.torrentPrivate":
+    "Ein privater Torrent nutzt nur seine Tracker: kein DHT, kein Peer-Austausch, keine lokale Suche.",
+  "next.posting.help.torrentTrackers":
+    "Eine Announce-URL pro Zeile; eine Leerzeile beginnt die nächste Stufe.",
+  "next.posting.help.torrentWebSeeds": "Eine URL pro Zeile.",
+  "next.posting.help.torrentInfoSource":
+    "Wird in die Info des Torrents geschrieben und gibt einem für einen Tracker erstellten Torrent einen eigenen Info-Hash.",
+  "next.posting.help.torrentIgnoreDotfiles":
+    "Dateien und Ordner, deren Name mit einem Punkt beginnt, werden nicht aufgenommen.",
+  "next.posting.help.torrentStartSeeding":
+    "Den erstellten Torrent dort seeden, wo seine Quelle liegt.",
   "next.posting.backToJobs": "Zurück zu den Aufträgen",
   "next.posting.jobFailed": "Der Posting-Auftrag konnte nicht gelesen werden.",
   "next.posting.jobGone": "Auftrag nicht gefunden",

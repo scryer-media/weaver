@@ -11,6 +11,7 @@ const ROUTE_FIELDS =
 const UPLOAD_JOB_ROW_FIELDS = `
   fragment UploadJobRowFields on UploadJob {
     id
+    kind
     name
     status
     createdAt
@@ -54,6 +55,10 @@ export const UPLOAD_JOBS_QUERY = gql`
         progress {
           phase
           postedArticles
+          hashedPieces
+        }
+        torrent {
+          totalPieces
         }
       }
       nextAfter
@@ -87,10 +92,27 @@ export const UPLOAD_JOB_QUERY = gql`
         failedTries
         reposts
         elapsedMs
+        hashedPieces
         hold {
           code
           egress
         }
+      }
+      torrent {
+        sourcePath
+        format
+        pieceLength
+        totalPieces
+        private
+        startSeeding
+        comment
+        source
+        trackers
+        webSeeds
+        infoHashV1
+        infoHashV2
+        torrentLength
+        seedJobId
       }
     }
   }
@@ -130,6 +152,43 @@ export const CREATE_POSTING_JOB_MUTATION = gql`
     createPostingJob(input: $input) {
       id
       status
+    }
+  }
+`;
+
+/** What a torrent job would make: its files listed and its pieces laid out. */
+export const TORRENT_CREATE_PLAN_QUERY = gql`
+  query TorrentCreatePlan($input: TorrentJobInput!) {
+    torrentCreatePlan(input: $input) {
+      name
+      singleFile
+      format
+      fileCount
+      totalBytes
+      pieceLength
+      pieceCount
+    }
+  }
+`;
+
+export const CREATE_TORRENT_JOB_MUTATION = gql`
+  mutation CreateTorrentJob($input: TorrentJobInput!) {
+    createTorrentJob(input: $input) {
+      id
+      status
+    }
+  }
+`;
+
+/**
+ * A tracker's copy of a made torrent, sent as a multipart upload: the
+ * `torrent` variable is the file.
+ */
+export const ADD_TRACKER_TORRENT_OPERATION = `
+  mutation AddTrackerTorrent($id: Int!, $torrent: Upload!) {
+    addTrackerTorrent(id: $id, torrent: $torrent) {
+      outcome
+      torrentJobId
     }
   }
 `;

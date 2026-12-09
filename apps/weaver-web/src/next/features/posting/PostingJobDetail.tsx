@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useState } from "react";
-import { useNavigate } from "react-router";
+import { useRef, useState, type ChangeEvent } from "react";
+import { Link, useNavigate } from "react-router";
 import { useMutation, useQuery } from "urql";
-import { authHeaders } from "@/graphql/client";
+import { authHeaders, fetchWithSessionRetry } from "@/graphql/client";
 import {
+  ADD_TRACKER_TORRENT_OPERATION,
   CANCEL_UPLOAD_JOB_MUTATION,
   PAUSE_UPLOAD_JOB_MUTATION,
   REMOVE_UPLOAD_JOB_MUTATION,
@@ -19,6 +20,7 @@ import {
 } from "@/lib/download";
 import { postingRefusal } from "./refusal";
 import { usePostingAbilities } from "./use-posting-abilities";
+import { useUploadAddsOffered } from "../../data/use-posting-shown";
 import { useUploadRefresh } from "./use-upload-refresh";
 import {
   DetailBlock,
@@ -41,7 +43,11 @@ import {
   postingRemovable,
   postingResumable,
   uploadNzbPath,
+  uploadStatusKey,
+  uploadTorrentPath,
+  type TorrentCreateFormat,
   type UploadJobStatus,
+  type UploadKind,
 } from "./data";
 
 /** How often a job whose status can move by itself is read again, while the tab is visible. */
@@ -50,6 +56,7 @@ export const POSTING_DETAIL_REFRESH_MS = 2_000;
 interface PostingJobDetailData {
   uploadJob: {
     id: number;
+    kind: UploadKind;
     name: string;
     status: UploadJobStatus;
     createdAt: string | null;
@@ -78,9 +85,141 @@ interface PostingJobDetailData {
       failedTries: number;
       reposts: number;
       elapsedMs: number;
+      hashedPieces: number | null;
       hold: PostingHold | null;
     } | null;
+    torrent: UploadTorrent | null;
   } | null;
+}
+
+/** A torrent job's options and, once made, what it made. */
+interface UploadTorrent {
+  sourcePath: string;
+  format: TorrentCreateFormat;
+  pieceLength: number;
+  totalPieces: number;
+  private: boolean;
+  startSeeding: boolean;
+  comment: string | null;
+  source: string | null;
+  /** Whole for a key that may change jobs; scheme, host and port otherwise. */
+  trackers: string[][];
+  webSeeds: string[];
+  infoHashV1: string | null;
+  infoHashV2: string | null;
+  torrentLength: number | null;
+  seedJobId: number | null;
+}
+
+type TrackerTorrentOutcome = "REPLACED" | "ALREADY_SEEDING";
+
+/** The made .torrent, fetched with the session's auth header like the NZB. */
+async function saveJobTorrent(
+  t: Translate,
+  id: number,
+  name: string,
+): Promise<string> {
+  try {
+    const response = await fetch(
+      new URL(uploadTorrentPath(id), document.baseURI).href,
+      { headers: authHeaders(), credentials: "same-origin" },
+    );
+    if (!response.ok) {
+      throw new Error(
+        await readDownloadErrorMessage(
+          response,
+          t("next.posting.torrentFileFailed"),
+        ),
+      );
+    }
+    await saveResponseAsDownload(response, `${name}.torrent`);
+    return t("next.posting.torrentFileSaved", { name });
+  } catch (error) {
+    return error instanceof Error
+      ? error.message
+      : t("next.posting.torrentFileFailed");
+  }
+}
+
+/**
+ * A tracker's copy of the made torrent, sent as a multipart upload: the
+ * outcome in words, or the refusal.
+ */
+async function addTrackerTorrent(
+  t: Translate,
+  id: number,
+  file: File,
+): Promise<string> {
+  const form = new FormData();
+  form.append(
+    "operations",
+    JSON.stringify({
+      query: ADD_TRACKER_TORRENT_OPERATION,
+      variables: { id, torrent: null },
+    }),
+  );
+  form.append("map", JSON.stringify({ "0": ["variables.torrent"] }));
+  form.append("0", file, file.name);
+  try {
+    const response = await fetchWithSessionRetry(
+      new URL("graphql", document.baseURI).href,
+      {
+        method: "POST",
+        headers: authHeaders(),
+        body: form,
+        credentials: "same-origin",
+      },
+    );
+    const payload = (await response.json().catch(() => undefined)) as
+      | {
+          data?: {
+            addTrackerTorrent?: { outcome: TrackerTorrentOutcome } | null;
+          };
+          errors?: { message: string }[];
+        }
+      | undefined;
+    const refusal = payload?.errors?.find((entry) => entry.message)?.message;
+    if (refusal) return refusal;
+    const outcome = payload?.data?.addTrackerTorrent?.outcome;
+    return outcome
+      ? t(`next.posting.trackerOutcome.${outcome}`)
+      : t("next.posting.trackerTorrentFailed");
+  } catch (error) {
+    return error instanceof Error
+      ? error.message
+      : t("next.posting.trackerTorrentFailed");
+  }
+}
+
+/** A made torrent's rows: its options, its hashes and the trackers it names. */
+function torrentRows(t: Translate, torrent: UploadTorrent): [string, string][] {
+  const yesNo = (value: boolean) =>
+    value ? t("next.common.yes") : t("next.common.no");
+  return [
+    [t("next.posting.torrent.source"), torrent.sourcePath],
+    [
+      t("next.posting.torrent.format"),
+      t(`next.posting.torrentFormat.${torrent.format}`),
+    ],
+    [t("next.posting.torrent.pieceSize"), formatSize(torrent.pieceLength)],
+    [t("next.posting.torrent.pieces"), formatCount(torrent.totalPieces)],
+    [t("next.posting.torrent.private"), yesNo(torrent.private)],
+    [t("next.posting.torrent.startSeeding"), yesNo(torrent.startSeeding)],
+    [
+      t("next.posting.torrent.trackers"),
+      torrent.trackers.length
+        ? torrent.trackers.map((tier) => tier.join(", ")).join(" | ")
+        : EM_DASH,
+    ],
+    [
+      t("next.posting.torrent.webSeeds"),
+      torrent.webSeeds.length ? torrent.webSeeds.join(", ") : EM_DASH,
+    ],
+    [t("next.posting.torrent.comment"), torrent.comment ?? EM_DASH],
+    [t("next.posting.torrent.infoSource"), torrent.source ?? EM_DASH],
+    [t("next.posting.torrent.infoHashV1"), torrent.infoHashV1 ?? EM_DASH],
+    [t("next.posting.torrent.infoHashV2"), torrent.infoHashV2 ?? EM_DASH],
+  ];
 }
 
 /** Why a running job sends nothing now; read live, never a status. */
@@ -151,6 +290,8 @@ export function PostingJobDetail({ id }: { id: number }) {
     null,
   );
   const { control } = usePostingAbilities();
+  const torrentsOn = useUploadAddsOffered().torrent;
+  const trackerFile = useRef<HTMLInputElement>(null);
 
   const job = data?.uploadJob ?? null;
   // Only this job. Polled while its status can move by itself; otherwise
@@ -204,42 +345,69 @@ export function PostingJobDetail({ id }: { id: number }) {
 
   const progress = job.progress;
   const status = progress?.phase ?? job.status;
-  const rows: [string, string][] = [
-    [t("next.posting.statusColumn"), t(`next.posting.status.${status}`)],
-    ...(progress?.hold
-      ? ([[t("next.posting.heldBy"), holdText(t, progress.hold)]] as [
-          string,
-          string,
-        ][])
-      : []),
-    [
-      t("next.posting.postedArticles"),
-      `${formatCount(progress?.postedArticles ?? job.postedArticles)} / ${formatCount(job.totalArticles)}`,
-    ],
-    ...(progress
-      ? ([
-          [t("next.posting.sentArticles"), formatCount(progress.sentArticles)],
-          [
-            t("next.posting.checkedArticles"),
-            formatCount(progress.checkedArticles),
-          ],
-          [t("next.posting.sentBytes"), formatSize(progress.bytes)],
-        ] as [string, string][])
-      : []),
-    [t("next.posting.size"), formatSize(job.totalBytes)],
-    [
-      t("next.posting.failedTries"),
-      formatCount(progress?.failedTries ?? job.failedTries),
-    ],
-    [t("next.posting.reposts"), formatCount(progress?.reposts ?? job.reposts)],
-    [
-      t("next.posting.elapsed"),
-      formatDuration((progress?.elapsedMs ?? job.elapsedMs) / 1000),
-    ],
-    [t("next.posting.profile"), job.profileName ?? EM_DASH],
-    [t("next.posting.baseDir"), job.baseDir],
-    [t("next.tags.title"), job.tags.length ? job.tags.join(", ") : EM_DASH],
-  ];
+  const statusLabel = t(uploadStatusKey(job.kind, status));
+  const torrent = job.kind === "TORRENT" ? job.torrent : null;
+  const rows: [string, string][] = torrent
+    ? [
+        [t("next.posting.statusColumn"), statusLabel],
+        [
+          t("next.posting.hashedPieces"),
+          progress?.hashedPieces != null
+            ? `${formatCount(progress.hashedPieces)} / ${formatCount(torrent.totalPieces)}`
+            : formatCount(torrent.totalPieces),
+        ],
+        [t("next.posting.size"), formatSize(job.totalBytes)],
+        [
+          t("next.posting.elapsed"),
+          formatDuration((progress?.elapsedMs ?? job.elapsedMs) / 1000),
+        ],
+        [t("next.tags.title"), job.tags.length ? job.tags.join(", ") : EM_DASH],
+      ]
+    : [
+        [t("next.posting.statusColumn"), statusLabel],
+        ...(progress?.hold
+          ? ([[t("next.posting.heldBy"), holdText(t, progress.hold)]] as [
+              string,
+              string,
+            ][])
+          : []),
+        [
+          t("next.posting.postedArticles"),
+          `${formatCount(progress?.postedArticles ?? job.postedArticles)} / ${formatCount(job.totalArticles)}`,
+        ],
+        ...(progress
+          ? ([
+              [
+                t("next.posting.sentArticles"),
+                formatCount(progress.sentArticles),
+              ],
+              [
+                t("next.posting.checkedArticles"),
+                formatCount(progress.checkedArticles),
+              ],
+              [t("next.posting.sentBytes"), formatSize(progress.bytes)],
+            ] as [string, string][])
+          : []),
+        [t("next.posting.size"), formatSize(job.totalBytes)],
+        [
+          t("next.posting.failedTries"),
+          formatCount(progress?.failedTries ?? job.failedTries),
+        ],
+        [
+          t("next.posting.reposts"),
+          formatCount(progress?.reposts ?? job.reposts),
+        ],
+        [
+          t("next.posting.elapsed"),
+          formatDuration((progress?.elapsedMs ?? job.elapsedMs) / 1000),
+        ],
+        [t("next.posting.profile"), job.profileName ?? EM_DASH],
+        [t("next.posting.baseDir"), job.baseDir],
+        [t("next.tags.title"), job.tags.length ? job.tags.join(", ") : EM_DASH],
+      ];
+  // A torrent job resumes only while torrents are on: the server refuses it otherwise.
+  const resumable =
+    postingResumable(job.status) && (job.kind !== "TORRENT" || torrentsOn);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -247,7 +415,7 @@ export function PostingJobDetail({ id }: { id: number }) {
         title={job.name}
         right={
           <StateChip
-            label={t(`next.posting.status.${status}`)}
+            label={statusLabel}
             tone={status === "FAILED" ? "bad" : "ok"}
           />
         }
@@ -262,7 +430,7 @@ export function PostingJobDetail({ id }: { id: number }) {
               {t("action.pause")}
             </SecondaryButton>
           ) : null}
-          {control && postingResumable(job.status) ? (
+          {control && resumable ? (
             <SecondaryButton
               icon="resume"
               disabled={busy}
@@ -296,6 +464,46 @@ export function PostingJobDetail({ id }: { id: number }) {
                 : t("next.posting.downloadNzb")}
             </SecondaryButton>
           ) : null}
+          {control && job.status === "CREATED" && torrent ? (
+            <SecondaryButton
+              icon="downloadFile"
+              disabled={busy}
+              onClick={() =>
+                void saveJobTorrent(t, job.id, job.name).then(setNotice)
+              }
+            >
+              {t("next.posting.downloadTorrent")}
+            </SecondaryButton>
+          ) : null}
+          {control && job.status === "CREATED" && torrent ? (
+            <>
+              <input
+                ref={trackerFile}
+                type="file"
+                accept=".torrent,application/x-bittorrent"
+                className="hidden"
+                onChange={(event: ChangeEvent<HTMLInputElement>) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  if (!file) return;
+                  setBusy(true);
+                  setNotice(null);
+                  void addTrackerTorrent(t, job.id, file).then((said) => {
+                    setBusy(false);
+                    setNotice(said);
+                    void reexecute({ requestPolicy: "network-only" });
+                  });
+                }}
+              />
+              <SecondaryButton
+                icon="chooseFile"
+                disabled={busy || !torrentsOn}
+                onClick={() => trackerFile.current?.click()}
+              >
+                {t("next.posting.addTrackerTorrent")}
+              </SecondaryButton>
+            </>
+          ) : null}
           {control && postingRemovable(job.status) ? (
             <SecondaryButton
               icon="remove"
@@ -324,6 +532,23 @@ export function PostingJobDetail({ id }: { id: number }) {
           <KeyValueRow key={label} label={label} value={value} />
         ))}
       </DetailBlock>
+      {torrent ? (
+        <DetailBlock title={t("next.posting.torrent.title")}>
+          {torrentRows(t, torrent).map(([label, value]) => (
+            <KeyValueRow key={label} label={label} value={value} />
+          ))}
+          {torrent.seedJobId !== null ? (
+            <KeyValueRow
+              label={t("next.posting.torrent.seeding")}
+              value={
+                <Link to={`/jobs/${torrent.seedJobId}`}>
+                  {t("next.posting.openTorrent")}
+                </Link>
+              }
+            />
+          ) : null}
+        </DetailBlock>
+      ) : null}
 
       <ConfirmDialog
         open={confirming === "cancel"}

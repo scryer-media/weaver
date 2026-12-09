@@ -9,8 +9,24 @@ import {
 } from "../../data/timers.ts";
 import type { UploadPresence } from "../../data/posting-shown.ts";
 
-/** What the Upload section hears from the server: whether any job is left, and whether a run is under way. */
-export type ListPresence = Pick<UploadPresence, "jobs" | "running">;
+/** What the Upload section hears from the server: whether any job of each kind is left, and whether a run of each kind is under way. */
+export type ListPresence = Pick<
+  UploadPresence,
+  "jobs" | "running" | "torrentJobs" | "torrentRunning"
+>;
+
+/** Whether two presences differ in anything the Upload section follows. */
+export function presenceChanged(
+  last: ListPresence,
+  next: ListPresence,
+): boolean {
+  return (
+    last.jobs !== next.jobs ||
+    last.running !== next.running ||
+    last.torrentJobs !== next.torrentJobs ||
+    last.torrentRunning !== next.torrentRunning
+  );
+}
 
 export interface UploadRefresh {
   /**
@@ -66,11 +82,14 @@ export function createUploadRefresh(
 
   return {
     update(next, nextPolling) {
-      const changed =
-        last !== null &&
-        !!next &&
-        (last.jobs !== next.jobs || last.running !== next.running);
-      if (next) last = { jobs: next.jobs, running: next.running };
+      const changed = last !== null && !!next && presenceChanged(last, next);
+      if (next)
+        last = {
+          jobs: next.jobs,
+          running: next.running,
+          torrentJobs: next.torrentJobs,
+          torrentRunning: next.torrentRunning,
+        };
       const beatCovers = polling && nextPolling;
       polling = nextPolling;
       sync();

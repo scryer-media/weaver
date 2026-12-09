@@ -13,7 +13,9 @@ import { formatCount, formatSize } from "../../data/format";
 import {
   POSTING_PAGE_SIZE,
   POSTING_STATUSES,
+  uploadStatusKey,
   type UploadJobStatus,
+  type UploadKind,
 } from "./data";
 import { createRefreshFanout, type RefreshFanout } from "./upload-refresh";
 import { postingRefusal } from "./refusal";
@@ -24,6 +26,7 @@ export const POSTING_LIST_REFRESH_MS = 10_000;
 
 interface PostingJobRow {
   id: number;
+  kind: UploadKind;
   name: string;
   status: UploadJobStatus;
   createdAt: string | null;
@@ -31,14 +34,36 @@ interface PostingJobRow {
   totalArticles: number;
   postedArticles: number;
   errorCode: string | null;
-  progress: { phase: UploadJobStatus; postedArticles: number } | null;
+  progress: {
+    phase: UploadJobStatus;
+    postedArticles: number;
+    hashedPieces: number | null;
+  } | null;
+  torrent: { totalPieces: number } | null;
+}
+
+/**
+ * How far a job has come: posted of all articles for a Usenet post, hashed
+ * of all pieces for a torrent while it hashes. A torrent job that is not
+ * hashing shows only its piece count.
+ */
+function progressText(job: PostingJobRow): string {
+  if (job.kind === "TORRENT") {
+    const total = job.torrent?.totalPieces ?? 0;
+    const hashed = job.progress?.hashedPieces;
+    return hashed == null
+      ? formatCount(total)
+      : `${formatCount(hashed)} / ${formatCount(total)}`;
+  }
+  const posted = job.progress?.postedArticles ?? job.postedArticles;
+  return `${formatCount(posted)} / ${formatCount(job.totalArticles)}`;
 }
 
 interface PostingJobsData {
   uploadJobs: { items: PostingJobRow[]; nextAfter: number | null };
 }
 
-const COLUMNS = "minmax(0, 1.6fr) 120px 140px 110px";
+const COLUMNS = "minmax(0, 1.6fr) 90px 120px 140px 110px";
 
 /** One page of upload jobs: read when it opens, then whenever the list refreshes. */
 function PostingJobsPage({
@@ -94,7 +119,6 @@ function PostingJobsPage({
   return (
     <>
       {items.map((job) => {
-        const posted = job.progress?.postedArticles ?? job.postedArticles;
         const status = job.progress?.phase ?? job.status;
         return (
           <GridRow
@@ -104,10 +128,9 @@ function PostingJobsPage({
             className="h-10 border-b border-wv-hairline px-4 sm:px-[22px]"
           >
             <Cell title={job.name}>{job.name}</Cell>
-            <Cell mono>{t(`next.posting.status.${status}`)}</Cell>
-            <Cell mono>
-              {`${formatCount(posted)} / ${formatCount(job.totalArticles)}`}
-            </Cell>
+            <Cell mono>{t(`next.posting.kind.${job.kind}`)}</Cell>
+            <Cell mono>{t(uploadStatusKey(job.kind, status))}</Cell>
+            <Cell mono>{progressText(job)}</Cell>
             <Cell mono>{formatSize(job.totalBytes)}</Cell>
           </GridRow>
         );
@@ -175,8 +198,9 @@ export function PostingJobsList({
         columns={COLUMNS}
         cells={[
           t("next.posting.name"),
+          t("next.posting.kindColumn"),
           t("next.posting.statusColumn"),
-          t("next.posting.articles"),
+          t("next.posting.progressColumn"),
           t("next.posting.size"),
         ]}
       />

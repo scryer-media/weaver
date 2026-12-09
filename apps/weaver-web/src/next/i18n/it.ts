@@ -3481,9 +3481,9 @@ export const nextIt: LocaleDictionary = {
     "Pubblica file sui server che lo consentono. Disattivata, nulla della pubblicazione si mostra o viene eseguito; i lavori già creati restano in elenco.",
   "next.posting.saveFailed":
     "Non è stato possibile salvare l'impostazione di pubblicazione.",
-  "next.posting.note": "file su Usenet",
+  "next.posting.note": "file su Usenet o un nuovo torrent",
   "next.posting.tab.jobs": "Lavori",
-  "next.posting.tab.new": "Nuovo post Usenet",
+  "next.posting.tab.new": "Nuovo caricamento",
   "next.posting.tab.settings": "Predefiniti e profili",
   "next.posting.jobs": "Lavori di pubblicazione",
   "next.posting.listFailed":
@@ -3495,7 +3495,7 @@ export const nextIt: LocaleDictionary = {
   "next.posting.statusFilter": "Stato",
   "next.posting.name": "Nome",
   "next.posting.statusColumn": "Stato",
-  "next.posting.articles": "Articoli",
+  "next.posting.progressColumn": "Avanzamento",
   "next.posting.size": "Dimensione",
   "next.posting.status.QUEUED": "In coda",
   "next.posting.status.PREPARING": "In preparazione",
@@ -3506,6 +3506,63 @@ export const nextIt: LocaleDictionary = {
   "next.posting.status.POSTED": "Pubblicato",
   "next.posting.status.FAILED": "Non riuscito",
   "next.posting.status.CANCELLED": "Annullato",
+  "next.posting.status.HASHING": "Hashing",
+  "next.posting.status.CREATED": "Creato",
+  "next.posting.kind.USENET": "Usenet",
+  "next.posting.kind.TORRENT": "Torrent",
+  "next.posting.kindChoice": "Cosa creare",
+  "next.posting.kindColumn": "Tipo",
+  "next.posting.hashedPieces": "Pezzi elaborati",
+  "next.posting.newTorrent": "Nuovo torrent",
+  "next.posting.chooseFile": "Scegli file",
+  "next.posting.chooseFolder": "Scegli cartella",
+  "next.posting.pieceSizeAuto": "Automatica",
+  "next.posting.torrent.title": "Torrent",
+  "next.posting.torrent.source": "Origine",
+  "next.posting.torrent.format": "Formato",
+  "next.posting.torrent.pieceSize": "Dimensione pezzo",
+  "next.posting.torrent.pieces": "Pezzi",
+  "next.posting.torrent.private": "Privato",
+  "next.posting.torrent.trackers": "Tracker",
+  "next.posting.torrent.webSeeds": "Web seed",
+  "next.posting.torrent.comment": "Commento",
+  "next.posting.torrent.infoSource": "Etichetta di origine",
+  "next.posting.torrent.ignoreDotfiles": "Escludi i file nascosti",
+  "next.posting.torrent.startSeeding": "Avvia il seeding",
+  "next.posting.torrent.infoHashV1": "Info hash v1",
+  "next.posting.torrent.infoHashV2": "Info hash v2",
+  "next.posting.torrent.seeding": "Seeding",
+  "next.posting.torrentFormat.HYBRID": "Ibrido (v1 + v2)",
+  "next.posting.torrentFormat.V1": "v1",
+  "next.posting.torrentFormat.V2": "v2",
+  "next.posting.openTorrent": "Apri torrent",
+  "next.posting.downloadTorrent": "Scarica .torrent",
+  "next.posting.torrentFileSaved": "{{name}}.torrent salvato.",
+  "next.posting.torrentFileFailed": "Impossibile scaricare il .torrent.",
+  "next.posting.addTrackerTorrent": "Aggiungi il .torrent del tracker",
+  "next.posting.trackerTorrentFailed":
+    "Impossibile aggiungere il .torrent del tracker.",
+  "next.posting.trackerOutcome.REPLACED":
+    "La copia del tracker ora fa seeding al posto del torrent creato.",
+  "next.posting.trackerOutcome.ALREADY_SEEDING":
+    "Già in seeding: i tracker della copia sono stati aggiunti.",
+  "next.posting.help.torrentSource":
+    "Un file o una cartella all’interno di una cartella in cui si possono salvare i download.",
+  "next.posting.help.torrentFormat":
+    "I torrent ibridi si aprono nei client v1 e v2.",
+  "next.posting.help.torrentPieceSize":
+    "Automatica la sceglie in base alla dimensione dei dati.",
+  "next.posting.help.torrentPrivate":
+    "Un torrent privato usa solo i suoi tracker: niente DHT, scambio di peer o rilevamento locale.",
+  "next.posting.help.torrentTrackers":
+    "Un URL di annuncio per riga; una riga vuota inizia il livello successivo.",
+  "next.posting.help.torrentWebSeeds": "Un URL per riga.",
+  "next.posting.help.torrentInfoSource":
+    "Scritta nelle info del torrent, dà a un torrent creato per un tracker il proprio info hash.",
+  "next.posting.help.torrentIgnoreDotfiles":
+    "File e cartelle il cui nome inizia con un punto non vengono inclusi.",
+  "next.posting.help.torrentStartSeeding":
+    "Fai seeding del torrent creato dove si trova la sua origine.",
   "next.posting.backToJobs": "Torna ai lavori",
   "next.posting.jobFailed":
     "Non è stato possibile leggere il lavoro di pubblicazione.",

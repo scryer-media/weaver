@@ -16,6 +16,7 @@ import {
 import {
   createRefreshFanout,
   createUploadRefresh,
+  presenceChanged,
 } from "../src/next/features/posting/upload-refresh.ts";
 
 function fakeTimers() {
@@ -63,12 +64,26 @@ function fakeVisibility(initiallyVisible: boolean) {
 
 const PERIOD = 10_000;
 
-/** A list refresh as the Upload list makes one: polling follows the run. */
+interface Shown {
+  jobs: boolean;
+  running: boolean;
+  torrentJobs?: boolean;
+  torrentRunning?: boolean;
+}
+
+/** The presence the shell holds: no torrent job unless the test says so. */
+const whole = (shown: Shown) => ({
+  torrentJobs: false,
+  torrentRunning: false,
+  ...shown,
+});
+
+/** A list refresh as the Upload list makes one: polling follows a run of either kind. */
 function listRefresh(
   page: ReturnType<typeof fakeVisibility>,
   clock: ReturnType<typeof fakeTimers>,
   read: () => void,
-  initial: { jobs: boolean; running: boolean },
+  initial: Shown,
 ) {
   const refresh = createUploadRefresh(
     read,
@@ -76,13 +91,83 @@ function listRefresh(
     page.visibility,
     clock.timers,
   );
-  refresh.update(initial, initial.running);
+  const polls = (shown: Shown) =>
+    shown.running || shown.torrentRunning === true;
+  refresh.update(whole(initial), polls(initial));
   return {
-    presence: (next: { jobs: boolean; running: boolean }) =>
-      refresh.update(next, next.running),
+    presence: (next: Shown) => refresh.update(whole(next), polls(next)),
     stop: refresh.stop,
   };
 }
+
+test("a torrent job appearing or going changes the presence; nothing else does", () => {
+  const none = whole({ jobs: false, running: false });
+  assert.equal(presenceChanged(none, { ...none }), false);
+  assert.equal(presenceChanged(none, { ...none, torrentJobs: true }), true);
+  assert.equal(presenceChanged(none, { ...none, torrentRunning: true }), true);
+  assert.equal(presenceChanged(none, { ...none, jobs: true }), true);
+});
+
+test("a torrent job made elsewhere reads the upload list once", () => {
+  const clock = fakeTimers();
+  const page = fakeVisibility(true);
+  let reads = 0;
+  const refresh = listRefresh(page, clock, () => reads++, {
+    jobs: false,
+    running: false,
+  });
+
+  refresh.presence({ jobs: false, running: false, torrentJobs: true });
+  assert.equal(reads, 1);
+  clock.advance(PERIOD * 10);
+  assert.equal(reads, 1, "no beat follows while nothing runs");
+});
+
+test("the upload list is read on a beat while a torrent hashes, and once when it settles", () => {
+  const clock = fakeTimers();
+  const page = fakeVisibility(true);
+  let reads = 0;
+  const refresh = listRefresh(page, clock, () => reads++, {
+    jobs: false,
+    running: false,
+    torrentJobs: true,
+  });
+
+  refresh.presence({
+    jobs: false,
+    running: false,
+    torrentJobs: true,
+    torrentRunning: true,
+  });
+  assert.equal(reads, 1, "the hashing starting reads once");
+  clock.advance(PERIOD);
+  assert.equal(reads, 2);
+  refresh.presence({ jobs: false, running: false, torrentJobs: true });
+  assert.equal(reads, 3, "the job settling reads once");
+  clock.advance(PERIOD * 10);
+  assert.equal(reads, 3, "the beat stops with the run");
+});
+
+test("a torrent change heard while the tab is hidden reads nothing until it shows", () => {
+  const clock = fakeTimers();
+  const page = fakeVisibility(false);
+  let reads = 0;
+  const refresh = listRefresh(page, clock, () => reads++, {
+    jobs: false,
+    running: false,
+  });
+
+  refresh.presence({
+    jobs: false,
+    running: false,
+    torrentJobs: true,
+    torrentRunning: true,
+  });
+  clock.advance(PERIOD * 10);
+  assert.equal(reads, 0, "nothing is read while hidden");
+  page.show(true);
+  assert.equal(reads, 1, "one read on return");
+});
 
 test("the upload list is not read on a beat while nothing runs", () => {
   const clock = fakeTimers();

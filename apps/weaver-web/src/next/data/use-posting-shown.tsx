@@ -4,6 +4,7 @@
 import type { ReactNode } from "react";
 import { useNextDataSelector } from "./next-data";
 import { postingAddsOffered, postingShown, postingView } from "./posting-shown";
+import { torrentAddsOffered } from "./torrents-shown";
 
 /**
  * Whether posting things show: while posting is on or any upload job is
@@ -17,17 +18,34 @@ export function usePostingShown(): boolean {
   return useNextDataSelector((data) => postingShown(data.posting));
 }
 
-/** Whether a screen offers to make a posting job: only while posting is on. */
-export function usePostingAddsOffered(): boolean {
-  return useNextDataSelector((data) => postingAddsOffered(data.uploadPresence));
+/**
+ * Whether the Upload section shows: while posting or torrents are on, or any
+ * upload job is left, and only once the server has said.
+ */
+export function useUploadShown(): boolean {
+  return useNextDataSelector((data) => postingShown(data.upload));
 }
 
 /**
- * Its children while posting things show, `fallback` once they are known not
- * to, and `pending` until that is known. A posting-only screen passes a
+ * Which new upload jobs a screen offers: a Usenet post while posting is on,
+ * a torrent while torrents are on.
+ */
+export function useUploadAddsOffered(): { usenet: boolean; torrent: boolean } {
+  const usenet = useNextDataSelector((data) =>
+    postingAddsOffered(data.uploadPresence),
+  );
+  const torrent = useNextDataSelector((data) =>
+    torrentAddsOffered(data.torrentPresence),
+  );
+  return { usenet, torrent };
+}
+
+/**
+ * Its children while the Upload section shows, `fallback` once it is known
+ * not to, and `pending` until that is known. An Upload screen passes a
  * redirect as `fallback` and the route's loading state as `pending`.
  */
-export function PostingOnly({
+export function UploadOnly({
   children,
   fallback = null,
   pending = null,
@@ -37,7 +55,7 @@ export function PostingOnly({
   pending?: ReactNode;
 }) {
   return postingView(
-    useNextDataSelector((data) => data.posting),
+    useNextDataSelector((data) => data.upload),
     children,
     fallback,
     pending,

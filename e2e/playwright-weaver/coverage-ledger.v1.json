@@ -1063,6 +1063,18 @@
       "rationale": "The server API tests cover it; no release spec calls it."
     },
     {
+      "name": "createTorrentJob",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "The torrent creation service and server API tests cover it; no release spec calls it."
+    },
+    {
+      "name": "addTrackerTorrent",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "The torrent creation service and server API tests cover it; no release spec calls it."
+    },
+    {
       "name": "unbindTrackerRule",
       "owner": "torrents",
       "oracle": "unit-only",
