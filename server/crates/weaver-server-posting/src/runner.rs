@@ -14,7 +14,7 @@ use std::sync::atomic::Ordering;
 use tokio::sync::watch;
 use weaver_nntp::NntpClient;
 use weaver_posting::{
-    CHECKPOINT_FORMAT_VERSION, JobContext, JobError, JobPlan, PLAN_FORMAT_VERSION, PostCheckpoint,
+    CHECKPOINT_FORMAT_VERSION, JobContext, JobError, JobPlan, PLAN_FORMATS_READ, PostCheckpoint,
     PostJobError, PostingBuffer, ResumeSink, RunOptions, decode_plan, run_job,
 };
 use weaver_server_db::persistence::StateError;
@@ -450,7 +450,10 @@ fn pick(inner: &Inner, fits: Option<u64>) -> Result<Pick, StateError> {
 fn decode_saved(
     saved: weaver_server_posting_store::SavedState,
 ) -> Result<(JobPlan, Option<PostCheckpoint>), String> {
-    if saved.plan_format != i64::from(PLAN_FORMAT_VERSION) {
+    if !PLAN_FORMATS_READ
+        .iter()
+        .any(|&format| i64::from(format) == saved.plan_format)
+    {
         return Err(format!("the saved plan is format {}", saved.plan_format));
     }
     let plan = decode_plan(&saved.plan).map_err(|error| format!("the saved plan: {error}"))?;

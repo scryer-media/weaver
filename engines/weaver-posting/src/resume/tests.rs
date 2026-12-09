@@ -385,13 +385,14 @@ fn an_older_newer_or_unknown_version_is_refused() {
     let plan = plan();
     let mut plan_bytes = encode_plan(&plan).unwrap();
     let mut checkpoint_bytes = checkpoint().encode().unwrap();
-    assert_eq!(plan_bytes[4..6], 3u16.to_le_bytes());
+    assert_eq!(plan_bytes[4..6], 4u16.to_le_bytes());
     assert_eq!(checkpoint_bytes[4..6], 2u16.to_le_bytes());
     // A plan of format 2, saved before PAR3 had a shape of its own, is
-    // refused rather than read under the new shape.
-    for found in [0u16, 1, 2, 4] {
+    // refused rather than read under the new shape. Format 3 is read (see
+    // `a_format_3_plan_reads_each_file_from_its_name`).
+    for found in [0u16, 1, 2, 5] {
         plan_bytes[4..6].copy_from_slice(&found.to_le_bytes());
-        let refused = ResumeError::Version { found, expected: 3 };
+        let refused = ResumeError::Version { found, expected: 4 };
         assert_eq!(decode_plan(&plan_bytes).unwrap_err(), refused);
     }
     for found in [0u16, 1, 3] {
@@ -517,6 +518,8 @@ fn a_file_name_the_walk_could_not_make_is_refused() {
 fn a_name_listed_twice_is_refused() {
     let mut files = plan();
     files.files[1].name = files.files[0].name.clone();
+    // Read from its name, as the walk would read it.
+    files.files[1].path = files.files[0].path.clone();
     let mut empty = plan();
     empty.empty_files = vec![empty.files[0].name.clone()];
     for plan in [files, empty] {
@@ -677,4 +680,110 @@ fn a_plan_past_the_bound_is_not_encoded() {
         encode_plan(&plan),
         Err(ResumeError::TooLarge { .. })
     ));
+}
+
+// A plan of the job's one file in a folder below its base: posted under its
+// bare name, read from its path.
+fn lone_plan() -> JobPlan {
+    let mut plan = plan();
+    let mut file = plan.files.remove(0);
+    file.name = "a b.bin".into();
+    file.path = plan.base.join("deep/er/a b.bin");
+    plan.files = vec![file];
+    plan.empty_files.clear();
+    plan.empty_dirs.clear();
+    plan
+}
+
+// The plan's bytes in format 3: no read path option after each file's
+// name. Every file of `plan` must be read from its name.
+fn as_format_3(plan: &JobPlan) -> Vec<u8> {
+    let mut bytes = encode_plan(plan).unwrap();
+    bytes[4..6].copy_from_slice(&3u16.to_le_bytes());
+    let base = plan.base.to_str().unwrap();
+    let mut at = 6 + 4 + plan.name.len() + 4 + base.len() + 4;
+    for file in &plan.files {
+        at += 4 + file.name.len();
+        assert_eq!(bytes.remove(at), 0, "{} is read from its name", file.name);
+        at += 8 + 8 + 4;
+    }
+    bytes
+}
+
+// The one file of a job keeps the path it is read from apart from the name
+// it is posted under, through a save and a load.
+#[test]
+fn a_lone_file_below_the_base_is_read_from_its_path_after_a_load() {
+    let plan = lone_plan();
+    let decoded = decode(&plan).unwrap();
+    assert_eq!(decoded, plan);
+    assert_eq!(decoded.files[0].name, "a b.bin");
+    assert_eq!(decoded.files[0].path, plan.base.join("deep/er/a b.bin"));
+}
+
+// A file read from its name saves no read path: the plan's bytes are those
+// of format 3 but for one zero byte a file, and its version.
+#[test]
+fn a_file_read_from_its_name_saves_no_read_path() {
+    let plan = plan();
+    let bytes = encode_plan(&plan).unwrap();
+    assert_eq!(as_format_3(&plan).len(), bytes.len() - plan.files.len());
+}
+
+// A plan saved in format 3, before read paths were saved, still loads: each
+// file is read from its name, as it was.
+#[test]
+fn a_format_3_plan_reads_each_file_from_its_name() {
+    let plan = plan();
+    let bytes = as_format_3(&plan);
+    assert_eq!(bytes[4..6], 3u16.to_le_bytes());
+    let decoded = decode_plan(&bytes).unwrap();
+    assert_eq!(decoded, plan);
+    for file in &decoded.files {
+        assert_eq!(file.path, plan.base.join(&file.name));
+    }
+    // A cut format 3 plan is refused like a cut format 4 one.
+    for len in 0..bytes.len() {
+        assert!(decode_plan(&bytes[..len]).is_err(), "cut at {len}");
+    }
+}
+
+// A read path the walk could not have made is refused: one outside the
+// base, one whose last part is not the file's name, and one beside other
+// entries (the walk keeps a file's path as its name there).
+#[test]
+fn a_read_path_the_walk_could_not_make_is_refused() {
+    // Saved over a read path of the same length, `..` parts are refused as
+    // a name the walk could not make.
+    let bytes = encode_plan(&lone_plan()).unwrap();
+    let (good, bad): (&[u8], &[u8]) = (b"deep/er/a b.bin", b"../e/../a b.bin");
+    let at = bytes
+        .windows(good.len())
+        .position(|window| window == good)
+        .unwrap();
+    let mut changed = bytes.clone();
+    changed[at..at + bad.len()].copy_from_slice(bad);
+    assert_eq!(
+        decode_plan(&changed),
+        Err(ResumeError::Value("a file's name"))
+    );
+
+    let mut plan = lone_plan();
+    plan.files[0].path = plan.base.join("deep/er/other.bin");
+    assert_eq!(decode(&plan), Err(ResumeError::Value("a file's read path")));
+
+    let mut plan = lone_plan();
+    plan.empty_dirs = vec!["nothing".into()];
+    assert_eq!(decode(&plan), Err(ResumeError::Value("a file's read path")));
+
+    // A file outside the base is not saved at all.
+    for outside in ["/elsewhere/a b.bin", "/data/jobs/../a b.bin"] {
+        let mut plan = lone_plan();
+        plan.files[0].path = PathBuf::from(outside);
+        assert_eq!(
+            encode_plan(&plan),
+            Err(ResumeError::Value("a file outside the job's folder")),
+            "{outside}"
+        );
+    }
 }

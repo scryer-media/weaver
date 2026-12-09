@@ -47,11 +47,14 @@ posts on its download route.
   **Networking**); this skill does not list them. Shape:
 
   ```json
-  {"legs": [{"egressId": 0, "weight": 1,
+  {"legs": [{"egressId": 0, "weight": 100,
              "path": {"ladder": {"rungs": [{"proxy": 3}], "directFallback": false}}}],
    "failover": "REDISTRIBUTE", "dnsProfileId": null}
   ```
 
+  Each leg's `weight` is 1 to 100 and the legs' weights sum to exactly
+  100 (one leg: 100), or the update is refused with
+  `ROUTE_LEG_WEIGHT_RANGE` or `ROUTE_LEG_WEIGHT_SUM`.
   A leg's `path` is one of `{"direct": true}` or `{"ladder": {...}}`; a
   rung is one of `{"proxy": id}`, `{"pool": id}`, `{"chain": [ids]}`.
   `dnsProfileId` null keeps a saved route's DNS profile, and is the System
