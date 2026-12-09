@@ -100,20 +100,9 @@ export const nextZh: LocaleDictionary = {
   "next.pagination.rows": "行",
   "next.pagination.range": "第 {{from}}–{{to}} 条，共 {{total}} 条",
   "next.pagination.empty": "共 0 条",
-  "next.routing.profilesUnreadable": "无法读取代理配置。现有分配保持不变。",
-  "next.routing.noRoutes": "无代理路由",
   "next.routing.proxyId": "代理 #{{id}}",
-  "next.routing.disabled": "已禁用",
   "next.routing.moveUp": "上移",
   "next.routing.moveDown": "下移",
-  "next.routing.addRoute": "添加代理路由",
-  "next.routing.noneAvailable": "没有可用的代理",
-  "next.routing.addProxy": "添加代理…",
-  "next.routing.manage": "管理代理",
-  "next.routing.finalDirect": "最终路由：直连",
-  "next.routing.finalBlocked": "最终路由：阻止",
-  "next.routing.allowDirect": "允许直连作为最后的备用方式",
-  "next.routing.cannotConnect": "既没有代理也没有直连备用时，将完全无法连接。",
   "next.routing.state.idle": "路由空闲",
   "next.routing.state.proxy": "经代理路由",
   "next.routing.state.direct": "直连路由",
@@ -473,7 +462,6 @@ export const nextZh: LocaleDictionary = {
   "next.job.pipeline": "流水线",
   "next.job.outputFiles": "输出文件",
   "next.job.eventLog": "事件日志",
-  "next.job.releaseDetails": "发布详情",
   "next.job.metadata": "元数据",
   "next.job.statusId": "任务 #{{id}}",
   "next.job.downloaded": "已下载",
@@ -1596,8 +1584,6 @@ export const nextZh: LocaleDictionary = {
   "next.providers.username": "用户名",
   "next.providers.password": "密码",
   "next.providers.passwordKeep": "留空以保留已保存的密码。",
-  "next.providers.connectionsHelp":
-    "weaver 可同时打开的连接数。切勿超过套餐允许的数量。",
   "next.providers.enabled": "启用",
   "next.providers.killSwitchHelp":
     "以停用状态保存此服务商，不做连接测试，且不允许任何流量外出。在“网络”中设置路由后，再在此处启用。",
@@ -1746,7 +1732,6 @@ export const nextZh: LocaleDictionary = {
     "保存后将移除已存储的值。如需替换，请改为输入新值。",
   "next.proxies.typeLocked":
     "配置文件的类型不可更改。如需使用其他类型，请添加新的配置文件。",
-  "next.routing.full": "一条路由最多包含 {{count}} 个代理。",
   "next.inspector.removeFailed": "无法移除此下载。",
   "next.schedules.pauseWatchFolder": "暂停扫描监视文件夹",
   "next.schedules.resumeWatchFolder": "恢复扫描监视文件夹",
@@ -1806,8 +1791,6 @@ export const nextZh: LocaleDictionary = {
     "停止 Weaver，然后使用登录重置和新的引导凭据重新启动。密码文件比环境变量中的密码更安全。",
   "next.login.docker": "Docker",
   "next.login.bareMetal": "直接安装",
-  "next.login.trustedNetworks":
-    "也可以在 {{variable}} 中列出受信任的网络，让这些网络中的浏览器无需登录即可以管理员身份访问。",
   "next.job.deleteSaveFiles": "删除，保留文件",
   "next.job.deleteAllTitle": "连同所有文件删除",
   "next.job.deleteAllBody":
@@ -2643,7 +2626,6 @@ export const nextZh: LocaleDictionary = {
   "next.addNzb.link": "链接",
   "next.addNzb.paused": "添加时暂停",
   "next.addNzb.existingDir": "从此目录续传",
-  "next.quota.remaining": "剩余 {{size}}",
   "next.networking.egress.quota": "配额",
   "next.networking.egress.enabled": "已启用",
   "next.networking.egress.systemHelp":

@@ -106,22 +106,9 @@ export const nextPt: LocaleDictionary = {
   "next.pagination.rows": "Linhas",
   "next.pagination.range": "{{from}}–{{to}} de {{total}}",
   "next.pagination.empty": "0 de 0",
-  "next.routing.profilesUnreadable":
-    "Não foi possível ler os perfis de proxy. As atribuições existentes são mantidas como estão.",
-  "next.routing.noRoutes": "nenhuma rota de proxy",
   "next.routing.proxyId": "Proxy nº {{id}}",
-  "next.routing.disabled": "desativado",
   "next.routing.moveUp": "Mover para cima",
   "next.routing.moveDown": "Mover para baixo",
-  "next.routing.addRoute": "Adicionar uma rota de proxy",
-  "next.routing.noneAvailable": "Nenhum proxy disponível",
-  "next.routing.addProxy": "Adicionar um proxy…",
-  "next.routing.manage": "Gerenciar proxies",
-  "next.routing.finalDirect": "Rota final: direta",
-  "next.routing.finalBlocked": "Rota final: bloqueada",
-  "next.routing.allowDirect": "Permitir conexão direta como último recurso",
-  "next.routing.cannotConnect":
-    "Sem proxy e sem conexão direta de reserva, não é possível conectar.",
   "next.routing.state.idle": "rota ociosa",
   "next.routing.state.proxy": "rota via proxy",
   "next.routing.state.direct": "rota direta",
@@ -507,7 +494,6 @@ export const nextPt: LocaleDictionary = {
   "next.job.pipeline": "Pipeline",
   "next.job.outputFiles": "Arquivos de saída",
   "next.job.eventLog": "Registro de eventos",
-  "next.job.releaseDetails": "Detalhes do lançamento",
   "next.job.metadata": "Metadados",
   "next.job.statusId": "tarefa #{{id}}",
   "next.job.downloaded": "Baixado",
@@ -1727,8 +1713,6 @@ export const nextPt: LocaleDictionary = {
   "next.providers.username": "Usuário",
   "next.providers.password": "Senha",
   "next.providers.passwordKeep": "Deixe em branco para manter a senha salva.",
-  "next.providers.connectionsHelp":
-    "Conexões que o weaver pode abrir ao mesmo tempo. Nunca exceda o que o plano permite.",
   "next.providers.enabled": "Ativado",
   "next.providers.killSwitchHelp":
     "Salva este provedor desativado e sem teste, sem nenhuma saída. Defina a rota em Rede e depois ative-o aqui.",
@@ -1887,7 +1871,6 @@ export const nextPt: LocaleDictionary = {
     "O valor armazenado é removido ao salvar. Digite um novo para substituí-lo.",
   "next.proxies.typeLocked":
     "Um perfil mantém seu tipo. Adicione um novo perfil para usar outro.",
-  "next.routing.full": "Uma rota comporta no máximo {{count}} proxies.",
   "next.inspector.removeFailed": "Não foi possível remover este download.",
   "next.schedules.pauseWatchFolder": "Pausar a verificação da pasta monitorada",
   "next.schedules.resumeWatchFolder":
@@ -1953,8 +1936,6 @@ export const nextPt: LocaleDictionary = {
     "Pare o Weaver e inicie-o novamente com uma redefinição de login e novas credenciais de bootstrap. Um arquivo de senha é mais seguro do que uma senha no ambiente.",
   "next.login.docker": "Docker",
   "next.login.bareMetal": "Instalação direta",
-  "next.login.trustedNetworks":
-    "Ou liste redes confiáveis em {{variable}} para que os navegadores delas entrem como administradores sem fazer login.",
   "next.job.deleteSaveFiles": "Excluir, manter arquivos",
   "next.job.deleteAllTitle": "Excluir com todos os arquivos",
   "next.job.deleteAllBody":
@@ -2887,7 +2868,6 @@ export const nextPt: LocaleDictionary = {
   "next.addNzb.link": "Link",
   "next.addNzb.paused": "Adicionar pausado",
   "next.addNzb.existingDir": "Retomar de",
-  "next.quota.remaining": "{{size}} restantes",
   "next.networking.egress.quota": "Cota",
   "next.networking.egress.enabled": "Ativada",
   "next.networking.egress.systemHelp":

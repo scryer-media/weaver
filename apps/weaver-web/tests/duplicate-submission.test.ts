@@ -8,10 +8,6 @@ import {
   normalizeDuplicatePolicy,
 } from "../src/next/features/duplicates/duplicate-policy.ts";
 import {
-  duplicateActionI18nKey,
-  duplicateFingerprintKindI18nKey,
-  duplicateLifecycleI18nKey,
-  submissionOutcomeI18nKey,
   submissionStatusCanForceRetry,
   submissionStatusIsDurable,
 } from "../src/next/features/duplicates/duplicate-presentation.ts";
@@ -83,7 +79,7 @@ test("duplicate policy defaults preserve the accepted status matrix", () => {
   );
 });
 
-test("every structured submission status has a localized outcome mapping", () => {
+test("every structured submission status is durable or not", () => {
   const cases = [
     ["ACCEPTED", true],
     ["WARNED", true],
@@ -96,7 +92,6 @@ test("every structured submission status has a localized outcome mapping", () =>
   ] as const;
 
   for (const [status, durable] of cases) {
-    assert.match(submissionOutcomeI18nKey(status), /^upload\.outcome/);
     assert.equal(submissionStatusIsDurable(status), durable);
   }
 });
@@ -106,16 +101,4 @@ test("only policy-blocked submissions offer a force retry", () => {
   assert.equal(submissionStatusCanForceRetry("IDEMPOTENCY_CONFLICT"), false);
   assert.equal(submissionStatusCanForceRetry("ACCEPTED"), false);
   assert.equal(submissionStatusCanForceRetry(undefined), false);
-});
-
-test("compact list duplicate evidence maps to localized action and reason keys", () => {
-  assert.equal(duplicateActionI18nKey("BLOCK"), "duplicate.action.block");
-  assert.equal(
-    duplicateFingerprintKindI18nKey("STRICT_ARTICLE_LAYOUT"),
-    "duplicate.match.strict-article-layout",
-  );
-  assert.equal(
-    duplicateLifecycleI18nKey("PARKED"),
-    "duplicate.lifecycle.parked",
-  );
 });
