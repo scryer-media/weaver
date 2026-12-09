@@ -3339,7 +3339,20 @@ export const nextEn: LocaleDictionary = {
   "next.refusal.VPN_SESSION_REJECTED":
     "The provider rejected the session. Sign in again.",
   "next.refusal.VPN_PROVIDER_UNREACHABLE":
-    "The provider could not be reached on the Default outbound route.",
+    "No path on the Default outbound route reached {{host}}.",
+  "next.refusal.VPN_PROVIDER_DNS_FAILED":
+    "{{host}} could not be resolved on the Default outbound route.",
+  "next.refusal.VPN_PROVIDER_ADDRESS_REFUSED":
+    "{{host}} resolves to a private or local address, so Weaver did not contact it. If a DNS filter blocks this host, allow it.",
+  "next.refusal.VPN_PROVIDER_TLS_FAILED":
+    "The certificate of {{host}} could not be verified. A proxy or security tool that inspects HTTPS can cause this.",
+  "next.refusal.VPN_PROVIDER_TIMED_OUT": "{{host}} did not answer in time.",
+  "next.refusal.VPN_PROVIDER_CONNECTION_REFUSED":
+    "{{host}} refused the connection. If a DNS filter blocks this host, allow it.",
+  "next.refusal.VPN_PROVIDER_CONNECTION_FAILED":
+    "{{host}} closed the connection before it answered.",
+  "next.refusal.VPN_PROVIDER_REDIRECTED":
+    "{{host}} answered with a redirect, which Weaver does not follow for this request.",
   "next.refusal.VPN_PROVIDER_BAD_RESPONSE":
     "The provider's answer could not be read.",
   "next.refusal.VPN_PROVIDER_ERROR":

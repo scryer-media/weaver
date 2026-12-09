@@ -237,7 +237,7 @@ async fn a_redirect_to_a_private_address_is_refused_before_it_is_dialed() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&error, AttemptError::Destination(message) if message == "TEST destination address is not allowed"),
+        matches!(&error, AttemptError::Destination(failure) if failure.message == "TEST destination address is not allowed" && failure.kind == FetchFailureKind::AddressRefused),
         "{error:?}"
     );
     assert_eq!(path.dials(), [("first.test".to_owned(), Vec::new())]);
@@ -315,7 +315,7 @@ async fn the_outbound_route_fails_closed_when_its_proxies_fail() {
     )
     .await
     .unwrap_err();
-    assert_eq!(error, "TEST request failed on all permitted routes");
+    assert_eq!(error.message, "TEST request failed on all permitted routes");
     assert_eq!(
         proxy.targets.lock().unwrap().clone(),
         [("localhost".to_owned(), addr.port())]
@@ -381,6 +381,7 @@ fn outbound_fetch<'a>(
             |request, _, _| request,
         )
         .await
+        .map_err(String::from)
     }
 }
 
@@ -1130,14 +1131,14 @@ fn running_out_of_time_is_the_paths_until_its_dial_went_through() {
     let verdict = judge(timed_out(), None, true, "TEST");
     assert!(verdict.end.is_none());
     assert!(
-        matches!(&verdict.report, Report::Carried(error) if error == "TEST request timed out after its route connected"),
+        matches!(&verdict.report, Report::Carried(error) if error.message == "TEST request timed out after its route connected" && error.kind == FetchFailureKind::TimedOut),
         "{:?}",
         verdict.report
     );
     let verdict = judge(timed_out(), None, false, "TEST");
     assert!(verdict.end.is_none());
     assert!(
-        matches!(&verdict.report, Report::Failed(error) if matches!(error.as_ref(), DialError::Timeout { .. })),
+        matches!(&verdict.report, Report::Failed(error, FetchFailureKind::TimedOut) if matches!(error.as_ref(), DialError::Timeout { .. })),
         "{:?}",
         verdict.report
     );
@@ -1157,14 +1158,14 @@ fn a_request_sent_without_a_dial_through_is_the_paths() {
     let verdict = judge(sent(), None, false, "TEST");
     assert!(verdict.end.is_none());
     assert!(
-        matches!(&verdict.report, Report::Failed(error) if error.is_path_evidence()),
+        matches!(&verdict.report, Report::Failed(error, FetchFailureKind::NoRoute) if error.is_path_evidence()),
         "{:?}",
         verdict.report
     );
     let verdict = judge(sent(), None, true, "TEST");
     assert!(verdict.end.is_none());
     assert!(
-        matches!(&verdict.report, Report::Carried(error) if error == "TEST request failed after its route connected"),
+        matches!(&verdict.report, Report::Carried(error) if error.message == "TEST request failed after its route connected" && error.kind == FetchFailureKind::Connection),
         "{:?}",
         verdict.report
     );
@@ -1463,6 +1464,7 @@ fn client_on(path: &Arc<Mapped>, allow_private_network: bool) -> (reqwest::Clien
         label: "TEST",
         allow_private_network,
         failure: Default::default(),
+        refused: Default::default(),
     });
     let bridge = bridge_onto(checked, Duration::from_secs(30)).unwrap();
     let client = through_bridge(
@@ -1588,7 +1590,7 @@ async fn a_routed_client_fails_closed_when_its_proxies_fail() {
     )
     .await
     .unwrap_err();
-    assert_eq!(error, "TEST request failed on all permitted routes");
+    assert_eq!(error.message, "TEST request failed on all permitted routes");
     assert_eq!(
         proxy.targets.lock().unwrap().clone(),
         [("localhost".to_owned(), addr.port())]
@@ -1824,4 +1826,148 @@ async fn public_address_of_a_torrent_leg_is_the_traced_address() {
     assert_eq!(requests(&log), [pair("/cdn-cgi/trace", "lookup.test")]);
     runtime.stop_all().await;
     task.abort();
+}
+
+// A lookup that fails is its own kind, and a redirect the fetch does not
+// follow ends it as one: neither reads as a route with no path.
+#[test]
+fn a_failed_lookup_and_a_refused_redirect_keep_their_kinds() {
+    let unresolved = Err(AttemptError::Unresolved(Arc::new(DialError::Egress(
+        std::io::Error::other("no such host"),
+    ))));
+    let verdict = judge(unresolved, None, false, "TEST");
+    assert!(verdict.end.is_none());
+    assert!(
+        matches!(
+            &verdict.report,
+            Report::Failed(_, FetchFailureKind::Resolve)
+        ),
+        "{:?}",
+        verdict.report
+    );
+    let verdict = judge(
+        Err(AttemptError::Answered("too many redirects".into())),
+        None,
+        true,
+        "TEST",
+    );
+    let Some(Err(failure)) = verdict.end else {
+        panic!("a refused redirect ends the fetch");
+    };
+    assert_eq!(failure.kind, FetchFailureKind::Redirect);
+    assert_eq!(failure.message, "too many redirects");
+}
+
+fn provider_request(
+    url: String,
+    post: bool,
+) -> weaver_server_net_runtime::vpn_providers::ProviderRequest {
+    use weaver_server_net_runtime::vpn_providers::{ProviderMethod, ProviderRequest};
+    let mut request = ProviderRequest::get("TEST provider", url, 1024);
+    if post {
+        request.method = ProviderMethod::PostJson(b"{}".to_vec());
+    }
+    request
+}
+
+// A provider host that resolves to a local address, as a filtering resolver
+// answers for a blocked name, is refused by name and code, for a sign-in's
+// post as for a server list's get, and nothing is dialed.
+#[tokio::test]
+async fn a_provider_host_resolving_to_a_local_address_is_refused_as_such() {
+    use weaver_server_net_runtime::vpn_providers::{
+        ProviderHttp, RoutedProviderHttp, VpnProviderRefusal,
+    };
+    let runtime = direct_runtime();
+    runtime.set_allow_private_network(false);
+    let http = RoutedProviderHttp {
+        runtime: runtime.clone(),
+    };
+    for post in [false, true] {
+        let refusal = http
+            .send(provider_request("https://localhost:9/api".into(), post))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refusal,
+            VpnProviderRefusal::AddressRefused {
+                host: "localhost".into()
+            },
+            "post: {post}"
+        );
+        assert_eq!(refusal.code(), "VPN_PROVIDER_ADDRESS_REFUSED");
+        assert_eq!(refusal.params()["host"], "localhost");
+    }
+    runtime.stop_all().await;
+}
+
+// A provider that takes the connection and drops it before answering is
+// named as that, not as a route that reached nothing.
+#[tokio::test]
+async fn a_provider_that_drops_the_connection_is_refused_as_such() {
+    use weaver_server_net_runtime::vpn_providers::{
+        ProviderHttp, RoutedProviderHttp, VpnProviderRefusal,
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
+    let runtime = direct_runtime();
+    runtime.set_allow_private_network(true);
+    let http = RoutedProviderHttp {
+        runtime: runtime.clone(),
+    };
+    for post in [false, true] {
+        let refusal = http
+            .send(provider_request(format!("https://{addr}/api"), post))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refusal,
+            VpnProviderRefusal::ConnectionFailed {
+                host: "127.0.0.1".into()
+            },
+            "post: {post}"
+        );
+        assert_eq!(refusal.code(), "VPN_PROVIDER_CONNECTION_FAILED");
+    }
+    runtime.stop_all().await;
+    task.abort();
+}
+
+// A provider address that refuses the connection, as the address a DNS
+// filter answers with for a blocked name does, is named as that.
+#[tokio::test]
+async fn a_provider_that_refuses_the_connection_is_refused_as_such() {
+    use weaver_server_net_runtime::vpn_providers::{
+        ProviderHttp, RoutedProviderHttp, VpnProviderRefusal,
+    };
+    // A port nothing listens on once its listener is gone.
+    let addr = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap()
+    };
+    let runtime = direct_runtime();
+    runtime.set_allow_private_network(true);
+    let http = RoutedProviderHttp {
+        runtime: runtime.clone(),
+    };
+    for post in [false, true] {
+        let refusal = http
+            .send(provider_request(format!("https://{addr}/api"), post))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refusal,
+            VpnProviderRefusal::ConnectionRefused {
+                host: "127.0.0.1".into()
+            },
+            "post: {post}"
+        );
+        assert_eq!(refusal.code(), "VPN_PROVIDER_CONNECTION_REFUSED");
+    }
+    runtime.stop_all().await;
 }
