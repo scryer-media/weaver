@@ -2,16 +2,14 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
-#![recursion_limit = "256"]
 
+use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
+use weaver_server_api::auth::CallerScope;
 use weaver_server_core::proxies::ProxiesDnsPersistenceQueries;
 use weaver_server_core::proxies::ProxiesNetworkPersistenceQueries;
 use weaver_server_core::proxies::ProxiesPersistenceQueries;
-use weaver_server_core::rss::RssQueries;
-mod common;
-use common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
-use weaver_server_api::auth::CallerScope;
 use weaver_server_core::proxies::ProxyRuntime;
+use weaver_server_core::rss::RssQueries;
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the frontend dependencies and Playwright runtime"]

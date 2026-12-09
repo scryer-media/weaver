@@ -6,17 +6,15 @@
 // magnet file whatever its name.
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
-#![recursion_limit = "256"]
 
 use weaver_server_core::torrents::queries::TorrentsQueries;
-mod common;
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::common::{TestHarness, assert_no_errors, response_data};
 use async_graphql::{Request, Response, UploadValue, Variables};
-use common::{TestHarness, assert_no_errors, response_data};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use weaver_server_api::auth::{CallerIdentity, CallerScope};

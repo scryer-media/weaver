@@ -2,15 +2,13 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
-#![recursion_limit = "256"]
 
 use weaver_server_core::history::nzbget_state::HistoryNzbgetStateQueries;
 use weaver_server_core::operations::usage_history::OperationsUsageHistoryQueries;
 use weaver_server_core::servers::persistence::ServersPersistenceQueries;
-mod common;
 
+use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
 use chrono::{NaiveDate, TimeZone};
-use common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
 use weaver_server_core::operations::{UsageConsumerKind, UsageCounts, UsageDayRow, UsageFlush};
 
 fn day(y: i32, m: u32, d: u32) -> Option<NaiveDate> {

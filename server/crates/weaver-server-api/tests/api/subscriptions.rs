@@ -2,16 +2,14 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
-#![recursion_limit = "256"]
 
 use weaver_server_core::history::queries::HistoryQueries;
-mod common;
 
 use std::time::Duration;
 
+use crate::common::TestHarness;
 use async_graphql::Request;
 use async_graphql::futures_util::FutureExt;
-use common::TestHarness;
 use tokio_stream::StreamExt;
 use weaver_server_api::auth::CallerScope;
 use weaver_server_api::encode_event_cursor;

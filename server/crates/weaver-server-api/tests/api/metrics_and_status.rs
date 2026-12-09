@@ -2,13 +2,11 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
-#![recursion_limit = "256"]
 
 use weaver_server_core::operations::metrics_store::OperationsMetricsStoreQueries;
 use weaver_server_core::settings::queries::SettingsQueries;
-mod common;
 
-use common::{TestHarness, assert_no_errors, response_data};
+use crate::common::{TestHarness, assert_no_errors, response_data};
 use weaver_server_core::{
     DownloadState, JobId, JobInfo, JobStatus, MetricsSnapshot, PostState, RunState,
 };

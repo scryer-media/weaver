@@ -2,13 +2,11 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
-#![recursion_limit = "256"]
 
 use weaver_server_core::post_processing::callbacks::PostProcessingCallbacksQueries;
-mod common;
 
+use crate::common::{TestHarness, assert_no_errors, response_data};
 use async_graphql::{Request, Response};
-use common::{TestHarness, assert_no_errors, response_data};
 use serde_json::json;
 use weaver_server_api::auth::{CallerIdentity, CallerScope};
 use weaver_server_core::post_processing::callbacks::{RunAction, RunRequest, RunRequests};

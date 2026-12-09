@@ -2,12 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
-#![recursion_limit = "256"]
 
-mod common;
-
+use crate::common::TestHarness;
 use async_graphql::{EmptyMutation, EmptySubscription, Object, Schema};
-use common::TestHarness;
 use serde_json::Value;
 use weaver_server_api::context::{
     GRAPHQL_MAX_COMPLEXITY, GRAPHQL_MAX_DEPTH, apply_graphql_query_guards, export_schema_sdl,

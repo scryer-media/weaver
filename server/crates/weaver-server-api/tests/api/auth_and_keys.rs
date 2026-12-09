@@ -2,14 +2,12 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
-#![recursion_limit = "256"]
 
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::history::queries::HistoryQueries;
-mod common;
 
+use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
 use async_graphql::Value;
-use common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
 use weaver_server_api::auth::CallerScope;
 use weaver_server_core::JobHistoryRow;
 
@@ -441,7 +439,7 @@ async fn read_scope_cannot_submit() {
     let h = TestHarness::new().await;
     let nzb_b64 = base64::Engine::encode(
         &base64::engine::general_purpose::STANDARD,
-        common::make_test_nzb("read-scope-submit").as_bytes(),
+        crate::common::make_test_nzb("read-scope-submit").as_bytes(),
     );
 
     let resp = h
@@ -563,7 +561,7 @@ async fn control_scope_can_submit() {
     let h = TestHarness::new().await;
     let nzb_b64 = base64::Engine::encode(
         &base64::engine::general_purpose::STANDARD,
-        common::make_test_nzb("control-scope-submit").as_bytes(),
+        crate::common::make_test_nzb("control-scope-submit").as_bytes(),
     );
 
     let resp = h

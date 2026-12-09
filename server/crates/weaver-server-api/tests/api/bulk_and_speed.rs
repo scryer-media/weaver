@@ -2,13 +2,11 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
-#![recursion_limit = "256"]
 
 use weaver_server_core::proxies::ProxiesNetworkPersistenceQueries;
-mod common;
 
+use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
 use async_graphql::Value;
-use common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
 
 #[tokio::test]
 async fn set_speed_limit() {

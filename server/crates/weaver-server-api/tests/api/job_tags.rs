@@ -2,11 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
-#![recursion_limit = "256"]
 
-mod common;
-
-use common::{TestHarness, assert_no_errors, make_test_nzb, response_data};
+use crate::common::{TestHarness, assert_no_errors, make_test_nzb, response_data};
 use serde_json::Value;
 use weaver_server_core::JobHistoryRow;
 

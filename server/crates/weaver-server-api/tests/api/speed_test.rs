@@ -2,11 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
-#![recursion_limit = "256"]
 
-mod common;
+use crate::common::{TestHarness, assert_no_errors, response_data};
 use async_graphql::{Request, UploadValue, Variables};
-use common::{TestHarness, assert_no_errors, response_data};
 use std::sync::atomic::Ordering;
 use weaver_server_api::auth::{CallerIdentity, CallerScope};
 use weaver_server_core::proxies::ProxyRuntime;
@@ -900,7 +898,7 @@ async fn test_via_a_torrent_route_reports_the_test_torrent_rungs() {
         failure: None,
         connect_in: true,
     });
-    let request = common::local_request(format!(
+    let request = crate::common::local_request(format!(
         "mutation{{testVia(route:{DIRECT},torrent:true){{success p2p{{rungs{{step outcome message}} mappedPort}}}}}}"
     ))
     .data(fixture.source.clone());
@@ -1012,7 +1010,7 @@ async fn a_torrent_path_test_is_refused_on_a_server_without_torrents() {
     use weaver_server_core::speed_test::torrent_fixture::TorrentFixture;
     let h = harness().await;
     let fixture = TorrentFixture::start(true).await;
-    let request = common::local_request(format!(
+    let request = crate::common::local_request(format!(
         "mutation{{testVia(route:{DIRECT},torrent:true){{success}}}}"
     ))
     .data(fixture.source.clone())

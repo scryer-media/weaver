@@ -2,7 +2,6 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
-#![recursion_limit = "256"]
 
 use weaver_server_core::history::queries::HistoryQueries;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
@@ -13,15 +12,14 @@ use weaver_server_core::settings::queries::SettingsQueries;
 use weaver_server_core::tags::TagsQueries;
 use weaver_server_core::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use weaver_server_core::torrents::queries::TorrentsQueries;
-mod common;
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::common::TestHarness;
 use async_graphql::{Request, Response};
 use base64::Engine;
-use common::TestHarness;
 use serde_json::Value;
 use weaver_server_api::auth::{CallerIdentity, CallerScope};
 use weaver_server_api::networking::ResolvedBy as ResolvedByGql;

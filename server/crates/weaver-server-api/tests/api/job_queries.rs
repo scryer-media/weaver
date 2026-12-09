@@ -2,13 +2,11 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
-#![recursion_limit = "256"]
 
 use weaver_server_core::history::queries::HistoryQueries;
 use weaver_server_core::operations::async_ops::OperationsAsyncOpsQueries;
-mod common;
 
-use common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
+use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
 use tokio::time::{Duration, sleep};
 use weaver_server_core::{CLIENT_REQUEST_ID_ATTRIBUTE_KEY, JobHistoryRow};
 
@@ -2543,7 +2541,7 @@ async fn delete_mutations_read_delete_states_only_when_selected() {
         // A delete state read now fails, so the mutations pass only if they
         // make none.
         let _no_delete_states =
-            common::FailingDbOperation::new("jobs.mutation.history_items.delete_states");
+            crate::common::FailingDbOperation::new("jobs.mutation.history_items.delete_states");
         let response = h
             .execute("mutation { deleteHistory(id: 1) { id name state } }")
             .await;

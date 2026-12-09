@@ -2,13 +2,11 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
-#![recursion_limit = "256"]
 
 use weaver_server_core::servers::persistence::ServersPersistenceQueries;
 use weaver_server_core::servers::queries::ServersQueries;
-mod common;
 
-use common::{
+use crate::common::{
     BlockingDbOperation, FailingDbOperation, TestHarness, assert_has_errors, assert_no_errors,
     local_request, response_data,
 };

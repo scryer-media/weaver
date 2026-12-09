@@ -5,14 +5,13 @@
 // provider's list answered in the process: nothing leaves it.
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
-#![recursion_limit = "256"]
-
-mod common;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use common::{FailingDbOperation, TestHarness, assert_has_errors, assert_no_errors, response_data};
+use crate::common::{
+    FailingDbOperation, TestHarness, assert_has_errors, assert_no_errors, response_data,
+};
 use weaver_server_api::auth::CallerScope;
 use weaver_server_core::vpn_accounts::{
     ProviderHttp, ProviderRequest, ProviderResponse, VpnProviderRefusal, async_trait,

@@ -2,10 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
-#![recursion_limit = "256"]
 
 use weaver_server_core::settings::SettingsSchedulesQueries;
-mod common;
 
 #[test]
 fn schedule_conversion_refuses_missing_action_parameters_without_fallbacks() {
@@ -34,13 +32,13 @@ async fn deleting_a_provider_takes_its_limit_out_of_a_speed_rule() {
         ScheduleAction, SpeedLimitChange, SpeedTarget, schedule::SharedSchedules,
     };
 
-    let h = common::TestHarness::new().await;
+    let h = crate::common::TestHarness::new().await;
     let schedules: SharedSchedules = Arc::new(tokio::sync::RwLock::new(Vec::new()));
     let response = h.execute(r#"mutation {
         addServer(input: { host: "news.example.com", port: 119, tls: false, connections: 1, active: false }) { id }
     }"#).await;
-    common::assert_no_errors(&response);
-    let id = common::response_data(&response)["addServer"]["id"]
+    crate::common::assert_no_errors(&response);
+    let id = crate::common::response_data(&response)["addServer"]["id"]
         .as_u64()
         .unwrap();
     let request = |query: String| {
@@ -54,9 +52,9 @@ async fn deleting_a_provider_takes_its_limit_out_of_a_speed_rule() {
             speedLimits {{ kind id download upload }}
         }}
     }}"#))).await;
-    common::assert_no_errors(&response);
+    crate::common::assert_no_errors(&response);
     assert_eq!(
-        common::response_data(&response)["createSchedule"][0]["speedLimits"][1],
+        crate::common::response_data(&response)["createSchedule"][0]["speedLimits"][1],
         serde_json::json!({ "kind": "SERVER", "id": id, "download": 1000, "upload": null })
     );
     let removed = h
@@ -65,7 +63,7 @@ async fn deleting_a_provider_takes_its_limit_out_of_a_speed_rule() {
             "mutation {{ removeServer(id: {id}) {{ id }} }}"
         )))
         .await;
-    common::assert_no_errors(&removed);
+    crate::common::assert_no_errors(&removed);
     let persisted = h.db.list_schedules().unwrap();
     assert_eq!(
         persisted[0].action,
@@ -85,7 +83,7 @@ async fn concurrent_schedule_creates_preserve_every_rule_and_runtime_publication
     use std::sync::Arc;
     use weaver_server_core::bandwidth::schedule::SharedSchedules;
 
-    let h = common::TestHarness::new().await;
+    let h = crate::common::TestHarness::new().await;
     let schedules: SharedSchedules = Arc::new(tokio::sync::RwLock::new(Vec::new()));
     let mut tasks = tokio::task::JoinSet::new();
     for number in 0..12 {
@@ -104,7 +102,7 @@ async fn concurrent_schedule_creates_preserve_every_rule_and_runtime_publication
         });
     }
     while let Some(result) = tasks.join_next().await {
-        common::assert_no_errors(&result.unwrap());
+        crate::common::assert_no_errors(&result.unwrap());
     }
     let persisted = h.db.list_schedules().unwrap();
     assert_eq!(persisted.len(), 12);
@@ -116,13 +114,13 @@ async fn server_deletion_and_schedule_creation_publish_the_same_rule_set() {
     use std::sync::Arc;
     use weaver_server_core::bandwidth::schedule::SharedSchedules;
 
-    let h = common::TestHarness::new().await;
+    let h = crate::common::TestHarness::new().await;
     let schedules: SharedSchedules = Arc::new(tokio::sync::RwLock::new(Vec::new()));
     let response = h.execute(r#"mutation {
         addServer(input: { host: "news.example.com", port: 119, tls: false, connections: 1, active: false }) { id }
     }"#).await;
-    common::assert_no_errors(&response);
-    let id = common::response_data(&response)["addServer"]["id"]
+    crate::common::assert_no_errors(&response);
+    let id = crate::common::response_data(&response)["addServer"]["id"]
         .as_u64()
         .unwrap();
     let request = |query: String| {
@@ -133,7 +131,7 @@ async fn server_deletion_and_schedule_creation_publish_the_same_rule_set() {
     let response = h.schema.execute(request(format!(r#"mutation {{
         createSchedule(input: {{ enabled: false, time: "08:00", actionType: "set_server_active", serverId: {id}, serverActive: false }}) {{ id }}
     }}"#))).await;
-    common::assert_no_errors(&response);
+    crate::common::assert_no_errors(&response);
     let (removed, created) = tokio::join!(
         h.schema.execute(request(format!(
             "mutation {{ removeServer(id: {id}) {{ id }} }}"
@@ -142,8 +140,8 @@ async fn server_deletion_and_schedule_creation_publish_the_same_rule_set() {
             r#"mutation { createSchedule(input: { enabled: false, time: "09:00", actionType: "pause" }) { id } }"#.into()
         )),
     );
-    common::assert_no_errors(&removed);
-    common::assert_no_errors(&created);
+    crate::common::assert_no_errors(&removed);
+    crate::common::assert_no_errors(&created);
     let persisted = h.db.list_schedules().unwrap();
     assert_eq!(persisted.len(), 1);
     assert_eq!(
@@ -155,7 +153,7 @@ async fn server_deletion_and_schedule_creation_publish_the_same_rule_set() {
 
 #[tokio::test]
 async fn one_shot_and_hourly_inputs_validate_and_update_every_field() {
-    let h = common::TestHarness::new().await;
+    let h = crate::common::TestHarness::new().await;
     for input in [
         r#"{ time: "08:00", actionType: "pause", everyHourAtMinute: 10 }"#,
         r#"{ time: "08:00", actionType: "prune_history", pruneFailed: { deleteFiles: false }, everyHourAtMinute: 60 }"#,
@@ -186,8 +184,8 @@ async fn one_shot_and_hourly_inputs_validate_and_update_every_field() {
     }) { id time times track } }"#,
         )
         .await;
-    common::assert_no_errors(&response);
-    let data = common::response_data(&response);
+    crate::common::assert_no_errors(&response);
+    let data = crate::common::response_data(&response);
     let rule = &data["createSchedule"][0];
     assert_eq!(rule["time"], "09:00");
     assert_eq!(rule["track"], "ONE_SHOT");
@@ -196,8 +194,8 @@ async fn one_shot_and_hourly_inputs_validate_and_update_every_field() {
         enabled: false, time: "00:00", everyHourAtMinute: 15, actionType: "prune_history",
         pruneFailed: {{ deleteFiles: true }}, pruneCompleted: {{ deleteFiles: false }}
     }}) {{ id times everyHourAtMinute actionType pruneFailed {{ deleteFiles }} pruneCompleted {{ deleteFiles }} }} }}"#)).await;
-    common::assert_no_errors(&response);
-    let data = common::response_data(&response);
+    crate::common::assert_no_errors(&response);
+    let data = crate::common::response_data(&response);
     let rule = &data["updateSchedule"][0];
     assert_eq!(rule["id"], id);
     assert_eq!(rule["everyHourAtMinute"], 15);
@@ -205,7 +203,7 @@ async fn one_shot_and_hourly_inputs_validate_and_update_every_field() {
     assert_eq!(rule["pruneCompleted"]["deleteFiles"], false);
 }
 
-use common::{TestHarness, assert_no_errors, response_data};
+use crate::common::{TestHarness, assert_no_errors, response_data};
 use weaver_server_core::auth::CallerScope;
 
 fn assert_forbidden(resp: &async_graphql::Response) {
@@ -737,7 +735,7 @@ async fn a_hardware_profile_the_machine_cannot_honour_is_refused_in_a_schedule()
 
 #[tokio::test]
 async fn a_split_rule_holds_the_split_track_and_lifts_without_a_percentage() {
-    let h = common::TestHarness::new().await;
+    let h = crate::common::TestHarness::new().await;
     for (input, pct) in [
         (r#"splitUsenetPct: 80"#, serde_json::json!(80)),
         ("", serde_json::Value::Null),
@@ -747,8 +745,8 @@ async fn a_split_rule_holds_the_split_track_and_lifts_without_a_percentage() {
                 r#"mutation {{ createSchedule(input: {{ enabled: false, label: "split-{pct}", time: "08:00", actionType: "bandwidth_split", {input} }}) {{ label actionType track splitUsenetPct }} }}"#
             ))
             .await;
-        common::assert_no_errors(&response);
-        let data = common::response_data(&response);
+        crate::common::assert_no_errors(&response);
+        let data = crate::common::response_data(&response);
         let rule = data["createSchedule"]
             .as_array()
             .unwrap()
@@ -760,7 +758,7 @@ async fn a_split_rule_holds_the_split_track_and_lifts_without_a_percentage() {
         assert_eq!(rule["track"], "SPLIT");
         assert_eq!(rule["splitUsenetPct"], pct);
     }
-    common::assert_has_errors(
+    crate::common::assert_has_errors(
         &h.execute(r#"mutation { createSchedule(input: { enabled: false, time: "08:00", actionType: "bandwidth_split", splitUsenetPct: 100 }) { id } }"#)
             .await,
     );
@@ -835,7 +833,7 @@ async fn class_pause_actions_round_trip_on_their_own_track() {
         r#"{ time: "08:00", actionType: "pause", class: TORRENT }"#,
         r#"{ time: "08:00", actionType: "pause_torrent" }"#,
     ] {
-        common::assert_has_errors(
+        crate::common::assert_has_errors(
             &h.execute(&format!(
                 "mutation {{ createSchedule(input: {input}) {{ id }} }}"
             ))

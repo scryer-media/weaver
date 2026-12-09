@@ -4,15 +4,13 @@
 // Contract coverage for the additive combined network-access query surface.
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
-#![recursion_limit = "256"]
 
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::settings::queries::SettingsQueries;
-mod common;
 
+use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
 use async_graphql::Request;
 use axum::http::{HeaderMap, HeaderValue};
-use common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
 use weaver_server_api::auth::types::NetworkRequestSecurityContext;
 use weaver_server_api::auth::{CallerIdentity, CallerScope};
 use weaver_server_core::security::{
