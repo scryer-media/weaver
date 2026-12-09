@@ -500,6 +500,25 @@ export function recoveryShare(
   return `${shown}%`;
 }
 
+/** A server a posting job posts to, and which of its routes its posts take. */
+export interface PostingServerRoute {
+  serverId: number;
+  host: string;
+  routeKind: "POSTING_ROUTE" | "DOWNLOAD_ROUTE";
+}
+
+/** The route a server's posts take, by the name the networking pages give it: its posting route, or its download route, named by its host. */
+export function postingRouteText(
+  t: Translate,
+  server: PostingServerRoute,
+): string {
+  return server.routeKind === "POSTING_ROUTE"
+    ? t("next.posting.serverPostingRoute", {
+        name: t("next.networking.postingRoute", { name: server.host }),
+      })
+    : t("next.posting.serverDownloadRoute", { name: server.host });
+}
+
 /** The path the posted NZB downloads from. */
 export function uploadNzbPath(id: number): string {
   return `api/uploads/${id}/nzb`;

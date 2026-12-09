@@ -1,7 +1,10 @@
 # What a posting job would post and the settings it would use. Saves nothing.
 # Walks the inputs on the Weaver host and resolves each setting over the
 # overrides, the profile, the saved defaults and the built-in values;
-# `sources` names the layer of each. Refused with POSTING_DISABLED while
+# `sources` names the layer of each. `postingServers` lists the servers it
+# would post to, by their saved settings, in the order they are taken, and
+# for each whether its posts take its own posting route (POSTING_ROUTE) or
+# its download route (DOWNLOAD_ROUTE). Refused with POSTING_DISABLED while
 # posting is off. Scope: CONTROL.
 # Variables: {"input": {"name": "Holiday photos", "baseDir": "/data/complete/photos",
 #   "inputs": ["2026"], "profile": null, "overrides": {"groups": ["alt.binaries.test"]}}}
@@ -17,6 +20,11 @@ query PostingPlan($input: PostingJobInput!) {
     emptyDirCount
     packsEmptyEntries
     par3RecordsEmptyEntries
+    postingServers {
+      serverId
+      host
+      routeKind
+    }
     settings {
       values {
         groups

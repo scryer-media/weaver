@@ -111,6 +111,12 @@ pub trait ProxiesPersistenceQueries {
     // `consumer`'s route as saved, or `None` when it has no row.
     fn saved_routing_policy(&self, consumer: Consumer)
     -> Result<Option<RoutingPolicy>, StateError>;
+    // The saved routes of `consumers`, by consumer key; a consumer with no
+    // row is left out. One statement per bind-limit chunk, by the key.
+    fn saved_routing_policies(
+        &self,
+        consumers: &[Consumer],
+    ) -> Result<HashMap<String, RoutingPolicy>, StateError>;
     fn save_proxy_routing_policy(
         &self,
         consumer: Consumer,
@@ -262,6 +268,36 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
             .await?
             .map(|r| route_policy(&r))
             .transpose()
+        })
+    }
+
+    fn saved_routing_policies(
+        &self,
+        consumers: &[Consumer],
+    ) -> Result<HashMap<String, RoutingPolicy>, StateError> {
+        if consumers.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.proxy_route_read();
+        let store = self.borrow().datastore();
+        let keys: Vec<String> = consumers.iter().map(|consumer| consumer.key()).collect();
+        self.borrow().run_sql_blocking_read(async move {
+            let chunk = weaver_server_db::persistence::sql_runtime::max_rows_for_engine(
+                store.engine(),
+                1,
+            );
+            let mut saved = HashMap::with_capacity(keys.len());
+            for keys in keys.chunks(chunk) {
+                let sql = format!(
+                    "SELECT consumer, policy, dns_profile_id FROM proxy_routes WHERE consumer IN ({})",
+                    vec!["{}"; keys.len()].join(", ")
+                );
+                let args: Vec<SqlArg> = keys.iter().cloned().map(SqlArg::Text).collect();
+                for row in SqlRuntime::fetch_all(store.read_exec(), &sql, &args).await? {
+                    saved.insert(row.text("consumer")?, route_policy(&row)?);
+                }
+            }
+            Ok(saved)
         })
     }
 

@@ -3452,6 +3452,9 @@ export const nextEn: LocaleDictionary = {
   "next.posting.planPayload": "Payload",
   "next.posting.planRecovery": "Recovery",
   "next.posting.planStaging": "Staging space",
+  "next.posting.serverPostingRoute": "Posting route: {{name}}",
+  "next.posting.serverDownloadRoute": "Download route: {{name}}",
+  "next.posting.noPostingServers": "No server may post.",
   "next.posting.planArchive": "Archive",
   "next.posting.planEmpty": "Empty entries",
   "next.posting.planEmptyPacked":

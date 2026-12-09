@@ -3913,6 +3913,12 @@ type PostingPlan {
 	"""
 	par3RecordsEmptyEntries: Boolean!
 	settings: PostingResolvedSettings!
+	"""
+	The servers it would post to, by their saved settings: each active
+	server that may post, in the order they are taken (priority, then
+	id), with the route its posts take. Read when asked for.
+	"""
+	postingServers: [PostingServerRoute!]!
 }
 
 """
@@ -3985,6 +3991,44 @@ built-in values, with the layer each came from.
 type PostingResolvedSettings {
 	values: PostingJobSettings!
 	sources: [PostingSettingSource!]!
+}
+
+"""
+Which of a server's routes its posts take.
+"""
+enum PostingRouteKind {
+	"""
+	The server's own posting route.
+	"""
+	POSTING_ROUTE
+	"""
+	The server's download route: it has no posting route saved.
+	"""
+	DOWNLOAD_ROUTE
+}
+
+"""
+A server a posting job posts to, and the route its posts take.
+"""
+type PostingServerRoute {
+	"""
+	The server's id, as `Server.id`.
+	"""
+	serverId: Int!
+	"""
+	The server's host, as `Server.host`.
+	"""
+	host: String!
+	"""
+	Whether its posts take its own posting route or its download route.
+	"""
+	routeKind: PostingRouteKind!
+	"""
+	The route its posts take, as `Server.postingRoute` or `Server.route`
+	gives it. Null for a key below Admin, which `servers` does not
+	answer.
+	"""
+	route: Route
 }
 
 """
@@ -4625,8 +4669,8 @@ type QueryRoot {
 	(50 when not given, at most 200) with an id below `after`, and the
 	`after` of the next page, null on the last. One job past the page is
 	read to know whether there is a next; nothing is counted. Jobs left
-	while posting is off are listed. A selected `progress` is read for
-	the whole page at once.
+	while posting is off are listed. A selected `progress` or
+	`postingServers` is read for the whole page at once.
 	"""
 	uploadJobs(first: Int, after: Int, status: UploadJobStatus): UploadJobPage!
 	"""
@@ -9254,6 +9298,14 @@ type UploadJob {
 	Its tags, in tag order.
 	"""
 	tags: [String!]!
+	"""
+	The servers it posts to and the route each one's posts take, by the
+	saved settings now: each active server that may post, in the order
+	they are taken (priority, then id). The servers and routes a job
+	used are not stored, so a settled job (posted, failed or cancelled)
+	answers null. Read when asked for, once for a whole page.
+	"""
+	postingServers: [PostingServerRoute!]
 }
 
 """

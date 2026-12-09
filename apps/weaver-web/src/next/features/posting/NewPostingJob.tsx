@@ -36,9 +36,11 @@ import {
   planEmptyText,
   recoveryShare,
   type PostingJobDraft,
+  type PostingServerRoute,
   type PostingSettingsLayer,
 } from "./data";
 import { LayerFields } from "./LayerFields";
+import { PostingServers } from "./PostingServers";
 import { postingRefusal } from "./refusal";
 
 export interface PostingLayersData {
@@ -60,6 +62,7 @@ interface PostingPlan {
   emptyDirCount: number;
   packsEmptyEntries: boolean;
   par3RecordsEmptyEntries: boolean;
+  postingServers: PostingServerRoute[];
   settings: { values: Partial<PostingSettingsLayer> };
 }
 
@@ -469,6 +472,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
           />
         </DetailBlock>
       ) : null}
+      {plan ? <PostingServers servers={plan.postingServers} /> : null}
       {error ? (
         <p
           role="alert"

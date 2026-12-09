@@ -17,6 +17,7 @@ import {
   readDownloadErrorMessage,
   saveResponseAsDownload,
 } from "@/lib/download";
+import { PostingServers } from "./PostingServers";
 import { postingRefusal } from "./refusal";
 import { usePostingAbilities } from "./use-posting-abilities";
 import { useUploadRefresh } from "./use-upload-refresh";
@@ -42,6 +43,7 @@ import {
   postingResumable,
   postingSettled,
   uploadNzbPath,
+  type PostingServerRoute,
   type UploadJobStatus,
 } from "./data";
 
@@ -72,6 +74,8 @@ interface PostingJobDetailData {
     /** A failed job's NZB, of only the articles accepted before it failed. */
     nzbIncomplete: boolean;
     tags: string[];
+    /** The servers it posts to by the saved settings now; null once it has settled. */
+    postingServers: PostingServerRoute[] | null;
     progress: {
       phase: UploadJobStatus;
       postedArticles: number;
@@ -333,6 +337,9 @@ export function PostingJobDetail({ id }: { id: number }) {
           <KeyValueRow key={label} label={label} value={value} />
         ))}
       </DetailBlock>
+      {job.postingServers ? (
+        <PostingServers servers={job.postingServers} />
+      ) : null}
 
       <ConfirmDialog
         open={confirming === "cancel"}
