@@ -2749,6 +2749,7 @@ export const nextRu: LocaleDictionary = {
   "next.seeding.actionStop": "Остановить",
   "next.seeding.actionRemove": "Удалить",
   "next.seeding.actionRemoveWithData": "Удалить с данными",
+  "next.seeding.actionSuperSeed": "Суперсид",
   "next.seeding.uploadCap": "Ограничение скорости отдачи на торрент",
   "next.seeding.noGoal": "Без цели",
   "next.seeding.leafInherit": "Наследовать",

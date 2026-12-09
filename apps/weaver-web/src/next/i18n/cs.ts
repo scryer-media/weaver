@@ -2692,6 +2692,7 @@ export const nextCs: LocaleDictionary = {
   "next.seeding.actionStop": "Zastavit",
   "next.seeding.actionRemove": "Odebrat",
   "next.seeding.actionRemoveWithData": "Odebrat i s daty",
+  "next.seeding.actionSuperSeed": "Super seeding",
   "next.seeding.uploadCap": "Limit rychlosti odesílání na torrent",
   "next.seeding.noGoal": "Bez cíle",
   "next.seeding.leafInherit": "Zdědit",

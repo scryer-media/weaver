@@ -2497,6 +2497,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.seeding.actionStop": "停止",
   "next.seeding.actionRemove": "移除",
   "next.seeding.actionRemoveWithData": "連同資料移除",
+  "next.seeding.actionSuperSeed": "超級做種",
   "next.seeding.uploadCap": "每個 Torrent 的上傳速度限制",
   "next.seeding.noGoal": "無目標",
   "next.seeding.leafInherit": "繼承",
