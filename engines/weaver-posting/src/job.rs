@@ -872,10 +872,9 @@ fn staged_set(
     let plan = work.plan;
     let dir = lock(work.staging).dir().to_path_buf();
     if let Some(listed) = work.listed {
-        let paths: Vec<PathBuf> = listed.iter().map(|file| dir.join(&file.name)).collect();
         let mut staging = lock(work.staging);
-        for path in &paths {
-            staging.made(path.clone());
+        for file in listed {
+            staging.made(dir.join(&file.name));
         }
         drop(staging);
         if plan.settings.keep_staging
@@ -884,10 +883,23 @@ fn staged_set(
         {
             return Ok(kept);
         }
-        lock(work.staging)
-            .delete_some(&paths)
-            .map_err(JobError::Staging)?;
     }
+    // The set is written again: what is in the staging folder under one of
+    // its names goes first, listed or not. A stop can land after a set is
+    // made and before a save lists it, and the folder is the job's own.
+    let declared: Vec<PathBuf> = work
+        .set
+        .names
+        .iter()
+        .filter(|name| one_name(name))
+        .map(|name| dir.join(name))
+        .collect();
+    let mut staging = lock(work.staging);
+    for path in &declared {
+        staging.made(path.clone());
+    }
+    staging.delete_some(&declared).map_err(JobError::Staging)?;
+    drop(staging);
     // In 7z mode the set covers the archive as written, in as many blocks as
     // it takes; the recovery blocks stay as planned over its estimate.
     let archive_only;
@@ -994,6 +1006,13 @@ fn staged_set(
         }
     }
     Ok(made)
+}
+
+// Whether `name` is one plain file name, so it names a file in the folder
+// it is joined to and nowhere else.
+fn one_name(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.next().is_none()
 }
 
 // A staged file as a resume state lists it.
