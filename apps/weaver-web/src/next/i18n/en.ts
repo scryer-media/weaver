@@ -3426,6 +3426,10 @@ export const nextEn: LocaleDictionary = {
     "All server connections are in use; waiting for one",
   "next.posting.hold.POSTING_HELD_SERVER_BUSY":
     "Server gives no connection for now; retrying shortly",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Server refused the login; waiting to try it again",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Server refused posting; waiting to try it again",
   "next.posting.errorCode.POSTING_SERVER_REFUSED":
     "Every server refused the account or its login",
   "next.posting.errorCode.POSTING_NOT_PERMITTED":
@@ -3436,8 +3440,8 @@ export const nextEn: LocaleDictionary = {
     "An article was never found on the server after posting",
   "next.posting.reason.RESENDS_EXHAUSTED":
     "An article was resent too many times after server errors",
-  "next.posting.reason.CHECK_FAILED":
-    "An article could not be checked on the server",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "The server answered an article with errors too many times",
   "next.posting.reason.LOST_SENDS_EXHAUSTED":
     "An article's connection dropped too many times",
   "next.posting.reason.INPUT_CHANGED": "An input file changed during the post",

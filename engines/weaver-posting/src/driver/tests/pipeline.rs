@@ -486,7 +486,7 @@ fn a_200_000_part_job_holds_no_more_than_the_buffer() {
     assert_eq!(buffer.in_use(), 0);
     let mut state = ledger.shared.lock();
     assert!(state.ready.take().is_none());
-    assert!(state.checks_now.is_empty());
+    assert!(state.no_checks());
     assert!(state.owners[0].resends.is_empty());
     let file = &state.files[0];
     assert!(file.attempts.is_empty());

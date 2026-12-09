@@ -535,6 +535,18 @@ impl BlockingPostLane {
         found
     }
 
+    // Select `group` on the lane's connection: what a server that answers a
+    // check with 412 (no group selected) asks for before it answers again.
+    pub fn select_group(&mut self, group: &str) -> Result<()> {
+        if let Some(error) = &self.lost {
+            return Err(clone_nntp_error(error));
+        }
+        let before = self.conn.command_bytes_sent;
+        let selected = self.conn.select_group(group);
+        self.charge_commands_since(before);
+        selected
+    }
+
     // End the session: QUIT on a healthy connection, a plain close otherwise.
     pub fn quit(mut self) {
         if self.is_healthy() {

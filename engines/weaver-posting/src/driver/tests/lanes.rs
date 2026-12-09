@@ -753,10 +753,11 @@ fn a_refusing_server_is_set_aside_and_the_other_posts() {
     }
 }
 
-// Every server refusing holds the job: as not permitted when each refused
-// posting, as the account when one refused that.
+// Every server refusing waits out the quiet time; every server refusing
+// again once tried after it holds the job: as not permitted when each
+// refused posting, as the account when one refused that.
 #[test]
-fn every_server_refusing_stops_the_job_to_be_held() {
+fn every_server_refusing_twice_stops_the_job_to_be_held() {
     let refuse = || Script {
         refuse_offers: true,
         ..Script::default()
@@ -776,14 +777,156 @@ fn every_server_refusing_stops_the_job_to_be_held() {
         let lanes = TwoServers {
             client: &harness.client,
         };
-        match harness.run_on(&job, &lanes) {
+        let quiet = weaver_nntp::plan_timing::timing().login_refusal_cooldown;
+        let result = std::thread::scope(|scope| {
+            let running = scope.spawn(|| {
+                let result = harness.run_on(&job, &lanes);
+                harness.clock.finish();
+                result
+            });
+            // The pool's own wait after a refused login runs on real time:
+            // ended here as the run's clock moves.
+            while let Some(at) = harness.clock.wait_quiet(threads(&job)) {
+                harness.client.lapse_login_refusal_for_test(ServerId(0));
+                harness.clock.advance_to(at);
+            }
+            running.join().unwrap()
+        });
+        match result {
             Err(PostJobError::ServersRefused { refusal, .. }) => assert_eq!(refusal, expected),
             other => panic!("the job is held: {other:?}"),
         }
+        assert_eq!(
+            harness.clock.now(),
+            quiet,
+            "tried again once, after the quiet time"
+        );
         assert!(first.lock().articles().is_empty());
         assert!(harness.server.lock().articles().is_empty());
         assert_eq!(harness.progress.bytes_posted.load(Ordering::SeqCst), 0);
     }
+}
+
+// Two servers that do not share articles: each check is asked of the
+// server that took the article, so every one is found where it is, and
+// nothing is posted twice. The first server holds its first two offers
+// until the second has taken the rest, so both take articles.
+#[test]
+fn each_check_goes_to_the_server_that_took_the_article() {
+    let files = make_files(&[8 * 65_536]);
+    let (first, second, client) = two_servers(
+        Script {
+            gate_offers: HashSet::from([1, 2]),
+            ..Script::default()
+        },
+        Script::default(),
+    );
+    let harness = Harness::with(first, client);
+    let job = job(&files, 4);
+    let lanes = TwoServers {
+        client: &harness.client,
+    };
+    let posted = std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = harness.run_on(&job, &lanes);
+            harness.clock.finish();
+            result
+        });
+        drop(second.wait_until(|state| state.articles().len() == 6));
+        harness.server.open_gate();
+        harness.clock.run_quiet(threads(&job));
+        running.join().unwrap()
+    })
+    .expect("the job is delivered");
+
+    let ids: HashSet<String> = nzb_ids(&posted).concat().into_iter().collect();
+    assert_eq!(ids.len(), 8);
+    let mut stored = HashSet::new();
+    for server in [&harness.server, &second] {
+        let state = server.lock();
+        for (_, _, id, _, kept) in state.articles() {
+            assert!(kept);
+            assert!(stored.insert(id.clone()), "{id} posted once");
+            assert_eq!(state.stats(&id), vec![true], "{id} checked where it is");
+        }
+        let asked = state
+            .events
+            .iter()
+            .filter(|event| matches!(event, Event::Stat { .. }))
+            .count();
+        assert_eq!(
+            asked,
+            state.articles().len(),
+            "no check of another's article"
+        );
+    }
+    assert_eq!(stored, ids);
+    assert_eq!(harness.server.lock().articles().len(), 2);
+    assert_eq!(harness.progress.reposts.load(Ordering::SeqCst), 0);
+}
+
+// The checks of a server that cannot be reached wait for it, the job held as
+// that server's, and are never asked of the other server, even with the one
+// lane of the job open on that other server; once it answers, every article
+// is found and none is posted again.
+#[test]
+fn checks_wait_for_their_server_and_go_nowhere_else() {
+    let files = make_files(&[3 * 65_536]);
+    let (first, second, client) = two_servers(
+        Script {
+            stat_replies: vec![""; 3],
+            ..Script::default()
+        },
+        Script::default(),
+    );
+    let harness = Harness::with(first, client);
+    let job = job(&files, 1);
+    let lanes = TwoServers {
+        client: &harness.client,
+    };
+    let mut holds = HoldLog::default();
+    harness
+        .drive_on(&job, &lanes, || holds.note(&harness.progress))
+        .expect("the job is delivered");
+
+    assert!(
+        holds.seen(PostHoldCode::ServerBackingOff).is_some(),
+        "{:?}",
+        holds.0
+    );
+    let state = harness.server.lock();
+    let other = second.lock();
+    assert!(state.script.stat_replies.is_empty());
+    assert!(
+        !state.articles().is_empty(),
+        "the first server took the first"
+    );
+    assert_eq!(state.articles().len() + other.articles().len(), 3);
+    for server in [&state, &other] {
+        let own: HashSet<String> = server
+            .articles()
+            .into_iter()
+            .map(|article| article.2)
+            .collect();
+        for id in &own {
+            assert_eq!(server.stats(id), vec![true], "{id} found where it is");
+        }
+        for event in &server.events {
+            if let Event::Stat { id, .. } = event {
+                assert!(
+                    own.contains(id),
+                    "{id} asked of a server that did not take it"
+                );
+            }
+        }
+    }
+    assert_eq!(harness.progress.reposts.load(Ordering::SeqCst), 0);
+}
+
+// A check entry, one per article sent and not yet found, stays small.
+#[test]
+fn a_check_entry_is_small() {
+    assert_eq!(std::mem::size_of::<super::super::ledger::Check>(), 120);
 }
 
 // A check that falls due while articles are still to be sent goes out at

@@ -136,7 +136,8 @@ pub const IDLE_LANE_HOLD: Duration = Duration::from_secs(2);
 pub const LOST_SENDS_PER_ID: u32 = 5;
 
 // New Message-IDs an article is given for lost sends before it fails with
-// `PartFailure::ConnectionDrops`.
+// `PartFailure::ConnectionDrops`, or `PartFailure::ServerErrors` when the
+// server answered the last of them.
 pub const LOST_SEND_REPOSTS: u32 = 3;
 
 // Where a job stood when it was last saved.
@@ -250,10 +251,10 @@ pub struct PostLimits {
     // A missing article is posted this many times under a new Message-ID.
     pub missing_reposts: u32,
     // An article is sent again under its id this many times after a server
-    // answer that asks for it again. A check is taken again as often after
-    // an answer that is not its findings. A connection lost before any of
-    // the article's body was sent, or under a check, counts against no
-    // article; the server's new lanes back off instead. A lost send (a
+    // answer that asks for it again. A connection lost before any of the
+    // article's body was sent, and a check that gets no findings, count
+    // against no article; the server's new lanes back off instead. A lost
+    // send (a
     // connection lost after some of the body was sent, or a lost reply a
     // check does not find) counts against `LOST_SENDS_PER_ID` and
     // `LOST_SEND_REPOSTS`, not here.
@@ -386,12 +387,13 @@ pub enum PartFailure {
     Missing,
     // Its connection failed under it every time it was sent.
     Resends(String),
-    // The connection failed under its check every time it was checked.
-    Unchecked(String),
     // A send was lost (its connection after some of the body, or its reply
     // with no check finding it) `LOST_SENDS_PER_ID` times under each of its
     // Message-IDs, the last of `LOST_SEND_REPOSTS` new ones included.
     ConnectionDrops(String),
+    // As `ConnectionDrops`, but the server answered the last send with an
+    // error rather than losing it: its reply, code and text.
+    ServerErrors(String),
 }
 
 impl PartFailure {
@@ -401,8 +403,8 @@ impl PartFailure {
             Self::Rejected(_) => "REJECTED",
             Self::Missing => "CHECK_NEVER_FOUND",
             Self::Resends(_) => "RESENDS_EXHAUSTED",
-            Self::Unchecked(_) => "CHECK_FAILED",
             Self::ConnectionDrops(_) => "LOST_SENDS_EXHAUSTED",
+            Self::ServerErrors(_) => "SERVER_ERRORS_EXHAUSTED",
         }
     }
 }
@@ -516,6 +518,9 @@ pub enum PostJobError {
     ServersRefused {
         refusal: ServerRefusal,
         message: String,
+        // Where the last refusal came, and what the server said, when it
+        // answered.
+        at: Option<Box<FailedTry>>,
     },
     #[error("part {part} of {name} was not delivered: {why:?}")]
     PartFailed {
@@ -566,10 +571,11 @@ impl PostJobError {
         }
     }
 
-    // The last try of the part that was not delivered, when it had one.
+    // The last try of the part that was not delivered, when it had one; for
+    // servers that refused the job, where the last refusal came.
     pub fn failed_try(&self) -> Option<&FailedTry> {
         match self {
-            Self::PartFailed { at, .. } => at.as_deref(),
+            Self::PartFailed { at, .. } | Self::ServersRefused { at, .. } => at.as_deref(),
             _ => None,
         }
     }

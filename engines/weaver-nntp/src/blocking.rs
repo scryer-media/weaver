@@ -210,6 +210,44 @@ pub struct BlockingBodyLane {
     _permit: BlockingConnectionPermit,
 }
 
+// The reply a session's setup was refused with: its greeting, or a reply to
+// its login (`login`). The server's code and text as it sent them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetupRefusal {
+    pub login: bool,
+    pub code: u16,
+    pub text: String,
+}
+
+thread_local! {
+    // Armed by `with_setup_refusal` on this thread: the refusal a connect
+    // made under it met, if any.
+    static SETUP_REFUSAL: std::cell::RefCell<Option<Option<SetupRefusal>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+// Run `connect` on this thread, and keep the reply a session's setup was
+// refused with inside it, if one was. A connect made outside it keeps
+// nothing.
+pub fn with_setup_refusal<T>(connect: impl FnOnce() -> T) -> (T, Option<SetupRefusal>) {
+    let outer = SETUP_REFUSAL.with(|slot| slot.replace(Some(None)));
+    let result = connect();
+    let refusal = SETUP_REFUSAL.with(|slot| slot.replace(outer)).flatten();
+    (result, refusal)
+}
+
+fn note_setup_refusal(login: bool, code: u16, text: &str) {
+    SETUP_REFUSAL.with(|slot| {
+        if let Some(kept) = slot.borrow_mut().as_mut() {
+            *kept = Some(SetupRefusal {
+                login,
+                code,
+                text: text.to_owned(),
+            });
+        }
+    });
+}
+
 pub struct BlockingNntpConnection {
     pub route_path: Option<weaver_tunnel::pipe::DialPath>,
     egress_control: Option<Arc<ServerTransferControl>>,
@@ -1451,12 +1489,16 @@ impl BlockingNntpConnection {
         match greeting.code.raw() {
             200 | 201 => conn.greeting_allows_posting = greeting.code.raw() == 200,
             400 | 502 => {
+                note_setup_refusal(false, greeting.code.raw(), &greeting.message);
                 return Err(NntpError::from_login_status(
                     greeting.code,
                     &greeting.message,
                 ));
             }
-            _ => return Err(NntpError::unexpected(greeting.code, &greeting.message)),
+            _ => {
+                note_setup_refusal(false, greeting.code.raw(), &greeting.message);
+                return Err(NntpError::unexpected(greeting.code, &greeting.message));
+            }
         }
 
         // In-band TLS upgrade, before anything that could carry credentials.
@@ -1650,6 +1692,7 @@ impl BlockingNntpConnection {
             281 => return Ok(()),
             381 => {}
             _ => {
+                note_setup_refusal(true, user_resp.code.raw(), &user_resp.message);
                 return Err(NntpError::from_login_status(
                     user_resp.code,
                     &user_resp.message,
@@ -1660,10 +1703,13 @@ impl BlockingNntpConnection {
         let pass_resp = self.send_command(&Command::AuthInfoPass(password.to_string()))?;
         match pass_resp.code.raw() {
             281 => Ok(()),
-            _ => Err(NntpError::from_login_status(
-                pass_resp.code,
-                &pass_resp.message,
-            )),
+            _ => {
+                note_setup_refusal(true, pass_resp.code.raw(), &pass_resp.message);
+                Err(NntpError::from_login_status(
+                    pass_resp.code,
+                    &pass_resp.message,
+                ))
+            }
         }
     }
 

@@ -92,6 +92,18 @@ pub(crate) struct Script {
     // Answer 480 until AUTHINFO USER and PASS give this username and
     // password.
     pub(crate) login: Option<(String, String)>,
+    // Refuse this many logins with 481, the right password included.
+    pub(crate) login_refusals: u32,
+    // Greet each new connection with the first of these lines, taken, and
+    // hang up; once none is left, greet as usual.
+    pub(crate) greetings: Vec<&'static str>,
+    // Answer each STAT with the first of these lines, taken; an empty one
+    // hangs up. Once none is left, answer as usual.
+    pub(crate) stat_replies: Vec<&'static str>,
+    // Read each article whole, keep none, and answer it with the first of
+    // these lines, taken; an empty one hangs up. Once none is left, take
+    // articles as usual.
+    pub(crate) article_replies: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +159,8 @@ pub(crate) struct ServerState {
     stats_refused: usize,
     // Each AUTHINFO PASS, and whether it was accepted.
     logins: Vec<bool>,
+    // GROUP commands answered.
+    pub(crate) groups: usize,
     gate_open: bool,
 }
 
@@ -276,6 +290,14 @@ impl ServerShared {
 }
 
 fn serve(mut socket: TcpStream, conn: usize, shared: &ServerShared) {
+    let refused = {
+        let mut state = shared.lock();
+        (!state.script.greetings.is_empty()).then(|| state.script.greetings.remove(0))
+    };
+    if let Some(line) = refused {
+        let _ = socket.write_all(format!("{line}\r\n").as_bytes());
+        return;
+    }
     let greeting: &[u8] = if shared.lock().script.greet_no_posting {
         b"201 no posting\r\n"
     } else {
@@ -313,6 +335,11 @@ fn serve(mut socket: TcpStream, conn: usize, shared: &ServerShared) {
                 .as_ref()
                 .is_some_and(|(name, password)| user.as_deref() == Some(name) && pass == password);
             let mut state = shared.lock();
+            let accepted = accepted && {
+                let refuse = state.script.login_refusals > 0;
+                state.script.login_refusals = state.script.login_refusals.saturating_sub(1);
+                !refuse
+            };
             state.logins.push(accepted);
             shared.changed.notify_all();
             if accepted {
@@ -323,6 +350,9 @@ fn serve(mut socket: TcpStream, conn: usize, shared: &ServerShared) {
             }
         } else if !logged_in {
             b"480 authentication required\r\n".to_vec()
+        } else if let Some(group) = line.strip_prefix("GROUP ") {
+            shared.lock().groups += 1;
+            format!("211 0 0 0 {group}\r\n").into_bytes()
         } else if upper == "POST" {
             match post(&mut socket, &mut reader, conn, shared) {
                 Some(answer) => answer,
@@ -330,6 +360,18 @@ fn serve(mut socket: TcpStream, conn: usize, shared: &ServerShared) {
             }
         } else if let Some(id) = line.strip_prefix("STAT ") {
             let id = id.trim_start_matches('<').trim_end_matches('>').to_string();
+            let fault = {
+                let mut state = shared.lock();
+                (!state.script.stat_replies.is_empty()).then(|| state.script.stat_replies.remove(0))
+            };
+            if let Some(reply) = fault {
+                shared.changed.notify_all();
+                if reply.is_empty() || socket.write_all(format!("{reply}\r\n").as_bytes()).is_err()
+                {
+                    return;
+                }
+                continue;
+            }
             {
                 let mut state = shared.lock();
                 if state.script.close_on_stat {
@@ -496,6 +538,21 @@ fn post(
         + 4;
 
     let mut state = shared.lock();
+    if !state.script.article_replies.is_empty() {
+        let reply = state.script.article_replies.remove(0);
+        state.articles += 1;
+        shared.push(
+            &mut state,
+            Event::Article {
+                conn,
+                offer,
+                id,
+                key: part_key,
+                stored: false,
+            },
+        );
+        return (!reply.is_empty()).then(|| format!("{reply}\r\n").into_bytes());
+    }
     if lose {
         if let Some((_, left)) = &mut state.script.lose_reply {
             *left -= 1;
@@ -647,7 +704,7 @@ impl ManualClock {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn wait_for_waiter(&self, deadline: Duration) {
+    pub(crate) fn wait_for_waiter(&self, deadline: Duration) {
         let mut state = self.lock();
         while !state.waiting().contains(&deadline) {
             state = self
@@ -1039,6 +1096,44 @@ impl Harness {
         )
     }
 
+    // A run of `job` with the clock moved to the earliest deadline each time
+    // all of the run's threads wait on it, until the run returns.
+    fn run_driven(&self, job: &PostJob) -> Result<PostedJob, PostJobError> {
+        let lanes = PoolLanes::new(&self.client, ServerId(0));
+        self.run_driven_on(job, &lanes)
+    }
+
+    fn run_driven_on<L: PostingLanes + Sync>(
+        &self,
+        job: &PostJob,
+        lanes: &L,
+    ) -> Result<PostedJob, PostJobError> {
+        std::thread::scope(|scope| {
+            let running = scope.spawn(|| {
+                let result = self.run_on(job, lanes);
+                self.clock.finish();
+                result
+            });
+            self.clock.run_quiet(threads(job));
+            running.join().unwrap()
+        })
+    }
+
+    // A run of `job` on `lanes` driven as `drive` drives it.
+    fn drive_on<L: PostingLanes + Sync>(
+        &self,
+        job: &PostJob,
+        lanes: &L,
+        at_each: impl FnMut(),
+    ) -> Result<PostedJob, PostJobError> {
+        drive(
+            &self.clock,
+            threads(job),
+            || self.run_on(job, lanes),
+            at_each,
+        )
+    }
+
     // Lanes from the server that note the clock's time at each dial.
     fn dial_log(&self) -> DialLog<'_> {
         DialLog {
@@ -1135,6 +1230,52 @@ impl PostingLanes for DialLog<'_> {
     fn discard(&self, lane: BlockingPostLane) {
         self.discards.fetch_add(1, Ordering::SeqCst);
         self.inner.discard(lane);
+    }
+}
+
+// Run `run`, a run of `threads` threads on `clock`: each time every one of
+// them waits on the clock, call `at_each`, then move the clock to the
+// earliest deadline they wait on, until the run returns.
+pub(crate) fn drive<T: Send>(
+    clock: &ManualClock,
+    threads: usize,
+    run: impl FnOnce() -> T + Send,
+    mut at_each: impl FnMut(),
+) -> T {
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = run();
+            clock.finish();
+            result
+        });
+        loop {
+            let next = clock.wait_quiet(threads);
+            at_each();
+            match next {
+                Some(at) => clock.advance_to(at),
+                None if clock.lock().finished => break,
+                None => panic!("every thread of the run waits, on no deadline"),
+            }
+        }
+        running.join().unwrap()
+    })
+}
+
+// The job's holds as they change, read where a run is driven.
+#[derive(Default)]
+pub(crate) struct HoldLog(Vec<PostHoldCode>);
+
+impl HoldLog {
+    pub(crate) fn note(&mut self, progress: &PostProgress) {
+        if let Some(hold) = progress.holds.current()
+            && self.0.last() != Some(&hold.code)
+        {
+            self.0.push(hold.code);
+        }
+    }
+
+    pub(crate) fn seen(&self, code: PostHoldCode) -> Option<usize> {
+        self.0.iter().position(|&seen| seen == code)
     }
 }
 
@@ -1477,8 +1618,8 @@ fn an_article_cut_off_while_sent_goes_again_under_its_id_on_a_new_lane() {
     assert_eq!(nzb_ids(&posted)[0][0], id);
 }
 
-// A connection lost after the terminator, with the article held: STAT finds
-// it, and it is not posted again.
+// A connection lost after the terminator, with the article held: the server
+// backs off a second, STAT finds it, and it is not posted again.
 #[test]
 fn an_article_held_when_its_reply_is_lost_is_not_posted_again() {
     let files = make_files(&[50_000]);
@@ -1491,7 +1632,7 @@ fn an_article_held_when_its_reply_is_lost_is_not_posted_again() {
         2,
     );
     let job = job(&files, 1);
-    let posted = harness.run(&job).expect("the job is delivered");
+    let posted = harness.run_driven(&job).expect("the job is delivered");
 
     let id = message_id(&job, 0, 0, 0);
     let state = harness.server.lock();
@@ -1513,7 +1654,7 @@ fn an_article_missing_when_its_reply_is_lost_is_posted_again_under_its_id() {
         2,
     );
     let job = job(&files, 1);
-    let posted = harness.run(&job).expect("the job is delivered");
+    let posted = harness.run_driven(&job).expect("the job is delivered");
 
     let id = message_id(&job, 0, 0, 0);
     let state = harness.server.lock();
@@ -1542,7 +1683,7 @@ fn a_job_without_checks_checks_once_before_a_lost_reply_is_resent() {
     );
     let mut job = job(&files, 1);
     job.check = false;
-    let posted = harness.run(&job).expect("the job is delivered");
+    let posted = harness.run_driven(&job).expect("the job is delivered");
 
     let id = message_id(&job, 0, 0, 0);
     let state = harness.server.lock();
@@ -1570,7 +1711,7 @@ fn a_441_after_a_lost_reply_is_checked_before_it_counts_as_a_refusal() {
         2,
     );
     let job = job(&files, 1);
-    let posted = harness.run(&job).expect("the job is delivered");
+    let posted = harness.run_driven(&job).expect("the job is delivered");
 
     let id = message_id(&job, 0, 0, 0);
     let state = harness.server.lock();
@@ -1792,10 +1933,12 @@ fn the_id_a_240_names_is_the_one_checked_and_written() {
     assert_eq!(posted.files[0].message_ids[0], server_id);
 }
 
-// The only server refusing POST (440) stops the job to be held as one no
-// server will post, and nothing more is offered.
+// The only server refusing POST (440) is set aside for the quiet time, the
+// job held as not permitted; refusing again once it is tried after it stops
+// the job to be held as one no server will post, and nothing more is
+// offered.
 #[test]
-fn a_server_refusing_posts_stops_the_job() {
+fn a_server_refusing_posts_twice_stops_the_job() {
     let files = make_files(&[3 * 65_536]);
     let harness = Harness::new(
         Script {
@@ -1805,14 +1948,27 @@ fn a_server_refusing_posts_stops_the_job() {
         1,
     );
     let job = job(&files, 1);
-    match harness.run(&job) {
-        Err(PostJobError::ServersRefused { refusal, .. }) => {
-            assert_eq!(refusal, ServerRefusal::NotPermitted);
+    let quiet = weaver_nntp::plan_timing::timing().login_refusal_cooldown;
+    let held = std::thread::scope(|scope| {
+        let running = scope.spawn(|| harness.run(&job));
+        harness.clock.wait_for_waiter(quiet);
+        let held = harness.progress.holds.current();
+        harness.clock.advance_to(quiet);
+        assert_eq!(harness.clock.now(), quiet);
+        match running.join().unwrap() {
+            Err(PostJobError::ServersRefused { refusal, .. }) => {
+                assert_eq!(refusal, ServerRefusal::NotPermitted);
+            }
+            other => panic!("the job stops: {other:?}"),
         }
-        other => panic!("the job stops: {other:?}"),
-    }
+        held
+    });
+    assert_eq!(
+        held.map(|hold| hold.code),
+        Some(PostHoldCode::PostingNotPermitted)
+    );
     let state = harness.server.lock();
-    assert_eq!(state.offers(), 1);
+    assert_eq!(state.offers(), 2, "once, and once after the quiet time");
     assert!(state.articles().is_empty());
     assert_eq!(harness.progress.bytes_posted.load(Ordering::SeqCst), 0);
 }
@@ -1973,13 +2129,10 @@ fn the_bench_checks_what_it_posts_when_asked() {
     assert_eq!(state.stats(&id), vec![true]);
 }
 
-// A bench run against a server that answers 480 until AUTHINFO, logging in
-// with `password_in_file` written to a file of the test's own.
-fn bench_with_login(
-    files: &Files,
-    password_in_file: &str,
-) -> (Server, Result<crate::bench::BenchReport, String>) {
-    use crate::bench::{BenchArgs, BenchLogin, DEFAULT_GROUP, bench_client, run_bench};
+// The bench's arguments against a server that answers 480 until AUTHINFO,
+// logging in with `password_in_file` written to a file of the test's own.
+fn bench_login_args(files: &Files, password_in_file: &str) -> (Server, crate::bench::BenchArgs) {
+    use crate::bench::{BenchArgs, BenchLogin, DEFAULT_GROUP};
 
     let server = Server::start(Script {
         login: Some(("bench-user".into(), "test-password-1".into())),
@@ -2000,6 +2153,18 @@ fn bench_with_login(
         check: false,
         nzb: None,
     };
+    (server, args)
+}
+
+// A bench run against a server that answers 480 until AUTHINFO, logging in
+// with `password_in_file`.
+fn bench_with_login(
+    files: &Files,
+    password_in_file: &str,
+) -> (Server, Result<crate::bench::BenchReport, String>) {
+    use crate::bench::{bench_client, run_bench};
+
+    let (server, args) = bench_login_args(files, password_in_file);
     let client = bench_client(&args).unwrap();
     let result = run_bench(&args, &client, &crate::clock::SystemClock::new());
     (server, result)
@@ -2018,12 +2183,25 @@ fn the_bench_logs_in_with_its_password_file_and_posts() {
     assert_eq!(state.articles().len(), 1);
 }
 
-// A wrong password stops the run as a refused account, and the error does
-// not carry the password.
+// A wrong password, refused again once tried after the quiet time, stops
+// the run as a refused account, and the error does not carry the password.
 #[test]
 fn the_bench_with_a_wrong_password_stops_for_credentials_without_showing_it() {
+    use crate::bench::{bench_client, run_bench};
+
     let files = make_files(&[50_000]);
-    let (server, result) = bench_with_login(&files, "wrong-password-2\n");
+    let (server, args) = bench_login_args(&files, "wrong-password-2\n");
+    let client = bench_client(&args).unwrap();
+    let clock = ManualClock::default();
+    let quiet = weaver_nntp::plan_timing::timing().login_refusal_cooldown;
+    let result = std::thread::scope(|scope| {
+        let running = scope.spawn(|| run_bench(&args, &client, &clock));
+        clock.wait_for_waiter(quiet);
+        // The pool's own wait after the refused login runs on real time.
+        client.lapse_login_refusal_for_test(ServerId(0));
+        clock.advance_to(quiet);
+        running.join().unwrap()
+    });
     let error = result.expect_err("the login is refused");
     assert!(
         error.contains(&format!("{:?}", ServerRefusal::Account)),
@@ -2031,7 +2209,7 @@ fn the_bench_with_a_wrong_password_stops_for_credentials_without_showing_it() {
     );
     assert!(!error.contains("wrong-password-2"), "{error}");
     let state = server.lock();
-    assert_eq!(state.logins, vec![false]);
+    assert_eq!(state.logins, vec![false, false]);
     assert!(state.articles().is_empty());
 }
 
@@ -2873,20 +3051,29 @@ fn a_state_saved_after_a_new_id_for_lost_sends_decodes_and_the_job_goes_on() {
         Ok(())
     };
     let lanes = harness.dial_log();
-    // The new id is held until a save has seen it, so its save is due at
-    // once and the clock never moves.
-    let result = post_files_resumable(
-        &job,
-        &lanes,
-        &harness.clock,
-        &harness.buffer,
-        &harness.progress,
-        &harness.cancel,
-        PostResume {
-            sink: Some(&sink),
-            ..PostResume::NONE
-        },
-    );
+    // Each lost reply backs the server off before the check; the new id is
+    // held until a save has seen it, so its save is due at once. The clock
+    // moves while every thread, the save thread's included, waits on it.
+    let result = std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = post_files_resumable(
+                &job,
+                &lanes,
+                &harness.clock,
+                &harness.buffer,
+                &harness.progress,
+                &harness.cancel,
+                PostResume {
+                    sink: Some(&sink),
+                    ..PostResume::NONE
+                },
+            );
+            harness.clock.finish();
+            result
+        });
+        harness.clock.run_quiet(threads(&job) + 1);
+        running.join().unwrap()
+    });
     assert!(matches!(result, Err(PostJobError::Cancelled)), "{result:?}");
     let saved = saved.into_inner().unwrap().expect("the new id was saved");
     assert_eq!(
@@ -2911,11 +3098,9 @@ fn a_state_saved_after_a_new_id_for_lost_sends_decodes_and_the_job_goes_on() {
     assert_eq!(state.stats(&first), vec![false; LOST_SENDS_PER_ID as usize]);
     assert!(state.articles().is_empty());
     drop(state);
-    // The first lane, and one for the check after each lost reply.
-    assert_eq!(
-        lanes.dials(),
-        vec![Duration::ZERO; LOST_SENDS_PER_ID as usize + 1]
-    );
+    // The first lane, and one for the check after each lost reply, each
+    // once the backoff it began has passed.
+    assert_eq!(lanes.dials(), dials_after_faults(LOST_SENDS_PER_ID + 1));
 
     let mut plan = crate::resume::tests::plan();
     plan.settings.limits = job.limits;
@@ -3216,6 +3401,7 @@ fn a_failed_save_is_tried_again_and_the_job_goes_on() {
     assert_eq!(harness.server.lock().articles().len(), 4);
 }
 
+mod faults;
 mod lanes;
 mod pipeline;
 mod upload;

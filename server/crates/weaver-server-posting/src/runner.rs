@@ -646,7 +646,7 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
             StopReason::Pause => {
                 inner
                     .store
-                    .stopped(id, UploadStatus::Paused, counters, totals, None)
+                    .stopped(id, UploadStatus::Paused, counters, totals, None, None)
             }
             StopReason::Cancel => {
                 delete_staging(inner, id, staging);
@@ -659,23 +659,25 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
             // No server may be posted to: back to the queue, where the job
             // is held as any job is while none may.
             StopReason::NoServer => {
-                let written = inner
-                    .store
-                    .stopped(id, UploadStatus::Queued, counters, totals, None);
+                let written =
+                    inner
+                        .store
+                        .stopped(id, UploadStatus::Queued, counters, totals, None, None);
                 inner.wake.notify_one();
                 written
             }
             StopReason::Hold | StopReason::None if live.requeues() => {
-                let written = inner
-                    .store
-                    .stopped(id, UploadStatus::Queued, counters, totals, None);
+                let written =
+                    inner
+                        .store
+                        .stopped(id, UploadStatus::Queued, counters, totals, None, None);
                 inner.wake.notify_one();
                 written
             }
             StopReason::Hold | StopReason::None => {
                 inner
                     .store
-                    .stopped(id, UploadStatus::Held, counters, totals, None)
+                    .stopped(id, UploadStatus::Held, counters, totals, None, None)
             }
         },
         // The state could not be saved: paused with its staging kept, so a
@@ -687,18 +689,22 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
                 counters,
                 totals,
                 Some(failure(&error)),
+                None,
             )
         }
         // Every server the job may post to refused it: held with its
         // state and staging kept, until the servers change or the operator
         // resumes it.
         Err(Failure::Job(error @ JobError::Post(PostJobError::ServersRefused { .. }))) => {
+            // With the reason, and where the last refusal came.
+            let detail = failure_detail(&error);
             let written = inner.store.stopped(
                 id,
                 UploadStatus::Held,
                 counters,
                 totals,
                 Some(failure(&error)),
+                detail.as_ref(),
             );
             inner.held_for_servers.store(true, Ordering::Release);
             written

@@ -14,6 +14,7 @@ use weaver_nntp::pool::{RouteRole, RouteStatus, ServerId};
 use weaver_nntp::route_line::{RouteTurn, held_until_routed};
 
 use crate::cancel::StopSignal;
+use crate::driver::PostStage;
 
 // Why no lane came.
 #[derive(Debug)]
@@ -41,12 +42,22 @@ pub enum NoLane {
     // connection its legs take: wait for a leg that carries.
     RouteDown,
     // `server` will not post for this job: it refuses its account or login,
-    // or does not allow posting. The job asks no more lanes of it in this
-    // run, and is held once every server it may post to refused it.
+    // or does not allow posting. The job sets it aside for a quiet time and
+    // tries it once more; refused again, it asks no more lanes of it in this
+    // run, and is held once every server it may post to has been set aside
+    // so. `reply` is what the server said, when it answered the dial's
+    // greeting or login with the refusal.
     Stop {
         server: ServerId,
         disposition: PostDisposition,
         message: String,
+        reply: Option<StopReply>,
+    },
+    // `server` is out of the pool for now because it refused the pool's
+    // login: no lane comes from it until its quiet time ends. Waited out as
+    // `Busy` is, reported as a refusal.
+    RefusalWait {
+        server: ServerId,
     },
     // Dials to `servers` failed (no connection, or a refusal before the
     // login for want of room): each one's new lanes back off as after a
@@ -54,6 +65,33 @@ pub enum NoLane {
     DialFailed {
         servers: Vec<ServerId>,
     },
+}
+
+// What a server said when it refused a lane: the stage it answered at
+// (`PostStage::Dial` for the greeting, `PostStage::Login` for the login) and
+// its reply, as it sent it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopReply {
+    // The server's host.
+    pub host: String,
+    pub stage: PostStage,
+    pub code: u16,
+    pub text: String,
+}
+
+impl StopReply {
+    fn of(host: String, refusal: weaver_nntp::blocking::SetupRefusal) -> Self {
+        Self {
+            host,
+            stage: if refusal.login {
+                PostStage::Login
+            } else {
+                PostStage::Dial
+            },
+            code: refusal.code,
+            text: refusal.text,
+        }
+    }
 }
 
 pub trait PostingLanes: Sync {
@@ -159,6 +197,16 @@ impl<'a> PoolLanes<'a> {
     pub fn new(client: &'a NntpClient, server: ServerId) -> Self {
         Self { client, server }
     }
+
+    // The server's host, as configured.
+    fn host(&self) -> String {
+        self.client
+            .pool()
+            .server_configs()
+            .get(self.server.0)
+            .map(|config| config.host.clone())
+            .unwrap_or_default()
+    }
 }
 
 impl PostingLanes for PoolLanes<'_> {
@@ -173,9 +221,16 @@ impl PostingLanes for PoolLanes<'_> {
             }
             // A turn from the line is given up once the route hands the dial
             // its socket; one refused again comes back to keep its place.
+            // The reply a refused greeting or login carried, for the job's
+            // report.
+            let mut refused = None;
             let (dialled, kept) = held_until_routed(turn.take(), || {
-                self.client
-                    .acquire_blocking_post_lane(self.server, &mut route_demand)
+                let (dialled, met) = weaver_nntp::blocking::with_setup_refusal(|| {
+                    self.client
+                        .acquire_blocking_post_lane(self.server, &mut route_demand)
+                });
+                refused = met;
+                dialled
             });
             turn = kept;
             let error = match dialled {
@@ -186,6 +241,7 @@ impl PostingLanes for PoolLanes<'_> {
                         server: self.server,
                         disposition: PostDisposition::WaitForCredentials,
                         message: error.to_string(),
+                        reply: refused.map(|refusal| StopReply::of(self.host(), refusal)),
                     });
                 }
                 Err(BlockingBodyLaneAcquireError::Other(NntpError::PostingNotPermitted)) => {
@@ -193,6 +249,7 @@ impl PostingLanes for PoolLanes<'_> {
                         server: self.server,
                         disposition: PostDisposition::ServerRefusesPosting,
                         message: NntpError::PostingNotPermitted.to_string(),
+                        reply: None,
                     });
                 }
                 Err(BlockingBodyLaneAcquireError::Other(NntpError::TlsRequired)) => {
@@ -200,6 +257,7 @@ impl PostingLanes for PoolLanes<'_> {
                         server: self.server,
                         disposition: PostDisposition::ServerConfiguration,
                         message: NntpError::TlsRequired.to_string(),
+                        reply: refused.map(|refusal| StopReply::of(self.host(), refusal)),
                     });
                 }
                 Err(BlockingBodyLaneAcquireError::SelectionContended) => {
@@ -236,6 +294,22 @@ impl PostingLanes for PoolLanes<'_> {
                 ) => {
                     return Err(NoLane::DialFailed {
                         servers: vec![self.server],
+                    });
+                }
+                // Out of the pool's health, or recovering, after it refused
+                // the pool's login: that clears with its quiet time, and is
+                // reported as the refusal it is.
+                Err(
+                    BlockingBodyLaneAcquireError::NoEligibleServer
+                    | BlockingBodyLaneAcquireError::ServerRecovering,
+                ) if self
+                    .client
+                    .pool()
+                    .login_refusal_waits()
+                    .contains(self.server.0) =>
+                {
+                    return Err(NoLane::RefusalWait {
+                        server: self.server,
                     });
                 }
                 // Held off or recovering in the pool, or out of its health:

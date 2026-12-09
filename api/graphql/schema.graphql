@@ -3729,7 +3729,8 @@ type PostingHold {
 	"""
 	`POSTING_HELD_UPLOAD_QUOTA`, `POSTING_HELD_UPLOAD_LIMIT_ZERO`,
 	`POSTING_HELD_ROUTE_DOWN`, `POSTING_HELD_SERVER_UNREACHABLE`,
-	`POSTING_HELD_SERVER_BACKING_OFF`, `POSTING_HELD_CONNECTIONS_BUSY` or
+	`POSTING_HELD_SERVER_BACKING_OFF`, `POSTING_HELD_CONNECTIONS_BUSY`,
+	`POSTING_HELD_SERVER_REFUSED`, `POSTING_HELD_NOT_PERMITTED` or
 	`POSTING_HELD_SERVER_BUSY`.
 	"""
 	code: String!
@@ -9352,13 +9353,14 @@ type UploadJob {
 	"""
 	Why it failed, beside `errorCode`, when it says: for
 	`POSTING_POST_FAILED`, `REJECTED`, `LOST_SENDS_EXHAUSTED`,
-	`CHECK_NEVER_FOUND`, `RESENDS_EXHAUSTED`, `CHECK_FAILED`,
+	`SERVER_ERRORS_EXHAUSTED`, `CHECK_NEVER_FOUND`, `RESENDS_EXHAUSTED`,
 	`INPUT_CHANGED`, `INPUT_UNREADABLE` and others. Stable.
 	"""
 	errorReason: String
 	"""
 	The last try of the part that was not delivered, when the job failed
-	on one.
+	on one; on a job held because every server refused it, the last
+	refusal.
 	"""
 	failedTry: UploadFailedTry
 	"""

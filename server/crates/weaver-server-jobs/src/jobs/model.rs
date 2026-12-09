@@ -599,7 +599,8 @@ pub const POSTING_ARCHIVE_FAILED: &str = "POSTING_ARCHIVE_FAILED";
 /// from, so it cannot be posted on.
 pub const POSTING_ARCHIVE_CHANGED: &str = "POSTING_ARCHIVE_CHANGED";
 /// The servers did not take the job's articles. The job's failure reason
-/// says why (`REJECTED`, `LOST_SENDS_EXHAUSTED`, `CHECK_NEVER_FOUND`, ...),
+/// says why (`REJECTED`, `SERVER_ERRORS_EXHAUSTED`, `LOST_SENDS_EXHAUSTED`,
+/// `CHECK_NEVER_FOUND`, ...),
 /// and a part that was not delivered keeps its last try.
 pub const POSTING_POST_FAILED: &str = "POSTING_POST_FAILED";
 /// The job's saved state could not be read back.

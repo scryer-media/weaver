@@ -3573,6 +3573,10 @@ export const nextDe: LocaleDictionary = {
     "Alle Serververbindungen sind belegt; es wird auf eine gewartet",
   "next.posting.hold.POSTING_HELD_SERVER_BUSY":
     "Server gibt derzeit keine Verbindung; neuer Versuch in Kürze",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Server hat die Anmeldung abgelehnt; Warten auf neuen Versuch",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Server hat das Posten abgelehnt; Warten auf neuen Versuch",
   "next.posting.errorCode.POSTING_SERVER_REFUSED":
     "Jeder Server hat das Konto oder die Anmeldung abgelehnt",
   "next.posting.errorCode.POSTING_NOT_PERMITTED":
@@ -3583,8 +3587,8 @@ export const nextDe: LocaleDictionary = {
     "Ein Artikel wurde nach dem Posten nie auf dem Server gefunden",
   "next.posting.reason.RESENDS_EXHAUSTED":
     "Ein Artikel wurde nach Serverfehlern zu oft erneut gesendet",
-  "next.posting.reason.CHECK_FAILED":
-    "Ein Artikel konnte auf dem Server nicht geprüft werden",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "Der Server hat einen Artikel zu oft mit Fehlern beantwortet",
   "next.posting.reason.LOST_SENDS_EXHAUSTED":
     "Die Verbindung eines Artikels ist zu oft abgebrochen",
   "next.posting.reason.INPUT_CHANGED":

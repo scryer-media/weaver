@@ -777,7 +777,8 @@ where
     }
 
     // A run of job `id` stopped short of settling it: its counters, its
-    // real totals once the run knew them, and its status, the state kept. A
+    // real totals once the run knew them, and its status, the state kept;
+    // with why, when it stopped on an error, and where (`failure`). A
     // settled job is left as it is.
     pub fn stopped(
         &self,
@@ -786,14 +787,16 @@ where
         counters: UploadCounters,
         totals: Option<RunTotals>,
         error: Option<(String, String)>,
+        failure: Option<&JobFailure>,
     ) -> Result<(), StateError> {
         let datastore = self.db.datastore();
         let (code, text) = error.unzip();
+        let failure = failure_args(failure);
         self.db.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "upload.stop_job", |tx| {
                 let [posted, accepted, failed, reposts, elapsed] = counter_args(&counters);
                 let [total_bytes, total_articles] = totals_args(totals);
-                let args = [
+                let mut args = vec![
                     SqlArg::I64(status.code()),
                     posted,
                     accepted,
@@ -804,8 +807,14 @@ where
                     total_articles,
                     SqlArg::OptText(code.clone()),
                     SqlArg::OptText(text.clone()),
-                    SqlArg::I64(db_i64(id)),
                 ];
+                args.extend(failure.clone());
+                args.push(SqlArg::I64(db_i64(id)));
+                let failure_set = FAILURE_COLUMNS
+                    .iter()
+                    .map(|column| format!("{column} = {{}}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 Box::pin(async move {
                     tx.execute(
                         &format!(
@@ -813,7 +822,7 @@ where
                              accepted_articles = {{}}, failed_tries = {{}}, reposts = {{}}, \
                              elapsed_ms = {{}}, total_bytes = COALESCE({{}}, total_bytes), \
                              total_articles = COALESCE({{}}, total_articles), \
-                             error_code = {{}}, error_text = {{}}, {CLEAR_FAILURE} WHERE id = {{}} \
+                             error_code = {{}}, error_text = {{}}, {failure_set} WHERE id = {{}} \
                              AND status < {FIRST_SETTLED_CODE}"
                         ),
                         &args,

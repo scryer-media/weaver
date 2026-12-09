@@ -56,7 +56,7 @@ pub use job::{
     MAX_CHECK_DELAY, MAX_DOMAIN_BYTES, MAX_JOB_NAME_BYTES, MAX_TRIES, PlannedArchive, Recovery,
     ResumeSink, RunOptions, SettingsError, check_job_name, plan_job, run_job, validate_settings,
 };
-pub use lanes::{NoLane, PoolLanes, PostingLanes};
+pub use lanes::{NoLane, PoolLanes, PostingLanes, StopReply};
 pub use par2_sizing::{
     MAX_INPUT_BLOCKS, Par2Shape, Par2SizingError, TARGET_INPUT_BLOCKS, par2_shape, recovery_blocks,
 };

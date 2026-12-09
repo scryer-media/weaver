@@ -3499,6 +3499,10 @@ export const nextJa: LocaleDictionary = {
     "サーバー接続がすべて使用中です。空きを待っています",
   "next.posting.hold.POSTING_HELD_SERVER_BUSY":
     "サーバーが現在接続を受け付けていません。まもなく再試行します",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "サーバーがログインを拒否しました。再試行を待っています",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "サーバーが投稿を拒否しました。再試行を待っています",
   "next.posting.errorCode.POSTING_SERVER_REFUSED":
     "すべてのサーバーがアカウントまたはログインを拒否しました",
   "next.posting.errorCode.POSTING_NOT_PERMITTED":
@@ -3509,7 +3513,8 @@ export const nextJa: LocaleDictionary = {
     "投稿後、記事がサーバー上で見つかりませんでした",
   "next.posting.reason.RESENDS_EXHAUSTED":
     "サーバーエラーの後、記事の再送信が上限を超えました",
-  "next.posting.reason.CHECK_FAILED": "サーバー上で記事を確認できませんでした",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "サーバーが記事にエラーで応答した回数が上限を超えました",
   "next.posting.reason.LOST_SENDS_EXHAUSTED":
     "記事の接続が切断された回数が上限を超えました",
   "next.posting.reason.INPUT_CHANGED": "投稿中に入力ファイルが変更されました",

@@ -3566,6 +3566,10 @@ export const nextFr: LocaleDictionary = {
     "Toutes les connexions au serveur sont occupées ; en attente",
   "next.posting.hold.POSTING_HELD_SERVER_BUSY":
     "Le serveur ne donne pas de connexion pour l’instant ; nouvel essai sous peu",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Le serveur a refusé la connexion ; attente avant un nouvel essai",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Le serveur a refusé la publication ; attente avant un nouvel essai",
   "next.posting.errorCode.POSTING_SERVER_REFUSED":
     "Chaque serveur a refusé le compte ou sa connexion",
   "next.posting.errorCode.POSTING_NOT_PERMITTED":
@@ -3576,8 +3580,8 @@ export const nextFr: LocaleDictionary = {
     "Un article n’a jamais été trouvé sur le serveur après sa publication",
   "next.posting.reason.RESENDS_EXHAUSTED":
     "Un article a été renvoyé trop de fois après des erreurs du serveur",
-  "next.posting.reason.CHECK_FAILED":
-    "Un article n’a pas pu être vérifié sur le serveur",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "Le serveur a répondu à un article par des erreurs trop de fois",
   "next.posting.reason.LOST_SENDS_EXHAUSTED":
     "La connexion d’un article a été coupée trop de fois",
   "next.posting.reason.INPUT_CHANGED":

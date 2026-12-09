@@ -943,6 +943,18 @@ impl NntpClient {
         }
     }
 
+    // Server `server`'s refusal of the login lapses now, as its quiet time
+    // ending does: its health takes it back, and its quarantine's probe is
+    // due.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn lapse_login_refusal_for_test(&self, server: ServerId) {
+        self.pool
+            .health()
+            .blocking_lock()
+            .lapse_disable_for_test(server.0);
+        self.pool.expire_quarantine_for_test(server.0);
+    }
+
     // The server guards a posting lane keeps from the BODY selection: the
     // server is known, available in health, on its route, and neither
     // cooling down nor disabled. A posting route of the server's own is held

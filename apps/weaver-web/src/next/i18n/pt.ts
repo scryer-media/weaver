@@ -3523,6 +3523,10 @@ export const nextPt: LocaleDictionary = {
     "Todas as ligações ao servidor estão em uso; a aguardar uma",
   "next.posting.hold.POSTING_HELD_SERVER_BUSY":
     "O servidor não dá ligação por agora; nova tentativa em breve",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "O servidor recusou o início de sessão; a aguardar para tentar de novo",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "O servidor recusou a publicação; a aguardar para tentar de novo",
   "next.posting.errorCode.POSTING_SERVER_REFUSED":
     "Todos os servidores recusaram a conta ou o seu início de sessão",
   "next.posting.errorCode.POSTING_NOT_PERMITTED":
@@ -3533,8 +3537,8 @@ export const nextPt: LocaleDictionary = {
     "Um artigo nunca foi encontrado no servidor após a publicação",
   "next.posting.reason.RESENDS_EXHAUSTED":
     "Um artigo foi reenviado demasiadas vezes após erros do servidor",
-  "next.posting.reason.CHECK_FAILED":
-    "Não foi possível verificar um artigo no servidor",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "O servidor respondeu a um artigo com erros demasiadas vezes",
   "next.posting.reason.LOST_SENDS_EXHAUSTED":
     "A ligação de um artigo caiu demasiadas vezes",
   "next.posting.reason.INPUT_CHANGED":

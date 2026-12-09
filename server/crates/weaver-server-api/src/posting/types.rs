@@ -515,7 +515,8 @@ pub struct PostingProgressGql {
 pub struct PostingHoldGql {
     /// `POSTING_HELD_UPLOAD_QUOTA`, `POSTING_HELD_UPLOAD_LIMIT_ZERO`,
     /// `POSTING_HELD_ROUTE_DOWN`, `POSTING_HELD_SERVER_UNREACHABLE`,
-    /// `POSTING_HELD_SERVER_BACKING_OFF`, `POSTING_HELD_CONNECTIONS_BUSY` or
+    /// `POSTING_HELD_SERVER_BACKING_OFF`, `POSTING_HELD_CONNECTIONS_BUSY`,
+    /// `POSTING_HELD_SERVER_REFUSED`, `POSTING_HELD_NOT_PERMITTED` or
     /// `POSTING_HELD_SERVER_BUSY`.
     pub code: String,
     /// The name of the egress that holds it; `None` for every code but the
@@ -539,6 +540,12 @@ impl From<weaver_server_core::posting::PostHold> for PostingHoldGql {
             }
             weaver_server_core::posting::PostHoldCode::ServerBackingOff => {
                 "POSTING_HELD_SERVER_BACKING_OFF"
+            }
+            weaver_server_core::posting::PostHoldCode::ServerRefused => {
+                "POSTING_HELD_SERVER_REFUSED"
+            }
+            weaver_server_core::posting::PostHoldCode::PostingNotPermitted => {
+                "POSTING_HELD_NOT_PERMITTED"
             }
             weaver_server_core::posting::PostHoldCode::ServerBusy => "POSTING_HELD_SERVER_BUSY",
         };
@@ -600,11 +607,12 @@ pub struct UploadJobGql {
     pub error_text: Option<String>,
     /// Why it failed, beside `errorCode`, when it says: for
     /// `POSTING_POST_FAILED`, `REJECTED`, `LOST_SENDS_EXHAUSTED`,
-    /// `CHECK_NEVER_FOUND`, `RESENDS_EXHAUSTED`, `CHECK_FAILED`,
+    /// `SERVER_ERRORS_EXHAUSTED`, `CHECK_NEVER_FOUND`, `RESENDS_EXHAUSTED`,
     /// `INPUT_CHANGED`, `INPUT_UNREADABLE` and others. Stable.
     pub error_reason: Option<String>,
     /// The last try of the part that was not delivered, when the job failed
-    /// on one.
+    /// on one; on a job held because every server refused it, the last
+    /// refusal.
     pub failed_try: Option<UploadFailedTryGql>,
     /// The NZB's length in bytes, once written.
     pub nzb_length: Option<u64>,

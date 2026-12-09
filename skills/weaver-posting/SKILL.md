@@ -161,13 +161,15 @@ job (`UploadJob.servers`) and holds after a restart.
    now saved, with new connections. This happens on any server edit, even
    one that leaves the job's servers as they were. With no server left that
    may post, it goes to `HELD` with `POSTING_NO_SERVER`.
-   A server that refuses the job's account or posting is set aside for the
-   run and the others go on; once every one has refused, the job is `HELD`
-   with `POSTING_SERVER_REFUSED` (account or login) or
-   `POSTING_NOT_PERMITTED` (posting not allowed), its state kept. It goes
-   on after a server edit, or on `ResumeUploadJob`.
-   A `FAILED` job's `errorReason` and `failedTry` say why and where; give
-   them to the operator as they are.
+   A server that refuses the job's account or posting is set aside for five
+   minutes and the others go on; while every one is set aside the job waits,
+   showing `POSTING_HELD_SERVER_REFUSED` or `POSTING_HELD_NOT_PERMITTED`,
+   then tries again. A server that refuses twice is set aside for the run;
+   once every one has, the job is `HELD` with `POSTING_SERVER_REFUSED`
+   (account or login) or `POSTING_NOT_PERMITTED` (posting not allowed), its
+   state kept. It goes on after a server edit, or on `ResumeUploadJob`.
+   A `FAILED` or `HELD` job's `errorReason` and `failedTry` say why and
+   where; give them to the operator as they are.
 
 5. **NZB**: once `POSTED`,
    `sh "$S"/scripts/fetch-nzb.sh <id> <file.nzb> <nzbBlake3>` to a file the

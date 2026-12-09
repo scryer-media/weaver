@@ -833,11 +833,11 @@ fn a_job_failing_before_any_article_is_accepted_hands_back_no_nzb() {
 }
 
 // Scenario 14.4: the only server, greeting with 201 and answering 440,
-// stops the job at once as one no server will post, after one offer per
-// lane at most; a job that does not keep its staging deletes the staged
-// PAR2 set.
+// refusing again after the quiet time stops the job as one no server will
+// post, after two offers per lane at most; a job that does not keep its
+// staging deletes the staged PAR2 set.
 #[test]
-fn a_server_refusing_posts_fails_the_job_at_once() {
+fn a_server_refusing_posts_twice_fails_the_job() {
     let root = dir("tree");
     let staging = dir("staging");
     make_set(&root.0);
@@ -856,7 +856,14 @@ fn a_server_refusing_posts_fails_the_job_at_once() {
         },
         3,
     );
-    let run = run(&harness, &plan, &options(&staging.0));
+    // Refused, it waits out the quiet time, and is refused again.
+    let quiet = weaver_nntp::plan_timing::timing().login_refusal_cooldown;
+    let run = std::thread::scope(|scope| {
+        let running = scope.spawn(|| run(&harness, &plan, &options(&staging.0)));
+        harness.clock.wait_for_waiter(quiet);
+        harness.clock.advance_to(quiet);
+        running.join().unwrap()
+    });
     match run.outcome {
         Err(JobError::Post(PostJobError::ServersRefused { refusal, .. })) => {
             assert_eq!(refusal, crate::ServerRefusal::NotPermitted);
@@ -864,7 +871,7 @@ fn a_server_refusing_posts_fails_the_job_at_once() {
         other => panic!("expected a refusal, got {other:?}"),
     }
     let state = harness.server.lock();
-    assert!(state.offers() <= plan.settings.lane_count);
+    assert!(state.offers() <= 2 * plan.settings.lane_count);
     assert_eq!(state.articles, 0);
     assert!(staged_names(&staging.0).is_empty());
 }

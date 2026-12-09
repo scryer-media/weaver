@@ -223,8 +223,11 @@ fn acquire_among(
                 // for a permit; a route with no leg that carries waits for
                 // one only when every server asked answered so: a server
                 // that is busy or full can still post, and is waited on.
+                // A server out after it refused the pool's login is the
+                // answer only when no other server gives another.
                 match (&waiting, &other) {
                     (Some(NoLane::Contended), _) => {}
+                    (Some(_), NoLane::RefusalWait { .. }) => {}
                     (Some(NoLane::Busy), NoLane::RouteDown | NoLane::Full { .. }) => {}
                     (Some(NoLane::Full { .. }), NoLane::RouteDown) => {}
                     (
