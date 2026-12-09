@@ -147,8 +147,11 @@ impl Pipeline {
     // (`download_pass_posting_filled`): the job waits for a posting lane to
     // let a permit go. The servers are asked once for the work with no
     // exclusion and once per distinct set of exclusions the steered work
-    // carries, as the login wait asks them: never per article. Nothing runs
-    // while posting has filled no server.
+    // carries, as the login wait asks them: never per article. A job whose
+    // articles are not built yet (waiting its turn, or being read) has
+    // steered none of its work, so all of it is asked with no exclusion; it
+    // stays a lean row while it waits. Nothing runs while posting has
+    // filled no server.
     pub(in crate::pipeline) fn waits_for_posting_of(
         &self,
         job_id: JobId,
@@ -158,15 +161,17 @@ impl Pipeline {
         if filled.is_empty() {
             return false;
         }
-        let Some(queue) = state.articles.download_queue() else {
-            return false;
-        };
         let pool = self.nntp.pool();
         let retention = self.job_retention_excludes(job_id);
-        let unsteered =
-            (queue.len() > queue.excluded_work_count()).then_some(weaver_nntp::ServerSet::EMPTY);
+        let queue = state.articles.download_queue();
+        let unsteered = queue
+            .is_none_or(|queue| queue.len() > queue.excluded_work_count())
+            .then_some(weaver_nntp::ServerSet::EMPTY);
+        let steered = queue
+            .into_iter()
+            .flat_map(|queue| queue.steered_exclusion_sets());
         let mut usable = weaver_nntp::ServerSet::EMPTY;
-        for excludes in unsteered.into_iter().chain(queue.steered_exclusion_sets()) {
+        for excludes in unsteered.into_iter().chain(steered) {
             usable = usable.union(
                 (0..pool.server_count())
                     .filter(|idx| Self::server_may_serve(pool, *idx, excludes, retention))
