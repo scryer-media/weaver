@@ -96,8 +96,6 @@ services:
     environment:
       PTR_PROXY_LISTEN: "6969"
       PTR_PROXY_UPSTREAM: "unit3d-announce:6970"
-      PTR_HOST_GATEWAY: "${PTR_HOST_GATEWAY:-192.168.127.1}"
-      PTR_HOST_ADDR: "${PTR_HOST_ADDR:-192.168.127.254}"
     volumes:
       - ./services/ptr-tracker-proxy/default.conf.template:/etc/nginx/templates/default.conf.template:ro
 
@@ -132,8 +130,6 @@ services:
     environment:
       PTR_PROXY_LISTEN: "34000"
       PTR_PROXY_UPSTREAM: "ocelot:34000"
-      PTR_HOST_GATEWAY: "${PTR_HOST_GATEWAY:-192.168.127.1}"
-      PTR_HOST_ADDR: "${PTR_HOST_ADDR:-192.168.127.254}"
     volumes:
       - ./services/ptr-tracker-proxy/default.conf.template:/etc/nginx/templates/default.conf.template:ro
 
