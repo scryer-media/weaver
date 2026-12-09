@@ -19,7 +19,7 @@ pub use service::{
     TorrentCreateEnv, TorrentCreateError, TorrentCreateService, TorrentPreview, TorrentRequest,
     TrackerCopyOutcome,
 };
-pub use weaver_torrent::create::{DEFAULT_FORMAT, TorrentFormat};
+pub use weaver_torrent::create::{CreateError, DEFAULT_FORMAT, TorrentFormat};
 
 // The error codes a torrent job settles with or a request is refused with,
 // beside the engine's own (`CreateError::code`), which a job carries under
@@ -48,6 +48,8 @@ pub mod codes {
     pub const TORRENT_COPY_DIFFERENT: &str = "TORRENT_COPY_DIFFERENT";
     // The job's saved listing of its source could not be read back.
     pub const TORRENT_STATE_UNREADABLE: &str = "TORRENT_STATE_UNREADABLE";
+    // The source does not exist or cannot be read.
+    pub const TORRENT_SOURCE_UNREADABLE: &str = "TORRENT_SOURCE_UNREADABLE";
     // The made .torrent is gone or changed on disk.
     pub const TORRENT_FILE_UNREADABLE: &str = "TORRENT_FILE_UNREADABLE";
 
@@ -55,7 +57,7 @@ pub mod codes {
     // it, carries: the engine's code under the `TORRENT_` prefix.
     pub fn of(error: &weaver_torrent::create::CreateError) -> &'static str {
         match error.code() {
-            "SOURCE_UNREADABLE" => "TORRENT_SOURCE_UNREADABLE",
+            "SOURCE_UNREADABLE" => TORRENT_SOURCE_UNREADABLE,
             "SOURCE_NOT_A_FILE" => "TORRENT_SOURCE_NOT_A_FILE",
             "NAME_NOT_UTF8" => "TORRENT_NAME_NOT_UTF8",
             "LINK_OUTSIDE_SOURCE" => "TORRENT_LINK_OUTSIDE_SOURCE",

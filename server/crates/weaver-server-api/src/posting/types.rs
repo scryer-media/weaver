@@ -7,8 +7,8 @@ use weaver_server_core::Database;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::posting::store::{
     BUILT_IN_LANES, Layer, ObfuscationSetting, PackagingSetting, PostingProfile, PostingSettings,
-    RecoverySetting, ResolvedSettings, TorrentJobFormat, UploadJobRow, UploadKind, UploadStatus,
-    UploadTorrentRow,
+    RecoverySetting, ResolvedSettings, TorrentJobFormat, TorrentTexts, UploadJobRow, UploadKind,
+    UploadStatus, UploadTorrentRow,
 };
 use weaver_server_core::posting::{LiveProgress, PlanPreview, PostingService};
 use weaver_server_core::tags::TagsQueries;
@@ -623,7 +623,7 @@ pub struct UploadJobGql {
     /// A torrent job's options, as a page read them for every torrent job at
     /// once; `None` when it is read on its own.
     #[graphql(skip)]
-    pub page_torrent: Option<Option<UploadTorrentRow>>,
+    pub page_torrent: Option<Option<UploadTorrentGql>>,
 }
 
 impl From<UploadJobRow> for UploadJobGql {
@@ -685,17 +685,30 @@ impl UploadJobGql {
         if self.kind != UploadKindGql::Torrent {
             return Ok(None);
         }
-        if let Some(row) = &self.page_torrent {
-            return Ok(row.clone().map(Into::into));
+        if let Some(torrent) = &self.page_torrent {
+            return Ok(torrent.clone());
         }
         let db = ctx.data::<Database>()?.clone();
         let id = self.id;
-        let row = spawn_blocking_with(
-            move || weaver_server_core::posting::store::PostingStore::new(db).torrent(id),
+        // Its text only when a field that shows it is selected; with the
+        // row, in one blocking turn.
+        let texts = texts_selected(&ctx.look_ahead());
+        let read = spawn_blocking_with(
+            move || {
+                let store = weaver_server_core::posting::store::PostingStore::new(db);
+                let Some(row) = store.torrent(id)? else {
+                    return Ok(None);
+                };
+                let texts = match texts {
+                    true => store.torrent_texts_of(id)?.unwrap_or_default(),
+                    false => TorrentTexts::default(),
+                };
+                Ok(Some((row, texts)))
+            },
             state_error,
         )
         .await?;
-        Ok(row.map(Into::into))
+        Ok(read.map(|(row, texts)| UploadTorrentGql::of(row, texts)))
     }
 
     /// Its tags, in tag order.
@@ -793,9 +806,6 @@ pub struct UploadTorrentGql {
     pub ignore_dotfiles: bool,
     /// It is seeded where its source lies once made.
     pub start_seeding: bool,
-    pub comment: Option<String>,
-    /// The info dictionary's `source`.
-    pub source: Option<String>,
     /// Its v1 info hash in hex, once made, for a v1 or hybrid torrent.
     pub info_hash_v1: Option<String>,
     /// Its v2 info hash in hex, once made, for a v2 or hybrid torrent.
@@ -805,14 +815,22 @@ pub struct UploadTorrentGql {
     /// The torrent job that seeds it: the made torrent, or the tracker's
     /// copy that replaced it.
     pub seed_job_id: Option<u64>,
+    // What its .torrent carries, read only when a field that shows it is
+    // selected (`texts_selected`).
     #[graphql(skip)]
-    pub tracker_tiers: Vec<Vec<String>>,
-    #[graphql(skip)]
-    pub web_seed_urls: Vec<String>,
+    pub texts: TorrentTexts,
 }
 
-impl From<UploadTorrentRow> for UploadTorrentGql {
-    fn from(row: UploadTorrentRow) -> Self {
+// Whether `selection`, an `UploadTorrent`'s, asks for a field its text
+// answers: its trackers, web seeds, comment or source.
+pub(crate) fn texts_selected(selection: &async_graphql::Lookahead<'_>) -> bool {
+    ["trackers", "webSeeds", "comment", "source"]
+        .into_iter()
+        .any(|field| selection.field(field).exists())
+}
+
+impl UploadTorrentGql {
+    pub(crate) fn of(row: UploadTorrentRow, texts: TorrentTexts) -> Self {
         let options = row.options;
         let made = row.made;
         Self {
@@ -823,8 +841,6 @@ impl From<UploadTorrentRow> for UploadTorrentGql {
             private: options.private,
             ignore_dotfiles: options.ignore_dotfiles,
             start_seeding: options.start_seeding,
-            comment: options.comment,
-            source: options.source,
             info_hash_v1: made
                 .as_ref()
                 .and_then(|made| made.info_hash_v1.map(hex::encode)),
@@ -833,8 +849,7 @@ impl From<UploadTorrentRow> for UploadTorrentGql {
                 .and_then(|made| made.info_hash_v2.map(hex::encode)),
             torrent_length: made.as_ref().map(|made| made.len),
             seed_job_id: row.seed_job_id,
-            tracker_tiers: options.trackers,
-            web_seed_urls: options.web_seeds,
+            texts,
         }
     }
 }
@@ -846,7 +861,8 @@ impl UploadTorrentGql {
     async fn trackers(&self, ctx: &Context<'_>) -> Result<Vec<Vec<String>>> {
         let whole = ctx.data::<CallerScope>()?.can_control();
         Ok(self
-            .tracker_tiers
+            .texts
+            .trackers
             .iter()
             .map(|tier| {
                 tier.iter()
@@ -863,13 +879,23 @@ impl UploadTorrentGql {
     /// queries and fragments to any other caller.
     async fn web_seeds(&self, ctx: &Context<'_>) -> Result<Vec<String>> {
         if ctx.data::<CallerScope>()?.is_admin() {
-            return Ok(self.web_seed_urls.clone());
+            return Ok(self.texts.web_seeds.clone());
         }
         Ok(self
-            .web_seed_urls
+            .texts
+            .web_seeds
             .iter()
             .filter_map(|url| web_seed_without_secrets(url))
             .collect())
+    }
+
+    async fn comment(&self) -> Option<&str> {
+        self.texts.comment.as_deref()
+    }
+
+    /// The info dictionary's `source`.
+    async fn source(&self) -> Option<&str> {
+        self.texts.source.as_deref()
     }
 }
 

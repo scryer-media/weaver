@@ -597,20 +597,27 @@ mod tests {
         );
         sqlx::query(
             "INSERT INTO upload_torrents (job_id, source_path, format, piece_length,
-             total_pieces, private, ignore_dotfiles, start_seeding, trackers, web_seeds)
-             VALUES (10000, '/base/a', 3, 16384, 1, 0, 1, 1, '[]', '[]')",
+             requested_piece_length, total_pieces, private, ignore_dotfiles, start_seeding)
+             VALUES (10000, '/base/a', 3, 16384, 0, 1, 0, 1, 1)",
         )
         .execute(&pool)
         .await
         .unwrap();
         let duplicate = sqlx::query(
             "INSERT INTO upload_torrents (job_id, source_path, format, piece_length,
-             total_pieces, private, ignore_dotfiles, start_seeding, trackers, web_seeds)
-             VALUES (10000, '/base/b', 3, 16384, 1, 0, 1, 1, '[]', '[]')",
+             requested_piece_length, total_pieces, private, ignore_dotfiles, start_seeding)
+             VALUES (10000, '/base/b', 3, 16384, 0, 1, 0, 1, 1)",
         )
         .execute(&pool)
         .await;
         assert!(duplicate.is_err(), "one torrent row per job");
+        let texts = "INSERT INTO upload_torrent_texts (job_id, trackers, web_seeds)
+             VALUES (10000, '[]', '[]')";
+        sqlx::query(texts).execute(&pool).await.unwrap();
+        assert!(
+            sqlx::query(texts).execute(&pool).await.is_err(),
+            "one text row per job"
+        );
 
         for (sql, index) in [
             (
@@ -631,6 +638,15 @@ mod tests {
             (
                 "EXPLAIN QUERY PLAN SELECT id FROM upload_jobs WHERE status = 0 ORDER BY id DESC LIMIT 5",
                 "upload_jobs_status_id",
+            ),
+            (
+                "EXPLAIN QUERY PLAN SELECT id FROM upload_jobs WHERE kind = 1 AND status = 9 \
+                 ORDER BY id DESC LIMIT 256",
+                "upload_jobs_kind_status_id",
+            ),
+            (
+                "EXPLAIN QUERY PLAN SELECT trackers FROM upload_torrent_texts WHERE job_id = 1",
+                "upload_torrent_texts",
             ),
         ] {
             let plan: Vec<(i64, i64, i64, String)> =

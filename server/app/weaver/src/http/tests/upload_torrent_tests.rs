@@ -74,15 +74,13 @@ fn created_job(store: &PostingStore<Database>, path: &std::path::Path, bytes: &[
                 source_path: "/in/show".to_owned(),
                 format: TorrentJobFormat::Hybrid,
                 piece_length: 16_384,
+                requested_piece_length: 0,
                 total_pieces: 1,
                 private: false,
                 ignore_dotfiles: false,
                 start_seeding: false,
-                trackers: Vec::new(),
-                web_seeds: Vec::new(),
-                comment: None,
-                source: None,
             },
+            Default::default(),
         )
         .unwrap();
     store

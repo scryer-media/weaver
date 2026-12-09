@@ -14,7 +14,7 @@ use weaver_server_composition::tags::TagsQueries;
 use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity};
 use weaver_server_posting::UploadActivity;
 use weaver_server_posting_store::{
-    NewUploadJob, TorrentOptions, UploadJobRow, UploadKind, UploadStatus,
+    NewUploadJob, TorrentOptions, TorrentTexts, UploadJobRow, UploadKind, UploadStatus,
 };
 use weaver_server_settings::settings::model::TorrentConfig;
 use weaver_server_torrent_store::torrents::model::ContentLayout;
@@ -214,6 +214,16 @@ fn stored_job(
     source: &Path,
     plan: Vec<u8>,
 ) -> u64 {
+    stored_job_as(store, source, snapshot::SNAPSHOT_FORMAT, plan)
+}
+
+// The same, its state saved under `plan_format`.
+fn stored_job_as(
+    store: &weaver_server_posting_store::PostingStore<Database>,
+    source: &Path,
+    plan_format: u16,
+    plan: Vec<u8>,
+) -> u64 {
     store
         .create_torrent(
             NewUploadJob {
@@ -225,7 +235,7 @@ fn stored_job(
                 total_bytes: 110_000,
                 total_articles: 7,
                 staging_bytes: 0,
-                plan_format: snapshot::SNAPSHOT_FORMAT,
+                plan_format,
                 plan,
                 tags: Vec::new(),
             },
@@ -233,15 +243,13 @@ fn stored_job(
                 source_path: source.to_string_lossy().into_owned(),
                 format: job_format(TorrentFormat::Hybrid),
                 piece_length: 16384,
+                requested_piece_length: 0,
                 total_pieces: 7,
                 private: false,
                 ignore_dotfiles: false,
                 start_seeding: true,
-                trackers: Vec::new(),
-                web_seeds: Vec::new(),
-                comment: None,
-                source: None,
             },
+            Default::default(),
         )
         .unwrap()
 }
@@ -360,8 +368,13 @@ async fn a_tracker_listed_again_keeps_its_first_place() {
         })
         .await
         .unwrap();
-    let torrent = rig.service.store().torrent(job.id).unwrap().unwrap();
-    assert_eq!(torrent.options.trackers, vec![vec![a, b], vec![c]]);
+    let texts = rig
+        .service
+        .store()
+        .torrent_texts_of(job.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(texts.trackers, vec![vec![a, b], vec![c]]);
 }
 
 #[tokio::test]
@@ -473,17 +486,15 @@ fn a_source_that_changed_since_the_job_was_made_is_refused() {
         source_path: root.to_string_lossy().into_owned(),
         format: job_format(TorrentFormat::Hybrid),
         piece_length: 16384,
+        requested_piece_length: 0,
         total_pieces: 2,
         private: false,
         ignore_dotfiles: false,
         start_seeding: false,
-        trackers: Vec::new(),
-        web_seeds: Vec::new(),
-        comment: None,
-        source: None,
     };
     let kept = snapshot::decode(state.plan_format, &state.plan).unwrap();
-    let error = make(&options, Some(kept), &live, None, 1, 0).unwrap_err();
+    let texts = TorrentTexts::default();
+    let error = make(&options, &texts, Some(kept), &live, None, 1, 0).unwrap_err();
     assert_eq!(error.code(), "SOURCE_CHANGED");
 }
 
@@ -625,10 +636,23 @@ async fn a_job_whose_saved_listing_is_unreadable_fails_and_the_next_runs() {
     let rig = rig(true).await;
     let source = rig.source("Unreadable");
     let broken = stored_job(rig.service.store(), &source, b"not a listing".to_vec());
+    // A listing saved in the retired JSON format is not read either.
+    let old_source = rig.source("Old");
+    let old = stored_job_as(
+        rig.service.store(),
+        &old_source,
+        1,
+        br#"[{"path":["Old","a.bin"],"length":1,"modified_ms":null}]"#.to_vec(),
+    );
     let other = rig.source("Next");
     // Making a job rings the runner, which takes the oldest first.
     let next = rig.service.create(request(&other)).await.unwrap();
 
+    let row = rig.settled(old).await;
+    assert_eq!(
+        (row.status, row.error_code.as_deref()),
+        (UploadStatus::Failed, Some(codes::TORRENT_STATE_UNREADABLE))
+    );
     let row = rig.settled(broken).await;
     assert_eq!(row.status, UploadStatus::Failed);
     assert_eq!(
@@ -845,5 +869,34 @@ fn only_a_solid_state_volume_is_read_at_once() {
         None,
     ] {
         assert_eq!(source_reads(kind), SourceReads::InOrder, "{kind:?}");
+    }
+}
+
+// A saved listing is 40 bytes whatever the tree, reads back as itself,
+// and differs when a file's name, length or change time does.
+#[test]
+fn a_saved_listing_is_fixed_size_and_tells_a_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Tree");
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    for index in 0..2000 {
+        std::fs::write(root.join("sub").join(format!("file-{index:05}.bin")), [1]).unwrap();
+    }
+    let listing = create::list_source(&root, false).unwrap();
+    let bytes = snapshot::encode(&listing);
+    assert_eq!(bytes.len(), 40);
+    let format = i64::from(snapshot::SNAPSHOT_FORMAT);
+    assert_eq!(snapshot::decode(format, &bytes), Ok(snapshot::of(&listing)));
+    assert!(snapshot::decode(format, &bytes[..39]).is_err());
+    assert!(snapshot::decode(1, &bytes).is_err());
+
+    let mut renamed = listing.clone();
+    renamed.files[0].path[1].push('x');
+    let mut longer = listing.clone();
+    longer.files[0].length += 1;
+    let mut touched = listing.clone();
+    touched.files[0].modified_ms = touched.files[0].modified_ms.map(|ms| ms + 1).or(Some(1));
+    for changed in [renamed, longer, touched] {
+        assert_ne!(snapshot::of(&changed), snapshot::of(&listing));
     }
 }

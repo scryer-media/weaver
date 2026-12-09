@@ -914,12 +914,19 @@ mod tests {
                 .unwrap();
             assert_eq!(kind, 0);
             let insert = "INSERT INTO upload_torrents (job_id, source_path, format, piece_length,
-                 total_pieces, private, ignore_dotfiles, start_seeding, trackers, web_seeds)
-                 VALUES (10000, '/base/a', 3, 16384, 1, 0, 1, 1, '[]', '[]')";
+                 requested_piece_length, total_pieces, private, ignore_dotfiles, start_seeding)
+                 VALUES (10000, '/base/a', 3, 16384, 0, 1, 0, 1, 1)";
             sqlx::query(insert).execute(&pool).await.unwrap();
             assert!(
                 sqlx::query(insert).execute(&pool).await.is_err(),
                 "one torrent row per job"
+            );
+            let texts = "INSERT INTO upload_torrent_texts (job_id, trackers, web_seeds)
+                 VALUES (10000, '[]', '[]')";
+            sqlx::query(texts).execute(&pool).await.unwrap();
+            assert!(
+                sqlx::query(texts).execute(&pool).await.is_err(),
+                "one text row per job"
             );
         })
         .await;

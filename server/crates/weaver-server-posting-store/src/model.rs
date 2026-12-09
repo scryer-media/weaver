@@ -256,10 +256,18 @@ pub struct TorrentOptions {
     pub format: TorrentJobFormat,
     // Chosen when the job was made: asked for, or the automatic size.
     pub piece_length: u32,
+    // The piece size asked for: 0 when it was left to the payload's size.
+    pub requested_piece_length: u32,
     pub total_pieces: u64,
     pub private: bool,
     pub ignore_dotfiles: bool,
     pub start_seeding: bool,
+}
+
+// The text a torrent job writes into its .torrent: kept apart from its
+// options, read by a run and by a view that shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TorrentTexts {
     // Tiers of tracker URLs, in order.
     pub trackers: Vec<Vec<String>>,
     pub web_seeds: Vec<String>,
