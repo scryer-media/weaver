@@ -170,6 +170,7 @@ export const nextZh: LocaleDictionary = {
   "next.downloads.setPriority": "设置优先级",
   "next.downloads.setCategory": "设置分类",
   "next.downloads.cancelTitle": "取消下载",
+  "next.downloads.cancelDeleteTorrentFiles": "同时删除种子的文件",
   "next.downloads.keepDownloading": "继续下载",
   "next.downloads.bulk.paused.one": "已暂停 1 个下载",
   "next.downloads.bulk.paused.other": "已暂停 {{count}} 个下载",
@@ -3136,7 +3137,20 @@ export const nextZh: LocaleDictionary = {
   "next.refusal.VPN_CLIENT_OUTDATED":
     "服务商已不再接受此版本的 Weaver。请更新 Weaver。",
   "next.refusal.VPN_SESSION_REJECTED": "服务商拒绝了会话。请重新登录。",
-  "next.refusal.VPN_PROVIDER_UNREACHABLE": "无法通过默认出站路由连接到服务商。",
+  "next.refusal.VPN_PROVIDER_UNREACHABLE":
+    "默认出站路由上没有任何路径到达 {{host}}。",
+  "next.refusal.VPN_PROVIDER_DNS_FAILED": "无法通过默认出站路由解析 {{host}}。",
+  "next.refusal.VPN_PROVIDER_ADDRESS_REFUSED":
+    "{{host}} 解析为私有或本地地址，因此 Weaver 没有连接它。如果 DNS 过滤器拦截了此主机，请放行它。",
+  "next.refusal.VPN_PROVIDER_TLS_FAILED":
+    "无法验证 {{host}} 的证书。检查 HTTPS 流量的代理或安全工具可能会导致此问题。",
+  "next.refusal.VPN_PROVIDER_TIMED_OUT": "{{host}} 未能及时响应。",
+  "next.refusal.VPN_PROVIDER_CONNECTION_REFUSED":
+    "{{host}} 拒绝了连接。如果 DNS 过滤器拦截了此主机，请放行它。",
+  "next.refusal.VPN_PROVIDER_CONNECTION_FAILED":
+    "{{host}} 在响应前关闭了连接。",
+  "next.refusal.VPN_PROVIDER_REDIRECTED":
+    "{{host}} 返回了重定向，Weaver 不会为此请求跟随重定向。",
   "next.refusal.VPN_PROVIDER_BAD_RESPONSE": "无法读取服务商的响应。",
   "next.refusal.VPN_PROVIDER_ERROR": "服务商拒绝了请求(HTTP {{status}})。",
   "next.refusal.VPN_VERIFICATION_INVALID": "验证令牌和验证方式需同时提供。",

@@ -175,6 +175,7 @@ export const nextKo: LocaleDictionary = {
   "next.downloads.setPriority": "우선순위 설정",
   "next.downloads.setCategory": "카테고리 설정",
   "next.downloads.cancelTitle": "다운로드 취소",
+  "next.downloads.cancelDeleteTorrentFiles": "토렌트의 파일도 삭제",
   "next.downloads.keepDownloading": "계속 다운로드",
   "next.downloads.bulk.paused.one": "다운로드 1개 일시정지함",
   "next.downloads.bulk.paused.other": "다운로드 {{count}}개 일시정지함",
@@ -3326,7 +3327,21 @@ export const nextKo: LocaleDictionary = {
   "next.refusal.VPN_SESSION_REJECTED":
     "공급자가 세션을 거부했습니다. 다시 로그인하세요.",
   "next.refusal.VPN_PROVIDER_UNREACHABLE":
-    "기본 아웃바운드 경로로 공급자에 연결할 수 없었습니다.",
+    "기본 아웃바운드 경로의 어떤 경로도 {{host}}에 도달하지 못했습니다.",
+  "next.refusal.VPN_PROVIDER_DNS_FAILED":
+    "기본 아웃바운드 경로에서 {{host}}의 이름을 확인할 수 없었습니다.",
+  "next.refusal.VPN_PROVIDER_ADDRESS_REFUSED":
+    "{{host}}이(가) 사설 또는 로컬 주소로 확인되어 Weaver가 연결하지 않았습니다. DNS 필터가 이 호스트를 차단하고 있다면 허용하세요.",
+  "next.refusal.VPN_PROVIDER_TLS_FAILED":
+    "{{host}}의 인증서를 확인할 수 없었습니다. HTTPS를 검사하는 프록시나 보안 도구 때문일 수 있습니다.",
+  "next.refusal.VPN_PROVIDER_TIMED_OUT":
+    "{{host}}이(가) 제시간에 응답하지 않았습니다.",
+  "next.refusal.VPN_PROVIDER_CONNECTION_REFUSED":
+    "{{host}}이(가) 연결을 거부했습니다. DNS 필터가 이 호스트를 차단하고 있다면 허용하세요.",
+  "next.refusal.VPN_PROVIDER_CONNECTION_FAILED":
+    "{{host}}이(가) 응답하기 전에 연결을 닫았습니다.",
+  "next.refusal.VPN_PROVIDER_REDIRECTED":
+    "{{host}}이(가) 리디렉션으로 응답했으며, Weaver는 이 요청에서 리디렉션을 따르지 않습니다.",
   "next.refusal.VPN_PROVIDER_BAD_RESPONSE": "공급자의 응답을 읽을 수 없습니다.",
   "next.refusal.VPN_PROVIDER_ERROR":
     "공급자가 요청을 거부했습니다(HTTP {{status}}).",

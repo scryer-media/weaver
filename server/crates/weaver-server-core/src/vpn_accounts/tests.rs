@@ -367,7 +367,9 @@ async fn linking_checks_the_tunnel_and_the_providers_sign_in() {
             .is_err()
     );
     // A list that cannot be read keeps nothing.
-    f.canned.set(Err(VpnProviderRefusal::Unreachable));
+    f.canned.set(Err(VpnProviderRefusal::Unreachable {
+        host: "vpn-api.example.test".into(),
+    }));
     assert!(f.service.link("canned", "", tunnel(), None).await.is_err());
     assert!(
         read(&f.service, |db| db.list_vpn_accounts().unwrap())

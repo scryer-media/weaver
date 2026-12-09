@@ -181,6 +181,8 @@ export const nextFr: LocaleDictionary = {
   "next.downloads.setPriority": "Définir la priorité",
   "next.downloads.setCategory": "Définir la catégorie",
   "next.downloads.cancelTitle": "Annuler les téléchargements",
+  "next.downloads.cancelDeleteTorrentFiles":
+    "Supprimer aussi les fichiers des torrents",
   "next.downloads.keepDownloading": "Continuer le téléchargement",
   "next.downloads.bulk.paused.one": "1 téléchargement mis en pause",
   "next.downloads.bulk.paused.other": "{{count}} téléchargements mis en pause",
@@ -3466,7 +3468,20 @@ export const nextFr: LocaleDictionary = {
   "next.refusal.VPN_SESSION_REJECTED":
     "Le fournisseur a refusé la session. Reconnectez-vous.",
   "next.refusal.VPN_PROVIDER_UNREACHABLE":
-    "Le fournisseur était injoignable par la route sortante par défaut.",
+    "Aucun chemin de la route sortante par défaut n’a atteint {{host}}.",
+  "next.refusal.VPN_PROVIDER_DNS_FAILED":
+    "{{host}} n’a pas pu être résolu par la route sortante par défaut.",
+  "next.refusal.VPN_PROVIDER_ADDRESS_REFUSED":
+    "{{host}} se résout en une adresse privée ou locale, Weaver ne l’a donc pas contacté. Si un filtre DNS bloque cet hôte, autorisez-le.",
+  "next.refusal.VPN_PROVIDER_TLS_FAILED":
+    "Le certificat de {{host}} n’a pas pu être vérifié. Un proxy ou un outil de sécurité qui inspecte le HTTPS peut en être la cause.",
+  "next.refusal.VPN_PROVIDER_TIMED_OUT": "{{host}} n’a pas répondu à temps.",
+  "next.refusal.VPN_PROVIDER_CONNECTION_REFUSED":
+    "{{host}} a refusé la connexion. Si un filtre DNS bloque cet hôte, autorisez-le.",
+  "next.refusal.VPN_PROVIDER_CONNECTION_FAILED":
+    "{{host}} a fermé la connexion avant de répondre.",
+  "next.refusal.VPN_PROVIDER_REDIRECTED":
+    "{{host}} a répondu par une redirection, que Weaver ne suit pas pour cette requête.",
   "next.refusal.VPN_PROVIDER_BAD_RESPONSE":
     "La réponse du fournisseur n'a pas pu être lue.",
   "next.refusal.VPN_PROVIDER_ERROR":

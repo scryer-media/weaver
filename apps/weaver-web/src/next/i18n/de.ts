@@ -182,6 +182,8 @@ export const nextDe: LocaleDictionary = {
   "next.downloads.setPriority": "Priorität festlegen",
   "next.downloads.setCategory": "Kategorie festlegen",
   "next.downloads.cancelTitle": "Downloads abbrechen",
+  "next.downloads.cancelDeleteTorrentFiles":
+    "Dateien von Torrents ebenfalls löschen",
   "next.downloads.keepDownloading": "Weiter herunterladen",
   "next.downloads.bulk.paused.one": "1 Download pausiert",
   "next.downloads.bulk.paused.other": "{{count}} Downloads pausiert",
@@ -3474,7 +3476,21 @@ export const nextDe: LocaleDictionary = {
   "next.refusal.VPN_SESSION_REJECTED":
     "Der Anbieter hat die Sitzung abgelehnt. Melden Sie sich erneut an.",
   "next.refusal.VPN_PROVIDER_UNREACHABLE":
-    "Der Anbieter war über die ausgehende Standardroute nicht erreichbar.",
+    "Kein Pfad der ausgehenden Standardroute hat {{host}} erreicht.",
+  "next.refusal.VPN_PROVIDER_DNS_FAILED":
+    "{{host}} konnte über die ausgehende Standardroute nicht aufgelöst werden.",
+  "next.refusal.VPN_PROVIDER_ADDRESS_REFUSED":
+    "{{host}} wird zu einer privaten oder lokalen Adresse aufgelöst, daher hat Weaver den Host nicht kontaktiert. Falls ein DNS-Filter diesen Host blockiert, gib ihn frei.",
+  "next.refusal.VPN_PROVIDER_TLS_FAILED":
+    "Das Zertifikat von {{host}} konnte nicht überprüft werden. Ein Proxy oder Sicherheitsprogramm, das HTTPS untersucht, kann das verursachen.",
+  "next.refusal.VPN_PROVIDER_TIMED_OUT":
+    "{{host}} hat nicht rechtzeitig geantwortet.",
+  "next.refusal.VPN_PROVIDER_CONNECTION_REFUSED":
+    "{{host}} hat die Verbindung abgelehnt. Falls ein DNS-Filter diesen Host blockiert, gib ihn frei.",
+  "next.refusal.VPN_PROVIDER_CONNECTION_FAILED":
+    "{{host}} hat die Verbindung geschlossen, bevor eine Antwort kam.",
+  "next.refusal.VPN_PROVIDER_REDIRECTED":
+    "{{host}} hat mit einer Weiterleitung geantwortet, der Weaver bei dieser Anfrage nicht folgt.",
   "next.refusal.VPN_PROVIDER_BAD_RESPONSE":
     "Die Antwort des Anbieters ließ sich nicht lesen.",
   "next.refusal.VPN_PROVIDER_ERROR":
