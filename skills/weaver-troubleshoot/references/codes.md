@@ -59,8 +59,22 @@ articles were lost.
 | `disk_space` | Waits for room; `diskNeedBytes` vs `diskFreeBytes` |
 | `disk_too_small` | The disk never holds what is left above the reserve; it never starts there and never fails for it |
 | `login_refused:<host:port>[, ...]` | Its work waits on servers that refuse the login |
+| `byte_pressure` | Fetched bytes waiting to be decoded or written reached the hard limit |
+| `no_server` | No NNTP server is configured |
+| `checkpoint` | After a restart, the saved checkpoint holds every article it could fetch |
+| `connections_posting` | Every server its work may use is full with no idle download connection, and uploads hold some of those connections; it starts when one of them frees |
 | `NNTP authentication blocked` | An article waits a second after a login refusal |
+| `provider connection capacity unavailable` | An article waits to retry: the provider had no connection free |
+| `NNTP server quota blocked` | An article waits to retry: the server's download quota is spent |
+| `no eligible NNTP server` | An article waits to retry: no server could take it |
+| `NNTP server's network route is full` | An article waits to retry: the server's network route is full |
+| `NNTP lane replaced` | An article waits to retry: its connection was replaced before it was asked |
+| `NNTP connection unavailable` | An article waits to retry: a connection to the server could not be made |
+| `NNTP BODY transport unavailable` | An article waits to retry: the connection failed or no answer came |
 | `Restoring saved job` | Being restored after a restart |
+
+`byte_pressure`, `no_server`, `checkpoint` and `connections_posting` show
+only while the job has work to fetch and holds no connection.
 
 `diskWrite`: `slow` true means its volume writes slowly; `draining` true
 means writes wait for buffered data to reach disk.

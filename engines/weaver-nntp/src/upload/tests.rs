@@ -242,6 +242,36 @@ fn a_registry_keeps_its_first_upload_policy() {
     assert_eq!(first.lanes.load(Ordering::SeqCst), 0);
 }
 
+// A lane's watch lives on after the lane: the lane is counted closed when it
+// drops, and the watch still answers what the policy admits on its egress
+// and waits for a change or a stop, whichever comes first.
+#[test]
+fn a_lanes_upload_watch_outlives_the_lane() {
+    let policy = Arc::new(Told::default());
+    let meter = UploadMeter::new(policy.clone());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let lane = UploadLane::open(meter, 1, runtime.handle().clone());
+    let watch = lane.watch();
+    drop(lane);
+    assert_eq!(policy.lanes.load(Ordering::SeqCst), 0);
+
+    let hold = UploadHold {
+        code: UploadHoldCode::LimitZero,
+        egress: "Home".into(),
+    };
+    policy.answer(1, Err(hold.clone()));
+    assert_eq!(watch.admitted(), Err(hold));
+    policy.answer(1, grant(None, None));
+    assert_eq!(watch.admitted(), Ok(()));
+
+    let rung: UploadChange = Box::pin(std::future::ready(()));
+    assert!(watch.wait_change(rung, std::future::pending::<()>()));
+    let never: UploadChange = Box::pin(std::future::pending());
+    assert!(!watch.wait_change(never, std::future::ready(())));
+}
+
 // An article starting puts in force the grant the policy answers then, for
 // every lane on the egress. Its end puts nothing in force, and a hold
 // answered after the offer leaves the article the rate it had.

@@ -108,7 +108,8 @@ impl Pipeline {
     }
 
     // The gate the dispatcher stops this job at while it holds no lane: no
-    // server, byte pressure, a direct-store hold or the restart checkpoint.
+    // server, byte pressure, a direct-store hold, the restart checkpoint, or
+    // every server it may use filled by posting.
     // None while a lane holds the job or none of its queued work is gated, so
     // a job only waiting its turn behind another reads as plain queued.
     #[cfg(any(test, feature = "test-support"))]
@@ -134,7 +135,60 @@ impl Pipeline {
         }
         // The job's own checkpoint holds it whatever the servers do; only
         // work the checkpoint lets through can be waiting on a server.
-        self.checkpoint_hold_of(job_id, state)
+        if let Some(hold) = self.checkpoint_hold_of(job_id, state) {
+            return Some(hold);
+        }
+        self.waits_for_posting_of(job_id, state)
+            .then_some(crate::pipeline::CONNECTIONS_POSTING_WAIT_REASON)
+    }
+
+    // Whether every server that may serve the job's queued download work is
+    // one the last dispatch pass found filled by posting
+    // (`download_pass_posting_filled`): the job waits for a posting lane to
+    // let a permit go. The servers are asked once for the work with no
+    // exclusion and once per distinct set of exclusions the steered work
+    // carries, as the login wait asks them: never per article. A job whose
+    // articles are not built yet (waiting its turn, or being read) has
+    // steered none of its work, so all of it is asked with no exclusion; it
+    // stays a lean row while it waits. Nothing runs while posting has
+    // filled no server.
+    pub(in crate::pipeline) fn waits_for_posting_of(
+        &self,
+        job_id: JobId,
+        state: &JobState,
+    ) -> bool {
+        let filled = self.download_pass_posting_filled;
+        if filled.is_empty() {
+            return false;
+        }
+        let pool = self.nntp.pool();
+        let retention = self.job_retention_excludes(job_id);
+        let queue = state.articles.download_queue();
+        let unsteered = queue
+            .is_none_or(|queue| queue.len() > queue.excluded_work_count())
+            .then_some(weaver_nntp::ServerSet::EMPTY);
+        let steered = queue
+            .into_iter()
+            .flat_map(|queue| queue.steered_exclusion_sets());
+        let mut usable = weaver_nntp::ServerSet::EMPTY;
+        for excludes in unsteered.into_iter().chain(steered) {
+            usable = usable.union(
+                (0..pool.server_count())
+                    .filter(|idx| Self::server_may_serve(pool, *idx, excludes, retention))
+                    .collect(),
+            );
+        }
+        !usable.is_empty() && filled.covers(usable)
+    }
+
+    // [`Self::waits_for_posting_of`] for an installed job that has work
+    // dispatch would hand out and holds no lane.
+    pub(in crate::pipeline) fn job_waits_for_posting(&self, job_id: JobId) -> bool {
+        !self.download_pass_posting_filled.is_empty()
+            && !self.job_has_current_download_activity(job_id)
+            && self.jobs.get(&job_id).is_some_and(|state| {
+                Self::has_dispatchable_work(state) && self.waits_for_posting_of(job_id, state)
+            })
     }
 
     // The restart checkpoint holding every queued article the job could

@@ -382,6 +382,7 @@ fn minimal_job_state(job_id: JobId, name: &str, working_dir: PathBuf) -> JobStat
         delivered: None,
         delivery_left_behind: Vec::new(),
         delivery_source: None,
+        delivery_recovery_named: None,
         working_dir,
         downloaded_bytes: 0,
         checkpointed_download_bytes: 0,
@@ -1919,6 +1920,7 @@ pub async fn insert_active_job_with_persisted_nzb_named(
             delivered: None,
             delivery_left_behind: Vec::new(),
             delivery_source: None,
+            delivery_recovery_named: None,
             working_dir: working_dir.clone(),
             downloaded_bytes: 0,
             checkpointed_download_bytes: 0,
@@ -1963,8 +1965,24 @@ pub async fn insert_delivered_job(
     filename: &str,
     payload: &[u8],
 ) -> PathBuf {
+    insert_delivered_job_from(pipeline, job_id, name, filename, payload, None).await
+}
+
+// [`insert_delivered_job`] with the persisted NZB's file name chosen by the
+// caller: a restart names the restored job after it.
+pub async fn insert_delivered_job_from(
+    pipeline: &mut Pipeline,
+    job_id: JobId,
+    name: &str,
+    filename: &str,
+    payload: &[u8],
+    nzb_file_name: Option<&str>,
+) -> PathBuf {
     let spec = standalone_job_spec(name, &[(filename.to_string(), payload.len() as u32)]);
-    let working_dir = insert_active_job(pipeline, job_id, spec).await;
+    let nzb_zstd = nzb_zstd_for(&spec);
+    let working_dir =
+        insert_active_job_with_persisted_nzb_named(pipeline, job_id, spec, nzb_zstd, nzb_file_name)
+            .await;
     let work = pipeline
         .jobs
         .get_mut(&job_id)

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::sync::Mutex as SyncMutex;
 use std::sync::MutexGuard as SyncMutexGuard;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
@@ -80,6 +80,9 @@ pub struct NntpPool {
     retention_days: Vec<u32>,
     // Maximum connections per server (parallel to configs).
     max_connections: Vec<usize>,
+    // Per server, how many posting lanes hold one of its permits now; see
+    // [`NntpPool::post_lanes_held`].
+    post_lanes_held: Vec<Arc<AtomicUsize>>,
     // Per-server deadline (unix epoch ms, `0` = none) before which fresh
     // connects are skipped because the provider refused the last one.
     over_limit_until: Vec<AtomicU64>,
@@ -191,6 +194,17 @@ pub struct BlockingConnectionPermit {
     pub(crate) max_idle_age: Duration,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl BlockingConnectionPermit {
+    // Mark the permit's socket idle with `recall`, as a lane that parked
+    // keeping its connection does, for tests that hold a permit in a lane's
+    // place.
+    pub fn mark_idle_for_test(&self, recall: Arc<dyn Fn(u64) + Send + Sync>) {
+        self.socket_slot
+            .idle(crate::socket_budget::SocketPhase::OwnedIdle, recall);
+    }
+}
+
 #[cfg(test)]
 impl BlockingConnectionPermit {
     // A permit backed by its own semaphore, for lane tests that never
@@ -212,6 +226,44 @@ impl BlockingConnectionPermit {
             ),
         }
     }
+}
+
+// One posting lane counted against its server in
+// [`NntpPool::post_lanes_held`]: the count goes up when this is made and down
+// when it drops, however the lane ends, a panic included. A posting lane
+// holds one beside its connection permit for as long as it holds the permit.
+pub struct PostLaneHold {
+    held: Arc<AtomicUsize>,
+}
+
+impl PostLaneHold {
+    fn new(held: Arc<AtomicUsize>) -> Self {
+        held.fetch_add(1, Ordering::AcqRel);
+        Self { held }
+    }
+
+    // A hold counted nowhere, for lane tests outside any pool.
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Self {
+        Self::new(Arc::new(AtomicUsize::new(0)))
+    }
+}
+
+impl Drop for PostLaneHold {
+    fn drop(&mut self) {
+        self.held.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+// A server permit taken and counted as a posting lane's, with a socket
+// counted on its posting route and no connection, for tests that need a
+// server filled by posting. All go back on drop in a posting lane's order:
+// the permit, then the socket (its close published), then the count.
+#[cfg(any(test, feature = "test-support"))]
+pub struct PostLaneForTest {
+    _permit: OwnedSemaphorePermit,
+    _socket: crate::socket_budget::SocketSlot,
+    _hold: PostLaneHold,
 }
 
 // How long fresh connects to a server pause after the provider first answers
@@ -444,6 +496,54 @@ impl ServerHealthChanges {
     }
 }
 
+// A watch on the sockets that hold each server's permits: those of its
+// download route, and those of its posting route when it has its own. A
+// socket opening, going idle or closing there, or a post starting or
+// ending a wait for a permit, completes [`Self::changed`] for the servers
+// asked. A connection gives its permit back before its socket's close is
+// published, so a change heard after a posting lane lets go finds that
+// permit free. Kept for the pool's life, it misses nothing between waits.
+pub struct PermitReturns {
+    receivers: Vec<Vec<tokio::sync::watch::Receiver<u64>>>,
+    pool: std::sync::Weak<NntpPool>,
+}
+
+impl PermitReturns {
+    // Completes on the next change to the sockets of any server in
+    // `servers` after the last time it completed. Never completes for an
+    // empty set, or once the pool is gone.
+    pub async fn changed(&mut self, servers: crate::ServerSet) {
+        let mut waits = self
+            .receivers
+            .iter_mut()
+            .enumerate()
+            .filter(|(idx, _)| servers.contains(*idx))
+            .flat_map(|(_, receivers)| receivers.iter_mut())
+            .map(|receiver| Some(Box::pin(receiver.changed())))
+            .collect::<Vec<_>>();
+        std::future::poll_fn(move |context| {
+            for wait in &mut waits {
+                let Some(pending) = wait else {
+                    continue;
+                };
+                match std::future::Future::poll(pending.as_mut(), context) {
+                    std::task::Poll::Ready(Ok(())) => return std::task::Poll::Ready(()),
+                    // The budget is gone with its pool: nothing more comes.
+                    std::task::Poll::Ready(Err(_)) => *wait = None,
+                    std::task::Poll::Pending => {}
+                }
+            }
+            std::task::Poll::Pending
+        })
+        .await;
+    }
+
+    // Whether this watch is on `pool`, rather than on a pool it replaced.
+    pub fn follows(&self, pool: &Arc<NntpPool>) -> bool {
+        std::ptr::eq(self.pool.as_ptr(), Arc::as_ptr(pool))
+    }
+}
+
 // Fill servers' verdicts of login refusal found untold; see
 // [`NntpPool::login_refusal_verdicts_untold`].
 #[derive(Debug)]
@@ -639,6 +739,9 @@ impl NntpPool {
             fill: (0..server_count).filter(|idx| !backfill[*idx]).collect(),
             backfill,
             retention_days,
+            post_lanes_held: (0..server_count)
+                .map(|_| Arc::new(AtomicUsize::new(0)))
+                .collect(),
             max_connections,
             over_limit_until,
             over_limit_episodes,
@@ -1003,6 +1106,41 @@ impl NntpPool {
             && self.semaphores[idx].available_permits() > 0
     }
 
+    // How many posting lanes hold one of `server`'s permits now, dialling
+    // or open. One atomic read: no lock, and no socket is looked at. 0 for
+    // a server the pool does not have.
+    pub fn post_lanes_held(&self, server: ServerId) -> usize {
+        self.post_lanes_held
+            .get(server.0)
+            .map_or(0, |held| held.load(Ordering::Acquire))
+    }
+
+    // Count a posting lane against `server` until the hold drops.
+    pub(crate) fn hold_post_lane(&self, server: ServerId) -> PostLaneHold {
+        PostLaneHold::new(Arc::clone(&self.post_lanes_held[server.0]))
+    }
+
+    // Take one of `server`'s permits as a posting lane would, counted in
+    // [`Self::post_lanes_held`] and with an open socket on the posting
+    // route, with no connection. None while every permit, or every socket
+    // of the route, is held.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_post_lane_for_test(&self, server: ServerId) -> Option<PostLaneForTest> {
+        let permit = Arc::clone(self.semaphores.get(server.0)?)
+            .try_acquire_owned()
+            .ok()?;
+        let socket = self
+            .route(server.0, RouteRole::Post)
+            .sockets
+            .try_acquire()?;
+        socket.active();
+        Some(PostLaneForTest {
+            _permit: permit,
+            _socket: socket,
+            _hold: self.hold_post_lane(server),
+        })
+    }
+
     // A posting lane found every one of `server`'s permits held: ask one
     // idle download lane holding a permit to close, through the recall its
     // owner registered on the download route's sockets when it went idle.
@@ -1013,6 +1151,36 @@ impl NntpPool {
         idx < self.semaphores.len()
             && self.semaphores[idx].available_permits() == 0
             && self.route(idx, RouteRole::Download).sockets.recall_idle()
+    }
+
+    // Whether a post waits for one of `server`'s permits that no idle
+    // download lane has been recalled for yet. A download lane that runs out
+    // of work on that server parks at once then, so its recall serves the
+    // post instead of an idle hold keeping the permit.
+    pub fn post_waits_for_permit(&self, server: ServerId) -> bool {
+        self.unserved_post_waits(server) > 0
+    }
+
+    // How many posts wait for one of `server`'s permits that no idle
+    // download lane has been recalled for yet. One atomic load.
+    pub fn unserved_post_waits(&self, server: ServerId) -> usize {
+        if server.0 >= self.semaphores.len() {
+            return 0;
+        }
+        self.route(server.0, RouteRole::Download)
+            .sockets
+            .post_waits_unserved()
+    }
+
+    // How many posts wait for one of `server`'s permits, whether or not an
+    // idle download lane has been recalled for them. One atomic load.
+    pub fn post_waiters(&self, server: ServerId) -> usize {
+        if server.0 >= self.semaphores.len() {
+            return 0;
+        }
+        self.route(server.0, RouteRole::Download)
+            .sockets
+            .post_waiters()
     }
 
     // Block until a permit of one of `servers` is back in the pool, or
@@ -2123,6 +2291,24 @@ impl NntpPool {
     pub fn server_health_changes(self: &Arc<Self>) -> ServerHealthChanges {
         ServerHealthChanges {
             receiver: self.health_changed.subscribe(),
+            pool: Arc::downgrade(self),
+        }
+    }
+
+    // A watch on the sockets that hold each server's permits; see
+    // [`PermitReturns`].
+    pub fn permit_returns(self: &Arc<Self>) -> PermitReturns {
+        PermitReturns {
+            receivers: self
+                .routes
+                .iter()
+                .map(|routes| {
+                    routes
+                        .distinct()
+                        .map(|(_, route)| route.sockets.subscribe())
+                        .collect()
+                })
+                .collect(),
             pool: Arc::downgrade(self),
         }
     }

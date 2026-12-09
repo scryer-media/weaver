@@ -891,6 +891,12 @@ export const nextEn: LocaleDictionary = {
   "next.status.wait.fetch_discovery": "Asking trackers, DHT and LSD for peers",
   "next.status.wait.fetch_waiting": "No peers from trackers",
   "next.status.wait.login_refused": "Waiting: login refused by {{server}}",
+  "next.status.wait.connections_posting":
+    "Waiting for a connection: uploads are using all of them",
+  "next.status.wait.byte_pressure":
+    "Waiting: fetched data is still being written",
+  "next.status.wait.no_server": "No server configured",
+  "next.status.wait.checkpoint": "Held by its restart checkpoint",
   "next.status.diskShort": "Writing to disk",
   "next.status.diskWriting":
     "Writing to disk · {{waiting}} waiting on {{volume}} · {{rate}}",

@@ -67,7 +67,8 @@ impl Pipeline {
     // articles other than a probe hold — or the soft byte-pressure delay every job shares. A job
     // whose articles are being built, or all of whose queued download work
     // waits on a fill server refusing the login
-    // ([`Self::job_login_refusal_wait`]), or any job while a health probe
+    // ([`Self::job_login_refusal_wait`]), or every server it may use filled
+    // by posting ([`Self::job_waits_for_posting`]), or any job while a health probe
     // batch answers on the lanes it was yielded, waits until now, so the
     // stall counts from now while that lasts; a job with other queued work that
     // does not wait on the login is not explained by it. A
@@ -140,6 +141,14 @@ impl Pipeline {
                 waits.insert(job_id, now);
                 continue;
             }
+            // A job every server of which posting has filled waits for a
+            // posting lane to give a permit back, which has no deadline
+            // either: the clock restarts while it lasts, and none of the
+            // job's articles is called unservable for it.
+            if self.job_waits_for_posting(job_id) {
+                waits.insert(job_id, now);
+                continue;
+            }
             // A health probe batch answering on the lanes holds the seats
             // every job's articles would take, so it explains every stalled
             // job's wait, not only its own job's. Like a read it has no
@@ -169,6 +178,18 @@ impl Pipeline {
             }
         }
         waits
+    }
+
+    // Whether there is a stalled job, one dispatch would serve, and every
+    // such job waits for posting ([`Self::job_waits_for_posting`]) or for
+    // its articles to be built ([`Self::awaits_job_articles`]). Asked only
+    // when the liveness line is due.
+    fn every_stalled_job_waits_for_posting_or_its_articles(&self) -> bool {
+        let stalled = self.download_scheduler_eligible_jobs();
+        !stalled.is_empty()
+            && stalled.iter().all(|job_id| {
+                self.awaits_job_articles(*job_id) || self.job_waits_for_posting(*job_id)
+            })
     }
 
     // The servers a new download lane could be sent to right now, asked the
@@ -255,10 +276,17 @@ impl Pipeline {
             return false;
         };
         let stalled_for = now.saturating_duration_since(watch.since);
+        // Each window counts from its start or from the last pass found
+        // explained, whichever is later: a wait that ended inside the window
+        // leaves a whole window of unexplained stall still to run.
+        let explained_at = self.download_dispatch_explained_at;
+        let unexplained_for = |from: Instant| {
+            now.saturating_duration_since(explained_at.map_or(from, |at| at.max(from)))
+        };
         let escalation_due = match &watch.kick {
-            None => stalled_for >= DOWNLOAD_DISPATCH_STALL_KICK_AFTER,
+            None => unexplained_for(watch.since) >= DOWNLOAD_DISPATCH_STALL_KICK_AFTER,
             Some((kicked_at, _)) => {
-                now.saturating_duration_since(*kicked_at) >= DOWNLOAD_DISPATCH_STALL_RELEASE_AFTER
+                unexplained_for(*kicked_at) >= DOWNLOAD_DISPATCH_STALL_RELEASE_AFTER
             }
         };
         if !escalation_due {
@@ -267,6 +295,7 @@ impl Pipeline {
         // Asked only when an escalation is due: the walk over every stalled
         // job and parked retry is not paid on each stalled pass.
         if let Some(wait_ends) = self.earliest_explained_dispatch_wait(now) {
+            self.download_dispatch_explained_at = Some(now);
             if let Some(watch) = self.download_dispatch_stall.as_mut() {
                 watch.since = watch.since.max(wait_ends);
                 watch.kick = None;
@@ -566,9 +595,14 @@ impl Pipeline {
         // job is added or a restart installs its jobs, before the volume it
         // writes to is sized, and between one job's or lane's end and the
         // next. Only a condition that has held for a whole interval is
-        // reported.
+        // reported. The interval counts from the last pass found explained
+        // if that is later (`download_dispatch_explained_at`), so a wait that
+        // ended inside an interval is followed by a whole one before a line.
         let since = *self.download_dispatch_liveness_since.get_or_insert(now);
-        if now.saturating_duration_since(since) < DOWNLOAD_DISPATCH_STALL_LOG_INTERVAL {
+        let unexplained_since = self
+            .download_dispatch_explained_at
+            .map_or(since, |at| at.max(since));
+        if now.saturating_duration_since(unexplained_since) < DOWNLOAD_DISPATCH_STALL_LOG_INTERVAL {
             return;
         }
         if self
@@ -586,6 +620,18 @@ impl Pipeline {
         // due, not on every pass.
         if self.post_probes.answering(now) {
             self.download_dispatch_liveness_since = Some(now);
+            self.download_dispatch_explained_at = Some(now);
+            return;
+        }
+        // Every stalled job waits on servers posting has filled, or on the
+        // read of its articles (a job posting held back is sent for on the
+        // pass that finds a seat, and opens nothing until the read is in):
+        // the connections are busy uploading, or the job's work is being
+        // built, which is no stall either, and the clock starts over the
+        // same way.
+        if self.every_stalled_job_waits_for_posting_or_its_articles() {
+            self.download_dispatch_liveness_since = Some(now);
+            self.download_dispatch_explained_at = Some(now);
             return;
         }
 

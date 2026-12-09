@@ -561,7 +561,10 @@ pub struct Scenario {
     // Articles posted but absent from the NZB, by their place in the post:
     // the job never lists them, so its articles are numbered without them,
     // and those it does list still declare where their bytes go.
-    pub unlisted: Vec<(u32, u32)>,
+    pub unlisted: BTreeSet<(u32, u32)>,
+    // For each file with unlisted articles, how many listed ones lie before
+    // each of them in order: what `posted` looks up, built on its first ask.
+    listed_before: std::sync::OnceLock<BTreeMap<u32, Vec<u32>>>,
     // Articles the first ask is refused for, as a server without them
     // answers: the article goes back on the queue the way the worker
     // retries it after a 430, and the next ask is served.
@@ -649,6 +652,11 @@ pub struct Scenario {
     // Articles whose bodies are the post's own and whose header is
     // another post's, as `foreign` states it.
     foreign_header: Vec<(u32, u32)>,
+    // The name the job is submitted under, when not `JOB_NAME`.
+    name: Option<String>,
+    // Every pipeline the scenario prepares runs the delivery rename pass,
+    // which the harness otherwise holds off.
+    renaming: bool,
 }
 
 impl Scenario {
@@ -657,7 +665,8 @@ impl Scenario {
             posts,
             damage: Vec::new(),
             lost: Vec::new(),
-            unlisted: Vec::new(),
+            unlisted: BTreeSet::new(),
+            listed_before: std::sync::OnceLock::new(),
             refused: Vec::new(),
             corrupt_primary: Vec::new(),
             headerless: Vec::new(),
@@ -689,7 +698,22 @@ impl Scenario {
             headers: Vec::new(),
             foreign: Vec::new(),
             foreign_header: Vec::new(),
+            name: None,
+            renaming: false,
         }
+    }
+
+    // The job is submitted under `name`.
+    pub fn named(mut self, name: &str) -> Self {
+        self.name = Some(name.to_string());
+        self
+    }
+
+    // The delivery rename pass runs, as it does by default outside the
+    // harness.
+    pub fn renaming_deliveries(mut self) -> Self {
+        self.renaming = true;
+        self
     }
 
     // The article at `ordinal` of `file` is served as another post's.
@@ -865,6 +889,13 @@ impl Scenario {
                 )
                 .unwrap();
         }
+        if self.renaming {
+            pipeline.config.try_write().unwrap().delivery_naming =
+                Some(crate::settings::DeliveryNamingOverrides {
+                    deobfuscate_delivered_members: Some(true),
+                    enable_srrdb_lookup: None,
+                });
+        }
         if let Some(setup) = &self.setup {
             setup(pipeline);
         }
@@ -962,17 +993,27 @@ impl Scenario {
 
     // The post's article at `posted` in the file is absent from the NZB.
     pub fn unlisted(mut self, file: u32, posted: u32) -> Self {
-        self.unlisted.push((file, posted));
+        self.unlisted.insert((file, posted));
+        self.listed_before = std::sync::OnceLock::new();
         self
     }
 
     // Where in the post the file's listed article `ordinal` lies: its
-    // ordinal, past every article before it the NZB does not list.
+    // ordinal, past every article before it the NZB does not list, found
+    // in the listed counts before each unlisted article, built once.
     pub fn posted(&self, file: u32, ordinal: u32) -> u32 {
-        (0..)
-            .filter(|posted| !self.unlisted.contains(&(file, *posted)))
-            .nth(ordinal as usize)
-            .unwrap()
+        let before = self.listed_before.get_or_init(|| {
+            let mut before: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+            for &(file, posted) in &self.unlisted {
+                let counts = before.entry(file).or_default();
+                counts.push(posted - counts.len() as u32);
+            }
+            before
+        });
+        let skipped = before.get(&file).map_or(0, |counts| {
+            counts.partition_point(|&count| count <= ordinal)
+        });
+        ordinal + skipped as u32
     }
 
     // The article decodes `by` bytes short of the part end it declares.
@@ -1025,7 +1066,11 @@ impl Scenario {
     pub fn spec(&self) -> JobSpec {
         let mut spec = JobSpec {
             password: self.password.clone(),
-            ..spec(JOB_NAME, &self.posts, self.article)
+            ..spec(
+                self.name.as_deref().unwrap_or(JOB_NAME),
+                &self.posts,
+                self.article,
+            )
         };
         spec.metadata.extend(self.metadata.iter().cloned());
         // An NZB that lacks an article numbers the ones it lists densely,

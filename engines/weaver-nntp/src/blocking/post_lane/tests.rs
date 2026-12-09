@@ -1195,6 +1195,72 @@ fn a_posting_lane_and_a_body_lane_share_the_server_permits() {
     assert_eq!(server.join().unwrap().len(), 3);
 }
 
+// The server counts the posting lanes holding its permits: one more for
+// each lane opened, one less for each dropped. A BODY lane holding a permit
+// is not counted.
+#[test]
+fn the_server_counts_the_posting_lanes_holding_its_permits() {
+    let runtime = runtime();
+    let (port, server) = spawn_pool_server(3, b"340 send it\r\n", b"240 ok\r\n");
+    let (download, _) = counted_route(&runtime);
+    let client = pool_client(port, 3, download, None);
+    let pool = client.pool();
+    assert_eq!(pool.post_lanes_held(ServerId(0)), 0);
+    assert_eq!(pool.post_lanes_held(ServerId(7)), 0, "an unknown server");
+
+    let first = acquire_post(&client).unwrap();
+    assert_eq!(pool.post_lanes_held(ServerId(0)), 1);
+    let second = acquire_post(&client).unwrap();
+    assert_eq!(pool.post_lanes_held(ServerId(0)), 2);
+    let body = acquire_body(&client).unwrap();
+    assert_eq!(pool.server_load(0), (0, 3));
+    assert_eq!(
+        pool.post_lanes_held(ServerId(0)),
+        2,
+        "a BODY lane is not one"
+    );
+
+    drop(first);
+    assert_eq!(pool.post_lanes_held(ServerId(0)), 1);
+    drop((second, body));
+    assert_eq!(pool.post_lanes_held(ServerId(0)), 0);
+    drop(client);
+    assert_eq!(server.join().unwrap().len(), 3);
+}
+
+// A posting dial that fails gives back its count with its permit, and so
+// does a lane dropped by a panic on the thread holding it.
+#[test]
+fn a_failed_dial_or_a_panic_gives_the_posting_count_back() {
+    let runtime = runtime();
+    let (port, server) = spawn_hang_up_server(1);
+    let (download, _) = counted_route(&runtime);
+    let client = pool_client(port, 1, download, None);
+    refused_with(acquire_post(&client), "a dropped dial opens no lane");
+    server.join().unwrap();
+    assert_eq!(client.pool().post_lanes_held(ServerId(0)), 0);
+    assert_eq!(client.pool().server_load(0), (1, 1));
+
+    let (port, server) = spawn_pool_server(1, b"340 send it\r\n", b"240 ok\r\n");
+    let (download, _) = counted_route(&runtime);
+    let client = pool_client(port, 1, download, None);
+    let lane = acquire_post(&client).unwrap();
+    assert_eq!(client.pool().post_lanes_held(ServerId(0)), 1);
+    let panicked = std::thread::scope(|scope| {
+        scope
+            .spawn(move || {
+                let _lane = lane;
+                panic!("the posting worker panics holding its lane");
+            })
+            .join()
+    });
+    assert!(panicked.is_err());
+    assert_eq!(client.pool().post_lanes_held(ServerId(0)), 0);
+    assert_eq!(client.pool().server_load(0), (1, 1));
+    drop(client);
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
 // With a posting route set, the posting lane is dialled on it and the BODY
 // lane on the download route. Each route counts the dials it was handed.
 #[test]
@@ -1943,7 +2009,10 @@ fn the_offered_deadline_covers_the_largest_encoding() {
 struct ArticlesSeen(std::sync::Mutex<Vec<bool>>);
 
 impl crate::upload::UploadPolicy for ArticlesSeen {
-    fn admit(&self, _egress: u32) -> std::result::Result<crate::upload::UploadGrant, UploadHold> {
+    fn admit(
+        &self,
+        _egress: u32,
+    ) -> std::result::Result<crate::upload::UploadGrant, crate::upload::UploadHold> {
         Ok(crate::upload::UploadGrant::default())
     }
 
@@ -1955,7 +2024,7 @@ impl crate::upload::UploadPolicy for ArticlesSeen {
         self.0.lock().unwrap().push(started);
     }
 
-    fn changes(&self) -> UploadChange {
+    fn changes(&self) -> crate::upload::UploadChange {
         Box::pin(std::future::pending())
     }
 }
@@ -2234,13 +2303,14 @@ fn one_idle_lane_serves_one_of_two_waiting_posts() {
     second.mark_active();
     let first_id = first.socket_id();
     // A post as the posting worker runs it: lease, or wait for a permit and
-    // try again.
+    // try again; a pick the other post contended is asked again at once.
     let post = || loop {
         match acquire_post(&client) {
             Ok(lane) => return lane,
             Err(BlockingBodyLaneAcquireError::LocalCapacity) => {
                 assert!(pool.wait_permit_returned(&[ServerId(0)], std::future::pending::<()>()));
             }
+            Err(BlockingBodyLaneAcquireError::SelectionContended) => {}
             Err(error) => panic!("{error:?}"),
         }
     };

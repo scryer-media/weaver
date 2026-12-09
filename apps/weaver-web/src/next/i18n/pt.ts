@@ -912,6 +912,12 @@ export const nextPt: LocaleDictionary = {
   "next.status.wait.fetch_waiting": "Nenhum par dos trackers",
   "next.status.wait.login_refused":
     "A aguardar: início de sessão recusado por {{server}}",
+  "next.status.wait.connections_posting":
+    "A aguardar uma conexão: os envios estão a usar todas",
+  "next.status.wait.byte_pressure":
+    "A aguardar: os dados baixados ainda estão a ser gravados",
+  "next.status.wait.no_server": "Nenhum servidor configurado",
+  "next.status.wait.checkpoint": "Retido pelo ponto de controlo de reinício",
   "next.status.diskShort": "A escrever no disco",
   "next.status.diskWriting":
     "A escrever no disco · {{waiting}} em espera em {{volume}} · {{rate}}",

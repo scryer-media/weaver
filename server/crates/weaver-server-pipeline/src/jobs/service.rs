@@ -658,6 +658,7 @@ impl Pipeline {
             delivered: None,
             delivery_left_behind: Vec::new(),
             delivery_source: None,
+            delivery_recovery_named: None,
             working_dir: working_dir.clone(),
             downloaded_bytes: restart
                 .as_ref()
@@ -1099,6 +1100,7 @@ impl Pipeline {
             delivered: None,
             delivery_left_behind: Vec::new(),
             delivery_source: None,
+            delivery_recovery_named: None,
             working_dir: request.working_dir.clone(),
             downloaded_bytes: 0,
             checkpointed_download_bytes: 0,
@@ -1205,6 +1207,7 @@ impl Pipeline {
             delivered,
             delivery_left_behind,
             delivery_source,
+            delivery_recovery_named,
             post_processing,
         } = restored;
         if self.jobs.contains_key(&job_id) {
@@ -1417,6 +1420,7 @@ impl Pipeline {
             delivered: None,
             delivery_left_behind: Vec::new(),
             delivery_source: None,
+            delivery_recovery_named: None,
             working_dir,
             downloaded_bytes,
             checkpointed_download_bytes: downloaded_bytes,
@@ -1486,6 +1490,7 @@ impl Pipeline {
             state.delivered = delivered;
             state.delivery_left_behind = delivery_left_behind;
             state.delivery_source = delivery_source;
+            state.delivery_recovery_named = delivery_recovery_named;
         }
         self.schedule_job_completion_check(job_id);
         // An interrupted move goes on once the install's turn is done; its
@@ -1622,6 +1627,8 @@ pub(crate) struct RestoredFacts {
     delivery_left_behind: Vec<PathBuf>,
     // The working directory that move delivers from.
     delivery_source: Option<PathBuf>,
+    // The delivered file that move's rename pass keeps by its recovery set.
+    delivery_recovery_named: Option<String>,
     // What a job restored in post-processing is finished or resumed from.
     post_processing: Option<crate::pipeline::RestoredPostProcessing>,
 }
@@ -2065,18 +2072,24 @@ async fn read_restored(
         Pipeline::download_finalization_open(job_id, Ok(finalization.into_iter().collect()));
     // A delivery that had begun keeps what its graph ruled, read back from
     // its row.
-    let (delivered, delivery_left_behind, delivery_source) = if delivering {
+    let (delivered, delivery_left_behind, delivery_source, delivery_recovery_named) = if delivering
+    {
         match off_thread(db, move |db| db.job_post_processing_facts(job_id.0)).await {
-            Ok(facts) => facts.map_or((None, Vec::new(), None), |facts| {
-                (facts.delivered, facts.left_behind, facts.source)
+            Ok(facts) => facts.map_or((None, Vec::new(), None, None), |facts| {
+                (
+                    facts.delivered,
+                    facts.left_behind,
+                    facts.source,
+                    facts.recovery_named,
+                )
             }),
             Err(error) => {
                 tracing::warn!(job_id = job_id.0, %error, "could not read what the delivery ruled");
-                (None, Vec::new(), None)
+                (None, Vec::new(), None, None)
             }
         }
     } else {
-        (None, Vec::new(), None)
+        (None, Vec::new(), None, None)
     };
     let post_processing = if matches!(
         request.status,
@@ -2103,6 +2116,7 @@ async fn read_restored(
         delivered,
         delivery_left_behind,
         delivery_source,
+        delivery_recovery_named,
         post_processing,
     })
 }

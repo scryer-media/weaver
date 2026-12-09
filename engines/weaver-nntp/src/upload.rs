@@ -263,9 +263,56 @@ impl UploadLane {
     }
 }
 
+impl UploadLane {
+    // A watch on the lane's egress that lives on after the lane.
+    pub(crate) fn watch(&self) -> UploadWatch {
+        UploadWatch {
+            meter: Arc::clone(&self.meter),
+            egress: self.egress,
+            runtime: self.runtime.clone(),
+        }
+    }
+}
+
 impl Drop for UploadLane {
     fn drop(&mut self) {
         self.meter.lane(self.egress, false);
+    }
+}
+
+// One egress's upload limits, watched apart from any lane: whether an
+// article may start there now, and a wait for the limits to change. It
+// holds no connection and is not counted as a lane on the egress.
+#[derive(Clone)]
+pub struct UploadWatch {
+    meter: Arc<UploadMeter>,
+    egress: u32,
+    runtime: tokio::runtime::Handle,
+}
+
+impl UploadWatch {
+    // Whether an article may start on the egress now.
+    pub fn admitted(&self) -> Result<(), UploadHold> {
+        self.meter.admit(self.egress)
+    }
+
+    // What rings at the next change of the egress's limits, armed now: take
+    // it before asking [`Self::admitted`], so no change between the two is
+    // missed.
+    pub fn change(&self) -> UploadChange {
+        self.meter.changes()
+    }
+
+    // Wait for `change` or `stop`, whichever is first: true when the limits
+    // changed.
+    pub fn wait_change<T>(&self, change: UploadChange, stop: impl Future<Output = T>) -> bool {
+        self.runtime.block_on(async {
+            tokio::select! {
+                biased;
+                _ = stop => false,
+                () = change => true,
+            }
+        })
     }
 }
 

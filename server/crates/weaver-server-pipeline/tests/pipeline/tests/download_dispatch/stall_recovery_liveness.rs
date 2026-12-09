@@ -340,8 +340,9 @@ async fn a_pass_with_no_queued_work_starts_the_liveness_clock_over() {
 }
 
 // The rate limit only holds a pass back; it does not show the stall over.
-// The clock runs through it, and the first pass that gets as far as the work
-// after a whole interval writes the line.
+// The clock runs through it, but a pass the limit held back is explained:
+// the line comes a whole interval after the last such pass, not at the
+// first pass that gets as far as the work.
 #[tokio::test]
 async fn a_rate_limit_wait_leaves_the_liveness_clock_running() {
     let temp_dir = tempfile::tempdir().unwrap();
@@ -351,28 +352,36 @@ async fn a_rate_limit_wait_leaves_the_liveness_clock_running() {
     liveness::set_rate(&mut pipeline, Some(1));
     liveness::consume_rate(&mut pipeline, u64::from(u32::MAX));
     assert!(liveness::rate_wait(&mut pipeline));
-    dispatch_at(&mut pipeline, t0 + Duration::from_secs(60));
+    let held_back_at = t0 + Duration::from_secs(5);
+    dispatch_at(&mut pipeline, held_back_at);
     assert!(lines.take().is_empty());
     assert_eq!(liveness_since(&pipeline), Some(t0));
 
     liveness::set_rate(&mut pipeline, None);
     assert!(!liveness::rate_wait(&mut pipeline));
     dispatch_at(&mut pipeline, t0 + DOWNLOAD_DISPATCH_STALL_LOG_INTERVAL);
+    assert!(lines.take().is_empty(), "the held-back pass was explained");
+    assert_eq!(liveness_since(&pipeline), Some(t0));
+    dispatch_at(
+        &mut pipeline,
+        held_back_at + DOWNLOAD_DISPATCH_STALL_LOG_INTERVAL,
+    );
     let heard = lines.take();
     assert_eq!(heard.len(), 1, "{heard:?}");
     assert_eq!(field(&heard[0], "job_id"), Some("40016"), "{}", heard[0]);
 }
 
 // Soft byte pressure spaces passes out; a pass it turns away leaves the
-// clock running, and a stall that holds under soft pressure is still
-// reported after a whole interval.
+// clock running and is explained, and a stall that holds under soft
+// pressure is still reported a whole interval after the last pass turned
+// away.
 #[tokio::test]
 async fn a_stall_under_soft_byte_pressure_is_still_reported() {
     let temp_dir = tempfile::tempdir().unwrap();
     let (mut pipeline, lines, _capture, t0) = liveness_clock_started(&temp_dir, JobId(40017)).await;
 
     liveness::soft_decode_pressure(&mut pipeline, 1000, 700);
-    let turned_away_at = t0 + Duration::from_secs(60);
+    let turned_away_at = t0 + Duration::from_secs(5);
     liveness::set_soft_dispatch_after(
         &mut pipeline,
         Some(turned_away_at + Duration::from_secs(60 * 60)),
@@ -392,9 +401,17 @@ async fn a_stall_under_soft_byte_pressure_is_still_reported() {
     assert!(lines.take().is_empty());
     assert_eq!(liveness_since(&pipeline), Some(t0));
 
-    // Still under soft pressure, a pass that is let through writes the line.
+    // Still under soft pressure, a pass let through inside an interval of
+    // the turned-away pass says nothing; one a whole interval after it
+    // writes the line.
     liveness::set_soft_dispatch_after(&mut pipeline, None);
     dispatch_at(&mut pipeline, t0 + DOWNLOAD_DISPATCH_STALL_LOG_INTERVAL);
+    assert!(lines.take().is_empty(), "the turned-away pass was explained");
+    liveness::set_soft_dispatch_after(&mut pipeline, None);
+    dispatch_at(
+        &mut pipeline,
+        turned_away_at + DOWNLOAD_DISPATCH_STALL_LOG_INTERVAL,
+    );
     assert_eq!(
         metrics(&pipeline)
             .download_pressure_state
@@ -708,7 +725,7 @@ async fn a_round_with_no_batch_on_the_lanes_explains_no_stall() {
 // A batch seated on a lane that never comes back answers only within its
 // window: once that has passed with no batch seated since, the stall it
 // leaves is reported a whole interval after the last pass the batch
-// explained, and kicked as any other.
+// explained, and kicked as any other, a whole kick window after that pass.
 #[tokio::test]
 async fn a_seated_batch_that_never_answers_stops_explaining_the_stall() {
     let temp_dir = tempfile::tempdir().unwrap();
@@ -723,9 +740,11 @@ async fn a_seated_batch_that_never_answers_stops_explaining_the_stall() {
     let window_ends = t0 + liveness::SEATED_BATCH_ANSWERS_WITHIN;
     let step = DOWNLOAD_DISPATCH_STALL_LOG_INTERVAL;
     let mut at = t0;
+    let mut last_explained = t0;
     while at < window_ends {
         assert!(liveness::probe_answering(&pipeline, at));
         dispatch_at(&mut pipeline, at);
+        last_explained = at;
         at += step;
     }
     assert!(lines.take().is_empty(), "the batch explains the stall");
@@ -733,10 +752,541 @@ async fn a_seated_batch_that_never_answers_stops_explaining_the_stall() {
 
     assert!(!liveness::probe_answering(&pipeline, window_ends));
     assert_eq!(earliest(&pipeline, window_ends), None);
-    let after = window_ends.max(t0 + DOWNLOAD_DISPATCH_STALL_KICK_AFTER);
+    let after = window_ends.max(last_explained + DOWNLOAD_DISPATCH_STALL_LOG_INTERVAL);
     dispatch_at(&mut pipeline, after);
     let heard = lines.take();
     assert_eq!(heard.len(), 1, "{heard:?}");
     assert_eq!(field(&heard[0], "job_id"), Some("40033"), "{}", heard[0]);
+    assert_eq!(kicks(&pipeline), 0, "not a whole kick window after the batch");
+
+    dispatch_at(
+        &mut pipeline,
+        last_explained + DOWNLOAD_DISPATCH_STALL_KICK_AFTER - Duration::from_millis(1),
+    );
+    assert_eq!(kicks(&pipeline), 0);
+    dispatch_at(
+        &mut pipeline,
+        last_explained + DOWNLOAD_DISPATCH_STALL_KICK_AFTER,
+    );
     assert_eq!(kicks(&pipeline), 1);
+}
+
+// Every connection of the one server is held by a posting lane, for longer
+// than the kick and release windows together. The stalled job says it waits
+// for posting, nothing is logged as a stall, nothing is kicked or released,
+// and no queued article is booked missing. Once posting lets the connection
+// go, the stall nothing explains any more is logged, kicked at the kick
+// window and released at the release window, as any other.
+#[tokio::test]
+async fn a_job_posting_has_filled_the_servers_of_waits_and_is_never_kicked_or_released() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = stalled_pipeline(&temp_dir).await;
+    assert!(recovery(&pipeline));
+    let job_id = JobId(40034);
+    insert_stalled_job(&mut pipeline, job_id, 3).await;
+    let not_found_before = not_found(&pipeline);
+    let lines = LivenessLines::default();
+    let _capture = tracing::subscriber::set_default(lines.clone());
+    let pool = Arc::clone(client_of(&pipeline).pool());
+    let posting = pool
+        .hold_post_lane_for_test(weaver_nntp::ServerId(0))
+        .expect("the server's one permit is free");
+
+    let t0 = Instant::now();
+    let posting_ends = t0
+        + DOWNLOAD_DISPATCH_STALL_KICK_AFTER
+        + DOWNLOAD_DISPATCH_STALL_RELEASE_AFTER
+        + 2 * DOWNLOAD_DISPATCH_STALL_KICK_AFTER;
+    let mut at = t0;
+    let mut last = t0;
+    while at <= posting_ends {
+        dispatch_at(&mut pipeline, at);
+        assert_eq!(
+            wait_reason(&pipeline, job_id, login_view(&pipeline)).as_deref(),
+            Some("connections_posting")
+        );
+        last = at;
+        at += Duration::from_secs(40);
+    }
+
+    // Booked missing first, the bug this guards; the rest after.
+    assert_eq!(
+        not_found(&pipeline),
+        not_found_before,
+        "no article booked missing"
+    );
+    assert_eq!(queued(&pipeline, job_id), 3);
+    assert_eq!(kicks(&pipeline), 0);
+    assert_eq!(releases(&pipeline), 0);
+    assert!(lines.take().is_empty(), "no stall is reported");
+
+    drop(posting);
+    dispatch_at(&mut pipeline, last + DOWNLOAD_DISPATCH_STALL_LOG_INTERVAL);
+    assert_eq!(wait_reason(&pipeline, job_id, login_view(&pipeline)), None);
+    let heard = lines.take();
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    assert_eq!(field(&heard[0], "job_id"), Some("40034"), "{}", heard[0]);
+    assert_eq!(kicks(&pipeline), 0);
+
+    let kicked_at = last + DOWNLOAD_DISPATCH_STALL_KICK_AFTER;
+    dispatch_at(&mut pipeline, kicked_at);
+    assert_eq!(kicks(&pipeline), 1);
+    assert_eq!(releases(&pipeline), 0);
+    dispatch_at(
+        &mut pipeline,
+        kicked_at + DOWNLOAD_DISPATCH_STALL_RELEASE_AFTER,
+    );
+    assert_eq!(releases(&pipeline), 1);
+    assert_eq!(queued(&pipeline, job_id), 0);
+    assert_eq!(not_found(&pipeline) - not_found_before, 3);
+}
+
+// A download lane has yielded the one connection of the one server to a post
+// waiting for its permit: the lane parked, its socket went idle and was
+// recalled for the post, and the permit is on its way back. The post is
+// counted as waiting all that time, for longer than the kick and release
+// windows together. The job left queued says it waits for posting, nothing
+// is logged as a stall, nothing is kicked or released, and no article is
+// booked missing. Once the post has the permit, it holds it as a posting
+// lane, and the wait is explained the same way.
+#[tokio::test]
+async fn a_download_that_yielded_to_a_waiting_post_is_never_reported_kicked_or_released() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = stalled_pipeline(&temp_dir).await;
+    assert!(recovery(&pipeline));
+    let job_id = JobId(40039);
+    insert_stalled_job(&mut pipeline, job_id, 3).await;
+    let not_found_before = not_found(&pipeline);
+    let lines = LivenessLines::default();
+    let _capture = tracing::subscriber::set_default(lines.clone());
+    let pool = Arc::clone(client_of(&pipeline).pool());
+    let server = weaver_nntp::ServerId(0);
+
+    // The yielded lane's socket holds the permit and is idle; the post
+    // waits for it and the recall has been sent.
+    let socket = pool.try_acquire_blocking_permit(server).unwrap();
+    let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
+    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let post = std::thread::spawn({
+        let pool = Arc::clone(&pool);
+        move || {
+            let mut told = Some(waiting_tx);
+            let stop = std::future::poll_fn(move |context| {
+                if let Some(told) = told.take() {
+                    told.send(()).unwrap();
+                }
+                std::future::Future::poll(std::pin::Pin::new(&mut stop_rx), context).map(|_| ())
+            });
+            pool.wait_permit_returned(&[server], stop)
+        }
+    });
+    waiting_rx.recv().unwrap();
+    socket.mark_idle_for_test(Arc::new(|_| {}));
+    assert_eq!(pool.post_waiters(server), 1);
+    assert_eq!(pool.unserved_post_waits(server), 0, "the recall served it");
+
+    let t0 = Instant::now();
+    let windows = DOWNLOAD_DISPATCH_STALL_KICK_AFTER
+        + DOWNLOAD_DISPATCH_STALL_RELEASE_AFTER
+        + 2 * DOWNLOAD_DISPATCH_STALL_KICK_AFTER;
+    let mut at = t0;
+    while at <= t0 + windows {
+        dispatch_at(&mut pipeline, at);
+        assert_eq!(connections(&pipeline), 0);
+        assert_eq!(
+            wait_reason(&pipeline, job_id, login_view(&pipeline)).as_deref(),
+            Some("connections_posting")
+        );
+        at += Duration::from_secs(40);
+    }
+    assert_eq!(not_found(&pipeline), not_found_before);
+    assert_eq!(queued(&pipeline, job_id), 3);
+    assert_eq!(kicks(&pipeline), 0);
+    assert_eq!(releases(&pipeline), 0);
+    assert!(lines.take().is_empty(), "no stall is reported");
+
+    // The permit comes back to the post, which takes it as a posting lane.
+    drop(socket);
+    assert!(post.join().unwrap(), "the post's wait ended on the permit");
+    drop(stop_tx);
+    let posting = pool
+        .hold_post_lane_for_test(server)
+        .expect("the permit the lane gave up is free for the post");
+    let posting_ends = at + windows;
+    while at <= posting_ends {
+        dispatch_at(&mut pipeline, at);
+        assert_eq!(
+            wait_reason(&pipeline, job_id, login_view(&pipeline)).as_deref(),
+            Some("connections_posting")
+        );
+        at += Duration::from_secs(40);
+    }
+    assert_eq!(not_found(&pipeline), not_found_before);
+    assert_eq!(queued(&pipeline, job_id), 3);
+    assert_eq!(kicks(&pipeline), 0);
+    assert_eq!(releases(&pipeline), 0);
+    assert!(lines.take().is_empty(), "no stall is reported");
+    drop(posting);
+}
+
+// Posting fills the one server from 5 s into a stall until 19.5 s, past the
+// due point at 10 s, where the wait is found and the clock starts over. The
+// wait ends inside the next interval. No line is written until a whole
+// interval of stall nothing explains has passed after the last pass posting
+// held the server; counted from the due point instead, the line came at
+// 20 s, half a second after the wait ended.
+#[tokio::test]
+async fn a_posting_wait_that_ends_mid_interval_is_followed_by_a_whole_interval_before_a_line() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let (mut pipeline, lines, _capture, t0) = liveness_clock_started(&temp_dir, JobId(40040)).await;
+    let pool = Arc::clone(client_of(&pipeline).pool());
+    let posting = pool
+        .hold_post_lane_for_test(weaver_nntp::ServerId(0))
+        .expect("the server's one permit is free");
+    for at in [5_000, 10_000, 15_000, 19_500] {
+        dispatch_at(&mut pipeline, t0 + Duration::from_millis(at));
+        assert!(lines.take().is_empty(), "posting explains the pass at {at} ms");
+    }
+    drop(posting);
+    let ended = t0 + Duration::from_millis(19_500);
+
+    for at in [
+        t0 + Duration::from_secs(20),
+        ended + DOWNLOAD_DISPATCH_STALL_LOG_INTERVAL - Duration::from_millis(1),
+    ] {
+        dispatch_at(&mut pipeline, at);
+        assert!(lines.take().is_empty(), "inside a whole interval of the wait's end");
+    }
+    dispatch_at(&mut pipeline, ended + DOWNLOAD_DISPATCH_STALL_LOG_INTERVAL);
+    let heard = lines.take();
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    assert_eq!(field(&heard[0], "job_id"), Some("40040"), "{}", heard[0]);
+}
+
+// Posting fills the one server from 1 min into a stall until 3:59, past the
+// kick's due point at 2:00. The stall is kicked only a whole kick window
+// after the last pass posting held the server, at 5:59; counted from the
+// due point, it was kicked at 4:00.
+#[tokio::test]
+async fn a_posting_wait_that_ends_inside_the_kick_window_is_followed_by_a_whole_one_before_a_kick()
+{
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = stalled_pipeline(&temp_dir).await;
+    assert!(recovery(&pipeline));
+    let job_id = JobId(40041);
+    insert_stalled_job(&mut pipeline, job_id, 3).await;
+    let pool = Arc::clone(client_of(&pipeline).pool());
+    let t0 = Instant::now();
+    let minute = Duration::from_secs(60);
+    dispatch_at(&mut pipeline, t0);
+
+    let posting = pool
+        .hold_post_lane_for_test(weaver_nntp::ServerId(0))
+        .expect("the server's one permit is free");
+    let ended = t0 + 3 * minute + Duration::from_secs(59);
+    for at in [t0 + minute, t0 + 2 * minute, t0 + 3 * minute, ended] {
+        dispatch_at(&mut pipeline, at);
+        assert_eq!(kicks(&pipeline), 0);
+    }
+    drop(posting);
+
+    for at in [
+        t0 + 4 * minute,
+        ended + DOWNLOAD_DISPATCH_STALL_KICK_AFTER - Duration::from_millis(1),
+    ] {
+        dispatch_at(&mut pipeline, at);
+        assert_eq!(kicks(&pipeline), 0, "inside a whole kick window of the wait's end");
+    }
+    dispatch_at(&mut pipeline, ended + DOWNLOAD_DISPATCH_STALL_KICK_AFTER);
+    assert_eq!(kicks(&pipeline), 1);
+    assert_eq!(releases(&pipeline), 0);
+}
+
+// A stall is kicked at K. Posting then fills the one server from K + 1 min
+// until K + 9:59, with no byte moved. The job is not released at K + 10
+// min, one second after the wait ended: it is released only once a whole
+// release window has passed after the last pass posting held the server,
+// at K + 19:59, with its queued articles booked missing then and not
+// before.
+#[tokio::test]
+async fn a_posting_wait_after_a_kick_is_followed_by_a_whole_release_window_before_a_release() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = stalled_pipeline(&temp_dir).await;
+    assert!(recovery(&pipeline));
+    let job_id = JobId(40042);
+    insert_stalled_job(&mut pipeline, job_id, 3).await;
+    let not_found_before = not_found(&pipeline);
+    let pool = Arc::clone(client_of(&pipeline).pool());
+    let t0 = Instant::now();
+    let minute = Duration::from_secs(60);
+    dispatch_at(&mut pipeline, t0);
+    let kicked_at = t0 + DOWNLOAD_DISPATCH_STALL_KICK_AFTER;
+    dispatch_at(&mut pipeline, kicked_at);
+    assert_eq!(kicks(&pipeline), 1);
+
+    let posting = pool
+        .hold_post_lane_for_test(weaver_nntp::ServerId(0))
+        .expect("the server's one permit is free");
+    let ended = kicked_at + 9 * minute + Duration::from_secs(59);
+    for at in [kicked_at + minute, kicked_at + 5 * minute, ended] {
+        dispatch_at(&mut pipeline, at);
+        assert_eq!(releases(&pipeline), 0);
+    }
+    drop(posting);
+
+    for at in [
+        kicked_at + DOWNLOAD_DISPATCH_STALL_RELEASE_AFTER,
+        ended + DOWNLOAD_DISPATCH_STALL_RELEASE_AFTER - Duration::from_millis(1),
+    ] {
+        dispatch_at(&mut pipeline, at);
+        assert_eq!(releases(&pipeline), 0, "inside a whole release window of the wait's end");
+        assert_eq!(queued(&pipeline, job_id), 3);
+        assert_eq!(not_found(&pipeline), not_found_before);
+    }
+    dispatch_at(&mut pipeline, ended + DOWNLOAD_DISPATCH_STALL_RELEASE_AFTER);
+    assert_eq!(releases(&pipeline), 1);
+    assert_eq!(queued(&pipeline, job_id), 0);
+    assert_eq!(not_found(&pipeline) - not_found_before, 3);
+}
+
+// A job waits for posting only while every server it may use is filled by
+// it. With two servers and posting holding the one connection of the
+// first, the job may still use the second and waits for nothing; posting
+// holding both, it waits for posting.
+#[tokio::test]
+async fn a_job_waits_for_posting_only_while_posting_fills_every_server_it_may_use() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = verification_pipeline(&temp_dir, true).await;
+    let job_id = JobId(40035);
+    insert_stalled_job(&mut pipeline, job_id, 2).await;
+    let pool = Arc::clone(client_of(&pipeline).pool());
+
+    assert!(read_posting_filled(&mut pipeline).is_empty());
+    let first = pool
+        .hold_post_lane_for_test(weaver_nntp::ServerId(0))
+        .expect("the first server's one permit is free");
+    assert_eq!(read_posting_filled(&mut pipeline), vec![0]);
+    assert_eq!(wait_reason(&pipeline, job_id, login_view(&pipeline)), None);
+
+    let second = pool
+        .hold_post_lane_for_test(weaver_nntp::ServerId(1))
+        .expect("the second server's one permit is free");
+    assert_eq!(read_posting_filled(&mut pipeline), vec![0, 1]);
+    assert_eq!(
+        wait_reason(&pipeline, job_id, login_view(&pipeline)).as_deref(),
+        Some("connections_posting")
+    );
+
+    drop((first, second));
+    assert!(read_posting_filled(&mut pipeline).is_empty());
+    assert_eq!(wait_reason(&pipeline, job_id, login_view(&pipeline)), None);
+}
+
+// A posting lane holds the one server's only permit, so the run loop finds
+// the server filled by posting and the job waits for it. When the lane lets
+// the permit go, the loop hears it on the server's sockets and cuts the
+// job's first lease then: no timer of the loop's comes due for it, and the
+// paused clock has not moved. The test keeps the runtime busy while it
+// waits, so the clock cannot move on its own.
+#[tokio::test(start_paused = true)]
+async fn a_post_letting_its_permit_go_wakes_dispatch_with_the_clock_still() {
+    use weaver_server_base::operations::instrumentation::PipelinePhase;
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = stalled_pipeline(&temp_dir).await;
+    let job_id = JobId(40043);
+    insert_stalled_job(&mut pipeline, job_id, 3).await;
+    // One connection the pipeline may open, on the one server, so a pass
+    // with its permit free cuts a lease.
+    let kept = client_of(&pipeline).pool().server_configs()[0].clone();
+    let next_generation = generation(&pipeline) + 1;
+    activate_client(
+        &mut pipeline,
+        weaver_nntp::NntpClient::new(weaver_nntp::client::NntpClientConfig::single(kept, 1)),
+        1,
+        next_generation,
+    );
+    let pool = Arc::clone(client_of(&pipeline).pool());
+    let posting = pool
+        .hold_post_lane_for_test(weaver_nntp::ServerId(0))
+        .expect("the server's one permit is free");
+    assert_eq!(read_posting_filled(&mut pipeline), vec![0]);
+    assert_eq!(
+        wait_reason(&pipeline, job_id, login_view(&pipeline)).as_deref(),
+        Some("connections_posting")
+    );
+
+    let handle = handle(&pipeline);
+    let metrics = metrics_arc(&pipeline);
+    let leased = || {
+        metrics
+            .download_lane_lease_items_total
+            .load(Ordering::Relaxed)
+    };
+    dispatch(&mut pipeline);
+    assert_eq!(leased(), 0, "posting holds the one permit");
+    let runner = tokio::spawn(async move { pipeline.run().await });
+    loop {
+        let (_, turn) = handle.pipeline_unanswered_state(Instant::now());
+        if turn.turns_completed > 0 && turn.phase == PipelinePhase::WaitingForWork {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(leased(), 0, "the loop waits with posting holding the permit");
+
+    drop(posting);
+    let let_go_at = tokio::time::Instant::now();
+    while leased() == 0 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(tokio::time::Instant::now(), let_go_at);
+    handle.shutdown().await.unwrap();
+    runner.await.unwrap();
+}
+
+fn articles_queued(pipeline: &Pipeline, job_id: JobId) -> bool {
+    matches!(
+        stall_job(pipeline, job_id).articles,
+        weaver_server_pipeline::jobs::model::JobArticles::Queued(_)
+    )
+}
+
+// A job added while posting holds its only server's connection has not
+// had its articles read: no pass finds a seat, so none sends for them. It
+// waits for posting all the same, in its wait reason and to the watchdog, for
+// longer than the kick and release windows together, and stays a lean row
+// the whole time. Once posting lets the connection go, the next pass sends
+// for its articles, and once they are in it is handed a lane.
+#[tokio::test]
+async fn a_job_not_yet_activated_waits_for_posting_and_activates_once_posting_lets_go() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = verification_pipeline(&temp_dir, false).await;
+    assert!(recovery(&pipeline));
+    let job_id = JobId(40036);
+    admit_queued(&mut pipeline, job_id, 3).await;
+    let lines = LivenessLines::default();
+    let _capture = tracing::subscriber::set_default(lines.clone());
+    let pool = Arc::clone(client_of(&pipeline).pool());
+    let posting = pool
+        .hold_post_lane_for_test(weaver_nntp::ServerId(0))
+        .expect("the server's one permit is free");
+
+    let t0 = Instant::now();
+    let posting_ends = t0
+        + DOWNLOAD_DISPATCH_STALL_KICK_AFTER
+        + DOWNLOAD_DISPATCH_STALL_RELEASE_AFTER
+        + 2 * DOWNLOAD_DISPATCH_STALL_KICK_AFTER;
+    let mut at = t0;
+    let mut last = t0;
+    while at <= posting_ends {
+        dispatch_at(&mut pipeline, at);
+        assert!(
+            articles_queued(&pipeline, job_id),
+            "a job behind a post is a lean row"
+        );
+        assert_eq!(
+            wait_reason(&pipeline, job_id, login_view(&pipeline)).as_deref(),
+            Some("connections_posting")
+        );
+        last = at;
+        at += Duration::from_secs(40);
+    }
+    assert_eq!(kicks(&pipeline), 0);
+    assert_eq!(releases(&pipeline), 0);
+    assert!(lines.take().is_empty(), "no stall is reported");
+
+    drop(posting);
+    dispatch_at(&mut pipeline, last + DOWNLOAD_DISPATCH_STALL_LOG_INTERVAL);
+    assert!(matches!(
+        stall_job(&pipeline, job_id).articles,
+        weaver_server_pipeline::jobs::model::JobArticles::Activating(..)
+    ));
+    assert_eq!(wait_reason(&pipeline, job_id, login_view(&pipeline)), None);
+    // The pass that sends for its articles is no stall: the read is out.
+    assert!(lines.take().is_empty(), "no stall is reported");
+    deliver_activation(&mut pipeline).await;
+    assert_eq!(queued(&pipeline, job_id), 3);
+    dispatch_at(
+        &mut pipeline,
+        last + 2 * DOWNLOAD_DISPATCH_STALL_LOG_INTERVAL,
+    );
+    assert!(
+        liveness::articles_in_flight(&pipeline) > 0,
+        "the job is handed a lane once its articles are in"
+    );
+    assert_eq!(kicks(&pipeline), 0);
+    assert_eq!(releases(&pipeline), 0);
+}
+
+// A job not yet activated may use either of two servers: it waits for
+// posting only while posting has filled both.
+#[tokio::test]
+async fn a_job_not_yet_activated_waits_for_posting_only_while_posting_fills_both_servers() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = verification_pipeline(&temp_dir, true).await;
+    let job_id = JobId(40037);
+    admit_queued(&mut pipeline, job_id, 2).await;
+    assert!(articles_queued(&pipeline, job_id));
+    let pool = Arc::clone(client_of(&pipeline).pool());
+
+    let first = pool
+        .hold_post_lane_for_test(weaver_nntp::ServerId(0))
+        .expect("the first server's one permit is free");
+    assert_eq!(read_posting_filled(&mut pipeline), vec![0]);
+    assert_eq!(wait_reason(&pipeline, job_id, login_view(&pipeline)), None);
+
+    let second = pool
+        .hold_post_lane_for_test(weaver_nntp::ServerId(1))
+        .expect("the second server's one permit is free");
+    assert_eq!(read_posting_filled(&mut pipeline), vec![0, 1]);
+    assert_eq!(
+        wait_reason(&pipeline, job_id, login_view(&pipeline)).as_deref(),
+        Some("connections_posting")
+    );
+
+    drop((first, second));
+    assert!(read_posting_filled(&mut pipeline).is_empty());
+    assert_eq!(wait_reason(&pipeline, job_id, login_view(&pipeline)), None);
+    assert!(articles_queued(&pipeline, job_id));
+}
+
+// A job not yet activated whose post is older than the second server's
+// retention may use only the first: posting filling the first is enough
+// for it to wait for posting.
+#[tokio::test]
+async fn a_job_not_yet_activated_waits_for_posting_on_the_one_server_its_retention_leaves() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = verification_pipeline(&temp_dir, false).await;
+    let server = |retention_days| weaver_nntp::ServerPoolConfig {
+        retention_days,
+        ..weaver_nntp::ServerPoolConfig::new(weaver_nntp::ServerConfig {
+            host: "127.0.0.1".into(),
+            port: refusing_harness_server_port(),
+            tls: false,
+            ..Default::default()
+        })
+    };
+    let mut config = weaver_nntp::client::NntpClientConfig::single(Default::default(), 1);
+    // The queued job's NZB is dated 2023; thirty days of retention do not
+    // reach it.
+    config.servers = vec![server(0), server(30)];
+    set_client(&mut pipeline, weaver_nntp::NntpClient::new(config));
+    let job_id = JobId(40038);
+    admit_queued(&mut pipeline, job_id, 2).await;
+    assert!(articles_queued(&pipeline, job_id));
+    let pool = Arc::clone(client_of(&pipeline).pool());
+
+    let posting = pool
+        .hold_post_lane_for_test(weaver_nntp::ServerId(0))
+        .expect("the first server's one permit is free");
+    assert_eq!(read_posting_filled(&mut pipeline), vec![0]);
+    assert_eq!(
+        wait_reason(&pipeline, job_id, login_view(&pipeline)).as_deref(),
+        Some("connections_posting")
+    );
+
+    drop(posting);
+    assert!(read_posting_filled(&mut pipeline).is_empty());
+    assert_eq!(wait_reason(&pipeline, job_id, login_view(&pipeline)), None);
 }

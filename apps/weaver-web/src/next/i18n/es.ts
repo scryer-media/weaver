@@ -910,6 +910,12 @@ export const nextEs: LocaleDictionary = {
   "next.status.wait.fetch_waiting": "Sin pares de los trackers",
   "next.status.wait.login_refused":
     "En espera: inicio de sesión rechazado por {{server}}",
+  "next.status.wait.connections_posting":
+    "En espera de una conexión: las subidas las usan todas",
+  "next.status.wait.byte_pressure":
+    "En espera: los datos descargados aún se escriben",
+  "next.status.wait.no_server": "Ningún servidor configurado",
+  "next.status.wait.checkpoint": "Retenido por su punto de control de reinicio",
   "next.status.diskShort": "Escribiendo en disco",
   "next.status.diskWriting":
     "Escribiendo en disco · {{waiting}} en espera en {{volume}} · {{rate}}",

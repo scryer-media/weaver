@@ -4,7 +4,7 @@
 // Physical socket ownership, independent of checked-out work and client generations.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::watch;
@@ -123,6 +123,10 @@ impl State {
 pub(crate) struct SocketBudget {
     state: Mutex<State>,
     changed: watch::Sender<u64>,
+    // The post counts, copied under the lock at every change, so a reader on
+    // a hot path takes one atomic load rather than the lock.
+    post_waiters: AtomicUsize,
+    post_waits_unserved: AtomicUsize,
 }
 
 impl SocketBudget {
@@ -134,7 +138,19 @@ impl SocketBudget {
                 ..State::default()
             }),
             changed: watch::channel(0).0,
+            post_waiters: AtomicUsize::new(0),
+            post_waits_unserved: AtomicUsize::new(0),
         })
+    }
+
+    // Called with the lock held, after the post counts change.
+    fn mirror_post_counts(&self, state: &State) {
+        self.post_waiters
+            .store(state.post_waiters, Ordering::Release);
+        self.post_waits_unserved.store(
+            state.post_waiters.saturating_sub(state.served),
+            Ordering::Release,
+        );
     }
 
     fn publish(&self) {
@@ -437,6 +453,18 @@ impl SocketBudget {
         asked
     }
 
+    // How many posts wait for a permit of this server that no recall has
+    // served yet. One atomic load.
+    pub(crate) fn post_waits_unserved(&self) -> usize {
+        self.post_waits_unserved.load(Ordering::Acquire)
+    }
+
+    // How many posts wait for a permit of this server, served or not. One
+    // atomic load.
+    pub(crate) fn post_waiters(&self) -> usize {
+        self.post_waiters.load(Ordering::Acquire)
+    }
+
     // Count a post waiting for a permit of this server until the returned
     // guard drops. Taken under the same lock, an idle socket is recalled for
     // it at once, so one that went idle before the wait began is not missed;
@@ -445,7 +473,9 @@ impl SocketBudget {
         let recalls = {
             let mut state = self.state.lock().expect("socket budget poisoned");
             state.post_waiters += 1;
-            state.recall_for_waiters()
+            let recalls = state.recall_for_waiters();
+            self.mirror_post_counts(&state);
+            recalls
         };
         self.publish();
         for (id, recall) in recalls {
@@ -492,6 +522,7 @@ impl Drop for PostWaiter {
             let mut state = self.budget.state.lock().expect("socket budget poisoned");
             state.post_waiters = state.post_waiters.saturating_sub(1);
             state.served = state.served.saturating_sub(1);
+            self.budget.mirror_post_counts(&state);
         }
         self.budget.publish();
     }
@@ -678,7 +709,9 @@ impl SocketSlot {
         // A socket going idle while a post waits for a permit is recalled
         // for it now, through the recall it just registered.
         let for_waiters = if recalled.is_none() && phase == SocketPhase::OwnedIdle {
-            state.recall_for_waiters()
+            let recalls = state.recall_for_waiters();
+            self.budget.mirror_post_counts(&state);
+            recalls
         } else {
             Vec::new()
         };

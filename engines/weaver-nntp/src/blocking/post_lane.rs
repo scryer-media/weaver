@@ -16,7 +16,6 @@
 // CAPABILITIES once for a server nothing is known about yet, and the answer
 // to POST itself overrides the listing either way.
 
-use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -24,10 +23,10 @@ use super::{BlockingNntpConnection, MIN_TIMEOUT, clone_nntp_error};
 use crate::commands::Command;
 use crate::connection::ServerConfig;
 use crate::error::{NntpError, Result};
-use crate::pool::{BlockingConnectionPermit, ServerId};
+use crate::pool::{BlockingConnectionPermit, PostLaneHold, ServerId};
 use crate::server_caps::{self, Posting};
 use crate::transfer::StableServerId;
-use crate::upload::{UploadChange, UploadHold, UploadLane, UploadStop};
+use crate::upload::{UploadLane, UploadStop, UploadWatch};
 
 // Slowest an article write may run before it counts as stalled. An article
 // gets this rate's time for its size, and never less than the shortest
@@ -148,17 +147,22 @@ pub struct BlockingPostLane {
     upload: Option<UploadLane>,
     // One of the server's connection permits, held for the lane's life.
     _permit: BlockingConnectionPermit,
+    // The lane counted as posting on its server for as long as it holds
+    // the permit; dropped after it.
+    _post_hold: PostLaneHold,
 }
 
 impl BlockingPostLane {
     // Connect through the config's route on a permit the pool granted and
     // log in, then learn whether the server lists POST if nothing is known
-    // about it yet. The permit is held until the lane is dropped.
+    // about it yet. The permit and its posting hold are kept until the lane
+    // is dropped, and dropped together if the connect fails.
     pub fn connect_leased(
         server_id: ServerId,
         stable_server_id: StableServerId,
         config: &ServerConfig,
         permit: BlockingConnectionPermit,
+        post_hold: PostLaneHold,
     ) -> Result<Self> {
         let mut conn = BlockingNntpConnection::connect(config)?;
         conn.health = Some(Arc::clone(&permit.health_lease.0));
@@ -183,42 +187,16 @@ impl BlockingPostLane {
             stable_server_id,
             upload,
             _permit: permit,
+            _post_hold: post_hold,
         })
     }
 
-    // Whether an article may start on the lane's egress now. A lane off a
-    // metered route always may.
-    pub fn upload_admitted(&self) -> std::result::Result<(), UploadHold> {
-        match &self.upload {
-            Some(upload) => upload.meter.admit(upload.egress),
-            None => Ok(()),
-        }
-    }
-
-    // What rings at the next change of the lane's egress limits, armed now:
-    // take it before asking [`Self::upload_admitted`], so no change between
-    // the two is missed.
-    pub fn upload_change(&self) -> Option<UploadChange> {
-        self.upload.as_ref().map(|upload| upload.meter.changes())
-    }
-
-    // Wait for `change` or `stop`, whichever is first: true when the limits
-    // changed.
-    pub fn wait_upload_change<T>(
-        &self,
-        change: UploadChange,
-        stop: impl Future<Output = T>,
-    ) -> bool {
-        let Some(upload) = &self.upload else {
-            return true;
-        };
-        upload.runtime.block_on(async {
-            tokio::select! {
-                biased;
-                _ = stop => false,
-                () = change => true,
-            }
-        })
+    // A watch on the limits of the lane's egress, which outlives the lane:
+    // what admits an article there, and what rings when the limits change.
+    // None off a route that meters uploads; such a lane always may start
+    // one.
+    pub fn upload_watch(&self) -> Option<UploadWatch> {
+        self.upload.as_ref().map(UploadLane::watch)
     }
 
     // A lane outside any pool, for tests of the lane itself.
@@ -229,6 +207,7 @@ impl BlockingPostLane {
             StableServerId::default(),
             config,
             BlockingConnectionPermit::for_tests(),
+            PostLaneHold::for_tests(),
         )
     }
 
