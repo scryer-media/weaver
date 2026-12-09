@@ -20,7 +20,18 @@ export type LocaleCode =
   | "kor"
   | "rus"
   | "nld"
-  | "ces";
+  | "ces"
+  | "dan"
+  | "ell"
+  | "fin"
+  | "hun"
+  | "nor"
+  | "pol"
+  | "ron"
+  | "srp"
+  | "swe"
+  | "tur"
+  | "ukr";
 
 export type LanguageOption = {
   code: LocaleCode;
@@ -51,6 +62,18 @@ const LOCALE_ALIASES: Record<string, LocaleCode> = {
   ru: "rus",
   nl: "nld",
   cs: "ces",
+  da: "dan",
+  el: "ell",
+  fi: "fin",
+  hu: "hun",
+  nb: "nor",
+  pl: "pol",
+  ro: "ron",
+  sr: "srp",
+  sv: "swe",
+  tr: "tur",
+  uk: "ukr",
+  no: "nor",
 };
 
 export const localeLoaders: Record<LocaleCode, LocaleLoader> = {
@@ -68,6 +91,17 @@ export const localeLoaders: Record<LocaleCode, LocaleLoader> = {
   rus: () => import("./locales/ru.ts"),
   nld: () => import("./locales/nl.ts"),
   ces: () => import("./locales/cs.ts"),
+  dan: () => import("./locales/da.ts"),
+  ell: () => import("./locales/el.ts"),
+  fin: () => import("./locales/fi.ts"),
+  hun: () => import("./locales/hu.ts"),
+  nor: () => import("./locales/nb.ts"),
+  pol: () => import("./locales/pl.ts"),
+  ron: () => import("./locales/ro.ts"),
+  srp: () => import("./locales/sr.ts"),
+  swe: () => import("./locales/sv.ts"),
+  tur: () => import("./locales/tr.ts"),
+  ukr: () => import("./locales/uk.ts"),
 };
 
 /** The tag `Intl` knows each language by; it decides the plural form of a count. */
@@ -86,6 +120,17 @@ const INTL_TAGS: Record<LocaleCode, string> = {
   rus: "ru",
   nld: "nl",
   ces: "cs",
+  dan: "da",
+  ell: "el",
+  fin: "fi",
+  hun: "hu",
+  nor: "nb",
+  pol: "pl",
+  ron: "ro",
+  srp: "sr",
+  swe: "sv",
+  tur: "tr",
+  ukr: "uk",
 };
 
 const localeDictionaryCache = new Map<LocaleCode, Promise<LocaleDictionary>>();
@@ -93,13 +138,24 @@ const localeDictionaryCache = new Map<LocaleCode, Promise<LocaleDictionary>>();
 export const AVAILABLE_LANGUAGES: LanguageOption[] = [
   { code: "eng", label: "English" },
   { code: "ces", label: "Čeština" },
+  { code: "dan", label: "Dansk" },
   { code: "deu", label: "Deutsch" },
   { code: "spa", label: "Español" },
   { code: "fra", label: "Français" },
   { code: "ita", label: "Italiano" },
+  { code: "hun", label: "Magyar" },
   { code: "nld", label: "Nederlands" },
+  { code: "nor", label: "Norsk bokmål" },
+  { code: "pol", label: "Polski" },
   { code: "por", label: "Português" },
+  { code: "ron", label: "Română" },
+  { code: "fin", label: "Suomi" },
+  { code: "swe", label: "Svenska" },
+  { code: "tur", label: "Türkçe" },
+  { code: "ell", label: "Ελληνικά" },
   { code: "rus", label: "Русский" },
+  { code: "srp", label: "Српски" },
+  { code: "ukr", label: "Українська" },
   { code: "jpn", label: "日本語" },
   { code: "kor", label: "한국어" },
   { code: "zho", label: "简体中文" },
