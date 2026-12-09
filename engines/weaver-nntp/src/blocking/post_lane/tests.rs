@@ -1354,18 +1354,18 @@ fn spawn_hang_up_server(connections: usize) -> (u16, JoinHandle<()>) {
     (port, handle)
 }
 
-// A server that hangs up on the dial is recorded against it the same way
-// on the posting path as on the BODY path: the same refusal class, a
-// failure in its health, the reconnect hold, and the same recovery state.
+// On a server with one route, a server that hangs up on the dial is
+// recorded against it the same way on the posting path as on the BODY path:
+// the same refusal class, a failure in its health, the reconnect hold, and
+// the same recovery state.
 #[test]
 fn a_dropped_posting_dial_is_recorded_as_a_body_dial_is() {
     let runtime = runtime();
     let (port, server) = spawn_hang_up_server(2);
-    let (download, _) = counted_route(&runtime);
-    let (post_route, post_dials) = counted_route(&runtime);
-    let posting = pool_client(port, 1, download, Some(post_route));
+    let (download, download_dials) = counted_route(&runtime);
+    let posting = pool_client(port, 1, download, None);
     let post_error = refused_with(acquire_post(&posting), "a dropped dial opens no lane");
-    assert_eq!(post_dials.dials(), 1);
+    assert_eq!(download_dials.dials(), 1);
     let (download, _) = counted_route(&runtime);
     let body = pool_client(port, 1, download, None);
     let body_error = refused_with(acquire_body(&body), "a dropped dial opens no lane");
@@ -1414,6 +1414,200 @@ fn a_refused_posting_dial_is_recorded_as_a_body_dial_is() {
         ("other", 0, true, false, false, false, true),
         "{post_error:?}"
     );
+}
+
+// How a loopback server meets each connection, in the order they come.
+#[derive(Clone, Copy)]
+enum Meet {
+    // Hang up before the greeting.
+    HangUp,
+    // Serve it as `spawn_pool_server` does, taking every POST.
+    Serve,
+    // Greet it, then refuse its login with 481.
+    RefuseLogin,
+}
+
+fn spawn_meeting_server(meetings: Vec<Meet>) -> (u16, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    server_caps::forget("127.0.0.1", port);
+    let handle = std::thread::spawn(move || {
+        let mut served = Vec::new();
+        for meet in meetings {
+            let (mut socket, _) = listener.accept().unwrap();
+            match meet {
+                Meet::HangUp => drop(socket),
+                Meet::Serve => served.push(std::thread::spawn(move || {
+                    serve_pool_connection(socket, b"340 send it\r\n", b"240 ok\r\n");
+                })),
+                Meet::RefuseLogin => {
+                    socket.write_all(b"200 posting allowed\r\n").unwrap();
+                    let mut reader = BufReader::new(socket.try_clone().unwrap());
+                    loop {
+                        let mut line = String::new();
+                        match reader.read_line(&mut line) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {}
+                        }
+                        let upper = line.trim_end().to_ascii_uppercase();
+                        let answer: &[u8] = if upper == "CAPABILITIES" {
+                            LISTS_POST
+                        } else if upper.starts_with("AUTHINFO") {
+                            b"481 authentication failed\r\n"
+                        } else if upper == "QUIT" {
+                            let _ = socket.write_all(b"205 closing\r\n");
+                            break;
+                        } else {
+                            b"500 command not recognized\r\n"
+                        };
+                        if socket.write_all(answer).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        for serving in served {
+            serving.join().unwrap();
+        }
+    });
+    (port, handle)
+}
+
+// A client of one plain server on `port`, posting through `post` when one
+// is given, logging in when `login`. Its reconnect delay outlasts the test,
+// so a hold seen is never one that lapsed on a slow runner.
+fn held_client(
+    port: u16,
+    download: Arc<RouteDialer>,
+    post: Option<Arc<RouteDialer>>,
+    login: bool,
+) -> NntpClient {
+    let (username, password) = login
+        .then(|| ("user".to_string(), "secret".to_string()))
+        .unzip();
+    NntpClient::from_pool(Arc::new(crate::pool::NntpPool::new(
+        crate::pool::PoolConfig {
+            servers: vec![crate::pool::ServerPoolConfig {
+                server: ServerConfig {
+                    host: "127.0.0.1".into(),
+                    port,
+                    tls: false,
+                    username,
+                    password,
+                    pipelining: PipeliningCapability::Known(false),
+                    connect_timeout: UNREACHED,
+                    command_timeout: UNREACHED,
+                    ..ServerConfig::new(download)
+                },
+                max_connections: 2,
+                post_dialer: post,
+                ..crate::pool::ServerPoolConfig::default()
+            }],
+            max_idle_age: Duration::from_secs(30),
+            reconnect_delay: UNREACHED,
+            ..crate::pool::PoolConfig::default()
+        },
+    )))
+}
+
+// A posting route of its own that the server hangs up on holds that
+// route's next dial, and leaves the server to downloads: its health is
+// untouched, download dispatch sees no hold, and a BODY lane on the same
+// server opens at once.
+#[test]
+fn a_posting_route_hang_up_leaves_a_download_dial_admitted() {
+    let runtime = runtime();
+    let (port, server) = spawn_meeting_server(vec![Meet::HangUp, Meet::Serve]);
+    let (download, download_dials) = counted_route(&runtime);
+    let (post_route, post_dials) = counted_route(&runtime);
+    let client = held_client(port, download, Some(post_route), false);
+
+    refused_with(acquire_post(&client), "a dropped dial opens no lane");
+    assert_eq!((post_dials.dials(), download_dials.dials()), (1, 0));
+    assert_server_untouched(&client);
+
+    let body = acquire_body(&client).expect("the download route was not held");
+    assert_eq!((post_dials.dials(), download_dials.dials()), (1, 1));
+    refused_with(acquire_post(&client), "the posting route is held");
+    assert_eq!(post_dials.dials(), 1, "the held route was not dialled");
+    drop(body);
+    drop(client);
+    server.join().unwrap();
+}
+
+// A download route that the server hangs up on is booked as before, and a
+// posting route of its own still opens a lane at once.
+#[test]
+fn a_download_route_hang_up_leaves_a_posting_dial_admitted() {
+    let runtime = runtime();
+    let (port, server) = spawn_meeting_server(vec![Meet::HangUp, Meet::Serve]);
+    let (download, download_dials) = counted_route(&runtime);
+    let (post_route, post_dials) = counted_route(&runtime);
+    let client = held_client(port, download, Some(post_route), false);
+
+    let body_error = refused_with(acquire_body(&client), "a dropped dial opens no lane");
+    assert_eq!((post_dials.dials(), download_dials.dials()), (0, 1));
+    let record = refusal_record(&client, &body_error);
+    assert_eq!(record.1, 1, "the hang-up counts against the server");
+    assert!(record.3, "download dispatch holds the next dial back");
+
+    let post = acquire_post(&client).expect("the posting route was not held");
+    assert_eq!((post_dials.dials(), download_dials.dials()), (1, 1));
+    refused_with(acquire_body(&client), "the download route is held");
+    assert_eq!(download_dials.dials(), 1, "the held route was not dialled");
+    drop(post);
+    drop(client);
+    server.join().unwrap();
+}
+
+// A refused login is the provider's answer: on either route it holds both
+// routes' next dials, and leaves the server as the same refusal does on a
+// server with one route.
+#[test]
+fn a_login_refusal_on_either_route_holds_both() {
+    use crate::pool::RouteRole;
+    for refused_on in [RouteRole::Post, RouteRole::Download] {
+        let runtime = runtime();
+        let acquire = |client: &NntpClient, role| match role {
+            RouteRole::Post => acquire_post(client).map(drop),
+            RouteRole::Download => acquire_body(client).map(drop),
+        };
+
+        let (port, server) = spawn_meeting_server(vec![Meet::RefuseLogin]);
+        let (download, download_dials) = counted_route(&runtime);
+        let (post_route, post_dials) = counted_route(&runtime);
+        let client = held_client(port, download, Some(post_route), true);
+        let error = refused_with(
+            acquire(&client, refused_on),
+            "a refused login opens no lane",
+        );
+        server.join().unwrap();
+        let dials = (post_dials.dials(), download_dials.dials());
+        assert_eq!(dials.0 + dials.1, 1, "{refused_on:?}");
+        for role in [RouteRole::Post, RouteRole::Download] {
+            refused_with(acquire(&client, role), "the refusal holds both routes");
+        }
+        assert_eq!(
+            (post_dials.dials(), download_dials.dials()),
+            dials,
+            "{refused_on:?}: neither route was dialled again"
+        );
+
+        let (port, server) = spawn_meeting_server(vec![Meet::RefuseLogin]);
+        let (download, _) = counted_route(&runtime);
+        let single = held_client(port, download, None, true);
+        let single_error = refused_with(
+            acquire(&single, refused_on),
+            "a refused login opens no lane",
+        );
+        server.join().unwrap();
+        assert_eq!(
+            refusal_record(&client, &error),
+            refusal_record(&single, &single_error),
+            "{refused_on:?}"
+        );
+    }
 }
 
 // A server that refuses a POST (440, or 500 where POST is unknown) has

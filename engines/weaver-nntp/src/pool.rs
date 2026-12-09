@@ -44,6 +44,9 @@ pub struct NntpPool {
     route_probes_started: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     probe_waits: Vec<tokio::sync::watch::Sender<(u64, Option<tokio::time::Instant>)>>,
+    // How many times each server's posting-route probe loop has parked.
+    #[cfg(test)]
+    post_probe_waits: Vec<tokio::sync::watch::Sender<u64>>,
     configs: Vec<ServerConfig>,
     // Each server's routes, parallel to `configs`: its download route, on
     // the dialer in `configs`, and its posting route when it has one.
@@ -65,8 +68,15 @@ pub struct NntpPool {
     // Bumped by every change to any of `recovery_gates`; see
     // [`NntpPool::server_health_changes`].
     health_changed: Arc<tokio::sync::watch::Sender<u64>>,
-    // Per-server timestamp of the last failed connection attempt.
+    // Per server, when a dial on its download route last failed on the
+    // path (see [`path_failure`]). A server without a posting route of its
+    // own books its posting dials here too: one route, both roles.
     last_connect_failure: Vec<Arc<Mutex<Option<Instant>>>>,
+    // The same for a server's posting route, when it has one of its own.
+    post_connect_failure: Vec<Option<Arc<Mutex<Option<Instant>>>>>,
+    // Per server, when a dial to it last failed on the provider's answer,
+    // whichever route carried it. It holds the server's every route.
+    provider_connect_failure: Vec<Arc<Mutex<Option<Instant>>>>,
     reconnect_delay: Duration,
     // Priority group for each server (parallel to configs).
     groups: Vec<u32>,
@@ -300,6 +310,26 @@ pub(crate) fn dial_declined_over_limit(error: &NntpError) -> bool {
         error,
         NntpError::TooManyConnections | NntpError::ServerOverLimit { .. }
     )
+}
+
+// Whether a failed dial says its path failed rather than the provider
+// answering: an I/O error, a timeout, a dropped connection, or the route's
+// own legs failing it. A login refused, access denied, too many
+// connections, a 4xx or 5xx greeting or an answer with no class is the
+// provider answering, and is not. A route refusal that is no evidence (a
+// full tunnel, a skipped leg) says nothing, and is not either.
+pub(crate) fn path_failure(error: &NntpError) -> bool {
+    match error {
+        NntpError::Io(_)
+        | NntpError::Timeout
+        | NntpError::ConnectionClosed
+        | NntpError::TruncatedMultilineBody
+        | NntpError::ServerDisconnectedMidBody
+        | NntpError::MalformedMultilineTerminator
+        | NntpError::SoftTimeout(_) => true,
+        NntpError::Route(route) => route.is_evidence(),
+        _ => false,
+    }
 }
 
 // The pause the `refusals`th consecutive refused connect of an episode earns,
@@ -608,6 +638,8 @@ impl NntpPool {
         let mut transfer_controls = Vec::with_capacity(server_count);
         let mut semaphores = Vec::with_capacity(server_count);
         let mut last_connect_failure = Vec::with_capacity(server_count);
+        let mut post_connect_failure = Vec::with_capacity(server_count);
+        let mut provider_connect_failure = Vec::with_capacity(server_count);
         let mut groups = Vec::with_capacity(server_count);
         let mut backfill = Vec::with_capacity(server_count);
         let mut retention_days = Vec::with_capacity(server_count);
@@ -648,6 +680,7 @@ impl NntpPool {
                     &shutdown,
                 )
             });
+            post_connect_failure.push(post.as_ref().map(|_| Arc::new(Mutex::new(None))));
             routes.push(ServerRoutes::new(download, post, spc.posting_allowed));
             if let Some(control) = &spc.transfer_control {
                 assert_eq!(
@@ -667,6 +700,7 @@ impl NntpPool {
             semaphores.push(Arc::new(Semaphore::new(spc.max_connections)));
             configs.push(spc.server.clone());
             last_connect_failure.push(Arc::new(Mutex::new(None)));
+            provider_connect_failure.push(Arc::new(Mutex::new(None)));
         }
 
         let auth_cooldown = config.health_config.auth_disable_duration;
@@ -712,6 +746,10 @@ impl NntpPool {
             probe_waits: (0..server_count)
                 .map(|_| tokio::sync::watch::channel((0, None)).0)
                 .collect(),
+            #[cfg(test)]
+            post_probe_waits: (0..server_count)
+                .map(|_| tokio::sync::watch::channel(0).0)
+                .collect(),
             configs,
             routes,
             stable_ids,
@@ -726,6 +764,8 @@ impl NntpPool {
             login_refusal_give_up,
             health_changed,
             last_connect_failure,
+            post_connect_failure,
+            provider_connect_failure,
             reconnect_delay: config.reconnect_delay,
             policy_levels: crate::provider_policy::PolicyLevels::of(
                 groups.iter().zip(&backfill).map(|(priority, backfill)| {
@@ -767,6 +807,54 @@ impl NntpPool {
         self.routes
             .iter()
             .map(|routes| &routes.get(RouteRole::Download).sockets)
+    }
+
+    // When a dial on server `idx`'s route for `role` last failed on the
+    // path: the posting route's own stamp when it is a route of its own,
+    // the download route's otherwise.
+    fn path_connect_failure(&self, idx: usize, role: RouteRole) -> &Arc<Mutex<Option<Instant>>> {
+        match (role, &self.post_connect_failure[idx]) {
+            (RouteRole::Post, Some(post)) => post,
+            _ => &self.last_connect_failure[idx],
+        }
+    }
+
+    // Whether `error`, failing a dial on server `idx`'s route for `role`,
+    // is that route's alone: a path failure on a posting route of its own.
+    // It holds that route's next dials, and is no failure of the server: the
+    // server's health, which ranks and cools it for downloads, and its
+    // download route never hear of it.
+    pub(crate) fn route_only_failure(
+        &self,
+        idx: usize,
+        role: RouteRole,
+        error: &NntpError,
+    ) -> bool {
+        role == RouteRole::Post
+            && self
+                .post_connect_failure
+                .get(idx)
+                .is_some_and(Option::is_some)
+            && path_failure(error)
+    }
+
+    // Book a failed dial on server `idx`'s route for `role`: a path failure
+    // holds that route's next dials, the provider answering holds every
+    // route's. A server with one route has the same holds either way.
+    async fn stamp_connect_failure(&self, idx: usize, role: RouteRole, error: &NntpError) {
+        let stamp = if path_failure(error) {
+            self.path_connect_failure(idx, role)
+        } else {
+            &self.provider_connect_failure[idx]
+        };
+        *stamp.lock().await = Some(Instant::now());
+    }
+
+    // A dial on server `idx`'s route for `role` connected: that route's
+    // hold, and the provider's, end.
+    async fn clear_connect_failures(&self, idx: usize, role: RouteRole) {
+        self.clear_connect_failure(&mut *self.path_connect_failure(idx, role).lock().await);
+        self.clear_connect_failure(&mut *self.provider_connect_failure[idx].lock().await);
     }
 
     // Join the line of lanes waiting for room on server `server`'s route
@@ -928,13 +1016,14 @@ impl NntpPool {
                 loop {
                     if !first && !room_now {
                         #[cfg(test)]
-                        if role == RouteRole::Download
-                            && let Some(pool) = weak.upgrade()
-                        {
-                            pool.probe_waits[idx].send_modify(|state| {
-                                state.0 += 1;
-                                state.1 = retry_at;
-                            });
+                        if let Some(pool) = weak.upgrade() {
+                            match role {
+                                RouteRole::Download => pool.probe_waits[idx].send_modify(|state| {
+                                    state.0 += 1;
+                                    state.1 = retry_at;
+                                }),
+                                RouteRole::Post => pool.post_probe_waits[idx].send_modify(|waits| *waits += 1),
+                            }
                         }
                         tokio::select! {
                             _ = stopped.cancelled() => break,
@@ -1049,7 +1138,10 @@ impl NntpPool {
                         room_now = rang || (unheard && pool.route(idx, role).dialer.room().is_ok());
                     }
                     if let Err(error) = &result {
-                        let provider_evidence = !matches!(error, NntpError::Route(route) if route.is_path_evidence() || !route.is_evidence());
+                        // A path failure of a posting route of its own is
+                        // that route's alone, and says nothing of the server.
+                        let provider_evidence = !pool.route_only_failure(idx, role, error)
+                            && !matches!(error, NntpError::Route(route) if route.is_path_evidence() || !route.is_evidence());
                         if provider_evidence && !dial_declined_over_limit(error) && !matches!(error, NntpError::PoolExhausted | NntpError::PoolShutdown | NntpError::AcquireTimeout(_)) {
                             let auth = matches!(error, NntpError::AuthenticationFailed | NntpError::AuthenticationRejected | NntpError::AuthenticationRequired | NntpError::AccessDenied);
                             pool.health.lock().await.record_connection_outcome(idx, &health_lease.0, false, auth);
@@ -1058,11 +1150,11 @@ impl NntpPool {
                         if !matches!(error, NntpError::Route(route) if !route.is_evidence())
                             && !dial_declined_over_limit(error)
                         {
-                            *pool.last_connect_failure[idx].lock().await = Some(Instant::now());
+                            pool.stamp_connect_failure(idx, role, error).await;
                         }
                     }
                     if let Ok(connection) = result {
-                        pool.clear_connect_failure(&mut *pool.last_connect_failure[idx].lock().await);
+                        pool.clear_connect_failures(idx, role).await;
                         // The dial itself heals the leg it ran over. The
                         // session is closed at once, with its slot and permit:
                         // a download lane dials its own connection.
@@ -2050,11 +2142,15 @@ impl NntpPool {
         if idx >= self.semaphores.len() {
             return Some(Err(NntpError::PoolExhausted));
         }
-        let recent_failure = self.last_connect_failure[idx].try_lock().ok()?;
-        if self.reconnect_hold(*recent_failure).is_some() {
+        // The route's own hold, and the provider's, which holds every route.
+        let route_failed = self.path_connect_failure(idx, role).try_lock().ok()?;
+        let provider_failed = self.provider_connect_failure[idx].try_lock().ok()?;
+        if self.reconnect_hold(*route_failed).is_some()
+            || self.reconnect_hold(*provider_failed).is_some()
+        {
             return Some(Err(NntpError::ServerRecovering));
         }
-        drop(recent_failure);
+        drop((route_failed, provider_failed));
         Some(self.acquire_blocking_permit_past_reconnect_hold(idx, demanded, role))
     }
 
@@ -2111,8 +2207,20 @@ impl NntpPool {
         }
     }
 
-    pub(crate) fn note_blocking_connect_failure(&self, idx: usize) {
-        *self.last_connect_failure[idx].blocking_lock() = Some(Instant::now());
+    // A blocking dial on server `idx`'s route for `role` failed with
+    // `error`: as [`Self::stamp_connect_failure`], from a blocking thread.
+    pub(crate) fn note_blocking_connect_failure(
+        &self,
+        idx: usize,
+        role: RouteRole,
+        error: &NntpError,
+    ) {
+        let stamp = if path_failure(error) {
+            self.path_connect_failure(idx, role)
+        } else {
+            &self.provider_connect_failure[idx]
+        };
+        *stamp.blocking_lock() = Some(Instant::now());
     }
 
     // The route probe's dial to server `idx`, on a blocking thread: the
@@ -2237,10 +2345,20 @@ impl NntpPool {
         let provider = self.over_limit_until_epoch_ms(ServerId(idx)).map(|until| {
             Instant::now() + Duration::from_millis(until.saturating_sub(unix_epoch_ms()))
         });
-        let reconnect = self.last_connect_failure[idx]
-            .try_lock()
-            .ok()
-            .and_then(|failed_at| self.reconnect_hold(*failed_at));
+        // The download route's own reconnect hold, and the one the provider's
+        // answer puts on every route. A posting route of its own keeps its
+        // hold to itself.
+        let reconnect = [
+            &self.last_connect_failure[idx],
+            &self.provider_connect_failure[idx],
+        ]
+        .into_iter()
+        .filter_map(|stamp| {
+            stamp
+                .try_lock()
+                .ok()
+                .and_then(|failed_at| self.reconnect_hold(*failed_at))
+        });
         let deadline = provider
             .into_iter()
             .chain(reconnect)
@@ -4524,5 +4642,108 @@ mod tests {
                 "{role:?}"
             );
         }
+    }
+
+    // A route whose legs ask for one probe, and whose destination refuses
+    // the dial.
+    struct RefusingProbe {
+        needed: std::sync::atomic::AtomicBool,
+        targets: tokio::sync::watch::Sender<Vec<u16>>,
+    }
+
+    #[async_trait::async_trait]
+    impl weaver_tunnel::pipe::Dialer for RefusingProbe {
+        fn leg_targets(&self) -> Option<tokio::sync::watch::Receiver<Vec<u16>>> {
+            Some(self.targets.subscribe())
+        }
+        fn needs_probe(&self) -> bool {
+            self.needed.swap(false, Ordering::AcqRel)
+        }
+        async fn dial(
+            &self,
+            _: &weaver_tunnel::pipe::Target,
+        ) -> std::result::Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError>
+        {
+            Err(weaver_tunnel::pipe::DialError::Refused(
+                std::io::Error::from(std::io::ErrorKind::ConnectionRefused),
+            ))
+        }
+        fn budget(&self) -> Duration {
+            Duration::from_secs(30)
+        }
+        fn describe(&self) -> String {
+            "refusing probe".into()
+        }
+    }
+
+    // A pool of one plain server whose probing route is `own_post`'s posting
+    // route of its own, or its one route. The reconnect delay outlasts the
+    // test.
+    fn refused_probe_pool(own_post: bool) -> Arc<NntpPool> {
+        let route = Arc::new(crate::route_dialer::RouteDialer {
+            inner: Arc::new(RefusingProbe {
+                needed: std::sync::atomic::AtomicBool::new(true),
+                targets: tokio::sync::watch::channel(vec![4]).0,
+            }),
+            plan: None,
+            egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
+            runtime: tokio::runtime::Handle::current(),
+            server: 1,
+            direction: Default::default(),
+        });
+        let mut config = test_pool_config(2);
+        config.reconnect_delay = Duration::from_secs(3600);
+        config.servers[0].server.tls = false;
+        if own_post {
+            config.servers[0].post_dialer = Some(route);
+        } else {
+            config.servers[0].server.dialer = route;
+        }
+        Arc::new(NntpPool::new(config))
+    }
+
+    // A posting route of its own whose probe the destination refuses holds
+    // that route's next dial, and does not cool the server for downloads:
+    // its health is untouched, download dispatch sees no hold, and a
+    // download dial is admitted. The same probe on a server's one route
+    // books against the server, as it always has.
+    #[tokio::test]
+    async fn a_posting_route_probe_failure_leaves_the_server_to_downloads() {
+        let pool = refused_probe_pool(true);
+        let mut waits = pool.post_probe_waits[0].subscribe();
+        pool.start_route_probes();
+        waits.wait_for(|parked| *parked >= 1).await.unwrap();
+
+        let health = pool.health.lock().await;
+        assert_eq!(health.server(0).failure_count, 0);
+        assert!(matches!(health.server(0).state(), ServerState::Healthy));
+        drop(health);
+        assert!(pool.connection_hold(0, true).is_none());
+        assert!(matches!(
+            pool.try_acquire_blocking_permit_uncontended(ServerId(0), true, RouteRole::Download),
+            Some(Ok(_))
+        ));
+        assert!(matches!(
+            pool.try_acquire_blocking_permit_uncontended(ServerId(0), true, RouteRole::Post),
+            Some(Err(NntpError::ServerRecovering))
+        ));
+        pool.shutdown().await;
+
+        let pool = refused_probe_pool(false);
+        let mut waits = pool.probe_waits[0].subscribe();
+        pool.start_route_probes();
+        waits.wait_for(|parked| parked.0 >= 1).await.unwrap();
+        assert_eq!(pool.health.lock().await.server(0).failure_count, 1);
+        assert!(matches!(
+            pool.connection_hold(0, true),
+            Some(crate::recovery::ConnectionHold::Until(_))
+        ));
+        for role in [RouteRole::Download, RouteRole::Post] {
+            assert!(matches!(
+                pool.try_acquire_blocking_permit_uncontended(ServerId(0), true, role),
+                Some(Err(NntpError::ServerRecovering))
+            ));
+        }
+        pool.shutdown().await;
     }
 }

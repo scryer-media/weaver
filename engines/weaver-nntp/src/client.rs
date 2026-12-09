@@ -1327,8 +1327,11 @@ impl NntpClient {
         );
     }
 
-    // A failed connect of a lane on the route `role` takes, booked against
-    // the server, and an over-limit refusal on that route's sockets.
+    // A failed connect of a lane on the route `role` takes. An over-limit
+    // refusal is booked on that route's sockets and holds the server off.
+    // A path failure is booked on the route, and against the server unless
+    // the route is a posting route of its own. The provider answering is
+    // booked against the server, whichever route carried it.
     fn record_blocking_connect_failure_on(
         &self,
         server_idx: usize,
@@ -1361,11 +1364,18 @@ impl NntpClient {
                 .blocking_lock()
                 .record_connection_outcome(server_idx, ticket, false, true);
         } else if cooldown_reason(error).is_some() {
-            self.pool.note_blocking_connect_failure(server_idx);
+            // A path failure holds the route it happened on; the provider
+            // answering holds every route of the server.
             self.pool
-                .health()
-                .blocking_lock()
-                .record_connection_outcome(server_idx, ticket, false, false);
+                .note_blocking_connect_failure(server_idx, role, error);
+            // A path failure on a posting route of its own is that route's
+            // alone: the server's health never hears of it.
+            if !self.pool.route_only_failure(server_idx, role, error) {
+                self.pool
+                    .health()
+                    .blocking_lock()
+                    .record_connection_outcome(server_idx, ticket, false, false);
+            }
         } else if error.is_unclassed_setup_answer() {
             // An answer with no class, read before the lane opened (an odd
             // greeting, a 483, an unknown AUTHINFO reply, a greeting line
