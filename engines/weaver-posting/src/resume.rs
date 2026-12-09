@@ -7,9 +7,11 @@
 // stored: each is a function of the seed, the file, the part and its try.
 //
 // Byte form, little-endian. The plan: the magic `WPJP`, a u16 format
-// version (2), then the job's name, folder, files, PAR2 shape and settings,
+// version (4), then the job's name, folder, files (each with the path it is
+// read from when that is not its name), PAR2 and PAR3 shapes and settings,
 // and in 7z mode the archive's member decisions (a stored flag per file) and
-// where its LZMA2 folders start. The checkpoint: the magic `WPJC`, a u16
+// where its LZMA2 folders start. A plan of format 3 has no read paths: each
+// of its files is read from its name. The checkpoint: the magic `WPJC`, a u16
 // format version (2), the files the job made in staging (name, size and
 // BLAKE3 hash each, once whole), then per posted file: delivered bitmap,
 // exceptions, the time its first article was accepted, its ship mark, and
@@ -24,7 +26,7 @@
 // is a u32 length and the bitmap's own byte form. Each value is at most
 // `MAX_RESUME_BYTES`, written or read.
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use thiserror::Error;
@@ -45,7 +47,12 @@ const PLAN_MAGIC: &[u8; 4] = b"WPJP";
 const CHECKPOINT_MAGIC: &[u8; 4] = b"WPJC";
 // 3: a PAR3 set has its own shape, saved beside the PAR2 one, and is made
 // with one metadata copy a file.
-pub const PLAN_FORMAT_VERSION: u16 = 3;
+// 4: a file read from a path other than its name (a job's one file in a
+// folder below its base, posted under its bare name) saves that path.
+pub const PLAN_FORMAT_VERSION: u16 = 4;
+// The plan formats a saved plan is read in. A plan of format 3 differs from
+// 4 only in having no read paths.
+pub const PLAN_FORMATS_READ: [u16; 2] = [3, PLAN_FORMAT_VERSION];
 pub const CHECKPOINT_FORMAT_VERSION: u16 = 2;
 
 // The format tag of a checkpoint's archive section.
@@ -103,8 +110,8 @@ pub fn encode_plan(plan: &JobPlan) -> Result<Vec<u8>, ResumeError> {
 }
 
 pub fn decode_plan(bytes: &[u8]) -> Result<JobPlan, ResumeError> {
-    let mut input = Reader::open(bytes, PLAN_MAGIC, PLAN_FORMAT_VERSION, "plan")?;
-    let plan = read_plan(&mut input)?;
+    let (mut input, version) = Reader::open(bytes, PLAN_MAGIC, &PLAN_FORMATS_READ, "plan")?;
+    let plan = read_plan(&mut input, version)?;
     input.end()?;
     Ok(plan)
 }
@@ -126,10 +133,10 @@ impl PostCheckpoint {
     // A checkpoint of the job `plan` describes: a try past the plan's
     // reposts is refused.
     pub fn decode(bytes: &[u8], plan: &JobPlan) -> Result<Self, ResumeError> {
-        let mut input = Reader::open(
+        let (mut input, _) = Reader::open(
             bytes,
             CHECKPOINT_MAGIC,
-            CHECKPOINT_FORMAT_VERSION,
+            &[CHECKPOINT_FORMAT_VERSION],
             "checkpoint",
         )?;
         let staging = input.list(RECOVERY_LEAST, read_staged)?;
@@ -184,7 +191,12 @@ fn write_plan(out: &mut Writer, plan: &JobPlan) -> Result<(), ResumeError> {
     out.str(base);
     out.u32(plan.files.len() as u32);
     for file in &plan.files {
+        let read_from = read_path(&plan.base, file)?;
         out.str(&file.name);
+        out.option(
+            (read_from != file.name).then_some(&read_from),
+            |out, path| out.str(path),
+        );
         out.u64(file.size);
         out.u64(file.modified.secs as u64);
         out.u32(file.modified.nanos);
@@ -218,14 +230,46 @@ fn write_plan(out: &mut Writer, plan: &JobPlan) -> Result<(), ResumeError> {
     Ok(())
 }
 
-fn read_plan(input: &mut Reader<'_>) -> Result<JobPlan, ResumeError> {
+// Where `file` is read from: its path relative to `base`, its parts joined
+// by `/`.
+fn read_path(base: &Path, file: &WalkedFile) -> Result<String, ResumeError> {
+    let outside = || ResumeError::Value("a file outside the job's folder");
+    let relative = file.path.strip_prefix(base).map_err(|_| outside())?;
+    let mut parts = Vec::new();
+    for component in relative.components() {
+        let Component::Normal(part) = component else {
+            return Err(outside());
+        };
+        parts.push(part.to_str().ok_or(ResumeError::NotUtf8)?);
+    }
+    Ok(parts.join("/"))
+}
+
+fn read_plan(input: &mut Reader<'_>, version: u16) -> Result<JobPlan, ResumeError> {
     let name = input.string()?;
     if !check_job_name(&name) {
         return Err(ResumeError::Value("a job's name"));
     }
     let base = PathBuf::from(input.string()?);
-    let files = input.list(FILE_LEAST, |input| {
+    // Format 3 saves no read path: each file is read from its name.
+    let read_paths = version >= 4;
+    let file_least = FILE_LEAST + usize::from(read_paths);
+    let mut read_elsewhere = false;
+    let files = input.list(file_least, |input| {
         let name = walked_name(input)?;
+        let read_from = if read_paths {
+            input.option(walked_name)?
+        } else {
+            None
+        };
+        // Only the walk's bare name of a file below the base differs from
+        // where the file is read: the name is the path's last part.
+        if let Some(path) = &read_from {
+            if path.rsplit_once('/').map(|(_, bare)| bare) != Some(name.as_str()) {
+                return Err(ResumeError::Value("a file's read path"));
+            }
+            read_elsewhere = true;
+        }
         let size = input.u64()?;
         let secs = input.u64()? as i64;
         let nanos = input.u32()?;
@@ -233,7 +277,7 @@ fn read_plan(input: &mut Reader<'_>) -> Result<JobPlan, ResumeError> {
             return Err(ResumeError::Value("a modified time's nanoseconds"));
         }
         Ok(WalkedFile {
-            path: base.join(&name),
+            path: base.join(read_from.as_deref().unwrap_or(&name)),
             name,
             size,
             modified: FileTime { secs, nanos },
@@ -243,6 +287,11 @@ fn read_plan(input: &mut Reader<'_>) -> Result<JobPlan, ResumeError> {
     let empty_dirs = input.list(STRING_LEAST, walked_name)?;
     if duplicate_name(&files, &empty_files).is_some() {
         return Err(ResumeError::Value("a file's name, twice"));
+    }
+    // The walk names a file by its bare name only when it is the job's one
+    // entry.
+    if read_elsewhere && (files.len() != 1 || !empty_files.is_empty() || !empty_dirs.is_empty()) {
+        return Err(ResumeError::Value("a file's read path"));
     }
     let par2 = input.option(|input| {
         Ok(Par2Shape {
@@ -741,7 +790,8 @@ const ENTRY_LEAST: usize = 4 + 1 + 1 + 8 + 1 + 8;
 // A 7z folder: coder length, three list counts, CRC, packed length and
 // packed CRC.
 const BLOCK_LEAST: usize = 4 + 4 + 4 + 8 + 4 + 4 + 4;
-// A file: name length, size, modified seconds and nanoseconds.
+// A file: name length, size, modified seconds and nanoseconds; from format
+// 4, one more byte for its read path's option.
 const FILE_LEAST: usize = 4 + 8 + 8 + 4;
 // A recovery file: name length, size and BLAKE3.
 const RECOVERY_LEAST: usize = 4 + 8 + 32;
@@ -755,13 +805,14 @@ const EXCEPTION_LEAST: usize = 4 + 4 + 1;
 struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
-    // A reader past a value's magic and version.
+    // A reader past a value's magic and version, and the version: one of
+    // `readable`, the last of which is the one written.
     fn open(
         bytes: &'a [u8],
         magic: &[u8; 4],
-        expected: u16,
+        readable: &[u16],
         what: &'static str,
-    ) -> Result<Self, ResumeError> {
+    ) -> Result<(Self, u16), ResumeError> {
         if bytes.len() > MAX_RESUME_BYTES {
             return Err(ResumeError::TooLarge { len: bytes.len() });
         }
@@ -770,10 +821,11 @@ impl<'a> Reader<'a> {
             return Err(ResumeError::Magic(what));
         }
         let found = input.u16()?;
-        if found != expected {
+        if !readable.contains(&found) {
+            let expected = *readable.last().expect("a version is readable");
             return Err(ResumeError::Version { found, expected });
         }
-        Ok(input)
+        Ok((input, found))
     }
 
     fn end(&self) -> Result<(), ResumeError> {

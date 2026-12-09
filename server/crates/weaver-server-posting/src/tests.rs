@@ -799,6 +799,48 @@ async fn pause_then_resume_posts_the_same_nzb() {
     service.shutdown().await;
 }
 
+// A job whose one file sits in a folder below its base (named, or as the
+// one file of a folder two deep) posts it under its bare name from its own
+// path, through the saved plan: paused mid-post and resumed, it ends with
+// the NZB of the file posted from its own folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lone_file_below_the_base_posts_and_resumes_as_from_its_folder() {
+    for (folder, input) in [("sub", "sub/big.bin"), ("a/b", "a")] {
+        let root = temp();
+        let at = root.path().join(folder);
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("big.bin"), bytes(300_000, 9)).unwrap();
+        let reference = reference_nzb(&at, &[PathBuf::from("big.bin")]).await;
+        let names: Vec<String> = weaver_nzb::parse_nzb(&reference)
+            .unwrap()
+            .files
+            .iter()
+            .map(|file| file.filename().unwrap().to_owned())
+            .collect();
+        assert_eq!(names[0], "big.bin", "{names:?}");
+
+        let server = Arc::new(Server::start());
+        server.hold_at(2);
+        let instance = Instance::new(memory_db(), Some(server.client()));
+        let service = instance.start(true).await;
+        let job = service
+            .create(request(root.path(), &[PathBuf::from(input)]))
+            .await
+            .unwrap();
+        wait_holding(&server).await;
+        service.pause(job.id).await.unwrap();
+        server.open();
+        wait_status(&service, job.id, UploadStatus::Paused).await;
+        assert!(server.posted().len() < segments(&reference));
+
+        service.resume(job.id).await.unwrap();
+        let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+        assert_eq!(read_nzb(&row), reference, "{input}");
+        no_repeats(&server.posted());
+        service.shutdown().await;
+    }
+}
+
 // A restart mid-post resumes from the saved state: the same NZB, and no
 // Message-ID posted twice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2095,6 +2137,72 @@ async fn a_saved_state_that_does_not_decode_fails_its_job_as_unreadable() {
         );
     }
     assert!(server.posted().is_empty());
+    service.shutdown().await;
+}
+
+// A job saved with a plan of format 3, before plans saved read paths, is
+// still run: each file is read from its name, to the NZB the same job
+// made now gives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_saved_with_a_format_3_plan_posts() {
+    use weaver_posting::{JobSeed, encode_plan, plan_job};
+
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    let server = Server::start();
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+    let preview = service.plan(request(root.path(), &files)).await.unwrap();
+    // The job is saved while no service runs; the next one picks it at
+    // start.
+    service.shutdown().await;
+    drop(service);
+    let plan = plan_job(
+        "show",
+        root.path(),
+        &files,
+        preview
+            .settings
+            .job_settings(JobSeed([7; 32]), DATE.as_secs()),
+    )
+    .unwrap();
+    // Format 3 is format 4 less the read path option, a zero byte after
+    // each file's name for files read from their names.
+    let mut bytes = encode_plan(&plan).unwrap();
+    bytes[4..6].copy_from_slice(&3u16.to_le_bytes());
+    let base = plan.base.to_str().unwrap();
+    let mut at = 6 + 4 + plan.name.len() + 4 + base.len() + 4;
+    for file in &plan.files {
+        at += 4 + file.name.len();
+        assert_eq!(bytes.remove(at), 0);
+        at += 8 + 8 + 4;
+    }
+    let db = instance.db.clone();
+    let (size, root_dir) = (preview.size, base.to_owned());
+    let id = blocking(move || {
+        PostingStore::new(db)
+            .create(NewUploadJob {
+                kind: UploadKind::Usenet,
+                name: "show".to_owned(),
+                created_at: 0,
+                profile_name: None,
+                base_dir: root_dir,
+                total_bytes: size.bytes(),
+                total_articles: size.articles(),
+                staging_bytes: size.staging_bytes(),
+                plan_format: 3,
+                plan: bytes,
+                tags: Vec::new(),
+            })
+            .unwrap()
+    })
+    .await;
+    let service = instance.start(true).await;
+    let row = wait_status(&service, id, UploadStatus::Posted).await;
+    assert_eq!(read_nzb(&row), reference);
+    no_repeats(&server.posted());
     service.shutdown().await;
 }
 

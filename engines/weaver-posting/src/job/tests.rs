@@ -15,6 +15,7 @@ use crate::geometry::MIN_ARTICLE_BYTES;
 use crate::identity::{JobSeed, Obfuscation};
 use crate::lanes::PoolLanes;
 
+mod lone;
 mod obfuscation;
 mod par3;
 mod resume;

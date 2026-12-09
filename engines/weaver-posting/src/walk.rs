@@ -6,7 +6,8 @@
 // directory entries are read.
 //
 // A file's name is its path relative to the job's base folder, with `/`
-// between its parts; a job of one file uses the file's bare name. Files are
+// between its parts; a job of one file uses the file's bare name, and is
+// still read from its path. Files are
 // in path order (byte order of the name). Empty files and empty folders are
 // listed apart: PAR2 cannot describe either, and they are not posted.
 
@@ -52,7 +53,9 @@ impl FileTime {
 // One file of the job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalkedFile {
+    // Where the file is read from, inside the job's base folder.
     pub path: PathBuf,
+    // The name it is posted and described under.
     pub name: String,
     pub size: u64,
     pub modified: FileTime,
@@ -98,9 +101,10 @@ pub enum WalkError {
 // The most entries a job may list: files, empty files and empty folders
 // together. A plan at the bound encodes under `MAX_RESUME_BYTES`
 // (16,777,216) with room to spare for 255-byte names: a file's entry is
-// 4 (name length) + 255 + 8 (size) + 8 + 4 (modified) = 279 bytes, an empty
-// file's or folder's 4 + 255 = 259, so 20,000 entries take at most
-// 20,000 x 279 = 5,580,000 bytes. Each file's checkpoint then takes at
+// 4 (name length) + 255 + 1 (read path option) + 8 (size) + 8 + 4
+// (modified) = 280 bytes, an empty file's or folder's 4 + 255 = 259, so
+// 20,000 entries take at most 20,000 x 280 = 5,600,000 bytes (a read path
+// is saved only for a job's one file). Each file's checkpoint then takes at
 // least 4 (bitmap length) + 5 (bitmap header) + 4 (exception count) +
 // 1 + 8 (first accepted) = 22 bytes, 440,000 in all, which leaves about
 // 10.7 MB for the delivered bits (one per article), exceptions, settings
