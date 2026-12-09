@@ -1167,8 +1167,7 @@ pub(crate) fn failure(error: &JobError) -> (String, String) {
         | JobError::Walk(_)
         | JobError::NoFiles
         | JobError::Sizing(_)
-        | JobError::Par3Sizing(_)
-        | JobError::Par2Names { .. } => codes::POSTING_PLAN_INVALID,
+        | JobError::Par3Sizing(_) => codes::POSTING_PLAN_INVALID,
         JobError::InputChanged { .. } => codes::POSTING_INPUT_CHANGED,
         JobError::InputUnreadable { .. } => codes::POSTING_INPUT_UNREADABLE,
         JobError::Staging(_) => codes::POSTING_STAGING_FAILED,

@@ -53,8 +53,6 @@ struct Received {
     posted_on: Vec<usize>,
     // How many replies have been held back.
     holds: usize,
-    // How many connections were accepted.
-    connections: usize,
 }
 
 struct Server {
@@ -134,10 +132,6 @@ impl Server {
         self.received.0.lock().unwrap().stats
     }
 
-    fn connections(&self) -> usize {
-        self.received.0.lock().unwrap().connections
-    }
-
     fn client(&self) -> Arc<NntpClient> {
         Arc::new(pool_client(
             self.port,
@@ -163,7 +157,6 @@ fn listen(received: &Arc<(Mutex<Received>, Condvar)>, tag: usize) -> u16 {
 }
 
 fn serve(stream: TcpStream, shared: &(Mutex<Received>, Condvar), tag: usize) {
-    shared.0.lock().unwrap().connections += 1;
     let mut writer = stream.try_clone().unwrap();
     let mut reader = BufReader::new(stream);
     let mut say = |text: &str| writer.write_all(text.as_bytes()).is_ok();
@@ -756,13 +749,6 @@ fn write_input(root: &Path, name: &str, data: &[u8]) {
     std::fs::write(path, data).unwrap();
 }
 
-async fn no_jobs(service: &PostingService) -> bool {
-    let jobs = service.clone();
-    blocking(move || jobs.store().list(None, None, 10).unwrap())
-        .await
-        .is_empty()
-}
-
 fn with_recovery(root: &Path, inputs: &[PathBuf], recovery: RecoverySetting) -> CreateRequest {
     CreateRequest {
         overrides: PostingSettings {
@@ -777,9 +763,8 @@ fn with_recovery(root: &Path, inputs: &[PathBuf], recovery: RecoverySetting) -> 
 // plan lists no rename for it, says its folder is carried by the recovery
 // set alone, and with no recovery set that no folder is carried. The
 // operating system's own files are left out and listed, and the NZB names
-// each file by its bare name. PAR2 names each file by its path below one
-// folder, so with PAR2 on, inputs from two folders are refused and no job
-// is made.
+// each file by its bare name. With PAR2 on, inputs from two folders post
+// too, each under its bare name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_file_in_a_folder_posts_under_its_bare_name() {
     let root = temp();
@@ -795,24 +780,25 @@ async fn a_file_in_a_folder_posts_under_its_bare_name() {
         PathBuf::from("show/small.bin"),
         PathBuf::from("other/b.bin"),
     ];
-    for error in [
-        service
-            .plan(with_recovery(root.path(), &two, RecoverySetting::Par2))
-            .await
-            .unwrap_err(),
-        service
-            .create(with_recovery(root.path(), &two, RecoverySetting::Par2))
-            .await
-            .unwrap_err(),
-    ] {
-        assert_eq!(error.code(), Some(codes::POSTING_PLAN_INVALID));
-        assert!(
-            error.to_string().contains("PAR2 names each file"),
-            "{error}"
-        );
-    }
-    assert!(no_jobs(&service).await);
-    assert_eq!(server.connections(), 0);
+    let job = service
+        .create(with_recovery(root.path(), &two, RecoverySetting::Par2))
+        .await
+        .unwrap();
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+    let nzb = read_nzb(&row);
+    let parsed = weaver_nzb::parse_nzb(&nzb).unwrap();
+    let mut posted: Vec<&str> = parsed
+        .files
+        .iter()
+        .filter_map(|file| file.filename())
+        .filter(|name| !name.contains(".par2"))
+        .collect();
+    posted.sort_unstable();
+    assert_eq!(posted, ["b.bin", "small.bin"]);
+    let text = nzb_text(&nzb);
+    assert!(!text.contains("show/") && !text.contains("other/"));
+    let before = server.posted().len();
+    assert_eq!(before, segments(&nzb));
 
     let inputs = [PathBuf::from("show")];
     let request = |recovery| with_recovery(root.path(), &inputs, recovery);
@@ -841,7 +827,7 @@ async fn a_file_in_a_folder_posts_under_its_bare_name() {
     assert_eq!(posted, ["movie.bin", "small.bin"]);
     let text = nzb_text(&nzb);
     assert!(!text.contains("deep/") && !text.contains("show/") && !text.contains("DS_Store"));
-    assert_eq!(server.posted().len(), segments(&nzb));
+    assert_eq!(server.posted().len() - before, segments(&nzb));
     service.shutdown().await;
 }
 
@@ -850,8 +836,9 @@ fn nzb_text(nzb: &[u8]) -> String {
 }
 
 // With PAR3 on and no 7z, a name PAR3 does not take is cleaned in the PAR3
-// set, and listed; it posts under its name as read. With no recovery set,
-// or PAR2, nothing is cleaned: PAR2 takes the name.
+// set, and listed; it posts under its name as read. With PAR2 beside PAR3
+// the PAR2 set records the same cleaned name. With no recovery set, or PAR2
+// alone, nothing is cleaned: PAR2 takes the name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_name_par3_does_not_take_is_cleaned_with_par3_on() {
     let root = temp();
@@ -874,6 +861,11 @@ async fn a_name_par3_does_not_take_is_cleaned_with_par3_on() {
             .reasons
             .contains(RenameReason::NotAllowedInPar3)
     );
+    let both = service
+        .plan(with(RecoverySetting::Par2AndPar3))
+        .await
+        .unwrap();
+    assert_eq!(both.renames, preview.renames);
     for recovery in [RecoverySetting::Par2, RecoverySetting::None] {
         let kept = service.plan(with(recovery)).await.unwrap();
         assert_eq!(kept.renames.count, 0);
@@ -881,6 +873,7 @@ async fn a_name_par3_does_not_take_is_cleaned_with_par3_on() {
 
     for (recovery, posted) in [
         (RecoverySetting::Par3, "what?.bin"),
+        (RecoverySetting::Par2AndPar3, "what?.bin"),
         (RecoverySetting::None, "what?.bin"),
     ] {
         let job = service.create(with(recovery)).await.unwrap();

@@ -126,7 +126,6 @@ pub fn create_par2(
     if files.is_empty() {
         return Err(RecoveryError::NoInputs);
     }
-    let base = par2_base(&files[0]);
     let token = CancellationToken::new();
     let _on_cancel = {
         let token = token.clone();
@@ -136,9 +135,10 @@ pub fn create_par2(
         return Err(RecoveryError::Cancelled);
     }
     let output = request.staging.join(format!("{}.par2", request.stem));
+    // Each file is read from its own path and recorded under its set name.
     let mut options = Par2CreatorOptions::with_output(
         output,
-        Some(base),
+        None,
         files.iter().map(|file| file.path.clone()).collect(),
     );
     options.block_sizing = BlockSizing::Bytes(request.shape.slice_bytes);
@@ -148,7 +148,10 @@ pub fn create_par2(
     options.cancellation = token;
     options.progress = request.progress.clone();
 
-    let creator = Par2Creator::new(options);
+    let creator = Par2Creator::with_source_names(
+        options,
+        files.iter().map(|file| file.name.clone()).collect(),
+    );
     let plan = creator.plan()?;
     let found_volumes: Vec<u32> = plan
         .volumes
@@ -669,23 +672,4 @@ pub(crate) fn hash_file(path: &Path) -> std::io::Result<[u8; 32]> {
     let mut hasher = blake3::Hasher::new();
     hasher.update_reader(std::fs::File::open(path)?)?;
     Ok(*hasher.finalize().as_bytes())
-}
-
-// The first of `files` a PAR2 set over them would name otherwise than its
-// set name: one not read from its set name below `par2_base`.
-pub(crate) fn par2_misnamed(files: &[WalkedFile]) -> Option<&WalkedFile> {
-    let base = par2_base(files.first()?);
-    files.iter().find(|file| base.join(&file.name) != file.path)
-}
-
-// The folder the files' names are relative to: each name has as many parts
-// as the file's path has below it.
-fn par2_base(first: &WalkedFile) -> PathBuf {
-    let depth = first.name.split('/').count();
-    first
-        .path
-        .ancestors()
-        .nth(depth)
-        .unwrap_or_else(|| Path::new("."))
-        .to_path_buf()
 }

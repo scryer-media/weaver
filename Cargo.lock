@@ -822,6 +822,14 @@ dependencies = [
 [[package]]
 name = "blake3-scryer-media"
 version = "0.1.0"
+dependencies = [
+ "blake3",
+ "rayon",
+]
+
+[[package]]
+name = "blake3-scryer-media"
+version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "725b2d8e7f1ab8b90dd60b2f486c893d9189b331dbdce47171c38be79d0ed97e"
 dependencies = [
@@ -2527,6 +2535,13 @@ dependencies = [
 [[package]]
 name = "hostmem-scryer-media"
 version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "hostmem-scryer-media"
+version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35d73364978bc2f7871f6a85c8dd19c3a25dbb3ebf5c2e2ce4d330c6a5eb7bb9"
 dependencies = [
@@ -3821,21 +3836,19 @@ dependencies = [
 
 [[package]]
 name = "par2-rs"
-version = "0.15.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae6074d4876b10df5c67a65fc2a794355e7166dbee65d17f6ff54c02bd131cb9"
+version = "0.15.2"
 dependencies = [
  "blake3",
- "blake3-scryer-media",
+ "blake3-scryer-media 0.1.0",
  "bytes",
  "cap-std",
  "crc-turbo",
- "hostmem-scryer-media",
+ "hostmem-scryer-media 0.1.0",
  "libc",
  "md-5",
  "memmap2",
  "rayon",
- "reedsolomon-rs",
+ "reedsolomon-rs 0.6.0",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -3847,13 +3860,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5e9f86cd18718f683130b69b31793f327d0839575d662daefb7d2db8994de19b"
 dependencies = [
  "blake3",
- "blake3-scryer-media",
+ "blake3-scryer-media 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "cap-std",
  "crc-turbo",
- "hostmem-scryer-media",
+ "hostmem-scryer-media 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "libc",
  "rayon",
- "reedsolomon-rs",
+ "reedsolomon-rs 0.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "thiserror 2.0.21",
  "tracing",
  "unicode-normalization",
@@ -4457,6 +4470,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
 dependencies = [
  "bitflags 2.13.2",
+]
+
+[[package]]
+name = "reedsolomon-rs"
+version = "0.6.0"
+dependencies = [
+ "memmap2",
+ "rayon",
 ]
 
 [[package]]
@@ -6390,7 +6411,7 @@ dependencies = [
  "memchr",
  "ppmd-turbo",
  "rayon",
- "reedsolomon-rs",
+ "reedsolomon-rs 0.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "rmp-serde",
  "serde",
  "sha2",
@@ -6787,7 +6808,7 @@ name = "weaver-posting"
 version = "0.17.8"
 dependencies = [
  "blake3",
- "blake3-scryer-media",
+ "blake3-scryer-media 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "lzma-turbo",
  "par2-rs",
  "par3-rs",
@@ -6862,7 +6883,7 @@ dependencies = [
  "par2-rs",
  "par3-rs",
  "rayon",
- "reedsolomon-rs",
+ "reedsolomon-rs 0.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "serde",
  "serde_json",
  "tempfile",
@@ -6886,7 +6907,7 @@ dependencies = [
  "base64 0.23.1",
  "bitvec",
  "blake3",
- "blake3-scryer-media",
+ "blake3-scryer-media 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "brotli",
  "bytes",
  "bzip2",
@@ -6909,7 +6930,7 @@ dependencies = [
  "quick-xml",
  "rayon",
  "rcgen",
- "reedsolomon-rs",
+ "reedsolomon-rs 0.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "regex",
  "reqwest",
  "rmp-serde",
@@ -6967,7 +6988,7 @@ dependencies = [
  "artifact-trust",
  "axum",
  "blake3",
- "blake3-scryer-media",
+ "blake3-scryer-media 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "chrono",
  "criterion",
  "flate2",
@@ -7078,7 +7099,7 @@ dependencies = [
 name = "weaver-server-ingest"
 version = "0.17.8"
 dependencies = [
- "blake3-scryer-media",
+ "blake3-scryer-media 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "brotli",
  "bzip2",
  "flate2",
@@ -7263,7 +7284,7 @@ dependencies = [
  "base64 0.23.1",
  "bitvec",
  "blake3",
- "blake3-scryer-media",
+ "blake3-scryer-media 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "brotli",
  "bytes",
  "bzip2",
@@ -7287,7 +7308,7 @@ dependencies = [
  "quick-xml",
  "rayon",
  "rcgen",
- "reedsolomon-rs",
+ "reedsolomon-rs 0.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "regex",
  "reqwest",
  "rmp-serde",
@@ -8239,7 +8260,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
- "blake3-scryer-media",
+ "blake3-scryer-media 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "chrono",
  "clap",
  "flate2",

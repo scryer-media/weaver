@@ -456,28 +456,72 @@ fn a_flat_job_posts_every_name_as_it_is() {
             let mut nzb = nzb_names(&posted.job.nzb);
             nzb.retain(|name| !name.contains(".par"));
             assert_eq!(nzb, sorted);
+            // The PAR2 set is the one made before PAR2 was given each
+            // file's set name: pinned from a run of that build.
+            if recovery == Recovery::Par2 {
+                let pinned: Vec<(String, String)> = FLAT_PAR2
+                    .iter()
+                    .map(|(name, hash)| ((*name).to_owned(), (*hash).to_owned()))
+                    .collect();
+                assert_eq!(par2_digests(&posted.out.0), pinned);
+            }
         }
     }
 }
 
-// Several picked folders below the job's folder: each folder's files are
-// named from the folder, and no folder above a picked input, nor the job's
-// folder, is in any article, the NZB, or the PAR2, PAR3 or 7z bytes.
+const FLAT_PAR2: [(&str, &str); 3] = [
+    (
+        "set.par2",
+        "4af43232f3c5163eadce1db474081a6df64cedb08845f830950f7ba44736acb0",
+    ),
+    (
+        "set.vol0+1.par2",
+        "2b20a719235547952a01e34358a09f2c854b441491b07fa42f87007af029777e",
+    ),
+    (
+        "set.vol1+2.par2",
+        "4af1a13d857255930bf5cd4e4f4f02d49ef5219c06096007804fa2a3967da591",
+    ),
+];
+
+// Each PAR2 file in `folder`, by name, with the BLAKE3 hash of its bytes.
+fn par2_digests(folder: &Path) -> Vec<(String, String)> {
+    let mut digests: Vec<(String, String)> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "par2"))
+        .map(|path| {
+            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+            let hash = blake3::hash(&std::fs::read(&path).unwrap())
+                .to_hex()
+                .to_string();
+            (name, hash)
+        })
+        .collect();
+    digests.sort();
+    digests
+}
+
+// Several picked folders below the job's folder, from more than one parent:
+// each folder's files are named from the folder, and no folder above a
+// picked input, nor the job's folder, is in any article, the NZB, or the
+// PAR2, PAR3 or 7z bytes.
 #[test]
 fn nothing_above_a_picked_input_is_posted() {
     let root = dir("above");
     let above = root.0.join("outerxq/innerzq");
     write(&above, "one/a.bin", &bytes(70_000, 1));
     write(&above, "one/deep/b.bin", &bytes(1_000, 2));
-    write(&above, "two/c.bin", &bytes(2_000, 3));
+    write(&root.0, "outerxq/siblingzq/two/c.bin", &bytes(2_000, 3));
     write(&above, "solo.bin", &bytes(3_000, 4));
     let inputs = [
         PathBuf::from("outerxq/innerzq/one"),
-        PathBuf::from("outerxq/innerzq/two"),
+        PathBuf::from("outerxq/siblingzq/two"),
         PathBuf::from("outerxq/innerzq/solo.bin"),
     ];
     let base = root.0.to_str().unwrap().as_bytes().to_vec();
     for settings in [
+        with_recovery(Obfuscation::None, Recovery::Par2),
         with_recovery(Obfuscation::None, Recovery::Par2AndPar3),
         sevenz(with_recovery(Obfuscation::None, Recovery::Par2AndPar3)),
     ] {
@@ -495,7 +539,7 @@ fn nothing_above_a_picked_input_is_posted() {
                 .flat_map(u16::to_le_bytes)
                 .collect()
         };
-        for needle in [&b"outerxq"[..], b"innerzq", &base] {
+        for needle in [&b"outerxq"[..], b"innerzq", b"siblingzq", &base] {
             for needle in [needle.to_vec(), utf16(needle)] {
                 assert!(
                     !posted.carries(&needle),
@@ -510,7 +554,11 @@ fn nothing_above_a_picked_input_is_posted() {
         if archive.exists() {
             let entries = super::sevenz::entries(&archive);
             assert!(entries.contains_key("one/deep/b.bin"), "{entries:?}");
-            assert!(entries.keys().all(|name| !name.contains("innerzq")));
+            assert!(
+                entries
+                    .keys()
+                    .all(|name| !name.contains("innerzq") && !name.contains("siblingzq"))
+            );
         } else {
             assert!(posted.carries(b"one/deep/b.bin"));
         }
@@ -577,34 +625,113 @@ fn os_metadata_is_left_out_and_listed() {
     );
 }
 
-// PAR2 names each file by its path below one folder: inputs from two
-// folders cannot be described, and the plan says so; PAR3 takes them.
+// Inputs from two folders post with PAR2: each file is posted under its
+// bare name, and the PAR2 set records it under its set name while reading
+// it from where it is. Rebuilt under those names, the set verifies, and it
+// repairs a damaged file there. The saved plan loads as it was made.
 #[test]
-fn par2_refuses_inputs_from_two_folders() {
+fn par2_takes_inputs_from_two_folders() {
     let root = dir("two-parents");
-    write(&root.0, "x/one/a.bin", &bytes(1_000, 1));
-    write(&root.0, "y/two/b.bin", &bytes(1_000, 2));
-    let inputs = [PathBuf::from("x/one"), PathBuf::from("y/two")];
-    let refused = plan_job(
+    write(&root.0, "xparentq/one/a.bin", &bytes(70_000, 1));
+    write(&root.0, "yparentq/two/b.bin", &bytes(90_000, 2));
+    let inputs = [PathBuf::from("xparentq/one"), PathBuf::from("yparentq/two")];
+    let plan = plan_job(
         "set",
         &root.0,
         &inputs,
         with_recovery(Obfuscation::None, Recovery::Par2),
     )
-    .unwrap_err();
-    assert!(
-        matches!(&refused, JobError::Par2Names { name } if name == "two/b.bin"),
-        "{refused}"
-    );
-    let plan = plan_job(
-        "set",
-        &root.0,
-        &inputs,
-        with_recovery(Obfuscation::None, Recovery::Par3),
-    )
     .unwrap();
+    let names: Vec<&str> = plan.files.iter().map(|file| file.name.as_str()).collect();
+    assert_eq!(names, ["one/a.bin", "two/b.bin"]);
     let saved = decode_plan(&encode_plan(&plan).unwrap()).unwrap();
     assert_eq!(saved, plan);
+
+    let posted = post(&plan);
+    assert!(!posted.carries(b"xparentq") && !posted.carries(b"yparentq"));
+    let out = &posted.out.0;
+    place(out, names.iter().copied());
+    let repair = || {
+        Par2Repairer::new(Par2RepairerOptions::new(
+            out.clone(),
+            vec![out.join("set.par2")],
+        ))
+        .verify_or_repair()
+        .unwrap()
+        .status
+    };
+    assert_eq!(repair(), Par2RepairStatus::Verified);
+    let mut damaged = std::fs::read(out.join("two/b.bin")).unwrap();
+    damaged[40_000] ^= 0xff;
+    std::fs::write(out.join("two/b.bin"), damaged).unwrap();
+    assert_eq!(repair(), Par2RepairStatus::Repaired);
+    assert_eq!(
+        std::fs::read(out.join("two/b.bin")).unwrap(),
+        bytes(90_000, 2)
+    );
+}
+
+// With PAR2 and PAR3 both made, both sets record the same set names, the
+// ones cleaned for PAR3, while the files are posted under the names they
+// were read by. Rebuilt under the set names, both sets verify the files,
+// and PAR2 repairs a damaged one there.
+#[test]
+fn par2_and_par3_record_the_same_cleaned_names() {
+    let root = dir("par2-par3-names");
+    write(&root.0, "set/q?a.bin", &bytes(70_000, 11));
+    write(&root.0, "set/sub/s*b.bin", &bytes(80_000, 12));
+    write(&root.0, "set/ok.bin", &bytes(60_000, 13));
+    let plan = plan_with(
+        &root.0,
+        with_recovery(Obfuscation::None, Recovery::Par2AndPar3),
+    )
+    .unwrap();
+    let names: Vec<(&str, &str)> = plan
+        .files
+        .iter()
+        .map(|file| (file.name.as_str(), file.posted.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("ok.bin", "ok.bin"),
+            ("q_a.bin", "q?a.bin"),
+            ("sub/s_b.bin", "s*b.bin")
+        ]
+    );
+    assert_eq!(plan.renames.count, 2);
+
+    let posted = post(&plan);
+    let out = &posted.out.0;
+    let par2 = std::fs::read(out.join("set.par2")).unwrap();
+    let carries = |needle: &[u8]| par2.windows(needle.len()).any(|at| at == needle);
+    assert!(carries(b"q_a.bin") && carries(b"sub/s_b.bin"));
+    assert!(!carries(b"q?a.bin") && !carries(b"s*b.bin"));
+    for file in &plan.files {
+        let to = out.join(&file.name);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::rename(out.join(&file.posted), to).unwrap();
+    }
+    let repair = || {
+        Par2Repairer::new(Par2RepairerOptions::new(
+            out.clone(),
+            vec![out.join("set.par2")],
+        ))
+        .verify_or_repair()
+        .unwrap()
+        .status
+    };
+    assert_eq!(repair(), Par2RepairStatus::Verified);
+    let carriers = par3_carriers(&posted.job.nzb, out);
+    assert_eq!(session_repair(&carriers, out), RepairStatus::Complete);
+    let mut damaged = std::fs::read(out.join("sub/s_b.bin")).unwrap();
+    damaged[10] ^= 0xff;
+    std::fs::write(out.join("sub/s_b.bin"), damaged).unwrap();
+    assert_eq!(repair(), Par2RepairStatus::Repaired);
+    assert_eq!(
+        std::fs::read(out.join("sub/s_b.bin")).unwrap(),
+        bytes(80_000, 12)
+    );
 }
 
 // Past the listed bound, the first renames in post order are listed and the

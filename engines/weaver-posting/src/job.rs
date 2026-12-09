@@ -44,7 +44,7 @@ use crate::par3_sizing::{
 };
 use crate::recovery::{
     Par2Request, Par3Request, RecoveryError, StagedFile, create_par2, create_par3, hash_file,
-    par2_misnamed, par2_names, par3_memory_bytes, par3_names,
+    par2_names, par3_memory_bytes, par3_names,
 };
 use crate::resume::RecoveryFile;
 use crate::sevenz::{ArchiveWork, sevenz_payload};
@@ -461,12 +461,6 @@ pub enum JobError {
     Walk(#[from] WalkError),
     #[error("the job has no file with bytes")]
     NoFiles,
-    // A file a PAR2 set cannot name: its set name is not its path below
-    // one folder all the files are read from.
-    #[error(
-        "PAR2 names each file by its path below one folder; {name:?} is not read from that path: pick inputs in one folder, or leave out PAR2"
-    )]
-    Par2Names { name: String },
     #[error("PAR2: {0}")]
     Sizing(#[from] Par2SizingError),
     #[error("PAR3: {0}")]
@@ -561,15 +555,6 @@ pub fn plan_job(
                     }),
                 },
             );
-            // `par2-rs` names each file by where it is read below the set's
-            // base, so a PAR2 set can carry no other name.
-            if par2.is_some()
-                && let Some(file) = par2_misnamed(&walked.files)
-            {
-                return Err(JobError::Par2Names {
-                    name: file.name.clone(),
-                });
-            }
             (None, par2, par3, renames)
         }
     };
