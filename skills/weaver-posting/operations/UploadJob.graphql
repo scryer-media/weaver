@@ -11,7 +11,9 @@
 # whether each one's posts take its own posting route (POSTING_ROUTE) or its
 # download route (DOWNLOAD_ROUTE), and `mayPost`, whether it can be posted to
 # now; a chosen server since deleted is left out. null for a POSTED, FAILED
-# or CANCELLED job. Scope: READ.
+# or CANCELLED job. `renamedFiles` is the plan's list of entries whose name
+# changed, posted (`to`) or in its set (`setName`); null once the job
+# settles. Scope: READ.
 # Variables: {"id": 1}
 query UploadJob($id: Int!) {
   uploadJob(id: $id) {
@@ -36,6 +38,15 @@ query UploadJob($id: Int!) {
     nzbIncomplete
     tags
     servers
+    renamedFiles {
+      listed {
+        from
+        to
+        setName
+        reasons
+      }
+      count
+    }
     postingServers {
       serverId
       host

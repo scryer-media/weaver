@@ -35,6 +35,7 @@ import {
   needsFirstRun,
   parseGroups,
   planEmptyText,
+  planFoldersText,
   recoveryShare,
   type PostingJobDraft,
   type PostingServerChoice,
@@ -43,6 +44,12 @@ import {
 } from "./data";
 import { LayerFields } from "./LayerFields";
 import { PostingServers } from "./PostingServers";
+import {
+  LeftOutFiles,
+  RenamedFiles,
+  type PostingLeftOut,
+  type PostingRenames,
+} from "./RenamedFiles";
 import { postingRefusal } from "./refusal";
 import { ServerPicker } from "./ServerPicker";
 
@@ -70,6 +77,10 @@ interface PostingPlan {
   emptyDirCount: number;
   packsEmptyEntries: boolean;
   par3RecordsEmptyEntries: boolean;
+  renamedFiles: PostingRenames;
+  leftOutFiles: PostingLeftOut;
+  filesInFolders: boolean;
+  foldersNotCarried: boolean;
   postingServers: PostingServerRoute[];
   settings: { values: Partial<PostingSettingsLayer> };
 }
@@ -490,6 +501,12 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
               value={plan.archiveName}
             />
           ) : null}
+          {planFoldersText(t, plan) !== null ? (
+            <KeyValueRow
+              label={t("next.posting.planFolders")}
+              value={planFoldersText(t, plan)}
+            />
+          ) : null}
           {plan.emptyFileCount + plan.emptyDirCount > 0 ? (
             <KeyValueRow
               label={t("next.posting.planEmpty")}
@@ -520,6 +537,12 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
             value={formatSize(plan.stagingBytes)}
           />
         </DetailBlock>
+      ) : null}
+      {plan && plan.renamedFiles.count > 0 ? (
+        <RenamedFiles renames={plan.renamedFiles} />
+      ) : null}
+      {plan && plan.leftOutFiles.count > 0 ? (
+        <LeftOutFiles leftOut={plan.leftOutFiles} />
       ) : null}
       {plan ? <PostingServers servers={plan.postingServers} /> : null}
       {error ? (

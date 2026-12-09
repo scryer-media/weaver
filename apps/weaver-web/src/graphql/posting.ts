@@ -118,6 +118,23 @@ export const POSTING_PLAN_QUERY = gql`
       emptyDirCount
       packsEmptyEntries
       par3RecordsEmptyEntries
+      renamedFiles {
+        listed {
+          from
+          to
+          setName
+          reasons
+        }
+        count
+      }
+      leftOutFiles {
+        listed {
+          path
+        }
+        count
+      }
+      filesInFolders
+      foldersNotCarried
       postingServers {
         serverId
         host

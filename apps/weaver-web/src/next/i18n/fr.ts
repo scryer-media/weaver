@@ -3684,6 +3684,29 @@ export const nextFr: LocaleDictionary = {
   "next.posting.planEmptyFiles.other": "{{count}} fichiers",
   "next.posting.planEmptyFolders.one": "{{count}} dossier",
   "next.posting.planEmptyFolders.other": "{{count}} dossiers",
+  "next.posting.renamedTitle.one": "{{count}} fichier aura un nom modifié",
+  "next.posting.renamedTitle.other": "{{count}} fichiers auront un nom modifié",
+  "next.posting.renamedMore.one": "{{count}} de plus, non listé",
+  "next.posting.renamedMore.other": "{{count}} de plus, non listés",
+  "next.posting.renameReason.NOT_UTF8": "Pas en UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Caractère de contrôle",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Non autorisé dans PAR3",
+  "next.posting.renameReason.TOO_LONG": "Trop long pour une ligne d'en-tête",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Même nom qu'un autre fichier",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Même nom qu'un fichier d'un autre dossier",
+  "next.posting.renameSetName":
+    "Dans le jeu de récupération ou l'archive : {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} fichier système ignoré",
+  "next.posting.leftOutTitle.other": "{{count}} fichiers système ignorés",
+  "next.posting.leftOutNote":
+    "Les fichiers que le système d'exploitation garde à côté des vôtres, comme .DS_Store ou Thumbs.db, ne sont pas publiés.",
+  "next.posting.planFolders": "Dossiers",
+  "next.posting.planFoldersKept":
+    "Les fichiers sont publiés sous leur propre nom ; seul le jeu de récupération ou l'archive conserve leurs dossiers.",
+  "next.posting.planFoldersLost":
+    "Les fichiers sont publiés sous leur propre nom et rien ne conserve leurs dossiers : un téléchargement les place tous dans un seul dossier.",
   "next.posting.planRecoveryNote":
     "Les fichiers de récupération publiés avec la tâche : {{share}} des données utiles.",
   "next.posting.planRecoveryNoteBare":

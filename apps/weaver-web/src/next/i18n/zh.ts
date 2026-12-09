@@ -3330,6 +3330,27 @@ export const nextZh: LocaleDictionary = {
   "next.posting.planEmptyFiles.other": "{{count}} 个文件",
   "next.posting.planEmptyFolders.one": "{{count}} 个文件夹",
   "next.posting.planEmptyFolders.other": "{{count}} 个文件夹",
+  "next.posting.renamedTitle.one": "{{count}} 个文件的名称将更改",
+  "next.posting.renamedTitle.other": "{{count}} 个文件的名称将更改",
+  "next.posting.renamedMore.one": "另有 {{count}} 个未列出",
+  "next.posting.renamedMore.other": "另有 {{count}} 个未列出",
+  "next.posting.renameReason.NOT_UTF8": "不是 UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "控制字符",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "PAR3 不允许",
+  "next.posting.renameReason.TOO_LONG": "对标头行而言过长",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING": "与另一个文件同名",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "与另一文件夹中的文件同名",
+  "next.posting.renameSetName": "在恢复集或压缩包中的名称：{{name}}",
+  "next.posting.leftOutTitle.one": "已排除 {{count}} 个系统文件",
+  "next.posting.leftOutTitle.other": "已排除 {{count}} 个系统文件",
+  "next.posting.leftOutNote":
+    "操作系统放在文件旁边的文件（如 .DS_Store 或 Thumbs.db）不会发布。",
+  "next.posting.planFolders": "文件夹",
+  "next.posting.planFoldersKept":
+    "文件以各自的名称发布；只有恢复集或压缩包保留其文件夹。",
+  "next.posting.planFoldersLost":
+    "文件以各自的名称发布，且没有任何内容保留其文件夹：下载后它们会全部放在同一个文件夹中。",
   "next.posting.planRecoveryNote":
     "随任务一起发布的恢复文件，占有效数据的 {{share}}。",
   "next.posting.planRecoveryNoteBare": "随任务一起发布的恢复文件。",

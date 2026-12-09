@@ -19,9 +19,9 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use weaver_nntp::NntpClient;
 use weaver_posting::{
-    ArchiveError, Clock, JobError, JobPlan, JobSeed, PLAN_FORMAT_VERSION, PostCancel,
-    PostCheckpoint, PostJobError, PostProgress, decode_plan, encode_plan, par2_names, par3_names,
-    plan_job,
+    ArchiveError, Clock, JobError, JobPlan, JobSeed, LeftOut, PLAN_FORMAT_VERSION, PostCancel,
+    PostCheckpoint, PostJobError, PostProgress, Renames, decode_plan, encode_plan, par2_names,
+    par3_names, plan_job, plan_renames,
 };
 use weaver_server_base::runtime::hardware_profile::HardwareProfile;
 use weaver_server_base::runtime::system_profile::SystemProfile;
@@ -115,8 +115,8 @@ pub struct PostingEnv {
     // The servers a job may choose.
     pub server_ids: ServerIdSource,
     pub memory: Arc<dyn Fn() -> RunMemory + Send + Sync>,
-    // A fresh job seed.
-    pub seeds: Arc<dyn Fn() -> [u8; 32] + Send + Sync>,
+    // A fresh job seed from the system's randomness, or why there is none.
+    pub seeds: Arc<dyn Fn() -> Result<[u8; 32], String> + Send + Sync>,
     pub clock: Arc<PostingClock>,
 }
 
@@ -155,18 +155,12 @@ impl PostingEnv {
     }
 }
 
-fn fresh_seed() -> [u8; 32] {
+// A job's seed comes from the system's randomness only: every Message-ID,
+// derived name and archive IV follows from it, so no other source is used.
+fn fresh_seed() -> Result<[u8; 32], String> {
     let mut seed = [0; 32];
-    if let Err(error) = getrandom::fill(&mut seed) {
-        // Without the system's randomness a seed from the clock still keeps
-        // one job's Message-IDs apart from another's.
-        tracing::warn!(%error, "no system randomness for a posting seed; using the clock");
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        seed = *blake3::hash(&now.as_nanos().to_le_bytes()).as_bytes();
-    }
-    seed
+    getrandom::fill(&mut seed).map_err(|error| error.to_string())?;
+    Ok(seed)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -197,6 +191,8 @@ pub enum PostingError {
     State(#[from] StateError),
     #[error("a posting task ended early: {0}")]
     Task(String),
+    #[error("no system randomness for the job's seed: {0}")]
+    Seed(String),
 }
 
 impl PostingError {
@@ -217,7 +213,7 @@ impl PostingError {
             Self::Servers(_) | Self::Store(StoreError::Servers(_)) => {
                 codes::POSTING_SERVERS_INVALID
             }
-            Self::Store(_) | Self::State(_) | Self::Task(_) => return None,
+            Self::Store(_) | Self::State(_) | Self::Task(_) | Self::Seed(_) => return None,
         })
     }
 
@@ -262,6 +258,16 @@ pub struct PlanPreview {
     pub packs_empty_entries: bool,
     // Whether its PAR3 set records them instead (direct mode with PAR3).
     pub par3_records_empty_entries: bool,
+    // The entries it posts under a name other than their own: the first
+    // listed, every one counted.
+    pub renames: Renames,
+    // The operating system's own files and folders the walk left out: the
+    // first listed, every one counted.
+    pub left_out: LeftOut,
+    // Whether some file sits in a folder below its picked input, and
+    // whether no recovery set or archive carries those folders.
+    pub files_in_folders: bool,
+    pub folders_not_carried: bool,
 }
 
 // Why a run is being stopped.
@@ -716,8 +722,27 @@ impl PostingService {
                 par3_records_empty_entries: plan.par3_records_empty_entries(),
                 empty_files: plan.empty_files.len(),
                 empty_dirs: plan.empty_dirs.len(),
+                files_in_folders: plan.files_in_folders(),
+                folders_not_carried: plan.folders_not_carried(),
                 archive_name: plan.archive.map(|archive| archive.name),
+                renames: plan.renames,
+                left_out: plan.left_out,
             })
+        })
+        .await
+    }
+
+    // The entries job `id` posts under a name other than their own, read
+    // from its saved plan; `None` once it has none (settled or gone).
+    pub async fn renames(&self, id: u64) -> Result<Option<Renames>, PostingError> {
+        let inner = Arc::clone(&self.inner);
+        blocking(move || {
+            let Some(plan) = inner.store.load_plan(id)? else {
+                return Ok(None);
+            };
+            plan_renames(&plan)
+                .map(Some)
+                .map_err(|error| PostingError::PlanInvalid(error.to_string()))
         })
         .await
     }
@@ -735,7 +760,7 @@ impl PostingService {
         let row = blocking(move || {
             let Chosen { settings, servers } = resolved(&inner, &request)?;
             let clock = &inner.env.clock;
-            let seed = JobSeed((inner.env.seeds)());
+            let seed = JobSeed((inner.env.seeds)().map_err(PostingError::Seed)?);
             let plan = plan_job(
                 &request.name,
                 &request.base_dir,
@@ -1142,7 +1167,8 @@ pub(crate) fn failure(error: &JobError) -> (String, String) {
         | JobError::Walk(_)
         | JobError::NoFiles
         | JobError::Sizing(_)
-        | JobError::Par3Sizing(_) => codes::POSTING_PLAN_INVALID,
+        | JobError::Par3Sizing(_)
+        | JobError::Par2Names { .. } => codes::POSTING_PLAN_INVALID,
         JobError::InputChanged { .. } => codes::POSTING_INPUT_CHANGED,
         JobError::InputUnreadable { .. } => codes::POSTING_INPUT_UNREADABLE,
         JobError::Staging(_) => codes::POSTING_STAGING_FAILED,

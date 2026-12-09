@@ -3529,6 +3529,27 @@ export const nextKo: LocaleDictionary = {
   "next.posting.planEmptyFiles.other": "파일 {{count}}개",
   "next.posting.planEmptyFolders.one": "폴더 {{count}}개",
   "next.posting.planEmptyFolders.other": "폴더 {{count}}개",
+  "next.posting.renamedTitle.one": "파일 {{count}}개의 이름이 바뀝니다",
+  "next.posting.renamedTitle.other": "파일 {{count}}개의 이름이 바뀝니다",
+  "next.posting.renamedMore.one": "그 외 {{count}}개(목록에 없음)",
+  "next.posting.renamedMore.other": "그 외 {{count}}개(목록에 없음)",
+  "next.posting.renameReason.NOT_UTF8": "UTF-8이 아님",
+  "next.posting.renameReason.CONTROL_CHARACTER": "제어 문자",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "PAR3에서 허용되지 않음",
+  "next.posting.renameReason.TOO_LONG": "헤더 줄에 비해 너무 김",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING": "다른 파일과 같은 이름",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "다른 폴더의 파일과 같은 이름",
+  "next.posting.renameSetName": "복구 세트 또는 압축 파일 안의 이름: {{name}}",
+  "next.posting.leftOutTitle.one": "시스템 파일 {{count}}개 제외",
+  "next.posting.leftOutTitle.other": "시스템 파일 {{count}}개 제외",
+  "next.posting.leftOutNote":
+    ".DS_Store나 Thumbs.db처럼 운영체제가 파일 옆에 두는 파일은 게시하지 않습니다.",
+  "next.posting.planFolders": "폴더",
+  "next.posting.planFoldersKept":
+    "파일은 각자의 이름으로 게시되며, 폴더는 복구 세트나 압축 파일에만 남습니다.",
+  "next.posting.planFoldersLost":
+    "파일은 각자의 이름으로 게시되며 폴더는 어디에도 남지 않습니다. 다운로드하면 모두 한 폴더에 들어갑니다.",
   "next.posting.planRecoveryNote":
     "작업과 함께 게시되는 복구 파일입니다. 페이로드의 {{share}}입니다.",
   "next.posting.planRecoveryNoteBare": "작업과 함께 게시되는 복구 파일입니다.",

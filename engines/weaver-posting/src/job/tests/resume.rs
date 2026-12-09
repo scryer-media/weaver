@@ -508,7 +508,7 @@ fn a_part_filed_under_the_servers_id_keeps_that_id_after_a_resume() {
     let saved = Arc::new(Saved::default());
     let first = Harness::new(
         Script {
-            server_id: Some((key("set/one.bin", 1), "own@server.invalid".into())),
+            server_id: Some((key("one.bin", 1), "own@server.invalid".into())),
             gate_reply: Some(6),
             ..Script::default()
         },
@@ -539,7 +539,7 @@ fn a_part_filed_under_the_servers_id_keeps_that_id_after_a_resume() {
     let one = posted
         .files
         .iter()
-        .find(|file| file.name == "set/one.bin")
+        .find(|file| file.name == "one.bin")
         .unwrap();
     assert_eq!(one.message_ids, ["own@server.invalid"]);
 }

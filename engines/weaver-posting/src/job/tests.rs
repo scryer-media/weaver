@@ -16,6 +16,7 @@ use crate::identity::{JobSeed, Obfuscation};
 use crate::lanes::PoolLanes;
 
 mod lone;
+mod names;
 mod obfuscation;
 mod par3;
 mod resume;
@@ -54,17 +55,18 @@ pub(crate) fn bytes(len: usize, seed: u32) -> Vec<u8> {
 
 // The folder `set` of scenario 14.2: an empty file, a 1-byte file, names
 // with spaces and non-ASCII characters, a file of several parts in a
-// subfolder, and an empty folder. Returns each file with bytes, by name.
+// subfolder, and an empty folder. Returns each file with bytes, by its
+// name in the job of the folder `set` alone, which is its path below it.
 pub(crate) fn make_set(root: &Path) -> Vec<(String, Vec<u8>)> {
     let files = [
-        ("set/one.bin", 1, 11),
-        ("set/with spaces.bin", 70_000, 12),
-        ("set/ünïcødé ✓.bin", 100_000, 13),
-        ("set/sub/multi.bin", 3 * 65_536 + 123, 14),
+        ("one.bin", 1, 11),
+        ("with spaces.bin", 70_000, 12),
+        ("ünïcødé ✓.bin", 100_000, 13),
+        ("sub/multi.bin", 3 * 65_536 + 123, 14),
     ];
     let mut out = Vec::new();
     for (name, len, seed) in files {
-        let path = root.join(name);
+        let path = root.join("set").join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let data = bytes(len, seed);
         std::fs::write(&path, &data).unwrap();
@@ -149,6 +151,24 @@ pub(crate) fn rebuild(
         names.push(name);
     }
     names
+}
+
+// The name a file of set name `name` is posted under: its last part.
+pub(crate) fn posted_name(name: &str) -> &str {
+    name.rsplit('/').next().unwrap_or(name)
+}
+
+// Move each rebuilt file, written under its posted name, to its set name
+// below `out`, where a recovery set or archive names it.
+pub(crate) fn place<'a>(out: &Path, names: impl IntoIterator<Item = &'a str>) {
+    for name in names {
+        let posted = posted_name(name);
+        if posted != name {
+            let path = out.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::rename(out.join(posted), path).unwrap();
+        }
+    }
 }
 
 // Each file the job made in staging, by name.
@@ -331,8 +351,8 @@ fn a_folder_posts_with_par2_and_rebuilds_byte_for_byte() {
         settings(Obfuscation::None),
     )
     .unwrap();
-    assert_eq!(plan.empty_files, ["set/empty.bin"]);
-    assert_eq!(plan.empty_dirs, ["set/nothing"]);
+    assert_eq!(plan.empty_files, ["empty.bin"]);
+    assert_eq!(plan.empty_dirs, ["nothing"]);
     let shape = plan.par2.clone().unwrap();
     assert_eq!(shape.slice_bytes, MIN_ARTICLE_BYTES);
 
@@ -341,7 +361,7 @@ fn a_folder_posts_with_par2_and_rebuilds_byte_for_byte() {
     let posted = run.outcome.expect("the job is posted");
 
     let names: Vec<&str> = posted.files.iter().map(|file| file.name.as_str()).collect();
-    let mut expected: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+    let mut expected: Vec<&str> = files.iter().map(|(name, _)| posted_name(name)).collect();
     expected.push("set.par2");
     assert_eq!(&names[..expected.len()], &expected[..]);
     assert_eq!(names.len(), expected.len() + shape.volumes.len());
@@ -358,6 +378,7 @@ fn a_folder_posts_with_par2_and_rebuilds_byte_for_byte() {
     let state = harness.server.lock();
     let rebuilt = rebuild(&posted.nzb, &state, &out.0, false);
     assert_eq!(rebuilt, names);
+    place(&out.0, files.iter().map(|(name, _)| name.as_str()));
     for (name, data) in &files {
         assert_eq!(&std::fs::read(out.0.join(name)).unwrap(), data, "{name}");
     }
@@ -415,20 +436,18 @@ fn a_lost_source_part_is_repaired_from_the_posted_par2() {
     let multi = posted
         .files
         .iter()
-        .find(|file| file.name == "set/sub/multi.bin")
+        .find(|file| file.name == "multi.bin")
         .unwrap();
     let mut state = harness.server.lock();
     state.store.remove(&multi.message_ids[1]).unwrap();
     rebuild(&posted.nzb, &state, &out.0, false);
     drop(state);
+    place(&out.0, files.iter().map(|(name, _)| name.as_str()));
     let (_, data) = files
         .iter()
-        .find(|(name, _)| name == "set/sub/multi.bin")
+        .find(|(name, _)| name == "sub/multi.bin")
         .unwrap();
-    assert_ne!(
-        &std::fs::read(out.0.join("set/sub/multi.bin")).unwrap(),
-        data
-    );
+    assert_ne!(&std::fs::read(out.0.join("sub/multi.bin")).unwrap(), data);
 
     let par2: Vec<PathBuf> = par2_names(&posted.nzb)
         .iter()
@@ -889,7 +908,7 @@ fn an_input_that_changes_size_fails_the_job_naming_it() {
     let harness = Harness::new(Script::default(), 2);
     let run = run(&harness, &plan, &options(&staging.0));
     assert!(
-        matches!(&run.outcome, Err(JobError::InputChanged { name }) if name == "set/with spaces.bin"),
+        matches!(&run.outcome, Err(JobError::InputChanged { name }) if name == "with spaces.bin"),
         "{:?}",
         run.outcome
     );
@@ -1006,7 +1025,7 @@ fn an_input_swapped_for_a_link_fails_the_job_naming_it() {
     let harness = Harness::new(Script::default(), 2);
     let run = run(&harness, &plan, &options(&staging.0));
     assert!(
-        matches!(&run.outcome, Err(JobError::InputChanged { name }) if name == "set/with spaces.bin"),
+        matches!(&run.outcome, Err(JobError::InputChanged { name }) if name == "with spaces.bin"),
         "{:?}",
         run.outcome
     );
@@ -1028,12 +1047,12 @@ fn an_empty_file_that_grew_fails_the_job_naming_it() {
         settings(Obfuscation::None),
     )
     .unwrap();
-    assert!(plan.empty_files.iter().any(|name| name == "set/grows.bin"));
+    assert!(plan.empty_files.iter().any(|name| name == "grows.bin"));
     std::fs::write(root.0.join("set/grows.bin"), b"late").unwrap();
     let harness = Harness::new(Script::default(), 2);
     let run = run(&harness, &plan, &options(&staging.0));
     assert!(
-        matches!(&run.outcome, Err(JobError::InputChanged { name }) if name == "set/grows.bin"),
+        matches!(&run.outcome, Err(JobError::InputChanged { name }) if name == "grows.bin"),
         "{:?}",
         run.outcome
     );
