@@ -13,9 +13,8 @@ use std::sync::atomic::Ordering;
 
 use tokio::sync::watch;
 use weaver_nntp::NntpClient;
-use weaver_nntp::pool::ServerId;
 use weaver_posting::{
-    CHECKPOINT_FORMAT_VERSION, JobContext, JobError, JobPlan, PLAN_FORMAT_VERSION, PostCheckpoint,
+    CHECKPOINT_FORMAT_VERSION, JobContext, JobError, JobPlan, PLAN_FORMATS_READ, PostCheckpoint,
     PostJobError, PostingBuffer, ResumeSink, RunOptions, decode_plan, run_job,
 };
 use weaver_server_db::persistence::StateError;
@@ -25,7 +24,7 @@ use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{Settle, UploadCounters, UploadStatus};
 
 use crate::files;
-use crate::lanes::{ServerLanes, job_servers};
+use crate::lanes::{LiveLanes, job_servers};
 use crate::service::{Inner, LiveJob, StopReason, delete_staging, failure};
 use crate::sizing::PlanSize;
 
@@ -49,8 +48,10 @@ struct Ready {
     // The job never started before: nothing under its id on disk is its.
     first: bool,
     client: Arc<NntpClient>,
-    servers: Vec<ServerId>,
     connections: usize,
+    // The ids of the servers the job chose, in its order; empty for every
+    // server that may post. Its lanes keep to them across every switch.
+    chosen: Vec<u32>,
 }
 
 enum Pick {
@@ -117,7 +118,7 @@ pub(crate) async fn run(inner: Arc<Inner>) {
             break;
         }
         if inner.enabled.load(Ordering::Acquire) {
-            let turned = turn(&inner, &mut buffer, &mut disk).await;
+            let turned = turn(&inner, &mut buffer, &mut disk, &mut nntp).await;
             inner
                 .looks
                 .send_modify(|looks| *looks = looks.wrapping_add(1));
@@ -205,6 +206,7 @@ async fn turn(
     inner: &Arc<Inner>,
     buffer: &mut Option<Arc<PostingBuffer>>,
     disk: &mut DiskWait,
+    nntp: &mut Option<watch::Receiver<u64>>,
 ) -> Turn {
     // The staging the run writes is promised on its disk before it starts.
     // As a download start does, a job that does not fit is passed over for
@@ -327,10 +329,17 @@ async fn turn(
     };
     inner.changed();
 
+    let lanes = Arc::new(LiveLanes::new(
+        Arc::clone(&inner.env.nntp),
+        Arc::clone(&ready.client),
+        Arc::clone(&live),
+        ready.chosen.clone(),
+    ));
     let running = Arc::clone(inner);
     let run_live = Arc::clone(&live);
     let run_folders = folders.clone();
-    let end = tokio::task::spawn_blocking(move || {
+    let run_lanes = Arc::clone(&lanes);
+    let mut running = tokio::task::spawn_blocking(move || {
         execute(
             &running,
             &run_live,
@@ -338,10 +347,24 @@ async fn turn(
             &run_folders,
             &buffer,
             memory.par2_bytes,
+            &run_lanes,
         )
-    })
-    .await
-    .unwrap_or_else(|error| RunEnd {
+    });
+    // While the job runs, each rebuilt client is told to its lanes, which
+    // switch when it changes what the job posts to.
+    let end = loop {
+        tokio::select! {
+            end = &mut running => break end,
+            moved = changed(nntp) => {
+                if moved {
+                    lanes.notice();
+                } else {
+                    *nntp = None;
+                }
+            }
+        }
+    };
+    let end = end.unwrap_or_else(|error| RunEnd {
         outcome: Err(Failure::Panicked(error.to_string())),
         failed_nzb: None,
     });
@@ -366,12 +389,12 @@ fn pick(inner: &Inner, fits: Option<u64>) -> Result<Pick, StateError> {
     let row = inner.store.job(id)?;
     let chosen = row
         .as_ref()
-        .map(|row| row.servers.as_slice())
+        .map(|row| row.servers.clone())
         .unwrap_or_default();
     let client = (inner.env.nntp)();
     let (servers, connections) = client
         .as_deref()
-        .map(|client| job_servers(chosen, client))
+        .map(|client| job_servers(&chosen, client))
         .unwrap_or_default();
     let Some(client) = client.filter(|_| !servers.is_empty() && connections > 0) else {
         let _control = inner.control();
@@ -440,8 +463,8 @@ fn pick(inner: &Inner, fits: Option<u64>) -> Result<Pick, StateError> {
         base,
         first,
         client,
-        servers,
         connections,
+        chosen,
     })))
 }
 
@@ -450,7 +473,10 @@ fn pick(inner: &Inner, fits: Option<u64>) -> Result<Pick, StateError> {
 fn decode_saved(
     saved: weaver_server_posting_store::SavedState,
 ) -> Result<(JobPlan, Option<PostCheckpoint>), String> {
-    if saved.plan_format != i64::from(PLAN_FORMAT_VERSION) {
+    if !PLAN_FORMATS_READ
+        .iter()
+        .any(|&format| i64::from(format) == saved.plan_format)
+    {
         return Err(format!("the saved plan is format {}", saved.plan_format));
     }
     let plan = decode_plan(&saved.plan).map_err(|error| format!("the saved plan: {error}"))?;
@@ -505,22 +531,21 @@ fn execute(
     folders: &RunFolders,
     buffer: &PostingBuffer,
     par2_bytes: usize,
+    lanes: &LiveLanes,
 ) -> RunEnd {
     let Ready {
         mut plan,
         checkpoint,
         first,
-        client,
-        servers,
         connections,
         ..
     } = ready;
-    let lanes = plan.settings.lane_count;
+    let lane_count = plan.settings.lane_count;
     // The run takes no more lanes than the servers have connections, and
     // keeps its staging when it is stopped, so a pause, hold or restart
     // resumes from it. A settled run's staging is deleted by the service
     // whenever the job settles, and on remove.
-    plan.settings.lane_count = lanes.min(connections).max(1);
+    plan.settings.lane_count = lane_count.min(connections).max(1);
     plan.settings.keep_staging = true;
     // A job's first start owns its id's staging folder and NZB path: what
     // an earlier job of the same id left there (after a restore resets the
@@ -540,9 +565,8 @@ fn execute(
     let mut options = RunOptions::new(folders.staging.clone(), par2_bytes);
     options.resume_from = checkpoint;
     options.resume_sink = Some(sink(Arc::clone(inner), Arc::clone(live)));
-    let lanes = ServerLanes::new(&client, &servers);
     let context = JobContext {
-        lanes: &lanes,
+        lanes,
         clock: &*inner.env.clock,
         buffer,
         progress: &live.progress,
@@ -627,6 +651,15 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
             StopReason::Shutdown => Ok(()),
             // Posting came on again while the run stopped: back to the
             // queue, and the runner looks again.
+            // No server may be posted to: back to the queue, where the job
+            // is held as any job is while none may.
+            StopReason::NoServer => {
+                let written = inner
+                    .store
+                    .stopped(id, UploadStatus::Queued, counters, totals, None);
+                inner.wake.notify_one();
+                written
+            }
             StopReason::Hold | StopReason::None if live.requeues() => {
                 let written = inner
                     .store

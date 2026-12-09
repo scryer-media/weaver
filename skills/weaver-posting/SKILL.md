@@ -156,6 +156,11 @@ job (`UploadJob.servers`) and holds after a restart.
    it sends nothing now (hold codes in the reference). It is done when its
    status is `POSTED`, `FAILED` or `CANCELLED`
    (`references/codes-and-statuses.md`).
+   A server edit saved while a job runs applies to it: the articles in
+   flight finish, the job saves, and it goes on over the servers and routes
+   now saved, with new connections. This happens on any server edit, even
+   one that leaves the job's servers as they were. With no server left that
+   may post, it goes to `HELD` with `POSTING_NO_SERVER`.
 
 5. **NZB**: once `POSTED`,
    `sh "$S"/scripts/fetch-nzb.sh <id> <file.nzb> <nzbBlake3>` to a file the

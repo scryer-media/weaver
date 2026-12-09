@@ -4,8 +4,8 @@
 // A pool client of one loopback server, and routes a test opens, closes
 // and fills, for tests here and in crates that post through the pool.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use weaver_tunnel::pipe::{NntpDirection, SocketClass};
@@ -87,26 +87,21 @@ fn pool_client_built(
     })
 }
 
-// A server of a test pool: its loopback port, its stable id, its
-// connections, and whether it may be posted to.
-#[derive(Clone, Copy, Debug)]
+// One plain loopback server of a pool `pool_client_of` builds.
 pub struct FixtureServer {
     pub port: u16,
     pub stable_id: u32,
     pub max_connections: usize,
+    pub download: Arc<RouteDialer>,
+    pub post: Option<Arc<RouteDialer>>,
     pub posting_allowed: bool,
 }
 
-// A client of several plain servers, in the order given, each dialled
-// through `download` and posting through `post`.
-pub fn pool_client_of(
-    servers: &[FixtureServer],
-    download: Arc<RouteDialer>,
-    post: Arc<RouteDialer>,
-) -> NntpClient {
+// A client of `servers`, in that order.
+pub fn pool_client_of(servers: Vec<FixtureServer>) -> NntpClient {
     NntpClient::new(NntpClientConfig {
         servers: servers
-            .iter()
+            .into_iter()
             .map(|server| ServerPoolConfig {
                 server: ServerConfig {
                     host: "127.0.0.1".into(),
@@ -115,11 +110,11 @@ pub fn pool_client_of(
                     pipelining: PipeliningCapability::Known(false),
                     connect_timeout: UNREACHED,
                     command_timeout: UNREACHED,
-                    ..ServerConfig::new(Arc::clone(&download))
+                    ..ServerConfig::new(server.download)
                 },
                 stable_id: crate::transfer::StableServerId(server.stable_id),
                 max_connections: server.max_connections,
-                post_dialer: Some(Arc::clone(&post)),
+                post_dialer: server.post,
                 posting_allowed: server.posting_allowed,
                 ..ServerPoolConfig::default()
             })
@@ -127,6 +122,109 @@ pub fn pool_client_of(
         max_idle_age: Duration::from_secs(30),
         max_retries_per_server: 1,
         soft_timeout: Duration::from_secs(15),
+    })
+}
+
+// A route that dials loopback `port` whatever port its target names, and
+// counts its dials: a test tells routes apart by the port each reaches.
+// While held, a dial waits before it reaches the port, until released.
+pub struct PortRoute {
+    leg: Arc<AddressPlanned>,
+    port: u16,
+    dials: AtomicUsize,
+    gate: tokio::sync::watch::Sender<bool>,
+    // Dials that have waited at the gate.
+    waited: (Mutex<usize>, Condvar),
+}
+
+impl PortRoute {
+    pub fn dials(&self) -> usize {
+        self.dials.load(Ordering::SeqCst)
+    }
+
+    // Every dial from now on waits until `release_dials`.
+    pub fn hold_dials(&self) {
+        self.gate.send_replace(true);
+    }
+
+    pub fn release_dials(&self) {
+        self.gate.send_replace(false);
+    }
+
+    // Block until `count` dials in all have waited at the gate.
+    pub fn wait_dials_held(&self, count: usize) {
+        let (lock, cond) = &self.waited;
+        let mut waited = lock.lock().unwrap();
+        while *waited < count {
+            waited = cond.wait(waited).unwrap();
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl weaver_tunnel::pipe::Dialer for PortRoute {
+    async fn dial(
+        &self,
+        target: &weaver_tunnel::pipe::Target,
+    ) -> std::result::Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
+        self.dials.fetch_add(1, Ordering::SeqCst);
+        let mut gate = self.gate.subscribe();
+        if *gate.borrow_and_update() {
+            let (lock, cond) = &self.waited;
+            *lock.lock().unwrap() += 1;
+            cond.notify_all();
+            let _ = gate.wait_for(|held| !held).await;
+        }
+        let mut target = target.clone();
+        target.port = self.port;
+        self.leg.dial(&target).await
+    }
+    async fn resolve(
+        &self,
+        host: &str,
+    ) -> std::result::Result<weaver_tunnel::pipe::Resolution, weaver_tunnel::pipe::DialError> {
+        self.leg.resolve(host).await
+    }
+    fn budget(&self) -> Duration {
+        self.leg.budget()
+    }
+    fn describe(&self) -> String {
+        format!("port {} {}", self.port, self.leg.describe())
+    }
+}
+
+// A route to loopback `port`, on the runtime of the direct test route, and
+// its counter.
+pub fn port_route(port: u16) -> (Arc<RouteDialer>, Arc<PortRoute>) {
+    let route = Arc::new(PortRoute {
+        leg: AddressPlanned::loopback_for_tests("port route", UNREACHED),
+        port,
+        dials: AtomicUsize::new(0),
+        gate: tokio::sync::watch::channel(false).0,
+        waited: (Mutex::new(0), Condvar::new()),
+    });
+    let direct = RouteDialer::direct_for_tests();
+    let dialer = Arc::new(RouteDialer {
+        inner: route.clone(),
+        plan: None,
+        egress_controls: Arc::clone(&direct.egress_controls),
+        runtime: direct.runtime.clone(),
+        server: 1,
+        direction: Default::default(),
+    });
+    (dialer, route)
+}
+
+// `dialer`'s route in a new dialer, as a rebuilt client holds a route that
+// stays saved: the same route, its legs live.
+pub fn same_route(dialer: &Arc<RouteDialer>) -> Arc<RouteDialer> {
+    Arc::new(RouteDialer {
+        inner: Arc::clone(&dialer.inner),
+        plan: dialer.plan.clone(),
+        egress_controls: Arc::clone(&dialer.egress_controls),
+        runtime: dialer.runtime.clone(),
+        server: dialer.server,
+        direction: dialer.direction,
     })
 }
 

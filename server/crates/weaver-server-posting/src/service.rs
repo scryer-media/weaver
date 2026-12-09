@@ -273,6 +273,8 @@ pub(crate) enum StopReason {
     Hold = 2,
     Cancel = 3,
     Shutdown = 4,
+    // A server change left no server the job may post to.
+    NoServer = 5,
 }
 
 impl StopReason {
@@ -282,6 +284,7 @@ impl StopReason {
             2 => Self::Hold,
             3 => Self::Cancel,
             4 => Self::Shutdown,
+            5 => Self::NoServer,
             _ => Self::None,
         }
     }

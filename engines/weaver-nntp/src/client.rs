@@ -1372,12 +1372,9 @@ impl NntpClient {
         // connect was the post-holdoff probe, let the next caller ask.
         self.pool
             .release_over_limit_probe(ServerId(server_idx), admission);
-        let booking = self.pool.dial_failure_booking(
-            server_idx,
-            role,
-            error,
-            crate::pool::DialSide::Lane,
-        );
+        let booking =
+            self.pool
+                .dial_failure_booking(server_idx, role, error, crate::pool::DialSide::Lane);
         if let Some(scope) = booking.hold {
             self.pool
                 .note_blocking_connect_failure(server_idx, role, scope);

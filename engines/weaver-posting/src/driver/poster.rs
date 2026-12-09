@@ -11,6 +11,7 @@
 // other work while the job waits. Work goes to a worker holding a lane
 // before one with none dials.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use weaver_nntp::pool::ServerId;
@@ -21,6 +22,7 @@ use weaver_nntp::{BlockingPostLane, NntpError, PostDisposition, PostFailure};
 use super::ledger::{Ledger, Work, next_work};
 use super::stack::ReadyArticle;
 use super::{PostJobError, READ_CHUNK_BYTES, Run};
+use crate::cancel::StopSignal;
 use crate::clock::Clock;
 use crate::holds::{PostHold, PostHoldCode};
 use crate::identity::FileRef;
@@ -34,9 +36,17 @@ enum NoLaneNow {
     // Wait for a lane to come back, or for the retry time.
     Busy,
     // Every connection of `servers` is taken: wait for one to come back.
-    // `held` when they are all taken by work in flight, so the wait is
-    // reported; not when an idle download lane was asked to give one up.
-    Full { servers: Vec<ServerId> },
+    // Reported as connections all taken only `by_others`: when work other
+    // than the job's own lanes and its route's probe holds one. Held by the
+    // job's own alone, the wait keeps the hold their own state gives.
+    Full {
+        servers: Vec<ServerId>,
+        by_others: bool,
+    },
+    // Every server a new lane may come from now has a posting route with no
+    // leg that carries, and the others back off: wait, reported as the route
+    // down, until the first of those others may be dialled again.
+    RouteDownBackingOff,
     // The posting route has no leg up: wait for one, held.
     RouteDown,
     // Ask again at once.
@@ -60,6 +70,8 @@ struct Worker<'r, 'a, 'b, L, C> {
     ledger: &'r Ledger<'b>,
     // The servers lanes come from, when the lanes name them.
     servers: Vec<ServerId>,
+    // The switch of the lanes `servers` was read after.
+    switched: u64,
     // The article's headers and `=ybegin` lines, sent as its first write.
     head: Vec<u8>,
 }
@@ -78,6 +90,7 @@ pub(super) fn posting_worker<L: PostingLanes, C: Clock>(run: &Run<'_, L, C>, led
         run,
         ledger,
         servers: run.lanes.servers(),
+        switched: 0,
         head: Vec::with_capacity(4096),
     };
     worker.work();
@@ -88,6 +101,11 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
         let shared = &self.ledger.shared;
         let mut lane: Option<BlockingPostLane> = None;
         loop {
+            let switched = shared.lanes_switched.load(Ordering::Acquire);
+            if switched != self.switched {
+                self.switched = switched;
+                self.servers = self.run.lanes.servers();
+            }
             match next_work(self.run, shared, lane.is_some()) {
                 Work::Exit => break,
                 // The job has had nothing to do for the idle hold: the lane
@@ -347,7 +365,7 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                 .progress
                 .holds
                 .hold(PostHold::of(PostHoldCode::ConnectionsBusy));
-            run.lanes.wait_for_room(&failure.error, &shared.signal);
+            run.lanes.wait_for_room(&failure.error, &self.lane_signal());
         }
         let now = run.clock.now();
         let mut state = shared.lock();
@@ -359,7 +377,7 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
             message_id,
             encoded_bytes,
             body_sent,
-            (&failure.error, failure.point, verdict.disposition),
+            (&failure.error, failure.point, verdict),
             now,
         );
         state.worked(now);
@@ -375,8 +393,14 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
     ) -> Result<&'l mut BlockingPostLane, NoLaneNow> {
         let shared = &self.ledger.shared;
         if lane.is_none() {
-            let clear = {
-                let state = shared.lock();
+            let (clear, signal) = {
+                let mut state = shared.lock();
+                // No lane opens while the lanes switch, nor from servers read
+                // before they did.
+                if state.switching || shared.lanes_switched.load(Ordering::Acquire) != self.switched
+                {
+                    return Err(NoLaneNow::Again);
+                }
                 let now = self.run.clock.now();
                 if state.redial_wait(&self.servers, now).is_some() {
                     return Err(NoLaneNow::BackingOff);
@@ -385,23 +409,40 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                     .servers
                     .iter()
                     .any(|&server| state.backing_off(server, now));
-                backing_off.then(|| {
+                let clear = backing_off.then(|| {
                     self.servers
                         .iter()
                         .copied()
                         .filter(|&server| !state.backing_off(server, now))
                         .collect::<Vec<_>>()
-                })
+                });
+                state.lanes_open += 1;
+                (clear, Arc::clone(&state.lane_signal))
             };
             let acquired = match &clear {
-                Some(servers) => self.run.lanes.acquire_from(servers, &shared.signal),
-                None => self.run.lanes.acquire(&shared.signal),
+                Some(servers) => self.run.lanes.acquire_from(servers, &signal),
+                None => self.run.lanes.acquire(&signal),
             };
+            if acquired.is_err() {
+                self.lane_closed();
+            }
             match acquired {
                 Ok(acquired) => {
-                    shared
-                        .lock()
-                        .note_watch(acquired.server_id(), acquired.upload_watch());
+                    let mut state = shared.lock();
+                    // A dial under way when a switch began, or made on a
+                    // client a rebuild has since left behind, sends nothing
+                    // there: the lane goes back unused, and the work with it.
+                    if state.switching
+                        || shared.lanes_switched.load(Ordering::Acquire) != self.switched
+                        || !self.run.lanes.in_force()
+                    {
+                        drop(state);
+                        *lane = Some(acquired);
+                        self.give_back(lane);
+                        return Err(NoLaneNow::Again);
+                    }
+                    state.note_watch(acquired.server_id(), acquired.upload_watch());
+                    drop(state);
                     *lane = Some(acquired);
                 }
                 Err(NoLane::Stop {
@@ -418,7 +459,15 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                 Err(NoLane::Busy) => return Err(NoLaneNow::Busy),
                 // Whether or not an idle download lane was recalled for it,
                 // the lane waits for a connection to come back.
-                Err(NoLane::Full { servers, .. }) => return Err(NoLaneNow::Full { servers }),
+                Err(NoLane::Full {
+                    servers, by_others, ..
+                }) => return Err(NoLaneNow::Full { servers, by_others }),
+                // Asked only of the servers not backing off: their routes
+                // coming back is not all the lane waits for, since a server
+                // backing off may be dialled again first.
+                Err(NoLane::RouteDown) if clear.is_some() => {
+                    return Err(NoLaneNow::RouteDownBackingOff);
+                }
                 Err(NoLane::RouteDown) => return Err(NoLaneNow::RouteDown),
                 Err(NoLane::Contended) => return Err(NoLaneNow::Again),
                 Err(NoLane::Ended) => return Err(NoLaneNow::Stopped),
@@ -445,7 +494,7 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                 None => holding = Some(self.run.progress.holds.hold(hold)),
                 Some(holding) => holding.set(hold),
             }
-            if !watch.wait_change(change, self.ledger.shared.signal.stopped()) {
+            if !watch.wait_change(change, self.lane_signal().stopped()) {
                 return;
             }
         }
@@ -481,23 +530,27 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
     // until it may be dialled. A contended pick is tried again at once.
     fn after_no_lane(&self, none: NoLaneNow) {
         let holds = &self.run.progress.holds;
-        let shared = &self.ledger.shared;
         match none {
             NoLaneNow::Busy => {
                 let _held = holds.hold(PostHold::of(PostHoldCode::ServerBusy));
                 self.wait_busy();
             }
-            NoLaneNow::Full { servers } => {
-                let _held = holds.hold(PostHold::of(PostHoldCode::ConnectionsBusy));
-                if !self.run.lanes.wait_for_lane(&servers, &shared.signal) {
+            NoLaneNow::Full { servers, by_others } => {
+                let _held =
+                    by_others.then(|| holds.hold(PostHold::of(PostHoldCode::ConnectionsBusy)));
+                if !self.run.lanes.wait_for_lane(&servers, &self.lane_signal()) {
                     self.wait_busy();
                 }
             }
             NoLaneNow::RouteDown => {
                 let _held = holds.hold(PostHold::of(PostHoldCode::RouteDown));
-                if !self.run.lanes.wait_route_up(&shared.signal) {
+                if !self.run.lanes.wait_route_up(&self.lane_signal()) {
                     self.wait_busy();
                 }
+            }
+            NoLaneNow::RouteDownBackingOff => {
+                let _held = holds.hold(PostHold::of(PostHoldCode::RouteDown));
+                self.wait_backoff_end();
             }
             NoLaneNow::BackingOff => self.wait_redial(),
             NoLaneNow::Stopped | NoLaneNow::Again => {}
@@ -512,7 +565,7 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
         let holds = &self.run.progress.holds;
         let mut holding = None;
         let mut state = shared.lock();
-        while !state.finished() && !shared.halted() {
+        while !state.finished() && !state.switching && !shared.halted() {
             let now = self.run.clock.now();
             let Some(until) = state.redial_wait(&self.servers, now) else {
                 return;
@@ -535,6 +588,23 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
         }
     }
 
+    // Wait until the first of the servers now backing off may be dialled
+    // again, or the job ends.
+    fn wait_backoff_end(&self) {
+        let shared = &self.ledger.shared;
+        let mut state = shared.lock();
+        let Some(until) = state.backoff_ends(&self.servers, self.run.clock.now()) else {
+            return;
+        };
+        while !state.finished()
+            && !state.switching
+            && !shared.halted()
+            && self.run.clock.now() < until
+        {
+            state = self.run.clock.wait(&shared.woken, state, Some(until));
+        }
+    }
+
     // No lane now: wait until another worker gives one back, the job ends,
     // or the retry time comes.
     fn wait_busy(&self) {
@@ -547,6 +617,7 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
             .now()
             .saturating_add(self.run.job.limits.busy_retry);
         while !state.finished()
+            && !state.switching
             && state.lane_returns == returns
             && self.run.clock.now() < deadline
             && !shared.halted()
@@ -564,7 +635,23 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
 
     fn lane_returned(&self) {
         let shared = &self.ledger.shared;
-        shared.lock().lane_returns += 1;
+        let mut state = shared.lock();
+        state.lane_returns += 1;
+        state.lanes_open -= 1;
+        drop(state);
         shared.woken.notify_all();
+    }
+
+    // A lane being opened came to nothing.
+    fn lane_closed(&self) {
+        let shared = &self.ledger.shared;
+        shared.lock().lanes_open -= 1;
+        shared.woken.notify_all();
+    }
+
+    // What ends this worker's waits for a lane, for room or for an egress:
+    // the job's stop, or a switch of the lanes.
+    fn lane_signal(&self) -> Arc<StopSignal> {
+        Arc::clone(&self.ledger.shared.lock().lane_signal)
     }
 }

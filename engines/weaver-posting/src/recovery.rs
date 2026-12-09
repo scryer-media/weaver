@@ -381,13 +381,19 @@ pub fn create_par3(
     let base = par2_base(files);
     let mut access = DiskSourceAccess::with_options(execution.clone());
     let mut sources = Vec::with_capacity(files.len() + empty_files.len());
-    let names = files
+    // A file is read from its own path; an empty file, recorded by name
+    // alone, sits at its name below the set's base.
+    let sources_at = files
         .iter()
-        .map(|file| file.name.as_str())
-        .chain(empty_files.iter().map(String::as_str));
-    for (index, name) in names.enumerate() {
+        .map(|file| (file.name.as_str(), file.path.clone()))
+        .chain(
+            empty_files
+                .iter()
+                .map(|name| (name.as_str(), base.join(name))),
+        );
+    for (index, (name, path)) in sources_at.enumerate() {
         let source = SourceId(index as u64);
-        access.insert(source, base.join(name));
+        access.insert(source, path);
         sources.push(CreationSource {
             name: name.to_owned(),
             source,

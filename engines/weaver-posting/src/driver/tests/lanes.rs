@@ -9,6 +9,8 @@
 
 use std::collections::VecDeque;
 
+use weaver_nntp::pool::RouteStatus;
+
 use super::*;
 use crate::holds::LaneHolds;
 
@@ -205,9 +207,20 @@ fn holds_through(refusals: Vec<NoLane>) -> (Vec<Option<PostHoldCode>>, Option<Po
     (asked, harness.progress.holds.current())
 }
 
+// Every permit held, some by work other than the job's own lanes.
 fn full(recalled: bool) -> NoLane {
     NoLane::Full {
         recalled,
+        by_others: true,
+        servers: vec![ServerId(0)],
+    }
+}
+
+// Every permit held by the job's own lanes, opening or open.
+fn full_of_own_lanes() -> NoLane {
+    NoLane::Full {
+        recalled: false,
+        by_others: false,
         servers: vec![ServerId(0)],
     }
 }
@@ -246,6 +259,250 @@ fn every_wait_for_a_lane_reports_its_code() {
     assert_eq!(asked, vec![None, Some(PostHoldCode::ServerBusy)]);
     let (asked, _) = holds_through(vec![NoLane::RouteDown]);
     assert_eq!(asked, vec![None, Some(PostHoldCode::RouteDown)]);
+}
+
+// A server whose permits only the job's own lanes hold is not reported as
+// connections all taken: the wait shows nothing new, and the hold the lanes
+// had before stays.
+#[test]
+fn a_server_full_of_the_jobs_own_lanes_keeps_the_hold_it_had() {
+    let (asked, after) = holds_through(vec![full_of_own_lanes(), full_of_own_lanes()]);
+    assert_eq!(asked, vec![None, None, None]);
+    assert_eq!(after, None);
+    let (asked, after) = holds_through(vec![
+        NoLane::RouteDown,
+        full_of_own_lanes(),
+        NoLane::Busy,
+        full_of_own_lanes(),
+    ]);
+    let down = Some(PostHoldCode::RouteDown);
+    let busy = Some(PostHoldCode::ServerBusy);
+    assert_eq!(asked, vec![None, down, down, busy, busy]);
+    assert_eq!(after, None, "cleared once the article is sent");
+}
+
+// The live sequence of a posting route whose tunnel went down, as the pool
+// answers a posting lane at each moment: the job's own lane dialling while
+// the route still counts as up; the route's probe holding its one socket and
+// the server's one permit; the route with no leg up; the route back. Each
+// answer is the hold the job shows, and a permit held by a download is
+// connections all taken.
+#[test]
+fn the_pool_answers_each_moment_of_a_route_going_down_with_its_hold() {
+    let runtime = runtime();
+    let (download, _) = scripted_route(&runtime, vec![1]);
+    let (post, post_route) = scripted_route(&runtime, vec![1]);
+    // Nothing is dialled: every answer comes before a dial.
+    let client = pool_client(9, 1, download, Some(post));
+    let pool = client.pool();
+    let lanes = PoolLanes::new(&client, ServerId(0));
+    let stop = StopSignal::new();
+
+    // The job's own lane holds the one permit, dialling.
+    let own = pool.hold_post_lane_for_test(ServerId(0)).unwrap();
+    assert!(matches!(
+        lanes.acquire(&stop),
+        Err(NoLane::Full {
+            by_others: false,
+            ..
+        })
+    ));
+    // The route cools: down, whoever holds the permit.
+    post_route.set_targets(vec![0]);
+    assert_eq!(
+        pool.route_status(ServerId(0), RouteRole::Post),
+        RouteStatus::Down
+    );
+    assert!(matches!(lanes.acquire(&stop), Err(NoLane::RouteDown)));
+    drop(own);
+    assert!(matches!(lanes.acquire(&stop), Err(NoLane::RouteDown)));
+
+    // The leg comes back for its probe, which holds the permit and socket.
+    post_route.set_targets(vec![1]);
+    let probe = pool
+        .hold_route_probe_for_test(ServerId(0), RouteRole::Post)
+        .unwrap();
+    assert_eq!(
+        pool.route_status(ServerId(0), RouteRole::Post),
+        RouteStatus::Probing
+    );
+    assert!(matches!(lanes.acquire(&stop), Err(NoLane::RouteDown)));
+    // The wait for the route ends when the probe gives its socket back.
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| lanes.wait_route_up(&stop));
+        drop(probe);
+        assert!(waiting.join().unwrap());
+    });
+    assert_eq!(
+        pool.route_status(ServerId(0), RouteRole::Post),
+        RouteStatus::Up
+    );
+
+    // A download holds the permit: connections all taken.
+    let download_lane = pool.hold_download_lane_for_test(ServerId(0)).unwrap();
+    assert!(matches!(
+        lanes.acquire(&stop),
+        Err(NoLane::Full {
+            by_others: true,
+            ..
+        })
+    ));
+    assert!(pool.permit_held_by_other_work(ServerId(0)));
+    drop(download_lane);
+    assert!(!pool.permit_held_by_other_work(ServerId(0)));
+}
+
+// A lane asked only of the servers not backing off, whose routes are all
+// down, holds the job as the route down until the server backing off may be
+// dialled again, and is then dialled from it: the route's wait does not hide
+// a server that could post.
+#[test]
+fn a_route_down_beside_a_server_backing_off_waits_for_the_backoff() {
+    struct TwoServers<'a> {
+        inner: PoolLanes<'a>,
+        asked: Mutex<Vec<Vec<ServerId>>>,
+    }
+    impl PostingLanes for TwoServers<'_> {
+        fn acquire(&self, stop: &StopSignal) -> Result<BlockingPostLane, NoLane> {
+            self.asked
+                .lock()
+                .unwrap()
+                .push(vec![ServerId(0), ServerId(1)]);
+            self.inner.acquire(stop)
+        }
+        fn servers(&self) -> Vec<ServerId> {
+            vec![ServerId(0), ServerId(1)]
+        }
+        fn acquire_from(
+            &self,
+            servers: &[ServerId],
+            stop: &StopSignal,
+        ) -> Result<BlockingPostLane, NoLane> {
+            self.asked.lock().unwrap().push(servers.to_vec());
+            // Server 1's route is down.
+            if servers == [ServerId(1)] {
+                return Err(NoLane::RouteDown);
+            }
+            self.inner.acquire(stop)
+        }
+        fn wait_route_up(&self, _: &StopSignal) -> bool {
+            panic!("the route's wait would miss the end of the backoff")
+        }
+        fn wait_for_room(&self, error: &NntpError, stop: &StopSignal) -> bool {
+            self.inner.wait_for_room(error, stop)
+        }
+    }
+    let files = make_files(&[50_000]);
+    // The first offer is lost: server 0 backs off for a second.
+    let harness = Harness::new(
+        Script {
+            hang_offers: [1].into_iter().collect(),
+            ..Script::default()
+        },
+        1,
+    );
+    let mut job = job(&files, 1);
+    job.check = false;
+    let lanes = TwoServers {
+        inner: PoolLanes::new(&harness.client, ServerId(0)),
+        asked: Mutex::new(Vec::new()),
+    };
+    let reads = std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = harness.run_on(&job, &lanes);
+            harness.clock.finish();
+            result
+        });
+        let mut reads = Vec::new();
+        while let Some(at) = harness.clock.wait_quiet(threads(&job)) {
+            reads.push((at, harness.progress.holds.current().map(|hold| hold.code)));
+            harness.clock.advance_to(at);
+        }
+        running.join().unwrap().expect("the job is delivered");
+        reads
+    });
+    assert_eq!(reads, vec![(REDIAL_FIRST, Some(PostHoldCode::RouteDown))]);
+    assert_eq!(
+        lanes.asked.into_inner().unwrap(),
+        vec![
+            vec![ServerId(0), ServerId(1)],
+            vec![ServerId(1)],
+            vec![ServerId(0), ServerId(1)],
+        ]
+    );
+    assert_eq!(harness.progress.holds.current(), None);
+    assert_eq!(harness.server.lock().articles().len(), 1);
+}
+
+// A lane whose route reported the stream aborted under it, and then lost
+// its offer, is booked as a route loss: the server does not back off, the
+// job is not held for it, and the article goes again on the next lane at
+// once. The same loss on a lane whose route stands backs the server off.
+#[test]
+fn a_lost_offer_on_a_lost_route_does_not_back_the_server_off() {
+    struct LostRoutes<'a> {
+        inner: PoolLanes<'a>,
+        clock: &'a ManualClock,
+        lost: bool,
+        dials: Mutex<Vec<Duration>>,
+    }
+    impl PostingLanes for LostRoutes<'_> {
+        fn acquire(&self, stop: &StopSignal) -> Result<BlockingPostLane, NoLane> {
+            let mut lane = self.inner.acquire(stop)?;
+            self.dials.lock().unwrap().push(self.clock.now());
+            if self.lost {
+                lane.lose_route_for_test();
+            }
+            Ok(lane)
+        }
+        fn wait_for_room(&self, error: &NntpError, stop: &StopSignal) -> bool {
+            self.inner.wait_for_room(error, stop)
+        }
+    }
+    for lost in [true, false] {
+        let files = make_files(&[50_000]);
+        let harness = Harness::new(
+            Script {
+                hang_offers: [1].into_iter().collect(),
+                ..Script::default()
+            },
+            1,
+        );
+        let mut job = job(&files, 1);
+        job.check = false;
+        let lanes = LostRoutes {
+            inner: PoolLanes::new(&harness.client, ServerId(0)),
+            clock: &harness.clock,
+            lost,
+            dials: Mutex::new(Vec::new()),
+        };
+        let reads = std::thread::scope(|scope| {
+            let running = scope.spawn(|| {
+                let result = harness.run_on(&job, &lanes);
+                harness.clock.finish();
+                result
+            });
+            let mut reads = Vec::new();
+            while let Some(at) = harness.clock.wait_quiet(threads(&job)) {
+                reads.push((at, harness.progress.holds.current().map(|hold| hold.code)));
+                harness.clock.advance_to(at);
+            }
+            running.join().unwrap().expect("the job is delivered");
+            reads
+        });
+        let dials = lanes.dials.into_inner().unwrap();
+        if lost {
+            assert_eq!(reads, vec![], "nothing waited on");
+            assert_eq!(dials, secs(&[0, 0]));
+        } else {
+            assert_eq!(
+                reads,
+                vec![(REDIAL_FIRST, Some(PostHoldCode::ServerBackingOff))]
+            );
+            assert_eq!(dials, vec![Duration::ZERO, REDIAL_FIRST]);
+        }
+        assert_eq!(harness.server.lock().articles().len(), 1, "lost: {lost}");
+    }
 }
 
 // Lanes that wait for different reasons in turn report each in turn, and

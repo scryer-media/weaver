@@ -49,9 +49,22 @@ pub enum PostPoint {
 pub struct PostFailure {
     pub point: PostPoint,
     pub error: NntpError,
+    // The connection's route went away under it (see
+    // `ConnectionOutcome::route_lost`): a failure of its transport then says
+    // nothing of the server.
+    pub route_lost: bool,
 }
 
 impl PostFailure {
+    // A failure at `point`, on a connection whose route stands.
+    pub fn new(point: PostPoint, error: NntpError) -> Self {
+        Self {
+            point,
+            error,
+            route_lost: false,
+        }
+    }
+
     pub fn verdict(&self) -> PostVerdict {
         post_verdict(self)
     }
@@ -77,10 +90,14 @@ pub enum PostDisposition {
 }
 
 // A failed POST's disposition, and whether its connection may post again.
+// `route_lost` when the failure is the loss of the connection's route, not
+// a fault of the server: it is booked against neither the server nor its
+// redial backoff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PostVerdict {
     pub disposition: PostDisposition,
     pub keep_connection: bool,
+    pub route_lost: bool,
 }
 
 // What a failure means for its article. A connection is kept only when the
@@ -113,9 +130,24 @@ pub fn post_verdict(failure: &PostFailure) -> PostVerdict {
         }
         (_, PostPoint::AwaitingReply) => (PostDisposition::CheckBeforeResend, false),
     };
+    // Only a failure of the connection itself is the route's: an answer the
+    // server gave, however it reads, is the server's.
+    let route_lost = failure.route_lost
+        && !matches!(
+            failure.error,
+            NntpError::UnexpectedResponse { .. }
+                | NntpError::MalformedResponse(_)
+                | NntpError::PostingFailed { .. }
+                | NntpError::Stopped
+        )
+        && matches!(
+            disposition,
+            PostDisposition::ResendSameId | PostDisposition::CheckBeforeResend
+        );
     PostVerdict {
         disposition,
         keep_connection,
+        route_lost,
     }
 }
 
@@ -215,6 +247,15 @@ impl BlockingPostLane {
         self.server_id
     }
 
+    // The lane's route reports the stream aborted under it, as a route that
+    // went away does: see `ConnectionOutcome::route_lost`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn lose_route_for_test(&mut self) {
+        let route = Arc::new(weaver_tunnel::bridge::ConnectionOutcome::default());
+        route.route_lost();
+        self.conn.route_outcome = Some(route);
+    }
+
     pub fn stable_server_id(&self) -> StableServerId {
         self.stable_server_id
     }
@@ -300,10 +341,7 @@ impl BlockingPostLane {
                 .lost
                 .as_ref()
                 .map_or(NntpError::ConnectionClosed, clone_nntp_error);
-            return Err(PostFailure {
-                point: PostPoint::BeforeArticle,
-                error,
-            });
+            return Err(self.on_route(PostFailure::new(PostPoint::BeforeArticle, error)));
         }
         if let Err(failure) = self.offer() {
             return Err(self.failed(failure));
@@ -325,9 +363,20 @@ impl BlockingPostLane {
     // A failure of this lane's POST: a connection the server left in an
     // unknown place is not used again.
     fn failed(&mut self, failure: PostFailure) -> PostFailure {
+        let failure = self.on_route(failure);
         if !failure.verdict().keep_connection {
             self.lose(clone_nntp_error(&failure.error));
         }
+        failure
+    }
+
+    // `failure`, marked when the connection's route went away under it.
+    fn on_route(&self, mut failure: PostFailure) -> PostFailure {
+        failure.route_lost = self
+            .conn
+            .route_outcome
+            .as_ref()
+            .is_some_and(|route| route.lost_route());
         failure
     }
 
@@ -360,7 +409,7 @@ impl BlockingPostLane {
 
     // POST, and the server's offer to take the article (340).
     fn offer(&mut self) -> std::result::Result<(), PostFailure> {
-        let at = |point| move |error| PostFailure { point, error };
+        let at = |point| move |error| PostFailure::new(point, error);
 
         let before = self.conn.command_bytes_sent;
         let written = self.conn.write_command_frame(&Command::Post);
@@ -392,10 +441,7 @@ impl BlockingPostLane {
                     "server refuses posting"
                 );
             }
-            return Err(PostFailure {
-                point: PostPoint::BeforeArticle,
-                error,
-            });
+            return Err(PostFailure::new(PostPoint::BeforeArticle, error));
         }
         server_caps::note_posting_accepted(&self.conn.host, self.conn.port);
         Ok(())
@@ -403,7 +449,7 @@ impl BlockingPostLane {
 
     // The terminator, and the server's reply to the article.
     fn end_article(&mut self, deadline: Instant) -> std::result::Result<Posted, PostFailure> {
-        let at = |point| move |error| PostFailure { point, error };
+        let at = |point| move |error| PostFailure::new(point, error);
 
         self.conn
             .write_bytes_before(ARTICLE_TERMINATOR, deadline)
@@ -424,10 +470,10 @@ impl BlockingPostLane {
                 server_message_id: named_message_id(&reply.message),
             });
         }
-        Err(PostFailure {
-            point: PostPoint::AwaitingReply,
-            error: NntpError::from_status(reply.code, &reply.message),
-        })
+        Err(PostFailure::new(
+            PostPoint::AwaitingReply,
+            NntpError::from_status(reply.code, &reply.message),
+        ))
     }
 
     // Which of `message_ids` the server holds, on this lane's connection.
@@ -513,19 +559,15 @@ impl PostInFlight<'_> {
                     Err(_) => {
                         self.ended = true;
                         self.lane.lose(NntpError::Stopped);
-                        Err(PostFailure {
-                            point: PostPoint::Sending,
-                            error: NntpError::Stopped,
-                        })
+                        Err(PostFailure::new(PostPoint::Sending, NntpError::Stopped))
                     }
                 }
             }
             Err(error) => {
                 self.ended = true;
-                Err(self.lane.failed(PostFailure {
-                    point: PostPoint::Sending,
-                    error,
-                }))
+                Err(self
+                    .lane
+                    .failed(PostFailure::new(PostPoint::Sending, error)))
             }
         }
     }
@@ -540,10 +582,9 @@ impl PostInFlight<'_> {
                 .lost
                 .as_ref()
                 .map_or(NntpError::ConnectionClosed, clone_nntp_error);
-            return Err(PostFailure {
-                point: PostPoint::Sending,
-                error,
-            });
+            return Err(self
+                .lane
+                .on_route(PostFailure::new(PostPoint::Sending, error)));
         }
         self.ended = true;
         let deadline = self.deadline;

@@ -11,7 +11,7 @@
 | `POSTING` | Its articles are being posted. | no |
 | `CHECKING` | Every article is sent; the last checks on the server are under way. | no |
 | `PAUSED` | Paused by the operator, or because its state could not be saved (`errorCode` `POSTING_SAVE_FAILED`). Staging kept. `ResumeUploadJob` queues it again. | no |
-| `HELD` | Held because posting was switched off during its run, or no server may post (`errorCode` `POSTING_NO_SERVER`). Staging kept. Turning posting on, or a server that may post, queues held jobs again; `ResumeUploadJob` does too. | no |
+| `HELD` | Held because posting was switched off during its run, or no server may post (`errorCode` `POSTING_NO_SERVER`), also when a server edit during its run leaves none. Staging kept. Turning posting on, or a server that may post, queues held jobs again; `ResumeUploadJob` does too. | no |
 | `POSTED` | Every article posted and its NZB written. | yes |
 | `FAILED` | Stopped by an error; `errorCode` says which. | yes |
 | `CANCELLED` | Cancelled by the operator. No NZB. | yes |
