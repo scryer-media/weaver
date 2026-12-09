@@ -62,6 +62,16 @@ type sniffEvent struct {
 	Packets    *uint64 `json:"packets,omitempty"`
 	Drops      *uint64 `json:"drops,omitempty"`
 	Note       string  `json:"note,omitempty"`
+	// The -swarm fields: a flow's transport; a KRPC message's type, query,
+	// transaction and the peers its values carry; the peers a ut_pex message
+	// adds (also in Peers); a ut_metadata message's type and piece.
+	Proto   string   `json:"proto,omitempty"`
+	KRPC    string   `json:"krpc,omitempty"`
+	Query   string   `json:"query,omitempty"`
+	Txn     string   `json:"txn,omitempty"`
+	Peers   []string `json:"peers,omitempty"`
+	MsgType *int64   `json:"msg_type,omitempty"`
+	Piece   *int64   `json:"piece,omitempty"`
 }
 
 // maxPending bounds the out-of-order bytes held per direction. A hole that
@@ -106,6 +116,9 @@ type sniffer struct {
 	httpPorts  map[uint16]bool
 	emit       func(sniffEvent)
 	nowFunc    func() time.Time
+	// swarm turns on the public swarm gate's decoding (swarm.go).
+	swarm bool
+	flows flowBook
 }
 
 func newSniffer(ports []uint16, emit func(sniffEvent)) *sniffer {
@@ -310,6 +323,7 @@ func (s *sniffer) handleUDP(srcIP, dstIP, dgram []byte) {
 	sport := binary.BigEndian.Uint16(dgram[0:2])
 	dport := binary.BigEndian.Uint16(dgram[2:4])
 	payload := dgram[8:]
+	s.noteFlow("udp", srcIP, sport, dstIP, dport)
 	ev := sniffEvent{
 		Time: s.nowFunc().UTC().Format(time.RFC3339Nano),
 		Src:  endpoint(srcIP, sport), Dst: endpoint(dstIP, dport), Bytes: len(payload),
@@ -328,6 +342,9 @@ func (s *sniffer) handleUDP(srcIP, dstIP, dgram []byte) {
 	case len(payload) > 0 && payload[0] == 'd' && bytes.Contains(payload, []byte("1:y1:")):
 		ev.Kind = "dht"
 		ev.FirstBytes = printable(payload[:min(len(payload), 64)])
+		if s.swarm {
+			krpcFields(&ev, payload)
+		}
 	default:
 		return
 	}
@@ -340,6 +357,9 @@ func (s *sniffer) handleTCP(srcIP, dstIP, seg []byte) {
 	}
 	sport := binary.BigEndian.Uint16(seg[0:2])
 	dport := binary.BigEndian.Uint16(seg[2:4])
+	if seg[13]&0x12 == 0x02 { // SYN without ACK: src opened the connection
+		s.noteFlow("tcp", srcIP, sport, dstIP, dport)
+	}
 	if len(s.ports) > 0 && !s.ports[sport] && !s.ports[dport] && !s.httpPorts[sport] && !s.httpPorts[dport] {
 		return
 	}
@@ -785,9 +805,14 @@ func (s *sniffer) handleExtended(dir *direction, extID int64, payload []byte) {
 	// A message dir sends uses the id the receiving side assigned.
 	if dir.reverse != nil && dir.reverse.peerM != nil {
 		if id, ok := dir.reverse.peerM["ut_pex"]; ok && id == extID && id != 0 {
-			s.emitEvent(dir, sniffEvent{Kind: "ut_pex", ExtID: &extID, Bytes: len(payload)})
+			ev := sniffEvent{Kind: "ut_pex", ExtID: &extID, Bytes: len(payload)}
+			if s.swarm {
+				ev.Peers = pexAdded(payload)
+			}
+			s.emitEvent(dir, ev)
 		}
 	}
+	s.swarmExtended(dir, extID, payload)
 }
 
 func printable(raw []byte) string {

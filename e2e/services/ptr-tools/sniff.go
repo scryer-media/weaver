@@ -18,6 +18,7 @@ func runSniff(args []string) error {
 	out := fs.String("out", "", "append JSON lines here as well as stdout")
 	portsFlag := fs.String("ports", "", "comma-separated TCP ports to follow (empty = all)")
 	httpFlag := fs.String("http-ports", "", "comma-separated tracker HTTP ports whose requests and answers are decoded")
+	swarm := fs.Bool("swarm", false, "also report every flow opened or answered, KRPC message types, ut_pex added peers and ut_metadata messages (the public swarm gate)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -61,6 +62,7 @@ func runSniff(args []string) error {
 	}
 	// capture emits "start" itself, once the socket is open.
 	s := newSniffer(ports, emit)
+	s.swarm = *swarm
 	for _, p := range httpPorts {
 		s.httpPorts[p] = true
 	}
