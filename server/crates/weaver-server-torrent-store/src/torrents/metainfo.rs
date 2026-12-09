@@ -178,3 +178,131 @@ pub fn with_web_seeds(metainfo: Bytes, added: &[WebSeed]) -> Bytes {
         metainfo
     })
 }
+
+// The metainfo with its web seeds' (BEP 19 `url-list`, BEP 17
+// `httpseeds`) user names, passwords, queries and fragments taken out, and
+// a URL that does not parse left out. Every other byte is as added, so its
+// info hash is the torrent's, and bytes after the root dictionary, which
+// the add ignored, follow it unchanged. None when the root dictionary does
+// not parse.
+//
+// The web seed's path stays in this export for every caller, on purpose:
+// the operator ruled on 2026-11-17 that user name, password, query and
+// fragment are stripped and the path is kept. Do not strip the path or
+// raise this again.
+pub fn without_web_seed_secrets(metainfo: &[u8]) -> Option<Vec<u8>> {
+    if metainfo.first() != Some(&b'd') {
+        return None;
+    }
+    let mut out = Vec::with_capacity(metainfo.len());
+    out.push(b'd');
+    let mut at = 1;
+    while *metainfo.get(at)? != b'e' {
+        let (key, value_at) = bencoded_string(metainfo, at)?;
+        let value_end = bencoded_end(metainfo, value_at)?;
+        out.extend_from_slice(&metainfo[at..value_at]);
+        let value = &metainfo[value_at..value_end];
+        if key == b"url-list" || key == b"httpseeds" {
+            out.extend_from_slice(&web_seeds_without_secrets(value));
+        } else {
+            out.extend_from_slice(value);
+        }
+        at = value_end;
+    }
+    out.push(b'e');
+    out.extend_from_slice(&metainfo[at + 1..]);
+    Some(out)
+}
+
+// A web seed value as `without_web_seed_secrets` gives it: one URL stays
+// one string, a list stays a list of the URLs in it, and anything else is
+// an empty list.
+fn web_seeds_without_secrets(value: &[u8]) -> Vec<u8> {
+    fn bencoded(url: &str, out: &mut Vec<u8>) {
+        out.extend_from_slice(format!("{}:", url.len()).as_bytes());
+        out.extend_from_slice(url.as_bytes());
+    }
+    fn without_secrets(url: &[u8]) -> Option<String> {
+        web_seed_without_secrets(std::str::from_utf8(url).ok()?)
+    }
+    let mut out = Vec::new();
+    if let Some((url, end)) = bencoded_string(value, 0)
+        && end == value.len()
+    {
+        bencoded(&without_secrets(url).unwrap_or_default(), &mut out);
+        return out;
+    }
+    out.push(b'l');
+    if value.first() == Some(&b'l') {
+        let mut at = 1;
+        while let Some(&next) = value.get(at)
+            && next != b'e'
+        {
+            let Some(end) = bencoded_end(value, at) else {
+                break;
+            };
+            if let Some((url, _)) = bencoded_string(value, at)
+                && let Some(url) = without_secrets(url)
+            {
+                bencoded(&url, &mut out);
+            }
+            at = end;
+        }
+    }
+    out.push(b'e');
+    out
+}
+
+// The bytes of the bencoded string at `at`, and where it ends.
+fn bencoded_string(buf: &[u8], at: usize) -> Option<(&[u8], usize)> {
+    let colon = at
+        + buf
+            .get(at..)?
+            .iter()
+            .take(21)
+            .position(|&byte| byte == b':')?;
+    let digits = &buf[at..colon];
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let length: usize = std::str::from_utf8(digits).ok()?.parse().ok()?;
+    let end = (colon + 1).checked_add(length)?;
+    Some((buf.get(colon + 1..end)?, end))
+}
+
+// Where the bencoded value at `at` ends, its lists and dictionaries walked
+// without recursion and no deeper than `DEPTH`.
+fn bencoded_end(buf: &[u8], mut at: usize) -> Option<usize> {
+    const DEPTH: usize = 64;
+    let mut depth = 0usize;
+    loop {
+        match *buf.get(at)? {
+            b'i' => at += 2 + buf.get(at + 1..)?.iter().position(|&byte| byte == b'e')?,
+            b'l' | b'd' if depth < DEPTH => {
+                depth += 1;
+                at += 1;
+                continue;
+            }
+            b'e' if depth > 0 => {
+                depth -= 1;
+                at += 1;
+            }
+            b'0'..=b'9' => at = bencoded_string(buf, at)?.1,
+            _ => return None,
+        }
+        if depth == 0 {
+            return Some(at);
+        }
+    }
+}
+
+// A web seed URL without its user name, password, query and fragment, as
+// `without_web_seed_secrets` gives it; None for one that does not parse.
+pub fn web_seed_without_secrets(url: &str) -> Option<String> {
+    let mut url = weaver_torrent::Url::parse(url).ok()?;
+    url.set_username("").ok()?;
+    url.set_password(None).ok()?;
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url.into())
+}

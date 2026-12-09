@@ -37,6 +37,7 @@ pub mod posting;
 pub mod proxies;
 pub mod support;
 pub use weaver_server_torrents::{speed_test, torrents};
+pub use weaver_server_torrent_create as torrent_create;
 pub use weaver_torrent::core::torrent_metainfo::MAX_TORRENT_FILE_BYTES;
 pub mod update_check;
 pub mod vpn_accounts;

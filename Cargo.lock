@@ -7006,6 +7006,7 @@ dependencies = [
  "weaver-server-posting",
  "weaver-server-posting-store",
  "weaver-server-settings",
+ "weaver-server-torrent-create",
  "weaver-server-torrents",
  "weaver-torrent",
  "weaver-tunnel",
@@ -7456,6 +7457,30 @@ dependencies = [
  "tokio",
  "url",
  "weaver-server-base",
+]
+
+[[package]]
+name = "weaver-server-torrent-create"
+version = "0.17.8"
+dependencies = [
+ "blake3",
+ "bytes",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "weaver-server-base",
+ "weaver-server-composition",
+ "weaver-server-db",
+ "weaver-server-disk",
+ "weaver-server-posting",
+ "weaver-server-posting-store",
+ "weaver-server-settings",
+ "weaver-server-torrent-store",
+ "weaver-server-torrents",
+ "weaver-torrent",
 ]
 
 [[package]]
