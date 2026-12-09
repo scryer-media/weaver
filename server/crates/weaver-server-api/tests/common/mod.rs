@@ -54,6 +54,9 @@ pub struct TestHarness {
     // The posting service the schema holds, when the harness was built with
     // one.
     pub posting: Option<weaver_server_core::posting::PostingService>,
+    // The torrent creation service the schema holds, built beside a posting
+    // service with no torrent client, so torrents are off for it.
+    pub torrent_create: Option<weaver_server_core::torrent_create::TorrentCreateService>,
     _scheduler_task: JoinHandle<()>,
     _tempdir: tempfile::TempDir,
 }
@@ -319,6 +322,19 @@ impl TestHarness {
             }
             None => None,
         };
+        let torrent_create = match posting_enabled {
+            Some(_) => Some(
+                weaver_server_core::torrent_create::TorrentCreateService::start(
+                    db.clone(),
+                    weaver_server_core::torrent_create::TorrentCreateEnv::new(
+                        tempdir.path().to_path_buf(),
+                    ),
+                    None,
+                )
+                .await,
+            ),
+            None => None,
+        };
         let schema = build_schema(SchemaContext {
             handle: handle.clone(),
             pipeline_state: shared_state.clone(),
@@ -375,6 +391,7 @@ impl TestHarness {
             usage_recorder: usage_recorder.clone(),
             vpn_accounts,
             posting: posting.clone(),
+            torrent_create: torrent_create.clone(),
         });
 
         Self {
@@ -392,6 +409,7 @@ impl TestHarness {
             log_buffer,
             usage_recorder,
             posting,
+            torrent_create,
             _scheduler_task: scheduler_task,
             _tempdir: tempdir,
         }

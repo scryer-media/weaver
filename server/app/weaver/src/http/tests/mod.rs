@@ -2118,6 +2118,7 @@ mod restart_handler_tests;
 mod setup_handler_tests;
 mod torrent_graphql;
 mod upload_nzb_tests;
+mod upload_torrent_tests;
 
 #[tokio::test]
 async fn stored_backup_create_challenges_only_expired_administrators() {

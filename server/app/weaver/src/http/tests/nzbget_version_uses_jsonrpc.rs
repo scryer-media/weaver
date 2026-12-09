@@ -5266,6 +5266,7 @@ async fn archive_server_with(spawn_history_delete_worker: bool) -> ArchiveServer
         usage_recorder: None,
         vpn_accounts: None,
         posting: None,
+        torrent_create: None,
     });
     let app = nzbget_test_router(
         db.clone(),

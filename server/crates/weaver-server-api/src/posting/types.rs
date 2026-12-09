@@ -7,11 +7,17 @@ use weaver_server_core::Database;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::posting::store::{
     BUILT_IN_LANES, Layer, ObfuscationSetting, PackagingSetting, PostingProfile, PostingSettings,
-    RecoverySetting, ResolvedSettings, UploadJobRow, UploadKind, UploadStatus,
+    RecoverySetting, ResolvedSettings, TorrentJobFormat, UploadJobRow, UploadKind, UploadStatus,
+    UploadTorrentRow,
 };
 use weaver_server_core::posting::{LiveProgress, PlanPreview, PostingService};
 use weaver_server_core::tags::TagsQueries;
+use weaver_server_core::torrents::{redacted_tracker_url, web_seed_without_secrets};
+use weaver_server_core::torrent_create::{
+    TorrentCreateService, TorrentFormat, TorrentPreview, TrackerCopyOutcome,
+};
 
+use crate::auth::CallerScope;
 use crate::observability::{spawn_blocking_with, state_error};
 
 /// What an upload job uploads.
@@ -20,12 +26,15 @@ use crate::observability::{spawn_blocking_with, state_error};
 pub enum UploadKindGql {
     /// A post to usenet.
     Usenet,
+    /// A .torrent made from a file or folder, seeded when asked.
+    Torrent,
 }
 
 impl From<UploadKind> for UploadKindGql {
     fn from(kind: UploadKind) -> Self {
         match kind {
             UploadKind::Usenet => Self::Usenet,
+            UploadKind::Torrent => Self::Torrent,
         }
     }
 }
@@ -36,7 +45,8 @@ impl From<UploadKind> for UploadKindGql {
 pub enum UploadJobStatusGql {
     /// Waiting its turn.
     Queued,
-    /// Its inputs checked and its recovery set made.
+    /// Its inputs checked and its recovery set made; for a torrent job,
+    /// its files listed and hashed.
     Preparing,
     /// Its articles being posted.
     Posting,
@@ -52,6 +62,8 @@ pub enum UploadJobStatusGql {
     Failed,
     /// Cancelled by the operator.
     Cancelled,
+    /// A torrent job's .torrent made.
+    Created,
 }
 
 impl From<UploadStatus> for UploadJobStatusGql {
@@ -66,6 +78,7 @@ impl From<UploadStatus> for UploadJobStatusGql {
             UploadStatus::Posted => Self::Posted,
             UploadStatus::Failed => Self::Failed,
             UploadStatus::Cancelled => Self::Cancelled,
+            UploadStatus::Created => Self::Created,
         }
     }
 }
@@ -82,6 +95,7 @@ impl From<UploadJobStatusGql> for UploadStatus {
             UploadJobStatusGql::Posted => Self::Posted,
             UploadJobStatusGql::Failed => Self::Failed,
             UploadJobStatusGql::Cancelled => Self::Cancelled,
+            UploadJobStatusGql::Created => Self::Created,
         }
     }
 }
@@ -481,6 +495,8 @@ pub struct PostingProgressGql {
     pub elapsed_ms: u64,
     /// What holds every lane of the job now; `None` while it is sending.
     pub hold: Option<PostingHoldGql>,
+    /// A torrent job's pieces hashed this run; null for a usenet job.
+    pub hashed_pieces: Option<u64>,
 }
 
 /// Why a running posting job sends nothing now. A live value, not a status.
@@ -531,6 +547,25 @@ impl From<LiveProgress> for PostingProgressGql {
             failed_tries: live.failed_tries,
             reposts: live.reposts,
             elapsed_ms: live.elapsed_ms,
+            hashed_pieces: None,
+        }
+    }
+}
+
+impl PostingProgressGql {
+    // A torrent job's run: the pieces it has hashed.
+    fn hashing(hashed_pieces: u64) -> Self {
+        Self {
+            phase: UploadJobStatusGql::Preparing,
+            posted_articles: 0,
+            sent_articles: 0,
+            checked_articles: 0,
+            bytes: 0,
+            failed_tries: 0,
+            reposts: 0,
+            elapsed_ms: 0,
+            hold: None,
+            hashed_pieces: Some(hashed_pieces),
         }
     }
 }
@@ -581,6 +616,14 @@ pub struct UploadJobGql {
     /// is read on its own.
     #[graphql(skip)]
     pub page_tags: Option<Vec<String>>,
+    /// A torrent job's pieces hashed, as a page read them for every job at
+    /// once; `None` when it is read on its own.
+    #[graphql(skip)]
+    pub page_hashed: Option<Option<u64>>,
+    /// A torrent job's options, as a page read them for every torrent job at
+    /// once; `None` when it is read on its own.
+    #[graphql(skip)]
+    pub page_torrent: Option<Option<UploadTorrentRow>>,
 }
 
 impl From<UploadJobRow> for UploadJobGql {
@@ -609,6 +652,8 @@ impl From<UploadJobRow> for UploadJobGql {
             nzb_blake3: row.nzb_blake3.map(hex::encode),
             live: None,
             page_tags: None,
+            page_hashed: None,
+            page_torrent: None,
         }
     }
 }
@@ -617,6 +662,15 @@ impl From<UploadJobRow> for UploadJobGql {
 impl UploadJobGql {
     /// Its progress while a run is under way for it; null otherwise.
     async fn progress(&self, ctx: &Context<'_>) -> Result<Option<PostingProgressGql>> {
+        if self.kind == UploadKindGql::Torrent {
+            let hashed = match self.page_hashed {
+                Some(hashed) => hashed,
+                None => ctx
+                    .data_opt::<TorrentCreateService>()
+                    .and_then(|service| service.hashed_pieces(self.id)),
+            };
+            return Ok(hashed.map(PostingProgressGql::hashing));
+        }
         let live = match &self.live {
             Some(live) => live.clone(),
             None => ctx
@@ -624,6 +678,24 @@ impl UploadJobGql {
                 .and_then(|service| service.live(self.id)),
         };
         Ok(live.map(Into::into))
+    }
+
+    /// A torrent job's options and what it made; null for a usenet job.
+    async fn torrent(&self, ctx: &Context<'_>) -> Result<Option<UploadTorrentGql>> {
+        if self.kind != UploadKindGql::Torrent {
+            return Ok(None);
+        }
+        if let Some(row) = &self.page_torrent {
+            return Ok(row.clone().map(Into::into));
+        }
+        let db = ctx.data::<Database>()?.clone();
+        let id = self.id;
+        let row = spawn_blocking_with(
+            move || weaver_server_core::posting::store::PostingStore::new(db).torrent(id),
+            state_error,
+        )
+        .await?;
+        Ok(row.map(Into::into))
     }
 
     /// Its tags, in tag order.
@@ -662,4 +734,234 @@ pub struct PostingJobInputGql {
     /// refused with `POSTING_PLAN_INVALID`.
     #[graphql(default)]
     pub tags: Vec<String>,
+}
+
+/// Which hashes a made torrent carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "TorrentCreateFormat")]
+pub enum TorrentCreateFormatGql {
+    /// SHA-1 piece hashes only (BEP 3).
+    V1,
+    /// Merkle trees only (BEP 52).
+    V2,
+    /// Both, over one padded layout, so that v1 and v2 clients share the
+    /// swarm.
+    Hybrid,
+}
+
+impl From<TorrentJobFormat> for TorrentCreateFormatGql {
+    fn from(format: TorrentJobFormat) -> Self {
+        match format {
+            TorrentJobFormat::V1 => Self::V1,
+            TorrentJobFormat::V2 => Self::V2,
+            TorrentJobFormat::Hybrid => Self::Hybrid,
+        }
+    }
+}
+
+impl From<TorrentFormat> for TorrentCreateFormatGql {
+    fn from(format: TorrentFormat) -> Self {
+        match format {
+            TorrentFormat::V1 => Self::V1,
+            TorrentFormat::V2 => Self::V2,
+            TorrentFormat::Hybrid => Self::Hybrid,
+        }
+    }
+}
+
+impl From<TorrentCreateFormatGql> for TorrentFormat {
+    fn from(format: TorrentCreateFormatGql) -> Self {
+        match format {
+            TorrentCreateFormatGql::V1 => Self::V1,
+            TorrentCreateFormatGql::V2 => Self::V2,
+            TorrentCreateFormatGql::Hybrid => Self::Hybrid,
+        }
+    }
+}
+
+/// A torrent job's options, and the .torrent it made once it is created.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "UploadTorrent", complex)]
+pub struct UploadTorrentGql {
+    /// The file or folder it is made of.
+    pub source_path: String,
+    pub format: TorrentCreateFormatGql,
+    pub piece_length: u32,
+    pub total_pieces: u64,
+    pub private: bool,
+    /// Files and folders whose names start with a dot are left out.
+    pub ignore_dotfiles: bool,
+    /// It is seeded where its source lies once made.
+    pub start_seeding: bool,
+    pub comment: Option<String>,
+    /// The info dictionary's `source`.
+    pub source: Option<String>,
+    /// Its v1 info hash in hex, once made, for a v1 or hybrid torrent.
+    pub info_hash_v1: Option<String>,
+    /// Its v2 info hash in hex, once made, for a v2 or hybrid torrent.
+    pub info_hash_v2: Option<String>,
+    /// The .torrent's length in bytes, once made.
+    pub torrent_length: Option<u64>,
+    /// The torrent job that seeds it: the made torrent, or the tracker's
+    /// copy that replaced it.
+    pub seed_job_id: Option<u64>,
+    #[graphql(skip)]
+    pub tracker_tiers: Vec<Vec<String>>,
+    #[graphql(skip)]
+    pub web_seed_urls: Vec<String>,
+}
+
+impl From<UploadTorrentRow> for UploadTorrentGql {
+    fn from(row: UploadTorrentRow) -> Self {
+        let options = row.options;
+        let made = row.made;
+        Self {
+            source_path: options.source_path,
+            format: options.format.into(),
+            piece_length: options.piece_length,
+            total_pieces: options.total_pieces,
+            private: options.private,
+            ignore_dotfiles: options.ignore_dotfiles,
+            start_seeding: options.start_seeding,
+            comment: options.comment,
+            source: options.source,
+            info_hash_v1: made.as_ref().and_then(|made| made.info_hash_v1.map(hex::encode)),
+            info_hash_v2: made.as_ref().and_then(|made| made.info_hash_v2.map(hex::encode)),
+            torrent_length: made.as_ref().map(|made| made.len),
+            seed_job_id: row.seed_job_id,
+            tracker_tiers: options.trackers,
+            web_seed_urls: options.web_seeds,
+        }
+    }
+}
+
+#[ComplexObject]
+impl UploadTorrentGql {
+    /// Its tracker tiers, in order: whole to a caller that may change
+    /// trackers, their scheme, host and port to one that only reads.
+    async fn trackers(&self, ctx: &Context<'_>) -> Result<Vec<Vec<String>>> {
+        let whole = ctx.data::<CallerScope>()?.can_control();
+        Ok(self
+            .tracker_tiers
+            .iter()
+            .map(|tier| {
+                tier.iter()
+                    .map(|url| match whole {
+                        true => url.clone(),
+                        false => redacted_tracker_url(url),
+                    })
+                    .collect()
+            })
+            .collect())
+    }
+
+    /// Its web seeds: whole to an admin, without user names, passwords,
+    /// queries and fragments to any other caller.
+    async fn web_seeds(&self, ctx: &Context<'_>) -> Result<Vec<String>> {
+        if ctx.data::<CallerScope>()?.is_admin() {
+            return Ok(self.web_seed_urls.clone());
+        }
+        Ok(self
+            .web_seed_urls
+            .iter()
+            .filter_map(|url| web_seed_without_secrets(url))
+            .collect())
+    }
+}
+
+/// A torrent job to make. `sourcePath` is an absolute file or folder
+/// strictly inside a folder the caller may place downloads in.
+#[derive(Clone, Debug, InputObject)]
+#[graphql(name = "TorrentJobInput")]
+pub struct TorrentJobInputGql {
+    /// The job's name; the source's own name when not given.
+    pub name: Option<String>,
+    pub source_path: String,
+    /// Hybrid when not given.
+    pub format: Option<TorrentCreateFormatGql>,
+    /// A piece size in bytes; chosen from the payload's size when not
+    /// given.
+    pub piece_length: Option<u32>,
+    #[graphql(default)]
+    pub private: bool,
+    #[graphql(default)]
+    pub ignore_dotfiles: bool,
+    /// Seed it where its source lies once made; true when not given.
+    pub start_seeding: Option<bool>,
+    /// Tracker tiers, in order: at most 256 URLs in all.
+    #[graphql(default)]
+    pub trackers: Vec<Vec<String>>,
+    /// At most 64.
+    #[graphql(default)]
+    pub web_seeds: Vec<String>,
+    pub comment: Option<String>,
+    /// The info dictionary's `source`, which gives a torrent made for one
+    /// tracker its own info hash.
+    pub source: Option<String>,
+    /// At most 32 tags of at most 64 bytes each.
+    #[graphql(default)]
+    pub tags: Vec<String>,
+}
+
+/// What a torrent job would make: its files listed and its pieces laid
+/// out, nothing hashed.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "TorrentCreatePlan")]
+pub struct TorrentCreatePlanGql {
+    pub name: String,
+    pub single_file: bool,
+    pub format: TorrentCreateFormatGql,
+    pub file_count: u64,
+    /// The files' bytes, padding left out.
+    pub total_bytes: u64,
+    pub piece_length: u32,
+    pub piece_count: u32,
+}
+
+impl From<TorrentPreview> for TorrentCreatePlanGql {
+    fn from(preview: TorrentPreview) -> Self {
+        Self {
+            name: preview.name,
+            single_file: preview.single_file,
+            format: preview.format.into(),
+            file_count: preview.files as u64,
+            total_bytes: preview.total_bytes,
+            piece_length: preview.piece_length,
+            piece_count: preview.pieces,
+        }
+    }
+}
+
+/// What a tracker's copy of a made torrent became.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "TrackerTorrentOutcome")]
+pub enum TrackerTorrentOutcomeGql {
+    /// The copy is the same data: it seeds in place of the made torrent.
+    Replaced,
+    /// The copy has the made torrent's info hash: its trackers were added to
+    /// the torrent that seeds it.
+    AlreadySeeding,
+}
+
+/// What a tracker's copy became, and the torrent job it is.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "TrackerTorrentResult")]
+pub struct TrackerTorrentResultGql {
+    pub outcome: TrackerTorrentOutcomeGql,
+    pub torrent_job_id: u64,
+}
+
+impl From<TrackerCopyOutcome> for TrackerTorrentResultGql {
+    fn from(outcome: TrackerCopyOutcome) -> Self {
+        let (outcome, job) = match outcome {
+            TrackerCopyOutcome::Replaced(job) => (TrackerTorrentOutcomeGql::Replaced, job),
+            TrackerCopyOutcome::AlreadySeeding(job) => {
+                (TrackerTorrentOutcomeGql::AlreadySeeding, job)
+            }
+        };
+        Self {
+            outcome,
+            torrent_job_id: job.0,
+        }
+    }
 }

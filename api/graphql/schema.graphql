@@ -2768,6 +2768,9 @@ type MutationRoot {
 	pauseUploadJob(id: Int!): UploadJob!
 	"""
 	Resume a paused or held upload job: it goes back to the queue.
+	Refused with `POSTING_DISABLED` for a usenet job while posting is
+	off, and with `TORRENTS_DISABLED` for a torrent job while torrents
+	are off.
 	"""
 	resumeUploadJob(id: Int!): UploadJob!
 	"""
@@ -2777,10 +2780,27 @@ type MutationRoot {
 	cancelUploadJob(id: Int!): UploadJob!
 	"""
 	Remove an upload job that is settled, paused, queued or held: its
-	row, state, tags and NZB file. The job as it was. Taken while
-	posting is off too.
+	row, state, tags and NZB or .torrent file. A torrent that seeds a
+	made .torrent stays. The job as it was. Taken while posting or
+	torrents are off too.
 	"""
 	removeUploadJob(id: Int!): UploadJob!
+	"""
+	Make a torrent job: a .torrent made of one file or folder, seeded
+	in place once made unless `startSeeding` is false. Queued behind the
+	torrent jobs before it; one is made at a time. Refused with
+	`TORRENTS_DISABLED` while torrents are off.
+	"""
+	createTorrentJob(input: TorrentJobInput!): UploadJob!
+	"""
+	Add the tracker's copy of a created torrent job's .torrent. The same
+	data seeds in its place (`REPLACED`), the same info hash adds its
+	trackers to the torrent that seeds it (`ALREADY_SEEDING`). A copy that
+	does not describe the same data is refused with
+	`TORRENT_COPY_DIFFERENT`, and nothing is added or changed. Refused
+	with `TORRENTS_DISABLED` while torrents are off.
+	"""
+	addTrackerTorrent(id: Int!, torrent: Upload!): TrackerTorrentResult!
 	"""
 	Save the posting defaults, replacing those saved before. Jobs
 	already made keep their frozen settings.
@@ -3951,6 +3971,10 @@ type PostingProgress {
 	What holds every lane of the job now; `None` while it is sending.
 	"""
 	hold: PostingHold
+	"""
+	A torrent job's pieces hashed this run; null for a usenet job.
+	"""
+	hashedPieces: Int
 }
 
 """
@@ -4640,6 +4664,12 @@ type QueryRoot {
 	The saved posting defaults; null while posting is off.
 	"""
 	postingDefaults: PostingJobSettings
+	"""
+	What a torrent job would make: its files listed and its pieces laid
+	out, nothing hashed or saved. Refused as `createTorrentJob` would
+	refuse it, and with `TORRENTS_DISABLED` while torrents are off.
+	"""
+	torrentCreatePlan(input: TorrentJobInput!): TorrentCreatePlan!
 	"""
 	What a posting job would be: its inputs walked and its settings
 	resolved, with the layer each came from. Nothing is saved. Refused
@@ -7600,6 +7630,42 @@ enum TorrentClient {
 }
 
 """
+Which hashes a made torrent carries.
+"""
+enum TorrentCreateFormat {
+	"""
+	SHA-1 piece hashes only (BEP 3).
+	"""
+	V1
+	"""
+	Merkle trees only (BEP 52).
+	"""
+	V2
+	"""
+	Both, over one padded layout, so that v1 and v2 clients share the
+	swarm.
+	"""
+	HYBRID
+}
+
+"""
+What a torrent job would make: its files listed and its pieces laid
+out, nothing hashed.
+"""
+type TorrentCreatePlan {
+	name: String!
+	singleFile: Boolean!
+	format: TorrentCreateFormat!
+	fileCount: Int!
+	"""
+	The files' bytes, padding left out.
+	"""
+	totalBytes: Int!
+	pieceLength: Int!
+	pieceCount: Int!
+}
+
+"""
 How the torrents still running end when torrents are turned off. No new
 torrent is taken in any of them.
 """
@@ -7777,6 +7843,51 @@ type TorrentHistory {
 	Now, as the torrent client last published its torrents.
 	"""
 	live: TorrentLiveTotals!
+}
+
+"""
+A torrent job to make. `sourcePath` is an absolute file or folder
+strictly inside a folder the caller may place downloads in.
+"""
+input TorrentJobInput {
+	"""
+	The job's name; the source's own name when not given.
+	"""
+	name: String
+	sourcePath: String!
+	"""
+	Hybrid when not given.
+	"""
+	format: TorrentCreateFormat
+	"""
+	A piece size in bytes; chosen from the payload's size when not
+	given.
+	"""
+	pieceLength: Int
+	private: Boolean! = false
+	ignoreDotfiles: Boolean! = false
+	"""
+	Seed it where its source lies once made; true when not given.
+	"""
+	startSeeding: Boolean
+	"""
+	Tracker tiers, in order: at most 256 URLs in all.
+	"""
+	trackers: [[String!]!]! = []
+	"""
+	At most 64.
+	"""
+	webSeeds: [String!]! = []
+	comment: String
+	"""
+	The info dictionary's `source`, which gives a torrent made for one
+	tracker its own info hash.
+	"""
+	source: String
+	"""
+	At most 32 tags of at most 64 bytes each.
+	"""
+	tags: [String!]! = []
 }
 
 type TorrentLiveTotals {
@@ -9156,6 +9267,29 @@ input TrackerRuleInput {
 }
 
 """
+What a tracker's copy of a made torrent became.
+"""
+enum TrackerTorrentOutcome {
+	"""
+	The copy is the same data: it seeds in place of the made torrent.
+	"""
+	REPLACED
+	"""
+	The copy has the made torrent's info hash: its trackers were added to
+	the torrent that seeds it.
+	"""
+	ALREADY_SEEDING
+}
+
+"""
+What a tracker's copy became, and the torrent job it is.
+"""
+type TrackerTorrentResult {
+	outcome: TrackerTorrentOutcome!
+	torrentJobId: Int!
+}
+
+"""
 What a download comes to when a file it would deliver has an unwanted
 extension. Either way no such file is opened as an archive.
 """
@@ -9244,6 +9378,10 @@ type UploadJob {
 	"""
 	progress: PostingProgress
 	"""
+	A torrent job's options and what it made; null for a usenet job.
+	"""
+	torrent: UploadTorrent
+	"""
 	Its tags, in tag order.
 	"""
 	tags: [String!]!
@@ -9269,7 +9407,8 @@ enum UploadJobStatus {
 	"""
 	QUEUED
 	"""
-	Its inputs checked and its recovery set made.
+	Its inputs checked and its recovery set made; for a torrent job,
+	its files listed and hashed.
 	"""
 	PREPARING
 	"""
@@ -9300,6 +9439,10 @@ enum UploadJobStatus {
 	Cancelled by the operator.
 	"""
 	CANCELLED
+	"""
+	A torrent job's .torrent made.
+	"""
+	CREATED
 }
 
 """
@@ -9310,6 +9453,10 @@ enum UploadKind {
 	A post to usenet.
 	"""
 	USENET
+	"""
+	A .torrent made from a file or folder, seeded when asked.
+	"""
+	TORRENT
 }
 
 enum UploadOutcome {
@@ -9328,18 +9475,81 @@ type UploadPresence {
 	"""
 	enabled: Boolean!
 	"""
-	There is an upload job, in any state.
+	There is a usenet upload job, in any state.
 	"""
 	jobs: Boolean!
 	"""
-	A run is under way for an upload job.
+	A run is under way for a usenet upload job.
 	"""
 	running: Boolean!
+	"""
+	There is a torrent upload job, in any state.
+	"""
+	torrentJobs: Boolean!
+	"""
+	A run is under way for a torrent upload job: hashing, or adding its
+	seeding.
+	"""
+	torrentRunning: Boolean!
 }
 
 type UploadResult {
 	http: HttpUploadResult
 	peers: PeerUploadResult
+}
+
+"""
+A torrent job's options, and the .torrent it made once it is created.
+"""
+type UploadTorrent {
+	"""
+	The file or folder it is made of.
+	"""
+	sourcePath: String!
+	format: TorrentCreateFormat!
+	pieceLength: Int!
+	totalPieces: Int!
+	private: Boolean!
+	"""
+	Files and folders whose names start with a dot are left out.
+	"""
+	ignoreDotfiles: Boolean!
+	"""
+	It is seeded where its source lies once made.
+	"""
+	startSeeding: Boolean!
+	comment: String
+	"""
+	The info dictionary's `source`.
+	"""
+	source: String
+	"""
+	Its v1 info hash in hex, once made, for a v1 or hybrid torrent.
+	"""
+	infoHashV1: String
+	"""
+	Its v2 info hash in hex, once made, for a v2 or hybrid torrent.
+	"""
+	infoHashV2: String
+	"""
+	The .torrent's length in bytes, once made.
+	"""
+	torrentLength: Int
+	"""
+	The torrent job that seeds it: the made torrent, or the tracker's
+	copy that replaced it.
+	"""
+	seedJobId: Int
+	"""
+	Its tracker tiers, in order: whole to a caller that may change
+	trackers, their scheme, host and port to one that only reads.
+	"""
+	trackers: [[String!]!]!
+	"""
+	Its web seeds: whole to an admin, without user names, passwords,
+	queries and fragments to any other caller.
+	"""
+	webSeeds: [String!]!
 }
 
 type UsageConsumer {

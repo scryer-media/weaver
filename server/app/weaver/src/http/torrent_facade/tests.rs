@@ -215,7 +215,7 @@ async fn rig_on(
     } else {
         None
     };
-    rig_around(dir, db, torrents, security, handle, api)
+    rig_around(dir, db, torrents, None, security, handle, api)
 }
 
 // A torrent client over `db`, its files under `dir`, not yet started.
@@ -250,6 +250,7 @@ fn rig_around(
     dir: tempfile::TempDir,
     db: Database,
     torrents: Option<TorrentService>,
+    torrent_create: Option<TorrentCreateService>,
     security: RuntimeSecurityConfig,
     handle: SchedulerHandle,
     api: Api,
@@ -278,6 +279,7 @@ fn rig_around(
         security,
         WatchFolderService::new(db.clone(), handle.clone(), config.clone()),
         torrents,
+        torrent_create,
         RssService::new(handle, config.clone(), db.clone()),
         api,
         None,
@@ -313,6 +315,7 @@ async fn rig_loading(before: Rig) -> (Rig, TorrentService) {
         _dir,
         db,
         Some(torrents.clone()),
+        None,
         RuntimeSecurityConfig::default(),
         handle,
         Api::LATEST,
@@ -5935,6 +5938,7 @@ async fn torrents_info_filters_and_pages_as_the_whole_list() {
     assert_eq!(all[0]["name"], "00.mkv");
     assert_eq!(all[44]["name"], "44.mkv");
 }
+mod creator;
 mod rows;
 
 // Every action qBittorrent 5.3.0 takes only as a POST

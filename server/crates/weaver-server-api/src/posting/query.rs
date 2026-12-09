@@ -7,10 +7,14 @@ use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::tags::TagsQueries;
 
 use super::types::{
-    PostingJobInputGql, PostingPlanGql, PostingProfileGql, PostingSettingsGql, UploadJobGql,
-    UploadJobPageGql, UploadJobStatusGql,
+    PostingJobInputGql, PostingPlanGql, PostingProfileGql, PostingSettingsGql,
+    TorrentCreatePlanGql, TorrentJobInputGql, UploadJobGql, UploadJobPageGql, UploadJobStatusGql,
+    UploadKindGql,
 };
-use super::{built, on, posting_error, request_of, required};
+use super::{
+    built, creator, existing_creator, on, posting_error, request_of, required, torrent_error,
+    torrent_request_of,
+};
 use crate::auth::{ControlGuard, ReadGuard};
 use crate::observability::{spawn_blocking_with, state_error};
 
@@ -57,6 +61,27 @@ impl PostingQuery {
             let ids: Vec<u64> = items.iter().map(|item| item.id).collect();
             for (item, live) in items.iter_mut().zip(service.live_of(&ids)) {
                 item.live = Some(live);
+            }
+            if let Some(creator) = creator(ctx) {
+                for (item, hashed) in items.iter_mut().zip(creator.hashed_pieces_of(&ids)) {
+                    item.page_hashed = Some(hashed);
+                }
+            }
+        }
+        let torrent_ids: Vec<u64> = items
+            .iter()
+            .filter(|item| item.kind == UploadKindGql::Torrent)
+            .map(|item| item.id)
+            .collect();
+        if ctx.look_ahead().field("items").field("torrent").exists() && !torrent_ids.is_empty() {
+            let store = service.store().clone();
+            let rows = spawn_blocking_with(move || store.torrents(&torrent_ids), state_error).await?;
+            let mut rows: std::collections::HashMap<u64, _> =
+                rows.into_iter().map(|row| (row.job_id, row)).collect();
+            for item in &mut items {
+                if item.kind == UploadKindGql::Torrent {
+                    item.page_torrent = Some(rows.remove(&item.id));
+                }
             }
         }
         if ctx.look_ahead().field("items").field("tags").exists() && !items.is_empty() {
@@ -108,6 +133,20 @@ impl PostingQuery {
         Ok(Some(
             service.defaults().await.map_err(posting_error)?.into(),
         ))
+    }
+
+    /// What a torrent job would make: its files listed and its pieces laid
+    /// out, nothing hashed or saved. Refused as `createTorrentJob` would
+    /// refuse it, and with `TORRENTS_DISABLED` while torrents are off.
+    #[graphql(guard = "ControlGuard")]
+    async fn torrent_create_plan(
+        &self,
+        ctx: &Context<'_>,
+        input: TorrentJobInputGql,
+    ) -> Result<TorrentCreatePlanGql> {
+        let creator = existing_creator(ctx)?;
+        let request = torrent_request_of(ctx, input).await?;
+        Ok(creator.plan(request).await.map_err(torrent_error)?.into())
     }
 
     /// What a posting job would be: its inputs walked and its settings

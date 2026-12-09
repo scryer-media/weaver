@@ -453,6 +453,17 @@ pub(crate) async fn run(
         });
         PostingService::start(db.clone(), env, enabled).await
     };
+    // Torrent jobs are made only while torrents are on; without a torrent
+    // client the service lists them and runs nothing.
+    let torrent_create = {
+        use weaver_server_core::torrent_create::{TorrentCreateEnv, TorrentCreateService};
+        let data_config = shared_config.clone();
+        let mut env = TorrentCreateEnv::new(PathBuf::from(&shared_config.read().await.data_dir));
+        env.data_dir = Arc::new(move || PathBuf::from(&data_config.blocking_read().data_dir));
+        env.capacity = Some(Arc::clone(&storage_capacity));
+        env.activity = posting.activity();
+        TorrentCreateService::start(db.clone(), env, torrents.clone()).await
+    };
     let scheduled_resume =
         weaver_server_api::ScheduledResumeCoordinator::new(db.clone(), handle.clone());
 
@@ -612,6 +623,7 @@ pub(crate) async fn run(
             usage_recorder: Some(Arc::clone(&usage_recorder)),
             vpn_accounts: Some(vpn_accounts.clone()),
             posting: Some(posting.clone()),
+            torrent_create: Some(torrent_create.clone()),
         },
         backup.clone(),
     );
@@ -689,6 +701,7 @@ pub(crate) async fn run(
         disk_space: storage_capacity,
         restart: restart_controller.clone(),
         torrents: torrents.clone(),
+        torrent_create: Some(torrent_create.clone()),
         torrent_availability,
         log_buffer: log_ring_buffer,
     };
@@ -790,6 +803,7 @@ pub(crate) async fn run(
                 waited_shutdown_write("schedule actions", schedule_task.shutdown()),
             );
             stop_posting(&posting).await;
+            stop_torrent_create(&torrent_create).await;
             stop_torrents(torrents.as_ref()).await;
             // A route the shutdown takes down is not down.
             if let Some(task) = &route_events {
@@ -834,6 +848,7 @@ pub(crate) async fn run(
             // routes it rides go away. The pipeline's flag setting waits on
             // nothing, so it has no bound.
             stop_posting(&posting).await;
+            stop_torrent_create(&torrent_create).await;
             stop_torrents(torrents.as_ref()).await;
             handle.shutdown().await.ok();
             // A route the shutdown takes down is not down.
@@ -896,6 +911,7 @@ pub(crate) async fn run(
     );
     // Before the network stops; see the HTTP shutdown arm above.
     stop_posting(&posting).await;
+    stop_torrent_create(&torrent_create).await;
     stop_torrents(torrents.as_ref()).await;
     handle.shutdown().await.ok();
     // A route the shutdown takes down is not down.
@@ -951,6 +967,11 @@ async fn stop_torrents(torrents: Option<&weaver_server_core::torrents::service::
     if let Some(torrents) = torrents {
         torrents.stop().await;
     }
+}
+
+// A torrent job's hash stops; the job is queued again at the next start.
+async fn stop_torrent_create(service: &weaver_server_core::torrent_create::TorrentCreateService) {
+    bounded_shutdown_step("torrent creation", service.shutdown()).await;
 }
 
 // The posting run stops after the article in flight, its state and staging

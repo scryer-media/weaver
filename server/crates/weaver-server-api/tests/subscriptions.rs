@@ -475,7 +475,9 @@ async fn upload_presence_is_sent_once_per_change() {
     let h = TestHarness::new().await;
     let activity = weaver_server_core::posting::UploadActivity::default();
     let mut stream = h.schema.execute_stream(
-        Request::new("subscription { systemMetricsUpdates { uploads { enabled jobs running } } }")
+        Request::new(
+            "subscription { systemMetricsUpdates { uploads { enabled jobs running torrentJobs torrentRunning } } }",
+        )
             .data(CallerScope::Read)
             .data(activity.clone()),
     );
@@ -483,7 +485,9 @@ async fn upload_presence_is_sent_once_per_change() {
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         response.data.into_json().unwrap()["systemMetricsUpdates"]["uploads"].clone()
     };
-    let at = |enabled: bool, jobs: bool, running: bool| serde_json::json!({ "enabled": enabled, "jobs": jobs, "running": running });
+    let at = |enabled: bool, jobs: bool, running: bool| {
+        serde_json::json!({ "enabled": enabled, "jobs": jobs, "running": running, "torrentJobs": false, "torrentRunning": false })
+    };
 
     assert_eq!(
         presence(stream.next().await.unwrap()),
@@ -510,6 +514,19 @@ async fn upload_presence_is_sent_once_per_change() {
     );
     tokio::time::advance(Duration::from_secs(2)).await;
     assert!(stream.next().now_or_never().is_none());
+
+    // Torrent jobs are their own field: the usenet ones stay as they were.
+    activity.set(0, 0);
+    activity.refresh_torrent_jobs(|| Ok::<_, ()>(true)).unwrap();
+    assert_eq!(
+        presence(stream.next().await.unwrap()),
+        serde_json::json!({ "enabled": true, "jobs": false, "running": false, "torrentJobs": true, "torrentRunning": false })
+    );
+    activity.set_torrent_running(true);
+    assert_eq!(
+        presence(stream.next().await.unwrap()),
+        serde_json::json!({ "enabled": true, "jobs": false, "running": false, "torrentJobs": true, "torrentRunning": true })
+    );
 }
 
 // A disk figure moving reaches the live metrics and pushes no queue page;

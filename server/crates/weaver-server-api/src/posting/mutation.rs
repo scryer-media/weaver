@@ -4,10 +4,17 @@
 use async_graphql::{Context, Object, Result};
 use weaver_server_core::posting::PostingService;
 
+use async_graphql::Upload;
+use weaver_server_core::MAX_TORRENT_FILE_BYTES;
+
 use super::types::{
-    PostingJobInputGql, PostingProfileGql, PostingSettingsGql, PostingSettingsInput, UploadJobGql,
+    PostingJobInputGql, PostingProfileGql, PostingSettingsGql, PostingSettingsInput,
+    TorrentJobInputGql, TrackerTorrentResultGql, UploadJobGql,
 };
-use super::{existing, posting_error, request_of, required};
+use super::{
+    existing, existing_creator, is_torrent_job, posting_error, request_of, required,
+    torrent_error, torrent_request_of,
+};
 use crate::auth::{AdminGuard, ControlGuard, graphql_error};
 
 #[derive(Default)]
@@ -49,15 +56,29 @@ impl PostingMutation {
     #[graphql(guard = "ControlGuard")]
     async fn pause_upload_job(&self, ctx: &Context<'_>, id: u64) -> Result<UploadJobGql> {
         let service = existing(ctx)?;
-        service.pause(id).await.map_err(posting_error)?;
+        if is_torrent_job(service, id).await? {
+            let creator = existing_creator(ctx)?;
+            creator.pause(id).await.map_err(torrent_error)?;
+        } else {
+            service.pause(id).await.map_err(posting_error)?;
+        }
         changed(service, id).await
     }
 
     /// Resume a paused or held upload job: it goes back to the queue.
+    /// Refused with `POSTING_DISABLED` for a usenet job while posting is
+    /// off, and with `TORRENTS_DISABLED` for a torrent job while torrents
+    /// are off.
     #[graphql(guard = "ControlGuard")]
     async fn resume_upload_job(&self, ctx: &Context<'_>, id: u64) -> Result<UploadJobGql> {
-        let service = required(ctx)?;
-        service.resume(id).await.map_err(posting_error)?;
+        let service = existing(ctx)?;
+        if is_torrent_job(service, id).await? {
+            let creator = existing_creator(ctx)?;
+            creator.resume(id).await.map_err(torrent_error)?;
+        } else {
+            let service = required(ctx)?;
+            service.resume(id).await.map_err(posting_error)?;
+        }
         changed(service, id).await
     }
 
@@ -66,17 +87,76 @@ impl PostingMutation {
     #[graphql(guard = "ControlGuard")]
     async fn cancel_upload_job(&self, ctx: &Context<'_>, id: u64) -> Result<UploadJobGql> {
         let service = existing(ctx)?;
-        service.cancel(id).await.map_err(posting_error)?;
+        if is_torrent_job(service, id).await? {
+            let creator = existing_creator(ctx)?;
+            creator.cancel(id).await.map_err(torrent_error)?;
+        } else {
+            service.cancel(id).await.map_err(posting_error)?;
+        }
         changed(service, id).await
     }
 
     /// Remove an upload job that is settled, paused, queued or held: its
-    /// row, state, tags and NZB file. The job as it was. Taken while
-    /// posting is off too.
+    /// row, state, tags and NZB or .torrent file. A torrent that seeds a
+    /// made .torrent stays. The job as it was. Taken while posting or
+    /// torrents are off too.
     #[graphql(guard = "ControlGuard")]
     async fn remove_upload_job(&self, ctx: &Context<'_>, id: u64) -> Result<UploadJobGql> {
         let service = existing(ctx)?;
+        if is_torrent_job(service, id).await? {
+            let creator = existing_creator(ctx)?;
+            return Ok(creator.remove(id).await.map_err(torrent_error)?.into());
+        }
         Ok(service.remove(id).await.map_err(posting_error)?.into())
+    }
+
+    /// Make a torrent job: a .torrent made of one file or folder, seeded
+    /// in place once made unless `startSeeding` is false. Queued behind the
+    /// torrent jobs before it; one is made at a time. Refused with
+    /// `TORRENTS_DISABLED` while torrents are off.
+    #[graphql(guard = "ControlGuard")]
+    async fn create_torrent_job(
+        &self,
+        ctx: &Context<'_>,
+        input: TorrentJobInputGql,
+    ) -> Result<UploadJobGql> {
+        let creator = existing_creator(ctx)?;
+        let request = torrent_request_of(ctx, input).await?;
+        Ok(creator.create(request).await.map_err(torrent_error)?.into())
+    }
+
+    /// Add the tracker's copy of a created torrent job's .torrent. The same
+    /// data seeds in its place (`REPLACED`), the same info hash adds its
+    /// trackers to the torrent that seeds it (`ALREADY_SEEDING`). A copy that
+    /// does not describe the same data is refused with
+    /// `TORRENT_COPY_DIFFERENT`, and nothing is added or changed. Refused
+    /// with `TORRENTS_DISABLED` while torrents are off.
+    #[graphql(guard = "ControlGuard")]
+    async fn add_tracker_torrent(
+        &self,
+        ctx: &Context<'_>,
+        id: u64,
+        torrent: Upload,
+    ) -> Result<TrackerTorrentResultGql> {
+        let creator = existing_creator(ctx)?;
+        let upload = torrent.value(ctx)?;
+        let bytes = tokio::task::spawn_blocking(move || {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            upload
+                .into_read()
+                .take(MAX_TORRENT_FILE_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map(|_| bytes)
+        })
+        .await
+        .map_err(|error| graphql_error("INTERNAL", error.to_string()))?
+        .map_err(|error| graphql_error("INTERNAL", format!("the upload could not be read: {error}")))?;
+        Ok(creator
+            .add_tracker_copy(id, bytes)
+            .await
+            .map_err(torrent_error)?
+            .into())
     }
 
     /// Save the posting defaults, replacing those saved before. Jobs

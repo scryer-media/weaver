@@ -538,10 +538,15 @@ impl TorrentPresence {
 pub struct UploadPresence {
     /// The settings turn posting on. While false nothing of posting runs.
     pub enabled: bool,
-    /// There is an upload job, in any state.
+    /// There is a usenet upload job, in any state.
     pub jobs: bool,
-    /// A run is under way for an upload job.
+    /// A run is under way for a usenet upload job.
     pub running: bool,
+    /// There is a torrent upload job, in any state.
+    pub torrent_jobs: bool,
+    /// A run is under way for a torrent upload job: hashing, or adding its
+    /// seeding.
+    pub torrent_running: bool,
 }
 
 impl UploadPresence {
@@ -555,6 +560,8 @@ impl UploadPresence {
             enabled,
             jobs: counts.jobs,
             running: counts.running,
+            torrent_jobs: counts.torrent_jobs,
+            torrent_running: counts.torrent_running,
         }
     }
 }

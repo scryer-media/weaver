@@ -179,6 +179,85 @@ pub(super) async fn upload_nzb_download_handler(
         .into_response()
 }
 
+// A torrent job's .torrent, read whole and checked against the length and
+// hash the job recorded, under CONTROL scope: a made torrent names its
+// trackers, which only a caller that may change trackers reads. A caller
+// below ADMIN gets its web seeds without user names, passwords, queries and
+// fragments, as the torrent export gives them. Read while torrents are off
+// too, as its row is. Not found for a job with no .torrent and for one that
+// is gone.
+pub(super) async fn upload_torrent_download_handler(
+    Path(job_id): Path<u64>,
+    Extension(request_auth): Extension<super::RequestAuthContext>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+) -> Response {
+    let scope = match super::auth::resolve_scope(
+        &request_auth.db,
+        &request_auth.auth_cache,
+        &request_auth.api_key_cache,
+        request_auth.session_token.0.as_str(),
+        &request_auth.security,
+        super::auth::BrowserSessionPolicy::TrustedPeer(
+            peer.map(|Extension(ConnectInfo(peer))| peer),
+        ),
+        &headers,
+    )
+    .await
+    {
+        Ok(scope) if scope.can_control() => scope,
+        Ok(_) => return super::refusal_response(super::Refused::Scope, &headers),
+        Err(refused) => return super::refusal_response(super::Refused::Caller(refused), &headers),
+    };
+    let db = request_auth.db.clone();
+    let admin = scope.is_admin();
+    let read = tokio::task::spawn_blocking(move || {
+        let store = weaver_server_core::posting::store::PostingStore::new(db);
+        let Some(row) = store.job(job_id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)? else {
+            return Err(StatusCode::NOT_FOUND);
+        };
+        let made = store
+            .torrent(job_id)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .and_then(|torrent| torrent.made)
+            .ok_or(StatusCode::NOT_FOUND)?;
+        if made.len > weaver_server_core::MAX_TORRENT_FILE_BYTES as u64 {
+            return Err(StatusCode::CONFLICT);
+        }
+        let bytes = std::fs::read(&made.path).map_err(io_status)?;
+        if bytes.len() as u64 != made.len || *blake3::hash(&bytes).as_bytes() != made.blake3 {
+            return Err(StatusCode::CONFLICT);
+        }
+        let bytes = if admin {
+            bytes
+        } else {
+            weaver_server_core::torrents::without_web_seed_secrets(&bytes).ok_or(StatusCode::CONFLICT)?
+        };
+        Ok((row.name, bytes))
+    })
+    .await;
+    let (name, bytes) = match read {
+        Ok(Ok(read)) => read,
+        Ok(Err(status)) => return super::coded_status_response(status),
+        Err(_) => return super::coded_status_response(StatusCode::INTERNAL_SERVER_ERROR),
+    };
+    (
+        [
+            (header::CONTENT_TYPE, "application/x-bittorrent".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!(
+                    "attachment; filename=\"{}\"",
+                    download_filename_with(&name, job_id, ".torrent")
+                ),
+            ),
+            (header::CONTENT_LENGTH, bytes.len().to_string()),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
 // The browser's own download of an output file: a plain navigation, so the
 // bytes stream to disk instead of through a blob the tab has to hold. A GET
 // carries no CSRF header, which is why the form POST below still exists for

@@ -544,3 +544,174 @@ async fn the_posting_switch_goes_back_off_when_its_routes_cannot_be_built() {
         })
     );
 }
+
+// A torrent job written straight to the store, with a tracker that holds a
+// passkey and a web seed that holds a user, a password and a query.
+async fn seed_torrent_job(harness: &TestHarness) -> u64 {
+    use weaver_server_core::posting::store::{TorrentJobFormat, TorrentOptions};
+    let service = service(harness);
+    tokio::task::spawn_blocking(move || {
+        service
+            .store()
+            .create_torrent(
+                NewUploadJob {
+                    kind: UploadKind::Torrent,
+                    name: "show".to_owned(),
+                    created_at: 1_700_000_000_000,
+                    profile_name: None,
+                    base_dir: "/in".to_owned(),
+                    total_bytes: 1,
+                    total_articles: 4,
+                    staging_bytes: 0,
+                    plan_format: 1,
+                    plan: vec![0],
+                    tags: Vec::new(),
+                },
+                TorrentOptions {
+                    source_path: "/in/show".to_owned(),
+                    format: TorrentJobFormat::Hybrid,
+                    piece_length: 16_384,
+                    total_pieces: 4,
+                    private: true,
+                    ignore_dotfiles: false,
+                    start_seeding: true,
+                    trackers: vec![vec!["https://t.test/announce/PASSKEY".to_owned()]],
+                    web_seeds: vec!["https://u:p@s.test/f?k=SECRET".to_owned()],
+                    comment: Some("made here".to_owned()),
+                    source: None,
+                },
+            )
+            .unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+// A torrent job is listed while torrents are off, its trackers whole only
+// to a caller that may change them and its web seeds' secrets only to an
+// admin; it is paused, cancelled and removed through its own service, and a
+// resume is refused with `TORRENTS_DISABLED`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_job_left_while_torrents_are_off_is_listed_and_can_be_stopped() {
+    let harness = TestHarness::new_with_posting(true).await;
+    let id = seed_torrent_job(&harness).await;
+    let query = "{ uploadJobs { items { id kind status progress { hashedPieces } \
+                 torrent { sourcePath format pieceLength totalPieces private startSeeding \
+                 comment trackers webSeeds infoHashV1 torrentLength } } } }";
+    let item = |response: &Response| {
+        assert_no_errors(response);
+        response_data(response)["uploadJobs"]["items"][0].clone()
+    };
+
+    let read = item(&harness.execute_as(query, CallerScope::Read).await);
+    assert_eq!(read["id"], id);
+    assert_eq!(read["kind"], "TORRENT");
+    assert_eq!(read["status"], "QUEUED");
+    assert!(read["progress"].is_null());
+    let torrent = &read["torrent"];
+    assert_eq!(torrent["sourcePath"], "/in/show");
+    assert_eq!(torrent["format"], "HYBRID");
+    assert_eq!(torrent["pieceLength"], 16_384);
+    assert_eq!(torrent["totalPieces"], 4);
+    assert_eq!(torrent["private"], true);
+    assert_eq!(torrent["comment"], "made here");
+    assert!(torrent["infoHashV1"].is_null() && torrent["torrentLength"].is_null());
+    assert_eq!(torrent["trackers"], serde_json::json!([["https://t.test:443/…"]]));
+    assert_eq!(torrent["webSeeds"], serde_json::json!(["https://s.test/f"]));
+
+    let control = item(&harness.execute_as(query, CallerScope::Control).await);
+    assert_eq!(
+        control["torrent"]["trackers"],
+        serde_json::json!([["https://t.test/announce/PASSKEY"]])
+    );
+    assert_eq!(
+        control["torrent"]["webSeeds"],
+        serde_json::json!(["https://s.test/f"])
+    );
+    let admin = item(&harness.execute_as(query, CallerScope::Admin).await);
+    assert_eq!(
+        admin["torrent"]["webSeeds"],
+        serde_json::json!(["https://u:p@s.test/f?k=SECRET"])
+    );
+    let one = harness
+        .execute(&format!("{{ uploadJob(id: {id}) {{ torrent {{ sourcePath }} }} }}"))
+        .await;
+    assert_no_errors(&one);
+    assert_eq!(
+        response_data(&one)["uploadJob"]["torrent"]["sourcePath"],
+        "/in/show"
+    );
+
+    let status = |response: &Response, field: &str| {
+        assert_no_errors(response);
+        response_data(response)[field]["status"].clone()
+    };
+    let paused = harness
+        .execute(&format!("mutation {{ pauseUploadJob(id: {id}) {{ status }} }}"))
+        .await;
+    assert_eq!(status(&paused, "pauseUploadJob"), "PAUSED");
+    let resumed = harness
+        .execute(&format!("mutation {{ resumeUploadJob(id: {id}) {{ status }} }}"))
+        .await;
+    assert_eq!(code(&resumed).as_deref(), Some("TORRENTS_DISABLED"));
+    let cancelled = harness
+        .execute(&format!("mutation {{ cancelUploadJob(id: {id}) {{ status }} }}"))
+        .await;
+    assert_eq!(status(&cancelled, "cancelUploadJob"), "CANCELLED");
+    let removed = harness
+        .execute(&format!("mutation {{ removeUploadJob(id: {id}) {{ status }} }}"))
+        .await;
+    assert_eq!(status(&removed, "removeUploadJob"), "CANCELLED");
+    let response = harness.execute("{ uploadJobs { items { id } } }").await;
+    assert!(page_ids(&response_data(&response)).is_empty());
+}
+
+fn torrent_input(source: &std::path::Path) -> String {
+    format!(
+        r#"{{ sourcePath: {source:?}, trackers: [["https://t.test/announce"]] }}"#,
+        source = source.to_str().unwrap(),
+    )
+}
+
+// While torrents are off a torrent job is neither planned nor made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn torrent_creation_is_refused_while_torrents_are_off() {
+    let harness = TestHarness::new_with_posting(true).await;
+    let complete = complete_with_a_file(&harness).await;
+    let input = torrent_input(&complete.join("show"));
+    for request in [
+        format!("{{ torrentCreatePlan(input: {input}) {{ pieceCount }} }}"),
+        format!("mutation {{ createTorrentJob(input: {input}) {{ id }} }}"),
+    ] {
+        let response = harness.execute(&request).await;
+        assert_eq!(
+            code(&response).as_deref(),
+            Some("TORRENTS_DISABLED"),
+            "{request}"
+        );
+    }
+}
+
+// A control caller names a source inside a folder it may place downloads
+// in, and not such a folder itself; a relative source is refused for every
+// caller.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_source_outside_the_allowed_folders_is_refused() {
+    let harness = TestHarness::new_with_posting(true).await;
+    let complete = complete_with_a_file(&harness).await;
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("a.bin"), b"data").unwrap();
+    for (source, scope, expected) in [
+        (outside.path().to_path_buf(), CallerScope::Control, "FORBIDDEN"),
+        (complete.clone(), CallerScope::Control, "FORBIDDEN"),
+        (PathBuf::from("relative/show"), CallerScope::Local, "INVALID_INPUT"),
+        (complete.join("../show"), CallerScope::Local, "INVALID_INPUT"),
+    ] {
+        let request = format!(
+            "mutation {{ createTorrentJob(input: {}) {{ id }} }}",
+            torrent_input(&source)
+        );
+        let response = harness.execute_as(&request, scope).await;
+        assert_eq!(code(&response).as_deref(), Some(expected), "{source:?}");
+    }
+}
