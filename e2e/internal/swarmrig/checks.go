@@ -35,7 +35,10 @@ func checks() []check {
 		{name: "magnet", run: checkMagnet},
 		{name: "encryption", run: checkEncryption},
 		{name: "web-seed", run: checkWebSeed,
-			known: "engines/weaver-torrent/src/core/net.rs:276-289 (NamedBy::Torrent.may_ask answers is_public; web seeds stay under it even with WEAVER_E2E_LOCAL_TRACKERS) and torrent_state/live/web_seed.rs:1010-1036 (a seed whose host has no public address is disabled): a web seed on the swarm's private network is never asked"},
+			// A web seed the torrent names is refused at a private address
+			// by design (SECURITY.md); an operator-named one may be asked
+			// anywhere, but Weaver's API offers no way to name one.
+			known: "engines/weaver-torrent/src/core/net.rs:276-289 (NamedBy::Torrent.may_ask answers is_public; web seeds stay under it even with WEAVER_E2E_LOCAL_TRACKERS) and torrent_state/live/web_seed.rs:1010-1036 (a seed whose host has no public address is disabled). No API adds an operator-named seed: GraphQL has no web-seed mutation, the qBittorrent facade answers addWebSeeds as unavailable (server/app/weaver/src/http/torrent_facade.rs:1350), and the one caller of add_web_seeds, a tracker copy's duplicate add (server/crates/weaver-server-torrent-create/src/service.rs:826-836), hands the session the seeds re-read from the stored metainfo (server/crates/weaver-server-torrents/src/torrents/service/trackers.rs:264-266, session_web_seeds), which WebSeed::new names Torrent (engines/weaver-torrent/src/core/torrent_metainfo.rs:199-209)"},
 		{name: "fair-serving", run: checkFairServing},
 		{name: "leaving", run: checkLeaving},
 		{name: "verified-only", run: checkVerifiedOnly},
