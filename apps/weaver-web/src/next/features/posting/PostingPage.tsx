@@ -70,7 +70,7 @@ function PostingScreen() {
         {active === "new" ? (
           <>
             {kinds.length > 1 ? (
-              <div className="border-b border-wv-hairline px-4 py-3 sm:px-[22px]">
+              <div className="flex border-b border-wv-hairline px-4 py-3 sm:px-[22px]">
                 <Segmented<UploadKind>
                   value={kind ?? "USENET"}
                   options={kinds.map((value) => ({
