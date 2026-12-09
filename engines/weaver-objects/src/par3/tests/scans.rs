@@ -173,3 +173,78 @@ fn a_volume_that_held_the_first_description_going_rescans_those_past_it() {
     assert_eq!(read.sets.len(), 1);
     assert_eq!(found(&read), found(&fresh(&without, &mut store)));
 }
+
+// The set of `damaged(&[10, 12])` repaired, with the volume of two rows in
+// hand: every set is settled.
+fn settled() -> (
+    super::raise::Damaged,
+    Vec<weaver_graph::recovery::SetRuling>,
+) {
+    let (mut job, member, volumes, files, one) = damaged(&[10, 12]);
+    assert_eq!(
+        job.object.repair(&mut job.store, Budget::default()),
+        RepairOutcome::Waiting
+    );
+    assert!(!job.object.scans.is_empty());
+    let (volume, bytes) = volume_of(&job, &volumes, &files, 2);
+    bring_but(&mut job, volume, &bytes, ByteRange::new(0, 0));
+    assert_eq!(
+        job.object.repair(&mut job.store, Budget::default()),
+        RepairOutcome::Repaired { slices: 2 }
+    );
+    let mut ruled = Vec::new();
+    job.object.sets(&mut ruled);
+    assert!(!ruled.is_empty());
+    ((job, member, volumes, files, one), ruled)
+}
+
+// Once every set is settled the read's cache is let go, and a repair with
+// no volume changed since rules as before without reading one.
+#[test]
+fn a_repair_once_every_set_settled_reads_no_volume() {
+    let ((mut job, ..), ruled) = settled();
+    assert!(job.object.scans.is_empty());
+    counted();
+    assert_eq!(
+        job.object.repair(&mut job.store, Budget::default()),
+        RepairOutcome::Repaired { slices: 2 }
+    );
+    assert_eq!(scanned(), 0);
+    assert!(job.object.scans.is_empty());
+    let mut again = Vec::new();
+    job.object.sets(&mut again);
+    assert_eq!(again, ruled);
+    assert_eq!(
+        job.object.outcome(),
+        Some(RepairOutcome::Repaired { slices: 2 })
+    );
+}
+
+// A volume that arrives after every set settled is read: the cache let go,
+// every readable span is scanned afresh, and the ruling is the one before.
+#[test]
+fn a_volume_changed_after_settling_is_read_afresh() {
+    let ((mut job, _, volumes, files, _), ruled) = settled();
+    let at = volumes
+        .iter()
+        .position(|volume| !job.object.volumes[volume.0 as usize].closed)
+        .expect("a volume still open");
+    let (volume, bytes) = (volumes[at], files[at + 1].1.clone());
+    bring_but(&mut job, volume, &bytes, ByteRange::new(0, 0));
+    counted();
+    assert_eq!(
+        job.object.repair(&mut job.store, Budget::default()),
+        RepairOutcome::Repaired { slices: 2 }
+    );
+    assert_eq!(scanned(), files.len() as u64);
+    let mut again = Vec::new();
+    job.object.sets(&mut again);
+    assert_eq!(again, ruled);
+    assert!(job.object.scans.is_empty());
+    counted();
+    assert_eq!(
+        job.object.repair(&mut job.store, Budget::default()),
+        RepairOutcome::Repaired { slices: 2 }
+    );
+    assert_eq!(scanned(), 0);
+}

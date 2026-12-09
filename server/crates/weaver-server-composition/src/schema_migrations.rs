@@ -510,6 +510,49 @@ mod tests {
         }
     }
 
+    // 0147: graph_recovery, there from 0067 to 146, is gone, and the graph
+    // tables beside it stay.
+    #[tokio::test]
+    async fn migration_147_drops_graph_recovery() {
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(146), true)
+            .await
+            .unwrap();
+        let tables = |pool: SqlitePool| async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT name FROM sqlite_master
+                  WHERE type = 'table' AND name IN ('graph_recovery', 'graph_nodes', 'graph_holds')
+                  ORDER BY name",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        };
+        assert_eq!(
+            tables(pool.clone()).await,
+            vec!["graph_holds", "graph_nodes", "graph_recovery"]
+        );
+
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            147,
+            147,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(tables(pool).await, vec!["graph_holds", "graph_nodes"]);
+    }
+
     // 0148: an upload job kept before it reads no accepted articles, and the
     // count is stored once a run ends.
     #[tokio::test]

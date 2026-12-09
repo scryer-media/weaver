@@ -5,6 +5,7 @@ use sevenz_turbo::{ArchiveEntry, ArchiveWriter, BlockIv, SourceReader, stream_bl
 
 use super::*;
 use crate::archive::{lzma2_methods, lzma2_plan, stored_methods};
+use crate::par3_sizing::par3_shape;
 
 pub(crate) fn plan() -> JobPlan {
     let identity = IdentityPlan {
@@ -46,6 +47,7 @@ pub(crate) fn plan() -> JobPlan {
             recovery_blocks: 7,
             volumes: vec![1, 2, 4],
         }),
+        par3: None,
         settings,
     }
 }
@@ -135,7 +137,22 @@ fn a_plan_and_a_checkpoint_are_not_taken_for_each_other() {
     );
 }
 
-// Each recovery kind decodes to itself.
+// The fixture with `recovery` and the shapes its sets take.
+fn with_recovery(recovery: Recovery) -> JobPlan {
+    let mut plan = plan();
+    let sizes: Vec<u64> = plan.files.iter().map(|file| file.size).collect();
+    plan.settings.recovery = recovery;
+    if !recovery.par2() {
+        plan.par2 = None;
+    }
+    plan.par3 = recovery
+        .par3()
+        .then(|| par3_shape(&sizes, plan.settings.article_bytes).unwrap());
+    plan
+}
+
+// Each recovery kind decodes to itself, its PAR3 shape with it; a shape
+// for a set the job does not make, or none for one it does, is refused.
 #[test]
 fn each_recovery_kind_decodes_to_itself() {
     for recovery in [
@@ -144,10 +161,78 @@ fn each_recovery_kind_decodes_to_itself() {
         Recovery::Par3,
         Recovery::Par2AndPar3,
     ] {
-        let mut plan = plan();
-        plan.settings.recovery = recovery;
+        let plan = with_recovery(recovery);
         assert_eq!(decode(&plan).unwrap(), plan);
+        for other in [Recovery::None, Recovery::Par2AndPar3] {
+            if other == recovery {
+                continue;
+            }
+            let mut wrong = plan.clone();
+            wrong.settings.recovery = other;
+            assert_eq!(
+                decode(&wrong),
+                Err(ResumeError::Value("a recovery shape the job does not make")),
+                "{recovery:?} as {other:?}"
+            );
+        }
     }
+}
+
+// A PAR3 shape the sizing could not have made is refused on decode: a block
+// other than the article, input blocks other than the files lay out in, and
+// a recovery count or cohorts other than `par3-rs` resolves. A recovery
+// count other than the curve's, in whole rows, is kept as planned.
+#[test]
+fn a_par3_shape_no_sizing_could_make_is_refused() {
+    type Change = (fn(&mut Par3Shape), &'static str);
+    let cases: [Change; 7] = [
+        (|s| s.block_bytes += 4, "a PAR3 block size"),
+        (|s| s.input_blocks += 1, "a PAR3 input block count"),
+        (|s| s.cohorts = 2, "a PAR3 recovery geometry"),
+        (|s| s.capacity_log2 += 1, "a PAR3 recovery geometry"),
+        (|s| s.capacity_log2 = 16, "a PAR3 recovery geometry"),
+        (
+            |s| s.recovery_blocks = 70 * 32_768 + 1,
+            "a PAR3 recovery geometry",
+        ),
+        (|s| s.recovery_blocks = 0, "a PAR3 recovery geometry"),
+    ];
+    for (change, what) in cases {
+        let mut plan = with_recovery(Recovery::Par3);
+        change(plan.par3.as_mut().unwrap());
+        assert_eq!(decode(&plan), Err(ResumeError::Value(what)), "{what}");
+    }
+    let mut kept = with_recovery(Recovery::Par3);
+    let shape = kept.par3.as_mut().unwrap();
+    shape.recovery_blocks = 5;
+    shape.capacity_log2 = 3;
+    assert_eq!(decode(&kept).unwrap(), kept);
+}
+
+// A 7z plan's PAR3 geometry, fixed over the archive's upper bound, decodes
+// to itself: an interleaved one over 60,000 blocks keeps its two cohorts and
+// each cohort's capacity.
+#[test]
+fn a_sevenz_plan_keeps_its_par3_geometry() {
+    let mut plan = sevenz_plan(false);
+    plan.files[0].size = 60_000 * plan.settings.article_bytes;
+    let archive = planned_archive(
+        &plan.name,
+        ArchiveInputs {
+            files: &plan.files,
+            empty_files: &plan.empty_files,
+            empty_dirs: &plan.empty_dirs,
+        },
+        vec![true, true],
+        &plan.settings.identity.seed,
+    );
+    plan.settings.recovery = Recovery::Par3;
+    plan.par2 = None;
+    let shape = par3_shape(&[archive.estimate_bytes], plan.settings.article_bytes).unwrap();
+    assert_eq!((shape.cohorts, shape.capacity_log2), (2, 12));
+    plan.archive = Some(archive);
+    plan.par3 = Some(shape);
+    assert_eq!(decode(&plan).unwrap(), plan);
 }
 
 // The 7z plan of a job: with Compress, its first member compressed and
@@ -300,13 +385,18 @@ fn an_older_newer_or_unknown_version_is_refused() {
     let plan = plan();
     let mut plan_bytes = encode_plan(&plan).unwrap();
     let mut checkpoint_bytes = checkpoint().encode().unwrap();
-    assert_eq!(plan_bytes[4..6], 2u16.to_le_bytes());
+    assert_eq!(plan_bytes[4..6], 3u16.to_le_bytes());
     assert_eq!(checkpoint_bytes[4..6], 2u16.to_le_bytes());
-    for found in [0u16, 1, 3] {
+    // A plan of format 2, saved before PAR3 had a shape of its own, is
+    // refused rather than read under the new shape.
+    for found in [0u16, 1, 2, 4] {
         plan_bytes[4..6].copy_from_slice(&found.to_le_bytes());
+        let refused = ResumeError::Version { found, expected: 3 };
+        assert_eq!(decode_plan(&plan_bytes).unwrap_err(), refused);
+    }
+    for found in [0u16, 1, 3] {
         checkpoint_bytes[4..6].copy_from_slice(&found.to_le_bytes());
         let refused = ResumeError::Version { found, expected: 2 };
-        assert_eq!(decode_plan(&plan_bytes).unwrap_err(), refused);
         assert_eq!(
             PostCheckpoint::decode(&checkpoint_bytes, &plan).unwrap_err(),
             refused

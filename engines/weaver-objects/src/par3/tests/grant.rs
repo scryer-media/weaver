@@ -276,3 +276,82 @@ fn a_scan_holds_within_the_grant_beyond_the_descriptions_it_keeps() {
     assert_eq!(least.kept, wide.kept);
     assert_eq!(least.recovery, wide.recovery);
 }
+
+// The least a scan reads at once is a packet header and the 40 bytes that
+// name a recovery block: 88 bytes. A grant narrower than four of those reads
+// that much at once all the same, as the scanner's stripe and as a piece of
+// the window; a wider one reads a quarter of it.
+#[test]
+fn a_grant_below_the_scan_floor_reads_at_the_floor() {
+    assert_eq!(volumes::SCAN_LEAST, 88);
+    for grant in [0, 1, 87, 88, 4 * 88 - 1, 4 * 88] {
+        let (options, piece) = volumes::options(grant);
+        assert_eq!(options.stripe_bytes, 88, "{grant}");
+        assert_eq!(piece, 88, "{grant}");
+    }
+    let (options, piece) = volumes::options(4 * 89);
+    assert_eq!((options.stripe_bytes, piece), (89, 89));
+}
+
+// Scanned 88 bytes at a time, the scan steps over each recovery block on
+// its header and the 40 bytes after it, and finds the next: every recovery
+// block a scan as wide as it reads finds, in the same order, the window
+// never holding more than its two pieces of 88.
+#[test]
+fn a_scan_at_the_floor_steps_over_each_recovery_block_to_the_next() {
+    let mut store = floor_volume();
+    let (wide, _) = floor_rows(&mut store, u64::MAX).unwrap();
+    let (floor, window) = floor_rows(&mut store, 0).unwrap();
+    assert!(wide.len() > 1, "{wide:?}");
+    assert_eq!(floor, wide);
+    assert!(window > 0 && window <= 2 * 88, "{window}");
+}
+
+// One volume holding the index and every recovery volume of a small set of
+// eight recovery blocks, each of 4 KiB.
+fn floor_volume() -> Store {
+    let body = payload(95, 64 << 10);
+    let fft = CreationCodec::Fft {
+        capacity_log2: 3,
+        interleave: 0,
+    };
+    let files = made("floor", &[("floor.bin", &body)], 4 << 10, fft, Some(8));
+    let mut store = Store::default();
+    let joined: Vec<u8> = files.iter().flat_map(|(_, bytes)| bytes.clone()).collect();
+    store.volumes.insert(VolumeIndex(0), joined);
+    store
+}
+
+// The recovery rows a read of the volume under `grant` found, and the most
+// its window held; `None` when it described no set.
+fn floor_rows(store: &mut Store, grant: u64) -> Option<(Vec<u64>, u64)> {
+    let len = store.volumes[&VolumeIndex(0)].len() as u64;
+    let spans = vec![(VolumeIndex(0), ByteRange::new(0, len))];
+    let read = volumes::read(spans, ScanLimits::default(), MAX_SETS, grant, store);
+    let window = SCAN_WINDOW.with(std::cell::Cell::get);
+    let payloads = read.payloads.first()?;
+    let rows = payloads.recovery.iter().map(|row| row.index).collect();
+    Some((rows, window))
+}
+
+// No grant reads less than the floor; a read made to, the scanner's stripe
+// and the window's pieces narrower than 88 bytes, gives up on the span: it
+// does not read back, contributes nothing, and no set is described. At the
+// floor the same span reads.
+#[test]
+fn a_scan_below_the_floor_gives_up_on_the_span() {
+    let mut store = floor_volume();
+    let len = store.volumes[&VolumeIndex(0)].len() as u64;
+    let read = |store: &mut Store, at: u64| {
+        volumes::SCAN_FORCED.with(|forced| forced.set(Some(at)));
+        let mut scans = volumes::Scans::default();
+        let held = vec![(VolumeIndex(0), 0, vec![ByteRange::new(0, len)])];
+        let read = volumes::read_kept(&mut scans, held, ScanLimits::default(), MAX_SETS, 0, store);
+        volumes::SCAN_FORCED.with(|forced| forced.set(None));
+        (read.sets.len(), scans.spans_read())
+    };
+    assert_eq!(read(&mut store, 88), (1, (0, 1)));
+    for at in [87, 64, 48, 16] {
+        assert_eq!(read(&mut store, at), (0, (1, 0)), "{at}");
+    }
+}

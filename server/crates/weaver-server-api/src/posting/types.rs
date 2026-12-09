@@ -126,8 +126,9 @@ pub enum PostingRecoveryGql {
     None,
     /// A PAR2 set.
     Par2,
-    /// A PAR3 set with the PAR2 set's slice and recovery count. In direct
-    /// mode it also records the empty files and folders.
+    /// A PAR3 set whose blocks are the article size, so a lost article
+    /// costs one recovery block. In direct mode it also records the empty
+    /// files and folders.
     Par3,
     /// A PAR2 set, then a PAR3 set.
     Par2AndPar3,

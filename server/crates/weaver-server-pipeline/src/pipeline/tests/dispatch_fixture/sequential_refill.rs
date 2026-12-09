@@ -247,6 +247,24 @@ impl DispatchFixture {
         });
     }
 
+    // `lane` parks out of work keeping its socket, as its worker reports it.
+    pub fn park_lane_no_work(&mut self, lane: u64) {
+        let job_id = self.0.download_lane_owners[&lane].job_id;
+        self.0.handle_download_lane_parked(DownloadLaneParked {
+            lane_id: lane,
+            job_id,
+            mode: DownloadLaneMode::Sequential,
+            completion_critical: false,
+            reason: LaneParkReason::NoWork,
+            release_connection_slot: true,
+        });
+    }
+
+    // How many lanes are told to yield their connection to a waiting post.
+    pub fn lanes_yielding_to_posts(&self) -> usize {
+        self.0.download_lanes_yielding_to_posts.len()
+    }
+
     pub fn set_dispatch_wake(&mut self, wake: bool) {
         self.0.download_dispatch_wake = wake;
     }

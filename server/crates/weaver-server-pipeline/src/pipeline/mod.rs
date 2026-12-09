@@ -2246,6 +2246,13 @@ pub struct Pipeline {
     // `DOWNLOAD_DISPATCH_STALL_LOG_INTERVAL`, so the passes right after an
     // add or a restart, before the job's volume is sized, say nothing.
     pub(super) download_dispatch_liveness_since: Option<Instant>,
+    // The last pass that found queued work with nothing in flight explained:
+    // held back by a gate (the rate limit, byte pressure), every server
+    // filled by posting, or a wait found when a stall clock came due. The
+    // liveness line, the kick and the release each wait for a whole window
+    // of their own after it, so an explained wait that ends between two
+    // due points does not count toward the window it ended in.
+    pub(super) download_dispatch_explained_at: Option<Instant>,
     // The dispatch stall the watchdog is timing toward a kick or a release.
     pub(super) download_dispatch_stall: Option<download::DispatchStallWatch>,
     // The available fill servers of the dispatch attempt running now, in
@@ -2257,6 +2264,12 @@ pub struct Pipeline {
     // Read once per pass; a job's wait and the stall watchdog test their
     // own servers against it until the next pass.
     pub(super) download_pass_posting_filled: weaver_nntp::ServerSet,
+    // Download lanes told to yield their connection to a post waiting for a
+    // permit of their server, by lane, with that server. A lane here is given
+    // no work at its refills and parks once its pipe is dry; it leaves when
+    // its park is heard or the post no longer needs it. At most one per
+    // connection, and empty while no post waits.
+    pub(super) download_lanes_yielding_to_posts: HashMap<u64, usize>,
     // The provider policy sampled once at the top of the dispatch pass running
     // now, read by every candidate of the pass; `None` outside one.
     pub(super) download_pass_provider_policy:

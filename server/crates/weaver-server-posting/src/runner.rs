@@ -518,7 +518,7 @@ fn execute(
     }
     // A recovery run cut short by a hard kill leaves its in-progress
     // outputs behind; none of them is resumed from.
-    files::remove_par2_residue(&folders.staging);
+    files::remove_recovery_residue(&folders.staging);
     let mut options = RunOptions::new(folders.staging.clone(), par2_bytes);
     options.resume_from = checkpoint;
     options.resume_sink = Some(sink(Arc::clone(inner), Arc::clone(live)));

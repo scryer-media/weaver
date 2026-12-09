@@ -990,11 +990,11 @@ fn staged_names(saved: weaver_server_posting_store::SavedState) -> Vec<String> {
     if let Some(archive) = &plan.archive {
         names.insert(archive.name.clone());
     }
-    if let (Some(shape), true) = (&plan.par2, plan.archive.is_none()) {
-        if plan.settings.recovery.par2() {
+    if plan.archive.is_none() {
+        if let Some(shape) = &plan.par2 {
             names.extend(par2_names(&plan.name, shape));
         }
-        if plan.settings.recovery.par3() {
+        if let Some(shape) = &plan.par3 {
             names.extend(par3_names(&plan.name, shape));
         }
     }
@@ -1020,17 +1020,25 @@ pub(crate) fn delete_staging(inner: &Inner, id: u64, staging: &Path) {
     files::delete_staged(staging, &names);
 }
 
-// Refuse a plan whose PAR3 set this machine cannot make: `par3-rs` holds
-// every recovery block while it reads the payload, and is held to the
-// repair memory a run is given. Refused here, the job is never made.
+// Refuse a plan whose PAR3 set this machine cannot make: `par3-rs` plans
+// and writes the set in the repair memory a run is given, spilling the
+// recovery blocks to staging past it, and states from the set's counts the
+// least memory it makes the set in. The job's staging folder is not known
+// yet; the figure is taken for the longest one this intermediate folder
+// gives. Refused here, the job is never made.
 // The LZMA2 coder of a 7z job is held to the same memory.
 fn check_par3_memory(inner: &Inner, plan: &JobPlan) -> Result<(), PostingError> {
-    let limit = u64::try_from((inner.env.memory)().par2_bytes).unwrap_or(u64::MAX);
-    if let Some(need) = plan.par3_memory_bytes()
+    let memory_limit = (inner.env.memory)().par2_bytes;
+    let limit = u64::try_from(memory_limit).unwrap_or(u64::MAX);
+    let staging = files::staging_dir(&(inner.env.folders)().intermediate, u64::MAX);
+    let need = plan
+        .par3_memory_bytes(&staging, memory_limit)
+        .map_err(|error| PostingError::PlanInvalid(error.to_string()))?;
+    if let Some(need) = need
         && need > limit
     {
         return Err(PostingError::PlanInvalid(format!(
-            "PAR3 creation would hold {need} bytes of recovery blocks, over the {limit} bytes this machine gives recovery creation; choose PAR2 or a smaller job"
+            "PAR3 creation needs {need} bytes, over the {limit} bytes this machine gives recovery creation; choose PAR2 or a smaller job"
         )));
     }
     if let Some(need) = plan.lzma2_memory_bytes()
@@ -1050,7 +1058,8 @@ pub(crate) fn failure(error: &JobError) -> (String, String) {
         | JobError::Settings(_)
         | JobError::Walk(_)
         | JobError::NoFiles
-        | JobError::Sizing(_) => codes::POSTING_PLAN_INVALID,
+        | JobError::Sizing(_)
+        | JobError::Par3Sizing(_) => codes::POSTING_PLAN_INVALID,
         JobError::InputChanged { .. } => codes::POSTING_INPUT_CHANGED,
         JobError::InputUnreadable { .. } => codes::POSTING_INPUT_UNREADABLE,
         JobError::Staging(_) => codes::POSTING_STAGING_FAILED,

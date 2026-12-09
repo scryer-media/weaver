@@ -38,11 +38,14 @@ use crate::driver::{FileCheckpoint, PartException, PostCheckpoint, PostLimits, W
 use crate::identity::{IdentityPlan, JobSeed, Obfuscation};
 use crate::job::{JobPlan, JobSettings, Recovery, check_job_name, validate_settings};
 use crate::par2_sizing::{MAX_INPUT_BLOCKS, Par2Shape, max_slice_bytes};
+use crate::par3_sizing::{Par3Shape, par3_input_blocks, par3_shape_for};
 use crate::walk::{FileTime, WalkedFile, check_name, duplicate_name};
 
 const PLAN_MAGIC: &[u8; 4] = b"WPJP";
 const CHECKPOINT_MAGIC: &[u8; 4] = b"WPJC";
-pub const PLAN_FORMAT_VERSION: u16 = 2;
+// 3: a PAR3 set has its own shape, saved beside the PAR2 one, and is made
+// with one metadata copy a file.
+pub const PLAN_FORMAT_VERSION: u16 = 3;
 pub const CHECKPOINT_FORMAT_VERSION: u16 = 2;
 
 // The format tag of a checkpoint's archive section.
@@ -197,6 +200,13 @@ fn write_plan(out: &mut Writer, plan: &JobPlan) -> Result<(), ResumeError> {
             out.u32(volume);
         }
     });
+    out.option(plan.par3.as_ref(), |out, shape| {
+        out.u64(shape.block_bytes);
+        out.u64(shape.input_blocks);
+        out.u64(shape.recovery_blocks);
+        out.u64(shape.cohorts);
+        out.u8(shape.capacity_log2);
+    });
     write_settings(out, &plan.settings);
     out.option(plan.archive.as_ref(), |out, archive| {
         out.u32(archive.stored.len() as u32);
@@ -242,7 +252,19 @@ fn read_plan(input: &mut Reader<'_>) -> Result<JobPlan, ResumeError> {
             volumes: input.list(U32_LEAST, Reader::u32)?,
         })
     })?;
+    let par3 = input.option(|input| {
+        Ok(Par3Shape {
+            block_bytes: input.u64()?,
+            input_blocks: input.u64()?,
+            recovery_blocks: input.u64()?,
+            cohorts: input.u64()?,
+            capacity_log2: input.u8()?,
+        })
+    })?;
     let settings = read_settings(input)?;
+    if par2.is_some() != settings.recovery.par2() || par3.is_some() != settings.recovery.par3() {
+        return Err(ResumeError::Value("a recovery shape the job does not make"));
+    }
     let decisions = input.option(|input| {
         let stored = input.list(1, Reader::flag)?;
         let at = input.u64()?;
@@ -275,12 +297,16 @@ fn read_plan(input: &mut Reader<'_>) -> Result<JobPlan, ResumeError> {
         }
         _ => return Err(ResumeError::Value("an archive the packaging does not make")),
     };
+    let sizes: Vec<u64> = match &archive {
+        Some(archive) => vec![archive.estimate_bytes],
+        None => files.iter().map(|file| file.size).collect(),
+    };
     if let Some(shape) = &par2 {
-        let largest = match &archive {
-            Some(archive) => archive.estimate_bytes,
-            None => files.iter().map(|file| file.size).max().unwrap_or(0),
-        };
+        let largest = sizes.iter().copied().max().unwrap_or(0);
         check_par2_shape(shape, max_slice_bytes(largest, settings.article_bytes))?;
+    }
+    if let Some(shape) = &par3 {
+        check_par3_shape(shape, &sizes, settings.article_bytes)?;
     }
     Ok(JobPlan {
         name,
@@ -290,8 +316,33 @@ fn read_plan(input: &mut Reader<'_>) -> Result<JobPlan, ResumeError> {
         empty_dirs,
         archive,
         par2,
+        par3,
         settings,
     })
+}
+
+// Refuse a PAR3 shape the sizing could not have made: a block other than
+// the article size, input blocks other than the files lay out in, no
+// recovery, or a recovery count, cohorts or capacity other than the geometry
+// `par3-rs` resolves for them. The recovery count itself is kept as planned.
+fn check_par3_shape(
+    shape: &Par3Shape,
+    sizes: &[u64],
+    article_bytes: u64,
+) -> Result<(), ResumeError> {
+    if shape.block_bytes != article_bytes {
+        return Err(ResumeError::Value("a PAR3 block size"));
+    }
+    if shape.input_blocks != par3_input_blocks(sizes, shape.block_bytes) {
+        return Err(ResumeError::Value("a PAR3 input block count"));
+    }
+    if shape.recovery_blocks == 0
+        || par3_shape_for(shape.block_bytes, shape.input_blocks, shape.recovery_blocks).as_ref()
+            != Ok(shape)
+    {
+        return Err(ResumeError::Value("a PAR3 recovery geometry"));
+    }
+    Ok(())
 }
 
 // Refuse a PAR2 shape the sizing could not have made: a slice of no bytes,

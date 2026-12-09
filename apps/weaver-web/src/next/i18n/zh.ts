@@ -852,7 +852,7 @@ export const nextZh: LocaleDictionary = {
   "next.status.wait.connections_posting": "等待连接：上传正在使用全部连接",
   "next.status.wait.byte_pressure": "等待中：已获取的数据仍在写入",
   "next.status.wait.no_server": "未配置服务器",
-  "next.status.wait.checkpoint": "被重启检查点暂停",
+  "next.status.wait.checkpoint": "被重启检查点挂起",
   "next.status.diskShort": "正在写入磁盘",
   "next.status.diskWriting":
     "正在写入磁盘 · {{volume}} 上 {{waiting}} 等待中 · {{rate}}",
