@@ -5,17 +5,20 @@
 // ready article, adds the headers its try goes out under, sends it, and hands
 // the answer to the ledger; with no article ready it takes the checks that
 // are due. It never reads a file, and lets an article's bytes go once it has
-// been sent, whatever the answer.
+// been sent, whatever the answer. It gives its lane back once it has had
+// nothing to do for `IDLE_LANE_HOLD`, and while its egress holds new
+// articles, so the connection is free for other work while it waits.
 
 use std::sync::atomic::Ordering;
 
 use weaver_nntp::pool::ServerId;
 use weaver_nntp::post_article::{PostHeaders, write_headers};
+use weaver_nntp::upload::UploadWatch;
 use weaver_nntp::{BlockingPostLane, NntpError, PostDisposition, PostFailure};
 
 use super::ledger::{Ledger, Work, next_work};
 use super::stack::ReadyArticle;
-use super::{PostJobError, READ_CHUNK_BYTES, Run};
+use super::{IDLE_LANE_HOLD, PostJobError, READ_CHUNK_BYTES, Run};
 use crate::clock::Clock;
 use crate::holds::{PostHold, PostHoldCode};
 use crate::identity::FileRef;
@@ -59,6 +62,13 @@ struct Worker<'r, 'a, 'b, L, C> {
     head: Vec<u8>,
 }
 
+// A watch on the lane's egress when its quota or a zero limit holds new
+// articles there; none when the lane may start one.
+fn upload_held(lane: &BlockingPostLane) -> Option<UploadWatch> {
+    let watch = lane.upload_watch()?;
+    watch.admitted().is_err().then_some(watch)
+}
+
 pub(super) fn posting_worker<L: PostingLanes, C: Clock>(run: &Run<'_, L, C>, ledger: &Ledger<'_>) {
     #[cfg(test)]
     super::read_log::posting_worker();
@@ -76,8 +86,12 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
         let shared = &self.ledger.shared;
         let mut lane: Option<BlockingPostLane> = None;
         loop {
-            match next_work(self.run, shared) {
+            let idle_hold = lane.is_some().then_some(IDLE_LANE_HOLD);
+            match next_work(self.run, shared, idle_hold) {
                 Work::Exit => break,
+                // Nothing to do for the idle hold: the lane goes back, and
+                // the next work opens one.
+                Work::Idle => self.give_back(&mut lane),
                 Work::Post(article) => {
                     let held = match self.ensure_lane(&mut lane) {
                         Ok(held) => held,
@@ -91,10 +105,14 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                         }
                     };
                     let server = held.server_id();
-                    if !self.admit_upload(held) {
-                        // The job stopped while the lane was held.
+                    if let Some(watch) = upload_held(held) {
+                        // The egress holds new articles: the article is
+                        // handed back and the lane given back, and the
+                        // hold is waited out with neither.
                         shared.lock().ready.put_back(article);
                         shared.woken.notify_all();
+                        self.give_back(&mut lane);
+                        self.wait_upload(&watch);
                         continue;
                     }
                     let post = article.post;
@@ -166,10 +184,7 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                 }
             }
         }
-        if let Some(lane) = lane.take() {
-            self.run.lanes.give_back(lane);
-            self.lane_returned();
-        }
+        self.give_back(&mut lane);
     }
 
     // Send one article: its headers and `=ybegin` lines, then its body, in
@@ -385,30 +400,35 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
         Ok(lane.as_mut().expect("opened above"))
     }
 
-    // Whether the lane may start an article on its egress. While its quota
-    // or a zero limit holds it, the lane waits for the egress's limits to
-    // change, with nothing polled and nothing written, and the job reports
-    // the hold. False when the job stopped first.
-    fn admit_upload(&self, lane: &BlockingPostLane) -> bool {
+    // While the egress's quota or a zero limit holds new articles, wait for
+    // its limits to change, with no lane, nothing polled and nothing
+    // written, and report the hold. Ends once an article may start there,
+    // or the job stops.
+    fn wait_upload(&self, watch: &UploadWatch) {
         let mut holding = None;
         loop {
             // Armed before the question, so a change between the two wakes
             // the wait.
-            let change = lane.upload_change();
-            let hold = match lane.upload_admitted() {
-                Ok(()) => return true,
+            let change = watch.change();
+            let hold = match watch.admitted() {
+                Ok(()) => return,
                 Err(hold) => PostHold::from(hold),
-            };
-            let Some(change) = change else {
-                return true;
             };
             match &holding {
                 None => holding = Some(self.run.progress.holds.hold(hold)),
                 Some(holding) => holding.set(hold),
             }
-            if !lane.wait_upload_change(change, self.ledger.shared.signal.stopped()) {
-                return false;
+            if !watch.wait_change(change, self.ledger.shared.signal.stopped()) {
+                return;
             }
+        }
+    }
+
+    // A lane the worker is done with for now, its connection in step.
+    fn give_back(&self, lane: &mut Option<BlockingPostLane>) {
+        if let Some(lane) = lane.take() {
+            self.run.lanes.give_back(lane);
+            self.lane_returned();
         }
     }
 

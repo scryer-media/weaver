@@ -125,6 +125,9 @@ pub(super) enum Task {
 pub(super) enum Work {
     Post(ReadyArticle),
     Checks(Vec<Check>),
+    // The worker's idle hold ended with nothing ready: it gives its lane
+    // back.
+    Idle,
     Exit,
 }
 
@@ -1425,9 +1428,16 @@ pub(super) fn next_task<C: Clock>(shared: &Shared, clock: &C, owner: u32) -> Tas
 }
 
 // The next thing for a posting worker: a ready article, else checks that are
-// due, else the next check's time or a change.
-pub(super) fn next_work<L: PostingLanes, C: Clock>(run: &Run<'_, L, C>, shared: &Shared) -> Work {
+// due, else the next check's time or a change. A worker holding a lane
+// passes `idle_hold`: once that long has passed since it first found nothing
+// to do, with still nothing, it is told `Idle`.
+pub(super) fn next_work<L: PostingLanes, C: Clock>(
+    run: &Run<'_, L, C>,
+    shared: &Shared,
+    idle_hold: Option<Duration>,
+) -> Work {
     let mut state = shared.lock();
+    let mut idle_until: Option<Duration> = None;
     loop {
         if state.finished() || shared.halted() {
             return Work::Exit;
@@ -1440,7 +1450,16 @@ pub(super) fn next_work<L: PostingLanes, C: Clock>(run: &Run<'_, L, C>, shared: 
         if !checks.is_empty() {
             return Work::Checks(checks);
         }
-        let deadline = state.next_due();
+        if let Some(hold) = idle_hold {
+            let until = *idle_until.get_or_insert_with(|| now.saturating_add(hold));
+            if now >= until {
+                return Work::Idle;
+            }
+        }
+        let deadline = match (state.next_due(), idle_until) {
+            (Some(due), Some(idle)) => Some(due.min(idle)),
+            (due, idle) => due.or(idle),
+        };
         state = run.clock.wait(&shared.woken, state, deadline);
     }
 }

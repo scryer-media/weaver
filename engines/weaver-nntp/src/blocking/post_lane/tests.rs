@@ -2009,7 +2009,10 @@ fn the_offered_deadline_covers_the_largest_encoding() {
 struct ArticlesSeen(std::sync::Mutex<Vec<bool>>);
 
 impl crate::upload::UploadPolicy for ArticlesSeen {
-    fn admit(&self, _egress: u32) -> std::result::Result<crate::upload::UploadGrant, UploadHold> {
+    fn admit(
+        &self,
+        _egress: u32,
+    ) -> std::result::Result<crate::upload::UploadGrant, crate::upload::UploadHold> {
         Ok(crate::upload::UploadGrant::default())
     }
 
@@ -2021,7 +2024,7 @@ impl crate::upload::UploadPolicy for ArticlesSeen {
         self.0.lock().unwrap().push(started);
     }
 
-    fn changes(&self) -> UploadChange {
+    fn changes(&self) -> crate::upload::UploadChange {
         Box::pin(std::future::pending())
     }
 }

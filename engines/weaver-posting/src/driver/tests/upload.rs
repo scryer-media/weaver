@@ -210,6 +210,48 @@ fn a_quota_crossed_mid_job_holds_new_articles_until_reset() {
     );
 }
 
+// A hold met with a lane in hand gives the lane back: while the job is held
+// no lane is open on the egress and none holds a connection of the server.
+// A limits change that lifts it wakes the worker, a lane is dialled again,
+// and the held article goes out once.
+#[test]
+fn a_held_worker_gives_its_lane_back_and_posts_once_lifted() {
+    let policy = TestPolicy::new(Told {
+        soft: Some(1),
+        ..Told::default()
+    });
+    let files = make_files(&[2 * 65_536]);
+    let harness = harness(&policy, Script::default());
+    let mut job = job(&files, 1);
+    job.check = false;
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| harness.run(&job));
+        assert_eq!(
+            harness.progress.holds.wait_held(),
+            PostHold {
+                code: PostHoldCode::UploadQuota,
+                egress: Some(EGRESS.into()),
+            }
+        );
+        assert_eq!(policy.told().lanes, 0);
+        assert_eq!(harness.client.pool().post_lanes_held(ServerId(0)), 0);
+        {
+            let state = harness.server.lock();
+            assert_eq!(state.articles().len(), 1);
+            assert_eq!(state.connections, 1);
+        }
+        policy.change(|told| told.soft = None);
+        run.join().unwrap().expect("the job is delivered");
+    });
+    let state = harness.server.lock();
+    assert_eq!(state.connections, 2, "a lane is dialled again");
+    let articles = state.articles();
+    assert_eq!(articles.len(), 2);
+    assert_ne!(articles[0].3, articles[1].3, "each part goes out once");
+    assert_eq!(state.offers(), 2);
+    assert_eq!(harness.progress.holds.current(), None);
+}
+
 // A stop ends an article write held to its egress's rate: the job ends at
 // once, the article is not recorded, and its lane is dropped.
 #[test]
@@ -290,7 +332,8 @@ fn a_posting_route_with_no_leg_up_holds_the_job_until_a_leg_is_back() {
     assert_eq!(harness.progress.holds.current(), None);
 }
 
-// A held job stops when cancelled; its hold goes with it.
+// A held job, waiting with no lane, stops when cancelled; its hold goes with
+// it and nothing is offered.
 #[test]
 fn a_held_job_stops_on_cancel() {
     let policy = TestPolicy::new(Told {
@@ -303,9 +346,12 @@ fn a_held_job_stops_on_cancel() {
     std::thread::scope(|scope| {
         let run = scope.spawn(|| harness.run(&job));
         harness.progress.holds.wait_held();
+        assert_eq!(policy.told().lanes, 0);
+        assert_eq!(harness.client.pool().post_lanes_held(ServerId(0)), 0);
         harness.cancel.cancel();
         assert!(matches!(run.join().unwrap(), Err(PostJobError::Cancelled)));
     });
+    assert_eq!(harness.server.lock().offers(), 0);
     harness.progress.holds.wait_released();
     assert_eq!(harness.progress.holds.current(), None);
 }
