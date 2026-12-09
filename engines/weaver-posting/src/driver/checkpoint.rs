@@ -29,6 +29,8 @@ pub(super) struct SaveState {
     // Saves failed in a row. After a failure the next save waits for the
     // interval from the last try.
     failures: u32,
+    // A switch of the lanes waits for a save of all it booked.
+    pub(super) force: bool,
 }
 
 impl SaveState {
@@ -42,6 +44,7 @@ impl SaveState {
             last: now,
             held: Vec::new(),
             failures: 0,
+            force: false,
         }
     }
 }
@@ -87,6 +90,9 @@ impl FileState {
 impl State {
     pub(super) fn save_due(&self, now: Duration) -> bool {
         let save = &self.save;
+        if save.enabled && !save.saving && self.stop.is_none() && save.force {
+            return true;
+        }
         save.enabled
             && !save.saving
             && self.stop.is_none()
@@ -127,6 +133,7 @@ impl State {
             })
             .collect();
         self.save.saving = true;
+        self.save.force = false;
         self.save.dirty = false;
         self.save.last = now;
         let checkpoint = PostCheckpoint {
@@ -139,6 +146,12 @@ impl State {
             archive: self.archive.clone(),
         };
         (checkpoint, marks, std::mem::take(&mut self.save.held))
+    }
+
+    // A switch of the lanes asked for a save, and it is over, whether the
+    // sink took it or not.
+    pub(super) fn saved_for_switch(&self) -> bool {
+        !self.save.force && !self.save.saving
     }
 
     // The sink has seen a checkpoint with `marks` and the tries of `held`.

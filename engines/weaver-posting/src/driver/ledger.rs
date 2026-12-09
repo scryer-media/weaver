@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -316,6 +316,15 @@ pub(super) struct State {
     cancelled: bool,
     // Set when the job stops, so a wait for a lane ends with it.
     pub(super) signal: Arc<StopSignal>,
+    // Set when the job stops or its lanes switch: every wait for a lane,
+    // for room or for an egress ends on it. A new one comes with each
+    // switch.
+    pub(super) lane_signal: Arc<StopSignal>,
+    // The lanes switch to new settings: no new article or check goes out,
+    // and every lane goes back once its work is booked.
+    pub(super) switching: bool,
+    // Lanes held by posting workers, and lanes being opened.
+    pub(super) lanes_open: u32,
     // Bumped each time a worker gives a lane back or discards one.
     pub(super) lane_returns: u64,
     // The last time the job was seen with something to send, or with an
@@ -350,6 +359,8 @@ pub(super) struct Shared {
     // Set on a cancel, a stop or the end; ends a wait in the posting route's
     // line, and every wait of the run.
     pub(super) signal: Arc<StopSignal>,
+    // Bumped by each switch of the lanes, once the new ones may be opened.
+    pub(super) lanes_switched: AtomicU64,
 }
 
 impl Shared {
@@ -490,7 +501,10 @@ impl<'b> Ledger<'b> {
             stop: None,
             worker_failed: false,
             cancelled: false,
+            lane_signal: signal.child(),
             signal: Arc::clone(&signal),
+            switching: false,
+            lanes_open: 0,
             lane_returns: 0,
             busy_at: run.clock.now(),
             was_active: true,
@@ -507,6 +521,7 @@ impl<'b> Ledger<'b> {
                 state: Mutex::new(state),
                 woken: Woken::new(),
                 signal,
+                lanes_switched: AtomicU64::new(0),
             }),
             pool: Mutex::new(run.buffer.empty()),
         }
@@ -547,15 +562,55 @@ impl<'b> Ledger<'b> {
     }
 
     // Wait until the job is done, stopped or cancelled; then stop every
-    // wait of the run.
-    pub(super) fn wait_finished<L, C: Clock>(&self, run: &Run<'_, L, C>) {
-        let mut state = self.shared.lock();
-        while !state.finished() && !self.shared.halted() {
-            state = run.clock.wait(&self.shared.woken, state, None);
+    // wait of the run. Meanwhile, switch the lanes each time the settings
+    // they come from call for it.
+    pub(super) fn wait_finished<L: PostingLanes, C: Clock>(&self, run: &Run<'_, L, C>) {
+        let shared = &self.shared;
+        let mut state = shared.lock();
+        while !state.finished() && !shared.halted() {
+            if state.switching {
+                if state.lanes_open == 0 && state.saved_for_switch() {
+                    drop(state);
+                    self.switch_lanes(run);
+                    state = shared.lock();
+                    continue;
+                }
+            // Asked under the lock: a change rung after it wakes the wait,
+            // and no worker takes work between the answer and the switch.
+            } else if run.lanes.changed() && run.lanes.switch_due() {
+                state.begin_switch();
+                shared.woken.notify_all();
+                continue;
+            }
+            state = run.clock.wait(&shared.woken, state, None);
         }
         state.signal.stop();
         drop(state);
-        self.shared.woken.notify_all();
+        shared.woken.notify_all();
+    }
+
+    // With every lane given back and the switch saved: the lanes take the
+    // settings in force now, and new lanes may open.
+    fn switch_lanes<L: PostingLanes, C: Clock>(&self, run: &Run<'_, L, C>) {
+        let moved = run.lanes.switch();
+        let shared = &self.shared;
+        let mut state = shared.lock();
+        let mut redials = Vec::new();
+        for (old, redial) in std::mem::take(&mut state.redials).into_iter().enumerate() {
+            if let Some(Some(new)) = moved.get(old) {
+                if redials.len() <= new.0 {
+                    redials.resize(new.0 + 1, Redial::default());
+                }
+                redials[new.0] = redial;
+            }
+        }
+        state.redials = redials;
+        state.watches.clear();
+        state.lane_signal = shared.signal.child();
+        state.switching = false;
+        shared.lanes_switched.fetch_add(1, Ordering::AcqRel);
+        drop(state);
+        shared.woken.notify_all();
     }
 
     // The delivered files, or why the job ended short: whichever of a stop,
@@ -1049,6 +1104,15 @@ impl State {
         } else {
             let owner = self.files[check.post.file as usize].owner as usize;
             self.owners[owner].resends.push_back(check.post);
+        }
+    }
+
+    // The lanes switch: no new lane opens, and every wait for one ends.
+    fn begin_switch(&mut self) {
+        self.switching = true;
+        self.lane_signal.stop();
+        if self.save.enabled {
+            self.save.force = true;
         }
     }
 
@@ -1571,6 +1635,14 @@ pub(super) fn next_work<L: PostingLanes, C: Clock>(
     let work = loop {
         if state.finished() || shared.halted() {
             break Work::Exit;
+        }
+        // While the lanes switch, a lane goes back and nothing goes out.
+        if state.switching {
+            if has_lane {
+                break Work::Idle;
+            }
+            state = run.clock.wait(&shared.woken, state, None);
+            continue;
         }
         let now = run.clock.now();
         let active = state.active(now);
