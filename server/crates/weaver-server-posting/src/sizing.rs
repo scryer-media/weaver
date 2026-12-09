@@ -37,8 +37,9 @@ fn posted(plan: &JobPlan) -> Vec<(&str, u64)> {
     }
 }
 
-// The bytes of the packets every PAR2 file of the set carries: main, a
-// description and a verification packet per file, and the creator.
+// The bytes of the critical packets of the set: main, and a description
+// and a verification packet per file. The index file carries them once; a
+// volume carries them as often as `critical_copies` says.
 fn critical_bytes(posted: &[(&str, u64)], shape: &Par2Shape) -> u64 {
     let files = posted.len() as u64;
     let names: u64 = posted
@@ -51,7 +52,13 @@ fn critical_bytes(posted: &[(&str, u64)], shape: &Par2Shape) -> u64 {
         + files * (2 * PACKET_HEADER + DESCRIPTION_BODY + VERIFICATION_BODY)
         + names
         + VERIFICATION_PER_BLOCK * u64::from(shape.input_blocks)
-        + CREATOR
+}
+
+// How many times a PAR2 volume of `blocks` recovery blocks repeats the
+// critical packets, as par2-rs writes it: the bit length of `blocks`, at
+// least once.
+fn critical_copies(blocks: u32) -> u64 {
+    u64::from(u32::BITS - blocks.leading_zeros()).max(1)
 }
 
 // A PAR3 packet's header.
@@ -89,8 +96,9 @@ fn par3_common_bytes(plan: &JobPlan, posted: &[(&str, u64)], shape: &Par2Shape) 
 }
 
 // The size of each recovery file a plan's sets will have: the PAR2 index
-// then each volume, then the PAR3 index then each volume. A PAR3 volume of
-// `n` blocks repeats the common packets `log2(n)` more times.
+// then each volume, then the PAR3 index then each volume. Each PAR2 file
+// ends with the creator packet. A PAR3 volume of `n` blocks repeats the
+// common packets `log2(n)` more times.
 fn recovery_sizes(plan: &JobPlan, posted: &[(&str, u64)]) -> Vec<u64> {
     let Some(shape) = &plan.par2 else {
         return Vec::new();
@@ -99,13 +107,10 @@ fn recovery_sizes(plan: &JobPlan, posted: &[(&str, u64)]) -> Vec<u64> {
     if plan.settings.recovery.par2() {
         let critical = critical_bytes(posted, shape);
         let slice = PACKET_HEADER + RECOVERY_BODY + shape.slice_bytes;
-        sizes.push(critical);
-        sizes.extend(
-            shape
-                .volumes
-                .iter()
-                .map(|&blocks| critical + u64::from(blocks) * slice),
-        );
+        sizes.push(critical + CREATOR);
+        sizes.extend(shape.volumes.iter().map(|&blocks| {
+            critical_copies(blocks) * critical + CREATOR + u64::from(blocks) * slice
+        }));
     }
     if plan.settings.recovery.par3() {
         let common = par3_common_bytes(plan, posted, shape);
@@ -164,5 +169,85 @@ impl PlanSize {
     // What staging must hold for the run: the archive and the recovery set.
     pub fn staging_bytes(&self) -> u64 {
         self.archive_bytes + self.recovery_bytes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use weaver_posting::recovery::{Par2Request, create_par2};
+    use weaver_posting::{
+        IdentityPlan, JobSeed, JobSettings, MIN_ARTICLE_BYTES, Obfuscation, PostCancel, Recovery,
+        plan_job,
+    };
+
+    use super::*;
+
+    // A plan over `files` of the given sizes, PAR2 only, with
+    // `recovery_blocks` recovery blocks in the volumes par2-rs lays out.
+    fn plan(root: &std::path::Path, sizes: &[u64], volumes: &[u32]) -> JobPlan {
+        for (index, &size) in sizes.iter().enumerate() {
+            let bytes: Vec<u8> = (0..size).map(|at| (at * 31 + index as u64) as u8).collect();
+            std::fs::write(root.join(format!("input {index}.bin")), bytes).unwrap();
+        }
+        let identity = IdentityPlan {
+            seed: JobSeed([9; 32]),
+            obfuscation: Obfuscation::None,
+            from: "poster <poster@example.invalid>".into(),
+            domain: Some("example.invalid".into()),
+        };
+        let mut settings = JobSettings::new(identity, vec!["alt.binaries.test".into()], 0, 1);
+        settings.article_bytes = MIN_ARTICLE_BYTES;
+        settings.recovery = Recovery::Par2;
+        let mut plan = plan_job("set", root, &[root.to_path_buf()], settings).unwrap();
+        let shape = plan.par2.as_mut().unwrap();
+        shape.recovery_blocks = volumes.iter().sum();
+        shape.volumes = volumes.to_vec();
+        plan
+    }
+
+    // The estimate of each PAR2 file of a set is at least what par2-rs
+    // writes, for volumes of 1, 2, 4, 8 and more blocks, which repeat the
+    // critical packets one to four and more times.
+    #[test]
+    fn the_par2_estimate_is_at_least_what_par2_rs_writes_at_every_volume_size() {
+        for (sizes, volumes) in [
+            (&[200_000_u64][..], &[1_u32][..]),
+            (&[200_000, 3_000, 1][..], &[1, 2][..]),
+            (&[200_000, 70_000][..], &[1, 2, 4][..]),
+            (&[400_000, 5, 90_000, 17][..], &[1, 2, 4, 8][..]),
+            (&[900_000][..], &[1, 2, 4, 8, 16, 3][..]),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let staging = tempfile::tempdir().unwrap();
+            let plan = plan(root.path(), sizes, volumes);
+            let estimate = recovery_sizes(&plan, &posted(&plan));
+            let shape = plan.par2.clone().unwrap();
+            let written = create_par2(
+                &plan.files,
+                &Par2Request {
+                    staging: staging.path(),
+                    stem: "set",
+                    shape: &shape,
+                    memory_limit: 16 * 1024 * 1024,
+                    progress: None,
+                },
+                &PostCancel::new(),
+                &mut |_| {},
+            )
+            .unwrap();
+            // Both the index first, then the volumes fewest blocks first.
+            let mut estimate_volumes = estimate[1..].to_vec();
+            estimate_volumes.sort();
+            let estimated = std::iter::once(estimate[0]).chain(estimate_volumes);
+            assert_eq!(written.len(), estimate.len(), "volumes {volumes:?}");
+            for (file, estimated) in written.iter().zip(estimated) {
+                assert!(
+                    estimated >= file.size,
+                    "{}: estimated {estimated}, written {} (volumes {volumes:?})",
+                    file.name,
+                    file.size
+                );
+            }
+        }
     }
 }

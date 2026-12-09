@@ -37,7 +37,7 @@ fn read_again_after(script: impl FnOnce(&str) -> Script) {
             harness.clock.finish();
             result
         });
-        harness.clock.run_out();
+        harness.clock.run_quiet(threads(&job));
         running.join().unwrap()
     })
     .expect("the job is delivered");
@@ -494,4 +494,159 @@ fn a_200_000_part_job_holds_no_more_than_the_buffer() {
     let opened = file.opened.as_ref().unwrap();
     assert_eq!(opened.encoded_bytes.capacity(), PARTS as usize);
     assert_eq!(opened.delivered.count(), PARTS);
+}
+
+// A resumed run counts each part an earlier run delivered as accepted once,
+// and each part it posts itself once: the job ends with every part counted.
+#[test]
+fn a_resumed_run_counts_the_parts_delivered_before_it_once() {
+    let files = make_files(&[4 * 65_536]);
+    let harness = Harness::new(Script::default(), 1);
+    let mut job = job(&files, 1);
+    job.check = false;
+    let mut delivered = DeliveredParts::new(4);
+    delivered.set(0);
+    delivered.set(1);
+    let prior = PostCheckpoint {
+        staging: Vec::new(),
+        files: vec![FileCheckpoint {
+            delivered,
+            exceptions: Vec::new(),
+            first_accepted: Some(1_700_000_000),
+            mark: 2,
+            hashes: None,
+        }],
+        archive: None,
+    };
+    post_files_resumable(
+        &job,
+        &PoolLanes::new(&harness.client, ServerId(0)),
+        &harness.clock,
+        &harness.buffer,
+        &harness.progress,
+        &harness.cancel,
+        PostResume {
+            prior: Some(&prior),
+            ..PostResume::NONE
+        },
+    )
+    .expect("the job is delivered");
+    assert_eq!(harness.server.lock().articles().len(), 2);
+    assert_eq!(harness.progress.parts_accepted.load(Ordering::SeqCst), 4);
+}
+
+// A part sent again is read again, and its bytes must be the ones first
+// sent. The file is written over at its size while the first reply is held;
+// the server refuses that article, and the resend's read finds other bytes:
+// the job stops with the part changed, and nothing more is posted.
+#[test]
+fn a_resend_that_reads_bytes_unlike_its_first_read_stops_the_job_as_changed() {
+    let files = make_files(&[50_000]);
+    let name = files.files[0].name.clone();
+    let harness = Harness::new(
+        Script {
+            gate_reply: Some(1),
+            reject: HashMap::from([(key(&name, 1), 1)]),
+            ..Script::default()
+        },
+        1,
+    );
+    let mut job = job(&files, 1);
+    job.check = false;
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| harness.run(&job));
+        drop(
+            harness
+                .server
+                .wait_until(|state| state.position(&Event::Held).is_some()),
+        );
+        let changed: Vec<u8> = files.data[0].iter().map(|byte| !byte).collect();
+        std::fs::write(&files.files[0].path, changed).unwrap();
+        harness.server.open_gate();
+        match running.join().unwrap() {
+            Err(PostJobError::PartChanged { name: found, part }) => {
+                assert_eq!((found.as_str(), part), (name.as_str(), 1));
+            }
+            other => panic!("{other:?}"),
+        }
+    });
+    assert_eq!(harness.server.lock().articles().len(), 1);
+}
+
+// A resumed run that fails before it reads a file whole hands back an NZB
+// that carries that file's whole-file hashes as its checkpoint holds them.
+// The pipeline worker measures the two parts an earlier run delivered, then
+// fails before it reads the rest.
+#[test]
+fn a_failed_resumed_run_lists_the_saved_hashes_of_a_file_it_did_not_read_again() {
+    let files = make_files(&[4 * 65_536]);
+    let harness = Harness::new(Script::default(), 1);
+    let mut job = job(&files, 1);
+    job.check = false;
+    let hashes = WholeFileHashes {
+        crc32: crc32(&files.data[0]),
+        blake3: *blake3::hash(&files.data[0]).as_bytes(),
+    };
+    let mut delivered = DeliveredParts::new(4);
+    delivered.set(0);
+    delivered.set(1);
+    let prior = PostCheckpoint {
+        staging: Vec::new(),
+        files: vec![FileCheckpoint {
+            delivered,
+            exceptions: Vec::new(),
+            first_accepted: Some(1_700_000_000),
+            mark: 2,
+            hashes: Some(hashes),
+        }],
+        archive: None,
+    };
+    let lanes = PoolLanes::new(&harness.client, ServerId(0));
+    let run = Run {
+        job: &job,
+        lanes: &lanes,
+        clock: &harness.clock,
+        buffer: &harness.buffer,
+        progress: &harness.progress,
+        cancel: &harness.cancel,
+        resume: PostResume {
+            prior: Some(&prior),
+            ..PostResume::NONE
+        },
+    };
+    let file = &job.files[0];
+    let data = &files.data[0];
+    let worker: PipelineWorker<'_, '_, ManualClock, PostJobError> = Box::new(move |feed| {
+        feed.written(u64::MAX);
+        if !feed.open(0, &file.path, file.size)? {
+            return Ok(());
+        }
+        let parts = FileParts::new(file.size, job.article_bytes).unwrap();
+        for part in 0..2 {
+            let range = parts.range(part);
+            let raw = &data[range.start as usize..range.end as usize];
+            match feed.claim(0, part, true) {
+                Some(Claim::Skip(post)) => feed
+                    .measure_part(post, parts, raw)
+                    .map_err(|error| error.unwrap_or(PostJobError::Cancelled))?,
+                _ => panic!("a delivered part is skipped"),
+            }
+        }
+        Err(PostJobError::Checkpoint("the worker stops".to_owned()))
+    });
+    let mut accepted = None;
+    let result = run.post_keeping_accepted(&[0], vec![worker], Some(&mut accepted));
+    assert!(matches!(result, Err(Halt::Worker(_))), "{result:?}");
+    let nzb = parse_nzb(&accepted.expect("an NZB of the delivered parts")).unwrap();
+    let numbers: Vec<u32> = nzb.files[0]
+        .segments
+        .iter()
+        .map(|segment| segment.number)
+        .collect();
+    assert_eq!(numbers, [1, 2]);
+    assert!(weaver_nzb::is_incomplete(&nzb.meta));
+    assert_eq!(
+        nzb.meta.tags[1..],
+        weaver_nzb::file_hash_tags(&[(job.files[0].name.as_str(), hashes.crc32, hashes.blake3)])[..]
+    );
 }

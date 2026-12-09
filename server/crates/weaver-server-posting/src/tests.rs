@@ -438,6 +438,7 @@ async fn a_created_job_posts_and_writes_its_nzb() {
     );
     let segments: usize = parsed.files.iter().map(|file| file.segments.len()).sum();
     assert_eq!(row.counters.posted_articles, segments as u64);
+    assert_eq!(row.counters.accepted_articles, segments as u64);
     assert_eq!(row.total_articles, segments as u64);
     assert_eq!(server.posted().len(), segments);
     no_repeats(&server.posted());
@@ -1004,7 +1005,7 @@ fn retention_prunes_settled_rows_past_the_setting() {
                     status: UploadStatus::Posted,
                     settled_at: at,
                     counters: UploadCounters::default(),
-                    total_articles: None,
+                    totals: None,
                     error: None,
                     nzb: Some((path.to_string_lossy().into_owned(), 3, [0; 32])),
                 },
@@ -1416,7 +1417,7 @@ fn settled_job(store: &PostingStore<Database>) -> u64 {
                     posted_articles: 1,
                     ..UploadCounters::default()
                 },
-                total_articles: None,
+                totals: None,
                 error: None,
                 nzb: None,
             },
@@ -1436,7 +1437,9 @@ fn status_writes_never_reopen_a_settled_job() {
         ..UploadCounters::default()
     };
 
-    store.stopped(id, UploadStatus::Held, late, None).unwrap();
+    store
+        .stopped(id, UploadStatus::Held, late, None, None)
+        .unwrap();
     store
         .save_progress(id, 1, vec![2], late, Some(UploadStatus::Posting))
         .unwrap();
@@ -1815,7 +1818,6 @@ async fn a_failed_save_pauses_the_job_and_keeps_its_staging() {
         outcome: Err(Failure::Job(JobError::Post(PostJobError::StateSaveFailed(
             "the state could not be written".to_owned(),
         )))),
-        articles: 0,
         failed_nzb: None,
     };
     blocking(move || finish(&inner, &live, &folders, end)).await;
@@ -1828,6 +1830,88 @@ async fn a_failed_save_pauses_the_job_and_keeps_its_staging() {
     );
     assert!(staging.join("show.par2").exists());
     assert!(service.inner.control().running.is_none());
+    service.shutdown().await;
+}
+
+// A run that ends stores the job's real totals over the planned estimate,
+// and the distinct articles servers accepted, whether it pauses or fails. A
+// run that never sized its files keeps the estimate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ended_run_stores_its_real_totals_and_accepted_articles() {
+    use std::sync::atomic::Ordering;
+
+    use crate::runner::{Failure, RunEnd, RunFolders, finish};
+    use weaver_posting::{JobError, PostJobError};
+
+    let root = temp();
+    let files = inputs(root.path());
+    let instance = Instance::new(memory_db(), None);
+    let service = instance.start(true).await;
+    let ends: [(fn() -> Failure, UploadStatus, Option<(u64, u64)>); 3] = [
+        (
+            || {
+                Failure::Job(JobError::Post(PostJobError::StateSaveFailed(
+                    "the state could not be written".to_owned(),
+                )))
+            },
+            UploadStatus::Paused,
+            Some((351_234, 9)),
+        ),
+        (
+            || Failure::Job(JobError::NoFiles),
+            UploadStatus::Failed,
+            Some((352_345, 10)),
+        ),
+        (
+            || Failure::Job(JobError::NoFiles),
+            UploadStatus::Failed,
+            None,
+        ),
+    ];
+    for (outcome, status, totals) in ends {
+        let job = service.create(request(root.path(), &files)).await.unwrap();
+        wait_status(&service, job.id, UploadStatus::Held).await;
+        let store = service.store().clone();
+        let id = job.id;
+        blocking(move || {
+            assert!(
+                store
+                    .set_status(id, &[UploadStatus::Held], UploadStatus::Posting, None)
+                    .unwrap()
+            );
+        })
+        .await;
+        let live = Arc::new(LiveJob::new(
+            job.id,
+            UploadCounters::default(),
+            Duration::ZERO,
+        ));
+        live.progress.parts_accepted.store(5, Ordering::Release);
+        if let Some((bytes, articles)) = totals {
+            live.progress.job_bytes.store(bytes, Ordering::Release);
+            live.progress
+                .job_articles
+                .store(articles, Ordering::Release);
+        }
+        service.inner.control().running = Some(Arc::clone(&live));
+        let inner = Arc::clone(&service.inner);
+        let folders = RunFolders {
+            staging: crate::files::staging_dir(&instance.intermediate(), job.id),
+            data: instance.data(),
+        };
+        let end = RunEnd {
+            outcome: Err(outcome()),
+            failed_nzb: None,
+        };
+        blocking(move || finish(&inner, &live, &folders, end)).await;
+
+        let ended = row(&service, job.id).await.unwrap();
+        assert_eq!(ended.status, status);
+        assert_eq!(ended.counters.accepted_articles, 5);
+        let (bytes, articles) = totals.unwrap_or((job.total_bytes, job.total_articles));
+        assert_eq!((ended.total_bytes, ended.total_articles), (bytes, articles));
+        assert!(service.inner.control().running.is_none());
+    }
     service.shutdown().await;
 }
 

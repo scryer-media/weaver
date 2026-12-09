@@ -865,6 +865,41 @@ mod tests {
         .await;
     }
 
+    // 0148: an upload job kept before it reads no accepted articles, and the
+    // count is stored once a run ends.
+    #[tokio::test]
+    async fn postgres_0148_gives_upload_jobs_an_accepted_article_count_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 147, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+                     VALUES (10000, 'job', 0, 1, '/base')",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let kept: i64 =
+                sqlx::query_scalar("SELECT accepted_articles FROM upload_jobs WHERE id = 10000")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(kept, 0);
+            sqlx::query("UPDATE upload_jobs SET accepted_articles = 7 WHERE id = 10000")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let stored: i64 =
+                sqlx::query_scalar("SELECT accepted_articles FROM upload_jobs WHERE id = 10000")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(stored, 7);
+        })
+        .await;
+    }
+
     async fn insert_v26_history_row(pool: &PgPool, job_id: i64, metadata: Option<&str>) {
         sqlx::query(
             "INSERT INTO job_history

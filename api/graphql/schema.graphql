@@ -3718,14 +3718,14 @@ Why a running posting job sends nothing now. A live value, not a status.
 type PostingHold {
 	"""
 	`POSTING_HELD_UPLOAD_QUOTA`, `POSTING_HELD_UPLOAD_LIMIT_ZERO`,
-	`POSTING_HELD_ROUTE_DOWN`, `POSTING_HELD_SERVER_UNREACHABLE` or
-	`POSTING_HELD_CONNECTIONS_BUSY`.
+	`POSTING_HELD_ROUTE_DOWN`, `POSTING_HELD_SERVER_UNREACHABLE`,
+	`POSTING_HELD_SERVER_BACKING_OFF`, `POSTING_HELD_CONNECTIONS_BUSY` or
+	`POSTING_HELD_SERVER_BUSY`.
 	"""
 	code: String!
 	"""
-	The name of the egress that holds it; `None` for a route with no leg
-	up, for a server that cannot be reached and for connections all in
-	use.
+	The name of the egress that holds it; `None` for every code but the
+	two upload ones.
 	"""
 	egress: String
 }
@@ -3933,7 +3933,8 @@ type PostingProgress {
 	"""
 	postedArticles: Int!
 	"""
-	Articles this run has sent, delivered or not yet checked.
+	Distinct articles a server accepted, earlier runs included, delivered
+	or not yet checked: a part posted again counts once.
 	"""
 	sentArticles: Int!
 	"""
@@ -9217,6 +9218,11 @@ type UploadJob {
 	totalBytes: Int!
 	totalArticles: Int!
 	postedArticles: Int!
+	"""
+	Distinct articles a server accepted, earlier runs included, as the
+	job's last run ended: delivered, or accepted and not found missing.
+	"""
+	acceptedArticles: Int!
 	failedTries: Int!
 	reposts: Int!
 	elapsedMs: Int!

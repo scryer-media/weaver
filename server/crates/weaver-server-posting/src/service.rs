@@ -31,8 +31,8 @@ use weaver_server_disk::operations::disk::StorageCapacity;
 use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
     NewUploadJob, PostingProfile, PostingSettings, PostingStore, ResolveError, ResolvedSettings,
-    Settle, StoreError, UploadCounters, UploadJobRow, UploadKind, UploadStatus, check_layer,
-    check_tags, resolve,
+    RunTotals, Settle, StoreError, UploadCounters, UploadJobRow, UploadKind, UploadStatus,
+    check_layer, check_tags, resolve,
 };
 
 use crate::activity::UploadActivity;
@@ -272,7 +272,8 @@ pub struct LiveProgress {
     pub hold: Option<weaver_posting::PostHold>,
     // Articles delivered, earlier runs included.
     pub posted_articles: u64,
-    // Articles this run has sent, delivered or not yet checked.
+    // Distinct articles a server accepted, earlier runs included, delivered
+    // or not yet checked: a part posted again counts once.
     pub sent_articles: u64,
     // Articles a check found, earlier runs included.
     pub checked_articles: u64,
@@ -368,10 +369,21 @@ impl LiveJob {
         let run = clock.now().saturating_sub(self.began);
         UploadCounters {
             posted_articles: progress.parts_delivered.load(Ordering::Acquire),
+            accepted_articles: progress.parts_accepted.load(Ordering::Acquire),
             failed_tries: self.base.failed_tries + progress.failures.load(Ordering::Acquire),
             reposts: self.base.reposts + progress.reposts.load(Ordering::Acquire),
             elapsed_ms: self.base.elapsed_ms + u64::try_from(run.as_millis()).unwrap_or(u64::MAX),
         }
+    }
+
+    // The job's bytes and articles as this run posted them, once it has
+    // opened, and so sized, every file.
+    pub(crate) fn totals(&self) -> Option<RunTotals> {
+        let articles = self.progress.job_articles.load(Ordering::Acquire);
+        (articles > 0).then(|| RunTotals {
+            bytes: self.progress.job_bytes.load(Ordering::Acquire),
+            articles,
+        })
     }
 
     pub fn snapshot(&self, clock: &PostingClock) -> LiveProgress {
@@ -380,7 +392,7 @@ impl LiveJob {
             phase: self.phase(),
             hold: self.progress.holds.current(),
             posted_articles: counters.posted_articles,
-            sent_articles: self.progress.parts_posted.load(Ordering::Acquire),
+            sent_articles: counters.accepted_articles,
             checked_articles: self.progress.checked.load(Ordering::Acquire),
             bytes: self.progress.bytes_posted.load(Ordering::Acquire),
             failed_tries: counters.failed_tries,
@@ -789,7 +801,7 @@ impl PostingService {
                     status: UploadStatus::Cancelled,
                     settled_at: inner.env.clock.unix_ms(),
                     counters: row.counters,
-                    total_articles: None,
+                    totals: None,
                     error: None,
                     nzb: None,
                 },

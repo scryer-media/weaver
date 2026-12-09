@@ -5,10 +5,10 @@
 // read from a fixed instant where a test sets one, so its NZB comes out the
 // same in every run.
 
-use std::sync::{Condvar, MutexGuard};
+use std::sync::MutexGuard;
 use std::time::Duration;
 
-use weaver_posting::{Clock, SystemClock};
+use weaver_posting::{Clock, SystemClock, Woken};
 
 #[derive(Default)]
 pub struct PostingClock {
@@ -46,7 +46,7 @@ impl Clock for PostingClock {
 
     fn wait<'a, T>(
         &self,
-        woken: &Condvar,
+        woken: &Woken,
         guard: MutexGuard<'a, T>,
         deadline: Option<Duration>,
     ) -> MutexGuard<'a, T> {

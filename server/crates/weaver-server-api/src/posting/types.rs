@@ -470,7 +470,8 @@ pub struct PostingProgressGql {
     pub phase: UploadJobStatusGql,
     /// Articles delivered, earlier runs included.
     pub posted_articles: u64,
-    /// Articles this run has sent, delivered or not yet checked.
+    /// Distinct articles a server accepted, earlier runs included, delivered
+    /// or not yet checked: a part posted again counts once.
     pub sent_articles: u64,
     /// Articles a check found, earlier runs included.
     pub checked_articles: u64,
@@ -488,12 +489,12 @@ pub struct PostingProgressGql {
 #[graphql(name = "PostingHold")]
 pub struct PostingHoldGql {
     /// `POSTING_HELD_UPLOAD_QUOTA`, `POSTING_HELD_UPLOAD_LIMIT_ZERO`,
-    /// `POSTING_HELD_ROUTE_DOWN`, `POSTING_HELD_SERVER_UNREACHABLE` or
-    /// `POSTING_HELD_CONNECTIONS_BUSY`.
+    /// `POSTING_HELD_ROUTE_DOWN`, `POSTING_HELD_SERVER_UNREACHABLE`,
+    /// `POSTING_HELD_SERVER_BACKING_OFF`, `POSTING_HELD_CONNECTIONS_BUSY` or
+    /// `POSTING_HELD_SERVER_BUSY`.
     pub code: String,
-    /// The name of the egress that holds it; `None` for a route with no leg
-    /// up, for a server that cannot be reached and for connections all in
-    /// use.
+    /// The name of the egress that holds it; `None` for every code but the
+    /// two upload ones.
     pub egress: Option<String>,
 }
 
@@ -511,6 +512,10 @@ impl From<weaver_server_core::posting::PostHold> for PostingHoldGql {
             weaver_server_core::posting::PostHoldCode::ConnectionsBusy => {
                 "POSTING_HELD_CONNECTIONS_BUSY"
             }
+            weaver_server_core::posting::PostHoldCode::ServerBackingOff => {
+                "POSTING_HELD_SERVER_BACKING_OFF"
+            }
+            weaver_server_core::posting::PostHoldCode::ServerBusy => "POSTING_HELD_SERVER_BUSY",
         };
         Self {
             code: code.to_string(),
@@ -559,6 +564,9 @@ pub struct UploadJobGql {
     pub total_bytes: u64,
     pub total_articles: u64,
     pub posted_articles: u64,
+    /// Distinct articles a server accepted, earlier runs included, as the
+    /// job's last run ended: delivered, or accepted and not found missing.
+    pub accepted_articles: u64,
     pub failed_tries: u64,
     pub reposts: u64,
     pub elapsed_ms: u64,
@@ -599,6 +607,7 @@ impl From<UploadJobRow> for UploadJobGql {
             total_bytes: row.total_bytes,
             total_articles: row.total_articles,
             posted_articles: row.counters.posted_articles,
+            accepted_articles: row.counters.accepted_articles,
             failed_tries: row.counters.failed_tries,
             reposts: row.counters.reposts,
             elapsed_ms: row.counters.elapsed_ms,

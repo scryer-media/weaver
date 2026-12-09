@@ -276,7 +276,7 @@ async fn history_retention_prunes_upload_jobs_only_while_posting_is_on() {
                 status: UploadStatus::Posted,
                 settled_at: 1,
                 counters: UploadCounters::default(),
-                total_articles: None,
+                totals: None,
                 error: None,
                 nzb: None,
             },

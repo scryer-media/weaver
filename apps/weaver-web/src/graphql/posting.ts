@@ -71,6 +71,7 @@ export const UPLOAD_JOB_QUERY = gql`
       settledAt
       profileName
       baseDir
+      acceptedArticles
       failedTries
       reposts
       elapsedMs

@@ -3,9 +3,9 @@
 # way for it; the counts outside it are as last saved. `nzbLength` and
 # `nzbBlake3` are set once its NZB is written. `nzbIncomplete` is true for a
 # FAILED job's NZB: only the articles accepted before it failed, its head
-# marked `x-weaver-incomplete`. `progress.hold` is set while
-# every lane of the run waits: its code and, for an upload hold, the egress
-# that holds it. Scope: READ.
+# marked `x-weaver-incomplete`. `progress.hold` is set from the moment a
+# lane of the run waits until a lane sends: its code and, for an upload
+# hold, the egress that holds it. Scope: READ.
 # Variables: {"id": 1}
 query UploadJob($id: Int!) {
   uploadJob(id: $id) {

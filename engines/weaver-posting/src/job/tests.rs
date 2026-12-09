@@ -741,6 +741,57 @@ fn a_complete_nzb_marked_incomplete_keeps_every_id_and_carries_the_mark_once() {
     assert_eq!(after.files, before.files);
 }
 
+// A run's totals are what it posted: the bytes of every file it sent, its
+// PAR2 set as written included, and the articles of them all.
+#[test]
+fn a_runs_totals_are_the_bytes_and_articles_it_posted() {
+    let root = dir("tree");
+    let staging = dir("staging");
+    let out = dir("out");
+    make_set(&root.0);
+    let plan = plan_job(
+        "set",
+        &root.0,
+        &[PathBuf::from("set")],
+        settings(Obfuscation::None),
+    )
+    .unwrap();
+    assert!(plan.par2.is_some());
+    let harness = Harness::new(Script::default(), 2);
+    let posted = run(&harness, &plan, &options(&staging.0))
+        .outcome
+        .expect("the job is posted");
+    let state = harness.server.lock();
+    let rebuilt = rebuild(&posted.nzb, &state, &out.0, false);
+    let bytes: u64 = rebuilt
+        .iter()
+        .map(|name| std::fs::metadata(out.0.join(name)).unwrap().len())
+        .sum();
+    let articles: u64 = posted
+        .files
+        .iter()
+        .map(|file| file.message_ids.len() as u64)
+        .sum();
+    assert_eq!(harness.progress.job_bytes.load(Ordering::SeqCst), bytes);
+    assert_eq!(
+        harness.progress.job_articles.load(Ordering::SeqCst),
+        articles
+    );
+}
+
+// A part found changed when it is read again to be sent again fails the job
+// as an input that changed.
+#[test]
+fn a_part_changed_since_it_was_sent_fails_the_job_as_input_changed() {
+    match post_error(PostJobError::PartChanged {
+        name: "set/a.bin".to_owned(),
+        part: 3,
+    }) {
+        JobError::InputChanged { name } => assert_eq!(name, "set/a.bin"),
+        other => panic!("{other:?}"),
+    }
+}
+
 // A job refused at its first article has nothing accepted, and hands back no
 // NZB.
 #[test]

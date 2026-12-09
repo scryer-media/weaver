@@ -40,6 +40,7 @@ import {
   postingPausable,
   postingRemovable,
   postingResumable,
+  postingSettled,
   uploadNzbPath,
   type UploadJobStatus,
 } from "./data";
@@ -60,6 +61,8 @@ interface PostingJobDetailData {
     totalBytes: number;
     totalArticles: number;
     postedArticles: number;
+    /** Distinct articles a server accepted, as the job's last run ended. */
+    acceptedArticles: number;
     failedTries: number;
     reposts: number;
     elapsedMs: number;
@@ -94,7 +97,9 @@ const POSTING_HOLD_CODES = new Set([
   "POSTING_HELD_UPLOAD_LIMIT_ZERO",
   "POSTING_HELD_ROUTE_DOWN",
   "POSTING_HELD_SERVER_UNREACHABLE",
+  "POSTING_HELD_SERVER_BACKING_OFF",
   "POSTING_HELD_CONNECTIONS_BUSY",
+  "POSTING_HELD_SERVER_BUSY",
 ]);
 
 /** The hold in words, with the egress that holds it when there is one. */
@@ -225,7 +230,11 @@ export function PostingJobDetail({ id }: { id: number }) {
           ],
           [t("next.posting.sentBytes"), formatSize(progress.bytes)],
         ] as [string, string][])
-      : []),
+      : postingSettled(job.status)
+        ? ([
+            [t("next.posting.sentArticles"), formatCount(job.acceptedArticles)],
+          ] as [string, string][])
+        : []),
     [t("next.posting.size"), formatSize(job.totalBytes)],
     [
       t("next.posting.failedTries"),

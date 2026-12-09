@@ -72,16 +72,21 @@ operator, and never retry the same input.
 
 ## Hold codes
 
-`progress.hold` on a running job whose lanes all wait. It is read live, not a
-status, and clears by itself when the cause ends; the job stays `POSTING`.
+`progress.hold` on a running job that is waiting for a lane and has sent
+nothing since the wait began. It is read live, not a status, and clears when
+a lane sends an article or the job ends, not between retries; the job stays
+`POSTING`. Lanes waiting for different reasons report one code, the first in
+the order of this table.
 
 | `hold.code` | Meaning |
 |---|---|
-| `POSTING_HELD_UPLOAD_QUOTA` | The upload quota of egress `hold.egress` is past its soft or hard cap. Posting resumes when the quota resets or the cap is raised. |
-| `POSTING_HELD_UPLOAD_LIMIT_ZERO` | The upload limit of egress `hold.egress`, or the global upload limit, is zero. Posting resumes when the limit is raised. |
 | `POSTING_HELD_ROUTE_DOWN` | The posting route has no leg up; `hold.egress` is null. Posting resumes when a leg comes back. |
+| `POSTING_HELD_UPLOAD_LIMIT_ZERO` | The upload limit of egress `hold.egress`, or the global upload limit, is zero. Posting resumes when the limit is raised. |
+| `POSTING_HELD_UPLOAD_QUOTA` | The upload quota of egress `hold.egress` is past its soft or hard cap. Posting resumes when the quota resets or the cap is raised. |
+| `POSTING_HELD_CONNECTIONS_BUSY` | Every connection of the server is in use, downloads included; `hold.egress` is null. A download connection that is idle is asked to close for the post. Posting resumes as soon as a connection comes back. |
 | `POSTING_HELD_SERVER_UNREACHABLE` | A server has dropped or refused connections for five minutes with no article accepted; `hold.egress` is null. Weaver keeps redialling once a minute and posting resumes when the server takes an article. |
-| `POSTING_HELD_CONNECTIONS_BUSY` | Every connection of the server is in use by work in flight, downloads included; `hold.egress` is null. A connection a download holds while idle is given up for the post at once and does not hold the job. Posting resumes as soon as a connection comes back. |
+| `POSTING_HELD_SERVER_BACKING_OFF` | A server dropped or refused connections, and Weaver waits before redialling it; `hold.egress` is null. The wait doubles from one second up to a minute. |
+| `POSTING_HELD_SERVER_BUSY` | A server gives no connection for now: it is held off after errors, or its posting route refused the connection; `hold.egress` is null. Weaver asks again shortly. |
 
 The article in flight when a hold starts finishes; no new one starts until
 the hold ends. Changing limits is `weaver-configure`, with the operator's yes.

@@ -149,6 +149,10 @@ impl UploadJobRow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct UploadCounters {
     pub posted_articles: u64,
+    // Distinct articles a server accepted, earlier runs included: delivered,
+    // or accepted and not since found missing. A part posted again counts
+    // once.
+    pub accepted_articles: u64,
     pub failed_tries: u64,
     pub reposts: u64,
     pub elapsed_ms: u64,
@@ -187,11 +191,20 @@ pub struct Settle {
     pub status: UploadStatus,
     pub settled_at: i64,
     pub counters: UploadCounters,
-    // The articles the NZB lists, once it is written.
-    pub total_articles: Option<u64>,
+    // The job's files as the run posted them, once it knew every one's real
+    // size; none leaves the row's figures as they are.
+    pub totals: Option<RunTotals>,
     pub error: Option<(String, String)>,
     // Path, length and BLAKE3 of the NZB written.
     pub nzb: Option<(String, u64, [u8; 32])>,
+}
+
+// A job's files and articles as posted: its archive and recovery files at
+// their real sizes, in place of the estimates it was made with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunTotals {
+    pub bytes: u64,
+    pub articles: u64,
 }
 
 // Unsettled jobs by status: how many in all, and how many are neither

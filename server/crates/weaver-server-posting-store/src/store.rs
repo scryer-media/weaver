@@ -20,7 +20,7 @@ use weaver_server_jobs::jobs::job_id_reservation::reserve_next_job_id_tx;
 use weaver_server_settings::tags::{TagStore, delete_job_tags_tx, put_job_tags_tx};
 
 use crate::model::{
-    FIRST_SETTLED_CODE, NewUploadJob, SavedState, Settle, StatusCounts, UploadCounters,
+    FIRST_SETTLED_CODE, NewUploadJob, RunTotals, SavedState, Settle, StatusCounts, UploadCounters,
     UploadJobRow, UploadKind, UploadStatus,
 };
 use crate::settings::{
@@ -29,7 +29,8 @@ use crate::settings::{
 };
 
 const JOB_COLUMNS: &str = "id, kind, name, status, created_at, started_at, settled_at, profile_name, \
-     base_dir, total_bytes, total_articles, posted_articles, failed_tries, reposts, elapsed_ms, \
+     base_dir, total_bytes, total_articles, posted_articles, accepted_articles, failed_tries, \
+     reposts, elapsed_ms, \
      error_code, error_text, nzb_path, nzb_len, nzb_blake3, staging_dir";
 
 // The disk-fit pick's statements: the least staging over the queued jobs,
@@ -128,6 +129,7 @@ fn job_from_row(row: &SqlRow) -> Result<UploadJobRow, StateError> {
         total_articles: count(row, "total_articles")?,
         counters: UploadCounters {
             posted_articles: count(row, "posted_articles")?,
+            accepted_articles: count(row, "accepted_articles")?,
             failed_tries: count(row, "failed_tries")?,
             reposts: count(row, "reposts")?,
             elapsed_ms: count(row, "elapsed_ms")?,
@@ -155,12 +157,20 @@ fn id_list(ids: &[u64]) -> (String, Vec<SqlArg>) {
     )
 }
 
-fn counter_args(counters: &UploadCounters) -> [SqlArg; 4] {
+fn counter_args(counters: &UploadCounters) -> [SqlArg; 5] {
     [
         SqlArg::I64(db_i64(counters.posted_articles)),
+        SqlArg::I64(db_i64(counters.accepted_articles)),
         SqlArg::I64(db_i64(counters.failed_tries)),
         SqlArg::I64(db_i64(counters.reposts)),
         SqlArg::I64(db_i64(counters.elapsed_ms)),
+    ]
+}
+
+fn totals_args(totals: Option<RunTotals>) -> [SqlArg; 2] {
+    [
+        SqlArg::OptI64(totals.map(|totals| db_i64(totals.bytes))),
+        SqlArg::OptI64(totals.map(|totals| db_i64(totals.articles))),
     ]
 }
 
@@ -604,18 +614,20 @@ where
             SqlRuntime::run_in_transaction(&datastore, "upload.save_progress", |tx| {
                 let checkpoint = Arc::clone(&checkpoint);
                 Box::pin(async move {
-                    let [posted, failed, reposts, elapsed] = counter_args(&counters);
+                    let [posted, accepted, failed, reposts, elapsed] = counter_args(&counters);
                     let moved = match status {
                         Some(status) => {
                             tx.execute(
                                 &format!(
                                     "UPDATE upload_jobs SET posted_articles = {{}}, \
-                                     failed_tries = {{}}, reposts = {{}}, elapsed_ms = {{}}, \
+                                     accepted_articles = {{}}, failed_tries = {{}}, \
+                                     reposts = {{}}, elapsed_ms = {{}}, \
                                      status = {{}} WHERE id = {{}} \
                                      AND status < {FIRST_SETTLED_CODE}"
                                 ),
                                 &[
                                     posted,
+                                    accepted,
                                     failed,
                                     reposts,
                                     elapsed,
@@ -629,10 +641,18 @@ where
                             tx.execute(
                                 &format!(
                                     "UPDATE upload_jobs SET posted_articles = {{}}, \
-                                     failed_tries = {{}}, reposts = {{}}, elapsed_ms = {{}} \
+                                     accepted_articles = {{}}, failed_tries = {{}}, \
+                                     reposts = {{}}, elapsed_ms = {{}} \
                                      WHERE id = {{}} AND status < {FIRST_SETTLED_CODE}"
                                 ),
-                                &[posted, failed, reposts, elapsed, SqlArg::I64(db_i64(id))],
+                                &[
+                                    posted,
+                                    accepted,
+                                    failed,
+                                    reposts,
+                                    elapsed,
+                                    SqlArg::I64(db_i64(id)),
+                                ],
                             )
                             .await?
                         }
@@ -659,26 +679,32 @@ where
         Ok(())
     }
 
-    // A run of job `id` stopped short of settling it: its counters and
-    // status, the state kept. A settled job is left as it is.
+    // A run of job `id` stopped short of settling it: its counters, its
+    // real totals once the run knew them, and its status, the state kept. A
+    // settled job is left as it is.
     pub fn stopped(
         &self,
         id: u64,
         status: UploadStatus,
         counters: UploadCounters,
+        totals: Option<RunTotals>,
         error: Option<(String, String)>,
     ) -> Result<(), StateError> {
         let datastore = self.db.datastore();
         let (code, text) = error.unzip();
         self.db.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "upload.stop_job", |tx| {
-                let [posted, failed, reposts, elapsed] = counter_args(&counters);
+                let [posted, accepted, failed, reposts, elapsed] = counter_args(&counters);
+                let [total_bytes, total_articles] = totals_args(totals);
                 let args = [
                     SqlArg::I64(status.code()),
                     posted,
+                    accepted,
                     failed,
                     reposts,
                     elapsed,
+                    total_bytes,
+                    total_articles,
                     SqlArg::OptText(code.clone()),
                     SqlArg::OptText(text.clone()),
                     SqlArg::I64(db_i64(id)),
@@ -687,7 +713,9 @@ where
                     tx.execute(
                         &format!(
                             "UPDATE upload_jobs SET status = {{}}, posted_articles = {{}}, \
-                             failed_tries = {{}}, reposts = {{}}, elapsed_ms = {{}}, \
+                             accepted_articles = {{}}, failed_tries = {{}}, reposts = {{}}, \
+                             elapsed_ms = {{}}, total_bytes = COALESCE({{}}, total_bytes), \
+                             total_articles = COALESCE({{}}, total_articles), \
                              error_code = {{}}, error_text = {{}} WHERE id = {{}} \
                              AND status < {FIRST_SETTLED_CODE}"
                         ),
@@ -711,7 +739,9 @@ where
             SqlRuntime::run_in_transaction(&datastore, "upload.settle_job", |tx| {
                 let settle = Arc::clone(&settle);
                 Box::pin(async move {
-                    let [posted, failed, reposts, elapsed] = counter_args(&settle.counters);
+                    let [posted, accepted, failed, reposts, elapsed] =
+                        counter_args(&settle.counters);
+                    let [total_bytes, total_articles] = totals_args(settle.totals);
                     let (code, text) = settle.error.clone().unzip();
                     let (nzb_path, nzb_len, nzb_blake3) = match &settle.nzb {
                         Some((path, len, hash)) => {
@@ -721,7 +751,8 @@ where
                     };
                     tx.execute(
                         "UPDATE upload_jobs SET status = {}, settled_at = {}, \
-                         posted_articles = {}, failed_tries = {}, reposts = {}, elapsed_ms = {}, \
+                         posted_articles = {}, accepted_articles = {}, failed_tries = {}, \
+                         reposts = {}, elapsed_ms = {}, total_bytes = COALESCE({}, total_bytes), \
                          total_articles = COALESCE({}, total_articles), error_code = {}, \
                          error_text = {}, nzb_path = {}, nzb_len = {}, nzb_blake3 = {} \
                          WHERE id = {}",
@@ -729,10 +760,12 @@ where
                             SqlArg::I64(settle.status.code()),
                             SqlArg::I64(settle.settled_at),
                             posted,
+                            accepted,
                             failed,
                             reposts,
                             elapsed,
-                            SqlArg::OptI64(settle.total_articles.map(db_i64)),
+                            total_bytes,
+                            total_articles,
                             SqlArg::OptText(code),
                             SqlArg::OptText(text),
                             SqlArg::OptText(nzb_path),

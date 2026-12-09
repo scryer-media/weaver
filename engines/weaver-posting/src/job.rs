@@ -689,7 +689,9 @@ fn run_staged<L: PostingLanes, C: Clock>(
 fn post_error(error: PostJobError) -> JobError {
     match error {
         PostJobError::Cancelled => JobError::Cancelled,
-        PostJobError::SizeChanged { name, .. } => JobError::InputChanged { name },
+        PostJobError::SizeChanged { name, .. } | PostJobError::PartChanged { name, .. } => {
+            JobError::InputChanged { name }
+        }
         error => JobError::Post(error),
     }
 }

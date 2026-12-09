@@ -19,9 +19,10 @@ use weaver_yenc::crc::Crc32;
 use weaver_nntp::NntpError;
 use weaver_nntp::blocking::BlockingPostLane;
 
-use super::ledger::{Post, Tries, next_attempt, redial_delay};
+use super::ledger::{Claim, Post, Tries, next_attempt, redial_delay};
 use super::*;
 use crate::cancel::StopSignal;
+use crate::clock::Woken;
 use crate::geometry::{FileParts, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES};
 use crate::holds::{PostHold, PostHoldCode};
 use crate::identity::{JobSeed, Obfuscation};
@@ -43,9 +44,9 @@ pub(crate) struct Script {
     pub(crate) greet_no_posting: bool,
     // Answer every POST with 440.
     pub(crate) refuse_offers: bool,
-    // Hold the 340 of this POST (1-based, counted over all connections)
+    // Hold the 340 of these POSTs (1-based, counted over all connections)
     // until the gate opens.
-    pub(crate) gate_offer: Option<usize>,
+    pub(crate) gate_offers: HashSet<usize>,
     // Hold the reply to this article (1-based) until the gate opens.
     pub(crate) gate_reply: Option<usize>,
     // Hold the answer to this STAT (1-based) until the gate opens.
@@ -400,7 +401,7 @@ fn post(
     if state.script.unavailable_offers.contains(&number) {
         return Some(b"400 service unavailable\r\n".to_vec());
     }
-    if state.script.gate_offer == Some(number) {
+    if state.script.gate_offers.contains(&number) {
         shared.hold(state);
     } else {
         drop(state);
@@ -576,13 +577,45 @@ pub(crate) struct ManualClock {
     moved: Condvar,
 }
 
+// A thread waiting on the clock: its deadline, if any, and the rings of
+// what it waits on when it began, so one rung since is not counted as
+// waiting until it looks again.
+struct Parked {
+    id: u64,
+    deadline: Option<Duration>,
+    woken: Woken,
+    seen: u64,
+}
+
+impl Parked {
+    fn still(&self) -> bool {
+        self.woken.rings() == self.seen
+    }
+}
+
 #[derive(Default)]
 struct ClockState {
     now: Duration,
-    waiting: Vec<Duration>,
+    parked: Vec<Parked>,
+    next_id: u64,
     wakes: Vec<Arc<dyn Fn() + Send + Sync>>,
     // The run the test drives has returned.
     finished: bool,
+}
+
+impl ClockState {
+    // The deadlines threads wait on.
+    fn waiting(&self) -> Vec<Duration> {
+        self.parked
+            .iter()
+            .filter_map(|parked| parked.deadline)
+            .collect()
+    }
+
+    // `threads` threads wait on the clock, none of them rung since it began.
+    fn quiet(&self, threads: usize) -> bool {
+        self.parked.len() == threads && self.parked.iter().all(Parked::still)
+    }
 }
 
 impl ManualClock {
@@ -592,26 +625,7 @@ impl ManualClock {
 
     fn wait_for_waiter(&self, deadline: Duration) {
         let mut state = self.lock();
-        while !state.waiting.contains(&deadline) {
-            state = self
-                .moved
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-    }
-
-    // The earliest deadline past now that a thread waits on, once one does;
-    // `None` once the run is finished.
-    fn next_waiter(&self) -> Option<Duration> {
-        let mut state = self.lock();
-        loop {
-            let now = state.now;
-            if let Some(next) = state.waiting.iter().copied().filter(|&at| at > now).min() {
-                return Some(next);
-            }
-            if state.finished {
-                return None;
-            }
+        while !state.waiting().contains(&deadline) {
             state = self
                 .moved
                 .wait(state)
@@ -622,19 +636,19 @@ impl ManualClock {
     // The deadlines of `count` threads, once that many wait on one.
     fn wait_for_waiters(&self, count: usize) -> Vec<Duration> {
         let mut state = self.lock();
-        while state.waiting.len() < count {
+        while state.waiting().len() < count {
             state = self
                 .moved
                 .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
         }
-        state.waiting.clone()
+        state.waiting()
     }
 
     // Once the deadlines threads wait on satisfy `until`.
     fn wait_for_waiting(&self, until: impl Fn(&[Duration]) -> bool) {
         let mut state = self.lock();
-        while !until(&state.waiting) {
+        while !until(&state.waiting()) {
             state = self
                 .moved
                 .wait(state)
@@ -642,18 +656,64 @@ impl ManualClock {
         }
     }
 
-    // The run the test drives has returned: `next_waiter` waits no more.
+    // Once every one of a run's `threads` threads waits on the clock and
+    // none has been rung since it began to: nothing in the run moves until
+    // the clock does. The earliest deadline past now they wait on, or none
+    // when they wait on none. `None` too once the run is finished.
+    //
+    // A thread rung between beginning to wait and waiting misses the ring,
+    // harmlessly: it had looked at the state after the change the ring
+    // tells of. It is rung again here, so it looks again and is counted.
+    pub(crate) fn wait_quiet(&self, threads: usize) -> Option<Duration> {
+        let mut state = self.lock();
+        loop {
+            if state.finished {
+                return None;
+            }
+            if state.quiet(threads) {
+                let now = state.now;
+                return state.waiting().into_iter().filter(|&at| at > now).min();
+            }
+            if state.parked.len() == threads {
+                let rung: Vec<Woken> = state
+                    .parked
+                    .iter()
+                    .filter(|parked| !parked.still())
+                    .map(|parked| parked.woken.clone())
+                    .collect();
+                drop(state);
+                for woken in rung {
+                    woken.notify_all();
+                }
+                std::thread::yield_now();
+                state = self.lock();
+                continue;
+            }
+            state = self
+                .moved
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    // Each time every one of a run's `threads` threads waits on the clock,
+    // move it to the earliest deadline they wait on, until the run is
+    // finished. A run whose threads all wait on no deadline is stuck: the
+    // test fails.
+    pub(crate) fn run_quiet(&self, threads: usize) {
+        loop {
+            match self.wait_quiet(threads) {
+                Some(at) => self.advance_to(at),
+                None if self.lock().finished => return,
+                None => panic!("every thread of the run waits, on no deadline"),
+            }
+        }
+    }
+
+    // The run the test drives has returned: `wait_quiet` waits no more.
     fn finish(&self) {
         self.lock().finished = true;
         self.moved.notify_all();
-    }
-
-    // Move the clock to each deadline a thread waits on, in turn, until the
-    // run is finished.
-    fn run_out(&self) {
-        while let Some(at) = self.next_waiter() {
-            self.advance_to(at);
-        }
     }
 
     pub(crate) fn advance_to(&self, to: Duration) {
@@ -679,25 +739,36 @@ impl Clock for ManualClock {
 
     fn wait<'a, T>(
         &self,
-        woken: &Condvar,
+        woken: &Woken,
         guard: MutexGuard<'a, T>,
         deadline: Option<Duration>,
     ) -> MutexGuard<'a, T> {
-        if let Some(deadline) = deadline {
+        let id = {
             let mut state = self.lock();
-            if state.now >= deadline {
+            if deadline.is_some_and(|deadline| state.now >= deadline) {
                 return guard;
             }
-            state.waiting.push(deadline);
+            let id = state.next_id;
+            state.next_id += 1;
+            state.parked.push(Parked {
+                id,
+                deadline,
+                woken: woken.clone(),
+                seen: woken.rings(),
+            });
             self.moved.notify_all();
+            id
+        };
+        let guard = woken
+            .condvar()
+            .wait(guard)
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.lock();
+        if let Some(at) = state.parked.iter().position(|parked| parked.id == id) {
+            state.parked.swap_remove(at);
         }
-        let guard = woken.wait(guard).unwrap_or_else(PoisonError::into_inner);
-        if let Some(deadline) = deadline {
-            let mut state = self.lock();
-            if let Some(at) = state.waiting.iter().position(|&wait| wait == deadline) {
-                state.waiting.swap_remove(at);
-            }
-        }
+        drop(state);
+        self.moved.notify_all();
         guard
     }
 
@@ -771,6 +842,104 @@ fn job(files: &Files, lane_count: usize) -> PostJob {
     job.article_bytes = MIN_ARTICLE_BYTES;
     job.check_delay = Duration::ZERO;
     job
+}
+
+// A pipeline worker's reads, let through a part at a time by the test: a
+// reader as slow as the test makes it.
+#[derive(Default)]
+struct ReadGate {
+    // Parts let through, and the part the reader waits to read.
+    state: Mutex<(u32, Option<u32>)>,
+    changed: Condvar,
+}
+
+impl ReadGate {
+    fn lock(&self) -> MutexGuard<'_, (u32, Option<u32>)> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    // The reader: wait until `part` is let through.
+    fn pass(&self, part: u32) {
+        let mut state = self.lock();
+        state.1 = Some(part);
+        self.changed.notify_all();
+        while state.0 <= part {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        state.1 = None;
+    }
+
+    // Let the reader read parts below `parts`.
+    fn let_through(&self, parts: u32) {
+        self.lock().0 = parts;
+        self.changed.notify_all();
+    }
+
+    // Once the reader waits to read `part`: it ships nothing until let.
+    fn wait_at(&self, part: u32) {
+        let mut state = self.lock();
+        while state.1 != Some(part) {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+// A pipeline worker that reads the first file of `files`, the job's only
+// one, a part at a time as `gate` lets it, ships each part as it is read,
+// then posts what comes back.
+fn gated_reader<'s, 'b>(
+    job: &'s PostJob,
+    files: &'s Files,
+    gate: &'s ReadGate,
+) -> PipelineWorker<'s, 'b, ManualClock, PostJobError> {
+    Box::new(move |feed| {
+        let file = &job.files[0];
+        let data = &files.data[0];
+        feed.written(u64::MAX);
+        if !feed.open(0, &file.path, file.size)? {
+            return Ok(());
+        }
+        let parts = FileParts::new(file.size, job.article_bytes).unwrap();
+        for part in 0..parts.count() {
+            gate.pass(part);
+            let range = parts.range(part);
+            let raw = &data[range.start as usize..range.end as usize];
+            let last = part + 1 == parts.count();
+            match feed.claim(0, part, true) {
+                Some(Claim::Ship(post)) => {
+                    match feed.ship_part(post, parts, raw, last.then(|| crc32(data)), true) {
+                        Ok(_) => {}
+                        Err(Some(error)) => return Err(error),
+                        Err(None) => return Ok(()),
+                    }
+                }
+                None => return Ok(()),
+                Some(Claim::Skip(_) | Claim::NotYet) => panic!("a fresh part is shipped"),
+            }
+        }
+        feed.read_done(
+            0,
+            WholeFileHashes {
+                crc32: crc32(data),
+                blake3: *blake3::hash(data).as_bytes(),
+            },
+        );
+        feed.post();
+        Ok(())
+    })
+}
+
+// The threads a harness run of `job` waits with: one posting worker per lane
+// (the harness's buffer fits them all), one pipeline worker, and the run's
+// own, which waits for the end. No save thread: the harness saves nothing.
+pub(crate) fn threads(job: &PostJob) -> usize {
+    job.lane_count + 2
 }
 
 // The Message-ID part `part` (0-based) of file `file` goes out under on its
@@ -887,19 +1056,24 @@ impl DialLog<'_> {
         self.discards.load(Ordering::SeqCst)
     }
 
-    fn note(&self) {
-        let now = self.clock.now();
-        self.dials
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(now);
+    // A lane opened: the time of the dial that opened it. A pick the pool
+    // found contended opened none, and is not counted.
+    fn note(&self, at: Duration, acquired: &Result<BlockingPostLane, NoLane>) {
+        if acquired.is_ok() {
+            self.dials
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(at);
+        }
     }
 }
 
 impl PostingLanes for DialLog<'_> {
     fn acquire(&self, stop: &StopSignal) -> Result<BlockingPostLane, NoLane> {
-        self.note();
-        self.inner.acquire(stop)
+        let at = self.clock.now();
+        let acquired = self.inner.acquire(stop);
+        self.note(at, &acquired);
+        acquired
     }
 
     fn servers(&self) -> Vec<ServerId> {
@@ -911,8 +1085,10 @@ impl PostingLanes for DialLog<'_> {
         servers: &[ServerId],
         stop: &StopSignal,
     ) -> Result<BlockingPostLane, NoLane> {
-        self.note();
-        self.inner.acquire_from(servers, stop)
+        let at = self.clock.now();
+        let acquired = self.inner.acquire_from(servers, stop);
+        self.note(at, &acquired);
+        acquired
     }
 
     fn wait_route_up(&self, stop: &StopSignal) -> bool {
@@ -1028,7 +1204,7 @@ fn the_last_part_goes_out_while_a_part_before_it_is_held() {
     let files = make_files(&[4 * 65_536]);
     let harness = Harness::new(
         Script {
-            gate_offer: Some(2),
+            gate_offers: HashSet::from([2]),
             ..Script::default()
         },
         2,
@@ -1119,7 +1295,7 @@ fn an_article_cut_off_while_sent_goes_again_under_its_id_on_a_new_lane() {
         // the new lane waits out its first backoff; a cut seen only at the
         // reply is checked first. Which one the client sees depends on when
         // the hang-up reaches it.
-        harness.clock.run_out();
+        harness.clock.run_quiet(threads(&job));
         running.join().unwrap()
     })
     .expect("the job is delivered");
@@ -1256,6 +1432,7 @@ fn the_next_try_stops_at_the_last_the_reposts_allow() {
         part: 0,
         attempt,
         tries: Tries::default(),
+        read_crc32: None,
     };
     assert_eq!(next_attempt(&job, &post(0)), Some(1));
     assert_eq!(next_attempt(&job, &post(job.limits.max_attempt())), None);
@@ -1321,6 +1498,60 @@ fn an_article_the_checks_miss_is_checked_again_then_posted_again() {
         assert_eq!(nzb_ids(&posted)[0][0], next);
         assert_eq!(harness.server.lock().stats(&next), vec![true]);
     });
+}
+
+// A part a check finds missing is posted again and accepted a second time:
+// the server took four articles, and the job's accepted count is its three
+// parts, each once.
+#[test]
+fn a_part_accepted_again_after_a_missed_check_counts_once() {
+    let files = make_files(&[3 * 65_536]);
+    let name = files.files[0].name.clone();
+    let harness = Harness::new(
+        Script {
+            hide_first: HashSet::from([key(&name, 2)]),
+            ..Script::default()
+        },
+        1,
+    );
+    let mut job = job(&files, 1);
+    job.limits.check_tries = 1;
+    harness.run(&job).expect("the job is delivered");
+    let stored = harness
+        .server
+        .lock()
+        .articles()
+        .into_iter()
+        .filter(|(_, _, _, _, stored)| *stored)
+        .count();
+    assert_eq!(stored, 4);
+    assert_eq!(harness.progress.parts_accepted.load(Ordering::SeqCst), 3);
+}
+
+// A part a check finds missing is no longer counted as accepted: the
+// server took its only article, the check did not find it, no repost is
+// allowed, and the job ends with none accepted.
+#[test]
+fn a_part_a_check_finds_missing_is_counted_out_of_the_accepted() {
+    let files = make_files(&[50_000]);
+    let name = files.files[0].name.clone();
+    let harness = Harness::new(
+        Script {
+            hide_first: HashSet::from([key(&name, 1)]),
+            ..Script::default()
+        },
+        1,
+    );
+    let mut job = job(&files, 1);
+    job.limits.check_tries = 1;
+    job.limits.missing_reposts = 0;
+    let result = harness.run(&job);
+    assert!(
+        matches!(result, Err(PostJobError::PartFailed { .. })),
+        "{result:?}"
+    );
+    assert_eq!(harness.server.lock().articles().len(), 1);
+    assert_eq!(harness.progress.parts_accepted.load(Ordering::SeqCst), 0);
 }
 
 // Once every article is sent and its check waits, the job is checking,
@@ -2069,7 +2300,7 @@ fn an_article_whose_body_is_cut_off_again_and_again_goes_out_under_new_ids_then_
             harness.clock.finish();
             result
         });
-        harness.clock.run_out();
+        harness.clock.run_quiet(threads(&job));
         running.join().unwrap()
     });
     match result {
@@ -2112,10 +2343,11 @@ fn an_article_whose_body_is_cut_off_again_and_again_goes_out_under_new_ids_then_
     // A new lane after each lost send: for the resend when the cut is seen
     // while the body is written, for the check first when it is seen only
     // at the reply. Which one depends on when the hang-up reaches the
-    // client, so the last cut asks for a lane only when it was checked.
-    // Each lost send drops its lane; every other lane is given back, at
-    // the end or once its idle hold passed, and each lane given back for
-    // idling is dialled again for the next work.
+    // client, and with it whether the server backs off and when each lane
+    // is dialled, so the last cut asks for a lane only when it was checked;
+    // that lane is given back when the part fails. Each lost send drops its
+    // lane, and none goes back for idling: the part is always on its way
+    // again.
     let last_cut = state
         .events
         .iter()
@@ -2125,10 +2357,15 @@ fn an_article_whose_body_is_cut_off_again_and_again_goes_out_under_new_ids_then_
         |event| matches!(event, Event::Stat { id, .. } if *id == expected[expected.len() - 1]),
     );
     let dials = lanes.dials();
-    assert_eq!(lanes.discards(), drops as usize);
-    assert!(lanes.given_back().len() >= usize::from(checked_last));
-    assert_eq!(dials.len(), lanes.discards() + lanes.given_back().len());
+    assert_eq!(dials.len(), drops as usize + usize::from(checked_last));
     assert_eq!(dials[0], Duration::ZERO);
+    assert_eq!(lanes.discards(), drops as usize);
+    let given_back = if checked_last {
+        vec![dials[dials.len() - 1]]
+    } else {
+        Vec::new()
+    };
+    assert_eq!(lanes.given_back(), given_back);
 }
 
 // Sends lost under one id count together whatever lost them: two replies
@@ -2157,7 +2394,7 @@ fn lost_replies_and_cut_bodies_under_one_id_count_together() {
             harness.clock.finish();
             result
         });
-        harness.clock.run_out();
+        harness.clock.run_quiet(threads(&job));
         running.join().unwrap()
     });
     assert!(
@@ -2232,7 +2469,7 @@ fn lost_replies_and_cut_bodies_add_up_to_a_new_id() {
             harness.clock.finish();
             result
         });
-        harness.clock.run_out();
+        harness.clock.run_quiet(threads(&job));
         running.join().unwrap()
     });
     assert!(result.is_ok(), "{result:?}");
@@ -2288,7 +2525,7 @@ fn connections_lost_before_the_body_never_count_against_the_article() {
             harness.clock.finish();
             result
         });
-        harness.clock.run_out();
+        harness.clock.run_quiet(threads(&job));
         running.join().unwrap()
     })
     .expect("the job is delivered");
@@ -2338,10 +2575,12 @@ fn lanes_lost_in_the_same_second_move_the_wait_once() {
         harness.clock.advance_to(REDIAL_FIRST);
         running.join().unwrap().expect("the job is delivered");
     });
-    // A pick the pool finds contended is asked again, and logged again.
+    // Four lanes at once, each lost; how many of the five articles' lanes
+    // are dialled after the wait depends on how soon an open lane is free
+    // to take the next.
     let dials = lanes.dials();
     let first = dials.iter().take_while(|&&at| at == Duration::ZERO).count();
-    assert!(first >= 4, "{dials:?}");
+    assert_eq!(first, 4, "{dials:?}");
     assert!(dials.len() > first);
     assert!(
         dials[first..].iter().all(|&at| at == REDIAL_FIRST),
@@ -2354,8 +2593,9 @@ fn lanes_lost_in_the_same_second_move_the_wait_once() {
 
 // A server that has taken nothing for five minutes since its first fault
 // holds the job as unreachable while its lanes keep redialling a minute
-// apart. The article it then takes ends the hold: a fault right after it
-// waits a second, not held.
+// apart; before that, the job is held as backing off. The article it then
+// takes ends the unreachable hold: a fault right after it waits a second,
+// held as backing off again.
 #[test]
 fn a_server_unreachable_for_five_minutes_holds_the_job_until_it_takes_an_article() {
     let files = make_files(&[2 * 65_536]);
@@ -2373,32 +2613,30 @@ fn a_server_unreachable_for_five_minutes_holds_the_job_until_it_takes_an_article
     let job = job(&files, 1);
     let lanes = harness.dial_log();
     let after_taken = Duration::from_secs(364);
-    let held = std::thread::scope(|scope| {
+    // The job's hold while each wait runs, by the time the wait ends.
+    let reads = std::thread::scope(|scope| {
         let running = scope.spawn(|| {
             let result = harness.run_on(&job, &lanes);
             harness.clock.finish();
             result
         });
-        let mut held = None;
-        while let Some(at) = harness.clock.next_waiter() {
-            if at <= UNREACHABLE_AFTER || at == after_taken {
-                assert_eq!(harness.progress.holds.current(), None, "held before {at:?}");
-            }
+        let mut reads = Vec::new();
+        while let Some(at) = harness.clock.wait_quiet(threads(&job)) {
+            reads.push((at, harness.progress.holds.current().map(|hold| hold.code)));
             harness.clock.advance_to(at);
-            if at == UNREACHABLE_AFTER {
-                held = Some(harness.progress.holds.wait_held());
-            }
         }
         running.join().unwrap().expect("the job is delivered");
-        held
+        reads
     });
-    assert_eq!(
-        held,
-        Some(PostHold {
-            code: PostHoldCode::ServerUnreachable,
-            egress: None,
-        })
-    );
+    assert!(!reads.is_empty());
+    for (at, code) in reads {
+        let expected = if at <= UNREACHABLE_AFTER || at == after_taken {
+            PostHoldCode::ServerBackingOff
+        } else {
+            PostHoldCode::ServerUnreachable
+        };
+        assert_eq!(code, Some(expected), "the wait ending at {at:?}");
+    }
     assert_eq!(
         lanes.dials(),
         secs(&[0, 1, 3, 7, 15, 31, 63, 123, 183, 243, 303, 363, 364])
@@ -2779,6 +3017,7 @@ fn a_failed_save_is_tried_again_and_the_job_goes_on() {
     assert_eq!(harness.server.lock().articles().len(), 4);
 }
 
+mod lanes;
 mod pipeline;
 mod upload;
 

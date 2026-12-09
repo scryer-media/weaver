@@ -36,7 +36,7 @@ pub use archive::{
 };
 pub use buffer::{OverBudget, PostingBuffer, Reservation};
 pub use cancel::{PostCancel, StopSignal, Stopped};
-pub use clock::{Clock, SystemClock};
+pub use clock::{Clock, SystemClock, Woken};
 pub use delivered::{DeliveredDecodeError, DeliveredParts};
 pub use driver::{
     CheckpointSink, DEFAULT_CHECK_DELAY, DEFAULT_CHECKPOINT_INTERVAL, DEFAULT_CHECKPOINT_WINDOW,

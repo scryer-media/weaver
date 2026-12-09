@@ -1415,7 +1415,7 @@ async fn a_restore_brings_back_history_tags_and_every_tag_made() {
 #[tokio::test]
 async fn a_restore_brings_back_posting_settings_and_routes_but_no_upload_job() {
     use crate::posting::store::{
-        NewUploadJob, PostingSettings, PostingStore, Settle, UploadCounters, UploadKind,
+        NewUploadJob, PostingSettings, PostingStore, RunTotals, Settle, UploadCounters, UploadKind,
         UploadStatus,
     };
     use crate::proxies::{
@@ -1483,7 +1483,10 @@ async fn a_restore_brings_back_posting_settings_and_routes_but_no_upload_job() {
                     posted_articles: 1,
                     ..Default::default()
                 },
-                total_articles: Some(1),
+                totals: Some(RunTotals {
+                    bytes: 10,
+                    articles: 1,
+                }),
                 error: None,
                 nzb: None,
             },

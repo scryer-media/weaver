@@ -3560,8 +3560,12 @@ export const nextFr: LocaleDictionary = {
     "La route de publication est indisponible",
   "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
     "Serveur injoignable ; nouvelles tentatives en cours",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "Erreurs de connexion au serveur ; attente avant de se reconnecter",
   "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
     "Toutes les connexions au serveur sont occupées ; en attente",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Le serveur ne donne pas de connexion pour l’instant ; nouvel essai sous peu",
   "next.posting.elapsed": "Écoulé",
   "next.posting.firstRunTitle": "Avant la première tâche",
   "next.posting.firstRunNote":

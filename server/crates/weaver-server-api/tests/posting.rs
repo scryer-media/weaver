@@ -199,6 +199,56 @@ async fn a_job_left_while_posting_is_off_is_listed_and_can_be_stopped() {
     refused_while_off(&harness).await;
 }
 
+// An ended job shows the distinct articles servers accepted and its real
+// totals, which its run stored when it ended, with no run to read them from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ended_job_shows_its_accepted_articles_and_real_totals() {
+    use weaver_server_core::posting::store::{RunTotals, Settle, UploadCounters, UploadStatus};
+
+    let harness = TestHarness::new_with_posting(false).await;
+    let service = service(&harness);
+    let id = seed_jobs(&service, 1).await[0];
+    let store = service.clone();
+    tokio::task::spawn_blocking(move || {
+        store
+            .store()
+            .settle(
+                id,
+                Settle {
+                    status: UploadStatus::Failed,
+                    settled_at: 1_700_000_001_000,
+                    counters: UploadCounters {
+                        posted_articles: 6,
+                        accepted_articles: 7,
+                        ..UploadCounters::default()
+                    },
+                    totals: Some(RunTotals {
+                        bytes: 500,
+                        articles: 8,
+                    }),
+                    error: Some(("POSTING_PART_FAILED".to_owned(), "refused".to_owned())),
+                    nzb: None,
+                },
+            )
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    let response = harness
+        .execute(&format!(
+            "{{ uploadJob(id: {id}) {{ status acceptedArticles totalBytes totalArticles \
+             progress {{ phase }} }} }}"
+        ))
+        .await;
+    assert_no_errors(&response);
+    let job = &response_data(&response)["uploadJob"];
+    assert_eq!(job["status"], "FAILED");
+    assert_eq!(job["acceptedArticles"], 7);
+    assert_eq!(job["totalBytes"], 500);
+    assert_eq!(job["totalArticles"], 8);
+    assert!(job["progress"].is_null());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_job_with_no_groups_in_any_layer_is_refused_by_code() {
     let harness = TestHarness::new_with_posting(true).await;

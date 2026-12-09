@@ -68,7 +68,6 @@ pub(crate) enum Failure {
 
 pub(crate) struct RunEnd {
     pub(crate) outcome: Result<(String, u64, [u8; 32]), Failure>,
-    pub(crate) articles: u64,
     // A run that settles Failed after a server accepted some of its
     // articles: the NZB of those, written at `files::failed_nzb_path`.
     pub(crate) failed_nzb: Option<(String, u64, [u8; 32])>,
@@ -344,7 +343,6 @@ async fn turn(
     .await
     .unwrap_or_else(|error| RunEnd {
         outcome: Err(Failure::Panicked(error.to_string())),
-        articles: 0,
         failed_nzb: None,
     });
 
@@ -402,7 +400,7 @@ fn pick(inner: &Inner, fits: Option<u64>) -> Result<Pick, StateError> {
                     status: UploadStatus::Failed,
                     settled_at: inner.env.clock.unix_ms(),
                     counters,
-                    total_articles: None,
+                    totals: None,
                     error: Some((codes::POSTING_STATE_UNREADABLE.to_owned(), text)),
                     nzb: None,
                 },
@@ -554,7 +552,6 @@ fn execute(
     };
     RunEnd {
         outcome,
-        articles: run.report.articles,
         failed_nzb,
     }
 }
@@ -573,16 +570,19 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
     let mut control = inner.control();
     control.running = None;
     let counters = live.counters(&inner.env.clock);
+    // The job's real size, when the run opened every file: recorded at
+    // every end, in place of the estimate it was made with.
+    let totals = live.totals();
     let now = inner.env.clock.unix_ms();
     let staging = &folders.staging;
-    let settle = |status, error, nzb, total_articles| {
+    let settle = |status, error, nzb| {
         inner.store.settle(
             id,
             Settle {
                 status,
                 settled_at: now,
                 counters,
-                total_articles,
+                totals,
                 error,
                 nzb,
             },
@@ -593,15 +593,17 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
     let written = match end.outcome {
         Ok(nzb) => {
             delete_staging(inner, id, staging);
-            settle(UploadStatus::Posted, None, Some(nzb), Some(end.articles))
+            settle(UploadStatus::Posted, None, Some(nzb))
         }
         Err(Failure::Job(JobError::Cancelled)) => match live.stop_reason() {
-            StopReason::Pause => inner
-                .store
-                .stopped(id, UploadStatus::Paused, counters, None),
+            StopReason::Pause => {
+                inner
+                    .store
+                    .stopped(id, UploadStatus::Paused, counters, totals, None)
+            }
             StopReason::Cancel => {
                 delete_staging(inner, id, staging);
-                settle(UploadStatus::Cancelled, None, None, None)
+                settle(UploadStatus::Cancelled, None, None)
             }
             // The row stays as it is; the next start queues it again.
             StopReason::Shutdown => Ok(()),
@@ -610,27 +612,30 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
             StopReason::Hold | StopReason::None if live.requeues() => {
                 let written = inner
                     .store
-                    .stopped(id, UploadStatus::Queued, counters, None);
+                    .stopped(id, UploadStatus::Queued, counters, totals, None);
                 inner.wake.notify_one();
                 written
             }
             StopReason::Hold | StopReason::None => {
-                inner.store.stopped(id, UploadStatus::Held, counters, None)
+                inner
+                    .store
+                    .stopped(id, UploadStatus::Held, counters, totals, None)
             }
         },
         // The state could not be saved: paused with its staging kept, so a
         // resume carries on from the last state that was saved.
-        Err(Failure::Job(error @ JobError::Post(PostJobError::StateSaveFailed(_)))) => inner
-            .store
-            .stopped(id, UploadStatus::Paused, counters, Some(failure(&error))),
+        Err(Failure::Job(error @ JobError::Post(PostJobError::StateSaveFailed(_)))) => {
+            inner.store.stopped(
+                id,
+                UploadStatus::Paused,
+                counters,
+                totals,
+                Some(failure(&error)),
+            )
+        }
         Err(Failure::Job(error)) => {
             delete_staging(inner, id, staging);
-            settle(
-                UploadStatus::Failed,
-                Some(failure(&error)),
-                end.failed_nzb,
-                None,
-            )
+            settle(UploadStatus::Failed, Some(failure(&error)), end.failed_nzb)
         }
         Err(Failure::Nzb(error)) => {
             delete_staging(inner, id, staging);
@@ -641,7 +646,6 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
                     format!("the NZB could not be written: {error}"),
                 )),
                 None,
-                None,
             )
         }
         Err(Failure::Panicked(text)) => {
@@ -649,7 +653,6 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
             settle(
                 UploadStatus::Failed,
                 Some((codes::POSTING_POST_FAILED.to_owned(), text)),
-                None,
                 None,
             )
         }

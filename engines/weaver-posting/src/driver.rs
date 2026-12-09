@@ -114,9 +114,10 @@ pub const FAULT_MERGE_WINDOW: Duration = Duration::from_secs(1);
 // holds the job's waiting lanes with `PostHoldCode::ServerUnreachable`.
 pub const UNREACHABLE_AFTER: Duration = Duration::from_secs(5 * 60);
 
-// How long a posting worker keeps its lane once it finds no work. Work that
-// comes within it goes out on that lane; past it the lane is given back, so
-// its connection is free for downloads while the job waits.
+// How long a job keeps its lanes once it has nothing to send, no article to
+// come from a pipeline worker and no check due. Work that comes within it
+// goes out on a lane still open; past it every lane is given back, so its
+// connection is free for downloads while the job waits.
 pub const IDLE_LANE_HOLD: Duration = Duration::from_secs(2);
 
 // Sends of an article lost under one Message-ID before the article goes out
@@ -328,6 +329,14 @@ impl PostJob {
 pub struct PostProgress {
     pub parts_posted: AtomicU64,
     pub parts_delivered: AtomicU64,
+    // Distinct parts a server accepted, earlier runs included: delivered, or
+    // accepted and not since found missing. A part posted again counts once.
+    pub parts_accepted: AtomicU64,
+    // The job's bytes and articles as posted, once every one of its files is
+    // open and so sized: an archive and recovery files at their real sizes.
+    // Zero until then.
+    pub job_bytes: AtomicU64,
+    pub job_articles: AtomicU64,
     pub bytes_posted: AtomicU64,
     // Tries of an article that did not deliver it: a refusal (441), a send
     // or reply lost with its connection, or a check that did not find it.
@@ -397,6 +406,9 @@ pub enum PostJobError {
         expected: u64,
         found: u64,
     },
+    // A part read again to be sent again is not what was first sent.
+    #[error("part {part} of {name} changed since it was first sent")]
+    PartChanged { name: String, part: u32 },
     #[error("reading {name}: {source}")]
     Read {
         name: String,
@@ -662,6 +674,8 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
             self.buffer.wake_waiters();
         });
         drop(on_cancel);
+        // Every lane is done: the job is held no more.
+        self.progress.holds.ended();
         let worker_error = worker_error
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner);
@@ -689,9 +703,11 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
     // left out. A part an earlier run delivered whose article this run has
     // not read again has no size, and is left out, as is a part an earlier
     // run sent that this run's check has not answered: the checkpoint keeps
-    // neither size. The head carries `INCOMPLETE_META` first, then
-    // the whole-file hashes of the listed files read whole. `None` when
-    // nothing qualifies, or the document is not well formed.
+    // neither size. The head carries `INCOMPLETE_META` first, then the
+    // whole-file hashes of every listed file whose hashes are known: read
+    // whole by this run, or, for a file this run has not read again, as the
+    // checkpoint it resumed from holds them. `None` when nothing qualifies,
+    // or the document is not well formed.
     fn accepted_nzb(&self, state: &ledger::State) -> Option<Vec<u8>> {
         let job = self.job;
         let total_files = u32::try_from(job.files.len()).unwrap_or(u32::MAX);
@@ -732,7 +748,10 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
             if segments.is_empty() {
                 continue;
             }
-            if let Some(hashes) = held.hashes {
+            let known = held
+                .hashes
+                .or_else(|| held.prior.as_ref().and_then(|prior| prior.hashes));
+            if let Some(hashes) = known {
                 hash_entries.push((file.name.as_str(), hashes.crc32, hashes.blake3));
             }
             nzb_files.push(NzbFile {

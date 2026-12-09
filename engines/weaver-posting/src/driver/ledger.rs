@@ -11,23 +11,24 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use weaver_nntp::pool::ServerId;
+use weaver_nntp::upload::UploadWatch;
 use weaver_nntp::{NntpError, PostDisposition, PostPoint};
 
 use super::checkpoint::SaveState;
 use super::stack::{ReadyArticle, Stack};
 use super::{
-    CHECK_BATCH, FAULT_MERGE_WINDOW, FileCheckpoint, LOST_SEND_REPOSTS, LOST_SENDS_PER_ID,
-    PartFailure, PostJob, PostJobError, PostProgress, REDIAL_CAP, REDIAL_FIRST, Run,
-    UNREACHABLE_AFTER, WholeFileHashes,
+    CHECK_BATCH, FAULT_MERGE_WINDOW, FileCheckpoint, IDLE_LANE_HOLD, LOST_SEND_REPOSTS,
+    LOST_SENDS_PER_ID, PartFailure, PostJob, PostJobError, PostProgress, REDIAL_CAP, REDIAL_FIRST,
+    Run, UNREACHABLE_AFTER, WholeFileHashes,
 };
 use crate::archive::ArchiveCheckpoint;
 use crate::buffer::Reservation;
 use crate::cancel::StopSignal;
-use crate::clock::Clock;
+use crate::clock::{Clock, Woken};
 use crate::delivered::DeliveredParts;
 use crate::geometry::FileParts;
 use crate::identity::FileRef;
@@ -58,6 +59,9 @@ pub(crate) struct Post {
     pub(crate) part: u32,
     pub(crate) attempt: u32,
     pub(super) tries: Tries,
+    // The part's CRC32 as this run first read it, once it was encoded: a
+    // resend reads the part again and must find the same bytes.
+    pub(super) read_crc32: Option<u32>,
 }
 
 impl Post {
@@ -67,6 +71,7 @@ impl Post {
             part,
             attempt,
             tries: Tries::default(),
+            read_crc32: None,
         }
     }
 }
@@ -213,6 +218,8 @@ pub(super) struct Owner {
     // One past the furthest part, counted over its opened parts, the owner
     // shipped out of order with `claim`.
     ahead: u64,
+    // Its worker holds a task from `next_task` and has not asked again.
+    in_task: bool,
 }
 
 // What `State::claim` says of one part a worker would ship out of order.
@@ -293,6 +300,8 @@ pub(super) struct State {
     // Parts of the opened files, and of those delivered.
     pub(super) total: u64,
     delivered: u64,
+    // Bytes of the opened files.
+    bytes: u64,
     // Parts sent and not yet delivered that only a check can decide: those
     // a server took, and those a checkpoint's STAT is deciding.
     unchecked: u64,
@@ -309,6 +318,21 @@ pub(super) struct State {
     pub(super) signal: Arc<StopSignal>,
     // Bumped each time a worker gives a lane back or discards one.
     pub(super) lane_returns: u64,
+    // The last time the job was seen with something to send, or with an
+    // article still to come: see `State::active`. A lane goes back only
+    // once the job has had nothing since for `IDLE_LANE_HOLD`.
+    busy_at: Duration,
+    // Whether the job was active when last looked at.
+    was_active: bool,
+    // Posting workers holding a lane that wait in `next_work` for work. A
+    // worker with no lane takes work only while there is none, so work goes
+    // to a lane that is open before a new one is dialled.
+    lanes_waiting: u32,
+    // What the job knows of each server's egress, by its pool index, from
+    // the last lane it opened there: `Some(None)` when that lane's route
+    // meters no upload. A worker with no lane reads a hold here instead of
+    // dialling to learn of it.
+    watches: Vec<Option<Option<UploadWatch>>>,
     // Each server's redial backoff, by its pool index.
     redials: Vec<Redial>,
     pub(super) save: SaveState,
@@ -322,7 +346,7 @@ pub(super) struct State {
 
 pub(super) struct Shared {
     state: Mutex<State>,
-    pub(super) woken: Condvar,
+    pub(super) woken: Woken,
     // Set on a cancel, a stop or the end; ends a wait in the posting route's
     // line, and every wait of the run.
     pub(super) signal: Arc<StopSignal>,
@@ -420,6 +444,7 @@ impl<'b> Ledger<'b> {
                 blocked: false,
                 written: 0,
                 ahead: 0,
+                in_task: false,
             })
             .collect();
         let files = (0..job.files.len())
@@ -438,7 +463,16 @@ impl<'b> Ledger<'b> {
                     hashes: None,
                 }
             })
-            .collect();
+            .collect::<Vec<FileState>>();
+        // What earlier runs delivered is held from the start.
+        let prior_delivered: u64 = files
+            .iter()
+            .filter_map(|file| file.prior.as_ref())
+            .map(|prior| u64::from(prior.delivered.count()))
+            .sum();
+        run.progress
+            .parts_accepted
+            .fetch_add(prior_delivered, Ordering::AcqRel);
         let signal = Arc::new(StopSignal::new());
         let state = State {
             files,
@@ -449,6 +483,7 @@ impl<'b> Ledger<'b> {
             rechecks: VecDeque::new(),
             total: 0,
             delivered: 0,
+            bytes: 0,
             unchecked: 0,
             opened: 0,
             hashed: 0,
@@ -457,6 +492,10 @@ impl<'b> Ledger<'b> {
             cancelled: false,
             signal: Arc::clone(&signal),
             lane_returns: 0,
+            busy_at: run.clock.now(),
+            was_active: true,
+            lanes_waiting: 0,
+            watches: Vec::new(),
             redials: Vec::new(),
             save: SaveState::new(saves, &run.resume, run.clock.now()),
             staging: prior.map(|prior| prior.staging.clone()).unwrap_or_default(),
@@ -466,7 +505,7 @@ impl<'b> Ledger<'b> {
         Self {
             shared: Arc::new(Shared {
                 state: Mutex::new(state),
-                woken: Condvar::new(),
+                woken: Woken::new(),
                 signal,
             }),
             pool: Mutex::new(run.buffer.empty()),
@@ -604,6 +643,73 @@ impl State {
         progress.checking.store(checking, Ordering::Release);
     }
 
+    // An article can still come from a pipeline worker: one is reading or
+    // encoding a part, has a part to read again, or has not yet read every
+    // part of its files in order; or a part waits for a save before it goes
+    // out under a new id. Constant in the job's size: a few owners.
+    fn producing(&self) -> bool {
+        !self.save.held.is_empty()
+            || self.owners.iter().any(|owner| {
+                owner.in_task
+                    || owner.cursor < owner.files.len()
+                    || !owner.resends.is_empty()
+                    || !owner.waiting_last.is_empty()
+            })
+    }
+
+    // A check is due now.
+    fn checks_due(&self, now: Duration) -> bool {
+        !self.checks_now.is_empty()
+            || self.checks.front().is_some_and(|check| check.due <= now)
+            || self.rechecks.front().is_some_and(|check| check.due <= now)
+    }
+
+    // Whether the job has something to send at `now`, or an article still
+    // to come. Each look that finds it so, and the first that finds it not,
+    // moves `busy_at` to `now`: the idle hold runs from the moment the job
+    // was last seen with work.
+    pub(super) fn active(&mut self, now: Duration) -> bool {
+        let active = self.ready.has_any() || self.checks_due(now) || self.producing();
+        if active || self.was_active {
+            self.busy_at = self.busy_at.max(now);
+        }
+        self.was_active = active;
+        active
+    }
+
+    // A lane did work at `now`: an article or a batch of checks was sent and
+    // answered, or failed.
+    pub(super) fn worked(&mut self, now: Duration) {
+        self.busy_at = self.busy_at.max(now);
+    }
+
+    // When a lane held with nothing to do goes back.
+    pub(super) fn idle_at(&self) -> Duration {
+        self.busy_at.saturating_add(IDLE_LANE_HOLD)
+    }
+
+    // A lane opened on `server`: what the job knows of its egress.
+    pub(super) fn note_watch(&mut self, server: ServerId, watch: Option<UploadWatch>) {
+        if self.watches.len() <= server.0 {
+            self.watches.resize(server.0 + 1, None);
+        }
+        self.watches[server.0] = Some(watch);
+    }
+
+    // For a worker with no lane that would dial one of `servers`: a watch on
+    // each of their egresses, when the job knows every one of them and each
+    // is metered. None when a dial must learn one, or may find an egress
+    // that meters nothing; always none when the lanes name no servers.
+    pub(super) fn known_watches(&self, servers: &[ServerId]) -> Option<Vec<UploadWatch>> {
+        if servers.is_empty() {
+            return None;
+        }
+        servers
+            .iter()
+            .map(|server| self.watches.get(server.0).cloned().flatten().flatten())
+            .collect()
+    }
+
     fn open(
         &mut self,
         job: &PostJob,
@@ -728,7 +834,12 @@ impl State {
         }
         self.opened += 1;
         self.total += u64::from(count);
+        self.bytes += parts.file_size();
         self.delivered += delivered;
+        if self.opened == self.files.len() {
+            progress.job_bytes.store(self.bytes, Ordering::Release);
+            progress.job_articles.store(self.total, Ordering::Release);
+        }
         self.unchecked += checks.len() as u64;
         self.checks_now.extend(checks);
         progress
@@ -914,12 +1025,12 @@ impl State {
 
     // `post` goes out again under its next id: at once, or when a job that
     // saves has saved that id.
-    fn repost(&mut self, post: Post) {
+    fn repost(&mut self, post: Post, progress: &PostProgress) {
         let file = &mut self.files[post.file as usize];
         file.attempts.insert(post.part, post.attempt);
         file.server_ids.remove(&post.part);
         if let Some(opened) = file.opened.as_mut() {
-            opened.accepted.clear(post.part);
+            unaccept(opened, post.part, progress);
         }
         if self.save.enabled {
             self.save.held.push(post);
@@ -1030,7 +1141,7 @@ impl State {
                 post.attempt = attempt;
                 post.tries.reply_lost = false;
                 progress.reposts.fetch_add(1, Ordering::AcqRel);
-                self.repost(post);
+                self.repost(post, progress);
             }
             _ => self.fail(job, post, PartFailure::ConnectionDrops(error)),
         }
@@ -1106,6 +1217,9 @@ impl State {
         if !opened.delivered.set(part) {
             return false;
         }
+        if !opened.accepted.get(part) {
+            progress.parts_accepted.fetch_add(1, Ordering::AcqRel);
+        }
         if check.encoded_bytes > 0 {
             opened.encoded_bytes[part as usize] = check.encoded_bytes;
         }
@@ -1138,7 +1252,7 @@ impl State {
                 post.attempt = attempt;
                 post.tries.reply_lost = false;
                 progress.reposts.fetch_add(1, Ordering::AcqRel);
-                self.repost(post);
+                self.repost(post, progress);
             }
             _ => self.fail(job, post, PartFailure::Rejected(error)),
         }
@@ -1191,7 +1305,9 @@ impl State {
         };
         // Listed in a failed job's NZB from here, at the size it was sent.
         if let Some(opened) = self.files[post.file as usize].opened.as_mut() {
-            opened.accepted.set(post.part);
+            if opened.accepted.set(post.part) && !opened.delivered.get(post.part) {
+                progress.parts_accepted.fetch_add(1, Ordering::AcqRel);
+            }
             if encoded_bytes > 0 {
                 opened.encoded_bytes[post.part as usize] = encoded_bytes;
             }
@@ -1353,7 +1469,7 @@ impl State {
                     let mut post = check.post;
                     // Found missing: no longer listed as accepted.
                     if let Some(opened) = self.files[post.file as usize].opened.as_mut() {
-                        opened.accepted.clear(post.part);
+                        unaccept(opened, post.part, progress);
                     }
                     match next_attempt(job, &post) {
                         Some(attempt)
@@ -1363,7 +1479,7 @@ impl State {
                             post.attempt = attempt;
                             post.tries.reply_lost = false;
                             progress.reposts.fetch_add(1, Ordering::AcqRel);
-                            self.repost(post);
+                            self.repost(post, progress);
                         }
                         _ => self.fail(job, post, PartFailure::Missing),
                     }
@@ -1405,6 +1521,7 @@ impl State {
 // The next task for `owner`'s pipeline worker, waited for.
 pub(super) fn next_task<C: Clock>(shared: &Shared, clock: &C, owner: u32) -> Task {
     let mut state = shared.lock();
+    state.owners[owner as usize].in_task = false;
     loop {
         if state.finished() || shared.halted() {
             return Task::Done;
@@ -1418,50 +1535,81 @@ pub(super) fn next_task<C: Clock>(shared: &Shared, clock: &C, owner: u32) -> Tas
             shared.woken.notify_all();
         }
         if let Some(task) = task {
+            state.owners[owner as usize].in_task = true;
             return task;
         }
         if state.owner_done(owner) {
             return Task::Done;
+        }
+        // The last article to come may have just gone: the idle hold of
+        // the lanes runs from here, and they hear of it.
+        if state.was_active && !state.active(now) {
+            shared.woken.notify_all();
         }
         state = clock.wait(&shared.woken, state, None);
     }
 }
 
 // The next thing for a posting worker: a ready article, else checks that are
-// due, else the next check's time or a change. A worker holding a lane
-// passes `idle_hold`: once that long has passed since it first found nothing
-// to do, with still nothing, it is told `Idle`.
+// due, else the next check's time or a change.
+//
+// Work goes to a worker holding a lane first: a worker with none (`has_lane`
+// false) takes work only while no worker holding one waits here, so a lane
+// is dialled only for work no open lane is free to take.
+//
+// Whether a lane is idle is the job's, not the worker's: a worker holding a
+// lane is told `Idle` only once the job has had nothing to send, no article
+// to come and no check due for `IDLE_LANE_HOLD` (see `State::active`). Every
+// worker holding a lane is then told so at the same time.
 pub(super) fn next_work<L: PostingLanes, C: Clock>(
     run: &Run<'_, L, C>,
     shared: &Shared,
-    idle_hold: Option<Duration>,
+    has_lane: bool,
 ) -> Work {
     let mut state = shared.lock();
-    let mut idle_until: Option<Duration> = None;
-    loop {
+    let mut counted = false;
+    let work = loop {
         if state.finished() || shared.halted() {
-            return Work::Exit;
-        }
-        if let Some(article) = state.ready.take() {
-            return Work::Post(article);
+            break Work::Exit;
         }
         let now = run.clock.now();
-        let checks = state.take_checks(now);
-        if !checks.is_empty() {
-            return Work::Checks(checks);
-        }
-        if let Some(hold) = idle_hold {
-            let until = *idle_until.get_or_insert_with(|| now.saturating_add(hold));
-            if now >= until {
-                return Work::Idle;
+        let active = state.active(now);
+        if has_lane || state.lanes_waiting == 0 {
+            if let Some(article) = state.ready.take() {
+                break Work::Post(article);
+            }
+            let checks = state.take_checks(now);
+            if !checks.is_empty() {
+                break Work::Checks(checks);
             }
         }
-        let deadline = match (state.next_due(), idle_until) {
-            (Some(due), Some(idle)) => Some(due.min(idle)),
-            (due, idle) => due.or(idle),
+        if has_lane && !active && now >= state.idle_at() {
+            break Work::Idle;
+        }
+        if has_lane && !counted {
+            state.lanes_waiting += 1;
+            counted = true;
+        }
+        // A check due now is one a worker with no lane leaves to a worker
+        // holding one: it waits to be told the work is still there.
+        let due = state.next_due().filter(|&due| due > now);
+        let deadline = match (due, has_lane && !active) {
+            (Some(due), true) => Some(due.min(state.idle_at())),
+            (None, true) => Some(state.idle_at()),
+            (due, false) => due,
         };
         state = run.clock.wait(&shared.woken, state, deadline);
+    };
+    if counted {
+        state.lanes_waiting -= 1;
+        // A worker with no lane that left work for this one looks again.
+        let now = run.clock.now();
+        if state.lanes_waiting == 0 && (state.ready.has_any() || state.checks_due(now)) {
+            drop(state);
+            shared.woken.notify_all();
+        }
     }
+    work
 }
 
 // A file is read through its path only as `open_walked` checks it.
@@ -1487,4 +1635,12 @@ pub(super) fn check_regular(name: &str, path: &Path, size: u64) -> Result<(), Po
         });
     }
     Ok(())
+}
+
+// `part` is no longer accepted: found missing, or posted again under a new
+// id. Counted out unless it was delivered.
+fn unaccept(opened: &mut Opened, part: u32, progress: &PostProgress) {
+    if opened.accepted.clear(part) && !opened.delivered.get(part) {
+        progress.parts_accepted.fetch_sub(1, Ordering::AcqRel);
+    }
 }
