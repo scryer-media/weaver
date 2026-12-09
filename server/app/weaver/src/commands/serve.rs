@@ -593,6 +593,13 @@ pub(crate) async fn run(
         })
         .await??
     };
+    let dismissed_confirmations = {
+        let db = db.clone();
+        tokio::task::spawn_blocking(move || {
+            weaver_server_api::settings::confirmations::DismissedConfirmations::load(&db)
+        })
+        .await??
+    };
     let schema = weaver_server_api::context::build_schema_with_backup(
         weaver_server_api::SchemaContext {
             handle: handle.clone(),
@@ -602,6 +609,7 @@ pub(crate) async fn run(
             db: db.clone(),
             server_transfer_policy: Arc::clone(&server_transfer_policy),
             appearance,
+            dismissed_confirmations,
             auth_cache: login_auth_cache.clone(),
             api_key_cache: api_key_cache.clone(),
             security: security.clone(),

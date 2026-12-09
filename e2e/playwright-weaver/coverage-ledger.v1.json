@@ -768,6 +768,12 @@
       "oracle": "browser"
     },
     {
+      "name": "dismissConfirmation",
+      "owner": "ui-settings-crud",
+      "oracle": "unit-only",
+      "rationale": "The server API tests and the web unit test cover it; no release spec calls it."
+    },
+    {
       "name": "updateArchivePasswordSettings",
       "owner": "ui-settings-crud",
       "oracle": "browser"

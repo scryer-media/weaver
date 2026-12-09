@@ -76,6 +76,22 @@ impl SettingsMutation {
         .await
     }
 
+    /// Keeps a confirmation from being shown again, and answers every id
+    /// kept. An id is 1 to 64 characters of `a-z`, `0-9`, `.` and `-`
+    /// (`CONFIRMATION_ID_INVALID`); at most 64 are kept
+    /// (`CONFIRMATIONS_FULL`). An id already kept is answered as it is.
+    #[graphql(guard = "AdminGuard")]
+    async fn dismiss_confirmation(&self, ctx: &Context<'_>, id: String) -> Result<Vec<String>> {
+        let store = ctx
+            .data::<crate::settings::confirmations::DismissedConfirmations>()?
+            .clone();
+        let db = ctx.data::<Database>()?.clone();
+        spawn_blocking_db("settings.mutation.dismiss_confirmation", move || {
+            store.dismiss(&db, id)
+        })
+        .await
+    }
+
     #[graphql(guard = "AdminGuard")]
     async fn update_archive_password_settings(
         &self,

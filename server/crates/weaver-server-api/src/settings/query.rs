@@ -25,6 +25,15 @@ impl SettingsQuery {
             .current())
     }
 
+    /// The confirmations the operator asked not to be shown again, by the
+    /// web's ids.
+    #[graphql(guard = "AdminGuard")]
+    async fn dismissed_confirmations(&self, ctx: &Context<'_>) -> Result<Vec<String>> {
+        Ok(ctx
+            .data::<crate::settings::confirmations::DismissedConfirmations>()?
+            .current())
+    }
+
     #[graphql(guard = "AdminGuard")]
     async fn archive_password_settings(
         &self,

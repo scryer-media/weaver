@@ -6,6 +6,7 @@
 
 use serde_json::json;
 use weaver_server_api::settings::appearance::AppearanceStore;
+use weaver_server_api::settings::confirmations::DismissedConfirmations;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_core::settings::SettingsSchedulesQueries;
 use weaver_server_core::settings::queries::SettingsQueries;
@@ -292,6 +293,103 @@ async fn web_appearance_defaults_and_persists_partial_updates_and_reset() {
         );
         assert_eq!(saved_appearance(&h), defaults);
     }
+}
+
+#[tokio::test]
+async fn dismissed_confirmations_require_admin_for_reads_and_writes() {
+    let h = TestHarness::new().await;
+    let query = "{ dismissedConfirmations }";
+    let mutation = r#"mutation { dismissConfirmation(id: "torrent.super-seeding") }"#;
+    for scope in [CallerScope::Read, CallerScope::Control] {
+        for operation in [query, mutation] {
+            let response = h.execute_as(operation, scope).await;
+            assert_eq!(error_code(&response), Some("FORBIDDEN".to_owned()));
+        }
+    }
+    assert!(
+        DismissedConfirmations::load(&h.db)
+            .unwrap()
+            .current()
+            .is_empty()
+    );
+}
+
+async fn read_dismissed(h: &TestHarness) -> serde_json::Value {
+    let response = h
+        .execute_as("{ dismissedConfirmations }", CallerScope::Admin)
+        .await;
+    assert_no_errors(&response);
+    response_data(&response)["dismissedConfirmations"].clone()
+}
+
+/// A dismissed id is kept, answered with the others, and read back after a
+/// restart; dismissing it again writes nothing and answers the same list.
+#[tokio::test]
+async fn a_dismissed_confirmation_is_kept_once_and_survives_a_restart() {
+    let h = TestHarness::new().await;
+    assert_eq!(read_dismissed(&h).await, json!([]));
+    let dismiss = |id: &str| format!(r#"mutation {{ dismissConfirmation(id: "{id}") }}"#);
+    for (id, want) in [
+        ("torrent.super-seeding", json!(["torrent.super-seeding"])),
+        ("a-1.b", json!(["torrent.super-seeding", "a-1.b"])),
+        (
+            "torrent.super-seeding",
+            json!(["torrent.super-seeding", "a-1.b"]),
+        ),
+    ] {
+        let response = h.execute_as(&dismiss(id), CallerScope::Admin).await;
+        assert_no_errors(&response);
+        assert_eq!(
+            response_data(&response)["dismissConfirmation"],
+            want,
+            "{id}"
+        );
+        assert_eq!(read_dismissed(&h).await, want, "{id}");
+    }
+    assert_eq!(
+        DismissedConfirmations::load(&h.db).unwrap().current(),
+        ["torrent.super-seeding", "a-1.b"]
+    );
+}
+
+/// An id outside the allowed shape, or one past the most kept, is refused
+/// with its code, and nothing is written.
+#[tokio::test]
+async fn dismissed_confirmations_are_bounded() {
+    let h = TestHarness::new().await;
+    let dismiss = |id: &str| format!(r#"mutation {{ dismissConfirmation(id: "{id}") }}"#);
+    let longest = "a".repeat(64);
+    for invalid in ["", "Upper", "a b", "a_b", "a/b", "é", &"a".repeat(65)] {
+        let response = h.execute_as(&dismiss(invalid), CallerScope::Admin).await;
+        assert_eq!(
+            error_code(&response),
+            Some("CONFIRMATION_ID_INVALID".to_owned()),
+            "{invalid:?}"
+        );
+    }
+    assert!(
+        DismissedConfirmations::load(&h.db)
+            .unwrap()
+            .current()
+            .is_empty()
+    );
+    let mut kept = Vec::new();
+    for n in 0..64 {
+        let id = if n == 0 {
+            longest.clone()
+        } else {
+            format!("id-{n}")
+        };
+        let response = h.execute_as(&dismiss(&id), CallerScope::Admin).await;
+        assert_no_errors(&response);
+        kept.push(id);
+    }
+    let response = h.execute_as(&dismiss("one.more"), CallerScope::Admin).await;
+    assert_eq!(error_code(&response), Some("CONFIRMATIONS_FULL".to_owned()));
+    // An id already kept is still answered once the list is full.
+    let response = h.execute_as(&dismiss("id-1"), CallerScope::Admin).await;
+    assert_no_errors(&response);
+    assert_eq!(DismissedConfirmations::load(&h.db).unwrap().current(), kept);
 }
 
 /// The saved palette, mode and accent, as the GraphQL fields read them.

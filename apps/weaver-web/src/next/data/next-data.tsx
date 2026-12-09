@@ -47,6 +47,7 @@ import {
   type DiskVolume,
 } from "@/lib/context/live-data-context";
 import type { JobDownloadRate } from "@/lib/live-job-download-rates";
+import { noteDismissedConfirmations } from "./confirm-once";
 import { formatRate } from "./format";
 import { sameItems, shallowEqual, useSettled } from "./settled";
 import {
@@ -475,9 +476,16 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
   const connectionState = useGraphqlConnectionState();
   const queue = useLiveQueue();
 
-  const [{ data: versionData }] = useQuery<{ version: string }>({
+  const [{ data: versionData }] = useQuery<{
+    version: string;
+    dismissedConfirmations: string[] | null;
+  }>({
     query: VERSION_QUERY,
   });
+  // The confirmations kept dismissed come with the version, once.
+  useEffect(() => {
+    noteDismissedConfirmations(versionData?.dismissedConfirmations);
+  }, [versionData]);
   const [{ data: updateStatusData }] = useQuery<{ updateStatus: UpdateStatus }>(
     {
       query: UPDATE_STATUS_QUERY,

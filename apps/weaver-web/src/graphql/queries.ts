@@ -313,6 +313,7 @@ const CATEGORY_FIELDS = `
 export const VERSION_QUERY = gql`
   query Version {
     version
+    dismissedConfirmations
   }
 `;
 
@@ -1785,6 +1786,12 @@ export const SETTINGS_QUERY = gql`
   }
   ${GENERAL_SETTINGS_FIELDS}
   ${DOWNLOAD_BLOCK_FIELDS}
+`;
+
+export const DISMISS_CONFIRMATION_MUTATION = gql`
+  mutation DismissConfirmation($id: String!) {
+    dismissConfirmation(id: $id)
+  }
 `;
 
 export const UPDATE_WEB_APPEARANCE_MUTATION = gql`
