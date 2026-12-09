@@ -56,7 +56,8 @@ impl TorrentStateLive {
         let finished_at_start = paused.chunk_tracker.get_hns().finished();
         let lengths = *paused.chunk_tracker.get_lengths();
         let seed_at_start = paused.chunk_tracker.bytes_left() == 0;
-        let super_seeding = paused.shared.options.super_seeding && seed_at_start;
+        let super_seeding =
+            paused.shared.options.super_seeding.load(Ordering::Relaxed) && seed_at_start;
         let peer_limit = paused.shared.options.peer_limit.unwrap_or(128);
 
         let (upload_turns, upload_turns_rx) = unbounded_channel::<PeerHandle>();
@@ -116,7 +117,6 @@ impl TorrentStateLive {
                 paused.metadata.info.info().private,
                 paused.shared.options.disable_pex,
             ),
-            super_seeding,
             // What a handshake of this run's first connections says.
             told_upload_only: AtomicBool::new(finished_at_start && !super_seeding),
             last_seen_complete: Mutex::new(None),
@@ -613,6 +613,23 @@ impl TorrentStateLive {
     /// Whether the torrent had every piece when this run began.
     pub(crate) fn seed_at_start(&self) -> bool {
         self.seed_at_start
+    }
+
+    /// Whether the torrent super-seeds now: it is set to, and it holds every
+    /// piece (libtorrent `torrent::super_seeding`, which also super-seeds a
+    /// torrent set to at run time that is not a seed). The have count only
+    /// grows within a run, so a run that is a seed stays one.
+    pub(crate) fn super_seeding(&self) -> bool {
+        self.shared.options.super_seeding.load(Ordering::Relaxed)
+            && self.get_approx_have_bytes() == self.lengths.total_length()
+    }
+
+    /// Super-seed, or stop (libtorrent `torrent::set_super_seeding`):
+    /// turned on, the peers are told nothing; turned off, each peer handed
+    /// a piece is told every piece we have.
+    pub(crate) fn set_super_seeding(&self, on: bool) {
+        self.peers
+            .set_super_seeding(&self.shared.options.super_seeding, on);
     }
 
     fn has_active_streams_unfinished_files(&self, state: &TorrentStateLocked) -> bool {

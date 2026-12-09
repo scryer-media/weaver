@@ -386,6 +386,12 @@ pub enum WriterRequest {
     /// An answer to a request of the peer's; see [`AnswerBacklog`].
     Answer(Answer),
     ReadChunkRequest(ChunkInfo),
+    /// What we have, written again as the connection's first message is
+    /// ([`PeerConnectionHandler::should_send_bitfield`],
+    /// [`PeerConnectionHandler::serialize_bitfield_message_to_buf`]), as
+    /// it stands when it is written: super-seeding ended for the peer
+    /// (libtorrent `peer_connection::superseed_piece`).
+    Bitfield,
     Disconnect(anyhow::Result<()>),
     /// The torrent's files moved: the connection's upload reads take these
     /// turns, of the volume they are on now, from here on.
@@ -688,6 +694,16 @@ fn addressed(serialized: std::result::Result<usize, SerializeError>) -> Result<O
             Ok(None)
         }
         Err(e) => Err(e.into()),
+    }
+}
+
+/// What a frame of what we have is: a bitfield, or under the fast extension
+/// a have-all or have-none, told apart by its message id.
+fn bitfield_kind(frame: &[u8]) -> MessageKind {
+    match frame.get(4) {
+        Some(14) => MessageKind::HaveAll,
+        Some(15) => MessageKind::HaveNone,
+        _ => MessageKind::Bitfield,
     }
 }
 
@@ -1201,15 +1217,9 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                     .handler
                     .serialize_bitfield_message_to_buf(&mut write_buf)
                     .map_err(Error::Anyhow)?;
-                // The frame is a bitfield, or under the fast extension a
-                // have-all or have-none, told apart by its message id. It is
-                // read here, as the write may encrypt the buffer in place,
+                // Read here, as the write may encrypt the buffer in place,
                 // and counted once the write is done.
-                let kind = match write_buf.get(4) {
-                    Some(14) => MessageKind::HaveAll,
-                    Some(15) => MessageKind::HaveNone,
-                    _ => MessageKind::Bitfield,
-                };
+                let kind = bitfield_kind(&write_buf);
                 send(
                     &mut up,
                     &mut write,
@@ -1296,7 +1306,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                         break;
                     }
                     let out = &mut buf[filled..];
-                    let kind = req.frame_kind();
+                    let mut kind = req.frame_kind();
                     let request = kind == Some(MessageKind::Request);
                     let framed = match req {
                         WriterRequest::Message(msg) => addressed(msg.serialize(out, ext_msg_ids))?,
@@ -1373,6 +1383,18 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                                     read,
                                     kind: None,
                                 })
+                            }
+                        }
+                        WriterRequest::Bitfield => {
+                            if self.handler.should_send_bitfield() {
+                                let len = self
+                                    .handler
+                                    .serialize_bitfield_message_to_buf(out)
+                                    .map_err(Error::Anyhow)?;
+                                kind = Some(bitfield_kind(out));
+                                Some(Framed::message(len))
+                            } else {
+                                None
                             }
                         }
                         WriterRequest::ReadTurns(moved) => {

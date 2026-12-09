@@ -736,6 +736,71 @@ async fn test_a_torrent_added_as_a_seed_never_completes() -> anyhow::Result<()> 
     Ok(())
 }
 
+// Super-seeding changes no announce: libtorrent's tracker requests do not
+// read it. A seed added to super-seed announces as one added without it,
+// and turning it off and on again sends no announce: the next is `stopped`.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_super_seeding_changes_no_announce() -> anyhow::Result<()> {
+    setup_test_logging();
+    let plain = TestTorrent::new("test_announce_not_super_seeding", 4096, 1024).await?;
+    let super_seed = TestTorrent::new("test_announce_super_seeding", 4096, 1024).await?;
+    let session = Session::new_with_opts(plain.dir.path().into(), tracker_session_opts()?).await?;
+
+    // The query of a torrent's announce, without what names the torrent
+    // and its identity.
+    fn shape(query: &str) -> Vec<&str> {
+        query
+            .split('&')
+            .filter(|kv| {
+                !["info_hash=", "peer_id=", "key="]
+                    .iter()
+                    .any(|name| kv.starts_with(name))
+            })
+            .collect()
+    }
+
+    let mut started = Vec::new();
+    let mut handles = Vec::new();
+    for (t, super_seeding) in [(&plain, false), (&super_seed, true)] {
+        let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let url = format!("http://{}/announce", tracker.local_addr()?);
+        let handle = session
+            .add_torrent(
+                AddTorrent::from_bytes(t.torrent.clone()),
+                Some(AddTorrentOptions {
+                    output_folder: Some(t.dir.path().to_str().context("utf-8 path")?.to_owned()),
+                    overwrite: true,
+                    trackers: Some(vec![url]),
+                    super_seeding,
+                    ..Default::default()
+                }),
+            )
+            .await?
+            .into_handle()
+            .context("expected a handle")?;
+        let (conn, query) = read_announce_query(&tracker).await?;
+        assert_eq!(param(&query, "event"), Some("started"));
+        let status = handle.tracker_status().context("a live run has a table")?;
+        respond(conn, "d8:intervali1800e5:peers0:e").await?;
+        status.subscribe().wait_for(|a| a[0].last.is_some()).await?;
+        started.push(query);
+        handles.push((handle, tracker));
+    }
+    assert_eq!(shape(&started[1]), shape(&started[0]));
+
+    let (handle, tracker) = &handles[1];
+    assert!(handle.super_seeding());
+    handle.set_super_seeding(false);
+    handle.set_super_seeding(true);
+    session.pause(handle).await?;
+    let (conn, query) = read_announce_query(tracker).await?;
+    assert_eq!(param(&query, "event"), Some("stopped"));
+    assert_eq!(param(&query, "left"), Some("0"));
+    assert_eq!(param(&query, "uploaded"), Some("0"));
+    respond(conn, "d8:intervali1800e5:peers0:e").await?;
+    Ok(())
+}
+
 // A run that finishes its selection short of a seed sends no `completed`
 // (libtorrent `torrent::finished` without `is_seed`).
 #[tokio::test(flavor = "multi_thread")]

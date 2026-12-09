@@ -222,7 +222,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         let g = self.state.lock_read("serialize_bitfield_message_to_buf");
         let have = g.get_chunks()?.get_have_pieces();
         let pieces = &have.as_slice()[..total_pieces];
-        let msg = if fast && (!upload || pieces.not_any() || self.state.super_seeding) {
+        let msg = if fast && (!upload || pieces.not_any() || self.state.super_seeding()) {
             Message::HaveNone
         } else if fast && pieces.all() {
             Message::HaveAll
@@ -581,7 +581,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
 
         // A super-seed tells of no piece but those it hands out
         // (libtorrent `bt_peer_connection::write_bitfield`).
-        !self.state.super_seeding && self.state.get_approx_have_bytes() > 0
+        !self.state.super_seeding() && self.state.get_approx_have_bytes() > 0
     }
 
     fn update_my_extended_handshake(

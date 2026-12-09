@@ -1345,4 +1345,241 @@ async fn a_torrent_that_is_not_a_seed_does_not_super_seed() {
     let (peer, mut rx) = h.peer_with("127.0.0.1:6881", &[]).await;
     assert!((&peer).should_send_bitfield());
     assert_eq!(told_have(&mut rx), [] as [u32; 0]);
+    assert!(!h.handle().super_seeding());
+}
+
+/// What the writer puts on the wire for what we have, as it stands now:
+/// what a connection opens with, and what a [`WriterRequest::Bitfield`]
+/// writes.
+#[derive(Debug, PartialEq)]
+enum Shown {
+    Nothing,
+    HaveNone,
+    HaveAll,
+    Bitfield(Vec<u8>),
+}
+
+fn shown(peer: &PeerHandler) -> Shown {
+    if !peer.should_send_bitfield() {
+        return Shown::Nothing;
+    }
+    let mut buf = vec![0; crate::peer_protocol::max_frame_len(Some(64))];
+    let len = peer.serialize_bitfield_message_to_buf(&mut buf).unwrap();
+    match buf[4] {
+        14 => Shown::HaveAll,
+        15 => Shown::HaveNone,
+        5 => Shown::Bitfield(buf[5..len].to_vec()),
+        other => panic!("not what we have: message {other}"),
+    }
+}
+
+/// Everything queued for the peer's writer, draining its queue.
+fn queued(rx: &mut PeerRx) -> Vec<WriterRequest> {
+    std::iter::from_fn(|| rx.try_recv().ok()).collect()
+}
+
+impl Harness {
+    /// A seed of four pieces, added not to super-seed.
+    async fn seed_of_four(name: &str) -> Self {
+        let add = AddTorrentOptions {
+            storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+            ..Default::default()
+        };
+        Self::build_added(name, 4, 0xf0, isolated_session_opts(false), add).await
+    }
+}
+
+// libtorrent `torrent::set_super_seeding(false)` calls
+// `peer_connection::superseed_piece(-1, -1)` on every peer: one that holds a
+// handed piece is written the bitfield again, now Have All on a fast
+// connection and every piece on a plain one; one that holds none is
+// written nothing. A peer whose pieces are not known yet, to which Weaver
+// hands its first pieces later than libtorrent, is written it too.
+#[tokio::test]
+async fn turning_super_seeding_off_tells_each_handed_peer_every_piece() {
+    let h = Harness::super_seeding("super_seed_off", 4, 0xf0).await;
+    let (fast, mut fast_rx) = h.new_peer("127.0.0.1:6881");
+    h.speak_fast(&fast);
+    (&fast)
+        .on_received_message(Message::HaveNone)
+        .await
+        .unwrap();
+    assert_eq!(told_have(&mut fast_rx).len(), 2);
+    assert_eq!(shown(&fast), Shown::HaveNone);
+    let (plain, mut plain_rx) = h.peer_with("127.0.0.2:6882", &[]).await;
+    let handed = told_have(&mut plain_rx);
+    assert_eq!(handed.len(), 2);
+    assert_eq!(shown(&plain), Shown::Nothing);
+    let (_seed, mut seed_rx) = h.peer_with("127.0.0.3:6883", &[0, 1, 2, 3]).await;
+    assert_eq!(told_have(&mut seed_rx), [] as [u32; 0]);
+    let (pending, mut pending_rx) = h.new_peer("127.0.0.4:6884");
+
+    h.handle().set_super_seeding(false);
+    assert!(!h.handle().super_seeding());
+    for rx in [&mut fast_rx, &mut plain_rx, &mut pending_rx] {
+        assert!(matches!(queued(rx).as_slice(), [WriterRequest::Bitfield]));
+    }
+    assert_eq!(shown(&fast), Shown::HaveAll);
+    assert_eq!(shown(&plain), Shown::Bitfield(vec![0xf0]));
+    assert_eq!(shown(&pending), Shown::Bitfield(vec![0xf0]));
+    assert!(seed_rx.is_empty());
+
+    // Its pieces known, the late peer is handed none.
+    (&pending)
+        .on_received_message(Message::KeepAlive)
+        .await
+        .unwrap();
+    assert!(pending_rx.is_empty());
+
+    // A piece the plain peer was not handed is served now.
+    let other = (0..4).find(|p| !handed.contains(p)).unwrap();
+    let plain = &plain;
+    plain.on_received_message(Message::Interested).await.unwrap();
+    assert_eq!(next_sent(&mut plain_rx).await, Sent::Unchoke);
+    plain
+        .on_received_message(Message::Request(request(other, 0)))
+        .await
+        .unwrap();
+    assert_eq!(next_sent(&mut plain_rx).await, Sent::Block(other, 0));
+}
+
+// libtorrent `torrent::set_super_seeding(true)` tells the connected peers
+// nothing: a request for a piece not handed is rejected from then on, and
+// an uninterested peer is handed a piece after ten seconds
+// (`peer_connection::incoming_request`, `second_tick`). A peer that comes
+// after is written Have None and handed two (`write_bitfield`).
+#[tokio::test]
+async fn turning_super_seeding_on_tells_the_connected_peers_nothing() {
+    let h = Harness::seed_of_four("super_seed_on").await;
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    let (peer, mut rx) = h.new_peer("127.0.0.1:6881");
+    h.speak_fast(&peer);
+    assert_eq!(shown(&peer), Shown::HaveAll);
+    (&peer)
+        .on_received_message(Message::HaveNone)
+        .await
+        .unwrap();
+    let (idle_peer, mut idle_rx) = h.new_peer("127.0.0.3:6883");
+    (&idle_peer)
+        .on_received_message(Message::HaveNone)
+        .await
+        .unwrap();
+    assert!(queued(&mut rx).is_empty());
+    assert!(queued(&mut idle_rx).is_empty());
+
+    h.handle().set_super_seeding(true);
+    assert!(h.handle().super_seeding());
+    assert!(rx.is_empty());
+    assert!(idle_rx.is_empty());
+
+    let peer = &peer;
+    peer.on_received_message(Message::Interested).await.unwrap();
+    assert_eq!(next_sent(&mut rx).await, Sent::Unchoke);
+    peer.on_received_message(Message::Request(request(0, 0)))
+        .await
+        .unwrap();
+    assert_eq!(rx.try_recv().ok().map(sent), Some(Sent::Reject(0, 0)));
+
+    let mut idle: Task<'_> = Box::pin(idle_peer.time_out_idle());
+    let WriterRequest::Message(Message::Have(next)) = next_queued(&mut idle, &mut idle_rx).await
+    else {
+        panic!("expected a HAVE");
+    };
+    assert!(tokio::time::Instant::now() - start > Duration::from_secs(10));
+    assert!(h.peers.super_seeded(idle_peer.addr, h.piece(next)));
+    drop(idle);
+
+    let (late, mut late_rx) = h.new_peer("127.0.0.2:6882");
+    h.speak_fast(&late);
+    assert_eq!(shown(&late), Shown::HaveNone);
+    (&late)
+        .on_received_message(Message::HaveNone)
+        .await
+        .unwrap();
+    assert_eq!(told_have(&mut late_rx).len(), 2);
+}
+
+// libtorrent `bt_peer_connection::write_extensions` says `upload_only` only
+// while not super-seeding; `torrent::set_super_seeding` sends no
+// upload_only message, so the change shows in the next handshake only.
+#[tokio::test]
+async fn a_super_seed_handshake_says_no_upload_only_and_a_toggle_sends_none() {
+    let h = Harness::seed_of_four("super_seed_upload_only").await;
+    let (peer, mut rx) = h.peer_with("127.0.0.1:6881", &[0]).await;
+    assert!(queued(&mut rx).is_empty());
+    let upload_only = |peer: &PeerHandler| {
+        let mut hs = ExtendedHandshake::new();
+        peer.update_my_extended_handshake(&mut hs).unwrap();
+        hs.upload_only
+    };
+    assert_eq!(upload_only(&peer), Some(1));
+
+    h.handle().set_super_seeding(true);
+    assert_eq!(upload_only(&peer), None);
+    h.handle().set_super_seeding(false);
+    assert_eq!(upload_only(&peer), Some(1));
+    assert!(queued(&mut rx).is_empty());
+}
+
+// Weaver super-seeds only while the torrent holds every piece (libtorrent's
+// set at run time super-seeds a torrent that is not a seed). A torrent set
+// to while short of one writes its bitfield and serves as before.
+#[tokio::test]
+async fn a_torrent_set_to_super_seed_short_of_a_seed_serves_as_before() {
+    let h = Harness::super_seeding("super_seed_set_short", 2, 0x80).await;
+    h.handle().set_super_seeding(true);
+    assert!(h.handle().super_seeding());
+    let (peer, mut rx) = h.peer_with("127.0.0.1:6881", &[]).await;
+    assert_eq!(told_have(&mut rx), [] as [u32; 0]);
+    assert_eq!(shown(&peer), Shown::Bitfield(vec![0x80]));
+    let peer = &peer;
+    peer.on_received_message(Message::Interested).await.unwrap();
+    assert_eq!(next_sent(&mut rx).await, Sent::Unchoke);
+    peer.on_received_message(Message::Request(request(0, 0)))
+        .await
+        .unwrap();
+    assert_eq!(next_sent(&mut rx).await, Sent::Block(0, 0));
+}
+
+// libtorrent `peer_connection::superseed_piece` with no piece left for the
+// peer ends super-seeding for it and writes the bitfield again, Have None
+// to a fast peer while super-seeding lasts; a later turn-off writes it
+// nothing more.
+#[tokio::test]
+async fn a_fast_peer_that_lacks_nothing_more_is_told_have_none() {
+    let h = Harness::super_seeding("super_seed_lacks_nothing", 2, 0xc0).await;
+    let (peer, mut rx) = h.new_peer("127.0.0.1:6881");
+    h.speak_fast(&peer);
+    let peer = &peer;
+    peer.on_received_message(Message::HaveNone).await.unwrap();
+    let handed = told_have(&mut rx);
+    assert_eq!(handed.len(), 2);
+
+    // The one piece it lacks is handed again in place of the one it got.
+    peer.on_received_message(Message::Have(handed[0]))
+        .await
+        .unwrap();
+    assert_eq!(told_have(&mut rx), [handed[1]]);
+    peer.on_received_message(Message::Have(handed[1]))
+        .await
+        .unwrap();
+    assert!(matches!(queued(&mut rx).as_slice(), [WriterRequest::Bitfield]));
+    assert_eq!(shown(peer), Shown::HaveNone);
+
+    h.handle().set_super_seeding(false);
+    assert!(rx.is_empty());
+}
+
+// libtorrent keeps `torrent::m_super_seeding` across a pause: only a check
+// that ends short of a seed turns it off (`torrent::files_checked`).
+#[tokio::test]
+async fn a_pause_keeps_super_seeding() {
+    let h = Harness::super_seeding("super_seed_pause", 4, 0xf0).await;
+    let session = &h._session;
+    let handle = h.handle();
+    session.pause(&handle).await.unwrap();
+    session.unpause(&handle).await.unwrap();
+    assert!(handle.super_seeding());
+    assert!(handle.live().unwrap().super_seeding());
 }

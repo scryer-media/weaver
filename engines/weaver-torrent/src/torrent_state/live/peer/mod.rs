@@ -1383,6 +1383,11 @@ pub(crate) struct LivePeerState {
     // While we super-seed, the two pieces we last told the peer we have,
     // the newer first (libtorrent `peer_connection::m_superseed_piece`).
     super_seeded: [Option<ValidPieceIndex>; 2],
+    // The peer's first message is not in, so it was handed no piece yet: a
+    // super-seed hands the first two once its pieces are known, where
+    // libtorrent hands them with the bitfield it writes. Until then, an end
+    // to super-seeding tells it every piece, as one handed a piece is told.
+    first_pieces_pending: bool,
 
     // The peer's extended handshake names ut_holepunch (libtorrent
     // `bt_peer_connection::m_holepunch_id`).
@@ -1529,6 +1534,7 @@ impl LivePeerState {
             upload: Arc::default(),
             invalid_requests: 0,
             super_seeded: [None; 2],
+            first_pieces_pending: true,
             supports_holepunch: false,
             supports_upload_only: false,
             upload_only: false,
@@ -1678,9 +1684,29 @@ impl LivePeerState {
         self.super_seeded.iter().flatten().copied()
     }
 
+    /// The peer's first message is in: its first pieces are handed now, if
+    /// any are.
+    pub(crate) fn first_pieces_known(&mut self) {
+        self.first_pieces_pending = false;
+    }
+
+    /// Ends super-seeding for the peer, if it holds a piece it was handed
+    /// or its first pieces are still to be handed: it holds none, and is
+    /// sent what we have as a connection opens with it, every piece once
+    /// super-seeding is off (libtorrent `peer_connection::superseed_piece`
+    /// with no piece, which writes the bitfield again).
+    pub(crate) fn end_super_seed(&mut self) {
+        let pending = std::mem::replace(&mut self.first_pieces_pending, false);
+        if self.super_seeded[0].is_none() && !pending {
+            return;
+        }
+        self.super_seeded = [None; 2];
+        let _ = self.tx.send(WriterRequest::Bitfield);
+    }
+
     /// Tells the peer, super-seeding, that we have `new`, in place of
     /// `replace` when it holds that piece, else of the older piece it
-    /// holds; with no `new`, it holds none (libtorrent
+    /// holds; with no `new`, super-seeding ends for it (libtorrent
     /// `peer_connection::superseed_piece`).
     pub(crate) fn hand_super_seed(
         &mut self,
@@ -1688,7 +1714,7 @@ impl LivePeerState {
         new: Option<ValidPieceIndex>,
     ) {
         let Some(new) = new else {
-            self.super_seeded = [None; 2];
+            self.end_super_seed();
             return;
         };
         let _ = self
