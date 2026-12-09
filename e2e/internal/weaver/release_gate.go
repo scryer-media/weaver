@@ -119,6 +119,7 @@ var weaverReleaseFlowSpecs = []weaverReleaseFlowSpec{
 	// wait out real announce intervals.
 	trackerReleaseFlow("tracker-unit3d", "private-tracker-unit3d", false, 150*time.Minute),
 	trackerReleaseFlow("tracker-ocelot", "private-tracker-ocelot", true, 180*time.Minute),
+	swarmPublicReleaseFlow(),
 	encryptionKeyReleaseFlow(),
 	behaviorReleaseFlow("duplicate-and-queue-policy", 7*time.Minute),
 	behaviorReleaseFlow("queue-state-and-control", 14*time.Minute),
@@ -433,7 +434,7 @@ func runWeaverReleaseGate(parent context.Context, mode string) error {
 			_ = writeWeaverReleaseJSON(manifestPath, manifest)
 			return fmt.Errorf("prepare networking fixture images before release fanout: %w", err)
 		}
-		if slices.ContainsFunc(specs, func(spec weaverReleaseFlowSpec) bool { return isTorrentFlow(spec.Name) }) {
+		if slices.ContainsFunc(specs, func(spec weaverReleaseFlowSpec) bool { return isTorrentFlow(spec.Name) || isSwarmFlow(spec.Name) }) {
 			if err := ensureTorrentPeerImage(); err != nil {
 				manifest.FinishedAt = time.Now().UTC()
 				manifest.Status = "failed"
@@ -603,6 +604,11 @@ func assignWeaverReleaseNetworkSubnets(
 		}
 		if isTrackerFlow(phase.Flow) {
 			if err := writeTrackerFlowOverride(phase); err != nil {
+				return err
+			}
+		}
+		if isSwarmFlow(phase.Flow) {
+			if err := writeSwarmFlowOverride(phase); err != nil {
 				return err
 			}
 		}
@@ -1053,6 +1059,11 @@ func (phase *weaverReleasePhase) env() map[string]string {
 		// command; each rig stage sets its own below this one.
 		env["PTR_RUN_DIR"] = filepath.Join(phase.RunDir, "ptr")
 	}
+	if isSwarmFlow(phase.Flow) {
+		// The swarm's compose file requires its run directory for every
+		// command.
+		env[swarmRunDirEnv] = swarmFlowRunDir(phase.RunDir)
+	}
 	if phase.Datastore == string(weaverDatastorePostgres) {
 		env["E2E_WEAVER_DATABASE_URL"] = "postgres://weaver:weaver-pass@weaver-postgres:5432/weaver?sslmode=require"
 	}
@@ -1164,7 +1175,7 @@ func runWeaverReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec, datas
 		case "adaptive-dispatch":
 			cmdAdaptiveDispatchTest()
 			return nil
-		case "torrents", "tracker-unit3d", "tracker-ocelot":
+		case "torrents", "tracker-unit3d", "tracker-ocelot", swarmFlowName:
 			return runWeaverBrowserReleaseFlow(ctx, spec, datastore)
 		default:
 			return fmt.Errorf("release flow %s has no command runner", spec.Name)
@@ -1226,6 +1237,9 @@ func runWeaverBrowserReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec
 	}
 	if isTrackerFlow(spec.Name) {
 		return runWeaverTrackerReleaseFlow(ctx, spec, datastore, artifactsDir)
+	}
+	if isSwarmFlow(spec.Name) {
+		return runWeaverSwarmReleaseFlow(ctx, spec, datastore, artifactsDir)
 	}
 	if spec.Name == "rate-limits" {
 		if err := ensureLocalWeaverPlaywrightImage(); err != nil {

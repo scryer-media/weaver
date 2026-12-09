@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+package weaver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/scryer-media/weaver/e2e/internal/swarmrig"
+)
+
+// The swarm-public flow holds the flow's Weaver container to a public swarm
+// of other clients (docker-compose.swarm.yml, run by internal/swarmrig) on a
+// network with no route out: three qBittorrents, rqbit, BiglyBT, the fixture
+// tracker and a web seed. Each check reads its verdict from the other
+// clients, the tracker's event log or the packet capture.
+
+const swarmFlowName = "swarm-public"
+
+// swarmRunDirEnv names the run directory the compose file mounts.
+const swarmRunDirEnv = "SWARM_RUN_DIR"
+
+// swarmOnlyEnv, when set, runs the named checks alone (comma-separated).
+const swarmOnlyEnv = "E2E_SWARM_ONLY"
+
+// swarmFlowServices are the services the flow starts: Weaver and its NNTP
+// fixtures, as every flow, and the swarm.
+var swarmFlowServices = []string{
+	"nntp", "nntp2", "weaver",
+	"swarm-capture",
+	"swarm-qbt-a", "swarm-qbt-b", "swarm-qbt-c", "swarm-qbt-b-capture",
+	"swarm-rqbit", "swarm-biglybt",
+	"swarm-tracker", "swarm-webseed", "swarm-api",
+}
+
+// swarmFlowLocalImages are the images the flow runs that the release gate
+// does not build on its own: the private-tracker flows' qBittorrent and
+// capture images, and BiglyBT.
+var swarmFlowLocalImages = []struct{ env, fallback, how string }{
+	{"PTR_QBITTORRENT_IMAGE", "ptr-qbittorrent:local", "the ptr task targets or PTR_REBUILD=1 in a tracker flow"},
+	{"", "ptr-tools:local", "the ptr task targets or PTR_REBUILD=1 in a tracker flow"},
+	{"SWARM_BIGLYBT_IMAGE", "swarm-biglybt:local", "services/swarm-biglybt"},
+}
+
+func swarmPublicReleaseFlow() weaverReleaseFlowSpec {
+	return weaverReleaseFlowSpec{
+		Name:         swarmFlowName,
+		Kind:         weaverReleaseFlowCommand,
+		Services:     swarmFlowServices,
+		Datastores:   []weaverDatastore{weaverDatastoreSQLite},
+		Artifacts:    []string{"status.json", "flow.log", "docker-compose.log", "swarm"},
+		Timeout:      120 * time.Minute,
+		ComposeFiles: []string{"docker-compose.swarm.yml"},
+	}
+}
+
+func isSwarmFlow(name string) bool { return name == swarmFlowName }
+
+// swarmFlowRunDir is the phase's swarm directory.
+func swarmFlowRunDir(phaseRunDir string) string { return filepath.Join(phaseRunDir, "swarm") }
+
+// writeSwarmFlowOverride points Weaver's built-in DHT bootstrap names at its
+// own loopback, as the torrent lane does, so nothing it resolves before the
+// flow's settings name the in-swarm nodes leaves the host.
+func writeSwarmFlowOverride(phase *weaverReleasePhase) error {
+	var hosts strings.Builder
+	for _, name := range torrentDHTBootstrapNames {
+		fmt.Fprintf(&hosts, "      - \"%s:127.0.0.1\"\n", name)
+	}
+	return appendComposeOverride(phase.ComposeOverride, fmt.Sprintf(`
+services:
+  weaver:
+    extra_hosts:
+%s`, hosts.String()))
+}
+
+// swarmHost is the flow's compose project as the rig sees it.
+type swarmHost struct{}
+
+func (swarmHost) ContainerID(service string) (string, error) {
+	return dockerComposeServiceContainerID(service)
+}
+
+func (swarmHost) HostPort(service, containerPort string) (int, error) {
+	return inspectDockerHostPort(service, containerPort)
+}
+
+func runWeaverSwarmReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec, datastore weaverDatastore, artifactsDir string) error {
+	runDir := strings.TrimSpace(os.Getenv("E2E_RUN_DIR"))
+	if runDir == "" {
+		return errors.New("E2E_RUN_DIR is required for the swarm flow")
+	}
+	var missing []string
+	for _, image := range swarmFlowLocalImages {
+		name := image.fallback
+		if image.env != "" {
+			if value := strings.TrimSpace(os.Getenv(image.env)); value != "" {
+				name = value
+			}
+		}
+		if !dockerImageExists(name) {
+			missing = append(missing, fmt.Sprintf("%s (%s)", name, image.how))
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("the %s flow needs local images the engine does not hold: %s", spec.Name, strings.Join(missing, ", "))
+	}
+	if err := ensureLocalWeaverPlaywrightImage(); err != nil {
+		return err
+	}
+	if err := ensureTorrentPeerImage(); err != nil {
+		return err
+	}
+	swarmDir := swarmFlowRunDir(absolutePath(runDir))
+	if err := swarmrig.Prepare(swarmDir); err != nil {
+		return fmt.Errorf("prepare the swarm directory: %w", err)
+	}
+	if err := startWeaverReleaseStack(spec, datastore); err != nil {
+		return err
+	}
+	base := defaultWeaverURL()
+	client := weaverHTTPClient(base, 60*time.Second)
+	if err := refreshWeaverBrowserSession(client, base); err != nil {
+		return fmt.Errorf("open a Weaver session: %w", err)
+	}
+	cfg := swarmrig.Config{
+		Host: swarmHost{},
+		Weaver: swarmrig.WeaverAPI{
+			Base: base,
+			PostGraphQL: func(payload []byte) (*http.Response, error) {
+				return postGraphQLWithClient(client, base, payload)
+			},
+			Get: func(path string) (*http.Response, error) {
+				return client.Get(weaverBaseURL(base) + path)
+			},
+		},
+		RunDir: swarmDir,
+		Out:    artifactsDir,
+	}
+	if only := strings.TrimSpace(os.Getenv(swarmOnlyEnv)); only != "" {
+		for _, name := range strings.Split(only, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				cfg.Only = append(cfg.Only, name)
+			}
+		}
+	}
+	log.Printf("swarm flow: checks under %s", filepath.Join(artifactsDir, "swarm"))
+	return timeWeaverReleaseStage("swarm-checks", weaverReleaseStageLifecycle, func() error {
+		return swarmrig.Run(ctx, cfg)
+	})
+}
