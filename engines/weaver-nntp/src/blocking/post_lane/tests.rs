@@ -2303,13 +2303,14 @@ fn one_idle_lane_serves_one_of_two_waiting_posts() {
     second.mark_active();
     let first_id = first.socket_id();
     // A post as the posting worker runs it: lease, or wait for a permit and
-    // try again.
+    // try again; a pick the other post contended is asked again at once.
     let post = || loop {
         match acquire_post(&client) {
             Ok(lane) => return lane,
             Err(BlockingBodyLaneAcquireError::LocalCapacity) => {
                 assert!(pool.wait_permit_returned(&[ServerId(0)], std::future::pending::<()>()));
             }
+            Err(BlockingBodyLaneAcquireError::SelectionContended) => {}
             Err(error) => panic!("{error:?}"),
         }
     };
