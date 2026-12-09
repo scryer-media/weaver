@@ -36,9 +36,17 @@ enum NoLaneNow {
     // Wait for a lane to come back, or for the retry time.
     Busy,
     // Every connection of `servers` is taken: wait for one to come back.
-    // `held` when they are all taken by work in flight, so the wait is
-    // reported; not when an idle download lane was asked to give one up.
-    Full { servers: Vec<ServerId> },
+    // Reported as connections all taken only `by_others`: when work other
+    // than the job's own lanes and its route's probe holds one. Held by the
+    // job's own alone, the wait keeps the hold their own state gives.
+    Full {
+        servers: Vec<ServerId>,
+        by_others: bool,
+    },
+    // Every server a new lane may come from now has a posting route with no
+    // leg that carries, and the others back off: wait, reported as the route
+    // down, until the first of those others may be dialled again.
+    RouteDownBackingOff,
     // The posting route has no leg up: wait for one, held.
     RouteDown,
     // Ask again at once.
@@ -369,7 +377,7 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
             message_id,
             encoded_bytes,
             body_sent,
-            (&failure.error, failure.point, verdict.disposition),
+            (&failure.error, failure.point, verdict),
             now,
         );
         state.worked(now);
@@ -451,7 +459,15 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                 Err(NoLane::Busy) => return Err(NoLaneNow::Busy),
                 // Whether or not an idle download lane was recalled for it,
                 // the lane waits for a connection to come back.
-                Err(NoLane::Full { servers, .. }) => return Err(NoLaneNow::Full { servers }),
+                Err(NoLane::Full {
+                    servers, by_others, ..
+                }) => return Err(NoLaneNow::Full { servers, by_others }),
+                // Asked only of the servers not backing off: their routes
+                // coming back is not all the lane waits for, since a server
+                // backing off may be dialled again first.
+                Err(NoLane::RouteDown) if clear.is_some() => {
+                    return Err(NoLaneNow::RouteDownBackingOff);
+                }
                 Err(NoLane::RouteDown) => return Err(NoLaneNow::RouteDown),
                 Err(NoLane::Contended) => return Err(NoLaneNow::Again),
                 Err(NoLane::Ended) => return Err(NoLaneNow::Stopped),
@@ -519,8 +535,9 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                 let _held = holds.hold(PostHold::of(PostHoldCode::ServerBusy));
                 self.wait_busy();
             }
-            NoLaneNow::Full { servers } => {
-                let _held = holds.hold(PostHold::of(PostHoldCode::ConnectionsBusy));
+            NoLaneNow::Full { servers, by_others } => {
+                let _held =
+                    by_others.then(|| holds.hold(PostHold::of(PostHoldCode::ConnectionsBusy)));
                 if !self.run.lanes.wait_for_lane(&servers, &self.lane_signal()) {
                     self.wait_busy();
                 }
@@ -530,6 +547,10 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                 if !self.run.lanes.wait_route_up(&self.lane_signal()) {
                     self.wait_busy();
                 }
+            }
+            NoLaneNow::RouteDownBackingOff => {
+                let _held = holds.hold(PostHold::of(PostHoldCode::RouteDown));
+                self.wait_backoff_end();
             }
             NoLaneNow::BackingOff => self.wait_redial(),
             NoLaneNow::Stopped | NoLaneNow::Again => {}
@@ -564,6 +585,23 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                 _ => until,
             };
             state = self.run.clock.wait(&shared.woken, state, Some(deadline));
+        }
+    }
+
+    // Wait until the first of the servers now backing off may be dialled
+    // again, or the job ends.
+    fn wait_backoff_end(&self) {
+        let shared = &self.ledger.shared;
+        let mut state = shared.lock();
+        let Some(until) = state.backoff_ends(&self.servers, self.run.clock.now()) else {
+            return;
+        };
+        while !state.finished()
+            && !state.switching
+            && !shared.halted()
+            && self.run.clock.now() < until
+        {
+            state = self.run.clock.wait(&shared.woken, state, Some(until));
         }
     }
 

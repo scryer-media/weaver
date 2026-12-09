@@ -2,10 +2,10 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::health::CooldownReason;
 use crate::test_support::{
     ScriptedStep, read_command_line, spawn_scripted_server as spawn_shared_scripted_server,
 };
-use crate::health::CooldownReason;
 use crate::transfer::StableServerId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;

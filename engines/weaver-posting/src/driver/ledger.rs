@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use weaver_nntp::pool::ServerId;
 use weaver_nntp::upload::UploadWatch;
-use weaver_nntp::{NntpError, PostDisposition, PostPoint};
+use weaver_nntp::{NntpError, PostDisposition, PostPoint, PostVerdict};
 
 use super::checkpoint::SaveState;
 use super::stack::{ReadyArticle, Stack};
@@ -1211,6 +1211,15 @@ impl State {
         }
     }
 
+    // When the first of `servers` backing off at `now` may be dialled again;
+    // none when none of them is backing off.
+    pub(super) fn backoff_ends(&self, servers: &[ServerId], now: Duration) -> Option<Duration> {
+        servers
+            .iter()
+            .filter_map(|&server| self.redial(server).not_before.filter(|&at| at > now))
+            .min()
+    }
+
     pub(super) fn backing_off(&self, server: ServerId, now: Duration) -> bool {
         self.redial(server).not_before.is_some_and(|at| at > now)
     }
@@ -1409,12 +1418,22 @@ impl State {
         message_id: String,
         encoded_bytes: u32,
         body_sent: bool,
-        failure: (&NntpError, PostPoint, PostDisposition),
+        failure: (&NntpError, PostPoint, PostVerdict),
         now: Duration,
     ) {
-        let (nntp_error, point, disposition) = failure;
+        let (nntp_error, point, verdict) = failure;
+        let disposition = verdict.disposition;
         let error = nntp_error.to_string();
         match disposition {
+            // The connection's route went away under the article: it says
+            // nothing of the server or the article. The server does not back
+            // off, and the article goes again as it was, counted against
+            // nothing; the lanes wait for the route as any lane does.
+            PostDisposition::ResendSameId
+                if verdict.route_lost && point != PostPoint::AwaitingReply =>
+            {
+                self.send_again(post);
+            }
             // The connection failed before the article or while it was
             // sent: the server said nothing of it, and its new lanes back
             // off. Lost before any of the body, the article goes again as

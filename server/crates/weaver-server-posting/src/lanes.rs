@@ -183,9 +183,9 @@ fn acquire_among(
             }
             Err(other) => {
                 // Contended asks again at once; Busy waits; Full waits
-                // for a permit, held only when no server recalled an
-                // idle lane for it; a route with no leg up waits for one
-                // only when no server is busy or full.
+                // for a permit; a route with no leg that carries waits for
+                // one only when every server asked answered so: a server
+                // that is busy or full can still post, and is waited on.
                 match (&waiting, &other) {
                     (Some(NoLane::Contended), _) => {}
                     (Some(NoLane::Busy), NoLane::RouteDown | NoLane::Full { .. }) => {}
@@ -193,15 +193,18 @@ fn acquire_among(
                     (
                         Some(NoLane::Full {
                             recalled: before,
+                            by_others: others_before,
                             servers,
                         }),
                         NoLane::Full {
                             recalled: now,
+                            by_others: others_now,
                             servers: more,
                         },
                     ) => {
                         waiting = Some(NoLane::Full {
                             recalled: *before || *now,
+                            by_others: *others_before || *others_now,
                             servers: servers.iter().chain(more).copied().collect(),
                         });
                     }
@@ -237,7 +240,9 @@ impl PostingLanes for LiveLanes {
         self.acquire_among(Some(servers), stop)
     }
 
-    // Any server's posting route coming back ends the wait.
+    // Any server's posting route coming back ends the wait. Only asked when
+    // every server's route is down: a lane asked of some servers alone waits
+    // for the others' backoff instead (see the poster).
     fn wait_route_up(&self, stop: &StopSignal) -> bool {
         let generation = self.generation();
         generation.client.as_ref().is_some_and(|client| {
@@ -311,5 +316,94 @@ impl PostingLanes for LiveLanes {
             self.live.stop(StopReason::NoServer);
         }
         by_id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use weaver_nntp::pool_fixtures::{FixtureServer, pool_client_of, runtime, scripted_route};
+
+    use super::*;
+
+    // The order across a job's servers: a route with no leg that carries is
+    // the answer only when every server asked has one; a server that is full
+    // or busy can still post, and is the answer, whoever holds its permits.
+    #[test]
+    fn a_route_down_is_the_answer_only_when_every_server_is_down() {
+        let runtime = runtime();
+        let (download, _) = scripted_route(&runtime, vec![1]);
+        let (other_download, _) = scripted_route(&runtime, vec![1]);
+        let (post, post_route) = scripted_route(&runtime, vec![0]);
+        let (other_post, other_post_route) = scripted_route(&runtime, vec![1]);
+        // Nothing is dialled: every answer comes before a dial.
+        let client = pool_client_of(vec![
+            FixtureServer {
+                port: 9,
+                stable_id: 1,
+                max_connections: 1,
+                download,
+                post: Some(post),
+                posting_allowed: true,
+            },
+            FixtureServer {
+                port: 9,
+                stable_id: 2,
+                max_connections: 1,
+                download: other_download,
+                post: Some(other_post),
+                posting_allowed: true,
+            },
+        ]);
+        let pool = client.pool();
+        let ids = [ServerId(0), ServerId(1)];
+        let stop = StopSignal::new();
+
+        // The first server's route is down; a download holds the second's
+        // one permit: connections all taken, on the second.
+        let download_lane = pool.hold_download_lane_for_test(ServerId(1)).unwrap();
+        match acquire_among(&client, &ids, None, &stop) {
+            Err(NoLane::Full {
+                by_others: true,
+                servers,
+                ..
+            }) => assert_eq!(servers, vec![ServerId(1)]),
+            other => panic!("{:?}", other.err()),
+        }
+        drop(download_lane);
+
+        // The job's own lane holds it: still the second, not reported.
+        let own = pool.hold_post_lane_for_test(ServerId(1)).unwrap();
+        assert!(matches!(
+            acquire_among(&client, &ids, None, &stop),
+            Err(NoLane::Full {
+                by_others: false,
+                ..
+            })
+        ));
+
+        // The second's route goes down too: the routes are the answer.
+        other_post_route.set_targets(vec![0]);
+        assert!(matches!(
+            acquire_among(&client, &ids, None, &stop),
+            Err(NoLane::RouteDown)
+        ));
+        drop(own);
+        assert!(matches!(
+            acquire_among(&client, &ids, None, &stop),
+            Err(NoLane::RouteDown)
+        ));
+
+        // The second's leg comes back for its probe, which holds its permit:
+        // the probing route counts as down.
+        other_post_route.set_targets(vec![1]);
+        let probe = pool
+            .hold_route_probe_for_test(ServerId(1), RouteRole::Post)
+            .unwrap();
+        assert!(matches!(
+            acquire_among(&client, &ids, None, &stop),
+            Err(NoLane::RouteDown)
+        ));
+        drop(probe);
+        post_route.set_targets(vec![1]);
     }
 }

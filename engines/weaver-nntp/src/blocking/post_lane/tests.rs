@@ -304,6 +304,7 @@ fn no_article_byte_is_sent_before_the_340() {
         PostVerdict {
             disposition: PostDisposition::ServerRefusesPosting,
             keep_connection: true,
+            route_lost: false,
         }
     );
     assert!(lane.is_healthy());
@@ -367,6 +368,7 @@ fn a_rejected_article_keeps_its_text_and_the_connection() {
         PostVerdict {
             disposition: PostDisposition::Rejected,
             keep_connection: true,
+            route_lost: false,
         }
     );
 
@@ -409,6 +411,7 @@ fn tls_required_is_the_server_configuration() {
         PostVerdict {
             disposition: PostDisposition::ServerConfiguration,
             keep_connection: false,
+            route_lost: false,
         }
     );
     assert_dropped(&mut lane);
@@ -511,6 +514,7 @@ fn every_dropping_reply_drops_the_connection() {
                 PostVerdict {
                     disposition,
                     keep_connection: false,
+                    route_lost: false,
                 },
                 "{context}"
             );
@@ -552,6 +556,7 @@ fn a_reply_while_sending_resends_under_the_same_id() {
         PostVerdict {
             disposition: PostDisposition::ResendSameId,
             keep_connection: false,
+            route_lost: false,
         }
     );
     assert_eq!(lane.posting(), Posting::Accepted);
@@ -560,6 +565,53 @@ fn a_reply_while_sending_resends_under_the_same_id() {
     let seen = finish(lane, server);
     assert_eq!(seen.articles, vec![huge[..4096].to_vec()]);
     server_caps::forget(&config.host, config.port);
+}
+
+// A connection dropped while the article was sent, on a lane whose route
+// reported the stream aborted under it, is the route's loss, not the
+// server's: the article goes again under its id either way. The same drop
+// on a lane whose route stands is the server's. An answer the server gave
+// on a lost route is still the server's.
+#[test]
+fn a_drop_on_a_lost_route_is_booked_as_route_loss() {
+    for lost in [true, false] {
+        let (config, server) = spawn_server(
+            LISTS_POST,
+            vec![
+                Step::Answer("POST", b"340 send article\r\n"),
+                Step::AnswerMidArticleThenHangUp(4096, b"400 service going down\r\n"),
+            ],
+        );
+        let huge = huge_article();
+        let mut lane = BlockingPostLane::connect(&config).unwrap();
+        let route = Arc::new(weaver_tunnel::bridge::ConnectionOutcome::default());
+        if lost {
+            route.route_lost();
+        }
+        lane.conn.route_outcome = Some(route);
+        let failure = lane.post(&huge).unwrap_err();
+        assert_eq!(failure.point, PostPoint::Sending, "{:?}", failure.error);
+        assert_eq!(failure.route_lost, lost);
+        assert_eq!(
+            failure.verdict(),
+            PostVerdict {
+                disposition: PostDisposition::ResendSameId,
+                keep_connection: false,
+                route_lost: lost,
+            }
+        );
+        assert_dropped(&mut lane);
+        drop(finish(lane, server));
+        server_caps::forget(&config.host, config.port);
+    }
+    let mut answered = PostFailure::new(
+        PostPoint::Sending,
+        NntpError::PostingFailed {
+            message: "441 refused".into(),
+        },
+    );
+    answered.route_lost = true;
+    assert!(!answered.verdict().route_lost, "the server's answer");
 }
 
 // A reply the lane cannot place means the server may hold the article,
@@ -592,6 +644,7 @@ fn an_unexpected_reply_checks_before_resending() {
             PostVerdict {
                 disposition: PostDisposition::CheckBeforeResend,
                 keep_connection: false,
+                route_lost: false,
             }
         );
         assert_dropped(&mut lane);
@@ -619,6 +672,7 @@ fn a_hang_up_before_the_340_resends_under_the_same_id() {
         PostVerdict {
             disposition: PostDisposition::ResendSameId,
             keep_connection: false,
+            route_lost: false,
         }
     );
     assert_dropped(&mut lane);
@@ -650,6 +704,7 @@ fn a_hang_up_while_sending_resends_under_the_same_id() {
         PostVerdict {
             disposition: PostDisposition::ResendSameId,
             keep_connection: false,
+            route_lost: false,
         }
     );
     assert_dropped(&mut lane);
@@ -685,6 +740,7 @@ fn a_hang_up_awaiting_the_reply_checks_before_resending() {
         PostVerdict {
             disposition: PostDisposition::CheckBeforeResend,
             keep_connection: false,
+            route_lost: false,
         }
     );
     assert_dropped(&mut lane);
@@ -957,7 +1013,7 @@ fn every_error_at_every_point_has_its_verdict() {
                 _ => drop_by_point(point),
             };
             let class = name(&error);
-            let verdict = post_verdict(&PostFailure { point, error });
+            let verdict = post_verdict(&PostFailure::new(point, error));
             assert_eq!(
                 (verdict.disposition, verdict.keep_connection),
                 expected,
@@ -1594,7 +1650,10 @@ fn a_download_path_quarantine_leaves_an_own_posting_lane_posting() {
         let (article, _) = last_part_article("<own-route@example.invalid>", b"payload", 1);
         post.post(&article).expect("the server takes the article");
         post.quit();
-        assert!(pool.requires_recovery(0), "the post does not end the quarantine");
+        assert!(
+            pool.requires_recovery(0),
+            "the post does not end the quarantine"
+        );
     }
     assert_eq!((post_dials.dials(), download_dials.dials()), (2, 0));
     drop(client);

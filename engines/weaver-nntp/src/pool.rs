@@ -20,8 +20,8 @@ use crate::transfer::{ServerTransferControl, StableServerId};
 
 mod route_state;
 
-pub use route_state::RouteRole;
 pub(crate) use route_state::RouteState;
+pub use route_state::{RouteRole, RouteStatus};
 use route_state::{ServerRoutes, upload_dialer};
 
 // Identifies a specific server in the configuration.
@@ -274,6 +274,25 @@ pub struct PostLaneForTest {
     _permit: OwnedSemaphorePermit,
     _socket: crate::socket_budget::SocketSlot,
     _hold: PostLaneHold,
+}
+
+// A permit and a download socket held as a download lane with work in
+// flight holds them, with no connection.
+#[cfg(any(test, feature = "test-support"))]
+pub struct DownloadLaneForTest {
+    _socket: crate::socket_budget::SocketSlot,
+    _permit: OwnedSemaphorePermit,
+}
+
+// A permit and a route socket held as a route's own probe holds them while
+// it dials, counted as the route's probe under way, with no connection. All
+// go back on drop in the probe's order: the count, then the socket (its
+// close published), then the permit.
+#[cfg(any(test, feature = "test-support"))]
+pub struct RouteProbeForTest {
+    _under_way: route_state::ProbeUnderWay,
+    _socket: crate::socket_budget::SocketSlot,
+    _permit: OwnedSemaphorePermit,
 }
 
 // How long fresh connects to a server pause after the provider first answers
@@ -992,9 +1011,92 @@ impl NntpPool {
             .is_some_and(|targets| targets.borrow().iter().all(|&target| target == 0))
     }
 
-    // Block until a leg of any of `servers`' routes for `role` is up again,
-    // or until `stop` resolves: true when a leg came up. False at once when
-    // none of the routes reports legs, as nothing would ring.
+    // Server `server`'s route for `role` as a lane waiting on it sees it: up,
+    // down while no leg takes a connection, or probing while the route's own
+    // probe holds every connection its legs take. Up for a server the pool
+    // does not know. One read of the leg targets and one atomic load.
+    pub fn route_status(&self, server: ServerId, role: RouteRole) -> RouteStatus {
+        self.routes
+            .get(server.0)
+            .map_or(RouteStatus::Up, |routes| routes.get(role).status())
+    }
+
+    // Whether a connection permit of `server` is held now by work other
+    // than the posting lanes (open or dialling) and the probes of its
+    // posting route: a download lane, a download probe, or a check of the
+    // server. Posting runs one job at a time, so the posting lanes are the
+    // posting job's own. A few atomic loads; false for a server the pool
+    // does not know.
+    pub fn permit_held_by_other_work(&self, server: ServerId) -> bool {
+        let idx = server.0;
+        let (Some(semaphore), Some(&configured), Some(post_lanes)) = (
+            self.semaphores.get(idx),
+            self.max_connections.get(idx),
+            self.post_lanes_held.get(idx),
+        ) else {
+            return false;
+        };
+        let held = configured.saturating_sub(semaphore.available_permits());
+        let own = post_lanes.load(Ordering::Acquire).saturating_add(
+            self.routes
+                .get(idx)
+                .map_or(0, |routes| routes.get(RouteRole::Post).probes_under_way()),
+        );
+        held > own
+    }
+
+    // Hold one of `server`'s permits and a socket of its download route, as
+    // a download lane with work in flight does, with no connection. None
+    // while every permit, or every socket of the route, is held.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_download_lane_for_test(&self, server: ServerId) -> Option<DownloadLaneForTest> {
+        let permit = Arc::clone(self.semaphores.get(server.0)?)
+            .try_acquire_owned()
+            .ok()?;
+        let socket = self
+            .route(server.0, RouteRole::Download)
+            .sockets
+            .try_acquire()?;
+        socket.active();
+        Some(DownloadLaneForTest {
+            _socket: socket,
+            _permit: permit,
+        })
+    }
+
+    // Hold one of `server`'s permits and a socket of its route for `role`,
+    // counted as that route's probe under way, as the route's own probe task
+    // does while it dials, with no connection. None while every permit, or
+    // every socket of the route, is held.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_route_probe_for_test(
+        &self,
+        server: ServerId,
+        role: RouteRole,
+    ) -> Option<RouteProbeForTest> {
+        let permit = Arc::clone(self.semaphores.get(server.0)?)
+            .try_acquire_owned()
+            .ok()?;
+        let route = self.route(server.0, role);
+        // The probe runs once the budget has followed the legs; bring it up
+        // to date rather than wait on the task that does.
+        if let Some(targets) = route.dialer.inner.leg_targets() {
+            route.sockets.configure_legs(&targets.borrow());
+        }
+        let socket = route.sockets.try_acquire()?;
+        Some(RouteProbeForTest {
+            _under_way: route.probe_under_way(),
+            _socket: socket,
+            _permit: permit,
+        })
+    }
+
+    // Block until any of `servers`' routes for `role` is up again (see
+    // [`Self::route_status`]: a leg takes connections, and not only for the
+    // route's own probe), or until `stop` resolves: true when one came up.
+    // False at once when none of the routes reports legs, as nothing would
+    // ring. A route is read again each time its legs or its sockets change,
+    // so the end of a probe is heard with the socket it gives back.
     pub fn wait_route_up<T>(
         &self,
         servers: &[ServerId],
@@ -1009,7 +1111,7 @@ impl NntpPool {
             };
             if let Some(targets) = route.dialer.inner.leg_targets() {
                 runtime.get_or_insert_with(|| route.dialer.runtime.clone());
-                watches.push(targets);
+                watches.push((route, targets, route.sockets.subscribe()));
             }
         }
         let Some(runtime) = runtime else {
@@ -1017,15 +1119,24 @@ impl NntpPool {
         };
         let mut up = watches
             .into_iter()
-            .map(|mut targets| {
+            .map(|(route, mut targets, mut sockets)| {
                 Box::pin(async move {
-                    // A route whose sender is gone never comes up here.
-                    if targets
-                        .wait_for(|targets| targets.iter().any(|&target| target > 0))
-                        .await
-                        .is_err()
-                    {
-                        std::future::pending::<()>().await;
+                    loop {
+                        // Seen before the route is read, so a change after
+                        // the read rings the wait.
+                        targets.borrow_and_update();
+                        sockets.borrow_and_update();
+                        if route.status() == RouteStatus::Up {
+                            return;
+                        }
+                        let changed = tokio::select! {
+                            changed = targets.changed() => changed.is_ok(),
+                            changed = sockets.changed() => changed.is_ok(),
+                        };
+                        // A route whose sender is gone never comes up here.
+                        if !changed {
+                            std::future::pending::<()>().await;
+                        }
                     }
                 })
             })
@@ -1217,7 +1328,13 @@ impl NntpPool {
                         wait_recovery = true;
                         continue;
                     };
+                    // Counted as under way while it holds its permit and
+                    // socket, and uncounted before it gives the socket back,
+                    // so a lane woken by that return reads the route without
+                    // it. Nothing waits on the count rising.
+                    let under_way = pool.route(idx, role).probe_under_way();
                     let dial_pool = Arc::clone(&pool);
+                    let started = std::time::Instant::now();
                     let dial = tokio::task::spawn_blocking(move || dial_pool.dial_route_probe(idx, role));
                     let result = tokio::select! {
                         _ = stopped.cancelled() => break,
@@ -1253,6 +1370,7 @@ impl NntpPool {
                         room_now = rang || (unheard && pool.route(idx, role).dialer.room().is_ok());
                     }
                     if let Err(error) = &result {
+                        pool.warn_route_probe_failed(ServerId(idx), role, error, started.elapsed());
                         let booking = pool.dial_failure_booking(idx, role, error, DialSide::Probe);
                         if let Some((source, auth)) = booking.health {
                             pool.health.lock().await.record_connection_outcome(idx, &health_lease.0, false, auth, source);
@@ -1272,6 +1390,7 @@ impl NntpPool {
                         slot.active();
                         drop(connection);
                     }
+                    drop(under_way);
                     drop(slot);
                     drop(health_lease);
                     drop(permit);
@@ -1791,6 +1910,44 @@ impl NntpPool {
     pub fn note_blocking_connect_warning(&self, server: ServerId) -> Option<u64> {
         self.blocking_connect_warnings
             .admit(server.0, BLOCKING_CONNECT_WARN_INTERVAL)
+    }
+
+    // A probe of server `server`'s route for `role` failed with `error`
+    // after `elapsed`: warned about through the same window as a lane's
+    // failed connect, so a route that stays down is told at the default
+    // level, at most once per window per server. A refusal for room is not a
+    // failure, and a pool going away says nothing of the route.
+    pub(crate) fn warn_route_probe_failed(
+        &self,
+        server: ServerId,
+        role: RouteRole,
+        error: &NntpError,
+        elapsed: Duration,
+    ) {
+        if error.is_route_capacity() || matches!(error, NntpError::PoolShutdown) {
+            return;
+        }
+        let admitted = self.note_blocking_connect_warning(server);
+        match role {
+            RouteRole::Post => weaver_log_throttle::event_throttled!(
+                admitted,
+                WARN,
+                server = server.0,
+                address = %self.server_address(server),
+                error = %error,
+                elapsed_ms = elapsed.as_millis(),
+                "posting route probe failed"
+            ),
+            RouteRole::Download => weaver_log_throttle::event_throttled!(
+                admitted,
+                WARN,
+                server = server.0,
+                address = %self.server_address(server),
+                error = %error,
+                elapsed_ms = elapsed.as_millis(),
+                "route probe failed"
+            ),
+        }
     }
 
     // `host:port` of one configured server, for a log line that has to say
@@ -2350,7 +2507,12 @@ impl NntpPool {
 
     // A blocking dial on server `idx`'s route for `role` failed and holds
     // `scope`: as [`Self::stamp_connect_failure`], from a blocking thread.
-    pub(crate) fn note_blocking_connect_failure(&self, idx: usize, role: RouteRole, scope: HoldScope) {
+    pub(crate) fn note_blocking_connect_failure(
+        &self,
+        idx: usize,
+        role: RouteRole,
+        scope: HoldScope,
+    ) {
         *self.connect_failure_stamp(idx, role, scope).blocking_lock() = Some(Instant::now());
     }
 
@@ -2628,6 +2790,93 @@ mod recovery_tests;
 mod tests {
     use super::*;
     use crate::health::{DisableReason, HealthConfig, ServerState};
+
+    // A route whose one leg is back for its probe counts as probing while
+    // the probe dials, holding the route's one socket; once the probe fails
+    // and gives the socket back it does not, and its failure took the
+    // server's connect warning window, as a lane's failed connect does.
+    #[tokio::test]
+    async fn a_route_probe_in_flight_is_probing_and_its_failure_is_warned() {
+        use weaver_tunnel::pipe::{DialError, Dialed, Dialer, Target};
+        struct Probe {
+            targets: tokio::sync::watch::Sender<Vec<u16>>,
+            dialling: tokio::sync::mpsc::UnboundedSender<()>,
+            fail: tokio::sync::Notify,
+            needed: std::sync::atomic::AtomicBool,
+        }
+        #[async_trait::async_trait]
+        impl Dialer for Probe {
+            fn leg_targets(&self) -> Option<tokio::sync::watch::Receiver<Vec<u16>>> {
+                Some(self.targets.subscribe())
+            }
+            // One probe only.
+            fn needs_probe(&self) -> bool {
+                self.needed.swap(false, Ordering::AcqRel)
+            }
+            async fn dial(&self, _: &Target) -> std::result::Result<Dialed, DialError> {
+                self.dialling.send(()).unwrap();
+                self.fail.notified().await;
+                Err(DialError::Egress(std::io::Error::other("fixture leg down")))
+            }
+            fn budget(&self) -> Duration {
+                Duration::from_secs(30)
+            }
+            fn describe(&self) -> String {
+                "probe fixture".into()
+            }
+        }
+        let (dialling, mut dials) = tokio::sync::mpsc::unbounded_channel();
+        let probe = Arc::new(Probe {
+            targets: tokio::sync::watch::channel(vec![1]).0,
+            dialling,
+            fail: tokio::sync::Notify::new(),
+            needed: std::sync::atomic::AtomicBool::new(true),
+        });
+        let mut config = test_pool_config(4);
+        config.servers[0].server.tls = false;
+        config.servers[0].server.dialer = Arc::new(crate::route_dialer::RouteDialer {
+            inner: probe.clone(),
+            plan: None,
+            runtime: tokio::runtime::Handle::current(),
+            server: 1,
+            direction: Default::default(),
+            egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
+        });
+        let pool = Arc::new(NntpPool::new(config));
+        let mut changed = pool.route(0, RouteRole::Download).sockets.subscribe();
+        assert_eq!(
+            pool.route_status(ServerId(0), RouteRole::Download),
+            RouteStatus::Up
+        );
+        pool.start_route_probes();
+        dials.recv().await.unwrap();
+        assert_eq!(
+            pool.route_status(ServerId(0), RouteRole::Download),
+            RouteStatus::Probing
+        );
+        // The probe's permit is its own: no other work holds one.
+        assert!(!pool.permit_held_by_other_work(ServerId(0)));
+        probe.fail.notify_one();
+        while pool.route(0, RouteRole::Download).probes_under_way() != 0
+            || pool
+                .route(0, RouteRole::Download)
+                .sockets
+                .snapshot()
+                .physical
+                != 0
+        {
+            changed.changed().await.unwrap();
+        }
+        assert_eq!(
+            pool.route_status(ServerId(0), RouteRole::Download),
+            RouteStatus::Up
+        );
+        assert!(
+            pool.note_blocking_connect_warning(ServerId(0)).is_none(),
+            "the failed probe was warned about in this window"
+        );
+        pool.shutdown.cancel();
+    }
 
     #[tokio::test]
     async fn route_probe_opens_one_socket_closes_it_and_preserves_provider_health() {

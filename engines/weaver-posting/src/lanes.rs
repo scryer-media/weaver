@@ -10,7 +10,7 @@ use weaver_nntp::NntpClient;
 use weaver_nntp::PostDisposition;
 use weaver_nntp::client::BlockingBodyLaneAcquireError;
 use weaver_nntp::error::NntpError;
-use weaver_nntp::pool::{RouteRole, ServerId};
+use weaver_nntp::pool::{RouteRole, RouteStatus, ServerId};
 use weaver_nntp::route_line::{RouteTurn, held_until_routed};
 
 use crate::cancel::StopSignal;
@@ -25,15 +25,20 @@ pub enum NoLane {
     // download lane holding one was asked to close for this lane; else every
     // permit is held by work in flight. Either way a permit's return on one
     // of `servers` ends the wait (`PostingLanes::wait_for_lane`).
+    // `by_others` when a permit is held by work other than the job's own
+    // posting lanes and its posting route's probe: only then is the wait
+    // reported as connections all taken.
     Full {
         recalled: bool,
+        by_others: bool,
         servers: Vec<ServerId>,
     },
     // The pool's choice of server was busy for a moment: ask again at once.
     Contended,
     // The job stopped while the lane waited.
     Ended,
-    // The posting route has no leg up: wait for one to come back.
+    // The posting route has no leg up, or its own probe holds every
+    // connection its legs take: wait for a leg that carries.
     RouteDown,
     // The server will not post for this job: the job stops.
     Stop {
@@ -68,8 +73,8 @@ pub trait PostingLanes: Sync {
     }
 
     // After `acquire` answered `RouteDown`: wait until a posting route has a
-    // leg up again, or until `stop` is set. False when there is nothing to
-    // wait on.
+    // leg that carries again (up, and not only its own probe's), or until
+    // `stop` is set. False when there is nothing to wait on.
     fn wait_route_up(&self, stop: &StopSignal) -> bool {
         let _ = stop;
         false
@@ -188,15 +193,26 @@ impl PostingLanes for PoolLanes<'_> {
                 Err(BlockingBodyLaneAcquireError::SelectionContended) => {
                     return Err(NoLane::Contended);
                 }
-                // A route with no leg up takes no lane until one is back.
-                Err(_) if self.client.pool().route_down(self.server, RouteRole::Post) => {
+                // A route with no leg up takes no lane until one is back;
+                // nor does one whose own probe holds every connection its
+                // legs take, until the probe answers.
+                Err(_)
+                    if self
+                        .client
+                        .pool()
+                        .route_status(self.server, RouteRole::Post)
+                        != RouteStatus::Up =>
+                {
                     return Err(NoLane::RouteDown);
                 }
                 // Every permit is held: an idle download lane gives its
                 // permit up for this one, a busy one is waited for.
                 Err(BlockingBodyLaneAcquireError::LocalCapacity) => {
+                    let pool = self.client.pool();
+                    let by_others = pool.permit_held_by_other_work(self.server);
                     return Err(NoLane::Full {
-                        recalled: self.client.pool().recall_idle_download_lane(self.server),
+                        recalled: pool.recall_idle_download_lane(self.server),
+                        by_others,
                         servers: vec![self.server],
                     });
                 }
