@@ -8,6 +8,7 @@
 //! hashes, and hash where its reads belong: [`list_source`], [`plan`],
 //! [`hash`] and [`finish`]. [`create_torrent`] runs them in one call.
 
+pub mod compare;
 mod hash;
 pub mod listing;
 pub mod piece_size;
@@ -28,6 +29,7 @@ use crate::core::torrent_metainfo::MAX_TORRENT_FILE_BYTES;
 use crate::spawn_utils::BlockingSpawner;
 use crate::storage::ReadTurns;
 
+pub use compare::{Sameness, compare};
 pub use hash::{HashRun, hash};
 pub use listing::{Listing, SourceFile, list_source};
 pub use plan::{Entry, Plan, plan};
