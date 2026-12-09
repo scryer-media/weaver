@@ -3,6 +3,8 @@
 
 // Where a posting job's lanes come from: a lane, or why there is none.
 
+use std::sync::Arc;
+
 use weaver_nntp::BlockingPostLane;
 use weaver_nntp::NntpClient;
 use weaver_nntp::PostDisposition;
@@ -94,6 +96,42 @@ pub trait PostingLanes: Sync {
     // A lane whose connection is lost or not to be used again.
     fn discard(&self, lane: BlockingPostLane) {
         drop(lane);
+    }
+
+    // Ring `wake` each time the settings the lanes come from may have
+    // changed, until the run ends. Lanes whose settings never change ring
+    // nothing.
+    fn on_change(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        let _ = wake;
+    }
+
+    // Whether a change was rung since this was last asked. One look, with
+    // nothing else done.
+    fn changed(&self) -> bool {
+        false
+    }
+
+    // After `changed`: whether the settings in force now call for new
+    // lanes. True starts a switch: the job hands out no new article or
+    // check, lets those in flight finish and be booked, saves, gives every
+    // lane back, and then calls `switch`. Asked with the job's lock held:
+    // it reads the settings and waits on nothing of the job's.
+    fn switch_due(&self) -> bool {
+        false
+    }
+
+    // Whether a lane opened since the last `switch` still comes from the
+    // settings in force. False rings the change, and the lane goes back
+    // unused. Asked with the job's lock held, as `switch_due` is.
+    fn in_force(&self) -> bool {
+        true
+    }
+
+    // With no lane held and none being opened: take the settings in force
+    // now, for every lane opened after. Returns, indexed by each server's
+    // `ServerId` before, its `ServerId` now, when lanes still come from it.
+    fn switch(&self) -> Vec<Option<ServerId>> {
+        Vec::new()
     }
 }
 

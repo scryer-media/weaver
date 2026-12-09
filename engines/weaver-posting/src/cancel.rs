@@ -7,7 +7,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll, Waker};
 
 use weaver_nntp::upload::UploadStop;
@@ -67,7 +67,7 @@ impl Drop for OnCancel<'_> {
 
 // A job's stop, set once when it is cancelled or stopped. A lane waiting
 // for room ends its wait on it, and so does an article write waiting for its
-// egress's upload rate.
+// egress's upload rate. A child stop is set with it, and may be set alone.
 #[derive(Default)]
 pub struct StopSignal {
     state: Mutex<StopState>,
@@ -78,6 +78,7 @@ pub struct StopSignal {
 struct StopState {
     stopped: bool,
     wakers: Vec<Waker>,
+    children: Vec<Weak<StopSignal>>,
 }
 
 impl StopSignal {
@@ -86,15 +87,36 @@ impl StopSignal {
     }
 
     pub fn stop(&self) {
-        let wakers = {
+        let (wakers, children) = {
             let mut state = self.state();
             state.stopped = true;
-            std::mem::take(&mut state.wakers)
+            (
+                std::mem::take(&mut state.wakers),
+                std::mem::take(&mut state.children),
+            )
         };
         self.upload.stop();
         for waker in wakers {
             waker.wake();
         }
+        for child in children.iter().filter_map(Weak::upgrade) {
+            child.stop();
+        }
+    }
+
+    // A stop that is set when this one is, or on its own: stopped at once
+    // when this one already is.
+    pub(crate) fn child(&self) -> Arc<StopSignal> {
+        let child = Arc::new(StopSignal::new());
+        let mut state = self.state();
+        if state.stopped {
+            drop(state);
+            child.stop();
+            return child;
+        }
+        state.children.retain(|child| child.strong_count() > 0);
+        state.children.push(Arc::downgrade(&child));
+        child
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -165,5 +187,19 @@ mod tests {
         signal.stop();
         assert!(signal.is_stopped());
         assert_eq!(stopped.as_mut().poll(&mut cx), Poll::Ready(()));
+    }
+
+    #[test]
+    fn a_child_stops_with_its_parent_and_alone() {
+        let parent = StopSignal::new();
+        let alone = parent.child();
+        alone.stop();
+        assert!(alone.is_stopped());
+        assert!(!parent.is_stopped());
+        let child = parent.child();
+        assert!(!child.is_stopped());
+        parent.stop();
+        assert!(child.is_stopped());
+        assert!(parent.child().is_stopped());
     }
 }

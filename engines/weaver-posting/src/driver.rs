@@ -627,6 +627,12 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
             }
         }));
         let weak = Arc::downgrade(&ledger.shared);
+        self.lanes.on_change(Arc::new(move || {
+            if let Some(shared) = weak.upgrade() {
+                shared.wake();
+            }
+        }));
+        let weak = Arc::downgrade(&ledger.shared);
         let on_cancel = self.cancel.on_cancel(Arc::new(move || {
             if let Some(shared) = weak.upgrade() {
                 shared.cancelled();
