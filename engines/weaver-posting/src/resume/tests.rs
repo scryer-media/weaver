@@ -184,7 +184,8 @@ fn each_recovery_kind_decodes_to_itself() {
 // count other than the curve's, in whole rows, is kept as planned.
 #[test]
 fn a_par3_shape_no_sizing_could_make_is_refused() {
-    let cases: [(fn(&mut Par3Shape), &str); 7] = [
+    type Change = (fn(&mut Par3Shape), &'static str);
+    let cases: [Change; 7] = [
         (|s| s.block_bytes += 4, "a PAR3 block size"),
         (|s| s.input_blocks += 1, "a PAR3 input block count"),
         (|s| s.cohorts = 2, "a PAR3 recovery geometry"),

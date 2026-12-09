@@ -826,7 +826,8 @@ fn par3_names_are_the_creation_plan_output_paths() {
     .collect();
     // Two-byte blocks of zeros: a million blocks in 2 MB.
     let zeros = |blocks: usize| vec![("zero.bin".to_owned(), 2 * blocks)];
-    let cases: [(&str, Vec<(String, usize)>, u64, u64, u64); 7] = [
+    type Case = (&'static str, Vec<(String, usize)>, u64, u64, u64);
+    let cases: [Case; 7] = [
         ("one file", vec![("one.bin".to_owned(), 1000)], 100, 3, 1),
         ("many files", many, 64, 17, 1),
         ("folders", folders, 32, 9, 1),
