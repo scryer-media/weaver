@@ -44,7 +44,7 @@ operator, and never retry the same input.
 | `POSTING_NO_GROUPS` | `PostingPlan`, `CreatePostingJob`: no layer names a newsgroup | Ask for the groups. Offer to save them as defaults. |
 | `POSTING_NO_FROM` | `PostingPlan`, `CreatePostingJob`: no layer names a From | Ask for the From. Offer to save it as a default. |
 | `POSTING_SETTINGS_INVALID` | A setting outside what can be posted with; a profile name that is blank, has a control character or is over 128 bytes | Fix the field the message names. |
-| `POSTING_PLAN_INVALID` | The inputs cannot be planned: none, unreadable, names that cannot be posted, too many, nothing with bytes, a PAR3 set over files that each hold under 40 bytes, or a PAR3 set or LZMA2 compression past the host's recovery memory; or `CreatePostingJob` has more than 32 tags or a tag over 64 bytes | Report the message. |
+| `POSTING_PLAN_INVALID` | The inputs cannot be planned: none, unreadable, an empty, `.` or `..` name, a link or other entry that is not a file or folder, an input that is an operating system's own file such as `.DS_Store`, two inputs that hold the same file or give two files one name, too many, nothing with bytes, a PAR3 set over files that each hold under 40 bytes, or a PAR3 set or LZMA2 compression past the host's recovery memory; or `CreatePostingJob` has more than 32 tags or a tag over 64 bytes | Report the message. |
 | `POSTING_SERVERS_INVALID` | `PostingPlan`, `CreatePostingJob`, `SavePostingProfile`: `servers`, or the profile's, has an id with no server (`reason` `SERVER_UNKNOWN`), an id twice (`SERVER_REPEATED`), or over 50 ids (`TOO_MANY_SERVERS`); `serverId` names the id | Ask which servers to use. For a profile naming a deleted server, save the profile without it (operator's yes). |
 | `POSTING_PROFILE_NOT_FOUND` | `profile` names no saved profile | Re-read `PostingProfiles`. |
 | `POSTING_TOO_MANY_PROFILES` | `SavePostingProfile`: 200 profiles exist | The operator deletes one first. |
@@ -149,3 +149,35 @@ the hold ends. Changing limits is `weaver-configure`, with the operator's yes.
 
 A failed job is not retried by Weaver. A new job from the same inputs is a
 new `CreatePostingJob`, with the operator's yes.
+
+## Rename reasons
+
+Each file has two names. It is posted (`to`: NZB, `Subject`, yEnc line)
+under its bare name, with no folder. Its path below its picked input
+(`setName`) is used only inside the PAR2, PAR3 or 7z set. Leaving the
+folder off the posted name is not a rename.
+
+`PostingPlan.renamedFiles` and `UploadJob.renamedFiles` list entries whose
+posted name or set name differs from the name as read. `to` is null for an
+entry not posted under a name of its own: an empty file or folder, or a
+member of a `SEVEN_Z` job's archive. An entry carries every reason that
+applies.
+
+| Reason | What changed |
+|---|---|
+| `NOT_UTF8` | Each run of bytes that are not UTF-8 became `_`. |
+| `CONTROL_CHARACTER` | Each control character became `_`. |
+| `NOT_ALLOWED_IN_PAR3` | With PAR3 in a `DIRECT` job, in the set name only: each of `\`, `:`, `?`, `*`, `"`, `<`, `>` and `\|` became `_`, a trailing space or dot went, a Windows device name such as `CON` gained a leading `_`, or a part over 255 bytes was shortened. A PAR2 set made beside it records the same set name. The posted name keeps them. |
+| `TOO_LONG` | The posted name was shortened so its `=ybegin` and `Subject` lines fit in 998 octets, the extension kept. |
+| `DUPLICATE_AFTER_CLEANING` | Its cleaned name was another entry's: ` (2)`, ` (3)` and so on was added before its extension. |
+| `SAME_NAME_IN_ANOTHER_FOLDER` | A file in another folder has the same bare name: ` (2)`, ` (3)` and so on was added before the extension of its posted name. |
+
+## Left out
+
+`PostingPlan.leftOutFiles` lists the first 20 entries the inputs hold that
+the job leaves out, and counts all of them. A folder is left out with all
+it holds.
+
+| Reason | What it is |
+|---|---|
+| `OS_METADATA` | A file or folder an operating system keeps beside the payload: `.DS_Store`, `Thumbs.db`, `ehthumbs.db`, `desktop.ini`, `.directory`, `Icon\r`, `.localized`, `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems`, `.AppleDouble`, `.apdisk`, `$RECYCLE.BIN`, `System Volume Information`, and any name starting `._`, in any case. |

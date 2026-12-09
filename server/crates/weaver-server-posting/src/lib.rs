@@ -30,4 +30,8 @@ pub use sizing::PlanSize;
 pub use weaver_posting::MAX_JOB_FILES;
 // Why a running job's lanes wait, as its live progress carries it.
 pub use weaver_posting::{PostHold, PostHoldCode};
+// The entries a job posts under a name other than their own, and why.
+pub use weaver_posting::{RenameReason, Renames};
+// The operating system's own files and folders a job leaves out.
+pub use weaver_posting::{LeftOut, MAX_LISTED_LEFT_OUT};
 pub use weaver_server_posting_store as store;

@@ -57,6 +57,7 @@ impl PostingQuery {
         let servers = super::servers::PostingServers::default();
         for item in &mut items {
             item.page_servers = servers.clone();
+            item.in_page = true;
         }
         if ctx.look_ahead().field("items").field("progress").exists() {
             let ids: Vec<u64> = items.iter().map(|item| item.id).collect();

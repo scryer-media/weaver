@@ -14,7 +14,8 @@
 # or CANCELLED job. `errorReason` is a FAILED job's stable reason beside its
 # code; `failedTry` the last try of the part it failed on: server host,
 # Message-ID, stage, last reply code and text, sends and Message-IDs.
-# Scope: READ.
+# `renamedFiles` is the plan's list of entries whose name changed, posted
+# (`to`) or in its set (`setName`); null once the job settles. Scope: READ.
 # Variables: {"id": 1}
 query UploadJob($id: Int!) {
   uploadJob(id: $id) {
@@ -49,6 +50,15 @@ query UploadJob($id: Int!) {
     nzbIncomplete
     tags
     servers
+    renamedFiles {
+      listed {
+        from
+        to
+        setName
+        reasons
+      }
+      count
+    }
     postingServers {
       serverId
       host

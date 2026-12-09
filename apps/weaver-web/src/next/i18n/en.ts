@@ -3516,6 +3516,28 @@ export const nextEn: LocaleDictionary = {
   "next.posting.planEmptyFiles.other": "{{count}} files",
   "next.posting.planEmptyFolders.one": "{{count}} folder",
   "next.posting.planEmptyFolders.other": "{{count}} folders",
+  "next.posting.renamedTitle.one": "{{count}} file will get a changed name",
+  "next.posting.renamedTitle.other": "{{count}} files will get a changed name",
+  "next.posting.renamedMore.one": "{{count}} more, not listed",
+  "next.posting.renamedMore.other": "{{count}} more, not listed",
+  "next.posting.renameReason.NOT_UTF8": "Not UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Control character",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Not allowed in PAR3",
+  "next.posting.renameReason.TOO_LONG": "Too long for a header line",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Same name as another file",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Same name as a file in another folder",
+  "next.posting.renameSetName": "In the recovery set or archive: {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} system file left out",
+  "next.posting.leftOutTitle.other": "{{count}} system files left out",
+  "next.posting.leftOutNote":
+    "Files the operating system keeps beside yours, such as .DS_Store or Thumbs.db, are not posted.",
+  "next.posting.planFolders": "Folders",
+  "next.posting.planFoldersKept":
+    "Files are posted under their own names; only the recovery set or archive keeps their folders.",
+  "next.posting.planFoldersLost":
+    "Files are posted under their own names and nothing keeps their folders: a download puts them all in one folder.",
   "next.posting.planRecoveryNote":
     "The recovery files posted with the job: {{share}} of the payload.",
   "next.posting.planRecoveryNoteBare":

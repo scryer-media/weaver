@@ -22,6 +22,7 @@ pub mod holds;
 pub mod identity;
 pub mod job;
 pub mod lanes;
+pub mod names;
 pub mod par2_sizing;
 pub mod par3_sizing;
 pub mod recovery;
@@ -57,6 +58,10 @@ pub use job::{
     ResumeSink, RunOptions, SettingsError, check_job_name, plan_job, run_job, validate_settings,
 };
 pub use lanes::{NoLane, PoolLanes, PostingLanes, StopReply};
+pub use names::{
+    LISTED_HEAD_BYTES, LISTED_TAIL_BYTES, MAX_LISTED_NAME_BYTES, MAX_LISTED_RENAMES, Rename,
+    RenameReason, RenameReasons, Renames,
+};
 pub use par2_sizing::{
     MAX_INPUT_BLOCKS, Par2Shape, Par2SizingError, TARGET_INPUT_BLOCKS, par2_shape, recovery_blocks,
 };
@@ -69,9 +74,9 @@ pub use recovery::{
 };
 pub use resume::{
     CHECKPOINT_FORMAT_VERSION, MAX_RESUME_BYTES, PLAN_FORMAT_VERSION, PLAN_FORMATS_READ,
-    RecoveryFile, ResumeError, decode_plan, encode_plan,
+    RecoveryFile, ResumeError, decode_plan, encode_plan, plan_renames,
 };
 pub use walk::{
-    FileTime, MAX_JOB_FILES, NameError, WalkError, Walked, WalkedFile, check_job_size, check_name,
-    walk_inputs,
+    FileTime, LeftOut, MAX_JOB_FILES, MAX_LISTED_LEFT_OUT, NameError, WalkError, Walked,
+    WalkedFile, check_job_size, check_name, is_os_metadata, walk_inputs,
 };

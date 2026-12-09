@@ -3694,6 +3694,29 @@ export const nextIt: LocaleDictionary = {
   "next.posting.planEmptyFiles.other": "{{count}} file",
   "next.posting.planEmptyFolders.one": "{{count}} cartella",
   "next.posting.planEmptyFolders.other": "{{count}} cartelle",
+  "next.posting.renamedTitle.one": "{{count}} file avrà un nome cambiato",
+  "next.posting.renamedTitle.other": "{{count}} file avranno un nome cambiato",
+  "next.posting.renamedMore.one": "{{count}} in più, non elencato",
+  "next.posting.renamedMore.other": "{{count}} in più, non elencati",
+  "next.posting.renameReason.NOT_UTF8": "Non UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Carattere di controllo",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Non ammesso in PAR3",
+  "next.posting.renameReason.TOO_LONG":
+    "Troppo lungo per una riga di intestazione",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Stesso nome di un altro file",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Stesso nome di un file in un'altra cartella",
+  "next.posting.renameSetName": "Nel set di recupero o nell'archivio: {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} file di sistema escluso",
+  "next.posting.leftOutTitle.other": "{{count}} file di sistema esclusi",
+  "next.posting.leftOutNote":
+    "I file che il sistema operativo tiene accanto ai tuoi, come .DS_Store o Thumbs.db, non vengono pubblicati.",
+  "next.posting.planFolders": "Cartelle",
+  "next.posting.planFoldersKept":
+    "I file sono pubblicati con il proprio nome; solo il set di recupero o l'archivio conserva le loro cartelle.",
+  "next.posting.planFoldersLost":
+    "I file sono pubblicati con il proprio nome e nulla conserva le loro cartelle: un download li mette tutti in una cartella.",
   "next.posting.planRecoveryNote":
     "I file di recupero pubblicati con il lavoro: {{share}} dei dati utili.",
   "next.posting.planRecoveryNoteBare":

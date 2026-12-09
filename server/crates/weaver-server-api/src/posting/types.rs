@@ -9,7 +9,9 @@ use weaver_server_core::posting::store::{
     BUILT_IN_LANES, Layer, ObfuscationSetting, PackagingSetting, PostingProfile, PostingSettings,
     RecoverySetting, ResolvedSettings, UploadJobRow, UploadKind, UploadStatus,
 };
-use weaver_server_core::posting::{LiveProgress, PlanPreview, PostingService};
+use weaver_server_core::posting::{
+    LeftOut, LiveProgress, PlanPreview, PostingService, RenameReason, Renames,
+};
 use weaver_server_core::tags::TagsQueries;
 
 use super::servers::{PostingServerRouteGql, PostingServers};
@@ -396,6 +398,139 @@ impl From<ResolvedSettings> for PostingResolvedSettingsGql {
     }
 }
 
+/// Why a file is posted, or named in its recovery set or archive, under a
+/// name other than its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "PostingRenameReason")]
+pub enum PostingRenameReasonGql {
+    /// Bytes that are not UTF-8: each run became `_`.
+    #[graphql(name = "NOT_UTF8")]
+    NotUtf8,
+    /// A control character: each became `_`.
+    ControlCharacter,
+    /// With PAR3 and no 7z, in its PAR3 name only: a character PAR3 does
+    /// not take became `_`, a trailing space or dot went, a Windows device
+    /// name gained a leading `_`, or a part past 255 bytes was shortened.
+    NotAllowedInPar3,
+    /// Its posted name was shortened so its `=ybegin` and `Subject` lines
+    /// fit in 998 octets.
+    TooLong,
+    /// Its cleaned name was another's: ` (n)` was added before its
+    /// extension.
+    DuplicateAfterCleaning,
+    /// Another file in another folder has the same name: ` (n)` was added
+    /// before the extension of its posted name.
+    SameNameInAnotherFolder,
+}
+
+impl From<RenameReason> for PostingRenameReasonGql {
+    fn from(reason: RenameReason) -> Self {
+        match reason {
+            RenameReason::NotUtf8 => Self::NotUtf8,
+            RenameReason::ControlCharacter => Self::ControlCharacter,
+            RenameReason::NotAllowedInPar3 => Self::NotAllowedInPar3,
+            RenameReason::TooLong => Self::TooLong,
+            RenameReason::DuplicateAfterCleaning => Self::DuplicateAfterCleaning,
+            RenameReason::SameNameInAnotherFolder => Self::SameNameInAnotherFolder,
+        }
+    }
+}
+
+/// A file, empty file or empty folder posted, or named in its recovery set
+/// or archive, under a name other than its own. A file whose folder is only
+/// left off its posted name is not one.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "PostingRename")]
+pub struct PostingRenameGql {
+    /// Its path below its picked input as read, bytes that are not UTF-8
+    /// shown as U+FFFD, a long name cut in its middle for display.
+    pub from: String,
+    /// The bare name it is posted under, in the NZB, `Subject` and yEnc
+    /// line, a long name cut in its middle for display. Null when it is not
+    /// posted under a name of its own: an empty file or folder, or a member
+    /// of the job's 7z archive.
+    pub to: Option<String>,
+    /// Its path in the recovery set or 7z archive, a long name cut in its
+    /// middle for display.
+    pub set_name: String,
+    /// Every rule that changed it.
+    pub reasons: Vec<PostingRenameReasonGql>,
+}
+
+/// The entries a job posts under a name other than their own.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "PostingRenames")]
+pub struct PostingRenamesGql {
+    /// The first 20, in the order they are posted.
+    pub listed: Vec<PostingRenameGql>,
+    /// All of them.
+    pub count: u64,
+}
+
+impl From<Renames> for PostingRenamesGql {
+    fn from(renames: Renames) -> Self {
+        Self {
+            listed: renames
+                .listed
+                .into_iter()
+                .map(|rename| PostingRenameGql {
+                    reasons: rename.reasons.iter().map(Into::into).collect(),
+                    from: rename.from,
+                    to: rename.to,
+                    set_name: rename.set_name,
+                })
+                .collect(),
+            count: renames.count as u64,
+        }
+    }
+}
+
+/// Why an entry the job's inputs hold is left out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "PostingLeftOutReason")]
+pub enum PostingLeftOutReasonGql {
+    /// A file or folder an operating system keeps beside the payload, such
+    /// as `.DS_Store`, `Thumbs.db` or `._` files. A folder is left out with
+    /// all it holds.
+    OsMetadata,
+}
+
+/// An entry the job's inputs hold that it leaves out.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "PostingLeftOutEntry")]
+pub struct PostingLeftOutEntryGql {
+    /// Its path below its picked input, bytes that are not UTF-8 shown as
+    /// U+FFFD, a long name cut in its middle for display.
+    pub path: String,
+    pub reason: PostingLeftOutReasonGql,
+}
+
+/// The entries the job's inputs hold that it leaves out.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "PostingLeftOut")]
+pub struct PostingLeftOutGql {
+    /// The first 20 found.
+    pub listed: Vec<PostingLeftOutEntryGql>,
+    /// All of them.
+    pub count: u64,
+}
+
+impl From<LeftOut> for PostingLeftOutGql {
+    fn from(left_out: LeftOut) -> Self {
+        Self {
+            listed: left_out
+                .listed
+                .into_iter()
+                .map(|path| PostingLeftOutEntryGql {
+                    path,
+                    reason: PostingLeftOutReasonGql::OsMetadata,
+                })
+                .collect(),
+            count: left_out.count as u64,
+        }
+    }
+}
+
 /// What a posting job would be, before it is made.
 #[derive(Clone, Debug, SimpleObject)]
 #[graphql(name = "PostingPlan", complex)]
@@ -432,6 +567,19 @@ pub struct PostingPlanGql {
     /// own list, or else its profile's. Empty when it posts to every server
     /// that may post.
     pub servers: Vec<u32>,
+    /// The files, empty files and empty folders it would post, or name in
+    /// its recovery set or archive, under a name other than their own.
+    pub renamed_files: PostingRenamesGql,
+    /// The operating system's own files and folders its inputs hold, which
+    /// it leaves out.
+    pub left_out_files: PostingLeftOutGql,
+    /// Whether some file sits in a folder below its picked input. Each file
+    /// is posted under its bare name; its folders are kept only by the
+    /// recovery set or 7z archive.
+    pub files_in_folders: bool,
+    /// Whether files sit in folders and no PAR2, PAR3 or 7z archive keeps
+    /// those folders: a download holds the files without them.
+    pub folders_not_carried: bool,
 }
 
 impl From<PlanPreview> for PostingPlanGql {
@@ -449,6 +597,10 @@ impl From<PlanPreview> for PostingPlanGql {
             par3_records_empty_entries: preview.par3_records_empty_entries,
             settings: preview.settings.into(),
             servers: preview.servers,
+            renamed_files: preview.renames.into(),
+            left_out_files: preview.left_out.into(),
+            files_in_folders: preview.files_in_folders,
+            folders_not_carried: preview.folders_not_carried,
         }
     }
 }
@@ -637,6 +789,9 @@ pub struct UploadJobGql {
     /// The posting servers, loaded once for every job of a page.
     #[graphql(skip)]
     pub page_servers: PostingServers,
+    /// Read as one of a page, which never reads saved plans.
+    #[graphql(skip)]
+    pub in_page: bool,
 }
 
 /// The last try of a part a failed upload job did not deliver.
@@ -706,6 +861,7 @@ impl From<UploadJobRow> for UploadJobGql {
             live: None,
             page_tags: None,
             page_servers: PostingServers::default(),
+            in_page: false,
         }
     }
 }
@@ -731,6 +887,24 @@ impl UploadJobGql {
         let db = ctx.data::<Database>()?.clone();
         let id = JobId(self.id);
         spawn_blocking_with(move || db.job_tags(id), state_error).await
+    }
+
+    /// The files, empty files and empty folders it posts under a name other
+    /// than their own, read from its saved plan when asked for. Null once
+    /// it settles, when its plan goes, and in a page of jobs: read the job
+    /// on its own.
+    async fn renamed_files(&self, ctx: &Context<'_>) -> Result<Option<PostingRenamesGql>> {
+        if self.in_page {
+            return Ok(None);
+        }
+        let Some(service) = ctx.data_opt::<PostingService>() else {
+            return Ok(None);
+        };
+        Ok(service
+            .renames(self.id)
+            .await
+            .map_err(super::posting_error)?
+            .map(Into::into))
     }
 
     /// The servers it posts to and the route each one's posts take, by the

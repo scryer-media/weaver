@@ -3724,6 +3724,31 @@ export const nextDe: LocaleDictionary = {
   "next.posting.planEmptyFiles.other": "{{count}} Dateien",
   "next.posting.planEmptyFolders.one": "{{count}} Ordner",
   "next.posting.planEmptyFolders.other": "{{count}} Ordner",
+  "next.posting.renamedTitle.one":
+    "{{count}} Datei erhält einen geänderten Namen",
+  "next.posting.renamedTitle.other":
+    "{{count}} Dateien erhalten einen geänderten Namen",
+  "next.posting.renamedMore.one": "{{count}} weitere, nicht aufgeführt",
+  "next.posting.renamedMore.other": "{{count}} weitere, nicht aufgeführt",
+  "next.posting.renameReason.NOT_UTF8": "Kein UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Steuerzeichen",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "In PAR3 nicht erlaubt",
+  "next.posting.renameReason.TOO_LONG": "Zu lang für eine Kopfzeile",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Gleicher Name wie eine andere Datei",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Gleicher Name wie eine Datei in einem anderen Ordner",
+  "next.posting.renameSetName":
+    "Im Wiederherstellungssatz oder Archiv: {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} Systemdatei ausgelassen",
+  "next.posting.leftOutTitle.other": "{{count}} Systemdateien ausgelassen",
+  "next.posting.leftOutNote":
+    "Dateien, die das Betriebssystem neben Ihren Dateien ablegt, etwa .DS_Store oder Thumbs.db, werden nicht gepostet.",
+  "next.posting.planFolders": "Ordner",
+  "next.posting.planFoldersKept":
+    "Dateien werden unter ihrem eigenen Namen gepostet; nur der Wiederherstellungssatz oder das Archiv behält ihre Ordner.",
+  "next.posting.planFoldersLost":
+    "Dateien werden unter ihrem eigenen Namen gepostet, und nichts behält ihre Ordner: Ein Download legt alle in einen Ordner.",
   "next.posting.planRecoveryNote":
     "Die mit dem Auftrag geposteten Wiederherstellungsdateien: {{share}} der Nutzdaten.",
   "next.posting.planRecoveryNoteBare":

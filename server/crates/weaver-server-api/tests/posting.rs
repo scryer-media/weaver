@@ -1155,6 +1155,114 @@ async fn an_unknown_or_repeated_server_is_refused_by_code_and_reason() {
     );
 }
 
+// Names PAR3 does not take are cleaned in the PAR3 set and posted as they
+// are: the plan lists the first 20 with their reasons and counts all of
+// them, and so does the job made, read on its own; a page of jobs reads no
+// plan and answers null.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn renamed_files_are_listed_and_counted() {
+    let harness = TestHarness::new_with_posting(true).await;
+    let base = complete_with_a_file(&harness).await;
+    for at in 0..23 {
+        std::fs::write(base.join(format!("show/q?{at:02}.bin")), b"x").unwrap();
+    }
+    let overrides = r#", overrides: { groups: ["alt.binaries.test"], from: "p <p@example.invalid>", recovery: PAR3 }"#;
+    let expected: Vec<Value> = (0..20)
+        .map(|at| {
+            serde_json::json!({
+                "from": format!("q?{at:02}.bin"),
+                "to": format!("q?{at:02}.bin"),
+                "setName": format!("q_{at:02}.bin"),
+                "reasons": ["NOT_ALLOWED_IN_PAR3"],
+            })
+        })
+        .collect();
+    let renamed = "renamedFiles { listed { from to setName reasons } count }";
+    let plan = format!(
+        r#"{{ postingPlan(input: {{ name: "show", baseDir: {base:?}, inputs: ["show"]{overrides} }}) {{ {renamed} }} }}"#,
+        base = base.to_str().unwrap(),
+    );
+    let response = harness.execute(&plan).await;
+    assert_no_errors(&response);
+    let listed = &response_data(&response)["postingPlan"]["renamedFiles"];
+    assert_eq!(listed["listed"], serde_json::json!(expected));
+    assert_eq!(listed["count"], 23);
+
+    let response = harness.execute(&create_mutation(&base, overrides)).await;
+    assert_no_errors(&response);
+    let id = response_data(&response)["createPostingJob"]["id"]
+        .as_u64()
+        .unwrap();
+    let response = harness
+        .execute(&format!("{{ uploadJob(id: {id}) {{ {renamed} }} }}"))
+        .await;
+    assert_no_errors(&response);
+    let listed = &response_data(&response)["uploadJob"]["renamedFiles"];
+    assert_eq!(listed["listed"], serde_json::json!(expected));
+    assert_eq!(listed["count"], 23);
+
+    let response = harness
+        .execute(&format!("{{ uploadJobs {{ items {{ id {renamed} }} }} }}"))
+        .await;
+    assert_no_errors(&response);
+    let items = &response_data(&response)["uploadJobs"]["items"];
+    assert_eq!(items[0]["id"], id);
+    assert!(items[0]["renamedFiles"].is_null());
+}
+
+// A plan of a folder with a subfolder: its files post under their bare
+// names, a name another folder holds too gaining ` (2)`, the folders are
+// said to go with no recovery set to keep them, and the operating system's
+// own files are listed as left out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_says_what_it_leaves_out_and_which_folders_go() {
+    let harness = TestHarness::new_with_posting(true).await;
+    let base = complete_with_a_file(&harness).await;
+    std::fs::create_dir_all(base.join("show/sub")).unwrap();
+    std::fs::write(base.join("show/sub/a.bin"), b"other").unwrap();
+    std::fs::write(base.join("show/.DS_Store"), b"metadata").unwrap();
+    let base = base.to_str().unwrap();
+    let query = |recovery: &str| {
+        format!(
+            r#"{{ postingPlan(input: {{ name: "show", baseDir: {base:?}, inputs: ["show"], overrides: {{ groups: ["alt.binaries.test"], from: "p <p@example.invalid>", recovery: {recovery} }} }}) {{
+                renamedFiles {{ listed {{ from to setName reasons }} count }}
+                leftOutFiles {{ listed {{ path reason }} count }}
+                filesInFolders foldersNotCarried
+            }} }}"#
+        )
+    };
+    let response = harness.execute(&query("NONE")).await;
+    assert_no_errors(&response);
+    let plan = &response_data(&response)["postingPlan"];
+    assert_eq!(
+        plan["renamedFiles"],
+        serde_json::json!({
+            "listed": [{
+                "from": "sub/a.bin",
+                "to": "a (2).bin",
+                "setName": "sub/a.bin",
+                "reasons": ["SAME_NAME_IN_ANOTHER_FOLDER"],
+            }],
+            "count": 1,
+        })
+    );
+    assert_eq!(
+        plan["leftOutFiles"],
+        serde_json::json!({
+            "listed": [{ "path": ".DS_Store", "reason": "OS_METADATA" }],
+            "count": 1,
+        })
+    );
+    assert_eq!(plan["filesInFolders"], true);
+    assert_eq!(plan["foldersNotCarried"], true);
+
+    let response = harness.execute(&query("PAR2")).await;
+    assert_no_errors(&response);
+    let plan = &response_data(&response)["postingPlan"];
+    assert_eq!(plan["filesInFolders"], true);
+    assert_eq!(plan["foldersNotCarried"], false);
+}
+
 // A profile keeps its servers, and a job made from it takes them unless it
 // gives its own. A server deleted later stays on the profile and the job:
 // the job lists only the servers that remain, and a plan from the profile

@@ -691,6 +691,22 @@ where
         })
     }
 
+    // Job `id`'s saved plan alone, while it has one: from its make until it
+    // settles.
+    pub fn load_plan(&self, id: u64) -> Result<Option<Vec<u8>>, StateError> {
+        let datastore = self.db.datastore();
+        self.read_sql(async move {
+            SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT plan FROM upload_job_state WHERE job_id = {}",
+                &[SqlArg::I64(db_i64(id))],
+            )
+            .await?
+            .map(|row| row.bytes("plan"))
+            .transpose()
+        })
+    }
+
     // A checkpoint save: the checkpoint, the row's counters and, when it
     // moved, its status, in one transaction. The plan is not written. A
     // settled job is left as it is, its checkpoint not written again.

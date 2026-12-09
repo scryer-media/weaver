@@ -35,6 +35,7 @@ fn every_obfuscation_level_rebuilds_byte_for_byte_from_its_nzb() {
         let state = harness.server.lock();
         rebuild(&posted.nzb, &state, &out.0, false);
         drop(state);
+        place(&out.0, files.iter().map(|(name, _)| name.as_str()));
         assert_set_in(&out.0, &files);
         let outcome = Par2Repairer::new(Par2RepairerOptions::new(
             out.0.clone(),

@@ -3643,6 +3643,29 @@ export const nextJa: LocaleDictionary = {
   "next.posting.planEmptyFiles.other": "ファイル {{count}} 個",
   "next.posting.planEmptyFolders.one": "フォルダー {{count}} 個",
   "next.posting.planEmptyFolders.other": "フォルダー {{count}} 個",
+  "next.posting.renamedTitle.one": "{{count}} 個のファイルの名前が変わります",
+  "next.posting.renamedTitle.other": "{{count}} 個のファイルの名前が変わります",
+  "next.posting.renamedMore.one": "ほか {{count}} 個（一覧にありません）",
+  "next.posting.renamedMore.other": "ほか {{count}} 個（一覧にありません）",
+  "next.posting.renameReason.NOT_UTF8": "UTF-8 ではありません",
+  "next.posting.renameReason.CONTROL_CHARACTER": "制御文字",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "PAR3 では使えません",
+  "next.posting.renameReason.TOO_LONG": "ヘッダー行には長すぎます",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "別のファイルと同じ名前",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "別のフォルダーのファイルと同じ名前",
+  "next.posting.renameSetName":
+    "リカバリセットまたはアーカイブ内の名前: {{name}}",
+  "next.posting.leftOutTitle.one": "システムファイル {{count}} 個を除外",
+  "next.posting.leftOutTitle.other": "システムファイル {{count}} 個を除外",
+  "next.posting.leftOutNote":
+    ".DS_Store や Thumbs.db など、OS がファイルの横に置くファイルは投稿されません。",
+  "next.posting.planFolders": "フォルダー",
+  "next.posting.planFoldersKept":
+    "ファイルはそれぞれの名前で投稿されます。フォルダーはリカバリセットまたはアーカイブだけが保持します。",
+  "next.posting.planFoldersLost":
+    "ファイルはそれぞれの名前で投稿され、フォルダーはどこにも保持されません。ダウンロードするとすべて 1 つのフォルダーに入ります。",
   "next.posting.planRecoveryNote":
     "ジョブと一緒に投稿されるリカバリーファイルです。ペイロードの {{share}} にあたります。",
   "next.posting.planRecoveryNoteBare":

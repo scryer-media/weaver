@@ -24,6 +24,7 @@ pub(crate) fn plan() -> JobPlan {
             WalkedFile {
                 path: base.join("set/a b.bin"),
                 name: "set/a b.bin".into(),
+                posted: "a b.bin".into(),
                 size: 70 * 716_800,
                 modified: FileTime {
                     secs: -5,
@@ -33,13 +34,17 @@ pub(crate) fn plan() -> JobPlan {
             WalkedFile {
                 path: base.join("set/ünï.bin"),
                 name: "set/ünï.bin".into(),
+                posted: "ünï.bin".into(),
                 size: 1,
                 modified: FileTime { secs: 7, nanos: 0 },
             },
         ],
         base,
         empty_files: vec!["set/empty".into()],
+        empty_paths: vec![PathBuf::from("/data/jobs/set/empty")],
         empty_dirs: vec!["set/nothing".into()],
+        renames: Renames::default(),
+        left_out: LeftOut::default(),
         archive: None,
         par2: Some(Par2Shape {
             slice_bytes: 716_800,
@@ -385,14 +390,15 @@ fn an_older_newer_or_unknown_version_is_refused() {
     let plan = plan();
     let mut plan_bytes = encode_plan(&plan).unwrap();
     let mut checkpoint_bytes = checkpoint().encode().unwrap();
-    assert_eq!(plan_bytes[4..6], 4u16.to_le_bytes());
+    assert_eq!(plan_bytes[4..6], 5u16.to_le_bytes());
     assert_eq!(checkpoint_bytes[4..6], 2u16.to_le_bytes());
     // A plan of format 2, saved before PAR3 had a shape of its own, is
     // refused rather than read under the new shape. Format 3 is read (see
-    // `a_format_3_plan_reads_each_file_from_its_name`).
-    for found in [0u16, 1, 2, 5] {
+    // `a_format_3_plan_reads_each_file_from_its_name`), and so is format 4
+    // (see `a_format_4_plan_loads_with_no_renames`).
+    for found in [0u16, 1, 2, 6] {
         plan_bytes[4..6].copy_from_slice(&found.to_le_bytes());
-        let refused = ResumeError::Version { found, expected: 4 };
+        let refused = ResumeError::Version { found, expected: 5 };
         assert_eq!(decode_plan(&plan_bytes).unwrap_err(), refused);
     }
     for found in [0u16, 1, 3] {
@@ -647,6 +653,7 @@ fn a_plan_at_the_job_bound_encodes() {
         })
         .collect();
     plan.empty_files.clear();
+    plan.empty_paths.clear();
     plan.empty_dirs.clear();
     let bytes = encode_plan(&plan).unwrap();
     assert!(bytes.len() < MAX_RESUME_BYTES / 2, "{}", bytes.len());
@@ -691,17 +698,74 @@ fn lone_plan() -> JobPlan {
     file.path = plan.base.join("deep/er/a b.bin");
     plan.files = vec![file];
     plan.empty_files.clear();
+    plan.empty_paths.clear();
     plan.empty_dirs.clear();
     plan
+}
+
+// `plan` as a plan saved before format 5 loads: each file posted under its
+// set name.
+fn posted_as_named(plan: &JobPlan) -> JobPlan {
+    let mut plan = plan.clone();
+    for file in &mut plan.files {
+        file.posted = file.name.clone();
+    }
+    plan
+}
+
+// Where the files start in a plan's bytes of format 4 or before: past its
+// version, name, folder and file count.
+fn files_at_before_5(plan: &JobPlan) -> usize {
+    6 + 4 + plan.name.len() + 4 + plan.base.to_str().unwrap().len() + 4
+}
+
+// The plan's bytes in format 4: no renames ahead of its name, no root after
+// its folder, no posted name option after each file's name, and no
+// empty-file read paths after its archive. `plan` must list no renames,
+// have its folder as its root, post each file under its set name's last
+// part, and read every empty file from its name.
+fn as_format_4(plan: &JobPlan) -> Vec<u8> {
+    let bytes = encode_plan(plan).unwrap();
+    assert_eq!(bytes[6..14], [0; 8], "no renames");
+    assert_eq!(
+        bytes[bytes.len() - 4..],
+        [0; 4],
+        "every empty file at its name"
+    );
+    let mut out = bytes[..6].to_vec();
+    out[4..6].copy_from_slice(&4u16.to_le_bytes());
+    let head = files_at_before_5(plan) - 6 - 4;
+    let mut at = 14;
+    out.extend_from_slice(&bytes[at..at + head]);
+    at += head;
+    assert_eq!(bytes[at..at + 4], [0; 4], "the root is the job's folder");
+    at += 4;
+    out.extend_from_slice(&bytes[at..at + 4]);
+    at += 4;
+    for file in &plan.files {
+        let name = 4 + file.name.len();
+        out.extend_from_slice(&bytes[at..at + name]);
+        at += name;
+        assert_eq!(bytes[at], 0, "{} is posted under its last part", file.name);
+        at += 1;
+        let read = if bytes[at] == 0 {
+            1
+        } else {
+            1 + 4 + u32::from_le_bytes(bytes[at + 1..at + 5].try_into().unwrap()) as usize
+        };
+        out.extend_from_slice(&bytes[at..at + read + 20]);
+        at += read + 20;
+    }
+    out.extend_from_slice(&bytes[at..bytes.len() - 4]);
+    out
 }
 
 // The plan's bytes in format 3: no read path option after each file's
 // name. Every file of `plan` must be read from its name.
 fn as_format_3(plan: &JobPlan) -> Vec<u8> {
-    let mut bytes = encode_plan(plan).unwrap();
+    let mut bytes = as_format_4(plan);
     bytes[4..6].copy_from_slice(&3u16.to_le_bytes());
-    let base = plan.base.to_str().unwrap();
-    let mut at = 6 + 4 + plan.name.len() + 4 + base.len() + 4;
+    let mut at = files_at_before_5(plan);
     for file in &plan.files {
         at += 4 + file.name.len();
         assert_eq!(bytes.remove(at), 0, "{} is read from its name", file.name);
@@ -710,35 +774,155 @@ fn as_format_3(plan: &JobPlan) -> Vec<u8> {
     bytes
 }
 
-// The one file of a job keeps the path it is read from apart from the name
-// it is posted under, through a save and a load.
+// The format 4 bytes of a one-file `plan` whose file is read from `path`
+// below its folder, as that format saved a lone file below its base.
+fn lone_as_format_4(plan: &JobPlan, path: &[u8]) -> Vec<u8> {
+    let mut at_name = plan.clone();
+    at_name.files[0].path = at_name.base.join(&at_name.files[0].name);
+    let mut bytes = as_format_4(&at_name);
+    let at = files_at_before_5(plan) + 4 + plan.files[0].name.len();
+    assert_eq!(bytes[at], 0);
+    let mut option = vec![1];
+    option.extend_from_slice(&(path.len() as u32).to_le_bytes());
+    option.extend_from_slice(path);
+    bytes.splice(at..=at, option);
+    bytes
+}
+
+// The one file of a job keeps the path it is read from apart from its name,
+// through a save and a load, with no read path saved: the plan's root is
+// its folder.
 #[test]
 fn a_lone_file_below_the_base_is_read_from_its_path_after_a_load() {
     let plan = lone_plan();
+    let bytes = encode_plan(&plan).unwrap();
+    assert!(!bytes.windows(15).any(|window| window == b"deep/er/a b.bin"));
+    assert!(bytes.windows(7).any(|window| window == b"deep/er"));
     let decoded = decode(&plan).unwrap();
     assert_eq!(decoded, plan);
     assert_eq!(decoded.files[0].name, "a b.bin");
     assert_eq!(decoded.files[0].path, plan.base.join("deep/er/a b.bin"));
 }
 
-// A file read from its name saves no read path: the plan's bytes are those
-// of format 3 but for one zero byte a file, and its version.
+// A file read from its name below the root saves no read path, and one
+// posted under its name's last part no posted name: with no renames, the
+// plan's bytes are those of format 3 but for two zero bytes a file, the
+// empty renames list, root and empty-file read paths, and its version.
 #[test]
 fn a_file_read_from_its_name_saves_no_read_path() {
     let plan = plan();
     let bytes = encode_plan(&plan).unwrap();
-    assert_eq!(as_format_3(&plan).len(), bytes.len() - plan.files.len());
+    assert_eq!(
+        as_format_3(&plan).len(),
+        bytes.len() - 2 * plan.files.len() - 16
+    );
+}
+
+// A plan saved in format 4, before names were cleaned, loads with no
+// renames and each file posted under its set name, as it was posted; its
+// bytes are format 5's but for the version, the root, the posted name
+// options and the two empty lists.
+#[test]
+fn a_format_4_plan_loads_with_no_renames() {
+    let lone = lone_plan();
+    for (plan, bytes) in [
+        (plan(), as_format_4(&plan())),
+        (lone.clone(), lone_as_format_4(&lone, b"deep/er/a b.bin")),
+    ] {
+        let decoded = decode_plan(&bytes).unwrap();
+        assert_eq!(decoded, posted_as_named(&plan));
+        assert_eq!(plan_renames(&bytes).unwrap(), Renames::default());
+        for len in 0..bytes.len() {
+            assert!(decode_plan(&bytes[..len]).is_err(), "cut at {len}");
+        }
+    }
+}
+
+// Cleaned names keep their read paths, files and empty files alike, and the
+// renames, through a save and a load; the renames read from the head alone
+// are the same.
+#[test]
+fn cleaned_names_keep_their_read_paths_and_renames() {
+    let mut plan = plan();
+    plan.files[0].name = "set/a_b.bin".into();
+    plan.files[0].posted = "a_b.bin".into();
+    plan.files[0].path = plan.base.join("set/a\u{1}b.bin");
+    plan.files[1].posted = "u.bin".into();
+    plan.empty_files = vec!["set/_mpty".into()];
+    plan.empty_paths = vec![plan.base.join("elsewhere/\u{1}mpty")];
+    let mut reasons = RenameReasons::default();
+    reasons.insert(crate::names::RenameReason::ControlCharacter);
+    plan.renames = Renames {
+        listed: vec![Rename {
+            from: "set/a\u{1}b.bin".into(),
+            to: Some("a_b.bin".into()),
+            set_name: "set/a_b.bin".into(),
+            reasons,
+        }],
+        count: 1,
+    };
+    let bytes = encode_plan(&plan).unwrap();
+    assert_eq!(decode_plan(&bytes).unwrap(), plan);
+    assert_eq!(plan_renames(&bytes).unwrap(), plan.renames);
+    for len in 0..bytes.len() {
+        assert!(decode_plan(&bytes[..len]).is_err(), "cut at {len}");
+    }
+    // A listed count past the total, or reasons no rule gives, are refused.
+    let mut listed_past = bytes.clone();
+    listed_past[6..10].copy_from_slice(&0u32.to_le_bytes());
+    assert_eq!(
+        decode_plan(&listed_past),
+        Err(ResumeError::Value("the listed renames"))
+    );
+    let mut bad_reasons = bytes.clone();
+    let at =
+        6 + 4 + 4 + 4 + "set/a\u{1}b.bin".len() + 1 + 4 + "a_b.bin".len() + 4 + "set/a_b.bin".len();
+    assert_eq!(bad_reasons[at], reasons.bits());
+    bad_reasons[at] = 0;
+    assert_eq!(
+        decode_plan(&bad_reasons),
+        Err(ResumeError::Value("a rename's reasons"))
+    );
+    // Two files posted under one name, or a posted name with a folder, are
+    // refused.
+    let mut twice = plan.clone();
+    twice.files[1].posted = "a_b.bin".into();
+    assert_eq!(
+        decode_plan(&encode_plan(&twice).unwrap()),
+        Err(ResumeError::Value("a file's posted name, twice"))
+    );
+    let mut folder = plan.clone();
+    folder.files[1].posted = "set/u.bin".into();
+    assert_eq!(
+        decode_plan(&encode_plan(&folder).unwrap()),
+        Err(ResumeError::Value("a file's posted name"))
+    );
+}
+
+// A read path that is not UTF-8 is saved as the platform's bytes.
+#[cfg(unix)]
+#[test]
+fn a_read_path_that_is_not_utf8_is_saved_as_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    let mut plan = plan();
+    plan.files[0].name = "set/bad_.bin".into();
+    plan.files[0].path = plan
+        .base
+        .join(std::ffi::OsStr::from_bytes(b"set/bad\xff\xfe.bin"));
+    let bytes = encode_plan(&plan).unwrap();
+    assert!(bytes.windows(4).any(|window| window == b"\xff\xfe.b"));
+    assert_eq!(decode_plan(&bytes).unwrap(), plan);
 }
 
 // A plan saved in format 3, before read paths were saved, still loads: each
-// file is read from its name, as it was.
+// file is read from its name and posted under it, as it was.
 #[test]
 fn a_format_3_plan_reads_each_file_from_its_name() {
     let plan = plan();
     let bytes = as_format_3(&plan);
     assert_eq!(bytes[4..6], 3u16.to_le_bytes());
     let decoded = decode_plan(&bytes).unwrap();
-    assert_eq!(decoded, plan);
+    assert_eq!(decoded, posted_as_named(&plan));
     for file in &decoded.files {
         assert_eq!(file.path, plan.base.join(&file.name));
     }
@@ -748,38 +932,62 @@ fn a_format_3_plan_reads_each_file_from_its_name() {
     }
 }
 
-// A read path the walk could not have made is refused: one outside the
-// base, one whose last part is not the file's name, and one beside other
-// entries (the walk keeps a file's path as its name there).
+// A read path the walk could not have made is refused: one with an empty,
+// `.` or `..` part, one outside the base, and in format 4, one whose last
+// part is not the file's name or beside other entries (that walk kept a
+// file's path as its name there). From format 5 any file may be read from
+// a path other than its name, and a root the same way.
 #[test]
 fn a_read_path_the_walk_could_not_make_is_refused() {
-    // Saved over a read path of the same length, `..` parts are refused as
-    // a name the walk could not make.
-    let bytes = encode_plan(&lone_plan()).unwrap();
-    let (good, bad): (&[u8], &[u8]) = (b"deep/er/a b.bin", b"../e/../a b.bin");
-    let at = bytes
-        .windows(good.len())
-        .position(|window| window == good)
-        .unwrap();
-    let mut changed = bytes.clone();
-    changed[at..at + bad.len()].copy_from_slice(bad);
+    // Saved over a read path of the same length, `..`, `.` and empty parts
+    // are refused, in a file's read path and in the root.
+    let mut elsewhere = plan();
+    elsewhere.files[1].path = elsewhere.base.join("deep/er/a b.bin");
+    let lone = encode_plan(&lone_plan()).unwrap();
+    for (bytes, good) in [
+        (encode_plan(&elsewhere).unwrap(), &b"deep/er/a b.bin"[..]),
+        (lone, b"deep/er"),
+    ] {
+        let at = bytes
+            .windows(good.len())
+            .position(|window| window == good)
+            .unwrap();
+        for bad in [
+            &b"../e/../a b.bin"[..],
+            b"deep/./a b.bin.",
+            b"deep//a b.bin..",
+            b"/eep/er/a b.bin",
+        ] {
+            let bad = &bad[..good.len()];
+            let mut changed = bytes.clone();
+            changed[at..at + bad.len()].copy_from_slice(bad);
+            assert_eq!(
+                decode_plan(&changed),
+                Err(ResumeError::Value("a file's read path")),
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+    }
+    assert_eq!(decode(&elsewhere).unwrap(), elsewhere);
+
+    let lone = lone_plan();
     assert_eq!(
-        decode_plan(&changed),
-        Err(ResumeError::Value("a file's name"))
+        decode_plan(&lone_as_format_4(&lone, b"deep/er/other.bin")),
+        Err(ResumeError::Value("a file's read path"))
     );
-
-    let mut plan = lone_plan();
-    plan.files[0].path = plan.base.join("deep/er/other.bin");
-    assert_eq!(decode(&plan), Err(ResumeError::Value("a file's read path")));
-
-    let mut plan = lone_plan();
-    plan.empty_dirs = vec!["nothing".into()];
-    assert_eq!(decode(&plan), Err(ResumeError::Value("a file's read path")));
+    let mut beside = lone_plan();
+    beside.empty_dirs = vec!["nothing".into()];
+    assert_eq!(decode(&beside).unwrap(), beside);
+    assert_eq!(
+        decode_plan(&lone_as_format_4(&beside, b"deep/er/a b.bin")),
+        Err(ResumeError::Value("a file's read path"))
+    );
 
     // A file outside the base is not saved at all.
     for outside in ["/elsewhere/a b.bin", "/data/jobs/../a b.bin"] {
-        let mut plan = lone_plan();
-        plan.files[0].path = PathBuf::from(outside);
+        let mut plan = plan();
+        plan.files[1].path = PathBuf::from(outside);
         assert_eq!(
             encode_plan(&plan),
             Err(ResumeError::Value("a file outside the job's folder")),

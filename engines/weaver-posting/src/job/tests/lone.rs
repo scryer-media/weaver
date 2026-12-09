@@ -23,7 +23,8 @@ fn loaded(plan: &JobPlan) -> JobPlan {
 
 // `root` with `big.bin` at `folder`, and the job of it planned from `root`
 // with `input`, saved and loaded, beside the job of it planned from
-// `folder` with the file's bare name.
+// `folder` with the file's bare name. The file is posted under its bare
+// name; its set name is its path below the picked input.
 fn plans(root: &Path, folder: &str, input: &str, settings: JobSettings) -> (JobPlan, JobPlan) {
     let at = root.join(folder);
     std::fs::create_dir_all(&at).unwrap();
@@ -31,9 +32,19 @@ fn plans(root: &Path, folder: &str, input: &str, settings: JobSettings) -> (JobP
     let below = loaded(&plan_job("big", root, &[PathBuf::from(input)], settings.clone()).unwrap());
     let direct = plan_job("big", &at, &[PathBuf::from("big.bin")], settings).unwrap();
     assert_eq!(below.files.len(), 1);
-    assert_eq!(below.files[0].name, "big.bin");
+    assert_eq!(below.files[0].posted, "big.bin");
     assert_eq!(below.files[0].path, at.join("big.bin"));
-    assert_eq!(below.files, direct.files);
+    let set_name = Path::new(folder)
+        .strip_prefix(input)
+        .ok()
+        .filter(|inside| !inside.as_os_str().is_empty())
+        .map_or("big.bin".to_owned(), |inside| {
+            format!("{}/big.bin", inside.display())
+        });
+    assert_eq!(below.files[0].name, set_name);
+    if set_name == "big.bin" {
+        assert_eq!(below.files, direct.files);
+    }
     (below, direct)
 }
 
@@ -50,13 +61,25 @@ fn posted_nzb(plan: &JobPlan) -> Vec<u8> {
 // Stopped mid-post and resumed from its last checkpoint, the job of a file
 // one or two folders below the base ends with the NZB of the file posted
 // from its own folder: the bare name in every subject and in the PAR2 set.
+// Picked through a folder above its own, it ends with the NZB of the same
+// job run whole: the bare name in every subject, and its path below the
+// picked folder in the PAR2 set.
 #[test]
 fn a_lone_file_below_the_base_posts_and_resumes_as_from_its_folder() {
-    // The file named, and a folder whose one file it is.
-    for (folder, input) in [("sub", "sub/big.bin"), ("a/b", "a/b/big.bin"), ("a/b", "a")] {
+    // The file named, its own folder, and a folder above its own.
+    for (folder, input) in [
+        ("sub", "sub/big.bin"),
+        ("a/b", "a/b/big.bin"),
+        ("a/b", "a/b"),
+        ("a/b", "a"),
+    ] {
         let root = dir("tree");
         let (plan, direct) = plans(&root.0, folder, input, settings(Obfuscation::None));
-        let expected = posted_nzb(&direct);
+        let expected = if plan.files[0].name == "big.bin" {
+            posted_nzb(&direct)
+        } else {
+            posted_nzb(&plan)
+        };
         let names: Vec<String> = parse_nzb(&expected)
             .unwrap()
             .files
@@ -139,7 +162,7 @@ fn a_job_of_many_files_loads_and_posts_as_walked() {
     let plan = loaded(&walked);
     assert_eq!(plan, walked);
     for file in &plan.files {
-        assert_eq!(file.path, root.0.join(&file.name));
+        assert_eq!(file.path, root.0.join("set").join(&file.name));
     }
     let nzb = posted_nzb(&plan);
     assert_eq!(nzb, posted_nzb(&walked));
@@ -149,6 +172,6 @@ fn a_job_of_many_files_loads_and_posts_as_walked() {
         .iter()
         .map(|file| file.filename().unwrap().to_owned())
         .collect();
-    assert!(names.contains(&"set/sub/multi.bin".to_owned()), "{names:?}");
+    assert!(names.contains(&"multi.bin".to_owned()), "{names:?}");
     assert!(names.contains(&"set.par2".to_owned()), "{names:?}");
 }

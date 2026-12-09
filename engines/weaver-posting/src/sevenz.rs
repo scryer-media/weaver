@@ -151,6 +151,7 @@ pub(crate) fn sevenz_payload<C: Clock>(
         let _ = work.written.set(WalkedFile {
             path: path.clone(),
             name: archive.name.clone(),
+            posted: archive.name.clone(),
             size: built.parts.file_size(),
             modified: crate::walk::FileTime { secs: 0, nanos: 0 },
         });

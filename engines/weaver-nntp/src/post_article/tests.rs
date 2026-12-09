@@ -440,6 +440,44 @@ fn a_header_line_over_998_octets_is_refused_naming_the_header() {
     );
 }
 
+// The `=ybegin` line is held to 998 octets without its CRLF, by every entry
+// that writes it, and its measured length is the line as written.
+#[test]
+fn a_ybegin_line_over_998_octets_is_refused() {
+    let raw = b"data";
+    let newsgroups = groups();
+    // "=ybegin part=1 total=2 line=128 size=4 name=" is 44 octets.
+    let longest = "n".repeat(998 - 44);
+    let mut fits = part(4);
+    fits.name = &longest;
+    assert_eq!(ybegin_line_octets(&fits), 998);
+    let mut out = Vec::new();
+    build_article(&headers(&newsgroups), &fits, raw, &mut out).unwrap();
+    let body = &out[out.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4..];
+    let line_end = body.windows(2).position(|w| w == b"\r\n").unwrap();
+    assert_eq!(line_end, 998);
+    assert!(body.starts_with(b"=ybegin part=1 total=2 line=128 size=4 name=nnn"));
+
+    let over = "n".repeat(998 - 43);
+    let mut past = part(4);
+    past.name = &over;
+    let refused = || Some(PostArticleError::YbeginTooLong { octets: 999 });
+    assert_eq!(
+        build_article(&headers(&newsgroups), &past, raw, &mut Vec::new()).err(),
+        refused()
+    );
+    let mut kept = b"kept".to_vec();
+    assert_eq!(write_ybegin(&past, 4, &mut kept).err(), refused());
+    assert_eq!(
+        write_head(&headers(&newsgroups), &past, 4, &mut kept).err(),
+        refused()
+    );
+    assert_eq!(kept, b"kept");
+
+    // The header bound and the line it measures.
+    assert_eq!(header_line_octets("Subject", 989), 998);
+}
+
 fn xorshift(seed: &mut u64) -> u64 {
     *seed ^= *seed << 13;
     *seed ^= *seed >> 7;

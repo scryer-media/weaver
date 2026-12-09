@@ -190,7 +190,9 @@ windows-sys = { version = "0.101", default-features = false }
 # authenticates the index packet, and the verifiers and repairer take the
 # caller's `ReadStrategy`. `blake3` is named because `default-features = false`
 # leaves it off; it builds no GPU code. `wgpu` and `crypto-rust` stay off.
-par2-rs = { version = "0.15.1", default-features = false, features = ["crypto-aws-lc", "blake3"] }
+# 0.15.2 adds `Par2Creator::with_source_names`: posting records each file
+# under its set name while reading it from its own path.
+par2-rs = { version = "0.15.2", default-features = false, features = ["crypto-aws-lc", "blake3"] }
 # Native PAR3 verification and repair; shares CPU arithmetic with PAR2.
 # 0.4.1 is a floor, not just a preference: before it, a session alone on the
 # budget that could not fit its own admitted packets was reported as peer
@@ -456,3 +458,8 @@ lto = false
 # repository: the e2e harness's Weaver image build refuses such a manifest, and
 # any build without that exact checkout cannot compile the workspace. When a
 # rarpar change is needed, publish it and bump the requirement here instead.
+
+# Development only: par2-rs 0.15.2 from a local rarpar checkout until it is
+# published. Removed, with its `Cargo.lock` entry, before any release.
+[patch.crates-io]
+par2-rs = { path = "../../../rarpar/.worktrees/par2-named-sources/crates/par2-rs" }

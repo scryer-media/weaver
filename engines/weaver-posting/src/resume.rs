@@ -7,11 +7,22 @@
 // stored: each is a function of the seed, the file, the part and its try.
 //
 // Byte form, little-endian. The plan: the magic `WPJP`, a u16 format
-// version (4), then the job's name, folder, files (each with the path it is
-// read from when that is not its name), PAR2 and PAR3 shapes and settings,
-// and in 7z mode the archive's member decisions (a stored flag per file) and
-// where its LZMA2 folders start. A plan of format 3 has no read paths: each
-// of its files is read from its name. The checkpoint: the magic `WPJC`, a u16
+// version (5), the entries named otherwise than they were read (their
+// count, then the first few: set name as read, posted name as an option,
+// set name, each cut for display, and a byte of reasons), then the job's
+// name, folder, the root its set names are read below (a read path, empty
+// for the folder itself), files (each with its set name, its posted name
+// when that is not the set name's last part, and the path it is read from
+// when that is not its set name below the root), PAR2 and PAR3 shapes and
+// settings, in 7z mode the archive's member decisions (a stored flag per
+// file) and where its LZMA2 folders start, and last the paths empty files
+// are read from where those are not their names below the root (index and
+// path). A read path is a u32 length and its parts joined by `/`, as the
+// platform names them: bytes on Unix, UTF-8 elsewhere, relative to the
+// job's folder. A plan of format 4 has no renames, root, posted names or
+// empty-file paths, and a read path only for a job's one file below its
+// base; a plan of format 3 has no read paths: each of its files is read from
+// its name. Before format 5 a file is posted under its set name. The checkpoint: the magic `WPJC`, a u16
 // format version (2), the files the job made in staging (name, size and
 // BLAKE3 hash each, once whole), then per posted file: delivered bitmap,
 // exceptions, the time its first article was accepted, its ship mark, and
@@ -26,6 +37,7 @@
 // is a u32 length and the bitmap's own byte form. Each value is at most
 // `MAX_RESUME_BYTES`, written or read.
 
+use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -39,9 +51,10 @@ use crate::delivered::{DeliveredDecodeError, DeliveredParts};
 use crate::driver::{FileCheckpoint, PartException, PostCheckpoint, PostLimits, WholeFileHashes};
 use crate::identity::{IdentityPlan, JobSeed, Obfuscation};
 use crate::job::{JobPlan, JobSettings, Recovery, check_job_name, validate_settings};
+use crate::names::{MAX_LISTED_NAME_BYTES, MAX_LISTED_RENAMES, Rename, RenameReasons, Renames};
 use crate::par2_sizing::{MAX_INPUT_BLOCKS, Par2Shape, max_slice_bytes};
 use crate::par3_sizing::{Par3Shape, par3_input_blocks, par3_shape_for};
-use crate::walk::{FileTime, WalkedFile, check_name, duplicate_name};
+use crate::walk::{FileTime, LeftOut, WalkedFile, check_name, duplicate_name};
 
 const PLAN_MAGIC: &[u8; 4] = b"WPJP";
 const CHECKPOINT_MAGIC: &[u8; 4] = b"WPJC";
@@ -49,10 +62,13 @@ const CHECKPOINT_MAGIC: &[u8; 4] = b"WPJC";
 // with one metadata copy a file.
 // 4: a file read from a path other than its name (a job's one file in a
 // folder below its base, posted under its bare name) saves that path.
-pub const PLAN_FORMAT_VERSION: u16 = 4;
-// The plan formats a saved plan is read in. A plan of format 3 differs from
-// 4 only in having no read paths.
-pub const PLAN_FORMATS_READ: [u16; 2] = [3, PLAN_FORMAT_VERSION];
+// 5: names are cleaned when the job is planned, so any file or empty file
+// may be read from a path other than its name, saved as the platform's
+// bytes; the renames are listed first. A file has a set name, below the
+// root its input was picked from, and a posted name.
+pub const PLAN_FORMAT_VERSION: u16 = 5;
+// The plan formats a saved plan is read in.
+pub const PLAN_FORMATS_READ: [u16; 3] = [3, 4, PLAN_FORMAT_VERSION];
 pub const CHECKPOINT_FORMAT_VERSION: u16 = 2;
 
 // The format tag of a checkpoint's archive section.
@@ -111,9 +127,98 @@ pub fn encode_plan(plan: &JobPlan) -> Result<Vec<u8>, ResumeError> {
 
 pub fn decode_plan(bytes: &[u8]) -> Result<JobPlan, ResumeError> {
     let (mut input, version) = Reader::open(bytes, PLAN_MAGIC, &PLAN_FORMATS_READ, "plan")?;
-    let plan = read_plan(&mut input, version)?;
+    let renames = read_renames(&mut input, version)?;
+    let mut plan = read_plan(&mut input, version)?;
+    plan.renames = renames;
+    if version >= 5 {
+        read_empty_paths(&mut input, &mut plan)?;
+    }
     input.end()?;
     Ok(plan)
+}
+
+// The renames a saved plan lists, read from its head alone; none for a plan
+// saved before names were cleaned.
+pub fn plan_renames(bytes: &[u8]) -> Result<Renames, ResumeError> {
+    let (mut input, version) = Reader::open(bytes, PLAN_MAGIC, &PLAN_FORMATS_READ, "plan")?;
+    read_renames(&mut input, version)
+}
+
+fn write_renames(out: &mut Writer, renames: &Renames) {
+    out.u32(renames.count as u32);
+    out.u32(renames.listed.len() as u32);
+    for rename in &renames.listed {
+        out.str(&rename.from);
+        out.option(rename.to.as_ref(), |out, to| out.str(to));
+        out.str(&rename.set_name);
+        out.u8(rename.reasons.bits());
+    }
+}
+
+fn read_renames(input: &mut Reader<'_>, version: u16) -> Result<Renames, ResumeError> {
+    if version < 5 {
+        return Ok(Renames::default());
+    }
+    let count = input.u32()? as usize;
+    let listed = input.list(RENAME_LEAST, |input| {
+        let from = input.string()?;
+        let to = input.option(Reader::string)?;
+        let set_name = input.string()?;
+        if [Some(&from), to.as_ref(), Some(&set_name)]
+            .into_iter()
+            .flatten()
+            .any(|name| name.len() > MAX_LISTED_NAME_BYTES)
+        {
+            return Err(ResumeError::Value("a listed rename's length"));
+        }
+        let reasons = RenameReasons::from_bits(input.u8()?)
+            .ok_or(ResumeError::Value("a rename's reasons"))?;
+        Ok(Rename {
+            from,
+            to,
+            set_name,
+            reasons,
+        })
+    })?;
+    if listed.len() > MAX_LISTED_RENAMES || listed.len() != count.min(MAX_LISTED_RENAMES) {
+        return Err(ResumeError::Value("the listed renames"));
+    }
+    Ok(Renames { listed, count })
+}
+
+// The paths of empty files read from other than their names below `root`,
+// by index.
+fn write_empty_paths(out: &mut Writer, plan: &JobPlan, root: &Path) -> Result<(), ResumeError> {
+    let mut elsewhere = Vec::new();
+    for (index, (name, path)) in plan.empty_files.iter().zip(&plan.empty_paths).enumerate() {
+        if root.join(name) != *path {
+            elsewhere.push((index, read_path(&plan.base, path)?));
+        }
+    }
+    out.u32(elsewhere.len() as u32);
+    for (index, read_from) in elsewhere {
+        out.u32(index as u32);
+        out.raw(&read_from);
+    }
+    Ok(())
+}
+
+fn read_empty_paths(input: &mut Reader<'_>, plan: &mut JobPlan) -> Result<(), ResumeError> {
+    let mut after = 0;
+    let elsewhere = input.list(U32_LEAST + STRING_LEAST, |input| {
+        let index = input.u32()? as usize;
+        let path = read_path_bytes(input)?;
+        Ok((index, path))
+    })?;
+    for (index, path) in elsewhere {
+        // Ascending, each once, and inside the list.
+        if index < after || index >= plan.empty_paths.len() {
+            return Err(ResumeError::Value("an empty file's read path"));
+        }
+        after = index + 1;
+        plan.empty_paths[index] = joined_path(&plan.base, &path)?;
+    }
+    Ok(())
 }
 
 impl PostCheckpoint {
@@ -183,20 +288,31 @@ fn read_staged(input: &mut Reader<'_>) -> Result<RecoveryFile, ResumeError> {
 }
 
 fn write_plan(out: &mut Writer, plan: &JobPlan) -> Result<(), ResumeError> {
+    write_renames(out, &plan.renames);
     out.str(&plan.name);
     let base = plan
         .base
         .to_str()
         .ok_or_else(|| ResumeError::BaseNotUtf8(plan.base.clone()))?;
     out.str(base);
+    let root = plan_root(plan);
+    out.raw(&match root.strip_prefix(&plan.base) {
+        Ok(below) if below.as_os_str().is_empty() => Vec::new(),
+        _ => read_path(&plan.base, &root)?,
+    });
     out.u32(plan.files.len() as u32);
     for file in &plan.files {
-        let read_from = read_path(&plan.base, file)?;
         out.str(&file.name);
         out.option(
-            (read_from != file.name).then_some(&read_from),
-            |out, path| out.str(path),
+            (file.posted != last_part(&file.name)).then_some(&file.posted),
+            |out, posted| out.str(posted),
         );
+        let read_from = if root.join(&file.name) == file.path {
+            None
+        } else {
+            Some(read_path(&plan.base, &file.path)?)
+        };
+        out.option(read_from.as_ref(), |out, path| out.raw(path));
         out.u64(file.size);
         out.u64(file.modified.secs as u64);
         out.u32(file.modified.nanos);
@@ -227,22 +343,121 @@ fn write_plan(out: &mut Writer, plan: &JobPlan) -> Result<(), ResumeError> {
         }
         out.u64(archive.coded_at);
     });
-    Ok(())
+    write_empty_paths(out, plan, &root)
 }
 
-// Where `file` is read from: its path relative to `base`, its parts joined
-// by `/`.
-fn read_path(base: &Path, file: &WalkedFile) -> Result<String, ResumeError> {
+// The folder a plan's set names are read below, for most of its entries: the
+// first file's or empty file's path with its set name's parts taken off,
+// when that is inside the job's folder; else the folder itself. Saving it
+// saves no read path for an entry read from its set name below it.
+fn plan_root(plan: &JobPlan) -> PathBuf {
+    let first = plan
+        .files
+        .first()
+        .map(|file| (file.name.as_str(), file.path.as_path()))
+        .or_else(|| {
+            plan.empty_files
+                .first()
+                .zip(plan.empty_paths.first())
+                .map(|(name, path)| (name.as_str(), path.as_path()))
+        });
+    first
+        .and_then(|(name, path)| path.ancestors().nth(name.split('/').count()))
+        .filter(|root| root.starts_with(&plan.base))
+        .map_or_else(|| plan.base.clone(), Path::to_path_buf)
+}
+
+// A set name's last part.
+fn last_part(name: &str) -> &str {
+    name.rsplit('/').next().unwrap_or(name)
+}
+
+// Where a file is read from: `path` relative to `base`, its parts joined by
+// `/`, as the platform names them.
+fn read_path(base: &Path, path: &Path) -> Result<Vec<u8>, ResumeError> {
     let outside = || ResumeError::Value("a file outside the job's folder");
-    let relative = file.path.strip_prefix(base).map_err(|_| outside())?;
-    let mut parts = Vec::new();
+    let relative = path.strip_prefix(base).map_err(|_| outside())?;
+    let mut joined = Vec::new();
     for component in relative.components() {
         let Component::Normal(part) = component else {
             return Err(outside());
         };
-        parts.push(part.to_str().ok_or(ResumeError::NotUtf8)?);
+        if !joined.is_empty() {
+            joined.push(b'/');
+        }
+        joined.extend_from_slice(&part_bytes(part)?);
     }
-    Ok(parts.join("/"))
+    if joined.is_empty() {
+        return Err(outside());
+    }
+    Ok(joined)
+}
+
+#[cfg(unix)]
+fn part_bytes(part: &std::ffi::OsStr) -> Result<Vec<u8>, ResumeError> {
+    use std::os::unix::ffi::OsStrExt;
+    Ok(part.as_bytes().to_vec())
+}
+
+#[cfg(not(unix))]
+fn part_bytes(part: &std::ffi::OsStr) -> Result<Vec<u8>, ResumeError> {
+    part.to_str()
+        .map(|part| part.as_bytes().to_vec())
+        .ok_or(ResumeError::NotUtf8)
+}
+
+// A saved read path, refused unless the walk could have read from it:
+// parts joined by `/`, none empty, `.` or `..` or holding a NUL byte, so
+// that joined to the base it stays inside it.
+fn read_path_bytes(input: &mut Reader<'_>) -> Result<Vec<u8>, ResumeError> {
+    let len = input.u32()? as usize;
+    let path = input.take(len)?.to_vec();
+    check_read_path(&path)?;
+    Ok(path)
+}
+
+fn check_read_path(path: &[u8]) -> Result<(), ResumeError> {
+    let refused = || ResumeError::Value("a file's read path");
+    if path.is_empty() || path.contains(&0) {
+        return Err(refused());
+    }
+    for part in path.split(|byte| *byte == b'/') {
+        if part.is_empty() || part == b"." || part == b".." {
+            return Err(refused());
+        }
+    }
+    Ok(())
+}
+
+// `base` joined with a read path from `read_path_bytes`, each part one plain
+// component of this platform.
+fn joined_path(base: &Path, path: &[u8]) -> Result<PathBuf, ResumeError> {
+    let mut joined = base.to_path_buf();
+    for part in path.split(|byte| *byte == b'/') {
+        let part = os_part(part)?;
+        let mut components = Path::new(part).components();
+        if !matches!(
+            (components.next(), components.next()),
+            (Some(Component::Normal(only)), None) if only == part
+        ) {
+            return Err(ResumeError::Value("a file's read path"));
+        }
+        joined.push(part);
+    }
+    Ok(joined)
+}
+
+#[cfg(unix)]
+fn os_part(part: &[u8]) -> Result<&std::ffi::OsStr, ResumeError> {
+    use std::os::unix::ffi::OsStrExt;
+    Ok(std::ffi::OsStr::from_bytes(part))
+}
+
+#[cfg(not(unix))]
+fn os_part(part: &[u8]) -> Result<&std::ffi::OsStr, ResumeError> {
+    std::str::from_utf8(part)
+        .map(std::ffi::OsStr::new)
+        .map_err(|_| ResumeError::NotUtf8)
 }
 
 fn read_plan(input: &mut Reader<'_>, version: u16) -> Result<JobPlan, ResumeError> {
@@ -251,25 +466,62 @@ fn read_plan(input: &mut Reader<'_>, version: u16) -> Result<JobPlan, ResumeErro
         return Err(ResumeError::Value("a job's name"));
     }
     let base = PathBuf::from(input.string()?);
+    let root = if version >= 5 {
+        let len = input.u32()? as usize;
+        if len == 0 {
+            base.clone()
+        } else {
+            let path = input.take(len)?.to_vec();
+            check_read_path(&path)?;
+            joined_path(&base, &path)?
+        }
+    } else {
+        base.clone()
+    };
     // Format 3 saves no read path: each file is read from its name.
     let read_paths = version >= 4;
-    let file_least = FILE_LEAST + usize::from(read_paths);
+    let file_least = FILE_LEAST + usize::from(read_paths) + usize::from(version >= 5);
     let mut read_elsewhere = false;
     let files = input.list(file_least, |input| {
         let name = walked_name(input)?;
+        // Before format 5 a file is posted under its set name.
+        let posted = if version >= 5 {
+            match input.option(Reader::string)? {
+                Some(posted) => {
+                    if posted.contains('/') || check_name(&posted).is_err() {
+                        return Err(ResumeError::Value("a file's posted name"));
+                    }
+                    posted
+                }
+                None => last_part(&name).to_owned(),
+            }
+        } else {
+            name.clone()
+        };
         let read_from = if read_paths {
-            input.option(walked_name)?
+            input.option(read_path_bytes)?
         } else {
             None
         };
-        // Only the walk's bare name of a file below the base differs from
-        // where the file is read: the name is the path's last part.
-        if let Some(path) = &read_from {
-            if path.rsplit_once('/').map(|(_, bare)| bare) != Some(name.as_str()) {
+        // In format 4 only the walk's bare name of a file below the base
+        // differs from where the file is read: the name is the path's last
+        // part.
+        if let Some(path) = &read_from
+            && version == 4
+        {
+            let bare = path
+                .rsplit(|byte| *byte == b'/')
+                .next()
+                .filter(|_| path.contains(&b'/'));
+            if bare != Some(name.as_bytes()) {
                 return Err(ResumeError::Value("a file's read path"));
             }
             read_elsewhere = true;
         }
+        let path = match &read_from {
+            Some(read_from) => joined_path(&base, read_from)?,
+            None => root.join(&name),
+        };
         let size = input.u64()?;
         let secs = input.u64()? as i64;
         let nanos = input.u32()?;
@@ -277,16 +529,22 @@ fn read_plan(input: &mut Reader<'_>, version: u16) -> Result<JobPlan, ResumeErro
             return Err(ResumeError::Value("a modified time's nanoseconds"));
         }
         Ok(WalkedFile {
-            path: base.join(read_from.as_deref().unwrap_or(&name)),
+            path,
             name,
+            posted,
             size,
             modified: FileTime { secs, nanos },
         })
     })?;
     let empty_files = input.list(STRING_LEAST, walked_name)?;
     let empty_dirs = input.list(STRING_LEAST, walked_name)?;
+    let empty_paths = empty_files.iter().map(|name| root.join(name)).collect();
     if duplicate_name(&files, &empty_files).is_some() {
         return Err(ResumeError::Value("a file's name, twice"));
+    }
+    let mut posted = HashSet::with_capacity(files.len());
+    if !files.iter().all(|file| posted.insert(file.posted.as_str())) {
+        return Err(ResumeError::Value("a file's posted name, twice"));
     }
     // The walk names a file by its bare name only when it is the job's one
     // entry.
@@ -362,10 +620,13 @@ fn read_plan(input: &mut Reader<'_>, version: u16) -> Result<JobPlan, ResumeErro
         base,
         files,
         empty_files,
+        empty_paths,
         empty_dirs,
         archive,
         par2,
         par3,
+        renames: Renames::default(),
+        left_out: LeftOut::default(),
         settings,
     })
 }
@@ -749,6 +1010,12 @@ impl Writer {
         self.bytes(value.as_bytes());
     }
 
+    // Bytes as a string is written, not held to UTF-8.
+    fn raw(&mut self, value: &[u8]) {
+        self.u32(value.len() as u32);
+        self.bytes(value);
+    }
+
     fn strs(&mut self, values: &[String]) {
         self.u32(values.len() as u32);
         for value in values {
@@ -791,8 +1058,12 @@ const ENTRY_LEAST: usize = 4 + 1 + 1 + 8 + 1 + 8;
 // packed CRC.
 const BLOCK_LEAST: usize = 4 + 4 + 4 + 8 + 4 + 4 + 4;
 // A file: name length, size, modified seconds and nanoseconds; from format
-// 4, one more byte for its read path's option.
+// 4, one more byte for its read path's option, and from format 5 one for its
+// posted name's.
 const FILE_LEAST: usize = 4 + 8 + 8 + 4;
+// A listed rename: its two names' lengths, the posted name's option byte and
+// its reasons.
+const RENAME_LEAST: usize = 4 + 1 + 4 + 1;
 // A recovery file: name length, size and BLAKE3.
 const RECOVERY_LEAST: usize = 4 + 8 + 32;
 // A file's checkpoint: bitmap length, the bitmap's version and part count,

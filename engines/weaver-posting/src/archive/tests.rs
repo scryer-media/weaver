@@ -10,6 +10,7 @@ fn walked(name: &str, size: u64) -> WalkedFile {
     WalkedFile {
         path: PathBuf::from("/nowhere").join(name),
         name: name.to_owned(),
+        posted: name.rsplit('/').next().unwrap().to_owned(),
         size,
         modified: FileTime { secs: 0, nanos: 0 },
     }

@@ -14,6 +14,7 @@ use weaver_nntp::pool_fixtures::{
     FixtureServer, pool_client, pool_client_of, port_route, same_route,
 };
 use weaver_nntp::route_dialer::RouteDialer;
+use weaver_posting::RenameReason;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_composition::Database;
 use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity, StorageRoot};
@@ -392,7 +393,7 @@ impl Instance {
                 Arc::new(move || client.clone()),
             ),
         };
-        env.seeds = Arc::new(|| [7; 32]);
+        env.seeds = Arc::new(|| Ok([7; 32]));
         env.clock = Arc::new(PostingClock::fixed_unix(DATE));
         env
     }
@@ -535,7 +536,7 @@ async fn a_created_job_posts_and_writes_its_nzb() {
         .map(|file| file.filename().unwrap().to_owned())
         .collect();
     assert!(
-        names.contains("show/a.bin") && names.contains("show/b.bin"),
+        names.contains("a.bin") && names.contains("b.bin"),
         "{names:?}"
     );
     let segments: usize = parsed.files.iter().map(|file| file.segments.len()).sum();
@@ -777,6 +778,154 @@ async fn compress_past_the_memory_is_refused_at_plan() {
     service.shutdown().await;
 }
 
+fn write_input(root: &Path, name: &str, data: &[u8]) {
+    let path = root.join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, data).unwrap();
+}
+
+fn with_recovery(root: &Path, inputs: &[PathBuf], recovery: RecoverySetting) -> CreateRequest {
+    CreateRequest {
+        overrides: PostingSettings {
+            recovery: Some(recovery),
+            ..PostingSettings::default()
+        },
+        ..request(root, inputs)
+    }
+}
+
+// A file in a folder below the picked one posts under its bare name: the
+// plan lists no rename for it, says its folder is carried by the recovery
+// set alone, and with no recovery set that no folder is carried. The
+// operating system's own files are left out and listed, and the NZB names
+// each file by its bare name. With PAR2 on, inputs from two folders post
+// too, each under its bare name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_in_a_folder_posts_under_its_bare_name() {
+    let root = temp();
+    write_input(root.path(), "show/deep/er/movie.bin", &bytes(100_000, 1));
+    write_input(root.path(), "show/small.bin", b"small");
+    write_input(root.path(), "show/.DS_Store", b"metadata");
+    write_input(root.path(), "other/b.bin", b"other");
+    let server = Arc::new(Server::start());
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+
+    let two = [
+        PathBuf::from("show/small.bin"),
+        PathBuf::from("other/b.bin"),
+    ];
+    let job = service
+        .create(with_recovery(root.path(), &two, RecoverySetting::Par2))
+        .await
+        .unwrap();
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+    let nzb = read_nzb(&row);
+    let parsed = weaver_nzb::parse_nzb(&nzb).unwrap();
+    let mut posted: Vec<&str> = parsed
+        .files
+        .iter()
+        .filter_map(|file| file.filename())
+        .filter(|name| !name.contains(".par2"))
+        .collect();
+    posted.sort_unstable();
+    assert_eq!(posted, ["b.bin", "small.bin"]);
+    let text = nzb_text(&nzb);
+    assert!(!text.contains("show/") && !text.contains("other/"));
+    let before = server.posted().len();
+    assert_eq!(before, segments(&nzb));
+
+    let inputs = [PathBuf::from("show")];
+    let request = |recovery| with_recovery(root.path(), &inputs, recovery);
+    let preview = service.plan(request(RecoverySetting::Par2)).await.unwrap();
+    assert_eq!(preview.renames.count, 0);
+    assert!(preview.files_in_folders && !preview.folders_not_carried);
+    assert_eq!(preview.left_out.count, 1);
+    assert_eq!(preview.left_out.listed, [".DS_Store"]);
+    let bare = service.plan(request(RecoverySetting::None)).await.unwrap();
+    assert!(bare.files_in_folders && bare.folders_not_carried);
+
+    let job = service
+        .create(request(RecoverySetting::Par2))
+        .await
+        .unwrap();
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+    assert_eq!(service.renames(job.id).await.unwrap(), None);
+    let nzb = read_nzb(&row);
+    let parsed = weaver_nzb::parse_nzb(&nzb).unwrap();
+    let posted: Vec<&str> = parsed
+        .files
+        .iter()
+        .filter_map(|file| file.filename())
+        .filter(|name| !name.contains(".par2"))
+        .collect();
+    assert_eq!(posted, ["movie.bin", "small.bin"]);
+    let text = nzb_text(&nzb);
+    assert!(!text.contains("deep/") && !text.contains("show/") && !text.contains("DS_Store"));
+    assert_eq!(server.posted().len() - before, segments(&nzb));
+    service.shutdown().await;
+}
+
+fn nzb_text(nzb: &[u8]) -> String {
+    String::from_utf8_lossy(nzb).into_owned()
+}
+
+// With PAR3 on and no 7z, a name PAR3 does not take is cleaned in the PAR3
+// set, and listed; it posts under its name as read. With PAR2 beside PAR3
+// the PAR2 set records the same cleaned name. With no recovery set, or PAR2
+// alone, nothing is cleaned: PAR2 takes the name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_par3_does_not_take_is_cleaned_with_par3_on() {
+    let root = temp();
+    write_input(root.path(), "show/what?.bin", &bytes(100_000, 1));
+    write_input(root.path(), "show/ok.bin", &bytes(100_000, 2));
+    let server = Server::start();
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+    let inputs = [PathBuf::from("show")];
+    let with = |recovery| with_recovery(root.path(), &inputs, recovery);
+
+    let preview = service.plan(with(RecoverySetting::Par3)).await.unwrap();
+    assert_eq!(preview.renames.count, 1);
+    // The set names it cleaned; it posts under the name as read.
+    assert_eq!(preview.renames.listed[0].from, "what?.bin");
+    assert_eq!(preview.renames.listed[0].set_name, "what_.bin");
+    assert_eq!(preview.renames.listed[0].to.as_deref(), Some("what?.bin"));
+    assert!(
+        preview.renames.listed[0]
+            .reasons
+            .contains(RenameReason::NotAllowedInPar3)
+    );
+    let both = service
+        .plan(with(RecoverySetting::Par2AndPar3))
+        .await
+        .unwrap();
+    assert_eq!(both.renames, preview.renames);
+    for recovery in [RecoverySetting::Par2, RecoverySetting::None] {
+        let kept = service.plan(with(recovery)).await.unwrap();
+        assert_eq!(kept.renames.count, 0);
+    }
+
+    for (recovery, posted) in [
+        (RecoverySetting::Par3, "what?.bin"),
+        (RecoverySetting::Par2AndPar3, "what?.bin"),
+        (RecoverySetting::None, "what?.bin"),
+    ] {
+        let job = service.create(with(recovery)).await.unwrap();
+        let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+        let nzb = read_nzb(&row);
+        let parsed = weaver_nzb::parse_nzb(&nzb).unwrap();
+        assert!(
+            parsed
+                .files
+                .iter()
+                .any(|file| file.filename() == Some(posted)),
+            "{posted}"
+        );
+    }
+    service.shutdown().await;
+}
+
 // One job runs at a time: a second waits Queued until the first settles.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_job_waits_for_the_first() {
@@ -835,17 +984,24 @@ async fn pause_then_resume_posts_the_same_nzb() {
 }
 
 // A job whose one file sits in a folder below its base (named, or as the
-// one file of a folder two deep) posts it under its bare name from its own
-// path, through the saved plan: paused mid-post and resumed, it ends with
-// the NZB of the file posted from its own folder.
+// one file of its folder two deep) posts it under its bare name from its
+// own path, through the saved plan: paused mid-post and resumed, it ends
+// with the NZB of the file posted from its own folder. Picked through the
+// folder above its own, it posts under its bare name too, to the NZB of
+// the same job run whole, whose PAR2 set names it by its path below the
+// picked folder.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lone_file_below_the_base_posts_and_resumes_as_from_its_folder() {
-    for (folder, input) in [("sub", "sub/big.bin"), ("a/b", "a")] {
+    for (folder, input) in [("sub", "sub/big.bin"), ("a/b", "a/b"), ("a/b", "a")] {
         let root = temp();
         let at = root.path().join(folder);
         std::fs::create_dir_all(&at).unwrap();
         std::fs::write(at.join("big.bin"), bytes(300_000, 9)).unwrap();
-        let reference = reference_nzb(&at, &[PathBuf::from("big.bin")]).await;
+        let reference = if input == "a" {
+            reference_nzb(root.path(), &[PathBuf::from(input)]).await
+        } else {
+            reference_nzb(&at, &[PathBuf::from("big.bin")]).await
+        };
         let names: Vec<String> = weaver_nzb::parse_nzb(&reference)
             .unwrap()
             .files
@@ -2202,26 +2358,50 @@ async fn a_job_saved_with_a_format_3_plan_posts() {
     // start.
     service.shutdown().await;
     drop(service);
+    // Format 3 saved each file under its name below the job's folder, so
+    // the plan is of the inputs' own folder. Format 3 is format 5 less its
+    // renames list (empty here, 8 bytes after the version), its root (empty
+    // here, 4 bytes after the folder), its empty-file read paths (an empty
+    // list, 4 bytes at the end), and the posted name and read path options,
+    // two zero bytes after each file's name for files posted under their
+    // name and read from it.
+    let show = root.path().join("show");
+    let names: Vec<PathBuf> = files
+        .iter()
+        .map(|file| PathBuf::from(file.file_name().unwrap()))
+        .collect();
     let plan = plan_job(
         "show",
-        root.path(),
-        &files,
+        &show,
+        &names,
         preview
             .settings
             .job_settings(JobSeed([7; 32]), DATE.as_secs()),
     )
     .unwrap();
-    // Format 3 is format 4 less the read path option, a zero byte after
-    // each file's name for files read from their names.
-    let mut bytes = encode_plan(&plan).unwrap();
-    bytes[4..6].copy_from_slice(&3u16.to_le_bytes());
+    let saved = encode_plan(&plan).unwrap();
+    assert_eq!(saved[6..14], [0; 8]);
+    assert_eq!(saved[saved.len() - 4..], [0; 4]);
     let base = plan.base.to_str().unwrap();
-    let mut at = 6 + 4 + plan.name.len() + 4 + base.len() + 4;
+    let head = 4 + plan.name.len() + 4 + base.len();
+    let mut bytes = saved[..6].to_vec();
+    bytes[4..6].copy_from_slice(&3u16.to_le_bytes());
+    let mut at = 14;
+    bytes.extend_from_slice(&saved[at..at + head]);
+    at += head;
+    assert_eq!(saved[at..at + 4], [0; 4]);
+    at += 4;
+    bytes.extend_from_slice(&saved[at..at + 4]);
+    at += 4;
     for file in &plan.files {
+        bytes.extend_from_slice(&saved[at..at + 4 + file.name.len()]);
         at += 4 + file.name.len();
-        assert_eq!(bytes.remove(at), 0);
-        at += 8 + 8 + 4;
+        assert_eq!(saved[at..at + 2], [0, 0]);
+        at += 2;
+        bytes.extend_from_slice(&saved[at..at + 20]);
+        at += 20;
     }
+    bytes.extend_from_slice(&saved[at..saved.len() - 4]);
     let db = instance.db.clone();
     let (size, root_dir) = (preview.size, base.to_owned());
     let id = blocking(move || {

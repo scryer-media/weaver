@@ -486,6 +486,21 @@ export function planEmptyText(
   });
 }
 
+/** What happens to the folders a plan's files sit in; null when every file is in its picked folder. */
+export function planFoldersText(
+  t: Translate,
+  plan: { filesInFolders: boolean; foldersNotCarried: boolean },
+): string | null {
+  if (!plan.filesInFolders) {
+    return null;
+  }
+  return t(
+    plan.foldersNotCarried
+      ? "next.posting.planFoldersLost"
+      : "next.posting.planFoldersKept",
+  );
+}
+
 /**
  * The recovery size as a share of the payload: whole percent, or one
  * decimal place below 10%; null for an empty payload.

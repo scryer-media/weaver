@@ -3689,6 +3689,32 @@ export const nextEs: LocaleDictionary = {
   "next.posting.planEmptyFiles.other": "{{count}} archivos",
   "next.posting.planEmptyFolders.one": "{{count}} carpeta",
   "next.posting.planEmptyFolders.other": "{{count}} carpetas",
+  "next.posting.renamedTitle.one":
+    "{{count}} archivo tendrá un nombre cambiado",
+  "next.posting.renamedTitle.other":
+    "{{count}} archivos tendrán un nombre cambiado",
+  "next.posting.renamedMore.one": "{{count}} más, sin listar",
+  "next.posting.renamedMore.other": "{{count}} más, sin listar",
+  "next.posting.renameReason.NOT_UTF8": "No es UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Carácter de control",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "No permitido en PAR3",
+  "next.posting.renameReason.TOO_LONG":
+    "Demasiado largo para una línea de cabecera",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Mismo nombre que otro archivo",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Mismo nombre que un archivo de otra carpeta",
+  "next.posting.renameSetName":
+    "En el conjunto de recuperación o el archivo comprimido: {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} archivo del sistema omitido",
+  "next.posting.leftOutTitle.other": "{{count}} archivos del sistema omitidos",
+  "next.posting.leftOutNote":
+    "Los archivos que el sistema operativo guarda junto a los tuyos, como .DS_Store o Thumbs.db, no se publican.",
+  "next.posting.planFolders": "Carpetas",
+  "next.posting.planFoldersKept":
+    "Los archivos se publican con su propio nombre; solo el conjunto de recuperación o el archivo comprimido conserva sus carpetas.",
+  "next.posting.planFoldersLost":
+    "Los archivos se publican con su propio nombre y nada conserva sus carpetas: una descarga los deja todos en una carpeta.",
   "next.posting.planRecoveryNote":
     "Los archivos de recuperación publicados con el trabajo: {{share}} de los datos útiles.",
   "next.posting.planRecoveryNoteBare":

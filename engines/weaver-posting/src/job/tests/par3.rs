@@ -38,7 +38,7 @@ fn plan_set(root: &Path, settings: JobSettings) -> JobPlan {
 }
 
 // Every `.par3` file the NZB names, in `out`.
-fn par3_carriers(nzb: &[u8], out: &Path) -> Vec<PathBuf> {
+pub(super) fn par3_carriers(nzb: &[u8], out: &Path) -> Vec<PathBuf> {
     parse_nzb(nzb)
         .unwrap()
         .files
@@ -64,7 +64,7 @@ fn par3_set(carriers: &[PathBuf]) -> Par3Set {
 // The set's files in `out` checked against `carriers` by the `par3-rs`
 // repair session; a set that is not complete is repaired in place. Returns
 // what the session found before any repair.
-fn session_repair(carriers: &[PathBuf], out: &Path) -> RepairStatus {
+pub(super) fn session_repair(carriers: &[PathBuf], out: &Path) -> RepairStatus {
     session_repair_in(carriers, out, ExecutionOptions::default())
 }
 
@@ -237,7 +237,7 @@ fn par3_only_and_with_par2_post_a_set_that_repairs_a_lost_part() {
 
         let names: Vec<&str> = posted.files.iter().map(|file| file.name.as_str()).collect();
         let mut at = files.len();
-        let payload: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+        let payload: Vec<&str> = files.iter().map(|(name, _)| posted_name(name)).collect();
         assert_eq!(names[..at], payload[..]);
         if recovery.par2() {
             assert_eq!(names[at], "set.par2");
@@ -265,13 +265,14 @@ fn par3_only_and_with_par2_post_a_set_that_repairs_a_lost_part() {
         let multi = posted
             .files
             .iter()
-            .find(|file| file.name == "set/sub/multi.bin")
+            .find(|file| file.name == "multi.bin")
             .unwrap();
         let lost = multi.message_ids[1].clone();
         let damaged = |out: &Path| {
             let mut state = harness.server.lock();
             let held = state.store.remove(&lost);
             rebuild(&posted.nzb, &state, out, false);
+            place(out, files.iter().map(|(name, _)| name.as_str()));
             if let Some(held) = held {
                 state.store.insert(lost.clone(), held);
             }
@@ -284,14 +285,14 @@ fn par3_only_and_with_par2_post_a_set_that_repairs_a_lost_part() {
         assert_eq!(set.block_size(), plan.settings.article_bytes);
         assert_eq!(set.recovery_blocks().len() as u64, shape.recovery_blocks);
         let described: Vec<&str> = set.files().iter().map(|file| file.path()).collect();
-        assert!(described.contains(&"set/empty.bin"), "{described:?}");
+        assert!(described.contains(&"empty.bin"), "{described:?}");
         let directories: Vec<&str> = set.directories().iter().map(|dir| dir.path()).collect();
-        assert!(directories.contains(&"set/nothing"), "{directories:?}");
+        assert!(directories.contains(&"nothing"), "{directories:?}");
         assert_eq!(session_repair(&carriers, &out.0), RepairStatus::Ready);
         for (name, data) in &files {
             assert_eq!(&std::fs::read(out.0.join(name)).unwrap(), data, "{name}");
         }
-        assert_eq!(std::fs::read(out.0.join("set/empty.bin")).unwrap(), b"");
+        assert_eq!(std::fs::read(out.0.join("empty.bin")).unwrap(), b"");
         assert_eq!(session_repair(&carriers, &out.0), RepairStatus::Complete);
 
         if recovery.par2() {
@@ -535,6 +536,7 @@ fn create_big(
     crate::recovery::create_par3(
         &plan.files,
         &plan.empty_files,
+        &plan.empty_paths,
         &plan.empty_dirs,
         &crate::recovery::Par3Request {
             staging,
@@ -732,6 +734,7 @@ fn a_created_par3_set_verifies_and_repairs_a_damaged_file() {
     let staged = crate::recovery::create_par3(
         &plan.files,
         &plan.empty_files,
+        &plan.empty_paths,
         &plan.empty_dirs,
         &crate::recovery::Par3Request {
             staging: &staging.0,
@@ -745,18 +748,20 @@ fn a_created_par3_set_verifies_and_repairs_a_damaged_file() {
     )
     .unwrap();
     let carriers: Vec<PathBuf> = staged.iter().map(|file| file.path.clone()).collect();
-    assert_eq!(session_repair(&carriers, &root.0), RepairStatus::Complete);
+    // The set names each file by its path below the picked folder.
+    let set = root.0.join("set");
+    assert_eq!(session_repair(&carriers, &set), RepairStatus::Complete);
 
-    let damaged = root.0.join("set/sub/multi.bin");
+    let damaged = set.join("sub/multi.bin");
     let mut bytes = std::fs::read(&damaged).unwrap();
     bytes[70_000] ^= 0xff;
     bytes[140_000] ^= 0x01;
     std::fs::write(&damaged, &bytes).unwrap();
-    assert_eq!(session_repair(&carriers, &root.0), RepairStatus::Ready);
+    assert_eq!(session_repair(&carriers, &set), RepairStatus::Ready);
     for (name, data) in &files {
-        assert_eq!(&std::fs::read(root.0.join(name)).unwrap(), data, "{name}");
+        assert_eq!(&std::fs::read(set.join(name)).unwrap(), data, "{name}");
     }
-    assert_eq!(session_repair(&carriers, &root.0), RepairStatus::Complete);
+    assert_eq!(session_repair(&carriers, &set), RepairStatus::Complete);
 }
 
 // A job of 4,001 small files and one of two articles: PAR2 grows its slice
@@ -805,6 +810,7 @@ fn a_par3_set_of_article_blocks_repairs_one_lost_article() {
     let staged = crate::recovery::create_par3(
         &plan.files,
         &plan.empty_files,
+        &plan.empty_paths,
         &plan.empty_dirs,
         &crate::recovery::Par3Request {
             staging: &staging.0,
@@ -827,7 +833,7 @@ fn a_par3_set_of_article_blocks_repairs_one_lost_article() {
         let mut execution = ExecutionOptions::default();
         execution.memory = par3_rs::runtime::MemoryBudget::new(1 << 30);
         execution.retained_bytes = 1 << 30;
-        session_repair_in(&carriers, &root.0, execution)
+        session_repair_in(&carriers, &set, execution)
     };
     assert_eq!(repair(), RepairStatus::Complete);
 
@@ -1072,6 +1078,7 @@ fn par3_memory_bytes_is_enough_to_make_the_set() {
             crate::recovery::create_par3(
                 &plan.files,
                 &plan.empty_files,
+                &plan.empty_paths,
                 &plan.empty_dirs,
                 &crate::recovery::Par3Request {
                     staging: &staging.0,
@@ -1108,7 +1115,8 @@ fn once_plan(plan: &JobPlan, shape: &Par3Shape, memory_limit: usize) -> Creation
         .chain(
             plan.empty_files
                 .iter()
-                .map(|name| (name.as_str(), plan.base.join(name))),
+                .zip(&plan.empty_paths)
+                .map(|(name, path)| (name.as_str(), path.clone())),
         );
     for (index, (name, path)) in paths.enumerate() {
         access.insert(SourceId(index as u64), path);
@@ -1154,6 +1162,7 @@ fn a_set_is_written_at_the_sizes_of_one_metadata_copy() {
     let staged = crate::recovery::create_par3(
         &plan.files,
         &plan.empty_files,
+        &plan.empty_paths,
         &plan.empty_dirs,
         &crate::recovery::Par3Request {
             staging: &staging.0,
@@ -1188,9 +1197,9 @@ fn a_set_is_written_at_the_sizes_of_one_metadata_copy() {
             .collect::<Vec<_>>(),
     );
     let directories: Vec<&str> = set.directories().iter().map(|dir| dir.path()).collect();
-    assert!(directories.contains(&"set/nothing"), "{directories:?}");
+    assert!(directories.contains(&"nothing"), "{directories:?}");
     let files: Vec<&str> = set.files().iter().map(|file| file.path()).collect();
-    assert!(files.contains(&"set/empty.bin"), "{files:?}");
+    assert!(files.contains(&"empty.bin"), "{files:?}");
 
     let made = once_plan(&plan, &shape, 16 << 20);
     let requirements = made.requirements();
@@ -1226,6 +1235,7 @@ fn a_set_over_cohorts_is_written_under_its_planned_names() {
     let staged = crate::recovery::create_par3(
         &plan.files,
         &plan.empty_files,
+        &plan.empty_paths,
         &plan.empty_dirs,
         &crate::recovery::Par3Request {
             staging: &staging.0,

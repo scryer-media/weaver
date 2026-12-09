@@ -126,7 +126,6 @@ pub fn create_par2(
     if files.is_empty() {
         return Err(RecoveryError::NoInputs);
     }
-    let base = par2_base(files);
     let token = CancellationToken::new();
     let _on_cancel = {
         let token = token.clone();
@@ -136,9 +135,10 @@ pub fn create_par2(
         return Err(RecoveryError::Cancelled);
     }
     let output = request.staging.join(format!("{}.par2", request.stem));
+    // Each file is read from its own path and recorded under its set name.
     let mut options = Par2CreatorOptions::with_output(
         output,
-        Some(base),
+        None,
         files.iter().map(|file| file.path.clone()).collect(),
     );
     options.block_sizing = BlockSizing::Bytes(request.shape.slice_bytes);
@@ -148,7 +148,10 @@ pub fn create_par2(
     options.cancellation = token;
     options.progress = request.progress.clone();
 
-    let creator = Par2Creator::new(options);
+    let creator = Par2Creator::with_source_names(
+        options,
+        files.iter().map(|file| file.name.clone()).collect(),
+    );
     let plan = creator.plan()?;
     let found_volumes: Vec<u32> = plan
         .volumes
@@ -282,6 +285,9 @@ pub(crate) fn par3_execution(memory_limit: usize) -> par3_rs::runtime::Execution
     execution
 }
 
+// The Creator packet's text: the crate's name, no version.
+pub(crate) const PAR3_CREATOR: &str = "par3-rs";
+
 // The creation options of a set of `shape`: its block, its recovery count
 // and its planned geometry as given, never resolved again from the blocks
 // found, so the names and count are the planned ones; volumes of 1, 2, 4,
@@ -296,6 +302,7 @@ pub(crate) fn par3_options(
         codec: shape.codec(),
         volumes: par3_rs::creation::VolumeLayout::Variable,
         execution,
+        creator: PAR3_CREATOR.to_owned(),
         ..par3_rs::creation::CreationOptions::default()
     }
 }
@@ -333,7 +340,8 @@ fn par3_stem(stem: &str) -> &str {
 }
 
 // Write the PAR3 set over `files` into staging, recording `empty_files`
-// and `empty_dirs` (named as the files are) so a repair makes them too.
+// (read from `empty_paths`) and `empty_dirs`, named as the files are, so a
+// repair makes them too.
 // Each recovery file holds one copy of the metadata. Returns the index
 // first, then the volumes by size. The plan names its outputs before it
 // writes; they must be the job's. The set is written whole in the job's work
@@ -344,6 +352,7 @@ fn par3_stem(stem: &str) -> &str {
 pub fn create_par3(
     files: &[WalkedFile],
     empty_files: &[String],
+    empty_paths: &[PathBuf],
     empty_dirs: &[String],
     request: &Par3Request<'_>,
     cancel: &PostCancel,
@@ -378,18 +387,17 @@ pub fn create_par3(
         }));
     }
 
-    let base = par2_base(files);
     let mut access = DiskSourceAccess::with_options(execution.clone());
     let mut sources = Vec::with_capacity(files.len() + empty_files.len());
-    // A file is read from its own path; an empty file, recorded by name
-    // alone, sits at its name below the set's base.
+    // Each file and empty file is read from its own path.
     let sources_at = files
         .iter()
         .map(|file| (file.name.as_str(), file.path.clone()))
         .chain(
             empty_files
                 .iter()
-                .map(|name| (name.as_str(), base.join(name))),
+                .zip(empty_paths)
+                .map(|(name, path)| (name.as_str(), path.clone())),
         );
     for (index, (name, path)) in sources_at.enumerate() {
         let source = SourceId(index as u64);
@@ -664,17 +672,4 @@ pub(crate) fn hash_file(path: &Path) -> std::io::Result<[u8; 32]> {
     let mut hasher = blake3::Hasher::new();
     hasher.update_reader(std::fs::File::open(path)?)?;
     Ok(*hasher.finalize().as_bytes())
-}
-
-// The folder the files' names are relative to: each name has as many parts
-// as the file's path has below it.
-fn par2_base(files: &[WalkedFile]) -> PathBuf {
-    let first = &files[0];
-    let depth = first.name.split('/').count();
-    first
-        .path
-        .ancestors()
-        .nth(depth)
-        .unwrap_or_else(|| Path::new("."))
-        .to_path_buf()
 }

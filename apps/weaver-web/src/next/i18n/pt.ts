@@ -3674,6 +3674,31 @@ export const nextPt: LocaleDictionary = {
   "next.posting.planEmptyFiles.other": "{{count}} ficheiros",
   "next.posting.planEmptyFolders.one": "{{count}} pasta",
   "next.posting.planEmptyFolders.other": "{{count}} pastas",
+  "next.posting.renamedTitle.one": "{{count}} ficheiro terá um nome alterado",
+  "next.posting.renamedTitle.other":
+    "{{count}} ficheiros terão um nome alterado",
+  "next.posting.renamedMore.one": "mais {{count}}, não listado",
+  "next.posting.renamedMore.other": "mais {{count}}, não listados",
+  "next.posting.renameReason.NOT_UTF8": "Não é UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Carácter de controlo",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Não permitido no PAR3",
+  "next.posting.renameReason.TOO_LONG":
+    "Demasiado longo para uma linha de cabeçalho",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Mesmo nome que outro ficheiro",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Mesmo nome que um ficheiro noutra pasta",
+  "next.posting.renameSetName":
+    "No conjunto de recuperação ou no arquivo: {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} ficheiro de sistema omitido",
+  "next.posting.leftOutTitle.other": "{{count}} ficheiros de sistema omitidos",
+  "next.posting.leftOutNote":
+    "Os ficheiros que o sistema operativo guarda junto aos seus, como .DS_Store ou Thumbs.db, não são publicados.",
+  "next.posting.planFolders": "Pastas",
+  "next.posting.planFoldersKept":
+    "Os ficheiros são publicados com o próprio nome; só o conjunto de recuperação ou o arquivo guarda as suas pastas.",
+  "next.posting.planFoldersLost":
+    "Os ficheiros são publicados com o próprio nome e nada guarda as suas pastas: uma transferência coloca-os todos numa só pasta.",
   "next.posting.planRecoveryNote":
     "Os ficheiros de recuperação publicados com a tarefa: {{share}} dos dados úteis.",
   "next.posting.planRecoveryNoteBare":

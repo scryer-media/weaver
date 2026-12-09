@@ -100,7 +100,15 @@ job (`UploadJob.servers`) and holds after a restart.
   `SEVEN_Z` job its `archiveName` and whether it compresses; any empty files and folders
   (`emptyFileCount`, `emptyDirCount`), said as packed when
   `packsEmptyEntries` is true, recorded in the PAR3 set when
-  `par3RecordsEmptyEntries` is true, and not posted otherwise; the
+  `par3RecordsEmptyEntries` is true, and not posted otherwise; when
+  `renamedFiles.count` is above 0, that many entries have a changed name,
+  with the `listed` ones as `from` → `to` (posted) and `setName` (in the
+  set) and their reasons (`references/codes-and-statuses.md`); when
+  `filesInFolders` is true, that files post under their bare names and only
+  the recovery set or archive keeps their folders, and when
+  `foldersNotCarried` is true, that nothing keeps the folders; when
+  `leftOutFiles.count` is above 0, that many operating system files are
+  left out; the
   servers it would post to (`postingServers`), each by its `host` and
   whether its posts take its own posting route (`POSTING_ROUTE`) or its
   download route (`DOWNLOAD_ROUTE`), each one with `mayPost` false as not
