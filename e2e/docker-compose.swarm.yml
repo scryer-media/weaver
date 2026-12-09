@@ -6,8 +6,9 @@
 # a bind mount under it.
 #
 # Every BitTorrent packet travels on `swarm`, an internal network with no
-# route out. The clients, the tracker and the web seed sit on it alone;
-# Weaver sits on it and on the project's default network. The harness
+# route out. The clients (three qBittorrents, rqbit and Transmission), the
+# tracker and the web seed sit on it alone; Weaver sits on it and on the
+# project's default network. The harness
 # reaches the clients' control APIs through swarm-api, the one container on
 # both networks besides Weaver, with one engine-assigned port on 127.0.0.1 per
 # API. No container name, network name or host port is fixed.
@@ -108,14 +109,23 @@ services:
     volumes:
       - ${SWARM_RUN_DIR:?run through the swarm-public flow}/rqbit:/payload
 
-  swarm-biglybt:
-    image: ${SWARM_BIGLYBT_IMAGE:-swarm-biglybt:local}
+  # Transmission, run as the daemon alone over the settings.json the run
+  # writes (internal/swarmrig/transmission.go); the image's init and its
+  # environment are not used. Its DHT is off, and its built-in DHT
+  # bootstrap names point at its own loopback as well.
+  swarm-transmission:
+    image: lscr.io/linuxserver/transmission:4.1.4-r0-ls373@sha256:54d90761b75cac1c2af6901ce6edaac037cbd77ce8624236321e33154602f76a
     pull_policy: never
-    build: ./services/swarm-biglybt
     networks: [swarm]
+    user: "65534:65534"
+    entrypoint: ["/usr/bin/transmission-daemon", "--foreground", "--config-dir", "/config"]
+    extra_hosts:
+      - "dht.transmissionbt.com:127.0.0.1"
+      - "router.bittorrent.com:127.0.0.1"
+      - "dht.libtorrent.org:127.0.0.1"
     volumes:
-      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/biglybt-config:/biglybt
-      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/biglybt:/downloads
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/transmission-config:/config
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/transmission:/downloads
 
   # The torrent lane's fixture tracker, under three names: Weaver's tracker
   # rules match a torrent by its tracker's host.
@@ -147,12 +157,13 @@ services:
     image: docker.io/library/nginx:1.31-alpine@sha256:a3554c0d0b48177b1413c26e01f695334428020d9df01243fbae3e11cfd17417
     pull_policy: never
     networks: [default, swarm]
-    depends_on: [swarm-qbt-a, swarm-qbt-b, swarm-qbt-c, swarm-rqbit, swarm-tracker]
+    depends_on: [swarm-qbt-a, swarm-qbt-b, swarm-qbt-c, swarm-rqbit, swarm-tracker, swarm-transmission]
     ports:
       - "127.0.0.1::8081"
       - "127.0.0.1::8082"
       - "127.0.0.1::8083"
       - "127.0.0.1::8084"
       - "127.0.0.1::8085"
+      - "127.0.0.1::8086"
     volumes:
       - ./services/swarm-api/default.conf:/etc/nginx/conf.d/default.conf:ro

@@ -19,11 +19,15 @@ import (
 
 // The swarm-public flow holds the flow's Weaver container to a public swarm
 // of other clients (docker-compose.swarm.yml, run by internal/swarmrig) on a
-// network with no route out: three qBittorrents, rqbit, BiglyBT, the fixture
+// network with no route out: three qBittorrents, rqbit, Transmission, the fixture
 // tracker and a web seed. Each check reads its verdict from the other
 // clients, the tracker's event log or the packet capture.
 
 const swarmFlowName = "swarm-public"
+
+// swarmTransmissionImage is docker-compose.swarm.yml's Transmission image,
+// which the flow does not pull.
+const swarmTransmissionImage = "lscr.io/linuxserver/transmission:4.1.4-r0-ls373@sha256:54d90761b75cac1c2af6901ce6edaac037cbd77ce8624236321e33154602f76a"
 
 // swarmRunDirEnv names the run directory the compose file mounts.
 const swarmRunDirEnv = "SWARM_RUN_DIR"
@@ -37,17 +41,17 @@ var swarmFlowServices = []string{
 	"nntp", "nntp2", "weaver",
 	"swarm-capture",
 	"swarm-qbt-a", "swarm-qbt-b", "swarm-qbt-c", "swarm-qbt-b-capture",
-	"swarm-rqbit", "swarm-biglybt",
+	"swarm-rqbit", "swarm-transmission",
 	"swarm-tracker", "swarm-webseed", "swarm-api",
 }
 
 // swarmFlowLocalImages are the images the flow runs that the release gate
 // does not build on its own: the private-tracker flows' qBittorrent and
-// capture images, and BiglyBT.
+// capture images, and the pinned Transmission image.
 var swarmFlowLocalImages = []struct{ env, fallback, how string }{
 	{"PTR_QBITTORRENT_IMAGE", "ptr-qbittorrent:local", "the ptr task targets or PTR_REBUILD=1 in a tracker flow"},
 	{"", "ptr-tools:local", "the ptr task targets or PTR_REBUILD=1 in a tracker flow"},
-	{"SWARM_BIGLYBT_IMAGE", "swarm-biglybt:local", "services/swarm-biglybt"},
+	{"", swarmTransmissionImage, "pull it by its digest"},
 }
 
 func swarmPublicReleaseFlow() weaverReleaseFlowSpec {

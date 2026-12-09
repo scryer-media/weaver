@@ -27,11 +27,11 @@ const (
 	dirQbtA     = "qbt-a"   // /qbittorrent-downloads of each qBittorrent
 	dirQbtB     = "qbt-b"
 	dirQbtC     = "qbt-c"
-	dirRqbit    = "rqbit"   // /payload of rqbit
-	dirBigly    = "biglybt" // /downloads of BiglyBT
-	dirBiglyCfg = "biglybt-config"
-	dirWebSeed  = "webseed"    // the web seed's document root
-	dirWeaver   = "weaver-src" // weaverSrc in Weaver's container
+	dirRqbit    = "rqbit"               // /payload of rqbit
+	dirTr       = "transmission"        // /downloads of Transmission
+	dirTrCfg    = "transmission-config" // its /config, settings.json
+	dirWebSeed  = "webseed"             // the web seed's document root
+	dirWeaver   = "weaver-src"          // weaverSrc in Weaver's container
 	dirFixtures = "fixtures"
 )
 
@@ -40,10 +40,10 @@ const (
 // inside a folder the caller may place downloads in (TorrentJobInput).
 const weaverSrc = "/data/complete/swarm-src"
 
-// Prepare makes the run directory the compose file mounts, BiglyBT's config
-// included. The flow calls it before the stack starts.
+// Prepare makes the run directory the compose file mounts, Transmission's
+// settings.json included. The flow calls it before the stack starts.
 func Prepare(runDir string) error {
-	for _, d := range []string{dirCapture, dirQbtA, dirQbtB, dirQbtC, dirRqbit, dirBigly, dirWebSeed, dirWeaver, dirFixtures} {
+	for _, d := range []string{dirCapture, dirQbtA, dirQbtB, dirQbtC, dirRqbit, dirTr, dirWebSeed, dirWeaver, dirFixtures} {
 		if err := os.MkdirAll(filepath.Join(runDir, d), 0o777); err != nil {
 			return err
 		}
@@ -51,7 +51,7 @@ func Prepare(runDir string) error {
 		// write.
 		_ = os.Chmod(filepath.Join(runDir, d), 0o777)
 	}
-	return writeBiglyConfig(filepath.Join(runDir, dirBiglyCfg))
+	return writeTransmissionConfig(filepath.Join(runDir, dirTrCfg))
 }
 
 // swarm is one run: every client, its address on the swarm network, and the
@@ -61,7 +61,7 @@ type swarm struct {
 	w          *weaver
 	qa, qb, qc *qbt
 	rq         *rqbit
-	bb         *bigly
+	tm         *transmission
 	tr         *tracker
 	weaverIPs  []string
 	nets       []*net.IPNet
@@ -159,11 +159,18 @@ func setup(ctx context.Context, cfg Config) (*swarm, error) {
 		return nil, err
 	}
 	s.rq = &rqbit{base: rbase, ip: rip, dir: filepath.Join(cfg.RunDir, dirRqbit), http: &http.Client{}}
-	bid, bip, err := ip(svcBiglyBT)
+	_, tip, err := ip(svcTransmission)
 	if err != nil {
 		return nil, err
 	}
-	s.bb = &bigly{container: bid, ip: bip, dir: filepath.Join(cfg.RunDir, dirBigly)}
+	tmbase, err := hostURL(apiTransmission)
+	if err != nil {
+		return nil, err
+	}
+	s.tm = &transmission{base: tmbase, ip: tip, dir: filepath.Join(cfg.RunDir, dirTr), http: &http.Client{}}
+	if err := s.tm.ready(ctx); err != nil {
+		return nil, err
+	}
 	tbase, err := hostURL(apiTracker)
 	if err != nil {
 		return nil, err

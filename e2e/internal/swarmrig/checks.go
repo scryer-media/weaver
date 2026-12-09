@@ -239,16 +239,16 @@ func checkQbtTransfer(ctx context.Context, s *swarm, e *evidence) error {
 	return errors.Join(errs...)
 }
 
-// ---- 2. BiglyBT and rqbit ----
+// ---- 2. Transmission and rqbit ----
 
 func checkOtherClients(ctx context.Context, s *swarm, e *evidence) error {
 	var errs []error
 	if err := s.rqbitBoth(ctx, e); err != nil {
 		errs = append(errs, fmt.Errorf("rqbit: %w", err))
 	}
-	for _, f := range []Format{V1, V2, Hybrid} {
-		if err := s.biglyBoth(ctx, e, f); err != nil {
-			errs = append(errs, fmt.Errorf("BiglyBT %s: %w", f, err))
+	for _, f := range []Format{V1, Hybrid} {
+		if err := s.trBoth(ctx, e, f); err != nil {
+			errs = append(errs, fmt.Errorf("Transmission %s: %w", f, err))
 		}
 	}
 	return errors.Join(errs...)
@@ -353,29 +353,30 @@ func (s *swarm) rqbitBoth(ctx context.Context, e *evidence) error {
 	return errors.Join(errs...)
 }
 
-// biglyBoth: BiglyBT seeds and Weaver takes it beside a qBittorrent leecher;
-// then BiglyBT takes a second torrent that only Weaver and a qBittorrent
-// leecher hold, and its peer view must show bytes from Weaver.
-func (s *swarm) biglyBoth(ctx context.Context, e *evidence, f Format) error {
+// trBoth: Transmission seeds and Weaver takes it from Transmission alone;
+// then Transmission takes a second torrent that only Weaver holds. Its
+// metainfo parser keeps the v1 info only (libtransmission/torrent-metainfo.cc
+// ignores "file tree" and "piece layers" and refuses a torrent with no
+// "pieces"), so a v2-only torrent does not load and a hybrid loads as v1:
+// v1 and hybrid. It reads BEP 47 pad files as ordinary files, so a hybrid it
+// seeds needs them on disk.
+func (s *swarm) trBoth(ctx context.Context, e *evidence, f Format) error {
 	var errs []error
-	fix, err := s.fixture(Spec{Name: "bigly-seeds-" + string(f), Format: f, Piece: 64 << 10, Files: twoFiles(2<<20+777, 3<<20), Announce: announceURL(trackerHost)})
+	fix, err := s.fixture(Spec{Name: "tr-seeds-" + string(f), Format: f, Piece: 64 << 10, Files: twoFiles(2<<20+777, 3<<20), Announce: announceURL(trackerHost)})
 	if err != nil {
 		return err
 	}
-	hash := fix.AnnounceHash()
-	if err := place(fix, s.bb.dir); err != nil {
+	if err := place(fix, s.tm.dir); err != nil {
 		return err
 	}
-	if err := copyFile(fix.TorrentPath, filepath.Join(s.bb.dir, filepath.Base(fix.TorrentPath))); err != nil {
+	if err := placePads(fix, s.tm.dir); err != nil {
 		return err
 	}
-	if err := s.bb.add(ctx, "/downloads/"+filepath.Base(fix.TorrentPath), "/downloads"); err != nil {
+	hash, err := s.tm.add(ctx, fix.TorrentPath, transmissionDownloads)
+	if err != nil {
 		return err
 	}
-	if _, err := s.bb.wait(ctx, hash, "seeds "+fix.Spec.Name, func(d *biglyDownload) bool { return d.Completed == 1000 }); err != nil {
-		return err
-	}
-	if err := s.qc.addFile(ctx, fix.TorrentPath, false); err != nil {
+	if _, err := s.tm.wait(ctx, hash, "seeds "+fix.Spec.Name); err != nil {
 		return err
 	}
 	t, err := s.weaverHolds(ctx, fix.TorrentPath, fix)
@@ -384,23 +385,26 @@ func (s *swarm) biglyBoth(ctx context.Context, e *evidence, f Format) error {
 		id = t.ID
 	}
 	if err != nil {
-		errs = append(errs, fmt.Errorf("BiglyBT to Weaver: %w", err))
+		errs = append(errs, fmt.Errorf("Transmission to Weaver: %w", err))
 	} else {
 		got, err := s.weaverFiles(ctx, t, fix)
 		if err != nil {
 			return err
 		}
-		d, _ := s.bb.download(ctx, hash)
+		seed := TransmissionReading{FromPeer: map[string]int64{}, RateFromPeer: map[string]int64{}}
+		if tt, err := s.tm.get(ctx, hash); err == nil && tt != nil {
+			seed.observe(tt)
+		}
 		in := TransferEvidence{Want: fix.FileSHA256, Got: got}
-		e.json(string(f)+"-biglybt-to-weaver.json", map[string]any{"transfer": in, "biglybt": d})
-		if err := Transfer(in); err != nil {
-			errs = append(errs, fmt.Errorf("BiglyBT to Weaver: %w", err))
+		e.json(string(f)+"-transmission-to-weaver.json", map[string]any{"transfer": in, "transmission": seed})
+		if err := errors.Join(Transfer(in), TransmissionSent(seed)); err != nil {
+			errs = append(errs, fmt.Errorf("Transmission to Weaver: %w", err))
 		}
 	}
-	_ = s.bb.command(ctx, "remove", hash)
-	s.clear(ctx, e, hash, id)
+	_ = s.tm.remove(ctx, hash)
+	s.clear(ctx, e, fix.AnnounceHash(), id)
 
-	back, err := s.fixture(Spec{Name: "bigly-takes-" + string(f), Format: f, Piece: 64 << 10, Files: twoFiles(2<<20+777, 3<<20), Announce: announceURL(trackerHost)})
+	back, err := s.fixture(Spec{Name: "tr-takes-" + string(f), Format: f, Piece: 64 << 10, Files: twoFiles(2<<20+777, 3<<20), Announce: announceURL(trackerHost)})
 	if err != nil {
 		return err
 	}
@@ -417,78 +421,43 @@ func (s *swarm) biglyBoth(ctx context.Context, e *evidence, f Format) error {
 	if err := s.qa.drop(ctx, bhash); err != nil {
 		return err
 	}
-	if err := s.qc.addFile(ctx, back.TorrentPath, false); err != nil {
-		return err
-	}
-	in := filepath.Join(s.bb.dir, "in")
-	if err := os.MkdirAll(in, 0o777); err != nil {
-		return err
-	}
-	if err := copyFile(back.TorrentPath, filepath.Join(in, filepath.Base(back.TorrentPath))); err != nil {
-		return err
-	}
-	if err := s.bb.add(ctx, "/downloads/in/"+filepath.Base(back.TorrentPath), "/downloads/from-weaver"); err != nil {
-		return err
-	}
-	defer func() { _ = s.bb.command(ctx, "remove", bhash) }()
-	d, err := s.bb.wait(ctx, bhash, "takes "+back.Spec.Name, func(d *biglyDownload) bool { return d.Completed == 1000 })
+	thash, err := s.tm.add(ctx, back.TorrentPath, transmissionDownloads+"/from-weaver")
 	if err != nil {
 		return errors.Join(append(errs, err)...)
 	}
-	tr := TransferEvidence{Want: back.FileSHA256, Got: hashesIn(back, filepath.Join(s.bb.dir, "from-weaver"))}
-	e.json(string(f)+"-weaver-to-biglybt.json", map[string]any{"transfer": tr, "biglybt": d})
-	if err := Transfer(tr); err != nil {
-		errs = append(errs, fmt.Errorf("Weaver to BiglyBT: %w", err))
+	defer func() { _ = s.tm.remove(ctx, thash) }()
+	r, err := s.tm.wait(ctx, thash, "takes "+back.Spec.Name+" from Weaver")
+	tr := TransferEvidence{Want: back.FileSHA256, Got: hashesIn(back, filepath.Join(s.tm.dir, "from-weaver"))}
+	e.json(string(f)+"-weaver-to-transmission.json", map[string]any{"transfer": tr, "transmission": r})
+	if err != nil {
+		return errors.Join(append(errs, err)...)
 	}
-	if d.HashFails != 0 {
-		errs = append(errs, fmt.Errorf("Weaver to BiglyBT: BiglyBT counts %d hash failures", d.HashFails))
-	}
-	var fromWeaver int64
-	for _, p := range d.Peers {
-		if p.IP == s.w.ip {
-			fromWeaver = p.Downloaded
-		}
-	}
-	if fromWeaver == 0 && d.Downloaded > 0 {
-		// The peer list holds connected peers only; one read before Weaver
-		// disconnected is in the evidence of the wait.
-		errs = append(errs, errors.New("Weaver to BiglyBT: BiglyBT's peer view shows no byte from Weaver"))
+	if err := errors.Join(Transfer(tr), TransmissionTook(r, s.w.ip)); err != nil {
+		errs = append(errs, fmt.Errorf("Weaver to Transmission: %w", err))
 	}
 	return errors.Join(errs...)
 }
 
-// wait waits until BiglyBT lists the torrent and want holds for it, keeping
-// the most bytes it saw from each peer: its peer list holds connected peers
-// only.
-func (b *bigly) wait(ctx context.Context, hash, what string, want func(*biglyDownload) bool) (*biglyDownload, error) {
-	var seen *biglyDownload
-	most := map[string]int64{}
-	err := waitFor(ctx, "BiglyBT "+what, func() (bool, string, error) {
-		d, err := b.download(ctx, hash)
-		if err != nil || d == nil {
-			return false, "not listed", err
+// placePads writes a hybrid fixture's BEP 47 pad files (zeros, at
+// .pad/<length> under its root, as Build names them) under dir.
+func placePads(fix *Fixture, dir string) error {
+	if fix.Spec.Format != Hybrid {
+		return nil
+	}
+	for _, f := range fix.Spec.Files[:len(fix.Spec.Files)-1] {
+		pad := (fix.Spec.Piece - f.Size%fix.Spec.Piece) % fix.Spec.Piece
+		if pad == 0 {
+			continue
 		}
-		for _, p := range d.Peers {
-			most[p.IP] = max(most[p.IP], p.Downloaded)
+		path := filepath.Join(dir, fix.Spec.Name, ".pad", fmt.Sprint(pad))
+		if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+			return err
 		}
-		seen = d
-		return want(d), fmt.Sprintf("%s %d‰", d.Status, d.Completed), nil
-	})
-	if seen != nil {
-		seen.Peers = seen.Peers[:0]
-		for ip, n := range most {
-			seen.Peers = append(seen.Peers, biglyPeer{IP: ip, Downloaded: n})
+		if err := os.WriteFile(path, make([]byte, pad), 0o666); err != nil {
+			return err
 		}
 	}
-	return seen, err
-}
-
-func copyFile(src, dst string) error {
-	raw, err := os.ReadFile(src)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(dst, raw, 0o666)
+	return nil
 }
 
 // ---- 3. reciprocity ----

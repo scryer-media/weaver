@@ -4,7 +4,10 @@
 package swarmrig
 
 import (
+	"encoding/json"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -223,12 +226,83 @@ func TestLeftCleanlyAndVerifiedOnly(t *testing.T) {
 	}
 }
 
-func TestBiglyXML(t *testing.T) {
-	sample := `<?xml version="1.0"?><STATS><GLOBAL></GLOBAL><DOWNLOADS><DOWNLOAD><TORRENT><NAME>x</NAME><HASH>ABCD</HASH><SIZE><TEXT>1 MB</TEXT><RAW>1048576</RAW></SIZE></TORRENT>` +
-		`<DOWNLOAD_STATUS>Seeding</DOWNLOAD_STATUS><COMPLETED>1000</COMPLETED><DOWNLOADED><TEXT>1 MB</TEXT><RAW>1048576</RAW></DOWNLOADED><UPLOADED><TEXT>0 B</TEXT><RAW>0</RAW></UPLOADED>` +
-		`<HASH_FAILS>0</HASH_FAILS><PEERS><PEER><IP>172.30.0.2</IP><DOWNLOADED><TEXT>1 MB</TEXT><RAW>1048576</RAW></DOWNLOADED><UPLOADED><RAW>0</RAW></UPLOADED></PEER></PEERS></DOWNLOAD></DOWNLOADS></STATS>`
-	got := parseBiglyXML(sample)
-	if len(got) != 1 || got[0].Hash != "ABCD" || got[0].Completed != 1000 || got[0].Downloaded != 1048576 || len(got[0].Peers) != 1 || got[0].Peers[0].IP != wIP || got[0].Peers[0].Downloaded != 1048576 {
-		t.Fatalf("parsed %+v", got)
+func TestTransmissionVerdicts(t *testing.T) {
+	// A torrent_get answer, as JSON-RPC 2.0 returns it.
+	raw := []byte(`{"jsonrpc":"2.0","result":{"torrents":[{"hash_string":"ab","status":6,"error":0,"error_string":"",` +
+		`"percent_done":1,"have_valid":5242880,"corrupt_ever":0,"uploaded_ever":0,"downloaded_ever":5242880,` +
+		`"peers":[{"address":"` + wIP + `","port":6881,"flag_str":"DEI","is_encrypted":true,"is_incoming":false,"rate_to_client":524288,"rate_to_peer":0}]}]},"id":3}`)
+	var out struct {
+		Torrents []trTorrent `json:"torrents"`
+	}
+	if err := decodeTransmission("torrent_get", raw, &out); err != nil || len(out.Torrents) != 1 {
+		t.Fatalf("decode: %v %+v", err, out)
+	}
+	r := TransmissionReading{FromPeer: map[string]int64{}, RateFromPeer: map[string]int64{}}
+	r.observe(&out.Torrents[0])
+	if err := TransmissionTook(r, wIP); err != nil {
+		t.Fatalf("a complete take with Weaver sending failed: %v", err)
+	}
+	if err := TransmissionTook(r, "172.30.0.99"); err == nil {
+		t.Fatal("a take with no byte from that address passed")
+	}
+	bad := r
+	bad.Corrupt = 16384
+	if err := TransmissionTook(bad, wIP); err == nil {
+		t.Fatal("a take with corrupt bytes passed")
+	}
+	bad = r
+	bad.Complete = false
+	if err := TransmissionTook(bad, wIP); err == nil {
+		t.Fatal("an incomplete take passed")
+	}
+	// A later read where Weaver has gone keeps what was seen.
+	r.observe(&trTorrent{PercentDone: 1, UploadedEver: 4096})
+	if err := TransmissionTook(r, wIP); err != nil {
+		t.Fatalf("a reading lost an earlier peer: %v", err)
+	}
+	if err := TransmissionSent(r); err != nil {
+		t.Fatalf("a seed that uploaded failed: %v", err)
+	}
+	if err := TransmissionSent(TransmissionReading{Complete: true}); err == nil {
+		t.Fatal("a seed that uploaded nothing passed")
+	}
+
+	if err := decodeTransmission("torrent_add", []byte(`{"jsonrpc":"2.0","error":{"code":3,"message":"invalid argument","data":{"error_string":"x"}},"id":1}`), nil); err == nil {
+		t.Fatal("a JSON-RPC error decoded as success")
+	}
+}
+
+func TestTransmissionSettings(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeTransmissionConfig(dir); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"peer-port": float64(transmissionPort), "peer-port-random-on-start": false,
+		"port-forwarding-enabled": false, "dht-enabled": false, "lpd-enabled": false,
+		"utp-enabled": false, "tcp-enabled": true, "pex-enabled": true, "encryption": float64(1),
+		"blocklist-enabled": false, "blocklist-updates-enabled": false, "blocklist-url": "",
+		"default-trackers": "", "download-dir": transmissionDownloads,
+		"rpc-enabled": true, "rpc-bind-address": "0.0.0.0", "rpc-port": float64(transmissionRPCPort),
+		"rpc-authentication-required": false, "rpc-whitelist-enabled": false, "rpc-host-whitelist-enabled": false,
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %v, want %v", k, got[k], v)
+		}
+	}
+	// No value names a host: nothing it reads sends it outside the swarm.
+	for k, v := range got {
+		if s, ok := v.(string); ok && strings.Contains(s, ".") && k != "rpc-bind-address" && k != "download-dir" {
+			t.Errorf("%s names %q", k, s)
+		}
 	}
 }

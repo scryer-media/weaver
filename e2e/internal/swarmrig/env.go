@@ -49,36 +49,39 @@ type Config struct {
 
 // Services, as named in docker-compose.swarm.yml.
 const (
-	svcWeaver   = "weaver"
-	svcCapture  = "swarm-capture"
-	svcQbtA     = "swarm-qbt-a"
-	svcQbtB     = "swarm-qbt-b"
-	svcQbtC     = "swarm-qbt-c"
-	svcQbtBCap  = "swarm-qbt-b-capture"
-	svcRqbit    = "swarm-rqbit"
-	svcBiglyBT  = "swarm-biglybt"
-	svcTracker  = "swarm-tracker"
-	svcWebSeed  = "swarm-webseed"
-	svcAPI      = "swarm-api"
-	swarmSuffix = "swarm"
+	svcWeaver       = "weaver"
+	svcCapture      = "swarm-capture"
+	svcQbtA         = "swarm-qbt-a"
+	svcQbtB         = "swarm-qbt-b"
+	svcQbtC         = "swarm-qbt-c"
+	svcQbtBCap      = "swarm-qbt-b-capture"
+	svcRqbit        = "swarm-rqbit"
+	svcTransmission = "swarm-transmission"
+	svcTracker      = "swarm-tracker"
+	svcWebSeed      = "swarm-webseed"
+	svcAPI          = "swarm-api"
+	swarmSuffix     = "swarm"
 )
 
 // API ports on the swarm-api proxy (one per control API it carries), and the
 // in-network names and ports the clients use.
 const (
-	apiQbtA    = "8081/tcp"
-	apiQbtB    = "8082/tcp"
-	apiQbtC    = "8083/tcp"
-	apiRqbit   = "8084/tcp"
-	apiTracker = "8085/tcp"
+	apiQbtA         = "8081/tcp"
+	apiQbtB         = "8082/tcp"
+	apiQbtC         = "8083/tcp"
+	apiRqbit        = "8084/tcp"
+	apiTracker      = "8085/tcp"
+	apiTransmission = "8086/tcp"
 
-	peerPort    = 6881
-	weaverPeer  = 6881
-	weaverSSL   = 4443
-	qbtSSLPort  = 4443
-	biglyPort   = 6881
-	telnetPort  = 57006
-	trackerPort = 8080
+	peerPort            = 6881
+	weaverPeer          = 6881
+	weaverSSL           = 4443
+	qbtSSLPort          = 4443
+	transmissionPort    = 6881
+	transmissionRPCPort = 9091
+	// transmissionDownloads is its download folder in its container.
+	transmissionDownloads = "/downloads"
+	trackerPort           = 8080
 )
 
 // Tracker names, all one fixture tracker: a Weaver tracker rule matches a

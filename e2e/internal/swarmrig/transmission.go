@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+package swarmrig
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync/atomic"
+)
+
+// Transmission runs as `transmission-daemon --foreground --config-dir
+// /config` (daemon/daemon.cc options), over a settings.json the run writes
+// into its config directory before the container starts. The image's own
+// init and environment are not used.
+
+// transmissionSettings is that settings.json. Keys are the kebab-case names
+// every Transmission 4 release reads (libtransmission/api-compat.cc maps
+// them to the current names on load, session.cc). Nothing in it names a host
+// outside the swarm: the DHT is off, so neither its bootstrap names
+// (tr-dht.cc DefaultBootstraps) nor dht.bootstrap are read; the blocklist,
+// its updates and port forwarding are off; default trackers are empty.
+func transmissionSettings() map[string]any {
+	return map[string]any{
+		"peer-port":                 transmissionPort,
+		"peer-port-random-on-start": false,
+		"port-forwarding-enabled":   false,
+		"dht-enabled":               false,
+		"lpd-enabled":               false,
+		"pex-enabled":               true,
+		"utp-enabled":               false,
+		"tcp-enabled":               true,
+		// 1 is TR_ENCRYPTION_PREFERRED (libtransmission/types.h), the
+		// default; serializer.cc reads an integer or its name.
+		"encryption":                  1,
+		"blocklist-enabled":           false,
+		"blocklist-updates-enabled":   false,
+		"blocklist-url":               "",
+		"default-trackers":            "",
+		"download-dir":                transmissionDownloads,
+		"incomplete-dir-enabled":      false,
+		"rename-partial-files":        false,
+		"start-added-torrents":        true,
+		"download-queue-enabled":      false,
+		"seed-queue-enabled":          false,
+		"queue-stalled-enabled":       false,
+		"seed-ratio-limited":          false,
+		"idle-seeding-limit-enabled":  false,
+		"speed-limit-down-enabled":    false,
+		"speed-limit-up-enabled":      false,
+		"alt-speed-enabled":           false,
+		"rpc-enabled":                 true,
+		"rpc-bind-address":            "0.0.0.0",
+		"rpc-port":                    transmissionRPCPort,
+		"rpc-authentication-required": false,
+		"rpc-whitelist-enabled":       false,
+		"rpc-host-whitelist-enabled":  false,
+		"anti-brute-force-enabled":    false,
+	}
+}
+
+// writeTransmissionConfig writes settings.json into the directory mounted
+// at the container's config path.
+func writeTransmissionConfig(dir string) error {
+	if err := os.MkdirAll(dir, 0o777); err != nil {
+		return err
+	}
+	_ = os.Chmod(dir, 0o777)
+	raw, err := json.MarshalIndent(transmissionSettings(), "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "settings.json"), raw, 0o666)
+}
+
+// transmission is its JSON-RPC 2.0 endpoint (docs/rpc-spec.md section 2,
+// served since 4.1.0) at /transmission/rpc through the swarm-api relay.
+type transmission struct {
+	base    string // http://127.0.0.1:<port>
+	ip      string // on the swarm network
+	dir     string // the host side of its /downloads
+	http    *http.Client
+	session atomic.Value // X-Transmission-Session-Id
+	id      atomic.Int64
+}
+
+// transmissionRequest and transmissionResponse are JSON-RPC 2.0 envelopes.
+type transmissionRequest struct {
+	JSONRPC string `json:"jsonrpc"`
+	Method  string `json:"method"`
+	Params  any    `json:"params,omitempty"`
+	ID      int64  `json:"id"`
+}
+
+type transmissionResponse struct {
+	Result json.RawMessage `json:"result"`
+	Error  *struct {
+		Code    int             `json:"code"`
+		Message string          `json:"message"`
+		Data    json.RawMessage `json:"data"`
+	} `json:"error"`
+}
+
+// call sends one method. A 409 answers with the session id to send
+// (rpc-server.cc, CSRF protection): the call is sent again once with it.
+func (t *transmission) call(ctx context.Context, method string, params, out any) error {
+	body, err := json.Marshal(transmissionRequest{JSONRPC: "2.0", Method: method, Params: params, ID: t.id.Add(1)})
+	if err != nil {
+		return err
+	}
+	for attempt := 0; ; attempt++ {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, t.base+"/transmission/rpc", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if id, ok := t.session.Load().(string); ok {
+			req.Header.Set("X-Transmission-Session-Id", id)
+		}
+		resp, err := t.http.Do(req)
+		if err != nil {
+			return err
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusConflict && attempt == 0 {
+			t.session.Store(resp.Header.Get("X-Transmission-Session-Id"))
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("transmission %s: HTTP %d: %s", method, resp.StatusCode, bytes.TrimSpace(raw))
+		}
+		return decodeTransmission(method, raw, out)
+	}
+}
+
+func decodeTransmission(method string, raw []byte, out any) error {
+	var r transmissionResponse
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return fmt.Errorf("transmission %s: %w", method, err)
+	}
+	if r.Error != nil {
+		return fmt.Errorf("transmission %s: %d %s %s", method, r.Error.Code, r.Error.Message, r.Error.Data)
+	}
+	if out == nil {
+		return nil
+	}
+	return json.Unmarshal(r.Result, out)
+}
+
+// ready waits until the RPC answers session_get.
+func (t *transmission) ready(ctx context.Context) error {
+	return waitFor(ctx, "Transmission RPC", func() (bool, string, error) {
+		var out map[string]any
+		err := t.call(ctx, "session_get", map[string]any{"fields": []string{"version"}}, &out)
+		return err == nil, fmt.Sprint(out["version"]), err
+	})
+}
+
+// add hands it a .torrent (torrent_add with metainfo) to save under dir, a
+// path in its container, and answers the hash it lists it under.
+func (t *transmission) add(ctx context.Context, torrentPath, dir string) (string, error) {
+	raw, err := os.ReadFile(torrentPath)
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		Added *struct {
+			HashString string `json:"hash_string"`
+		} `json:"torrent_added"`
+		Duplicate *struct {
+			HashString string `json:"hash_string"`
+		} `json:"torrent_duplicate"`
+	}
+	params := map[string]any{
+		"metainfo":     base64.StdEncoding.EncodeToString(raw),
+		"download_dir": dir,
+		"paused":       false,
+	}
+	if err := t.call(ctx, "torrent_add", params, &out); err != nil {
+		return "", err
+	}
+	switch {
+	case out.Added != nil:
+		return out.Added.HashString, nil
+	case out.Duplicate != nil:
+		return out.Duplicate.HashString, nil
+	}
+	return "", errors.New("transmission torrent_add: no torrent in the answer")
+}
+
+// remove removes the torrent and its data (torrent_remove with
+// delete_local_data).
+func (t *transmission) remove(ctx context.Context, hash string) error {
+	return t.call(ctx, "torrent_remove", map[string]any{"ids": []string{hash}, "delete_local_data": true}, nil)
+}
+
+// trTorrent is what torrent_get answers for one torrent, by the fields
+// transmissionFields asks for (rpcimpl.cc).
+type trTorrent struct {
+	HashString     string   `json:"hash_string"`
+	Status         int      `json:"status"`
+	Error          int      `json:"error"`
+	ErrorString    string   `json:"error_string"`
+	PercentDone    float64  `json:"percent_done"`
+	HaveValid      int64    `json:"have_valid"`
+	CorruptEver    int64    `json:"corrupt_ever"`
+	UploadedEver   int64    `json:"uploaded_ever"`
+	DownloadedEver int64    `json:"downloaded_ever"`
+	Peers          []trPeer `json:"peers"`
+}
+
+// trPeer is one connected peer. bytes_to_client is newer than the other
+// fields (its docs entry has no release note); a daemon without it leaves it
+// zero, and the rates stand in.
+type trPeer struct {
+	Address       string `json:"address"`
+	Port          int    `json:"port"`
+	FlagStr       string `json:"flag_str"`
+	IsEncrypted   bool   `json:"is_encrypted"`
+	IsIncoming    bool   `json:"is_incoming"`
+	RateToClient  int64  `json:"rate_to_client"`
+	RateToPeer    int64  `json:"rate_to_peer"`
+	BytesToClient int64  `json:"bytes_to_client"`
+}
+
+var transmissionFields = []string{
+	"hash_string", "status", "error", "error_string", "percent_done", "have_valid",
+	"corrupt_ever", "uploaded_ever", "downloaded_ever", "peers",
+}
+
+// get reads one torrent; nil when it is not listed.
+func (t *transmission) get(ctx context.Context, hash string) (*trTorrent, error) {
+	var out struct {
+		Torrents []trTorrent `json:"torrents"`
+	}
+	if err := t.call(ctx, "torrent_get", map[string]any{"ids": []string{hash}, "fields": transmissionFields}, &out); err != nil {
+		return nil, err
+	}
+	if len(out.Torrents) == 0 {
+		return nil, nil
+	}
+	return &out.Torrents[0], nil
+}
+
+// wait reads the torrent until it is complete, keeping what each peer
+// address was seen to send: the peer list holds connected peers only.
+func (t *transmission) wait(ctx context.Context, hash, what string) (TransmissionReading, error) {
+	r := TransmissionReading{FromPeer: map[string]int64{}, RateFromPeer: map[string]int64{}}
+	err := waitFor(ctx, "Transmission "+what, func() (bool, string, error) {
+		tt, err := t.get(ctx, hash)
+		if err != nil || tt == nil {
+			return false, "not listed", err
+		}
+		r.observe(tt)
+		if tt.Error != 0 {
+			return false, tt.ErrorString, nil
+		}
+		return tt.PercentDone >= 1, strconv.FormatFloat(tt.PercentDone*100, 'f', 1, 64) + "%", nil
+	})
+	return r, err
+}
+
+// TransmissionReading is what the waits saw of one Transmission torrent.
+type TransmissionReading struct {
+	Complete    bool
+	Corrupt     int64
+	Uploaded    int64
+	ErrorString string
+	// FromPeer is the most bytes_to_client seen from each address, and
+	// RateFromPeer the highest rate_to_client.
+	FromPeer     map[string]int64
+	RateFromPeer map[string]int64
+}
+
+func (r *TransmissionReading) observe(t *trTorrent) {
+	r.Complete = t.PercentDone >= 1
+	r.Corrupt = max(r.Corrupt, t.CorruptEver)
+	r.Uploaded = max(r.Uploaded, t.UploadedEver)
+	r.ErrorString = t.ErrorString
+	for _, p := range t.Peers {
+		r.FromPeer[p.Address] = max(r.FromPeer[p.Address], p.BytesToClient)
+		r.RateFromPeer[p.Address] = max(r.RateFromPeer[p.Address], p.RateToClient)
+	}
+}
+
+// TransmissionTook judges Transmission's side of a transfer from Weaver:
+// complete, no corrupt byte, and Weaver's address seen sending to it.
+func TransmissionTook(r TransmissionReading, weaverIP string) error {
+	var errs []error
+	if !r.Complete {
+		errs = append(errs, errors.New("Transmission did not complete"))
+	}
+	if r.Corrupt != 0 {
+		errs = append(errs, fmt.Errorf("Transmission counts %d corrupt bytes", r.Corrupt))
+	}
+	if r.FromPeer[weaverIP] == 0 && r.RateFromPeer[weaverIP] == 0 {
+		errs = append(errs, fmt.Errorf("Transmission's peer view never shows %s sending to it", weaverIP))
+	}
+	return errors.Join(errs...)
+}
+
+// TransmissionSent judges Transmission's side of a transfer to Weaver: it
+// seeded the whole torrent, uploaded, and counts no corrupt byte.
+func TransmissionSent(r TransmissionReading) error {
+	var errs []error
+	if !r.Complete {
+		errs = append(errs, errors.New("Transmission does not hold the whole torrent"))
+	}
+	if r.Uploaded == 0 {
+		errs = append(errs, errors.New("Transmission reports no byte uploaded"))
+	}
+	if r.Corrupt != 0 {
+		errs = append(errs, fmt.Errorf("Transmission counts %d corrupt bytes", r.Corrupt))
+	}
+	return errors.Join(errs...)
+}
