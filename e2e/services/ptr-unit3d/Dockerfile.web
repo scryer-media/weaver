@@ -1,0 +1,30 @@
+# UNIT3D v9.2.0 site code for the private-tracker rig (profile
+# private-tracker-unit3d). The rig never serves the web UI: the container runs
+# artisan only (schema migration, seeding, torrent registration).
+#
+# Build context: the UNIT3D clone at tag v9.2.0 (PTR_VENDOR_DIR/UNIT3D); ptr-rig
+# refuses to build from a checkout that is not exactly that tag.
+# Fetches: deb.debian.org (apt: the libraries the PHP extensions link and the
+# MariaDB client `artisan migrate` uses to load database/schema/mysql-schema.sql),
+# and Composer's packages (composer install --no-dev).
+#
+# Base images pinned by multi-arch index digest (pulled 2026-10-27).
+FROM docker.io/library/composer:2@sha256:b6dcd72ca98fa19d0e5b8476de179859704891fad06dd9e0b96833d4c430a5fc AS composer
+
+FROM docker.io/library/php:8.4-cli-bookworm@sha256:496b5e02fe9fe44fcfb715023b931048111dc4e0bc719789d83c906be9f04b05
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git unzip libicu-dev libzip-dev mariadb-client \
+    && docker-php-ext-install bcmath intl zip pdo_mysql \
+    && docker-php-ext-enable opcache \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=composer /usr/bin/composer /usr/local/bin/composer
+WORKDIR /app
+COPY . /app
+ENV COMPOSER_ALLOW_SUPERUSER=1
+# --no-scripts: package:discover boots the app, and UNIT3D's config needs the
+# runtime environment (web.env.rig) to boot. Laravel builds the package
+# manifest on the first artisan run instead.
+RUN composer install --no-dev --no-interaction --no-progress --prefer-dist --no-scripts
+# The rig's entrypoint and artisan commands are mounted at run time
+# (services/ptr-unit3d/entrypoint.sh, services/ptr-unit3d/commands).
+ENTRYPOINT ["/bin/sh", "/ptr/entrypoint.sh"]

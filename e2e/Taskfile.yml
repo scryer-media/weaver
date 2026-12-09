@@ -236,6 +236,61 @@ tasks:
     cmds:
       - "{{.E2E_BIN}} compose logs {{.CLI_ARGS}}"
 
+  # Private-tracker rig by hand (docker-compose.private-tracker.yml,
+  # cmd/ptr-rig) against a named Weaver; the release gate runs it as the
+  # tracker-unit3d and tracker-ocelot flows. The ocelot targets need an amd64
+  # engine (Ocelot does not build for arm64); PTR_REBUILD=vendored builds the
+  # vendored images.
+  ptr:unit3d:up:
+    desc: "Private-tracker rig, UNIT3D + UNIT3D-Announce (PTR_VENDOR_DIR; PTR_REBUILD=1 rebuilds every rig image, PTR_REBUILD=vendored only the UNIT3D images): start, seed, register the torrent, print addresses"
+    dir: "{{.TASKFILE_DIR}}"
+    cmds: ["go run ./cmd/ptr-rig up -profile private-tracker-unit3d"]
+  ptr:unit3d:info:
+    desc: "Private-tracker rig, UNIT3D: print addresses and keys"
+    dir: "{{.TASKFILE_DIR}}"
+    cmds: ["go run ./cmd/ptr-rig info -profile private-tracker-unit3d"]
+  ptr:unit3d:evidence:
+    desc: "Private-tracker rig, UNIT3D: collect evidence (OUT=dir)"
+    dir: "{{.TASKFILE_DIR}}"
+    cmds: ["go run ./cmd/ptr-rig evidence -profile private-tracker-unit3d {{if .OUT}}-out {{.OUT}}{{end}}"]
+  ptr:unit3d:smoke:
+    desc: "Private-tracker rig, UNIT3D: smoke (add, complete, remove; oracle = the announces table) with evidence (OUT=dir)"
+    dir: "{{.TASKFILE_DIR}}"
+    cmds: ["go run ./cmd/ptr-rig smoke -profile private-tracker-unit3d {{if .OUT}}-out {{.OUT}}{{end}} -keep={{.KEEP | default \"false\"}}"]
+  ptr:unit3d:weaver:
+    desc: "Private-tracker rig, UNIT3D: hold a running Weaver to a tracker file (WEAVER=url WEAVER_KEY=file, OUT=dir)"
+    dir: "{{.TASKFILE_DIR}}"
+    cmds: ["go run ./cmd/ptr-rig weaver -profile private-tracker-unit3d -weaver {{.WEAVER}} -weaver-key {{.WEAVER_KEY}} {{if .WEAVER_PEER}}-weaver-peer {{.WEAVER_PEER}}{{end}} {{if .OUT}}-out {{.OUT}}{{end}} -keep={{.KEEP | default \"false\"}}"]
+  ptr:unit3d:down:
+    desc: "Private-tracker rig, UNIT3D: tear down"
+    dir: "{{.TASKFILE_DIR}}"
+    cmds: ["go run ./cmd/ptr-rig down -profile private-tracker-unit3d"]
+
+  ptr:ocelot:up:
+    desc: "Private-tracker rig, Gazelle + Ocelot (PTR_VENDOR_DIR; amd64 engine): up, register Sysop and clients, upload"
+    dir: "{{.TASKFILE_DIR}}"
+    cmds: ["go run ./cmd/ptr-rig up -profile private-tracker-ocelot"]
+  ptr:ocelot:info:
+    desc: "Private-tracker rig, Gazelle + Ocelot: print addresses and keys"
+    dir: "{{.TASKFILE_DIR}}"
+    cmds: ["go run ./cmd/ptr-rig info -profile private-tracker-ocelot"]
+  ptr:ocelot:evidence:
+    desc: "Private-tracker rig, Gazelle + Ocelot: collect evidence (OUT=dir)"
+    dir: "{{.TASKFILE_DIR}}"
+    cmds: ["go run ./cmd/ptr-rig evidence -profile private-tracker-ocelot {{if .OUT}}-out {{.OUT}}{{end}}"]
+  ptr:ocelot:smoke:
+    desc: "Private-tracker rig, Gazelle + Ocelot: smoke with evidence (OUT=dir)"
+    dir: "{{.TASKFILE_DIR}}"
+    cmds: ["go run ./cmd/ptr-rig smoke -profile private-tracker-ocelot {{if .OUT}}-out {{.OUT}}{{end}} -plain {{.PLAIN | default \"natural\"}} -keep={{.KEEP | default \"false\"}}"]
+  ptr:ocelot:weaver:
+    desc: "Private-tracker rig, Gazelle + Ocelot: hold a running Weaver to a tracker file (WEAVER=url WEAVER_KEY=file, OUT=dir)"
+    dir: "{{.TASKFILE_DIR}}"
+    cmds: ["go run ./cmd/ptr-rig weaver -profile private-tracker-ocelot -weaver {{.WEAVER}} -weaver-key {{.WEAVER_KEY}} {{if .WEAVER_PEER}}-weaver-peer {{.WEAVER_PEER}}{{end}} {{if .OUT}}-out {{.OUT}}{{end}} -keep={{.KEEP | default \"false\"}}"]
+  ptr:ocelot:down:
+    desc: "Private-tracker rig, Gazelle + Ocelot: tear down"
+    dir: "{{.TASKFILE_DIR}}"
+    cmds: ["go run ./cmd/ptr-rig down -profile private-tracker-ocelot"]
+
   bench:download:
     desc: Run the download hotpath benchmark
     dir: "{{.TASKFILE_DIR}}"

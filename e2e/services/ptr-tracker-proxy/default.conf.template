@@ -1,0 +1,45 @@
+# Logging reverse proxy in front of a real tracker (UNIT3D-Announce or Ocelot).
+#
+# One JSON line per request on stdout, including the full request URI, so the
+# rig sees every announce with its event and key even when the tracker itself
+# does not log them.
+#
+# It also fixes the client address the tracker records. Traffic from the Mac
+# reaches containers from the engine's gateway (PTR_HOST_GATEWAY, gvproxy:
+# 192.168.127.1), which no container can dial back. The proxy forwards that
+# source as PTR_HOST_ADDR (host.containers.internal, gvproxy: 192.168.127.254,
+# which containers can dial), and every container source unchanged. The
+# tracker behind must trust the header (UNIT3D-Announce:
+# REVERSE_PROXY_CLIENT_IP_HEADER_NAME="X-Real-IP"; Ocelot reads
+# X-Forwarded-For by default).
+#
+# "msec" is the request end time in seconds with millisecond resolution; the
+# rig orders announces by it. The upstream_* fields carry the tracker's answer
+# headers; the capture sniffer decodes the bodies (http_response events).
+map $remote_addr $ptr_client_ip {
+    ${PTR_HOST_GATEWAY} ${PTR_HOST_ADDR};
+    default       $remote_addr;
+}
+
+log_format ptr_json escape=json
+    '{"time":"$time_iso8601","msec":"$msec","remote_addr":"$remote_addr",'
+    '"forwarded_for":"$ptr_client_ip","method":"$request_method",'
+    '"uri":"$request_uri","status":$status,"bytes":$body_bytes_sent,'
+    '"user_agent":"$http_user_agent","upstream_status":"$upstream_status",'
+    '"upstream_content_type":"$upstream_http_content_type",'
+    '"upstream_content_length":"$upstream_http_content_length",'
+    '"upstream_transfer_encoding":"$upstream_http_transfer_encoding",'
+    '"request_time":$request_time}';
+
+server {
+    listen ${PTR_PROXY_LISTEN};
+    access_log /dev/stdout ptr_json;
+
+    location / {
+        proxy_pass http://${PTR_PROXY_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $ptr_client_ip;
+        proxy_set_header X-Real-IP $ptr_client_ip;
+    }
+}

@@ -1,0 +1,24 @@
+# UNIT3D-Announce v0.3.1 for the private-tracker rig (profile
+# private-tracker-unit3d), built natively for the engine's architecture.
+#
+# Build context: the UNIT3D-Announce clone at tag v0.3.1 (PTR_VENDOR_DIR/UNIT3D-Announce);
+# ptr-rig refuses to build from a checkout that is not exactly that tag.
+# The crate's sqlx::query! macros compile against the committed .sqlx/
+# offline data, so the build needs no database. Fetches: crates.io (cargo).
+#
+# Base images pinned by multi-arch index digest (pulled 2026-10-27).
+FROM docker.io/library/rust:1-bookworm@sha256:48b7f435b8fc6378ce43b44f15e3a47fd8919b2825f835c39bd4bd3da50af5b8 AS build
+WORKDIR /src
+COPY . .
+ENV SQLX_OFFLINE=true
+RUN cargo build --release --locked
+
+# rustls and a statically linked jemalloc: the binary needs only glibc, so the
+# runtime stage installs nothing.
+FROM docker.io/library/debian:bookworm-slim@sha256:7ff6ba31527b9e336162fa061746c366c4b2032f4d2cff2078bea43f78efe3f8
+COPY --from=build /src/target/release/unit3d-announce /usr/local/bin/unit3d-announce
+# The service reads ./.env (dotenv) and fails without it; compose mounts the rig's
+# .env.rig at /app/.env.
+WORKDIR /app
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/usr/local/bin/unit3d-announce"]
