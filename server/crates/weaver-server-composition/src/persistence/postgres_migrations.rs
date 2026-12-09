@@ -865,12 +865,40 @@ mod tests {
         .await;
     }
 
-    // 0148: torrent upload jobs keep their options in `upload_torrents`, one
+    // 0147: graph_recovery, there from 0067 to 146, is gone, and the graph
+    // tables beside it stay.
+    #[tokio::test]
+    async fn postgres_0147_drops_graph_recovery_when_configured() {
+        in_scoped_schema(|pool| async move {
+            let tables = |pool: PgPool| async move {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT table_name::TEXT FROM information_schema.tables
+                      WHERE table_schema = current_schema()
+                        AND table_name IN ('graph_recovery', 'graph_nodes', 'graph_holds')
+                      ORDER BY table_name",
+                )
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+            };
+            upgrade_from(&pool, 146, |pool| async move {
+                assert_eq!(
+                    tables(pool).await,
+                    vec!["graph_holds", "graph_nodes", "graph_recovery"]
+                );
+            })
+            .await;
+            assert_eq!(tables(pool).await, vec!["graph_holds", "graph_nodes"]);
+        })
+        .await;
+    }
+
+    // 0149: torrent upload jobs keep their options in `upload_torrents`, one
     // row per job; a job written before keeps its kind.
     #[tokio::test]
-    async fn postgres_0148_adds_the_torrent_upload_table_when_configured() {
+    async fn postgres_0149_adds_the_torrent_upload_table_when_configured() {
         in_scoped_schema(|pool| async move {
-            upgrade_from(&pool, 147, |pool| async move {
+            upgrade_from(&pool, 148, |pool| async move {
                 sqlx::query(
                     "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
                      VALUES (10000, 'job', 0, 1, '/base')",

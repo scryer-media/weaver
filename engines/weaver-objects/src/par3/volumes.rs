@@ -39,6 +39,11 @@ thread_local! {
     pub(super) static SETTLED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     // The most the window's two pieces held at once in the last scan.
     pub(super) static SCAN_WINDOW: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // While set, what a read takes at once as the scanner's stripe and a
+    // piece of the window, in place of what `options` gives the grant: a
+    // read below `SCAN_LEAST`, which no grant asks for.
+    pub(super) static SCAN_FORCED: std::cell::Cell<Option<u64>> =
+        const { std::cell::Cell::new(None) };
 }
 
 // The most one read of a volume through the namespace takes: the scanner's
@@ -724,7 +729,7 @@ thread_local! {
 // The least a scan reads at once: a packet header and the 40 bytes after
 // it that name a recovery block, which the scanner reads in one fill to
 // step over the block. A narrower stripe does not step over one.
-const SCAN_LEAST: u64 = HEADER_SIZE as u64 + 40;
+pub(super) const SCAN_LEAST: u64 = HEADER_SIZE as u64 + 40;
 
 // What the scanner's read-ahead and the window's two pieces hold at their
 // widest: a grant of this or more scans as wide as they read.
@@ -740,7 +745,7 @@ const SCAN_WIDE: u64 = (64 << 10) + PIECE + 2 * PIECE;
 // than that stripe, and the window pieces of a quarter. Neither reads less
 // than `SCAN_LEAST` at a time, so a grant narrower than four of those is
 // passed by what they hold.
-fn options(grant: u64) -> (ExecutionOptions, u64) {
+pub(super) fn options(grant: u64) -> (ExecutionOptions, u64) {
     let mut options = ExecutionOptions::default();
     options.memory = MemoryBudget::new(usize::MAX);
     options.scan_work = ScanWorkBudget::new(u64::MAX);
@@ -784,6 +789,20 @@ impl Scans {
         if let Some(volumes) = &self.volumes {
             volumes.reset(PIECE);
         }
+    }
+
+    // How many kept spans did not read back whole, and how many did.
+    #[cfg(test)]
+    pub(super) fn spans_read(&self) -> (usize, usize) {
+        let spans = self.kept.values().flat_map(|kept| &kept.spans);
+        let unread = spans.clone().filter(|span| span.found.is_none()).count();
+        (unread, spans.count() - unread)
+    }
+
+    // Whether nothing of a read is kept: no span, no reader.
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.kept.is_empty() && self.volumes.is_none()
     }
 
     // How many descriptions the kept spans hold, copies counted.
@@ -859,6 +878,15 @@ pub(super) fn read_kept(
     access: &mut dyn MemberAccess,
 ) -> Read {
     let (options, piece) = options(grant);
+    #[cfg(test)]
+    let (options, piece) = match SCAN_FORCED.with(std::cell::Cell::get) {
+        Some(at) => {
+            let mut options = options;
+            options.stripe_bytes = at as usize;
+            (options, at)
+        }
+        None => (options, piece),
+    };
     let volumes = Arc::clone(
         scans
             .volumes

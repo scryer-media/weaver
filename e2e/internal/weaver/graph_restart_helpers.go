@@ -32,7 +32,6 @@ var graphTables = []string{
 	"graph_coverage",
 	"graph_envelopes",
 	"graph_crypt",
-	"graph_recovery",
 	"graph_holds",
 	"graph_facts_parts",
 	"graph_held_parts",
@@ -582,6 +581,12 @@ var rustStepReverses = map[string]rustStepReverse{
 	// torrents into two tables its own SQL step makes. All three were made
 	// after the graph-engine migration, and the rewind drops them.
 	"move_torrent_metainfo_outputs_v140": {Plan: func(schemaShape) []string { return nil }},
+	// Migration 147's SQL drops graph_recovery, which no build wrote. A
+	// rewind to a schema that held it puts it back empty among its
+	// RestoreTables (graphRecoveryV67); one to a schema from before 67 has
+	// no graph tables. The migration has no Rust step: this names the
+	// reverse of that statement.
+	"drop_graph_recovery_v147": {Plan: func(schemaShape) []string { return nil }},
 }
 
 // migrationStatement is one SQL statement of one migration, its whitespace
@@ -609,6 +614,7 @@ var sqlStepReverses = map[migrationStatement]string{
 	{135, "DELETE FROM settings WHERE key = 'auth.jwt_signing_secret'"}:                                                                                                                   "forget_signing_secret_v135",
 	{135, "DELETE FROM browser_session_verifications"}:                                                                                                                                    "forget_signing_secret_v135",
 	{135, "DELETE FROM browser_sessions"}:                                                                                                                                                 "forget_signing_secret_v135",
+	{147, "DROP TABLE graph_recovery"}:                                                                                                                                                    "drop_graph_recovery_v147",
 }
 
 // collapseSQL is a statement with each run of whitespace one space.
@@ -1064,6 +1070,10 @@ var classicOnlyTables = []tableDDL{
 	{"active_repair_outputs", `CREATE TABLE active_repair_outputs (job_id BIGINT NOT NULL REFERENCES active_jobs(job_id) ON DELETE CASCADE, file_index BIGINT NOT NULL CHECK (file_index >= 0 AND file_index <= 4294967295), filename TEXT NOT NULL, expected_length BIGINT NOT NULL CHECK (expected_length >= 0), PRIMARY KEY (job_id, file_index), UNIQUE (job_id, filename))`},
 }
 
+// graphRecoveryV67 is the table migration 67 made and migration 147 drops,
+// unwritten in between. A database from before 147 holds it, empty.
+var graphRecoveryV67 = tableDDL{"graph_recovery", `CREATE TABLE graph_recovery (job_id INTEGER NOT NULL, node_id INTEGER NOT NULL, set_id BLOB NOT NULL, slice_size INTEGER NOT NULL, index_digest BLOB, blocks_reachable INTEGER NOT NULL, verdicts BLOB, PRIMARY KEY (job_id, node_id, set_id)) WITHOUT ROWID`}
+
 // plantedClassicTables is the dropped table the upgrade cases leave a row in.
 var plantedClassicTables = []string{"active_volume_status"}
 
@@ -1443,14 +1453,15 @@ func earlierObjectRemade(dir string, entry migrationEntry, earlier map[string]bo
 
 // preGraphEngineRewind is a database written before the graph-engine
 // migration: the engine stamps and every classic-only table are there, and
-// nothing a later migration added is.
+// nothing a later migration added is. A table a later migration dropped is
+// put back.
 func preGraphEngineRewind(later laterMigrations) schemaRewind {
 	return schemaRewind{
 		Reverses:      later.Hooks,
 		DropIndexes:   later.Indexes,
 		DropTables:    later.Tables,
 		DropColumns:   later.Columns,
-		RestoreTables: classicOnlyTables,
+		RestoreTables: append(append([]tableDDL(nil), classicOnlyTables...), graphRecoveryV67),
 		AddColumns: []columnAdd{
 			{"active_jobs", "engine", "TEXT NOT NULL DEFAULT 'classic'"},
 			{"job_history", "engine", "TEXT NOT NULL DEFAULT 'classic'"},
