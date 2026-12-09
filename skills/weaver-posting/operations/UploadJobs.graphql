@@ -1,12 +1,15 @@
 # One page of upload jobs, newest first, optionally of one status.
 # `first` is 50 when left out, at most 200. Pass `nextAfter` as `after` for
 # the next page; null means the last page. Jobs left while posting is off
-# are listed. `progress` is null unless a run is under way. Scope: READ.
+# are listed. `progress` is null unless a run is under way. A torrent job's
+# `progress.hashedPieces` counts pieces hashed of `torrent.totalPieces`; its
+# trackers show as scheme, host and port below CONTROL. Scope: READ.
 # Variables: {"first": 50, "after": null, "status": null}
 query UploadJobs($first: Int, $after: Int, $status: UploadJobStatus) {
   uploadJobs(first: $first, after: $after, status: $status) {
     items {
       id
+      kind
       name
       status
       createdAt
@@ -19,6 +22,11 @@ query UploadJobs($first: Int, $after: Int, $status: UploadJobStatus) {
         phase
         postedArticles
         checkedArticles
+        hashedPieces
+      }
+      torrent {
+        totalPieces
+        seedJobId
       }
     }
     nextAfter

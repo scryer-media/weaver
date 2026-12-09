@@ -1,4 +1,4 @@
-# Whether posting is on, whether any upload job exists, and whether one is not paused or held.
+# Whether posting is on, whether usenet or torrent jobs exist, and whether a run of each is under way.
 # Scope: READ.
 # Variables: none.
 query UploadPresence {
@@ -6,5 +6,7 @@ query UploadPresence {
     enabled
     jobs
     running
+    torrentJobs
+    torrentRunning
   }
 }
