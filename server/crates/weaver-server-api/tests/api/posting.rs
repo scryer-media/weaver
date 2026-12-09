@@ -568,10 +568,13 @@ async fn seed_torrent_job(harness: &TestHarness) -> u64 {
                     source_path: "/in/show".to_owned(),
                     format: TorrentJobFormat::Hybrid,
                     piece_length: 16_384,
+                    requested_piece_length: 0,
                     total_pieces: 4,
                     private: true,
                     ignore_dotfiles: false,
                     start_seeding: true,
+                },
+                weaver_server_core::posting::store::TorrentTexts {
                     trackers: vec![vec!["https://t.test/announce/PASSKEY".to_owned()]],
                     web_seeds: vec!["https://u:p@s.test/f?k=SECRET".to_owned()],
                     comment: Some("made here".to_owned()),

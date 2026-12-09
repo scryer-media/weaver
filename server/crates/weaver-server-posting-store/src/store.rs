@@ -25,8 +25,8 @@ use weaver_server_settings::tags::{TagStore, delete_job_tags_tx, put_job_tags_tx
 use crate::model::{
     FIRST_SETTLED_CODE, MAX_TORRENT_TEXT_BYTES, MAX_TORRENT_TRACKERS, MAX_TORRENT_URL_BYTES,
     MAX_TORRENT_WEB_SEEDS, MadeTorrent, NewUploadJob, RemovedFiles, SavedState, Settle,
-    StatusCounts, TorrentJobFormat, TorrentOptions, UploadCounters, UploadJobRow, UploadKind,
-    UploadStatus, UploadTorrentRow,
+    StatusCounts, TorrentJobFormat, TorrentOptions, TorrentTexts, UploadCounters, UploadJobRow,
+    UploadKind, UploadStatus, UploadTorrentRow,
 };
 use crate::settings::{
     MAX_PROFILES, POSTING_DEFAULTS_KEY, PostingSettings, SettingsDecodeError, check_profile_name,
@@ -37,9 +37,17 @@ const JOB_COLUMNS: &str = "id, kind, name, status, created_at, started_at, settl
      base_dir, total_bytes, total_articles, posted_articles, failed_tries, reposts, elapsed_ms, \
      error_code, error_text, nzb_path, nzb_len, nzb_blake3, staging_dir";
 
-const TORRENT_COLUMNS: &str = "job_id, source_path, format, piece_length, total_pieces, \
-     private, ignore_dotfiles, start_seeding, trackers, web_seeds, comment, source, \
+// A torrent job's row as lists read it: none of the text its .torrent
+// carries, which `upload_torrent_texts` keeps.
+pub(crate) const TORRENT_COLUMNS: &str = "job_id, source_path, format, piece_length, \
+     requested_piece_length, total_pieces, private, ignore_dotfiles, start_seeding, \
      torrent_path, torrent_len, torrent_blake3, info_hash_v1, info_hash_v2, seed_job_id";
+
+const TORRENT_TEXT_COLUMNS: &str = "job_id, trackers, web_seeds, comment, source";
+
+// The most tasks the torrent creator's `status` lists: as many as
+// qBittorrent's creation manager keeps by default.
+pub const MAX_TORRENT_TASKS: usize = 256;
 
 // The pick's statements, each of one kind: the least staging over the
 // queued jobs, then the oldest queued job, of all or of those that fit.
@@ -89,9 +97,9 @@ pub fn check_tags(tags: &[String]) -> Result<(), StoreError> {
     Ok(())
 }
 
-// Refuse torrent options past the bounds: tracker and web seed counts, URL
-// length, and comment and source length.
-pub fn check_torrent_options(options: &TorrentOptions) -> Result<(), StoreError> {
+// Refuse a torrent job's text past the bounds: tracker and web seed counts,
+// URL length, and comment and source length.
+pub fn check_torrent_texts(options: &TorrentTexts) -> Result<(), StoreError> {
     let refuse = |text: String| Err(StoreError::TorrentOptions(text));
     let trackers = options.trackers.iter().map(Vec::len).sum::<usize>();
     if trackers > MAX_TORRENT_TRACKERS {
@@ -203,8 +211,7 @@ fn fixed<const N: usize>(row: &SqlRow, column: &str) -> Result<Option<[u8; N]>, 
 fn torrent_from_row(row: &SqlRow) -> Result<UploadTorrentRow, StateError> {
     let format = row.i64("format")?;
     let piece_length = row.i64("piece_length")?;
-    let trackers = row.text("trackers")?;
-    let web_seeds = row.text("web_seeds")?;
+    let requested = row.i64("requested_piece_length")?;
     let opt_id = |column: &str| -> Result<Option<u64>, StateError> {
         row.opt_i64(column)?
             .map(|id| u64::try_from(id).map_err(|_| corrupt(column, id)))
@@ -228,10 +235,24 @@ fn torrent_from_row(row: &SqlRow) -> Result<UploadTorrentRow, StateError> {
                 .ok_or_else(|| corrupt("torrent format", format))?,
             piece_length: u32::try_from(piece_length)
                 .map_err(|_| corrupt("piece length", piece_length))?,
+            requested_piece_length: u32::try_from(requested)
+                .map_err(|_| corrupt("requested piece length", requested))?,
             total_pieces: count(row, "total_pieces")?,
             private: row.i64("private")? != 0,
             ignore_dotfiles: row.i64("ignore_dotfiles")? != 0,
             start_seeding: row.i64("start_seeding")? != 0,
+        },
+        made,
+        seed_job_id: opt_id("seed_job_id")?,
+    })
+}
+
+fn texts_from_row(row: &SqlRow) -> Result<(u64, TorrentTexts), StateError> {
+    let trackers = row.text("trackers")?;
+    let web_seeds = row.text("web_seeds")?;
+    Ok((
+        count(row, "job_id")?,
+        TorrentTexts {
             trackers: serde_json::from_str(&trackers)
                 .map_err(|error| corrupt("trackers", error))?,
             web_seeds: serde_json::from_str(&web_seeds)
@@ -239,9 +260,7 @@ fn torrent_from_row(row: &SqlRow) -> Result<UploadTorrentRow, StateError> {
             comment: row.opt_text("comment")?,
             source: row.opt_text("source")?,
         },
-        made,
-        seed_job_id: opt_id("seed_job_id")?,
-    })
+    ))
 }
 
 fn removed_from_row(row: &SqlRow) -> Result<RemovedFiles, StateError> {
@@ -316,7 +335,7 @@ where
     // Write `job` under a new job id, with its state and tags, in one
     // transaction. Its id.
     pub fn create(&self, job: NewUploadJob) -> Result<u64, StoreError> {
-        self.create_with(job, None)
+        self.create_with(job, None, None)
     }
 
     // Write torrent job `job` as `create` does, with its torrent row.
@@ -324,19 +343,44 @@ where
         &self,
         job: NewUploadJob,
         options: TorrentOptions,
+        texts: TorrentTexts,
     ) -> Result<u64, StoreError> {
-        check_torrent_options(&options)?;
-        let trackers = serde_json::to_string(&options.trackers)
+        check_torrent_texts(&texts)?;
+        let trackers = serde_json::to_string(&texts.trackers)
             .map_err(|error| StoreError::TorrentOptions(error.to_string()))?;
-        let web_seeds = serde_json::to_string(&options.web_seeds)
+        let web_seeds = serde_json::to_string(&texts.web_seeds)
             .map_err(|error| StoreError::TorrentOptions(error.to_string()))?;
-        self.create_with(job, Some((options, trackers, web_seeds)))
+        self.create_with(job, Some((options, texts, trackers, web_seeds)), None)
+    }
+
+    // Write torrent job `job` as `create_torrent` does, failed at
+    // `settled_at` with `error` (its code and text) as it is written: no
+    // state is kept and no run picks it. One transaction.
+    pub fn create_failed_torrent(
+        &self,
+        job: NewUploadJob,
+        options: TorrentOptions,
+        texts: TorrentTexts,
+        settled_at: i64,
+        error: (String, String),
+    ) -> Result<u64, StoreError> {
+        check_torrent_texts(&texts)?;
+        let trackers = serde_json::to_string(&texts.trackers)
+            .map_err(|error| StoreError::TorrentOptions(error.to_string()))?;
+        let web_seeds = serde_json::to_string(&texts.web_seeds)
+            .map_err(|error| StoreError::TorrentOptions(error.to_string()))?;
+        self.create_with(
+            job,
+            Some((options, texts, trackers, web_seeds)),
+            Some((settled_at, error)),
+        )
     }
 
     fn create_with(
         &self,
         job: NewUploadJob,
-        torrent: Option<(TorrentOptions, String, String)>,
+        torrent: Option<(TorrentOptions, TorrentTexts, String, String)>,
+        failed: Option<(i64, (String, String))>,
     ) -> Result<u64, StoreError> {
         if job.plan.len() > MAX_RESUME_BYTES {
             return Err(StoreError::StateTooLarge(job.plan.len()));
@@ -347,60 +391,86 @@ where
         let datastore = self.db.datastore();
         let job = Arc::new(job);
         let torrent = Arc::new(torrent);
+        let failed = Arc::new(failed);
         let id = self.db.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "upload.create_job", |tx| {
                 let job = Arc::clone(&job);
                 let torrent = Arc::clone(&torrent);
+                let failed = Arc::clone(&failed);
                 Box::pin(async move {
                     let id = reserve_next_job_id_tx(tx).await?;
                     let id = db_i64(id);
+                    let (status, settled_at, code, text) = match failed.as_ref() {
+                        Some((at, (code, text))) => (
+                            UploadStatus::Failed,
+                            Some(*at),
+                            Some(code.clone()),
+                            Some(text.clone()),
+                        ),
+                        None => (UploadStatus::Queued, None, None, None),
+                    };
                     tx.execute(
                         "INSERT INTO upload_jobs (id, kind, name, status, created_at, \
-                         profile_name, base_dir, total_bytes, total_articles, staging_bytes) \
-                         VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                         profile_name, base_dir, total_bytes, total_articles, staging_bytes, \
+                         settled_at, error_code, error_text) \
+                         VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                         &[
                             SqlArg::I64(id),
                             SqlArg::I64(job.kind.code()),
                             SqlArg::Text(job.name.clone()),
-                            SqlArg::I64(UploadStatus::Queued.code()),
+                            SqlArg::I64(status.code()),
                             SqlArg::I64(job.created_at),
                             SqlArg::OptText(job.profile_name.clone()),
                             SqlArg::Text(job.base_dir.clone()),
                             SqlArg::I64(db_i64(job.total_bytes)),
                             SqlArg::I64(db_i64(job.total_articles)),
                             SqlArg::I64(db_i64(job.staging_bytes)),
+                            SqlArg::OptI64(settled_at),
+                            SqlArg::OptText(code),
+                            SqlArg::OptText(text),
                         ],
                     )
                     .await?;
-                    tx.execute(
-                        "INSERT INTO upload_job_state (job_id, plan_format, plan) \
-                         VALUES ({}, {}, {})",
-                        &[
-                            SqlArg::I64(id),
-                            SqlArg::I64(i64::from(job.plan_format)),
-                            SqlArg::Bytes(job.plan.clone()),
-                        ],
-                    )
-                    .await?;
-                    if let Some((options, trackers, web_seeds)) = torrent.as_ref() {
+                    if failed.is_none() {
+                        tx.execute(
+                            "INSERT INTO upload_job_state (job_id, plan_format, plan) \
+                             VALUES ({}, {}, {})",
+                            &[
+                                SqlArg::I64(id),
+                                SqlArg::I64(i64::from(job.plan_format)),
+                                SqlArg::Bytes(job.plan.clone()),
+                            ],
+                        )
+                        .await?;
+                    }
+                    if let Some((options, texts, trackers, web_seeds)) = torrent.as_ref() {
                         tx.execute(
                             "INSERT INTO upload_torrents (job_id, source_path, format, \
-                             piece_length, total_pieces, private, ignore_dotfiles, \
-                             start_seeding, trackers, web_seeds, comment, source) \
-                             VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                             piece_length, requested_piece_length, total_pieces, private, \
+                             ignore_dotfiles, start_seeding) \
+                             VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {})",
                             &[
                                 SqlArg::I64(id),
                                 SqlArg::Text(options.source_path.clone()),
                                 SqlArg::I64(options.format.code()),
                                 SqlArg::I64(i64::from(options.piece_length)),
+                                SqlArg::I64(i64::from(options.requested_piece_length)),
                                 SqlArg::I64(db_i64(options.total_pieces)),
                                 SqlArg::I64(i64::from(options.private)),
                                 SqlArg::I64(i64::from(options.ignore_dotfiles)),
                                 SqlArg::I64(i64::from(options.start_seeding)),
+                            ],
+                        )
+                        .await?;
+                        tx.execute(
+                            "INSERT INTO upload_torrent_texts (job_id, trackers, web_seeds, \
+                             comment, source) VALUES ({}, {}, {}, {}, {})",
+                            &[
+                                SqlArg::I64(id),
                                 SqlArg::Text(trackers.clone()),
                                 SqlArg::Text(web_seeds.clone()),
-                                SqlArg::OptText(options.comment.clone()),
-                                SqlArg::OptText(options.source.clone()),
+                                SqlArg::OptText(texts.comment.clone()),
+                                SqlArg::OptText(texts.source.clone()),
                             ],
                         )
                         .await?;
@@ -1086,6 +1156,102 @@ where
         })
     }
 
+    // The text torrent jobs `ids` write into their .torrent, by job: one
+    // statement per chunk of the bind limit, by primary key. A job with
+    // none is left out.
+    pub fn torrent_texts(
+        &self,
+        ids: &[u64],
+    ) -> Result<std::collections::HashMap<u64, TorrentTexts>, StateError> {
+        if ids.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let datastore = self.db.datastore();
+        let ids = ids.to_vec();
+        self.read_sql(async move {
+            let mut texts = std::collections::HashMap::with_capacity(ids.len());
+            for chunk in ids.chunks(max_rows_for_engine(datastore.engine(), 1)) {
+                let (placeholders, args) = id_list(chunk);
+                for row in SqlRuntime::fetch_all(
+                    datastore.read_exec(),
+                    &format!(
+                        "SELECT {TORRENT_TEXT_COLUMNS} FROM upload_torrent_texts \
+                         WHERE job_id IN ({placeholders})"
+                    ),
+                    &args,
+                )
+                .await?
+                {
+                    let (id, text) = texts_from_row(&row)?;
+                    texts.insert(id, text);
+                }
+            }
+            Ok(texts)
+        })
+    }
+
+    // The text torrent job `id` writes into its .torrent, by its key.
+    pub fn torrent_texts_of(&self, id: u64) -> Result<Option<TorrentTexts>, StateError> {
+        let datastore = self.db.datastore();
+        self.read_sql(async move {
+            SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                &format!(
+                    "SELECT {TORRENT_TEXT_COLUMNS} FROM upload_torrent_texts WHERE job_id = {{}}"
+                ),
+                &[SqlArg::I64(db_i64(id))],
+            )
+            .await?
+            .as_ref()
+            .map(|row| texts_from_row(row).map(|(_, texts)| texts))
+            .transpose()
+        })
+    }
+
+    // The torrent creator's tasks as qBittorrent's `status` lists them
+    // (`TorrentCreationManager`'s `ByCompletion` order): the unsettled
+    // torrent jobs, oldest first, then the settled ones, oldest first, at
+    // most `limit` (up to `MAX_TORRENT_TASKS`) in all; past it, the
+    // newest settled jobs are kept, as qBittorrent drops the oldest
+    // finished task. One statement, an arm per status, each served by
+    // `(kind, status, id)` and bounded by the limit.
+    pub fn torrent_tasks(&self, limit: usize) -> Result<Vec<UploadJobRow>, StateError> {
+        let limit = limit.min(MAX_TORRENT_TASKS);
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut arms = Vec::new();
+        let mut args = Vec::new();
+        for (index, status) in UploadStatus::ALL.into_iter().enumerate() {
+            let order = if status.settled() { "DESC" } else { "ASC" };
+            arms.push(format!(
+                "SELECT {JOB_COLUMNS} FROM (SELECT {JOB_COLUMNS} FROM upload_jobs \
+                 WHERE kind = {{}} AND status = {{}} ORDER BY id {order} LIMIT {{}}) AS arm{index}"
+            ));
+            args.push(SqlArg::I64(UploadKind::Torrent.code()));
+            args.push(SqlArg::I64(status.code()));
+            args.push(SqlArg::I64(db_i64(limit as u64)));
+        }
+        let sql = arms.join(" UNION ALL ");
+        let datastore = self.db.datastore();
+        let rows = self.read_sql(async move {
+            SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args)
+                .await?
+                .iter()
+                .map(job_from_row)
+                .collect::<Result<Vec<_>, StateError>>()
+        })?;
+        let (mut unsettled, mut settled): (Vec<_>, Vec<_>) =
+            rows.into_iter().partition(|row| !row.status.settled());
+        unsettled.sort_unstable_by_key(|row| row.id);
+        unsettled.truncate(limit);
+        settled.sort_unstable_by_key(|row| std::cmp::Reverse(row.id));
+        settled.truncate(limit - unsettled.len());
+        settled.reverse();
+        unsettled.extend(settled);
+        Ok(unsettled)
+    }
+
     // Job `id` goes, with its state, torrent row and tags, when it may be
     // removed: the row it had and the .torrent it made, or `None` when
     // there was none or it was running.
@@ -1131,6 +1297,11 @@ where
                     .await?;
                     tx.execute(
                         "DELETE FROM upload_torrents WHERE job_id = {}",
+                        &[SqlArg::I64(db_i64(id))],
+                    )
+                    .await?;
+                    tx.execute(
+                        "DELETE FROM upload_torrent_texts WHERE job_id = {}",
                         &[SqlArg::I64(db_i64(id))],
                     )
                     .await?;
@@ -1199,6 +1370,13 @@ where
                         tx.execute(
                             &format!(
                                 "DELETE FROM upload_torrents WHERE job_id IN ({placeholders})"
+                            ),
+                            &args,
+                        )
+                        .await?;
+                        tx.execute(
+                            &format!(
+                                "DELETE FROM upload_torrent_texts WHERE job_id IN ({placeholders})"
                             ),
                             &args,
                         )
@@ -1400,5 +1578,30 @@ where
         })?;
         self.wrote();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod column_tests {
+    use super::{JOB_COLUMNS, TORRENT_COLUMNS, TORRENT_TEXT_COLUMNS};
+
+    fn columns(list: &str) -> Vec<&str> {
+        list.split(',').map(str::trim).collect()
+    }
+
+    // The statements a list or the creator's `status` page reads select
+    // none of the text a .torrent carries; only the keyed text read does.
+    #[test]
+    fn list_reads_select_no_torrent_text() {
+        let text = ["trackers", "web_seeds", "comment", "source"];
+        for list in [JOB_COLUMNS, TORRENT_COLUMNS] {
+            for column in columns(list) {
+                assert!(!text.contains(&column), "{column} in a list read");
+            }
+        }
+        assert_eq!(
+            columns(TORRENT_TEXT_COLUMNS),
+            ["job_id", "trackers", "web_seeds", "comment", "source"]
+        );
     }
 }

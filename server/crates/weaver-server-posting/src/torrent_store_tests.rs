@@ -6,7 +6,7 @@
 use weaver_server_composition::Database;
 use weaver_server_posting_store::{
     MAX_TORRENT_TRACKERS, MadeTorrent, NewUploadJob, PostingStore, Settle, StoreError,
-    TorrentJobFormat, TorrentOptions, UploadCounters, UploadKind, UploadStatus,
+    TorrentJobFormat, TorrentOptions, TorrentTexts, UploadCounters, UploadKind, UploadStatus,
 };
 
 use crate::retention::prune_settled;
@@ -38,10 +38,16 @@ fn options() -> TorrentOptions {
         source_path: "/in/payload".to_owned(),
         format: TorrentJobFormat::Hybrid,
         piece_length: 16384,
+        requested_piece_length: 0,
         total_pieces: 3,
         private: true,
         ignore_dotfiles: true,
         start_seeding: true,
+    }
+}
+
+fn texts() -> TorrentTexts {
+    TorrentTexts {
         trackers: vec![
             vec!["https://a.example/announce".to_owned()],
             vec!["udp://b.example:80".to_owned()],
@@ -54,7 +60,7 @@ fn options() -> TorrentOptions {
 
 fn torrent_job(store: &PostingStore<Database>) -> u64 {
     store
-        .create_torrent(job(UploadKind::Torrent), options())
+        .create_torrent(job(UploadKind::Torrent), options(), texts())
         .unwrap()
 }
 
@@ -181,6 +187,7 @@ fn a_torrent_row_is_written_with_its_job_and_settled_with_it() {
     assert_eq!(row.job_id, id);
     assert_eq!(row.options, options());
     assert_eq!((row.made, row.seed_job_id), (None, None));
+    assert_eq!(store.torrent_texts_of(id).unwrap(), Some(texts()));
     assert_eq!(store.job(id).unwrap().unwrap().kind, UploadKind::Torrent);
 
     store
@@ -226,6 +233,95 @@ fn a_page_of_torrent_rows_is_one_read() {
     );
     assert!(store.torrents(&[]).unwrap().is_empty());
     assert_eq!(store.reads(), reads + 1, "no ids, no read");
+
+    // Their text is its own read, by key, only when asked for.
+    let page = store.torrent_texts(&[first, usenet, second]).unwrap();
+    assert_eq!(store.reads(), reads + 2);
+    assert_eq!(page.len(), 2);
+    assert_eq!(page[&first], texts());
+    assert_eq!(page[&second], texts());
+}
+
+// The torrent creator's tasks: unsettled first, oldest first, then the
+// settled, oldest first; past the bound the oldest settled ones are left
+// out. One read.
+#[test]
+fn torrent_tasks_list_unfinished_first_then_by_age() {
+    let store = store();
+    let ids: Vec<u64> = (0..6).map(|_| torrent_job(&store)).collect();
+    let usenet = store.create(job(UploadKind::Usenet)).unwrap();
+    // 0 created, 1 queued, 2 failed, 3 preparing, 4 cancelled, 5 paused.
+    store
+        .settle_torrent(ids[0], settled(UploadStatus::Created, 1), None, None)
+        .unwrap();
+    store
+        .settle_torrent(ids[2], settled(UploadStatus::Failed, 1), None, None)
+        .unwrap();
+    store
+        .settle_torrent(ids[4], settled(UploadStatus::Cancelled, 1), None, None)
+        .unwrap();
+    store
+        .set_status(
+            ids[3],
+            &[UploadStatus::Queued],
+            UploadStatus::Preparing,
+            None,
+        )
+        .unwrap();
+    store
+        .set_status(ids[5], &[UploadStatus::Queued], UploadStatus::Paused, None)
+        .unwrap();
+
+    let reads = store.reads();
+    let listed = |limit| -> Vec<u64> {
+        store
+            .torrent_tasks(limit)
+            .unwrap()
+            .iter()
+            .map(|row| row.id)
+            .collect()
+    };
+    assert_eq!(
+        listed(256),
+        vec![ids[1], ids[3], ids[5], ids[0], ids[2], ids[4]]
+    );
+    assert_eq!(store.reads(), reads + 1);
+    assert!(!listed(256).contains(&usenet));
+    // Five fit: the oldest settled job is the one left out.
+    assert_eq!(listed(5), vec![ids[1], ids[3], ids[5], ids[2], ids[4]]);
+    assert_eq!(listed(2), vec![ids[1], ids[3]]);
+}
+
+// A job failed as it was made is written failed in one transaction, with
+// no run state, and goes with retention as any failed job.
+#[test]
+fn a_torrent_job_can_be_written_failed() {
+    let store = store();
+    let writes = store.writes();
+    let id = store
+        .create_failed_torrent(
+            job(UploadKind::Torrent),
+            options(),
+            texts(),
+            DAY_MS,
+            (
+                "TORRENT_NO_FILES".to_owned(),
+                "the source holds no files".to_owned(),
+            ),
+        )
+        .unwrap();
+    assert_eq!(store.writes(), writes + 1);
+    let row = store.job(id).unwrap().unwrap();
+    assert_eq!(row.status, UploadStatus::Failed);
+    assert_eq!(row.settled_at, Some(DAY_MS));
+    assert_eq!(row.error_code.as_deref(), Some("TORRENT_NO_FILES"));
+    assert_eq!(row.error_text.as_deref(), Some("the source holds no files"));
+    assert_eq!(store.load_state(id).unwrap(), None);
+    assert_eq!(store.next_queued(UploadKind::Torrent, None).unwrap(), None);
+    assert_eq!(store.torrent(id).unwrap().unwrap().options, options());
+    assert_eq!(prune_settled(&store, 7, 10 * DAY_MS).unwrap(), 1);
+    assert_eq!(store.job(id).unwrap(), None);
+    assert_eq!(store.torrent_texts_of(id).unwrap(), None);
 }
 
 // Removing or pruning a torrent job takes its torrent row and gives the
@@ -251,6 +347,7 @@ fn remove_and_prune_take_the_torrent_row_and_give_its_file() {
     assert_eq!(row.id, removed);
     assert_eq!(torrent_path.as_deref(), Some("/x"));
     assert_eq!(store.torrent(removed).unwrap(), None);
+    assert_eq!(store.torrent_texts_of(removed).unwrap(), None);
 
     let pruned = torrent_job(&store);
     store
@@ -268,6 +365,7 @@ fn remove_and_prune_take_the_torrent_row_and_give_its_file() {
     assert_eq!(prune_settled(&store, 7, 10 * DAY_MS).unwrap(), 2);
     assert_eq!(store.torrent(pruned).unwrap(), None);
     assert_eq!(store.torrent(failed).unwrap(), None);
+    assert!(store.torrent_texts(&[pruned, failed]).unwrap().is_empty());
     assert!(!file.exists(), "retention deletes the .torrent");
 }
 
@@ -275,18 +373,28 @@ fn remove_and_prune_take_the_torrent_row_and_give_its_file() {
 #[test]
 fn torrent_options_are_bounded() {
     let store = store();
-    let mut many = options();
+    let mut many = texts();
     many.trackers = vec![vec![
         "udp://t.example:1".to_owned();
         MAX_TORRENT_TRACKERS + 1
     ]];
-    let mut long = options();
+    let mut long = texts();
     long.comment = Some("c".repeat(5000));
-    let mut url = options();
+    let mut url = texts();
     url.web_seeds = vec![format!("https://{}", "a".repeat(5000))];
-    for options in [many, long, url] {
+    for texts in [many, long, url] {
         assert!(matches!(
-            store.create_torrent(job(UploadKind::Torrent), options),
+            store.create_torrent(job(UploadKind::Torrent), options(), texts.clone()),
+            Err(StoreError::TorrentOptions(_))
+        ));
+        assert!(matches!(
+            store.create_failed_torrent(
+                job(UploadKind::Torrent),
+                options(),
+                texts,
+                1,
+                (String::new(), String::new()),
+            ),
             Err(StoreError::TorrentOptions(_))
         ));
     }

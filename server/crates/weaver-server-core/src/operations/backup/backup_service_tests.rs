@@ -1547,6 +1547,7 @@ async fn a_restore_brings_back_posting_settings_and_routes_but_no_upload_job() {
     assert_eq!(query_count(&restored_db, "upload_jobs"), 0);
     assert_eq!(query_count(&restored_db, "upload_job_state"), 0);
     assert_eq!(query_count(&restored_db, "upload_torrents"), 0);
+    assert_eq!(query_count(&restored_db, "upload_torrent_texts"), 0);
 }
 
 #[tokio::test]

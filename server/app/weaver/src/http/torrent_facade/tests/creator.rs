@@ -93,6 +93,16 @@ async fn a_task_is_made_listed_read_and_deleted() {
     assert_eq!(task["private"], false);
     assert!(task["timeFinished"].is_i64());
     assert!(task.get("progress").is_none());
+    let store = creator.store().clone();
+    let job = made.id;
+    let made_piece = tokio::task::spawn_blocking(move || store.torrent(job))
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .options
+        .piece_length;
+    assert_eq!(task["pieceSize"], made_piece, "a made task has its size");
     let listed = rig.get("/api/v2/torrentcreator/status").await.json();
     assert_eq!(listed.as_array().unwrap().len(), 1);
 
@@ -231,5 +241,131 @@ async fn status_hides_tracker_and_web_seed_secrets_from_a_reader() {
         .await;
     assert!(as_admin.body.contains("PASSKEY"));
     settled(&creator, id.parse().unwrap()).await;
+    creator.shutdown().await;
+}
+
+// The `torrentFile` answer's status, and its body as text.
+async fn file_answer(rig: &Rig, id: &str) -> (StatusCode, String) {
+    let file = rig
+        .app
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/v2/torrentcreator/torrentFile?taskID={id}"))
+                .header("x-api-key", CONTROLLER)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = file.status();
+    let body = to_bytes(file.into_body(), usize::MAX).await.unwrap();
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+// A .torrent made whose seeding was not added is a failed task, as
+// qBittorrent reports one, and its file is refused; Weaver's own job stays
+// created.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_whose_seeding_failed_is_listed_failed() {
+    let (rig, creator, complete) = rig_creating().await;
+    let mut ids = Vec::new();
+    // The same data twice: the client already seeds the second one's hash.
+    for _ in 0..2 {
+        let added = rig
+            .post_as(
+                "/api/v2/torrentcreator/addTask",
+                &source_form(&complete.join("show"), "&startSeeding=true"),
+                CONTROLLER,
+            )
+            .await;
+        assert_eq!(added.status, StatusCode::OK, "{}", added.body);
+        let id = added.json()["taskID"].as_str().unwrap().to_owned();
+        settled(&creator, id.parse().unwrap()).await;
+        ids.push(id);
+    }
+    let row = settled(&creator, ids[1].parse().unwrap()).await;
+    assert_eq!(row.status, UploadStatus::Created);
+    assert_eq!(row.error_code.as_deref(), Some("TORRENT_SEED_FAILED"));
+
+    let status = rig
+        .get(&format!("/api/v2/torrentcreator/status?taskID={}", ids[1]))
+        .await
+        .json();
+    assert_eq!(status[0]["status"], "Failed");
+    assert_eq!(status[0]["errorMessage"], "Failed to start seeding.");
+    assert_eq!(
+        file_answer(&rig, &ids[1]).await,
+        (StatusCode::CONFLICT, "Torrent creation failed.".to_owned())
+    );
+    let first = rig
+        .get(&format!("/api/v2/torrentcreator/status?taskID={}", ids[0]))
+        .await
+        .json();
+    assert_eq!(first[0]["status"], "Finished");
+    assert!(first[0].get("errorMessage").is_none());
+    assert_eq!(file_answer(&rig, &ids[0]).await.0, StatusCode::OK);
+    creator.shutdown().await;
+}
+
+// What qBittorrent's task finds only when it runs makes a failed task, with
+// the piece size as asked; a source outside the folders stays refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_time_refusal_is_a_failed_task() {
+    let (rig, creator, complete) = rig_creating().await;
+    let bad_piece = rig
+        .post_as(
+            "/api/v2/torrentcreator/addTask",
+            &source_form(&complete.join("show"), "&pieceSize=20000"),
+            CONTROLLER,
+        )
+        .await;
+    assert_eq!(bad_piece.status, StatusCode::OK, "{}", bad_piece.body);
+    let bad_piece = bad_piece.json()["taskID"].as_str().unwrap().to_owned();
+    let missing = rig
+        .post_as(
+            "/api/v2/torrentcreator/addTask",
+            &source_form(&complete.join("gone"), ""),
+            CONTROLLER,
+        )
+        .await;
+    assert_eq!(missing.status, StatusCode::OK, "{}", missing.body);
+    let missing = missing.json()["taskID"].as_str().unwrap().to_owned();
+    let outside = rig._dir.path().join("elsewhere").join("gone");
+    let refused = rig
+        .post_as(
+            "/api/v2/torrentcreator/addTask",
+            &source_form(&outside, ""),
+            CONTROLLER,
+        )
+        .await;
+    assert_ne!(refused.status, StatusCode::OK, "{}", refused.body);
+
+    for (id, piece_size) in [(&bad_piece, 20000), (&missing, 0)] {
+        let row = settled(&creator, id.parse().unwrap()).await;
+        assert_eq!(row.status, UploadStatus::Failed);
+        let task = rig
+            .get(&format!("/api/v2/torrentcreator/status?taskID={id}"))
+            .await
+            .json();
+        assert_eq!(task[0]["status"], "Failed");
+        assert_eq!(task[0]["pieceSize"], piece_size);
+        assert_eq!(
+            task[0]["errorMessage"].as_str(),
+            row.error_text.as_deref(),
+            "{task}"
+        );
+        assert_eq!(
+            file_answer(&rig, id).await,
+            (StatusCode::CONFLICT, "Torrent creation failed.".to_owned())
+        );
+    }
+    let listed = rig.get("/api/v2/torrentcreator/status").await.json();
+    let listed: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| task["taskID"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed, vec![bad_piece.as_str(), missing.as_str()]);
     creator.shutdown().await;
 }

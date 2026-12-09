@@ -9551,11 +9551,6 @@ type UploadTorrent {
 	It is seeded where its source lies once made.
 	"""
 	startSeeding: Boolean!
-	comment: String
-	"""
-	The info dictionary's `source`.
-	"""
-	source: String
 	"""
 	Its v1 info hash in hex, once made, for a v1 or hybrid torrent.
 	"""
@@ -9583,6 +9578,11 @@ type UploadTorrent {
 	queries and fragments to any other caller.
 	"""
 	webSeeds: [String!]!
+	comment: String
+	"""
+	The info dictionary's `source`.
+	"""
+	source: String
 }
 
 type UsageConsumer {

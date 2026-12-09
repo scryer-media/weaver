@@ -20,14 +20,15 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_composition::Database;
+use weaver_server_composition::tags::TagsQueries;
 use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::{StorageCapacity, StorageKind};
 use weaver_server_disk::runtime::file_cache;
 use weaver_server_posting::{PostingClock, UploadActivity};
 use weaver_server_posting_store::{
     MadeTorrent, NewUploadJob, PostingStore, Settle, StoreError, TorrentJobFormat, TorrentOptions,
-    UploadCounters, UploadJobRow, UploadKind, UploadStatus, UploadTorrentRow, check_tags,
-    check_torrent_options,
+    TorrentTexts, UploadCounters, UploadJobRow, UploadKind, UploadStatus, UploadTorrentRow,
+    check_tags, check_torrent_texts,
 };
 use weaver_server_torrent_store::torrents::metainfo;
 use weaver_server_torrent_store::torrents::model::ContentLayout;
@@ -43,7 +44,7 @@ use weaver_torrent::storage::ReadTurns;
 
 use crate::codes;
 use crate::files::torrent_path;
-use crate::snapshot::{self, SnapFile};
+use crate::snapshot::{self, Snapshot};
 
 // What the service runs over.
 pub struct TorrentCreateEnv {
@@ -506,11 +507,14 @@ impl TorrentCreateService {
     // against at its run, queued. Refused while torrents are off.
     pub async fn create(
         &self,
-        request: TorrentRequest,
+        mut request: TorrentRequest,
     ) -> Result<UploadJobRow, TorrentCreateError> {
         if !self.inner.on() {
             return Err(TorrentCreateError::Disabled);
         }
+        // A URL listed again, in any tier, keeps its first place only, as
+        // libtorrent's `create_torrent::add_tracker` keeps it.
+        request.trackers = create::tracker_tiers(std::mem::take(&mut request.trackers));
         check_request(&request)?;
         let inner = Arc::clone(&self.inner);
         let row = blocking(move || {
@@ -519,14 +523,11 @@ impl TorrentCreateService {
                 source_path: request.source_path.to_string_lossy().into_owned(),
                 format: job_format(plan.format),
                 piece_length: plan.piece_length,
+                requested_piece_length: request.piece_length.unwrap_or(0),
                 total_pieces: u64::from(plan.pieces),
                 private: request.private,
                 ignore_dotfiles: request.ignore_dotfiles,
                 start_seeding: request.start_seeding,
-                trackers: request.trackers.clone(),
-                web_seeds: request.web_seeds.clone(),
-                comment: request.comment.clone(),
-                source: request.source.clone(),
             };
             let control = inner.control();
             let id = inner.store.create_torrent(
@@ -544,6 +545,7 @@ impl TorrentCreateService {
                     tags: request.tags.clone(),
                 },
                 options,
+                texts_of(&request),
             )?;
             inner.count_jobs();
             drop(control);
@@ -555,6 +557,78 @@ impl TorrentCreateService {
         .await?;
         self.inner.changed();
         self.inner.wake.notify_one();
+        Ok(row)
+    }
+
+    // Keep a job for `request` that failed as it was made, with `error`
+    // (its code and text): what qBittorrent's torrent creator does with a
+    // task its run refuses. Nothing is listed or hashed, and it is kept and
+    // pruned as any failed job. Refused while torrents are off, or for
+    // options past their bounds.
+    pub async fn create_failed(
+        &self,
+        mut request: TorrentRequest,
+        error: (String, String),
+    ) -> Result<UploadJobRow, TorrentCreateError> {
+        if !self.inner.on() {
+            return Err(TorrentCreateError::Disabled);
+        }
+        request.trackers = create::tracker_tiers(std::mem::take(&mut request.trackers));
+        check_request(&request)?;
+        let inner = Arc::clone(&self.inner);
+        let row = blocking(move || {
+            let source = &request.source_path;
+            let name = request.name.clone().unwrap_or_else(|| {
+                source
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| source.to_string_lossy().into_owned())
+            });
+            let base_dir = source
+                .parent()
+                .unwrap_or(source)
+                .to_string_lossy()
+                .into_owned();
+            let requested = request.piece_length.unwrap_or(0);
+            let options = TorrentOptions {
+                source_path: source.to_string_lossy().into_owned(),
+                format: job_format(request.format),
+                piece_length: requested,
+                requested_piece_length: requested,
+                total_pieces: 0,
+                private: request.private,
+                ignore_dotfiles: request.ignore_dotfiles,
+                start_seeding: request.start_seeding,
+            };
+            let now = inner.env.clock.unix_ms();
+            let control = inner.control();
+            let id = inner.store.create_failed_torrent(
+                NewUploadJob {
+                    kind: UploadKind::Torrent,
+                    name,
+                    created_at: now,
+                    profile_name: None,
+                    base_dir,
+                    total_bytes: 0,
+                    total_articles: 0,
+                    staging_bytes: 0,
+                    plan_format: snapshot::SNAPSHOT_FORMAT,
+                    plan: Vec::new(),
+                    tags: request.tags.clone(),
+                },
+                options,
+                texts_of(&request),
+                now,
+                error,
+            )?;
+            drop(control);
+            inner
+                .store
+                .job(id)?
+                .ok_or(TorrentCreateError::JobNotFound(id))
+        })
+        .await?;
+        self.inner.changed();
         Ok(row)
     }
 
@@ -716,7 +790,7 @@ impl TorrentCreateService {
             )));
         }
         let inner = Arc::clone(&self.inner);
-        let (torrent, sameness, tiers, copy) = blocking(move || {
+        let (torrent, sameness, (tiers, web_seeds), copy, tags) = blocking(move || {
             let row = inner.torrent_job(id)?;
             let torrent = inner.torrent_row(id)?;
             let made = match (&row.status, &torrent.made) {
@@ -725,22 +799,39 @@ impl TorrentCreateService {
             };
             let ours = read_made(id, &made)?;
             let tiers = tiers_of(&metainfo::parse(&copy).map_err(TorrentCreateError::CopyInvalid)?);
+            let web_seeds = url_seeds_of(&copy);
             let copy = Bytes::from(copy);
             let sameness = create::compare(&ours, &copy)
                 .map_err(|error| TorrentCreateError::CopyInvalid(error.to_string()))?;
-            Ok((torrent, sameness, tiers, copy))
+            Ok((
+                torrent,
+                sameness,
+                (tiers, web_seeds),
+                copy,
+                job_tags(&inner, id),
+            ))
         })
         .await?;
         if sameness == Sameness::Different {
             return Err(TorrentCreateError::CopyDifferent(id));
         }
         let added = torrents
-            .add(seeding_add(&torrent.options.source_path, copy.to_vec()))
+            .add(seeding_add(
+                &torrent.options.source_path,
+                copy.to_vec(),
+                tags,
+            ))
             .await;
         let added = match (sameness, added) {
             (Sameness::SameInfoHash, Err(AddError::Duplicate(existing))) => {
+                // qBittorrent's merge of a duplicate add: the copy's trackers
+                // and its web seeds join the torrent already seeding.
                 torrents
                     .add_trackers(existing, tiers)
+                    .await
+                    .map_err(|error| TorrentCreateError::CopyNotAdded(error.to_string()))?;
+                torrents
+                    .add_web_seeds(existing, web_seeds)
                     .await
                     .map_err(|error| TorrentCreateError::CopyNotAdded(error.to_string()))?;
                 return Ok(TrackerCopyOutcome::AlreadySeeding(existing));
@@ -801,19 +892,7 @@ fn check_request(request: &TorrentRequest) -> Result<(), TorrentCreateError> {
         ));
     }
     check_tags(&request.tags)?;
-    check_torrent_options(&TorrentOptions {
-        source_path: request.source_path.to_string_lossy().into_owned(),
-        format: job_format(request.format),
-        piece_length: request.piece_length.unwrap_or(0),
-        total_pieces: 0,
-        private: request.private,
-        ignore_dotfiles: request.ignore_dotfiles,
-        start_seeding: request.start_seeding,
-        trackers: request.trackers.clone(),
-        web_seeds: request.web_seeds.clone(),
-        comment: request.comment.clone(),
-        source: request.source.clone(),
-    })?;
+    check_torrent_texts(&texts_of(request))?;
     // Each URL, bounded above, parses as the tracker-add path parses one,
     // and is named in a refusal by its scheme, host and port only.
     let urls = request.trackers.iter().flatten().chain(&request.web_seeds);
@@ -826,6 +905,15 @@ fn check_request(request: &TorrentRequest) -> Result<(), TorrentCreateError> {
         }
     }
     Ok(())
+}
+
+fn texts_of(request: &TorrentRequest) -> TorrentTexts {
+    TorrentTexts {
+        trackers: request.trackers.clone(),
+        web_seeds: request.web_seeds.clone(),
+        comment: request.comment.clone(),
+        source: request.source.clone(),
+    }
 }
 
 fn lay_out(request: &TorrentRequest) -> Result<(Listing, create::Plan), TorrentCreateError> {
@@ -879,7 +967,7 @@ fn tiers_of(parsed: &metainfo::Parsed) -> Vec<Vec<String>> {
 // The add that seeds `bytes` where the source lies, its files as the
 // torrent lists them, in seed mode: the source is taken as complete and each
 // piece is checked as a peer first asks for it.
-fn seeding_add(source_path: &str, bytes: Vec<u8>) -> AddRequest {
+fn seeding_add(source_path: &str, bytes: Vec<u8>, tags: Vec<String>) -> AddRequest {
     let save_path = Path::new(source_path)
         .parent()
         .map(|parent| parent.to_string_lossy().into_owned());
@@ -899,8 +987,39 @@ fn seeding_add(source_path: &str, bytes: Vec<u8>) -> AddRequest {
             download_path: None,
             seed_mode: true,
         },
-        tags: Vec::new(),
+        tags,
     }
+}
+
+// The BEP 19 web seeds a torrent's `url-list` names, as a session reads
+// them (libtorrent `torrent_info::web_seeds`, which qBittorrent's merge of a
+// duplicate add hands to `add_url_seed`): none for one that does not read.
+fn url_seeds_of(bytes: &[u8]) -> Vec<String> {
+    let Ok(meta) = weaver_torrent::torrent_from_bytes(bytes) else {
+        return Vec::new();
+    };
+    let Ok(info) = meta.info.data.clone().validate() else {
+        return Vec::new();
+    };
+    let multi_file = info.iter_file_details().nth(1).is_some();
+    meta.web_seeds(multi_file)
+        .into_iter()
+        .filter(|seed| seed.kind == weaver_torrent::WebSeedKind::Url)
+        .map(|seed| seed.url)
+        .collect()
+}
+
+// Job `id`'s tags, for the torrent seeding what it made. One that cannot be
+// read leaves the torrent untagged: the seeding still goes ahead.
+fn job_tags(inner: &Inner, id: u64) -> Vec<String> {
+    inner
+        .store
+        .database()
+        .job_tags(JobId(id))
+        .unwrap_or_else(|error| {
+            tracing::warn!(job = id, %error, "a torrent job's tags could not be read");
+            Vec::new()
+        })
 }
 
 // The .torrent `made` records, read and checked against its length and
@@ -1000,7 +1119,11 @@ pub(crate) struct Made {
 enum Begun {
     // Started: registered as running in the same look that moved it to
     // preparing, so no action sees it preparing and not running.
-    Running(Box<UploadTorrentRow>, Option<Vec<SnapFile>>, Arc<LiveJob>),
+    Running(
+        Box<(UploadTorrentRow, TorrentTexts)>,
+        Option<Snapshot>,
+        Arc<LiveJob>,
+    ),
     // Its saved listing could not be read back: it failed, and the next job
     // is picked.
     Unreadable,
@@ -1016,6 +1139,7 @@ async fn run_job(inner: &Arc<Inner>, id: u64) {
             let Some(torrent) = inner.store.torrent(id)? else {
                 return Ok(Begun::Not);
             };
+            let texts = inner.store.torrent_texts_of(id)?.unwrap_or_default();
             let kept = match inner.store.load_state(id)? {
                 Some(state) => match snapshot::decode(state.plan_format, &state.plan) {
                     Ok(kept) => Some(kept),
@@ -1042,11 +1166,11 @@ async fn run_job(inner: &Arc<Inner>, id: u64) {
             let live = Arc::new(LiveJob::new(id, torrent.options.piece_length));
             control.running = Some(Arc::clone(&live));
             inner.env.activity.set_torrent_running(true);
-            Ok(Begun::Running(Box::new(torrent), kept, live))
+            Ok(Begun::Running(Box::new((torrent, texts)), kept, live))
         })
         .await
     };
-    let (torrent, kept, live) = match begun {
+    let ((torrent, texts), kept, live) = match begun {
         Ok(Begun::Running(torrent, kept, live)) => (*torrent, kept, live),
         Ok(Begun::Unreadable) => {
             inner.changed();
@@ -1073,7 +1197,15 @@ async fn run_job(inner: &Arc<Inner>, id: u64) {
             if let Some(hold) = hold {
                 hold(RunPoint::Hashing);
             }
-            make(&options, kept, &live, capacity.as_deref(), threads, now)
+            make(
+                &options,
+                &texts,
+                kept,
+                &live,
+                capacity.as_deref(),
+                threads,
+                now,
+            )
         })
         .await
         .unwrap_or_else(|error| Err(CreateError::Hashing(error.to_string())))
@@ -1133,7 +1265,8 @@ pub(crate) fn source_reads(kind: Option<StorageKind>) -> SourceReads {
 // List, check, lay out and hash the source, off the runtime.
 pub(crate) fn make(
     options: &TorrentOptions,
-    kept: Option<Vec<SnapFile>>,
+    texts: &TorrentTexts,
+    kept: Option<Snapshot>,
     live: &LiveJob,
     capacity: Option<&StorageCapacity>,
     threads: usize,
@@ -1173,13 +1306,13 @@ pub(crate) fn make(
         },
     )?;
     let meta = TorrentMeta {
-        trackers: options.trackers.clone(),
-        web_seeds: options.web_seeds.clone(),
-        comment: options.comment.clone(),
+        trackers: texts.trackers.clone(),
+        web_seeds: texts.web_seeds.clone(),
+        comment: texts.comment.clone(),
         created_by: Some(CREATED_BY.to_owned()),
         creation_date: i64::try_from(now).ok(),
         private: options.private,
-        source: options.source.clone(),
+        source: texts.source.clone(),
         ssl_cert: None,
     };
     let created = create::finish(&listing, &plan, &meta, &hashes)?;
@@ -1340,10 +1473,18 @@ async fn seed(
     live: &Arc<LiveJob>,
 ) {
     let added = match &inner.torrents {
-        Some(torrents) => torrents
-            .add(seeding_add(&options.source_path, bytes.to_vec()))
-            .await
-            .map_err(|error| error.to_string()),
+        Some(torrents) => {
+            let tags = {
+                let inner = Arc::clone(inner);
+                tokio::task::spawn_blocking(move || job_tags(&inner, id))
+                    .await
+                    .unwrap_or_default()
+            };
+            torrents
+                .add(seeding_add(&options.source_path, bytes.to_vec(), tags))
+                .await
+                .map_err(|error| error.to_string())
+        }
         None => Err(TorrentCreateError::Disabled.to_string()),
     };
     let (seed_job, error) = match added {

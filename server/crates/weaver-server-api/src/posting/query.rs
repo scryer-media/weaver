@@ -9,7 +9,7 @@ use weaver_server_core::tags::TagsQueries;
 use super::types::{
     PostingJobInputGql, PostingPlanGql, PostingProfileGql, PostingSettingsGql,
     TorrentCreatePlanGql, TorrentJobInputGql, UploadJobGql, UploadJobPageGql, UploadJobStatusGql,
-    UploadKindGql,
+    UploadKindGql, UploadTorrentGql,
 };
 use super::{
     built, creator, existing_creator, on, posting_error, request_of, required, torrent_error,
@@ -73,15 +73,32 @@ impl PostingQuery {
             .filter(|item| item.kind == UploadKindGql::Torrent)
             .map(|item| item.id)
             .collect();
-        if ctx.look_ahead().field("items").field("torrent").exists() && !torrent_ids.is_empty() {
+        let torrent = ctx.look_ahead().field("items").field("torrent");
+        if torrent.exists() && !torrent_ids.is_empty() {
+            // The page's rows by key, and their text only when a field that
+            // shows it is selected: one batched read each.
+            let texts = super::types::texts_selected(&torrent);
             let store = service.store().clone();
-            let rows =
-                spawn_blocking_with(move || store.torrents(&torrent_ids), state_error).await?;
+            let (rows, mut texts) = spawn_blocking_with(
+                move || {
+                    let rows = store.torrents(&torrent_ids)?;
+                    let texts = match texts {
+                        true => store.torrent_texts(&torrent_ids)?,
+                        false => std::collections::HashMap::new(),
+                    };
+                    Ok((rows, texts))
+                },
+                state_error,
+            )
+            .await?;
             let mut rows: std::collections::HashMap<u64, _> =
                 rows.into_iter().map(|row| (row.job_id, row)).collect();
             for item in &mut items {
                 if item.kind == UploadKindGql::Torrent {
-                    item.page_torrent = Some(rows.remove(&item.id));
+                    item.page_torrent = Some(rows.remove(&item.id).map(|row| {
+                        let texts = texts.remove(&item.id).unwrap_or_default();
+                        UploadTorrentGql::of(row, texts)
+                    }));
                 }
             }
         }

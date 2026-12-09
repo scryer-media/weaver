@@ -20,6 +20,45 @@ pub struct SourceFile {
     /// When it last changed, in milliseconds since the Unix epoch, when
     /// the filesystem says.
     pub modified_ms: Option<i64>,
+    /// The attributes its `attr` key carries.
+    pub attrs: FileAttrs,
+}
+
+/// A file's `attr` flags other than padding (BEP 47).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FileAttrs {
+    pub hidden: bool,
+    pub executable: bool,
+}
+
+impl FileAttrs {
+    /// What libtorrent `list_files` reads from a file's status: executable
+    /// when its owner may run it (Unix), hidden when it carries the hidden
+    /// attribute (Windows).
+    fn of(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            Self {
+                hidden: false,
+                executable: meta.permissions().mode() & 0o100 != 0,
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+            Self {
+                hidden: meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0,
+                executable: false,
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = meta;
+            Self::default()
+        }
+    }
 }
 
 fn modified_ms(meta: &std::fs::Metadata) -> Option<i64> {
@@ -56,8 +95,11 @@ impl Listing {
 
 /// The files of `source`: the file itself, or every file below the folder.
 /// With `ignore_dotfiles` a name that starts with a dot is left out, with
-/// all below it. A symbolic link is read as what it leads to, which must
-/// lie inside the source; a name that is not UTF-8 is refused.
+/// all below it, and a single file so named leaves nothing. A symbolic
+/// link is read as what it leads to, which must lie inside the source; a
+/// name that is not UTF-8 is refused. A single file carries the attributes
+/// libtorrent `list_files` gives it; the files of a folder carry none, as
+/// qBittorrent lists them by name and size only.
 pub fn list_source(source: &Path, ignore_dotfiles: bool) -> Result<Listing, CreateError> {
     let meta = std::fs::metadata(source).map_err(|e| CreateError::io(source, e))?;
     let name = utf8_name(source)?;
@@ -67,6 +109,9 @@ pub fn list_source(source: &Path, ignore_dotfiles: bool) -> Result<Listing, Crea
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
     if meta.is_file() {
+        if ignore_dotfiles && name.starts_with('.') {
+            return Err(CreateError::AllFiltered);
+        }
         return Ok(Listing {
             name,
             single_file: true,
@@ -76,6 +121,7 @@ pub fn list_source(source: &Path, ignore_dotfiles: bool) -> Result<Listing, Crea
                 disk: source.to_path_buf(),
                 length: meta.len(),
                 modified_ms: modified_ms(&meta),
+                attrs: FileAttrs::of(&meta),
             }],
         });
     }
@@ -129,6 +175,7 @@ pub fn list_source(source: &Path, ignore_dotfiles: bool) -> Result<Listing, Crea
             disk: disk.to_path_buf(),
             length: meta.len(),
             modified_ms: modified_ms(&meta),
+            attrs: FileAttrs::default(),
         });
     }
     if files.is_empty() {

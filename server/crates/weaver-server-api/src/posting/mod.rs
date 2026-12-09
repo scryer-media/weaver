@@ -197,13 +197,33 @@ async fn is_torrent_job(service: &PostingService, id: u64) -> Result<bool> {
         .is_some_and(|row| row.kind == UploadKind::Torrent))
 }
 
+const MISSING_SOURCE: &str = "sourcePath does not exist or cannot be read";
+
+// `path`, which does not open, under its nearest folder that does, made
+// canonical, the rest of its names after it. None when no folder above it
+// opens. Blocking.
+fn missing_placed(path: &Path) -> Option<PathBuf> {
+    let mut rest = Vec::new();
+    let mut at = path;
+    loop {
+        rest.push(at.file_name()?.to_owned());
+        at = at.parent()?;
+        if let Ok(mut placed) = std::fs::canonicalize(at) {
+            placed.extend(rest.iter().rev());
+            return Some(placed);
+        }
+    }
+}
+
 // A torrent job's source as `raw` names it, checked the way an
 // existing-folder download is: absolute with no `..`, made canonical, and it
 // and the folder it lies in (the save path a seed of it is added at) inside
 // a folder `caller` may place downloads in (`may_place`, over the canonical
 // folders). A source that is one of those folders itself is refused for a
 // caller that is not an admin, as its save path lies outside them. The
-// refusal is a code and a sentence.
+// refusal is a code and a sentence. A source that does not exist, or
+// cannot be read, inside those folders is refused with `SOURCE_MISSING`;
+// outside them it is refused as any other is.
 pub async fn placed_torrent_source(
     caller: weaver_server_core::auth::CallerScope,
     config: &SharedConfig,
@@ -224,22 +244,34 @@ pub async fn placed_torrent_source(
         )
     };
     let checked = tokio::task::spawn_blocking(move || {
-        let source = std::fs::canonicalize(&source)
-            .map_err(|_| "sourcePath does not exist or cannot be read")?;
         let (complete, categories) = canonical_folders(complete_dir, categories);
+        let (source, found) = match std::fs::canonicalize(&source) {
+            Ok(source) => (source, true),
+            // Missing or unreadable: placed where its nearest existing
+            // folder is, so the allowed folders are checked all the same.
+            Err(_) => (missing_placed(&source).ok_or(MISSING_SOURCE)?, false),
+        };
         let parent = source
             .parent()
             .ok_or("sourcePath must name a file or folder inside a folder")?
             .to_path_buf();
-        Ok::<_, &'static str>((source, parent, complete, categories))
+        Ok::<_, &'static str>((source, parent, found, complete, categories))
     })
     .await
     .map_err(|_| ("INTERNAL", "the torrent source check failed"))?;
-    let (source, parent, complete, categories) =
+    let (source, parent, found, complete, categories) =
         checked.map_err(|message| ("INVALID_INPUT", message))?;
     let allowed = |path: &Path| {
         weaver_server_core::categories::model::may_place(caller, path, &complete, &categories)
     };
+    if !found {
+        // Inside the allowed folders it is missing; outside them, or an
+        // allowed folder itself, it is refused as it always was.
+        return Err(match allowed(&source) && allowed(&parent) {
+            true => ("SOURCE_MISSING", MISSING_SOURCE),
+            false => ("INVALID_INPUT", MISSING_SOURCE),
+        });
+    }
     if !allowed(&source) {
         return Err((
             "FORBIDDEN",
@@ -262,9 +294,13 @@ async fn torrent_request_of(
     input: TorrentJobInputGql,
 ) -> Result<TorrentRequest> {
     let caller = *ctx.data::<weaver_server_core::auth::CallerScope>()?;
+    // A missing source is refused here, early, as any other bad input.
     let source = placed_torrent_source(caller, ctx.data::<SharedConfig>()?, &input.source_path)
         .await
-        .map_err(|(code, message)| graphql_error(code, message))?;
+        .map_err(|(code, message)| match code {
+            "SOURCE_MISSING" => graphql_error("INVALID_INPUT", message),
+            code => graphql_error(code, message),
+        })?;
     let mut request = TorrentRequest::new(source);
     request.name = input.name.filter(|name| !name.trim().is_empty());
     if let Some(format) = input.format {
