@@ -3469,6 +3469,56 @@ async fn maindata_builds_only_the_rows_whose_view_moved() {
     assert!(moved["torrents"][&hash].get("name").is_none(), "{moved}");
 }
 
+// qBittorrent `SyncController` sends a torrent whose `super_seeding` changed
+// in the next incremental answer, with that key, and no other torrent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn maindata_sends_a_super_seeding_change_for_that_torrent_alone() {
+    let rig = rig().await;
+    for index in 0..3 {
+        rig.add_file(&metainfo(&format!("{index}.mkv"), 3000, false), &[])
+            .await;
+    }
+    let rows = || rig.context.inner.maindata_rows.load(Ordering::Relaxed);
+    let first = rig.get("/api/v2/sync/maindata").await.json();
+    assert_eq!(first["torrents"].as_object().unwrap().len(), 3);
+    // Polled until one finds no view moved.
+    let mut rid = first["rid"].as_u64().unwrap();
+    loop {
+        let mark = rows();
+        let poll = rig
+            .get(&format!("/api/v2/sync/maindata?rid={rid}"))
+            .await
+            .json();
+        rid = poll["rid"].as_u64().unwrap();
+        if rows() == mark {
+            break;
+        }
+    }
+
+    let hash = first["torrents"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, torrent)| torrent["name"] == "1.mkv")
+        .map(|(hash, _)| hash.clone())
+        .unwrap();
+    assert_eq!(first["torrents"][&hash]["super_seeding"], false);
+    let set = rig
+        .post(
+            "/api/v2/torrents/setSuperSeeding",
+            &format!("hashes={hash}&value=true"),
+        )
+        .await;
+    assert_eq!(set.status, StatusCode::OK);
+    let moved = rig
+        .get(&format!("/api/v2/sync/maindata?rid={rid}"))
+        .await
+        .json();
+    let torrents = moved["torrents"].as_object().unwrap();
+    assert_eq!(torrents.keys().collect::<Vec<_>>(), [&hash], "{moved}");
+    assert_eq!(torrents[&hash]["super_seeding"], true, "{moved}");
+}
+
 // A login session is a `sync/maindata` client of its own: its ids run apart
 // from those of the API key it was issued for, and logging out forgets its
 // state, so the next session starts whole from id 1.
