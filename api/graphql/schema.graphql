@@ -3287,6 +3287,11 @@ type MutationRoot {
 	"""
 	setTorrentFirstLastPieceFirst(id: Int!, firstLastPieceFirst: Boolean!): Torrent!
 	"""
+	Super-seed the torrent, or not. It super-seeds only while it holds
+	every piece, and a check that ends short of that turns it off.
+	"""
+	setTorrentSuperSeeding(id: Int!, superSeeding: Boolean!): Torrent!
+	"""
 	Ban a peer's address from the torrent: an IP, or an IP and port
 	whose port is ignored.
 	"""
@@ -3334,6 +3339,11 @@ type MutationRoot {
 	again, as one unit.
 	"""
 	setTorrentsForced(ids: [Int!]!, forced: Boolean!): QueueBatchResult!
+	"""
+	Super-seed each torrent named, or not, as `setTorrentSuperSeeding`
+	sets one torrent's, as one unit.
+	"""
+	setTorrentsSuperSeeding(ids: [Int!]!, superSeeding: Boolean!): QueueBatchResult!
 	"""
 	Set both of each named torrent's own limits in bytes per second, as
 	`setTorrentRateLimits` sets one torrent's, as one unit.
@@ -7536,6 +7546,11 @@ type Torrent {
 	Whether each file's first and last pieces are fetched first.
 	"""
 	firstLastPieceFirst: Boolean!
+	"""
+	Whether it is set to super-seed: it tells each peer of a few pieces
+	at a time, and does so only while it holds every piece.
+	"""
+	superSeeding: Boolean!
 	"""
 	Its trackers, each with how announcing to it went: read only when
 	selected.

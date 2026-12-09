@@ -338,6 +338,22 @@ impl TorrentsMutation {
         changed_torrent(ctx, id).await
     }
 
+    /// Super-seed the torrent, or not. It super-seeds only while it holds
+    /// every piece, and a check that ends short of that turns it off.
+    #[graphql(guard = "ControlGuard")]
+    async fn set_torrent_super_seeding(
+        &self,
+        ctx: &Context<'_>,
+        id: u64,
+        super_seeding: bool,
+    ) -> Result<TorrentGql> {
+        service(ctx)?
+            .set_super_seeding(JobId(id), super_seeding)
+            .await
+            .map_err(action_error)?;
+        changed_torrent(ctx, id).await
+    }
+
     /// Ban a peer's address from the torrent: an IP, or an IP and port
     /// whose port is ignored.
     #[graphql(guard = "ControlGuard")]
@@ -494,6 +510,18 @@ impl TorrentsMutation {
         forced: bool,
     ) -> Result<QueueBatchResult> {
         set_torrents(ctx, &ids, TorrentSetting::Forced(forced)).await
+    }
+
+    /// Super-seed each torrent named, or not, as `setTorrentSuperSeeding`
+    /// sets one torrent's, as one unit.
+    #[graphql(guard = "ControlGuard")]
+    async fn set_torrents_super_seeding(
+        &self,
+        ctx: &Context<'_>,
+        ids: Vec<u64>,
+        super_seeding: bool,
+    ) -> Result<QueueBatchResult> {
+        set_torrents(ctx, &ids, TorrentSetting::SuperSeeding(super_seeding)).await
     }
 
     /// Set both of each named torrent's own limits in bytes per second, as

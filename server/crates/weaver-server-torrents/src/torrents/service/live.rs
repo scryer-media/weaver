@@ -408,6 +408,15 @@ impl Live {
         self.record.unpack_in_force.unwrap_or_default() && !self.record.unpack_over
     }
 
+    // Whether it super-seeds, in its record and in its session at once: a
+    // session started later takes it from the record.
+    pub(super) fn set_super_seeding(&mut self, on: bool) {
+        self.record.super_seeding = on;
+        if let Some(attached) = &self.attached {
+            attached.handle.set_super_seeding(on);
+        }
+    }
+
     // Complete, or with every piece it wants had as the session last said.
     // A torrent in seed mode has every piece as added and seeds from the
     // start (libtorrent `torrent_flags::seed_mode`: the picker is created

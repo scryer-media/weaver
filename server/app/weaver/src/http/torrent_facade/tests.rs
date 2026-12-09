@@ -571,6 +571,7 @@ fn view(state: TorrentState) -> TorrentView {
         files: Vec::new(),
         sequential: false,
         first_last_piece_first: false,
+        super_seeding: false,
         file_have: Vec::new(),
         trackers: Vec::new(),
         metadata: Vec::new(),
@@ -4751,6 +4752,34 @@ async fn file_levels_and_picking_toggles_are_set_and_reported() {
     )
     .await;
     assert_eq!(picking().await, (json!(false), json!(true)));
+
+    // qBittorrent `setSuperSeedingAction`: `value` sets it on each torrent
+    // named, and `super_seeding` reads it back.
+    let super_seeding = async || rig.torrents().await[0]["super_seeding"].clone();
+    assert_eq!(super_seeding().await, json!(false));
+    let set = rig
+        .post(
+            "/api/v2/torrents/setSuperSeeding",
+            &format!("hashes={hash}&value=true"),
+        )
+        .await;
+    assert_eq!(set.status, StatusCode::OK);
+    assert_eq!(super_seeding().await, json!(true));
+    let read = rig
+        .post_as(
+            "/api/v2/torrents/setSuperSeeding",
+            &format!("hashes={hash}&value=false"),
+            READER,
+        )
+        .await;
+    assert_eq!(read.status, StatusCode::FORBIDDEN);
+    assert_eq!(super_seeding().await, json!(true));
+    rig.post(
+        "/api/v2/torrents/setSuperSeeding",
+        &format!("hashes={hash}&value=false"),
+    )
+    .await;
+    assert_eq!(super_seeding().await, json!(false));
 }
 
 // A torrent whose every file is set to priority 0 has every piece it wants

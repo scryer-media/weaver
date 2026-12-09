@@ -7,6 +7,7 @@ use crate::operations::recovery::credentials::StoredCredentialQueries;
 use crate::persistence::Database;
 use crate::settings::queries::SettingsQueries;
 use crate::settings::{Leaf, SeedingAction, SeedingGoalMode, SeedingPolicy};
+use crate::torrents::persistence::TorrentSettingRows;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQueries;
@@ -15,7 +16,7 @@ use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
 use crate::torrents::{
     FilePriority, Infohash, KeptIntent, NamedBy, TorrentCounters, TorrentInsert, TorrentIntent,
-    TorrentSource, TrackerEntry,
+    TorrentRecord, TorrentSource, TrackerEntry,
 };
 use weaver_server_base::jobs::ids::JobId;
 
@@ -661,6 +662,38 @@ fn file_levels_and_picking_toggles_are_stored() {
         !db.set_torrent_first_last_piece_first(JobId(2), true)
             .unwrap()
     );
+}
+
+// Super-seeding is the operator's to set, off for a torrent added without
+// it, kept as inserted, and written alone or in a batch of settings.
+#[test]
+fn a_torrent_keeps_whether_it_super_seeds() {
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&torrent(1, Some([1; 20]), None), &[])
+        .unwrap();
+    db.insert_torrent(
+        &TorrentRecord {
+            super_seeding: true,
+            ..torrent(2, Some([2; 20]), None)
+        },
+        &[],
+    )
+    .unwrap();
+    let super_seeding = |job_id| db.get_torrent(JobId(job_id)).unwrap().unwrap().super_seeding;
+    assert!(!super_seeding(1));
+    assert!(super_seeding(2));
+
+    assert!(db.set_torrent_super_seeding(JobId(1), true).unwrap());
+    assert!(super_seeding(1));
+    assert!(!db.set_torrent_super_seeding(JobId(3), true).unwrap());
+
+    db.set_torrent_settings(&TorrentSettingRows {
+        super_seeding: vec![(JobId(1), false)],
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(!super_seeding(1));
+    assert!(super_seeding(2));
 }
 
 // The intents of more torrents than one statement can bind are written in

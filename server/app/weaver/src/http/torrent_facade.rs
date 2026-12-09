@@ -1326,8 +1326,11 @@ async fn torrents(
         "setAutoManagement" if params.flag("enable") == Some(true) => {
             unavailable("Automatic torrent management")
         }
-        "setSuperSeeding" if params.flag("value") == Some(true) => unavailable("Super seeding"),
-        "setAutoManagement" | "setSuperSeeding" => ok(),
+        "setSuperSeeding" => {
+            let on = params.flag("value").unwrap_or(false);
+            set_each(ctx, params, |_| TorrentSetting::SuperSeeding(on)).await
+        }
+        "setAutoManagement" => ok(),
         "addTrackers" => ctx.api().without_result(add_trackers(ctx, params).await),
         "editTracker" => ctx.api().edited_tracker(edit_tracker(ctx, params).await),
         "removeTrackers" => ctx.api().without_result(remove_trackers(ctx, params).await),
@@ -1825,7 +1828,7 @@ fn steady_row(
         ("category", json!(view.category.clone().unwrap_or_default())),
         // qBittorrent `serialize_torrent.cpp` joins them with ", ".
         ("tags", json!(view.tags.join(", "))),
-        ("super_seeding", json!(false)),
+        ("super_seeding", json!(view.super_seeding)),
         ("force_start", json!(view.forced)),
         ("save_path", json!(save_path)),
         ("download_path", json!("")),

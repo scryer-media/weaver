@@ -865,6 +865,7 @@ impl TorrentService {
             download_limit: request.download_limit,
             sequential: false,
             first_last_piece_first: false,
+            super_seeding: false,
             save_path,
             content_layout: placement.layout,
             files_dir: None,
