@@ -161,15 +161,21 @@ func runWeaverTrackerReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec
 	return errors.Join(failed...)
 }
 
+const trackerFlowTorrentSettings = `mutation($input: GeneralSettingsInput!) { updateSettings(input: $input) { torrent { enabled dht lsd pex upnp } } }`
+
+func trackerFlowTorrentSettingsInput() map[string]any {
+	return map[string]any{"torrent": map[string]any{
+		"enabled": true, "upnp": false, "dht": true, "lsd": true, "pex": true,
+	}}
+}
+
 // enableTrackerFlowTorrents turns torrents on with discovery on, so the
 // private flag, not a setting, is what keeps a private torrent off DHT, LSD
 // and peer exchange. UPnP stays off: it would reach out of the network.
 func enableTrackerFlowTorrents(base string) error {
 	payload, err := json.Marshal(map[string]any{
-		"query": `mutation($input: GeneralSettingsInput!) { updateSettings(input: $input) { torrent { enabled dht lsd pex upnp } } }`,
-		"variables": map[string]any{"input": map[string]any{"torrent": map[string]any{
-			"enabled": true, "upnp": false, "dht": true, "lsd": true, "pex": true,
-		}}},
+		"query":     trackerFlowTorrentSettings,
+		"variables": map[string]any{"input": trackerFlowTorrentSettingsInput()},
 	})
 	if err != nil {
 		return err

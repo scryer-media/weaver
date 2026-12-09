@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/scryer-media/weaver/e2e/internal/gqlcheck"
 )
 
 func TestTrackerFlowsAreRegistered(t *testing.T) {
@@ -91,5 +93,20 @@ func TestEngineArchIsAMD64(t *testing.T) {
 		if got := engineArchIsAMD64(arch); got != want {
 			t.Fatalf("engineArchIsAMD64(%q) = %v, want %v", arch, got, want)
 		}
+	}
+}
+
+// The torrent settings the tracker flows send are ones the schema in this
+// tree takes.
+func TestTrackerFlowTorrentSettingsMatchTheSchema(t *testing.T) {
+	schema, err := gqlcheck.Load(filepath.Join(weaverRepoRoot(), "api", "graphql", "schema.graphql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.Check(trackerFlowTorrentSettings); err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.CheckVariable("GeneralSettingsInput!", trackerFlowTorrentSettingsInput()); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -7,8 +7,10 @@ import (
 	"bytes"
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -87,7 +89,7 @@ func TestRewriteAnnounceRefusesTrailingBytes(t *testing.T) {
 
 func TestTrackerFileVariants(t *testing.T) {
 	a := variantA("172.30.0.9").toml()
-	for _, want := range []string{"version = 1\n", `host_pattern = "172.30.0.9"`, "[required]\ndht = false\npex = false\nlsd = false\n"} {
+	for _, want := range []string{"version = 1\n", `host_patterns = ["172.30.0.9"]`, "[required]\ndht = false\npex = false\nlsd = false\n"} {
 		if !strings.Contains(a, want) {
 			t.Fatalf("variant A lacks %q:\n%s", want, a)
 		}
@@ -129,13 +131,13 @@ func TestRefusalCasesPlaceTheirKey(t *testing.T) {
 
 func TestRuleInputEchoesTheRule(t *testing.T) {
 	f, enc := false, "REQUIRE"
-	rule := gqlRule{ID: 3, HostPattern: "h", DHT: &f, PEX: &f, LSD: &f, Encryption: &enc,
+	rule := gqlRule{ID: 3, Name: "T", HostPatterns: []string{"h"}, DHT: &f, PEX: &f, LSD: &f, Encryption: &enc,
 		UploadCap: gqlLeaf{State: "INHERIT"},
 		Seeding: &gqlSeedingPolicy{RatioGoal: gqlLeaf{State: "SET", Value: 1.0}, SeedTimeGoalMinutes: gqlLeaf{State: "SET", Value: 60.0},
 			InactiveGoalMinutes: gqlLeaf{State: "INHERIT", Value: 5.0}, Mode: gqlLeaf{State: "SET", Value: "ALL"},
 			Action: gqlLeaf{State: "SET", Value: "STOP"}, SeedTimeCounting: gqlLeaf{State: "SET", Value: "CONSECUTIVE"}}}
 	in := ruleInput(rule, func(m map[string]any) { m["dht"] = true })
-	if in["dht"] != true || in["pex"] != rule.PEX || in["encryption"] != rule.Encryption || in["hostPattern"] != "h" {
+	if in["dht"] != true || in["pex"] != rule.PEX || in["encryption"] != rule.Encryption || !slices.Equal(in["hostPatterns"].([]string), []string{"h"}) || in["name"] != "T" {
 		t.Fatalf("input %v", in)
 	}
 	seeding := in["seeding"].(map[string]any)
@@ -159,12 +161,6 @@ func TestPasswordsIn(t *testing.T) {
 	}
 }
 
-type timeoutErr struct{}
-
-func (timeoutErr) Error() string   { return "i/o timeout" }
-func (timeoutErr) Timeout() bool   { return true }
-func (timeoutErr) Temporary() bool { return true }
-
 func TestReadProbe(t *testing.T) {
 	hash, _ := hex.DecodeString(testHash)
 	reply := append([]byte(btProtocolHeader), 0, 0, 0, 0, 0, 0x10, 0, 0x04)
@@ -181,9 +177,9 @@ func TestReadProbe(t *testing.T) {
 	if err != nil || res.Answered || !res.Closed || res.Bytes != 0 {
 		t.Fatalf("closed: %+v %v", res, err)
 	}
-	res, err = readProbe(nil, timeoutErr{})
-	if err != nil || res.Answered || res.Closed {
-		t.Fatalf("held open: %+v %v", res, err)
+	res, err = readProbe(nil, errors.New("read tcp 172.30.0.5:40000->172.30.0.9:6881: read: connection reset by peer"))
+	if err != nil || res.Answered || !res.Closed || res.Bytes != 0 {
+		t.Fatalf("reset: %+v %v", res, err)
 	}
 }
 
@@ -201,9 +197,9 @@ func TestParseProbeReport(t *testing.T) {
 	if err != nil || res.Answered || !res.Closed {
 		t.Fatalf("closed: %+v %v", res, err)
 	}
-	res, err = parseProbeReport([]byte(`{"bytes":"","end":"timeout"}`))
-	if err != nil || res.Answered || res.Closed {
-		t.Fatalf("held open: %+v %v", res, err)
+	res, err = parseProbeReport([]byte(`{"bytes":"","end":"read: connection reset by peer"}`))
+	if err != nil || res.Answered || !res.Closed {
+		t.Fatalf("reset: %+v %v", res, err)
 	}
 	if _, err := parseProbeReport([]byte("dial tcp: refused")); err == nil {
 		t.Fatal("a report that is not JSON was accepted")

@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -155,7 +156,9 @@ func (w *weaverAPI) must(ctx context.Context, label, query string, vars map[stri
 
 // trackerFileSpec is one tracker file the leg writes.
 type trackerFileSpec struct {
-	Name, Revision, HostPattern string
+	Name, Revision string
+	// Host is the file's one host_patterns entry.
+	Host string
 	// Encryption "require" is written to [required] when set.
 	Encryption string
 	// Seeding is the [recommended] seeding table, inline, when set.
@@ -171,7 +174,7 @@ type trackerFileSpec struct {
 func (s trackerFileSpec) toml() string {
 	var b strings.Builder
 	q := func(v string) string { raw, _ := json.Marshal(v); return string(raw) }
-	fmt.Fprintf(&b, "version = 1\nname = %s\nrevision = %s\nhost_pattern = %s\n", q(s.Name), q(s.Revision), q(s.HostPattern))
+	fmt.Fprintf(&b, "version = 1\nname = %s\nrevision = %s\nhost_patterns = [%s]\n", q(s.Name), q(s.Revision), q(s.Host))
 	for _, line := range s.ExtraTop {
 		b.WriteString(line + "\n")
 	}
@@ -207,7 +210,7 @@ const (
 // variantA is discovery off only; variantB adds encryption, seeding and
 // archive passwords.
 func variantA(host string) trackerFileSpec {
-	return trackerFileSpec{Name: tfName, Revision: "2026.10.30-a", HostPattern: host}
+	return trackerFileSpec{Name: tfName, Revision: "2026.10.30-a", Host: host}
 }
 
 func variantB(host string) trackerFileSpec {
@@ -267,7 +270,8 @@ type gqlBinding struct {
 
 type gqlRule struct {
 	ID                   int               `json:"id"`
-	HostPattern          string            `json:"hostPattern"`
+	Name                 string            `json:"name"`
+	HostPatterns         []string          `json:"hostPatterns"`
 	Seeding              *gqlSeedingPolicy `json:"seeding"`
 	NeverPause           bool              `json:"neverPause"`
 	Unpack               *bool             `json:"unpack"`
@@ -286,11 +290,11 @@ type gqlRule struct {
 
 const leafFields = "{ state value }"
 
-var ruleFields = "id hostPattern neverPause unpack client torrentRoute dht pex lsd encryption forced hasSsl archivePasswordCount " +
+var ruleFields = "id name hostPatterns neverPause unpack client torrentRoute dht pex lsd encryption forced hasSsl archivePasswordCount " +
 	"uploadCap " + leafFields + " " +
 	"seeding { ratioGoal " + leafFields + " seedTimeGoalMinutes " + leafFields + " inactiveGoalMinutes " + leafFields +
 	" mode " + leafFields + " action " + leafFields + " seedTimeCounting " + leafFields + " } " +
-	"bound { name revision importedAt locked }"
+	"bound { name revision importedAt locked hostPatterns }"
 
 type gqlChange struct {
 	Field  string  `json:"field"`
@@ -302,7 +306,8 @@ type gqlChange struct {
 type gqlPreview struct {
 	Name                 string      `json:"name"`
 	Revision             string      `json:"revision"`
-	HostPattern          string      `json:"hostPattern"`
+	HostPatterns         []string    `json:"hostPatterns"`
+	RuleName             *string     `json:"ruleName"`
 	RuleID               *int        `json:"ruleId"`
 	Changes              []gqlChange `json:"changes"`
 	HasSSL               bool        `json:"hasSsl"`
@@ -310,7 +315,7 @@ type gqlPreview struct {
 	Fingerprint          string      `json:"fingerprint"`
 }
 
-const previewQuery = `mutation($file: String!) { previewTrackerFile(file: $file) { name revision hostPattern ruleId hasSsl archivePasswordCount fingerprint changes { field locked old new } } }`
+const previewQuery = `mutation($file: String!) { previewTrackerFile(file: $file) { name revision hostPatterns ruleName ruleId hasSsl archivePasswordCount fingerprint changes { field locked old new } } }`
 
 type gqlSeedingTerms struct {
 	RatioGoal           *float64          `json:"ratioGoal"`
@@ -325,14 +330,14 @@ type gqlSeedingTerms struct {
 type gqlTorrent struct {
 	ID                        int             `json:"id"`
 	Name                      string          `json:"name"`
-	Infohash                  string          `json:"infohash"`
+	Infohash                  *string         `json:"infohashV1"`
 	State                     string          `json:"state"`
 	Private                   bool            `json:"private"`
 	Progress                  float64         `json:"progress"`
 	UploadedBytes             int64           `json:"uploadedBytes"`
 	SeedingSeconds            int64           `json:"seedingSeconds"`
 	ConsecutiveSeedingSeconds int64           `json:"consecutiveSeedingSeconds"`
-	TrackerRule               *string         `json:"trackerRule"`
+	TrackerRule               *gqlRuleRef     `json:"trackerRule"`
 	SeedingPolicy             gqlSeedingTerms `json:"seedingPolicy"`
 	Trackers                  []struct {
 		URL     string  `json:"url"`
@@ -341,16 +346,80 @@ type gqlTorrent struct {
 	} `json:"trackers"`
 }
 
-const torrentFields = "id name infohash state private progress uploadedBytes seedingSeconds consecutiveSeedingSeconds trackerRule " +
+// gqlRuleRef is the tracker rule a torrent is under.
+type gqlRuleRef struct {
+	ID           int      `json:"id"`
+	Name         string   `json:"name"`
+	HostPatterns []string `json:"hostPatterns"`
+}
+
+// covers is whether the rule exists and covers host.
+func (r *gqlRuleRef) covers(host string) bool {
+	return r != nil && slices.Contains(r.HostPatterns, host)
+}
+
+func (r *gqlRuleRef) String() string {
+	if r == nil {
+		return "none"
+	}
+	return fmt.Sprintf("%d %q (%s)", r.ID, r.Name, strings.Join(r.HostPatterns, ","))
+}
+
+type gqlTorrentPage struct {
+	Items []gqlTorrent `json:"items"`
+}
+
+type submitReply struct {
+	Accepted bool       `json:"accepted"`
+	Status   string     `json:"status"`
+	Torrent  gqlTorrent `json:"torrent"`
+}
+
+const torrentFields = "id name infohashV1 state private progress uploadedBytes seedingSeconds consecutiveSeedingSeconds trackerRule { id name hostPatterns } " +
 	"seedingPolicy { ratioGoal seedTimeGoalMinutes inactiveGoalMinutes mode action seedTimeCounting " +
 	"levels { ratioGoal seedTimeGoalMinutes inactiveGoalMinutes mode action seedTimeCounting uploadCap } } " +
 	"trackers { url status message }"
+
+// The operations the Weaver leg sends; weaverOperations lists each one for
+// the schema test.
+const (
+	opBasePort   = `{ settings { torrent { basePort } } }`
+	opSubmit     = `mutation($b: String!) { submitTorrent(input: { source: { metainfoBase64: $b } }) { accepted status torrent { id name state } } }`
+	opRemove     = `mutation($id: Int!) { removeTorrent(id: $id, deleteFiles: true) }`
+	opResetList  = `{ torrents(first: 500) { items { id } } trackerRules { id } }`
+	opTorrentIDs = `{ torrents(first: 1) { items { id } } }`
+	opDeleteRule = `mutation($id: Int!) { deleteTrackerRule(id: $id) { id } }`
+	opUnbindRule = `mutation($id: Int!) { unbindTrackerRule(id: $id) { id } }`
+	opRatioOff   = `mutation($id: Int!) { setTorrentSeeding(id: $id, seeding: { ratioGoal: { state: OFF } }) { id } }`
+	opPause      = `mutation($id: Int!) { pauseJob(id: $id) }`
+	opResume     = `mutation($id: Int!) { resumeJob(id: $id) }`
+)
+
+var (
+	opRules    = "{ trackerRules { " + ruleFields + " } }"
+	opApply    = `mutation($file: String!, $fp: String!) { applyTrackerFile(file: $file, fingerprint: $fp) { ` + ruleFields + ` } }`
+	opSaveRule = `mutation($id: Int, $input: TrackerRuleInput!) { saveTrackerRule(id: $id, input: $input) { ` + ruleFields + ` } }`
+	opTorrent  = "query($id: Int!) { torrent(id: $id) { " + torrentFields + " } }"
+)
+
+// weaverOperations is every operation the Weaver leg and the seed-goal
+// Weaver client send, by name.
+func weaverOperations() map[string]string {
+	return map[string]string{
+		"basePort": opBasePort, "submit": opSubmit, "remove": opRemove, "resetList": opResetList,
+		"torrentIDs": opTorrentIDs, "deleteRule": opDeleteRule, "unbindRule": opUnbindRule,
+		"ratioOff": opRatioOff, "pause": opPause, "resume": opResume, "rules": opRules,
+		"preview": previewQuery, "apply": opApply, "saveRule": opSaveRule, "torrent": opTorrent,
+		"goalTorrent": opGoalTorrent,
+	}
+}
 
 // ruleInput is the TrackerRuleInput that saves rule unchanged; edit then
 // changes the fields under test. ssl is left out, which keeps the rule's.
 func ruleInput(rule gqlRule, edit func(map[string]any)) map[string]any {
 	in := map[string]any{
-		"hostPattern":  rule.HostPattern,
+		"name":         rule.Name,
+		"hostPatterns": rule.HostPatterns,
 		"neverPause":   rule.NeverPause,
 		"torrentRoute": rule.TorrentRoute,
 		"forced":       rule.Forced,
@@ -455,8 +524,6 @@ type weaverLeg struct {
 	// announce is Weaver's announce URL; torrentPath its .torrent.
 	announce    string
 	torrentPath string
-	// removeQuery is the removeTorrent form this Weaver takes.
-	removeQuery string
 	clientKey   string
 	seeder      *qbit
 	leecher     *qbit
@@ -614,13 +681,13 @@ func (l *weaverLeg) ocelotClientUnset() error {
 		}
 		from := time.Now()
 		var added struct {
-			Torrent gqlTorrent `json:"submitTorrent"`
+			Added submitReply `json:"submitTorrent"`
 		}
-		if err := l.w.must(ctx, "C: submit", `mutation($b: String!) { submitTorrent(input: { metainfoBase64: $b }) { id name state } }`,
+		if err := l.w.must(ctx, "C: submit", opSubmit,
 			map[string]any{"b": base64.StdEncoding.EncodeToString(raw)}, &added); err != nil {
 			return err
 		}
-		id := added.Torrent.ID
+		id := added.Added.Torrent.ID
 		var t gqlTorrent
 		if err := pollEvery(ctx, "Weaver shows a tracker error", time.Second, func() (bool, error) {
 			var err error
@@ -650,7 +717,7 @@ func (l *weaverLeg) ocelotClientUnset() error {
 		res.check("C: client unset: Ocelot's whitelist refuses Weaver's own peer id, Weaver shows the tracker error",
 			rule.Client == nil && refused && strings.HasPrefix(line.PeerID, "-WV"),
 			"rule client %s; announce peer id %q event %q in the tracker log; torrent %d trackers %s", strText(rule.Client), line.PeerID, line.Event, t.ID, trackerText(t))
-		return l.w.must(ctx, "C: remove", l.removeMutation(ctx), map[string]any{"id": id}, nil)
+		return l.w.must(ctx, "C: remove", opRemove, map[string]any{"id": id}, nil)
 	})
 }
 
@@ -683,7 +750,7 @@ func (l *weaverLeg) network() error {
 					} `json:"torrent"`
 				} `json:"settings"`
 			}
-			if err := l.w.must(ctx, "settings: basePort", "{ settings { torrent { basePort } } }", nil, &data); err != nil {
+			if err := l.w.must(ctx, "settings: basePort", opBasePort, nil, &data); err != nil {
 				return err
 			}
 			if data.Settings.Torrent.BasePort <= 0 {
@@ -704,75 +771,33 @@ func (l *weaverLeg) network() error {
 	})
 }
 
-// removeMutation is removeTorrent with its files, in the form the Weaver
-// under test takes: builds before the seeding-goal rulings refuse a private
-// torrent short of its goal without confirmUnmetGoal; later builds dropped
-// the argument and never refuse. Read once from the schema.
-func (l *weaverLeg) removeMutation(ctx context.Context) string {
-	if l.removeQuery == "" {
-		l.removeQuery = "mutation($id: Int!) { removeTorrent(id: $id, deleteFiles: true) }"
-		var data struct {
-			Type struct {
-				Fields []struct {
-					Name string `json:"name"`
-					Args []struct {
-						Name string `json:"name"`
-					} `json:"args"`
-				} `json:"fields"`
-			} `json:"__type"`
-		}
-		if err := l.w.must(ctx, "schema: removeTorrent", `{ __type(name: "MutationRoot") { fields { name args { name } } } }`, nil, &data); err != nil {
-			logf("removeTorrent schema read: %v", err)
-		}
-		if len(data.Type.Fields) == 0 {
-			// No introspection: a build without the argument rejects it by name.
-			old := "mutation($id: Int!) { removeTorrent(id: $id, deleteFiles: true, confirmUnmetGoal: true) }"
-			if err := l.w.must(ctx, "schema probe: removeTorrent", old, map[string]any{"id": -1}, nil); err == nil || !strings.Contains(err.Error(), "confirmUnmetGoal") {
-				l.removeQuery = old
-			}
-			return l.removeQuery
-		}
-		for _, f := range data.Type.Fields {
-			if f.Name != "removeTorrent" {
-				continue
-			}
-			for _, a := range f.Args {
-				if a.Name == "confirmUnmetGoal" {
-					l.removeQuery = "mutation($id: Int!) { removeTorrent(id: $id, deleteFiles: true, confirmUnmetGoal: true) }"
-				}
-			}
-		}
-	}
-	return l.removeQuery
-}
-
 // reset removes every torrent and tracker rule the Weaver holds, so a run
 // starts from none.
 func (l *weaverLeg) reset() error {
 	return l.r.within(func(ctx context.Context) error {
 		var data struct {
-			Torrents []gqlTorrent `json:"torrents"`
-			Rules    []gqlRule    `json:"trackerRules"`
+			Torrents gqlTorrentPage `json:"torrents"`
+			Rules    []gqlRule      `json:"trackerRules"`
 		}
-		if err := l.w.must(ctx, "reset: list", "{ torrents { id } trackerRules { id } }", nil, &data); err != nil {
+		if err := l.w.must(ctx, "reset: list", opResetList, nil, &data); err != nil {
 			return err
 		}
-		for _, t := range data.Torrents {
-			if err := l.w.must(ctx, "reset: remove torrent", l.removeMutation(ctx), map[string]any{"id": t.ID}, nil); err != nil {
+		for _, t := range data.Torrents.Items {
+			if err := l.w.must(ctx, "reset: remove torrent", opRemove, map[string]any{"id": t.ID}, nil); err != nil {
 				return err
 			}
 		}
 		for _, rule := range data.Rules {
-			if err := l.w.must(ctx, "reset: delete rule", "mutation($id: Int!) { deleteTrackerRule(id: $id) { id } }", map[string]any{"id": rule.ID}, nil); err != nil {
+			if err := l.w.must(ctx, "reset: delete rule", opDeleteRule, map[string]any{"id": rule.ID}, nil); err != nil {
 				return err
 			}
 		}
 		return poll(ctx, "Weaver holds no torrent", func() (bool, error) {
 			var left struct {
-				Torrents []gqlTorrent `json:"torrents"`
+				Torrents gqlTorrentPage `json:"torrents"`
 			}
-			err := l.w.must(ctx, "reset: wait", "{ torrents { id } }", nil, &left)
-			return err == nil && len(left.Torrents) == 0, err
+			err := l.w.must(ctx, "reset: wait", opTorrentIDs, nil, &left)
+			return err == nil && len(left.Torrents.Items) == 0, err
 		})
 	})
 }
@@ -799,12 +824,12 @@ func (l *weaverLeg) rules(ctx context.Context) ([]gqlRule, error) {
 	var data struct {
 		Rules []gqlRule `json:"trackerRules"`
 	}
-	err := l.w.must(ctx, "trackerRules", "{ trackerRules { "+ruleFields+" } }", nil, &data)
+	err := l.w.must(ctx, "trackerRules", opRules, nil, &data)
 	return data.Rules, err
 }
 
 func (l *weaverLeg) rule(ctx context.Context) (gqlRule, gqlReply, error) {
-	reply, err := l.w.gql(ctx, "trackerRules", "{ trackerRules { "+ruleFields+" } }", nil)
+	reply, err := l.w.gql(ctx, "trackerRules", opRules, nil)
 	if err != nil {
 		return gqlRule{}, reply, err
 	}
@@ -815,7 +840,7 @@ func (l *weaverLeg) rule(ctx context.Context) (gqlRule, gqlReply, error) {
 		return gqlRule{}, reply, err
 	}
 	for _, rule := range data.Rules {
-		if rule.HostPattern == l.host {
+		if slices.Contains(rule.HostPatterns, l.host) {
 			return rule, reply, nil
 		}
 	}
@@ -841,12 +866,12 @@ func (l *weaverLeg) preview(ctx context.Context, label string, spec trackerFileS
 }
 
 func (l *weaverLeg) apply(ctx context.Context, label string, spec trackerFileSpec, fingerprint string) (gqlReply, error) {
-	return l.w.gql(ctx, label, `mutation($file: String!, $fp: String!) { applyTrackerFile(file: $file, fingerprint: $fp) { `+ruleFields+` } }`,
+	return l.w.gql(ctx, label, opApply,
 		map[string]any{"file": encode(spec), "fp": fingerprint})
 }
 
 func (l *weaverLeg) saveRule(ctx context.Context, label string, rule gqlRule, edit func(map[string]any)) (gqlReply, error) {
-	return l.w.gql(ctx, label, `mutation($id: Int, $input: TrackerRuleInput!) { saveTrackerRule(id: $id, input: $input) { `+ruleFields+` } }`,
+	return l.w.gql(ctx, label, opSaveRule,
 		map[string]any{"id": rule.ID, "input": ruleInput(rule, edit)})
 }
 
@@ -865,7 +890,7 @@ func (l *weaverLeg) importChecks() error {
 		}
 		locked := lockedChanges(pv.Changes)
 		res.check("A: preview lists the locked fields", sameSet(locked, []string{"dht", "pex", "lsd"}) && pv.RuleID == nil && pv.Fingerprint != "",
-			"locked changes %v (want dht, pex, lsd), rule %v (want a new rule), host %s, name %q revision %q", locked, intText(pv.RuleID), pv.HostPattern, pv.Name, pv.Revision)
+			"locked changes %v (want dht, pex, lsd), rule %v (want a new rule), host %s, name %q revision %q", locked, intText(pv.RuleID), strings.Join(pv.HostPatterns, ","), pv.Name, pv.Revision)
 		other := a
 		other.Revision = "2026.10.30-a-other"
 		pvOther, _, err := l.preview(ctx, "A: preview of another file", other)
@@ -891,7 +916,7 @@ func (l *weaverLeg) importChecks() error {
 		}
 		l.ruleID = rule.ID
 		res.check("A: rule reports the binding", boundAs(rule, tfName, a.Revision, []string{"dht", "pex", "lsd"}) && isFalse(rule.DHT) && isFalse(rule.PEX) && isFalse(rule.LSD),
-			"rule %d host %s: bound %s; dht %s pex %s lsd %s", rule.ID, rule.HostPattern, describeBinding(rule.Bound), boolText(rule.DHT), boolText(rule.PEX), boolText(rule.LSD))
+			"rule %d hosts %s: bound %s; dht %s pex %s lsd %s", rule.ID, strings.Join(rule.HostPatterns, ","), describeBinding(rule.Bound), boolText(rule.DHT), boolText(rule.PEX), boolText(rule.LSD))
 
 		// Step 3: refusals at preview, one per key.
 		for _, c := range refusalCases(l.host) {
@@ -914,12 +939,12 @@ func (l *weaverLeg) importChecks() error {
 		want := "dht is locked by " + tfName + "'s tracker file; unbind the rule to change it."
 		res.check("lock: dht change refused on the bound rule", len(refused.Errors) == 1 && refused.Errors[0] == want,
 			"errors %q, want %q", refused.Errors, want)
-		moved, err := l.saveRule(ctx, "lock: host_pattern change on the bound rule", rule, func(in map[string]any) { in["hostPattern"] = "ptr-moved.invalid" })
+		moved, err := l.saveRule(ctx, "lock: host_patterns change on the bound rule", rule, func(in map[string]any) { in["hostPatterns"] = []string{"ptr-moved.invalid"} })
 		if err != nil {
 			return err
 		}
-		wantHost := "host_pattern is locked by " + tfName + "'s tracker file; unbind the rule to change it."
-		res.check("lock: host_pattern change refused on the bound rule", len(moved.Errors) == 1 && moved.Errors[0] == wantHost,
+		wantHost := l.host + " is locked by " + tfName + "'s tracker file; unbind the rule to remove it."
+		res.check("lock: host_patterns change refused on the bound rule", len(moved.Errors) == 1 && moved.Errors[0] == wantHost,
 			"errors %q, want %q", moved.Errors, wantHost)
 		saved, err := l.saveRule(ctx, "lock: client on the bound rule", rule, func(in map[string]any) { in["client"] = "QBITTORRENT" })
 		if err != nil {
@@ -931,7 +956,7 @@ func (l *weaverLeg) importChecks() error {
 		}
 		res.check("lock: client saves on the bound rule", len(saved.Errors) == 0 && rule.Client != nil && *rule.Client == "QBITTORRENT" && rule.Bound != nil,
 			"errors %q; rule client %s, still bound %t", saved.Errors, strText(rule.Client), rule.Bound != nil)
-		unbound, err := l.w.gql(ctx, "unbind", "mutation($id: Int!) { unbindTrackerRule(id: $id) { id } }", map[string]any{"id": rule.ID})
+		unbound, err := l.w.gql(ctx, "unbind", opUnbindRule, map[string]any{"id": rule.ID})
 		if err != nil {
 			return err
 		}
@@ -1106,15 +1131,15 @@ func (l *weaverLeg) transfer(variant, leecherCapture, leecherFile string, seedin
 		return err
 	}
 	var added struct {
-		Torrent gqlTorrent `json:"submitTorrent"`
+		Added submitReply `json:"submitTorrent"`
 	}
 	if err := r.within(func(ctx context.Context) error {
-		return l.w.must(ctx, tag+": submit", `mutation($b: String!) { submitTorrent(input: { metainfoBase64: $b }) { id name state } }`,
+		return l.w.must(ctx, tag+": submit", opSubmit,
 			map[string]any{"b": base64.StdEncoding.EncodeToString(raw)}, &added)
 	}); err != nil {
 		return err
 	}
-	id := added.Torrent.ID
+	id := added.Added.Torrent.ID
 	var t gqlTorrent
 	if err := r.within(func(ctx context.Context) error {
 		return pollEvery(ctx, "Weaver seeding the torrent", time.Second, func() (bool, error) {
@@ -1128,8 +1153,8 @@ func (l *weaverLeg) transfer(variant, leecherCapture, leecherFile string, seedin
 	}); err != nil {
 		return err
 	}
-	res.check(tag+": Weaver downloaded from the seeder under the rule", t.Private && strText(t.TrackerRule) == l.host && strings.EqualFold(t.Infohash, s.InfoHash),
-		"torrent %d %s state %s private %t rule %s trackers %s", t.ID, t.Infohash, t.State, t.Private, strText(t.TrackerRule), trackerText(t))
+	res.check(tag+": Weaver downloaded from the seeder under the rule", t.Private && t.TrackerRule.covers(l.host) && strings.EqualFold(strText(t.Infohash), s.InfoHash),
+		"torrent %d %s state %s private %t rule %s trackers %s", t.ID, strText(t.Infohash), t.State, t.Private, t.TrackerRule, trackerText(t))
 	weaverStarted, err := r.waitAnnounce(func(a announceLine) bool {
 		return a.Key == l.clientKey && a.Event == "started" && !a.Time.Before(from)
 	})
@@ -1261,7 +1286,7 @@ func (l *weaverLeg) transfer(variant, leecherCapture, leecherFile string, seedin
 	endAt := time.Now()
 	if !seeding {
 		if err := r.within(func(ctx context.Context) error {
-			return l.w.must(ctx, tag+": remove", l.removeMutation(ctx), map[string]any{"id": id}, nil)
+			return l.w.must(ctx, tag+": remove", opRemove, map[string]any{"id": id}, nil)
 		}); err != nil {
 			return err
 		}
@@ -1344,7 +1369,7 @@ func (l *weaverLeg) torrent(ctx context.Context, id int) (gqlTorrent, error) {
 	var data struct {
 		Torrent *gqlTorrent `json:"torrent"`
 	}
-	if err := l.w.must(ctx, "torrent", "query($id: Int!) { torrent(id: $id) { "+torrentFields+" } }", map[string]any{"id": id}, &data); err != nil {
+	if err := l.w.must(ctx, "torrent", opTorrent, map[string]any{"id": id}, &data); err != nil {
 		return gqlTorrent{}, err
 	}
 	if data.Torrent == nil {
@@ -1369,7 +1394,7 @@ func (l *weaverLeg) seedingChecks(id int) error {
 				p.Mode == "ALL" && p.Action == "STOP" && p.SeedTimeCounting == "CONSECUTIVE" &&
 				lv["ratioGoal"] == rule && lv["seedTimeGoalMinutes"] == rule && lv["mode"] == rule && lv["action"] == rule && lv["seedTimeCounting"] == rule,
 			"ratio %s / %s min / %s / %s / %s; levels %v", floatText(p.RatioGoal), intText(p.SeedTimeGoalMinutes), p.Mode, p.Action, p.SeedTimeCounting, lv)
-		if err := l.w.must(ctx, "B: ratio off on the torrent", `mutation($id: Int!) { setTorrentSeeding(id: $id, seeding: { ratioGoal: { state: OFF } }) }`, map[string]any{"id": id}, nil); err != nil {
+		if err := l.w.must(ctx, "B: ratio off on the torrent", opRatioOff, map[string]any{"id": id}, nil); err != nil {
 			return err
 		}
 		t, err = l.torrent(ctx, id)
@@ -1390,7 +1415,7 @@ func (l *weaverLeg) seedingChecks(id int) error {
 			return err
 		}
 		l.pausedBefore = before
-		return l.w.must(ctx, "B: pause", "mutation($id: Int!) { pauseTorrent(id: $id) }", map[string]any{"id": id}, nil)
+		return l.w.must(ctx, "B: pause", opPause, map[string]any{"id": id}, nil)
 	})
 }
 
@@ -1400,7 +1425,7 @@ func (l *weaverLeg) finishSeeding(id int) error {
 	r, res := l.r, l.res
 	return r.within(func(ctx context.Context) error {
 		before := l.pausedBefore
-		if err := l.w.must(ctx, "B: resume", "mutation($id: Int!) { resumeTorrent(id: $id) }", map[string]any{"id": id}, nil); err != nil {
+		if err := l.w.must(ctx, "B: resume", opResume, map[string]any{"id": id}, nil); err != nil {
 			return err
 		}
 		var after gqlTorrent
@@ -1415,7 +1440,7 @@ func (l *weaverLeg) finishSeeding(id int) error {
 			after.ConsecutiveSeedingSeconds < before.ConsecutiveSeedingSeconds && after.SeedingSeconds >= before.SeedingSeconds,
 			"before the pause: consecutive %d s, all-time %d s; after the resume: consecutive %d s, all-time %d s",
 			before.ConsecutiveSeedingSeconds, before.SeedingSeconds, after.ConsecutiveSeedingSeconds, after.SeedingSeconds)
-		return l.w.must(ctx, "B: remove", l.removeMutation(ctx), map[string]any{"id": id}, nil)
+		return l.w.must(ctx, "B: remove", opRemove, map[string]any{"id": id}, nil)
 	})
 }
 
@@ -1549,8 +1574,12 @@ type probeResult struct {
 
 // plaintextProbe sends a plaintext BitTorrent handshake for infoHash to
 // addr from inside the rig network (ptr-tools probe, as the sidecar name)
-// and reads until a whole handshake came back or the peer closed. The run's
-// context bounds the read.
+// and reads until a whole handshake came back or the peer closed. Weaver
+// does one or the other: a torrent that keeps the plaintext connection
+// answers with its handshake, and an incoming check that refuses one (the
+// torrent requires encryption, or the session refuses plaintext) returns an
+// error, and dropping the halves closes the connection without a byte sent.
+// Every step of that check is bounded by the handshake timeout.
 func (l *weaverLeg) plaintextProbe(ctx context.Context, name, addr, infoHash string) (probeResult, error) {
 	r := l.r
 	network, err := r.rigNetwork(ctx)
@@ -1587,30 +1616,19 @@ func parseProbeReport(out []byte) (probeResult, error) {
 	case "":
 	case "eof":
 		readErr = io.EOF
-	case "timeout":
-		readErr = probeTimeout{}
 	default:
 		readErr = errors.New(report.End)
 	}
 	return readProbe(buf, readErr)
 }
 
-// probeTimeout is a read that ended at a deadline.
-type probeTimeout struct{}
-
-func (probeTimeout) Error() string   { return "i/o timeout" }
-func (probeTimeout) Timeout() bool   { return true }
-func (probeTimeout) Temporary() bool { return true }
-
 const btProtocolHeader = "\x13BitTorrent protocol"
 
 // readProbe judges what the peer sent back to the probe.
 func readProbe(buf []byte, readErr error) (probeResult, error) {
 	res := probeResult{Bytes: len(buf)}
-	if ne, ok := readErr.(net.Error); ok && ne.Timeout() {
-		res.Detail = fmt.Sprintf("no handshake: %d bytes back, and the peer held the connection open to the run's bound", len(buf))
-		return res, nil
-	}
+	// A close is the peer's FIN or its reset: a reset comes when the peer
+	// drops the connection with bytes of the handshake still unread.
 	res.Closed = readErr != nil
 	if len(buf) >= 68 && string(buf[:20]) == btProtocolHeader {
 		res.Answered = true

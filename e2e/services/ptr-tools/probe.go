@@ -24,8 +24,8 @@ const (
 // and how the read ended. The rig judges them.
 type probeReport struct {
 	Bytes string `json:"bytes"`
-	// End is "eof", "timeout", "" when a whole handshake came back, or the
-	// read error's text.
+	// End is "eof", "" when a whole handshake came back, or the read
+	// error's text (a reset among them).
 	End string `json:"end"`
 }
 
@@ -72,13 +72,10 @@ func probeHandshake(conn io.ReadWriter, hash []byte) probeReport {
 		}
 	}
 	report := probeReport{Bytes: hex.EncodeToString(buf)}
-	var ne net.Error
 	switch {
 	case readErr == nil:
 	case errors.Is(readErr, io.EOF):
 		report.End = "eof"
-	case errors.As(readErr, &ne) && ne.Timeout():
-		report.End = "timeout"
 	default:
 		report.End = readErr.Error()
 	}

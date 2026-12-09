@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1264,6 +1265,20 @@ func goalLeaves(g seedGoal) map[string]any {
 	return seeding
 }
 
+// seedGoalRuleName is the name of the rule the seed-goal stage saves.
+const seedGoalRuleName = "PTR Seed Goals"
+
+// goalRuleInput is the TrackerRuleInput of the seed-goal rule: the goal for
+// host, discovery off, and client as the tracker admits it (nil is Weaver).
+func goalRuleInput(host string, client any, g seedGoal) map[string]any {
+	off := false
+	return map[string]any{
+		"name": seedGoalRuleName, "hostPatterns": []string{host}, "seeding": goalLeaves(g),
+		"neverPause": false, "torrentRoute": false, "forced": false,
+		"client": client, "dht": off, "pex": off, "lsd": off,
+	}
+}
+
 func (w *weaverGoalClient) setGoal(ctx context.Context, g seedGoal) (string, bool, error) {
 	l := w.leg
 	var client any
@@ -1271,13 +1286,9 @@ func (w *weaverGoalClient) setGoal(ctx context.Context, g seedGoal) (string, boo
 		// Ocelot's whitelist admits the qBittorrent peer id only.
 		client = "QBITTORRENT"
 	}
-	off := false
-	in := map[string]any{
-		"hostPattern": l.host, "seeding": goalLeaves(g), "neverPause": false, "torrentRoute": false, "forced": false,
-		"client": client, "dht": off, "pex": off, "lsd": off,
-	}
-	if err := l.w.must(ctx, "seedgoals: rule", `mutation($input: TrackerRuleInput!) { saveTrackerRule(id: null, input: $input) { `+ruleFields+` } }`,
-		map[string]any{"input": in}, nil); err != nil {
+	in := goalRuleInput(l.host, client, g)
+	if err := l.w.must(ctx, "seedgoals: rule", opSaveRule,
+		map[string]any{"id": nil, "input": in}, nil); err != nil {
 		return "", false, err
 	}
 	rule, _, err := l.rule(ctx)
@@ -1288,10 +1299,10 @@ func (w *weaverGoalClient) setGoal(ctx context.Context, g seedGoal) (string, boo
 		return "rule saved without seeding terms", false, nil
 	}
 	sp := rule.Seeding
-	text := fmt.Sprintf("tracker rule %d for %s: ratio %s %v, seed time %s %v min, inactive %s, mode %v, action %v, counting %v, client %s",
-		rule.ID, rule.HostPattern, sp.RatioGoal.State, sp.RatioGoal.Value, sp.SeedTimeGoalMinutes.State, sp.SeedTimeGoalMinutes.Value,
+	text := fmt.Sprintf("tracker rule %d %q for %s: ratio %s %v, seed time %s %v min, inactive %s, mode %v, action %v, counting %v, client %s",
+		rule.ID, rule.Name, strings.Join(rule.HostPatterns, ","), sp.RatioGoal.State, sp.RatioGoal.Value, sp.SeedTimeGoalMinutes.State, sp.SeedTimeGoalMinutes.Value,
 		sp.InactiveGoalMinutes.State, sp.Mode.Value, sp.Action.Value, sp.SeedTimeCounting.Value, strText(rule.Client))
-	ok := rule.HostPattern == l.host && sp.Action.Value == "STOP" && sp.InactiveGoalMinutes.State == "OFF" && sp.SeedTimeCounting.Value == g.counting() &&
+	ok := slices.Contains(rule.HostPatterns, l.host) && sp.Action.Value == "STOP" && sp.InactiveGoalMinutes.State == "OFF" && sp.SeedTimeCounting.Value == g.counting() &&
 		leafMatches(sp.RatioGoal, g.Ratio) && leafMatches(sp.SeedTimeGoalMinutes, float64(g.SeedMinutes))
 	return text, ok, nil
 }
@@ -1311,19 +1322,19 @@ func (w *weaverGoalClient) add(ctx context.Context) error {
 		return err
 	}
 	var added struct {
-		Torrent gqlTorrent `json:"submitTorrent"`
+		Added submitReply `json:"submitTorrent"`
 	}
-	if err := w.leg.w.must(ctx, "seedgoals: submit", `mutation($b: String!) { submitTorrent(input: { metainfoBase64: $b }) { id name state } }`,
+	if err := w.leg.w.must(ctx, "seedgoals: submit", opSubmit,
 		map[string]any{"b": base64.StdEncoding.EncodeToString(raw)}, &added); err != nil {
 		return err
 	}
-	w.id = added.Torrent.ID
+	w.id = added.Added.Torrent.ID
 	return nil
 }
 
 type gqlGoalTorrent struct {
 	State           string          `json:"state"`
-	Stated          *string         `json:"stated"`
+	Stated          *string         `json:"stateReason"`
 	Progress        float64         `json:"progress"`
 	TotalBytes      int64           `json:"totalBytes"`
 	UploadedBytes   int64           `json:"uploadedBytes"`
@@ -1331,21 +1342,24 @@ type gqlGoalTorrent struct {
 	Ratio           float64         `json:"ratio"`
 	SeedingSeconds  int64           `json:"seedingSeconds"`
 	Consecutive     *int64          `json:"consecutiveSeedingSeconds"`
-	CompletedAtMs   *int64          `json:"completedAtMs"`
-	SeedingLeft     *string         `json:"seedingLeft"`
-	TrackerRule     *string         `json:"trackerRule"`
+	CompletedAt     *string         `json:"completedAt"`
+	SeedingLeft     *string         `json:"seedingGoalLeft"`
+	TrackerRule     *gqlRuleRef     `json:"trackerRule"`
 	SeedingPolicy   gqlSeedingTerms `json:"seedingPolicy"`
 }
 
-const goalTorrentFields = "state stated progress totalBytes uploadedBytes downloadedBytes ratio seedingSeconds consecutiveSeedingSeconds completedAtMs seedingLeft trackerRule " +
+const goalTorrentFields = "state stateReason progress totalBytes uploadedBytes downloadedBytes ratio seedingSeconds consecutiveSeedingSeconds completedAt seedingGoalLeft " +
+	"trackerRule { id name hostPatterns } " +
 	"seedingPolicy { ratioGoal seedTimeGoalMinutes inactiveGoalMinutes mode action seedTimeCounting " +
 	"levels { ratioGoal seedTimeGoalMinutes inactiveGoalMinutes mode action seedTimeCounting uploadCap } }"
+
+var opGoalTorrent = "query($id: Int!) { torrent(id: $id) { " + goalTorrentFields + " } }"
 
 func (w *weaverGoalClient) torrent(ctx context.Context) (gqlGoalTorrent, error) {
 	var data struct {
 		Torrent *gqlGoalTorrent `json:"torrent"`
 	}
-	if err := w.leg.w.must(ctx, "seedgoals: torrent", "query($id: Int!) { torrent(id: $id) { "+goalTorrentFields+" } }", map[string]any{"id": w.id}, &data); err != nil {
+	if err := w.leg.w.must(ctx, "seedgoals: torrent", opGoalTorrent, map[string]any{"id": w.id}, &data); err != nil {
 		return gqlGoalTorrent{}, err
 	}
 	if data.Torrent == nil {
@@ -1360,7 +1374,7 @@ func (w *weaverGoalClient) policy(ctx context.Context, g seedGoal) (string, bool
 		return "", false, err
 	}
 	p, lv := t.SeedingPolicy, t.SeedingPolicy.Levels
-	ok := strText(t.TrackerRule) == w.leg.host && p.Action == "STOP" && p.InactiveGoalMinutes == nil && p.SeedTimeCounting == g.counting()
+	ok := t.TrackerRule.covers(w.leg.host) && p.Action == "STOP" && p.InactiveGoalMinutes == nil && p.SeedTimeCounting == g.counting()
 	if g.Ratio > 0 {
 		ok = ok && p.RatioGoal != nil && math.Abs(*p.RatioGoal-g.Ratio) < 1e-6 && lv["ratioGoal"] == "TRACKER_RULE" && p.SeedTimeGoalMinutes == nil
 	}
@@ -1368,7 +1382,7 @@ func (w *weaverGoalClient) policy(ctx context.Context, g seedGoal) (string, bool
 		ok = ok && p.SeedTimeGoalMinutes != nil && *p.SeedTimeGoalMinutes == g.SeedMinutes && lv["seedTimeGoalMinutes"] == "TRACKER_RULE" && p.RatioGoal == nil
 	}
 	return fmt.Sprintf("torrent %d under rule %s: ratio %s, seed time %s min, inactive %s, mode %s, action %s, counting %s; levels %v; seeding left %s",
-		w.id, strText(t.TrackerRule), floatText(p.RatioGoal), intText(p.SeedTimeGoalMinutes), intText(p.InactiveGoalMinutes), p.Mode, p.Action, p.SeedTimeCounting, lv, strText(t.SeedingLeft)), ok, nil
+		w.id, t.TrackerRule, floatText(p.RatioGoal), intText(p.SeedTimeGoalMinutes), intText(p.InactiveGoalMinutes), p.Mode, p.Action, p.SeedTimeCounting, lv, strText(t.SeedingLeft)), ok, nil
 }
 
 func (w *weaverGoalClient) status(ctx context.Context) (clientStatus, error) {
@@ -1383,9 +1397,13 @@ func (w *weaverGoalClient) status(ctx context.Context) (clientStatus, error) {
 	if t.Stated == nil {
 		st.Stated = ""
 	}
-	if t.CompletedAtMs != nil && *t.CompletedAtMs > 0 {
-		st.completed = time.UnixMilli(*t.CompletedAtMs)
-		st.CompletedAt = mdt(st.completed)
+	if t.CompletedAt != nil {
+		completed, err := time.Parse(time.RFC3339Nano, *t.CompletedAt)
+		if err != nil {
+			return clientStatus{}, fmt.Errorf("torrent %d completedAt %q: %w", w.id, *t.CompletedAt, err)
+		}
+		st.completed = completed
+		st.CompletedAt = mdt(completed)
 	}
 	return st, nil
 }
