@@ -12,13 +12,14 @@
 //! passed over without being opened. Entry types come from the directory
 //! listing; only a file the page returns is stat'ed, for its size. The walk
 //! stops once it has one file past the page. Symbolic links, Weaver's
-//! ownership markers and names that are not UTF-8 are not listed.
+//! ownership markers, the scratch folders at the top of a working folder
+//! and names that are not UTF-8 are not listed.
 
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::output_files::is_ownership_marker;
+use super::output_files::{is_ownership_marker, is_scratch_dir};
 
 /// One completed file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,7 +111,7 @@ impl PathOrderWalk {
     /// The walk of `root` from the first file after `after`, or from the
     /// start. `None` when `root` is not a directory.
     pub fn after(root: &Path, after: Option<&str>) -> io::Result<Option<Self>> {
-        let entries = match read_sorted(root) {
+        let entries = match read_sorted(root, true) {
             Ok(entries) => entries,
             Err(error)
                 if matches!(
@@ -151,7 +152,7 @@ impl PathOrderWalk {
                     walk.open.push(level);
                     level = Level {
                         rel: rel.clone(),
-                        entries: read_sorted(&walk.root.join(&rel)).unwrap_or_default(),
+                        entries: read_sorted(&walk.root.join(&rel), false).unwrap_or_default(),
                         next: 0,
                     };
                 }
@@ -191,7 +192,7 @@ impl Iterator for PathOrderWalk {
             let rel = join(&level.rel, &entry.name);
             if entry.dir {
                 // A directory that cannot be read holds nothing to list.
-                let entries = read_sorted(&self.root.join(&rel)).unwrap_or_default();
+                let entries = read_sorted(&self.root.join(&rel), false).unwrap_or_default();
                 self.open.push(Level {
                     rel,
                     entries,
@@ -213,8 +214,9 @@ fn join(dir: &str, name: &str) -> String {
 }
 
 // A directory's files and directories, by the bytes of their names. The
-// type comes from the listing; nothing is stat'ed.
-fn read_sorted(dir: &Path) -> io::Result<Vec<Entry>> {
+// type comes from the listing; nothing is stat'ed. At the `top` of the
+// folder the job's scratch folders are passed over.
+fn read_sorted(dir: &Path, top: bool) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(dir)?.flatten() {
         let Ok(kind) = entry.file_type() else {
@@ -227,6 +229,9 @@ fn read_sorted(dir: &Path) -> io::Result<Vec<Entry>> {
             continue;
         };
         if kind.is_file() && is_ownership_marker(&name) {
+            continue;
+        }
+        if top && kind.is_dir() && is_scratch_dir(&name) {
             continue;
         }
         entries.push(Entry {
@@ -303,6 +308,23 @@ mod tests {
             after = page.files.last().map(|file| file.rel_path.clone());
         }
         assert_eq!(seen, paths(&all));
+    }
+
+    // The scratch folders at the top of a working folder are not listed,
+    // from the start or from a cursor; one further down is the release's.
+    #[test]
+    fn scratch_folders_at_the_top_are_not_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), ".weaver-cache/run/block", 1);
+        write(dir.path(), ".weaver-chunks/graph-envelope-2-0", 1);
+        write(dir.path(), "a.mkv", 1);
+        write(dir.path(), "extras/.weaver-chunks/kept.bin", 1);
+
+        let all = completed_files_page(dir.path(), None, 100, none).unwrap();
+        assert_eq!(paths(&all), ["a.mkv", "extras/.weaver-chunks/kept.bin"]);
+        let rest =
+            completed_files_page(dir.path(), Some(".weaver-cache/run/block"), 100, none).unwrap();
+        assert_eq!(paths(&rest), ["a.mkv", "extras/.weaver-chunks/kept.bin"]);
     }
 
     #[test]
