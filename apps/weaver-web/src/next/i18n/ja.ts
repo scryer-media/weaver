@@ -2729,6 +2729,12 @@ export const nextJa: LocaleDictionary = {
   "next.torrent.forced": "強制中",
   "next.torrent.unforced": "強制を解除しました",
   "next.torrent.recheck": "再チェック",
+  "next.torrent.copyMagnet": "マグネットリンクをコピー",
+  "next.torrent.copiedMagnet.one": "マグネットリンクを 1 件コピーしました",
+  "next.torrent.copiedMagnet.other":
+    "マグネットリンクを {{count}} 件コピーしました",
+  "next.torrent.noMagnet": "選択に Torrent がありません。",
+  "next.torrent.copyMagnetFailed": "マグネットリンクをコピーできませんでした。",
   "next.torrent.recheckBody":
     "すべてのピースをディスクから読み直して再確認します。",
   "next.torrent.filesMissingBody":

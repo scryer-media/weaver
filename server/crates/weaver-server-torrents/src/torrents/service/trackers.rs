@@ -39,7 +39,7 @@ fn tracker_urls(trackers: &[TrackerEntry]) -> Result<(), ActionError> {
 
 // The web seeds a session reads from `metainfo`, as it reads them at its
 // start: none when it does not read.
-fn session_web_seeds(metainfo: &[u8]) -> Vec<WebSeed> {
+pub(super) fn session_web_seeds(metainfo: &[u8]) -> Vec<WebSeed> {
     let Ok(meta) = weaver_torrent::torrent_from_bytes(metainfo) else {
         return Vec::new();
     };

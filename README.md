@@ -13,6 +13,7 @@
 <p align="center">
   <a href="https://github.com/scryer-media/weaver/releases"><img src="https://img.shields.io/github/v/release/scryer-media/weaver" alt="Release" /></a>
   <a href="https://ghcr.io/scryer-media/weaver"><img src="https://img.shields.io/badge/container-ghcr.io-blue" alt="Container" /></a>
+  <a href="https://github.com/scryer-media/weaver/pkgs/container/weaver"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fipitio.github.io%2Fbackage%2Fscryer-media%2Fweaver%2Fweaver.json&query=%24.downloads&label=pulls&logo=docker&logoColor=white" alt="Docker pulls" /></a>
   <a href="https://securityscorecards.dev/viewer/?uri=github.com/scryer-media/weaver"><img src="https://api.scorecard.dev/projects/github.com/scryer-media/weaver/badge" alt="OpenSSF Scorecard" /></a>
 </p>
 

@@ -58,6 +58,7 @@ import {
   stillFilesMissing,
 } from "@/next/features/torrents/FilesMissingDialog";
 import { TorrentRemoveDialog } from "@/next/features/torrents/TorrentRemoveDialog";
+import { copyMagnetLinks } from "@/next/features/torrents/copy-magnet";
 import { torrentIds } from "@/next/testids";
 
 interface OutputFile {
@@ -636,6 +637,26 @@ export function DownloadInspector({
             {t("next.inspector.topOfQueue")}
           </SecondaryButton>
         </div>
+        {isTorrent ? (
+          <SecondaryButton
+            icon="copy"
+            className="w-full justify-center"
+            testId={torrentIds.inspectorCopyMagnet}
+            onClick={() => {
+              setFailure(null);
+              setNotice(null);
+              void copyMagnetLinks(client, [job.id], t).then((outcome) => {
+                if (outcome.copied) {
+                  setNotice(outcome.message);
+                } else {
+                  setFailure(outcome.message);
+                }
+              });
+            }}
+          >
+            {t("next.torrent.copyMagnet")}
+          </SecondaryButton>
+        ) : null}
         {/* Only while scripts run: a job waiting for a script slot reports itself as queued. */}
         {job.status === "POST_PROCESSING" ? (
           <SecondaryButton

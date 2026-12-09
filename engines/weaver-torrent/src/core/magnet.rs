@@ -237,8 +237,9 @@ impl std::fmt::Display for Escaped<'_> {
 }
 
 /// The link in libtorrent's order (`make_magnet_uri`): btih, btmh, dn,
-/// then each tr, each ws and each x.pe; a file selection, which libtorrent
-/// does not write, last.
+/// then each tr, each ws and each x.pe. The length, which libtorrent does
+/// not write, follows dn as qBittorrent writes it; a file selection, which
+/// neither writes, comes last.
 impl std::fmt::Display for Magnet {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "magnet:")?;
@@ -265,6 +266,12 @@ impl std::fmt::Display for Magnet {
         if let Some(name) = self.name.as_deref().filter(|n| !n.is_empty()) {
             write_ampersand(f)?;
             write!(f, "dn={}", Escaped(name.as_bytes()))?;
+        }
+        // libtorrent writes no length; qBittorrent `createMagnetURI` writes
+        // it here, after the name, once the metadata is known.
+        if let Some(length) = self.exact_length {
+            write_ampersand(f)?;
+            write!(f, "xl={length}")?;
         }
         for tracker in self.trackers.iter() {
             write_ampersand(f)?;
@@ -459,6 +466,29 @@ mod tests {
         // An escaped value is read unescaped, and reads back as written.
         let m = Magnet::parse(&m.to_string()).unwrap();
         assert_eq!(m.web_seeds, ["http://foo.com/bar", "http://bar.com/foo"]);
+    }
+
+    // qBittorrent `createMagnetURI`: the length follows the name, before
+    // the trackers and web seeds, and reads back as written.
+    #[test]
+    fn a_links_length_follows_its_name() {
+        let cd20 = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+        let m = Magnet::parse(&format!(
+            "magnet:?xt=urn:btih:{cd20}&tr=udp://t.invalid:1&ws=http://w.invalid/&xl=3000&dn=foo"
+        ))
+        .unwrap();
+        assert_eq!(m.exact_length, Some(3000));
+        assert_eq!(
+            m.to_string(),
+            format!(
+                "magnet:?xt=urn:btih:{cd20}&dn=foo&xl=3000&tr=udp%3a%2f%2ft.invalid%3a1\
+                 &ws=http%3a%2f%2fw.invalid%2f"
+            )
+        );
+        assert_eq!(
+            Magnet::parse(&m.to_string()).unwrap().exact_length,
+            Some(3000)
+        );
     }
 
     // libtorrent `parse_magnet_uri`: a `so` index past 10000, or a range

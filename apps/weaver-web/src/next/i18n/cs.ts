@@ -2745,6 +2745,11 @@ export const nextCs: LocaleDictionary = {
   "next.torrent.forced": "Vynuceno",
   "next.torrent.unforced": "Už není vynuceno",
   "next.torrent.recheck": "Překontrolovat",
+  "next.torrent.copyMagnet": "Kopírovat magnet odkaz",
+  "next.torrent.copiedMagnet.one": "Zkopírován 1 magnet odkaz",
+  "next.torrent.copiedMagnet.other": "Zkopírováno magnet odkazů: {{count}}",
+  "next.torrent.noMagnet": "Výběr neobsahuje žádný torrent.",
+  "next.torrent.copyMagnetFailed": "Magnet odkaz se nepodařilo zkopírovat.",
   "next.torrent.recheckBody":
     "Každá část se znovu načte z disku a zkontroluje.",
   "next.torrent.filesMissingBody":

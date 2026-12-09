@@ -145,6 +145,7 @@ import {
   stillFilesMissing,
 } from "../features/torrents/FilesMissingDialog";
 import { TorrentRemoveDialog } from "../features/torrents/TorrentRemoveDialog";
+import { copyMagnetLinks } from "../features/torrents/copy-magnet";
 import { useTorrentSummaries } from "../data/use-torrents";
 import {
   useTorrentAddsOffered,
@@ -891,6 +892,20 @@ export function DownloadsPage() {
       >
         {t("table.category")}
       </BulkMenu>
+      {/* Every match holds no ids to read links for; it copies ticked rows only. */}
+      {torrentsOn && !allMatching ? (
+        <BulkButton
+          icon="copy"
+          testId={torrentTestIds.bulkCopyMagnet}
+          onClick={() =>
+            void copyMagnetLinks(client, [...picked], t).then((outcome) =>
+              setReport(outcome.message),
+            )
+          }
+        >
+          {t("next.torrent.copyMagnet")}
+        </BulkButton>
+      ) : null}
       <BulkButton
         icon="cancelDownload"
         tone="danger"

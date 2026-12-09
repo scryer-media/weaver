@@ -2243,6 +2243,17 @@ export const TORRENT_UNPACKED_FILES_QUERY = gql`
   }
 `;
 
+/** The magnet links of the queue items `ids`, read when the operator copies them; a usenet job has no torrent. */
+export const QUEUE_MAGNET_LINKS_QUERY = gql`
+  query QueueMagnetLinks($ids: [Int!]!) {
+    queueItems(filter: { itemIds: $ids }) {
+      torrent {
+        magnetLink
+      }
+    }
+  }
+`;
+
 /** A torrent's state alone, read once after an action that may change it. */
 export const TORRENT_STATE_QUERY = gql`
   query TorrentState($id: Int!) {
