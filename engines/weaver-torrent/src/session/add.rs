@@ -745,7 +745,7 @@ impl Session {
                     ),
                     peer_limit: opts.peer_limit.or(self.peer_limit),
                     disable_v1_hashes: opts.disable_v1_hashes,
-                    super_seeding: opts.super_seeding,
+                    super_seeding: opts.super_seeding.into(),
                     sequential: opts.sequential.into(),
                     disable_dht: opts.disable_dht,
                     disable_lsd: opts.disable_lsd,

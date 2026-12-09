@@ -101,6 +101,8 @@ export const nextDe: LocaleDictionary = {
   // Shared components
   "next.common.clear": "Aufheben",
   "next.common.remove": "Entfernen",
+  "next.common.confirm": "Bestätigen",
+  "next.confirmOnce.dontShowAgain": "Nicht mehr anzeigen",
   "next.common.edit": "Bearbeiten",
   "next.common.on": "An",
   "next.common.off": "Aus",
@@ -2795,6 +2797,9 @@ export const nextDe: LocaleDictionary = {
   "next.torrent.removeAnyway": "Trotzdem entfernen",
   "next.torrent.seedingCell": "Verhältnis · Upload",
   "next.torrent.force": "Erzwingen",
+  "next.torrent.superSeeding": "Super-Seeding",
+  "next.torrent.superSeedingConfirm":
+    "Super-Seeding bedeutet nicht, dass Sie mehr oder schneller seeden. Verwenden Sie es nur, wenn Sie diesen Torrent selbst hochladen, Ihr Tracker es erlaubt oder Sie genau wissen, was Sie tun.",
   "next.torrent.needsCertificate": "Zertifikat fehlt",
   "next.torrent.checkingResumeData": "Fortsetzungsdaten werden geprüft",
   "next.torrent.filesMissing": "Dateien fehlen",

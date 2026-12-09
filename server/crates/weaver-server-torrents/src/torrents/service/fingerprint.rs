@@ -106,6 +106,7 @@ impl TorrentView {
             files,
             sequential,
             first_last_piece_first,
+            super_seeding,
             file_have,
             trackers,
             metadata,
@@ -188,7 +189,7 @@ impl TorrentView {
             content_ready,
         )
             .hash(hasher);
-        (route, sequential, first_last_piece_first).hash(hasher);
+        (route, sequential, first_last_piece_first, super_seeding).hash(hasher);
         (trackers, metadata).hash(hasher);
         if whole {
             (files, file_have, tags).hash(hasher);

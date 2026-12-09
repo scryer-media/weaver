@@ -2106,13 +2106,14 @@ async fn file_levels_and_picking_toggles_round_trip() {
         .unwrap();
     let read = |id: u64| {
         format!(
-            "{{ torrent(id: {id}) {{ sequential firstLastPieceFirst files {{ items {{ selected priority }} }} }} }}"
+            "{{ torrent(id: {id}) {{ sequential firstLastPieceFirst superSeeding files {{ items {{ selected priority }} }} }} }}"
         )
     };
     let before = rig.execute(&read(id)).await.data.into_json().unwrap();
     assert_eq!(before["torrent"]["files"]["items"][0]["priority"], "NORMAL");
     assert_eq!(before["torrent"]["sequential"], false);
     assert_eq!(before["torrent"]["firstLastPieceFirst"], false);
+    assert_eq!(before["torrent"]["superSeeding"], false);
 
     // Each answers with the torrent as it changed it.
     for (mutation, field, want) in [
@@ -2138,6 +2139,13 @@ async fn file_levels_and_picking_toggles_round_trip() {
             serde_json::json!({ "firstLastPieceFirst": true }),
         ),
         (
+            format!(
+                "mutation {{ setTorrentSuperSeeding(id: {id}, superSeeding: true) {{ superSeeding }} }}"
+            ),
+            "setTorrentSuperSeeding",
+            serde_json::json!({ "superSeeding": true }),
+        ),
+        (
             format!("mutation {{ setTorrentForced(id: {id}, forced: true) {{ forced }} }}"),
             "setTorrentForced",
             serde_json::json!({ "forced": true }),
@@ -2159,6 +2167,22 @@ async fn file_levels_and_picking_toggles_round_trip() {
     assert_eq!(after["torrent"]["files"]["items"][0]["selected"], false);
     assert_eq!(after["torrent"]["sequential"], true);
     assert_eq!(after["torrent"]["firstLastPieceFirst"], true);
+    assert_eq!(after["torrent"]["superSeeding"], true);
+
+    // Changing it is a control key's, not a read key's.
+    let refused = rig
+        .execute_as_key(
+            &format!("mutation {{ setTorrentSuperSeeding(id: {id}, superSeeding: false) {{ id }} }}"),
+            CallerScope::Read,
+        )
+        .await;
+    assert!(!refused.errors.is_empty());
+    let unknown = rig
+        .execute("mutation { setTorrentSuperSeeding(id: 999999, superSeeding: true) { id } }")
+        .await;
+    assert_eq!(code(&unknown).as_deref(), Some("NOT_FOUND"));
+    let after = rig.execute(&read(id)).await.data.into_json().unwrap();
+    assert_eq!(after["torrent"]["superSeeding"], true);
 
     let out_of_range = rig
         .execute(&format!(
@@ -3695,6 +3719,10 @@ async fn the_torrent_batches_act_on_each_id_and_refuse_the_unknown() {
             ),
             "setTorrentsSeeding",
         ),
+        (
+            format!("setTorrentsSuperSeeding(ids: [{one}, {two}], superSeeding: true)"),
+            "setTorrentsSuperSeeding",
+        ),
     ] {
         let response = rig.execute(&batch(&mutation)).await;
         assert!(response.errors.is_empty(), "{field}: {:?}", response.errors);
@@ -3708,7 +3736,7 @@ async fn the_torrent_batches_act_on_each_id_and_refuse_the_unknown() {
     for id in [one, two] {
         let read = rig
             .execute(&format!(
-                "{{ torrent(id: {id}) {{ forced uploadLimitBps downloadLimitBps seedingPolicy {{ ratioGoal }} }} }}"
+                "{{ torrent(id: {id}) {{ forced uploadLimitBps downloadLimitBps seedingPolicy {{ ratioGoal }} superSeeding }} }}"
             ))
             .await;
         assert!(read.errors.is_empty(), "{:?}", read.errors);
@@ -3719,6 +3747,7 @@ async fn the_torrent_batches_act_on_each_id_and_refuse_the_unknown() {
                 "uploadLimitBps": 1000,
                 "downloadLimitBps": 2000,
                 "seedingPolicy": { "ratioGoal": 2.5 },
+                "superSeeding": true,
             })
         );
     }

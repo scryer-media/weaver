@@ -96,6 +96,8 @@ export const nextKo: LocaleDictionary = {
   // Shared components
   "next.common.clear": "지우기",
   "next.common.remove": "제거",
+  "next.common.confirm": "확인",
+  "next.confirmOnce.dontShowAgain": "다시 표시하지 않음",
   "next.common.edit": "편집",
   "next.common.on": "켬",
   "next.common.off": "끔",
@@ -2668,6 +2670,9 @@ export const nextKo: LocaleDictionary = {
   "next.torrent.removeAnyway": "그래도 제거",
   "next.torrent.seedingCell": "비율 · 업로드",
   "next.torrent.force": "강제",
+  "next.torrent.superSeeding": "슈퍼 시딩",
+  "next.torrent.superSeedingConfirm":
+    "슈퍼 시딩을 켠다고 더 많이 또는 더 빠르게 시딩되는 것은 아닙니다. 이 토렌트를 직접 업로드하는 경우, 트래커가 허용하는 경우, 또는 무엇을 하는지 정확히 아는 경우에만 사용하세요.",
   "next.torrent.needsCertificate": "인증서 필요",
   "next.torrent.checkingResumeData": "재개 데이터 확인 중",
   "next.torrent.filesMissing": "파일 없음",

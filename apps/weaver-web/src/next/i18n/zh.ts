@@ -92,6 +92,8 @@ export const nextZh: LocaleDictionary = {
   // Shared components
   "next.common.clear": "清除",
   "next.common.remove": "移除",
+  "next.common.confirm": "确认",
+  "next.confirmOnce.dontShowAgain": "不再显示",
   "next.common.edit": "编辑",
   "next.common.on": "开",
   "next.common.off": "关",
@@ -2518,6 +2520,9 @@ export const nextZh: LocaleDictionary = {
   "next.torrent.removeAnyway": "仍然移除",
   "next.torrent.seedingCell": "分享率 · 上传",
   "next.torrent.force": "强制",
+  "next.torrent.superSeeding": "超级做种",
+  "next.torrent.superSeedingConfirm":
+    "超级做种不会让你做种更多或更快。仅当你正在上传此种子、你的 Tracker 允许，或你完全清楚自己在做什么时才使用。",
   "next.torrent.needsCertificate": "需要证书",
   "next.torrent.checkingResumeData": "正在检查恢复数据",
   "next.torrent.filesMissing": "文件缺失",

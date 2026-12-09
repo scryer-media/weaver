@@ -1169,6 +1169,9 @@ pub struct TorrentGql {
     pub sequential: bool,
     /// Whether each file's first and last pieces are fetched first.
     pub first_last_piece_first: bool,
+    /// Whether it is set to super-seed: it tells each peer of a few pieces
+    /// at a time, and does so only while it holds every piece.
+    pub super_seeding: bool,
     /// Its trackers, each with how announcing to it went: read only when
     /// selected.
     pub trackers: Vec<TorrentTrackerGql>,
@@ -1366,6 +1369,7 @@ impl TorrentGql {
             route_consumer: weaver_server_core::proxies::Consumer::Torrent(view.scope).key(),
             sequential: view.sequential,
             first_last_piece_first: view.first_last_piece_first,
+            super_seeding: view.super_seeding,
             trackers: view.trackers.into_iter().map(Into::into).collect(),
             unpack_end: view.unpack_end,
         }

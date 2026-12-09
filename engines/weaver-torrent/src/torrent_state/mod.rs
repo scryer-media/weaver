@@ -156,7 +156,9 @@ pub(crate) struct ManagedTorrentOptions {
     /// [`AddTorrentOptions::disable_v1_hashes`](crate::AddTorrentOptions::disable_v1_hashes).
     pub disable_v1_hashes: bool,
     /// [`AddTorrentOptions::super_seeding`](crate::AddTorrentOptions::super_seeding).
-    pub super_seeding: bool,
+    /// Every live run reads this one flag, so a change reaches the running
+    /// peers and outlives pause/unpause.
+    pub super_seeding: AtomicBool,
     /// [`AddTorrentOptions::sequential`](crate::AddTorrentOptions::sequential).
     /// Every live run picks through this one flag, so a change reaches the
     /// running peers and outlives pause/unpause.
@@ -677,6 +679,24 @@ impl ManagedTorrent {
         self.shared.options.sequential.store(on, Ordering::Relaxed);
     }
 
+    /// Whether the torrent is set to super-seed; see
+    /// [`Self::set_super_seeding`]. A check that ended short of a seed
+    /// turned it off.
+    pub fn super_seeding(&self) -> bool {
+        self.shared.options.super_seeding.load(Ordering::Relaxed)
+    }
+
+    /// Super-seed, or stop (libtorrent `torrent::set_super_seeding`). It
+    /// acts only while the torrent holds every piece. Turned on, it tells
+    /// the connected peers nothing; turned off, each peer that was handed a
+    /// piece is told every piece we have.
+    pub fn set_super_seeding(&self, on: bool) {
+        match self.live() {
+            Some(live) => live.set_super_seeding(on),
+            None => self.shared.options.super_seeding.store(on, Ordering::Relaxed),
+        }
+    }
+
     // The one path a change to the files takes: `change` edits the levels
     // and the first-and-last switch, every piece's priority is derived from
     // them, and the torrent's pieces take it.
@@ -983,10 +1003,17 @@ impl ManagedTorrent {
                                     // The levels as they are now: they may
                                     // have changed since the check began.
                                     paused.prioritize(&g.files, &g.piece_priorities);
-                                    t.shared.completion.checked(
-                                        paused.chunk_tracker.bytes_left() == 0,
-                                        checked.is_full_check(),
-                                    );
+                                    let seed = paused.chunk_tracker.bytes_left() == 0;
+                                    t.shared.completion.checked(seed, checked.is_full_check());
+                                    // A check that ends short of a seed
+                                    // turns super-seeding off (libtorrent
+                                    // `torrent::files_checked`).
+                                    if !seed {
+                                        t.shared
+                                            .options
+                                            .super_seeding
+                                            .store(false, Ordering::Relaxed);
+                                    }
                                     g.state = ManagedTorrentState::Paused(Box::new(paused));
                                     t.state_change_notify.notify_waiters();
                                     // The checked torrent goes live only if it

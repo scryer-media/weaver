@@ -2066,6 +2066,8 @@ export const TORRENT_SUMMARY_UPDATES_SUBSCRIPTION = gql`
           seedTimeGoalMinutes
           seedTimeCounting
         }
+        superSeeding
+        completedAt
       }
     }
   }
@@ -2202,6 +2204,16 @@ export const SET_TORRENT_FORCED_MUTATION = gql`
     setTorrentForced(id: $id, forced: $forced) {
       id
       forced
+    }
+  }
+`;
+
+/** Super-seed a torrent, or not. */
+export const SET_TORRENT_SUPER_SEEDING_MUTATION = gql`
+  mutation SetTorrentSuperSeeding($id: Int!, $superSeeding: Boolean!) {
+    setTorrentSuperSeeding(id: $id, superSeeding: $superSeeding) {
+      id
+      superSeeding
     }
   }
 `;

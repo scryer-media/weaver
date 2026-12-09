@@ -12,6 +12,7 @@ import {
   RECHECK_TORRENT_MUTATION,
   RESUME_JOB_MUTATION,
   SET_TORRENT_FORCED_MUTATION,
+  SET_TORRENT_SUPER_SEEDING_MUTATION,
   UPDATE_JOBS_MUTATION,
 } from "@/graphql/queries";
 import { useTranslate } from "@/lib/context/translate-context";
@@ -28,6 +29,7 @@ import {
   type TorrentSummaryData,
 } from "@/lib/torrents";
 import { Eyebrow } from "@/next/components/chrome";
+import { useConfirmOnce } from "@/next/components/ConfirmOnce";
 import {
   DangerButton,
   SecondaryButton,
@@ -43,6 +45,7 @@ import {
   formatRate,
   formatSize,
 } from "@/next/data/format";
+import { CONFIRM_ONCE } from "@/next/data/confirm-once";
 import { LIST_PAGE_SIZE } from "@/next/data/list-pages";
 import { useNextData } from "@/next/data/next-data";
 import { statusDetail, useStatusLabel } from "@/next/data/status";
@@ -289,6 +292,14 @@ export function DownloadInspector({
   const [forceState, setTorrentForced] = useMutation(
     SET_TORRENT_FORCED_MUTATION,
   );
+  const [superSeedState, setTorrentSuperSeeding] = useMutation(
+    SET_TORRENT_SUPER_SEEDING_MUTATION,
+  );
+  const superSeedConfirm = useConfirmOnce({
+    id: CONFIRM_ONCE.superSeeding,
+    title: t("next.torrent.superSeeding"),
+    body: t("next.torrent.superSeedingConfirm"),
+  });
   const [removingTorrent, setRemovingTorrent] = useState(false);
   const [, recheckTorrent] = useMutation(RECHECK_TORRENT_MUTATION);
   const [filesMissing, setFilesMissing] = useState(false);
@@ -456,6 +467,35 @@ export function DownloadInspector({
               />
             </EditField>
           )}
+          {/* Offered once it seeds or has completed, and while it is on. */}
+          {torrent !== null &&
+          (torrent.superSeeding ||
+            torrent.state === "SEEDING" ||
+            torrent.completedAt !== null) ? (
+            <EditField label={t("next.torrent.superSeeding")}>
+              <Toggle
+                label={t("next.torrent.superSeeding")}
+                checked={torrent.superSeeding}
+                disabled={superSeedState.fetching}
+                testId={torrentIds.inspectorSuperSeeding}
+                onChange={(superSeeding) => {
+                  const apply = () => {
+                    setFailure(null);
+                    void setTorrentSuperSeeding({
+                      id: job.id,
+                      superSeeding,
+                    }).then(settle);
+                  };
+                  // Turning it off asks nothing.
+                  if (superSeeding) {
+                    superSeedConfirm.ask(apply);
+                  } else {
+                    apply();
+                  }
+                }}
+              />
+            </EditField>
+          ) : null}
           {failure === null ? null : (
             <div className="text-[12px] text-wv-error-text">{failure}</div>
           )}
@@ -601,6 +641,7 @@ export function DownloadInspector({
           {t("next.inspector.removeDownload")}
         </DangerButton>
       </div>
+      {superSeedConfirm.dialog}
       <FilesMissingDialog
         open={filesMissing}
         note={job.displayTitle || job.name}

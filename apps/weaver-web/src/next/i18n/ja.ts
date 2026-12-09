@@ -97,6 +97,8 @@ export const nextJa: LocaleDictionary = {
   // Shared components
   "next.common.clear": "クリア",
   "next.common.remove": "削除",
+  "next.common.confirm": "確認",
+  "next.confirmOnce.dontShowAgain": "今後表示しない",
   "next.common.edit": "編集",
   "next.common.on": "オン",
   "next.common.off": "オフ",
@@ -2730,6 +2732,9 @@ export const nextJa: LocaleDictionary = {
   "next.torrent.removeAnyway": "それでも削除",
   "next.torrent.seedingCell": "比率 · アップロード",
   "next.torrent.force": "強制",
+  "next.torrent.superSeeding": "スーパーシード",
+  "next.torrent.superSeedingConfirm":
+    "スーパーシードを使っても、シード量が増えたり速くなったりするわけではありません。このトレントを自分でアップロードしている場合、トラッカーが許可している場合、または何をしているか正確に理解している場合にのみ使用してください。",
   "next.torrent.needsCertificate": "証明書が必要",
   "next.torrent.checkingResumeData": "再開データを確認中",
   "next.torrent.filesMissing": "ファイルが見つかりません",

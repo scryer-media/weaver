@@ -48,6 +48,8 @@ pub enum TorrentSetting {
     Sequential(bool),
     /// As [`TorrentService::set_first_last_piece_first`].
     FirstLastPieceFirst(bool),
+    /// As [`TorrentService::set_super_seeding`].
+    SuperSeeding(bool),
     /// As [`TorrentService::set_rate_limits`].
     RateLimits {
         upload: Option<Option<u64>>,
@@ -82,7 +84,10 @@ impl TorrentSetting {
                 }
                 Ok(Self::Policy(SeedingPolicy::kept(policy)))
             }
-            Self::Forced(_) | Self::Sequential(_) | Self::FirstLastPieceFirst(_) => Ok(self),
+            Self::Forced(_)
+            | Self::Sequential(_)
+            | Self::FirstLastPieceFirst(_)
+            | Self::SuperSeeding(_) => Ok(self),
         }
     }
 }
@@ -198,6 +203,7 @@ impl TorrentService {
                     TorrentSetting::FirstLastPieceFirst(on) => {
                         rows.first_last_piece_first.push((job_id, on));
                     }
+                    TorrentSetting::SuperSeeding(on) => rows.super_seeding.push((job_id, on)),
                     TorrentSetting::RateLimits { upload, download } => {
                         rows.upload_limit
                             .extend(upload.map(|limit| (job_id, limit)));
@@ -217,6 +223,9 @@ impl TorrentService {
                 let Some(torrent) = live.get_mut(&job_id) else {
                     continue;
                 };
+                if let TorrentSetting::SuperSeeding(on) = change {
+                    torrent.set_super_seeding(on);
+                }
                 let record = &mut torrent.record;
                 match change {
                     TorrentSetting::Forced(on) => {
@@ -231,6 +240,9 @@ impl TorrentService {
                         record.first_last_piece_first = on;
                         picking = true;
                     }
+                    // Set above, with its session, before the record is
+                    // borrowed.
+                    TorrentSetting::SuperSeeding(_) => {}
                     TorrentSetting::RateLimits { upload, download } => {
                         if let Some(upload) = upload {
                             record.upload_limit = upload;

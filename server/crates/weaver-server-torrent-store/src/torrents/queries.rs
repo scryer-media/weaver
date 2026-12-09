@@ -17,7 +17,7 @@ use weaver_server_settings::settings::SeedingPolicy;
 pub const TORRENT_COLUMNS: &str = "job_id, infohash_v1, infohash_v2, name, custom_name, source, \
      category_id, added_at_ms, state, forced, completed_at_ms, storage_dir, \
      policy_override, unpack, unpack_in_force, metadata, upload_limit, download_limit, \
-     sequential, first_last_piece_first, save_path, content_layout, files_dir, seed_mode, move_to, \
+     sequential, first_last_piece_first, super_seeding, save_path, content_layout, files_dir, seed_mode, move_to, \
      queue_position, pool_member, private, unpack_over, download_ends, unpack_end, unpack_why, unpack_cause";
 
 pub fn corrupt(what: &str, value: impl std::fmt::Display) -> StateError {
@@ -201,6 +201,7 @@ pub fn torrent_from_row(row: &SqlRow) -> Result<TorrentRecord, StateError> {
         download_limit: opt_u64(row, "download_limit")?,
         sequential: row.bool("sequential")?,
         first_last_piece_first: row.bool("first_last_piece_first")?,
+        super_seeding: row.bool("super_seeding")?,
         save_path: row.opt_text("save_path")?,
         content_layout: row
             .opt_text("content_layout")?

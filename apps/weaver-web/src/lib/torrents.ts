@@ -185,6 +185,10 @@ export interface TorrentSummaryData {
     SeedingTermsData,
     "ratioGoal" | "seedTimeGoalMinutes" | "seedTimeCounting"
   >;
+  /** Whether it is set to super-seed; it does only while it holds every piece. */
+  superSeeding: boolean;
+  /** When it completed; null until it has. */
+  completedAt: string | null;
 }
 
 /** How far a seeding torrent is toward each goal it has, in percent; null for a goal it does not have. */
@@ -240,7 +244,7 @@ export function applyTorrentChanges<T extends { id: number }>(
 }
 
 /** A torrent as its detail reads it. */
-export interface TorrentData extends TorrentSummaryData {
+export interface TorrentData extends Omit<TorrentSummaryData, "superSeeding"> {
   /** The name it is shown by: the one it was given, else its metainfo's. */
   name: string;
   /** The name its metainfo gives it. */

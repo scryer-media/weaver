@@ -99,6 +99,8 @@ export const nextEs: LocaleDictionary = {
   // Shared components
   "next.common.clear": "Limpiar",
   "next.common.remove": "Quitar",
+  "next.common.confirm": "Confirmar",
+  "next.confirmOnce.dontShowAgain": "No volver a mostrar",
   "next.common.edit": "Editar",
   "next.common.on": "Sí",
   "next.common.off": "No",
@@ -2768,6 +2770,9 @@ export const nextEs: LocaleDictionary = {
   "next.torrent.removeAnyway": "Eliminar de todos modos",
   "next.torrent.seedingCell": "Ratio · subida",
   "next.torrent.force": "Forzar",
+  "next.torrent.superSeeding": "Supersiembra",
+  "next.torrent.superSeedingConfirm":
+    "La supersiembra no hace que compartas más ni más rápido. Úsala solo si estás subiendo este torrent, si tu tracker lo permite o si sabes exactamente lo que haces.",
   "next.torrent.needsCertificate": "Necesita certificado",
   "next.torrent.checkingResumeData": "Comprobando datos de reanudación",
   "next.torrent.filesMissing": "Faltan archivos",

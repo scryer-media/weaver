@@ -985,6 +985,12 @@
       "rationale": "The server API tests cover it; no release spec calls it."
     },
     {
+      "name": "setTorrentsSuperSeeding",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "The server API tests cover it; no release spec calls it."
+    },
+    {
       "name": "removeTorrents",
       "owner": "torrents",
       "oracle": "unit-only",
@@ -1073,6 +1079,12 @@
       "owner": "torrents",
       "oracle": "unit-only",
       "rationale": "The torrent creation service and server API tests cover it; no release spec calls it."
+    },
+    {
+      "name": "setTorrentSuperSeeding",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "The server API tests cover it; no release spec calls it."
     },
     {
       "name": "unbindTrackerRule",

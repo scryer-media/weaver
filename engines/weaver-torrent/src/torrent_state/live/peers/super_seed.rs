@@ -3,8 +3,15 @@
 
 //! Super-seeding (BEP 16): a seed tells each peer of two pieces only, and
 //! hands it another once it reports one of them, or stays uninterested.
+//!
+//! Each hand-out takes the lock `super_seeding` and reads, under it,
+//! whether the torrent still super-seeds (`on`), so none is made after
+//! [`PeerStates::set_super_seeding`] turned it off.
 
-use std::{collections::HashSet, time::Duration};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use rand::RngExt;
 use tokio::time::Instant;
@@ -21,22 +28,61 @@ use super::PeerStates;
 const SUPER_SEED_UNINTERESTED: Duration = Duration::from_secs(10);
 
 impl PeerStates {
-    /// The pieces of the peer `handle` are known, from its first message:
-    /// it is handed two (libtorrent `bt_peer_connection::write_bitfield`
-    /// under super-seeding).
-    pub fn super_seed(&self, handle: PeerHandle, lengths: &Lengths) {
+    /// Turn super-seeding, read from `flag`, on or off (libtorrent
+    /// `torrent::set_super_seeding`). Turned on, no peer is told anything.
+    /// Turned off, each peer that holds a piece it was handed, or whose
+    /// first pieces are still to be handed, is told every piece we have
+    /// (libtorrent `peer_connection::superseed_piece(-1, -1)`).
+    pub fn set_super_seeding(&self, flag: &AtomicBool, on: bool) {
         let _held = self.super_seeding.lock();
-        for _ in 0..2 {
-            self.hand_super_seed(handle, None, lengths);
+        if flag.swap(on, Ordering::Relaxed) == on || on {
+            return;
+        }
+        self.for_each_live_mut(|_, peer| {
+            if let Some(live) = peer.get_live_mut() {
+                live.end_super_seed();
+            }
+        });
+    }
+
+    /// The connection to `handle` opens: whether its first bitfield shows
+    /// the super-seed view, `on` read once. A peer shown it is owed every
+    /// piece when super-seeding ends before its first two are handed; one
+    /// shown what we have is never written it again.
+    pub fn first_bitfield(&self, handle: PeerHandle, on: impl Fn() -> bool) -> bool {
+        let _held = self.super_seeding.lock();
+        let on = on();
+        if on {
+            self.with_live_mut(handle, "first_bitfield", |live| live.super_seed_shown());
+        }
+        on
+    }
+
+    /// The pieces of the peer `handle` are known, from its first message:
+    /// while `on`, it is handed two (libtorrent
+    /// `bt_peer_connection::write_bitfield` under super-seeding).
+    pub fn super_seed(&self, handle: PeerHandle, lengths: &Lengths, on: impl Fn() -> bool) {
+        let _held = self.super_seeding.lock();
+        self.with_live_mut(handle, "super_seed", |live| live.first_pieces_known());
+        if on() {
+            for _ in 0..2 {
+                self.hand_super_seed(handle, None, lengths);
+            }
         }
     }
 
     /// The peer `from` reported `piece`: when it was handed that piece, it
     /// is handed another in its place (libtorrent
     /// `peer_connection::incoming_have`, without `strict_super_seeding`).
-    pub fn super_seed_have(&self, from: PeerHandle, piece: ValidPieceIndex, lengths: &Lengths) {
+    pub fn super_seed_have(
+        &self,
+        from: PeerHandle,
+        piece: ValidPieceIndex,
+        lengths: &Lengths,
+        on: impl Fn() -> bool,
+    ) {
         let _held = self.super_seeding.lock();
-        if self.super_seeded(from, piece) {
+        if on() && self.super_seeded(from, piece) {
             self.hand_super_seed(from, Some(piece), lengths);
         }
     }
@@ -44,8 +90,17 @@ impl PeerStates {
     /// At `now`, the peer `handle` is handed another piece if it has not
     /// been interested for longer than `SUPER_SEED_UNINTERESTED`: it may
     /// want that one (libtorrent `peer_connection::second_tick`).
-    pub fn super_seed_tick(&self, handle: PeerHandle, now: Instant, lengths: &Lengths) {
+    pub fn super_seed_tick(
+        &self,
+        handle: PeerHandle,
+        now: Instant,
+        lengths: &Lengths,
+        on: impl Fn() -> bool,
+    ) {
         let _held = self.super_seeding.lock();
+        if !on() {
+            return;
+        }
         let uninterested = self.with_live(handle, |live| {
             live.uninterested_since()
                 .is_some_and(|since| now.saturating_duration_since(since) > SUPER_SEED_UNINTERESTED)
@@ -61,42 +116,66 @@ impl PeerStates {
         self.with_live(handle, |live| live.is_super_seeded(piece)) == Some(true)
     }
 
-    // Hands `handle`, under the lock `super_seeding`, a piece it lacks and
-    // as few live peers have as any; a piece handed to a peer, this one
-    // too, counts as more than any peer count while another is left; a
-    // random one among equals (libtorrent `torrent::get_piece_to_super_seed`).
-    // It replaces `replace`, or the older piece the peer holds; a peer that
-    // lacks no piece holds none.
+    // Hands `handle`, under the lock `super_seeding`, one of
+    // `super_seed_candidates` at random. It replaces `replace`, or the older
+    // piece the peer holds; a peer that lacks no piece holds none.
     fn hand_super_seed(
         &self,
         handle: PeerHandle,
         replace: Option<ValidPieceIndex>,
         lengths: &Lengths,
     ) {
-        let mut handed: HashSet<ValidPieceIndex> = HashSet::new();
-        self.for_each_live(|_, _, live| handed.extend(live.super_seeded_pieces()));
-        let Some(has) = self.with_live(handle, |live| live.bitfield.clone()) else {
+        let Some(candidates) = self.super_seed_candidates(handle, lengths) else {
             return;
         };
-        let rarity = |piece: &ValidPieceIndex| {
-            if handed.contains(piece) {
-                u32::MAX
-            } else {
-                self.availability.get(*piece)
-            }
-        };
-        let lacks: Vec<ValidPieceIndex> = (0..lengths.total_pieces())
-            .filter_map(|i| lengths.validate_piece_index(i))
-            .filter(|i| !has.get(i.get_usize()).is_some_and(|b| *b))
-            .collect();
-        let rarest = lacks.iter().map(rarity).min();
-        let rarest: Vec<ValidPieceIndex> = lacks
-            .into_iter()
-            .filter(|piece| Some(rarity(piece)) == rarest)
-            .collect();
-        let new = (!rarest.is_empty()).then(|| rarest[rand::rng().random_range(0..rarest.len())]);
+        let new = (!candidates.is_empty())
+            .then(|| candidates[rand::rng().random_range(0..candidates.len())]);
         self.with_live_mut(handle, "super_seed", |live| {
             live.hand_super_seed(replace, new)
         });
+    }
+
+    // The pieces `handle` may be handed, in piece order: those it lacks
+    // that as few live peers have as any; a piece handed to a peer, this
+    // one too, counts as more than any peer count while another is left
+    // (libtorrent `torrent::get_piece_to_super_seed`). None for a peer
+    // that is gone. One walk over the pieces, with no hashing per piece.
+    pub(super) fn super_seed_candidates(
+        &self,
+        handle: PeerHandle,
+        lengths: &Lengths,
+    ) -> Option<Vec<ValidPieceIndex>> {
+        let mut handed: Vec<u32> = Vec::new();
+        self.for_each_live(|_, _, live| {
+            handed.extend(live.super_seeded_pieces().map(|piece| piece.get()));
+        });
+        handed.sort_unstable();
+        let has = self.with_live(handle, |live| live.bitfield.clone())?;
+        let mut handed = handed.into_iter().peekable();
+        // A handed piece ranks past every peer count.
+        let mut rarest = u64::MAX;
+        let mut candidates = Vec::new();
+        for piece in (0..lengths.total_pieces()).filter_map(|i| lengths.validate_piece_index(i)) {
+            let index = piece.get();
+            while handed.next_if(|&h| h < index).is_some() {}
+            let is_handed = handed.next_if_eq(&index).is_some();
+            while handed.next_if_eq(&index).is_some() {}
+            if has.get(piece.get_usize()).is_some_and(|b| *b) {
+                continue;
+            }
+            let rarity = if is_handed {
+                u64::from(u32::MAX)
+            } else {
+                u64::from(self.availability.get(piece))
+            };
+            if rarity < rarest {
+                rarest = rarity;
+                candidates.clear();
+            }
+            if rarity == rarest {
+                candidates.push(piece);
+            }
+        }
+        Some(candidates)
     }
 }

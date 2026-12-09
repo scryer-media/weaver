@@ -192,11 +192,14 @@ pub struct TorrentSeedWrites {
     pub left: Vec<JobId>,
     /// The pieces each still in it has checked, a bitfield as the wire's.
     pub verified: Vec<(JobId, Vec<u8>)>,
+    /// Set to super-seed, and turned off by a check that ended short of a
+    /// seed.
+    pub super_seeding_off: Vec<JobId>,
 }
 
 impl TorrentSeedWrites {
     pub fn is_empty(&self) -> bool {
-        self.left.is_empty() && self.verified.is_empty()
+        self.left.is_empty() && self.verified.is_empty() && self.super_seeding_off.is_empty()
     }
 }
 
@@ -253,6 +256,7 @@ pub struct TorrentSettingRows {
     pub forced: Vec<(JobId, bool)>,
     pub sequential: Vec<(JobId, bool)>,
     pub first_last_piece_first: Vec<(JobId, bool)>,
+    pub super_seeding: Vec<(JobId, bool)>,
     pub upload_limit: Vec<(JobId, Option<u64>)>,
     pub download_limit: Vec<(JobId, Option<u64>)>,
     pub policy_override: Vec<(JobId, Option<SeedingPolicy>)>,
@@ -925,6 +929,7 @@ fn torrent_args(torrent: &TorrentRecord) -> Result<Vec<SqlArg>, StateError> {
         SqlArg::OptI64(torrent.download_limit.map(stored).transpose()?),
         SqlArg::Bool(torrent.sequential),
         SqlArg::Bool(torrent.first_last_piece_first),
+        SqlArg::Bool(torrent.super_seeding),
         SqlArg::OptText(torrent.save_path.clone()),
         SqlArg::OptText(
             torrent
@@ -1076,6 +1081,7 @@ pub trait TorrentsPersistenceInsertTorrentQueries {
         job_id: JobId,
         on: bool,
     ) -> Result<bool, StateError>;
+    fn set_torrent_super_seeding(&self, job_id: JobId, on: bool) -> Result<bool, StateError>;
     fn set_torrent_files_dir(&self, job_id: JobId, dir: Option<&str>) -> Result<bool, StateError>;
     fn set_torrent_save_path(&self, job_id: JobId, dir: Option<&str>) -> Result<bool, StateError>;
     fn clear_torrent_seed_mode(&self, job_id: JobId) -> Result<bool, StateError>;
@@ -1500,6 +1506,13 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         self.set_torrent_column("first_last_piece_first", args)
     }
 
+    // Whether the torrent is set to super-seed. Returns whether the torrent
+    // exists.
+    fn set_torrent_super_seeding(&self, job_id: JobId, on: bool) -> Result<bool, StateError> {
+        let args = vec![SqlArg::Bool(on), SqlArg::I64(stored(job_id.0)?)];
+        self.set_torrent_column("super_seeding", args)
+    }
+
     // Where the torrent's files sit when not in its storage directory,
     // what it holds marked to be written again as `set_torrent_storage_dir`
     // marks it.
@@ -1853,6 +1866,20 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
             statements.push((
                 format!(
                     "UPDATE torrents SET seed_mode = {{}}, seed_verified = NULL WHERE job_id IN ({placeholders})"
+                ),
+                args,
+            ));
+        }
+        for chunk in writes.super_seeding_off.chunks(rows) {
+            let placeholders = vec!["{}"; chunk.len()].join(", ");
+            let mut args = Vec::with_capacity(chunk.len() + 1);
+            args.push(SqlArg::Bool(false));
+            for job_id in chunk {
+                args.push(SqlArg::I64(stored(job_id.0)?));
+            }
+            statements.push((
+                format!(
+                    "UPDATE torrents SET super_seeding = {{}} WHERE job_id IN ({placeholders})"
                 ),
                 args,
             ));
@@ -2695,6 +2722,10 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
             (
                 "first_last_piece_first",
                 column(&rows.first_last_piece_first, |on| Ok(SqlArg::Bool(*on)))?,
+            ),
+            (
+                "super_seeding",
+                column(&rows.super_seeding, |on| Ok(SqlArg::Bool(*on)))?,
             ),
             ("upload_limit", column(&rows.upload_limit, limit)?),
             ("download_limit", column(&rows.download_limit, limit)?),
