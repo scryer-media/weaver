@@ -142,7 +142,6 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("graph_coverage", ResetOnRestore, RequireEmpty),
     table!("graph_envelopes", ResetOnRestore, RequireEmpty),
     table!("graph_crypt", ResetOnRestore, RequireEmpty),
-    table!("graph_recovery", ResetOnRestore, RequireEmpty),
     table!("graph_holds", ResetOnRestore, RequireEmpty),
     // A torrent's rows describe its files in storage, which a database
     // restore does not bring back.

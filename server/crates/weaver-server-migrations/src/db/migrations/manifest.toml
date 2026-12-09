@@ -2159,34 +2159,51 @@ scope = "all"
 
 [[migration]]
 version = 147
-description = "whether a torrent super-seeds"
+description = "drop the unused graph_recovery table"
 checksum_algo = "blake3"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0147_torrent_super_seeding/sqlite.sql"
+file = "migrations/0147_drop_graph_recovery/sqlite.sql"
 engine = "sqlite"
 scope = "all"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0147_torrent_super_seeding/postgres.sql"
+file = "migrations/0147_drop_graph_recovery/postgres.sql"
 engine = "postgres"
 scope = "all"
 
 [[migration]]
 version = 148
-description = "torrent upload jobs"
+description = "whether a torrent super-seeds"
 checksum_algo = "blake3"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0148_torrent_upload/sqlite.sql"
+file = "migrations/0148_torrent_super_seeding/sqlite.sql"
 engine = "sqlite"
 scope = "all"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0148_torrent_upload/postgres.sql"
+file = "migrations/0148_torrent_super_seeding/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 149
+description = "torrent upload jobs"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0149_torrent_upload/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0149_torrent_upload/postgres.sql"
 engine = "postgres"
 scope = "all"

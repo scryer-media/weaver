@@ -3,7 +3,8 @@
 
 /**
  * Confirmations someone can ask not to see again. Each has one id here; the
- * ids someone has dismissed for good are kept for this browser.
+ * ids dismissed for good are kept by the server for the instance, loaded
+ * once with the shell's start-up data and held in memory.
  */
 export const CONFIRM_ONCE = {
   superSeeding: "torrent.super-seeding",
@@ -11,44 +12,53 @@ export const CONFIRM_ONCE = {
 
 export type ConfirmOnceId = (typeof CONFIRM_ONCE)[keyof typeof CONFIRM_ONCE];
 
-const CONFIRM_ONCE_STORAGE_KEY = "weaver.ui.confirm-once";
+/**
+ * The dismissed ids as the server said, or null before they have loaded or
+ * when the load failed.
+ */
+export type DismissedConfirmations = readonly string[] | null;
 
-const browserStorage = () => window.localStorage;
-
-function readIds(storage: () => Storage): string[] {
-  try {
-    const stored: unknown = JSON.parse(
-      storage().getItem(CONFIRM_ONCE_STORAGE_KEY) ?? "[]",
-    );
-    return Array.isArray(stored)
-      ? stored.filter((id): id is string => typeof id === "string")
-      : [];
-  } catch {
-    // Blocked or unreadable storage: nothing was dismissed, so it asks.
-    return [];
-  }
-}
-
-/** Whether someone asked not to be shown this confirmation again. */
+/**
+ * Whether a confirmation is skipped: only when the server is known to keep
+ * it dismissed. Unknown asks.
+ */
 export function confirmOnceDismissed(
+  held: DismissedConfirmations,
   id: ConfirmOnceId,
-  storage: () => Storage = browserStorage,
 ): boolean {
-  return readIds(storage).includes(id);
+  return held?.includes(id) ?? false;
 }
 
-/** Keeps this confirmation from showing again in this browser. */
-export function dismissConfirmOnce(
+/** The held ids with `id` added, as a dismiss that is still being saved. */
+export function withDismissed(
+  held: DismissedConfirmations,
   id: ConfirmOnceId,
-  storage: () => Storage = browserStorage,
+): string[] {
+  const ids = held ?? [];
+  return ids.includes(id) ? [...ids] : [...ids, id];
+}
+
+/** The held ids with `id` taken back, after its dismiss failed to save. */
+export function withoutDismissed(
+  held: DismissedConfirmations,
+  id: ConfirmOnceId,
+): DismissedConfirmations {
+  return held === null ? null : held.filter((kept) => kept !== id);
+}
+
+let held: DismissedConfirmations = null;
+
+/** The ids now held. */
+export const heldDismissedConfirmations = (): DismissedConfirmations => held;
+
+/** Holds what the server said; a missing answer leaves them unknown. */
+export function noteDismissedConfirmations(
+  ids: readonly string[] | null | undefined,
 ): void {
-  const ids = readIds(storage);
-  if (ids.includes(id)) {
-    return;
-  }
-  try {
-    storage().setItem(CONFIRM_ONCE_STORAGE_KEY, JSON.stringify([...ids, id]));
-  } catch {
-    // Storage can be blocked; the confirmation then shows again next time.
-  }
+  held = ids ? [...ids] : held;
+}
+
+/** Replaces the held ids, as an update made here. */
+export function holdDismissedConfirmations(ids: DismissedConfirmations): void {
+  held = ids === null ? null : [...ids];
 }

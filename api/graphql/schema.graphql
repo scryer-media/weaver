@@ -3163,6 +3163,13 @@ type MutationRoot {
 	rerunPostProcessing(jobId: Int!): Boolean!
 	cancelJobPostProcessing(jobId: Int!): Boolean!
 	updateWebAppearance(input: WebAppearanceInput!): WebAppearance!
+	"""
+	Keeps a confirmation from being shown again, and answers every id
+	kept. An id is 1 to 64 characters of `a-z`, `0-9`, `.` and `-`
+	(`CONFIRMATION_ID_INVALID`); at most 64 are kept
+	(`CONFIRMATIONS_FULL`). An id already kept is answered as it is.
+	"""
+	dismissConfirmation(id: String!): [String!]!
 	updateArchivePasswordSettings(passwords: [String!], passwordFile: String): ArchivePasswordSettings!
 	"""
 	Choose how hard Weaver leans on this machine.
@@ -4494,6 +4501,11 @@ type QueryRoot {
 	"""
 	server(id: Int!): ServerDetails
 	webAppearance: WebAppearance!
+	"""
+	The confirmations the operator asked not to be shown again, by the
+	web's ids.
+	"""
+	dismissedConfirmations: [String!]!
 	archivePasswordSettings: ArchivePasswordSettings!
 	"""
 	Get general settings.

@@ -6,56 +6,43 @@ import { test } from "node:test";
 import {
   CONFIRM_ONCE,
   confirmOnceDismissed,
-  dismissConfirmOnce,
+  heldDismissedConfirmations,
+  holdDismissedConfirmations,
+  noteDismissedConfirmations,
+  withDismissed,
+  withoutDismissed,
 } from "../src/next/data/confirm-once.ts";
 
-const KEY = "weaver.ui.confirm-once";
+const id = CONFIRM_ONCE.superSeeding;
 
-function memoryStorage(initial: Record<string, string> = {}) {
-  const items = new Map(Object.entries(initial));
-  const storage = {
-    getItem: (key: string) => items.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      items.set(key, value);
-    },
-  } as unknown as Storage;
-  return { items, storage: () => storage };
-}
-
-const blocked = (): Storage => {
-  throw new Error("storage is blocked");
-};
-
-test("a confirmation asks until it is dismissed for good", () => {
-  const { items, storage } = memoryStorage();
-  assert.equal(confirmOnceDismissed(CONFIRM_ONCE.superSeeding, storage), false);
-
-  dismissConfirmOnce(CONFIRM_ONCE.superSeeding, storage);
-
-  assert.equal(confirmOnceDismissed(CONFIRM_ONCE.superSeeding, storage), true);
-  assert.deepEqual(JSON.parse(items.get(KEY) ?? ""), ["torrent.super-seeding"]);
+test("a confirmation asks until the server keeps it dismissed", () => {
+  assert.equal(confirmOnceDismissed(null, id), false, "not loaded yet");
+  assert.equal(confirmOnceDismissed([], id), false);
+  assert.equal(confirmOnceDismissed(["other.id"], id), false);
+  assert.equal(confirmOnceDismissed(["other.id", id], id), true);
 });
 
-test("dismissing twice keeps one entry and the others that were there", () => {
-  const { items, storage } = memoryStorage({ [KEY]: '["another.dialog"]' });
-
-  dismissConfirmOnce(CONFIRM_ONCE.superSeeding, storage);
-  dismissConfirmOnce(CONFIRM_ONCE.superSeeding, storage);
-
-  assert.deepEqual(JSON.parse(items.get(KEY) ?? ""), [
-    "another.dialog",
-    "torrent.super-seeding",
-  ]);
+test("a dismiss adds its id once, and a failed save takes it back", () => {
+  assert.deepEqual(withDismissed(null, id), [id]);
+  assert.deepEqual(withDismissed(["other.id"], id), ["other.id", id]);
+  assert.deepEqual(withDismissed([id], id), [id]);
+  assert.deepEqual(withoutDismissed(["other.id", id], id), ["other.id"]);
+  assert.equal(withoutDismissed(null, id), null);
 });
 
-test("unreadable or blocked storage asks, and dismissing does not throw", () => {
-  for (const stored of ["not json", '{"a":1}', "[1,null]"]) {
-    const { storage } = memoryStorage({ [KEY]: stored });
-    assert.equal(
-      confirmOnceDismissed(CONFIRM_ONCE.superSeeding, storage),
-      false,
-    );
-  }
-  assert.equal(confirmOnceDismissed(CONFIRM_ONCE.superSeeding, blocked), false);
-  dismissConfirmOnce(CONFIRM_ONCE.superSeeding, blocked);
+test("the held ids are unknown until the server answers", () => {
+  holdDismissedConfirmations(null);
+  noteDismissedConfirmations(undefined);
+  assert.equal(heldDismissedConfirmations(), null, "no answer keeps unknown");
+  noteDismissedConfirmations([id]);
+  assert.deepEqual(heldDismissedConfirmations(), [id]);
+  noteDismissedConfirmations(null);
+  assert.deepEqual(
+    heldDismissedConfirmations(),
+    [id],
+    "a later failure keeps them",
+  );
+  noteDismissedConfirmations([]);
+  assert.deepEqual(heldDismissedConfirmations(), []);
+  holdDismissedConfirmations(null);
 });

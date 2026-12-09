@@ -54,6 +54,8 @@ pub struct SchemaContext {
     pub auth_cache: LoginAuthCache,
     pub api_key_cache: ApiKeyCache,
     pub appearance: crate::settings::appearance::AppearanceStore,
+    // The confirmations the operator asked not to be shown again.
+    pub dismissed_confirmations: crate::settings::confirmations::DismissedConfirmations,
     // The security settings the process actually started with, so resolvers
     // can report the running bind address rather than re-deriving it.
     pub security: weaver_server_core::security::RuntimeSecurityConfig,
@@ -185,6 +187,7 @@ pub fn build_schema_with_backup(
     .data(context.scheduled_resume)
     .data(context.config)
     .data(context.appearance)
+    .data(context.dismissed_confirmations)
     .data(context.db)
     .data(context.server_transfer_policy)
     .data(context.auth_cache)

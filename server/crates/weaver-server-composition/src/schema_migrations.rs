@@ -510,10 +510,10 @@ mod tests {
         }
     }
 
-    // 0148: torrent upload jobs keep their options in `upload_torrents`, and
-    // the pick and counts range on the kind first.
+    // 0147: graph_recovery, there from 0067 to 146, is gone, and the graph
+    // tables beside it stay.
     #[tokio::test]
-    async fn migration_148_adds_the_torrent_upload_table() {
+    async fn migration_147_drops_graph_recovery() {
         let catalog = embedded_catalog().unwrap();
         let payload = embedded_payload_bytes().unwrap();
         let pool = SqlitePoolOptions::new()
@@ -521,7 +521,50 @@ mod tests {
             .connect("sqlite::memory:")
             .await
             .unwrap();
-        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(147), true)
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(146), true)
+            .await
+            .unwrap();
+        let tables = |pool: SqlitePool| async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT name FROM sqlite_master
+                  WHERE type = 'table' AND name IN ('graph_recovery', 'graph_nodes', 'graph_holds')
+                  ORDER BY name",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        };
+        assert_eq!(
+            tables(pool.clone()).await,
+            vec!["graph_holds", "graph_nodes", "graph_recovery"]
+        );
+
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            147,
+            147,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(tables(pool).await, vec!["graph_holds", "graph_nodes"]);
+    }
+
+    // 0149: torrent upload jobs keep their options in `upload_torrents`, and
+    // the pick and counts range on the kind first.
+    #[tokio::test]
+    async fn migration_149_adds_the_torrent_upload_table() {
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(148), true)
             .await
             .unwrap();
         sqlx::query(
@@ -536,8 +579,8 @@ mod tests {
             &catalog,
             &payload,
             MigrationInstallKind::Upgrade,
-            148,
-            148,
+            149,
+            149,
         )
         .await
         .unwrap();
@@ -1017,7 +1060,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 148);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 149);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)

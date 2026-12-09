@@ -515,7 +515,20 @@ pub struct Par3 {
     searches: Searches<par3_rs::FingerprintHasher>,
     // What the last repair's read of the volumes found, for the next to
     // scan only the volumes that changed since. Not kept across a restart.
+    // Let go once a read finds every set settled: see `quiet`.
     scans: volumes::Scans,
+    // The last read, when it found every set settled: what the volumes held
+    // then, and each set it described. While they hold the same, a repair
+    // rules from `settled` without reading them. Not kept across a restart.
+    quiet: Option<Quiet>,
+}
+
+// A read that found every set settled: each readable volume as `repaired`
+// lists it, and each set by its id with its described paths, in the order
+// the read described them.
+struct Quiet {
+    held: Vec<(VolumeIndex, u64, Vec<ByteRange>)>,
+    sets: Vec<(String, Vec<String>)>,
 }
 
 // The packets each volume's kept front held when it was last scanned, and
@@ -561,6 +574,7 @@ impl Par3 {
             known_sets: 0,
             searches: Searches::default(),
             scans: volumes::Scans::default(),
+            quiet: None,
         }
     }
 
@@ -1554,6 +1568,46 @@ impl Recovery for Par3 {
 }
 
 impl Par3 {
+    // The ruling the last read stands at, unread, while it found every set
+    // settled and nothing since could change one: the volumes hold what
+    // they held, no member a repair would identify waits, and each set is
+    // still settled over the members its paths are bound to. A read then
+    // finds the same sets, binds nothing new and rules each from `settled`,
+    // as this does. `None` otherwise, and the volumes are read.
+    fn still_settled(
+        &mut self,
+        held: &[(VolumeIndex, u64, Vec<ByteRange>)],
+    ) -> Option<RepairOutcome> {
+        let quiet = self.quiet.as_ref().filter(|quiet| quiet.held == held)?;
+        let identifies = self
+            .unnamed
+            .iter()
+            .any(|(member, unnamed)| unnamed.complete && !self.identified.contains_key(member));
+        if identifies
+            || self
+                .by_content()
+                .iter()
+                .any(|(path, member)| self.bound.get(path) != Some(member))
+        {
+            return None;
+        }
+        let mut ruled = Vec::with_capacity(quiet.sets.len());
+        let mut outcome = RepairOutcome::Unread;
+        for (id, paths) in &quiet.sets {
+            let members: Vec<Option<MemberId>> = paths
+                .iter()
+                .map(|path| self.bound.get(path).copied())
+                .collect();
+            let settled = self.settled.get(id).filter(|was| was.members == members)?;
+            ruled.push(settled.ruling(id));
+            outcome = combine(outcome, settled.outcome);
+        }
+        self.ruled = ruled;
+        self.needed = 0;
+        self.last = Some(Ruling::Reached(outcome));
+        Some(outcome)
+    }
+
     fn repaired(
         &mut self,
         access: &mut dyn MemberAccess,
@@ -1565,7 +1619,7 @@ impl Par3 {
         // Every readable span of every volume, scanned one at a time a piece
         // at a time; a span that does not read back whole is left out. The
         // data and recovery blocks stay in the volumes until spent.
-        let held = self
+        let held: Vec<(VolumeIndex, u64, Vec<ByteRange>)> = self
             .volumes
             .iter()
             .enumerate()
@@ -1578,6 +1632,10 @@ impl Par3 {
             })
             .filter(|(_, _, spans)| !spans.is_empty())
             .collect();
+        if let Some(outcome) = self.still_settled(&held) {
+            return outcome;
+        }
+        self.quiet = None;
         let grant = self.workspace(&budget);
         let volumes::Read {
             sets,
@@ -1585,7 +1643,7 @@ impl Par3 {
             volumes,
         } = volumes::read_kept(
             &mut self.scans,
-            held,
+            held.clone(),
             ScanLimits::default(),
             MAX_SETS,
             grant,
@@ -1613,6 +1671,8 @@ impl Par3 {
         let mut waiting = 0;
         self.ruled.clear();
         let arriving = self.arriving();
+        // Each set read, while every one so far is settled.
+        let mut quiet = Some(Vec::with_capacity(sets.len()));
         for (set, mut payloads) in sets.into_iter().zip(payloads) {
             // The digest of the set's root packet, which its recovery packets
             // name it by.
@@ -1626,9 +1686,16 @@ impl Par3 {
                 .iter()
                 .map(|file| self.bound.get(file.path()).copied())
                 .collect();
+            let described = |id: &str| {
+                let paths = set.files().iter().map(|file| file.path().to_owned());
+                (id.to_owned(), paths.collect::<Vec<_>>())
+            };
             if let Some(settled) = self.settled.get(&id).filter(|was| was.members == members) {
                 self.ruled.push(settled.ruling(&id));
                 outcome = combine(outcome, settled.outcome);
+                if let Some(quiet) = quiet.as_mut() {
+                    quiet.push(described(&id));
+                }
                 continue;
             }
             let result = if self.identifying(&set, &arriving) {
@@ -1674,9 +1741,20 @@ impl Par3 {
                 result.outcome,
                 RepairOutcome::Clean | RepairOutcome::Repaired { .. }
             ) {
+                if let Some(quiet) = quiet.as_mut() {
+                    quiet.push(described(&id));
+                }
                 self.settled.insert(id, settled);
+            } else {
+                quiet = None;
             }
             outcome = combine(outcome, result.outcome);
+        }
+        // Every set settled: what the read kept is no more use while the
+        // volumes hold what they hold, and a change to one is read afresh.
+        if let Some(sets) = quiet {
+            self.quiet = Some(Quiet { held, sets });
+            self.scans = volumes::Scans::default();
         }
         self.needed = waiting;
         self.last = Some(match outcome {

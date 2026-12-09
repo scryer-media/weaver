@@ -345,6 +345,7 @@ impl TestHarness {
             auth_cache: auth_cache.clone(),
             api_key_cache,
             appearance: Default::default(),
+            dismissed_confirmations: Default::default(),
             security: security.clone(),
             rss,
             watch_folder,
