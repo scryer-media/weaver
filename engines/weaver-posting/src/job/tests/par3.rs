@@ -178,6 +178,44 @@ fn a_par3_plan_records_empty_entries_in_direct_mode_only() {
     assert!(!plan.par3_records_empty_entries());
 }
 
+// PAR3 only and PAR2 with PAR3 plan the same PAR3 set, whose recovery is
+// the PAR2 shape's recovery bytes for the same files in article-sized
+// blocks, rounded up and completed to whole rows. The file sizes the plan
+// states are those of that count, and creation is asked for that count.
+#[test]
+fn par3_only_and_with_par2_plan_the_par2_recovery_bytes() {
+    let root = dir("tree");
+    make_set(&root.0);
+    let only = plan_set(&root.0, par3_settings(Recovery::Par3));
+    let both = plan_set(&root.0, par3_settings(Recovery::Par2AndPar3));
+    assert_eq!(only.par2, None);
+    assert_eq!(only.par3, both.par3);
+
+    let shape = only.par3.clone().unwrap();
+    let article = only.settings.article_bytes;
+    let sizes: Vec<u64> = only.files.iter().map(|file| file.size).collect();
+    let par2 = par2_shape(&sizes, article).unwrap();
+    assert_eq!(both.par2.as_ref(), Some(&par2));
+    let par2_bytes = u64::from(par2.recovery_blocks) * par2.slice_bytes;
+    let wanted = par2_bytes.div_ceil(article);
+    assert_eq!(
+        shape.recovery_blocks,
+        wanted.div_ceil(shape.cohorts) * shape.cohorts
+    );
+
+    let options = crate::recovery::par3_options(&shape, crate::recovery::par3_execution(64 << 20));
+    assert_eq!(options.recovery_count, shape.recovery_blocks);
+    let planned = only.par3_sizes().unwrap();
+    assert_eq!(planned, crate::par3_file_sizes(&shape, planned[0]));
+    // Each volume's size is its metadata copy and its rows' packets.
+    let packet = shape.cohorts * (48 + 40 + shape.block_bytes);
+    let rows: u64 = planned[1..]
+        .iter()
+        .map(|&size| (size - planned[0]) / packet)
+        .sum();
+    assert_eq!(rows * shape.cohorts, shape.recovery_blocks);
+}
+
 // PAR3 only and PAR2 with PAR3: the recovery files follow the payload, PAR2
 // before PAR3, each index before its volumes. With one part of a file lost,
 // the PAR3 set read back from the articles repairs it and describes the

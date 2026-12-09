@@ -166,6 +166,43 @@ mod tests {
         plan
     }
 
+    // A PAR3-only plan's recovery figure is the sizes of the PAR3 set the
+    // plan holds, so the files it states carry the recovery count creation
+    // is given: the PAR2 rule's recovery bytes, in article-sized blocks.
+    #[test]
+    fn a_par3_plan_states_the_recovery_count_it_creates() {
+        let root = tempfile::tempdir().unwrap();
+        let sizes = [900_000_u64, 3 * MIN_ARTICLE_BYTES + 17, 70_000];
+        let mut plan = plan(root.path(), &sizes, &[1]);
+        plan.settings.recovery = Recovery::Par3;
+        let plan = plan_job(
+            "set",
+            root.path(),
+            &[root.path().to_path_buf()],
+            plan.settings,
+        )
+        .unwrap();
+        assert_eq!(plan.par2, None);
+        let shape = plan.par3.clone().unwrap();
+        let par2 = weaver_posting::par2_shape(&sizes, MIN_ARTICLE_BYTES).unwrap();
+        let wanted =
+            (u64::from(par2.recovery_blocks) * par2.slice_bytes).div_ceil(MIN_ARTICLE_BYTES);
+        assert_eq!(
+            shape.recovery_blocks,
+            wanted.div_ceil(shape.cohorts) * shape.cohorts
+        );
+        let files = plan.par3_sizes().unwrap();
+        assert_eq!(files.len(), 1 + shape.volumes().len());
+        let size = PlanSize::of(&plan);
+        assert_eq!(size.recovery_bytes, files.iter().sum::<u64>());
+        let packet = shape.cohorts * (48 + 40 + shape.block_bytes);
+        let rows: u64 = files[1..]
+            .iter()
+            .map(|&file| (file - files[0]) / packet)
+            .sum();
+        assert_eq!(rows * shape.cohorts, shape.recovery_blocks);
+    }
+
     // The estimate of each PAR2 file of a set is at least what par2-rs
     // writes, for volumes of 1, 2, 4, 8 and more blocks, which repeat the
     // critical packets one to four and more times.
