@@ -20,6 +20,7 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_composition::Database;
+use weaver_server_composition::tags::TagsQueries;
 use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::{StorageCapacity, StorageKind};
 use weaver_server_disk::runtime::file_cache;
@@ -506,11 +507,14 @@ impl TorrentCreateService {
     // against at its run, queued. Refused while torrents are off.
     pub async fn create(
         &self,
-        request: TorrentRequest,
+        mut request: TorrentRequest,
     ) -> Result<UploadJobRow, TorrentCreateError> {
         if !self.inner.on() {
             return Err(TorrentCreateError::Disabled);
         }
+        // A URL listed again, in any tier, keeps its first place only, as
+        // libtorrent's `create_torrent::add_tracker` keeps it.
+        request.trackers = create::tracker_tiers(std::mem::take(&mut request.trackers));
         check_request(&request)?;
         let inner = Arc::clone(&self.inner);
         let row = blocking(move || {
@@ -716,7 +720,7 @@ impl TorrentCreateService {
             )));
         }
         let inner = Arc::clone(&self.inner);
-        let (torrent, sameness, tiers, copy) = blocking(move || {
+        let (torrent, sameness, (tiers, web_seeds), copy, tags) = blocking(move || {
             let row = inner.torrent_job(id)?;
             let torrent = inner.torrent_row(id)?;
             let made = match (&row.status, &torrent.made) {
@@ -725,22 +729,39 @@ impl TorrentCreateService {
             };
             let ours = read_made(id, &made)?;
             let tiers = tiers_of(&metainfo::parse(&copy).map_err(TorrentCreateError::CopyInvalid)?);
+            let web_seeds = url_seeds_of(&copy);
             let copy = Bytes::from(copy);
             let sameness = create::compare(&ours, &copy)
                 .map_err(|error| TorrentCreateError::CopyInvalid(error.to_string()))?;
-            Ok((torrent, sameness, tiers, copy))
+            Ok((
+                torrent,
+                sameness,
+                (tiers, web_seeds),
+                copy,
+                job_tags(&inner, id),
+            ))
         })
         .await?;
         if sameness == Sameness::Different {
             return Err(TorrentCreateError::CopyDifferent(id));
         }
         let added = torrents
-            .add(seeding_add(&torrent.options.source_path, copy.to_vec()))
+            .add(seeding_add(
+                &torrent.options.source_path,
+                copy.to_vec(),
+                tags,
+            ))
             .await;
         let added = match (sameness, added) {
             (Sameness::SameInfoHash, Err(AddError::Duplicate(existing))) => {
+                // qBittorrent's merge of a duplicate add: the copy's trackers
+                // and its web seeds join the torrent already seeding.
                 torrents
                     .add_trackers(existing, tiers)
+                    .await
+                    .map_err(|error| TorrentCreateError::CopyNotAdded(error.to_string()))?;
+                torrents
+                    .add_web_seeds(existing, web_seeds)
                     .await
                     .map_err(|error| TorrentCreateError::CopyNotAdded(error.to_string()))?;
                 return Ok(TrackerCopyOutcome::AlreadySeeding(existing));
@@ -879,7 +900,7 @@ fn tiers_of(parsed: &metainfo::Parsed) -> Vec<Vec<String>> {
 // The add that seeds `bytes` where the source lies, its files as the
 // torrent lists them, in seed mode: the source is taken as complete and each
 // piece is checked as a peer first asks for it.
-fn seeding_add(source_path: &str, bytes: Vec<u8>) -> AddRequest {
+fn seeding_add(source_path: &str, bytes: Vec<u8>, tags: Vec<String>) -> AddRequest {
     let save_path = Path::new(source_path)
         .parent()
         .map(|parent| parent.to_string_lossy().into_owned());
@@ -899,8 +920,39 @@ fn seeding_add(source_path: &str, bytes: Vec<u8>) -> AddRequest {
             download_path: None,
             seed_mode: true,
         },
-        tags: Vec::new(),
+        tags,
     }
+}
+
+// The BEP 19 web seeds a torrent's `url-list` names, as a session reads
+// them (libtorrent `torrent_info::web_seeds`, which qBittorrent's merge of a
+// duplicate add hands to `add_url_seed`): none for one that does not read.
+fn url_seeds_of(bytes: &[u8]) -> Vec<String> {
+    let Ok(meta) = weaver_torrent::torrent_from_bytes(bytes) else {
+        return Vec::new();
+    };
+    let Ok(info) = meta.info.data.clone().validate() else {
+        return Vec::new();
+    };
+    let multi_file = info.iter_file_details().nth(1).is_some();
+    meta.web_seeds(multi_file)
+        .into_iter()
+        .filter(|seed| seed.kind == weaver_torrent::WebSeedKind::Url)
+        .map(|seed| seed.url)
+        .collect()
+}
+
+// Job `id`'s tags, for the torrent seeding what it made. One that cannot be
+// read leaves the torrent untagged: the seeding still goes ahead.
+fn job_tags(inner: &Inner, id: u64) -> Vec<String> {
+    inner
+        .store
+        .database()
+        .job_tags(JobId(id))
+        .unwrap_or_else(|error| {
+            tracing::warn!(job = id, %error, "a torrent job's tags could not be read");
+            Vec::new()
+        })
 }
 
 // The .torrent `made` records, read and checked against its length and
@@ -1340,10 +1392,18 @@ async fn seed(
     live: &Arc<LiveJob>,
 ) {
     let added = match &inner.torrents {
-        Some(torrents) => torrents
-            .add(seeding_add(&options.source_path, bytes.to_vec()))
-            .await
-            .map_err(|error| error.to_string()),
+        Some(torrents) => {
+            let tags = {
+                let inner = Arc::clone(inner);
+                tokio::task::spawn_blocking(move || job_tags(&inner, id))
+                    .await
+                    .unwrap_or_default()
+            };
+            torrents
+                .add(seeding_add(&options.source_path, bytes.to_vec(), tags))
+                .await
+                .map_err(|error| error.to_string())
+        }
         None => Err(TorrentCreateError::Disabled.to_string()),
     };
     let (seed_job, error) = match added {

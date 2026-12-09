@@ -12,7 +12,9 @@ use crate::torrents::{NamedBy, PeerInfo, TorrentTracker, TrackerEntry};
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::time::Duration;
+use weaver_server_torrent_store::torrents::metainfo::with_web_seeds;
 use weaver_torrent::tracker::redacted_tracker_url;
+use weaver_torrent::{WebSeed, WebSeedKind};
 
 /// Whether a torrent may use the DHT, peer exchange and local discovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +35,19 @@ fn tracker_urls(trackers: &[TrackerEntry]) -> Result<(), ActionError> {
                 ActionError::Invalid(format!("tracker {}: {error}", redacted_tracker_url(url)))
             })
         })
+}
+
+// The web seeds a session reads from `metainfo`, as it reads them at its
+// start: none when it does not read.
+fn session_web_seeds(metainfo: &[u8]) -> Vec<WebSeed> {
+    let Ok(meta) = weaver_torrent::torrent_from_bytes(metainfo) else {
+        return Vec::new();
+    };
+    let Ok(info) = meta.info.data.clone().validate() else {
+        return Vec::new();
+    };
+    let multi_file = info.iter_file_details().nth(1).is_some();
+    meta.web_seeds(multi_file)
 }
 
 // Ban each of `ips` from the torrent, in its session and in the peers and
@@ -202,6 +217,59 @@ impl TorrentService {
             Ok(trackers)
         })
         .await
+    }
+
+    /// Add `urls` to the torrent's BEP 19 web seeds, leaving out those it
+    /// already lists (libtorrent `torrent_handle::add_url_seed`, as
+    /// qBittorrent's merge of a duplicate add calls it). They are kept in its
+    /// stored metainfo, outside its info dictionary, and its session fetches
+    /// from them at once. A torrent with no metainfo yet is left as it is.
+    pub async fn add_web_seeds(&self, job_id: JobId, urls: Vec<String>) -> Result<(), ActionError> {
+        let seeds: Vec<WebSeed> = urls
+            .into_iter()
+            .filter(|url| !url.is_empty())
+            .map(|url| WebSeed {
+                url,
+                kind: WebSeedKind::Url,
+                named_by: weaver_torrent::NamedBy::Operator,
+            })
+            .collect();
+        if seeds.is_empty() {
+            return Ok(());
+        }
+        self.ensure(&[job_id]).await;
+        {
+            let mut live = self.inner.live.lock().await;
+            let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
+            let Some(metainfo) = torrent.record.metainfo.clone() else {
+                return Ok(());
+            };
+            let merged = with_web_seeds(metainfo.clone(), &seeds);
+            if merged == metainfo {
+                return Ok(());
+            }
+            // The write runs off the runtime; the torrent stays held, so no
+            // other change of it lands between the write and its own.
+            let db = self.inner.db.clone();
+            let written = merged.clone();
+            let stored = tokio::task::spawn_blocking(move || {
+                db.set_torrent_metainfo_bytes(job_id, &written)
+            })
+            .await
+            .map_err(|error| ActionError::State(error.to_string()))?
+            .map_err(|error| ActionError::State(state_error(error)))?;
+            if !stored {
+                return Err(ActionError::NotFound(job_id));
+            }
+            if let Some(attached) = &torrent.attached {
+                for seed in session_web_seeds(&merged) {
+                    attached.handle.add_web_seed(seed);
+                }
+            }
+            torrent.record.metainfo = Some(merged);
+        }
+        self.publish().await;
+        Ok(())
     }
 
     /// List `urls`, which the operator names, in their tiers, in place of

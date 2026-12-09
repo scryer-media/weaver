@@ -1064,6 +1064,11 @@ pub trait TorrentsPersistenceInsertTorrentQueries {
         adopted: &super::model::Adopted,
     ) -> Result<bool, StateError>;
     fn set_torrent_storage_dir(&self, job_id: JobId, dir: &str) -> Result<bool, StateError>;
+    fn set_torrent_metainfo_bytes(
+        &self,
+        job_id: JobId,
+        metainfo: &[u8],
+    ) -> Result<bool, StateError>;
     fn set_torrent_rate_limits(
         &self,
         job_id: JobId,
@@ -1430,6 +1435,28 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
     // marked to be written again in the same statement, so a crash before
     // that write leaves the next start to write it (`held_set`). Returns
     // whether the torrent exists.
+    // The torrent's metainfo, and nothing else of it, as `metainfo`: sealed
+    // as kept, written over its row by key. False for no such torrent.
+    fn set_torrent_metainfo_bytes(
+        &self,
+        job_id: JobId,
+        metainfo: &[u8],
+    ) -> Result<bool, StateError> {
+        let id = stored(job_id.0)?;
+        let key = self.borrow().encryption_key().cloned();
+        let sealed = super::sealed::seal_metainfo(key.as_ref(), metainfo)?;
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking(async move {
+            let changed = SqlRuntime::execute(
+                datastore.write_exec(),
+                "UPDATE torrent_metainfo SET metainfo = {} WHERE job_id = {}",
+                &[SqlArg::Bytes(sealed), SqlArg::I64(id)],
+            )
+            .await?;
+            Ok(changed > 0)
+        })
+    }
+
     fn set_torrent_storage_dir(&self, job_id: JobId, dir: &str) -> Result<bool, StateError> {
         let args = vec![SqlArg::Text(dir.to_owned()), SqlArg::I64(stored(job_id.0)?)];
         let datastore = self.borrow().datastore();

@@ -10,6 +10,7 @@ use std::time::Duration;
 use weaver_server_base::clock::SystemClock;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_composition::Database;
+use weaver_server_composition::tags::TagsQueries;
 use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity};
 use weaver_server_posting::UploadActivity;
 use weaver_server_posting_store::{
@@ -281,7 +282,14 @@ fn engine_torrent(source: &Path, piece: u32, meta: &TorrentMeta) -> Vec<u8> {
 async fn a_job_is_made_and_seeded_where_its_source_lies() {
     let rig = rig(true).await;
     let source = rig.source("Show.S01");
-    let job = rig.service.create(request(&source)).await.unwrap();
+    let job = rig
+        .service
+        .create(TorrentRequest {
+            tags: vec!["tv".into(), "mine".into()],
+            ..request(&source)
+        })
+        .await
+        .unwrap();
     assert_eq!(job.kind, UploadKind::Torrent);
     assert_eq!(job.name, "Show.S01");
 
@@ -305,6 +313,10 @@ async fn a_job_is_made_and_seeded_where_its_source_lies() {
         Some(source.parent().unwrap().to_str().unwrap())
     );
     assert_eq!(record.content_layout, Some(ContentLayout::Original));
+    // The job's tags go to the seeding torrent.
+    let mut tags = rig.db.job_tags(seed).unwrap();
+    tags.sort();
+    assert_eq!(tags, ["mine", "tv"]);
 }
 
 #[tokio::test]
@@ -324,6 +336,32 @@ async fn a_job_that_does_not_seed_is_created_alone() {
     let torrent = rig.service.store().torrent(job.id).unwrap().unwrap();
     assert!(torrent.made.is_some());
     assert_eq!(torrent.seed_job_id, None);
+}
+
+#[tokio::test]
+async fn a_tracker_listed_again_keeps_its_first_place() {
+    let rig = rig(true).await;
+    let source = rig.source("Repeated");
+    let (a, b, c) = (
+        "https://a.invalid/announce".to_owned(),
+        "https://b.invalid/announce".to_owned(),
+        "udp://c.invalid:6969".to_owned(),
+    );
+    let job = rig
+        .service
+        .create(TorrentRequest {
+            start_seeding: false,
+            trackers: vec![
+                vec![a.clone(), b.clone()],
+                vec![a.clone(), c.clone()],
+                vec![b.clone()],
+            ],
+            ..request(&source)
+        })
+        .await
+        .unwrap();
+    let torrent = rig.service.store().torrent(job.id).unwrap().unwrap();
+    assert_eq!(torrent.options.trackers, vec![vec![a, b], vec![c]]);
 }
 
 #[tokio::test]
@@ -504,6 +542,7 @@ async fn a_trackers_copy_with_the_same_info_hash_adds_its_trackers() {
         16384,
         &TorrentMeta {
             trackers: vec![vec!["https://tracker.invalid/announce".into()]],
+            web_seeds: vec!["https://seed.invalid/files".into()],
             ..TorrentMeta::default()
         },
     );
@@ -521,6 +560,17 @@ async fn a_trackers_copy_with_the_same_info_hash_adds_its_trackers() {
             .iter()
             .any(|tracker| tracker.url == "https://tracker.invalid/announce")
     );
+    // Its web seeds join too, kept in the stored metainfo as a session reads
+    // them: a folder's seed ends in `/`.
+    let stored = rig.db.get_torrent(JobId(seed)).unwrap().unwrap();
+    let metainfo = stored.metainfo.unwrap();
+    let meta = weaver_torrent::torrent_from_bytes(&metainfo).unwrap();
+    let seeds: Vec<String> = meta
+        .web_seeds(true)
+        .into_iter()
+        .map(|seed| seed.url)
+        .collect();
+    assert_eq!(seeds, ["https://seed.invalid/files/"]);
 }
 
 // A tracker's copy that describes other data is refused: nothing is added,
