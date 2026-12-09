@@ -2156,3 +2156,20 @@ kind = "sql"
 file = "migrations/0146_posting_jobs/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 147
+description = "drop the unused graph_recovery table"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0147_drop_graph_recovery/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0147_drop_graph_recovery/postgres.sql"
+engine = "postgres"
+scope = "all"
