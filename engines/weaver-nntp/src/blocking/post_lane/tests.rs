@@ -1594,7 +1594,10 @@ fn a_download_path_quarantine_leaves_an_own_posting_lane_posting() {
         let (article, _) = last_part_article("<own-route@example.invalid>", b"payload", 1);
         post.post(&article).expect("the server takes the article");
         post.quit();
-        assert!(pool.requires_recovery(0), "the post does not end the quarantine");
+        assert!(
+            pool.requires_recovery(0),
+            "the post does not end the quarantine"
+        );
     }
     assert_eq!((post_dials.dials(), download_dials.dials()), (2, 0));
     drop(client);

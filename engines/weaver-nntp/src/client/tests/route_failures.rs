@@ -353,7 +353,10 @@ fn a_posting_route_path_failures_hold_only_that_route() {
         .build()
         .unwrap();
     let client = booking_client(&runtime, true);
-    for error in every_failure().iter().filter(|error| crate::pool::path_failure(error)) {
+    for error in every_failure()
+        .iter()
+        .filter(|error| crate::pool::path_failure(error))
+    {
         for _ in 0..12 {
             book(&client, RouteRole::Post, error);
             assert_eq!(
@@ -395,7 +398,10 @@ fn a_provider_quarantine_holds_both_routes_and_either_ends_it() {
                 .try_acquire_blocking_permit_uncontended(ServerId(0), true, probe_on)
                 .unwrap()
                 .expect("the lapsed quarantine admits its probe");
-            assert!(probe.health_lease.0.probing(), "{carried_on:?} {probe_on:?}");
+            assert!(
+                probe.health_lease.0.probing(),
+                "{carried_on:?} {probe_on:?}"
+            );
             pool.health().blocking_lock().record_connection_outcome(
                 0,
                 &probe.health_lease.0,
@@ -444,12 +450,12 @@ fn a_lane_dial_books_what_a_probe_books() {
     let route = |error: weaver_tunnel::pipe::DialError| NntpError::Route(Arc::new(error));
     let errors = || {
         vec![
-            route(weaver_tunnel::pipe::DialError::Refused(std::io::Error::from(
-                std::io::ErrorKind::ConnectionRefused,
-            ))),
-            route(weaver_tunnel::pipe::DialError::Egress(std::io::Error::other(
-                "leg down",
-            ))),
+            route(weaver_tunnel::pipe::DialError::Refused(
+                std::io::Error::from(std::io::ErrorKind::ConnectionRefused),
+            )),
+            route(weaver_tunnel::pipe::DialError::Egress(
+                std::io::Error::other("leg down"),
+            )),
             route(weaver_tunnel::pipe::DialError::Destination(
                 std::io::Error::from(std::io::ErrorKind::ConnectionReset),
             )),
@@ -475,18 +481,30 @@ fn a_lane_dial_books_what_a_probe_books() {
     // the server and holds both roles; on the download route of two it is
     // booked against the server and holds downloads alone.
     let refused = || {
-        route(weaver_tunnel::pipe::DialError::Refused(std::io::Error::from(
-            std::io::ErrorKind::ConnectionRefused,
-        )))
+        route(weaver_tunnel::pipe::DialError::Refused(
+            std::io::Error::from(std::io::ErrorKind::ConnectionRefused),
+        ))
     };
     let cases = [
-        (true, RouteRole::Post, "failures=0 consecutive=0 healthy available=true hold=none \
-          quarantined=false over_limit=false download=admitted post=held post_check=passes"),
-        (false, RouteRole::Post, "failures=1 consecutive=1 healthy available=true hold=until \
-          quarantined=false over_limit=false download=held post=held post_check=passes"),
-        (true, RouteRole::Download, "failures=1 consecutive=1 healthy available=true \
+        (
+            true,
+            RouteRole::Post,
+            "failures=0 consecutive=0 healthy available=true hold=none \
+          quarantined=false over_limit=false download=admitted post=held post_check=passes",
+        ),
+        (
+            false,
+            RouteRole::Post,
+            "failures=1 consecutive=1 healthy available=true hold=until \
+          quarantined=false over_limit=false download=held post=held post_check=passes",
+        ),
+        (
+            true,
+            RouteRole::Download,
+            "failures=1 consecutive=1 healthy available=true \
           hold=until quarantined=false over_limit=false download=held post=admitted \
-          post_check=passes"),
+          post_check=passes",
+        ),
     ];
     for (own_post, role, expected) in cases {
         let client = booking_client(&runtime, own_post);

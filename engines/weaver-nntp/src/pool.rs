@@ -2350,7 +2350,12 @@ impl NntpPool {
 
     // A blocking dial on server `idx`'s route for `role` failed and holds
     // `scope`: as [`Self::stamp_connect_failure`], from a blocking thread.
-    pub(crate) fn note_blocking_connect_failure(&self, idx: usize, role: RouteRole, scope: HoldScope) {
+    pub(crate) fn note_blocking_connect_failure(
+        &self,
+        idx: usize,
+        role: RouteRole,
+        scope: HoldScope,
+    ) {
         *self.connect_failure_stamp(idx, role, scope).blocking_lock() = Some(Instant::now());
     }
 
