@@ -45,7 +45,8 @@ export interface LeafData<T> {
 }
 
 export type SeedingModeData = "ANY" | "ALL";
-export type SeedingActionData = "STOP" | "REMOVE" | "REMOVE_WITH_DATA";
+export type SeedingActionData =
+  "STOP" | "REMOVE" | "REMOVE_WITH_DATA" | "SUPER_SEED";
 export type SeedTimeCountingData = "CUMULATIVE" | "CONSECUTIVE";
 
 /** Seeding terms at one level, as the daemon sends them. */

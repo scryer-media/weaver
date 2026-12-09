@@ -1298,7 +1298,7 @@ fn seeding(value: &toml::Value, path: &str) -> Result<SeedingTerms, String> {
         .map(|action| {
             SeedingAction::parse(action).ok_or_else(|| {
                 format!(
-                    "{path}.action must be \"stop\", \"remove\" or \"remove_with_data\", not \"{action}\"."
+                    "{path}.action must be \"stop\", \"remove\", \"remove_with_data\" or \"super_seed\", not \"{action}\"."
                 )
             })
         })

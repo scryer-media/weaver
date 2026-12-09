@@ -2630,6 +2630,7 @@ export const nextKo: LocaleDictionary = {
   "next.seeding.actionStop": "중지",
   "next.seeding.actionRemove": "제거",
   "next.seeding.actionRemoveWithData": "데이터와 함께 제거",
+  "next.seeding.actionSuperSeed": "슈퍼 시딩",
   "next.seeding.uploadCap": "토렌트별 업로드 속도 제한",
   "next.seeding.noGoal": "목표 없음",
   "next.seeding.leafInherit": "상속",

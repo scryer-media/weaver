@@ -2692,6 +2692,7 @@ export const nextJa: LocaleDictionary = {
   "next.seeding.actionStop": "停止",
   "next.seeding.actionRemove": "削除",
   "next.seeding.actionRemoveWithData": "データごと削除",
+  "next.seeding.actionSuperSeed": "スーパーシード",
   "next.seeding.uploadCap": "トレントごとのアップロード速度制限",
   "next.seeding.noGoal": "目標なし",
   "next.seeding.leafInherit": "継承",

@@ -2721,6 +2721,7 @@ export const nextPt: LocaleDictionary = {
   "next.seeding.actionStop": "Parar",
   "next.seeding.actionRemove": "Remover",
   "next.seeding.actionRemoveWithData": "Remover com dados",
+  "next.seeding.actionSuperSeed": "Super semeadura",
   "next.seeding.uploadCap": "Limite de velocidade de upload por torrent",
   "next.seeding.noGoal": "Sem meta",
   "next.seeding.leafInherit": "Herdar",

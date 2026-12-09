@@ -24,7 +24,8 @@ import { trimNumber } from "./quota";
  */
 
 export type SeedingMode = "ANY" | "ALL";
-export type SeedingAction = "STOP" | "REMOVE" | "REMOVE_WITH_DATA";
+export type SeedingAction =
+  "STOP" | "REMOVE" | "REMOVE_WITH_DATA" | "SUPER_SEED";
 /** Whether the seed-time goal counts all the seeding there has been, or only the current unbroken run. */
 export type SeedTimeCounting = "CUMULATIVE" | "CONSECUTIVE";
 
@@ -313,6 +314,7 @@ const ACTIONS: { value: SeedingAction; label: string }[] = [
   { value: "STOP", label: "next.seeding.actionStop" },
   { value: "REMOVE", label: "next.seeding.actionRemove" },
   { value: "REMOVE_WITH_DATA", label: "next.seeding.actionRemoveWithData" },
+  { value: "SUPER_SEED", label: "next.seeding.actionSuperSeed" },
 ];
 
 /**

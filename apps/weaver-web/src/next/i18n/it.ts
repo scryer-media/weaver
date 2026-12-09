@@ -2733,6 +2733,7 @@ export const nextIt: LocaleDictionary = {
   "next.seeding.actionStop": "Ferma",
   "next.seeding.actionRemove": "Rimuovi",
   "next.seeding.actionRemoveWithData": "Rimuovi con i dati",
+  "next.seeding.actionSuperSeed": "Super seeding",
   "next.seeding.uploadCap": "Limite di velocità di upload per torrent",
   "next.seeding.noGoal": "Nessun obiettivo",
   "next.seeding.leafInherit": "Eredita",

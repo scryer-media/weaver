@@ -3996,6 +3996,44 @@ async fn cleared_share_limits_inherit_the_global_policy() {
     assert_eq!(rig.torrents().await[0]["ratio_limit"], -2);
 }
 
+// qBittorrent's `EnableSuperSeeding` share action is a torrent's own, read
+// back in qBittorrent's spelling; set as the global action, the preferences
+// read it as 2.
+#[tokio::test]
+async fn the_super_seed_share_action_is_set_and_read_back() {
+    let rig = rig().await;
+    rig.add_file(&metainfo("one.mkv", 3000, false), &[]).await;
+    let hash = rig.torrents().await[0]["hash"].as_str().unwrap().to_owned();
+    let set = rig
+        .post(
+            "/api/v2/torrents/setShareLimits",
+            &format!(
+                "hashes={hash}&ratioLimit=2&seedingTimeLimit=-2&inactiveSeedingTimeLimit=-2\
+                 &shareLimitAction=EnableSuperSeeding"
+            ),
+        )
+        .await;
+    assert_eq!(set.status, StatusCode::OK, "{}", set.body);
+    let torrents = rig.context.inner.torrents.as_ref().unwrap();
+    let view = torrents.torrents(None).await.remove(0);
+    assert_eq!(view.seeding_policy.action, SeedingAction::SuperSeed);
+    assert_eq!(view.seeding_levels.action, Level::Torrent);
+    assert_eq!(
+        rig.torrents().await[0]["share_limit_action"],
+        "EnableSuperSeeding"
+    );
+
+    rig.config.write().await.seeding = Some(
+        SeedingPolicy {
+            action: Leaf::Set(SeedingAction::SuperSeed),
+            ..SeedingPolicy::default()
+        }
+        .at_global(),
+    );
+    let preferences = rig.get("/api/v2/app/preferences").await.json();
+    assert_eq!(preferences["max_ratio_act"], 2);
+}
+
 // Each limit is set alone and read back as the client reads it: 0 and any
 // negative number are no limit, which the list and the map read as 0 and
 // the properties as -1; a hash no torrent has reads -1.

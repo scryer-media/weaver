@@ -293,6 +293,9 @@ pub enum SeedingAction {
     Stop,
     Remove,
     RemoveWithData,
+    // Seeds on, super-seeding once it is a whole seed (qBittorrent
+    // `ShareLimitAction::EnableSuperSeeding`).
+    SuperSeed,
 }
 
 impl SeedingAction {
@@ -301,6 +304,7 @@ impl SeedingAction {
             Self::Stop => "stop",
             Self::Remove => "remove",
             Self::RemoveWithData => "remove_with_data",
+            Self::SuperSeed => "super_seed",
         }
     }
 
@@ -309,6 +313,7 @@ impl SeedingAction {
             "stop" => Some(Self::Stop),
             "remove" => Some(Self::Remove),
             "remove_with_data" => Some(Self::RemoveWithData),
+            "super_seed" => Some(Self::SuperSeed),
             _ => None,
         }
     }

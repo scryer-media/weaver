@@ -1620,6 +1620,7 @@ fn limit_action_name(action: SeedingAction) -> &'static str {
         SeedingAction::Stop => "Stop",
         SeedingAction::Remove => "Remove",
         SeedingAction::RemoveWithData => "RemoveWithContent",
+        SeedingAction::SuperSeed => "EnableSuperSeeding",
     }
 }
 
@@ -3464,6 +3465,7 @@ fn limit_action_of(name: &str) -> Option<Option<SeedingAction>> {
         "Stop" => Some(Some(SeedingAction::Stop)),
         "Remove" => Some(Some(SeedingAction::Remove)),
         "RemoveWithContent" => Some(Some(SeedingAction::RemoveWithData)),
+        "EnableSuperSeeding" => Some(Some(SeedingAction::SuperSeed)),
         _ => None,
     }
 }
@@ -3475,9 +3477,6 @@ fn share_policy(
     current: Option<SeedingPolicy>,
     strict: bool,
 ) -> Result<Option<SeedingPolicy>, Box<Response>> {
-    if params.get("shareLimitAction").map(str::trim) == Some("EnableSuperSeeding") {
-        return Err(Box::new(unavailable("Super seeding")));
-    }
     let current = current.unwrap_or_default();
     fn named<T>(named: Option<Option<T>>, current: Leaf<T>) -> Leaf<T> {
         match named {
@@ -3960,6 +3959,7 @@ pub(super) fn preferences(config: &Config, dht: bool) -> Value {
             SeedingAction::Stop => 0,
             SeedingAction::Remove => 1,
             SeedingAction::RemoveWithData => 3,
+            SeedingAction::SuperSeed => 2,
         },
     });
     with_limits(
