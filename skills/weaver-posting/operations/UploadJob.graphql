@@ -5,10 +5,13 @@
 # FAILED job's NZB: only the articles accepted before it failed, its head
 # marked `x-weaver-incomplete`. `progress.hold` is set from the moment a
 # lane of the run waits until a lane sends: its code and, for an upload
-# hold, the egress that holds it. `postingServers` lists the servers it
-# posts to by the saved settings now, and whether each one's posts take its
-# own posting route (POSTING_ROUTE) or its download route (DOWNLOAD_ROUTE);
-# null for a POSTED, FAILED or CANCELLED job. Scope: READ.
+# hold, the egress that holds it. `servers` is the job's chosen server ids
+# in order, empty when it posts to every server that allows posting.
+# `postingServers` lists the servers it posts to by the saved settings now,
+# whether each one's posts take its own posting route (POSTING_ROUTE) or its
+# download route (DOWNLOAD_ROUTE), and `mayPost`, whether it can be posted to
+# now; a chosen server since deleted is left out. null for a POSTED, FAILED
+# or CANCELLED job. Scope: READ.
 # Variables: {"id": 1}
 query UploadJob($id: Int!) {
   uploadJob(id: $id) {
@@ -32,10 +35,12 @@ query UploadJob($id: Int!) {
     nzbBlake3
     nzbIncomplete
     tags
+    servers
     postingServers {
       serverId
       host
       routeKind
+      mayPost
     }
     progress {
       phase

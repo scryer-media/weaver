@@ -65,6 +65,7 @@ async fn a_posted_jobs_nzb_is_read_with_a_read_key() {
             plan_format: 2,
             plan: vec![0],
             tags: Vec::new(),
+            servers: Vec::new(),
         })
         .unwrap();
     store
@@ -127,6 +128,7 @@ async fn a_failed_jobs_nzb_is_served_under_the_failed_name() {
             plan_format: 2,
             plan: vec![0],
             tags: Vec::new(),
+            servers: Vec::new(),
         })
         .unwrap();
     store

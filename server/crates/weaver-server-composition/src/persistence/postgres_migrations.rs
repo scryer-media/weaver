@@ -928,6 +928,39 @@ mod tests {
         .await;
     }
 
+    // 0149: an upload job kept before chose no servers, and a job's choice
+    // is stored as given.
+    #[tokio::test]
+    async fn postgres_0149_gives_upload_jobs_their_chosen_servers_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 148, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+                     VALUES (10000, 'job', 0, 1, '/base')",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let servers = |pool: PgPool| async move {
+                sqlx::query_scalar::<_, Option<String>>(
+                    "SELECT servers FROM upload_jobs WHERE id = 10000",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            };
+            assert_eq!(servers(pool.clone()).await, None);
+            sqlx::query("UPDATE upload_jobs SET servers = '[3,1]' WHERE id = 10000")
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert_eq!(servers(pool).await.as_deref(), Some("[3,1]"));
+        })
+        .await;
+    }
+
     async fn insert_v26_history_row(pool: &PgPool, job_id: i64, metadata: Option<&str>) {
         sqlx::query(
             "INSERT INTO job_history

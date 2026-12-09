@@ -3252,6 +3252,16 @@ export const nextZh: LocaleDictionary = {
   "next.posting.serverPostingRoute": "发帖路由：{{name}}",
   "next.posting.serverDownloadRoute": "下载路由：{{name}}",
   "next.posting.noPostingServers": "没有可发帖的服务器。",
+  "next.posting.allPostingServers": "所有允许发帖的服务器",
+  "next.posting.useProfileServers": "使用配置文件的服务器",
+  "next.posting.addServer": "添加服务器",
+  "next.posting.removeServer": "移除服务器",
+  "next.posting.serverMayNotPost": "当前无法发帖",
+  "next.posting.serverGone": "服务器 {{id}}（已删除）",
+  "next.posting.help.servers":
+    "任务发帖的服务器，按此顺序使用。未选择时，按优先级使用所有允许发帖的服务器。",
+  "next.posting.help.profileServers":
+    "此配置文件的任务发帖的服务器，按此顺序使用。未选择时，按优先级使用所有允许发帖的服务器。",
   "next.posting.preview": "预览",
   "next.posting.start": "开始",
   "next.posting.profileName": "配置文件名称",

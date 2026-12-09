@@ -8,6 +8,7 @@ import {
   CREATE_POSTING_JOB_MUTATION,
   POSTING_LAYERS_QUERY,
   POSTING_PLAN_QUERY,
+  POSTING_SERVER_CHOICES_QUERY,
   SAVE_POSTING_DEFAULTS_MUTATION,
   SAVE_POSTING_PROFILE_MUTATION,
 } from "@/graphql/posting";
@@ -36,19 +37,26 @@ import {
   planEmptyText,
   recoveryShare,
   type PostingJobDraft,
+  type PostingServerChoice,
   type PostingServerRoute,
   type PostingSettingsLayer,
 } from "./data";
 import { LayerFields } from "./LayerFields";
 import { PostingServers } from "./PostingServers";
 import { postingRefusal } from "./refusal";
+import { ServerPicker } from "./ServerPicker";
 
 export interface PostingLayersData {
   postingDefaults: Partial<PostingSettingsLayer> | null;
   postingProfiles: {
     name: string;
+    servers: number[];
     settings: Partial<PostingSettingsLayer>;
   }[];
+}
+
+export interface PostingServerChoicesData {
+  servers: PostingServerChoice[];
 }
 
 interface PostingPlan {
@@ -72,6 +80,7 @@ const EMPTY_DRAFT: PostingJobDraft = {
   inputs: [],
   profile: null,
   overrides: EMPTY_LAYER,
+  servers: null,
 };
 
 /** `over` laid on `under`: each field `over` sets, and the rest from `under`. */
@@ -211,6 +220,11 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
   const [, createJob] = useMutation(CREATE_POSTING_JOB_MUTATION);
   const [, saveDefaults] = useMutation(SAVE_POSTING_DEFAULTS_MUTATION);
   const [, saveProfile] = useMutation(SAVE_POSTING_PROFILE_MUTATION);
+  // The servers to choose from: the server list answers only an admin key.
+  const [{ data: choices }] = useQuery<PostingServerChoicesData>({
+    query: POSTING_SERVER_CHOICES_QUERY,
+    pause: !admin,
+  });
 
   const [draft, setDraft] = useState<PostingJobDraft>(EMPTY_DRAFT);
   const [plan, setPlan] = useState<PostingPlan | null>(null);
@@ -227,9 +241,11 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
   const profiles = (layers?.postingProfiles ?? []).map((profile) => ({
     name: profile.name,
     layer: layerOf(profile.settings),
+    servers: profile.servers,
   }));
-  const profile =
-    profiles.find((entry) => entry.name === draft.profile)?.layer ?? null;
+  const chosenProfile = profiles.find((entry) => entry.name === draft.profile);
+  const profile = chosenProfile?.layer ?? null;
+  const profileServers = chosenProfile?.servers ?? [];
 
   const change = (next: Partial<PostingJobDraft>) => {
     setDraft({ ...draft, ...next });
@@ -285,6 +301,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
     const result = await saveProfile({
       name,
       settings: layerInput(laid(profile ?? EMPTY_LAYER, draft.overrides)),
+      servers: draft.servers ?? profileServers,
     });
     if (result.error) return failed(result.error);
     setBusy(false);
@@ -395,6 +412,38 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
         onChange: (next) => change({ profile: next === "" ? null : next }),
       },
     },
+    ...(choices
+      ? [
+          {
+            id: "posting-servers",
+            label: t("next.providers.servers"),
+            help: t("next.posting.help.servers"),
+            stacked: true,
+            control: {
+              kind: "custom" as const,
+              control: (
+                <div className="flex flex-col gap-2">
+                  <ServerPicker
+                    value={draft.servers ?? profileServers}
+                    choices={choices.servers}
+                    onChange={(servers) => change({ servers })}
+                  />
+                  {draft.servers !== null && draft.profile !== null ? (
+                    <span>
+                      <SecondaryButton
+                        size="compact"
+                        onClick={() => change({ servers: null })}
+                      >
+                        {t("next.posting.useProfileServers")}
+                      </SecondaryButton>
+                    </span>
+                  ) : null}
+                </div>
+              ),
+            },
+          },
+        ]
+      : []),
   ];
 
   return (

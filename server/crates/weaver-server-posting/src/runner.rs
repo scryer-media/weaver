@@ -25,7 +25,7 @@ use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{Settle, UploadCounters, UploadStatus};
 
 use crate::files;
-use crate::lanes::{ServerLanes, posting_servers};
+use crate::lanes::{ServerLanes, job_servers};
 use crate::service::{Inner, LiveJob, StopReason, delete_staging, failure};
 use crate::sizing::PlanSize;
 
@@ -363,11 +363,35 @@ fn pick(inner: &Inner, fits: Option<u64>) -> Result<Pick, StateError> {
     let Some(id) = inner.store.next_queued(fits)? else {
         return Ok(Pick::Idle);
     };
+    let row = inner.store.job(id)?;
+    let chosen = row
+        .as_ref()
+        .map(|row| row.servers.as_slice())
+        .unwrap_or_default();
     let client = (inner.env.nntp)();
-    let (servers, connections) = client.as_deref().map(posting_servers).unwrap_or_default();
+    let (servers, connections) = client
+        .as_deref()
+        .map(|client| job_servers(chosen, client))
+        .unwrap_or_default();
     let Some(client) = client.filter(|_| !servers.is_empty() && connections > 0) else {
-        // No server may post: every queued job is held until one may.
         let _control = inner.control();
+        if !chosen.is_empty() {
+            // None of the servers this job chose may post: it is held until
+            // one may, and the queue goes on to the next job.
+            inner.store.set_status(
+                id,
+                &[UploadStatus::Queued],
+                UploadStatus::Held,
+                Some((
+                    codes::POSTING_NO_SERVER.to_owned(),
+                    "none of the news servers the job chose may be posted to".to_owned(),
+                )),
+            )?;
+            inner.held_for_servers.store(true, Ordering::Release);
+            inner.changed();
+            return Ok(Pick::Again);
+        }
+        // No server may post: every queued job is held until one may.
         inner.store.move_all(
             &[UploadStatus::Queued],
             UploadStatus::Held,
@@ -389,11 +413,7 @@ fn pick(inner: &Inner, fits: Option<u64>) -> Result<Pick, StateError> {
         Ok(state) => state,
         Err(text) => {
             let control = inner.control();
-            let counters = inner
-                .store
-                .job(id)?
-                .map(|row| row.counters)
-                .unwrap_or_default();
+            let counters = row.as_ref().map(|row| row.counters).unwrap_or_default();
             inner.store.settle(
                 id,
                 Settle {
@@ -410,9 +430,7 @@ fn pick(inner: &Inner, fits: Option<u64>) -> Result<Pick, StateError> {
             return Ok(Pick::Again);
         }
     };
-    let (base, first) = inner
-        .store
-        .job(id)?
+    let (base, first) = row
         .map(|row| (row.counters, row.staging_dir.is_none()))
         .unwrap_or_default();
     Ok(Pick::Ready(Box::new(Ready {

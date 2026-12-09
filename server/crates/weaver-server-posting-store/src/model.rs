@@ -135,6 +135,9 @@ pub struct UploadJobRow {
     // The folder its staging is in, fixed when it first started; none for
     // a job that never started, which has no staging.
     pub staging_dir: Option<String>,
+    // The servers it chose to post to, in the order it takes them; empty
+    // for every server that may post. Fixed when it was made.
+    pub servers: Vec<u32>,
 }
 
 impl UploadJobRow {
@@ -174,6 +177,8 @@ pub struct NewUploadJob {
     pub plan_format: u16,
     pub plan: Vec<u8>,
     pub tags: Vec<String>,
+    // The servers it chose, in order; empty for every server that may post.
+    pub servers: Vec<u32>,
 }
 
 // A job's saved state as the engine encoded it: the plan, and the last

@@ -437,6 +437,13 @@ pub(crate) async fn run(
                 data: PathBuf::from(&config.data_dir),
             }
         });
+        // The servers a job may choose are every configured one, active or
+        // not, read from the settings at each plan and create.
+        let servers_config = shared_config.clone();
+        env.server_ids = Arc::new(move || {
+            let config = servers_config.blocking_read();
+            config.servers.iter().map(|server| server.id).collect()
+        });
         env.capacity = Some(Arc::clone(&storage_capacity));
         env.reserve = pipeline.graph_budget().limits.min_free_bytes;
         env.nntp_changes = Some(handle.subscribe_nntp_clients());

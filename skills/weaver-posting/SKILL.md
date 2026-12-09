@@ -70,6 +70,26 @@ settings when it is made; later saves do not change it.
 each came from (`JOB`, `PROFILE`, `DEFAULTS`, `BUILT_IN`). Read built-in
 values from there; do not assume them.
 
+## Servers
+
+A job posts to every news server that allows posting, by priority, unless
+it chooses servers. The input's `servers` (server ids, in order) is its
+choice; left out, it takes its profile's `servers`; `[]` is every server
+that allows posting. A job with a choice posts only to those servers, the
+first in its list first, and never to another. The choice is kept with the
+job (`UploadJob.servers`) and holds after a restart.
+
+- An unknown or repeated id is refused with `POSTING_SERVERS_INVALID`, as
+  is a plan from a profile that lists a server since deleted.
+- A chosen server that exists but is off or does not allow posting is not
+  refused: `postingServers` shows it with `mayPost` false, and the job is
+  `HELD` with `POSTING_NO_SERVER` while none of its servers may post. It
+  goes on when one may.
+- With `laneCount` null the job posts on the connections of its chosen
+  servers that may post.
+- Server ids are those `weaver-configure` lists; this skill does not read
+  the server list.
+
 ## Rules
 
 - No schema or source reads. Files in `operations/` are complete for this
@@ -83,7 +103,8 @@ values from there; do not assume them.
   `par3RecordsEmptyEntries` is true, and not posted otherwise; the
   servers it would post to (`postingServers`), each by its `host` and
   whether its posts take its own posting route (`POSTING_ROUTE`) or its
-  download route (`DOWNLOAD_ROUTE`), and that it posts to none when the
+  download route (`DOWNLOAD_ROUTE`), each one with `mayPost` false as not
+  able to post now, and that it posts to none when the
   list is empty; for a job
   action the job's id, name and status; for a save the fields before and
   after.
@@ -119,9 +140,11 @@ values from there; do not assume them.
    `UploadJob` with `{"id": N}`.
 
 3. **New job.**
-   - Ask for the name, the base folder, the inputs, and a profile if any.
+   - Ask for the name, the base folder, the inputs, a profile if any, and
+     servers only if the operator names them (Servers).
    - Write `vars.json` as `{"input": {name, baseDir, inputs, profile,
-     overrides, tags}}` with only the overrides the operator asked for.
+     overrides, servers, tags}}` with only the overrides the operator asked
+     for; leave `servers` out unless the operator chose servers.
    - Preview: `sh "$G" "$S"/operations/PostingPlan.graphql vars.json > plan.json`.
      `POSTING_NO_GROUPS` or `POSTING_NO_FROM`: ask for the value; offer to
      save it as a default (step 6) so later jobs have it.
@@ -143,8 +166,10 @@ values from there; do not assume them.
 
 6. **Defaults and profiles** (ADMIN).
    - Read `PostingDefaults` or `PostingProfiles` → `before.json`.
-   - Build `{"settings": {...}}` (and `"name"` for a profile) from it with
-     the agreed change; show before and after for the changed fields.
+   - Build `{"settings": {...}}` (and `"name"` and `"servers"` for a
+     profile) from it with the agreed change; show before and after for the
+     changed fields. A profile save replaces its `servers` too: carry them
+     from `PostingProfiles` unless the change is to them.
    - After a yes, run `SavePostingDefaults` or `SavePostingProfile`;
      `DeletePostingProfile` only for a profile the operator names.
 

@@ -3573,6 +3573,17 @@ export const nextIt: LocaleDictionary = {
   "next.posting.serverPostingRoute": "Percorso di pubblicazione: {{name}}",
   "next.posting.serverDownloadRoute": "Percorso di download: {{name}}",
   "next.posting.noPostingServers": "Nessun server può pubblicare.",
+  "next.posting.allPostingServers":
+    "Tutti i server che consentono la pubblicazione",
+  "next.posting.useProfileServers": "Usa i server del profilo",
+  "next.posting.addServer": "Aggiungi server",
+  "next.posting.removeServer": "Rimuovi server",
+  "next.posting.serverMayNotPost": "Non può pubblicare ora",
+  "next.posting.serverGone": "Server {{id}}, eliminato",
+  "next.posting.help.servers":
+    "I server su cui pubblica il lavoro, in quest’ordine. Senza scelta, tutti i server che consentono la pubblicazione, per priorità.",
+  "next.posting.help.profileServers":
+    "I server su cui pubblicano i lavori del profilo, in quest’ordine. Senza scelta, tutti i server che consentono la pubblicazione, per priorità.",
   "next.posting.preview": "Anteprima",
   "next.posting.start": "Avvia",
   "next.posting.profileName": "Nome del profilo",

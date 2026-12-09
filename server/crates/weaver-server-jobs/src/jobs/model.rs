@@ -607,6 +607,10 @@ pub const POSTING_JOB_STATE: &str = "POSTING_JOB_STATE";
 pub const POSTING_PROFILE_NOT_FOUND: &str = "POSTING_PROFILE_NOT_FOUND";
 /// The most posting profiles there may be exist already.
 pub const POSTING_TOO_MANY_PROFILES: &str = "POSTING_TOO_MANY_PROFILES";
+/// A job's or profile's chosen servers cannot be used: a server listed
+/// twice, a server that does not exist, or too many. The error's reason
+/// says which, and names the server.
+pub const POSTING_SERVERS_INVALID: &str = "POSTING_SERVERS_INVALID";
 
 impl Protocol {
     pub const fn names(self) -> &'static ClassNames {

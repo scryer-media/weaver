@@ -83,6 +83,7 @@ export const UPLOAD_JOB_QUERY = gql`
         serverId
         host
         routeKind
+        mayPost
       }
       progress {
         phase
@@ -121,6 +122,7 @@ export const POSTING_PLAN_QUERY = gql`
         serverId
         host
         routeKind
+        mayPost
       }
       settings {
         values {
@@ -188,6 +190,7 @@ export const POSTING_LAYERS_QUERY = gql`
     }
     postingProfiles {
       name
+      servers
       settings {
         ...PostingSettingsLayerFields
       }
@@ -209,8 +212,9 @@ export const SAVE_POSTING_PROFILE_MUTATION = gql`
   mutation SavePostingProfile(
     $name: String!
     $settings: PostingJobSettingsInput!
+    $servers: [Int!]
   ) {
-    savePostingProfile(name: $name, settings: $settings) {
+    savePostingProfile(name: $name, settings: $settings, servers: $servers) {
       name
     }
   }
@@ -257,6 +261,18 @@ export const SERVER_POSTING_QUERY = gql`
       id
       postingAllowed
       postingRoute { ${ROUTE_FIELDS} }
+    }
+  }
+`;
+
+/** The servers a job or profile may choose to post to: read only by an admin key, while a picker shows. */
+export const POSTING_SERVER_CHOICES_QUERY = gql`
+  query PostingServerChoices {
+    servers {
+      id
+      host
+      active
+      postingAllowed
     }
   }
 `;

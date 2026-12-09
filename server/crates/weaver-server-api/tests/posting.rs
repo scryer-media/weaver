@@ -77,6 +77,7 @@ async fn seed_jobs(service: &PostingService, count: usize) -> Vec<u64> {
                         plan_format: 2,
                         plan: vec![0],
                         tags: Vec::new(),
+                        servers: Vec::new(),
                     })
                     .unwrap()
             })
@@ -429,6 +430,7 @@ async fn a_job_lists_its_tags() {
                 plan_format: 2,
                 plan: vec![0],
                 tags: vec!["tv".to_owned(), "Archive".to_owned()],
+                servers: Vec::new(),
             })
             .unwrap()
     })
@@ -945,4 +947,215 @@ async fn posting_servers_are_read_only_when_asked_for_and_once_a_page() {
         assert_eq!(item["postingServers"], items[0]["postingServers"]);
     }
     assert_eq!(items[0]["postingServers"][1]["routeKind"], "POSTING_ROUTE");
+}
+
+// An extension of the first error, as the MCP endpoint hands it on.
+fn extension(response: &Response, key: &str) -> Value {
+    let error = response.errors.first().expect("an error");
+    serde_json::to_value(&error.extensions).unwrap()[key].clone()
+}
+
+fn choosing_plan(base: &std::path::Path, extra: &str) -> String {
+    format!(
+        r#"{{ postingPlan(input: {{ name: "show", baseDir: {base:?}, inputs: ["show"]{extra},
+            overrides: {{ groups: ["alt.binaries.test"], from: "p <p@example.invalid>" }} }}) {{
+            servers postingServers {{ serverId host mayPost }}
+        }} }}"#,
+        base = base.to_str().unwrap(),
+    )
+}
+
+// A plan for a job that chose servers lists those servers in its order,
+// each with whether it may post now, a server not allowed to post or
+// inactive included. A plan that chose none lists every server that may
+// post, in the order they are taken, as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_lists_the_servers_a_job_chose_in_its_order() {
+    let harness = TestHarness::new_with_posting(true).await;
+    let mut refused = posting_server(3, "news.refused.invalid", 0);
+    refused.posting_allowed = false;
+    let mut inactive = posting_server(4, "news.inactive.invalid", 0);
+    inactive.active = false;
+    set_servers(
+        &harness,
+        vec![
+            posting_server(1, "news.one.invalid", 0),
+            posting_server(2, "news.two.invalid", 1),
+            refused,
+            inactive,
+        ],
+    )
+    .await;
+    let base = complete_with_a_file(&harness).await;
+
+    let plan = harness
+        .execute_as(
+            &choosing_plan(&base, ", servers: [4, 3, 2]"),
+            CallerScope::Control,
+        )
+        .await;
+    assert_no_errors(&plan);
+    let plan = &response_data(&plan)["postingPlan"];
+    assert_eq!(plan["servers"], serde_json::json!([4, 3, 2]));
+    assert_eq!(
+        plan["postingServers"],
+        serde_json::json!([
+            { "serverId": 4, "host": "news.inactive.invalid", "mayPost": false },
+            { "serverId": 3, "host": "news.refused.invalid", "mayPost": false },
+            { "serverId": 2, "host": "news.two.invalid", "mayPost": true },
+        ])
+    );
+
+    for extra in ["", ", servers: []"] {
+        let plan = harness
+            .execute_as(&choosing_plan(&base, extra), CallerScope::Control)
+            .await;
+        assert_no_errors(&plan);
+        let plan = &response_data(&plan)["postingPlan"];
+        assert_eq!(plan["servers"], serde_json::json!([]));
+        assert_eq!(
+            plan["postingServers"],
+            serde_json::json!([
+                { "serverId": 1, "host": "news.one.invalid", "mayPost": true },
+                { "serverId": 2, "host": "news.two.invalid", "mayPost": true },
+            ])
+        );
+    }
+}
+
+// A server listed twice, or one with no server, is refused at the plan, at
+// the create and at a profile save, with POSTING_SERVERS_INVALID, a reason
+// and the server it names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_or_repeated_server_is_refused_by_code_and_reason() {
+    let harness = TestHarness::new_with_posting(true).await;
+    set_servers(&harness, vec![posting_server(1, "news.one.invalid", 0)]).await;
+    let base = complete_with_a_file(&harness).await;
+    for (servers, reason, id) in [
+        ("[9]", "SERVER_UNKNOWN", 9),
+        ("[1, 1]", "SERVER_REPEATED", 1),
+    ] {
+        let extra = format!(", servers: {servers}");
+        for response in [
+            harness.execute(&choosing_plan(&base, &extra)).await,
+            harness
+                .execute(&create_mutation(
+                    &base,
+                    &format!(
+                        r#"{extra}, overrides: {{ groups: ["alt.binaries.test"], from: "p <p@example.invalid>" }}"#
+                    ),
+                ))
+                .await,
+        ] {
+            assert_eq!(code(&response).as_deref(), Some("POSTING_SERVERS_INVALID"));
+            assert_eq!(extension(&response, "reason"), reason);
+            assert_eq!(extension(&response, "serverId"), id);
+        }
+    }
+    let response = harness
+        .execute(
+            r#"mutation { savePostingProfile(name: "p", settings: {}, servers: [1, 1]) { name } }"#,
+        )
+        .await;
+    assert_eq!(code(&response).as_deref(), Some("POSTING_SERVERS_INVALID"));
+    assert_eq!(extension(&response, "reason"), "SERVER_REPEATED");
+    let response = harness.execute("{ uploadJobs { items { id } } }").await;
+    assert_eq!(
+        response_data(&response)["uploadJobs"]["items"],
+        serde_json::json!([])
+    );
+}
+
+// A profile keeps its servers, and a job made from it takes them unless it
+// gives its own. A server deleted later stays on the profile and the job:
+// the job lists only the servers that remain, and a plan from the profile
+// is refused naming the deleted one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_profiles_servers_are_kept_and_taken_by_its_jobs() {
+    let harness = TestHarness::new_with_posting(true).await;
+    set_servers(
+        &harness,
+        vec![
+            posting_server(1, "news.one.invalid", 0),
+            posting_server(2, "news.two.invalid", 0),
+        ],
+    )
+    .await;
+    let base = complete_with_a_file(&harness).await;
+    let saved = harness
+        .execute(
+            r#"mutation { savePostingProfile(name: "chosen", settings: {
+                groups: ["alt.binaries.test"], from: "p <p@example.invalid>"
+            }, servers: [2, 1]) { name servers } }"#,
+        )
+        .await;
+    assert_no_errors(&saved);
+    assert_eq!(
+        response_data(&saved)["savePostingProfile"]["servers"],
+        serde_json::json!([2, 1])
+    );
+    let profiles = harness
+        .execute("{ postingProfiles { name servers } }")
+        .await;
+    assert_eq!(
+        response_data(&profiles)["postingProfiles"],
+        serde_json::json!([{ "name": "chosen", "servers": [2, 1] }])
+    );
+
+    let create = |extra: &str| create_mutation(&base, &format!(r#", profile: "chosen"{extra}"#));
+    let made = harness.execute(&create("")).await;
+    assert_no_errors(&made);
+    let taken = response_data(&made)["createPostingJob"]["id"]
+        .as_u64()
+        .unwrap();
+    let made = harness.execute(&create(", servers: []")).await;
+    assert_no_errors(&made);
+    let every = response_data(&made)["createPostingJob"]["id"]
+        .as_u64()
+        .unwrap();
+
+    let job = |id: u64| {
+        let harness = &harness;
+        async move {
+            let response = harness
+                .execute(&format!(
+                    "{{ uploadJob(id: {id}) {{ servers postingServers {{ serverId mayPost }} }} }}"
+                ))
+                .await;
+            assert_no_errors(&response);
+            response_data(&response)["uploadJob"].clone()
+        }
+    };
+    assert_eq!(
+        job(taken).await,
+        serde_json::json!({
+            "servers": [2, 1],
+            "postingServers": [
+                { "serverId": 2, "mayPost": true },
+                { "serverId": 1, "mayPost": true },
+            ],
+        })
+    );
+    assert_eq!(job(every).await["servers"], serde_json::json!([]));
+
+    // Server 2 is deleted.
+    set_servers(&harness, vec![posting_server(1, "news.one.invalid", 0)]).await;
+    assert_eq!(
+        job(taken).await,
+        serde_json::json!({
+            "servers": [2, 1],
+            "postingServers": [{ "serverId": 1, "mayPost": true }],
+        })
+    );
+    let profiles = harness.execute("{ postingProfiles { servers } }").await;
+    assert_eq!(
+        response_data(&profiles)["postingProfiles"][0]["servers"],
+        serde_json::json!([2, 1])
+    );
+    let plan = harness
+        .execute(&choosing_plan(&base, r#", profile: "chosen""#))
+        .await;
+    assert_eq!(code(&plan).as_deref(), Some("POSTING_SERVERS_INVALID"));
+    assert_eq!(extension(&plan, "reason"), "SERVER_UNKNOWN");
+    assert_eq!(extension(&plan, "serverId"), 2);
 }

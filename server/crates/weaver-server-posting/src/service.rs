@@ -31,8 +31,8 @@ use weaver_server_disk::operations::disk::StorageCapacity;
 use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
     NewUploadJob, PostingProfile, PostingSettings, PostingStore, ResolveError, ResolvedSettings,
-    RunTotals, Settle, StoreError, UploadCounters, UploadJobRow, UploadKind, UploadStatus,
-    check_layer, check_tags, resolve,
+    RunTotals, ServerChoiceError, Settle, StoreError, UploadCounters, UploadJobRow, UploadKind,
+    UploadStatus, check_layer, check_servers, check_tags, resolve,
 };
 
 use crate::activity::UploadActivity;
@@ -97,6 +97,11 @@ pub struct PostingFolders {
 // Read on a blocking thread, at each job start and each staging delete.
 pub type FolderSource = Arc<dyn Fn() -> PostingFolders + Send + Sync>;
 
+// The id of every news server there is, whether or not it is active or may
+// post. Read on a blocking thread, at each plan and create that chooses
+// servers.
+pub type ServerIdSource = Arc<dyn Fn() -> Vec<u32> + Send + Sync>;
+
 // What the service runs over.
 pub struct PostingEnv {
     pub folders: FolderSource,
@@ -107,6 +112,8 @@ pub struct PostingEnv {
     // The live news client, and a count that moves each time it is rebuilt.
     pub nntp: NntpSource,
     pub nntp_changes: Option<watch::Receiver<u64>>,
+    // The servers a job may choose.
+    pub server_ids: ServerIdSource,
     pub memory: Arc<dyn Fn() -> RunMemory + Send + Sync>,
     // A fresh job seed.
     pub seeds: Arc<dyn Fn() -> [u8; 32] + Send + Sync>,
@@ -121,12 +128,26 @@ impl PostingEnv {
             intermediate: intermediate_dir,
             data: data_dir,
         };
+        // Until a source that reads the settings replaces it, the servers
+        // there are the live client's.
+        let live = Arc::clone(&nntp);
+        let server_ids: ServerIdSource = Arc::new(move || {
+            live().map_or_else(Vec::new, |client| {
+                client
+                    .pool()
+                    .server_identities()
+                    .into_iter()
+                    .map(|server| server.stable_id.0)
+                    .collect()
+            })
+        });
         Self {
             folders: Arc::new(move || folders.clone()),
             capacity: None,
             reserve: 0,
             nntp,
             nntp_changes: None,
+            server_ids,
             memory: Arc::new(RunMemory::default),
             seeds: Arc::new(fresh_seed),
             clock: Arc::new(PostingClock::system()),
@@ -169,6 +190,8 @@ pub enum PostingError {
         action: &'static str,
     },
     #[error(transparent)]
+    Servers(#[from] ServerChoiceError),
+    #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
     State(#[from] StateError),
@@ -191,8 +214,19 @@ impl PostingError {
             Self::Store(StoreError::TooManyProfiles) => codes::POSTING_TOO_MANY_PROFILES,
             Self::Store(StoreError::ProfileName(_)) => codes::POSTING_SETTINGS_INVALID,
             Self::Store(StoreError::Tags(_)) => codes::POSTING_PLAN_INVALID,
+            Self::Servers(_) | Self::Store(StoreError::Servers(_)) => {
+                codes::POSTING_SERVERS_INVALID
+            }
             Self::Store(_) | Self::State(_) | Self::Task(_) => return None,
         })
+    }
+
+    // Why a list of chosen servers was refused, when it was.
+    pub fn servers_refused(&self) -> Option<ServerChoiceError> {
+        match self {
+            Self::Servers(error) | Self::Store(StoreError::Servers(error)) => Some(*error),
+            _ => None,
+        }
     }
 }
 
@@ -205,6 +239,10 @@ pub struct CreateRequest {
     pub profile: Option<String>,
     pub overrides: PostingSettings,
     pub tags: Vec<String>,
+    // The servers it posts to, in the order it takes them, in place of its
+    // profile's: none for the profile's choice, and an empty list for every
+    // server that may post.
+    pub servers: Option<Vec<u32>>,
 }
 
 // What a job would be, before it is made.
@@ -212,6 +250,9 @@ pub struct CreateRequest {
 pub struct PlanPreview {
     pub size: PlanSize,
     pub settings: ResolvedSettings,
+    // The servers it chose, in the order it takes them; empty for every
+    // server that may post.
+    pub servers: Vec<u32>,
     // In 7z mode, the one archive it posts.
     pub archive_name: Option<String>,
     // Its empty files and folders, and whether they are posted (packed in
@@ -654,7 +695,7 @@ impl PostingService {
     pub async fn plan(&self, request: CreateRequest) -> Result<PlanPreview, PostingError> {
         let inner = Arc::clone(&self.inner);
         blocking(move || {
-            let settings = resolved(&inner, &request)?;
+            let Chosen { settings, servers } = resolved(&inner, &request)?;
             let date = inner.env.clock.unix_time().as_secs();
             let plan = plan_job(
                 &request.name,
@@ -667,6 +708,7 @@ impl PostingService {
             Ok(PlanPreview {
                 size: PlanSize::of(&plan),
                 settings,
+                servers,
                 packs_empty_entries: plan.packs_empty_entries(),
                 par3_records_empty_entries: plan.par3_records_empty_entries(),
                 empty_files: plan.empty_files.len(),
@@ -688,7 +730,7 @@ impl PostingService {
         check_tags(&request.tags)?;
         let inner = Arc::clone(&self.inner);
         let row = blocking(move || {
-            let settings = resolved(&inner, &request)?;
+            let Chosen { settings, servers } = resolved(&inner, &request)?;
             let clock = &inner.env.clock;
             let seed = JobSeed((inner.env.seeds)());
             let plan = plan_job(
@@ -715,6 +757,7 @@ impl PostingService {
                 plan_format: PLAN_FORMAT_VERSION,
                 plan: encoded,
                 tags: request.tags.clone(),
+                servers,
             })?;
             inner.refresh_activity(&control);
             drop(control);
@@ -919,15 +962,23 @@ impl PostingService {
         blocking(move || Ok(inner.store.profiles()?)).await
     }
 
-    // Save profile `name`, refused when a value it sets cannot post.
+    // Save profile `name` with the servers its jobs post to, refused when a
+    // value it sets cannot post, and when `servers` lists one twice or one
+    // that does not exist.
     pub async fn save_profile(
         &self,
         name: String,
         settings: PostingSettings,
+        servers: Vec<u32>,
     ) -> Result<PostingProfile, PostingError> {
         check_layer(&settings).map_err(|error| PostingError::SettingsInvalid(error.to_string()))?;
+        check_servers(&servers)?;
         let inner = Arc::clone(&self.inner);
-        blocking(move || Ok(inner.store.save_profile(&name, &settings)?)).await
+        blocking(move || {
+            check_known(&inner, &servers)?;
+            Ok(inner.store.save_profile(&name, &settings, &servers)?)
+        })
+        .await
     }
 
     // Delete profile `name`: whether there was one. Jobs made from it keep
@@ -952,23 +1003,52 @@ fn refused(inner: &Inner, id: u64, action: &'static str) -> PostingError {
     }
 }
 
+// A job's settings and the servers it chose, before it is made.
+struct Chosen {
+    settings: ResolvedSettings,
+    servers: Vec<u32>,
+}
+
 // The settings `request` resolves to over its profile and the saved
-// defaults.
-fn resolved(inner: &Inner, request: &CreateRequest) -> Result<ResolvedSettings, PostingError> {
+// defaults, and the servers it chose: its own list, or else its profile's.
+// A list that names a server twice, or one that does not exist, is refused;
+// one that exists but may not post now is kept.
+fn resolved(inner: &Inner, request: &CreateRequest) -> Result<Chosen, PostingError> {
     check_layer(&request.overrides)
         .map_err(|error| PostingError::SettingsInvalid(error.to_string()))?;
-    let profile = match &request.profile {
+    if let Some(servers) = &request.servers {
+        check_servers(servers)?;
+    }
+    let (profile, profile_servers) = match &request.profile {
         Some(name) => {
-            inner
+            let profile = inner
                 .store
                 .profile(name)?
-                .ok_or_else(|| PostingError::ProfileNotFound(name.clone()))?
-                .settings
+                .ok_or_else(|| PostingError::ProfileNotFound(name.clone()))?;
+            (profile.settings, profile.servers)
         }
-        None => PostingSettings::default(),
+        None => (PostingSettings::default(), Vec::new()),
     };
+    let servers = request.servers.clone().unwrap_or(profile_servers);
+    check_servers(&servers)?;
+    check_known(inner, &servers)?;
     let defaults = inner.store.defaults()?;
-    Ok(resolve(&request.overrides, &profile, &defaults)?)
+    Ok(Chosen {
+        settings: resolve(&request.overrides, &profile, &defaults)?,
+        servers,
+    })
+}
+
+// Refuse the first of `servers` that does not exist.
+fn check_known(inner: &Inner, servers: &[u32]) -> Result<(), ServerChoiceError> {
+    if servers.is_empty() {
+        return Ok(());
+    }
+    let known: std::collections::HashSet<u32> = (inner.env.server_ids)().into_iter().collect();
+    match servers.iter().find(|id| !known.contains(id)) {
+        Some(&id) => Err(ServerChoiceError::Unknown(id)),
+        None => Ok(()),
+    }
 }
 
 // The staging folder a job recorded when it first started; none for a job

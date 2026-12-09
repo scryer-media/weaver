@@ -87,6 +87,49 @@ fn pool_client_built(
     })
 }
 
+// A server of a test pool: its loopback port, its stable id, its
+// connections, and whether it may be posted to.
+#[derive(Clone, Copy, Debug)]
+pub struct FixtureServer {
+    pub port: u16,
+    pub stable_id: u32,
+    pub max_connections: usize,
+    pub posting_allowed: bool,
+}
+
+// A client of several plain servers, in the order given, each dialled
+// through `download` and posting through `post`.
+pub fn pool_client_of(
+    servers: &[FixtureServer],
+    download: Arc<RouteDialer>,
+    post: Arc<RouteDialer>,
+) -> NntpClient {
+    NntpClient::new(NntpClientConfig {
+        servers: servers
+            .iter()
+            .map(|server| ServerPoolConfig {
+                server: ServerConfig {
+                    host: "127.0.0.1".into(),
+                    port: server.port,
+                    tls: false,
+                    pipelining: PipeliningCapability::Known(false),
+                    connect_timeout: UNREACHED,
+                    command_timeout: UNREACHED,
+                    ..ServerConfig::new(Arc::clone(&download))
+                },
+                stable_id: crate::transfer::StableServerId(server.stable_id),
+                max_connections: server.max_connections,
+                post_dialer: Some(Arc::clone(&post)),
+                posting_allowed: server.posting_allowed,
+                ..ServerPoolConfig::default()
+            })
+            .collect(),
+        max_idle_age: Duration::from_secs(30),
+        max_retries_per_server: 1,
+        soft_timeout: Duration::from_secs(15),
+    })
+}
+
 // A divider that gives usenet no share of a tunnel: each take is refused,
 // and the refusal presses.
 pub struct NoShare;

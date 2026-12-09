@@ -3455,6 +3455,16 @@ export const nextEn: LocaleDictionary = {
   "next.posting.serverPostingRoute": "Posting route: {{name}}",
   "next.posting.serverDownloadRoute": "Download route: {{name}}",
   "next.posting.noPostingServers": "No server may post.",
+  "next.posting.allPostingServers": "All servers that allow posting",
+  "next.posting.useProfileServers": "Use the profile's servers",
+  "next.posting.addServer": "Add server",
+  "next.posting.removeServer": "Remove server",
+  "next.posting.serverMayNotPost": "Cannot post now",
+  "next.posting.serverGone": "Server {{id}}, deleted",
+  "next.posting.help.servers":
+    "The servers the job posts to, in this order. With none chosen, every server that allows posting, by priority.",
+  "next.posting.help.profileServers":
+    "The servers the profile's jobs post to, in this order. With none chosen, every server that allows posting, by priority.",
   "next.posting.planArchive": "Archive",
   "next.posting.planEmpty": "Empty entries",
   "next.posting.planEmptyPacked":

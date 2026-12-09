@@ -604,6 +604,55 @@ mod tests {
         assert_eq!(stored, 7);
     }
 
+    // 0149: an upload job kept before chose no servers, and a job's choice
+    // is stored as given.
+    #[tokio::test]
+    async fn migration_149_gives_upload_jobs_their_chosen_servers() {
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(148), true)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+             VALUES (10000, 'job', 0, 1, '/base')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            149,
+            149,
+        )
+        .await
+        .unwrap();
+
+        let servers = |pool: SqlitePool| async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT servers FROM upload_jobs WHERE id = 10000",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        assert_eq!(servers(pool.clone()).await, None);
+        sqlx::query("UPDATE upload_jobs SET servers = '[3,1]' WHERE id = 10000")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(servers(pool).await.as_deref(), Some("[3,1]"));
+    }
+
     #[tokio::test]
     async fn migration_135_deletes_the_stored_signing_secret() {
         let catalog = embedded_catalog().unwrap();
@@ -1015,7 +1064,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 148);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 149);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)

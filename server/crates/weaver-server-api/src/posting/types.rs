@@ -428,6 +428,10 @@ pub struct PostingPlanGql {
     /// a repair can make them: in direct mode with PAR3.
     pub par3_records_empty_entries: bool,
     pub settings: PostingResolvedSettingsGql,
+    /// The ids of the servers it chose, in the order it takes them: its
+    /// own list, or else its profile's. Empty when it posts to every server
+    /// that may post.
+    pub servers: Vec<u32>,
 }
 
 impl From<PlanPreview> for PostingPlanGql {
@@ -444,17 +448,20 @@ impl From<PlanPreview> for PostingPlanGql {
             packs_empty_entries: preview.packs_empty_entries,
             par3_records_empty_entries: preview.par3_records_empty_entries,
             settings: preview.settings.into(),
+            servers: preview.servers,
         }
     }
 }
 
 #[ComplexObject]
 impl PostingPlanGql {
-    /// The servers it would post to, by their saved settings: each active
-    /// server that may post, in the order they are taken (priority, then
-    /// id), with the route its posts take. Read when asked for.
+    /// The servers it would post to, by their saved settings, with the
+    /// route its posts take. Chose none: each active server that may post,
+    /// in the order they are taken (priority, then id). Chose some: those
+    /// of them that exist, in its order, each with whether it may post now.
+    /// Read when asked for.
     async fn posting_servers(&self, ctx: &Context<'_>) -> Result<Vec<PostingServerRouteGql>> {
-        PostingServers::default().get(ctx).await
+        PostingServers::default().get(ctx, &self.servers).await
     }
 }
 
@@ -464,6 +471,11 @@ impl PostingPlanGql {
 pub struct PostingProfileGql {
     pub name: String,
     pub settings: PostingSettingsGql,
+    /// The ids of the servers its jobs post to, in the order they take
+    /// them; empty for every server that may post. An id whose server was
+    /// deleted stays until the profile is saved again; a job planned from
+    /// the profile then is refused with `POSTING_SERVERS_INVALID`.
+    pub servers: Vec<u32>,
 }
 
 impl From<PostingProfile> for PostingProfileGql {
@@ -471,6 +483,7 @@ impl From<PostingProfile> for PostingProfileGql {
         Self {
             name: profile.name,
             settings: profile.settings.into(),
+            servers: profile.servers,
         }
     }
 }
@@ -593,6 +606,10 @@ pub struct UploadJobGql {
     /// the job failed, and its head carries `x-weaver-incomplete`. False for
     /// a posted job's NZB, and when there is none.
     pub nzb_incomplete: bool,
+    /// The ids of the servers it chose when it was made, in the order it
+    /// takes them; empty when it posts to every server that may post. An id
+    /// whose server was deleted stays, and is never posted to.
+    pub servers: Vec<u32>,
     /// Its progress as a page read it for every job at once; `None` when
     /// it is read on its own.
     #[graphql(skip)]
@@ -631,6 +648,7 @@ impl From<UploadJobRow> for UploadJobGql {
             nzb_incomplete,
             nzb_length: row.nzb_len,
             nzb_blake3: row.nzb_blake3.map(hex::encode),
+            servers: row.servers,
             live: None,
             page_tags: None,
             page_servers: PostingServers::default(),
@@ -662,10 +680,12 @@ impl UploadJobGql {
     }
 
     /// The servers it posts to and the route each one's posts take, by the
-    /// saved settings now: each active server that may post, in the order
-    /// they are taken (priority, then id). The servers and routes a job
-    /// used are not stored, so a settled job (posted, failed or cancelled)
-    /// answers null. Read when asked for, once for a whole page.
+    /// saved settings now. Chose none: each active server that may post, in
+    /// the order they are taken (priority, then id). Chose some: those of
+    /// them that exist, in its order, each with whether it may post now.
+    /// The servers and routes a job used are not stored, so a settled job
+    /// (posted, failed or cancelled) answers null. Read when asked for,
+    /// once for a whole page.
     async fn posting_servers(
         &self,
         ctx: &Context<'_>,
@@ -676,7 +696,7 @@ impl UploadJobGql {
         ) {
             return Ok(None);
         }
-        self.page_servers.get(ctx).await.map(Some)
+        self.page_servers.get(ctx, &self.servers).await.map(Some)
     }
 }
 
@@ -705,4 +725,11 @@ pub struct PostingJobInputGql {
     /// refused with `POSTING_PLAN_INVALID`.
     #[graphql(default)]
     pub tags: Vec<String>,
+    /// The ids of the servers it posts to, in the order it takes them, in
+    /// place of its profile's: null takes the profile's list, an empty list
+    /// every server that may post. Fixed when the job is made. An id listed
+    /// twice, or one with no server, is refused with
+    /// `POSTING_SERVERS_INVALID`; a server that may not post now is kept,
+    /// and the job waits for one of its servers.
+    pub servers: Option<Vec<u32>>,
 }

@@ -3528,6 +3528,16 @@ export const nextJa: LocaleDictionary = {
   "next.posting.serverPostingRoute": "投稿ルート：{{name}}",
   "next.posting.serverDownloadRoute": "ダウンロードのルート：{{name}}",
   "next.posting.noPostingServers": "投稿できるサーバーはありません。",
+  "next.posting.allPostingServers": "投稿を許可するすべてのサーバー",
+  "next.posting.useProfileServers": "プロファイルのサーバーを使う",
+  "next.posting.addServer": "サーバーを追加",
+  "next.posting.removeServer": "サーバーを外す",
+  "next.posting.serverMayNotPost": "現在は投稿できません",
+  "next.posting.serverGone": "サーバー {{id}}（削除済み）",
+  "next.posting.help.servers":
+    "ジョブが投稿するサーバーを、この順で使います。選ばない場合は、投稿を許可するすべてのサーバーを優先度順に使います。",
+  "next.posting.help.profileServers":
+    "プロファイルのジョブが投稿するサーバーを、この順で使います。選ばない場合は、投稿を許可するすべてのサーバーを優先度順に使います。",
   "next.posting.preview": "プレビュー",
   "next.posting.start": "開始",
   "next.posting.profileName": "プロファイル名",

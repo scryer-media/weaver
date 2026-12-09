@@ -4,7 +4,8 @@
 // The servers a posting job posts to, and the route each one's posts take,
 // read from the saved settings: the servers from the shared configuration,
 // their routes from the database in one keyed read. Nothing here asks the
-// posting runner or the pipeline.
+// posting runner or the pipeline. A job that chose servers lists those, in
+// its order; one that chose none lists each server that may post.
 
 use std::sync::Arc;
 
@@ -42,9 +43,13 @@ pub struct PostingServerRouteGql {
     /// gives it. Null for a key below Admin, which `servers` does not
     /// answer.
     pub route: Option<RouteGql>,
+    /// Whether it can be posted to now: it is active and allows posting. A
+    /// server a job chose that cannot is listed with false, and the job
+    /// posts to none of them until one can.
+    pub may_post: bool,
 }
 
-/// The posting servers, loaded once for every field of one request that
+/// The configured servers, loaded once for every field of one request that
 /// shares this handle, and only when one of those fields is asked for.
 #[derive(Clone, Default)]
 pub struct PostingServers(Arc<OnceCell<Vec<PostingServerRouteGql>>>);
@@ -58,42 +63,68 @@ impl std::fmt::Debug for PostingServers {
 }
 
 impl PostingServers {
-    /// The list, loaded on the first call. `ctx` is the context of the
-    /// field that holds the list: a route is read only when that field
-    /// selects `route` and the caller holds an Admin key.
-    pub async fn get(&self, ctx: &Context<'_>) -> Result<Vec<PostingServerRouteGql>> {
-        Ok(self.0.get_or_try_init(|| load(ctx)).await?.clone())
+    /// The servers a job that `chose` servers posts to, loaded on the first
+    /// call. Chose none: each server that may post, in the order the pool
+    /// takes them. Chose some: those of them that exist, in its order,
+    /// whether or not they may post now. `ctx` is the context of the field
+    /// that holds the list: a route is read only when that field selects
+    /// `route` and the caller holds an Admin key.
+    pub async fn get(
+        &self,
+        ctx: &Context<'_>,
+        chose: &[u32],
+    ) -> Result<Vec<PostingServerRouteGql>> {
+        let servers = self.0.get_or_try_init(|| load(ctx)).await?;
+        if chose.is_empty() {
+            return Ok(servers
+                .iter()
+                .filter(|server| server.may_post)
+                .cloned()
+                .collect());
+        }
+        Ok(chose
+            .iter()
+            .filter_map(|&id| servers.iter().find(|server| server.server_id == id))
+            .cloned()
+            .collect())
     }
 }
 
-// The servers that may post by their saved settings, active and allowed to
-// post, in the order the pool takes them (priority, then id); each with the
-// route its posts take. The posting switch is not read: while it is off
-// nothing posts, and these are the servers a job posts to once it is on.
+// Every configured server by its saved settings, in the order the pool
+// takes them (priority, then id); each with whether it may post (active and
+// allowed to post) and the route its posts take. The posting switch is not
+// read: while it is off nothing posts, and these are the servers a job
+// posts to once it is on.
 async fn load(ctx: &Context<'_>) -> Result<Vec<PostingServerRouteGql>> {
     let admin = ctx
         .data_opt::<CallerScope>()
         .is_some_and(CallerScope::is_admin);
     let with_route = admin && ctx.look_ahead().field("route").exists();
-    let mut servers: Vec<(u32, u32, String)> = {
+    let mut servers: Vec<(u32, u32, String, bool)> = {
         let config = ctx.data::<SharedConfig>()?.read().await;
         config
             .servers
             .iter()
-            .filter(|server| server.active && server.posting_allowed)
-            .map(|server| (server.priority, server.id, server.host.clone()))
+            .map(|server| {
+                (
+                    server.priority,
+                    server.id,
+                    server.host.clone(),
+                    server.active && server.posting_allowed,
+                )
+            })
             .collect()
     };
     if servers.is_empty() {
         return Ok(Vec::new());
     }
-    servers.sort_by_key(|&(priority, id, _)| (priority, id));
+    servers.sort_by_key(|&(priority, id, _, _)| (priority, id));
     let mut consumers: Vec<Consumer> = servers
         .iter()
-        .map(|&(_, id, _)| Consumer::Post(id))
+        .map(|&(_, id, _, _)| Consumer::Post(id))
         .collect();
     if with_route {
-        consumers.extend(servers.iter().map(|&(_, id, _)| Consumer::Server(id)));
+        consumers.extend(servers.iter().map(|&(_, id, _, _)| Consumer::Server(id)));
     }
     let db = ctx.data::<Database>()?.clone();
     let mut saved = spawn_blocking_db("posting.server_routes", move || {
@@ -102,7 +133,7 @@ async fn load(ctx: &Context<'_>) -> Result<Vec<PostingServerRouteGql>> {
     .await?;
     Ok(servers
         .into_iter()
-        .map(|(_, id, host)| {
+        .map(|(_, id, host, may_post)| {
             let posting = saved.remove(&Consumer::Post(id).key());
             let route_kind = if posting.is_some() {
                 PostingRouteKindGql::PostingRoute
@@ -122,6 +153,7 @@ async fn load(ctx: &Context<'_>) -> Result<Vec<PostingServerRouteGql>> {
                 host,
                 route_kind,
                 route,
+                may_post,
             }
         })
         .collect())

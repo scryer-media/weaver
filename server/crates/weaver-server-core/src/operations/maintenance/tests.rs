@@ -267,6 +267,7 @@ async fn history_retention_prunes_upload_jobs_only_while_posting_is_on() {
             plan_format: 1,
             plan: vec![1],
             tags: Vec::new(),
+            servers: Vec::new(),
         })
         .unwrap();
     store

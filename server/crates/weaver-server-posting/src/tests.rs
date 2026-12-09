@@ -994,6 +994,7 @@ fn retention_prunes_settled_rows_past_the_setting() {
                 plan_format: 1,
                 plan: vec![1, 2, 3],
                 tags: Vec::new(),
+                servers: Vec::new(),
             })
             .unwrap()
     };
@@ -1287,6 +1288,7 @@ fn the_disk_fit_pick_gives_the_oldest_job_that_fits() {
                 plan_format: 1,
                 plan: vec![1],
                 tags: Vec::new(),
+                servers: Vec::new(),
             })
             .unwrap()
     };
@@ -1443,6 +1445,7 @@ fn settled_job(store: &PostingStore<Database>) -> u64 {
             plan_format: 1,
             plan: vec![1],
             tags: Vec::new(),
+            servers: Vec::new(),
         })
         .unwrap();
     store
@@ -1508,6 +1511,7 @@ fn a_save_rewrites_the_checkpoint_and_never_the_plan() {
             plan_format: 7,
             plan: vec![1, 2, 3],
             tags: Vec::new(),
+            servers: Vec::new(),
         })
         .unwrap();
     let fresh = store.load_state(id).unwrap().expect("the job's state");
@@ -1755,6 +1759,7 @@ async fn tags_past_their_bounds_are_refused_at_create() {
                 plan_format: 1,
                 plan: vec![1],
                 tags,
+                servers: Vec::new(),
             });
             assert!(matches!(refused, Err(StoreError::Tags(_))));
         }
@@ -1986,6 +1991,7 @@ async fn a_saved_state_that_does_not_decode_fails_its_job_as_unreadable() {
                 plan_format: PLAN_FORMAT_VERSION,
                 plan: vec![0xff; 16],
                 tags: Vec::new(),
+                servers: Vec::new(),
             })
             .unwrap()
     })
@@ -2027,5 +2033,484 @@ async fn a_saved_state_that_does_not_decode_fails_its_job_as_unreadable() {
         );
     }
     assert!(server.posted().is_empty());
+    service.shutdown().await;
+}
+
+// The stable ids of the two servers the server-choice tests run over: A is
+// first in the pool's order, B second.
+const SERVER_A: u32 = 1;
+const SERVER_B: u32 = 2;
+
+// A client of `a` then `b`, each with its connections, B allowed to post
+// or not.
+fn pair_client(a: (&Server, usize), b: (&Server, usize), b_may_post: bool) -> Arc<NntpClient> {
+    use weaver_nntp::pool_fixtures::{FixtureServer, pool_client_of};
+    Arc::new(pool_client_of(
+        &[
+            FixtureServer {
+                port: a.0.port,
+                stable_id: SERVER_A,
+                max_connections: a.1,
+                posting_allowed: true,
+            },
+            FixtureServer {
+                port: b.0.port,
+                stable_id: SERVER_B,
+                max_connections: b.1,
+                posting_allowed: b_may_post,
+            },
+        ],
+        RouteDialer::direct_for_tests(),
+        RouteDialer::direct_for_tests(),
+    ))
+}
+
+fn choosing(root: &Path, files: &[PathBuf], servers: Option<Vec<u32>>) -> CreateRequest {
+    CreateRequest {
+        servers,
+        ..request(root, files)
+    }
+}
+
+fn one_lane(request: CreateRequest) -> CreateRequest {
+    CreateRequest {
+        overrides: PostingSettings {
+            lane_count: Some(1),
+            ..PostingSettings::default()
+        },
+        ..request
+    }
+}
+
+// The servers a job posts to, and the connections that bound its default
+// lane count: a job that chose none takes every server that may post in
+// the pool's order and all their connections; one that chose some takes
+// those the client has and may post to, in its order, and only their
+// connections.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_jobs_servers_and_connections_follow_its_choice() {
+    use crate::lanes::job_servers;
+    use weaver_nntp::pool::ServerId;
+
+    let a = Server::start();
+    let b = Server::start();
+    let client = pair_client((&a, 1), (&b, 3), true);
+    assert_eq!(
+        job_servers(&[], &client),
+        (vec![ServerId(0), ServerId(1)], 4)
+    );
+    assert_eq!(job_servers(&[SERVER_A], &client), (vec![ServerId(0)], 1));
+    assert_eq!(job_servers(&[SERVER_B], &client), (vec![ServerId(1)], 3));
+    assert_eq!(
+        job_servers(&[SERVER_B, SERVER_A], &client),
+        (vec![ServerId(1), ServerId(0)], 4)
+    );
+    // A server the client does not have is never posted to.
+    assert_eq!(job_servers(&[9, SERVER_A], &client), (vec![ServerId(0)], 1));
+
+    let barred = pair_client((&a, 1), (&b, 3), false);
+    assert_eq!(job_servers(&[], &barred), (vec![ServerId(0)], 1));
+    assert_eq!(job_servers(&[SERVER_B], &barred), (Vec::new(), 0));
+}
+
+// A job that chose B of A and B, A first in the pool's order, posts every
+// article to B and none to A.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_that_chose_one_server_posts_only_to_it() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+    let a = Server::start();
+    let b = Server::start();
+    let instance = Instance::new(memory_db(), Some(pair_client((&a, 1), (&b, 1), true)));
+    let service = instance.start(true).await;
+
+    let job = service
+        .create(choosing(root.path(), &files, Some(vec![SERVER_B])))
+        .await
+        .unwrap();
+    assert_eq!(job.servers, vec![SERVER_B]);
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+    assert_eq!(read_nzb(&row), reference);
+    assert!(a.posted().is_empty());
+    assert!(b.posted().len() >= segments(&reference));
+    no_repeats(&b.posted());
+    service.shutdown().await;
+}
+
+// One lane takes the first server of the job's order: a job that chose B
+// then A, A first in the pool's order, posts every article to B.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_single_lane_takes_the_first_server_of_the_jobs_order() {
+    let root = temp();
+    let files = inputs(root.path());
+    let a = Server::start();
+    let b = Server::start();
+    let instance = Instance::new(memory_db(), Some(pair_client((&a, 1), (&b, 1), true)));
+    let service = instance.start(true).await;
+
+    let chose = service
+        .create(one_lane(choosing(
+            root.path(),
+            &files,
+            Some(vec![SERVER_B, SERVER_A]),
+        )))
+        .await
+        .unwrap();
+    wait_status(&service, chose.id, UploadStatus::Posted).await;
+    assert!(a.posted().is_empty());
+    assert!(!b.posted().is_empty());
+    no_repeats(&b.posted());
+    service.shutdown().await;
+}
+
+// The lanes of a job that chose B then A come from B first, and while B's
+// one connection is held the next lane overflows to A. With no choice the
+// first lane comes from A, first in the pool's order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chosen_order_prefers_its_first_server_and_overflows_to_the_next() {
+    use crate::lanes::{ServerLanes, job_servers};
+    use weaver_posting::{PostingLanes, StopSignal};
+
+    let a = Server::start();
+    let b = Server::start();
+    let chose = pair_client((&a, 1), (&b, 1), true);
+    let none = pair_client((&a, 1), (&b, 1), true);
+    let taken = blocking(move || {
+        let stop = StopSignal::new();
+        let (servers, _) = job_servers(&[SERVER_B, SERVER_A], &chose);
+        let lanes = ServerLanes::new(&chose, &servers);
+        let first = lanes.acquire(&stop).unwrap();
+        let second = lanes.acquire(&stop).unwrap();
+        let (servers, _) = job_servers(&[], &none);
+        let lanes = ServerLanes::new(&none, &servers);
+        let default = lanes.acquire(&stop).unwrap();
+        [first, second, default].map(|lane| lane.stable_server_id().0)
+    })
+    .await;
+    assert_eq!(taken, [SERVER_B, SERVER_A, SERVER_A]);
+}
+
+// A job that chose a server that may not post is made, holds with
+// POSTING_NO_SERVER while posting nothing to the server it did not choose,
+// and posts to its server once that server may post.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_whose_chosen_server_may_not_post_holds_until_it_may() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+    let a = Server::start();
+    let b = Server::start();
+    let instance = Instance::new(memory_db(), None);
+    let client = Arc::new(Mutex::new(Some(pair_client((&a, 1), (&b, 1), false))));
+    let (changes, nntp_changes) = tokio::sync::watch::channel(0_u64);
+    let mut env = instance.env();
+    let source = Arc::clone(&client);
+    env.nntp = Arc::new(move || source.lock().unwrap().clone());
+    env.nntp_changes = Some(nntp_changes);
+    env.server_ids = Arc::new(|| vec![SERVER_A, SERVER_B]);
+    let db = instance.db.clone();
+    blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+
+    let plan = service
+        .plan(choosing(root.path(), &files, Some(vec![SERVER_B])))
+        .await
+        .unwrap();
+    assert_eq!(plan.servers, vec![SERVER_B]);
+    let job = service
+        .create(choosing(root.path(), &files, Some(vec![SERVER_B])))
+        .await
+        .unwrap();
+    let held = wait_status(&service, job.id, UploadStatus::Held).await;
+    assert_eq!(held.error_code.as_deref(), Some(codes::POSTING_NO_SERVER));
+    assert_eq!(held.servers, vec![SERVER_B]);
+
+    // B may post now: the rebuilt client puts the job back in the queue.
+    *client.lock().unwrap() = Some(pair_client((&a, 1), (&b, 1), true));
+    changes.send_modify(|count| *count += 1);
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+    assert_eq!(read_nzb(&row), reference);
+    assert!(a.posted().is_empty());
+    no_repeats(&b.posted());
+    service.shutdown().await;
+}
+
+// A list naming a server twice, or one that does not exist, is refused at
+// the plan and at the create with POSTING_SERVERS_INVALID and the reason
+// and server that say why; no job is made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_or_repeated_server_is_refused_at_plan_and_create() {
+    use weaver_server_posting_store::ServerChoiceError;
+
+    let root = temp();
+    let files = inputs(root.path());
+    let a = Server::start();
+    let b = Server::start();
+    let instance = Instance::new(memory_db(), Some(pair_client((&a, 1), (&b, 1), true)));
+    let service = instance.start(true).await;
+
+    for (servers, refusal) in [
+        (vec![9], ServerChoiceError::Unknown(9)),
+        (vec![SERVER_B, 9], ServerChoiceError::Unknown(9)),
+        (
+            vec![SERVER_A, SERVER_B, SERVER_A],
+            ServerChoiceError::Repeated(SERVER_A),
+        ),
+    ] {
+        let planned = service
+            .plan(choosing(root.path(), &files, Some(servers.clone())))
+            .await
+            .unwrap_err();
+        assert_eq!(planned.code(), Some(codes::POSTING_SERVERS_INVALID));
+        assert_eq!(planned.servers_refused(), Some(refusal));
+        let created = service
+            .create(choosing(root.path(), &files, Some(servers)))
+            .await
+            .unwrap_err();
+        assert_eq!(created.code(), Some(codes::POSTING_SERVERS_INVALID));
+        assert_eq!(created.servers_refused(), Some(refusal));
+    }
+    assert!(service.list(None, None, 10).await.unwrap().is_empty());
+    assert_eq!(ServerChoiceError::Unknown(9).reason(), "SERVER_UNKNOWN");
+    assert_eq!(ServerChoiceError::Repeated(9).reason(), "SERVER_REPEATED");
+    service.shutdown().await;
+}
+
+// A job's choice is kept with it: after a restart mid-post it posts on to
+// the server it chose and to no other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_jobs_choice_survives_a_restart() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+    let a = Server::start();
+    let b = Arc::new(Server::start());
+    b.hold_at(3);
+    let folder = temp();
+    let path = folder.path().join("weaver.db");
+    let first = Instance::new(
+        Database::open(&path).unwrap(),
+        Some(pair_client((&a, 1), (&b, 1), true)),
+    );
+    let service = first.start(true).await;
+    let job = service
+        .create(choosing(root.path(), &files, Some(vec![SERVER_B])))
+        .await
+        .unwrap();
+    wait_holding(&b).await;
+    let stopping = {
+        let service = service.clone();
+        tokio::spawn(async move { service.shutdown().await })
+    };
+    b.open();
+    stopping.await.unwrap();
+    assert!(b.posted().len() < segments(&reference));
+    drop(service);
+
+    let second = Instance {
+        db: Database::open(&path).unwrap(),
+        work: first.work,
+        client: Some(pair_client((&a, 1), (&b, 1), true)),
+    };
+    let service = second.start(true).await;
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+    assert_eq!(row.servers, vec![SERVER_B]);
+    assert_eq!(read_nzb(&row), reference);
+    assert!(a.posted().is_empty());
+    no_repeats(&b.posted());
+    service.shutdown().await;
+}
+
+// A job takes its profile's servers unless it gives its own, an empty list
+// meaning every server that may post; a later change to the profile leaves
+// a job made from it as it was made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_profiles_servers_apply_unless_the_job_gives_its_own() {
+    let root = temp();
+    let files = inputs(root.path());
+    let a = Server::start();
+    let b = Server::start();
+    let instance = Instance::new(memory_db(), Some(pair_client((&a, 1), (&b, 1), true)));
+    let service = instance.start(true).await;
+    let profile = service
+        .save_profile(
+            "chosen".to_owned(),
+            PostingSettings::default(),
+            vec![SERVER_B],
+        )
+        .await
+        .unwrap();
+    assert_eq!(profile.servers, vec![SERVER_B]);
+    assert_eq!(service.profiles().await.unwrap()[0].servers, vec![SERVER_B]);
+    let from_profile = |servers: Option<Vec<u32>>| CreateRequest {
+        profile: Some("chosen".to_owned()),
+        ..choosing(root.path(), &files, servers)
+    };
+
+    assert_eq!(
+        service.plan(from_profile(None)).await.unwrap().servers,
+        vec![SERVER_B]
+    );
+    let taken = service.create(from_profile(None)).await.unwrap();
+    let own = service
+        .create(from_profile(Some(vec![SERVER_A])))
+        .await
+        .unwrap();
+    let every = service
+        .create(from_profile(Some(Vec::new())))
+        .await
+        .unwrap();
+    assert_eq!(taken.servers, vec![SERVER_B]);
+    assert_eq!(own.servers, vec![SERVER_A]);
+    assert!(every.servers.is_empty());
+
+    service
+        .save_profile(
+            "chosen".to_owned(),
+            PostingSettings::default(),
+            vec![SERVER_A],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        service.job(taken.id).await.unwrap().unwrap().servers,
+        vec![SERVER_B]
+    );
+    service.shutdown().await;
+}
+
+// A profile that lists a server twice is refused at save; one that lists a
+// server since deleted is refused when a job is planned or made from it,
+// naming that server, unless the job gives its own list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_profile_naming_a_deleted_server_is_refused_when_used() {
+    use weaver_server_posting_store::ServerChoiceError;
+
+    let root = temp();
+    let files = inputs(root.path());
+    let a = Server::start();
+    let b = Server::start();
+    let instance = Instance::new(memory_db(), None);
+    let client = Arc::new(Mutex::new(Some(pair_client((&a, 1), (&b, 1), true))));
+    let mut env = instance.env();
+    let source = Arc::clone(&client);
+    env.nntp = Arc::new(move || source.lock().unwrap().clone());
+    // The configured servers: A and B, then A alone once B is deleted.
+    let configured = Arc::new(Mutex::new(vec![SERVER_A, SERVER_B]));
+    let ids = Arc::clone(&configured);
+    env.server_ids = Arc::new(move || ids.lock().unwrap().clone());
+    let db = instance.db.clone();
+    blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+
+    let repeated = service
+        .save_profile(
+            "chosen".to_owned(),
+            PostingSettings::default(),
+            vec![SERVER_B, SERVER_B],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(repeated.code(), Some(codes::POSTING_SERVERS_INVALID));
+    assert_eq!(
+        repeated.servers_refused(),
+        Some(ServerChoiceError::Repeated(SERVER_B))
+    );
+    service
+        .save_profile(
+            "chosen".to_owned(),
+            PostingSettings::default(),
+            vec![SERVER_B, SERVER_A],
+        )
+        .await
+        .unwrap();
+
+    *configured.lock().unwrap() = vec![SERVER_A];
+    let from_profile = |servers: Option<Vec<u32>>| CreateRequest {
+        profile: Some("chosen".to_owned()),
+        ..choosing(root.path(), &files, servers)
+    };
+    let planned = service.plan(from_profile(None)).await.unwrap_err();
+    assert_eq!(planned.code(), Some(codes::POSTING_SERVERS_INVALID));
+    assert_eq!(
+        planned.servers_refused(),
+        Some(ServerChoiceError::Unknown(SERVER_B))
+    );
+    let created = service.create(from_profile(None)).await.unwrap_err();
+    assert_eq!(
+        created.servers_refused(),
+        Some(ServerChoiceError::Unknown(SERVER_B))
+    );
+    // The profile still reads as saved.
+    assert_eq!(
+        service.profiles().await.unwrap()[0].servers,
+        vec![SERVER_B, SERVER_A]
+    );
+    // A job's own list stands in for the profile's.
+    let plan = service
+        .plan(from_profile(Some(vec![SERVER_A])))
+        .await
+        .unwrap();
+    assert_eq!(plan.servers, vec![SERVER_A]);
+    service.shutdown().await;
+}
+
+// A job whose chosen server was deleted after it was made keeps the id,
+// never posts to another server, and holds with POSTING_NO_SERVER.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_whose_chosen_server_is_gone_holds() {
+    let a = Server::start();
+    let instance = Instance::new(memory_db(), None);
+    // A job made while B existed: its row as a create writes it.
+    let store = PostingStore::new(instance.db.clone());
+    let job = blocking(move || {
+        let id = store
+            .create(NewUploadJob {
+                kind: UploadKind::Usenet,
+                name: "show".to_owned(),
+                created_at: 1,
+                profile_name: None,
+                base_dir: "/base".to_owned(),
+                total_bytes: 1,
+                total_articles: 1,
+                staging_bytes: 0,
+                plan_format: 0,
+                plan: Vec::new(),
+                tags: Vec::new(),
+                servers: vec![SERVER_B],
+            })
+            .unwrap();
+        store.job(id).unwrap().unwrap()
+    })
+    .await;
+    assert_eq!(job.servers, vec![SERVER_B]);
+
+    // B is deleted: the client has A alone.
+    let client = Arc::new(Mutex::new(None::<Arc<NntpClient>>));
+    let only_a = {
+        use weaver_nntp::pool_fixtures::{FixtureServer, pool_client_of};
+        Arc::new(pool_client_of(
+            &[FixtureServer {
+                port: a.port,
+                stable_id: SERVER_A,
+                max_connections: 1,
+                posting_allowed: true,
+            }],
+            RouteDialer::direct_for_tests(),
+            RouteDialer::direct_for_tests(),
+        ))
+    };
+    *client.lock().unwrap() = Some(only_a);
+    let mut env = instance.env();
+    let source = Arc::clone(&client);
+    env.nntp = Arc::new(move || source.lock().unwrap().clone());
+    let db = instance.db.clone();
+    blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+    let held = wait_status(&service, job.id, UploadStatus::Held).await;
+    assert_eq!(held.error_code.as_deref(), Some(codes::POSTING_NO_SERVER));
+    assert_eq!(held.servers, vec![SERVER_B]);
+    assert!(a.posted().is_empty());
     service.shutdown().await;
 }

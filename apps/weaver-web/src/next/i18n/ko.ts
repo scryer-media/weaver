@@ -3449,6 +3449,16 @@ export const nextKo: LocaleDictionary = {
   "next.posting.serverPostingRoute": "게시 경로: {{name}}",
   "next.posting.serverDownloadRoute": "다운로드 경로: {{name}}",
   "next.posting.noPostingServers": "게시할 수 있는 서버가 없습니다.",
+  "next.posting.allPostingServers": "게시를 허용하는 모든 서버",
+  "next.posting.useProfileServers": "프로필의 서버 사용",
+  "next.posting.addServer": "서버 추가",
+  "next.posting.removeServer": "서버 빼기",
+  "next.posting.serverMayNotPost": "지금은 게시할 수 없음",
+  "next.posting.serverGone": "서버 {{id}}, 삭제됨",
+  "next.posting.help.servers":
+    "작업이 게시할 서버로, 이 순서대로 사용합니다. 선택하지 않으면 게시를 허용하는 모든 서버를 우선순위 순으로 사용합니다.",
+  "next.posting.help.profileServers":
+    "프로필의 작업이 게시할 서버로, 이 순서대로 사용합니다. 선택하지 않으면 게시를 허용하는 모든 서버를 우선순위 순으로 사용합니다.",
   "next.posting.preview": "미리 보기",
   "next.posting.start": "시작",
   "next.posting.profileName": "프로필 이름",

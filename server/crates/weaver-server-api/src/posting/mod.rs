@@ -11,7 +11,7 @@ pub use query::PostingQuery;
 
 use std::path::{Component, Path, PathBuf};
 
-use async_graphql::{Context, Result};
+use async_graphql::{Context, ErrorExtensions, Result};
 use weaver_server_core::jobs::model::POSTING_DISABLED;
 use weaver_server_core::posting::{CreateRequest, MAX_JOB_FILES, PostingError, PostingService};
 use weaver_server_core::settings::SharedConfig;
@@ -47,9 +47,21 @@ fn existing<'a>(ctx: &'a Context<'_>) -> Result<&'a PostingService> {
 }
 
 fn posting_error(error: PostingError) -> async_graphql::Error {
-    match error.code() {
+    let refused = error.servers_refused();
+    let graphql = match error.code() {
         Some(code) => graphql_error(code, error.to_string()),
         None => graphql_error("INTERNAL", error.to_string()),
+    };
+    // A refused server choice says why in `reason`, and names the server in
+    // `serverId` when it names one.
+    match refused {
+        Some(refused) => graphql.extend_with(|_, extensions| {
+            extensions.set("reason", refused.reason());
+            if let Some(id) = refused.server_id() {
+                extensions.set("serverId", id);
+            }
+        }),
+        None => graphql,
     }
 }
 
@@ -151,5 +163,6 @@ async fn request_of(ctx: &Context<'_>, input: PostingJobInputGql) -> Result<Crea
         profile: input.profile,
         overrides: input.overrides.map(Into::into).unwrap_or_default(),
         tags: input.tags,
+        servers: input.servers,
     })
 }

@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+import { useTranslate } from "@/lib/context/translate-context";
+import { Select } from "../../components/controls";
+import { RowIconButton } from "../../components/rows";
+import type { PostingServerChoice } from "./data";
+
+/**
+ * The servers a job or profile posts to, in the order it takes them, by
+ * host: chosen from the configured servers, moved up and down, removed. An
+ * empty list is every server that allows posting. A server that cannot post
+ * now is marked, and an id whose server was deleted is shown as such.
+ */
+export function ServerPicker({
+  value,
+  choices,
+  onChange,
+}: {
+  value: number[];
+  choices: PostingServerChoice[];
+  onChange: (next: number[]) => void;
+}) {
+  const t = useTranslate();
+  const byId = new Map(choices.map((server) => [server.id, server]));
+  const label = (server: PostingServerChoice) =>
+    server.active && server.postingAllowed
+      ? server.host
+      : `${server.host} (${t("next.posting.serverMayNotPost")})`;
+  const moved = (index: number, by: number) => {
+    const next = [...value];
+    const [id] = next.splice(index, 1);
+    next.splice(index + by, 0, id);
+    return next;
+  };
+  const left = choices.filter((server) => !value.includes(server.id));
+
+  return (
+    <div className="flex flex-col gap-2">
+      {value.length === 0 ? (
+        <span className="text-[12.5px] text-wv-muted">
+          {t("next.posting.allPostingServers")}
+        </span>
+      ) : (
+        value.map((id, index) => {
+          const server = byId.get(id);
+          return (
+            <span
+              key={id}
+              className="flex min-w-0 items-center gap-2 text-[12.5px]"
+            >
+              <span
+                className={`min-w-0 flex-1 truncate ${
+                  server && server.active && server.postingAllowed
+                    ? ""
+                    : "text-wv-muted"
+                }`}
+              >
+                {server
+                  ? label(server)
+                  : t("next.posting.serverGone", { id: String(id) })}
+              </span>
+              <RowIconButton
+                icon="moveUp"
+                label={t("next.routing.moveUp")}
+                disabled={index === 0}
+                onClick={() => onChange(moved(index, -1))}
+              />
+              <RowIconButton
+                icon="moveDown"
+                label={t("next.routing.moveDown")}
+                disabled={index === value.length - 1}
+                onClick={() => onChange(moved(index, 1))}
+              />
+              <RowIconButton
+                icon="remove"
+                label={t("next.posting.removeServer")}
+                onClick={() => onChange(value.filter((held) => held !== id))}
+              />
+            </span>
+          );
+        })
+      )}
+      {left.length > 0 ? (
+        <Select
+          value=""
+          label={t("next.posting.addServer")}
+          placeholder={t("next.posting.addServer")}
+          options={left.map((server) => ({
+            value: String(server.id),
+            label: label(server),
+          }))}
+          onChange={(next) => onChange([...value, Number(next)])}
+        />
+      ) : null}
+    </div>
+  );
+}

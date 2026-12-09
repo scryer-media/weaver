@@ -307,11 +307,18 @@ impl TestHarness {
             weaver_server_core::runtime::log_buffer::LogRingBuffer::with_default_capacity();
         let posting = match posting_enabled {
             Some(enabled) => {
-                let env = weaver_server_core::posting::PostingEnv::new(
+                let mut env = weaver_server_core::posting::PostingEnv::new(
                     tempdir.path().join("intermediate"),
                     tempdir.path().to_path_buf(),
                     Arc::new(|| None),
                 );
+                // The servers a job may choose are the configured ones, as
+                // the served app reads them.
+                let servers_config = shared_config.clone();
+                env.server_ids = Arc::new(move || {
+                    let config = servers_config.blocking_read();
+                    config.servers.iter().map(|server| server.id).collect()
+                });
                 Some(
                     weaver_server_core::posting::PostingService::start(db.clone(), env, enabled)
                         .await,

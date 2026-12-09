@@ -45,6 +45,7 @@ operator, and never retry the same input.
 | `POSTING_NO_FROM` | `PostingPlan`, `CreatePostingJob`: no layer names a From | Ask for the From. Offer to save it as a default. |
 | `POSTING_SETTINGS_INVALID` | A setting outside what can be posted with; a profile name that is blank, has a control character or is over 128 bytes | Fix the field the message names. |
 | `POSTING_PLAN_INVALID` | The inputs cannot be planned: none, unreadable, names that cannot be posted, too many, nothing with bytes, a PAR3 set over files that each hold under 40 bytes, or a PAR3 set or LZMA2 compression past the host's recovery memory; or `CreatePostingJob` has more than 32 tags or a tag over 64 bytes | Report the message. |
+| `POSTING_SERVERS_INVALID` | `PostingPlan`, `CreatePostingJob`, `SavePostingProfile`: `servers`, or the profile's, has an id with no server (`reason` `SERVER_UNKNOWN`), an id twice (`SERVER_REPEATED`), or over 50 ids (`TOO_MANY_SERVERS`); `serverId` names the id | Ask which servers to use. For a profile naming a deleted server, save the profile without it (operator's yes). |
 | `POSTING_PROFILE_NOT_FOUND` | `profile` names no saved profile | Re-read `PostingProfiles`. |
 | `POSTING_TOO_MANY_PROFILES` | `SavePostingProfile`: 200 profiles exist | The operator deletes one first. |
 | `POSTING_JOB_NOT_FOUND` | No upload job has that id | Re-read `UploadJobs`. |
@@ -57,7 +58,7 @@ operator, and never retry the same input.
 
 | `errorCode` | Meaning |
 |---|---|
-| `POSTING_NO_SERVER` | Held: no news server may be posted to. A server needs **Allow posting** on (`weaver-configure`). |
+| `POSTING_NO_SERVER` | Held: no news server may be posted to, or none of the servers the job chose may (each is off, does not allow posting, or was deleted). A server needs to be on with **Allow posting** (`weaver-configure`); the job goes on when one may. |
 | `POSTING_SAVE_FAILED` | Paused: the job's state could not be saved during its run; the text says why. `ResumeUploadJob` carries on from the last state saved. |
 | `POSTING_PLAN_INVALID` | The inputs could not be planned when the run started, or a 7z archive came out larger than the PAR3 set planned for it. |
 | `POSTING_INPUT_CHANGED` | An input changed between the plan and the post; the text names it. |

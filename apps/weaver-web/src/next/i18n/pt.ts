@@ -3552,6 +3552,16 @@ export const nextPt: LocaleDictionary = {
   "next.posting.serverPostingRoute": "Rota de publicação: {{name}}",
   "next.posting.serverDownloadRoute": "Rota de transferência: {{name}}",
   "next.posting.noPostingServers": "Nenhum servidor pode publicar.",
+  "next.posting.allPostingServers": "Todos os servidores que permitem publicar",
+  "next.posting.useProfileServers": "Usar os servidores do perfil",
+  "next.posting.addServer": "Adicionar servidor",
+  "next.posting.removeServer": "Remover servidor",
+  "next.posting.serverMayNotPost": "Não pode publicar agora",
+  "next.posting.serverGone": "Servidor {{id}}, eliminado",
+  "next.posting.help.servers":
+    "Os servidores onde a tarefa publica, por esta ordem. Sem escolha, todos os servidores que permitem publicar, por prioridade.",
+  "next.posting.help.profileServers":
+    "Os servidores onde as tarefas do perfil publicam, por esta ordem. Sem escolha, todos os servidores que permitem publicar, por prioridade.",
   "next.posting.preview": "Pré-visualizar",
   "next.posting.start": "Iniciar",
   "next.posting.profileName": "Nome do perfil",

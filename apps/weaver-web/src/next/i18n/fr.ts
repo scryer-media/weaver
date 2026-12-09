@@ -3595,6 +3595,17 @@ export const nextFr: LocaleDictionary = {
   "next.posting.serverPostingRoute": "Route de publication : {{name}}",
   "next.posting.serverDownloadRoute": "Route de téléchargement : {{name}}",
   "next.posting.noPostingServers": "Aucun serveur ne peut publier.",
+  "next.posting.allPostingServers":
+    "Tous les serveurs qui autorisent la publication",
+  "next.posting.useProfileServers": "Utiliser les serveurs du profil",
+  "next.posting.addServer": "Ajouter un serveur",
+  "next.posting.removeServer": "Retirer le serveur",
+  "next.posting.serverMayNotPost": "Ne peut pas publier maintenant",
+  "next.posting.serverGone": "Serveur {{id}}, supprimé",
+  "next.posting.help.servers":
+    "Les serveurs sur lesquels la tâche publie, dans cet ordre. Sans choix, tous les serveurs qui autorisent la publication, par priorité.",
+  "next.posting.help.profileServers":
+    "Les serveurs sur lesquels publient les tâches du profil, dans cet ordre. Sans choix, tous les serveurs qui autorisent la publication, par priorité.",
   "next.posting.preview": "Aperçu",
   "next.posting.start": "Lancer",
   "next.posting.profileName": "Nom du profil",

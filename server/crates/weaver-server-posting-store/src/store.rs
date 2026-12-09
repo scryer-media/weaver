@@ -24,14 +24,15 @@ use crate::model::{
     UploadJobRow, UploadKind, UploadStatus,
 };
 use crate::settings::{
-    MAX_PROFILES, POSTING_DEFAULTS_KEY, PostingSettings, SettingsDecodeError, check_profile_name,
-    decode_settings, encode_settings,
+    MAX_PROFILES, POSTING_DEFAULTS_KEY, PostingSettings, ServerChoiceError, SettingsDecodeError,
+    check_profile_name, check_servers, decode_profile, decode_settings, encode_profile,
+    encode_settings,
 };
 
 const JOB_COLUMNS: &str = "id, kind, name, status, created_at, started_at, settled_at, profile_name, \
      base_dir, total_bytes, total_articles, posted_articles, accepted_articles, failed_tries, \
      reposts, elapsed_ms, \
-     error_code, error_text, nzb_path, nzb_len, nzb_blake3, staging_dir";
+     error_code, error_text, nzb_path, nzb_len, nzb_blake3, staging_dir, servers";
 
 // The disk-fit pick's statements: the least staging over the queued jobs,
 // then the oldest queued job, of all or of those that fit.
@@ -56,6 +57,8 @@ pub enum StoreError {
     ProfileName(String),
     #[error("{0}")]
     Tags(String),
+    #[error(transparent)]
+    Servers(#[from] ServerChoiceError),
 }
 
 // The most tags one posting job takes, and the longest tag in bytes.
@@ -85,6 +88,9 @@ pub struct PostingProfile {
     pub id: i64,
     pub name: String,
     pub settings: PostingSettings,
+    // The servers its jobs post to, in the order they take them; empty for
+    // every server that may post.
+    pub servers: Vec<u32>,
 }
 
 // The posting tables of one database, and counts of the write
@@ -143,7 +149,24 @@ fn job_from_row(row: &SqlRow) -> Result<UploadJobRow, StateError> {
             .transpose()?,
         nzb_blake3,
         staging_dir: row.opt_text("staging_dir")?,
+        servers: match row.opt_text("servers")? {
+            Some(text) => decode_servers(&text)?,
+            None => Vec::new(),
+        },
     })
+}
+
+// A job's chosen servers as stored: a JSON array of ids, or none for every
+// server that may post.
+fn encode_servers(servers: &[u32]) -> Option<String> {
+    (!servers.is_empty()).then(|| serde_json::to_string(servers).unwrap_or_default())
+}
+
+fn decode_servers(text: &str) -> Result<Vec<u32>, StateError> {
+    let servers: Vec<u32> =
+        serde_json::from_str(text).map_err(|error| corrupt("servers", error))?;
+    check_servers(&servers).map_err(|error| corrupt("servers", error))?;
+    Ok(servers)
 }
 
 fn db_i64(value: u64) -> i64 {
@@ -222,6 +245,7 @@ where
             return Err(StoreError::StateTooLarge(job.plan.len()));
         }
         check_tags(&job.tags)?;
+        check_servers(&job.servers)?;
         let tagged = !job.tags.is_empty();
         let _writer = tagged.then(|| self.db.tag_cache().lock_writer());
         let datastore = self.db.datastore();
@@ -234,8 +258,8 @@ where
                     let id = db_i64(id);
                     tx.execute(
                         "INSERT INTO upload_jobs (id, kind, name, status, created_at, \
-                         profile_name, base_dir, total_bytes, total_articles, staging_bytes) \
-                         VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                         profile_name, base_dir, total_bytes, total_articles, staging_bytes, \
+                         servers) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                         &[
                             SqlArg::I64(id),
                             SqlArg::I64(job.kind.code()),
@@ -247,6 +271,7 @@ where
                             SqlArg::I64(db_i64(job.total_bytes)),
                             SqlArg::I64(db_i64(job.total_articles)),
                             SqlArg::I64(db_i64(job.staging_bytes)),
+                            SqlArg::OptText(encode_servers(&job.servers)),
                         ],
                     )
                     .await?;
@@ -916,10 +941,12 @@ where
         })?;
         rows.into_iter()
             .map(|(id, name, settings)| {
+                let (settings, servers) = decode_profile(&settings)?;
                 Ok(PostingProfile {
                     id,
                     name,
-                    settings: decode_settings(&settings)?,
+                    settings,
+                    servers,
                 })
             })
             .collect()
@@ -941,26 +968,31 @@ where
             .transpose()
         })?;
         row.map(|(id, name, settings)| {
+            let (settings, servers) = decode_profile(&settings)?;
             Ok(PostingProfile {
                 id,
                 name,
-                settings: decode_settings(&settings)?,
+                settings,
+                servers,
             })
         })
         .transpose()
     }
 
-    // Save profile `name`, made when there is none, refused past
-    // `MAX_PROFILES`.
+    // Save profile `name` with its chosen `servers`, made when there is
+    // none, refused past `MAX_PROFILES`, and for a list past its bound or
+    // naming a server twice.
     pub fn save_profile(
         &self,
         name: &str,
         settings: &PostingSettings,
+        servers: &[u32],
     ) -> Result<PostingProfile, StoreError> {
         if !check_profile_name(name) {
             return Err(StoreError::ProfileName(name.to_owned()));
         }
-        let text = encode_settings(settings)?;
+        check_servers(servers)?;
+        let text = encode_profile(settings, servers)?;
         let datastore = self.db.datastore();
         let owned = name.to_owned();
         let saved = self.db.run_sql_blocking(async move {
@@ -1013,6 +1045,7 @@ where
             id,
             name: name.to_owned(),
             settings: settings.clone(),
+            servers: servers.to_vec(),
         })
     }
 

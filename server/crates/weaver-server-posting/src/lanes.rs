@@ -2,12 +2,14 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // A posting run's lanes: each server of the live client that may be posted
-// to, in the pool's order, each through its own posting route.
+// to, in the pool's order or the order the job chose, each through its own
+// posting route.
 
 use weaver_nntp::BlockingPostLane;
 use weaver_nntp::NntpClient;
 use weaver_nntp::error::NntpError;
 use weaver_nntp::pool::{RouteRole, ServerId};
+use weaver_nntp::transfer::StableServerId;
 use weaver_posting::{NoLane, PoolLanes, PostingLanes, StopSignal};
 
 // The servers `client` may post to, and their connections in all.
@@ -17,6 +19,29 @@ pub fn posting_servers(client: &NntpClient) -> (Vec<ServerId>, usize) {
         .filter(|&index| pool.posting_allowed(index))
         .map(ServerId)
         .collect();
+    with_connections(client, servers)
+}
+
+// The servers a job with `chosen` servers posts to through `client`, in the
+// order it takes them, and their connections in all. A job that chose none
+// posts to every server that may post, in the pool's order; one that chose
+// some posts to those of them the client has and may post to, in its order,
+// and to no other.
+pub fn job_servers(chosen: &[u32], client: &NntpClient) -> (Vec<ServerId>, usize) {
+    if chosen.is_empty() {
+        return posting_servers(client);
+    }
+    let pool = client.pool();
+    let servers: Vec<ServerId> = chosen
+        .iter()
+        .filter_map(|&id| pool.server_for_stable_id(StableServerId(id)))
+        .filter(|server| pool.posting_allowed(server.0))
+        .collect();
+    with_connections(client, servers)
+}
+
+fn with_connections(client: &NntpClient, servers: Vec<ServerId>) -> (Vec<ServerId>, usize) {
+    let pool = client.pool();
     let connections = servers
         .iter()
         .map(|&server| pool.configured_connections(server).unwrap_or(0))

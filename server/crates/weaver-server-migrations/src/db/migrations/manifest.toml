@@ -2190,3 +2190,20 @@ kind = "sql"
 file = "migrations/0148_upload_job_accepted_articles/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 149
+description = "upload jobs keep the servers they chose"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0149_upload_job_servers/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0149_upload_job_servers/postgres.sql"
+engine = "postgres"
+scope = "all"
