@@ -171,6 +171,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.downloads.setPriority": "設定優先順序",
   "next.downloads.setCategory": "設定類別",
   "next.downloads.cancelTitle": "取消下載",
+  "next.downloads.cancelDeleteTorrentFiles": "同時刪除 Torrent 的檔案",
   "next.downloads.keepDownloading": "繼續下載",
   "next.downloads.bulk.paused.one": "已暫停 1 個下載",
   "next.downloads.bulk.paused.other": "已暫停 {{count}} 個下載",
@@ -3179,7 +3180,20 @@ export const nextZhTw: LocaleDictionary = {
   "next.refusal.VPN_CLIENT_OUTDATED":
     "供應商已不再接受此版本的 Weaver。請更新 Weaver。",
   "next.refusal.VPN_SESSION_REJECTED": "供應商拒絕了工作階段。請重新登入。",
-  "next.refusal.VPN_PROVIDER_UNREACHABLE": "無法透過預設對外路由連線到供應商。",
+  "next.refusal.VPN_PROVIDER_UNREACHABLE":
+    "預設對外路由上沒有任何路徑能連到 {{host}}。",
+  "next.refusal.VPN_PROVIDER_DNS_FAILED": "無法透過預設對外路由解析 {{host}}。",
+  "next.refusal.VPN_PROVIDER_ADDRESS_REFUSED":
+    "{{host}} 解析為私人或本機位址，因此 Weaver 未與其連線。如果 DNS 過濾器封鎖了此主機，請將其放行。",
+  "next.refusal.VPN_PROVIDER_TLS_FAILED":
+    "無法驗證 {{host}} 的憑證。檢查 HTTPS 的代理伺服器或安全性工具可能會造成此問題。",
+  "next.refusal.VPN_PROVIDER_TIMED_OUT": "{{host}} 未及時回應。",
+  "next.refusal.VPN_PROVIDER_CONNECTION_REFUSED":
+    "{{host}} 拒絕了連線。如果 DNS 過濾器封鎖了此主機，請將其放行。",
+  "next.refusal.VPN_PROVIDER_CONNECTION_FAILED":
+    "{{host}} 在回應前關閉了連線。",
+  "next.refusal.VPN_PROVIDER_REDIRECTED":
+    "{{host}} 以重新導向回應，而 Weaver 不會為此請求跟隨重新導向。",
   "next.refusal.VPN_PROVIDER_BAD_RESPONSE": "無法讀取供應商的回應。",
   "next.refusal.VPN_PROVIDER_ERROR": "供應商拒絕了要求（HTTP {{status}}）。",
   "next.refusal.VPN_VERIFICATION_INVALID": "驗證權杖與驗證方式必須一起提供。",

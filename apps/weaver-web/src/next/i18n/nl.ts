@@ -179,6 +179,8 @@ export const nextNl: LocaleDictionary = {
   "next.downloads.setPriority": "Prioriteit instellen",
   "next.downloads.setCategory": "Categorie instellen",
   "next.downloads.cancelTitle": "Downloads annuleren",
+  "next.downloads.cancelDeleteTorrentFiles":
+    "Ook de bestanden van torrents verwijderen",
   "next.downloads.keepDownloading": "Blijven downloaden",
   "next.downloads.bulk.paused.one": "1 download gepauzeerd",
   "next.downloads.bulk.paused.other": "{{count}} downloads gepauzeerd",
@@ -3433,7 +3435,20 @@ export const nextNl: LocaleDictionary = {
   "next.refusal.VPN_SESSION_REJECTED":
     "De provider heeft de sessie geweigerd. Meld je opnieuw aan.",
   "next.refusal.VPN_PROVIDER_UNREACHABLE":
-    "De provider kon niet worden bereikt via de route “Standaard uitgaand”.",
+    "Geen enkel pad op de route “Standaard uitgaand” bereikte {{host}}.",
+  "next.refusal.VPN_PROVIDER_DNS_FAILED":
+    "{{host}} kon niet worden opgezocht via de route “Standaard uitgaand”.",
+  "next.refusal.VPN_PROVIDER_ADDRESS_REFUSED":
+    "{{host}} verwijst naar een privé- of lokaal adres, dus Weaver heeft er geen verbinding mee gemaakt. Als een DNS-filter deze host blokkeert, sta hem dan toe.",
+  "next.refusal.VPN_PROVIDER_TLS_FAILED":
+    "Het certificaat van {{host}} kon niet worden geverifieerd. Een proxy of beveiligingsprogramma dat HTTPS inspecteert, kan dit veroorzaken.",
+  "next.refusal.VPN_PROVIDER_TIMED_OUT": "{{host}} antwoordde niet op tijd.",
+  "next.refusal.VPN_PROVIDER_CONNECTION_REFUSED":
+    "{{host}} weigerde de verbinding. Als een DNS-filter deze host blokkeert, sta hem dan toe.",
+  "next.refusal.VPN_PROVIDER_CONNECTION_FAILED":
+    "{{host}} sloot de verbinding voordat er een antwoord kwam.",
+  "next.refusal.VPN_PROVIDER_REDIRECTED":
+    "{{host}} antwoordde met een omleiding, en die volgt Weaver bij dit verzoek niet.",
   "next.refusal.VPN_PROVIDER_BAD_RESPONSE":
     "Het antwoord van de provider kon niet worden gelezen.",
   "next.refusal.VPN_PROVIDER_ERROR":

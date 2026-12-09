@@ -181,6 +181,7 @@ export const nextRu: LocaleDictionary = {
   "next.downloads.setPriority": "Задать приоритет",
   "next.downloads.setCategory": "Задать категорию",
   "next.downloads.cancelTitle": "Отменить загрузки",
+  "next.downloads.cancelDeleteTorrentFiles": "Также удалить файлы торрентов",
   "next.downloads.keepDownloading": "Продолжить загрузку",
   "next.downloads.bulk.paused.one": "Приостановлена 1 загрузка",
   "next.downloads.bulk.paused.other": "Приостановлено загрузок: {{count}}",
@@ -3477,7 +3478,20 @@ export const nextRu: LocaleDictionary = {
   "next.refusal.VPN_SESSION_REJECTED":
     "Провайдер отклонил сеанс. Войдите снова.",
   "next.refusal.VPN_PROVIDER_UNREACHABLE":
-    "Не удалось связаться с провайдером по маршруту «Исходящий по умолчанию».",
+    "Ни один путь на маршруте «Исходящий по умолчанию» не достиг {{host}}.",
+  "next.refusal.VPN_PROVIDER_DNS_FAILED":
+    "Не удалось разрешить имя {{host}} на маршруте «Исходящий по умолчанию».",
+  "next.refusal.VPN_PROVIDER_ADDRESS_REFUSED":
+    "{{host}} разрешается в частный или локальный адрес, поэтому Weaver не стал к нему обращаться. Если этот хост блокирует DNS-фильтр, разрешите его.",
+  "next.refusal.VPN_PROVIDER_TLS_FAILED":
+    "Не удалось проверить сертификат {{host}}. Причиной может быть прокси или средство защиты, проверяющее HTTPS.",
+  "next.refusal.VPN_PROVIDER_TIMED_OUT": "{{host}} не ответил вовремя.",
+  "next.refusal.VPN_PROVIDER_CONNECTION_REFUSED":
+    "{{host}} отказал в соединении. Если этот хост блокирует DNS-фильтр, разрешите его.",
+  "next.refusal.VPN_PROVIDER_CONNECTION_FAILED":
+    "{{host}} закрыл соединение, не ответив.",
+  "next.refusal.VPN_PROVIDER_REDIRECTED":
+    "{{host}} ответил перенаправлением, а Weaver не следует по нему для этого запроса.",
   "next.refusal.VPN_PROVIDER_BAD_RESPONSE":
     "Не удалось прочитать ответ провайдера.",
   "next.refusal.VPN_PROVIDER_ERROR":

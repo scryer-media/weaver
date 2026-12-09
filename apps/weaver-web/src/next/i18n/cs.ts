@@ -178,6 +178,7 @@ export const nextCs: LocaleDictionary = {
   "next.downloads.setPriority": "Nastavit prioritu",
   "next.downloads.setCategory": "Nastavit kategorii",
   "next.downloads.cancelTitle": "Zrušit stahování",
+  "next.downloads.cancelDeleteTorrentFiles": "Smazat také soubory torrentů",
   "next.downloads.keepDownloading": "Pokračovat ve stahování",
   "next.downloads.bulk.paused.one": "Pozastaveno 1 stahování",
   "next.downloads.bulk.paused.other": "Pozastaveno {{count}} stahování",
@@ -3412,7 +3413,20 @@ export const nextCs: LocaleDictionary = {
   "next.refusal.VPN_SESSION_REJECTED":
     "Poskytovatel odmítl relaci. Přihlaste se znovu.",
   "next.refusal.VPN_PROVIDER_UNREACHABLE":
-    "Poskytovatele se nepodařilo zastihnout přes trasu Výchozí odchozí.",
+    "Žádná cesta na trase Výchozí odchozí nedosáhla hostitele {{host}}.",
+  "next.refusal.VPN_PROVIDER_DNS_FAILED":
+    "Název {{host}} se na trase Výchozí odchozí nepodařilo přeložit.",
+  "next.refusal.VPN_PROVIDER_ADDRESS_REFUSED":
+    "{{host}} se překládá na soukromou nebo místní adresu, proto ho Weaver nekontaktoval. Pokud tohoto hostitele blokuje filtr DNS, povolte ho.",
+  "next.refusal.VPN_PROVIDER_TLS_FAILED":
+    "Certifikát hostitele {{host}} se nepodařilo ověřit. Může to způsobit proxy nebo bezpečnostní nástroj, který kontroluje HTTPS.",
+  "next.refusal.VPN_PROVIDER_TIMED_OUT": "{{host}} neodpověděl včas.",
+  "next.refusal.VPN_PROVIDER_CONNECTION_REFUSED":
+    "{{host}} odmítl připojení. Pokud tohoto hostitele blokuje filtr DNS, povolte ho.",
+  "next.refusal.VPN_PROVIDER_CONNECTION_FAILED":
+    "{{host}} ukončil připojení dříve, než odpověděl.",
+  "next.refusal.VPN_PROVIDER_REDIRECTED":
+    "{{host}} odpověděl přesměrováním, které Weaver u tohoto požadavku nenásleduje.",
   "next.refusal.VPN_PROVIDER_BAD_RESPONSE":
     "Odpověď poskytovatele nelze přečíst.",
   "next.refusal.VPN_PROVIDER_ERROR":
