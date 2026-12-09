@@ -923,22 +923,39 @@ impl Pipeline {
             // Jobs wait for a slot only while every slot is taken, by a job
             // holding one or one whose slot is being written. A job between
             // its submit and its admission is taking a slot, and a job paused
-            // has let its slot go on purpose: neither waits for one.
+            // has let its slot go on purpose: neither waits for one. Nor does
+            // a job that is leaving, or one kept for its post or for the
+            // disk: it would not start with a slot free, and says so on its
+            // row. Those kept are counted beside the ones that wait.
             let slots_taken = self.nzb_admitted.len() + self.nzb_admitting.len();
             if holder_unexplained {
                 let slots = self.admission_slots();
-                let waiting = if slots > 0 && slots_taken >= slots {
-                    self.jobs
+                let mut waiting = 0usize;
+                let mut kept_for_disk = 0usize;
+                let mut propagating = 0usize;
+                if slots > 0 && slots_taken >= slots {
+                    let without_slot = self
+                        .jobs
                         .iter()
                         .filter(|(id, state)| {
                             state.run_state != crate::RunState::Paused
                                 && !self.nzb_admitted.contains(*id)
                                 && !self.nzb_admitting.contains(*id)
                         })
-                        .count()
-                } else {
-                    0
-                };
+                        .map(|(id, _)| *id);
+                    for (_, standing) in self.slot_standings(without_slot) {
+                        use crate::pipeline::nzb_admission::SlotStanding;
+                        match standing {
+                            SlotStanding::Waiting | SlotStanding::Restoring => waiting += 1,
+                            SlotStanding::Disk(_) => kept_for_disk += 1,
+                            SlotStanding::Propagating => propagating += 1,
+                            SlotStanding::Held
+                            | SlotStanding::WriteOut
+                            | SlotStanding::Leaving
+                            | SlotStanding::Paused => {}
+                        }
+                    }
+                }
                 if waiting > 0
                     && let Some(suppressed_since_last) = self
                         .dispatch_slot_wait_log_throttle
@@ -946,6 +963,8 @@ impl Pipeline {
                 {
                     warn!(
                         waiting,
+                        kept_for_disk,
+                        propagating,
                         slots_held = self.nzb_admitted.len(),
                         slots_taken,
                         suppressed_since_last,
