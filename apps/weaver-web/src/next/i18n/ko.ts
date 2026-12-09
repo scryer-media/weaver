@@ -104,22 +104,9 @@ export const nextKo: LocaleDictionary = {
   "next.pagination.rows": "행",
   "next.pagination.range": "{{total}}개 중 {{from}}–{{to}}",
   "next.pagination.empty": "0개 중 0",
-  "next.routing.profilesUnreadable":
-    "프록시 프로필을 읽을 수 없습니다. 기존 할당은 그대로 유지됩니다.",
-  "next.routing.noRoutes": "프록시 경로 없음",
   "next.routing.proxyId": "프록시 #{{id}}",
-  "next.routing.disabled": "비활성화됨",
   "next.routing.moveUp": "위로 이동",
   "next.routing.moveDown": "아래로 이동",
-  "next.routing.addRoute": "프록시 경로 추가",
-  "next.routing.noneAvailable": "사용 가능한 프록시 없음",
-  "next.routing.addProxy": "프록시 추가…",
-  "next.routing.manage": "프록시 관리",
-  "next.routing.finalDirect": "최종 경로: 직접 연결",
-  "next.routing.finalBlocked": "최종 경로: 차단",
-  "next.routing.allowDirect": "최후 수단으로 직접 연결 허용",
-  "next.routing.cannotConnect":
-    "프록시도 직접 연결 대체 경로도 없으면 전혀 연결할 수 없습니다.",
   "next.routing.state.idle": "경로 유휴",
   "next.routing.state.proxy": "프록시 경로",
   "next.routing.state.direct": "직접 경로",
@@ -488,7 +475,6 @@ export const nextKo: LocaleDictionary = {
   "next.job.pipeline": "파이프라인",
   "next.job.outputFiles": "출력 파일",
   "next.job.eventLog": "이벤트 로그",
-  "next.job.releaseDetails": "릴리스 상세",
   "next.job.metadata": "메타데이터",
   "next.job.statusId": "작업 #{{id}}",
   "next.job.downloaded": "다운로드됨",
@@ -1673,8 +1659,6 @@ export const nextKo: LocaleDictionary = {
   "next.providers.username": "사용자 이름",
   "next.providers.password": "비밀번호",
   "next.providers.passwordKeep": "저장된 비밀번호를 유지하려면 비워 두세요.",
-  "next.providers.connectionsHelp":
-    "weaver가 동시에 열 수 있는 연결 수. 요금제에서 허용하는 수를 넘기지 마세요.",
   "next.providers.enabled": "사용",
   "next.providers.killSwitchHelp":
     "이 공급자를 사용하지 않는 상태로, 연결 테스트 없이, 나가는 경로 없이 저장합니다. 네트워크에서 경로를 설정한 다음 여기에서 사용하도록 설정하세요.",
@@ -1831,8 +1815,6 @@ export const nextKo: LocaleDictionary = {
     "저장하면 저장된 값이 삭제됩니다. 대신 바꾸려면 새 값을 입력하세요.",
   "next.proxies.typeLocked":
     "프로필의 유형은 바꿀 수 없습니다. 다른 유형을 쓰려면 새 프로필을 추가하세요.",
-  "next.routing.full":
-    "한 경로에는 프록시를 최대 {{count}}개까지 둘 수 있습니다.",
   "next.inspector.removeFailed": "이 다운로드를 제거하지 못했습니다.",
   "next.schedules.pauseWatchFolder": "감시 폴더 스캔 일시정지",
   "next.schedules.resumeWatchFolder": "감시 폴더 스캔 재개",
@@ -1895,8 +1877,6 @@ export const nextKo: LocaleDictionary = {
     "Weaver를 중지한 뒤 로그인 초기화와 새 부트스트랩 자격 증명으로 다시 시작하세요. 환경 변수의 비밀번호보다 비밀번호 파일이 더 안전합니다.",
   "next.login.docker": "Docker",
   "next.login.bareMetal": "직접 설치",
-  "next.login.trustedNetworks":
-    "또는 {{variable}}에 신뢰할 네트워크를 지정하면 해당 네트워크의 브라우저가 로그인 없이 관리자로 접속합니다.",
   "next.job.deleteSaveFiles": "삭제, 파일 유지",
   "next.job.deleteAllTitle": "모든 파일과 함께 삭제",
   "next.job.deleteAllBody":
@@ -2793,7 +2773,6 @@ export const nextKo: LocaleDictionary = {
   "next.addNzb.link": "링크",
   "next.addNzb.paused": "일시 정지 상태로 추가",
   "next.addNzb.existingDir": "이어받기 폴더",
-  "next.quota.remaining": "{{size}} 남음",
   "next.networking.egress.quota": "할당량",
   "next.networking.egress.enabled": "사용",
   "next.networking.egress.systemHelp":

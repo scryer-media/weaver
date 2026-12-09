@@ -105,22 +105,9 @@ export const nextJa: LocaleDictionary = {
   "next.pagination.rows": "行",
   "next.pagination.range": "{{from}}–{{to}} / {{total}}",
   "next.pagination.empty": "0 / 0",
-  "next.routing.profilesUnreadable":
-    "プロキシプロファイルを読み込めませんでした。既存の割り当てはそのまま維持されます。",
-  "next.routing.noRoutes": "プロキシルートなし",
   "next.routing.proxyId": "プロキシ #{{id}}",
-  "next.routing.disabled": "無効",
   "next.routing.moveUp": "上へ移動",
   "next.routing.moveDown": "下へ移動",
-  "next.routing.addRoute": "プロキシルートを追加",
-  "next.routing.noneAvailable": "利用できるプロキシがありません",
-  "next.routing.addProxy": "プロキシを追加…",
-  "next.routing.manage": "プロキシを管理",
-  "next.routing.finalDirect": "最終ルート: 直接接続",
-  "next.routing.finalBlocked": "最終ルート: ブロック",
-  "next.routing.allowDirect": "最後の手段として直接接続を許可する",
-  "next.routing.cannotConnect":
-    "プロキシも直接接続のフォールバックもないため、まったく接続できません。",
   "next.routing.state.idle": "ルート: アイドル",
   "next.routing.state.proxy": "ルート: プロキシ",
   "next.routing.state.direct": "ルート: 直接接続",
@@ -503,7 +490,6 @@ export const nextJa: LocaleDictionary = {
   "next.job.pipeline": "パイプライン",
   "next.job.outputFiles": "出力ファイル",
   "next.job.eventLog": "イベントログ",
-  "next.job.releaseDetails": "リリース詳細",
   "next.job.metadata": "メタデータ",
   "next.job.statusId": "ジョブ #{{id}}",
   "next.job.downloaded": "ダウンロード済み",
@@ -1709,8 +1695,6 @@ export const nextJa: LocaleDictionary = {
   "next.providers.password": "パスワード",
   "next.providers.passwordKeep":
     "保存済みのパスワードを使う場合は空欄のままにします。",
-  "next.providers.connectionsHelp":
-    "weaver が同時に開ける接続数。契約で許される数を超えないでください。",
   "next.providers.enabled": "有効",
   "next.providers.killSwitchHelp":
     "このプロバイダーを無効のまま、接続テストなしで、外に出る経路のない状態で保存します。ネットワークでルートを設定してから、ここで有効にしてください。",
@@ -1867,8 +1851,6 @@ export const nextJa: LocaleDictionary = {
     "保存すると保存済みの値は削除されます。置き換える場合は新しい値を入力してください。",
   "next.proxies.typeLocked":
     "プロファイルの種類は変更できません。別の種類を使うには新しいプロファイルを追加してください。",
-  "next.routing.full":
-    "1 つのルートに設定できるプロキシは最大 {{count}} 個です。",
   "next.inspector.removeFailed": "このダウンロードを削除できませんでした。",
   "next.schedules.pauseWatchFolder": "監視フォルダーのスキャンを一時停止",
   "next.schedules.resumeWatchFolder": "監視フォルダーのスキャンを再開",
@@ -1932,8 +1914,6 @@ export const nextJa: LocaleDictionary = {
     "Weaver を停止し、ログインのリセットと新しいブートストラップ認証情報を指定して再起動します。環境変数にパスワードを置くより、パスワードファイルの方が安全です。",
   "next.login.docker": "Docker",
   "next.login.bareMetal": "直接インストール",
-  "next.login.trustedNetworks":
-    "または {{variable}} に信頼できるネットワークを指定すると、そのネットワークのブラウザはサインインなしで管理者として利用できます。",
   "next.job.deleteSaveFiles": "削除（ファイルは残す）",
   "next.job.deleteAllTitle": "すべてのファイルごと削除",
   "next.job.deleteAllBody":
@@ -2857,7 +2837,6 @@ export const nextJa: LocaleDictionary = {
   "next.addNzb.link": "リンク",
   "next.addNzb.paused": "一時停止で追加",
   "next.addNzb.existingDir": "再開元フォルダ",
-  "next.quota.remaining": "残り {{size}}",
   "next.networking.egress.quota": "容量",
   "next.networking.egress.enabled": "有効",
   "next.networking.egress.systemHelp":

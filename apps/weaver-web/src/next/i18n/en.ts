@@ -112,22 +112,9 @@ export const nextEn: LocaleDictionary = {
   "next.pagination.rows": "Rows",
   "next.pagination.range": "{{from}}–{{to}} of {{total}}",
   "next.pagination.empty": "0 of 0",
-  "next.routing.profilesUnreadable":
-    "Proxy profiles could not be read. Existing assignments are kept as they are.",
-  "next.routing.noRoutes": "no proxy routes",
   "next.routing.proxyId": "Proxy #{{id}}",
-  "next.routing.disabled": "disabled",
   "next.routing.moveUp": "Move up",
   "next.routing.moveDown": "Move down",
-  "next.routing.addRoute": "Add a proxy route",
-  "next.routing.noneAvailable": "No proxies available",
-  "next.routing.addProxy": "Add a proxy…",
-  "next.routing.manage": "Manage proxies",
-  "next.routing.finalDirect": "Final route: direct",
-  "next.routing.finalBlocked": "Final route: blocked",
-  "next.routing.allowDirect": "Allow a direct connection as the final fallback",
-  "next.routing.cannotConnect":
-    "With no proxy and no direct fallback this consumer cannot connect at all.",
   "next.routing.state.idle": "route idle",
   "next.routing.state.proxy": "route proxy",
   "next.routing.state.direct": "route direct",
@@ -495,7 +482,6 @@ export const nextEn: LocaleDictionary = {
   "next.job.pipeline": "Pipeline",
   "next.job.outputFiles": "Output files",
   "next.job.eventLog": "Event log",
-  "next.job.releaseDetails": "Release details",
   "next.job.metadata": "Metadata",
   "next.job.statusId": "job #{{id}}",
   "next.job.downloaded": "Downloaded",
@@ -1683,8 +1669,6 @@ export const nextEn: LocaleDictionary = {
   "next.providers.username": "Username",
   "next.providers.password": "Password",
   "next.providers.passwordKeep": "Leave blank to keep the stored password.",
-  "next.providers.connectionsHelp":
-    "Connections weaver may open at once. Never exceed what the plan allows.",
   "next.providers.enabled": "Enabled",
   "next.providers.killSwitchHelp":
     "Save this provider switched off, untested, with nothing allowed out. Set its route under Networking, then enable it here.",
@@ -1841,7 +1825,6 @@ export const nextEn: LocaleDictionary = {
     "The stored value is removed when you save. Type a new one to replace it instead.",
   "next.proxies.typeLocked":
     "A profile keeps its type. Add a new profile to use another one.",
-  "next.routing.full": "A route holds at most {{count}} proxies.",
   "next.inspector.removeFailed": "Could not remove this download.",
   "next.schedules.pauseWatchFolder": "Pause watch folder scanning",
   "next.schedules.resumeWatchFolder": "Resume watch folder scanning",
@@ -1905,8 +1888,6 @@ export const nextEn: LocaleDictionary = {
     "Stop Weaver, then start it again with a login reset and new bootstrap credentials. A password file is safer than a password in the environment.",
   "next.login.docker": "Docker",
   "next.login.bareMetal": "Bare metal",
-  "next.login.trustedNetworks":
-    "Or list trusted networks in {{variable}} to let browsers on them in as administrators without signing in.",
   "next.job.deleteSaveFiles": "Delete, keep files",
   "next.job.deleteAllTitle": "Delete with all files",
   "next.job.deleteAllBody":
@@ -2798,7 +2779,6 @@ export const nextEn: LocaleDictionary = {
   "next.addNzb.link": "Link",
   "next.addNzb.paused": "Add paused",
   "next.addNzb.existingDir": "Resume from",
-  "next.quota.remaining": "{{size}} remaining",
   "next.networking.egress.quota": "Quota",
   "next.networking.egress.enabled": "Enabled",
   "next.networking.egress.systemHelp":

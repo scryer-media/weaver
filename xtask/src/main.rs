@@ -2568,6 +2568,12 @@ fn run_weaver_web_lint(ctx: &TaskContext, prefix: &'static str) -> Result<()> {
     run_streaming(&mut format_check, prefix)?;
     prefixed_ok(prefix, "Web format check passed");
 
+    prefixed_step(prefix, "Running web unit tests");
+    let mut unit_tests = ctx.command_in("npm", &web_dir);
+    unit_tests.arg("test");
+    run_streaming(&mut unit_tests, prefix)?;
+    prefixed_ok(prefix, "Web unit tests passed");
+
     prefixed_step(prefix, "Running GraphQL compatibility checker tests");
     let mut graphql_compat_tests = ctx.command_in("npm", &web_dir);
     graphql_compat_tests.args(["run", "test:graphql-compat"]);

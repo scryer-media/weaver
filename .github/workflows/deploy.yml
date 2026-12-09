@@ -146,6 +146,9 @@ jobs:
       - name: Format check
         working-directory: apps/weaver-web
         run: npm run format:check
+      - name: Unit tests
+        working-directory: apps/weaver-web
+        run: npm test
       - name: Build web app
         working-directory: apps/weaver-web
         run: npm run build

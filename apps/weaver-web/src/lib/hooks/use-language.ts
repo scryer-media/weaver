@@ -4,7 +4,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AVAILABLE_LANGUAGES,
-  DEFAULT_LANGUAGE,
   type LocaleCode,
   getLanguageLabel,
   loadLocaleDictionary,
@@ -30,9 +29,7 @@ function readStoredLanguageCode(): LocaleCode {
     readStorage(() => window.localStorage) ??
     readStorage(() => window.sessionStorage);
   if (!stored) {
-    const browserLanguage =
-      navigator.language.split("-")[0] ?? DEFAULT_LANGUAGE;
-    return normalizeLocale(browserLanguage);
+    return normalizeLocale(navigator.language);
   }
   return normalizeLocale(stored);
 }
@@ -82,8 +79,8 @@ export function useLanguage() {
     (
       key: string,
       values?: Record<string, string | number | boolean | null | undefined>,
-    ) => translateDictionary(dictionary, key, values),
-    [dictionary],
+    ) => translateDictionary(dictionary, key, values, uiLanguage),
+    [dictionary, uiLanguage],
   );
 
   const selectedLanguage = useMemo(
