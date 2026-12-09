@@ -320,3 +320,36 @@ pub fn torrent_step_ends(pipeline: &Pipeline) {
         JobId(TORRENT),
     );
 }
+
+// One dispatch pass, as a turn makes it.
+pub fn dispatch_pass(pipeline: &mut Pipeline) {
+    pipeline.dispatch_downloads_at(Instant::now());
+}
+
+// Where the diagnostics snapshot says the job stands with its slot: the
+// code, and the disk figures with it.
+pub fn slot_in_diagnostics(
+    pipeline: &Pipeline,
+    id: u64,
+) -> (Option<String>, Option<u64>, Option<u64>) {
+    let job = pipeline
+        .diagnostics_snapshot()
+        .jobs
+        .into_iter()
+        .find(|job| job.job_id == id)
+        .expect("the job is installed");
+    (job.slot, job.slot_disk_need_bytes, job.slot_disk_room_bytes)
+}
+
+// The slots the diagnostics snapshot counts: held, and writes out to take one.
+pub fn slots_in_diagnostics(pipeline: &Pipeline) -> (usize, usize) {
+    let slots = pipeline.diagnostics_snapshot().slots;
+    (slots.held, slots.take_writes_out)
+}
+
+// The job's slot is as it is while the write that takes it is out and has
+// not answered: not held, and not a candidate for another.
+pub fn slot_write_unanswered(pipeline: &mut Pipeline, id: u64) {
+    pipeline.nzb_admitted.remove(&JobId(id));
+    pipeline.nzb_admitting.insert(JobId(id));
+}

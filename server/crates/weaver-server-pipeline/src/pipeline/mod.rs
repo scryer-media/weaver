@@ -2279,6 +2279,9 @@ pub struct Pipeline {
     // warning. Every dispatch wake re-visits every job, so this one fires as
     // fast as the actor is woken until the job leaves the phase it is in.
     pub(super) dispatch_ineligible_log_throttle: download::JobLogThrottle,
+    // Rate limiter, per job, for the line naming a job the admission walk
+    // keeps from starting for the disk.
+    pub(super) disk_unadmitted_log_throttle: download::JobLogThrottle,
     // Rate limiter for the one warning about jobs waiting for a slot while
     // no job holding one downloads.
     pub(super) dispatch_slot_wait_log_throttle: weaver_log_throttle::KeyedThrottle<()>,
