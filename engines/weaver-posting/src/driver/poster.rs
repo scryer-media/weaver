@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// A posting worker: one thread, at most one posting lane. It takes the next
-// ready article, adds the headers its try goes out under, sends it, and hands
-// the answer to the ledger; with no article ready it takes the checks that
-// are due. It never reads a file, and lets an article's bytes go once it has
+// A posting worker: one thread, at most one posting lane. It takes the checks
+// that are due, a batch at a time, else the next ready article: it adds the
+// headers its try goes out under, sends it, and hands the answer to the
+// ledger. It never reads a file, and lets an article's bytes go once it has
 // been sent, whatever the answer. It gives its lane back once the job has had
 // nothing to send, no article to come and no check due for `IDLE_LANE_HOLD`,
 // and while its egress holds new articles, so the connection is free for
@@ -19,9 +19,9 @@ use weaver_nntp::post_article::{PostHeaders, write_headers};
 use weaver_nntp::upload::UploadWatch;
 use weaver_nntp::{BlockingPostLane, NntpError, PostDisposition, PostFailure};
 
-use super::ledger::{Ledger, Work, next_work};
+use super::ledger::{Ledger, State, Work, next_work, refusal_of};
 use super::stack::ReadyArticle;
-use super::{PostJobError, READ_CHUNK_BYTES, Run};
+use super::{PostJobError, READ_CHUNK_BYTES, Run, ServerRefusal};
 use crate::cancel::StopSignal;
 use crate::clock::Clock;
 use crate::holds::{PostHold, PostHoldCode};
@@ -266,7 +266,7 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
             }
         };
         let progress = run.progress;
-        let encoded_bytes = (head.len() + article.bytes.len() - article.ybegin_end) as u64;
+        let encoded_bytes = super::segment_bytes(article.bytes.len());
         // The first write is the head; each write after it that the lane
         // took carried some of the body.
         let mut writes = 0u64;
@@ -354,7 +354,9 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
         }
         run.progress.failures.fetch_add(1, Ordering::AcqRel);
         let verdict = failure.verdict();
-        if !verdict.keep_connection {
+        // A server that refuses the job is set aside: its lane closes, even
+        // where the connection would stay in step.
+        if !verdict.keep_connection || refusal_of(verdict.disposition).is_some() {
             self.discard(lane);
         }
         if verdict.disposition == PostDisposition::WaitForConnectionRoom {
@@ -377,7 +379,7 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
             message_id,
             encoded_bytes,
             body_sent,
-            (&failure.error, failure.point, verdict),
+            (&failure, verdict),
             now,
         );
         state.worked(now);
@@ -401,16 +403,19 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                 {
                     return Err(NoLaneNow::Again);
                 }
+                if state.stop.is_some() {
+                    return Err(NoLaneNow::Stopped);
+                }
                 let now = self.run.clock.now();
-                if state.redial_wait(&self.servers, now).is_some() {
+                // A server that refused the job is asked for no lane again.
+                let usable = self.usable(&state);
+                if state.redial_wait(&usable, now).is_some() {
                     return Err(NoLaneNow::BackingOff);
                 }
-                let backing_off = self
-                    .servers
-                    .iter()
-                    .any(|&server| state.backing_off(server, now));
-                let clear = backing_off.then(|| {
-                    self.servers
+                let backing_off = usable.iter().any(|&server| state.backing_off(server, now));
+                let set_aside = usable.len() != self.servers.len();
+                let clear = (backing_off || set_aside).then(|| {
+                    usable
                         .iter()
                         .copied()
                         .filter(|&server| !state.backing_off(server, now))
@@ -442,19 +447,34 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                         return Err(NoLaneNow::Again);
                     }
                     state.note_watch(acquired.server_id(), acquired.upload_watch());
+                    state.note_host(acquired.server_id(), acquired.host());
                     drop(state);
                     *lane = Some(acquired);
                 }
+                // The server refuses the job: it is set aside for the run,
+                // and the work goes to another server, or the job is held
+                // once none is left.
                 Err(NoLane::Stop {
+                    server,
                     disposition,
                     message,
                 }) => {
-                    shared.lock().stop_with(PostJobError::Stopped {
-                        disposition,
-                        message,
-                    });
+                    let refusal = refusal_of(disposition).unwrap_or(ServerRefusal::NotPermitted);
+                    shared.lock().refuse(server, refusal, message);
                     shared.woken.notify_all();
-                    return Err(NoLaneNow::Stopped);
+                    return Err(NoLaneNow::Again);
+                }
+                // Dials failed: each server's new lanes back off as after a
+                // lost connection, and the lane is asked again of the others.
+                Err(NoLane::DialFailed { servers }) => {
+                    let now = self.run.clock.now();
+                    let mut state = shared.lock();
+                    for server in servers {
+                        state.connection_faulted(server, now);
+                    }
+                    drop(state);
+                    shared.woken.notify_all();
+                    return Err(NoLaneNow::Again);
                 }
                 Err(NoLane::Busy) => return Err(NoLaneNow::Busy),
                 // Whether or not an idle download lane was recalled for it,
@@ -504,7 +524,10 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
     // lane could be dialled from is known to hold them: read from the
     // watches of lanes the job opened before, with no dial.
     fn known_hold(&self) -> Option<UploadWatch> {
-        let watches = self.ledger.shared.lock().known_watches(&self.servers)?;
+        let watches = {
+            let state = self.ledger.shared.lock();
+            state.known_watches(&self.usable(&state))?
+        };
         let mut held = None;
         for watch in watches {
             if watch.admitted().is_ok() {
@@ -513,6 +536,12 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
             held.get_or_insert(watch);
         }
         held
+    }
+
+    // The servers lanes come from that have not refused the job; none when
+    // the lanes name none.
+    fn usable(&self, state: &State) -> Vec<ServerId> {
+        state.usable(&self.servers)
     }
 
     // A lane the worker is done with for now, its connection in step.
@@ -567,10 +596,11 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
         let mut state = shared.lock();
         while !state.finished() && !state.switching && !shared.halted() {
             let now = self.run.clock.now();
-            let Some(until) = state.redial_wait(&self.servers, now) else {
+            let usable = self.usable(&state);
+            let Some(until) = state.redial_wait(&usable, now) else {
                 return;
             };
-            let unreachable = state.unreachable_at(&self.servers, now);
+            let unreachable = state.unreachable_at(&usable, now);
             let hold = PostHold::of(if unreachable.is_some_and(|at| at <= now) {
                 PostHoldCode::ServerUnreachable
             } else {
@@ -593,7 +623,8 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
     fn wait_backoff_end(&self) {
         let shared = &self.ledger.shared;
         let mut state = shared.lock();
-        let Some(until) = state.backoff_ends(&self.servers, self.run.clock.now()) else {
+        let usable = self.usable(&state);
+        let Some(until) = state.backoff_ends(&usable, self.run.clock.now()) else {
             return;
         };
         while !state.finished()

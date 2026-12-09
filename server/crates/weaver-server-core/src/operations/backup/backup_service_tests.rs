@@ -1489,6 +1489,7 @@ async fn a_restore_brings_back_posting_settings_and_routes_but_no_upload_job() {
                     articles: 1,
                 }),
                 error: None,
+                failure: None,
                 nzb: None,
             },
         )

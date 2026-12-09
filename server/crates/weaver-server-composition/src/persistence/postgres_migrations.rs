@@ -961,6 +961,46 @@ mod tests {
         .await;
     }
 
+    // 0150: an upload job kept before has no failure reason or last try, and
+    // a failed job's are stored as given.
+    #[tokio::test]
+    async fn postgres_0150_gives_upload_jobs_a_failure_reason_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 149, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+                     VALUES (10000, 'job', 0, 1, '/base')",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let failure = |pool: PgPool| async move {
+                sqlx::query_as::<_, (Option<String>, Option<i64>, Option<i64>)>(
+                    "SELECT error_reason, failed_reply_code, failed_message_ids \
+                     FROM upload_jobs WHERE id = 10000",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            };
+            assert_eq!(failure(pool.clone()).await, (None, None, None));
+            sqlx::query(
+                "UPDATE upload_jobs SET error_reason = 'REJECTED', failed_reply_code = 441, \
+                 failed_message_ids = 2 WHERE id = 10000",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                failure(pool).await,
+                (Some("REJECTED".to_owned()), Some(441), Some(2))
+            );
+        })
+        .await;
+    }
+
     async fn insert_v26_history_row(pool: &PgPool, job_id: i64, metadata: Option<&str>) {
         sqlx::query(
             "INSERT INTO job_history

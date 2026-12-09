@@ -551,7 +551,7 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
             file_crc32,
         };
         let encoded = encode(&input, self.job.line_length, measure);
-        let bytes = head.len() + measure.len();
+        let bytes = super::segment_bytes(measure.len());
         let (_, pcrc32) = encoded.map_err(|source| Some(self.article_error(post, source)))?;
         Ok((u32::try_from(bytes).unwrap_or(u32::MAX), pcrc32))
     }

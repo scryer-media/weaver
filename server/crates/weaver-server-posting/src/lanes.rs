@@ -198,13 +198,16 @@ impl LiveLanes {
 }
 
 // A lane from the first of `ids`, or of `only` when given, that has one now.
+// A server that refuses the job is answered at once, so the job sets it
+// aside and asks the others; servers whose dial failed are answered before
+// any wait, so each backs off and the others are asked.
 fn acquire_among(
     client: &NntpClient,
     ids: &[ServerId],
     only: Option<&[ServerId]>,
     stop: &StopSignal,
 ) -> Result<BlockingPostLane, NoLane> {
-    let mut refused = None;
+    let mut failed: Vec<ServerId> = Vec::new();
     let mut waiting = None;
     for &id in ids {
         if only.is_some_and(|only| !only.contains(&id)) {
@@ -213,9 +216,8 @@ fn acquire_among(
         match PoolLanes::new(client, id).acquire(stop) {
             Ok(lane) => return Ok(lane),
             Err(NoLane::Ended) => return Err(NoLane::Ended),
-            Err(stop @ NoLane::Stop { .. }) => {
-                refused.get_or_insert(stop);
-            }
+            Err(stop @ NoLane::Stop { .. }) => return Err(stop),
+            Err(NoLane::DialFailed { servers }) => failed.extend(servers),
             Err(other) => {
                 // Contended asks again at once; Busy waits; Full waits
                 // for a permit; a route with no leg that carries waits for
@@ -248,17 +250,16 @@ fn acquire_among(
             }
         }
     }
-    match (waiting, refused) {
-        (Some(waiting), _) => Err(waiting),
-        (None, Some(refused)) => Err(refused),
-        (None, None) => Err(NoLane::Busy),
+    if !failed.is_empty() {
+        return Err(NoLane::DialFailed { servers: failed });
     }
+    Err(waiting.unwrap_or(NoLane::Busy))
 }
 
 impl PostingLanes for LiveLanes {
     // A lane from the first server that has one now. One that refuses the
-    // job is passed over while another may still post; the job stops on a
-    // refusal only when every server refused it.
+    // job is answered so the job asks no more of it; the job is held only
+    // when every server it may post to refused it.
     fn acquire(&self, stop: &StopSignal) -> Result<BlockingPostLane, NoLane> {
         self.acquire_among(None, stop)
     }

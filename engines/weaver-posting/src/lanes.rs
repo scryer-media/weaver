@@ -40,10 +40,19 @@ pub enum NoLane {
     // The posting route has no leg up, or its own probe holds every
     // connection its legs take: wait for a leg that carries.
     RouteDown,
-    // The server will not post for this job: the job stops.
+    // `server` will not post for this job: it refuses its account or login,
+    // or does not allow posting. The job asks no more lanes of it in this
+    // run, and is held once every server it may post to refused it.
     Stop {
+        server: ServerId,
         disposition: PostDisposition,
         message: String,
+    },
+    // Dials to `servers` failed (no connection, or a refusal before the
+    // login for want of room): each one's new lanes back off as after a
+    // lost connection.
+    DialFailed {
+        servers: Vec<ServerId>,
     },
 }
 
@@ -174,18 +183,21 @@ impl PostingLanes for PoolLanes<'_> {
                 Err(BlockingBodyLaneAcquireError::RouteCapacity(error)) => error,
                 Err(BlockingBodyLaneAcquireError::CredentialsRefused { error, .. }) => {
                     return Err(NoLane::Stop {
+                        server: self.server,
                         disposition: PostDisposition::WaitForCredentials,
                         message: error.to_string(),
                     });
                 }
                 Err(BlockingBodyLaneAcquireError::Other(NntpError::PostingNotPermitted)) => {
                     return Err(NoLane::Stop {
+                        server: self.server,
                         disposition: PostDisposition::ServerRefusesPosting,
                         message: NntpError::PostingNotPermitted.to_string(),
                     });
                 }
                 Err(BlockingBodyLaneAcquireError::Other(NntpError::TlsRequired)) => {
                     return Err(NoLane::Stop {
+                        server: self.server,
                         disposition: PostDisposition::ServerConfiguration,
                         message: NntpError::TlsRequired.to_string(),
                     });
@@ -216,6 +228,18 @@ impl PostingLanes for PoolLanes<'_> {
                         servers: vec![self.server],
                     });
                 }
+                // The dial failed: no connection, or the server turned it
+                // away for want of room before the login.
+                Err(
+                    BlockingBodyLaneAcquireError::Other(_)
+                    | BlockingBodyLaneAcquireError::ProviderCapacity(NntpError::TooManyConnections),
+                ) => {
+                    return Err(NoLane::DialFailed {
+                        servers: vec![self.server],
+                    });
+                }
+                // Held off or recovering in the pool, or out of its health:
+                // that clears by itself.
                 Err(_) => return Err(NoLane::Busy),
             };
             let joined = self.client.pool().join_route_line(

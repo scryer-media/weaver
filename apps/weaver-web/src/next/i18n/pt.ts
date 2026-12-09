@@ -3523,6 +3523,37 @@ export const nextPt: LocaleDictionary = {
     "Todas as ligações ao servidor estão em uso; a aguardar uma",
   "next.posting.hold.POSTING_HELD_SERVER_BUSY":
     "O servidor não dá ligação por agora; nova tentativa em breve",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Todos os servidores recusaram a conta ou o seu início de sessão",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Todos os servidores recusaram a publicação",
+  "next.posting.reason.REJECTED":
+    "O servidor rejeitou um artigo, também com um Message-ID novo",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "Um artigo nunca foi encontrado no servidor após a publicação",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "Um artigo foi reenviado demasiadas vezes após erros do servidor",
+  "next.posting.reason.CHECK_FAILED":
+    "Não foi possível verificar um artigo no servidor",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "A ligação de um artigo caiu demasiadas vezes",
+  "next.posting.reason.INPUT_CHANGED":
+    "Um ficheiro de entrada mudou durante a publicação",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "Não foi possível ler um ficheiro de entrada durante a publicação",
+  "next.posting.lastTry": "Última tentativa",
+  "next.posting.lastTry.server": "Servidor",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.stage": "Fase",
+  "next.posting.lastTry.reply": "Última resposta",
+  "next.posting.lastTry.sends": "Envios",
+  "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.posting.stage.DIAL": "A ligar",
+  "next.posting.stage.LOGIN": "A iniciar sessão",
+  "next.posting.stage.AT_POST": "No POST",
+  "next.posting.stage.SENDING": "A enviar o artigo",
+  "next.posting.stage.AWAITING_REPLY": "A aguardar a resposta",
+  "next.posting.stage.CHECK": "A verificar",
   "next.posting.elapsed": "Decorrido",
   "next.posting.firstRunTitle": "Antes da primeira tarefa",
   "next.posting.firstRunNote":

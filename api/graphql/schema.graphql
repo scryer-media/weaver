@@ -2794,8 +2794,12 @@ type MutationRoot {
 	savePostingDefaults(settings: PostingJobSettingsInput!): PostingJobSettings!
 	"""
 	Save a posting profile under `name`, replacing one of that name.
+	`servers` are the ids of the servers its jobs post to, in the order
+	they take them; empty, null or left out, for every server that may post.
+	An id listed twice, or one with no server, is refused with
+	`POSTING_SERVERS_INVALID`.
 	"""
-	savePostingProfile(name: String!, settings: PostingJobSettingsInput!): PostingProfile!
+	savePostingProfile(name: String!, settings: PostingJobSettingsInput!, servers: [Int!]): PostingProfile!
 	"""
 	Delete the posting profile `name`: whether there was one. Jobs made
 	from it keep their frozen settings.
@@ -3755,6 +3759,15 @@ input PostingJobInput {
 	refused with `POSTING_PLAN_INVALID`.
 	"""
 	tags: [String!]! = []
+	"""
+	The ids of the servers it posts to, in the order it takes them, in
+	place of its profile's: null takes the profile's list, an empty list
+	every server that may post. Fixed when the job is made. An id listed
+	twice, or one with no server, is refused with
+	`POSTING_SERVERS_INVALID`; a server that may not post now is kept,
+	and the job waits for one of its servers.
+	"""
+	servers: [Int!]
 }
 
 """
@@ -3920,9 +3933,17 @@ type PostingPlan {
 	par3RecordsEmptyEntries: Boolean!
 	settings: PostingResolvedSettings!
 	"""
-	The servers it would post to, by their saved settings: each active
-	server that may post, in the order they are taken (priority, then
-	id), with the route its posts take. Read when asked for.
+	The ids of the servers it chose, in the order it takes them: its
+	own list, or else its profile's. Empty when it posts to every server
+	that may post.
+	"""
+	servers: [Int!]!
+	"""
+	The servers it would post to, by their saved settings, with the
+	route its posts take. Chose none: each active server that may post,
+	in the order they are taken (priority, then id). Chose some: those
+	of them that exist, in its order, each with whether it may post now.
+	Read when asked for.
 	"""
 	postingServers: [PostingServerRoute!]!
 }
@@ -3933,6 +3954,13 @@ A saved posting profile.
 type PostingProfile {
 	name: String!
 	settings: PostingJobSettings!
+	"""
+	The ids of the servers its jobs post to, in the order they take
+	them; empty for every server that may post. An id whose server was
+	deleted stays until the profile is saved again; a job planned from
+	the profile then is refused with `POSTING_SERVERS_INVALID`.
+	"""
+	servers: [Int!]!
 }
 
 """
@@ -4035,6 +4063,12 @@ type PostingServerRoute {
 	answer.
 	"""
 	route: Route
+	"""
+	Whether it can be posted to now: it is active and allows posting. A
+	server a job chose that cannot is listed with false, and the job
+	posts to none of them until one can.
+	"""
+	mayPost: Boolean!
 }
 
 """
@@ -9244,6 +9278,39 @@ A multipart file upload
 scalar Upload
 
 """
+The last try of a part a failed upload job did not deliver.
+"""
+type UploadFailedTry {
+	"""
+	The host of the server it went to; never its login.
+	"""
+	server: String
+	messageId: String!
+	"""
+	Where it stood: `DIAL`, `LOGIN`, `AT_POST`, `SENDING`,
+	`AWAITING_REPLY` or `CHECK`.
+	"""
+	stage: String!
+	"""
+	The server's last reply code to it.
+	"""
+	replyCode: Int
+	"""
+	The server's last reply text, control characters removed and cut
+	short.
+	"""
+	replyText: String
+	"""
+	Its POSTs in the job's last run.
+	"""
+	sends: Int!
+	"""
+	The Message-IDs it has had.
+	"""
+	messageIds: Int!
+}
+
+"""
 An upload job. Its counts are as last saved; `progress` reads a running
 job's counts from memory.
 """
@@ -9283,6 +9350,18 @@ type UploadJob {
 	errorCode: String
 	errorText: String
 	"""
+	Why it failed, beside `errorCode`, when it says: for
+	`POSTING_POST_FAILED`, `REJECTED`, `LOST_SENDS_EXHAUSTED`,
+	`CHECK_NEVER_FOUND`, `RESENDS_EXHAUSTED`, `CHECK_FAILED`,
+	`INPUT_CHANGED`, `INPUT_UNREADABLE` and others. Stable.
+	"""
+	errorReason: String
+	"""
+	The last try of the part that was not delivered, when the job failed
+	on one.
+	"""
+	failedTry: UploadFailedTry
+	"""
 	The NZB's length in bytes, once written.
 	"""
 	nzbLength: Int
@@ -9297,6 +9376,12 @@ type UploadJob {
 	"""
 	nzbIncomplete: Boolean!
 	"""
+	The ids of the servers it chose when it was made, in the order it
+	takes them; empty when it posts to every server that may post. An id
+	whose server was deleted stays, and is never posted to.
+	"""
+	servers: [Int!]!
+	"""
 	Its progress while a run is under way for it; null otherwise.
 	"""
 	progress: PostingProgress
@@ -9306,10 +9391,12 @@ type UploadJob {
 	tags: [String!]!
 	"""
 	The servers it posts to and the route each one's posts take, by the
-	saved settings now: each active server that may post, in the order
-	they are taken (priority, then id). The servers and routes a job
-	used are not stored, so a settled job (posted, failed or cancelled)
-	answers null. Read when asked for, once for a whole page.
+	saved settings now. Chose none: each active server that may post, in
+	the order they are taken (priority, then id). Chose some: those of
+	them that exist, in its order, each with whether it may post now.
+	The servers and routes a job used are not stored, so a settled job
+	(posted, failed or cancelled) answers null. Read when asked for,
+	once for a whole page.
 	"""
 	postingServers: [PostingServerRoute!]
 }

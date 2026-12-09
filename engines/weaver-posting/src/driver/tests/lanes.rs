@@ -527,3 +527,321 @@ fn the_hold_follows_each_wait_and_clears_on_the_first_article_sent() {
     );
     assert_eq!(after, None);
 }
+
+// Lanes whose first `failures` dials fail (no connection), each ask noted
+// with the clock's time.
+struct DialFailing<'a> {
+    inner: PoolLanes<'a>,
+    clock: &'a ManualClock,
+    failures: Mutex<u32>,
+    asked: Mutex<Vec<Duration>>,
+}
+
+impl PostingLanes for DialFailing<'_> {
+    fn acquire(&self, stop: &StopSignal) -> Result<BlockingPostLane, NoLane> {
+        self.asked.lock().unwrap().push(self.clock.now());
+        let mut failures = self.failures.lock().unwrap();
+        if *failures > 0 {
+            *failures -= 1;
+            return Err(NoLane::DialFailed {
+                servers: vec![ServerId(0)],
+            });
+        }
+        drop(failures);
+        self.inner.acquire(stop)
+    }
+
+    fn wait_for_room(&self, error: &NntpError, stop: &StopSignal) -> bool {
+        self.inner.wait_for_room(error, stop)
+    }
+}
+
+// The asks for a lane of a one-article job whose first `failures` dials
+// fail, and the job's hold at each wait.
+fn through_dial_failures(failures: u32) -> (Vec<Duration>, Vec<(Duration, Option<PostHoldCode>)>) {
+    let files = make_files(&[50_000]);
+    let harness = Harness::new(Script::default(), 1);
+    let mut job = job(&files, 1);
+    job.check = false;
+    let lanes = DialFailing {
+        inner: PoolLanes::new(&harness.client, ServerId(0)),
+        clock: &harness.clock,
+        failures: Mutex::new(failures),
+        asked: Mutex::new(Vec::new()),
+    };
+    let reads = std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = harness.run_on(&job, &lanes);
+            harness.clock.finish();
+            result
+        });
+        let mut reads = Vec::new();
+        while let Some(at) = harness.clock.wait_quiet(threads(&job)) {
+            reads.push((at, harness.progress.holds.current().map(|hold| hold.code)));
+            harness.clock.advance_to(at);
+        }
+        running.join().unwrap().expect("the job is delivered");
+        reads
+    });
+    assert_eq!(harness.server.lock().articles().len(), 1);
+    assert_eq!(harness.progress.holds.current(), None);
+    (lanes.asked.into_inner().unwrap(), reads)
+}
+
+// Failed dials back the server off as lost connections do: 1, 2, 4 ... s,
+// to 60 s, with one timer, and the job is held as backing off.
+#[test]
+fn failed_dials_back_the_server_off_doubling_to_the_cap() {
+    let (asked, reads) = through_dial_failures(8);
+    assert_eq!(asked, secs(&[0, 1, 3, 7, 15, 31, 63, 123, 183]));
+    assert_eq!(asked, dials_after_faults(9));
+    assert!(
+        reads
+            .iter()
+            .all(|(_, hold)| *hold == Some(PostHoldCode::ServerBackingOff)),
+        "{reads:?}"
+    );
+    assert_eq!(reads.len(), 8, "one wait per failed dial");
+}
+
+// Dials that keep failing for `UNREACHABLE_AFTER` hold the job as the
+// server unreachable from then on.
+#[test]
+fn dials_failing_past_the_unreachable_bound_hold_the_job_as_unreachable() {
+    let (asked, reads) = through_dial_failures(11);
+    assert_eq!(asked, dials_after_faults(12));
+    let unreachable = UNREACHABLE_AFTER;
+    for (at, hold) in &reads {
+        let expected = if *at <= unreachable {
+            PostHoldCode::ServerBackingOff
+        } else {
+            PostHoldCode::ServerUnreachable
+        };
+        assert_eq!(*hold, Some(expected), "at {at:?}: {reads:?}");
+    }
+    assert!(reads.iter().any(|(at, _)| *at == unreachable));
+    assert!(reads.iter().any(|(at, _)| *at > unreachable));
+}
+
+// A dial that fails, then a route with no leg up: the route's hold is shown,
+// not the backoff's.
+#[test]
+fn a_route_down_after_a_failed_dial_shows_the_route() {
+    let (asked, _) = holds_through(vec![
+        NoLane::DialFailed {
+            servers: vec![ServerId(0)],
+        },
+        NoLane::RouteDown,
+    ]);
+    assert_eq!(
+        asked,
+        vec![
+            None,
+            Some(PostHoldCode::ServerBackingOff),
+            Some(PostHoldCode::RouteDown),
+        ]
+    );
+}
+
+// Lanes from a client's first two servers, in order: what `LiveLanes` does
+// in the server, with a server that refuses the job answered at once.
+struct TwoServers<'a> {
+    client: &'a NntpClient,
+}
+
+impl PostingLanes for TwoServers<'_> {
+    fn acquire(&self, stop: &StopSignal) -> Result<BlockingPostLane, NoLane> {
+        self.acquire_from(&[ServerId(0), ServerId(1)], stop)
+    }
+
+    fn servers(&self) -> Vec<ServerId> {
+        vec![ServerId(0), ServerId(1)]
+    }
+
+    fn acquire_from(
+        &self,
+        servers: &[ServerId],
+        stop: &StopSignal,
+    ) -> Result<BlockingPostLane, NoLane> {
+        let mut last = NoLane::Busy;
+        for &server in servers {
+            match PoolLanes::new(self.client, server).acquire(stop) {
+                Ok(lane) => return Ok(lane),
+                Err(stop @ NoLane::Stop { .. }) => return Err(stop),
+                Err(other) => last = other,
+            }
+        }
+        Err(last)
+    }
+
+    fn wait_for_room(&self, _: &NntpError, _: &StopSignal) -> bool {
+        false
+    }
+}
+
+// A client of two scripted servers. A server whose script asks a login is
+// given its username with a wrong password, so it refuses the login.
+fn two_servers(first: Script, second: Script) -> (Server, Server, NntpClient) {
+    let wrong = |script: &Script| {
+        script
+            .login
+            .as_ref()
+            .map(|(name, _)| (name.clone(), "wrong-password".to_owned()))
+    };
+    let logins = [wrong(&first), wrong(&second)];
+    let first = Server::start(first);
+    let second = Server::start(second);
+    let server = |port, stable_id| weaver_nntp::pool_fixtures::FixtureServer {
+        port,
+        stable_id,
+        max_connections: 2,
+        download: RouteDialer::direct_for_tests(),
+        post: None,
+        posting_allowed: true,
+    };
+    let [first_login, second_login] = logins;
+    let client = weaver_nntp::pool_fixtures::pool_client_of_logins(vec![
+        (server(first.port, 1), first_login),
+        (server(second.port, 2), second_login),
+    ]);
+    (first, second, client)
+}
+
+// A server that refuses posting (440 on a live lane), or the account (at
+// login), is set aside: the article goes to the other server uncharged, and
+// the refusing server is asked nothing more.
+#[test]
+fn a_refusing_server_is_set_aside_and_the_other_posts() {
+    let refusing = [
+        Script {
+            refuse_offers: true,
+            ..Script::default()
+        },
+        Script {
+            login: Some(("user".into(), "password".into())),
+            ..Script::default()
+        },
+    ];
+    for (case, script) in refusing.into_iter().enumerate() {
+        let files = make_files(&[3 * 65_536]);
+        let (refuser, poster, client) = two_servers(script, Script::default());
+        let harness = Harness::with(poster, client);
+        let job = job(&files, 1);
+        let lanes = TwoServers {
+            client: &harness.client,
+        };
+        let posted = harness
+            .run_on(&job, &lanes)
+            .unwrap_or_else(|error| panic!("case {case}: {error:?}"));
+        assert_eq!(posted.files.len(), 1);
+        let refused = refuser.lock();
+        assert!(refused.offers() <= 1, "case {case}: one POST at most");
+        assert!(refused.articles().is_empty(), "case {case}");
+        assert_eq!(refused.connections, 1, "case {case}: no second dial");
+        // The account case is refused at its one login, before any POST.
+        if case == 1 {
+            assert_eq!(refused.logins, vec![false], "case {case}");
+            assert_eq!(refused.offers(), 0, "case {case}");
+        }
+        let state = harness.server.lock();
+        assert_eq!(state.articles().len(), 3, "case {case}");
+        assert_eq!(
+            harness.progress.reposts.load(Ordering::SeqCst),
+            0,
+            "case {case}: nothing charged"
+        );
+    }
+}
+
+// Every server refusing holds the job: as not permitted when each refused
+// posting, as the account when one refused that.
+#[test]
+fn every_server_refusing_stops_the_job_to_be_held() {
+    let refuse = || Script {
+        refuse_offers: true,
+        ..Script::default()
+    };
+    let login = || Script {
+        login: Some(("user".into(), "password".into())),
+        ..Script::default()
+    };
+    for (first, second, expected) in [
+        (refuse(), refuse(), ServerRefusal::NotPermitted),
+        (login(), refuse(), ServerRefusal::Account),
+    ] {
+        let files = make_files(&[50_000]);
+        let (first, second, client) = two_servers(first, second);
+        let harness = Harness::with(second, client);
+        let job = job(&files, 1);
+        let lanes = TwoServers {
+            client: &harness.client,
+        };
+        match harness.run_on(&job, &lanes) {
+            Err(PostJobError::ServersRefused { refusal, .. }) => assert_eq!(refusal, expected),
+            other => panic!("the job is held: {other:?}"),
+        }
+        assert!(first.lock().articles().is_empty());
+        assert!(harness.server.lock().articles().is_empty());
+        assert_eq!(harness.progress.bytes_posted.load(Ordering::SeqCst), 0);
+    }
+}
+
+// A check that falls due while articles are still to be sent goes out at
+// the next batch boundary, before the next article.
+#[test]
+fn a_due_check_goes_before_the_next_article() {
+    let files = make_files(&[3 * 65_536]);
+    let harness = Harness::new(
+        Script {
+            gate_reply: Some(1),
+            ..Script::default()
+        },
+        1,
+    );
+    let job = job(&files, 1);
+    let lanes = harness.dial_log();
+    let gate = ReadGate::default();
+    let run = Run {
+        job: &job,
+        lanes: &lanes,
+        clock: &harness.clock,
+        buffer: &harness.buffer,
+        progress: &harness.progress,
+        cancel: &harness.cancel,
+        resume: PostResume::NONE,
+    };
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = run.post(&[0], vec![gated_reader(&job, &files, &gate)]);
+            harness.clock.finish();
+            result
+        });
+        // The first article's reply is held while the second is shipped.
+        gate.let_through(2);
+        gate.wait_at(2);
+        drop(harness.server.wait_until(|state| {
+            state
+                .events
+                .iter()
+                .any(|event| matches!(event, Event::Held))
+        }));
+        harness.server.open_gate();
+        gate.let_through(3);
+        harness.clock.run_quiet(threads(&job));
+        assert!(running.join().unwrap().is_ok());
+    });
+    let first = message_id(&job, 0, 0, 0);
+    let second = message_id(&job, 0, 1, 0);
+    let state = harness.server.lock();
+    let checked = state
+        .events
+        .iter()
+        .position(|event| matches!(event, Event::Stat { id, .. } if *id == first))
+        .expect("the first article is checked");
+    let sent = state
+        .events
+        .iter()
+        .position(|event| matches!(event, Event::Article { id, .. } if *id == second))
+        .expect("the second article is sent");
+    assert!(checked < sent, "{:?}", state.events);
+}

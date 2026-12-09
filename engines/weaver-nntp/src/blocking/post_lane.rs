@@ -53,6 +53,9 @@ pub struct PostFailure {
     // `ConnectionOutcome::route_lost`): a failure of its transport then says
     // nothing of the server.
     pub route_lost: bool,
+    // The server's reply line behind the failure, when it answered: its
+    // code and text as the server sent them.
+    pub reply: Option<(u16, String)>,
 }
 
 impl PostFailure {
@@ -62,6 +65,15 @@ impl PostFailure {
             point,
             error,
             route_lost: false,
+            reply: None,
+        }
+    }
+
+    // A failure at `point` that is the server's reply `code` and `text`.
+    fn answered(point: PostPoint, code: u16, text: &str, error: NntpError) -> Self {
+        Self {
+            reply: Some((code, text.to_string())),
+            ..Self::new(point, error)
         }
     }
 
@@ -110,6 +122,13 @@ pub fn post_verdict(failure: &PostFailure) -> PostVerdict {
             PostPoint::BeforeArticle,
         ) => (PostDisposition::ServerRefusesPosting, true),
         (NntpError::PostingFailed { .. }, PostPoint::BeforeArticle | PostPoint::AwaitingReply) => {
+            (PostDisposition::Rejected, true)
+        }
+        // A 437 to the article ("article rejected") is a refusal of the
+        // article, as a 441 is; a 436 is not, and is checked for.
+        (NntpError::UnexpectedResponse { code, .. }, PostPoint::AwaitingReply)
+            if code.raw() == 437 =>
+        {
             (PostDisposition::Rejected, true)
         }
         (NntpError::TlsRequired, _) => (PostDisposition::ServerConfiguration, false),
@@ -245,6 +264,11 @@ impl BlockingPostLane {
 
     pub fn server_id(&self) -> ServerId {
         self.server_id
+    }
+
+    // The host the lane is connected to, as the server's settings name it.
+    pub fn host(&self) -> &str {
+        &self.conn.host
     }
 
     // The lane's route reports the stream aborted under it, as a route that
@@ -441,7 +465,12 @@ impl BlockingPostLane {
                     "server refuses posting"
                 );
             }
-            return Err(PostFailure::new(PostPoint::BeforeArticle, error));
+            return Err(PostFailure::answered(
+                PostPoint::BeforeArticle,
+                offer.code.raw(),
+                &offer.message,
+                error,
+            ));
         }
         server_caps::note_posting_accepted(&self.conn.host, self.conn.port);
         Ok(())
@@ -470,8 +499,10 @@ impl BlockingPostLane {
                 server_message_id: named_message_id(&reply.message),
             });
         }
-        Err(PostFailure::new(
+        Err(PostFailure::answered(
             PostPoint::AwaitingReply,
+            reply.code.raw(),
+            &reply.message,
             NntpError::from_status(reply.code, &reply.message),
         ))
     }

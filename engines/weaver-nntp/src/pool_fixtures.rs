@@ -99,14 +99,25 @@ pub struct FixtureServer {
 
 // A client of `servers`, in that order.
 pub fn pool_client_of(servers: Vec<FixtureServer>) -> NntpClient {
+    pool_client_of_logins(servers.into_iter().map(|server| (server, None)).collect())
+}
+
+// The same, each server logging in with its login (username, password) when
+// one is given.
+pub fn pool_client_of_logins(
+    servers: Vec<(FixtureServer, Option<(String, String)>)>,
+) -> NntpClient {
     NntpClient::new(NntpClientConfig {
         servers: servers
             .into_iter()
-            .map(|server| ServerPoolConfig {
+            .map(|(server, login)| (server, login.unzip()))
+            .map(|(server, (username, password))| ServerPoolConfig {
                 server: ServerConfig {
                     host: "127.0.0.1".into(),
                     port: server.port,
                     tls: false,
+                    username,
+                    password,
                     pipelining: PipeliningCapability::Known(false),
                     connect_timeout: UNREACHED,
                     command_timeout: UNREACHED,

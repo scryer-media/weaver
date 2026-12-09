@@ -583,7 +583,8 @@ pub struct JobRun {
     pub report: JobReport,
     // When the run failed after a server accepted some of its articles: the
     // NZB of the accepted parts, its head marked with `INCOMPLETE_META`.
-    // Never set on a cancel or for a job that succeeded.
+    // Never set on a cancel, for a job held for its servers, or for a job
+    // that succeeded.
     pub failed_nzb: Option<Vec<u8>>,
 }
 
@@ -596,7 +597,10 @@ pub fn run_job<L: PostingLanes, C: Clock>(
     let started = context.clock.now();
     let mut failed_nzb = None;
     let outcome = run(plan, options, context, &mut failed_nzb);
-    if matches!(outcome, Ok(_) | Err(JobError::Cancelled)) {
+    if matches!(
+        outcome,
+        Ok(_) | Err(JobError::Cancelled | JobError::Post(PostJobError::ServersRefused { .. }))
+    ) {
         failed_nzb = None;
     }
     let progress = context.progress;
@@ -632,6 +636,13 @@ fn run<L: PostingLanes, C: Clock>(
         Err(JobError::Cancelled) if plan.settings.keep_staging => {
             staging.keep();
             Err(JobError::Cancelled)
+        }
+        // Held until a server takes it: resumed, it posts what it staged.
+        Err(error @ JobError::Post(PostJobError::ServersRefused { .. }))
+            if plan.settings.keep_staging =>
+        {
+            staging.keep();
+            Err(error)
         }
         // Dropping the staging deletes what the run made.
         Err(error) => Err(error),

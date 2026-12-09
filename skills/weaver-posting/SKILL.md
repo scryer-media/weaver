@@ -161,6 +161,13 @@ job (`UploadJob.servers`) and holds after a restart.
    now saved, with new connections. This happens on any server edit, even
    one that leaves the job's servers as they were. With no server left that
    may post, it goes to `HELD` with `POSTING_NO_SERVER`.
+   A server that refuses the job's account or posting is set aside for the
+   run and the others go on; once every one has refused, the job is `HELD`
+   with `POSTING_SERVER_REFUSED` (account or login) or
+   `POSTING_NOT_PERMITTED` (posting not allowed), its state kept. It goes
+   on after a server edit, or on `ResumeUploadJob`.
+   A `FAILED` job's `errorReason` and `failedTry` say why and where; give
+   them to the operator as they are.
 
 5. **NZB**: once `POSTED`,
    `sh "$S"/scripts/fetch-nzb.sh <id> <file.nzb> <nzbBlake3>` to a file the
@@ -188,6 +195,9 @@ job (`UploadJob.servers`) and holds after a restart.
 - When posting is off or no server may post (`HELD` with
   `POSTING_NO_SERVER`): the switch and **Allow posting** are
   `weaver-configure`, with their own yes.
+- When every server refused the job (`HELD` with `POSTING_SERVER_REFUSED`
+  or `POSTING_NOT_PERMITTED`): show `errorText`. The server's login or
+  choice is `weaver-configure`, with its own yes; resume only after a yes.
 - When the request needs something not covered: news servers, routes, the
   staging folder, deleting the input files. Give the web UI area instead
   (**Settings**, **Upload**).

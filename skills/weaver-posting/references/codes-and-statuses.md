@@ -11,7 +11,7 @@
 | `POSTING` | Its articles are being posted. | no |
 | `CHECKING` | Every article is sent; the last checks on the server are under way. | no |
 | `PAUSED` | Paused by the operator, or because its state could not be saved (`errorCode` `POSTING_SAVE_FAILED`). Staging kept. `ResumeUploadJob` queues it again. | no |
-| `HELD` | Held because posting was switched off during its run, or no server may post (`errorCode` `POSTING_NO_SERVER`), also when a server edit during its run leaves none. Staging kept. Turning posting on, or a server that may post, queues held jobs again; `ResumeUploadJob` does too. | no |
+| `HELD` | Held because posting was switched off during its run, or no server may post (`errorCode` `POSTING_NO_SERVER`), also when a server edit during its run leaves none; or because every server it may post to refused it (`POSTING_SERVER_REFUSED`, `POSTING_NOT_PERMITTED`). Staging and its state kept. Turning posting on, or a change to the news servers, queues held jobs again; `ResumeUploadJob` does too. | no |
 | `POSTED` | Every article posted and its NZB written. | yes |
 | `FAILED` | Stopped by an error; `errorCode` says which. | yes |
 | `CANCELLED` | Cancelled by the operator. No NZB. | yes |
@@ -59,6 +59,8 @@ operator, and never retry the same input.
 | `errorCode` | Meaning |
 |---|---|
 | `POSTING_NO_SERVER` | Held: no news server may be posted to, or none of the servers the job chose may (each is off, does not allow posting, or was deleted). A server needs to be on with **Allow posting** (`weaver-configure`); the job goes on when one may. |
+| `POSTING_SERVER_REFUSED` | Held: every server the job may post to refused the account or its login (481, 482, 452, or 480 or 502 at login); the text gives the last reply. Nothing was charged to its articles. Fix the server's login (`weaver-configure`); the job goes on after the servers change, or on `ResumeUploadJob`. |
+| `POSTING_NOT_PERMITTED` | Held: every server the job may post to does not allow posting (440, 500, or 483 to POST); the text gives the last reply. Nothing was charged. Use a server that allows posting; the job goes on after the servers change, or on `ResumeUploadJob`. |
 | `POSTING_SAVE_FAILED` | Paused: the job's state could not be saved during its run; the text says why. `ResumeUploadJob` carries on from the last state saved. |
 | `POSTING_PLAN_INVALID` | The inputs could not be planned when the run started, or a 7z archive came out larger than the PAR3 set planned for it. |
 | `POSTING_INPUT_CHANGED` | An input changed between the plan and the post; the text names it. |
@@ -67,9 +69,45 @@ operator, and never retry the same input.
 | `POSTING_RECOVERY_FAILED` | The recovery set could not be made. |
 | `POSTING_ARCHIVE_FAILED` | A 7z job's archive could not be made. |
 | `POSTING_ARCHIVE_CHANGED` | A 7z job's archive, rebuilt on resume, differs from the one its posted articles came from; nothing more of it is posted. |
-| `POSTING_POST_FAILED` | The servers did not take the job's articles. |
+| `POSTING_POST_FAILED` | The servers did not take the job's articles. `errorReason` says why (table below); `failedTry` gives the last try of the part that was not delivered. |
 | `POSTING_STATE_UNREADABLE` | The job's saved state could not be read back. |
 | `POSTING_NZB_FAILED` | Every article posted, but the NZB could not be written. |
+
+A server that refuses the job during a run (any of the replies above) is set
+aside for the rest of the run: the article goes to another server it may post
+to, uncharged. The job is held only once every one of them has refused.
+
+## Failure reasons
+
+`errorReason` on a `FAILED` job, beside its `errorCode`. Stable; decide on it,
+not on `errorText`. For `POSTING_POST_FAILED`:
+
+| `errorReason` | Meaning |
+|---|---|
+| `REJECTED` | A server refused the part's article (441 or 437) again under its Message-ID and then under a new one, after a check found the first not held. |
+| `CHECK_NEVER_FOUND` | Every check for the part (STAT, then HEAD) found it missing after its reposts. |
+| `RESENDS_EXHAUSTED` | The part was resent past the limit after server errors. |
+| `LOST_SENDS_EXHAUSTED` | The part's connection dropped, unanswered, past the limit of lost sends. |
+| `CHECK_FAILED` | The part's checks could not be made. |
+| `INPUT_CHANGED` | An input changed during the post. |
+| `INPUT_UNREADABLE` | An input could not be opened or read during the post. |
+| `PANICKED` | The run ended on an internal fault. |
+
+Others (`PLAN_INVALID`, `ARTICLE_UNBUILDABLE`, `BUFFER_EXHAUSTED`,
+`NZB_UNWRITABLE`, `NZB_FAULTS`, `CHECKPOINT_MISMATCH`, `CANCELLED`) name a
+fault in the run itself: report the text.
+
+`failedTry`, when present: `server` (the host, never the login), `messageId`,
+`stage` (`DIAL`, `LOGIN`, `AT_POST`, `SENDING`, `AWAITING_REPLY` or `CHECK`),
+`replyCode` and `replyText` (the server's last reply, control characters
+removed, at most 200 characters), `sends` (POSTs of the part in the last run)
+and `messageIds` (Message-IDs it has had).
+
+A 441 or 437 to an article is checked for (STAT, then HEAD, on the same
+Message-ID) before the part is posted under a new one: one found held counts
+as posted. Replies refused before the article (too many connections, or 400,
+480, 502 or 503 to POST) are not charged to the article: the server backs off
+(one second, doubling to a minute) and the article goes again.
 
 ## Hold codes
 
@@ -85,8 +123,8 @@ the order of this table.
 | `POSTING_HELD_UPLOAD_LIMIT_ZERO` | The upload limit of egress `hold.egress`, or the global upload limit, is zero. Posting resumes when the limit is raised. |
 | `POSTING_HELD_UPLOAD_QUOTA` | The upload quota of egress `hold.egress` is past its soft or hard cap. Posting resumes when the quota resets or the cap is raised. |
 | `POSTING_HELD_CONNECTIONS_BUSY` | Every connection of the server is in use, downloads included; `hold.egress` is null. A download connection that is idle is asked to close for the post. Posting resumes as soon as a connection comes back. |
-| `POSTING_HELD_SERVER_UNREACHABLE` | A server has dropped or refused connections for five minutes with no article accepted; `hold.egress` is null. Weaver keeps redialling once a minute and posting resumes when the server takes an article. |
-| `POSTING_HELD_SERVER_BACKING_OFF` | A server dropped or refused connections, and Weaver waits before redialling it; `hold.egress` is null. The wait doubles from one second up to a minute. |
+| `POSTING_HELD_SERVER_UNREACHABLE` | A server has dropped or refused connections, or failed to be dialled, for five minutes with no article accepted; `hold.egress` is null. Weaver keeps redialling once a minute and posting resumes when the server takes an article. |
+| `POSTING_HELD_SERVER_BACKING_OFF` | A server dropped or refused connections, or could not be dialled, and Weaver waits before redialling it; `hold.egress` is null. The wait doubles from one second up to a minute. |
 | `POSTING_HELD_SERVER_BUSY` | A server gives no connection for now: it is held off after errors, or its posting route refused the connection; `hold.egress` is null. Weaver asks again shortly. |
 
 The article in flight when a hold starts finishes; no new one starts until

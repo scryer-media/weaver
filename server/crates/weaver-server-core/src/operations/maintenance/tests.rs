@@ -279,6 +279,7 @@ async fn history_retention_prunes_upload_jobs_only_while_posting_is_on() {
                 counters: UploadCounters::default(),
                 totals: None,
                 error: None,
+                failure: None,
                 nzb: None,
             },
         )

@@ -832,9 +832,10 @@ fn a_job_failing_before_any_article_is_accepted_hands_back_no_nzb() {
     );
 }
 
-// Scenario 14.4: a server that greets with 201 and answers 440 fails the
-// job at once with that reason, after one offer per lane at most, and the
-// staged PAR2 set is deleted.
+// Scenario 14.4: the only server, greeting with 201 and answering 440,
+// stops the job at once as one no server will post, after one offer per
+// lane at most; a job that does not keep its staging deletes the staged
+// PAR2 set.
 #[test]
 fn a_server_refusing_posts_fails_the_job_at_once() {
     let root = dir("tree");
@@ -857,11 +858,8 @@ fn a_server_refusing_posts_fails_the_job_at_once() {
     );
     let run = run(&harness, &plan, &options(&staging.0));
     match run.outcome {
-        Err(JobError::Post(PostJobError::Stopped { disposition, .. })) => {
-            assert_eq!(
-                disposition,
-                weaver_nntp::PostDisposition::ServerRefusesPosting
-            );
+        Err(JobError::Post(PostJobError::ServersRefused { refusal, .. })) => {
+            assert_eq!(refusal, crate::ServerRefusal::NotPermitted);
         }
         other => panic!("expected a refusal, got {other:?}"),
     }

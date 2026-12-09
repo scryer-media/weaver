@@ -10,8 +10,8 @@ pub mod settings;
 pub mod store;
 
 pub use model::{
-    NewUploadJob, RunTotals, SavedState, Settle, StatusCounts, UploadCounters, UploadJobRow,
-    UploadKind, UploadStatus,
+    JobFailure, LastTry, MAX_FAILURE_FIELD_CHARS, NewUploadJob, RunTotals, SavedState, Settle,
+    StatusCounts, UploadCounters, UploadJobRow, UploadKind, UploadStatus,
 };
 pub use settings::{
     BUILT_IN_LANES, Layer, MAX_CHOSEN_SERVERS, MAX_PROFILE_NAME_BYTES, MAX_PROFILES,

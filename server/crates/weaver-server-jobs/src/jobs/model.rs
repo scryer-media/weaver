@@ -578,6 +578,13 @@ pub const POSTING_SETTINGS_INVALID: &str = "POSTING_SETTINGS_INVALID";
 pub const POSTING_PLAN_INVALID: &str = "POSTING_PLAN_INVALID";
 /// A job held: no server may be posted to.
 pub const POSTING_NO_SERVER: &str = "POSTING_NO_SERVER";
+/// A job held: every server it may post to refused the account or its
+/// login (481, 482, 452, or a 480 or 502 at login). The text names the
+/// last refusal.
+pub const POSTING_SERVER_REFUSED: &str = "POSTING_SERVER_REFUSED";
+/// A job held: every server it may post to does not allow posting (440,
+/// 500, or 483 to POST). The text names the last refusal.
+pub const POSTING_NOT_PERMITTED: &str = "POSTING_NOT_PERMITTED";
 /// An input changed between the plan and the post; the text names it.
 pub const POSTING_INPUT_CHANGED: &str = "POSTING_INPUT_CHANGED";
 /// An input could not be read during the post.
@@ -591,7 +598,9 @@ pub const POSTING_ARCHIVE_FAILED: &str = "POSTING_ARCHIVE_FAILED";
 /// A 7z job's rebuilt archive differs from the one its posted articles came
 /// from, so it cannot be posted on.
 pub const POSTING_ARCHIVE_CHANGED: &str = "POSTING_ARCHIVE_CHANGED";
-/// The servers did not take the job's articles.
+/// The servers did not take the job's articles. The job's failure reason
+/// says why (`REJECTED`, `LOST_SENDS_EXHAUSTED`, `CHECK_NEVER_FOUND`, ...),
+/// and a part that was not delivered keeps its last try.
 pub const POSTING_POST_FAILED: &str = "POSTING_POST_FAILED";
 /// The job's saved state could not be read back.
 pub const POSTING_STATE_UNREADABLE: &str = "POSTING_STATE_UNREADABLE";

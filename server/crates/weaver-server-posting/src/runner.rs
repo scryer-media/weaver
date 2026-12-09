@@ -21,11 +21,11 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::{StorageCapacity, StorageRoot};
 use weaver_server_disk::operations::start_rule::{StartRefused, StartRule, StartWait};
 use weaver_server_jobs::jobs::model as codes;
-use weaver_server_posting_store::{Settle, UploadCounters, UploadStatus};
+use weaver_server_posting_store::{JobFailure, Settle, UploadCounters, UploadStatus};
 
 use crate::files;
 use crate::lanes::{LiveLanes, job_servers};
-use crate::service::{Inner, LiveJob, StopReason, delete_staging, failure};
+use crate::service::{Inner, LiveJob, StopReason, delete_staging, failure, failure_detail};
 use crate::sizing::PlanSize;
 
 // What a look at the queue came to.
@@ -445,6 +445,7 @@ fn pick(inner: &Inner, fits: Option<u64>) -> Result<Pick, StateError> {
                     counters,
                     totals: None,
                     error: Some((codes::POSTING_STATE_UNREADABLE.to_owned(), text)),
+                    failure: None,
                     nzb: None,
                 },
             )?;
@@ -602,7 +603,10 @@ fn execute(
 fn settles_failed(error: &JobError) -> bool {
     !matches!(
         error,
-        JobError::Cancelled | JobError::Post(PostJobError::StateSaveFailed(_))
+        JobError::Cancelled
+            | JobError::Post(
+                PostJobError::StateSaveFailed(_) | PostJobError::ServersRefused { .. }
+            )
     )
 }
 
@@ -617,7 +621,7 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
     let totals = live.totals();
     let now = inner.env.clock.unix_ms();
     let staging = &folders.staging;
-    let settle = |status, error, nzb| {
+    let settle = |status, error, failure, nzb| {
         inner.store.settle(
             id,
             Settle {
@@ -626,6 +630,7 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
                 counters,
                 totals,
                 error,
+                failure,
                 nzb,
             },
         )
@@ -635,7 +640,7 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
     let written = match end.outcome {
         Ok(nzb) => {
             delete_staging(inner, id, staging);
-            settle(UploadStatus::Posted, None, Some(nzb))
+            settle(UploadStatus::Posted, None, None, Some(nzb))
         }
         Err(Failure::Job(JobError::Cancelled)) => match live.stop_reason() {
             StopReason::Pause => {
@@ -645,7 +650,7 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
             }
             StopReason::Cancel => {
                 delete_staging(inner, id, staging);
-                settle(UploadStatus::Cancelled, None, None)
+                settle(UploadStatus::Cancelled, None, None, None)
             }
             // The row stays as it is; the next start queues it again.
             StopReason::Shutdown => Ok(()),
@@ -684,9 +689,32 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
                 Some(failure(&error)),
             )
         }
+        // Every server the job may post to refused it: held with its
+        // state and staging kept, until the servers change or the operator
+        // resumes it.
+        Err(Failure::Job(error @ JobError::Post(PostJobError::ServersRefused { .. }))) => {
+            let written = inner.store.stopped(
+                id,
+                UploadStatus::Held,
+                counters,
+                totals,
+                Some(failure(&error)),
+            );
+            inner.held_for_servers.store(true, Ordering::Release);
+            written
+        }
         Err(Failure::Job(error)) => {
             delete_staging(inner, id, staging);
-            settle(UploadStatus::Failed, Some(failure(&error)), end.failed_nzb)
+            let detail = failure_detail(&error);
+            if let Some(detail) = &detail {
+                warn_failed(id, detail);
+            }
+            settle(
+                UploadStatus::Failed,
+                Some(failure(&error)),
+                detail,
+                end.failed_nzb,
+            )
         }
         Err(Failure::Nzb(error)) => {
             delete_staging(inner, id, staging);
@@ -697,6 +725,7 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
                     format!("the NZB could not be written: {error}"),
                 )),
                 None,
+                None,
             )
         }
         Err(Failure::Panicked(text)) => {
@@ -704,6 +733,10 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
             settle(
                 UploadStatus::Failed,
                 Some((codes::POSTING_POST_FAILED.to_owned(), text)),
+                Some(JobFailure {
+                    reason: "PANICKED".to_owned(),
+                    last_try: None,
+                }),
                 None,
             )
         }
@@ -714,4 +747,25 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
     inner.refresh_activity(&control);
     drop(control);
     live.mark_ended();
+}
+
+// The one warning a failed run logs: its reason and, for a part that was
+// not delivered, where its last try went and what came back. The server is
+// named by its host only; no login and no NZB is logged.
+fn warn_failed(id: u64, failure: &JobFailure) {
+    match &failure.last_try {
+        Some(last) => tracing::warn!(
+            id,
+            reason = %failure.reason,
+            server = last.server.as_deref().unwrap_or("-"),
+            message_id = %last.message_id,
+            stage = %last.stage,
+            reply_code = last.reply_code,
+            reply_text = last.reply_text.as_deref().unwrap_or(""),
+            sends = last.sends,
+            message_ids = last.message_ids,
+            "a posting job's part was not delivered"
+        ),
+        None => tracing::warn!(id, reason = %failure.reason, "a posting job failed"),
+    }
 }

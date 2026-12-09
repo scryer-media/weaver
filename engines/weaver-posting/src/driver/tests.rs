@@ -77,6 +77,13 @@ pub(crate) struct Script {
     pub(crate) lose_reply: Option<(PartKey, u32)>,
     // Answer these POSTs (1-based, counted over all connections) with 400.
     pub(crate) unavailable_offers: HashSet<usize>,
+    // Answer these POSTs (1-based, counted over all connections) with a
+    // 502 that names a connection limit.
+    pub(crate) limit_offers: HashSet<usize>,
+    // Answer 441 to this part's articles this many times, but keep them.
+    pub(crate) reject_stored: HashMap<PartKey, u32>,
+    // Refuse articles with 437 rather than 441.
+    pub(crate) reject_437: bool,
     // Hang up on every STAT.
     pub(crate) close_on_stat: bool,
     // The first STAT answers 430 whatever is held, and so does a HEAD for
@@ -401,6 +408,9 @@ fn post(
     if state.script.unavailable_offers.contains(&number) {
         return Some(b"400 service unavailable\r\n".to_vec());
     }
+    if state.script.limit_offers.contains(&number) {
+        return Some(b"502 too many connections\r\n".to_vec());
+    }
     if state.script.gate_offers.contains(&number) {
         shared.hold(state);
     } else {
@@ -506,12 +516,26 @@ fn post(
         }
         _ => false,
     };
+    let rejected_kept = !rejected
+        && match state.script.reject_stored.get_mut(&part_key) {
+            Some(left) if *left > 0 => {
+                *left -= 1;
+                true
+            }
+            _ => false,
+        };
     let server_id = match &state.script.server_id {
         Some((at, server_id)) if *at == part_key => Some(server_id.clone()),
         _ => None,
     };
     let filed_as = server_id.clone().unwrap_or_else(|| id.clone());
     let stored = hang_after.unwrap_or(!rejected);
+    let rejected = rejected || rejected_kept;
+    let refusal: &[u8] = if state.script.reject_437 {
+        b"437 article rejected\r\n"
+    } else {
+        b"441 posting failed\r\n"
+    };
     if stored {
         if state.script.hide_first.remove(&part_key) {
             state.hidden.insert(filed_as.clone());
@@ -544,7 +568,7 @@ fn post(
         drop(state);
     }
     Some(match (rejected, server_id) {
-        (true, _) => b"441 posting failed\r\n".to_vec(),
+        (true, _) => refusal.to_vec(),
         (false, Some(server_id)) => format!("240 <{server_id}> article posted\r\n").into_bytes(),
         (false, None) => b"240 article posted\r\n".to_vec(),
     })
@@ -1143,6 +1167,15 @@ fn nzb_ids(posted: &PostedJob) -> Vec<Vec<String>> {
         .collect()
 }
 
+// An NZB segment's bytes count the yEnc text from `=ybegin` through the
+// `=yend` line and the 3-byte terminator, not the headers: an article of 224
+// bytes of headers and 315489 of yEnc text is 315492, not 315713.
+#[test]
+fn a_segments_bytes_leave_out_the_headers_and_count_the_terminator() {
+    assert_eq!(segment_bytes(315_489), 315_492);
+    assert_ne!(segment_bytes(315_489), 224 + 315_489);
+}
+
 // Three files of one, three and five parts over four lanes: every article
 // arrives once and decodes to its bytes, each last part carries its file's
 // CRC32, the hashes are the files', and the NZB names what arrived.
@@ -1171,10 +1204,14 @@ fn files_of_several_parts_post_whole_over_four_lanes() {
             assert!(articles.iter().any(|(_, _, seen, at, stored)| *seen == id
                 && *at == key(name, part + 1)
                 && *stored));
+            // The NZB's bytes: from `=ybegin` through the `=yend` line and
+            // the terminating ".\r\n", the headers left out.
             let (body, length) = &state.store[&id];
+            let head = &state.heads[&id];
+            assert_eq!(head.len() + body.len(), *length);
             assert_eq!(
                 posted.files[index].encoded_bytes[part as usize] as usize,
-                *length
+                body.len() + 3
             );
             let mut out = vec![0; weaver_yenc::max_decoded_len(body.len())];
             let decoded = weaver_yenc::decode(body, &mut out).unwrap();
@@ -1265,9 +1302,131 @@ fn a_refused_part_is_retried_then_posted_under_its_next_id() {
         .collect();
     assert_eq!(
         tries,
-        vec![(first.clone(), false), (first, false), (next.clone(), true)]
+        vec![
+            (first.clone(), false),
+            (first.clone(), false),
+            (next.clone(), true)
+        ]
     );
+    // Before the new id, the article is looked for under the one it was
+    // refused under, and is not there.
+    assert_eq!(state.stats(&first), vec![false]);
     assert_eq!(nzb_ids(&posted)[0][1], next);
+}
+
+// A one-part job whose server refuses its article with `reply` `refusals`
+// times, keeping it or not.
+fn refused_after_the_article(
+    reply_437: bool,
+    kept: bool,
+    refusals: u32,
+) -> (Harness, PostJob, Files, Result<PostedJob, PostJobError>) {
+    let files = make_files(&[50_000]);
+    let name = files.files[0].name.clone();
+    let refused = HashMap::from([(key(&name, 1), refusals)]);
+    let harness = Harness::new(
+        Script {
+            reject: if kept {
+                HashMap::new()
+            } else {
+                refused.clone()
+            },
+            reject_stored: if kept { refused } else { HashMap::new() },
+            reject_437: reply_437,
+            ..Script::default()
+        },
+        1,
+    );
+    let job = job(&files, 1);
+    let result = harness.run(&job);
+    (harness, job, files, result)
+}
+
+// A 441 after the article, the article held all the same: the look before
+// the new id finds it, and it counts as posted under the id it was refused
+// under, with no new id.
+#[test]
+fn a_441_after_the_article_finds_it_held_before_a_new_id() {
+    let (harness, job, _files, result) = refused_after_the_article(false, true, 2);
+    let posted = result.expect("the job is delivered");
+    let first = message_id(&job, 0, 0, 0);
+    let state = harness.server.lock();
+    let ids: Vec<String> = state.articles().into_iter().map(|at| at.2).collect();
+    assert_eq!(ids, vec![first.clone(), first.clone()], "the same id once");
+    assert_eq!(state.stats(&first), vec![true]);
+    assert_eq!(nzb_ids(&posted)[0][0], first);
+    assert_eq!(harness.progress.reposts.load(Ordering::SeqCst), 0);
+    assert_eq!(harness.progress.parts_posted.load(Ordering::SeqCst), 1);
+}
+
+// The same for a 437: held, it counts as posted; not held, it goes out
+// under its next id.
+#[test]
+fn a_437_after_the_article_is_handled_as_a_441() {
+    let (harness, job, _files, result) = refused_after_the_article(true, true, 2);
+    let posted = result.expect("the job is delivered");
+    let first = message_id(&job, 0, 0, 0);
+    {
+        let state = harness.server.lock();
+        assert_eq!(state.offers(), 2);
+        assert_eq!(state.stats(&first), vec![true]);
+    }
+    assert_eq!(nzb_ids(&posted)[0][0], first);
+
+    let (harness, job, _files, result) = refused_after_the_article(true, false, 2);
+    let posted = result.expect("the job is delivered");
+    let first = message_id(&job, 0, 0, 0);
+    let next = message_id(&job, 0, 0, 1);
+    let state = harness.server.lock();
+    let ids: Vec<String> = state.articles().into_iter().map(|at| at.2).collect();
+    assert_eq!(ids, vec![first.clone(), first.clone(), next.clone()]);
+    assert_eq!(state.stats(&first), vec![false]);
+    assert_eq!(nzb_ids(&posted)[0][0], next);
+}
+
+// A third 441 fails the part: the same id once, a look, a new id, and its
+// refusal. The failure names the server, the id, the stage, the reply and
+// the counts of sends and ids.
+#[test]
+fn a_third_441_fails_the_part_with_its_last_try() {
+    let (harness, job, _files, result) = refused_after_the_article(false, false, 3);
+    let first = message_id(&job, 0, 0, 0);
+    let next = message_id(&job, 0, 0, 1);
+    let at = match result {
+        Err(PostJobError::PartFailed {
+            part: 1,
+            why: why @ PartFailure::Rejected(_),
+            at: Some(at),
+            ..
+        }) => {
+            assert_eq!(why.reason(), "REJECTED");
+            at
+        }
+        other => panic!("the part fails on its refusals: {other:?}"),
+    };
+    assert_eq!(at.message_id, next);
+    assert_eq!(at.stage, PostStage::AwaitingReply);
+    assert_eq!(at.reply, Some((441, "posting failed".to_string())));
+    assert_eq!(at.sends, 3);
+    assert_eq!(at.ids, 2);
+    assert!(at.server.is_some(), "the server's host is named");
+    let state = harness.server.lock();
+    let ids: Vec<String> = state.articles().into_iter().map(|at| at.2).collect();
+    assert_eq!(ids, vec![first.clone(), first.clone(), next.clone()]);
+    assert_eq!(state.stats(&first), vec![false]);
+    assert!(state.stats(&next).is_empty(), "no look before failing");
+}
+
+// A reply's text kept with a failed part has its control characters taken
+// out and is cut to its bound.
+#[test]
+fn a_kept_reply_text_is_cleaned_and_bounded() {
+    assert_eq!(
+        reply_text("posting\u{1b}[31m failed\r\n"),
+        "posting[31m failed"
+    );
+    let long = "x".repeat(MAX_REPLY_TEXT_CHARS + 50);
+    assert_eq!(reply_text(&long).chars().count(), MAX_REPLY_TEXT_CHARS);
 }
 
 // A connection lost while the article is sent: the same Message-ID goes out
@@ -1633,8 +1792,8 @@ fn the_id_a_240_names_is_the_one_checked_and_written() {
     assert_eq!(posted.files[0].message_ids[0], server_id);
 }
 
-// A server that refuses POST (440) stops the job with that reason, and
-// nothing more is offered.
+// The only server refusing POST (440) stops the job to be held as one no
+// server will post, and nothing more is offered.
 #[test]
 fn a_server_refusing_posts_stops_the_job() {
     let files = make_files(&[3 * 65_536]);
@@ -1647,8 +1806,8 @@ fn a_server_refusing_posts_stops_the_job() {
     );
     let job = job(&files, 1);
     match harness.run(&job) {
-        Err(PostJobError::Stopped { disposition, .. }) => {
-            assert_eq!(disposition, PostDisposition::ServerRefusesPosting);
+        Err(PostJobError::ServersRefused { refusal, .. }) => {
+            assert_eq!(refusal, ServerRefusal::NotPermitted);
         }
         other => panic!("the job stops: {other:?}"),
     }
@@ -1867,7 +2026,7 @@ fn the_bench_with_a_wrong_password_stops_for_credentials_without_showing_it() {
     let (server, result) = bench_with_login(&files, "wrong-password-2\n");
     let error = result.expect_err("the login is refused");
     assert!(
-        error.contains(&format!("{:?}", PostDisposition::WaitForCredentials)),
+        error.contains(&format!("{:?}", ServerRefusal::Account)),
         "{error}"
     );
     assert!(!error.contains("wrong-password-2"), "{error}");
@@ -2230,10 +2389,11 @@ fn cancel_ends_a_backoff_wait() {
     assert_eq!(harness.server.lock().offers(), 1);
 }
 
-// A resend that follows the server's answer (400 to the POST) still counts:
-// past the resends the part fails, and no backoff holds the new lanes.
+// A server turning the POST away before the article (400) says nothing of
+// the article: past the resends it is still not charged, and the server's
+// new lanes back off 1 s, then 2 s, until it takes the article.
 #[test]
-fn a_resend_after_a_server_answer_counts_and_fails_past_the_limit() {
+fn a_refusal_before_the_article_is_not_charged_and_backs_the_server_off() {
     let files = make_files(&[50_000]);
     let harness = Harness::new(
         Script {
@@ -2245,16 +2405,54 @@ fn a_resend_after_a_server_answer_counts_and_fails_past_the_limit() {
     let mut job = job(&files, 1);
     job.limits.resends = 2;
     let lanes = harness.dial_log();
-    match harness.run_on(&job, &lanes) {
-        Err(PostJobError::PartFailed {
-            part,
-            why: PartFailure::Resends(_),
-            ..
-        }) => assert_eq!(part, 1),
-        other => panic!("the part fails its resends: {other:?}"),
-    }
-    assert_eq!(harness.server.lock().offers(), 3);
-    assert_eq!(lanes.dials(), secs(&[0, 0, 0]));
+    let result = std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = harness.run_on(&job, &lanes);
+            harness.clock.finish();
+            result
+        });
+        harness.clock.run_quiet(threads(&job));
+        running.join().unwrap()
+    });
+    result.expect("the part is posted once the server takes it");
+    let state = harness.server.lock();
+    assert_eq!(state.offers(), 4);
+    assert_eq!(state.articles().len(), 1);
+    assert_eq!(lanes.dials(), secs(&[0, 1, 3, 7]));
+    assert_eq!(lanes.discards(), 3);
+}
+
+// Six refusals for want of room before the article (502 naming a
+// connection limit) never fail the part: none counts against it, and each
+// backs the server off, 1, 2, 4, 8, 16 and 32 s.
+#[test]
+fn six_connection_limit_refusals_before_the_article_do_not_fail_the_part() {
+    let files = make_files(&[50_000]);
+    let harness = Harness::new(
+        Script {
+            limit_offers: (1..=6).collect(),
+            ..Script::default()
+        },
+        1,
+    );
+    let mut job = job(&files, 1);
+    job.limits.resends = 0;
+    let lanes = harness.dial_log();
+    let result = std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = harness.run_on(&job, &lanes);
+            harness.clock.finish();
+            result
+        });
+        harness.clock.run_quiet(threads(&job));
+        running.join().unwrap()
+    });
+    result.expect("the part is posted");
+    let state = harness.server.lock();
+    assert_eq!(state.offers(), 7);
+    assert_eq!(state.articles().len(), 1);
+    assert_eq!(lanes.dials(), dials_after_faults(7));
+    assert_eq!(harness.progress.parts_delivered.load(Ordering::SeqCst), 1);
 }
 
 // Body bytes the server reads before it hangs up in `hang_body`: past the
@@ -2308,6 +2506,7 @@ fn an_article_whose_body_is_cut_off_again_and_again_goes_out_under_new_ids_then_
             name: failed,
             part,
             why: PartFailure::ConnectionDrops(_),
+            ..
         }) => {
             assert_eq!(failed, name);
             assert_eq!(part, 1);

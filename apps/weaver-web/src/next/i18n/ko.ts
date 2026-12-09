@@ -3421,6 +3421,31 @@ export const nextKo: LocaleDictionary = {
     "서버 연결이 모두 사용 중, 빈 연결을 기다리는 중",
   "next.posting.hold.POSTING_HELD_SERVER_BUSY":
     "서버가 지금은 연결을 주지 않음, 곧 재시도",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "모든 서버가 계정 또는 로그인을 거부함",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED": "모든 서버가 게시를 거부함",
+  "next.posting.reason.REJECTED":
+    "서버가 기사를 거부함(새 Message-ID로도 거부)",
+  "next.posting.reason.CHECK_NEVER_FOUND": "게시 후 서버에서 기사를 찾지 못함",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "서버 오류 후 기사 재전송 횟수가 한도를 넘음",
+  "next.posting.reason.CHECK_FAILED": "서버에서 기사를 확인할 수 없음",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED": "기사 연결이 너무 여러 번 끊김",
+  "next.posting.reason.INPUT_CHANGED": "게시 중 입력 파일이 변경됨",
+  "next.posting.reason.INPUT_UNREADABLE": "게시 중 입력 파일을 읽을 수 없음",
+  "next.posting.lastTry": "마지막 시도",
+  "next.posting.lastTry.server": "서버",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.stage": "단계",
+  "next.posting.lastTry.reply": "마지막 응답",
+  "next.posting.lastTry.sends": "전송 횟수",
+  "next.posting.lastTry.messageIds": "Message-ID 수",
+  "next.posting.stage.DIAL": "연결 중",
+  "next.posting.stage.LOGIN": "로그인 중",
+  "next.posting.stage.AT_POST": "POST 시",
+  "next.posting.stage.SENDING": "기사 전송 중",
+  "next.posting.stage.AWAITING_REPLY": "응답 대기 중",
+  "next.posting.stage.CHECK": "확인 중",
   "next.posting.elapsed": "경과 시간",
   "next.posting.firstRunTitle": "첫 작업 전에",
   "next.posting.firstRunNote":

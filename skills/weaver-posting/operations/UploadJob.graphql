@@ -11,7 +11,10 @@
 # whether each one's posts take its own posting route (POSTING_ROUTE) or its
 # download route (DOWNLOAD_ROUTE), and `mayPost`, whether it can be posted to
 # now; a chosen server since deleted is left out. null for a POSTED, FAILED
-# or CANCELLED job. Scope: READ.
+# or CANCELLED job. `errorReason` is a FAILED job's stable reason beside its
+# code; `failedTry` the last try of the part it failed on: server host,
+# Message-ID, stage, last reply code and text, sends and Message-IDs.
+# Scope: READ.
 # Variables: {"id": 1}
 query UploadJob($id: Int!) {
   uploadJob(id: $id) {
@@ -31,6 +34,16 @@ query UploadJob($id: Int!) {
     elapsedMs
     errorCode
     errorText
+    errorReason
+    failedTry {
+      server
+      messageId
+      stage
+      replyCode
+      replyText
+      sends
+      messageIds
+    }
     nzbLength
     nzbBlake3
     nzbIncomplete

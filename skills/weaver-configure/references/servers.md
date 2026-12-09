@@ -40,7 +40,9 @@ posts on its download route.
   allows and posting routes stay stored.
 - **Allow posting**: `postingAllowed: true` on the server's update. Jobs
   held with `POSTING_NO_SERVER` go back to the queue once a server may
-  post.
+  post. Jobs held because every server refused them
+  (`POSTING_SERVER_REFUSED`, `POSTING_NOT_PERMITTED`) go back to the queue
+  on any server edit.
 - **Posting route**: send `postingRoute` only when the operator asks for
   the server's posts to leave on another route than its downloads. The
   egress, proxy, pool and chain ids come from the operator (web UI,

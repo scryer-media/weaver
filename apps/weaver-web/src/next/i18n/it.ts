@@ -3544,6 +3544,37 @@ export const nextIt: LocaleDictionary = {
     "Tutte le connessioni al server sono in uso; in attesa di una",
   "next.posting.hold.POSTING_HELD_SERVER_BUSY":
     "Il server non concede connessioni per ora; nuovo tentativo a breve",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Ogni server ha rifiutato l’account o il suo accesso",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Ogni server ha rifiutato la pubblicazione",
+  "next.posting.reason.REJECTED":
+    "Il server ha rifiutato un articolo, anche con un nuovo Message-ID",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "Un articolo non è mai stato trovato sul server dopo la pubblicazione",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "Un articolo è stato reinviato troppe volte dopo errori del server",
+  "next.posting.reason.CHECK_FAILED":
+    "Non è stato possibile verificare un articolo sul server",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "La connessione di un articolo è caduta troppe volte",
+  "next.posting.reason.INPUT_CHANGED":
+    "Un file di input è cambiato durante la pubblicazione",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "Non è stato possibile leggere un file di input durante la pubblicazione",
+  "next.posting.lastTry": "Ultimo tentativo",
+  "next.posting.lastTry.server": "Server",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.stage": "Fase",
+  "next.posting.lastTry.reply": "Ultima risposta",
+  "next.posting.lastTry.sends": "Invii",
+  "next.posting.lastTry.messageIds": "Message-ID usati",
+  "next.posting.stage.DIAL": "Connessione",
+  "next.posting.stage.LOGIN": "Accesso",
+  "next.posting.stage.AT_POST": "Al POST",
+  "next.posting.stage.SENDING": "Invio dell’articolo",
+  "next.posting.stage.AWAITING_REPLY": "In attesa della risposta",
+  "next.posting.stage.CHECK": "Verifica",
   "next.posting.elapsed": "Trascorso",
   "next.posting.firstRunTitle": "Prima del primo lavoro",
   "next.posting.firstRunNote":
