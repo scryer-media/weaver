@@ -260,10 +260,11 @@ async fn get_capped(path: &P2pPath, url: &reqwest::Url) -> Result<Vec<u8>, Strin
             // The request was handed over and failed before its response: by
             // the path or the destination, which this path cannot tell apart.
             AttemptError::Sent { cause, .. } => format!("GET {url} failed: {cause}"),
-            AttemptError::Routed(error) => format!("GET {url} failed: {error}"),
-            AttemptError::Destination(message) | AttemptError::Answered(message) => {
-                format!("GET {url} failed: {message}")
+            AttemptError::Routed(error) | AttemptError::Unresolved(error) => {
+                format!("GET {url} failed: {error}")
             }
+            AttemptError::Destination(failure) => format!("GET {url} failed: {failure}"),
+            AttemptError::Answered(message) => format!("GET {url} failed: {message}"),
         })?;
     if !response.status().is_success() {
         return Err(format!("GET {url} answered {}", response.status()));

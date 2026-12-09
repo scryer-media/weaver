@@ -35,7 +35,7 @@ pub use pool_stage::*;
 pub use refusal::*;
 pub use route_health::{QUIET_PERIOD, RouteChange, RouteEvent, RouteHealth, RouteKind};
 pub use routed_http::{AdmitError, Admitted, admit, pinned, start_bridge, through_bridge};
-pub use routed_http::{AttemptError, fetch_on};
+pub use routed_http::{AttemptError, FetchFailure, FetchFailureKind, fetch_on};
 pub use routed_http::{
     FetchOptions, FetchPath, PathBridge, RoutedBody, read_body, routed_fetch, with_routed_client,
 };

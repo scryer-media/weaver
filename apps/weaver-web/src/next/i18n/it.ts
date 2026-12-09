@@ -3451,7 +3451,20 @@ export const nextIt: LocaleDictionary = {
   "next.refusal.VPN_SESSION_REJECTED":
     "Il provider ha rifiutato la sessione. Accedi di nuovo.",
   "next.refusal.VPN_PROVIDER_UNREACHABLE":
-    "Il provider non era raggiungibile tramite la route in uscita predefinita.",
+    "Nessun percorso della route in uscita predefinita ha raggiunto {{host}}.",
+  "next.refusal.VPN_PROVIDER_DNS_FAILED":
+    "Impossibile risolvere {{host}} tramite la route in uscita predefinita.",
+  "next.refusal.VPN_PROVIDER_ADDRESS_REFUSED":
+    "{{host}} si risolve in un indirizzo privato o locale, quindi Weaver non lo ha contattato. Se un filtro DNS blocca questo host, consentilo.",
+  "next.refusal.VPN_PROVIDER_TLS_FAILED":
+    "Impossibile verificare il certificato di {{host}}. Può dipendere da un proxy o da uno strumento di sicurezza che ispeziona l’HTTPS.",
+  "next.refusal.VPN_PROVIDER_TIMED_OUT": "{{host}} non ha risposto in tempo.",
+  "next.refusal.VPN_PROVIDER_CONNECTION_REFUSED":
+    "{{host}} ha rifiutato la connessione. Se un filtro DNS blocca questo host, consentilo.",
+  "next.refusal.VPN_PROVIDER_CONNECTION_FAILED":
+    "{{host}} ha chiuso la connessione prima di rispondere.",
+  "next.refusal.VPN_PROVIDER_REDIRECTED":
+    "{{host}} ha risposto con un reindirizzamento, che Weaver non segue per questa richiesta.",
   "next.refusal.VPN_PROVIDER_BAD_RESPONSE":
     "Non è stato possibile leggere la risposta del provider.",
   "next.refusal.VPN_PROVIDER_ERROR":
