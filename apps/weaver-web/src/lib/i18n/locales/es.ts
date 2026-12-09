@@ -47,7 +47,7 @@ const es: LocaleDictionary = {
   "status.downloading": "Descargando",
   "status.fetchingMetadata": "Obteniendo metadatos",
   "status.checkingFiles": "Comprobando archivos",
-  "status.seeding": "Compartiendo",
+  "status.seeding": "Sembrando",
   "status.stalled": "Estancado",
   "status.propagating": "Propagándose",
   "status.fetchingRepairData": "Obteniendo datos de reparación",
