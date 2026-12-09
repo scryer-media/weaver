@@ -55,6 +55,8 @@ export const torrentIds = {
   // The queue inspector's link to the job's screen and its remove.
   inspectorOpenDetail: "inspector-open-detail",
   inspectorSuperSeeding: "inspector-super-seeding",
+  // The inspector's copy of a torrent's magnet link.
+  inspectorCopyMagnet: "inspector-copy-magnet",
   inspectorRemove: "inspector-remove",
   inspectorClose: "inspector-close",
 
@@ -101,5 +103,8 @@ export const torrentIds = {
 
   // The bulk cancel dialog's choice to delete the files of its torrents too.
   bulkCancelDeleteFiles: "downloads-bulk-cancel-delete-torrent-files",
+
+  // The bulk copy of the selected torrents' magnet links, one per line.
+  bulkCopyMagnet: "downloads-bulk-copy-magnet",
 } as const;
 // testids:end
