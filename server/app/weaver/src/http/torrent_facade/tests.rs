@@ -6410,8 +6410,9 @@ async fn every_torrent_stopped_or_started_here_ends_a_timed_pause() {
 // The global share limits are written as qBittorrent's `setPreferences`
 // takes them and read back as written; a goal switched off, or negative, is
 // none, and an action past 3 is stop. Several keys land together or not at
-// all, a key with no setting changes nothing, and the scope is
-// `setPreferences`'s own: a control key may, a read key may not.
+// all, and a key with no setting changes nothing. Only an admin key may
+// name them: a control key that names one is refused whole, rates included,
+// and keeps the rest of `setPreferences`.
 #[tokio::test]
 async fn preferences_write_the_global_share_limits() {
     let (rig, _, _) = rig_with_a_control_key().await;
@@ -6509,15 +6510,31 @@ async fn preferences_write_the_global_share_limits() {
     assert_eq!(rig.config.read().await.seeding, Some(written));
     assert_eq!(rig.config.read().await.bandwidth, bandwidth);
 
-    let form = format!("json={}", url_encode(r#"{"max_ratio":9}"#));
-    let refused = rig
-        .post_as("/api/v2/app/setPreferences", &form, READER)
-        .await;
-    assert_eq!(refused.status, StatusCode::FORBIDDEN);
-    assert_eq!(rig.config.read().await.seeding, Some(written));
+    let rates = rig.config.read().await.bandwidth;
+    for json in [
+        r#"{"max_ratio":9}"#,
+        r#"{"max_ratio_act":2,"dl_limit":8192}"#,
+        r#"{"share_limits_mode":"MatchAll","up_limit":8192}"#,
+        r#"{"max_inactive_seeding_time_enabled":true,"dl_limit":8192}"#,
+    ] {
+        let form = format!("json={}", url_encode(json));
+        for key in [READER, CONTROLLER] {
+            let refused = rig.post_as("/api/v2/app/setPreferences", &form, key).await;
+            assert_eq!(refused.status, StatusCode::FORBIDDEN, "{json}");
+        }
+        assert_eq!(rig.config.read().await.seeding, Some(written), "{json}");
+        assert_eq!(rig.config.read().await.bandwidth, rates, "{json}");
+        assert_eq!(
+            rig.db.load_config().unwrap().seeding,
+            Some(written),
+            "{json}"
+        );
+    }
+    let form = format!("json={}", url_encode(r#"{"dl_limit":8192}"#));
     let taken = rig
         .post_as("/api/v2/app/setPreferences", &form, CONTROLLER)
         .await;
     assert_eq!(taken.status, StatusCode::OK);
-    assert_eq!(read("max_ratio").await, json!(9.0));
+    assert_eq!(read("dl_limit").await, json!(8192));
+    assert_eq!(rig.config.read().await.seeding, Some(written));
 }

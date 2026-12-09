@@ -1380,7 +1380,7 @@
       "name": "torrent-facade-preferences-write-global-share-limits",
       "owner": "torrents",
       "oracle": "unit-only",
-      "rationale": "The facade tests write each global share-limit key through app/setPreferences and read it back from app/preferences; no release spec sets global share limits through the facade."
+      "rationale": "The facade tests write each global share-limit key through app/setPreferences with an admin key, read it back from app/preferences, and refuse a lesser key that names one; no release spec sets global share limits through the facade."
     }
   ]
 }
