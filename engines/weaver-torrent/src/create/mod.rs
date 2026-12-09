@@ -33,9 +33,9 @@ use crate::storage::ReadTurns;
 pub use compare::{Sameness, compare};
 pub(crate) use hash::MadeHashes;
 pub use hash::{HashRun, NoHints, ReadHints, SourceReads, Stop, hash};
-pub use listing::{Listing, SourceFile, list_source};
+pub use listing::{FileAttrs, Listing, SourceFile, list_source};
 pub use plan::{Entry, Plan, plan};
-pub use write::{Hashes, TorrentMeta};
+pub use write::{Hashes, TorrentMeta, tracker_tiers};
 
 /// The `created by` of a torrent Weaver makes.
 pub const CREATED_BY: &str = concat!("Weaver ", env!("CARGO_PKG_VERSION"));

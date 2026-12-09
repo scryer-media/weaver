@@ -27,6 +27,7 @@ fn listing(name: &str, single_file: bool, files: &[(&str, u64)]) -> Listing {
                 disk: PathBuf::from("/nowhere").join(path),
                 length,
                 modified_ms: None,
+                attrs: FileAttrs::default(),
             })
             .collect(),
     }
@@ -933,6 +934,24 @@ fn made_torrents_match_their_fixtures() {
         creation_date: Some(1),
         ..Default::default()
     };
+    // A URL given twice keeps its first place, as libtorrent's
+    // `add_tracker` keeps it.
+    let repeated = TorrentMeta {
+        trackers: tracker_tiers(vec![
+            vec![
+                "http://a.example/announce".into(),
+                "http://b.example/announce".into(),
+            ],
+            vec![
+                "http://a.example/announce".into(),
+                "udp://c.example:6969/announce".into(),
+            ],
+            vec!["http://b.example/announce".into()],
+        ]),
+        created_by: Some("libtorrent".into()),
+        creation_date: Some(1_700_000_000),
+        ..Default::default()
+    };
     macro_rules! fixture {
         ($name:literal) => {
             include_bytes!(concat!("../../resources/test/made/", $name, ".torrent")).as_slice()
@@ -947,7 +966,7 @@ fn made_torrents_match_their_fixtures() {
         Option<u32>,
         &'a TorrentMeta,
     );
-    let cases: [Case; 13] = [
+    let cases: [Case; 16] = [
         (
             fixture!("single-v1"),
             &[("single.bin", 100_000, 11)],
@@ -1052,6 +1071,30 @@ fn made_torrents_match_their_fixtures() {
             Some(16384),
             &tracked,
         ),
+        (
+            fixture!("dup-v1"),
+            &[("dup.bin", 40_000, 16)],
+            true,
+            TorrentFormat::V1,
+            Some(16384),
+            &repeated,
+        ),
+        (
+            fixture!("dup-v2"),
+            &[("dup.bin", 40_000, 16)],
+            true,
+            TorrentFormat::V2,
+            Some(16384),
+            &repeated,
+        ),
+        (
+            fixture!("dup-hybrid"),
+            &[("dup.bin", 40_000, 16)],
+            true,
+            TorrentFormat::Hybrid,
+            Some(16384),
+            &repeated,
+        ),
     ];
     for (i, (want, files, single, format, piece, meta)) in cases.into_iter().enumerate() {
         let dir = tempfile::tempdir().unwrap();
@@ -1074,4 +1117,117 @@ fn made_torrents_match_their_fixtures() {
         let made = finish(&listing, &plan, meta, &hashes).unwrap();
         assert_eq!(made.torrent_bytes().as_ref(), want, "case {i} {format:?}");
     }
+}
+
+/// A single file its owner may run carries `attr` `x` in each listing a
+/// format writes, as libtorrent's `list_files` gives it: the same to the
+/// byte as `resources/test/made/exec-*`. Unix only: the mode bit is what
+/// is read, and Windows has none to set.
+#[cfg(unix)]
+#[test]
+fn an_executable_single_file_matches_its_fixtures() {
+    use std::os::unix::fs::PermissionsExt;
+    let bare = TorrentMeta {
+        creation_date: Some(1),
+        ..Default::default()
+    };
+    let cases: [(&[u8], TorrentFormat); 3] = [
+        (
+            include_bytes!("../../resources/test/made/exec-v1.torrent"),
+            TorrentFormat::V1,
+        ),
+        (
+            include_bytes!("../../resources/test/made/exec-v2.torrent"),
+            TorrentFormat::V2,
+        ),
+        (
+            include_bytes!("../../resources/test/made/exec-hybrid.torrent"),
+            TorrentFormat::Hybrid,
+        ),
+    ];
+    for (want, format) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().join("exec.bin");
+        std::fs::write(&at, seeded(70_000, 15)).unwrap();
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let listing = list_source(&at, false).unwrap();
+        assert!(listing.files[0].attrs.executable);
+        let plan = plan(&listing, format, Some(16384)).unwrap();
+        let hashes = run_with(2, |run| hash(&listing, &plan, run).unwrap());
+        let made = finish(&listing, &plan, &bare, &hashes).unwrap();
+        assert_eq!(made.torrent_bytes().as_ref(), want, "{format:?}");
+    }
+}
+
+/// A folder's files carry no attributes, whatever their mode, as
+/// qBittorrent lists a folder by name and size only.
+#[cfg(unix)]
+#[test]
+fn a_folders_files_carry_no_attributes() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("tree");
+    std::fs::create_dir_all(&root).unwrap();
+    let at = root.join("run.sh");
+    std::fs::write(&at, b"#!/bin/sh").unwrap();
+    std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let listing = list_source(&root, false).unwrap();
+    assert_eq!(listing.files[0].attrs, FileAttrs::default());
+}
+
+/// A hidden single file is written `h` before `x`, libtorrent's order
+/// (`get_file_attrs`), at the head of a v1 info dict and in its v2 leaf.
+/// The hidden flag is read on Windows only, where no fixture can be made
+/// here, so the encoding is checked directly.
+#[test]
+fn hidden_and_executable_attrs_are_written_in_libtorrents_order() {
+    let mut listing = listing("h.bin", true, &[("h.bin", 5_000)]);
+    listing.files[0].attrs = FileAttrs {
+        hidden: true,
+        executable: true,
+    };
+    let torrent = golden(&listing, TorrentFormat::Hybrid, 16384);
+    let info = torrent
+        .windows(b"4:infod".len())
+        .position(|w| w == b"4:infod")
+        .unwrap();
+    assert!(torrent[info..].starts_with(b"4:infod4:attr2:hx9:file tree"));
+    assert!(
+        torrent
+            .windows(b"d4:attr2:hx6:lengthi5000e11:pieces root".len())
+            .any(|w| w == b"d4:attr2:hx6:lengthi5000e11:pieces root")
+    );
+}
+
+/// With dot files ignored, a single file whose name starts with a dot
+/// leaves nothing, as qBittorrent's filter leaves nothing of it.
+#[test]
+fn a_dotted_single_file_is_all_filtered() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().join(".hidden.bin");
+    std::fs::write(&at, b"data").unwrap();
+    assert_eq!(
+        list_source(&at, true).unwrap_err().code(),
+        "ALL_FILES_FILTERED"
+    );
+    assert_eq!(list_source(&at, false).unwrap().files.len(), 1);
+}
+
+#[test]
+fn repeated_tracker_urls_keep_their_first_place() {
+    let tiers = tracker_tiers(vec![
+        vec!["a".into(), "".into(), "a".into()],
+        vec!["a".into()],
+        vec!["b".into(), "c".into()],
+        vec![],
+        vec!["c".into(), "d".into()],
+    ]);
+    assert_eq!(
+        tiers,
+        vec![
+            vec!["a".to_owned()],
+            vec!["b".to_owned(), "c".to_owned()],
+            vec!["d".to_owned()]
+        ]
+    );
 }

@@ -5,7 +5,7 @@
 //! them and its piece size (libtorrent `create_torrent` constructor and
 //! `canonicalize`).
 
-use super::listing::Listing;
+use super::listing::{FileAttrs, Listing};
 use super::piece_size::{self, MAX_PIECE_LENGTH};
 use super::{CreateError, TorrentFormat};
 use crate::core::torrent_metainfo::{MAX_PIECE_COUNT, MAX_TORRENT_FILE_BYTES};
@@ -21,6 +21,8 @@ pub struct Entry {
     pub pad: bool,
     /// The listing's file it is read from; `None` for padding.
     pub source: Option<usize>,
+    /// The file's own attributes; none for padding.
+    pub attrs: FileAttrs,
 }
 
 /// A torrent's layout, before any byte of it is read.
@@ -89,6 +91,7 @@ fn layout(listing: &Listing, order: &[usize], format: TorrentFormat, piece_lengt
             length: file.length,
             pad: false,
             source: Some(i),
+            attrs: file.attrs,
         });
         offset += file.length;
         if pads && file.length > 0 && !offset.is_multiple_of(piece) {
@@ -98,6 +101,7 @@ fn layout(listing: &Listing, order: &[usize], format: TorrentFormat, piece_lengt
                 length: pad,
                 pad: true,
                 source: None,
+                attrs: FileAttrs::default(),
             });
             offset += pad;
         }

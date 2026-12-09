@@ -28,6 +28,22 @@ pub struct TorrentMeta {
     pub ssl_cert: Option<Vec<u8>>,
 }
 
+/// Tracker tiers as libtorrent `create_torrent::add_tracker` keeps them:
+/// an empty URL is left out, a URL already listed in any tier is dropped,
+/// the first kept, and a tier left empty goes.
+pub fn tracker_tiers(tiers: Vec<Vec<String>>) -> Vec<Vec<String>> {
+    let mut seen = std::collections::HashSet::new();
+    tiers
+        .into_iter()
+        .map(|tier| {
+            tier.into_iter()
+                .filter(|url| !url.is_empty() && seen.insert(url.clone()))
+                .collect::<Vec<_>>()
+        })
+        .filter(|tier| !tier.is_empty())
+        .collect()
+}
+
 /// A torrent's hashes, by the plan's entries.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Hashes {
@@ -247,6 +263,9 @@ impl<'a> Torrent<'a> {
     fn info(&self, out: &mut impl Out) {
         let (plan, meta) = (self.plan, self.meta);
         out.put(b"d");
+        if plan.format.has_v1() && plan.single_file {
+            attr(&plan.entries[0], out);
+        }
         if plan.format.has_v2() {
             out.str(b"file tree");
             self.folder(&self.tree, out);
@@ -260,10 +279,7 @@ impl<'a> Torrent<'a> {
                 out.put(b"l");
                 for entry in &plan.entries {
                     out.put(b"d");
-                    if entry.pad {
-                        out.str(b"attr");
-                        out.str(b"p");
-                    }
+                    attr(entry, out);
                     out.str(b"length");
                     out.int(entry.length as i64);
                     out.str(b"path");
@@ -312,6 +328,7 @@ impl<'a> Torrent<'a> {
                 Node::Folder(inner) => self.folder(inner, out),
                 Node::Leaf(i) => {
                     out.put(b"d");
+                    attr(&self.plan.entries[*i], out);
                     out.str(b"length");
                     out.int(self.plan.entries[*i].length as i64);
                     if let Some(Some(root)) = self.hashes.roots.get(*i) {
@@ -323,6 +340,28 @@ impl<'a> Torrent<'a> {
             }
         }
         out.put(b"e");
+    }
+}
+
+/// An entry's `attr` key, when it has one: its flags in libtorrent's
+/// order (`get_file_attrs`), padding, hidden, executable.
+fn attr(entry: &super::plan::Entry, out: &mut impl Out) {
+    let flags = [
+        (entry.pad, b'p'),
+        (entry.attrs.hidden, b'h'),
+        (entry.attrs.executable, b'x'),
+    ];
+    let mut buf = [0u8; 3];
+    let mut len = 0;
+    for (set, flag) in flags {
+        if set {
+            buf[len] = flag;
+            len += 1;
+        }
+    }
+    if len > 0 {
+        out.str(b"attr");
+        out.str(&buf[..len]);
     }
 }
 
