@@ -865,6 +865,34 @@ mod tests {
         .await;
     }
 
+    // 0147: graph_recovery, there from 0067 to 146, is gone, and the graph
+    // tables beside it stay.
+    #[tokio::test]
+    async fn postgres_0147_drops_graph_recovery_when_configured() {
+        in_scoped_schema(|pool| async move {
+            let tables = |pool: PgPool| async move {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT table_name::TEXT FROM information_schema.tables
+                      WHERE table_schema = current_schema()
+                        AND table_name IN ('graph_recovery', 'graph_nodes', 'graph_holds')
+                      ORDER BY table_name",
+                )
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+            };
+            upgrade_from(&pool, 146, |pool| async move {
+                assert_eq!(
+                    tables(pool).await,
+                    vec!["graph_holds", "graph_nodes", "graph_recovery"]
+                );
+            })
+            .await;
+            assert_eq!(tables(pool).await, vec!["graph_holds", "graph_nodes"]);
+        })
+        .await;
+    }
+
     async fn insert_v26_history_row(pool: &PgPool, job_id: i64, metadata: Option<&str>) {
         sqlx::query(
             "INSERT INTO job_history
