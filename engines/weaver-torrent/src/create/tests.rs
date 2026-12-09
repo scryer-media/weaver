@@ -882,3 +882,188 @@ fn a_trackers_copy_is_compared_by_its_hash_sets() {
         "another piece length"
     );
 }
+
+/// A fixture's payload byte `i` of the file seeded `seed`.
+fn seeded(len: usize, seed: u64) -> Vec<u8> {
+    (0..len as u64)
+        .map(|i| (((i * 31 + seed * 7) * 2_654_435_761) >> 13) as u8)
+        .collect()
+}
+
+/// Torrents another client made from seeded payloads, in
+/// `resources/test/made/`: made here from the same payloads and fields,
+/// each is the same to the byte.
+#[test]
+fn made_torrents_match_their_fixtures() {
+    const TREE: &[(&str, usize, u64)] = &[
+        ("café/naïve.bin", 9_000, 1),
+        ("日本語/ファイル.bin", 21_345, 2),
+        ("Ünïcödé.bin", 33_690, 3),
+        ("emoji_😀.bin", 1, 4),
+        ("empty.bin", 0, 5),
+        ("B/x.bin", 17_000, 6),
+        ("a/y.bin", 20_001, 7),
+        ("a/d/e.bin", 5, 8),
+        ("Z.bin", 16_384, 9),
+    ];
+    let full = TorrentMeta {
+        trackers: vec![
+            vec![
+                "http://a.example/announce".into(),
+                "http://b.example/announce".into(),
+            ],
+            vec!["udp://c.example:6969/announce".into()],
+        ],
+        web_seeds: vec!["http://seed.example/files/".into()],
+        comment: Some("made for a test".into()),
+        created_by: Some("Weaver test".into()),
+        creation_date: Some(1_700_000_000),
+        private: true,
+        source: Some("SRC".into()),
+        ssl_cert: None,
+    };
+    let tracked = TorrentMeta {
+        trackers: vec![vec!["http://a.example/announce".into()]],
+        created_by: Some("libtorrent".into()),
+        creation_date: Some(1_700_000_000),
+        private: true,
+        ..Default::default()
+    };
+    let bare = TorrentMeta {
+        creation_date: Some(1),
+        ..Default::default()
+    };
+    macro_rules! fixture {
+        ($name:literal) => {
+            include_bytes!(concat!("../../resources/test/made/", $name, ".torrent")).as_slice()
+        };
+    }
+    type Files = &'static [(&'static str, usize, u64)];
+    let cases: [(&[u8], Files, bool, TorrentFormat, Option<u32>, &TorrentMeta); 13] = [
+        (
+            fixture!("single-v1"),
+            &[("single.bin", 100_000, 11)],
+            true,
+            TorrentFormat::V1,
+            Some(16384),
+            &full,
+        ),
+        (
+            fixture!("single-v2"),
+            &[("single.bin", 100_000, 11)],
+            true,
+            TorrentFormat::V2,
+            Some(16384),
+            &full,
+        ),
+        (
+            fixture!("single-hybrid"),
+            &[("single.bin", 100_000, 11)],
+            true,
+            TorrentFormat::Hybrid,
+            Some(16384),
+            &full,
+        ),
+        (
+            fixture!("tiny-v1"),
+            &[("tiny.bin", 5_000, 12)],
+            true,
+            TorrentFormat::V1,
+            None,
+            &bare,
+        ),
+        (
+            fixture!("tiny-v2"),
+            &[("tiny.bin", 5_000, 12)],
+            true,
+            TorrentFormat::V2,
+            None,
+            &bare,
+        ),
+        (
+            fixture!("tiny-hybrid"),
+            &[("tiny.bin", 5_000, 12)],
+            true,
+            TorrentFormat::Hybrid,
+            None,
+            &bare,
+        ),
+        (
+            fixture!("tree-v1"),
+            TREE,
+            false,
+            TorrentFormat::V1,
+            None,
+            &tracked,
+        ),
+        (
+            fixture!("tree-v2"),
+            TREE,
+            false,
+            TorrentFormat::V2,
+            None,
+            &tracked,
+        ),
+        (
+            fixture!("tree-hybrid"),
+            TREE,
+            false,
+            TorrentFormat::Hybrid,
+            None,
+            &tracked,
+        ),
+        (
+            fixture!("auto32k-v1"),
+            &[("auto.bin", 2_684_356, 13)],
+            true,
+            TorrentFormat::V1,
+            None,
+            &bare,
+        ),
+        (
+            fixture!("auto32k-v2"),
+            &[("auto.bin", 2_684_356, 13)],
+            true,
+            TorrentFormat::V2,
+            None,
+            &bare,
+        ),
+        (
+            fixture!("auto32k-hybrid"),
+            &[("auto.bin", 2_684_356, 13)],
+            true,
+            TorrentFormat::Hybrid,
+            None,
+            &bare,
+        ),
+        (
+            fixture!("boundary-hybrid"),
+            &[("exact.bin", 32_768, 14)],
+            true,
+            TorrentFormat::Hybrid,
+            Some(16384),
+            &tracked,
+        ),
+    ];
+    for (i, (want, files, single, format, piece, meta)) in cases.into_iter().enumerate() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = match single {
+            true => dir.path().to_owned(),
+            false => dir.path().join("tree"),
+        };
+        for (path, len, seed) in files {
+            let at = root.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(&at, seeded(*len, *seed)).unwrap();
+        }
+        let source = match single {
+            true => root.join(files[0].0),
+            false => root,
+        };
+        let listing = list_source(&source, false).unwrap();
+        let plan = plan(&listing, format, piece).unwrap();
+        let hashes = run_with(2, |run| hash(&listing, &plan, run).unwrap());
+        let made = finish(&listing, &plan, meta, &hashes).unwrap();
+        assert_eq!(made.torrent_bytes().as_ref(), want, "case {i} {format:?}");
+    }
+}
