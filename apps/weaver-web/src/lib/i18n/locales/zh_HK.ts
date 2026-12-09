@@ -83,8 +83,8 @@ const zhHk: LocaleDictionary = {
   "upload.priorityNormal": "正常",
   "upload.priorityHigh": "高",
   "upload.removeFile": "移除檔案",
-  "upload.rejected": "伺服器拒絕了上傳。",
-  "upload.stageExpired": "暫存的上傳已過期。請重新加入檔案。",
+  "upload.rejected": "伺服器拒絕了上載。",
+  "upload.stageExpired": "暫存的上載已過期。請重新加入檔案。",
 
   // Jobs page
   "jobs.egressQuotaBadge": "出口配額",
