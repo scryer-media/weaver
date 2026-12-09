@@ -2703,6 +2703,11 @@ export const nextDa: LocaleDictionary = {
   "next.torrent.forced": "Tvunget",
   "next.torrent.unforced": "Ikke længere tvunget",
   "next.torrent.recheck": "Gentjek",
+  "next.torrent.copyMagnet": "Kopiér magnetlink",
+  "next.torrent.copiedMagnet.one": "1 magnetlink kopieret",
+  "next.torrent.copiedMagnet.other": "{{count}} magnetlinks kopieret",
+  "next.torrent.noMagnet": "Markeringen indeholder ingen torrent.",
+  "next.torrent.copyMagnetFailed": "Magnetlinket kunne ikke kopieres.",
   "next.torrent.recheckBody":
     "Hvert stykke læses fra disken og kontrolleres igen.",
   "next.torrent.filesMissingBody":

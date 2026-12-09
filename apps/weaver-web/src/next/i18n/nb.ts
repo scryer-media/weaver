@@ -2708,6 +2708,11 @@ export const nextNb: LocaleDictionary = {
   "next.torrent.forced": "Tvunget",
   "next.torrent.unforced": "Ikke lenger tvunget",
   "next.torrent.recheck": "Kontroller på nytt",
+  "next.torrent.copyMagnet": "Kopier magnetlenke",
+  "next.torrent.copiedMagnet.one": "1 magnetlenke kopiert",
+  "next.torrent.copiedMagnet.other": "{{count}} magnetlenker kopiert",
+  "next.torrent.noMagnet": "Utvalget inneholder ingen torrent.",
+  "next.torrent.copyMagnetFailed": "Kunne ikke kopiere magnetlenken.",
   "next.torrent.recheckBody":
     "Hver del leses fra disken og kontrolleres på nytt.",
   "next.torrent.filesMissingBody":

@@ -2810,6 +2810,12 @@ export const nextEl: LocaleDictionary = {
   "next.torrent.forced": "Εξαναγκασμένο",
   "next.torrent.unforced": "Όχι πλέον εξαναγκασμένο",
   "next.torrent.recheck": "Επανέλεγχος",
+  "next.torrent.copyMagnet": "Αντιγραφή συνδέσμου magnet",
+  "next.torrent.copiedMagnet.one": "Αντιγράφηκε 1 σύνδεσμος magnet",
+  "next.torrent.copiedMagnet.other": "Αντιγράφηκαν {{count}} σύνδεσμοι magnet",
+  "next.torrent.noMagnet": "Η επιλογή δεν περιέχει κανένα torrent.",
+  "next.torrent.copyMagnetFailed":
+    "Δεν ήταν δυνατή η αντιγραφή του συνδέσμου magnet.",
   "next.torrent.recheckBody":
     "Κάθε κομμάτι διαβάζεται από τον δίσκο και ελέγχεται ξανά.",
   "next.torrent.filesMissingBody":

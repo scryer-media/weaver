@@ -2710,6 +2710,11 @@ export const nextTr: LocaleDictionary = {
   "next.torrent.forced": "Zorlandı",
   "next.torrent.unforced": "Artık zorlanmıyor",
   "next.torrent.recheck": "Yeniden denetle",
+  "next.torrent.copyMagnet": "Magnet bağlantısını kopyala",
+  "next.torrent.copiedMagnet.one": "1 magnet bağlantısı kopyalandı",
+  "next.torrent.copiedMagnet.other": "{{count}} magnet bağlantısı kopyalandı",
+  "next.torrent.noMagnet": "Seçimde torrent yok.",
+  "next.torrent.copyMagnetFailed": "Magnet bağlantısı kopyalanamadı.",
   "next.torrent.recheckBody": "Her parça diskten okunur ve yeniden denetlenir.",
   "next.torrent.filesMissingBody":
     "Bu torrentin dosyaları klasöründe değil, bu yüzden sürdürülemiyor. Dosyaları geri koyun ya da torrenti onları içeren klasöre taşıyın. İndirmenin yeniden başlaması gerekiyorsa yeniden denetleyin: diskteki korunur, geri kalanı yeniden indirilir.",

@@ -2755,6 +2755,11 @@ export const nextFi: LocaleDictionary = {
   "next.torrent.forced": "Pakotettu",
   "next.torrent.unforced": "Ei enää pakotettu",
   "next.torrent.recheck": "Tarkista uudelleen",
+  "next.torrent.copyMagnet": "Kopioi magnet-linkki",
+  "next.torrent.copiedMagnet.one": "1 magnet-linkki kopioitu",
+  "next.torrent.copiedMagnet.other": "{{count}} magnet-linkkiä kopioitu",
+  "next.torrent.noMagnet": "Valinnassa ei ole torrenttia.",
+  "next.torrent.copyMagnetFailed": "Magnet-linkin kopiointi epäonnistui.",
   "next.torrent.recheckBody":
     "Jokainen palanen luetaan levyltä ja tarkistetaan uudelleen.",
   "next.torrent.filesMissingBody":

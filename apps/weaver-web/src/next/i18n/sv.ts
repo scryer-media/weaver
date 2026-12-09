@@ -2712,6 +2712,11 @@ export const nextSv: LocaleDictionary = {
   "next.torrent.forced": "Tvingad",
   "next.torrent.unforced": "Inte längre tvingad",
   "next.torrent.recheck": "Kontrollera igen",
+  "next.torrent.copyMagnet": "Kopiera magnetlänk",
+  "next.torrent.copiedMagnet.one": "1 magnetlänk kopierad",
+  "next.torrent.copiedMagnet.other": "{{count}} magnetlänkar kopierade",
+  "next.torrent.noMagnet": "Markeringen innehåller ingen torrent.",
+  "next.torrent.copyMagnetFailed": "Det gick inte att kopiera magnetlänken.",
   "next.torrent.recheckBody":
     "Varje del läses från disken och kontrolleras igen.",
   "next.torrent.filesMissingBody":

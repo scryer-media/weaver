@@ -2750,6 +2750,11 @@ export const nextHu: LocaleDictionary = {
   "next.torrent.forced": "Kényszerítve",
   "next.torrent.unforced": "Már nincs kényszerítve",
   "next.torrent.recheck": "Újraellenőrzés",
+  "next.torrent.copyMagnet": "Magnet-hivatkozás másolása",
+  "next.torrent.copiedMagnet.one": "1 magnet-hivatkozás másolva",
+  "next.torrent.copiedMagnet.other": "{{count}} magnet-hivatkozás másolva",
+  "next.torrent.noMagnet": "A kijelölésben nincs torrent.",
+  "next.torrent.copyMagnetFailed": "Nem sikerült a magnet-hivatkozást másolni.",
   "next.torrent.recheckBody":
     "Minden szelet beolvasásra és újraellenőrzésre kerül a lemezről.",
   "next.torrent.filesMissingBody":

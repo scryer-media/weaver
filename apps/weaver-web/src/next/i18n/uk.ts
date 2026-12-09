@@ -2845,6 +2845,13 @@ export const nextUk: LocaleDictionary = {
   "next.torrent.forced": "Примусово",
   "next.torrent.unforced": "Більше не примусово",
   "next.torrent.recheck": "Перевірити повторно",
+  "next.torrent.copyMagnet": "Копіювати magnet-посилання",
+  "next.torrent.copiedMagnet.one": "Скопійовано 1 magnet-посилання",
+  "next.torrent.copiedMagnet.other": "Скопійовано {{count}} magnet-посилань",
+  "next.torrent.copiedMagnet.many": "Скопійовано {{count}} magnet-посилань",
+  "next.torrent.copiedMagnet.few": "Скопійовано {{count}} magnet-посилання",
+  "next.torrent.noMagnet": "У вибраному немає жодного торрента.",
+  "next.torrent.copyMagnetFailed": "Не вдалося скопіювати magnet-посилання.",
   "next.torrent.recheckBody":
     "Кожна частина читається з диска й перевіряється знову.",
   "next.torrent.filesMissingBody":

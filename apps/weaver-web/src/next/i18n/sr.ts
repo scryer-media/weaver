@@ -2752,6 +2752,12 @@ export const nextSr: LocaleDictionary = {
   "next.torrent.forced": "Принудно",
   "next.torrent.unforced": "Више није принудно",
   "next.torrent.recheck": "Провери поново",
+  "next.torrent.copyMagnet": "Копирај магнет линк",
+  "next.torrent.copiedMagnet.one": "Копиран је 1 магнет линк",
+  "next.torrent.copiedMagnet.other": "Копирано је {{count}} магнет линкова",
+  "next.torrent.copiedMagnet.few": "Копирана су {{count}} магнет линка",
+  "next.torrent.noMagnet": "Избор не садржи ниједан торент.",
+  "next.torrent.copyMagnetFailed": "Копирање магнет линка није успело.",
   "next.torrent.recheckBody": "Сваки део се чита са диска и поново проверава.",
   "next.torrent.filesMissingBody":
     "Датотеке овог торента нису у његовој фасцикли, па не може да се настави. Вратите датотеке или преместите торент у фасциклу у којој се налазе. Ако преузимање треба да почне изнова, проверите га поново: оно што је на диску се задржава, а остатак се поново преузима.",

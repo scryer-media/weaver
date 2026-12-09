@@ -2819,6 +2819,12 @@ export const nextRo: LocaleDictionary = {
   "next.torrent.forced": "Forțat",
   "next.torrent.unforced": "Nu mai este forțat",
   "next.torrent.recheck": "Reverifică",
+  "next.torrent.copyMagnet": "Copiază linkul magnet",
+  "next.torrent.copiedMagnet.one": "S-a copiat 1 link magnet",
+  "next.torrent.copiedMagnet.other": "S-au copiat {{count}} de linkuri magnet",
+  "next.torrent.copiedMagnet.few": "S-au copiat {{count}} linkuri magnet",
+  "next.torrent.noMagnet": "Selecția nu conține niciun torrent.",
+  "next.torrent.copyMagnetFailed": "Linkul magnet nu a putut fi copiat.",
   "next.torrent.recheckBody":
     "Fiecare bucată este citită de pe disc și verificată din nou.",
   "next.torrent.filesMissingBody":
