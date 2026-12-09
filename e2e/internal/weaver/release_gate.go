@@ -115,6 +115,10 @@ var weaverReleaseFlowSpecs = []weaverReleaseFlowSpec{
 	proxyRoutingReleaseFlow(),
 	torrentsReleaseFlow(),
 	uiTorrentsReleaseFlow(),
+	// Each stage brings a private tracker up fresh, and the seeding goals
+	// wait out real announce intervals.
+	trackerReleaseFlow("tracker-unit3d", "private-tracker-unit3d", false, 150*time.Minute),
+	trackerReleaseFlow("tracker-ocelot", "private-tracker-ocelot", true, 180*time.Minute),
 	encryptionKeyReleaseFlow(),
 	behaviorReleaseFlow("duplicate-and-queue-policy", 7*time.Minute),
 	behaviorReleaseFlow("queue-state-and-control", 14*time.Minute),
@@ -597,6 +601,11 @@ func assignWeaverReleaseNetworkSubnets(
 				return err
 			}
 		}
+		if isTrackerFlow(phase.Flow) {
+			if err := writeTrackerFlowOverride(phase); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -1039,6 +1048,11 @@ func (phase *weaverReleasePhase) env() map[string]string {
 	if len(phase.Spec.ComposeFiles) > 0 {
 		env["E2E_RUST_TOOLCHAIN"] = weaverPinnedRustToolchain(weaverRepoPath())
 	}
+	if isTrackerFlow(phase.Flow) {
+		// The rig's compose file requires its run directory for every
+		// command; each rig stage sets its own below this one.
+		env["PTR_RUN_DIR"] = filepath.Join(phase.RunDir, "ptr")
+	}
 	if phase.Datastore == string(weaverDatastorePostgres) {
 		env["E2E_WEAVER_DATABASE_URL"] = "postgres://weaver:weaver-pass@weaver-postgres:5432/weaver?sslmode=require"
 	}
@@ -1150,7 +1164,7 @@ func runWeaverReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec, datas
 		case "adaptive-dispatch":
 			cmdAdaptiveDispatchTest()
 			return nil
-		case "torrents":
+		case "torrents", "tracker-unit3d", "tracker-ocelot":
 			return runWeaverBrowserReleaseFlow(ctx, spec, datastore)
 		default:
 			return fmt.Errorf("release flow %s has no command runner", spec.Name)
@@ -1209,6 +1223,9 @@ func runWeaverBrowserReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec
 	}
 	if spec.Name == "ui-torrents" {
 		return runWeaverUITorrentsReleaseFlow(ctx, spec, datastore, artifactsDir)
+	}
+	if isTrackerFlow(spec.Name) {
+		return runWeaverTrackerReleaseFlow(ctx, spec, datastore, artifactsDir)
 	}
 	if spec.Name == "rate-limits" {
 		if err := ensureLocalWeaverPlaywrightImage(); err != nil {

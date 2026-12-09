@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+package weaver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/scryer-media/weaver/e2e/internal/containerengine"
+	"github.com/scryer-media/weaver/e2e/internal/trackerrig"
+)
+
+// The private-tracker flows hold the flow's Weaver container to a real
+// private tracker (docker-compose.private-tracker.yml, run by
+// internal/trackerrig) in the flow's own compose project: a qBittorrent-only
+// smoke of the rig, then the Weaver leg, then the seeding goals. Each stage
+// brings the rig up fresh and removes it when it ends; Weaver stays up.
+
+// trackerSeedGoalScenarios are the seeding-goal scenarios a tracker flow
+// runs, each for Weaver and for qBittorrent. The freeze cases are left to
+// the rig by hand: each holds a client frozen for minutes of wall clock.
+var trackerSeedGoalScenarios = []string{"ratio", "seedtime"}
+
+// trackerSeedGoalClients are the clients under test in each scenario.
+var trackerSeedGoalClients = []string{"weaver", "qbittorrent"}
+
+// trackerSeedMinutes is the seedtime scenario's goal.
+const trackerSeedMinutes = 6
+
+// trackerReleaseFlow is the flow for one rig profile. extended keeps it out
+// of the default set.
+func trackerReleaseFlow(name, profile string, extended bool, timeout time.Duration) weaverReleaseFlowSpec {
+	return weaverReleaseFlowSpec{
+		Name:         name,
+		Kind:         weaverReleaseFlowCommand,
+		Services:     []string{"nntp", "nntp2", "weaver"},
+		Datastores:   []weaverDatastore{weaverDatastoreSQLite},
+		Artifacts:    []string{"status.json", "flow.log", "docker-compose.log", "tracker"},
+		Timeout:      timeout,
+		ComposeFiles: []string{"docker-compose.private-tracker.yml"},
+		ExtendedOnly: extended,
+		Env:          map[string]string{trackerProfileEnv: profile},
+	}
+}
+
+// trackerProfileEnv carries a tracker flow's rig profile to the flow.
+const trackerProfileEnv = "E2E_TRACKER_PROFILE"
+
+func isTrackerFlow(name string) bool { return name == "tracker-unit3d" || name == "tracker-ocelot" }
+
+// writeTrackerFlowOverride adds the Weaver service's settings for a tracker
+// flow to the phase's generated override: WEAVER_E2E_LOCAL_TRACKERS lets it
+// announce to the rig's tracker on the compose network (it is read only at
+// start, from the environment), and the DHT bootstrap names point at its own
+// loopback, as in the torrent lane, so the DHT never leaves the network.
+func writeTrackerFlowOverride(phase *weaverReleasePhase) error {
+	var hosts strings.Builder
+	for _, name := range torrentDHTBootstrapNames {
+		fmt.Fprintf(&hosts, "      - \"%s:127.0.0.1\"\n", name)
+	}
+	return appendComposeOverride(phase.ComposeOverride, fmt.Sprintf(`
+services:
+  weaver:
+    environment:
+      WEAVER_E2E_LOCAL_TRACKERS: "1"
+    extra_hosts:
+%s`, hosts.String()))
+}
+
+func runWeaverTrackerReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec, datastore weaverDatastore, artifactsDir string) error {
+	profile := spec.Env[trackerProfileEnv]
+	if profile == "private-tracker-ocelot" {
+		if err := requireAMD64Engine(ctx); err != nil {
+			return err
+		}
+	}
+	runDir := strings.TrimSpace(os.Getenv("E2E_RUN_DIR"))
+	if runDir == "" {
+		return errors.New("E2E_RUN_DIR is required for a tracker flow")
+	}
+	rigConfig := trackerrig.Config{
+		Profile: profile,
+		Dir:     e2eDir(),
+		Project: composeProject(),
+		// COMPOSE_FILE from the phase names the flow's files, the rig's
+		// among them.
+		OwnsProject: false,
+		RunDir:      filepath.Join(absolutePath(runDir), "ptr"),
+	}
+	rig, err := trackerrig.New(ctx, rigConfig)
+	if err != nil {
+		return err
+	}
+	if os.Getenv("PTR_REBUILD") == "" {
+		missing, err := rig.MissingImages()
+		if err != nil {
+			return err
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("the %s flow needs local images the engine does not hold: %s; build them with PTR_REBUILD=1 (or the ptr task targets), which builds from the vendored clones in PTR_VENDOR_DIR",
+				spec.Name, strings.Join(missing, ", "))
+		}
+	}
+	if err := startWeaverReleaseStack(spec, datastore); err != nil {
+		return err
+	}
+	container, err := dockerComposeServiceContainerID("weaver")
+	if err != nil {
+		return fmt.Errorf("find the Weaver container: %w", err)
+	}
+	base := defaultWeaverURL()
+	if err := timeWeaverReleaseStage("torrent-settings", weaverReleaseStageLifecycle, func() error {
+		return enableTrackerFlowTorrents(base)
+	}); err != nil {
+		return err
+	}
+	rigConfig.Weaver = trackerrig.WeaverTarget{Base: base, Container: container}
+	if rig, err = trackerrig.New(ctx, rigConfig); err != nil {
+		return err
+	}
+
+	out := filepath.Join(artifactsDir, "tracker")
+	stages := []struct {
+		name string
+		run  func() error
+	}{
+		{"tracker-smoke", func() error { return rig.Smoke(filepath.Join(out, "smoke")) }},
+		{"tracker-weaver", func() error { return rig.Weaver(filepath.Join(out, "weaver")) }},
+	}
+	for _, scenario := range trackerSeedGoalScenarios {
+		stages = append(stages, struct {
+			name string
+			run  func() error
+		}{"tracker-seedgoals-" + scenario, func() error {
+			return rig.SeedGoals(filepath.Join(out, "seedgoals-"+scenario), scenario, trackerSeedGoalClients, trackerSeedMinutes)
+		}})
+	}
+	// Every stage runs, so one failure does not hide the others; the flow
+	// fails when any of them did.
+	var failed []error
+	for _, stage := range stages {
+		log.Printf("tracker flow %s: stage %s", spec.Name, stage.name)
+		if err := timeWeaverReleaseStage(stage.name, weaverReleaseStageLifecycle, stage.run); err != nil {
+			log.Printf("tracker flow %s: stage %s failed: %v", spec.Name, stage.name, err)
+			failed = append(failed, fmt.Errorf("%s: %w", stage.name, err))
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return errors.Join(failed...)
+}
+
+// enableTrackerFlowTorrents turns torrents on with discovery on, so the
+// private flag, not a setting, is what keeps a private torrent off DHT, LSD
+// and peer exchange. UPnP stays off: it would reach out of the network.
+func enableTrackerFlowTorrents(base string) error {
+	payload, err := json.Marshal(map[string]any{
+		"query": `mutation($input: GeneralSettingsInput!) { updateSettings(input: $input) { torrent { enabled dht lsd pex upnp } } }`,
+		"variables": map[string]any{"input": map[string]any{"torrent": map[string]any{
+			"enabled": true, "upnp": false, "dht": true, "lsd": true, "pex": true,
+		}}},
+	})
+	if err != nil {
+		return err
+	}
+	resp, err := postGraphQL(base, payload)
+	if err != nil {
+		return fmt.Errorf("torrent settings: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	var answer struct {
+		Data struct {
+			UpdateSettings struct {
+				Torrent struct {
+					Enabled bool `json:"enabled"`
+					DHT     bool `json:"dht"`
+					LSD     bool `json:"lsd"`
+					PEX     bool `json:"pex"`
+					UPnP    bool `json:"upnp"`
+				} `json:"torrent"`
+			} `json:"updateSettings"`
+		} `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("torrent settings: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		return fmt.Errorf("torrent settings answer: %w", err)
+	}
+	if len(answer.Errors) > 0 {
+		return fmt.Errorf("torrent settings: %s", answer.Errors[0].Message)
+	}
+	got := answer.Data.UpdateSettings.Torrent
+	if !got.Enabled || !got.DHT || !got.LSD || !got.PEX || got.UPnP {
+		return fmt.Errorf("torrent settings came back %+v", got)
+	}
+	return nil
+}
+
+// requireAMD64Engine refuses an engine whose containers do not run amd64:
+// Ocelot does not build for arm64, and under emulation it does not run.
+func requireAMD64Engine(ctx context.Context) error {
+	format := "{{.Architecture}}"
+	if containerengine.Current().Kind == containerengine.Podman {
+		format = "{{.Host.Arch}}"
+	}
+	out, err := containerengine.CommandContext(ctx, "info", "--format", format).Output()
+	if err != nil {
+		return fmt.Errorf("read the container engine's architecture: %w", err)
+	}
+	arch := strings.TrimSpace(string(out))
+	if !engineArchIsAMD64(arch) {
+		return fmt.Errorf("the tracker-ocelot flow needs an amd64 container engine, and this one runs %s: Ocelot does not build for arm64, and under emulation it does not run", arch)
+	}
+	return nil
+}
+
+func engineArchIsAMD64(arch string) bool {
+	switch strings.ToLower(strings.TrimSpace(arch)) {
+	case "amd64", "x86_64":
+		return true
+	}
+	return false
+}
