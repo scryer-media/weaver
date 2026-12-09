@@ -45,6 +45,19 @@ impl PeerStates {
         });
     }
 
+    /// The connection to `handle` opens: whether its first bitfield shows
+    /// the super-seed view, `on` read once. A peer shown it is owed every
+    /// piece when super-seeding ends before its first two are handed; one
+    /// shown what we have is never written it again.
+    pub fn first_bitfield(&self, handle: PeerHandle, on: impl Fn() -> bool) -> bool {
+        let _held = self.super_seeding.lock();
+        let on = on();
+        if on {
+            self.with_live_mut(handle, "first_bitfield", |live| live.super_seed_shown());
+        }
+        on
+    }
+
     /// The pieces of the peer `handle` are known, from its first message:
     /// while `on`, it is handed two (libtorrent
     /// `bt_peer_connection::write_bitfield` under super-seeding).

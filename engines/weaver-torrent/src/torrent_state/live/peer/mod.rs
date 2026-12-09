@@ -1383,10 +1383,13 @@ pub(crate) struct LivePeerState {
     // While we super-seed, the two pieces we last told the peer we have,
     // the newer first (libtorrent `peer_connection::m_superseed_piece`).
     super_seeded: [Option<ValidPieceIndex>; 2],
-    // The peer's first message is not in, so it was handed no piece yet: a
-    // super-seed hands the first two once its pieces are known, where
-    // libtorrent hands them with the bitfield it writes. Until then, an end
-    // to super-seeding tells it every piece, as one handed a piece is told.
+    // The peer's first message is in, so its pieces are known.
+    pieces_known: bool,
+    // The connection opened with the super-seed view and the peer's first
+    // message is not in, so it was handed no piece yet: a super-seed hands
+    // the first two once its pieces are known, where libtorrent hands them
+    // with the bitfield it writes. Until then, an end to super-seeding
+    // tells it every piece, as one handed a piece is told.
     first_pieces_pending: bool,
 
     // The peer's extended handshake names ut_holepunch (libtorrent
@@ -1534,7 +1537,8 @@ impl LivePeerState {
             upload: Arc::default(),
             invalid_requests: 0,
             super_seeded: [None; 2],
-            first_pieces_pending: true,
+            pieces_known: false,
+            first_pieces_pending: false,
             supports_holepunch: false,
             supports_upload_only: false,
             upload_only: false,
@@ -1687,7 +1691,15 @@ impl LivePeerState {
     /// The peer's first message is in: its first pieces are handed now, if
     /// any are.
     pub(crate) fn first_pieces_known(&mut self) {
+        self.pieces_known = true;
         self.first_pieces_pending = false;
+    }
+
+    /// The connection opened with the super-seed view: until its first
+    /// pieces are handed, the peer is owed every piece when super-seeding
+    /// ends.
+    pub(crate) fn super_seed_shown(&mut self) {
+        self.first_pieces_pending = !self.pieces_known;
     }
 
     /// Ends super-seeding for the peer, if it holds a piece it was handed

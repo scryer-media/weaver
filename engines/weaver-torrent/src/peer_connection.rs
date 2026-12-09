@@ -107,6 +107,14 @@ pub trait PeerConnectionHandler {
     fn on_handshake_encryption(&self, _encryption: Encryption) {}
     fn should_send_bitfield(&self) -> bool;
     fn serialize_bitfield_message_to_buf(&self, buf: &mut [u8]) -> anyhow::Result<usize>;
+    /// The bitfield a connection opens with, in `buf`, and its length; none
+    /// when it opens without one.
+    fn serialize_first_bitfield(&self, buf: &mut [u8]) -> anyhow::Result<Option<usize>> {
+        if !self.should_send_bitfield() {
+            return Ok(None);
+        }
+        self.serialize_bitfield_message_to_buf(buf).map(Some)
+    }
     /// `speaks_v2`: the peer speaks BEP 52, so it may exchange hashes.
     fn on_handshake(
         &self,
@@ -1212,11 +1220,11 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         let writer = async move {
             let keep_alive_interval = self.options.keep_alive_interval();
 
-            if self.handler.should_send_bitfield() {
-                let len = self
-                    .handler
-                    .serialize_bitfield_message_to_buf(&mut write_buf)
-                    .map_err(Error::Anyhow)?;
+            if let Some(len) = self
+                .handler
+                .serialize_first_bitfield(&mut write_buf)
+                .map_err(Error::Anyhow)?
+            {
                 // Read here, as the write may encrypt the buffer in place,
                 // and counted once the write is done.
                 let kind = bitfield_kind(&write_buf);

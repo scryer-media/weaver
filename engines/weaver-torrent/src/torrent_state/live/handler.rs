@@ -84,6 +84,8 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         if !self.first_message_received.swap(true, Ordering::Relaxed) {
             self.state.peers.connection_delivered(self.addr);
             self.on_have_all_or_none(0).context("on_have_none")?;
+            // Its pieces are known: none.
+            self.super_seed();
         }
         self.queue_block(block).await.context("on_received_piece")
     }
@@ -216,22 +218,21 @@ impl PeerConnectionHandler for &'_ PeerHandler {
     /// None when we show none, a bitfield otherwise. With upload off, or
     /// while we super-seed, we show no piece.
     fn serialize_bitfield_message_to_buf(&self, buf: &mut [u8]) -> anyhow::Result<usize> {
-        let fast = self.speaks_fast();
-        let total_pieces = self.state.lengths.total_pieces() as usize;
-        let upload = !self.state.torrent().options.disable_upload();
-        let g = self.state.lock_read("serialize_bitfield_message_to_buf");
-        let have = g.get_chunks()?.get_have_pieces();
-        let pieces = &have.as_slice()[..total_pieces];
-        let msg = if fast && (!upload || pieces.not_any() || self.state.super_seeding()) {
-            Message::HaveNone
-        } else if fast && pieces.all() {
-            Message::HaveAll
-        } else {
-            Message::Bitfield(ByteBuf(have.as_bytes()))
-        };
-        let len = msg.serialize(buf, &Default::default)?;
-        trace!("sending: {:?}, length={}", &msg, len);
-        Ok(len)
+        self.bitfield_to_buf(buf, self.state.super_seeding())
+    }
+
+    /// The bitfield a connection opens with. Whether it shows the
+    /// super-seed view is decided once, and a peer shown it is owed every
+    /// piece when super-seeding ends before its first two are handed.
+    fn serialize_first_bitfield(&self, buf: &mut [u8]) -> anyhow::Result<Option<usize>> {
+        let super_seed = self
+            .state
+            .peers
+            .first_bitfield(self.addr, || self.state.super_seeding());
+        if !self.shows_bitfield(super_seed) {
+            return Ok(None);
+        }
+        self.bitfield_to_buf(buf, super_seed).map(Some)
     }
 
     fn on_handshake(
@@ -572,16 +573,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
     /// only when we show a piece (libtorrent
     /// `bt_peer_connection::write_bitfield`).
     fn should_send_bitfield(&self) -> bool {
-        if self.speaks_fast() {
-            return true;
-        }
-        if self.state.torrent().options.disable_upload() {
-            return false;
-        }
-
-        // A super-seed tells of no piece but those it hands out
-        // (libtorrent `bt_peer_connection::write_bitfield`).
-        !self.state.super_seeding() && self.state.get_approx_have_bytes() > 0
+        self.shows_bitfield(self.state.super_seeding())
     }
 
     fn update_my_extended_handshake(
@@ -642,5 +634,44 @@ impl PeerConnectionHandler for &'_ PeerHandler {
 
     fn answers(&self) -> Option<&AnswerBacklog> {
         Some(&self.answers)
+    }
+}
+
+impl PeerHandler {
+    /// Whether what we have is written to the peer, `super_seed` saying
+    /// whether we super-seed: a fast connection always (BEP 6), a plain one
+    /// only when we show a piece (libtorrent
+    /// `bt_peer_connection::write_bitfield`).
+    fn shows_bitfield(&self, super_seed: bool) -> bool {
+        if self.speaks_fast() {
+            return true;
+        }
+        if self.state.torrent().options.disable_upload() {
+            return false;
+        }
+
+        // A super-seed tells of no piece but those it hands out
+        // (libtorrent `bt_peer_connection::write_bitfield`).
+        !super_seed && self.state.get_approx_have_bytes() > 0
+    }
+
+    /// What we have, in `buf`, `super_seed` saying whether we super-seed.
+    fn bitfield_to_buf(&self, buf: &mut [u8], super_seed: bool) -> anyhow::Result<usize> {
+        let fast = self.speaks_fast();
+        let total_pieces = self.state.lengths.total_pieces() as usize;
+        let upload = !self.state.torrent().options.disable_upload();
+        let g = self.state.lock_read("serialize_bitfield_message_to_buf");
+        let have = g.get_chunks()?.get_have_pieces();
+        let pieces = &have.as_slice()[..total_pieces];
+        let msg = if fast && (!upload || pieces.not_any() || super_seed) {
+            Message::HaveNone
+        } else if fast && pieces.all() {
+            Message::HaveAll
+        } else {
+            Message::Bitfield(ByteBuf(have.as_bytes()))
+        };
+        let len = msg.serialize(buf, &Default::default)?;
+        trace!("sending: {:?}, length={}", &msg, len);
+        Ok(len)
     }
 }
