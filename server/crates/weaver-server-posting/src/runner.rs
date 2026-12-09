@@ -22,7 +22,7 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::{StorageCapacity, StorageRoot};
 use weaver_server_disk::operations::start_rule::{StartRefused, StartRule, StartWait};
 use weaver_server_jobs::jobs::model as codes;
-use weaver_server_posting_store::{Settle, UploadCounters, UploadStatus};
+use weaver_server_posting_store::{Settle, UploadCounters, UploadKind, UploadStatus};
 
 use crate::files;
 use crate::lanes::{ServerLanes, posting_servers};
@@ -362,15 +362,16 @@ async fn turn(
 // The oldest queued job, of those whose staging needs at most `fits` when
 // it is given, with what it runs over; or why none runs now.
 fn pick(inner: &Inner, fits: Option<u64>) -> Result<Pick, StateError> {
-    let Some(id) = inner.store.next_queued(fits)? else {
+    let Some(id) = inner.store.next_queued(UploadKind::Usenet, fits)? else {
         return Ok(Pick::Idle);
     };
     let client = (inner.env.nntp)();
     let (servers, connections) = client.as_deref().map(posting_servers).unwrap_or_default();
     let Some(client) = client.filter(|_| !servers.is_empty() && connections > 0) else {
-        // No server may post: every queued job is held until one may.
+        // No server may post: every queued usenet job is held until one may.
         let _control = inner.control();
         inner.store.move_all(
+            UploadKind::Usenet,
             &[UploadStatus::Queued],
             UploadStatus::Held,
             Some((

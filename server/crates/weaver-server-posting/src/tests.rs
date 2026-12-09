@@ -17,7 +17,7 @@ use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity, StorageRo
 use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
     NewUploadJob, PackagingSetting, PostingSettings, PostingStore, RecoverySetting, Settle,
-    UploadCounters, UploadJobRow, UploadKind, UploadStatus,
+    TorrentJobFormat, TorrentOptions, UploadCounters, UploadJobRow, UploadKind, UploadStatus,
 };
 use weaver_server_settings::tags::TagsQueries;
 
@@ -1064,6 +1064,86 @@ async fn retention_pruning_the_last_job_clears_the_presence_of_jobs() {
     service.shutdown().await;
 }
 
+// Posting's presence of jobs counts usenet jobs only: torrent jobs alone
+// show none. Whether torrent jobs are left is kept beside it, and
+// retention, which prunes both kinds, reads it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn posting_presence_counts_usenet_jobs_only() {
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+    let instance = Instance::new(memory_db(), None);
+    let db = instance.db.clone();
+    let torrent = blocking(move || settled_torrent_job(&PostingStore::new(db))).await;
+    let service = instance.start(true).await;
+    let presence = service.activity().presence();
+    assert!(!presence.jobs, "a torrent job is not a posting job");
+    assert!(!presence.running);
+
+    // The torrent creation service keeps this; the test stands in for it.
+    let reader = service.clone();
+    blocking(move || {
+        reader
+            .activity()
+            .refresh_torrent_jobs(|| reader.store().any_job_of(UploadKind::Torrent))
+            .unwrap();
+    })
+    .await;
+    let presence = service.activity().presence();
+    assert!(presence.torrent_jobs && !presence.jobs);
+
+    assert_eq!(service.prune_settled(7, 30 * DAY_MS).await.unwrap(), 1);
+    assert!(row(&service, torrent).await.is_none());
+    assert!(!service.activity().presence().torrent_jobs);
+    service.shutdown().await;
+}
+
+// A torrent job settled Created, as the torrent creation service leaves one.
+fn settled_torrent_job(store: &PostingStore<Database>) -> u64 {
+    let id = store
+        .create_torrent(
+            NewUploadJob {
+                kind: UploadKind::Torrent,
+                name: "torrent".to_owned(),
+                created_at: 0,
+                profile_name: None,
+                base_dir: "/in".to_owned(),
+                total_bytes: 1,
+                total_articles: 1,
+                staging_bytes: 0,
+                plan_format: 1,
+                plan: vec![1],
+                tags: Vec::new(),
+            },
+            TorrentOptions {
+                source_path: "/in/payload".to_owned(),
+                format: TorrentJobFormat::Hybrid,
+                piece_length: 16384,
+                total_pieces: 1,
+                private: false,
+                ignore_dotfiles: false,
+                start_seeding: false,
+                trackers: Vec::new(),
+                web_seeds: Vec::new(),
+                comment: None,
+                source: None,
+            },
+        )
+        .unwrap();
+    store
+        .settle(
+            id,
+            Settle {
+                status: UploadStatus::Created,
+                settled_at: 5,
+                counters: UploadCounters::default(),
+                total_articles: None,
+                error: None,
+                nzb: None,
+            },
+        )
+        .unwrap();
+    id
+}
+
 // The service over a folder source the test can change, with the saved
 // defaults.
 async fn start_with_folders(instance: &Instance) -> (PostingService, Arc<Mutex<PostingFolders>>) {
@@ -1206,15 +1286,19 @@ fn the_disk_fit_pick_reads_by_index() {
         .unwrap()
     };
     let queued = || SqlArg::I64(UploadStatus::Queued.code());
+    let usenet = || SqlArg::I64(UploadKind::Usenet.code());
 
-    let least = plan(LEAST_QUEUED_STAGING_SQL, vec![queued()]);
+    let least = plan(LEAST_QUEUED_STAGING_SQL, vec![usenet(), queued()]);
     assert!(
         least
             .iter()
-            .any(|step| step.contains("COVERING INDEX upload_jobs_status_staging")),
+            .any(|step| step.contains("COVERING INDEX upload_jobs_kind_status_staging")),
         "{least:?}"
     );
-    let fitting = plan(NEXT_QUEUED_FITTING_SQL, vec![queued(), SqlArg::I64(1000)]);
+    let fitting = plan(
+        NEXT_QUEUED_FITTING_SQL,
+        vec![usenet(), queued(), SqlArg::I64(1000)],
+    );
     assert!(
         fitting
             .iter()
@@ -1255,11 +1339,26 @@ fn the_disk_fit_pick_gives_the_oldest_job_that_fits() {
     let small = create(50);
     let smaller = create(40);
 
-    assert_eq!(store.next_queued(None).unwrap(), Some(large));
-    assert_eq!(store.next_queued(Some(39)).unwrap(), None);
-    assert_eq!(store.next_queued(Some(45)).unwrap(), Some(smaller));
-    assert_eq!(store.next_queued(Some(60)).unwrap(), Some(small));
-    assert_eq!(store.next_queued(Some(100)).unwrap(), Some(large));
+    assert_eq!(
+        store.next_queued(UploadKind::Usenet, None).unwrap(),
+        Some(large)
+    );
+    assert_eq!(
+        store.next_queued(UploadKind::Usenet, Some(39)).unwrap(),
+        None
+    );
+    assert_eq!(
+        store.next_queued(UploadKind::Usenet, Some(45)).unwrap(),
+        Some(smaller)
+    );
+    assert_eq!(
+        store.next_queued(UploadKind::Usenet, Some(60)).unwrap(),
+        Some(small)
+    );
+    assert_eq!(
+        store.next_queued(UploadKind::Usenet, Some(100)).unwrap(),
+        Some(large)
+    );
 
     // A first start records the folder; a later one keeps it.
     assert_eq!(
@@ -1904,5 +2003,78 @@ async fn a_saved_state_that_does_not_decode_fails_its_job_as_unreadable() {
         );
     }
     assert!(server.posted().is_empty());
+    service.shutdown().await;
+}
+
+// The posting runner reads usenet jobs only: a torrent job is never picked,
+// held for want of a server, or queued again by its recovery.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_posting_runner_leaves_torrent_jobs_alone() {
+    use weaver_server_posting_store::{TorrentJobFormat, TorrentOptions};
+
+    let root = temp();
+    let files = inputs(root.path());
+    let instance = Instance::new(memory_db(), None);
+    let db = instance.db.clone();
+    let (queued, interrupted) = blocking(move || {
+        let store = PostingStore::new(db);
+        let torrent = || {
+            store
+                .create_torrent(
+                    NewUploadJob {
+                        kind: UploadKind::Torrent,
+                        name: "torrent".to_owned(),
+                        created_at: 0,
+                        profile_name: None,
+                        base_dir: "/in".to_owned(),
+                        total_bytes: 1,
+                        total_articles: 0,
+                        staging_bytes: 0,
+                        plan_format: 1,
+                        plan: vec![1],
+                        tags: Vec::new(),
+                    },
+                    TorrentOptions {
+                        source_path: "/in/payload".to_owned(),
+                        format: TorrentJobFormat::Hybrid,
+                        piece_length: 16384,
+                        total_pieces: 1,
+                        private: false,
+                        ignore_dotfiles: true,
+                        start_seeding: true,
+                        trackers: Vec::new(),
+                        web_seeds: Vec::new(),
+                        comment: None,
+                        source: None,
+                    },
+                )
+                .unwrap()
+        };
+        let queued = torrent();
+        let interrupted = torrent();
+        store
+            .set_status(
+                interrupted,
+                &[UploadStatus::Queued],
+                UploadStatus::Preparing,
+                None,
+            )
+            .unwrap();
+        (queued, interrupted)
+    })
+    .await;
+
+    let service = instance.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    let held = wait_status(&service, job.id, UploadStatus::Held).await;
+    assert_eq!(held.error_code.as_deref(), Some(codes::POSTING_NO_SERVER));
+
+    let queued = row(&service, queued).await.unwrap();
+    assert_eq!(
+        (queued.status, queued.error_code),
+        (UploadStatus::Queued, None)
+    );
+    let interrupted = row(&service, interrupted).await.unwrap();
+    assert_eq!(interrupted.status, UploadStatus::Preparing);
     service.shutdown().await;
 }

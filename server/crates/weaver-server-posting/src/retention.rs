@@ -36,7 +36,11 @@ pub(crate) fn prune_settled(
     let mut pruned = 0;
     loop {
         let batch = store.prune_settled(before, PRUNE_BATCH)?;
-        for path in batch.iter().filter_map(|(_, path)| path.as_deref()) {
+        let paths = batch
+            .iter()
+            .flat_map(|removed| [&removed.nzb_path, &removed.torrent_path])
+            .flatten();
+        for path in paths {
             files::delete_file(Path::new(path));
         }
         pruned += batch.len();

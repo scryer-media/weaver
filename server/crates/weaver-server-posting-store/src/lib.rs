@@ -10,8 +10,9 @@ pub mod settings;
 pub mod store;
 
 pub use model::{
-    NewUploadJob, SavedState, Settle, StatusCounts, UploadCounters, UploadJobRow, UploadKind,
-    UploadStatus,
+    MAX_TORRENT_TEXT_BYTES, MAX_TORRENT_TRACKERS, MAX_TORRENT_URL_BYTES, MAX_TORRENT_WEB_SEEDS,
+    MadeTorrent, NewUploadJob, RemovedFiles, SavedState, Settle, StatusCounts, TorrentJobFormat,
+    TorrentOptions, UploadCounters, UploadJobRow, UploadKind, UploadStatus, UploadTorrentRow,
 };
 pub use settings::{
     BUILT_IN_LANES, Layer, MAX_PROFILE_NAME_BYTES, MAX_PROFILES, MAX_SETTINGS_BYTES,
@@ -21,4 +22,5 @@ pub use settings::{
 };
 pub use store::{
     MAX_JOB_TAGS, MAX_TAG_BYTES, PostingProfile, PostingStore, StoreError, check_tags,
+    check_torrent_options,
 };

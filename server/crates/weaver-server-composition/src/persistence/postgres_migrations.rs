@@ -865,6 +865,38 @@ mod tests {
         .await;
     }
 
+    // 0148: torrent upload jobs keep their options in `upload_torrents`, one
+    // row per job; a job written before keeps its kind.
+    #[tokio::test]
+    async fn postgres_0148_adds_the_torrent_upload_table_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 147, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+                     VALUES (10000, 'job', 0, 1, '/base')",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let kind: i64 = sqlx::query_scalar("SELECT kind FROM upload_jobs WHERE id = 10000")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(kind, 0);
+            let insert = "INSERT INTO upload_torrents (job_id, source_path, format, piece_length,
+                 total_pieces, private, ignore_dotfiles, start_seeding, trackers, web_seeds)
+                 VALUES (10000, '/base/a', 3, 16384, 1, 0, 1, 1, '[]', '[]')";
+            sqlx::query(insert).execute(&pool).await.unwrap();
+            assert!(
+                sqlx::query(insert).execute(&pool).await.is_err(),
+                "one torrent row per job"
+            );
+        })
+        .await;
+    }
+
     async fn insert_v26_history_row(pool: &PgPool, job_id: i64, metadata: Option<&str>) {
         sqlx::query(
             "INSERT INTO job_history

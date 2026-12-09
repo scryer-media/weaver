@@ -16,10 +16,12 @@ mod sizing;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod torrent_store_tests;
 
 pub use activity::{UploadActivity, UploadCounts};
 pub use clock::PostingClock;
-pub use files::{FAILED_NZB_SUFFIX, failed_nzb_path, nzb_path};
+pub use files::{FAILED_NZB_SUFFIX, delete_file, failed_nzb_path, nzb_path, write_atomic};
 pub use retention::PRUNE_BATCH;
 pub use service::{
     CreateRequest, FolderSource, LiveProgress, NntpSource, PlanPreview, PostingEnv, PostingError,

@@ -57,9 +57,14 @@ async fn run_history_retention(
     config: &SharedConfig,
     posting: &crate::posting::PostingService,
 ) {
-    let (days, posting_on) = {
+    // Torrent jobs share the upload tables: they are pruned while either
+    // kind is on.
+    let (days, uploads_on) = {
         let config = config.read().await;
-        (config.history_retention_days(), config.posting.enabled)
+        (
+            config.history_retention_days(),
+            config.posting.enabled || config.torrent.enabled,
+        )
     };
     if days == 0 {
         return;
@@ -85,10 +90,11 @@ async fn run_history_retention(
         }
     }
 
-    // Settled upload jobs follow the same setting, with their NZB files,
-    // through the posting service so the presence of jobs follows a prune.
-    // While posting is off nothing of it is read.
-    if !posting_on {
+    // Settled upload jobs follow the same setting, with their NZB and
+    // .torrent files, through the posting service so the presence of jobs
+    // follows a prune. While posting and torrents are off nothing of it is
+    // read.
+    if !uploads_on {
         return;
     }
     let now_ms = now.saturating_mul(1000);

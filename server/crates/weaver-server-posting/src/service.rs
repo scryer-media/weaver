@@ -424,10 +424,11 @@ impl Inner {
             .send_modify(|count| *count = count.wrapping_add(1));
     }
 
-    // The activity counts from one `EXISTS` over every job, settled ones
-    // included, and the running job.
+    // The activity counts from one `EXISTS` over the usenet jobs, settled
+    // ones included, and the running job. Torrent jobs are not posting's:
+    // the torrent creation service keeps their presence.
     pub(crate) fn refresh_activity(&self, control: &Control) {
-        let jobs = match self.store.any_job() {
+        let jobs = match self.store.any_job_of(UploadKind::Usenet) {
             Ok(any) => usize::from(any),
             Err(error) => {
                 tracing::warn!(%error, "could not read whether posting jobs remain");
@@ -445,10 +446,11 @@ impl Inner {
     // only for what is there. The row of a run still under way is never
     // moved here: that run writes its own end.
     pub(crate) fn recover(&self, control: &mut Control) -> Result<(), StateError> {
-        let counts = self.store.unsettled_counts()?;
+        let counts = self.store.unsettled_counts(UploadKind::Usenet)?;
         let running = control.running.as_ref().map(|live| live.id);
         if counts.interrupted > usize::from(running.is_some()) {
             self.store.move_all(
+                UploadKind::Usenet,
                 &[
                     UploadStatus::Preparing,
                     UploadStatus::Posting,
@@ -460,8 +462,13 @@ impl Inner {
             )?;
         }
         if counts.held > 0 {
-            self.store
-                .move_all(&[UploadStatus::Held], UploadStatus::Queued, None, None)?;
+            self.store.move_all(
+                UploadKind::Usenet,
+                &[UploadStatus::Held],
+                UploadStatus::Queued,
+                None,
+                None,
+            )?;
         }
         control.recovered = true;
         self.held_for_servers.store(false, Ordering::Release);
@@ -814,6 +821,13 @@ impl PostingService {
             if pruned > 0 {
                 let control = inner.control();
                 inner.refresh_activity(&control);
+                // Retention prunes torrent jobs too.
+                if let Err(error) = inner
+                    .activity
+                    .refresh_torrent_jobs(|| inner.store.any_job_of(UploadKind::Torrent))
+                {
+                    tracing::warn!(%error, "could not read whether torrent jobs remain");
+                }
             }
             Ok(pruned)
         })
@@ -840,10 +854,10 @@ impl PostingService {
             if let Some(staging) = staging_of(&row).filter(|_| !row.status.settled()) {
                 delete_staging(&inner, id, &staging);
             }
-            let Some(removed) = inner.store.remove(id)? else {
+            let Some((removed, torrent_path)) = inner.store.remove(id)? else {
                 return Err(refused(&inner, id, "removed"));
             };
-            if let Some(path) = &removed.nzb_path {
+            for path in [&removed.nzb_path, &torrent_path].into_iter().flatten() {
                 files::delete_file(std::path::Path::new(path));
             }
             inner.refresh_activity(&control);

@@ -9,14 +9,17 @@
 pub enum UploadKind {
     // A post to usenet.
     Usenet,
+    // A .torrent made from a file or folder, seeded when asked.
+    Torrent,
 }
 
 impl UploadKind {
-    pub const ALL: [Self; 1] = [Self::Usenet];
+    pub const ALL: [Self; 2] = [Self::Usenet, Self::Torrent];
 
     pub const fn code(self) -> i64 {
         match self {
             Self::Usenet => 0,
+            Self::Torrent => 1,
         }
     }
 
@@ -26,7 +29,8 @@ impl UploadKind {
 }
 
 // Where an upload job stands. The stored value is the code; it never
-// changes once released.
+// changes once released. A torrent job uses Queued, Preparing (listing and
+// hashing), Paused, Created, Failed and Cancelled; it is never held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UploadStatus {
     // Waiting its turn.
@@ -43,10 +47,12 @@ pub enum UploadStatus {
     Posted,
     Failed,
     Cancelled,
+    // A torrent job's .torrent is made.
+    Created,
 }
 
 impl UploadStatus {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Queued,
         Self::Preparing,
         Self::Posting,
@@ -56,6 +62,7 @@ impl UploadStatus {
         Self::Posted,
         Self::Failed,
         Self::Cancelled,
+        Self::Created,
     ];
 
     pub const fn code(self) -> i64 {
@@ -69,6 +76,7 @@ impl UploadStatus {
             Self::Posted => 6,
             Self::Failed => 7,
             Self::Cancelled => 8,
+            Self::Created => 9,
         }
     }
 
@@ -87,12 +95,16 @@ impl UploadStatus {
             Self::Posted => "posted",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
+            Self::Created => "created",
         }
     }
 
     // Done: nothing more happens to the job but its removal.
     pub const fn settled(self) -> bool {
-        matches!(self, Self::Posted | Self::Failed | Self::Cancelled)
+        matches!(
+            self,
+            Self::Posted | Self::Failed | Self::Cancelled | Self::Created
+        )
     }
 
     // A run of the job is under way.
@@ -203,4 +215,81 @@ pub struct StatusCounts {
     // Of the active, those a run was under way for.
     pub interrupted: usize,
     pub held: usize,
+}
+
+// A torrent job's format: the stored code never changes once released.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TorrentJobFormat {
+    V1,
+    V2,
+    Hybrid,
+}
+
+impl TorrentJobFormat {
+    pub const ALL: [Self; 3] = [Self::V1, Self::V2, Self::Hybrid];
+
+    pub const fn code(self) -> i64 {
+        match self {
+            Self::V1 => 1,
+            Self::V2 => 2,
+            Self::Hybrid => 3,
+        }
+    }
+
+    pub fn from_code(code: i64) -> Option<Self> {
+        Self::ALL.into_iter().find(|format| format.code() == code)
+    }
+}
+
+// The most trackers and web seeds a torrent job takes, the longest URL, and
+// the longest comment or source text, in bytes. Checked at write.
+pub const MAX_TORRENT_TRACKERS: usize = 256;
+pub const MAX_TORRENT_WEB_SEEDS: usize = 64;
+pub const MAX_TORRENT_URL_BYTES: usize = 4096;
+pub const MAX_TORRENT_TEXT_BYTES: usize = 4096;
+
+// What a torrent job was asked for: written with the job, read by a run
+// and by the job's listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TorrentOptions {
+    pub source_path: String,
+    pub format: TorrentJobFormat,
+    // Chosen when the job was made: asked for, or the automatic size.
+    pub piece_length: u32,
+    pub total_pieces: u64,
+    pub private: bool,
+    pub ignore_dotfiles: bool,
+    pub start_seeding: bool,
+    // Tiers of tracker URLs, in order.
+    pub trackers: Vec<Vec<String>>,
+    pub web_seeds: Vec<String>,
+    pub comment: Option<String>,
+    pub source: Option<String>,
+}
+
+// The .torrent a job made: its file, and its info hashes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MadeTorrent {
+    pub path: String,
+    pub len: u64,
+    pub blake3: [u8; 32],
+    pub info_hash_v1: Option<[u8; 20]>,
+    pub info_hash_v2: Option<[u8; 32]>,
+}
+
+// A torrent job's row of `upload_torrents`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadTorrentRow {
+    pub job_id: u64,
+    pub options: TorrentOptions,
+    pub made: Option<MadeTorrent>,
+    pub seed_job_id: Option<u64>,
+}
+
+// One job removed or pruned: its id and the files it made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovedFiles {
+    pub id: u64,
+    pub nzb_path: Option<String>,
+    pub torrent_path: Option<String>,
 }

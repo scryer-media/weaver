@@ -2156,3 +2156,20 @@ kind = "sql"
 file = "migrations/0146_posting_jobs/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 148
+description = "torrent upload jobs"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0148_torrent_upload/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0148_torrent_upload/postgres.sql"
+engine = "postgres"
+scope = "all"

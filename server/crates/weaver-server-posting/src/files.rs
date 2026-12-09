@@ -49,7 +49,7 @@ pub fn write_failed_nzb(
     write_atomic(data_dir, &failed_nzb_path(data_dir, id), nzb)
 }
 
-fn write_atomic(
+pub fn write_atomic(
     data_dir: &Path,
     path: &Path,
     nzb: &[u8],
