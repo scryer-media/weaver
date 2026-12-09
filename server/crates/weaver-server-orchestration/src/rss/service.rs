@@ -405,11 +405,11 @@ impl RssService {
             },
         )
         .await
-        .map_err(|error| {
-            if error == crate::proxies::ROUTES_CHANGING {
+        .map_err(|failure| {
+            if failure.kind == crate::proxies::FetchFailureKind::RoutesChanging {
                 RssServiceError::RoutesChanging
             } else {
-                RssServiceError::Http(error)
+                RssServiceError::Http(failure.message)
             }
         })
     }

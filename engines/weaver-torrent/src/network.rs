@@ -691,6 +691,16 @@ impl KernelSockets {
 // up on one UDP also has free.
 pub(crate) const PAIR_ATTEMPTS: usize = 16;
 
+// Whether a bind was refused because a socket holds the port. Windows
+// refuses a port another socket holds exclusively, or one inside a range
+// the host reserves for that protocol, as access denied (WSAEACCES) rather
+// than in use; a port the kernel chose for TCP can sit in such a range for
+// UDP.
+pub(crate) fn port_taken(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::AddrInUse
+        || (cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied)
+}
+
 // Whether a socket at `addr` reuses the address: only at a port the caller
 // names, which a socket bound before it may have left in use. A port the
 // kernel chooses is bound without reuse, so it is one no socket of the
@@ -721,9 +731,7 @@ fn bind_pair<T>(
         ) {
             Ok(v4) => return Ok((v6, v4)),
             Err(error)
-                if addr.port() == 0
-                    && error.kind() == io::ErrorKind::AddrInUse
-                    && given_up.len() + 1 < PAIR_ATTEMPTS =>
+                if addr.port() == 0 && port_taken(&error) && given_up.len() + 1 < PAIR_ATTEMPTS =>
             {
                 given_up.push(v6);
             }
@@ -1900,6 +1908,23 @@ mod pair_tests {
         assert_eq!(*host.reused.borrow(), [false; 6]);
     }
 
+    // Windows refuses a port held exclusively, or reserved for the
+    // protocol, as denied rather than in use: there it is given up as one
+    // in use is. Elsewhere a denied bind is returned at once.
+    #[test]
+    fn a_port_windows_denies_is_given_up_there() {
+        let host = Host::new(|n| (n < 2).then_some(io::ErrorKind::PermissionDenied));
+        let paired = host.pair(0);
+        if cfg!(windows) {
+            let (v6, v4) = paired.unwrap();
+            assert_eq!((v6.port, v4.port), (3, 3));
+        } else {
+            let error = paired.err().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(host.v4_binds.get(), 1);
+        }
+    }
+
     #[test]
     fn a_pair_gives_up_after_its_last_attempt() {
         let host = Host::new(|_| Some(io::ErrorKind::AddrInUse));
@@ -1923,9 +1948,9 @@ mod pair_tests {
 
     #[test]
     fn any_other_ipv4_failure_is_returned_at_once() {
-        let host = Host::new(|_| Some(io::ErrorKind::PermissionDenied));
+        let host = Host::new(|_| Some(io::ErrorKind::AddrNotAvailable));
         let error = host.pair(0).err().unwrap();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(error.kind(), io::ErrorKind::AddrNotAvailable);
         assert_eq!(host.v4_binds.get(), 1);
         assert!(host.bound.borrow().is_empty());
     }
