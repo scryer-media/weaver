@@ -1165,7 +1165,7 @@ async fn app(
             }
             axum::Json(preferences).into_response()
         }
-        "setPreferences" => set_preferences(ctx, params).await,
+        "setPreferences" => set_preferences(ctx, params, scope).await,
         "defaultSavePath" => text(StatusCode::OK, ctx.inner.config.read().await.complete_dir()),
         "getFreeSpaceAtPath" => free_space(ctx, params).await,
         "getDirectoryContent" => directory_content(params).await,
@@ -4095,21 +4095,28 @@ fn torrent_preferences(
 // mode other than `MatchAll` is any goal; an action other than 1, 2 or 3 is
 // stop. The seed-time counting has no key and is kept. A value that is not a
 // number refuses the request.
+// The keys of the global seeding terms, which only an admin key may write.
+const SHARE_KEYS: [&str; 8] = [
+    "max_ratio_enabled",
+    "max_ratio",
+    "max_seeding_time_enabled",
+    "max_seeding_time",
+    "max_inactive_seeding_time_enabled",
+    "max_inactive_seeding_time",
+    "share_limits_mode",
+    "max_ratio_act",
+];
+
+// Whether `changes` names any of the global seeding terms' keys.
+fn names_share_limits(changes: &Map<String, Value>) -> bool {
+    SHARE_KEYS.iter().any(|key| changes.contains_key(*key))
+}
+
 fn share_preferences(
     current: Option<SeedingPolicy>,
     changes: &Map<String, Value>,
 ) -> Result<Option<SeedingPolicy>, String> {
-    const KEYS: [&str; 8] = [
-        "max_ratio_enabled",
-        "max_ratio",
-        "max_seeding_time_enabled",
-        "max_seeding_time",
-        "max_inactive_seeding_time_enabled",
-        "max_inactive_seeding_time",
-        "share_limits_mode",
-        "max_ratio_act",
-    ];
-    if !KEYS.iter().any(|key| changes.contains_key(*key)) {
+    if !names_share_limits(changes) {
         return Ok(None);
     }
     let out_of_range = |name: &str| format!("{name} is out of range");
@@ -4167,11 +4174,20 @@ fn share_preferences(
     Ok(Some(policy))
 }
 
-async fn set_preferences(ctx: &TorrentFacadeContext, params: &Params) -> Response {
+async fn set_preferences(
+    ctx: &TorrentFacadeContext,
+    params: &Params,
+    scope: CallerScope,
+) -> Response {
     let Some(Ok(Value::Object(changes))) = params.get("json").map(serde_json::from_str::<Value>)
     else {
         return text(StatusCode::BAD_REQUEST, "json is not an object");
     };
+    // The global seeding terms are an admin's: a request naming any of them
+    // from a lesser key is refused whole, before anything is saved.
+    if names_share_limits(&changes) && !scope.is_admin() {
+        return forbidden();
+    }
     let rate = |name: &str| {
         changes
             .get(name)
