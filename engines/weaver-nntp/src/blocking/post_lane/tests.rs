@@ -388,6 +388,60 @@ fn a_rejected_article_keeps_its_text_and_the_connection() {
     server_caps::forget(&config.host, config.port);
 }
 
+// A 437 to the article is a refusal of it, as a 441 is: the connection is
+// kept, and the reply's code and text come with the failure. A 436 is not a
+// refusal: the article is checked for before it goes again.
+#[test]
+fn a_437_to_the_article_is_a_refusal_and_a_436_is_not() {
+    let (config, server) = spawn_server(
+        LISTS_POST,
+        vec![
+            Step::Answer("POST", b"340 send article\r\n"),
+            Step::TakeArticle(b"437 article rejected\r\n"),
+            Step::Answer("POST", b"340 send article\r\n"),
+            Step::TakeArticle(b"240 article posted\r\n"),
+        ],
+    );
+    let built = small_article();
+
+    let mut lane = BlockingPostLane::connect(&config).unwrap();
+    let failure = lane.post(&built).unwrap_err();
+    assert_eq!(failure.point, PostPoint::AwaitingReply);
+    assert_eq!(failure.reply, Some((437, "article rejected".to_string())));
+    assert_eq!(
+        failure.verdict(),
+        PostVerdict {
+            disposition: PostDisposition::Rejected,
+            keep_connection: true,
+            route_lost: false,
+        }
+    );
+    assert!(lane.is_healthy());
+    lane.post(&built).unwrap();
+    let seen = finish(lane, server);
+    assert_eq!(seen.articles, vec![built.clone(), built]);
+    server_caps::forget(&config.host, config.port);
+
+    let answer = |code| {
+        PostFailure::new(
+            PostPoint::AwaitingReply,
+            NntpError::unexpected(crate::types::StatusCode::new(code), "transfer"),
+        )
+        .verdict()
+        .disposition
+    };
+    assert_eq!(answer(436), PostDisposition::CheckBeforeResend);
+    assert_eq!(answer(437), PostDisposition::Rejected);
+    let before = PostFailure::new(
+        PostPoint::BeforeArticle,
+        NntpError::unexpected(crate::types::StatusCode::new(437), "rejected"),
+    );
+    assert_eq!(
+        before.verdict().disposition,
+        PostDisposition::CheckBeforeResend
+    );
+}
+
 // Every dropped connection is gone for good: the next post fails before the
 // article without a byte on the wire, and the lane closes without QUIT.
 fn assert_dropped(lane: &mut BlockingPostLane) {

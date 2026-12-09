@@ -3224,6 +3224,33 @@ export const nextZh: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
     "服务器连接均在使用中；正在等待空闲连接",
   "next.posting.hold.POSTING_HELD_SERVER_BUSY": "服务器暂不提供连接；稍后重试",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED": "服务器拒绝登录；等待重试",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED": "服务器拒绝发帖；等待重试",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "所有服务器都拒绝了该账户或其登录",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED": "所有服务器都拒绝发帖",
+  "next.posting.reason.REJECTED":
+    "服务器拒绝了一篇文章，换用新的 Message-ID 后仍被拒绝",
+  "next.posting.reason.CHECK_NEVER_FOUND": "发帖后始终未在服务器上找到文章",
+  "next.posting.reason.RESENDS_EXHAUSTED": "服务器出错后文章重发次数过多",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "服务器以错误回复文章的次数过多",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED": "文章的连接断开次数过多",
+  "next.posting.reason.INPUT_CHANGED": "发帖期间输入文件发生了变化",
+  "next.posting.reason.INPUT_UNREADABLE": "发帖期间无法读取输入文件",
+  "next.posting.lastTry": "最后一次尝试",
+  "next.posting.lastTry.server": "服务器",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.stage": "阶段",
+  "next.posting.lastTry.reply": "最后回复",
+  "next.posting.lastTry.sends": "发送次数",
+  "next.posting.lastTry.messageIds": "Message-ID 数",
+  "next.posting.stage.DIAL": "正在连接",
+  "next.posting.stage.LOGIN": "正在登录",
+  "next.posting.stage.AT_POST": "POST 时",
+  "next.posting.stage.SENDING": "正在发送文章",
+  "next.posting.stage.AWAITING_REPLY": "正在等待回复",
+  "next.posting.stage.CHECK": "正在检查",
   "next.posting.elapsed": "已用时间",
   "next.posting.firstRunTitle": "第一个任务之前",
   "next.posting.firstRunNote":

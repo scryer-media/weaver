@@ -129,6 +129,8 @@ pub struct UploadJobRow {
     pub counters: UploadCounters,
     pub error_code: Option<String>,
     pub error_text: Option<String>,
+    // Why a failed run ended, beside its code, when it says.
+    pub failure: Option<JobFailure>,
     pub nzb_path: Option<String>,
     pub nzb_len: Option<u64>,
     pub nzb_blake3: Option<[u8; 32]>,
@@ -200,8 +202,36 @@ pub struct Settle {
     // size; none leaves the row's figures as they are.
     pub totals: Option<RunTotals>,
     pub error: Option<(String, String)>,
+    // Why the run ended, beside the error's code, when it says.
+    pub failure: Option<JobFailure>,
     // Path, length and BLAKE3 of the NZB written.
     pub nzb: Option<(String, u64, [u8; 32])>,
+}
+
+// The most characters a failure's reason, server host, Message-ID, stage or
+// reply text keeps; a longer one is cut at write.
+pub const MAX_FAILURE_FIELD_CHARS: usize = 255;
+
+// Why a failed job's run ended, beside its error code: a stable reason, and
+// the last try of the part that was not delivered when it had one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobFailure {
+    pub reason: String,
+    pub last_try: Option<LastTry>,
+}
+
+// A part's last try: the host of the server it went to (never its login),
+// its Message-ID, the stage it stood at, the server's last reply, and its
+// sends and Message-IDs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastTry {
+    pub server: Option<String>,
+    pub message_id: String,
+    pub stage: String,
+    pub reply_code: Option<u16>,
+    pub reply_text: Option<String>,
+    pub sends: u32,
+    pub message_ids: u32,
 }
 
 // A job's files and articles as posted: its archive and recovery files at

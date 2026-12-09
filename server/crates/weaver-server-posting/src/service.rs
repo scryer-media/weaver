@@ -20,8 +20,8 @@ use tokio::task::JoinHandle;
 use weaver_nntp::NntpClient;
 use weaver_posting::{
     ArchiveError, Clock, JobError, JobPlan, JobSeed, PLAN_FORMAT_VERSION, PostCancel,
-    PostCheckpoint, PostJobError, PostProgress, decode_plan, encode_plan, par2_names, par3_names,
-    plan_job,
+    PostCheckpoint, PostJobError, PostProgress, ServerRefusal, decode_plan, encode_plan,
+    par2_names, par3_names, plan_job,
 };
 use weaver_server_base::runtime::hardware_profile::HardwareProfile;
 use weaver_server_base::runtime::system_profile::SystemProfile;
@@ -30,9 +30,9 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::StorageCapacity;
 use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
-    NewUploadJob, PostingProfile, PostingSettings, PostingStore, ResolveError, ResolvedSettings,
-    RunTotals, ServerChoiceError, Settle, StoreError, UploadCounters, UploadJobRow, UploadKind,
-    UploadStatus, check_layer, check_servers, check_tags, resolve,
+    JobFailure, LastTry, NewUploadJob, PostingProfile, PostingSettings, PostingStore, ResolveError,
+    ResolvedSettings, RunTotals, ServerChoiceError, Settle, StoreError, UploadCounters,
+    UploadJobRow, UploadKind, UploadStatus, check_layer, check_servers, check_tags, resolve,
 };
 
 use crate::activity::UploadActivity;
@@ -849,6 +849,7 @@ impl PostingService {
                     counters: row.counters,
                     totals: None,
                     error: None,
+                    failure: None,
                     nzb: None,
                 },
             )?;
@@ -1152,7 +1153,36 @@ pub(crate) fn failure(error: &JobError) -> (String, String) {
         JobError::Archive(_) => codes::POSTING_ARCHIVE_FAILED,
         JobError::ArchiveChanged { .. } => codes::POSTING_ARCHIVE_CHANGED,
         JobError::Post(PostJobError::StateSaveFailed(_)) => codes::POSTING_SAVE_FAILED,
+        JobError::Post(PostJobError::ServersRefused {
+            refusal: ServerRefusal::Account,
+            ..
+        }) => codes::POSTING_SERVER_REFUSED,
+        JobError::Post(PostJobError::ServersRefused {
+            refusal: ServerRefusal::NotPermitted,
+            ..
+        }) => codes::POSTING_NOT_PERMITTED,
         JobError::Post(_) | JobError::Cancelled => codes::POSTING_POST_FAILED,
     };
     (code.to_owned(), error.to_string())
+}
+
+// Why a run that ended in the post settles failed, beside its code: the
+// post's reason, and the last try of a part that was not delivered.
+pub(crate) fn failure_detail(error: &JobError) -> Option<JobFailure> {
+    let JobError::Post(error) = error else {
+        return None;
+    };
+    let last_try = error.failed_try().map(|at| LastTry {
+        server: at.server.clone(),
+        message_id: at.message_id.clone(),
+        stage: at.stage.code().to_owned(),
+        reply_code: at.reply.as_ref().map(|(code, _)| *code),
+        reply_text: at.reply.as_ref().map(|(_, text)| text.clone()),
+        sends: at.sends,
+        message_ids: at.ids,
+    });
+    Some(JobFailure {
+        reason: error.reason().to_owned(),
+        last_try,
+    })
 }

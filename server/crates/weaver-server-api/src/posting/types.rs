@@ -515,7 +515,8 @@ pub struct PostingProgressGql {
 pub struct PostingHoldGql {
     /// `POSTING_HELD_UPLOAD_QUOTA`, `POSTING_HELD_UPLOAD_LIMIT_ZERO`,
     /// `POSTING_HELD_ROUTE_DOWN`, `POSTING_HELD_SERVER_UNREACHABLE`,
-    /// `POSTING_HELD_SERVER_BACKING_OFF`, `POSTING_HELD_CONNECTIONS_BUSY` or
+    /// `POSTING_HELD_SERVER_BACKING_OFF`, `POSTING_HELD_CONNECTIONS_BUSY`,
+    /// `POSTING_HELD_SERVER_REFUSED`, `POSTING_HELD_NOT_PERMITTED` or
     /// `POSTING_HELD_SERVER_BUSY`.
     pub code: String,
     /// The name of the egress that holds it; `None` for every code but the
@@ -539,6 +540,12 @@ impl From<weaver_server_core::posting::PostHold> for PostingHoldGql {
             }
             weaver_server_core::posting::PostHoldCode::ServerBackingOff => {
                 "POSTING_HELD_SERVER_BACKING_OFF"
+            }
+            weaver_server_core::posting::PostHoldCode::ServerRefused => {
+                "POSTING_HELD_SERVER_REFUSED"
+            }
+            weaver_server_core::posting::PostHoldCode::PostingNotPermitted => {
+                "POSTING_HELD_NOT_PERMITTED"
             }
             weaver_server_core::posting::PostHoldCode::ServerBusy => "POSTING_HELD_SERVER_BUSY",
         };
@@ -598,6 +605,15 @@ pub struct UploadJobGql {
     /// The stable code of the error it failed or was held with.
     pub error_code: Option<String>,
     pub error_text: Option<String>,
+    /// Why it failed, beside `errorCode`, when it says: for
+    /// `POSTING_POST_FAILED`, `REJECTED`, `LOST_SENDS_EXHAUSTED`,
+    /// `SERVER_ERRORS_EXHAUSTED`, `CHECK_NEVER_FOUND`, `RESENDS_EXHAUSTED`,
+    /// `INPUT_CHANGED`, `INPUT_UNREADABLE` and others. Stable.
+    pub error_reason: Option<String>,
+    /// The last try of the part that was not delivered, when the job failed
+    /// on one; on a job held because every server refused it, the last
+    /// refusal.
+    pub failed_try: Option<UploadFailedTryGql>,
     /// The NZB's length in bytes, once written.
     pub nzb_length: Option<u64>,
     /// The NZB's BLAKE3 hash in hex, once written.
@@ -623,9 +639,45 @@ pub struct UploadJobGql {
     pub page_servers: PostingServers,
 }
 
+/// The last try of a part a failed upload job did not deliver.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "UploadFailedTry")]
+pub struct UploadFailedTryGql {
+    /// The host of the server it went to; never its login.
+    pub server: Option<String>,
+    pub message_id: String,
+    /// Where it stood: `DIAL`, `LOGIN`, `AT_POST`, `SENDING`,
+    /// `AWAITING_REPLY` or `CHECK`.
+    pub stage: String,
+    /// The server's last reply code to it.
+    pub reply_code: Option<u16>,
+    /// The server's last reply text, control characters removed and cut
+    /// short.
+    pub reply_text: Option<String>,
+    /// Its POSTs in the job's last run.
+    pub sends: u32,
+    /// The Message-IDs it has had.
+    pub message_ids: u32,
+}
+
 impl From<UploadJobRow> for UploadJobGql {
     fn from(row: UploadJobRow) -> Self {
         let nzb_incomplete = row.nzb_incomplete();
+        let (error_reason, failed_try) = match row.failure {
+            Some(failure) => (
+                Some(failure.reason),
+                failure.last_try.map(|last| UploadFailedTryGql {
+                    server: last.server,
+                    message_id: last.message_id,
+                    stage: last.stage,
+                    reply_code: last.reply_code,
+                    reply_text: last.reply_text,
+                    sends: last.sends,
+                    message_ids: last.message_ids,
+                }),
+            ),
+            None => (None, None),
+        };
         Self {
             id: row.id,
             kind: row.kind.into(),
@@ -645,6 +697,8 @@ impl From<UploadJobRow> for UploadJobGql {
             elapsed_ms: row.counters.elapsed_ms,
             error_code: row.error_code,
             error_text: row.error_text,
+            error_reason,
+            failed_try,
             nzb_incomplete,
             nzb_length: row.nzb_len,
             nzb_blake3: row.nzb_blake3.map(hex::encode),

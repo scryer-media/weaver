@@ -2207,3 +2207,20 @@ kind = "sql"
 file = "migrations/0149_upload_job_servers/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 150
+description = "failed upload jobs keep the reason and their last try"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0150_upload_job_failure/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0150_upload_job_failure/postgres.sql"
+engine = "postgres"
+scope = "all"

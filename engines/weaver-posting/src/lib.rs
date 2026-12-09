@@ -41,10 +41,10 @@ pub use clock::{Clock, SystemClock, Woken};
 pub use delivered::{DeliveredDecodeError, DeliveredParts};
 pub use driver::{
     CheckpointSink, DEFAULT_CHECK_DELAY, DEFAULT_CHECKPOINT_INTERVAL, DEFAULT_CHECKPOINT_WINDOW,
-    DEFAULT_LINE_LENGTH, DeliveredFile, FileCheckpoint, MAX_SAVE_FAILURES, PartException,
-    PartFailure, PostCheckpoint, PostFile, PostJob, PostJobError, PostLimits, PostProgress,
-    PostResume, PostedJob, READ_CHUNK_BYTES, WholeFileHashes, article_reservation_bytes,
-    post_files, post_files_resumable,
+    DEFAULT_LINE_LENGTH, DeliveredFile, FailedTry, FileCheckpoint, MAX_REPLY_TEXT_CHARS,
+    MAX_SAVE_FAILURES, PartException, PartFailure, PostCheckpoint, PostFile, PostJob, PostJobError,
+    PostLimits, PostProgress, PostResume, PostStage, PostedJob, READ_CHUNK_BYTES, ServerRefusal,
+    WholeFileHashes, article_reservation_bytes, post_files, post_files_resumable, reply_text,
 };
 pub use geometry::{
     DEFAULT_ARTICLE_BYTES, FileParts, GeometryError, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES,
@@ -56,7 +56,7 @@ pub use job::{
     MAX_CHECK_DELAY, MAX_DOMAIN_BYTES, MAX_JOB_NAME_BYTES, MAX_TRIES, PlannedArchive, Recovery,
     ResumeSink, RunOptions, SettingsError, check_job_name, plan_job, run_job, validate_settings,
 };
-pub use lanes::{NoLane, PoolLanes, PostingLanes};
+pub use lanes::{NoLane, PoolLanes, PostingLanes, StopReply};
 pub use par2_sizing::{
     MAX_INPUT_BLOCKS, Par2Shape, Par2SizingError, TARGET_INPUT_BLOCKS, par2_shape, recovery_blocks,
 };

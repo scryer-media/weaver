@@ -15,15 +15,16 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use weaver_nntp::pool::ServerId;
+use weaver_nntp::transfer::StableServerId;
 use weaver_nntp::upload::UploadWatch;
-use weaver_nntp::{NntpError, PostDisposition, PostPoint, PostVerdict};
+use weaver_nntp::{NntpError, PostDisposition, PostFailure, PostPoint, PostVerdict};
 
 use super::checkpoint::SaveState;
 use super::stack::{ReadyArticle, Stack};
 use super::{
-    CHECK_BATCH, FAULT_MERGE_WINDOW, FileCheckpoint, IDLE_LANE_HOLD, LOST_SEND_REPOSTS,
-    LOST_SENDS_PER_ID, PartFailure, PostJob, PostJobError, PostProgress, REDIAL_CAP, REDIAL_FIRST,
-    Run, UNREACHABLE_AFTER, WholeFileHashes,
+    CHECK_BATCH, FAULT_MERGE_WINDOW, FailedTry, FileCheckpoint, IDLE_LANE_HOLD, LOST_SEND_REPOSTS,
+    LOST_SENDS_PER_ID, PartFailure, PostJob, PostJobError, PostProgress, PostStage, REDIAL_CAP,
+    REDIAL_FIRST, Run, ServerRefusal, UNREACHABLE_AFTER, WholeFileHashes, reply_text,
 };
 use crate::archive::ArchiveCheckpoint;
 use crate::buffer::Reservation;
@@ -31,6 +32,7 @@ use crate::cancel::StopSignal;
 use crate::clock::{Clock, Woken};
 use crate::delivered::DeliveredParts;
 use crate::geometry::FileParts;
+use crate::holds::{PostHold, PostHoldCode};
 use crate::identity::FileRef;
 use crate::lanes::PostingLanes;
 use crate::resume::RecoveryFile;
@@ -50,6 +52,8 @@ pub(crate) struct Tries {
     // The reply to a post under the part's current id was lost, so a 441
     // to it may be the server holding that post: asked with STAT first.
     pub(super) reply_lost: bool,
+    // POSTs of the part in this run, answered or not.
+    pub(super) sends: u32,
 }
 
 // A part to ship, under the Message-ID of `attempt`.
@@ -89,21 +93,185 @@ pub(super) enum CheckKind {
     // A post under an id whose earlier reply was lost was refused (441):
     // is the article there from the earlier post?
     AfterRejection,
+    // The article was refused after it was sent (441 or 437) and is to go
+    // out under a new id: is it there under the id it was refused under?
+    BeforeNewId,
+}
+
+// What went wrong with a post, kept with the check made before it is acted
+// on: the error, the stage it came at, and the server's reply, when it gave
+// one.
+#[derive(Debug, Clone)]
+pub(super) struct Cause {
+    pub(super) error: String,
+    pub(super) stage: PostStage,
+    pub(super) reply: Option<(u16, String)>,
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct Check {
     pub(super) post: Post,
     pub(super) kind: CheckKind,
+    // The server that took the post, and the only one the check is asked
+    // of; none for a checkpoint's part, which any server may be asked about.
+    pub(super) server: Option<StableServerId>,
     pub(super) message_id: String,
     pub(super) encoded_bytes: u32,
     // 1-based check of the article.
     pub(super) try_number: u32,
     pub(super) due: Duration,
-    // How often the lane failed under this check.
-    pub(super) lane_failures: u32,
-    // For `AfterRejection`, the server's refusal.
-    pub(super) rejection: Option<String>,
+    // For `BeforeResend`, what came of the post; for `AfterRejection` and
+    // `BeforeNewId`, the server's refusal.
+    pub(super) cause: Option<Box<Cause>>,
+}
+
+// The checks one server is to answer, or any server (`server` none), each
+// kind in the order it falls due.
+#[derive(Debug, Clone, Default)]
+pub(super) struct ServerChecks {
+    server: Option<StableServerId>,
+    // Taken at once: before a resend or a new id, a checkpoint's, and those
+    // a lane failed under.
+    now: VecDeque<Check>,
+    // First checks and later ones.
+    first: VecDeque<Check>,
+    later: VecDeque<Check>,
+    // Posting workers holding a lane on the server that wait for work.
+    waiting: u32,
+}
+
+impl ServerChecks {
+    fn due(&self, now: Duration) -> bool {
+        !self.now.is_empty()
+            || self.first.front().is_some_and(|check| check.due <= now)
+            || self.later.front().is_some_and(|check| check.due <= now)
+    }
+
+    fn next_due(&self) -> Option<Duration> {
+        let first = self.first.front().map(|check| check.due);
+        let later = self.later.front().map(|check| check.due);
+        match (first, later) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.now.is_empty() && self.first.is_empty() && self.later.is_empty()
+    }
+
+    // Up to `room` checks due at `now`, into `taken`: those to take at once
+    // first.
+    fn take_due(&mut self, now: Duration, room: usize, taken: &mut Vec<Check>) {
+        while taken.len() < room {
+            let next = if !self.now.is_empty() {
+                self.now.pop_front()
+            } else if self.first.front().is_some_and(|check| check.due <= now) {
+                self.first.pop_front()
+            } else if self.later.front().is_some_and(|check| check.due <= now) {
+                self.later.pop_front()
+            } else {
+                None
+            };
+            match next {
+                Some(check) => taken.push(check),
+                None => break,
+            }
+        }
+    }
+}
+
+// A server set aside after it refused the job.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SetAside {
+    refusal: ServerRefusal,
+    // Until when; none for the rest of the run.
+    until: Option<Duration>,
+}
+
+impl SetAside {
+    // The hold a lane waiting on the server shows.
+    fn code(self) -> PostHoldCode {
+        match self.refusal {
+            ServerRefusal::NotPermitted => PostHoldCode::PostingNotPermitted,
+            ServerRefusal::Account => PostHoldCode::ServerRefused,
+        }
+    }
+}
+
+// A posting worker's lane: the server's pool index and its stable id.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct LaneOn {
+    pub(super) server: ServerId,
+    pub(super) stable: StableServerId,
+}
+
+// Where a try of a part stood when it went wrong: what a failure of the
+// part on it reports.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct At<'s> {
+    pub(super) server: ServerId,
+    pub(super) message_id: &'s str,
+    pub(super) stage: PostStage,
+    pub(super) reply: Option<(u16, &'s str)>,
+}
+
+impl<'s> At<'s> {
+    fn check(server: ServerId, check: &'s Check) -> Self {
+        Self {
+            server,
+            message_id: &check.message_id,
+            stage: PostStage::Check,
+            reply: None,
+        }
+    }
+
+    // A check that did not find the article: what came of the post (the
+    // server's refusal, or its answer to the post) is what failed it.
+    fn caused(server: ServerId, check: &'s Check) -> Self {
+        match &check.cause {
+            Some(cause) => Self {
+                server,
+                message_id: &check.message_id,
+                stage: cause.stage,
+                reply: cause
+                    .reply
+                    .as_ref()
+                    .map(|(code, text)| (*code, text.as_str())),
+            },
+            None => Self::check(server, check),
+        }
+    }
+}
+
+impl Cause {
+    fn of(error: String, at: &At<'_>) -> Box<Self> {
+        Box::new(Self {
+            error,
+            stage: at.stage,
+            reply: at.reply.map(|(code, text)| (code, reply_text(text))),
+        })
+    }
+}
+
+// The stage a post failure at `point` was at.
+fn stage_of(point: PostPoint) -> PostStage {
+    match point {
+        PostPoint::BeforeArticle => PostStage::AtPost,
+        PostPoint::Sending => PostStage::Sending,
+        PostPoint::AwaitingReply => PostStage::AwaitingReply,
+    }
+}
+
+// The refusal a server's answer `disposition` is, when it refuses the job.
+pub(super) fn refusal_of(disposition: PostDisposition) -> Option<ServerRefusal> {
+    match disposition {
+        PostDisposition::WaitForCredentials => Some(ServerRefusal::Account),
+        PostDisposition::ServerRefusesPosting | PostDisposition::ServerConfiguration => {
+            Some(ServerRefusal::NotPermitted)
+        }
+        _ => None,
+    }
 }
 
 // What a pipeline worker does next.
@@ -129,7 +297,12 @@ pub(super) enum Task {
 // What a posting worker does next.
 pub(super) enum Work {
     Post(ReadyArticle),
-    Checks(Vec<Check>),
+    // Checks to ask: on the worker's lane, or for a worker with none, on a
+    // lane of `dial` when they are one server's.
+    Checks {
+        checks: Vec<Check>,
+        dial: Option<ServerId>,
+    },
     // The worker's idle hold ended with nothing ready: it gives its lane
     // back.
     Idle,
@@ -292,11 +465,9 @@ pub(super) struct State {
     pub(super) files: Vec<FileState>,
     pub(super) owners: Vec<Owner>,
     pub(super) ready: Stack,
-    // Checks before a resend, taken at once.
-    pub(super) checks_now: VecDeque<Check>,
-    // First checks and later ones, each in the order they fall due.
-    checks: VecDeque<Check>,
-    rechecks: VecDeque<Check>,
+    // The checks waiting, by the server to answer them: one entry per
+    // server, and one for checks any server may answer. A few entries.
+    checks: Vec<ServerChecks>,
     // Parts of the opened files, and of those delivered.
     pub(super) total: u64,
     delivered: u64,
@@ -337,6 +508,9 @@ pub(super) struct State {
     // worker with no lane takes work only while there is none, so work goes
     // to a lane that is open before a new one is dialled.
     lanes_waiting: u32,
+    // Posting workers with no lane that wait in `next_work` for work: one
+    // of them dials a server whose checks are due.
+    free_waiting: u32,
     // What the job knows of each server's egress, by its pool index, from
     // the last lane it opened there: `Some(None)` when that lane's route
     // meters no upload. A worker with no lane reads a hold here instead of
@@ -344,6 +518,22 @@ pub(super) struct State {
     watches: Vec<Option<Option<UploadWatch>>>,
     // Each server's redial backoff, by its pool index.
     redials: Vec<Redial>,
+    // The servers lanes come from, when the lanes name them; see
+    // `PostingLanes::servers`.
+    servers: Vec<ServerId>,
+    // Each server that refused the job in this run, and how, by its pool
+    // index: set aside for `quiet` after its first refusal, for the rest of
+    // the run after its second. With the last refusal's words, and where it
+    // came.
+    refused: Vec<Option<SetAside>>,
+    refusal_message: String,
+    refusal_at: Option<Box<FailedTry>>,
+    quiet: Duration,
+    // Each server's host and stable id, by its pool index, from the last
+    // lane the job opened there: the host is named in a failed part's
+    // report, and the id is what a check names the server it is for by.
+    hosts: Vec<Option<Arc<str>>>,
+    stables: Vec<Option<StableServerId>>,
     pub(super) save: SaveState,
     // The files made in staging, as each is whole.
     pub(super) staging: Vec<RecoveryFile>,
@@ -489,9 +679,7 @@ impl<'b> Ledger<'b> {
             files,
             owners: owned,
             ready: Stack::default(),
-            checks_now: VecDeque::new(),
-            checks: VecDeque::new(),
-            rechecks: VecDeque::new(),
+            checks: Vec::new(),
             total: 0,
             delivered: 0,
             bytes: 0,
@@ -509,8 +697,17 @@ impl<'b> Ledger<'b> {
             busy_at: run.clock.now(),
             was_active: true,
             lanes_waiting: 0,
+            free_waiting: 0,
             watches: Vec::new(),
             redials: Vec::new(),
+            servers: Vec::new(),
+            refused: Vec::new(),
+            refusal_message: String::new(),
+            refusal_at: None,
+            // The pool's own quiet time after a refused login.
+            quiet: weaver_nntp::plan_timing::timing().login_refusal_cooldown,
+            hosts: Vec::new(),
+            stables: Vec::new(),
             save: SaveState::new(saves, &run.resume, run.clock.now()),
             staging: prior.map(|prior| prior.staging.clone()).unwrap_or_default(),
             gates: 0,
@@ -593,18 +790,18 @@ impl<'b> Ledger<'b> {
     // settings in force now, and new lanes may open.
     fn switch_lanes<L: PostingLanes, C: Clock>(&self, run: &Run<'_, L, C>) {
         let moved = run.lanes.switch();
+        let servers = run.lanes.servers();
         let shared = &self.shared;
         let mut state = shared.lock();
-        let mut redials = Vec::new();
-        for (old, redial) in std::mem::take(&mut state.redials).into_iter().enumerate() {
-            if let Some(Some(new)) = moved.get(old) {
-                if redials.len() <= new.0 {
-                    redials.resize(new.0 + 1, Redial::default());
-                }
-                redials[new.0] = redial;
-            }
-        }
-        state.redials = redials;
+        state.redials = remap(std::mem::take(&mut state.redials), &moved);
+        // A server that refused the job, and is the same server after the
+        // switch, is still set aside for the run.
+        state.refused = remap(std::mem::take(&mut state.refused), &moved);
+        state.hosts = remap(std::mem::take(&mut state.hosts), &moved);
+        state.stables = remap(std::mem::take(&mut state.stables), &moved);
+        state.servers = servers;
+        let at = run.clock.unix_time().as_secs();
+        state.settle_gone_checks(run.progress, at);
         state.watches.clear();
         state.lane_signal = shared.signal.child();
         state.switching = false;
@@ -712,11 +909,134 @@ impl State {
             })
     }
 
-    // A check is due now.
+    // A check is due now that a lane may be had for: one whose server is
+    // backing off or set aside waits for it, and is not work until then.
     fn checks_due(&self, now: Duration) -> bool {
-        !self.checks_now.is_empty()
-            || self.checks.front().is_some_and(|check| check.due <= now)
-            || self.rechecks.front().is_some_and(|check| check.due <= now)
+        self.checks
+            .iter()
+            .any(|queue| queue.due(now) && self.queue_block(queue, now).is_none())
+    }
+
+    // No check waits, of any server.
+    #[cfg(test)]
+    pub(super) fn no_checks(&self) -> bool {
+        self.checks.iter().all(ServerChecks::is_empty)
+    }
+
+    // The pool index of the server `stable` names, from the lanes the job
+    // opened there.
+    fn dial_of(&self, stable: StableServerId) -> Option<ServerId> {
+        self.stables
+            .iter()
+            .position(|known| *known == Some(stable))
+            .map(ServerId)
+    }
+
+    fn stable_of(&self, server: ServerId) -> Option<StableServerId> {
+        self.stables.get(server.0).copied().flatten()
+    }
+
+    // What holds a queue's checks at `now`, and until when: its server
+    // backing off or set aside. Checks any server may answer, and those of
+    // lanes that name no server, are held by nothing here.
+    fn queue_block(
+        &self,
+        queue: &ServerChecks,
+        now: Duration,
+    ) -> Option<(PostHoldCode, Option<Duration>)> {
+        let stable = queue.server?;
+        if self.servers.is_empty() {
+            return None;
+        }
+        self.dial_block(self.dial_of(stable)?, now)
+    }
+
+    // What holds a new lane on `server` at `now`, and until when it holds
+    // (none: for the rest of the run): its refusal of the job, or its
+    // backoff, which shows as unreachable once it has been.
+    pub(super) fn dial_block(
+        &self,
+        server: ServerId,
+        now: Duration,
+    ) -> Option<(PostHoldCode, Option<Duration>)> {
+        if let Some(aside) = self.set_aside(server, now) {
+            return Some((aside.code(), aside.until));
+        }
+        let redial = self.redial(server);
+        let until = redial.not_before.filter(|&at| at > now)?;
+        match redial.unreachable_at() {
+            Some(at) if at <= now => Some((PostHoldCode::ServerUnreachable, Some(until))),
+            Some(at) => Some((PostHoldCode::ServerBackingOff, Some(until.min(at)))),
+            None => Some((PostHoldCode::ServerBackingOff, Some(until))),
+        }
+    }
+
+    fn queue_mut(&mut self, server: Option<StableServerId>) -> &mut ServerChecks {
+        let at = match self.checks.iter().position(|queue| queue.server == server) {
+            Some(at) => at,
+            None => {
+                self.checks.push(ServerChecks {
+                    server,
+                    ..ServerChecks::default()
+                });
+                self.checks.len() - 1
+            }
+        };
+        &mut self.checks[at]
+    }
+
+    // A check to take at once, behind those already waiting.
+    fn check_now(&mut self, check: Check) {
+        self.queue_mut(check.server).now.push_back(check);
+    }
+
+    // Checks taken and not asked: each is taken again first, by its server.
+    pub(super) fn checks_back(&mut self, checks: Vec<Check>) {
+        for check in checks.into_iter().rev() {
+            self.queue_mut(check.server).now.push_front(check);
+        }
+    }
+
+    // After a switch of the lanes: the checks of a server lanes no longer
+    // come from cannot be asked of it, and no other server is asked them. A
+    // post it took is delivered on its 240, unchecked; one whose reply was
+    // lost, or that it refused, goes out again as it was.
+    fn settle_gone_checks(&mut self, progress: &PostProgress, at: u64) {
+        if self.servers.is_empty() {
+            return;
+        }
+        let mut gone = Vec::new();
+        let mut index = 0;
+        while index < self.checks.len() {
+            let queue = &self.checks[index];
+            match queue.server {
+                Some(stable) if self.dial_of(stable).is_none() => {
+                    let queue = self.checks.swap_remove(index);
+                    gone.extend(queue.now);
+                    gone.extend(queue.first);
+                    gone.extend(queue.later);
+                }
+                _ => index += 1,
+            }
+        }
+        for check in gone {
+            match check.kind {
+                CheckKind::Delivery => {
+                    self.unchecked = self.unchecked.saturating_sub(1);
+                    self.deliver(&check, progress, at);
+                }
+                CheckKind::Resume => {
+                    self.check_now(Check {
+                        server: None,
+                        ..check
+                    });
+                }
+                CheckKind::BeforeResend | CheckKind::AfterRejection | CheckKind::BeforeNewId => {
+                    self.send_again(check.post);
+                }
+            }
+        }
+        self.note_checking(progress);
     }
 
     // Whether the job has something to send at `now`, or an article still
@@ -856,12 +1176,12 @@ impl State {
                 checks.push(Check {
                     post: Post::first(index, part, attempt),
                     kind: CheckKind::Resume,
+                    server: None,
                     message_id,
                     encoded_bytes: 0,
                     try_number: 1,
                     due: Duration::ZERO,
-                    lane_failures: 0,
-                    rejection: None,
+                    cause: None,
                 });
                 opened.routed.set(part);
             }
@@ -896,7 +1216,9 @@ impl State {
             progress.job_articles.store(self.total, Ordering::Release);
         }
         self.unchecked += checks.len() as u64;
-        self.checks_now.extend(checks);
+        for check in checks {
+            self.check_now(check);
+        }
         progress
             .parts_delivered
             .fetch_add(delivered, Ordering::AcqRel);
@@ -1123,6 +1445,170 @@ impl State {
         self.signal.stop();
     }
 
+    // The servers lanes come from, when the lanes name them.
+    pub(super) fn set_servers(&mut self, servers: Vec<ServerId>) {
+        self.servers = servers;
+    }
+
+    // `server` refused the job as `refusal` at `now`, in `message`, `at`
+    // where it came when that is known. Its first refusal sets it aside for
+    // the quiet time, after which it is tried once more; a refusal after
+    // that sets it aside for the rest of the run. A refusal while it is set
+    // aside changes nothing (lanes dialled together refuse together). Once
+    // every server lanes come from (the one server, when the lanes name
+    // none) is set aside for the rest of the run, the job stops, to be held:
+    // `ServerRefusal::NotPermitted` when every refusal was one, else
+    // `ServerRefusal::Account`. While some are only quiet, the job waits.
+    pub(super) fn refuse(
+        &mut self,
+        server: ServerId,
+        refusal: ServerRefusal,
+        message: String,
+        at: Option<Box<FailedTry>>,
+        now: Duration,
+    ) {
+        if self.refused.len() <= server.0 {
+            self.refused.resize(server.0 + 1, None);
+        }
+        let until = match self.refused[server.0] {
+            None => Some(now.saturating_add(self.quiet)),
+            Some(aside) if aside.until.is_some_and(|until| until > now) => aside.until,
+            Some(_) => None,
+        };
+        self.refused[server.0] = Some(SetAside { refusal, until });
+        self.refusal_message = message;
+        self.refusal_at = at;
+        self.stop_if_all_refused(now);
+    }
+
+    // The servers the job is held by: every server lanes come from (any
+    // server, when they name none) that has refused it.
+    fn set_asides(&self) -> Vec<SetAside> {
+        if self.servers.is_empty() {
+            self.refused.iter().flatten().copied().collect()
+        } else {
+            self.servers
+                .iter()
+                .filter_map(|server| self.refused.get(server.0).copied().flatten())
+                .collect()
+        }
+    }
+
+    // With every server set aside for the rest of the run, the job stops,
+    // to be held.
+    fn stop_if_all_refused(&mut self, now: Duration) {
+        if !self.servers.is_empty() && !self.usable(&self.servers, now).is_empty() {
+            return;
+        }
+        let asides = self.set_asides();
+        if asides.is_empty() || asides.iter().any(|aside| aside.until.is_some()) {
+            return;
+        }
+        self.stop_refused(&asides);
+    }
+
+    fn stop_refused(&mut self, asides: &[SetAside]) {
+        let refusal = if asides
+            .iter()
+            .all(|aside| aside.refusal == ServerRefusal::NotPermitted)
+        {
+            ServerRefusal::NotPermitted
+        } else {
+            ServerRefusal::Account
+        };
+        let message = std::mem::take(&mut self.refusal_message);
+        let at = self.refusal_at.take();
+        self.stop_with(PostJobError::ServersRefused {
+            refusal,
+            message,
+            at,
+        });
+    }
+
+    // How `server` is set aside at `now`, if it is.
+    fn set_aside(&self, server: ServerId, now: Duration) -> Option<SetAside> {
+        self.refused
+            .get(server.0)
+            .copied()
+            .flatten()
+            .filter(|aside| aside.until.is_none_or(|until| until > now))
+    }
+
+    // When every server a lane may come from is set aside at `now`: the
+    // hold it shows (`PostHoldCode::PostingNotPermitted` when every one was
+    // that refusal, else `PostHoldCode::ServerRefused`), and when the first
+    // of them is tried again. None when one is usable, and when every one
+    // is set aside for the rest of the run (the job then stops).
+    pub(super) fn refusal_wait(
+        &self,
+        servers: &[ServerId],
+        now: Duration,
+    ) -> Option<(PostHoldCode, Duration)> {
+        let asides: Vec<SetAside> = if servers.is_empty() {
+            self.refused
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|aside| aside.until.is_none_or(|until| until > now))
+                .collect()
+        } else {
+            let asides: Vec<SetAside> = servers
+                .iter()
+                .filter_map(|&server| self.set_aside(server, now))
+                .collect();
+            if asides.len() < servers.len() {
+                return None;
+            }
+            asides
+        };
+        let until = asides.iter().filter_map(|aside| aside.until).min()?;
+        let code = if asides
+            .iter()
+            .all(|aside| aside.refusal == ServerRefusal::NotPermitted)
+        {
+            PostHoldCode::PostingNotPermitted
+        } else {
+            PostHoldCode::ServerRefused
+        };
+        Some((code, until))
+    }
+
+    // Those of `servers` not set aside at `now`.
+    pub(super) fn usable(&self, servers: &[ServerId], now: Duration) -> Vec<ServerId> {
+        servers
+            .iter()
+            .copied()
+            .filter(|&server| self.set_aside(server, now).is_none())
+            .collect()
+    }
+
+    // `server` is at `host`.
+    pub(super) fn note_host(&mut self, server: ServerId, host: &str) {
+        if self.hosts.len() <= server.0 {
+            self.hosts.resize(server.0 + 1, None);
+        }
+        let slot = &mut self.hosts[server.0];
+        if slot.as_deref() != Some(host) {
+            *slot = Some(Arc::from(host));
+        }
+    }
+
+    // A lane opened on `server`, at `host`, the server `stable` names.
+    pub(super) fn note_lane(&mut self, server: ServerId, host: &str, stable: StableServerId) {
+        self.note_host(server, host);
+        if self.stables.len() <= server.0 {
+            self.stables.resize(server.0 + 1, None);
+        }
+        // A stable id names one server: one another index held before a
+        // rebuild moved it is its own no longer.
+        for (index, known) in self.stables.iter_mut().enumerate() {
+            if index != server.0 && *known == Some(stable) {
+                *known = None;
+            }
+        }
+        self.stables[server.0] = Some(stable);
+    }
+
     fn redial(&self, server: ServerId) -> Redial {
         self.redials.get(server.0).copied().unwrap_or_default()
     }
@@ -1191,8 +1677,16 @@ impl State {
     // was sent, or its reply was lost and a check did not find it. Whatever
     // the cause, it goes again under its id, under its next id after
     // `LOST_SENDS_PER_ID` lost sends under one id, and fails once
-    // `LOST_SEND_REPOSTS` new ids have had as many.
-    fn send_lost(&mut self, job: &PostJob, mut post: Post, error: String, progress: &PostProgress) {
+    // `LOST_SEND_REPOSTS` new ids have had as many: as the server's errors
+    // when it answered the last send (`at` holds its reply), else as lost.
+    fn send_lost(
+        &mut self,
+        job: &PostJob,
+        mut post: Post,
+        at: At<'_>,
+        error: String,
+        progress: &PostProgress,
+    ) {
         post.tries.lost_sends += 1;
         if post.tries.lost_sends < LOST_SENDS_PER_ID {
             self.send_again(post);
@@ -1207,7 +1701,14 @@ impl State {
                 progress.reposts.fetch_add(1, Ordering::AcqRel);
                 self.repost(post, progress);
             }
-            _ => self.fail(job, post, PartFailure::ConnectionDrops(error)),
+            _ => {
+                let why = if at.reply.is_some() {
+                    PartFailure::ServerErrors(error)
+                } else {
+                    PartFailure::ConnectionDrops(error)
+                };
+                self.fail(job, post, why, at);
+            }
         }
     }
 
@@ -1244,34 +1745,89 @@ impl State {
         soonest
     }
 
-    // Checks to send now: checks before a resend first, then those due.
-    pub(super) fn take_checks(&mut self, now: Duration) -> Vec<Check> {
+    // A batch of checks due at `now` for a lane on the server `stable`
+    // names: its own, then those any server may answer. With lanes that
+    // name no server, any server's.
+    fn take_checks(&mut self, stable: Option<StableServerId>, now: Duration) -> Vec<Check> {
+        let any_server = self.servers.is_empty();
         let mut taken = Vec::new();
-        while taken.len() < CHECK_BATCH {
-            let next = if !self.checks_now.is_empty() {
-                self.checks_now.pop_front()
-            } else if self.checks.front().is_some_and(|check| check.due <= now) {
-                self.checks.pop_front()
-            } else if self.rechecks.front().is_some_and(|check| check.due <= now) {
-                self.rechecks.pop_front()
-            } else {
-                None
-            };
-            match next {
-                Some(check) => taken.push(check),
-                None => break,
+        for pass in [Some(stable), None] {
+            for queue in &mut self.checks {
+                let take = match pass {
+                    Some(stable) => stable.is_some() && queue.server == stable,
+                    None => queue.server.is_none() || any_server,
+                };
+                if take {
+                    queue.take_due(now, CHECK_BATCH, &mut taken);
+                }
             }
         }
         taken
     }
 
-    pub(super) fn next_due(&self) -> Option<Duration> {
-        let first = self.checks.front().map(|check| check.due);
-        let later = self.rechecks.front().map(|check| check.due);
-        match (first, later) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
+    // For a worker with no lane: a batch of one server's checks due at
+    // `now`, and the server to dial for them, when no lane on it waits for
+    // work and it may be dialled.
+    fn take_server_checks(&mut self, now: Duration) -> Option<(Vec<Check>, ServerId)> {
+        if self.servers.is_empty() {
+            return None;
         }
+        let (stable, server) = self.checks.iter().find_map(|queue| {
+            let stable = queue.server?;
+            if queue.waiting > 0 || !queue.due(now) {
+                return None;
+            }
+            let server = self.dial_of(stable)?;
+            (self.servers.contains(&server) && self.dial_block(server, now).is_none())
+                .then_some((stable, server))
+        })?;
+        let checks = self.take_checks(Some(stable), now);
+        (!checks.is_empty()).then_some((checks, server))
+    }
+
+    // What holds the checks due at `now` whose server may not be dialled,
+    // and when the first such hold changes (none: never in this run).
+    fn held_checks(&self, now: Duration) -> Option<(PostHoldCode, Option<Duration>)> {
+        let mut held: Option<(PostHoldCode, Option<Duration>)> = None;
+        for queue in &self.checks {
+            if !queue.due(now) {
+                continue;
+            }
+            let Some((code, until)) = self.queue_block(queue, now) else {
+                continue;
+            };
+            held = Some(match held {
+                None => (code, until),
+                Some((first, earlier)) => (
+                    first,
+                    match (earlier, until) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    },
+                ),
+            });
+        }
+        held
+    }
+
+    // Nothing is left to do but checks of servers set aside for the rest of
+    // the run: nothing ready, nothing to come, and no other check.
+    fn only_refused_checks_left(&self, now: Duration) -> bool {
+        !self.ready.has_any()
+            && !self.producing()
+            && self.checks.iter().any(|queue| !queue.is_empty())
+            && self.checks.iter().all(|queue| {
+                queue.is_empty() || matches!(self.queue_block(queue, now), Some((_, None)))
+            })
+    }
+
+    // When the next check falls due that a lane may be had for.
+    fn next_due(&self, now: Duration) -> Option<Duration> {
+        self.checks
+            .iter()
+            .filter(|queue| self.queue_block(queue, now).is_none())
+            .filter_map(ServerChecks::next_due)
+            .min()
     }
 
     // A file with no acceptance on record, its article accepted in a run
@@ -1303,17 +1859,49 @@ impl State {
         true
     }
 
-    fn fail(&mut self, job: &PostJob, post: Post, why: PartFailure) {
+    // `post` failed for good on its try `at`: the job stops, with where the
+    // try went and what came back.
+    fn fail(&mut self, job: &PostJob, post: Post, why: PartFailure, at: At<'_>) {
+        let failed = self.failed_try(Some(&post), &at);
         self.stop_with(PostJobError::PartFailed {
             name: job.files[post.file as usize].name.clone(),
             part: post.part + 1,
             why,
+            at: Some(failed),
         });
     }
 
-    // The server refused `post` (441): tried again under the same id, then
-    // under new ids, as the limits allow, else the part fails.
-    fn rejected(&mut self, job: &PostJob, mut post: Post, error: String, progress: &PostProgress) {
+    // The report of a try `at`, of `post` when it was one's.
+    pub(super) fn failed_try(&self, post: Option<&Post>, at: &At<'_>) -> Box<FailedTry> {
+        let server = self
+            .hosts
+            .get(at.server.0)
+            .and_then(Option::as_deref)
+            .map(str::to_owned);
+        Box::new(FailedTry {
+            server,
+            message_id: at.message_id.to_owned(),
+            stage: at.stage,
+            reply: at.reply.map(|(code, text)| (code, reply_text(text))),
+            sends: post.map_or(0, |post| post.tries.sends),
+            ids: post.map_or(0, |post| post.attempt.saturating_add(1)),
+        })
+    }
+
+    // The server refused `post` (441, or 437 to the article) on its try
+    // `at`: tried again under the same id, then under new ids, as the
+    // limits allow, else the part fails. Refused after the article was sent
+    // (`check_first`, with its size), the article is first looked for under
+    // the id it was refused under before it goes out under a new one.
+    fn rejected(
+        &mut self,
+        job: &PostJob,
+        mut post: Post,
+        at: At<'_>,
+        error: String,
+        check_first: Option<u32>,
+        progress: &PostProgress,
+    ) {
         if post.tries.rejected < job.limits.rejected_retries {
             post.tries.rejected += 1;
             self.send_again(post);
@@ -1321,21 +1909,34 @@ impl State {
         }
         match next_attempt(job, &post) {
             Some(attempt) if post.tries.rejected_reposts < job.limits.rejected_reposts => {
+                if let Some(encoded_bytes) = check_first {
+                    self.check_now(Check {
+                        post,
+                        kind: CheckKind::BeforeNewId,
+                        server: self.stable_of(at.server),
+                        message_id: at.message_id.to_owned(),
+                        encoded_bytes,
+                        try_number: 1,
+                        due: Duration::ZERO,
+                        cause: Some(Cause::of(error, &at)),
+                    });
+                    return;
+                }
                 post.tries.rejected_reposts += 1;
                 post.attempt = attempt;
                 post.tries.reply_lost = false;
                 progress.reposts.fetch_add(1, Ordering::AcqRel);
                 self.repost(post, progress);
             }
-            _ => self.fail(job, post, PartFailure::Rejected(error)),
+            _ => self.fail(job, post, PartFailure::Rejected(error), at),
         }
     }
 
     // Send `post` again under the same Message-ID, if its resends allow.
-    fn resend(&mut self, job: &PostJob, mut post: Post, error: String) {
+    fn resend(&mut self, job: &PostJob, mut post: Post, error: String, at: At<'_>) {
         post.tries.resends += 1;
         if post.tries.resends > job.limits.resends {
-            self.fail(job, post, PartFailure::Resends(error));
+            self.fail(job, post, PartFailure::Resends(error), at);
         } else {
             self.send_again(post);
         }
@@ -1359,6 +1960,8 @@ impl State {
         now: Duration,
         at: u64,
     ) {
+        let mut post = post;
+        post.tries.sends = post.tries.sends.saturating_add(1);
         progress.parts_posted.fetch_add(1, Ordering::AcqRel);
         self.server_accepted(server, now);
         if self.files[post.file as usize].accepted(at) {
@@ -1388,15 +1991,15 @@ impl State {
         let check = Check {
             post,
             kind: CheckKind::Delivery,
+            server: self.stable_of(server),
             message_id,
             encoded_bytes,
             try_number: 1,
             due: now.saturating_add(job.check_delay),
-            lane_failures: 0,
-            rejection: None,
+            cause: None,
         };
         if job.check {
-            self.checks.push_back(check);
+            self.queue_mut(check.server).first.push_back(check);
             self.unchecked += 1;
             self.note_checking(progress);
         } else {
@@ -1418,12 +2021,33 @@ impl State {
         message_id: String,
         encoded_bytes: u32,
         body_sent: bool,
-        failure: (&NntpError, PostPoint, PostVerdict),
+        failure: (&PostFailure, PostVerdict),
         now: Duration,
     ) {
-        let (nntp_error, point, verdict) = failure;
+        let (failure, verdict) = failure;
+        let (nntp_error, point) = (&failure.error, failure.point);
+        let mut post = post;
+        post.tries.sends = post.tries.sends.saturating_add(1);
         let disposition = verdict.disposition;
         let error = nntp_error.to_string();
+        let at = At {
+            server,
+            message_id: &message_id,
+            stage: stage_of(point),
+            reply: failure
+                .reply
+                .as_ref()
+                .map(|(code, text)| (*code, text.as_str())),
+        };
+        // The server refuses the job (its account, or posting): it is set
+        // aside (see `refuse`), and the article goes to another server,
+        // counted against nothing.
+        if let Some(refusal) = refusal_of(disposition) {
+            let failed = self.failed_try(Some(&post), &at);
+            self.send_again(post);
+            self.refuse(server, refusal, error, Some(failed), now);
+            return;
+        }
         match disposition {
             // The connection's route went away under the article: it says
             // nothing of the server or the article. The server does not back
@@ -1443,52 +2067,77 @@ impl State {
             {
                 self.connection_faulted(server, now);
                 if body_sent {
-                    self.send_lost(job, post, error, progress);
+                    self.send_lost(job, post, at, error, progress);
                 } else {
                     self.send_again(post);
                 }
             }
-            PostDisposition::ResendSameId => self.resend(job, post, error),
-            PostDisposition::WaitForConnectionRoom if point != PostPoint::AwaitingReply => {
-                self.resend(job, post, error)
+            // The server turned the POST away before the article (for want
+            // of room, or for its own trouble): it said nothing of the
+            // article, which goes again as it was, counted against nothing,
+            // and the server's new lanes back off.
+            PostDisposition::ResendSameId | PostDisposition::WaitForConnectionRoom
+                if point == PostPoint::BeforeArticle =>
+            {
+                self.connection_faulted(server, now);
+                self.send_again(post);
             }
-            // The reply was lost: one check before it is sent again, whether
-            // or not the job checks its posts.
+            // The server failed the article while it was sent, its
+            // connection still up: the article goes again, counted against
+            // its resends, and the server's new lanes back off.
+            PostDisposition::ResendSameId => {
+                self.connection_faulted(server, now);
+                self.resend(job, post, error, at);
+            }
+            PostDisposition::WaitForConnectionRoom if point != PostPoint::AwaitingReply => {
+                self.connection_faulted(server, now);
+                self.resend(job, post, error, at);
+            }
+            // The reply was lost, or was not the server taking it: one check
+            // before it is sent again, whether or not the job checks its
+            // posts, asked of the server it went to. The server's new lanes
+            // back off, unless the route went away under the reply.
             PostDisposition::CheckBeforeResend | PostDisposition::WaitForConnectionRoom => {
-                self.checks_now.push_back(Check {
+                if !verdict.route_lost {
+                    self.connection_faulted(server, now);
+                }
+                let cause = Cause::of(error, &at);
+                self.check_now(Check {
                     post,
                     kind: CheckKind::BeforeResend,
+                    server: self.stable_of(server),
                     message_id,
                     encoded_bytes,
                     try_number: 1,
                     due: Duration::ZERO,
-                    lane_failures: 0,
-                    rejection: None,
+                    cause: Some(cause),
                 });
             }
             // A 441 to an id whose earlier post lost its reply may mean the
             // server holds that post: asked first.
             PostDisposition::Rejected if post.tries.reply_lost => {
-                self.checks_now.push_back(Check {
+                let cause = Cause::of(error, &at);
+                self.check_now(Check {
                     post,
                     kind: CheckKind::AfterRejection,
+                    server: self.stable_of(server),
                     message_id,
                     encoded_bytes,
                     try_number: 1,
                     due: Duration::ZERO,
-                    lane_failures: 0,
-                    rejection: Some(error),
+                    cause: Some(cause),
                 });
             }
-            PostDisposition::Rejected => self.rejected(job, post, error, progress),
+            // Refused after the article was sent, it is looked for before it
+            // goes out under a new id; refused at the POST, it was not sent.
+            PostDisposition::Rejected => {
+                let check_first = (point == PostPoint::AwaitingReply).then_some(encoded_bytes);
+                self.rejected(job, post, at, error, check_first, progress);
+            }
+            // Taken above.
             PostDisposition::ServerRefusesPosting
             | PostDisposition::ServerConfiguration
-            | PostDisposition::WaitForCredentials => {
-                self.stop_with(PostJobError::Stopped {
-                    disposition,
-                    message: error,
-                });
-            }
+            | PostDisposition::WaitForCredentials => {}
         }
     }
 
@@ -1507,7 +2156,11 @@ impl State {
         now: Duration,
         at: u64,
     ) {
-        self.server_answered(server);
+        // A server that finds what it took has its backoff end; one that
+        // finds nothing has not shown it takes posts again.
+        if found.contains(&true) {
+            self.server_answered(server);
+        }
         for (check, &found) in checks.into_iter().zip(found) {
             match (check.kind, found) {
                 (CheckKind::Delivery, true) => {
@@ -1516,35 +2169,57 @@ impl State {
                         progress.checked.fetch_add(1, Ordering::AcqRel);
                     }
                 }
-                (CheckKind::BeforeResend | CheckKind::AfterRejection, true) => {
-                    // The post whose reply was lost arrived.
+                (
+                    CheckKind::BeforeResend | CheckKind::AfterRejection | CheckKind::BeforeNewId,
+                    true,
+                ) => {
+                    // The post whose reply was lost, or that the server
+                    // refused, arrived.
                     progress.parts_posted.fetch_add(1, Ordering::AcqRel);
                     if self.deliver(&check, progress, at) {
                         progress.checked.fetch_add(1, Ordering::AcqRel);
                     }
                 }
                 // The send is lost: it counts against the article as a body
-                // cut while it was sent does.
+                // cut while it was sent does. What the server answered to
+                // the post, when it answered, is what a failure reports.
                 (CheckKind::BeforeResend, false) => {
                     let mut post = check.post;
                     post.tries.reply_lost = true;
-                    self.send_lost(job, post, "the reply to the post was lost".into(), progress);
+                    let error = match check.cause.as_deref() {
+                        Some(cause) if cause.reply.is_some() => cause.error.clone(),
+                        _ => "the reply to the post was lost".into(),
+                    };
+                    self.send_lost(job, post, At::caused(server, &check), error, progress);
                 }
-                (CheckKind::AfterRejection, false) => {
-                    let error = check.rejection.unwrap_or_default();
-                    self.rejected(job, check.post, error, progress);
+                // Not there: the refusal stands, and the part goes on as
+                // refused, with no second look before its new id.
+                (CheckKind::AfterRejection | CheckKind::BeforeNewId, false) => {
+                    let error = check
+                        .cause
+                        .as_ref()
+                        .map(|cause| cause.error.clone())
+                        .unwrap_or_default();
+                    self.rejected(
+                        job,
+                        check.post,
+                        At::caused(server, &check),
+                        error,
+                        None,
+                        progress,
+                    );
                 }
                 (CheckKind::Resume, found) => {
                     self.settle_resume(&check, found, progress, at);
                 }
                 (CheckKind::Delivery, false) if check.try_number < job.limits.check_tries => {
                     progress.failures.fetch_add(1, Ordering::AcqRel);
-                    self.rechecks.push_back(Check {
+                    let recheck = Check {
                         try_number: check.try_number + 1,
                         due: now.saturating_add(job.limits.recheck_delay),
-                        lane_failures: 0,
                         ..check
-                    });
+                    };
+                    self.queue_mut(recheck.server).later.push_back(recheck);
                 }
                 (CheckKind::Delivery, false) => {
                     progress.failures.fetch_add(1, Ordering::AcqRel);
@@ -1564,7 +2239,7 @@ impl State {
                             progress.reposts.fetch_add(1, Ordering::AcqRel);
                             self.repost(post, progress);
                         }
-                        _ => self.fail(job, post, PartFailure::Missing),
+                        _ => self.fail(job, post, PartFailure::Missing, At::check(server, &check)),
                     }
                 }
             }
@@ -1572,32 +2247,19 @@ impl State {
         self.note_checking(progress);
     }
 
-    // The lane failed under a batch of checks: each is taken again first.
-    // A lost connection counts against no check and backs the server off;
-    // after an answer that is not the findings, a check whose lane has
-    // failed under it more than the resends allow fails its part.
+    // The lane failed under a batch of checks, or the server answered with
+    // something other than its findings: no check is answered. Each is
+    // taken again first, by its own server, counted against nothing, and
+    // the server's new lanes back off. Only a server that says it does not
+    // have an article (430) makes a miss.
     pub(super) fn check_lane_failed(
         &mut self,
-        job: &PostJob,
         server: ServerId,
         checks: Vec<Check>,
-        error: &NntpError,
         now: Duration,
     ) {
-        let fault = connection_fault(error);
-        if fault {
-            self.connection_faulted(server, now);
-        }
-        for mut check in checks.into_iter().rev() {
-            if !fault {
-                check.lane_failures += 1;
-            }
-            if check.lane_failures > job.limits.resends {
-                self.fail(job, check.post, PartFailure::Unchecked(error.to_string()));
-            } else {
-                self.checks_now.push_front(check);
-            }
-        }
+        self.connection_faulted(server, now);
+        self.checks_back(checks);
     }
 }
 
@@ -1633,31 +2295,40 @@ pub(super) fn next_task<C: Clock>(shared: &Shared, clock: &C, owner: u32) -> Tas
     }
 }
 
-// The next thing for a posting worker: a ready article, else checks that are
-// due, else the next check's time or a change.
+// The next thing for a posting worker: checks that are due, else a ready
+// article, else the next check's time or a change.
 //
-// Work goes to a worker holding a lane first: a worker with none (`has_lane`
-// false) takes work only while no worker holding one waits here, so a lane
-// is dialled only for work no open lane is free to take.
+// Work goes to a worker holding a lane first: a worker with none (`lane`
+// none) takes work only while no worker holding one waits here, so a lane
+// is dialled only for work no open lane is free to take. A check goes only
+// to a lane on the server that took its post: a worker with no lane takes a
+// server's checks while no lane on that server waits here and the server
+// may be dialled, and dials that server for them. With no such worker
+// waiting, a worker holding a lane with nothing of its own to do gives it
+// back and dials that server instead. While it may not (it is
+// backing off, or set aside), its checks wait, and a worker with nothing
+// else to do shows the hold that server causes.
 //
 // Whether a lane is idle is the job's, not the worker's: a worker holding a
 // lane is told `Idle` only once the job has had nothing to send, no article
 // to come and no check due for `IDLE_LANE_HOLD` (see `State::active`). Every
-// worker holding a lane is then told so at the same time.
+// worker holding a lane is then told so at the same time. A lane on a server
+// backing off is told `Idle` at once: its next send waits for the backoff.
 pub(super) fn next_work<L: PostingLanes, C: Clock>(
     run: &Run<'_, L, C>,
     shared: &Shared,
-    has_lane: bool,
+    lane: Option<LaneOn>,
 ) -> Work {
     let mut state = shared.lock();
     let mut counted = false;
+    let mut holding = None;
     let work = loop {
         if state.finished() || shared.halted() {
             break Work::Exit;
         }
         // While the lanes switch, a lane goes back and nothing goes out.
         if state.switching {
-            if has_lane {
+            if lane.is_some() {
                 break Work::Idle;
             }
             state = run.clock.wait(&shared.woken, state, None);
@@ -1665,37 +2336,101 @@ pub(super) fn next_work<L: PostingLanes, C: Clock>(
         }
         let now = run.clock.now();
         let active = state.active(now);
-        if has_lane || state.lanes_waiting == 0 {
+        if let Some(on) = lane {
+            if state.backing_off(on.server, now) {
+                break Work::Idle;
+            }
+            // Checks that are due go before the next article: a batch at a
+            // time, so they never wait for the articles to drain.
+            let checks = state.take_checks(Some(on.stable), now);
+            if !checks.is_empty() {
+                break Work::Checks { checks, dial: None };
+            }
             if let Some(article) = state.ready.take() {
                 break Work::Post(article);
             }
-            let checks = state.take_checks(now);
-            if !checks.is_empty() {
-                break Work::Checks(checks);
+            if !active && now >= state.idle_at() {
+                break Work::Idle;
+            }
+            // Another server's checks are due and no worker with no lane
+            // waits to dial it: this one does, its lane going back first.
+            if state.free_waiting == 0
+                && let Some((checks, server)) = state.take_server_checks(now)
+            {
+                break Work::Checks {
+                    checks,
+                    dial: Some(server),
+                };
+            }
+        } else {
+            if state.lanes_waiting == 0 {
+                let checks = state.take_checks(None, now);
+                if !checks.is_empty() {
+                    break Work::Checks { checks, dial: None };
+                }
+            }
+            if let Some((checks, server)) = state.take_server_checks(now) {
+                break Work::Checks {
+                    checks,
+                    dial: Some(server),
+                };
+            }
+            if state.lanes_waiting == 0
+                && let Some(article) = state.ready.take()
+            {
+                break Work::Post(article);
             }
         }
-        if has_lane && !active && now >= state.idle_at() {
-            break Work::Idle;
-        }
-        if has_lane && !counted {
-            state.lanes_waiting += 1;
+        if !counted {
+            match lane {
+                Some(on) => {
+                    state.lanes_waiting += 1;
+                    state.queue_mut(Some(on.stable)).waiting += 1;
+                }
+                None => state.free_waiting += 1,
+            }
             counted = true;
         }
         // A check due now is one a worker with no lane leaves to a worker
         // holding one: it waits to be told the work is still there.
-        let due = state.next_due().filter(|&due| due > now);
-        let deadline = match (due, has_lane && !active) {
-            (Some(due), true) => Some(due.min(state.idle_at())),
-            (None, true) => Some(state.idle_at()),
-            (due, false) => due,
-        };
+        let mut deadline = state.next_due(now).filter(|&due| due > now);
+        if lane.is_some() && !active {
+            let idle_at = state.idle_at();
+            deadline = Some(deadline.map_or(idle_at, |due| due.min(idle_at)));
+        }
+        // Checks held by their server: shown, and looked at again when
+        // their server's hold changes.
+        if lane.is_none() {
+            match state.held_checks(now) {
+                Some((code, until)) => {
+                    if !active && state.only_refused_checks_left(now) {
+                        let asides = state.set_asides();
+                        state.stop_refused(&asides);
+                        continue;
+                    }
+                    let hold = PostHold::of(code);
+                    match &holding {
+                        None => holding = Some(run.progress.holds.hold(hold)),
+                        Some(holding) => holding.set(hold),
+                    }
+                    if let Some(until) = until {
+                        deadline = Some(deadline.map_or(until, |due| due.min(until)));
+                    }
+                }
+                None => holding = None,
+            }
+        }
         state = run.clock.wait(&shared.woken, state, deadline);
     };
-    if counted {
+    if counted && lane.is_none() {
+        state.free_waiting -= 1;
+    }
+    if counted && let Some(on) = lane {
         state.lanes_waiting -= 1;
+        state.queue_mut(Some(on.stable)).waiting -= 1;
         // A worker with no lane that left work for this one looks again.
         let now = run.clock.now();
-        if state.lanes_waiting == 0 && (state.ready.has_any() || state.checks_due(now)) {
+        if state.ready.has_any() || state.checks_due(now) {
             drop(state);
             shared.woken.notify_all();
         }
@@ -1726,6 +2461,22 @@ pub(super) fn check_regular(name: &str, path: &Path, size: u64) -> Result<(), Po
         });
     }
     Ok(())
+}
+
+// What is kept by each server's pool index, by its index after a switch of
+// the lanes moved it (see `PostingLanes::switch`); a server lanes no longer
+// come from is dropped.
+fn remap<T: Clone + Default>(by_server: Vec<T>, moved: &[Option<ServerId>]) -> Vec<T> {
+    let mut remapped = Vec::new();
+    for (old, kept) in by_server.into_iter().enumerate() {
+        if let Some(Some(new)) = moved.get(old) {
+            if remapped.len() <= new.0 {
+                remapped.resize(new.0 + 1, T::default());
+            }
+            remapped[new.0] = kept;
+        }
+    }
+    remapped
 }
 
 // `part` is no longer accepted: found missing, or posted again under a new

@@ -20,8 +20,8 @@ use weaver_server_jobs::jobs::job_id_reservation::reserve_next_job_id_tx;
 use weaver_server_settings::tags::{TagStore, delete_job_tags_tx, put_job_tags_tx};
 
 use crate::model::{
-    FIRST_SETTLED_CODE, NewUploadJob, RunTotals, SavedState, Settle, StatusCounts, UploadCounters,
-    UploadJobRow, UploadKind, UploadStatus,
+    FIRST_SETTLED_CODE, JobFailure, LastTry, MAX_FAILURE_FIELD_CHARS, NewUploadJob, RunTotals,
+    SavedState, Settle, StatusCounts, UploadCounters, UploadJobRow, UploadKind, UploadStatus,
 };
 use crate::settings::{
     MAX_PROFILES, POSTING_DEFAULTS_KEY, PostingSettings, ServerChoiceError, SettingsDecodeError,
@@ -32,7 +32,73 @@ use crate::settings::{
 const JOB_COLUMNS: &str = "id, kind, name, status, created_at, started_at, settled_at, profile_name, \
      base_dir, total_bytes, total_articles, posted_articles, accepted_articles, failed_tries, \
      reposts, elapsed_ms, \
-     error_code, error_text, nzb_path, nzb_len, nzb_blake3, staging_dir, servers";
+     error_code, error_text, error_reason, failed_server, failed_message_id, failed_stage, \
+     failed_reply_code, failed_reply_text, failed_sends, failed_message_ids, \
+     nzb_path, nzb_len, nzb_blake3, staging_dir, servers";
+
+// The columns a job's failure is kept in, in the order `failure_args`
+// gives them.
+const FAILURE_COLUMNS: [&str; 8] = [
+    "error_reason",
+    "failed_server",
+    "failed_message_id",
+    "failed_stage",
+    "failed_reply_code",
+    "failed_reply_text",
+    "failed_sends",
+    "failed_message_ids",
+];
+
+// `SET` assignments clearing every failure column.
+const CLEAR_FAILURE: &str = "error_reason = NULL, failed_server = NULL, \
+     failed_message_id = NULL, failed_stage = NULL, failed_reply_code = NULL, \
+     failed_reply_text = NULL, failed_sends = NULL, failed_message_ids = NULL";
+
+// A failure's fields as written, each cut to `MAX_FAILURE_FIELD_CHARS`.
+fn failure_args(failure: Option<&JobFailure>) -> [SqlArg; 8] {
+    let cut = |text: &str| -> String { text.chars().take(MAX_FAILURE_FIELD_CHARS).collect() };
+    let last = failure.and_then(|failure| failure.last_try.as_ref());
+    [
+        SqlArg::OptText(failure.map(|failure| cut(&failure.reason))),
+        SqlArg::OptText(last.and_then(|last| last.server.as_deref().map(cut))),
+        SqlArg::OptText(last.map(|last| cut(&last.message_id))),
+        SqlArg::OptText(last.map(|last| cut(&last.stage))),
+        SqlArg::OptI64(last.and_then(|last| last.reply_code.map(i64::from))),
+        SqlArg::OptText(last.and_then(|last| last.reply_text.as_deref().map(cut))),
+        SqlArg::OptI64(last.map(|last| i64::from(last.sends))),
+        SqlArg::OptI64(last.map(|last| i64::from(last.message_ids))),
+    ]
+}
+
+fn failure_from_row(row: &SqlRow) -> Result<Option<JobFailure>, StateError> {
+    let Some(reason) = row.opt_text("error_reason")? else {
+        return Ok(None);
+    };
+    let small = |column: &str| -> Result<Option<u32>, StateError> {
+        row.opt_i64(column)?
+            .map(|value| u32::try_from(value).map_err(|_| corrupt(column, value)))
+            .transpose()
+    };
+    let last_try = match (
+        row.opt_text("failed_message_id")?,
+        row.opt_text("failed_stage")?,
+    ) {
+        (Some(message_id), Some(stage)) => Some(LastTry {
+            server: row.opt_text("failed_server")?,
+            message_id,
+            stage,
+            reply_code: row
+                .opt_i64("failed_reply_code")?
+                .map(|code| u16::try_from(code).map_err(|_| corrupt("reply code", code)))
+                .transpose()?,
+            reply_text: row.opt_text("failed_reply_text")?,
+            sends: small("failed_sends")?.unwrap_or_default(),
+            message_ids: small("failed_message_ids")?.unwrap_or_default(),
+        }),
+        _ => None,
+    };
+    Ok(Some(JobFailure { reason, last_try }))
+}
 
 // The disk-fit pick's statements: the least staging over the queued jobs,
 // then the oldest queued job, of all or of those that fit.
@@ -142,6 +208,7 @@ fn job_from_row(row: &SqlRow) -> Result<UploadJobRow, StateError> {
         },
         error_code: row.opt_text("error_code")?,
         error_text: row.opt_text("error_text")?,
+        failure: failure_from_row(row)?,
         nzb_path: row.opt_text("nzb_path")?,
         nzb_len: row
             .opt_i64("nzb_len")?
@@ -492,7 +559,8 @@ where
         let moved = self.db.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "upload.move_all", |tx| {
                 let mut sql = format!(
-                    "UPDATE upload_jobs SET status = {{}}, error_code = {{}}, error_text = {{}} \
+                    "UPDATE upload_jobs SET status = {{}}, error_code = {{}}, error_text = {{}}, \
+                     {CLEAR_FAILURE} \
                      WHERE status IN ({codes})"
                 );
                 let mut args = vec![
@@ -531,7 +599,8 @@ where
         let moved = self.db.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "upload.set_status", |tx| {
                 let sql = format!(
-                    "UPDATE upload_jobs SET status = {{}}, error_code = {{}}, error_text = {{}} \
+                    "UPDATE upload_jobs SET status = {{}}, error_code = {{}}, error_text = {{}}, \
+                     {CLEAR_FAILURE} \
                      WHERE id = {{}} AND status IN ({codes})"
                 );
                 let args = [
@@ -561,10 +630,13 @@ where
                 Box::pin(async move {
                     let moved = tx
                         .execute(
-                            "UPDATE upload_jobs SET status = {}, error_code = NULL, \
-                             error_text = NULL, started_at = COALESCE(started_at, {}), \
-                             staging_dir = COALESCE(staging_dir, {}) \
-                             WHERE id = {} AND status = {}",
+                            &format!(
+                                "UPDATE upload_jobs SET status = {{}}, error_code = NULL, \
+                                 error_text = NULL, {CLEAR_FAILURE}, \
+                                 started_at = COALESCE(started_at, {{}}), \
+                                 staging_dir = COALESCE(staging_dir, {{}}) \
+                                 WHERE id = {{}} AND status = {{}}"
+                            ),
                             &[
                                 SqlArg::I64(UploadStatus::Preparing.code()),
                                 SqlArg::I64(now),
@@ -705,7 +777,8 @@ where
     }
 
     // A run of job `id` stopped short of settling it: its counters, its
-    // real totals once the run knew them, and its status, the state kept. A
+    // real totals once the run knew them, and its status, the state kept;
+    // with why, when it stopped on an error, and where (`failure`). A
     // settled job is left as it is.
     pub fn stopped(
         &self,
@@ -714,14 +787,16 @@ where
         counters: UploadCounters,
         totals: Option<RunTotals>,
         error: Option<(String, String)>,
+        failure: Option<&JobFailure>,
     ) -> Result<(), StateError> {
         let datastore = self.db.datastore();
         let (code, text) = error.unzip();
+        let failure = failure_args(failure);
         self.db.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "upload.stop_job", |tx| {
                 let [posted, accepted, failed, reposts, elapsed] = counter_args(&counters);
                 let [total_bytes, total_articles] = totals_args(totals);
-                let args = [
+                let mut args = vec![
                     SqlArg::I64(status.code()),
                     posted,
                     accepted,
@@ -732,8 +807,14 @@ where
                     total_articles,
                     SqlArg::OptText(code.clone()),
                     SqlArg::OptText(text.clone()),
-                    SqlArg::I64(db_i64(id)),
                 ];
+                args.extend(failure.clone());
+                args.push(SqlArg::I64(db_i64(id)));
+                let failure_set = FAILURE_COLUMNS
+                    .iter()
+                    .map(|column| format!("{column} = {{}}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 Box::pin(async move {
                     tx.execute(
                         &format!(
@@ -741,7 +822,7 @@ where
                              accepted_articles = {{}}, failed_tries = {{}}, reposts = {{}}, \
                              elapsed_ms = {{}}, total_bytes = COALESCE({{}}, total_bytes), \
                              total_articles = COALESCE({{}}, total_articles), \
-                             error_code = {{}}, error_text = {{}} WHERE id = {{}} \
+                             error_code = {{}}, error_text = {{}}, {failure_set} WHERE id = {{}} \
                              AND status < {FIRST_SETTLED_CODE}"
                         ),
                         &args,
@@ -774,30 +855,42 @@ where
                         }
                         None => (None, None, None),
                     };
+                    let failure_set = FAILURE_COLUMNS
+                        .iter()
+                        .map(|column| format!("{column} = {{}}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let mut args = vec![
+                        SqlArg::I64(settle.status.code()),
+                        SqlArg::I64(settle.settled_at),
+                        posted,
+                        accepted,
+                        failed,
+                        reposts,
+                        elapsed,
+                        total_bytes,
+                        total_articles,
+                        SqlArg::OptText(code),
+                        SqlArg::OptText(text),
+                    ];
+                    args.extend(failure_args(settle.failure.as_ref()));
+                    args.extend([
+                        SqlArg::OptText(nzb_path),
+                        SqlArg::OptI64(nzb_len),
+                        SqlArg::OptBytes(nzb_blake3),
+                        SqlArg::I64(db_i64(id)),
+                    ]);
                     tx.execute(
-                        "UPDATE upload_jobs SET status = {}, settled_at = {}, \
-                         posted_articles = {}, accepted_articles = {}, failed_tries = {}, \
-                         reposts = {}, elapsed_ms = {}, total_bytes = COALESCE({}, total_bytes), \
-                         total_articles = COALESCE({}, total_articles), error_code = {}, \
-                         error_text = {}, nzb_path = {}, nzb_len = {}, nzb_blake3 = {} \
-                         WHERE id = {}",
-                        &[
-                            SqlArg::I64(settle.status.code()),
-                            SqlArg::I64(settle.settled_at),
-                            posted,
-                            accepted,
-                            failed,
-                            reposts,
-                            elapsed,
-                            total_bytes,
-                            total_articles,
-                            SqlArg::OptText(code),
-                            SqlArg::OptText(text),
-                            SqlArg::OptText(nzb_path),
-                            SqlArg::OptI64(nzb_len),
-                            SqlArg::OptBytes(nzb_blake3),
-                            SqlArg::I64(db_i64(id)),
-                        ],
+                        &format!(
+                            "UPDATE upload_jobs SET status = {{}}, settled_at = {{}}, \
+                             posted_articles = {{}}, accepted_articles = {{}}, \
+                             failed_tries = {{}}, reposts = {{}}, elapsed_ms = {{}}, \
+                             total_bytes = COALESCE({{}}, total_bytes), \
+                             total_articles = COALESCE({{}}, total_articles), error_code = {{}}, \
+                             error_text = {{}}, {failure_set}, nzb_path = {{}}, nzb_len = {{}}, \
+                             nzb_blake3 = {{}} WHERE id = {{}}"
+                        ),
+                        &args,
                     )
                     .await?;
                     tx.execute(

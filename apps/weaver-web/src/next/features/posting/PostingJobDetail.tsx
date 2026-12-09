@@ -70,6 +70,10 @@ interface PostingJobDetailData {
     elapsedMs: number;
     errorCode: string | null;
     errorText: string | null;
+    /** A failed job's stable reason beside its code. */
+    errorReason: string | null;
+    /** The last try of the part a failed job did not deliver. */
+    failedTry: FailedTry | null;
     nzbLength: number | null;
     /** A failed job's NZB, of only the articles accepted before it failed. */
     nzbIncomplete: boolean;
@@ -96,6 +100,71 @@ interface PostingHold {
   egress: string | null;
 }
 
+interface FailedTry {
+  server: string | null;
+  messageId: string;
+  stage: string;
+  replyCode: number | null;
+  replyText: string | null;
+  sends: number;
+  messageIds: number;
+}
+
+/** Job error codes with words of their own; others show the error text alone. */
+const POSTING_ERROR_CODES = new Set([
+  "POSTING_SERVER_REFUSED",
+  "POSTING_NOT_PERMITTED",
+]);
+
+const POSTING_FAILURE_REASONS = new Set([
+  "REJECTED",
+  "CHECK_NEVER_FOUND",
+  "RESENDS_EXHAUSTED",
+  "SERVER_ERRORS_EXHAUSTED",
+  "LOST_SENDS_EXHAUSTED",
+  "INPUT_CHANGED",
+  "INPUT_UNREADABLE",
+]);
+
+const POSTING_STAGES = new Set([
+  "DIAL",
+  "LOGIN",
+  "AT_POST",
+  "SENDING",
+  "AWAITING_REPLY",
+  "CHECK",
+]);
+
+/** A code in words when it has them, else the code itself. */
+function codeText(
+  known: Set<string>,
+  code: string,
+  words: (code: string) => string,
+): string {
+  return known.has(code) ? words(code) : code;
+}
+
+/** The rows of a failed part's last try. */
+function failedTryRows(t: Translate, last: FailedTry): [string, string][] {
+  const reply =
+    last.replyCode === null
+      ? EM_DASH
+      : `${last.replyCode}${last.replyText ? ` ${last.replyText}` : ""}`;
+  return [
+    [t("next.posting.lastTry.server"), last.server ?? EM_DASH],
+    [t("next.posting.lastTry.messageId"), last.messageId],
+    [
+      t("next.posting.lastTry.stage"),
+      codeText(POSTING_STAGES, last.stage, (stage) =>
+        t(`next.posting.stage.${stage}`),
+      ),
+    ],
+    [t("next.posting.lastTry.reply"), reply],
+    [t("next.posting.lastTry.sends"), formatCount(last.sends)],
+    [t("next.posting.lastTry.messageIds"), formatCount(last.messageIds)],
+  ];
+}
+
 const POSTING_HOLD_CODES = new Set([
   "POSTING_HELD_UPLOAD_QUOTA",
   "POSTING_HELD_UPLOAD_LIMIT_ZERO",
@@ -103,6 +172,8 @@ const POSTING_HOLD_CODES = new Set([
   "POSTING_HELD_SERVER_UNREACHABLE",
   "POSTING_HELD_SERVER_BACKING_OFF",
   "POSTING_HELD_CONNECTIONS_BUSY",
+  "POSTING_HELD_NOT_PERMITTED",
+  "POSTING_HELD_SERVER_REFUSED",
   "POSTING_HELD_SERVER_BUSY",
 ]);
 
@@ -327,9 +398,31 @@ export function PostingJobDetail({ id }: { id: number }) {
       </DetailBlock>
       {job.errorCode ? (
         <DetailBlock title={t("next.posting.error")} note={job.errorCode}>
+          {POSTING_ERROR_CODES.has(job.errorCode) ? (
+            <p className="text-[13px] text-wv-error-text">
+              {t(`next.posting.errorCode.${job.errorCode}`)}
+            </p>
+          ) : null}
+          {job.errorReason ? (
+            <p
+              className="text-[13px] text-wv-error-text"
+              data-reason={job.errorReason}
+            >
+              {codeText(POSTING_FAILURE_REASONS, job.errorReason, (reason) =>
+                t(`next.posting.reason.${reason}`),
+              )}
+            </p>
+          ) : null}
           <p className="text-[13px] text-wv-error-text">
             {job.errorText ?? job.errorCode}
           </p>
+        </DetailBlock>
+      ) : null}
+      {job.failedTry ? (
+        <DetailBlock title={t("next.posting.lastTry")}>
+          {failedTryRows(t, job.failedTry).map(([label, value]) => (
+            <KeyValueRow key={label} label={label} value={value} />
+          ))}
         </DetailBlock>
       ) : null}
       <DetailBlock title={t("next.posting.progress")}>

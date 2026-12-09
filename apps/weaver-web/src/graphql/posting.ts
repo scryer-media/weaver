@@ -76,6 +76,16 @@ export const UPLOAD_JOB_QUERY = gql`
       reposts
       elapsedMs
       errorText
+      errorReason
+      failedTry {
+        server
+        messageId
+        stage
+        replyCode
+        replyText
+        sends
+        messageIds
+      }
       nzbLength
       nzbIncomplete
       tags

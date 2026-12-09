@@ -3573,6 +3573,41 @@ export const nextDe: LocaleDictionary = {
     "Alle Serververbindungen sind belegt; es wird auf eine gewartet",
   "next.posting.hold.POSTING_HELD_SERVER_BUSY":
     "Server gibt derzeit keine Verbindung; neuer Versuch in Kürze",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Server hat die Anmeldung abgelehnt; Warten auf neuen Versuch",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Server hat das Posten abgelehnt; Warten auf neuen Versuch",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Jeder Server hat das Konto oder die Anmeldung abgelehnt",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Jeder Server hat das Posten abgelehnt",
+  "next.posting.reason.REJECTED":
+    "Der Server hat einen Artikel abgelehnt, auch unter einer neuen Message-ID",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "Ein Artikel wurde nach dem Posten nie auf dem Server gefunden",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "Ein Artikel wurde nach Serverfehlern zu oft erneut gesendet",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "Der Server hat einen Artikel zu oft mit Fehlern beantwortet",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "Die Verbindung eines Artikels ist zu oft abgebrochen",
+  "next.posting.reason.INPUT_CHANGED":
+    "Eine Eingabedatei hat sich während des Postens geändert",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "Eine Eingabedatei konnte während des Postens nicht gelesen werden",
+  "next.posting.lastTry": "Letzter Versuch",
+  "next.posting.lastTry.server": "Server",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.stage": "Phase",
+  "next.posting.lastTry.reply": "Letzte Antwort",
+  "next.posting.lastTry.sends": "Sendungen",
+  "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.posting.stage.DIAL": "Verbinden",
+  "next.posting.stage.LOGIN": "Anmelden",
+  "next.posting.stage.AT_POST": "Bei POST",
+  "next.posting.stage.SENDING": "Artikel wird gesendet",
+  "next.posting.stage.AWAITING_REPLY": "Warten auf die Antwort",
+  "next.posting.stage.CHECK": "Prüfen",
   "next.posting.elapsed": "Vergangen",
   "next.posting.firstRunTitle": "Vor dem ersten Auftrag",
   "next.posting.firstRunNote":

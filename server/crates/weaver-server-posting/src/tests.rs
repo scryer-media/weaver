@@ -52,6 +52,10 @@ struct Received {
     posted_on: Vec<usize>,
     // How many replies have been held back.
     holds: usize,
+    // While set, the reply every POST gets before its article.
+    refuse_post: Option<&'static str>,
+    // How many POST commands came in, refused ones included.
+    post_commands: usize,
 }
 
 struct Server {
@@ -131,6 +135,25 @@ impl Server {
         self.received.0.lock().unwrap().stats
     }
 
+    // Answer every POST from now on with `reply`, before its article; `None`
+    // takes articles again.
+    fn refuse_post(&self, reply: Option<&'static str>) {
+        self.received.0.lock().unwrap().refuse_post = reply;
+    }
+
+    fn post_commands(&self) -> usize {
+        self.received.0.lock().unwrap().post_commands
+    }
+
+    // Block until `count` POST commands in all have come in.
+    fn wait_post_commands(&self, count: usize) {
+        let (lock, cond) = &*self.received;
+        let mut received = lock.lock().unwrap();
+        while received.post_commands < count {
+            received = cond.wait(received).unwrap();
+        }
+    }
+
     fn client(&self) -> Arc<NntpClient> {
         Arc::new(pool_client(
             self.port,
@@ -178,6 +201,18 @@ fn serve(stream: TcpStream, shared: &(Mutex<Received>, Condvar), tag: usize) {
             let _ = say("205 closing\r\n");
             return;
         } else if upper == "POST" {
+            let refused = {
+                let mut received = shared.0.lock().unwrap();
+                received.post_commands += 1;
+                shared.1.notify_all();
+                received.refuse_post
+            };
+            if let Some(reply) = refused {
+                if !say(&format!("{reply}\r\n")) {
+                    return;
+                }
+                continue;
+            }
             if !say("340 send article\r\n") {
                 return;
             }
@@ -1120,6 +1155,7 @@ fn retention_prunes_settled_rows_past_the_setting() {
                     counters: UploadCounters::default(),
                     totals: None,
                     error: None,
+                    failure: None,
                     nzb: Some((path.to_string_lossy().into_owned(), 3, [0; 32])),
                 },
             )
@@ -1570,6 +1606,7 @@ fn settled_job(store: &PostingStore<Database>) -> u64 {
                 },
                 totals: None,
                 error: None,
+                failure: None,
                 nzb: None,
             },
         )
@@ -1589,7 +1626,7 @@ fn status_writes_never_reopen_a_settled_job() {
     };
 
     store
-        .stopped(id, UploadStatus::Held, late, None, None)
+        .stopped(id, UploadStatus::Held, late, None, None, None)
         .unwrap();
     store
         .save_progress(id, 1, vec![2], late, Some(UploadStatus::Posting))
@@ -2479,6 +2516,249 @@ async fn posting_turned_off_on_the_only_server_holds_until_allowed() {
     assert_eq!(read_nzb(&row), reference);
     no_repeats(&server.posted());
     assert_eq!(server.posted().len(), segments(&reference));
+    service.shutdown().await;
+}
+
+// A server that answers POST with `reply` before any article, while a job
+// posts to it alone: the server is set aside for the quiet time, and the job
+// waits in place, posting nothing more and failing nothing. A rebuilt
+// client with a server that takes posts ends the wait: the job finishes to
+// the NZB a run without the refusal gives, with no article sent twice, and
+// the refused POST its one failed try.
+async fn a_refusal_waits_until_a_rebuilt_client(reply: &'static str) {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    let server = Arc::new(Server::start());
+    let (download, _) = port_route(server.port);
+    server.hold_at(FIRST_RECOVERY_POST);
+    let clients = Clients::new(one_server(&server, &download, None, true));
+    let instance = Instance::live(memory_db(), &clients);
+    let service = instance.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    wait_holding(&server).await;
+
+    server.refuse_post(Some(reply));
+    server.open();
+    let refused = Arc::clone(&server);
+    blocking(move || refused.wait_post_commands(FIRST_RECOVERY_POST + 1)).await;
+    let waiting = row(&service, job.id).await.unwrap();
+    assert!(!waiting.status.settled());
+    assert_ne!(waiting.status, UploadStatus::Held);
+    assert!(service.live(job.id).is_some());
+
+    // The same server under another id: a server the job has not been
+    // refused by.
+    server.refuse_post(None);
+    clients.put(Arc::new(pool_client_of(vec![FixtureServer {
+        port: server.port,
+        stable_id: 2,
+        max_connections: 1,
+        download: same_route(&download),
+        post: None,
+        posting_allowed: true,
+    }])));
+    clients.rebuilt();
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+    assert_eq!(read_nzb(&row), reference);
+    no_repeats(&server.posted());
+    assert_eq!(server.posted().len(), segments(&reference));
+    assert_eq!(server.post_commands(), segments(&reference) + 1);
+    assert_eq!(row.counters.failed_tries, 1);
+    assert!(row.error_code.is_none());
+    assert!(row.failure.is_none());
+    service.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_refusing_posting_is_set_aside_until_a_rebuilt_client() {
+    a_refusal_waits_until_a_rebuilt_client("440 posting not permitted").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_refusing_the_account_is_set_aside_until_a_rebuilt_client() {
+    a_refusal_waits_until_a_rebuilt_client("481 authentication failed").await;
+}
+
+// Of two servers a job may post to, one refuses POST: it gets that one POST
+// and no other, and the job finishes on the other server.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusing_server_is_set_aside_and_the_job_posts_on_the_other() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    let a = Server::start();
+    let b = Server::start();
+    a.refuse_post(Some("440 posting not permitted"));
+    let clients = Clients::new(pair_client((&a, 1), (&b, 1), true));
+    let instance = Instance::live(memory_db(), &clients);
+    let service = instance.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+
+    assert_eq!(read_nzb(&row), reference);
+    assert!(a.posted().is_empty());
+    assert_eq!(a.post_commands(), 1);
+    no_repeats(&b.posted());
+    assert_eq!(b.posted().len(), segments(&reference));
+    assert_eq!(row.counters.failed_tries, 1);
+    service.shutdown().await;
+}
+
+// A part that failed keeps its reason and its last try with the job: the
+// server host, Message-ID, stage, last reply and counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_part_keeps_its_reason_and_last_try() {
+    use crate::runner::{Failure, RunEnd, RunFolders, finish};
+    use weaver_posting::{FailedTry, JobError, PartFailure, PostJobError, PostStage};
+    use weaver_server_posting_store::{JobFailure, LastTry};
+
+    let root = temp();
+    let files = inputs(root.path());
+    let instance = Instance::new(memory_db(), None);
+    let service = instance.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    wait_status(&service, job.id, UploadStatus::Held).await;
+
+    let store = service.store().clone();
+    let id = job.id;
+    blocking(move || {
+        assert!(
+            store
+                .set_status(id, &[UploadStatus::Held], UploadStatus::Posting, None)
+                .unwrap()
+        );
+    })
+    .await;
+    let live = Arc::new(LiveJob::new(
+        job.id,
+        UploadCounters::default(),
+        Duration::ZERO,
+    ));
+    service.inner.control().running = Some(Arc::clone(&live));
+    let inner = Arc::clone(&service.inner);
+    let folders = RunFolders {
+        staging: crate::files::staging_dir(&instance.intermediate(), job.id),
+        data: instance.data(),
+    };
+    let end = RunEnd {
+        outcome: Err(Failure::Job(JobError::Post(PostJobError::PartFailed {
+            name: "a.bin".to_owned(),
+            part: 2,
+            why: PartFailure::Rejected("441 posting failed".to_owned()),
+            at: Some(Box::new(FailedTry {
+                server: Some("news.example.invalid".to_owned()),
+                message_id: "part2@example.invalid".to_owned(),
+                stage: PostStage::AwaitingReply,
+                reply: Some((441, "posting failed".to_owned())),
+                sends: 2,
+                ids: 2,
+            })),
+        }))),
+        failed_nzb: None,
+    };
+    blocking(move || finish(&inner, &live, &folders, end)).await;
+
+    let failed = row(&service, job.id).await.unwrap();
+    assert_eq!(failed.status, UploadStatus::Failed);
+    assert_eq!(
+        failed.error_code.as_deref(),
+        Some(codes::POSTING_POST_FAILED)
+    );
+    assert_eq!(
+        failed.failure,
+        Some(JobFailure {
+            reason: "REJECTED".to_owned(),
+            last_try: Some(LastTry {
+                server: Some("news.example.invalid".to_owned()),
+                message_id: "part2@example.invalid".to_owned(),
+                stage: "AWAITING_REPLY".to_owned(),
+                reply_code: Some(441),
+                reply_text: Some("posting failed".to_owned()),
+                sends: 2,
+                message_ids: 2,
+            }),
+        })
+    );
+    service.shutdown().await;
+}
+
+// A job held because every server refused it keeps the refusal's reason and
+// where the last came: the host, the stage and the server's own reply.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_held_for_refusing_servers_keeps_the_last_refusal() {
+    use crate::runner::{Failure, RunEnd, RunFolders, finish};
+    use weaver_posting::{FailedTry, JobError, PostJobError, PostStage, ServerRefusal};
+    use weaver_server_posting_store::{JobFailure, LastTry};
+
+    let root = temp();
+    let files = inputs(root.path());
+    let instance = Instance::new(memory_db(), None);
+    let service = instance.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    wait_status(&service, job.id, UploadStatus::Held).await;
+
+    let store = service.store().clone();
+    let id = job.id;
+    blocking(move || {
+        assert!(
+            store
+                .set_status(id, &[UploadStatus::Held], UploadStatus::Posting, None)
+                .unwrap()
+        );
+    })
+    .await;
+    let live = Arc::new(LiveJob::new(
+        job.id,
+        UploadCounters::default(),
+        Duration::ZERO,
+    ));
+    service.inner.control().running = Some(Arc::clone(&live));
+    let inner = Arc::clone(&service.inner);
+    let folders = RunFolders {
+        staging: crate::files::staging_dir(&instance.intermediate(), job.id),
+        data: instance.data(),
+    };
+    let end = RunEnd {
+        outcome: Err(Failure::Job(JobError::Post(PostJobError::ServersRefused {
+            refusal: ServerRefusal::Account,
+            message: "authentication failed (481)".to_owned(),
+            at: Some(Box::new(FailedTry {
+                server: Some("news.example.invalid".to_owned()),
+                message_id: String::new(),
+                stage: PostStage::Login,
+                reply: Some((481, "Authentication failed".to_owned())),
+                sends: 0,
+                ids: 0,
+            })),
+        }))),
+        failed_nzb: None,
+    };
+    blocking(move || finish(&inner, &live, &folders, end)).await;
+
+    let held = row(&service, job.id).await.unwrap();
+    assert_eq!(held.status, UploadStatus::Held);
+    assert_eq!(
+        held.error_code.as_deref(),
+        Some(codes::POSTING_SERVER_REFUSED)
+    );
+    assert_eq!(
+        held.failure,
+        Some(JobFailure {
+            reason: "SERVER_REFUSED".to_owned(),
+            last_try: Some(LastTry {
+                server: Some("news.example.invalid".to_owned()),
+                message_id: String::new(),
+                stage: "LOGIN".to_owned(),
+                reply_code: Some(481),
+                reply_text: Some("Authentication failed".to_owned()),
+                sends: 0,
+                message_ids: 0,
+            }),
+        })
+    );
     service.shutdown().await;
 }
 

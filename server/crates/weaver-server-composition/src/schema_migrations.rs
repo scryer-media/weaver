@@ -653,6 +653,67 @@ mod tests {
         assert_eq!(servers(pool).await.as_deref(), Some("[3,1]"));
     }
 
+    // 0150: an upload job kept before has no failure reason or last try, and
+    // a failed job's are stored as given.
+    #[tokio::test]
+    async fn migration_150_gives_upload_jobs_a_failure_reason_and_last_try() {
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(149), true)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+             VALUES (10000, 'job', 0, 1, '/base')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            150,
+            150,
+        )
+        .await
+        .unwrap();
+
+        let failure = |pool: SqlitePool| async move {
+            sqlx::query_as::<_, (Option<String>, Option<String>, Option<i64>, Option<i64>)>(
+                "SELECT error_reason, failed_stage, failed_reply_code, failed_sends \
+                 FROM upload_jobs WHERE id = 10000",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        assert_eq!(failure(pool.clone()).await, (None, None, None, None));
+        sqlx::query(
+            "UPDATE upload_jobs SET error_reason = 'REJECTED', failed_stage = 'AT_POST', \
+             failed_reply_code = 441, failed_sends = 3 WHERE id = 10000",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            failure(pool).await,
+            (
+                Some("REJECTED".to_owned()),
+                Some("AT_POST".to_owned()),
+                Some(441),
+                Some(3)
+            )
+        );
+    }
+
     #[tokio::test]
     async fn migration_135_deletes_the_stored_signing_secret() {
         let catalog = embedded_catalog().unwrap();
@@ -1064,7 +1125,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 149);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 150);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)

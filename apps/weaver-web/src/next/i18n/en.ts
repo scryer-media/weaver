@@ -3426,6 +3426,40 @@ export const nextEn: LocaleDictionary = {
     "All server connections are in use; waiting for one",
   "next.posting.hold.POSTING_HELD_SERVER_BUSY":
     "Server gives no connection for now; retrying shortly",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Server refused the login; waiting to try it again",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Server refused posting; waiting to try it again",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Every server refused the account or its login",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Every server refused posting",
+  "next.posting.reason.REJECTED":
+    "The server rejected an article, under a new Message-ID too",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "An article was never found on the server after posting",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "An article was resent too many times after server errors",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "The server answered an article with errors too many times",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "An article's connection dropped too many times",
+  "next.posting.reason.INPUT_CHANGED": "An input file changed during the post",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "An input file could not be read during the post",
+  "next.posting.lastTry": "Last try",
+  "next.posting.lastTry.server": "Server",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.stage": "Stage",
+  "next.posting.lastTry.reply": "Last reply",
+  "next.posting.lastTry.sends": "Sends",
+  "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.posting.stage.DIAL": "Connecting",
+  "next.posting.stage.LOGIN": "Logging in",
+  "next.posting.stage.AT_POST": "At POST",
+  "next.posting.stage.SENDING": "Sending the article",
+  "next.posting.stage.AWAITING_REPLY": "Waiting for the reply",
+  "next.posting.stage.CHECK": "Checking",
   "next.posting.elapsed": "Elapsed",
   "next.posting.firstRunTitle": "Before the first job",
   "next.posting.firstRunNote":

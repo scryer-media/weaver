@@ -911,6 +911,16 @@ impl HealthTracker {
         }
     }
 
+    // Server `idx` is taken back now, whatever time its disable or cooldown
+    // has left.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn lapse_disable_for_test(&mut self, idx: usize) {
+        let past_any = Instant::now() + std::time::Duration::from_secs(366 * 24 * 3600);
+        if self.servers[idx].check_reenable_at(past_any) {
+            self.publish(idx);
+        }
+    }
+
     fn reenable_now(&self) -> Instant {
         #[cfg(test)]
         if let Some(now) = self.reenable_clock {

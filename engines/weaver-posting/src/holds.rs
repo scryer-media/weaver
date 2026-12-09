@@ -17,8 +17,10 @@ use weaver_nntp::upload::{UploadHold, UploadHoldCode};
 // comes first, since nothing goes out on it whatever else holds; then an
 // egress holding new articles, a zero limit before a quota, since only the
 // operator lifts it; then connections all taken, which ends as soon as one
-// comes back; then a server backing off, unreachable before still trying;
-// last a server that will not give a lane for now.
+// comes back; then a server that refused the job and is set aside until it
+// is tried again, posting not permitted before a refused account; then a
+// server backing off, unreachable before still trying; last a server that
+// will not give a lane for now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PostHoldCode {
     // The job's posting route has no leg up.
@@ -30,6 +32,14 @@ pub enum PostHoldCode {
     // Every connection of the servers the lanes come from is taken by work
     // in flight, downloads included.
     ConnectionsBusy,
+    // Every server the job may post to refused it, each because it does not
+    // allow posting, or its settings forbid the session: the lanes wait for
+    // the first to be tried again.
+    PostingNotPermitted,
+    // Every server the job may post to refused it, one at least because it
+    // refused the account or the login: the lanes wait for the first to be
+    // tried again.
+    ServerRefused,
     // A server the lanes wait to redial has had connection faults and has
     // accepted no article for `UNREACHABLE_AFTER`.
     ServerUnreachable,
@@ -42,7 +52,7 @@ pub enum PostHoldCode {
     ServerBusy,
 }
 
-const CODES: usize = 7;
+const CODES: usize = 9;
 
 impl PostHoldCode {
     // Its place in the order above.
@@ -52,9 +62,11 @@ impl PostHoldCode {
             Self::UploadLimitZero => 1,
             Self::UploadQuota => 2,
             Self::ConnectionsBusy => 3,
-            Self::ServerUnreachable => 4,
-            Self::ServerBackingOff => 5,
-            Self::ServerBusy => 6,
+            Self::PostingNotPermitted => 4,
+            Self::ServerRefused => 5,
+            Self::ServerUnreachable => 6,
+            Self::ServerBackingOff => 7,
+            Self::ServerBusy => 8,
         }
     }
 }
@@ -277,7 +289,8 @@ mod tests {
 
     // Lanes waiting for different reasons hold the job for the first in the
     // order route down, upload hold (zero limit, then quota), connections
-    // busy, back-off (unreachable, then backing off), busy; whatever the
+    // busy, refusal (posting not permitted, then a refused account),
+    // back-off (unreachable, then backing off), busy; whatever the
     // order they began in.
     #[test]
     fn mixed_waits_report_the_first_by_precedence() {
@@ -287,6 +300,8 @@ mod tests {
             UploadLimitZero,
             UploadQuota,
             ConnectionsBusy,
+            PostingNotPermitted,
+            ServerRefused,
             ServerUnreachable,
             ServerBackingOff,
             ServerBusy,

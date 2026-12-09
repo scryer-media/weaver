@@ -228,6 +228,7 @@ async fn an_ended_job_shows_its_accepted_articles_and_real_totals() {
                         articles: 8,
                     }),
                     error: Some(("POSTING_PART_FAILED".to_owned(), "refused".to_owned())),
+                    failure: None,
                     nzb: None,
                 },
             )
@@ -248,6 +249,93 @@ async fn an_ended_job_shows_its_accepted_articles_and_real_totals() {
     assert_eq!(job["totalBytes"], 500);
     assert_eq!(job["totalArticles"], 8);
     assert!(job["progress"].is_null());
+}
+
+// A failed job answers its reason and the last try of the part it did not
+// deliver; each stored text is cut to its bound at write. A job that failed
+// with no last try answers its reason alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_job_answers_its_reason_and_last_try() {
+    use weaver_server_core::posting::store::{
+        JobFailure, LastTry, MAX_FAILURE_FIELD_CHARS, Settle, UploadCounters, UploadStatus,
+    };
+
+    let harness = TestHarness::new_with_posting(false).await;
+    let service = service(&harness);
+    let ids = seed_jobs(&service, 2).await;
+    let (with_try, without) = (ids[0], ids[1]);
+    let long_host = "h".repeat(MAX_FAILURE_FIELD_CHARS + 40);
+    let store = service.clone();
+    let host = long_host.clone();
+    tokio::task::spawn_blocking(move || {
+        let settle = |failure| Settle {
+            status: UploadStatus::Failed,
+            settled_at: 1_700_000_001_000,
+            counters: UploadCounters::default(),
+            totals: None,
+            error: Some(("POSTING_POST_FAILED".to_owned(), "not delivered".to_owned())),
+            failure: Some(failure),
+            nzb: None,
+        };
+        store
+            .store()
+            .settle(
+                with_try,
+                settle(JobFailure {
+                    reason: "REJECTED".to_owned(),
+                    last_try: Some(LastTry {
+                        server: Some(host),
+                        message_id: "part@example.invalid".to_owned(),
+                        stage: "AWAITING_REPLY".to_owned(),
+                        reply_code: Some(441),
+                        reply_text: Some("posting failed".to_owned()),
+                        sends: 2,
+                        message_ids: 2,
+                    }),
+                }),
+            )
+            .unwrap();
+        store
+            .store()
+            .settle(
+                without,
+                settle(JobFailure {
+                    reason: "INPUT_CHANGED".to_owned(),
+                    last_try: None,
+                }),
+            )
+            .unwrap();
+    })
+    .await
+    .unwrap();
+
+    let fields = "status errorCode errorReason failedTry { server messageId stage replyCode \
+                  replyText sends messageIds }";
+    let response = harness
+        .execute(&format!(
+            "{{ a: uploadJob(id: {with_try}) {{ {fields} }} \
+             b: uploadJob(id: {without}) {{ {fields} }} }}"
+        ))
+        .await;
+    assert_no_errors(&response);
+    let data = response_data(&response);
+    let job = &data["a"];
+    assert_eq!(job["status"], "FAILED");
+    assert_eq!(job["errorCode"], "POSTING_POST_FAILED");
+    assert_eq!(job["errorReason"], "REJECTED");
+    let last = &job["failedTry"];
+    assert_eq!(
+        last["server"].as_str().unwrap(),
+        &long_host[..MAX_FAILURE_FIELD_CHARS]
+    );
+    assert_eq!(last["messageId"], "part@example.invalid");
+    assert_eq!(last["stage"], "AWAITING_REPLY");
+    assert_eq!(last["replyCode"], 441);
+    assert_eq!(last["replyText"], "posting failed");
+    assert_eq!(last["sends"], 2);
+    assert_eq!(last["messageIds"], 2);
+    assert_eq!(data["b"]["errorReason"], "INPUT_CHANGED");
+    assert!(data["b"]["failedTry"].is_null());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -875,6 +963,7 @@ async fn a_settled_job_answers_no_posting_servers() {
                         counters: UploadCounters::default(),
                         totals: None,
                         error: None,
+                        failure: None,
                         nzb: None,
                     },
                 )
