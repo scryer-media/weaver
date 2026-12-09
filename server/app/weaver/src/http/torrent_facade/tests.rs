@@ -3469,6 +3469,56 @@ async fn maindata_builds_only_the_rows_whose_view_moved() {
     assert!(moved["torrents"][&hash].get("name").is_none(), "{moved}");
 }
 
+// qBittorrent `SyncController` sends a torrent whose `super_seeding` changed
+// in the next incremental answer, with that key, and no other torrent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn maindata_sends_a_super_seeding_change_for_that_torrent_alone() {
+    let rig = rig().await;
+    for index in 0..3 {
+        rig.add_file(&metainfo(&format!("{index}.mkv"), 3000, false), &[])
+            .await;
+    }
+    let rows = || rig.context.inner.maindata_rows.load(Ordering::Relaxed);
+    let first = rig.get("/api/v2/sync/maindata").await.json();
+    assert_eq!(first["torrents"].as_object().unwrap().len(), 3);
+    // Polled until one finds no view moved.
+    let mut rid = first["rid"].as_u64().unwrap();
+    loop {
+        let mark = rows();
+        let poll = rig
+            .get(&format!("/api/v2/sync/maindata?rid={rid}"))
+            .await
+            .json();
+        rid = poll["rid"].as_u64().unwrap();
+        if rows() == mark {
+            break;
+        }
+    }
+
+    let hash = first["torrents"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, torrent)| torrent["name"] == "1.mkv")
+        .map(|(hash, _)| hash.clone())
+        .unwrap();
+    assert_eq!(first["torrents"][&hash]["super_seeding"], false);
+    let set = rig
+        .post(
+            "/api/v2/torrents/setSuperSeeding",
+            &format!("hashes={hash}&value=true"),
+        )
+        .await;
+    assert_eq!(set.status, StatusCode::OK);
+    let moved = rig
+        .get(&format!("/api/v2/sync/maindata?rid={rid}"))
+        .await
+        .json();
+    let torrents = moved["torrents"].as_object().unwrap();
+    assert_eq!(torrents.keys().collect::<Vec<_>>(), [&hash], "{moved}");
+    assert_eq!(torrents[&hash]["super_seeding"], true, "{moved}");
+}
+
 // A login session is a `sync/maindata` client of its own: its ids run apart
 // from those of the API key it was issued for, and logging out forgets its
 // state, so the next session starts whole from id 1.
@@ -3944,6 +3994,44 @@ async fn cleared_share_limits_inherit_the_global_policy() {
         }
     );
     assert_eq!(rig.torrents().await[0]["ratio_limit"], -2);
+}
+
+// qBittorrent's `EnableSuperSeeding` share action is a torrent's own, read
+// back in qBittorrent's spelling; set as the global action, the preferences
+// read it as 2.
+#[tokio::test]
+async fn the_super_seed_share_action_is_set_and_read_back() {
+    let rig = rig().await;
+    rig.add_file(&metainfo("one.mkv", 3000, false), &[]).await;
+    let hash = rig.torrents().await[0]["hash"].as_str().unwrap().to_owned();
+    let set = rig
+        .post(
+            "/api/v2/torrents/setShareLimits",
+            &format!(
+                "hashes={hash}&ratioLimit=2&seedingTimeLimit=-2&inactiveSeedingTimeLimit=-2\
+                 &shareLimitAction=EnableSuperSeeding"
+            ),
+        )
+        .await;
+    assert_eq!(set.status, StatusCode::OK, "{}", set.body);
+    let torrents = rig.context.inner.torrents.as_ref().unwrap();
+    let view = torrents.torrents(None).await.remove(0);
+    assert_eq!(view.seeding_policy.action, SeedingAction::SuperSeed);
+    assert_eq!(view.seeding_levels.action, Level::Torrent);
+    assert_eq!(
+        rig.torrents().await[0]["share_limit_action"],
+        "EnableSuperSeeding"
+    );
+
+    rig.config.write().await.seeding = Some(
+        SeedingPolicy {
+            action: Leaf::Set(SeedingAction::SuperSeed),
+            ..SeedingPolicy::default()
+        }
+        .at_global(),
+    );
+    let preferences = rig.get("/api/v2/app/preferences").await.json();
+    assert_eq!(preferences["max_ratio_act"], 2);
 }
 
 // Each limit is set alone and read back as the client reads it: 0 and any
@@ -6317,4 +6405,119 @@ async fn every_torrent_stopped_or_started_here_ends_a_timed_pause() {
             "{path}"
         );
     }
+}
+
+// The global share limits are written as qBittorrent's `setPreferences`
+// takes them and read back as written; a goal switched off, or negative, is
+// none, and an action past 3 is stop. Several keys land together or not at
+// all, a key with no setting changes nothing, and the scope is
+// `setPreferences`'s own: a control key may, a read key may not.
+#[tokio::test]
+async fn preferences_write_the_global_share_limits() {
+    let (rig, _, _) = rig_with_a_control_key().await;
+    let read = |key: &'static str| {
+        let rig = &rig;
+        async move { rig.get("/api/v2/app/preferences").await.json()[key].clone() }
+    };
+    for (json, key, expected) in [
+        (r#"{"max_ratio":1.5}"#, "max_ratio", json!(1.5)),
+        (r#"{"max_ratio_enabled":true}"#, "max_ratio", json!(1.5)),
+        (
+            r#"{"max_ratio_enabled":false}"#,
+            "max_ratio_enabled",
+            json!(false),
+        ),
+        (r#"{"max_ratio":-3}"#, "max_ratio", json!(-1.0)),
+        (r#"{"max_ratio":0}"#, "max_ratio_enabled", json!(true)),
+        (r#"{"max_seeding_time":90}"#, "max_seeding_time", json!(90)),
+        (
+            r#"{"max_seeding_time_enabled":false}"#,
+            "max_seeding_time",
+            json!(-1),
+        ),
+        (
+            r#"{"max_seeding_time":-7}"#,
+            "max_seeding_time_enabled",
+            json!(false),
+        ),
+        (
+            r#"{"max_inactive_seeding_time":30}"#,
+            "max_inactive_seeding_time",
+            json!(30),
+        ),
+        (
+            r#"{"max_inactive_seeding_time_enabled":false}"#,
+            "max_inactive_seeding_time",
+            json!(-1),
+        ),
+        (
+            r#"{"share_limits_mode":"MatchAll"}"#,
+            "share_limits_mode",
+            json!("MatchAll"),
+        ),
+        (
+            r#"{"share_limits_mode":"Default"}"#,
+            "share_limits_mode",
+            json!("MatchAny"),
+        ),
+        (r#"{"max_ratio_act":1}"#, "max_ratio_act", json!(1)),
+        (r#"{"max_ratio_act":2}"#, "max_ratio_act", json!(2)),
+        (r#"{"max_ratio_act":3}"#, "max_ratio_act", json!(3)),
+        (r#"{"max_ratio_act":9}"#, "max_ratio_act", json!(0)),
+    ] {
+        assert_eq!(rig.set_preferences(json).await, StatusCode::OK, "{json}");
+        assert_eq!(read(key).await, expected, "{json}");
+    }
+    // Saved, and in force for torrents.
+    let saved = rig.config.read().await.seeding;
+    assert_eq!(rig.db.load_config().unwrap().seeding, saved);
+    let torrents = rig.context.inner.torrents.as_ref().unwrap();
+    assert_eq!(torrents.settings().seeding, saved);
+
+    // All of them at once.
+    let all = r#"{"max_ratio_enabled":true,"max_ratio":2.5,"max_seeding_time_enabled":true,"max_seeding_time":60,"max_inactive_seeding_time_enabled":true,"max_inactive_seeding_time":15,"share_limits_mode":"MatchAll","max_ratio_act":2}"#;
+    assert_eq!(rig.set_preferences(all).await, StatusCode::OK);
+    let written = rig.config.read().await.seeding.unwrap();
+    assert_eq!(
+        written,
+        SeedingPolicy {
+            ratio_goal: Leaf::Set(2.5),
+            seed_time_goal_minutes: Leaf::Set(60),
+            inactive_goal_minutes: Leaf::Set(15),
+            mode: Leaf::Set(SeedingGoalMode::All),
+            action: Leaf::Set(SeedingAction::SuperSeed),
+            ..written
+        }
+    );
+    assert_eq!(rig.db.load_config().unwrap().seeding, Some(written));
+
+    // A key with no setting here changes nothing.
+    assert_eq!(
+        rig.set_preferences(r#"{"max_active_uploads":3}"#).await,
+        StatusCode::OK
+    );
+    assert_eq!(rig.config.read().await.seeding, Some(written));
+    assert_eq!(rig.db.load_config().unwrap().seeding, Some(written));
+
+    // One value not a number refuses the request: nothing of it is taken.
+    let bandwidth = rig.config.read().await.bandwidth;
+    assert_eq!(
+        rig.set_preferences(r#"{"max_ratio_act":0,"max_ratio":"lots","dl_limit":4096}"#)
+            .await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(rig.config.read().await.seeding, Some(written));
+    assert_eq!(rig.config.read().await.bandwidth, bandwidth);
+
+    let form = format!("json={}", url_encode(r#"{"max_ratio":9}"#));
+    let refused = rig
+        .post_as("/api/v2/app/setPreferences", &form, READER)
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(rig.config.read().await.seeding, Some(written));
+    let taken = rig
+        .post_as("/api/v2/app/setPreferences", &form, CONTROLLER)
+        .await;
+    assert_eq!(taken.status, StatusCode::OK);
+    assert_eq!(read("max_ratio").await, json!(9.0));
 }

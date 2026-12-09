@@ -1,86 +1,86 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
-use rand::{RngExt, SeedableRng, rngs::StdRng};
+use rand::{SeedableRng, rngs::StdRng};
 
 use super::*;
-use crate::core::lengths::{Lengths, ValidPieceIndex};
+use crate::core::lengths::Lengths;
 
-// The pieces a peer may be handed, read straight from the rule: every piece
-// it lacks, each ranked by how many live peers have it, or past any count
-// when a peer was handed it; those of the lowest rank, in piece order.
-fn by_the_rule(peers: &PeerStates, handle: PeerHandle, lengths: &Lengths) -> Vec<ValidPieceIndex> {
-    let mut handed: HashSet<ValidPieceIndex> = HashSet::new();
-    peers.for_each_live(|_, _, live| handed.extend(live.super_seeded_pieces()));
-    let has = peers
-        .with_live(handle, |live| live.bitfield.clone())
+const PIECES: u32 = 16;
+
+// A peer at `index` that has the pieces `has` of sixteen.
+fn peer_having(
+    peers: &PeerStates,
+    index: usize,
+    has: &[u32],
+    keep: &mut Vec<tokio::sync::mpsc::UnboundedReceiver<WriterRequest>>,
+) -> PeerHandle {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let addr = peer_addr(index);
+    peers
+        .add_incoming(addr, Id20::default(), tx, ConnectionKind::Tcp, OUR_PORT)
         .unwrap();
-    let rank = |piece: &ValidPieceIndex| {
-        if handed.contains(piece) {
-            u32::MAX
-        } else {
-            peers.availability.get(*piece)
-        }
-    };
-    let lacks: Vec<ValidPieceIndex> = (0..lengths.total_pieces())
-        .filter_map(|i| lengths.validate_piece_index(i))
-        .filter(|piece| !has.get(piece.get_usize()).is_some_and(|b| *b))
-        .collect();
-    let lowest = lacks.iter().map(rank).min();
-    lacks
-        .into_iter()
-        .filter(|piece| Some(rank(piece)) == lowest)
-        .collect()
+    let mut bytes = vec![0u8; (PIECES / 8) as usize];
+    for &piece in has {
+        bytes[(piece / 8) as usize] |= 0x80 >> (piece % 8);
+    }
+    peers
+        .update_bitfield(addr.into(), BF::from_boxed_slice(bytes.into_boxed_slice()))
+        .unwrap();
+    keep.push(rx);
+    PeerHandle::from(addr)
 }
 
-// Over swarms of random bitfields, some peers handed pieces, the pieces a
-// peer may be handed are those the rule names, in the same order, so the
-// one drawn among them is drawn alike.
-#[test]
-fn a_super_seed_hand_out_draws_from_the_rarest_pieces_a_peer_lacks() {
-    const PIECES: u32 = 96;
-    let lengths = Lengths::new(u64::from(PIECES) * 16384, 16384).unwrap();
-    for seed in 0..64 {
-        let mut rng = StdRng::seed_from_u64(seed);
-        let peers = PeerStates::founded_on(PeerList::default(), Default::default(), PIECES);
-        let count = rng.random_range(1..24usize);
-        let mut keep = Vec::new();
-        let mut handles = Vec::new();
-        for i in 0..count {
-            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-            let addr = peer_addr(i);
-            peers
-                .add_incoming(addr, Id20::default(), tx, ConnectionKind::Tcp, OUR_PORT)
-                .unwrap();
-            // Sparse, dense, or whole: a peer that lacks nothing too.
-            let fill = rng.random_range(0..=4u32);
-            let bytes: Vec<u8> = (0..PIECES / 8)
-                .map(|_| {
-                    (0..8).fold(0u8, |byte, bit| {
-                        let set = fill == 4 || rng.random_range(0..4u32) < fill;
-                        byte | (u8::from(set) << bit)
-                    })
-                })
-                .collect();
-            peers
-                .update_bitfield(addr.into(), BF::from_boxed_slice(bytes.into_boxed_slice()))
-                .unwrap();
-            keep.push(rx);
-            handles.push(PeerHandle::from(addr));
-        }
-        for handle in &handles {
-            if rng.random_range(0..2u32) == 0 {
-                peers.super_seed(*handle, &lengths, || true);
+// Every piece but `lacks`.
+fn all_but(lacks: &[u32]) -> Vec<u32> {
+    (0..PIECES).filter(|piece| !lacks.contains(piece)).collect()
+}
+
+// The pieces drawn for `handle` over many draws of a fixed generator, and
+// whether a draw found none.
+fn drawn(peers: &PeerStates, handle: PeerHandle, lengths: &Lengths) -> (BTreeSet<u32>, bool) {
+    let mut rng = StdRng::seed_from_u64(7);
+    let mut pieces = BTreeSet::new();
+    let mut none = false;
+    for _ in 0..400 {
+        match peers.super_seed_pick(handle, lengths, &mut rng).unwrap() {
+            Some(piece) => {
+                pieces.insert(piece.get());
             }
-        }
-        for handle in &handles {
-            assert_eq!(
-                peers.super_seed_candidates(*handle, &lengths).unwrap(),
-                by_the_rule(&peers, *handle, &lengths),
-                "seed {seed}, peer {handle:?}"
-            );
+            None => none = true,
         }
     }
+    (pieces, none)
+}
+
+// libtorrent `torrent::get_piece_to_super_seed`: a peer is handed one of the
+// pieces it lacks that as few peers have as any, each of them alike, and a
+// piece already handed ranks past every count while another is left. Each
+// case states the pieces that may be drawn, and every one of them is.
+#[test]
+fn a_super_seed_hand_out_draws_alike_from_the_rarest_pieces_a_peer_lacks() {
+    let lengths = Lengths::new(u64::from(PIECES) * 16384, 16384).unwrap();
+    let peers = PeerStates::founded_on(PeerList::default(), Default::default(), PIECES);
+    let mut keep = Vec::new();
+    let a = peer_having(&peers, 0, &[0, 1], &mut keep);
+    peer_having(&peers, 1, &all_but(&[5, 9, 13]), &mut keep);
+    peer_having(&peers, 2, &all_but(&[5, 9, 13]), &mut keep);
+    peer_having(&peers, 3, &all_but(&[9, 13]), &mut keep);
+    // Pieces 9 and 13 no peer has; 5 one has.
+    assert_eq!(drawn(&peers, a, &lengths), ([9, 13].into(), false));
+
+    // A peer that lacks 9 and 13 alone is handed both: they rank past 5 for
+    // the first peer now, and its own two are all it may be handed.
+    let e = peer_having(&peers, 4, &all_but(&[9, 13]), &mut keep);
+    peers.super_seed(e, &lengths, || true);
+    assert!(peers.super_seeded(e, lengths.validate_piece_index(9).unwrap()));
+    assert!(peers.super_seeded(e, lengths.validate_piece_index(13).unwrap()));
+    assert_eq!(drawn(&peers, a, &lengths), ([5].into(), false));
+    assert_eq!(drawn(&peers, e, &lengths), ([9, 13].into(), false));
+
+    // A peer that lacks nothing is handed nothing.
+    let whole = peer_having(&peers, 5, &all_but(&[]), &mut keep);
+    assert_eq!(drawn(&peers, whole, &lengths), (BTreeSet::new(), true));
 }

@@ -6202,6 +6202,10 @@ enum SeedingAction {
 	STOP
 	REMOVE
 	REMOVE_WITH_DATA
+	"""
+	Seeds on, super-seeding once it is a whole seed.
+	"""
+	SUPER_SEED
 }
 
 """

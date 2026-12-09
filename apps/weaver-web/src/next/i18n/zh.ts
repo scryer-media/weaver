@@ -2465,6 +2465,7 @@ export const nextZh: LocaleDictionary = {
   "next.seeding.actionStop": "停止",
   "next.seeding.actionRemove": "移除",
   "next.seeding.actionRemoveWithData": "连同数据移除",
+  "next.seeding.actionSuperSeed": "超级做种",
   "next.seeding.uploadCap": "每个种子的上传速度限制",
   "next.seeding.noGoal": "无目标",
   "next.seeding.leafInherit": "继承",

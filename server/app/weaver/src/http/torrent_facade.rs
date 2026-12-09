@@ -1620,6 +1620,7 @@ fn limit_action_name(action: SeedingAction) -> &'static str {
         SeedingAction::Stop => "Stop",
         SeedingAction::Remove => "Remove",
         SeedingAction::RemoveWithData => "RemoveWithContent",
+        SeedingAction::SuperSeed => "EnableSuperSeeding",
     }
 }
 
@@ -3464,6 +3465,7 @@ fn limit_action_of(name: &str) -> Option<Option<SeedingAction>> {
         "Stop" => Some(Some(SeedingAction::Stop)),
         "Remove" => Some(Some(SeedingAction::Remove)),
         "RemoveWithContent" => Some(Some(SeedingAction::RemoveWithData)),
+        "EnableSuperSeeding" => Some(Some(SeedingAction::SuperSeed)),
         _ => None,
     }
 }
@@ -3475,9 +3477,6 @@ fn share_policy(
     current: Option<SeedingPolicy>,
     strict: bool,
 ) -> Result<Option<SeedingPolicy>, Box<Response>> {
-    if params.get("shareLimitAction").map(str::trim) == Some("EnableSuperSeeding") {
-        return Err(Box::new(unavailable("Super seeding")));
-    }
     let current = current.unwrap_or_default();
     fn named<T>(named: Option<Option<T>>, current: Leaf<T>) -> Leaf<T> {
         match named {
@@ -3956,10 +3955,12 @@ pub(super) fn preferences(config: &Config, dht: bool) -> Value {
         "max_seeding_time": minutes(seeding.and_then(|policy| policy.seed_time_goal_minutes.set())),
         "max_inactive_seeding_time_enabled": seeding.is_some_and(|policy| policy.inactive_goal_minutes.set().is_some()),
         "max_inactive_seeding_time": minutes(seeding.and_then(|policy| policy.inactive_goal_minutes.set())),
+        "share_limits_mode": limits_mode_name(seeding.and_then(|policy| policy.mode.set()).unwrap_or_default()),
         "max_ratio_act": match seeding.and_then(|policy| policy.action.set()).unwrap_or_default() {
             SeedingAction::Stop => 0,
             SeedingAction::Remove => 1,
             SeedingAction::RemoveWithData => 3,
+            SeedingAction::SuperSeed => 2,
         },
     });
     with_limits(
@@ -4087,6 +4088,85 @@ fn torrent_preferences(
     torrent.checked().map_err(|errors| errors.join("\n"))
 }
 
+// The global seeding terms `changes` asks for over `current`, the keys as
+// qBittorrent's `AppController::setPreferencesAction` reads them and
+// `SessionImpl::setShareLimits` keeps them; `None` when it names none of
+// them. A goal switched off is none; a negative ratio or time is none; a
+// mode other than `MatchAll` is any goal; an action other than 1, 2 or 3 is
+// stop. The seed-time counting has no key and is kept. A value that is not a
+// number refuses the request.
+fn share_preferences(
+    current: Option<SeedingPolicy>,
+    changes: &Map<String, Value>,
+) -> Result<Option<SeedingPolicy>, String> {
+    const KEYS: [&str; 8] = [
+        "max_ratio_enabled",
+        "max_ratio",
+        "max_seeding_time_enabled",
+        "max_seeding_time",
+        "max_inactive_seeding_time_enabled",
+        "max_inactive_seeding_time",
+        "share_limits_mode",
+        "max_ratio_act",
+    ];
+    if !KEYS.iter().any(|key| changes.contains_key(*key)) {
+        return Ok(None);
+    }
+    let out_of_range = |name: &str| format!("{name} is out of range");
+    let switched_off = |name: &str| changes.get(name).and_then(Value::as_bool) == Some(false);
+    let mut policy = current.unwrap_or_default().at_global();
+    if switched_off("max_ratio_enabled") {
+        policy.ratio_goal = Leaf::Off;
+    } else if let Some(ratio) = changes.get("max_ratio") {
+        let ratio = ratio.as_f64().ok_or_else(|| out_of_range("max_ratio"))?;
+        policy.ratio_goal = if ratio < 0.0 {
+            Leaf::Off
+        } else {
+            Leaf::Set(ratio)
+        };
+    }
+    let minutes = |enabled: &str, name: &str, current: Leaf<u32>| -> Result<Leaf<u32>, String> {
+        if switched_off(enabled) {
+            return Ok(Leaf::Off);
+        }
+        let Some(value) = changes.get(name) else {
+            return Ok(current);
+        };
+        let value = value.as_i64().ok_or_else(|| out_of_range(name))?;
+        Ok(match u32::try_from(value) {
+            Ok(minutes) => Leaf::Set(minutes),
+            Err(_) if value < 0 => Leaf::Off,
+            Err(_) => Leaf::Set(u32::MAX),
+        })
+    };
+    policy.seed_time_goal_minutes = minutes(
+        "max_seeding_time_enabled",
+        "max_seeding_time",
+        policy.seed_time_goal_minutes,
+    )?;
+    policy.inactive_goal_minutes = minutes(
+        "max_inactive_seeding_time_enabled",
+        "max_inactive_seeding_time",
+        policy.inactive_goal_minutes,
+    )?;
+    if let Some(mode) = changes.get("share_limits_mode") {
+        policy.mode = Leaf::Set(match mode.as_str() {
+            Some("MatchAll") => SeedingGoalMode::All,
+            _ => SeedingGoalMode::Any,
+        });
+    }
+    if let Some(action) = changes.get("max_ratio_act") {
+        policy.action = Leaf::Set(match action.as_i64() {
+            Some(1) => SeedingAction::Remove,
+            Some(2) => SeedingAction::SuperSeed,
+            Some(3) => SeedingAction::RemoveWithData,
+            _ => SeedingAction::Stop,
+        });
+    }
+    policy.validate()?;
+    Ok(Some(policy))
+}
+
 async fn set_preferences(ctx: &TorrentFacadeContext, params: &Params) -> Response {
     let Some(Ok(Value::Object(changes))) = params.get("json").map(serde_json::from_str::<Value>)
     else {
@@ -4100,8 +4180,13 @@ async fn set_preferences(ctx: &TorrentFacadeContext, params: &Params) -> Respons
     };
     let inner = &ctx.inner;
     // Refused before the rates are saved.
-    if let Err(error) = torrent_preferences(&inner.config.read().await.torrent, &changes) {
-        return text(StatusCode::BAD_REQUEST, error);
+    {
+        let config = inner.config.read().await;
+        if let Err(error) = torrent_preferences(&config.torrent, &changes)
+            .and_then(|_| share_preferences(config.seeding, &changes))
+        {
+            return text(StatusCode::BAD_REQUEST, error);
+        }
     }
     let saved = save_rates(ctx, rate("dl_limit"), rate("up_limit")).await;
     if saved.status() != StatusCode::OK {
@@ -4111,22 +4196,43 @@ async fn set_preferences(ctx: &TorrentFacadeContext, params: &Params) -> Respons
     // save, as `ban_session_wide` locks them: two changes made at once each
     // keep the other's.
     let mut config = inner.config.write().await;
-    let torrent = match torrent_preferences(&config.torrent, &changes) {
-        Ok(torrent) => torrent,
+    let (torrent, seeding) = match torrent_preferences(&config.torrent, &changes)
+        .and_then(|torrent| Ok((torrent, share_preferences(config.seeding, &changes)?)))
+    {
+        Ok(changed) => changed,
         Err(error) => return text(StatusCode::BAD_REQUEST, error),
     };
-    if torrent != config.torrent {
-        let db = inner.db.clone();
-        let saved = torrent.clone();
-        match tokio::task::spawn_blocking(move || db.save_torrent_config(&saved)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => return internal(error),
-            Err(error) => return internal(error),
-        }
-        config.torrent = torrent;
-        drop(config);
-        ctx.refresh_settings().await;
+    // The global seeding terms are saved as the web's settings save them.
+    let torrent = (torrent != config.torrent).then_some(torrent);
+    let seeding = seeding.filter(|policy| config.seeding != Some(*policy));
+    if torrent.is_none() && seeding.is_none() {
+        return ok();
     }
+    let db = inner.db.clone();
+    let (saved_torrent, saved_seeding) = (torrent.clone(), seeding);
+    let saved = tokio::task::spawn_blocking(move || {
+        if let Some(torrent) = &saved_torrent {
+            db.save_torrent_config(torrent)?;
+        }
+        if let Some(policy) = &saved_seeding {
+            db.save_seeding_policy(Some(policy))?;
+        }
+        Ok::<_, weaver_server_core::StateError>(())
+    })
+    .await;
+    match saved {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => return internal(error),
+        Err(error) => return internal(error),
+    }
+    if let Some(torrent) = torrent {
+        config.torrent = torrent;
+    }
+    if let Some(policy) = seeding {
+        config.seeding = Some(policy);
+    }
+    drop(config);
+    ctx.refresh_settings().await;
     ok()
 }
 

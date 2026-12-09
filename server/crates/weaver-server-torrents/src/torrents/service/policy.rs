@@ -74,7 +74,8 @@ pub enum Intent {
     // Goals. Winding down to the downloads alone: stopped, not by the
     // operator, so it resumes when torrents are on again.
     WindDown,
-    // Its seeding goal is met: it does what its policy says.
+    // Its seeding goal is met: it does what its policy says. A torrent whose
+    // policy super-seeds it is sent this only while its record does not.
     GoalMet(SeedingAction),
     // Turn. How the queue stands it, once its goals are applied.
     Stand(Queued),
@@ -166,7 +167,10 @@ impl Policy for Checkpoint {
 
 /// A seeding torrent whose goal is met does what its policy says; winding
 /// down to the downloads alone, one done downloading stops, and to the seeds
-/// alone, one still downloading stops.
+/// alone, one still downloading stops. A goal that super-seeds the torrent
+/// does not end it: it is set once, while its record is not
+/// (qBittorrent `SessionImpl::processTorrentShareLimits`), and the torrent
+/// winds down as one whose goal is not met.
 pub struct Goals;
 
 impl Policy for Goals {
@@ -185,12 +189,19 @@ impl Policy for Goals {
             Some(WindDown::FinishSeeding) => !done,
             Some(WindDown::Finish) | None => false,
         };
-        if met.is_none() && stops && torrent.resumed() {
+        let ends = met.filter(|policy| policy.action != SeedingAction::SuperSeed);
+        if ends.is_none() && stops && torrent.resumed() {
             out.push(Intent::WindDown);
             return;
         }
-        if let Some(policy) = met {
-            out.push(Intent::GoalMet(policy.action));
+        match met {
+            Some(policy) if policy.action != SeedingAction::SuperSeed => {
+                out.push(Intent::GoalMet(policy.action));
+            }
+            Some(_) if !torrent.record.super_seeding => {
+                out.push(Intent::GoalMet(SeedingAction::SuperSeed));
+            }
+            _ => {}
         }
     }
 }
@@ -446,8 +457,9 @@ struct SeedUndo {
 pub(super) struct SeedLanding {
     landed: oneshot::Receiver<Result<(), StateError>>,
     undo: Vec<SeedUndo>,
-    // The torrents whose super-seeding was kept off in these rows.
+    // The torrents whose super-seeding was kept off, and on, in these rows.
     ended: Vec<JobId>,
+    began: Vec<JobId>,
 }
 
 /// What a pass gathers to do once its walks are over.
@@ -779,6 +791,17 @@ impl TorrentService {
                     gathered.taken.push(Taken::Resume(job_id, resume));
                 }
             }
+            Intent::GoalMet(SeedingAction::SuperSeed) => {
+                // It seeds on, super-seeding once a whole seed; no script
+                // event, as it did not finish. Kept now, and turned off
+                // again should the row not be, so a later pass sets it again.
+                torrent.set_super_seeding(true);
+                tracing::info!(
+                    job_id = job_id.0,
+                    "torrent reached its seeding goal: super-seeding it"
+                );
+                gathered.seed.super_seeding_on.push(job_id);
+            }
             Intent::GoalMet(action) => {
                 let finished = self.script_event(
                     torrent,
@@ -799,6 +822,7 @@ impl TorrentService {
                     SeedingAction::RemoveWithData => {
                         gathered.removals.push((job_id, true, finished));
                     }
+                    SeedingAction::SuperSeed => unreachable!("matched above"),
                 }
             }
             Intent::Stand(queued) => {
@@ -931,6 +955,7 @@ impl TorrentService {
             let writes = std::mem::take(&mut gathered.seed);
             let undo = std::mem::take(&mut gathered.undo);
             let ended = writes.super_seeding_off.clone();
+            let began = writes.super_seeding_on.clone();
             gathered.writes += 1;
             let (landed, receiver) = oneshot::channel();
             match self
@@ -945,10 +970,11 @@ impl TorrentService {
                         landed: receiver,
                         undo,
                         ended,
+                        began,
                     });
                 }
                 Err(error) => {
-                    undo_seed(live, &undo, &ended, &error.to_string());
+                    undo_seed(live, &undo, &ended, &began, &error.to_string());
                 }
             }
         }
@@ -1004,6 +1030,7 @@ impl TorrentService {
             landed,
             undo,
             ended,
+            began,
         }) = gathered.seed_landing
         {
             let failed = match landed.await {
@@ -1014,7 +1041,7 @@ impl TorrentService {
             if let Some(error) = failed {
                 let mut live = self.inner.live.lock().await;
                 relocked = true;
-                undo_seed(&mut live, &undo, &ended, &error);
+                undo_seed(&mut live, &undo, &ended, &began, &error);
             } else if undo.iter().any(|undo| undo.refused) {
                 // Kept at last: a later refusal is warned of again. Only
                 // when a streak ends is `live` taken for it.
@@ -1160,8 +1187,16 @@ impl TorrentService {
 // pieces has what it had kept. A torrent changed since, or gone, is left.
 // A refused row is warned of once per torrent until one of its kind is
 // kept. A torrent whose super-seeding was `ended` is set to it again, and
-// the next pass finds its session off and writes it again.
-fn undo_seed(live: &mut LiveMap, undo: &[SeedUndo], ended: &[JobId], error: &str) {
+// the next pass finds its session off and writes it again; one whose
+// super-seeding `began` by its goal has its record off again, and the next
+// pass that finds the goal met writes it again.
+fn undo_seed(live: &mut LiveMap, undo: &[SeedUndo], ended: &[JobId], began: &[JobId], error: &str) {
+    for job_id in began {
+        if let Some(torrent) = live.get_mut(job_id) {
+            weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = *job_id, job_id = job_id.0, error = %error, "could not record that a torrent super-seeds");
+            torrent.record.super_seeding = false;
+        }
+    }
     for job_id in ended {
         if let Some(torrent) = live.get_mut(job_id) {
             weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = *job_id, job_id = job_id.0, error = %error, "could not record that a torrent no longer super-seeds");

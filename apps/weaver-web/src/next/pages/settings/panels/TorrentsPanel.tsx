@@ -696,6 +696,7 @@ const CHANGE_VALUES: Record<string, string> = {
   stop: "next.seeding.actionStop",
   remove: "next.seeding.actionRemove",
   remove_with_data: "next.seeding.actionRemoveWithData",
+  super_seed: "next.seeding.actionSuperSeed",
 };
 
 function changeValue(

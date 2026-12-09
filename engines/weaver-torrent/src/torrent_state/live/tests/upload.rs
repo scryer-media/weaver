@@ -1540,6 +1540,46 @@ async fn a_super_seed_handshake_says_no_upload_only_and_a_toggle_sends_none() {
     assert!(queued(&mut rx).is_empty());
 }
 
+// libtorrent `torrent::send_upload_only` returns at once while
+// super-seeding, so a peer keeps what it was last told: a change of piece
+// priorities on a super-seed sends no upload_only message. A seed only
+// uploads before, during and after, so the turn-off leaves nothing to tell,
+// and the next change sends nothing either.
+#[tokio::test]
+async fn a_super_seed_sends_no_upload_only_message() {
+    let h = Harness::seed_of_four("super_seed_no_upload_only_message").await;
+    let (peer, mut rx) = h.peer_with("127.0.0.1:6881", &[0]).await;
+    let mut names_it = ExtendedHandshake::new();
+    names_it.m.upload_only = Some(3);
+    (&peer).on_extended_handshake(&names_it).unwrap();
+    let told_upload_only = |rx: &mut PeerRx| -> Vec<bool> {
+        queued(rx)
+            .into_iter()
+            .filter_map(|sent| match sent {
+                WriterRequest::Message(Message::Extended(ExtendedMessage::UploadOnly(on))) => {
+                    Some(on)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(told_upload_only(&mut rx), [] as [bool; 0]);
+
+    h.handle().set_super_seeding(true);
+    assert!(h.handle().super_seeding());
+    h.set_piece_priorities([(h.piece(1), PiecePriority::Skip)])
+        .unwrap();
+    h.set_piece_priorities([(h.piece(1), PiecePriority::Normal)])
+        .unwrap();
+    assert_eq!(told_upload_only(&mut rx), [] as [bool; 0]);
+
+    h.handle().set_super_seeding(false);
+    assert!(!h.handle().super_seeding());
+    h.set_piece_priorities([(h.piece(1), PiecePriority::Skip)])
+        .unwrap();
+    assert_eq!(told_upload_only(&mut rx), [] as [bool; 0]);
+}
+
 // Weaver super-seeds only while the torrent holds every piece (libtorrent's
 // set at run time super-seeds a torrent that is not a seed). A torrent set
 // to while short of one writes its bitfield and serves as before.

@@ -195,11 +195,16 @@ pub struct TorrentSeedWrites {
     /// Set to super-seed, and turned off by a check that ended short of a
     /// seed.
     pub super_seeding_off: Vec<JobId>,
+    /// Set to super-seed by a seeding goal met.
+    pub super_seeding_on: Vec<JobId>,
 }
 
 impl TorrentSeedWrites {
     pub fn is_empty(&self) -> bool {
-        self.left.is_empty() && self.verified.is_empty() && self.super_seeding_off.is_empty()
+        self.left.is_empty()
+            && self.verified.is_empty()
+            && self.super_seeding_off.is_empty()
+            && self.super_seeding_on.is_empty()
     }
 }
 
@@ -1840,8 +1845,9 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
     }
 
     // Seed mode as a pass found it, in one transaction: the torrents that
-    // left it, as `clear_torrent_seed_mode` writes one, and the pieces each
-    // still in it checked, as `set_torrent_seed_verified` writes one. Each
+    // left it, as `clear_torrent_seed_mode` writes one, the pieces each
+    // still in it checked, as `set_torrent_seed_verified` writes one, and
+    // super-seeding turned off, then on. Each
     // list goes in bind-limit chunks, one statement a chunk. The statements
     // are built once, the bitfields moved into them: a retry of the
     // transaction copies none.
@@ -1870,10 +1876,18 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                 args,
             ));
         }
-        for chunk in writes.super_seeding_off.chunks(rows) {
+        let super_seeding = [
+            (false, &writes.super_seeding_off),
+            (true, &writes.super_seeding_on),
+        ];
+        for chunk in super_seeding
+            .iter()
+            .flat_map(|(on, ids)| ids.chunks(rows).map(move |chunk| (*on, chunk)))
+        {
+            let (on, chunk) = chunk;
             let placeholders = vec!["{}"; chunk.len()].join(", ");
             let mut args = Vec::with_capacity(chunk.len() + 1);
-            args.push(SqlArg::Bool(false));
+            args.push(SqlArg::Bool(on));
             for job_id in chunk {
                 args.push(SqlArg::I64(stored(job_id.0)?));
             }

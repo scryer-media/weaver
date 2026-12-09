@@ -1227,6 +1227,8 @@ pub enum SeedingActionGql {
     Stop,
     Remove,
     RemoveWithData,
+    /// Seeds on, super-seeding once it is a whole seed.
+    SuperSeed,
 }
 
 impl From<weaver_server_core::settings::SeedingAction> for SeedingActionGql {
@@ -1236,6 +1238,7 @@ impl From<weaver_server_core::settings::SeedingAction> for SeedingActionGql {
             SeedingAction::Stop => Self::Stop,
             SeedingAction::Remove => Self::Remove,
             SeedingAction::RemoveWithData => Self::RemoveWithData,
+            SeedingAction::SuperSeed => Self::SuperSeed,
         }
     }
 }
@@ -1246,6 +1249,7 @@ impl From<SeedingActionGql> for weaver_server_core::settings::SeedingAction {
             SeedingActionGql::Stop => Self::Stop,
             SeedingActionGql::Remove => Self::Remove,
             SeedingActionGql::RemoveWithData => Self::RemoveWithData,
+            SeedingActionGql::SuperSeed => Self::SuperSeed,
         }
     }
 }
