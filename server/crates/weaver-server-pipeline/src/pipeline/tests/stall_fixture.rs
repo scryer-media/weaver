@@ -119,6 +119,26 @@ pub async fn activate_queued(pipeline: &mut Pipeline, id: JobId, n: usize) {
     pipeline.request_job_activation(id);
 }
 
+// A job added and holding a slot, its articles not sent for: it waits its
+// turn as a lean row until a dispatch pass reaches it with a seat.
+pub async fn admit_queued(pipeline: &mut Pipeline, id: JobId, n: usize) {
+    dispatch_fixture::scheduler_activation::add_queued_job(pipeline, id, n).await;
+    use crate::jobs::persistence::JobsPersistenceInternalQueries;
+    pipeline.db.set_nzb_admitted(id, true).unwrap();
+    pipeline.nzb_admitted.insert(id);
+}
+
+// Wait for the next article read a dispatch pass sent for, and deliver it
+// on this turn.
+pub async fn deliver_activation(pipeline: &mut Pipeline) {
+    let done = pipeline
+        .job_activated_rx
+        .recv()
+        .await
+        .expect("the activation channel stays open");
+    pipeline.handle_job_activated(done);
+}
+
 pub fn eligible(pipeline: &Pipeline) -> Vec<JobId> {
     pipeline.download_scheduler_eligible_jobs()
 }

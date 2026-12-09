@@ -64,13 +64,16 @@ async fn a_stall_explained_by_a_future_deadline_is_never_kicked() {
 }
 
 // A job whose articles are being read waits on that read, which has no
-// deadline: however long it takes, the stall it leaves is never kicked.
+// deadline: however long it takes, the stall it leaves is never kicked, and
+// never reported as a stall.
 #[tokio::test]
 async fn a_stall_behind_a_job_whose_articles_are_being_read_is_never_kicked() {
     let temp_dir = tempfile::tempdir().unwrap();
     let mut pipeline = stalled_pipeline(&temp_dir).await;
     let job_id = JobId(40010);
     activate_queued(&mut pipeline, job_id, 3).await;
+    let lines = LivenessLines::default();
+    let _capture = tracing::subscriber::set_default(lines.clone());
     let t0 = Instant::now();
     dispatch_at(&mut pipeline, t0);
     assert!(matches!(
@@ -91,6 +94,7 @@ async fn a_stall_behind_a_job_whose_articles_are_being_read_is_never_kicked() {
 
     assert_eq!(kicks(&pipeline), 0);
     assert_eq!(releases(&pipeline), 0);
+    assert!(lines.take().is_empty(), "no stall is reported");
     assert!(matches!(
         stall_job(&pipeline, job_id).articles,
         weaver_server_pipeline::jobs::model::JobArticles::Activating(..)

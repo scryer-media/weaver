@@ -631,6 +631,17 @@ impl ManualClock {
         state.waiting.clone()
     }
 
+    // Once the deadlines threads wait on satisfy `until`.
+    fn wait_for_waiting(&self, until: impl Fn(&[Duration]) -> bool) {
+        let mut state = self.lock();
+        while !until(&state.waiting) {
+            state = self
+                .moved
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
     // The run the test drives has returned: `next_waiter` waits no more.
     fn finish(&self) {
         self.lock().finished = true;
@@ -841,6 +852,8 @@ impl Harness {
             inner: PoolLanes::new(&self.client, ServerId(0)),
             clock: &self.clock,
             dials: Mutex::new(Vec::new()),
+            given_back: Mutex::new(Vec::new()),
+            discards: AtomicUsize::new(0),
         }
     }
 }
@@ -849,6 +862,10 @@ pub(crate) struct DialLog<'a> {
     inner: PoolLanes<'a>,
     clock: &'a ManualClock,
     dials: Mutex<Vec<Duration>>,
+    // The clock's time at each lane given back in step.
+    given_back: Mutex<Vec<Duration>>,
+    // Lanes dropped as lost.
+    discards: AtomicUsize,
 }
 
 impl DialLog<'_> {
@@ -857,6 +874,17 @@ impl DialLog<'_> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    fn given_back(&self) -> Vec<Duration> {
+        self.given_back
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn discards(&self) -> usize {
+        self.discards.load(Ordering::SeqCst)
     }
 
     fn note(&self) {
@@ -894,6 +922,28 @@ impl PostingLanes for DialLog<'_> {
     fn wait_for_room(&self, error: &NntpError, stop: &StopSignal) -> bool {
         self.inner.wait_for_room(error, stop)
     }
+
+    fn give_back(&self, lane: BlockingPostLane) {
+        let now = self.clock.now();
+        self.given_back
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(now);
+        self.inner.give_back(lane);
+    }
+
+    fn discard(&self, lane: BlockingPostLane) {
+        self.discards.fetch_add(1, Ordering::SeqCst);
+        self.inner.discard(lane);
+    }
+}
+
+// Move the clock past the idle hold of a worker that found no work at
+// `from`, once it waits on it: the worker gives its lane back.
+fn pass_idle_hold(clock: &ManualClock, from: Duration) {
+    let at = from + IDLE_LANE_HOLD;
+    clock.wait_for_waiter(at);
+    clock.advance_to(at);
 }
 
 fn secs(seconds: &[u64]) -> Vec<Duration> {
@@ -1233,16 +1283,30 @@ fn an_article_the_checks_miss_is_checked_again_then_posted_again() {
     let next = message_id(&job, 0, 0, 1);
     std::thread::scope(|scope| {
         let running = scope.spawn(|| harness.run(&job));
+        // Each wait longer than the idle hold first gives the lane back.
+        drop(
+            harness
+                .server
+                .wait_until(|state| state.articles().len() == 1),
+        );
+        pass_idle_hold(&harness.clock, Duration::ZERO);
         let at = job.check_delay;
         harness.clock.wait_for_waiter(at);
         assert!(harness.server.lock().stats(&first).is_empty());
         harness.clock.advance_to(at);
 
+        pass_idle_hold(&harness.clock, at);
         let at = at + recheck;
         harness.clock.wait_for_waiter(at);
         assert_eq!(harness.server.lock().stats(&first), vec![false]);
         harness.clock.advance_to(at);
 
+        drop(
+            harness
+                .server
+                .wait_until(|state| state.articles().len() == 2),
+        );
+        pass_idle_hold(&harness.clock, at);
         let at = at + job.check_delay;
         harness.clock.wait_for_waiter(at);
         {
@@ -1280,6 +1344,13 @@ fn a_job_is_checking_once_every_article_is_sent_and_checks_remain() {
     let checked = || harness.progress.checked.load(Ordering::SeqCst);
     std::thread::scope(|scope| {
         let running = scope.spawn(|| harness.run(&job));
+        // Each wait longer than the idle hold first gives the lane back.
+        drop(
+            harness
+                .server
+                .wait_until(|state| state.articles().len() == 2),
+        );
+        pass_idle_hold(&harness.clock, Duration::ZERO);
         let at = job.check_delay;
         harness.clock.wait_for_waiter(at);
         assert_eq!(harness.server.lock().articles().len(), 2);
@@ -1288,6 +1359,12 @@ fn a_job_is_checking_once_every_article_is_sent_and_checks_remain() {
         harness.clock.advance_to(at);
 
         // The second file's article was missed and went again.
+        drop(
+            harness
+                .server
+                .wait_until(|state| state.articles().len() == 3),
+        );
+        pass_idle_hold(&harness.clock, at);
         let at = at + job.check_delay;
         harness.clock.wait_for_waiter(at);
         assert_eq!(harness.server.lock().articles().len(), 3);
@@ -1490,6 +1567,9 @@ fn the_bench_checks_what_it_posts_when_asked() {
     let clock = ManualClock::default();
     std::thread::scope(|scope| {
         let running = scope.spawn(|| run_bench(&args, &client, &clock));
+        // The lane goes back once the idle hold passes, before the check.
+        drop(server.wait_until(|state| state.articles().len() == 1));
+        pass_idle_hold(&clock, Duration::ZERO);
         clock.wait_for_waiter(DEFAULT_CHECK_DELAY);
         clock.advance_to(DEFAULT_CHECK_DELAY);
         let report = running.join().unwrap().expect("the bench run completes");
@@ -1648,6 +1728,122 @@ fn cancel_ends_a_wait_for_a_check_not_yet_due() {
     });
     assert_eq!(harness.clock.now(), Duration::ZERO);
     assert_eq!(harness.server.lock().articles().len(), 1);
+}
+
+// Every article is taken and its checks are a minute off: each lane is given
+// back once the idle hold passes, no lane is held on the server while the
+// checks wait, and the checks then go out on a lane dialled for them.
+#[test]
+fn lanes_go_back_after_the_idle_hold_while_checks_wait() {
+    let files = make_files(&[50_000, 50_000]);
+    let harness = Harness::new(Script::default(), 2);
+    let mut job = job(&files, 2);
+    let delay = Duration::from_secs(60);
+    job.check_delay = delay;
+    let lanes = harness.dial_log();
+    let held = || harness.client.pool().post_lanes_held(ServerId(0));
+    let posted = std::thread::scope(|scope| {
+        let running = scope.spawn(|| harness.run_on(&job, &lanes));
+        drop(
+            harness
+                .server
+                .wait_until(|state| state.articles().len() == 2),
+        );
+        // Both workers wait: one with a lane on its idle hold, or none on
+        // the checks.
+        harness.clock.wait_for_waiting(|waiting| {
+            waiting
+                .iter()
+                .filter(|&&at| at == IDLE_LANE_HOLD || at == delay)
+                .count()
+                == 2
+        });
+        assert!(held() >= 1, "a lane is kept through the idle hold");
+        assert!(lanes.given_back().is_empty());
+        harness.clock.advance_to(IDLE_LANE_HOLD);
+        harness
+            .clock
+            .wait_for_waiting(|waiting| waiting.iter().filter(|&&at| at == delay).count() == 2);
+        assert_eq!(held(), 0, "no lane is held while the checks wait");
+        assert_eq!(lanes.given_back().len(), lanes.dials().len());
+        assert!(lanes.given_back().iter().all(|&at| at == IDLE_LANE_HOLD));
+        assert!(lanes.dials().iter().all(|&at| at == Duration::ZERO));
+        assert!(
+            !harness
+                .server
+                .lock()
+                .events
+                .iter()
+                .any(|event| matches!(event, Event::Stat { .. }))
+        );
+        harness.clock.advance_to(delay);
+        running.join().unwrap()
+    })
+    .expect("the job is delivered");
+    assert_eq!(lanes.dials().last(), Some(&delay), "the checks dial a lane");
+    let state = harness.server.lock();
+    for id in nzb_ids(&posted).iter().flatten() {
+        assert_eq!(state.stats(id), vec![true]);
+    }
+    assert_eq!(state.articles().len(), 2);
+}
+
+// Checks that come due within the idle hold go out on the lane that posted:
+// nothing is given back and nothing more is dialled until the job ends.
+#[test]
+fn work_within_the_idle_hold_keeps_the_lane() {
+    let files = make_files(&[50_000]);
+    let harness = Harness::new(Script::default(), 1);
+    let mut job = job(&files, 1);
+    let delay = Duration::from_secs(1);
+    assert!(delay < IDLE_LANE_HOLD);
+    job.check_delay = delay;
+    let lanes = harness.dial_log();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| harness.run_on(&job, &lanes));
+        drop(
+            harness
+                .server
+                .wait_until(|state| state.articles().len() == 1),
+        );
+        harness.clock.wait_for_waiter(delay);
+        assert!(lanes.given_back().is_empty());
+        harness.clock.advance_to(delay);
+        running.join().unwrap().expect("the job is delivered");
+    });
+    assert_eq!(lanes.dials(), secs(&[0]));
+    assert_eq!(lanes.given_back(), vec![delay], "only at the job's end");
+    assert_eq!(harness.server.lock().connections, 1);
+}
+
+// A cancel while the only worker waits for its checks with no lane: the job
+// ends cancelled, nothing more is dialled, posted or checked.
+#[test]
+fn cancel_ends_a_wait_for_checks_with_no_lane() {
+    let files = make_files(&[50_000]);
+    let harness = Harness::new(Script::default(), 1);
+    let mut job = job(&files, 1);
+    job.check_delay = Duration::from_secs(60);
+    let lanes = harness.dial_log();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| harness.run_on(&job, &lanes));
+        drop(
+            harness
+                .server
+                .wait_until(|state| state.articles().len() == 1),
+        );
+        pass_idle_hold(&harness.clock, Duration::ZERO);
+        harness.clock.wait_for_waiter(job.check_delay);
+        assert_eq!(harness.client.pool().post_lanes_held(ServerId(0)), 0);
+        harness.cancel.cancel();
+        let result = running.join().unwrap();
+        assert!(matches!(result, Err(PostJobError::Cancelled)), "{result:?}");
+    });
+    assert_eq!(lanes.dials(), secs(&[0]));
+    assert_eq!(lanes.given_back(), vec![IDLE_LANE_HOLD]);
+    let state = harness.server.lock();
+    assert_eq!(state.offers(), 1);
+    assert_eq!(state.stats_asked, 0);
 }
 
 // A server that hangs up on every STAT: the check is taken again on a new
@@ -1917,6 +2113,9 @@ fn an_article_whose_body_is_cut_off_again_and_again_goes_out_under_new_ids_then_
     // while the body is written, for the check first when it is seen only
     // at the reply. Which one depends on when the hang-up reaches the
     // client, so the last cut asks for a lane only when it was checked.
+    // Each lost send drops its lane; every other lane is given back, at
+    // the end or once its idle hold passed, and each lane given back for
+    // idling is dialled again for the next work.
     let last_cut = state
         .events
         .iter()
@@ -1926,7 +2125,9 @@ fn an_article_whose_body_is_cut_off_again_and_again_goes_out_under_new_ids_then_
         |event| matches!(event, Event::Stat { id, .. } if *id == expected[expected.len() - 1]),
     );
     let dials = lanes.dials();
-    assert_eq!(dials.len(), drops as usize + usize::from(checked_last));
+    assert_eq!(lanes.discards(), drops as usize);
+    assert!(lanes.given_back().len() >= usize::from(checked_last));
+    assert_eq!(dials.len(), lanes.discards() + lanes.given_back().len());
     assert_eq!(dials[0], Duration::ZERO);
 }
 
@@ -2131,8 +2332,10 @@ fn lanes_lost_in_the_same_second_move_the_wait_once() {
         }));
         harness.server.open_gate();
         // Every lane waits out the server's backoff from the same instant.
+        // The clock then stays there: a lane's idle hold never passes, so
+        // every later lane comes from the backoff's end.
         assert_eq!(harness.clock.wait_for_waiters(4), [REDIAL_FIRST; 4]);
-        harness.clock.run_out();
+        harness.clock.advance_to(REDIAL_FIRST);
         running.join().unwrap().expect("the job is delivered");
     });
     // A pick the pool finds contended is asked again, and logged again.

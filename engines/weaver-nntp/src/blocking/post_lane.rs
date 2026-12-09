@@ -16,7 +16,6 @@
 // CAPABILITIES once for a server nothing is known about yet, and the answer
 // to POST itself overrides the listing either way.
 
-use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -27,7 +26,7 @@ use crate::error::{NntpError, Result};
 use crate::pool::{BlockingConnectionPermit, PostLaneHold, ServerId};
 use crate::server_caps::{self, Posting};
 use crate::transfer::StableServerId;
-use crate::upload::{UploadChange, UploadHold, UploadLane, UploadStop};
+use crate::upload::{UploadLane, UploadStop, UploadWatch};
 
 // Slowest an article write may run before it counts as stalled. An article
 // gets this rate's time for its size, and never less than the shortest
@@ -192,39 +191,12 @@ impl BlockingPostLane {
         })
     }
 
-    // Whether an article may start on the lane's egress now. A lane off a
-    // metered route always may.
-    pub fn upload_admitted(&self) -> std::result::Result<(), UploadHold> {
-        match &self.upload {
-            Some(upload) => upload.meter.admit(upload.egress),
-            None => Ok(()),
-        }
-    }
-
-    // What rings at the next change of the lane's egress limits, armed now:
-    // take it before asking [`Self::upload_admitted`], so no change between
-    // the two is missed.
-    pub fn upload_change(&self) -> Option<UploadChange> {
-        self.upload.as_ref().map(|upload| upload.meter.changes())
-    }
-
-    // Wait for `change` or `stop`, whichever is first: true when the limits
-    // changed.
-    pub fn wait_upload_change<T>(
-        &self,
-        change: UploadChange,
-        stop: impl Future<Output = T>,
-    ) -> bool {
-        let Some(upload) = &self.upload else {
-            return true;
-        };
-        upload.runtime.block_on(async {
-            tokio::select! {
-                biased;
-                _ = stop => false,
-                () = change => true,
-            }
-        })
+    // A watch on the limits of the lane's egress, which outlives the lane:
+    // what admits an article there, and what rings when the limits change.
+    // None off a route that meters uploads; such a lane always may start
+    // one.
+    pub fn upload_watch(&self) -> Option<UploadWatch> {
+        self.upload.as_ref().map(UploadLane::watch)
     }
 
     // A lane outside any pool, for tests of the lane itself.

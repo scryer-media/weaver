@@ -114,6 +114,11 @@ pub const FAULT_MERGE_WINDOW: Duration = Duration::from_secs(1);
 // holds the job's waiting lanes with `PostHoldCode::ServerUnreachable`.
 pub const UNREACHABLE_AFTER: Duration = Duration::from_secs(5 * 60);
 
+// How long a posting worker keeps its lane once it finds no work. Work that
+// comes within it goes out on that lane; past it the lane is given back, so
+// its connection is free for downloads while the job waits.
+pub const IDLE_LANE_HOLD: Duration = Duration::from_secs(2);
+
 // Sends of an article lost under one Message-ID before the article goes out
 // under its next one. A send is lost when its connection goes after some of
 // the body was sent, or when its reply is lost and a check does not find

@@ -181,17 +181,15 @@ impl Pipeline {
     }
 
     // Whether there is a stalled job, one dispatch would serve, and every
-    // such job waits for posting ([`Self::job_waits_for_posting`]). Nothing
-    // is walked while posting has filled no server.
-    fn every_stalled_job_waits_for_posting(&self) -> bool {
-        if self.download_pass_posting_filled.is_empty() {
-            return false;
-        }
+    // such job waits for posting ([`Self::job_waits_for_posting`]) or for
+    // its articles to be built ([`Self::awaits_job_articles`]). Asked only
+    // when the liveness line is due.
+    fn every_stalled_job_waits_for_posting_or_its_articles(&self) -> bool {
         let stalled = self.download_scheduler_eligible_jobs();
         !stalled.is_empty()
-            && stalled
-                .iter()
-                .all(|job_id| self.job_waits_for_posting(*job_id))
+            && stalled.iter().all(|job_id| {
+                self.awaits_job_articles(*job_id) || self.job_waits_for_posting(*job_id)
+            })
     }
 
     // The servers a new download lane could be sent to right now, asked the
@@ -611,10 +609,13 @@ impl Pipeline {
             self.download_dispatch_liveness_since = Some(now);
             return;
         }
-        // Every stalled job waits on servers posting has filled: the
-        // connections are busy uploading, which is no stall either, and the
-        // clock starts over the same way.
-        if self.every_stalled_job_waits_for_posting() {
+        // Every stalled job waits on servers posting has filled, or on the
+        // read of its articles (a job posting held back is sent for on the
+        // pass that finds a seat, and opens nothing until the read is in):
+        // the connections are busy uploading, or the job's work is being
+        // built, which is no stall either, and the clock starts over the
+        // same way.
+        if self.every_stalled_job_waits_for_posting_or_its_articles() {
             self.download_dispatch_liveness_since = Some(now);
             return;
         }

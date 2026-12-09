@@ -2009,7 +2009,10 @@ fn the_offered_deadline_covers_the_largest_encoding() {
 struct ArticlesSeen(std::sync::Mutex<Vec<bool>>);
 
 impl crate::upload::UploadPolicy for ArticlesSeen {
-    fn admit(&self, _egress: u32) -> std::result::Result<crate::upload::UploadGrant, UploadHold> {
+    fn admit(
+        &self,
+        _egress: u32,
+    ) -> std::result::Result<crate::upload::UploadGrant, crate::upload::UploadHold> {
         Ok(crate::upload::UploadGrant::default())
     }
 
@@ -2021,7 +2024,7 @@ impl crate::upload::UploadPolicy for ArticlesSeen {
         self.0.lock().unwrap().push(started);
     }
 
-    fn changes(&self) -> UploadChange {
+    fn changes(&self) -> crate::upload::UploadChange {
         Box::pin(std::future::pending())
     }
 }
@@ -2300,13 +2303,14 @@ fn one_idle_lane_serves_one_of_two_waiting_posts() {
     second.mark_active();
     let first_id = first.socket_id();
     // A post as the posting worker runs it: lease, or wait for a permit and
-    // try again.
+    // try again; a pick the other post contended is asked again at once.
     let post = || loop {
         match acquire_post(&client) {
             Ok(lane) => return lane,
             Err(BlockingBodyLaneAcquireError::LocalCapacity) => {
                 assert!(pool.wait_permit_returned(&[ServerId(0)], std::future::pending::<()>()));
             }
+            Err(BlockingBodyLaneAcquireError::SelectionContended) => {}
             Err(error) => panic!("{error:?}"),
         }
     };
