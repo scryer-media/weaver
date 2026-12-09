@@ -55,42 +55,45 @@ function PostingScreen() {
     );
   return (
     <NextShell title={t("next.nav.upload")} note={t("next.posting.note")}>
-      <Tabs
-        tabs={tabs.map((id) => ({ id, label: t(`next.posting.tab.${id}`) }))}
-        active={active}
-        onSelect={select}
-        right={
-          active === "jobs" ? (
-            <PostingStatusFilter value={status} onChange={setStatus} />
-          ) : undefined
-        }
-      />
-      {active === "new" ? (
-        <>
-          {kinds.length > 1 ? (
-            <div className="border-b border-wv-hairline px-4 py-3 sm:px-[22px]">
-              <Segmented<UploadKind>
-                value={kind ?? "USENET"}
-                options={kinds.map((value) => ({
-                  value,
-                  label: t(`next.posting.kind.${value}`),
-                }))}
-                onChange={setKind}
-                label={t("next.posting.kindChoice")}
-              />
-            </div>
-          ) : null}
-          {kind === "TORRENT" ? (
-            <NewTorrentJob />
-          ) : (
-            <NewPostingJob admin={abilities.admin} />
-          )}
-        </>
-      ) : active === "settings" ? (
-        <PostingLayers />
-      ) : (
-        <PostingJobsList status={status} />
-      )}
+      {/* The shell lays its content out in a row; the tabs sit above theirs. */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <Tabs
+          tabs={tabs.map((id) => ({ id, label: t(`next.posting.tab.${id}`) }))}
+          active={active}
+          onSelect={select}
+          right={
+            active === "jobs" ? (
+              <PostingStatusFilter value={status} onChange={setStatus} />
+            ) : undefined
+          }
+        />
+        {active === "new" ? (
+          <>
+            {kinds.length > 1 ? (
+              <div className="border-b border-wv-hairline px-4 py-3 sm:px-[22px]">
+                <Segmented<UploadKind>
+                  value={kind ?? "USENET"}
+                  options={kinds.map((value) => ({
+                    value,
+                    label: t(`next.posting.kind.${value}`),
+                  }))}
+                  onChange={setKind}
+                  label={t("next.posting.kindChoice")}
+                />
+              </div>
+            ) : null}
+            {kind === "TORRENT" ? (
+              <NewTorrentJob />
+            ) : (
+              <NewPostingJob admin={abilities.admin} />
+            )}
+          </>
+        ) : active === "settings" ? (
+          <PostingLayers />
+        ) : (
+          <PostingJobsList status={status} />
+        )}
+      </div>
     </NextShell>
   );
 }
