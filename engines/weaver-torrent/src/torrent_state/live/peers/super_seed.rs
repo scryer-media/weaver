@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use rand::RngExt;
+use rand::{Rng, RngExt};
 use tokio::time::Instant;
 
 use crate::{
@@ -116,66 +116,79 @@ impl PeerStates {
         self.with_live(handle, |live| live.is_super_seeded(piece)) == Some(true)
     }
 
-    // Hands `handle`, under the lock `super_seeding`, one of
-    // `super_seed_candidates` at random. It replaces `replace`, or the older
-    // piece the peer holds; a peer that lacks no piece holds none.
+    // Hands `handle`, under the lock `super_seeding`, the piece
+    // `super_seed_pick` draws. It replaces `replace`, or the older piece the
+    // peer holds; a peer that lacks no piece holds none.
     fn hand_super_seed(
         &self,
         handle: PeerHandle,
         replace: Option<ValidPieceIndex>,
         lengths: &Lengths,
     ) {
-        let Some(candidates) = self.super_seed_candidates(handle, lengths) else {
+        let Some(new) = self.super_seed_pick(handle, lengths, &mut rand::rng()) else {
             return;
         };
-        let new = (!candidates.is_empty())
-            .then(|| candidates[rand::rng().random_range(0..candidates.len())]);
         self.with_live_mut(handle, "super_seed", |live| {
             live.hand_super_seed(replace, new)
         });
     }
 
-    // The pieces `handle` may be handed, in piece order: those it lacks
-    // that as few live peers have as any; a piece handed to a peer, this
-    // one too, counts as more than any peer count while another is left
-    // (libtorrent `torrent::get_piece_to_super_seed`). None for a peer
-    // that is gone. One walk over the pieces, with no hashing per piece.
-    pub(super) fn super_seed_candidates(
+    // The piece `handle` is handed, drawn by `rng` alike among those it
+    // lacks that as few live peers have as any; a piece handed to a peer,
+    // this one too, counts as more than any peer count while another is
+    // left (libtorrent `torrent::get_piece_to_super_seed`). `Some(None)` for
+    // a peer that lacks no piece, `None` for one that is gone. The peer's
+    // pieces are read in place: one walk counts the rarest, one draw picks
+    // which of them, and a second walk stops at it.
+    pub(super) fn super_seed_pick<R: Rng + ?Sized>(
         &self,
         handle: PeerHandle,
         lengths: &Lengths,
-    ) -> Option<Vec<ValidPieceIndex>> {
+        rng: &mut R,
+    ) -> Option<Option<ValidPieceIndex>> {
         let mut handed: Vec<u32> = Vec::new();
         self.for_each_live(|_, _, live| {
             handed.extend(live.super_seeded_pieces().map(|piece| piece.get()));
         });
         handed.sort_unstable();
-        let has = self.with_live(handle, |live| live.bitfield.clone())?;
-        let mut handed = handed.into_iter().peekable();
-        // A handed piece ranks past every peer count.
-        let mut rarest = u64::MAX;
-        let mut candidates = Vec::new();
-        for piece in (0..lengths.total_pieces()).filter_map(|i| lengths.validate_piece_index(i)) {
-            let index = piece.get();
-            while handed.next_if(|&h| h < index).is_some() {}
-            let is_handed = handed.next_if_eq(&index).is_some();
-            while handed.next_if_eq(&index).is_some() {}
-            if has.get(piece.get_usize()).is_some_and(|b| *b) {
-                continue;
-            }
-            let rarity = if is_handed {
-                u64::from(u32::MAX)
-            } else {
-                u64::from(self.availability.get(piece))
+        self.with_live(handle, |live| {
+            // Each piece the peer lacks with its rank, in piece order; a
+            // handed piece ranks past every peer count.
+            let lacked = || {
+                let mut handed = handed.iter().copied().peekable();
+                (0..lengths.total_pieces())
+                    .filter_map(|i| lengths.validate_piece_index(i))
+                    .filter_map(move |piece| {
+                        let index = piece.get();
+                        while handed.next_if(|&h| h < index).is_some() {}
+                        let is_handed = handed.next_if_eq(&index).is_some();
+                        while handed.next_if_eq(&index).is_some() {}
+                        if live.bitfield.get(piece.get_usize()).is_some_and(|b| *b) {
+                            return None;
+                        }
+                        let rank = if is_handed {
+                            u64::from(u32::MAX)
+                        } else {
+                            u64::from(self.availability.get(piece))
+                        };
+                        Some((piece, rank))
+                    })
             };
-            if rarity < rarest {
-                rarest = rarity;
-                candidates.clear();
+            let (rarest, ties) = lacked().fold((u64::MAX, 0u32), |(rarest, ties), (_, rank)| {
+                match rank.cmp(&rarest) {
+                    std::cmp::Ordering::Less => (rank, 1),
+                    std::cmp::Ordering::Equal => (rarest, ties + 1),
+                    std::cmp::Ordering::Greater => (rarest, ties),
+                }
+            });
+            if ties == 0 {
+                return None;
             }
-            if rarity == rarest {
-                candidates.push(piece);
-            }
-        }
-        Some(candidates)
+            let nth = rng.random_range(0..ties) as usize;
+            lacked()
+                .filter(|&(_, rank)| rank == rarest)
+                .nth(nth)
+                .map(|(piece, _)| piece)
+        })
     }
 }
