@@ -3884,3 +3884,147 @@ async fn a_queue_items_torrent_is_read_once_per_list_and_only_when_asked() {
         );
     }
 }
+
+// A torrent's metainfo naming `url` as its tracker, base64.
+fn announcing_metainfo(name: &str, url: &str) -> String {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(metainfo(name, 3000, false))
+        .unwrap();
+    let mut announcing = b"d".to_vec();
+    bstr(&mut announcing, b"announce");
+    bstr(&mut announcing, url.as_bytes());
+    announcing.extend_from_slice(&bytes[1..]);
+    base64::engine::general_purpose::STANDARD.encode(announcing)
+}
+
+// A torrent's magnet link holds its trackers for an Admin or Control key
+// and its web seeds for an Admin key alone; a Read key gets neither, and
+// no URL it may not read whole appears in any form.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_magnet_link_holds_what_the_key_may_read() {
+    let rig = rig().await;
+    let tracker = "http://t.invalid/announce?passkey=secret";
+    let response = rig
+        .execute(&submit(&announcing_metainfo("one.mkv", tracker), ""))
+        .await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+        .as_u64()
+        .unwrap();
+    rig.torrents
+        .add_web_seeds(
+            weaver_server_core::jobs::ids::JobId(id),
+            vec!["http://w.invalid/one.mkv?token=seed".to_owned()],
+        )
+        .await
+        .unwrap();
+    let hash = rig
+        .execute(&format!("{{ torrent(id: {id}) {{ infohashV1 }} }}"))
+        .await
+        .data
+        .into_json()
+        .unwrap()["torrent"]["infohashV1"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let link = |scope| {
+        let rig = &rig;
+        async move {
+            let response = rig
+                .execute_as_key(&format!("{{ torrent(id: {id}) {{ magnetLink }} }}"), scope)
+                .await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            response.data.into_json().unwrap()["torrent"]["magnetLink"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    let head = format!("magnet:?xt=urn:btih:{hash}&dn=one.mkv&xl=3000");
+    let tr = "&tr=http%3a%2f%2ft.invalid%2fannounce%3fpasskey%3dsecret";
+    let ws = "&ws=http%3a%2f%2fw.invalid%2fone.mkv%3ftoken%3dseed";
+    assert_eq!(link(CallerScope::Admin).await, format!("{head}{tr}{ws}"));
+    assert_eq!(link(CallerScope::Control).await, format!("{head}{tr}"));
+    assert_eq!(link(CallerScope::Read).await, head);
+}
+
+// The torrents of one page share one load of their links, made only when
+// `magnetLink` is selected; so do the torrents of one queue list. The
+// service counts each load, and the test reads that count around each
+// query.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_of_magnet_links_is_one_load() {
+    use tokio_stream::StreamExt;
+
+    let rig = rig().await;
+    rig.torrents.publish_to(rig.harness.handle.clone());
+    let mut ids = Vec::new();
+    for name in ["one.mkv", "two.mkv", "three.mkv"] {
+        let response = rig.execute(&submit(&metainfo(name, 3000, false), "")).await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        ids.push(
+            response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+                .as_u64()
+                .unwrap(),
+        );
+    }
+    let loads = || rig.torrents.magnet_loads();
+
+    let before = loads();
+    let plain = rig.execute("{ torrents { items { id name } } }").await;
+    assert!(plain.errors.is_empty(), "{:?}", plain.errors);
+    assert_eq!(loads(), before);
+
+    let before = loads();
+    let page = rig
+        .execute("{ torrents { items { id name magnetLink } } }")
+        .await;
+    assert!(page.errors.is_empty(), "{:?}", page.errors);
+    assert_eq!(loads(), before + 1);
+    let page = page.data.into_json().unwrap();
+    let items = page["torrents"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    for item in items {
+        let link = item["magnetLink"].as_str().unwrap();
+        let name = item["name"].as_str().unwrap();
+        assert!(link.contains(&format!("&dn={name}")), "{link}");
+    }
+
+    let before = loads();
+    let queue = rig
+        .execute(&format!(
+            "{{ queueItems(filter: {{ itemIds: [{}, {}] }}) {{ torrent {{ magnetLink }} }} }}",
+            ids[0], ids[2]
+        ))
+        .await;
+    assert!(queue.errors.is_empty(), "{:?}", queue.errors);
+    assert_eq!(loads(), before + 1);
+    let queue = queue.data.into_json().unwrap();
+    let links: Vec<&str> = queue["queueItems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["torrent"]["magnetLink"].as_str().unwrap())
+        .collect();
+    assert_eq!(links.len(), 2);
+    assert!(links.iter().any(|link| link.contains("&dn=one.mkv")));
+    assert!(links.iter().any(|link| link.contains("&dn=three.mkv")));
+
+    // A list that is pushed again on every change does not write links.
+    let request = Request::new(format!(
+        "subscription {{ torrentRowUpdates(ids: [{}]) {{ torrents {{ magnetLink }} }} }}",
+        ids[0]
+    ))
+    .data(CallerScope::Local)
+    .data(CallerIdentity::Local([7; 32]))
+    .data(rig.torrents.clone());
+    let refused = rig
+        .harness
+        .schema
+        .execute_stream(request)
+        .next()
+        .await
+        .expect("an answer");
+    assert_eq!(code(&refused).as_deref(), Some("INVALID_INPUT"));
+    assert!(refused.errors[0].message.contains("magnetLink"));
+}

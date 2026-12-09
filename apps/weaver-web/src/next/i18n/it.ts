@@ -2769,6 +2769,11 @@ export const nextIt: LocaleDictionary = {
   "next.torrent.forced": "Forzato",
   "next.torrent.unforced": "Non più forzato",
   "next.torrent.recheck": "Ricontrolla",
+  "next.torrent.copyMagnet": "Copia link magnet",
+  "next.torrent.copiedMagnet.one": "1 link magnet copiato",
+  "next.torrent.copiedMagnet.other": "{{count}} link magnet copiati",
+  "next.torrent.noMagnet": "La selezione non contiene torrent.",
+  "next.torrent.copyMagnetFailed": "Impossibile copiare il link magnet.",
   "next.torrent.recheckBody":
     "Ogni parte viene riletta dal disco e controllata di nuovo.",
   "next.torrent.filesMissingBody":

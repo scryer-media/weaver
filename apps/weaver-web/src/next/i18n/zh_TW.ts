@@ -2550,6 +2550,11 @@ export const nextZhTw: LocaleDictionary = {
   "next.torrent.forced": "已強制啟動",
   "next.torrent.unforced": "已取消強制啟動",
   "next.torrent.recheck": "重新檢查",
+  "next.torrent.copyMagnet": "複製磁力連結",
+  "next.torrent.copiedMagnet.one": "已複製 1 個磁力連結",
+  "next.torrent.copiedMagnet.other": "已複製 {{count}} 個磁力連結",
+  "next.torrent.noMagnet": "所選項目中沒有 Torrent。",
+  "next.torrent.copyMagnetFailed": "無法複製磁力連結。",
   "next.torrent.recheckBody": "會從磁碟讀取每個分塊並再次檢查。",
   "next.torrent.filesMissingBody":
     "此 Torrent 的檔案不在其資料夾中，因此無法繼續。請將檔案放回，或將 Torrent 移到存放這些檔案的資料夾。如果要重新開始下載，請重新檢查：磁碟上已有的資料會保留，其餘部分會重新取得。",

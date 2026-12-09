@@ -2802,6 +2802,11 @@ export const nextRu: LocaleDictionary = {
   "next.torrent.forced": "Запущен принудительно",
   "next.torrent.unforced": "Принудительный запуск отменён",
   "next.torrent.recheck": "Перепроверить",
+  "next.torrent.copyMagnet": "Копировать magnet-ссылку",
+  "next.torrent.copiedMagnet.one": "Скопирована 1 magnet-ссылка",
+  "next.torrent.copiedMagnet.other": "Скопировано magnet-ссылок: {{count}}",
+  "next.torrent.noMagnet": "В выборке нет торрентов.",
+  "next.torrent.copyMagnetFailed": "Не удалось скопировать magnet-ссылку.",
   "next.torrent.recheckBody":
     "Каждая часть будет прочитана с диска и проверена заново.",
   "next.torrent.filesMissingBody":

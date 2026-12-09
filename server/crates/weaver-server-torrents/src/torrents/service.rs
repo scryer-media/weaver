@@ -64,6 +64,7 @@ pub use completion::placing_end;
 pub mod disk_room;
 pub mod intake;
 pub mod live;
+pub mod magnet;
 pub mod moves;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
@@ -1015,6 +1016,9 @@ pub struct Inner {
     // How many views were built.
     #[cfg(any(test, feature = "test-support"))]
     views_built: std::sync::atomic::AtomicUsize,
+    // How many times magnet links were loaded.
+    #[cfg(any(test, feature = "test-support"))]
+    magnet_loads: std::sync::atomic::AtomicUsize,
     // Held by a test that counts what its own calls build: the tick's loop
     // takes it for each tick, so none runs while it is held.
     #[cfg(any(test, feature = "test-support"))]
@@ -1137,6 +1141,8 @@ impl TorrentService {
                 snapshot: snapshot::Snapshot::default(),
                 #[cfg(any(test, feature = "test-support"))]
                 views_built: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(any(test, feature = "test-support"))]
+                magnet_loads: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(any(test, feature = "test-support"))]
                 tick_hold: Arc::default(),
                 disk_waits: Mutex::default(),

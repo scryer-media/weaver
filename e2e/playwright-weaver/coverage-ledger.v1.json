@@ -1381,6 +1381,12 @@
       "owner": "torrents",
       "oracle": "unit-only",
       "rationale": "The facade tests write each global share-limit key through app/setPreferences with an admin key, read it back from app/preferences, and refuse a lesser key that names one; no release spec sets global share limits through the facade."
+    },
+    {
+      "name": "torrent-copy-magnet-link",
+      "owner": "ui-torrents",
+      "oracle": "unit-only",
+      "rationale": "The torrent service tests write the link per key scope, privacy and metadata and parse it back, the API tests read magnetLink per key and count one load per list, and the web unit tests join a selection's links and skip its usenet jobs; no release spec reads the clipboard."
     }
   ]
 }

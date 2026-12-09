@@ -53,6 +53,7 @@ mod completion;
 mod disk_room;
 mod intake;
 mod listing;
+mod magnet;
 mod memory;
 mod moves;
 mod pass;
