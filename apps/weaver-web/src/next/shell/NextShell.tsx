@@ -481,6 +481,10 @@ const RailHead = memo(function RailHead({
       count: downloadCount,
       end: false,
     },
+    // Upload is there only while posting or torrents are on, or a job is left.
+    ...(uploadShown
+      ? [{ to: "/upload", label: t("next.nav.upload"), icon: "post" as const }]
+      : []),
     {
       to: "/history",
       label: t("next.nav.history"),
@@ -495,10 +499,6 @@ const RailHead = memo(function RailHead({
       label: t("next.nav.analyzer"),
       icon: "inspectFile",
     },
-    // Upload is there only while posting or torrents are on, or a job is left.
-    ...(uploadShown
-      ? [{ to: "/upload", label: t("next.nav.upload"), icon: "post" as const }]
-      : []),
     { to: "/settings", label: t("nav.settings"), icon: "settings" },
   ];
 
