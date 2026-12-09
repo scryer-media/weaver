@@ -176,9 +176,9 @@ const uk: LocaleDictionary = {
   "metrics.queueDepthsChart": "Глибина черг",
   "metrics.queueDepthsDesc":
     "Зростання відставання на етапах завантаження, декодування, запису та відновлення.",
-  "metrics.activeWorkersChart": "Активні робочі потоки",
+  "metrics.activeWorkersChart": "Активні обробники",
   "metrics.activeWorkersDesc":
-    "Поточне навантаження робочих потоків на етапах перевірки, відновлення та розпакування.",
+    "Поточне навантаження обробників на етапах перевірки, відновлення та розпакування.",
   "metrics.writeBufferChart": "Буфер запису",
   "metrics.writeBufferDesc":
     "Байти та кількість сегментів у буфері, що очікують запису на диск.",

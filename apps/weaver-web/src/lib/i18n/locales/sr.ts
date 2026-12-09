@@ -178,9 +178,9 @@ const sr: LocaleDictionary = {
   "metrics.queueDepthsChart": "Дубина редова",
   "metrics.queueDepthsDesc":
     "Раст заостатка у фазама преузимања, декодирања, уписа и опоравка.",
-  "metrics.activeWorkersChart": "Активни радни процеси",
+  "metrics.activeWorkersChart": "Активни радници",
   "metrics.activeWorkersDesc":
-    "Тренутно оптерећење радних процеса у фазама провере, поправке и распакивања.",
+    "Тренутно оптерећење радника у фазама провере, поправке и распакивања.",
   "metrics.writeBufferChart": "Бафер уписа",
   "metrics.writeBufferDesc":
     "Бајтови и број сегмената у баферу који чекају упис на диск.",

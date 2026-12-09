@@ -185,7 +185,7 @@ export const nextEl: LocaleDictionary = {
   "next.downloads.bulk.paused.one": "Τέθηκε σε παύση 1 λήψη",
   "next.downloads.bulk.paused.other": "Τέθηκαν σε παύση {{count}} λήψεις",
   "next.downloads.bulk.pausedPartial":
-    "Σε παύση {{done}} από {{total}} — {{refused}} απορρίφθηκαν",
+    "Τέθηκαν σε παύση {{done}} από {{total}} — {{refused}} απορρίφθηκαν",
   "next.downloads.bulk.resumed.one": "Συνεχίστηκε 1 λήψη",
   "next.downloads.bulk.resumed.other": "Συνεχίστηκαν {{count}} λήψεις",
   "next.downloads.bulk.resumedPartial":
@@ -606,7 +606,7 @@ export const nextEl: LocaleDictionary = {
   "next.job.articles.one": "{{count}} άρθρο",
   "next.job.articles.other": "{{count}} άρθρα",
   "next.job.bytes": "Byte",
-  "next.job.payload": "Ωφέλιμο φορτίο",
+  "next.job.payload": "Περιεχόμενο",
   "next.job.sizeOf": "{{done}} από {{total}}",
   "next.job.recoverySet": "Σύνολο ανάκτησης",
   "next.job.nonePosted": "δεν δημοσιεύτηκε κανένα",
@@ -619,7 +619,7 @@ export const nextEl: LocaleDictionary = {
   "next.job.cancelBody":
     "Η λήψη σταματά και αφαιρείται από την ουρά. Τα μερικά δεδομένα καθαρίζονται ως συνήθως.",
   "next.job.forgetBody":
-    "Το Weaver παύει να αναγνωρίζει αυτή την κυκλοφορία ως διπλότυπο οποιασδήποτε έχει δει. Μια μελλοντική λήψη της ίδιας κυκλοφορίας θα θεωρηθεί νέα.",
+    "Το Weaver παύει να αναγνωρίζει αυτή την κυκλοφορία ως διπλότυπο οποιουδήποτε έχει ήδη δει. Μια μελλοντική λήψη της ίδιας κυκλοφορίας θα θεωρηθεί νέα.",
   "next.common.yes": "Ναι",
   "next.common.no": "Όχι",
   "next.monitoring.note": "πίεση ροής επεξεργασίας, πάροχοι, αποτυχίες",
@@ -672,7 +672,7 @@ export const nextEl: LocaleDictionary = {
   "next.monitoring.failures": "Αποτυχίες",
   "next.monitoring.failuresNote": "από τους μετρητές, από την εκκίνηση",
   "next.monitoring.usedPercent": "{{size}} σε χρήση · {{percent}}%",
-  "next.monitoring.allowance": "όριο {{size}}",
+  "next.monitoring.allowance": "επιτρεπόμενος όγκος {{size}}",
   "next.logs.buffered.one":
     "ζωντανή ροή · {{count}} γραμμή στην ενδιάμεση μνήμη",
   "next.logs.buffered.other":
@@ -694,13 +694,13 @@ export const nextEl: LocaleDictionary = {
   "next.logs.filter.preset.download": "Αποσφαλμάτωση λήψης",
   "next.logs.filter.preset.graphEngine": "Αποσφαλμάτωση μηχανής γράφου",
   "next.logs.filter.preset.everything": "Αποσφαλμάτωση όλων",
-  "next.logs.filter.preset.custom": "Προσαρμογή",
+  "next.logs.filter.preset.custom": "Προσαρμοσμένο",
   "next.logs.filter.directives": "Οδηγίες φίλτρου",
   "next.logs.filter.apply": "Εφαρμογή",
   "next.logs.filter.note": "Μέχρι την επανεκκίνηση",
   "next.logs.filter.failed":
     "Δεν ήταν δυνατή η αλλαγή του επιπέδου καταγραφής: {{error}}",
-  "next.system.note": "χρόνος εκτέλεσης, υλικό και αποθηκευτικός χώρος",
+  "next.system.note": "περιβάλλον εκτέλεσης, υλικό και αποθηκευτικός χώρος",
   "next.system.usedOf": "{{used}} από {{total}}",
   "next.system.copyFailed": "Δεν ήταν δυνατή η αντιγραφή στο πρόχειρο.",
   "next.system.copied": "Αντιγράφηκε",
@@ -786,7 +786,7 @@ export const nextEl: LocaleDictionary = {
   "next.secrets.saved": "Το μυστικό {{name}} αποθηκεύτηκε",
   "next.secrets.delete": "Διαγραφή μυστικού",
   "next.secrets.deleteBody":
-    "Διαγραφή του {{name}}; Αν κάποια εργασία το χρησιμοποιεί ακόμα, η διαγραφή δεν είναι δυνατή.",
+    "Διαγραφή του μυστικού {{name}}; Αν κάποια εργασία το χρησιμοποιεί ακόμα, η διαγραφή δεν είναι δυνατή.",
   "next.secrets.deleted": "Το μυστικό {{name}} διαγράφηκε",
   "next.settings.panel.scriptRuns": "Εκτελέσεις",
   "next.settings.panel.watchFolder": "Φάκελος παρακολούθησης",
@@ -939,7 +939,7 @@ export const nextEl: LocaleDictionary = {
   "next.general.unwantedExtensionAction":
     "Ενέργεια για ανεπιθύμητες επεκτάσεις",
   "next.general.unwantedExtensionActionHelp":
-    "Ένα αρχείο της λίστας δεν ανοίγει ποτέ ως αρχειοθήκη. Η «Αποτυχία εργασίας» απορρίπτει τη λήψη· η «Διαγραφή μόνο ανεπιθύμητων αρχείων» αφαιρεί αυτά τα αρχεία και παραδίδει τα υπόλοιπα ως μερική.",
+    "Ένα αρχείο της λίστας δεν ανοίγει ποτέ ως αρχειοθήκη. Η «Αποτυχία εργασίας» απορρίπτει τη λήψη· η «Διαγραφή μόνο ανεπιθύμητων αρχείων» αφαιρεί αυτά τα αρχεία και παραδίδει τα υπόλοιπα ως μερική λήψη.",
   "next.general.unwantedExtensionAction.fail": "Αποτυχία εργασίας",
   "next.general.unwantedExtensionAction.delete":
     "Διαγραφή μόνο ανεπιθύμητων αρχείων",
@@ -1123,7 +1123,7 @@ export const nextEl: LocaleDictionary = {
   "next.proxies.configPeers":
     "Αναφέρει {{count}} peer· διαβάστηκε μόνο το πρώτο.",
   "next.proxies.configIgnored":
-    "Αγνοήθηκαν τα {{fields}}, που δεν τα χρησιμοποιεί ένα proxy σήραγγας.",
+    "Αγνοήθηκαν τα πεδία {{fields}}, που δεν τα χρησιμοποιεί ένα proxy σήραγγας.",
   "next.proxies.configNatpmpOn":
     "Η προώθηση θύρας (NAT-PMP) ενεργοποιήθηκε, όπως ορίζει το αρχείο.",
   "next.proxies.configNatpmpOff":
@@ -1209,7 +1209,7 @@ export const nextEl: LocaleDictionary = {
   "next.dns.routeNeedsProxy":
     "Αυτή η διαδρομή έχει απευθείας σκέλος ή απευθείας εναλλακτική, όπου το proxy δεν μπορεί να απαντήσει σε DNS. Ορίστε της proxy ή ενεργοποιήστε την «Ερώτηση στο σύστημα σε σκέλος χωρίς proxy» στο προφίλ.",
   "next.dns.routeNeedsTunnelDns":
-    "Εδώ το DNS απαντά το proxy, αλλά αυτά τα proxy WireGuard δεν αναφέρουν διακομιστές DNS για τη σήραγγά τους: {{proxies}}. Προσθέστε σε καθένα τους διακομιστές DNS της σήραγγας.",
+    "Εδώ το proxy απαντά στα ερωτήματα DNS, αλλά αυτά τα proxy WireGuard δεν αναφέρουν διακομιστές DNS για τη σήραγγά τους: {{proxies}}. Προσθέστε σε καθένα τους διακομιστές DNS της σήραγγας.",
   "next.dns.wireShort.PLAIN": "Απλό",
   "next.dns.wireShort.TLS": "TLS",
   "next.dns.wireShort.HTTPS": "HTTPS",
@@ -1312,10 +1312,11 @@ export const nextEl: LocaleDictionary = {
   "next.proxies.configUnreadable":
     "Δεν ήταν δυνατή η ανάγνωση αυτού του αρχείου.",
   "next.proxies.configMissing":
-    "Το {{key}} λείπει από την ενότητα [{{section}}].",
-  "next.proxies.configBadKey": "Το {{key}} δεν είναι κλειδί WireGuard.",
+    "Το πεδίο {{key}} λείπει από την ενότητα [{{section}}].",
+  "next.proxies.configBadKey":
+    "Το πεδίο {{key}} δεν περιέχει κλειδί WireGuard.",
   "next.proxies.configBadEndpoint": "Το Endpoint δεν έχει τη μορφή host:port.",
-  "next.proxies.configBadNumber": "Το {{key}} δεν είναι αριθμός.",
+  "next.proxies.configBadNumber": "Το πεδίο {{key}} δεν είναι αριθμός.",
   "next.proxies.removeBody":
     "Ό,τι δρομολογείται μέσω αυτού του proxy περνά στην επόμενη διαδρομή του ή σε απευθείας σύνδεση, όταν επιτρέπεται.",
   "next.proxies.forgetKey": "Διαγραφή κλειδιού",
@@ -1344,7 +1345,7 @@ export const nextEl: LocaleDictionary = {
   "next.security.listenHelp":
     "Το Weaver απαντά από προεπιλογή στη 127.0.0.1, στην οποία έχει πρόσβαση μόνο αυτό το μηχάνημα. Χρησιμοποιήστε 0.0.0.0 για όλες τις διεπαφές. Ισχύει από την επόμενη επανεκκίνηση.",
   "next.security.listenPinnedHelp":
-    "Ορίζεται από τη μεταβλητή {{variable}} στο περιβάλλον του Weaver· αλλάξτε την στην ανάπτυξή σας.",
+    "Ορίζεται από τη μεταβλητή {{variable}} στο περιβάλλον του Weaver· αλλάξτε τη στην ανάπτυξή σας.",
   "next.security.listenPlaceholder": "{{address}} (προεπιλογή)",
   "next.security.browserAccess": "Πρόσβαση από πρόγραμμα περιήγησης",
   "next.security.accessPinnedHelp":
@@ -1358,7 +1359,7 @@ export const nextEl: LocaleDictionary = {
   "next.security.mcpEnabledHelp":
     "Επιτρέπει σε agents με κλειδί API να εκτελούν τις λειτουργίες των δεξιοτήτων διαχειριστή στο /mcp.",
   "next.security.signIn": "Σύνδεση",
-  "next.security.signedInAs": "συνδεδεμένος ως {{name}}",
+  "next.security.signedInAs": "σύνδεση ως {{name}}",
   "next.security.notConfigured": "δεν έχει ρυθμιστεί",
   "next.security.requireLogin": "Απαίτηση σύνδεσης",
   "next.security.requireLoginOffHelp":
@@ -1617,7 +1618,7 @@ export const nextEl: LocaleDictionary = {
   "next.postProcessing.chooseSecret": "Επιλογή μυστικού",
   "next.postProcessing.noSecret": "Κανένα μυστικό",
   "next.postProcessing.createSecret": "Δημιουργία νέου μυστικού…",
-  "next.postProcessing.inputIsSecret": "Το {{name}} είναι μυστικό",
+  "next.postProcessing.inputIsSecret": "Η είσοδος {{name}} είναι μυστικό",
   "next.postProcessing.undeclaredInput":
     "Δεν υπάρχει στην κεφαλίδα του σεναρίου.",
   "next.postProcessing.removeInput": "Αφαίρεση {{name}}",
@@ -1647,7 +1648,7 @@ export const nextEl: LocaleDictionary = {
   "next.postProcessing.timeoutHelp":
     "Το 0 χρησιμοποιεί την προεπιλογή: μία ημέρα για σενάριο μετεπεξεργασίας, το προεπιλεγμένο χρονικό όριο συμβάντων για τα υπόλοιπα. Το μέγιστο είναι 7 ημέρες.",
   "next.postProcessing.timeoutDefault": "Προεπιλογή",
-  "next.postProcessing.enabledFor": "{{name}} ενεργό",
+  "next.postProcessing.enabledFor": "Η εργασία {{name}} είναι ενεργή",
   "next.postProcessing.headerDrift":
     "Οι είσοδοι διαφέρουν από την κεφαλίδα του σεναρίου",
   "next.postProcessing.headerDriftBody":
@@ -1656,17 +1657,17 @@ export const nextEl: LocaleDictionary = {
   "next.postProcessing.reapplyBody":
     "Οι αποθηκευμένες τιμές διατηρούνται, οι νέες είσοδοι προστίθενται με τις προεπιλογές τους και οι είσοδοι που η κεφαλίδα δεν δηλώνει πλέον αφαιρούνται. Το έναυσμα δεν αλλάζει.",
   "next.postProcessing.reapplied":
-    "Το {{name}} εφαρμόστηκε ξανά από την κεφαλίδα του",
+    "Η εργασία {{name}} εφαρμόστηκε ξανά από την κεφαλίδα του σεναρίου",
   "next.postProcessing.setUpFromHeader": "Ρύθμιση εργασιών από την κεφαλίδα",
   "next.postProcessing.setUpFromHeaderHelp":
     "Δημιουργεί μια εργασία για κάθε έναυσμα που δηλώνει η κεφαλίδα του σεναρίου και δεν έχει ακόμα εργασία.",
   "next.postProcessing.setUpDone.one":
-    "Δημιουργήθηκε {{count}} εργασία για το {{name}}",
+    "Δημιουργήθηκε {{count}} εργασία για το σενάριο {{name}}",
   "next.postProcessing.setUpDone.other":
-    "Δημιουργήθηκαν {{count}} εργασίες για το {{name}}",
-  "next.postProcessing.instanceCreated": "Το {{name}} δημιουργήθηκε",
-  "next.postProcessing.instanceSaved": "Το {{name}} αποθηκεύτηκε",
-  "next.postProcessing.instanceDeleted": "Το {{name}} διαγράφηκε",
+    "Δημιουργήθηκαν {{count}} εργασίες για το σενάριο {{name}}",
+  "next.postProcessing.instanceCreated": "Η εργασία {{name}} δημιουργήθηκε",
+  "next.postProcessing.instanceSaved": "Η εργασία {{name}} αποθηκεύτηκε",
+  "next.postProcessing.instanceDeleted": "Η εργασία {{name}} διαγράφηκε",
   "next.postProcessing.deleteTitle": "Διαγραφή εργασίας",
   "next.postProcessing.deleteBody":
     "Η εργασία αφαιρείται, μαζί με τη θέση της σε όποια ροή. Το αρχείο του σεναρίου δεν αγγίζεται.",
@@ -1740,7 +1741,7 @@ export const nextEl: LocaleDictionary = {
   "next.providers.empty":
     "Δεν υπάρχουν πάροχοι ακόμα. Προσθέστε έναν για να ξεκινήσουν οι λήψεις.",
   "next.providers.add": "Προσθήκη παρόχου",
-  "next.providers.enabledAria": "{{host}} ενεργός",
+  "next.providers.enabledAria": "Ο πάροχος {{host}} είναι ενεργός",
   "next.providers.connection": "Σύνδεση",
   "next.providers.port": "Θύρα",
   "next.providers.username": "Όνομα χρήστη",
@@ -1994,7 +1995,7 @@ export const nextEl: LocaleDictionary = {
     "Σχεδόν κάθε πάροχος την προσφέρει. Η συνηθισμένη θύρα είναι 563 με TLS και 119 χωρίς.",
   "next.providers.certFingerprint": "Αποτύπωμα SHA-256: {{fingerprint}}",
   "next.providers.certIssuedFor":
-    "Το πιστοποιητικό αυτού του διακομιστή δεν καλύπτει το {{host}}. Έχει εκδοθεί για {{names}}. Εμπιστευτείτε το μόνο αν είστε βέβαιοι ότι είναι ο διακομιστής του παρόχου σας.",
+    "Το πιστοποιητικό αυτού του διακομιστή δεν καλύπτει το όνομα {{host}}. Έχει εκδοθεί για {{names}}. Εμπιστευτείτε το μόνο αν είστε βέβαιοι ότι είναι ο διακομιστής του παρόχου σας.",
   "next.providers.certNames": "Έχει εκδοθεί για {{names}}",
   "next.providers.certificateTrusted":
     "Το πιστοποιητικό θεωρείται αξιόπιστο για αυτόν τον πάροχο.",
@@ -2460,15 +2461,15 @@ export const nextEl: LocaleDictionary = {
   "next.networking.flow.dnsSaysTunnel":
     "{{profile}}: το Weaver ρωτά τους διακομιστές DNS της σήραγγας μέσω {{proxy}}.",
   "next.networking.flow.dnsSaysProxy":
-    "{{profile}}: το όνομα παραδίδεται στο {{proxy}}, που κάνει την αναζήτηση. Το Weaver δεν μπορεί να δει ή να ελέγξει αυτή την αναζήτηση.",
+    "{{profile}}: το όνομα παραδίδεται στο proxy {{proxy}}, που κάνει την αναζήτηση. Το Weaver δεν μπορεί να δει ή να ελέγξει αυτή την αναζήτηση.",
   "next.networking.flow.dnsSaysValidates":
     "Το Weaver ελέγχει το DNSSEC της απάντησης.",
   "next.networking.flow.dnsRefusedNoProxy":
-    "Το {{profile}} παραδίδει τα ονόματα στο proxy, και αυτό το σκέλος δεν έχει proxy, οπότε οι συνδέσεις του αποτυγχάνουν.",
+    "Το προφίλ {{profile}} παραδίδει τα ονόματα στο proxy, και αυτό το σκέλος δεν έχει proxy, οπότε οι συνδέσεις του αποτυγχάνουν.",
   "next.networking.flow.dnsRefusedNoTunnelDns":
-    "Το {{profile}} ρωτά το DNS σήραγγας του {{proxy}}, που δεν καταχωρίζει διακομιστές, οπότε οι συνδέσεις αυτού του σκέλους αποτυγχάνουν.",
+    "Το προφίλ {{profile}} ρωτά το DNS σήραγγας του proxy {{proxy}}, που δεν καταχωρίζει διακομιστές, οπότε οι συνδέσεις αυτού του σκέλους αποτυγχάνουν.",
   "next.networking.flow.dnsRefusedValidate":
-    "Το {{profile}} ελέγχει το DNSSEC, και μόνο οι αναζητήσεις μιας σήραγγας WireGuard μπορούν να ελεγχθούν, οπότε οι συνδέσεις αυτού του σκέλους αποτυγχάνουν.",
+    "Το προφίλ {{profile}} ελέγχει το DNSSEC, και μόνο οι αναζητήσεις μιας σήραγγας WireGuard μπορούν να ελεγχθούν, οπότε οι συνδέσεις αυτού του σκέλους αποτυγχάνουν.",
   "next.networking.flow.dnsEditProfile": "Επεξεργασία προφίλ DNS {{profile}}",
   "next.networking.flow.dnsEditList":
     "Επεξεργασία λίστας διακομιστών DNS {{list}}",
@@ -2569,7 +2570,7 @@ export const nextEl: LocaleDictionary = {
     "Ένα εξαναγκασμένο torrent, ή ένα χωρίς όριο seeding, κάνει seeding μέχρι το «Διακοπή τώρα».",
   "next.torrents.basePort": "Βασική θύρα",
   "next.torrents.basePortPinnedHelp":
-    "Ορίζεται από τη μεταβλητή {{variable}} στο περιβάλλον του Weaver· αλλάξτε την στην ανάπτυξή σας.",
+    "Ορίζεται από τη μεταβλητή {{variable}} στο περιβάλλον του Weaver· αλλάξτε τη στην ανάπτυξή σας.",
   "next.torrents.announcePort": "Θύρα ανακοίνωσης",
   "next.torrents.upnp": "UPnP",
   "next.torrents.sslEnabled": "Torrent SSL",
@@ -2628,7 +2629,7 @@ export const nextEl: LocaleDictionary = {
     "και κάθε κεντρικός υπολογιστής κάτω από αυτόν",
   "next.torrents.trackerRuleHostOnly": "μόνο αυτός ο κεντρικός υπολογιστής",
   "next.torrents.trackerRuleHostLocked":
-    "ορίζεται από το αρχείο tracker του {{name}}",
+    "ορίζεται από το αρχείο tracker του torrent {{name}}",
   "next.torrents.trackerRuleHostAdd": "Προσθήκη",
   "next.torrents.trackerRuleHostsMore": "{{host}} +{{count}}",
   "next.torrents.trackerRuleHostsNone":
@@ -2677,7 +2678,7 @@ export const nextEl: LocaleDictionary = {
   "next.torrents.trackerFileArchivePasswords": "Κωδικοί αρχειοθηκών",
   "next.torrents.trackerFileUnbind": "Αποσύνδεση",
   "next.torrents.trackerFileUnbindBody":
-    "Κάθε τιμή παραμένει και μπορεί να επεξεργαστεί.",
+    "Κάθε τιμή παραμένει και μπορείτε να την επεξεργαστείτε.",
   "next.torrents.trackerRuleCertificatePem": "Πιστοποιητικό",
   "next.torrents.trackerRulePrivateKey": "Ιδιωτικό κλειδί",
   "next.torrents.trackerRulesEmpty": "Δεν υπάρχουν κανόνες tracker.",
@@ -2745,7 +2746,7 @@ export const nextEl: LocaleDictionary = {
   "next.seeding.minutes": "λεπ.",
   "next.seeding.hours": "ώρ.",
   "next.seeding.days": "ημ.",
-  "next.seeding.mode": "Επιτευχθέντες στόχοι",
+  "next.seeding.mode": "Απαιτούμενοι στόχοι",
   "next.seeding.modeAny": "Οποιοσδήποτε",
   "next.seeding.modeAll": "Όλοι",
   "next.seeding.action": "Έπειτα",
@@ -2802,7 +2803,7 @@ export const nextEl: LocaleDictionary = {
   "next.torrent.force": "Εξαναγκασμός",
   "next.torrent.superSeeding": "Super seeding",
   "next.torrent.superSeedingConfirm":
-    "Το super seeding δεν σας κάνει να κάνετε περισσότερο ή ταχύτερο seeding. Χρησιμοποιήστε το μόνο αν ανεβάζετε εσείς αυτό το torrent, αν το επιτρέπει ο tracker σας ή αν ξέρετε ακριβώς τι κάνετε.",
+    "Το super seeding δεν κάνει το seeding σας μεγαλύτερο ή ταχύτερο. Χρησιμοποιήστε το μόνο αν ανεβάζετε εσείς αυτό το torrent, αν το επιτρέπει ο tracker σας ή αν ξέρετε ακριβώς τι κάνετε.",
   "next.torrent.needsCertificate": "Χρειάζεται πιστοποιητικό",
   "next.torrent.checkingResumeData": "Έλεγχος δεδομένων συνέχισης",
   "next.torrent.filesMissing": "Λείπουν αρχεία",
@@ -2917,7 +2918,7 @@ export const nextEl: LocaleDictionary = {
   "next.torrent.priority.HIGH": "Υψηλή",
   "next.torrent.priority.MAXIMUM": "Μέγιστη",
   "next.torrent.selectFiles": "Επιλογή όλων των αρχείων",
-  "next.torrent.filePriority": "Προτεραιότητα του {{name}}",
+  "next.torrent.filePriority": "Προτεραιότητα αρχείου {{name}}",
   "next.torrent.sequential": "Διαδοχική λήψη",
   "next.torrent.firstLastPieceFirst": "Πρώτα το πρώτο και το τελευταίο κομμάτι",
   "next.torrent.unpacking": "Αποσυμπίεση",
@@ -2950,7 +2951,7 @@ export const nextEl: LocaleDictionary = {
   "next.networking.testVia.paths": "Διαδρομές",
   "next.networking.testVia.passed": "Επιτυχία",
   "next.networking.testVia.failed": "Αποτυχία",
-  "next.networking.testVia.failedAt": "Αποτυχία στο {{name}}",
+  "next.networking.testVia.failedAt": "Αποτυχία σε: {{name}}",
   "next.networking.testVia.source": "προέλευση {{address}}",
   "next.networking.testVia.resolvedLiteral": "διεύθυνση",
   "next.networking.testVia.resolvedSystem": "το σύστημα",
@@ -3123,11 +3124,11 @@ export const nextEl: LocaleDictionary = {
   "next.networking.speed.failure.HTTP_STATUS":
     "Ο πάροχος απάντησε HTTP {{status}}.",
   "next.networking.speed.failure.TLS_VERIFICATION":
-    "Η επαλήθευση TLS για το {{host}} απέτυχε.",
+    "Η επαλήθευση TLS για τον κεντρικό υπολογιστή {{host}} απέτυχε.",
   "next.networking.speed.failure.UNRESOLVED":
-    "Δεν ήταν δυνατή η επίλυση του {{host}}.",
+    "Δεν ήταν δυνατή η επίλυση του ονόματος {{host}}.",
   "next.networking.speed.failure.ADDRESS_NOT_ALLOWED":
-    "Το {{host}} επιλύεται σε διεύθυνση που δεν επιτρέπεται.",
+    "Το όνομα {{host}} επιλύεται σε διεύθυνση που δεν επιτρέπεται.",
   "next.networking.speed.failure.EGRESS_QUOTA_USED":
     "Η διεπαφή εξόδου έχει εξαντλήσει την ποσόστωση λήψης της.",
   "next.networking.speed.failure.NO_LEG_UP":
@@ -3329,7 +3330,7 @@ export const nextEl: LocaleDictionary = {
   "next.integrity.noFailuresBody":
     "Οι αποτυχημένες εργασίες εμφανίζονται εδώ ανά αιτία.",
   "next.integrity.cause.repair": "Η επιδιόρθωση απέτυχε",
-  "next.integrity.cause.password": "Λάθος κωδικός ή λείπει",
+  "next.integrity.cause.password": "Λάθος κωδικός ή δεν δόθηκε κωδικός",
   "next.integrity.cause.disk_full": "Ο δίσκος είναι γεμάτος",
   "next.integrity.cause.unpack": "Η αποσυμπίεση απέτυχε",
   "next.integrity.cause.move": "Η μετακίνηση απέτυχε",
@@ -3499,20 +3500,21 @@ export const nextEl: LocaleDictionary = {
   "next.refusal.VPN_SESSION_REJECTED":
     "Ο πάροχος απέρριψε τη συνεδρία. Συνδεθείτε ξανά.",
   "next.refusal.VPN_PROVIDER_UNREACHABLE":
-    "Καμία διαδρομή της προεπιλεγμένης εξερχόμενης διαδρομής δεν έφτασε στο {{host}}.",
+    "Καμία διαδρομή της προεπιλεγμένης εξερχόμενης διαδρομής δεν έφτασε στον κεντρικό υπολογιστή {{host}}.",
   "next.refusal.VPN_PROVIDER_DNS_FAILED":
-    "Δεν ήταν δυνατή η επίλυση του {{host}} στην προεπιλεγμένη εξερχόμενη διαδρομή.",
+    "Δεν ήταν δυνατή η επίλυση του ονόματος {{host}} στην προεπιλεγμένη εξερχόμενη διαδρομή.",
   "next.refusal.VPN_PROVIDER_ADDRESS_REFUSED":
-    "Το {{host}} επιλύεται σε ιδιωτική ή τοπική διεύθυνση, οπότε το Weaver δεν επικοινώνησε μαζί του. Αν ένα φίλτρο DNS αποκλείει αυτόν τον κεντρικό υπολογιστή, επιτρέψτε τον.",
+    "Το όνομα {{host}} επιλύεται σε ιδιωτική ή τοπική διεύθυνση, οπότε το Weaver δεν επικοινώνησε με αυτόν τον κεντρικό υπολογιστή. Αν ένα φίλτρο DNS τον αποκλείει, επιτρέψτε τον.",
   "next.refusal.VPN_PROVIDER_TLS_FAILED":
-    "Δεν ήταν δυνατή η επαλήθευση του πιστοποιητικού του {{host}}. Αυτό μπορεί να το προκαλέσει ένα proxy ή ένα εργαλείο ασφαλείας που επιθεωρεί το HTTPS.",
-  "next.refusal.VPN_PROVIDER_TIMED_OUT": "Το {{host}} δεν απάντησε εγκαίρως.",
+    "Δεν ήταν δυνατή η επαλήθευση του πιστοποιητικού του κεντρικού υπολογιστή {{host}}. Αυτό μπορεί να το προκαλέσει ένα proxy ή ένα εργαλείο ασφαλείας που επιθεωρεί το HTTPS.",
+  "next.refusal.VPN_PROVIDER_TIMED_OUT":
+    "Ο κεντρικός υπολογιστής {{host}} δεν απάντησε εγκαίρως.",
   "next.refusal.VPN_PROVIDER_CONNECTION_REFUSED":
-    "Το {{host}} απέρριψε τη σύνδεση. Αν ένα φίλτρο DNS αποκλείει αυτόν τον κεντρικό υπολογιστή, επιτρέψτε τον.",
+    "Ο κεντρικός υπολογιστής {{host}} απέρριψε τη σύνδεση. Αν ένα φίλτρο DNS τον αποκλείει, επιτρέψτε τον.",
   "next.refusal.VPN_PROVIDER_CONNECTION_FAILED":
-    "Το {{host}} έκλεισε τη σύνδεση πριν απαντήσει.",
+    "Ο κεντρικός υπολογιστής {{host}} έκλεισε τη σύνδεση πριν απαντήσει.",
   "next.refusal.VPN_PROVIDER_REDIRECTED":
-    "Το {{host}} απάντησε με ανακατεύθυνση, την οποία το Weaver δεν ακολουθεί για αυτό το αίτημα.",
+    "Ο κεντρικός υπολογιστής {{host}} απάντησε με ανακατεύθυνση, την οποία το Weaver δεν ακολουθεί για αυτό το αίτημα.",
   "next.refusal.VPN_PROVIDER_BAD_RESPONSE":
     "Δεν ήταν δυνατή η ανάγνωση της απάντησης του παρόχου.",
   "next.refusal.VPN_PROVIDER_ERROR":
@@ -3524,7 +3526,7 @@ export const nextEl: LocaleDictionary = {
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Επιλέξτε από 1 έως {{max}} διαφορετικούς διακομιστές.",
   "next.posting.refusal.POSTING_DISABLED":
-    "Η δημοσίευση είναι απενεργοποιημένη. Ενεργοποιήστε την στις Ρυθμίσεις.",
+    "Η δημοσίευση είναι απενεργοποιημένη. Ενεργοποιήστε τη στις Ρυθμίσεις.",
   "next.posting.refusal.POSTING_NO_GROUPS":
     "Δώστε τουλάχιστον μία ομάδα ειδήσεων, για αυτή την εργασία, το προφίλ της ή τις προεπιλογές σας.",
   "next.posting.refusal.POSTING_NO_FROM":
@@ -3594,7 +3596,7 @@ export const nextEl: LocaleDictionary = {
   "next.posting.torrentFormat.V2": "v2",
   "next.posting.openTorrent": "Άνοιγμα torrent",
   "next.posting.downloadTorrent": "Λήψη .torrent",
-  "next.posting.torrentFileSaved": "Αποθηκεύτηκε το {{name}}.torrent.",
+  "next.posting.torrentFileSaved": "Αποθηκεύτηκε: {{name}}.torrent.",
   "next.posting.torrentFileFailed": "Δεν ήταν δυνατή η λήψη του .torrent.",
   "next.posting.addTrackerTorrent": "Προσθήκη του .torrent του tracker",
   "next.posting.trackerTorrentFailed":
@@ -3602,7 +3604,7 @@ export const nextEl: LocaleDictionary = {
   "next.posting.trackerOutcome.REPLACED":
     "Το αντίγραφο του tracker κάνει πλέον seeding στη θέση του torrent που δημιουργήθηκε.",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
-    "Γίνεται ήδη seeding: οι tracker του tracker προστέθηκαν σε αυτό.",
+    "Γίνεται ήδη seeding: προστέθηκαν σε αυτό οι tracker του αντιγράφου του tracker.",
   "next.posting.help.torrentSource":
     "Ένα αρχείο ή φάκελος μέσα σε φάκελο όπου μπορούν να αποθηκεύονται λήψεις.",
   "next.posting.help.torrentFormat":
@@ -3626,7 +3628,7 @@ export const nextEl: LocaleDictionary = {
   "next.posting.jobGone": "Η εργασία δεν βρέθηκε",
   "next.posting.jobGoneBody": "Αυτή η εργασία αποστολής δεν υπάρχει πλέον.",
   "next.posting.downloadNzb": "Λήψη NZB",
-  "next.posting.downloadFailedNzb": "Λήψη NZB αποτυχημένων",
+  "next.posting.downloadFailedNzb": "Λήψη ελλιπούς NZB",
   "next.posting.nzbFailed": "Δεν ήταν δυνατή η λήψη του NZB.",
   "next.posting.nzbSaved": "Αποθηκεύτηκε: {{name}}.",
   "next.posting.remove": "Αφαίρεση εργασίας",

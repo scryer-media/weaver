@@ -177,9 +177,9 @@ const pl: LocaleDictionary = {
   "metrics.queueDepthsChart": "Głębokość kolejek",
   "metrics.queueDepthsDesc":
     "Narastanie zaległości na etapach pobierania, dekodowania, zapisu i odzyskiwania.",
-  "metrics.activeWorkersChart": "Aktywne wątki robocze",
+  "metrics.activeWorkersChart": "Aktywne procesy robocze",
   "metrics.activeWorkersDesc":
-    "Bieżące obciążenie wątków roboczych na etapach weryfikacji, naprawy i rozpakowywania.",
+    "Bieżące obciążenie procesów roboczych na etapach weryfikacji, naprawy i rozpakowywania.",
   "metrics.writeBufferChart": "Bufor zapisu",
   "metrics.writeBufferDesc":
     "Bajty i segmenty w buforze, czekające na zapis na dysk.",

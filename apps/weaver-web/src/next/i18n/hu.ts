@@ -25,9 +25,9 @@ export const nextHu: LocaleDictionary = {
   "next.shell.noTraffic": "még nincs forgalom",
   "next.shell.limit": "korlát: {{value}} {{unit}}",
   "next.shell.scheduledLimit": "ütemezett korlát: {{value}} {{unit}}",
-  "next.shell.usenetDown": "Usenet le",
-  "next.shell.torrentDown": "Torrent le",
-  "next.shell.torrentUp": "Torrent fel",
+  "next.shell.usenetDown": "Usenet letöltés",
+  "next.shell.torrentDown": "Torrent letöltés",
+  "next.shell.torrentUp": "Torrent feltöltés",
   "next.title.paused": "Szüneteltetve - Weaver",
   "next.title.speed": "{{speed}} - Weaver",
 
@@ -259,7 +259,7 @@ export const nextHu: LocaleDictionary = {
   "next.folders.choose": "Mappa kiválasztása",
   "next.folders.readFailed": "A mappát nem sikerült beolvasni.",
   "next.folders.createFailed": "A mappa nem jött létre.",
-  "next.folders.use": "Ennek a mappának a használata",
+  "next.folders.use": "E mappa használata",
   "next.folders.path": "Mappa útvonala",
   "next.folders.go": "Ugrás",
   "next.folders.filter": "Mappák szűrése",
@@ -279,7 +279,7 @@ export const nextHu: LocaleDictionary = {
   "next.folders.create": "Mappa létrehozása",
   "next.folders.browse": "Tallózás",
   "next.files.choose": "Fájl kiválasztása",
-  "next.files.use": "Ennek a fájlnak a használata",
+  "next.files.use": "E fájl használata",
   "next.files.filter": "Fájlok és mappák szűrése",
   "next.files.name": "Név",
   "next.files.empty": "Itt nincs semmi.",
@@ -471,7 +471,7 @@ export const nextHu: LocaleDictionary = {
   "next.job.stoppedReason":
     "a feldolgozási lánc nem tudta befejezni a feladatot",
   "next.job.deliveredInPart": "Részben kézbesítve: {{time}} · {{reason}}",
-  "next.job.partialReason": "néhány fájl nem volt kézbesíthető épen",
+  "next.job.partialReason": "néhány fájlt nem sikerült épen kézbesíteni",
   "next.job.finished": "Befejezve: {{time}}",
   "next.job.endToEnd": "teljes folyamat: {{span}}",
   "next.job.repairedBeforeMoving": "áthelyezés előtt javítva",
@@ -488,7 +488,7 @@ export const nextHu: LocaleDictionary = {
   "next.job.report.reprocessing": "Újrafeldolgozás a lemezen lévő adatokból",
   "next.job.report.removed": "Eltávolítva az előzményekből",
   "next.job.report.cancelled": "Letöltés megszakítva",
-  "next.job.report.forgotten": "Azonosság elfelejtve",
+  "next.job.report.forgotten": "Azonosító elfelejtve",
   "next.job.reprocess": "Újrafeldolgozás",
   "next.job.retryNoLimit": "Újrapróbálás korlát nélkül",
   "next.job.pipeline": "Feldolgozási lánc",
@@ -514,7 +514,7 @@ export const nextHu: LocaleDictionary = {
   "next.job.while.EXTRACTING": "kicsomagolás közben",
   "next.job.while.MOVING": "áthelyezés közben",
   "next.job.thisPhase": "ez a fázis",
-  "next.job.overDownloading": "{{span}} letöltés alatt",
+  "next.job.overDownloading": "{{span}} letöltési idő alatt",
   "next.job.recovery": "Helyreállítás",
   "next.job.saved": "Megtakarítva",
   "next.job.noSetPosted": "nincs posztolt helyreállítási készlet",
@@ -549,7 +549,7 @@ export const nextHu: LocaleDictionary = {
     "Húzzon ide egy .nzb, .nzb.gz vagy .torrent fájlt, vagy kattintson a kiválasztáshoz",
   "next.analyzer.dropZoneNzb":
     "Húzzon ide egy .nzb vagy .nzb.gz fájlt, vagy kattintson a kiválasztáshoz",
-  "next.analyzer.magnet": "Magnet-hivatkozás",
+  "next.analyzer.magnet": "Magnet link",
   "next.analyzer.analyze": "Elemzés",
   "next.analyzer.analyzing": "Elemzés…",
   "next.analyzer.failed": "A fájlt nem sikerült elemezni.",
@@ -583,12 +583,12 @@ export const nextHu: LocaleDictionary = {
   "next.job.scriptOutputGone": "A teljes kimenet már nincs megőrizve.",
   "next.job.scriptOutputTruncated":
     "Csak a kimenet utolsó 32 KB-ja maradt meg.",
-  "next.job.duplicateIdentity": "Duplikátumazonosság",
+  "next.job.duplicateIdentity": "Duplikátum-azonosító",
   "next.job.lifecycle": "Életciklus",
   "next.job.normalised": "Normalizált",
   "next.job.group": "Csoport",
   "next.job.noGroup": "nincs tartalmi csoport",
-  "next.job.forgetIdentity": "Azonosság elfelejtése",
+  "next.job.forgetIdentity": "Azonosító elfelejtése",
   "next.job.jobId": "Feladatazonosító",
   "next.job.originalTitle": "Eredeti NZB-cím",
   "next.job.originalTorrentName": "Eredeti torrentnév",
@@ -717,7 +717,7 @@ export const nextHu: LocaleDictionary = {
   "next.system.totalMemory": "Teljes memória",
   "next.system.availableAtStartup": "Elérhető induláskor",
   "next.system.containerLimit": "Konténerkorlát",
-  "next.system.effectiveLimit": "Érvényes korlát",
+  "next.system.effectiveLimit": "Tényleges korlát",
   "next.system.articleCache": "Használt cikkgyorsítótár",
   "next.system.primaryStorage": "Elsődleges tárhely",
   "next.system.primaryStorageNote": "induláskor mérve",
@@ -826,7 +826,7 @@ export const nextHu: LocaleDictionary = {
     "Részleges átfedés valamivel, amit a Weaver már látott.",
   "next.general.duplicate.normalizedName": "Azonos normalizált név",
   "next.general.duplicate.normalizedNameHelp":
-    "Olyan kiadás, amelynek neve egyezik a kis- és nagybetűk, a szóközök és a címkék eltávolítása után.",
+    "Olyan kiadás, amelynek neve a kis- és nagybetűk, a szóközök és a címkék figyelmen kívül hagyásával egyezik.",
   "next.general.language": "Nyelv",
   "next.general.languageHelp": "Csak erre a böngészőre vonatkozik.",
   "next.shell.theme": "Téma",
@@ -895,7 +895,7 @@ export const nextHu: LocaleDictionary = {
     "Peerek kérése a trackerektől, a DHT-tól és az LSD-től",
   "next.status.wait.fetch_waiting": "Nincs peer a trackerektől",
   "next.status.wait.login_refused":
-    "Várakozás: a bejelentkezést elutasította: {{server}}",
+    "Várakozás: {{server}} elutasította a bejelentkezést",
   "next.status.wait.connections_posting":
     "Várakozás kapcsolatra: a feltöltések mindet használják",
   "next.status.wait.byte_pressure":
@@ -1067,7 +1067,7 @@ export const nextHu: LocaleDictionary = {
     "Az élő mód fájlrendszer-eseményeket használ; a lekérdezés időzítve újraolvassa a mappát. Hálózati megosztásokhoz általában lekérdezés kell.",
   "next.watchFolder.folder": "Mappa",
   "next.watchFolder.folderHelp":
-    "Minden ide helyezett .nzb sorba kerül, majd félre lesz téve.",
+    "Minden ide helyezett .nzb sorba kerül, majd félrekerül.",
   "next.watchFolder.pollInterval": "Lekérdezési időköz",
   "next.watchFolder.settleTime": "Várakozási idő",
   "next.watchFolder.settleTimeHelp":
@@ -1175,15 +1175,15 @@ export const nextHu: LocaleDictionary = {
   "next.dns.transit.EGRESS": "A kimeneten át",
   "next.dns.transit.PROXY": "A proxyn át",
   "next.dns.transitHelp":
-    "A „proxyn át” a szakasz aktív proxyjának utolsó ugrásán keresztül kérdez. A proxy nélküli szakasz vagy fokozat a kimenetéről kérdez.",
-  "next.dns.systemFallback": "A rendszer kérdezése proxy nélküli szakaszon",
+    "A „proxyn át” az ág aktív proxyjának utolsó ugrásán keresztül kérdez. A proxy nélküli ág vagy fokozat a saját kimenetéről kérdez.",
+  "next.dns.systemFallback": "A rendszer kérdezése proxy nélküli ágon",
   "next.dns.systemFallbackHelp":
-    "Kikapcsolva: közvetlen szakaszú vagy közvetlen tartalékú útvonal nem használhatja ezt a profilt.",
+    "Kikapcsolva: közvetlen ágú vagy közvetlen tartalékú útvonal nem használhatja ezt a profilt.",
   "next.dns.systemFallbackOn": "Rendszer, ahol nincs proxy",
   "next.dns.routeNeedsWireGuard":
-    "Itt csak WireGuard-proxy válaszai ellenőrizhetők, ezért az útvonal minden szakaszának WireGuard-proxyban kell végződnie, közvetlen szakasz és közvetlen tartalék nélkül.",
+    "Itt csak WireGuard-proxy válaszai ellenőrizhetők, ezért az útvonal minden ágának WireGuard-proxyban kell végződnie, közvetlen ág és közvetlen tartalék nélkül.",
   "next.dns.routeNeedsProxy":
-    "Ennek az útvonalnak közvetlen szakasza vagy közvetlen tartaléka van, ahol a proxy nem tud DNS-re válaszolni. Adjon meg hozzá proxyt, vagy kapcsolja be a profilban „A rendszer kérdezése proxy nélküli szakaszon” beállítást.",
+    "Ennek az útvonalnak közvetlen ága vagy közvetlen tartaléka van, ahol a proxy nem tud DNS-re válaszolni. Adjon meg hozzá proxyt, vagy kapcsolja be a profilban „A rendszer kérdezése proxy nélküli ágon” beállítást.",
   "next.dns.routeNeedsTunnelDns":
     "Itt a proxy válaszol a DNS-re, de ezek a WireGuard-proxyk nem adnak meg DNS-szervert az alagútjukhoz: {{proxies}}. Adja meg mindegyiknél az alagút DNS-szervereit.",
   "next.dns.wireShort.PLAIN": "Titkosítatlan",
@@ -1265,7 +1265,7 @@ export const nextHu: LocaleDictionary = {
   "next.proxies.username": "Felhasználónév",
   "next.proxies.password": "Jelszó",
   "next.proxies.sshKeyHelp":
-    "Ed25519- vagy ML-DSA- (ssh-mldsa44-ed25519) kulcsok.",
+    "Ed25519- vagy ML-DSA-kulcs (ssh-mldsa44-ed25519).",
   "next.proxies.passphrase": "Kulcs jelmondata",
   "next.proxies.connection": "Kapcsolat",
   "next.proxies.tunnel": "Alagút",
@@ -1304,9 +1304,9 @@ export const nextHu: LocaleDictionary = {
   "next.security.scope.control": "A sor vezérlése",
   "next.security.scope.admin": "Teljes körű adminisztráció",
   "next.security.listenSaved":
-    "Figyelési cím mentve – az alkalmazáshoz indítsa újra a Weavert",
+    "Figyelési cím mentve – az érvényesítéshez indítsa újra a Weavert",
   "next.security.listenCleared":
-    "Figyelési cím törölve – a Weaver a következő újraindításkor visszatér erre a gépre",
+    "Figyelési cím törölve – a következő újraindítástól a Weaver ismét csak erről a gépről érhető el",
   "next.security.policyApplied": "Hozzáférési szabály alkalmazva",
   "next.security.passwordsMismatch": "A két jelszó nem egyezik.",
   "next.security.credentialsRequired": "Felhasználónév és jelszó is szükséges.",
@@ -1317,11 +1317,11 @@ export const nextHu: LocaleDictionary = {
   "next.security.listenHelp":
     "A Weaver alapértelmezés szerint a 127.0.0.1 címen válaszol, amelyet csak ez a gép ér el. A 0.0.0.0 minden interfészt jelent. A következő újraindításkor lép életbe.",
   "next.security.listenPinnedHelp":
-    "A Weaver környezetében rögzíti: {{variable}}; a telepítésben módosítsa.",
+    "A Weaver környezetében rögzítve: {{variable}}; inkább a telepítésben módosítsa.",
   "next.security.listenPlaceholder": "{{address}} (alapértelmezett)",
   "next.security.browserAccess": "Böngészős hozzáférés",
   "next.security.accessPinnedHelp":
-    "A Weaver környezetében kezeli: {{variable}}.",
+    "A Weaver környezetében kezelve: {{variable}}.",
   "next.security.accessHelp":
     "Ki használhatja a webes felületet bejelentkezés nélkül.",
   "next.security.trustedNetworks": "Megbízható hálózatok",
@@ -1329,7 +1329,7 @@ export const nextHu: LocaleDictionary = {
     "Soronként egy CIDR. Az ezekbe a tartományokba eső böngészőknek nem kell bejelentkezniük.",
   "next.security.mcpEnabled": "MCP-szerver engedélyezése",
   "next.security.mcpEnabledHelp":
-    "Lehetővé teszi, hogy az API-kulccsal rendelkező ügynökök a /mcp címen futtassák az operátori készségek műveleteit.",
+    "Lehetővé teszi, hogy az API-kulccsal rendelkező ügynökök a /mcp címen futtassák az üzemeltetői készségek műveleteit.",
   "next.security.signIn": "Bejelentkezés",
   "next.security.signedInAs": "bejelentkezve: {{name}}",
   "next.security.notConfigured": "nincs beállítva",
@@ -1415,7 +1415,7 @@ export const nextHu: LocaleDictionary = {
     "A továbbítási fejléceket csak ezekről a címekről vagy CIDR-ekről fogadja el. Csak a saját telepítésében futó proxykat sorolja fel.",
   "next.security.thisBrowser": "Ez a böngésző",
   "next.security.connectionHelp":
-    "A kapcsolat partnercíme, és a kliens címe, amelyet a Weaver ebből határozott meg.",
+    "A kapcsolat távoli címe, és a kliens címe, amelyet a Weaver ebből határozott meg.",
   "next.security.headersIgnored":
     "A továbbítási fejlécek figyelmen kívül maradtak.",
   "next.security.unknown": "ismeretlen",
@@ -1430,7 +1430,7 @@ export const nextHu: LocaleDictionary = {
   "next.security.draftLocksOut":
     "Ez a böngésző többé nem kaphatna megjegyzett munkamenetet.",
   "next.security.policyInvalid":
-    "A mentett megjegyzettmunkamenet-hálózatok érvénytelenek, ezért a Weaver minden megjegyzett munkamenetet elutasít. Javítsa őket alább.",
+    "A megjegyzett munkamenetekhez mentett hálózatok érvénytelenek, ezért a Weaver minden megjegyzett munkamenetet elutasít. Javítsa őket alább.",
   "next.security.networkSaved":
     "Hálózati hozzáférés mentve. A figyelési cím módosítása a következő újraindításkor lép életbe.",
   "next.security.lockoutTitle": "Ez a böngésző többé nem jegyezhető meg",
@@ -1446,9 +1446,9 @@ export const nextHu: LocaleDictionary = {
   "next.backup.readDone": "Archívum beolvasva.",
   "next.backup.staging": "A visszaállítás előkészítése…",
   "next.backup.staged.one":
-    "Visszaállítás előkészítve · {{count}} letöltés az előzményekben · az alkalmazáshoz indítsa újra a Weavert",
+    "Visszaállítás előkészítve · {{count}} letöltés az előzményekben · az érvényesítéshez indítsa újra a Weavert",
   "next.backup.staged.other":
-    "Visszaállítás előkészítve · {{count}} letöltés az előzményekben · az alkalmazáshoz indítsa újra a Weavert",
+    "Visszaállítás előkészítve · {{count}} letöltés az előzményekben · az érvényesítéshez indítsa újra a Weavert",
   "next.backup.restored.one":
     "{{count}} letöltés visszaállítva az előzményekből",
   "next.backup.restored.other":
@@ -1478,7 +1478,7 @@ export const nextHu: LocaleDictionary = {
   "next.backup.exportNote":
     "beállítások, szolgáltatók, kategóriák, ütemezések és előzmények",
   "next.backup.passwordHelp":
-    "Az archívum ezzel van titkosítva. A Weaver nem tudja visszaállítani Önnek.",
+    "Az archívum ezzel van titkosítva. A Weaver nem tudja helyreállítani.",
   "next.backup.confirmPassword": "Jelszó megerősítése",
   "next.backup.stagedRestore": "Előkészített visszaállítás",
   "next.backup.waitingRestart": "Újraindításra vár",
@@ -1648,7 +1648,7 @@ export const nextHu: LocaleDictionary = {
   "next.postProcessing.test": "Teszt",
   "next.postProcessing.testTitle": "Teszt: {{name}}",
   "next.postProcessing.testNote":
-    "A feladat mentett formájában, egyszer futtatva kitalált bemenetekkel. Semmi sem lesz alkalmazva abból, amit a szkript kér.",
+    "A feladat mentett formájában, egyszer futtatva kitalált bemenetekkel. Abból, amit a szkript kér, semmi sem lesz végrehajtva.",
   "next.postProcessing.testStarting": "A teszt indítása…",
   "next.postProcessing.testRunning": "Fut",
   "next.postProcessing.testGone":
@@ -1661,7 +1661,7 @@ export const nextHu: LocaleDictionary = {
   "next.postProcessing.testLogWaiting": "A szkript még nem írt ki semmit.",
   "next.postProcessing.testLogEmpty": "A szkript nem írt ki semmit.",
   "next.postProcessing.testCommands": "Amit a szkript kért",
-  "next.postProcessing.testCommandsNote": "semmi sem lett alkalmazva",
+  "next.postProcessing.testCommandsNote": "egyik sem lett végrehajtva",
   "next.postProcessing.testCommandsTruncated":
     "A szkript többet kért, mint ami itt látható.",
   "next.postProcessing.testAgain": "Újrafuttatás",
@@ -1792,7 +1792,7 @@ export const nextHu: LocaleDictionary = {
   "next.rss.titleMatches": "Címegyezés",
   "next.rss.filesInto": "Kategória",
   "next.rss.rulesEmpty":
-    "Nincs szabály. A hírcsatorna által jelentett minden elem elfogadásra kerül.",
+    "Nincs szabály. A Weaver a hírcsatorna által jelentett minden elemet elfogad.",
   "next.rss.addRule": "Szabály hozzáadása",
   "next.rss.anything": "bármi",
   "next.rss.recentlySeen": "Nemrég látott",
@@ -1866,7 +1866,7 @@ export const nextHu: LocaleDictionary = {
   "next.proxies.keepStored": "Megtartás",
   "next.proxies.clearedPlaceholder": "Mentéskor eltávolítva",
   "next.proxies.storedCleared":
-    "A tárolt érték mentéskor eltávolításra kerül. Ha inkább cserélné, írjon be újat.",
+    "A tárolt érték mentéskor törlődik. Ha inkább cserélné, írjon be újat.",
   "next.proxies.typeLocked":
     "A profil típusa nem változtatható. Másik típushoz adjon hozzá új profilt.",
   "next.inspector.removeFailed": "Nem sikerült eltávolítani ezt a letöltést.",
@@ -1935,7 +1935,7 @@ export const nextHu: LocaleDictionary = {
   "next.login.resetHelp":
     "Állítsa le a Weavert, majd indítsa újra bejelentkezés-visszaállítással és új kezdeti hitelesítő adatokkal. A jelszófájl biztonságosabb, mint a környezeti változóban megadott jelszó.",
   "next.login.docker": "Docker",
-  "next.login.bareMetal": "Közvetlen telepítés",
+  "next.login.bareMetal": "Natív telepítés",
   "next.job.deleteSaveFiles": "Törlés, fájlok megtartása",
   "next.job.deleteAllTitle": "Törlés az összes fájllal",
   "next.job.deleteAllBody":
@@ -1973,7 +1973,7 @@ export const nextHu: LocaleDictionary = {
     "Nem sikerült menteni a szolgáltatót: {{message}}",
   "next.firstRun.provider.saved": "Az Ön szolgáltatói",
   "next.firstRun.provider.addAnother": "Másik szolgáltató hozzáadása",
-  "next.firstRun.provider.skip": "Kihagyás most",
+  "next.firstRun.provider.skip": "Kihagyás egyelőre",
   "next.firstRun.folders.title": "Mappák beállítása",
   "next.firstRun.folders.saveFailed":
     "Nem sikerült menteni a mappákat: {{message}}",
@@ -2047,11 +2047,11 @@ export const nextHu: LocaleDictionary = {
   "next.securityNotice.keepsLogin":
     "A bejelentkezési adatai és API-kulcsai megmaradnak, és minden böngésző újra bejelentkezik. Az átállás attól az indítástól végleges.",
   "next.securityNotice.createsLogin":
-    "Ennek a telepítésnek nincs bejelentkezése, ezért az újraindítás után a Weaver megnyitja a beállítást egy létrehozásához.",
+    "Ennek a telepítésnek nincs bejelentkezése, ezért az újraindítás után a Weaver megnyitja a beállítást, ahol létrehozhat egyet.",
   "next.securityNotice.guide": "Útmutató megnyitása",
   "next.securityNotice.dismiss": "Értem",
   "next.securityNotice.dismissFailed": "Nem sikerült menteni: {{message}}",
-  "next.schedules.pauseAll": "Minden fogadás szüneteltetése",
+  "next.schedules.pauseAll": "Minden bejövő munka szüneteltetése",
   "next.schedules.pausePost": "Utófeldolgozás szüneteltetése",
   "next.schedules.resumePost": "Utófeldolgozás folytatása",
   "next.schedules.serverActive": "Szerver elérhetőségének beállítása",
@@ -2145,8 +2145,8 @@ export const nextHu: LocaleDictionary = {
   "next.networking.disabled": "letiltva",
   "next.networking.unlimited": "Korlátlan",
   "next.networking.proxyNumber": "#{{id}} proxy",
-  "next.networking.legCount.one": "{{count}} szakasz",
-  "next.networking.legCount.other": "{{count}} szakasz",
+  "next.networking.legCount.one": "{{count}} ág",
+  "next.networking.legCount.other": "{{count}} ág",
   "next.networking.defaultOutbound": "Alapértelmezett kimenő",
   "next.networking.state.up": "Működik",
   "next.networking.state.down": "Nem működik",
@@ -2189,7 +2189,7 @@ export const nextHu: LocaleDictionary = {
   "next.refusal.BANDWIDTH_LIMIT_TOO_LARGE": "A sebességkorlát túl nagy.",
   "next.refusal.BANDWIDTH_SPLIT_RANGE":
     "A sávszélesség-elosztás 1–99% közötti részt ad a Usenetnek.",
-  "next.refusal.TORRENT_ROUTE_LEGS": "A torrentútvonalnak egy szakasza van.",
+  "next.refusal.TORRENT_ROUTE_LEGS": "A torrentútvonalnak egy ága van.",
   "next.refusal.TORRENT_ROUTE_EXITS":
     "A torrentútvonalnak legfeljebb nyolc kijárata lehet.",
   "next.refusal.EGRESS_QUOTA_RESET_TIME_RANGE":
@@ -2213,12 +2213,10 @@ export const nextHu: LocaleDictionary = {
     "Egy útvonal, amely ezt a készletet használja, már használja valamelyik proxyt ezek közül.",
   "next.refusal.POOL_IN_USE_EMPTY":
     "Egy útvonal használja ezt a készletet, ezért legalább egy proxy kell benne.",
-  "next.refusal.ROUTE_LEG_COUNT":
-    "Egy és nyolc közötti számú szakaszt használjon.",
+  "next.refusal.ROUTE_LEG_COUNT": "Egy és nyolc közötti számú ágat használjon.",
   "next.refusal.ROUTE_LEG_WEIGHT_RANGE":
-    "Minden szakasz súlya 1 és 100 között lehet.",
-  "next.refusal.ROUTE_LEG_WEIGHT_SUM":
-    "A szakaszok súlyainak összege 100% kell legyen.",
+    "Minden ág súlya 1 és 100 között lehet.",
+  "next.refusal.ROUTE_LEG_WEIGHT_SUM": "Az ágak súlyainak összege 100% legyen.",
   "next.refusal.ROUTE_LADDER_RUNG_COUNT":
     "A proxylétrához egy–nyolc fokozat kell.",
   "next.refusal.ROUTE_CHAIN_LENGTH": "A lánchoz két vagy három proxy kell.",
@@ -2297,7 +2295,7 @@ export const nextHu: LocaleDictionary = {
   "next.refusal.DNS_PROFILE_IN_USE":
     "Ezek az útvonalak még ezt a profilt követik: {{routes}}. Előbb válasszon nekik másik profilt.",
   "next.refusal.DNS_PROFILE_KIND":
-    "Az útvonalak a Rendszer profilt vagy egy útvonalprofilt követnek, a proxyk pedig a Rendszer profillal vagy egy proxynévprofillal kerülnek feloldásra.",
+    "Az útvonalak a Rendszer profilt vagy egy útvonalprofilt követnek, a proxykat pedig a Rendszer profil vagy egy proxynévprofil oldja fel.",
   "next.refusal.DNS_PROFILE_PROXY_NAME_INVALID":
     "Proxynévprofilban a rendszer válaszol, vagy a Weaver, amely a felsorolt szervereket a kimenetről kérdezi.",
   "next.refusal.DNS_PROFILE_KIND_IMMUTABLE":
@@ -2307,11 +2305,11 @@ export const nextHu: LocaleDictionary = {
   "next.refusal.DNS_PROFILE_LIST_REQUIRED":
     "Ha a Weaver válaszol, válasszon szerverlistát.",
   "next.refusal.DNS_PROFILE_TRUST_INVALID":
-    "A rendszer válaszai változatlanul kerülnek elfogadásra; a proxyéi változatlanul vagy itt ellenőrizve.",
+    "A rendszer válaszait a Weaver változatlanul fogadja el; a proxyéit változatlanul vagy itt ellenőrizve.",
   "next.refusal.DNS_PROFILE_NEEDS_PROXY":
-    "Ezeknek az útvonalaknak közvetlen szakasza vagy közvetlen tartaléka van, ahol a proxy nem tud DNS-re válaszolni: {{routes}}. Adjon meg mindegyikhez proxyt, vagy kapcsolja be a profilban „A rendszer kérdezése proxy nélküli szakaszon” beállítást.",
+    "Ezeknek az útvonalaknak közvetlen ága vagy közvetlen tartaléka van, ahol a proxy nem tud DNS-re válaszolni: {{routes}}. Adjon meg mindegyikhez proxyt, vagy kapcsolja be a profilban „A rendszer kérdezése proxy nélküli ágon” beállítást.",
   "next.refusal.DNS_PROFILE_NEEDS_WIREGUARD":
-    "Itt csak WireGuard-proxy válaszai ellenőrizhetők, ezeknek az útvonalaknak pedig közvetlen szakasza, közvetlen tartaléka vagy másfajta proxyja van: {{routes}}.",
+    "Itt csak WireGuard-proxy válaszai ellenőrizhetők, ezeknek az útvonalaknak pedig közvetlen ága, közvetlen tartaléka vagy másfajta proxyja van: {{routes}}.",
   "next.refusal.DNS_PROFILE_NEEDS_TUNNEL_DNS":
     "Ezeken az útvonalakon a proxy válaszol a DNS-re: {{routes}}. A rajtuk lévő WireGuard-proxyk nem adnak meg DNS-szervert az alagútjukhoz: {{proxies}}. Adja meg mindegyiknél az alagút DNS-szervereit, vagy válasszon másik profilt.",
   "next.refusal.PROXY_KIND_IMMUTABLE":
@@ -2337,7 +2335,7 @@ export const nextHu: LocaleDictionary = {
     "Torrentteszt csak torrentútvonalon futtatható.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "A torrentek ki vannak kapcsolva.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL":
-    "Legalább egy szakasz maradjon működésben.",
+    "Legalább egy ág maradjon működésben.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
     "Elfogyott a letöltési kvóta: {{name}}.",
   "next.refusal.SPEED_TEST_LEASE_REFUSED":
@@ -2351,9 +2349,9 @@ export const nextHu: LocaleDictionary = {
   "next.refusal.TEST_PATH_COUNT":
     "Egy teszt legfeljebb {{limit}} utat próbálhat ki. Használjon kevesebb fokozatot vagy készlettagot.",
   "next.networking.problem.legCount":
-    "Egy és nyolc közötti számú szakaszt használjon.",
+    "Egy és nyolc közötti számú ágat használjon.",
   "next.networking.problem.weights":
-    "A szakaszok súlyainak egész százalékoknak kell lenniük, 100% összeggel.",
+    "Az ágak súlyainak egész százalékoknak kell lenniük, 100% összeggel.",
   "next.networking.problem.rungCount":
     "A proxylétrához egy–nyolc fokozat kell.",
   "next.networking.problem.rungTarget":
@@ -2369,7 +2367,7 @@ export const nextHu: LocaleDictionary = {
   "next.networking.flow.allConsumers": "Minden végpont",
   "next.networking.flow.groups": "Kimenetcsoportok",
   "next.networking.flow.diagram":
-    "A kimenő interfészek útvonalszakaszokon és proxykon át kapcsolódnak a végpontokhoz",
+    "A kimenő interfészek útvonalágakon és proxykon át kapcsolódnak a végpontokhoz",
   "next.networking.flow.egressColumn": "Kimenő interfészek",
   "next.networking.flow.legsColumn": "Útvonalak",
   "next.networking.flow.proxyColumn": "Proxyk",
@@ -2382,10 +2380,10 @@ export const nextHu: LocaleDictionary = {
   "next.networking.flow.planned": "{{count}} tervezett",
   "next.networking.flow.egressLoad": "{{open}} nyitva · {{rate}}",
   "next.networking.flow.editLeg":
-    "Útvonal szerkesztése: {{name}}, {{position}}. szakasz",
+    "Útvonal szerkesztése: {{name}}, {{position}}. ág",
   "next.networking.flow.openKillSwitch": "Útvonal beállítása: {{name}}",
-  "next.networking.flow.legTitle": "{{name}} · {{position}}. szakasz",
-  "next.networking.flow.legShort": "{{position}}. szakasz",
+  "next.networking.flow.legTitle": "{{name}} · {{position}}. ág",
+  "next.networking.flow.legShort": "{{position}}. ág",
   "next.networking.flow.legWeight": "{{weight}}%",
   "next.networking.flow.dnsColumn": "DNS-szerverek",
   "next.networking.flow.dnsAsk": "DNS",
@@ -2402,7 +2400,7 @@ export const nextHu: LocaleDictionary = {
   "next.networking.flow.dnsSaysHost":
     "{{profile}}: a gazdagép feloldója válaszol. Semmi sincs ellenőrizve.",
   "next.networking.flow.dnsSaysFallback":
-    "{{profile}}: ennek a szakasznak nincs proxyja, amelynek a neveket átadhatná, ezért a gazdagép feloldója válaszol.",
+    "{{profile}}: ennek az ágnak nincs proxyja, amelynek a neveket átadhatná, ezért a gazdagép feloldója válaszol.",
   "next.networking.flow.dnsSaysList":
     "{{profile}}: a Weaver ezt a listát kérdezi: {{list}}, innen: {{from}}.",
   "next.networking.flow.dnsSaysListThrough":
@@ -2414,11 +2412,11 @@ export const nextHu: LocaleDictionary = {
   "next.networking.flow.dnsSaysValidates":
     "A Weaver ellenőrzi a válasz DNSSEC-adatait.",
   "next.networking.flow.dnsRefusedNoProxy":
-    "{{profile}}: a proxynak adja át a neveket, ennek a szakasznak pedig nincs proxyja, ezért a kapcsolatai sikertelenek.",
+    "{{profile}}: a proxynak adja át a neveket, ennek az ágnak pedig nincs proxyja, ezért a kapcsolatai sikertelenek.",
   "next.networking.flow.dnsRefusedNoTunnelDns":
-    "{{profile}}: az alagút DNS-ét kérdezi ({{proxy}}), de abban nincs szerver megadva, ezért ennek a szakasznak a kapcsolatai sikertelenek.",
+    "{{profile}}: az alagút DNS-ét kérdezi ({{proxy}}), de abban nincs szerver megadva, ezért ennek az ágnak a kapcsolatai sikertelenek.",
   "next.networking.flow.dnsRefusedValidate":
-    "{{profile}}: DNSSEC-et ellenőriz, és csak WireGuard-alagút feloldásai ellenőrizhetők, ezért ennek a szakasznak a kapcsolatai sikertelenek.",
+    "{{profile}}: DNSSEC-et ellenőriz, és csak WireGuard-alagút feloldásai ellenőrizhetők, ezért ennek az ágnak a kapcsolatai sikertelenek.",
   "next.networking.flow.dnsEditProfile": "DNS-profil szerkesztése: {{profile}}",
   "next.networking.flow.dnsEditList": "DNS-szerverlista szerkesztése: {{list}}",
   "next.networking.flow.killSwitchNote":
@@ -2434,7 +2432,7 @@ export const nextHu: LocaleDictionary = {
   "next.networking.flow.holding.other": "{{count}} kapcsolat",
   "next.networking.flow.parked": "{{count}} parkolva",
   "next.networking.flow.expandGroup":
-    "Nyisson meg egy kimenetcsoportot a szakaszai megtekintéséhez.",
+    "Nyisson meg egy kimenetcsoportot az ágai megtekintéséhez.",
   "next.networking.flow.noLegs":
     "Adjon hozzá szervert vagy hírcsatornát az útvonala megtekintéséhez.",
   "next.networking.flow.waiting": "Várakozás élő mintára",
@@ -2451,7 +2449,7 @@ export const nextHu: LocaleDictionary = {
   "next.networking.flow.publicChecked":
     "Nyilvános: {{address}} · épp most ellenőrizve",
   "next.networking.flow.publicCheckedVia":
-    "Nyilvános: {{address}} ezen át: {{proxy}} · épp most ellenőrizve",
+    "Nyilvános: {{address}} (proxy: {{proxy}}) · épp most ellenőrizve",
   "next.networking.flow.checkPublic": "Nyilvános cím ellenőrzése",
   "next.networking.flow.checkingPublic": "Nyilvános cím ellenőrzése…",
   "next.networking.flow.publicFailed":
@@ -2489,15 +2487,15 @@ export const nextHu: LocaleDictionary = {
   "next.torrents.connection": "Kapcsolat",
   "next.torrents.enabled": "Engedélyezve",
   "next.torrents.windingDown":
-    "A torrentek ki vannak kapcsolva. A még futó torrentek befejeződhetnek; új torrent nem kerül hozzáadásra.",
+    "A torrentek ki vannak kapcsolva. A még futó torrentek befejeződhetnek; új torrent nem adható hozzá.",
   "next.torrents.offTitle": "Torrentek kikapcsolása",
   "next.torrents.enableButton": "Torrentek engedélyezése",
   "next.torrents.enableBody":
     "A torrentek korai béta állapotban vannak, használatuk saját felelősségre történik.",
   "next.torrents.offBody":
-    "Néhány torrent még fut. Hogyan fejeződjenek be? Új torrent egyik esetben sem kerül hozzáadásra.",
+    "Néhány torrent még fut. Hogyan fejeződjenek be? Új torrent egyik esetben sem adható hozzá.",
   "next.torrents.offIdleBody":
-    "Egy torrent sem fut. A torrentek most kikapcsolnak, és új torrent nem kerül hozzáadásra.",
+    "Egy torrent sem fut. A torrentek most kikapcsolnak, és új torrent nem adható hozzá.",
   "next.torrents.offFinishDownloadsBox": "Aktív torrentletöltések befejezése",
   "next.torrents.offFinishDownloadsOn":
     "A még letöltődő torrentek előbb befejeződnek.",
@@ -2516,7 +2514,7 @@ export const nextHu: LocaleDictionary = {
     "A kényszerített vagy seedelési korlát nélküli torrent a „Leállítás most” parancsig seedel.",
   "next.torrents.basePort": "Alapport",
   "next.torrents.basePortPinnedHelp":
-    "A Weaver környezetében beállítja: {{variable}}; a telepítésben módosítsa.",
+    "A Weaver környezetében beállítva: {{variable}}; inkább a telepítésben módosítsa.",
   "next.torrents.announcePort": "Bejelentési port",
   "next.torrents.upnp": "UPnP",
   "next.torrents.sslEnabled": "SSL-torrentek",
@@ -2572,7 +2570,7 @@ export const nextHu: LocaleDictionary = {
     "Egy torrentre akkor vonatkozik ez a szabály, ha valamelyik trackere bejelölt gazdagépen van. A módosítások azonnal érvényesek, a már meglévő és az új torrentekre is.",
   "next.torrents.trackerRuleHostUnder": "és minden alatta lévő gazdagép",
   "next.torrents.trackerRuleHostOnly": "csak ez a gazdagép",
-  "next.torrents.trackerRuleHostLocked": "a trackerfájl állította be: {{name}}",
+  "next.torrents.trackerRuleHostLocked": "{{name}} trackerfájlja állította be",
   "next.torrents.trackerRuleHostAdd": "Hozzáadás",
   "next.torrents.trackerRuleHostsMore": "{{host}} +{{count}}",
   "next.torrents.trackerRuleHostsNone": "Adjon hozzá legalább egy gazdagépet.",
@@ -2589,15 +2587,16 @@ export const nextHu: LocaleDictionary = {
   "next.torrents.trackerRuleFileEmpty": "Ebben a fájlban nincs tracker",
   "next.torrents.trackerRuleGoals": "Célok",
   "next.torrents.trackerRuleNeverPause": "Soha ne szüneteljen",
-  "next.torrents.trackerRuleClient": "Bejelentés mint",
-  "next.torrents.trackerRuleTorrentRoute": "Egyéni torrent hálózati útvonal",
+  "next.torrents.trackerRuleClient": "Bejelentett kliens",
+  "next.torrents.trackerRuleTorrentRoute":
+    "Egyéni hálózati útvonal torrentekhez",
   "next.torrents.trackerRuleType": "Tracker típusa",
   "next.torrents.trackerRulePrivate": "Privát tracker",
   "next.torrents.trackerRulePublic": "Nyilvános tracker",
   "next.torrents.trackerRuleAdvanced": "Speciális beállítások",
   "next.torrents.trackerRuleCovers":
     "Minden olyan torrentre vonatkozik, amelynek trackere bejelölt gazdagépen van, és ezután a torrent összes trackerére és peerjére.",
-  "next.torrents.trackerRuleEffective": "Érvényes érték: {{value}}",
+  "next.torrents.trackerRuleEffective": "Tényleges érték: {{value}}",
   "next.torrents.trackerRuleGoalInherited":
     "A globális seedelési beállításokból",
   "next.torrents.trackerRuleRouteOwn": "Szerkesztés az Útvonalak alatt",
@@ -2645,13 +2644,12 @@ export const nextHu: LocaleDictionary = {
   "next.torrents.routeOpen": "Nyitva",
   "next.torrents.routeIdle": "Tétlen",
   "next.torrents.routeReason.NOT_ASKED_TO_OPEN": "Nincs megnyitva",
-  "next.torrents.routeReason.LEG_DOWN": "A szakasz nem működik",
-  "next.torrents.routeReason.LEG_MISSING": "A szakasz hiányzik",
-  "next.torrents.routeReason.LEG_REVOKED": "A szakasz visszavonva",
+  "next.torrents.routeReason.LEG_DOWN": "Az ág nem működik",
+  "next.torrents.routeReason.LEG_MISSING": "Az ág hiányzik",
+  "next.torrents.routeReason.LEG_REVOKED": "Az ág visszavonva",
   "next.torrents.routeReason.QUOTA_SILENCED": "Kvóta elérve",
   "next.torrents.routeReason.TORRENTS_DISABLED": "Torrentek letiltva",
-  "next.torrents.routeReason.LEG_OPEN_FAILED":
-    "A szakaszt nem sikerült megnyitni",
+  "next.torrents.routeReason.LEG_OPEN_FAILED": "Az ágat nem sikerült megnyitni",
   "next.torrents.routeReason.STATE_DIRECTORY_FAILED":
     "Az állapotkönyvtár nem érhető el",
   "next.torrents.routeReason.LISTEN_PORT_UNAVAILABLE":
@@ -2686,7 +2684,7 @@ export const nextHu: LocaleDictionary = {
   "next.seeding.minutes": "perc",
   "next.seeding.hours": "óra",
   "next.seeding.days": "nap",
-  "next.seeding.mode": "Teljesült célok",
+  "next.seeding.mode": "Teljesítendő célok",
   "next.seeding.modeAny": "Bármelyik",
   "next.seeding.modeAll": "Mind",
   "next.seeding.action": "Ezután",
@@ -2703,7 +2701,7 @@ export const nextHu: LocaleDictionary = {
   "next.seeding.leafInherit": "Öröklés",
   "next.seeding.leafSet": "Beállítás",
   "next.categories.torrents": "Torrentek",
-  "next.categories.torrentRoute": "Egyéni torrent hálózati útvonal",
+  "next.categories.torrentRoute": "Egyéni hálózati útvonal torrentekhez",
   "next.categories.routeOwn": "Szerkesztés az Útvonalak alatt",
   "next.networking.defaultTorrent": "Alapértelmezett torrent",
   "next.networking.deletedRoute": "egy törölt útvonal",
@@ -2737,7 +2735,7 @@ export const nextHu: LocaleDictionary = {
   "next.torrent.deleteFiles": "Fájlok törlése is",
   "next.torrent.unmetGoalTitle": "A seedelési cél nem teljesült",
   "next.torrent.unmetGoalBody": "A seedelési cél még nem teljesült: {{left}}.",
-  "next.torrent.removeAnyway": "Eltávolítás mégis",
+  "next.torrent.removeAnyway": "Eltávolítás mindenképp",
   "next.torrent.seedingCell": "Arány · feltöltés",
   "next.torrent.force": "Kényszerítés",
   "next.torrent.superSeeding": "Szuper seed",
@@ -2750,13 +2748,13 @@ export const nextHu: LocaleDictionary = {
   "next.torrent.forced": "Kényszerítve",
   "next.torrent.unforced": "Már nincs kényszerítve",
   "next.torrent.recheck": "Újraellenőrzés",
-  "next.torrent.copyMagnet": "Magnet-hivatkozás másolása",
-  "next.torrent.copiedMagnet.one": "1 magnet-hivatkozás másolva",
-  "next.torrent.copiedMagnet.other": "{{count}} magnet-hivatkozás másolva",
+  "next.torrent.copyMagnet": "Magnet link másolása",
+  "next.torrent.copiedMagnet.one": "1 magnet link másolva",
+  "next.torrent.copiedMagnet.other": "{{count}} magnet link másolva",
   "next.torrent.noMagnet": "A kijelölésben nincs torrent.",
-  "next.torrent.copyMagnetFailed": "Nem sikerült a magnet-hivatkozást másolni.",
+  "next.torrent.copyMagnetFailed": "Nem sikerült a magnet linket másolni.",
   "next.torrent.recheckBody":
-    "Minden szelet beolvasásra és újraellenőrzésre kerül a lemezről.",
+    "A Weaver minden szeletet újra beolvas a lemezről, és ellenőriz.",
   "next.torrent.filesMissingBody":
     "A torrent fájljai nincsenek a mappájában, így nem folytatható. Tegye vissza a fájlokat, vagy helyezze át a torrentet abba a mappába, ahol vannak. Ha a letöltésnek újra kell indulnia, ellenőrizze újra: ami a lemezen van, megmarad, a többi újra letöltődik.",
   "next.torrent.rechecking": "Újraellenőrzés",
@@ -2800,7 +2798,7 @@ export const nextHu: LocaleDictionary = {
   "next.torrent.averageValue": "{{rate}} (átl. {{average}})",
   "next.torrent.wasted": "Elpazarolva",
   "next.torrent.shareRatio": "Megosztási arány",
-  "next.torrent.reannounceIn": "Újrabejelentés",
+  "next.torrent.reannounceIn": "Újrabejelentésig",
   "next.torrent.lastSeenComplete": "Utoljára teljesként látva",
   "next.torrent.pieces": "Szeletek",
   "next.torrent.piecesValue": "{{have}}/{{count}} × {{size}}",
@@ -2825,8 +2823,8 @@ export const nextHu: LocaleDictionary = {
   "next.torrent.trackers": "Trackerek",
   "next.torrent.trackerCount.one": "{{count}} tracker",
   "next.torrent.trackerCount.other": "{{count}} tracker",
-  "next.torrent.tracker.NOT_CONTACTED": "Nincs megkeresve",
-  "next.torrent.tracker.UPDATING": "Frissítés",
+  "next.torrent.tracker.NOT_CONTACTED": "Még nem kapcsolódott",
+  "next.torrent.tracker.UPDATING": "Frissítés folyamatban",
   "next.torrent.tracker.WORKING": "Működik",
   "next.torrent.tracker.NOT_WORKING": "Nem működik",
   "next.torrent.tracker.DISABLED": "Letiltva",
@@ -2856,7 +2854,7 @@ export const nextHu: LocaleDictionary = {
   "next.torrent.priority.MAXIMUM": "Maximális",
   "next.torrent.selectFiles": "Minden fájl kijelölése",
   "next.torrent.filePriority": "Prioritás: {{name}}",
-  "next.torrent.sequential": "Sorrendi letöltés",
+  "next.torrent.sequential": "Letöltés sorrendben",
   "next.torrent.firstLastPieceFirst": "Első és utolsó szelet először",
   "next.torrent.unpacking": "Kicsomagolás",
   "next.torrent.unpackWhole": "Teljes",
@@ -2865,12 +2863,12 @@ export const nextHu: LocaleDictionary = {
   "next.torrent.unpackRefused": "Elutasítva",
   "next.torrent.unpacked": "Kicsomagolva",
   "next.addNzb.link": "Hivatkozás",
-  "next.addNzb.paused": "Hozzáadás szüneteltetve",
+  "next.addNzb.paused": "Hozzáadás szüneteltetett állapotban",
   "next.addNzb.existingDir": "Folytatás innen",
   "next.networking.egress.quota": "Kvóta",
   "next.networking.egress.enabled": "Engedélyezve",
   "next.networking.egress.systemHelp":
-    "A rendszer kimenet mindig bekapcsolva marad; ez az operációs rendszer saját útválasztása.",
+    "A rendszerkimenet mindig bekapcsolva marad; ez az operációs rendszer saját útválasztása.",
   "next.networking.egress.nameRequired": "Adjon nevet a kimenetnek.",
   "next.networking.egress.interfaceRequired":
     "Válassza ki, melyik interfészhez kötődjön.",
@@ -2949,11 +2947,11 @@ export const nextHu: LocaleDictionary = {
   "next.networking.routes.save": "Útvonal mentése",
   "next.networking.route.intro":
     "Legfeljebb {{count}} kapcsolat elosztása független utak között. A súlyok módosításakor a már futó átvitelek ott fejeződnek be, ahol vannak.",
-  "next.networking.route.distribution": "Szakaszsúlyok elosztása",
-  "next.networking.route.legWeight": "{{position}}. szakasz súlya",
+  "next.networking.route.distribution": "Ágsúlyok elosztása",
+  "next.networking.route.legWeight": "{{position}}. ág súlya",
   "next.networking.route.preview":
     "Csak előnézet: {{assigned}} hozzárendelve, {{parked}} parkolva. A futó útvonal nem változik.",
-  "next.networking.route.leg": "{{position}}. szakasz",
+  "next.networking.route.leg": "{{position}}. ág",
   "next.networking.route.live": "{{open}}/{{target}} kapcsolat · {{source}}",
   "next.networking.route.noSource": "még nincs forráscím",
   "next.networking.route.egress": "Kimenet",
@@ -2962,9 +2960,8 @@ export const nextHu: LocaleDictionary = {
   "next.networking.route.direct": "Közvetlen",
   "next.networking.route.ladder": "Proxylétra",
   "next.networking.route.rung": "{{position}}. fokozat",
-  "next.networking.route.rungType":
-    "{{leg}}. szakasz {{rung}}. fokozatának típusa",
-  "next.networking.route.rungTarget": "{{leg}}. szakasz {{rung}}. fokozata",
+  "next.networking.route.rungType": "{{leg}}. ág {{rung}}. fokozatának típusa",
+  "next.networking.route.rungTarget": "{{leg}}. ág {{rung}}. fokozata",
   "next.networking.route.proxy": "Proxy",
   "next.networking.route.pool": "Készlet",
   "next.networking.route.chain": "Lánc",
@@ -2976,19 +2973,19 @@ export const nextHu: LocaleDictionary = {
   "next.networking.route.rungDown": "Fokozat lejjebb",
   "next.networking.route.removeRung": "Fokozat eltávolítása",
   "next.networking.route.noRungs":
-    "Adjon hozzá fokozatot, hogy kiválassza, mely proxykon halad át ez a szakasz.",
+    "Adjon hozzá fokozatot, hogy kiválassza, mely proxykon halad át ez az ág.",
   "next.networking.route.addRung": "Fokozat hozzáadása",
   "next.networking.route.directFallback":
     "Közvetlen tartalék engedélyezése ezen a kimeneten",
   "next.networking.route.target": "Cél: {{count}} kapcsolat",
-  "next.networking.route.simulateDown": "Szakaszkiesés szimulálása",
+  "next.networking.route.simulateDown": "Ágkiesés szimulálása",
   "next.networking.route.legUp": "Feljebb",
   "next.networking.route.legDown": "Lejjebb",
-  "next.networking.route.removeLeg": "Szakasz eltávolítása",
-  "next.networking.route.addLeg": "Szakasz hozzáadása",
-  "next.networking.route.failover": "Ha egy szakasz kiesik",
+  "next.networking.route.removeLeg": "Ág eltávolítása",
+  "next.networking.route.addLeg": "Ág hozzáadása",
+  "next.networking.route.failover": "Ha egy ág kiesik",
   "next.networking.route.redistribute": "Újraelosztás",
-  "next.networking.route.hold": "Részesedése megtartása",
+  "next.networking.route.hold": "Részesedésének megtartása",
   "next.networking.speed.title": "Sebességteszt",
   "next.networking.speed.routeBlock": "Útvonal",
   "next.networking.speed.route": "Útvonal",
@@ -3017,8 +3014,8 @@ export const nextHu: LocaleDictionary = {
     "A letöltések a teszt idejére szünetelnek, és a végén folytatódnak.",
   "next.networking.speed.pauseConfirm": "Szüneteltetés és futtatás",
   "next.networking.speed.cancel": "Teszt megszakítása",
-  "next.networking.speed.upSwitch": "Fent",
-  "next.networking.speed.downSwitch": "Lent",
+  "next.networking.speed.upSwitch": "Működik",
+  "next.networking.speed.downSwitch": "Kiesett",
   "next.networking.speed.usenetNeedsServer":
     "Egy hírcsatornának nincs tesztelhető Usenet-szervere.",
   "next.networking.speed.torrentNeedsTorrentRoute":
@@ -3039,7 +3036,7 @@ export const nextHu: LocaleDictionary = {
   "next.networking.speed.gate": "Fázis",
   "next.networking.speed.speed": "Sebesség",
   "next.networking.speed.decode": "Dekódolás",
-  "next.networking.speed.legRate": "{{position}}. szakasz",
+  "next.networking.speed.legRate": "{{position}}. ág",
   "next.networking.speed.result": "Eredmény",
   "next.networking.speed.average": "Átlag",
   "next.networking.speed.peak": "Csúcs",
@@ -3068,7 +3065,7 @@ export const nextHu: LocaleDictionary = {
     "{{host}}: nem engedélyezett címre oldódik fel.",
   "next.networking.speed.failure.EGRESS_QUOTA_USED":
     "A kimenő interfész elhasználta a letöltési kvótáját.",
-  "next.networking.speed.failure.NO_LEG_UP": "Egyik szakasz sem működik.",
+  "next.networking.speed.failure.NO_LEG_UP": "Egyik ág sem működik.",
   "next.networking.speed.failure.LEASE_REFUSED":
     "{{name}}: nem tudja kölcsönadni a kapcsolatait: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
@@ -3142,7 +3139,7 @@ export const nextHu: LocaleDictionary = {
   "next.proxyFault.WIREGUARD_FAILED":
     "A WireGuard-alagút nem indult el: {{detail}}",
   "next.proxyFault.HTTP3_TLS":
-    "A TLS a proxyval sikertelen. Ellenőrizze a gazdagépnevet és a proxy tanúsítványát.",
+    "A TLS-kapcsolat a proxyval sikertelen. Ellenőrizze a gazdagépnevet és a proxy tanúsítványát.",
   "next.proxyFault.HTTP3_HANDSHAKE_FAILED":
     "A QUIC-kézfogás sikertelen. Ellenőrizze a portot, és hogy a proxy HTTP/3-at szolgál-e ki.",
   "next.proxyFault.HTTP3_FAILED":
@@ -3179,21 +3176,21 @@ export const nextHu: LocaleDictionary = {
   "next.networking.speed.runsEmpty": "Még nincs futtatás.",
   "next.networking.speed.started": "Kezdés",
   "next.networking.speed.kind": "Fajta",
-  "next.networking.speed.down": "Lent",
+  "next.networking.speed.down": "Kiesett",
   "next.networking.speed.width": "Kapcs.",
   "next.networking.speed.statusColumn": "Állapot",
   "next.networking.speed.kindUsenet": "Usenet · {{size}}",
   "next.networking.speed.kindTorrent": "Torrent · {{seconds}} s",
-  "next.networking.speed.downLeg": "{{position}}. szakasz",
-  "next.networking.speed.downRung": "{{leg}}. szakasz {{rung}}. fokozat",
+  "next.networking.speed.downLeg": "{{position}}. ág",
+  "next.networking.speed.downRung": "{{leg}}. ág, {{rung}}. fokozat",
   "next.networking.speed.compareRun": "{{id}}. futtatás összehasonlítása",
   "next.networking.speed.versus": "vs.",
   "next.networking.speed.compare": "Összehasonlítás",
   "next.networking.speed.pickResult": "Válasszon eredményt fentről",
   "next.networking.speed.stopComparing": "Befejezés",
-  "next.networking.speed.runAgain": "Futtatás újra",
-  "next.networking.speed.legs": "Szakaszok",
-  "next.networking.speed.leg": "Szakasz",
+  "next.networking.speed.runAgain": "Újrafuttatás",
+  "next.networking.speed.legs": "Ágak",
+  "next.networking.speed.leg": "Ág",
   "next.networking.speed.source": "Forrás",
   "next.networking.speed.connectionsTable": "Kapcsolatok",
   "next.networking.speed.path": "Út",
@@ -3276,7 +3273,7 @@ export const nextHu: LocaleDictionary = {
   "next.integrity.noStages": "Nincsenek szakaszidők",
   "next.integrity.noStagesBody":
     "Az egyes szakaszok ideje itt jelenik meg, ha már futott feladat.",
-  "next.integrity.stage": "Lépés",
+  "next.integrity.stage": "Szakasz",
   "next.integrity.runs": "Futások",
   "next.integrity.average": "Átlag",
   "next.integrity.total": "Összesen",
@@ -3309,7 +3306,7 @@ export const nextHu: LocaleDictionary = {
   "next.vpn.account": "Fiók",
   "next.vpn.accounts": "Szolgáltatói fiókok",
   "next.vpn.accountsNote":
-    "Kapcsoljon össze egy VPN-szolgáltatói fiókot, hogy a szerverlistájából WireGuard-proxykat hozzon létre. Az összekapcsolt fiók listája naponta egyszer újra beolvasásra kerül.",
+    "Kapcsoljon össze egy VPN-szolgáltatói fiókot, hogy a szerverlistájából WireGuard-proxykat hozzon létre. A Weaver az összekapcsolt fiók listáját naponta egyszer újra beolvassa.",
   "next.vpn.any": "Bármelyik",
   "next.vpn.category": "Kategória",
   "next.vpn.chooseAccount": "Válasszon fiókot",
@@ -3368,16 +3365,16 @@ export const nextHu: LocaleDictionary = {
   "next.vpn.servers": "Szerverek",
   "next.vpn.signIn": "Bejelentkezés",
   "next.vpn.signInAction": "Bejelentkezés",
-  "next.vpn.signInAgain": "Újra bejelentkezés",
+  "next.vpn.signInAgain": "Újbóli bejelentkezés",
   "next.vpn.signInNote":
-    "A jelszót és a kódokat egyszer küldi el a szolgáltatónak, és soha nem tárolja.",
+    "A Weaver a jelszót és a kódokat egyszer küldi el a szolgáltatónak, és soha nem tárolja.",
   "next.vpn.state": "Állapot",
   "next.vpn.totp": "Kétfaktoros kód",
   "next.vpn.totpNeeded":
     "A fiók kétfaktoros bejelentkezést használ. Adja meg a hatjegyű kódot, és próbálja újra.",
   "next.vpn.unlink": "Leválasztás",
   "next.vpn.unlinkBody":
-    "A fiók és a szerverlistája eltávolításra kerül. A szervereiből létrehozott proxyk megmaradnak, de már nem frissülnek.",
+    "A fiók és a szerverlistája törlődik. A szervereiből létrehozott proxyk megmaradnak, de már nem frissülnek.",
   "next.vpn.verification": "Ellenőrzés",
   "next.vpn.verificationKind": "Ellenőrzési mód",
   "next.vpn.verificationNeeded":
@@ -3392,7 +3389,7 @@ export const nextHu: LocaleDictionary = {
   "next.vpn.providerHelp.MULLVAD":
     "Hozzon létre WireGuard-konfigurációt a Mullvad-fiókja oldalán.",
   "next.vpn.providerHelp.NORDVPN":
-    "Használjon NordLynx (WireGuard) konfigurációt a saját privát kulcsával. A hiányzó cím automatikusan kitöltésre kerül.",
+    "Használjon NordLynx (WireGuard) konfigurációt a saját privát kulcsával. A hiányzó címet a Weaver kitölti.",
   "next.vpn.providerHelp.PROTONVPN":
     "Hozzon létre WireGuard-konfigurációt a Proton VPN-fiókjában, majd jelentkezzen be, hogy a Weaver beolvashassa a szerverlistát.",
   "next.vpn.providerHelp.SURFSHARK":
@@ -3405,7 +3402,7 @@ export const nextHu: LocaleDictionary = {
   "next.refusal.VPN_ACCOUNT_LABEL_LENGTH":
     "A fiók neve legfeljebb {{max}} karakter lehet.",
   "next.refusal.VPN_ACCOUNT_NEEDS_SIGN_IN":
-    "A fióknak előbb újra be kell jelentkeznie.",
+    "Előbb újra be kell jelentkezni a fiókba.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Ehhez a szolgáltatóhoz a fiók e-mail-címe és jelszava kell.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Ez a szolgáltató nem támogatott.",
@@ -3426,7 +3423,7 @@ export const nextHu: LocaleDictionary = {
   "next.refusal.VPN_SCOPE_MISSING":
     "A szolgáltató munkamenete nem éri el a VPN-szervereit. Ellenőrizze, hogy a fióknak van-e VPN-előfizetése.",
   "next.refusal.VPN_SERVER_PROOF_MISMATCH":
-    "A szolgáltató válaszát nem sikerült ellenőrizni, ezért semmi sem lett elküldve.",
+    "A szolgáltató válaszát nem sikerült ellenőrizni, ezért a Weaver semmit sem küldött el.",
   "next.refusal.VPN_PASSWORD_VERSION_UNSUPPORTED":
     "A fiók jelszava régebbi sémát használ. Változtassa meg a jelszót a szolgáltatónál, majd jelentkezzen be újra.",
   "next.refusal.VPN_CLIENT_OUTDATED":
@@ -3535,7 +3532,7 @@ export const nextHu: LocaleDictionary = {
   "next.posting.trackerOutcome.REPLACED":
     "Mostantól a tracker példánya seedel a létrehozott torrent helyett.",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
-    "Már seedel: a tracker trackerei hozzá lettek adva.",
+    "Már seedel: a Weaver hozzáadta a tracker trackereit.",
   "next.posting.help.torrentSource":
     "Fájl vagy mappa egy olyan mappán belül, ahová letöltések menthetők.",
   "next.posting.help.torrentFormat":
@@ -3640,9 +3637,9 @@ export const nextHu: LocaleDictionary = {
   "next.posting.profileName": "Profil neve",
   "next.posting.help.name": "A feladat neve, ahogy a listában megjelenik.",
   "next.posting.help.baseDir":
-    "A bemenetek mappája; a posztolt nevek ehhez viszonyítottak.",
+    "A bemenetek mappája; a posztolt nevek ehhez a mappához viszonyítva értendők.",
   "next.posting.help.inputs":
-    "Fájlok és mappák az alapmappán belül; egy mappa teljes tartalmával együtt kerül posztolásra.",
+    "Fájlok és mappák az alapmappán belül; mappa esetén a Weaver a teljes tartalmát posztolja.",
   "next.posting.help.profile":
     "Mentett beállításkészlet, amelyből a feladat indul.",
   "next.posting.help.groups":
@@ -3651,7 +3648,7 @@ export const nextHu: LocaleDictionary = {
   "next.posting.help.domain": "A cikkek Message-ID-jének tartománya.",
   "next.posting.help.obfuscation":
     "A Nincs a neveket változatlanul posztolja; a Nevek elrejti a fájlneveket a tárgysorokban; a Teljes elrejti a tárgysorokat, a posztolókat és a Message-ID-ket.",
-  "next.posting.help.articleBytes": "Egy cikk tartalombájtjai.",
+  "next.posting.help.articleBytes": "Egy cikk tartalmának mérete bájtban.",
   "next.posting.help.lineLength": "Az yEnc sorhossza.",
   "next.posting.help.check": "Ellenőrizze-e a posztolt cikkeket a szerveren.",
   "next.posting.help.checkDelayMs":
@@ -3659,7 +3656,7 @@ export const nextHu: LocaleDictionary = {
   "next.posting.help.recovery":
     "A fájlokkal együtt posztolt helyreállítási készlet.",
   "next.posting.help.packaging":
-    "A Közvetlen minden fájlt változatlanul posztol; a 7z egy archívumba csomagolja őket, amely a helyükön kerül posztolásra, a helyreállítási készlet pedig az archívumra készül.",
+    "A Közvetlen minden fájlt változatlanul posztol; a 7z egy archívumba csomagolja őket, és azt posztolja helyettük, a helyreállítási készletet pedig az archívumra készíti.",
   "next.posting.help.laneCount":
     "Legfeljebb ennyi kapcsolaton posztol egyszerre a feladat.",
   "next.posting.field.groups": "Hírcsoportok",
@@ -3674,9 +3671,9 @@ export const nextHu: LocaleDictionary = {
   "next.posting.field.packaging": "Csomagolás",
   "next.posting.field.compress": "Tömörítés",
   "next.posting.help.compress":
-    "Tömörítse-e egy 7z-feladat a fájljait; kikapcsolva minden fájl változatlanul kerül tárolásra.",
+    "Tömörítse-e egy 7z-feladat a fájljait; kikapcsolva minden fájlt változatlanul tárol.",
   "next.posting.compressNote":
-    "A nem tömöríthető tagok közvetlenül, a tömöríthetők LZMA2 3-as szinttel kerülnek tárolásra",
+    "A nem tömöríthető tagokat közvetlenül, a tömöríthetőket LZMA2 3-as szinttel tárolja",
   "next.posting.field.laneCount": "Kapcsolatok",
   "next.posting.layer.JOB": "Ennél a feladatnál beállítva",
   "next.posting.layer.PROFILE": "A profilból",

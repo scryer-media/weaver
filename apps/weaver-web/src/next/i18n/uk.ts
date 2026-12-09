@@ -638,7 +638,7 @@ export const nextUk: LocaleDictionary = {
   "next.job.scriptOutputShow": "Показати збережений вивід",
   "next.job.scriptOutputExcerpt": "Показати уривок",
   "next.job.scriptOutputGone": "Повний вивід більше не зберігається.",
-  "next.job.scriptOutputTruncated": "Збережено лише останні 32 КБ виводу.",
+  "next.job.scriptOutputTruncated": "Збережено лише останні 32 KB виводу.",
   "next.job.duplicateIdentity": "Ідентичність дубліката",
   "next.job.lifecycle": "Життєвий цикл",
   "next.job.normalised": "Нормалізовано",
@@ -699,10 +699,10 @@ export const nextUk: LocaleDictionary = {
   "next.monitoring.providersActive.few": "{{count}} активні постачальники",
   "next.monitoring.providersActive.many": "{{count}} активних постачальників",
   "next.monitoring.decode": "Декодування",
-  "next.monitoring.workers.one": "{{tier}} · {{count}} робочий потік",
-  "next.monitoring.workers.other": "{{tier}} · {{count}} робочих потоків",
-  "next.monitoring.workers.few": "{{tier}} · {{count}} робочі потоки",
-  "next.monitoring.workers.many": "{{tier}} · {{count}} робочих потоків",
+  "next.monitoring.workers.one": "{{tier}} · {{count}} обробник",
+  "next.monitoring.workers.other": "{{tier}} · {{count}} обробників",
+  "next.monitoring.workers.few": "{{tier}} · {{count}} обробники",
+  "next.monitoring.workers.many": "{{tier}} · {{count}} обробників",
   "next.monitoring.tierUnknown": "рівень декодера невідомий",
   "next.monitoring.writeQueue": "Черга запису",
   "next.monitoring.buffered": "{{unit}} у буфері",
@@ -742,7 +742,7 @@ export const nextUk: LocaleDictionary = {
   "next.logs.noMatch": "Жоден рядок не відповідає цьому фільтру",
   "next.logs.noMatchBody": "Очистьте пошук або виберіть інший рівень.",
   "next.logs.filter.label": "Рівень журналу",
-  "next.logs.filter.preset.default": "За замовчуванням",
+  "next.logs.filter.preset.default": "Типовий",
   "next.logs.filter.preset.download": "Налагодження завантаження",
   "next.logs.filter.preset.graphEngine": "Налагодження рушія графа",
   "next.logs.filter.preset.everything": "Налагодження всього",
@@ -824,7 +824,7 @@ export const nextUk: LocaleDictionary = {
   "next.secrets.valueHelp":
     "Зберігається зашифрованим. Після збереження більше ніколи не показується.",
   "next.secrets.valueKeepHelp":
-    "Залиште порожнім, щоб зберегти збережене значення, або введіть нове, щоб його замінити.",
+    "Залиште порожнім, щоб залишити збережене значення, або введіть нове, щоб його замінити.",
   "next.secrets.valueSaved": "Збережено · залиште порожнім, щоб не змінювати",
   "next.secrets.valueRequired": "Введіть значення, яке потрібно зберегти.",
   "next.secrets.usedBy": "Використовується в",
@@ -904,7 +904,7 @@ export const nextUk: LocaleDictionary = {
   "next.appearance.dark": "Темний",
   "next.appearance.system": "Системний",
   "next.appearance.accent": "Акцент",
-  "next.appearance.default": "За замовчуванням палітри",
+  "next.appearance.default": "Типовий для палітри",
   "next.appearance.teal": "Бірюзовий",
   "next.appearance.blue": "Синій",
   "next.appearance.green": "Зелений",
@@ -959,7 +959,7 @@ export const nextUk: LocaleDictionary = {
   "next.status.wait.fetch_waiting": "Немає пірів від трекерів",
   "next.status.wait.login_refused": "Очікування: {{server}} відхилив вхід",
   "next.status.wait.connections_posting":
-    "Очікування з'єднання: усі використовують відвантаження",
+    "Очікування з'єднання: усі зайняті відвантаженням",
   "next.status.wait.byte_pressure": "Очікування: отримані дані ще записуються",
   "next.status.wait.no_server": "Сервер не налаштовано",
   "next.status.wait.checkpoint": "Утримується контрольною точкою перезапуску",
@@ -983,7 +983,7 @@ export const nextUk: LocaleDictionary = {
     "Через кому. Що станеться із завершеним завантаженням, яке містить одне з них, визначає дія нижче.",
   "next.general.unwantedExtensionAction": "Дія для небажаних розширень",
   "next.general.unwantedExtensionActionHelp":
-    "Файл зі списку ніколи не відкривається як архів. «Позначити завдання невдалим» відхиляє завантаження; «Видалити лише небажані файли» вилучає ці файли й доставляє решту як часткове.",
+    "Файл зі списку ніколи не відкривається як архів. «Позначити завдання невдалим» відхиляє завантаження; «Видалити лише небажані файли» вилучає ці файли й доставляє решту як часткове завантаження.",
   "next.general.unwantedExtensionAction.fail": "Позначити завдання невдалим",
   "next.general.unwantedExtensionAction.delete": "Видалити лише небажані файли",
   "next.archivePasswords.title": "Паролі архівів",
@@ -996,7 +996,7 @@ export const nextUk: LocaleDictionary = {
   "next.archivePasswords.password": "Пароль архіву",
   "next.general.storage": "Сховище",
   "next.general.dataDirHelp":
-    "Задається під час запуску демона; тут розміщено базу даних і папки за замовчуванням.",
+    "Задається під час запуску демона; тут розміщено базу даних і типові папки.",
   "next.general.workingDir": "Робоча папка",
   "next.general.workingDirHelp":
     "Де завантаження збираються перед постобробкою. Якщо порожньо, використовується папка даних.",
@@ -1157,7 +1157,7 @@ export const nextUk: LocaleDictionary = {
   "next.proxies.malformedPeerKey":
     "Публічний ключ піра не схожий на ключ WireGuard: 32 байти в base64, точно так, як їх виводить wg genkey.",
   "next.proxies.malformedPresharedKey":
-    "Попередньо спільний ключ не схожий на ключ WireGuard: 32 байти в base64, точно так, як їх виводить wg genkey.",
+    "Попередньо узгоджений ключ не схожий на ключ WireGuard: 32 байти в base64, точно так, як їх виводить wg genkey.",
   "next.proxies.needsPeerKey": "WireGuard потребує публічного ключа піра.",
   "next.proxies.needsAddress":
     "WireGuard потребує принаймні однієї адреси інтерфейсу, наприклад 10.6.0.2/32.",
@@ -1189,7 +1189,7 @@ export const nextUk: LocaleDictionary = {
   "next.proxies.optional": "Необов'язково.",
   "next.proxies.privateKey": "Приватний ключ",
   "next.proxies.peerPublicKey": "Публічний ключ піра",
-  "next.proxies.presharedKey": "Попередньо спільний ключ",
+  "next.proxies.presharedKey": "Попередньо узгоджений ключ",
   "next.proxies.addresses": "Адреси інтерфейсу",
   "next.proxies.addressesHelp": "По одній у рядку, наприклад 10.6.0.2/32.",
   "next.dns.needsServer": "Додайте принаймні один DNS-сервер.",
@@ -1241,15 +1241,15 @@ export const nextUk: LocaleDictionary = {
   "next.dns.transit.EGRESS": "Через вихід",
   "next.dns.transit.PROXY": "Через проксі",
   "next.dns.transitHelp":
-    "«Через проксі» надсилає запит через останній перехід активного проксі ділянки. Ділянка або щабель без проксі надсилає запит зі свого виходу.",
-  "next.dns.systemFallback": "Запитувати систему на ділянці без проксі",
+    "«Через проксі» надсилає запит через останній перехід активного проксі гілки. Гілка або щабель без проксі надсилає запит зі свого виходу.",
+  "next.dns.systemFallback": "Запитувати систему на гілці без проксі",
   "next.dns.systemFallbackHelp":
-    "Вимкнено: маршрут із прямою ділянкою або прямим резервом не може використовувати цей профіль.",
+    "Вимкнено: маршрут із прямою гілкою або прямим резервом не може використовувати цей профіль.",
   "next.dns.systemFallbackOn": "Система там, де проксі не використовується",
   "next.dns.routeNeedsWireGuard":
-    "Тут можна перевіряти лише відповіді проксі WireGuard, тож кожна ділянка цього маршруту має закінчуватися проксі WireGuard, без прямої ділянки чи прямого резерву.",
+    "Тут можна перевіряти лише відповіді проксі WireGuard, тож кожна гілка цього маршруту має закінчуватися проксі WireGuard, без прямої гілки чи прямого резерву.",
   "next.dns.routeNeedsProxy":
-    "Цей маршрут має пряму ділянку або прямий резерв, де проксі не може відповідати на DNS-запити. Додайте йому проксі або ввімкніть у профілі «Запитувати систему на ділянці без проксі».",
+    "Цей маршрут має пряму гілку або прямий резерв, де проксі не може відповідати на DNS-запити. Додайте йому проксі або ввімкніть у профілі «Запитувати систему на гілці без проксі».",
   "next.dns.routeNeedsTunnelDns":
     "Тут на DNS-запити відповідає проксі, але ці проксі WireGuard не мають DNS-серверів для свого тунелю: {{proxies}}. Додайте до кожного DNS-сервери тунелю.",
   "next.dns.wireShort.PLAIN": "Звичайний",
@@ -1385,14 +1385,14 @@ export const nextUk: LocaleDictionary = {
   "next.security.passwordsMismatch": "Паролі не збігаються.",
   "next.security.credentialsRequired": "Потрібні і ім'я користувача, і пароль.",
   "next.security.keyNameRequired":
-    "Назвіть ключ на честь того, що його використовуватиме.",
+    "Дайте ключу назву того, що його використовуватиме.",
   "next.security.keyCreateFailed": "Не вдалося створити ключ.",
   "next.security.listenAddress": "Адреса прослуховування",
   "next.security.listenHelp":
-    "За замовчуванням Weaver відповідає на 127.0.0.1, доступній лише з цього комп'ютера. Використовуйте 0.0.0.0 для всіх інтерфейсів. Набуває чинності після наступного перезапуску.",
+    "Типово Weaver відповідає на адресі 127.0.0.1, доступній лише з цього комп'ютера. Використовуйте 0.0.0.0 для всіх інтерфейсів. Набуває чинності після наступного перезапуску.",
   "next.security.listenPinnedHelp":
     "Закріплено змінною {{variable}} у середовищі weaver; змініть її у своєму розгортанні.",
-  "next.security.listenPlaceholder": "{{address}} (за замовчуванням)",
+  "next.security.listenPlaceholder": "{{address}} (типово)",
   "next.security.browserAccess": "Доступ із браузера",
   "next.security.accessPinnedHelp":
     "Керується змінною {{variable}} у середовищі weaver.",
@@ -1487,12 +1487,12 @@ export const nextUk: LocaleDictionary = {
     "Заголовкам переадресації довіряють лише з цих адрес або CIDR. Указуйте лише проксі, які працюють у вашому розгортанні.",
   "next.security.thisBrowser": "Цей браузер",
   "next.security.connectionHelp":
-    "Адреса співрозмовника з'єднання та адреса клієнта, яку weaver з неї визначив.",
+    "Адреса іншої сторони з'єднання та адреса клієнта, яку weaver з неї визначив.",
   "next.security.headersIgnored": "Заголовки переадресації проігноровано.",
   "next.security.unknown": "невідомо",
   "next.security.draft": "Чернетка",
   "next.security.draftHelp":
-    "Що означають незбережені зміни, перевірено weaver під час введення.",
+    "Що означають незбережені зміни; weaver перевіряє це під час введення.",
   "next.security.draftResolves":
     "Запам'ятовані сеанси з {{networks}}; довірені проксі: {{proxies}}.",
   "next.security.anyClient": "будь-який клієнт",
@@ -1585,7 +1585,7 @@ export const nextUk: LocaleDictionary = {
   "next.postProcessing.directorySaved":
     "Папку скриптів збережено · кожне завдання скриптів вимкнено",
   "next.postProcessing.required": "Обов'язково.",
-  "next.postProcessing.defaultValue": "За замовчуванням {{value}}.",
+  "next.postProcessing.defaultValue": "Типово: {{value}}.",
   "next.postProcessing.execution": "Виконання",
   "next.postProcessing.strictOn": "суворий режим безпеки ввімкнено",
   "next.postProcessing.runScripts": "Запускати скрипти",
@@ -1625,7 +1625,7 @@ export const nextUk: LocaleDictionary = {
   "next.postProcessing.events": "Скрипти подій і зберігання виводу",
   "next.postProcessing.eventsNote":
     "події черги одного завантаження виконуються по одній",
-  "next.postProcessing.eventTimeout": "Тайм-аут подій за замовчуванням",
+  "next.postProcessing.eventTimeout": "Типовий тайм-аут подій",
   "next.postProcessing.eventTimeoutHelp":
     "Використовується, коли завдання скрипту для черги, сканування, розкладу чи стрічки не має власного тайм-ауту.",
   "next.postProcessing.fileEventInterval": "Інтервал файлових подій",
@@ -1690,8 +1690,8 @@ export const nextUk: LocaleDictionary = {
   "next.postProcessing.runModeHelp":
     "Завершення блокувального скрипту очікується, перш ніж відбудеться щось інше. «Запустити й забути» запускається й завершується самостійно.",
   "next.postProcessing.timeoutHelp":
-    "0 використовує значення за замовчуванням: одна доба для скрипту постобробки, тайм-аут подій за замовчуванням для інших. Максимум — 7 днів.",
-  "next.postProcessing.timeoutDefault": "За замовчуванням",
+    "0 використовує типове значення: одна доба для скрипту постобробки, типовий тайм-аут подій для інших. Максимум — 7 днів.",
+  "next.postProcessing.timeoutDefault": "Типовий",
   "next.postProcessing.enabledFor": "{{name}} увімкнено",
   "next.postProcessing.headerDrift":
     "Вхідні дані відрізняються від заголовка скрипту",
@@ -1699,7 +1699,7 @@ export const nextUk: LocaleDictionary = {
     "Вхідні дані цього завдання більше не відповідають тому, що оголошує заголовок скрипту. Застосуйте заголовок повторно, щоб узгодити їх; збережені значення залишаться.",
   "next.postProcessing.reapply": "Застосувати заголовок повторно",
   "next.postProcessing.reapplyBody":
-    "Збережені значення залишаються, нові вхідні параметри додаються зі значеннями за замовчуванням, а параметри, яких заголовок більше не оголошує, вилучаються. Тригер не змінюється.",
+    "Збережені значення залишаються, нові вхідні параметри додаються з типовими значеннями, а параметри, яких заголовок більше не оголошує, вилучаються. Тригер не змінюється.",
   "next.postProcessing.reapplied": "Заголовок {{name}} застосовано повторно",
   "next.postProcessing.setUpFromHeader": "Налаштувати завдання із заголовка",
   "next.postProcessing.setUpFromHeaderHelp":
@@ -1789,7 +1789,7 @@ export const nextUk: LocaleDictionary = {
   "next.providers.username": "Ім'я користувача",
   "next.providers.password": "Пароль",
   "next.providers.passwordKeep":
-    "Залиште порожнім, щоб зберегти збережений пароль.",
+    "Залиште порожнім, щоб залишити збережений пароль.",
   "next.providers.enabled": "Увімкнено",
   "next.providers.killSwitchHelp":
     "Зберегти цього постачальника вимкненим, неперевіреним і без жодного дозволеного вихідного трафіку. Задайте його маршрут у розділі «Мережа», потім увімкніть його тут.",
@@ -1904,7 +1904,7 @@ export const nextUk: LocaleDictionary = {
   "next.rss.killSwitchHelp":
     "Зберегти цю стрічку вимкненою без жодного дозволеного вихідного трафіку. Задайте її маршрут у розділі «Мережа», потім увімкніть її тут.",
   "next.rss.pollInterval": "Інтервал опитування",
-  "next.rss.defaultCategory": "Категорія за замовчуванням",
+  "next.rss.defaultCategory": "Типова категорія",
   "next.rss.defaultCategoryHelp":
     "До якої категорії належить прийнятий елемент, якщо жодне правило її не перевизначає.",
   "next.rss.feedScripts": "Скрипти стрічки",
@@ -1913,7 +1913,7 @@ export const nextUk: LocaleDictionary = {
   "next.rss.attachScript": "Приєднати завдання стрічки",
   "next.rss.noFeedInstances":
     "Завдань стрічки ще немає. Створіть одне в розділі «Скрипти».",
-  "next.rss.defaultMetadata": "Метадані за замовчуванням",
+  "next.rss.defaultMetadata": "Типові метадані",
   "next.rss.defaultMetadataHelp":
     "По одній парі ключ = значення в рядку; додається до кожного елемента, який ця стрічка ставить у чергу.",
   "next.rss.credentials": "Облікові дані",
@@ -1932,7 +1932,7 @@ export const nextUk: LocaleDictionary = {
   "next.rss.maxSize": "Максимальний розмір",
   "next.rss.fileInto": "Віднести до категорії",
   "next.rss.fileIntoHelp":
-    "Перевизначає категорію стрічки за замовчуванням для елементів, які приймає це правило.",
+    "Перевизначає типову категорію стрічки для елементів, які приймає це правило.",
   "next.rss.metadata": "Метадані",
   "next.rss.metadataHelp":
     "По одній парі ключ = значення в рядку; додається до елементів, які приймає це правило.",
@@ -1979,10 +1979,10 @@ export const nextUk: LocaleDictionary = {
   "next.schedules.speedGlobalField": "Глобальне обмеження",
   "next.schedules.speedEgresses": "Виходи",
   "next.schedules.speedServers": "Постачальники",
-  "next.schedules.speedUnit": "МБ/с",
+  "next.schedules.speedUnit": "MB/s",
   "next.schedules.speedLeaveAsIs": "без змін",
   "next.schedules.speedInvalid":
-    "Обмеження швидкості — це число МБ/с, 0 або більше.",
+    "Обмеження швидкості — це число MB/s, 0 або більше.",
   "next.schedules.speedNeeded": "Задайте принаймні одне обмеження.",
   "next.schedules.speedNothing": "Нічого не задає",
   "next.schedules.unlimited": "без обмежень",
@@ -2130,10 +2130,10 @@ export const nextUk: LocaleDictionary = {
     "Потім створіть контейнер наново командою docker compose up -d. В Unraid задайте Access Mode значення authenticated у шаблоні контейнера.",
   "next.securityNotice.windows": "У PowerShell виконайте:",
   "next.securityNotice.windowsAfter":
-    "Потім виберіть Exit у значку в системному лотку й знову запустіть Weaver з меню «Пуск».",
+    "Потім виберіть Exit у меню значка в системному лотку й знову запустіть Weaver з меню «Пуск».",
   "next.securityNotice.macos": "У Терміналі виконайте:",
   "next.securityNotice.macosAfter":
-    "Потім виберіть Quit Weaver у значку на панелі меню й знову відкрийте Weaver. Для Homebrew натомість виконайте brew services restart weaver-usenet.",
+    "Потім виберіть Quit Weaver у меню значка в рядку меню й знову відкрийте Weaver. Для Homebrew натомість виконайте brew services restart weaver-usenet.",
   "next.securityNotice.linux":
     "Додайте цей рядок до розділу [Service] модуля systemd для Weaver або задайте змінну там, де запускається Weaver:",
   "next.securityNotice.linuxAfter": "Потім перезапустіть Weaver.",
@@ -2241,11 +2241,11 @@ export const nextUk: LocaleDictionary = {
   "next.networking.disabled": "вимкнено",
   "next.networking.unlimited": "Без обмежень",
   "next.networking.proxyNumber": "Проксі №{{id}}",
-  "next.networking.legCount.one": "{{count}} ділянка",
-  "next.networking.legCount.other": "{{count}} ділянок",
-  "next.networking.legCount.few": "{{count}} ділянки",
-  "next.networking.legCount.many": "{{count}} ділянок",
-  "next.networking.defaultOutbound": "Вихідний за замовчуванням",
+  "next.networking.legCount.one": "{{count}} гілка",
+  "next.networking.legCount.other": "{{count}} гілок",
+  "next.networking.legCount.few": "{{count}} гілки",
+  "next.networking.legCount.many": "{{count}} гілок",
+  "next.networking.defaultOutbound": "Типовий вихідний",
   "next.networking.state.up": "Працює",
   "next.networking.state.down": "Не працює",
   "next.networking.state.probing": "Перевірка",
@@ -2288,7 +2288,7 @@ export const nextUk: LocaleDictionary = {
   "next.refusal.BANDWIDTH_LIMIT_TOO_LARGE": "Обмеження швидкості завелике.",
   "next.refusal.BANDWIDTH_SPLIT_RANGE":
     "Розподіл пропускної здатності дає usenet від 1% до 99%.",
-  "next.refusal.TORRENT_ROUTE_LEGS": "Торрент-маршрут має одну ділянку.",
+  "next.refusal.TORRENT_ROUTE_LEGS": "Торрент-маршрут має одну гілку.",
   "next.refusal.TORRENT_ROUTE_EXITS":
     "Торрент-маршрут має щонайбільше вісім виходів.",
   "next.refusal.EGRESS_QUOTA_RESET_TIME_RANGE":
@@ -2313,11 +2313,10 @@ export const nextUk: LocaleDictionary = {
     "Маршрут, що використовує цей пул, уже використовує один із цих проксі.",
   "next.refusal.POOL_IN_USE_EMPTY":
     "Цей пул використовує маршрут, тож йому потрібен принаймні один проксі.",
-  "next.refusal.ROUTE_LEG_COUNT":
-    "Використовуйте від однієї до восьми ділянок.",
+  "next.refusal.ROUTE_LEG_COUNT": "Використовуйте від однієї до восьми гілок.",
   "next.refusal.ROUTE_LEG_WEIGHT_RANGE":
-    "Вага кожної ділянки має бути від 1 до 100.",
-  "next.refusal.ROUTE_LEG_WEIGHT_SUM": "Сума ваг ділянок має становити 100%.",
+    "Вага кожної гілки має бути від 1 до 100.",
+  "next.refusal.ROUTE_LEG_WEIGHT_SUM": "Сума ваг гілок має становити 100%.",
   "next.refusal.ROUTE_LADDER_RUNG_COUNT":
     "Драбина проксі потребує від одного до восьми щаблів.",
   "next.refusal.ROUTE_CHAIN_LENGTH": "Ланцюжок потребує двох або трьох проксі.",
@@ -2395,7 +2394,7 @@ export const nextUk: LocaleDictionary = {
   "next.refusal.DNS_PROFILE_IN_USE":
     "Цього профілю досі дотримуються маршрути: {{routes}}. Спершу виберіть для них інший профіль.",
   "next.refusal.DNS_PROFILE_KIND":
-    "Маршрути дотримуються System або профілю маршруту, а проксі знаходяться за допомогою System або профілю імен проксі.",
+    "Маршрути дотримуються System або профілю маршруту, а проксі знаходять за допомогою System або профілю імен проксі.",
   "next.refusal.DNS_PROFILE_PROXY_NAME_INVALID":
     "На запити профілю імен проксі відповідає система або Weaver, опитуючи вказані сервери з виходу.",
   "next.refusal.DNS_PROFILE_KIND_IMMUTABLE":
@@ -2407,9 +2406,9 @@ export const nextUk: LocaleDictionary = {
   "next.refusal.DNS_PROFILE_TRUST_INVALID":
     "Відповіді системи приймаються як є; відповіді проксі приймаються як є або перевіряються тут.",
   "next.refusal.DNS_PROFILE_NEEDS_PROXY":
-    "Ці маршрути мають пряму ділянку або прямий резерв, де проксі не може відповідати на DNS-запити: {{routes}}. Додайте кожному проксі або ввімкніть у профілі «Запитувати систему на ділянці без проксі».",
+    "Ці маршрути мають пряму гілку або прямий резерв, де проксі не може відповідати на DNS-запити: {{routes}}. Додайте кожному проксі або ввімкніть у профілі «Запитувати систему на гілці без проксі».",
   "next.refusal.DNS_PROFILE_NEEDS_WIREGUARD":
-    "Тут можна перевіряти лише відповіді проксі WireGuard, а ці маршрути мають пряму ділянку, прямий резерв або проксі іншого типу: {{routes}}.",
+    "Тут можна перевіряти лише відповіді проксі WireGuard, а ці маршрути мають пряму гілку, прямий резерв або проксі іншого типу: {{routes}}.",
   "next.refusal.DNS_PROFILE_NEEDS_TUNNEL_DNS":
     "У цих маршрутах на DNS-запити відповідає проксі: {{routes}}. Ці проксі WireGuard у них не мають DNS-серверів для свого тунелю: {{proxies}}. Додайте до кожного DNS-сервери тунелю або виберіть інший профіль.",
   "next.refusal.PROXY_KIND_IMMUTABLE":
@@ -2434,7 +2433,7 @@ export const nextUk: LocaleDictionary = {
     "Торрент-тест може виконати лише торрент-маршрут.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Торренти вимкнено.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL":
-    "Залиште принаймні одну ділянку робочою.",
+    "Залиште принаймні одну гілку робочою.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
     "{{name}} вичерпав свою квоту завантаження.",
   "next.refusal.SPEED_TEST_LEASE_REFUSED":
@@ -2448,9 +2447,9 @@ export const nextUk: LocaleDictionary = {
   "next.refusal.TEST_PATH_COUNT":
     "Тест може спробувати щонайбільше {{limit}} шляхів. Використовуйте менше щаблів або членів пулу.",
   "next.networking.problem.legCount":
-    "Використовуйте від однієї до восьми ділянок.",
+    "Використовуйте від однієї до восьми гілок.",
   "next.networking.problem.weights":
-    "Ваги ділянок мають бути цілими відсотками, що в сумі дають 100%.",
+    "Ваги гілок мають бути цілими відсотками, що в сумі дають 100%.",
   "next.networking.problem.rungCount":
     "Драбина проксі потребує від одного до восьми щаблів.",
   "next.networking.problem.rungTarget":
@@ -2466,7 +2465,7 @@ export const nextUk: LocaleDictionary = {
   "next.networking.flow.allConsumers": "Усі кінцеві точки",
   "next.networking.flow.groups": "Групи виходів",
   "next.networking.flow.diagram":
-    "Вихідні інтерфейси з'єднуються з кінцевими точками через ділянки маршрутів і проксі",
+    "Вихідні інтерфейси з'єднуються з кінцевими точками через гілки маршрутів і проксі",
   "next.networking.flow.egressColumn": "Вихідні інтерфейси",
   "next.networking.flow.legsColumn": "Маршрути",
   "next.networking.flow.proxyColumn": "Проксі",
@@ -2479,10 +2478,10 @@ export const nextUk: LocaleDictionary = {
   "next.networking.flow.planned": "заплановано: {{count}}",
   "next.networking.flow.egressLoad": "відкрито {{open}} · {{rate}}",
   "next.networking.flow.editLeg":
-    "Редагувати маршрут для {{name}}, ділянка {{position}}",
+    "Редагувати маршрут для {{name}}, гілка {{position}}",
   "next.networking.flow.openKillSwitch": "Задати маршрут для {{name}}",
-  "next.networking.flow.legTitle": "{{name}} · ділянка {{position}}",
-  "next.networking.flow.legShort": "Ділянка {{position}}",
+  "next.networking.flow.legTitle": "{{name}} · гілка {{position}}",
+  "next.networking.flow.legShort": "Гілка {{position}}",
   "next.networking.flow.legWeight": "{{weight}}%",
   "next.networking.flow.dnsColumn": "DNS-сервери",
   "next.networking.flow.dnsAsk": "DNS",
@@ -2499,7 +2498,7 @@ export const nextUk: LocaleDictionary = {
   "next.networking.flow.dnsSaysHost":
     "{{profile}}: відповідає резолвер хоста. Нічого не перевіряється.",
   "next.networking.flow.dnsSaysFallback":
-    "{{profile}}: ця ділянка не має проксі, якому можна передати імена, тож відповідає резолвер хоста.",
+    "{{profile}}: ця гілка не має проксі, якому можна передати імена, тож відповідає резолвер хоста.",
   "next.networking.flow.dnsSaysList":
     "{{profile}}: Weaver опитує {{list}} з {{from}}.",
   "next.networking.flow.dnsSaysListThrough":
@@ -2510,11 +2509,11 @@ export const nextUk: LocaleDictionary = {
     "{{profile}}: {{proxy}} отримує ім'я й сам його розв'язує. Weaver не бачить і не може перевірити цей запит.",
   "next.networking.flow.dnsSaysValidates": "Weaver перевіряє DNSSEC відповіді.",
   "next.networking.flow.dnsRefusedNoProxy":
-    "{{profile}} передає імена проксі, а ця ділянка його не має, тож її з'єднання не вдаються.",
+    "{{profile}} передає імена проксі, а ця гілка його не має, тож її з'єднання не вдаються.",
   "next.networking.flow.dnsRefusedNoTunnelDns":
-    "{{profile}} опитує DNS тунелю {{proxy}}, а там не вказано серверів, тож з'єднання цієї ділянки не вдаються.",
+    "{{profile}} опитує DNS тунелю {{proxy}}, а там не вказано серверів, тож з'єднання цієї гілки не вдаються.",
   "next.networking.flow.dnsRefusedValidate":
-    "{{profile}} перевіряє DNSSEC, а перевірити можна лише запити тунелю WireGuard, тож з'єднання цієї ділянки не вдаються.",
+    "{{profile}} перевіряє DNSSEC, а перевірити можна лише запити тунелю WireGuard, тож з'єднання цієї гілки не вдаються.",
   "next.networking.flow.dnsEditProfile": "Редагувати профіль DNS {{profile}}",
   "next.networking.flow.dnsEditList": "Редагувати список DNS-серверів {{list}}",
   "next.networking.flow.killSwitchNote":
@@ -2532,11 +2531,11 @@ export const nextUk: LocaleDictionary = {
   "next.networking.flow.holding.many": "{{count}} з'єднань",
   "next.networking.flow.parked": "відкладено: {{count}}",
   "next.networking.flow.expandGroup":
-    "Відкрийте групу виходів, щоб побачити її ділянки.",
+    "Відкрийте групу виходів, щоб побачити її гілки.",
   "next.networking.flow.noLegs":
     "Додайте сервер або стрічку, щоб побачити їхній маршрут.",
   "next.networking.flow.waiting": "Очікування живих даних",
-  "next.networking.flow.emptyTitle": "Поки нічого показувати",
+  "next.networking.flow.emptyTitle": "Поки що нічого показати",
   "next.networking.flow.emptyBody":
     "Додайте сервер або RSS-стрічку, щоб побачити, звідки виходять їхні з'єднання.",
   "next.networking.flow.detailConnectionsValue":
@@ -2545,11 +2544,11 @@ export const nextUk: LocaleDictionary = {
   "next.networking.flow.noSocket": "Немає відкритого сокета",
   "next.networking.flow.sourceAddress": "Джерело {{address}}",
   "next.networking.flow.publicReported":
-    "Публічна {{address}} · за даними трекерів і пірів",
+    "Публічна адреса {{address}} · за даними трекерів і пірів",
   "next.networking.flow.publicChecked":
-    "Публічна {{address}} · щойно перевірено",
+    "Публічна адреса {{address}} · щойно перевірено",
   "next.networking.flow.publicCheckedVia":
-    "Публічна {{address}} через {{proxy}} · щойно перевірено",
+    "Публічна адреса {{address}} через {{proxy}} · щойно перевірено",
   "next.networking.flow.checkPublic": "Перевірити публічну адресу",
   "next.networking.flow.checkingPublic": "Перевірка публічної адреси…",
   "next.networking.flow.publicFailed":
@@ -2592,7 +2591,7 @@ export const nextUk: LocaleDictionary = {
   "next.torrents.offTitle": "Вимкнути торренти",
   "next.torrents.enableButton": "Увімкнути торренти",
   "next.torrents.enableBody":
-    "Торренти на ранній стадії бета-версії, використовуйте на власний ризик.",
+    "Торренти перебувають на ранній стадії бета-тестування; використовуйте на власний ризик.",
   "next.torrents.offBody":
     "Деякі торренти ще працюють. Як їх завершити? Нові торренти в будь-якому разі не додаються.",
   "next.torrents.offIdleBody":
@@ -2652,7 +2651,8 @@ export const nextUk: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "Блокувати пірів на привілейованих портах",
   "next.torrents.connectionSpeed": "Вихідних з'єднань за секунду",
-  "next.torrents.multipleConnectionsPerIp": "Кілька з'єднань з однієї IP",
+  "next.torrents.multipleConnectionsPerIp":
+    "Кілька з'єднань з однієї IP-адреси",
   "next.torrents.stopTrackerTimeout": "Тайм-аут зупинки трекера",
   "next.torrents.dhtBootstrapNodes": "Початкові вузли DHT",
   "next.torrents.unpack": "Розпакування",
@@ -2669,7 +2669,7 @@ export const nextUk: LocaleDictionary = {
   "next.torrents.trackerRuleHosts": "Хости",
   "next.torrents.trackerRuleHostsNote":
     "Торрент отримує це правило, коли один із його трекерів на позначеному хості. Зміни застосовуються одразу — і до наявних торрентів, і до нових.",
-  "next.torrents.trackerRuleHostUnder": "і кожен хост під ним",
+  "next.torrents.trackerRuleHostUnder": "і всі його піддомени",
   "next.torrents.trackerRuleHostOnly": "лише цей хост",
   "next.torrents.trackerRuleHostLocked": "задано файлом трекера {{name}}",
   "next.torrents.trackerRuleHostAdd": "Додати",
@@ -2722,7 +2722,7 @@ export const nextUk: LocaleDictionary = {
   "next.torrents.trackerRulePrivateKey": "Приватний ключ",
   "next.torrents.trackerRulesEmpty": "Правил трекерів немає.",
   "next.torrents.routes": "Маршрути",
-  "next.torrents.routeDefault": "За замовчуванням",
+  "next.torrents.routeDefault": "Типовий",
   "next.torrents.routeScopes": "Використовується",
   "next.torrents.routeListen": "Прослуховує",
   "next.torrents.routeMapping": "Відображення портів",
@@ -2744,12 +2744,12 @@ export const nextUk: LocaleDictionary = {
   "next.torrents.routeOpen": "Відкрито",
   "next.torrents.routeIdle": "Простій",
   "next.torrents.routeReason.NOT_ASKED_TO_OPEN": "Не відкрито",
-  "next.torrents.routeReason.LEG_DOWN": "Ділянка не працює",
-  "next.torrents.routeReason.LEG_MISSING": "Ділянка відсутня",
-  "next.torrents.routeReason.LEG_REVOKED": "Ділянку відкликано",
+  "next.torrents.routeReason.LEG_DOWN": "Гілка не працює",
+  "next.torrents.routeReason.LEG_MISSING": "Гілка відсутня",
+  "next.torrents.routeReason.LEG_REVOKED": "Гілку відкликано",
   "next.torrents.routeReason.QUOTA_SILENCED": "Квоту вичерпано",
   "next.torrents.routeReason.TORRENTS_DISABLED": "Торренти вимкнено",
-  "next.torrents.routeReason.LEG_OPEN_FAILED": "Не вдалося відкрити ділянку",
+  "next.torrents.routeReason.LEG_OPEN_FAILED": "Не вдалося відкрити гілку",
   "next.torrents.routeReason.STATE_DIRECTORY_FAILED": "Папка стану недоступна",
   "next.torrents.routeReason.LISTEN_PORT_UNAVAILABLE":
     "Порт прослуховування недоступний",
@@ -2779,7 +2779,7 @@ export const nextUk: LocaleDictionary = {
   "next.seeding.inactiveGoal": "Ліміт неактивної роздачі",
   "next.seeding.minutes": "хв",
   "next.seeding.hours": "год",
-  "next.seeding.days": "дн",
+  "next.seeding.days": "дн.",
   "next.seeding.mode": "Досягнуто цілей",
   "next.seeding.modeAny": "Будь-якої",
   "next.seeding.modeAll": "Усіх",
@@ -2799,7 +2799,7 @@ export const nextUk: LocaleDictionary = {
   "next.categories.torrents": "Торренти",
   "next.categories.torrentRoute": "Власний мережевий маршрут торрентів",
   "next.categories.routeOwn": "Редагувати в маршрутах",
-  "next.networking.defaultTorrent": "Торрент за замовчуванням",
+  "next.networking.defaultTorrent": "Типовий для торрентів",
   "next.networking.deletedRoute": "видалений маршрут",
   "next.networking.torrentCategory": "[Категорія] {{name}}",
   "next.networking.torrentTracker": "[Правило трекера] {{name}}",
@@ -2846,7 +2846,7 @@ export const nextUk: LocaleDictionary = {
   "next.torrent.unforced": "Більше не примусово",
   "next.torrent.recheck": "Перевірити повторно",
   "next.torrent.copyMagnet": "Копіювати magnet-посилання",
-  "next.torrent.copiedMagnet.one": "Скопійовано 1 magnet-посилання",
+  "next.torrent.copiedMagnet.one": "Magnet-посилання скопійовано",
   "next.torrent.copiedMagnet.other": "Скопійовано {{count}} magnet-посилань",
   "next.torrent.copiedMagnet.many": "Скопійовано {{count}} magnet-посилань",
   "next.torrent.copiedMagnet.few": "Скопійовано {{count}} magnet-посилання",
@@ -3011,7 +3011,7 @@ export const nextUk: LocaleDictionary = {
   "next.networking.pools.count.few": "{{count}} пули",
   "next.networking.pools.count.many": "{{count}} пулів",
   "next.networking.pools.note":
-    "Пули змагають проксі одного типу, а потім надають перевагу членам, які вже довели доставку. WireGuard дозволяє до {{count}} тунелів на всіх шляхах виходу, і кожен резервує {{budget}} МіБ.",
+    "Пули влаштовують перегони між проксі одного типу, а потім надають перевагу членам, які вже довели доставку. WireGuard дозволяє до {{count}} тунелів на всіх шляхах виходу, і кожен резервує {{budget}} MiB.",
   "next.networking.pools.name": "Назва",
   "next.networking.pools.type": "Тип проксі",
   "next.networking.pools.typeHelp":
@@ -3049,11 +3049,11 @@ export const nextUk: LocaleDictionary = {
   "next.networking.routes.save": "Зберегти маршрут",
   "next.networking.route.intro":
     "Розподіліть до {{count}} з'єднань між незалежними шляхами. Передачі, що вже тривають, завершуються там, де є, коли змінюються ваги.",
-  "next.networking.route.distribution": "Розподіл ваг ділянок",
-  "next.networking.route.legWeight": "Вага ділянки {{position}}",
+  "next.networking.route.distribution": "Розподіл ваг гілок",
+  "next.networking.route.legWeight": "Вага гілки {{position}}",
   "next.networking.route.preview":
     "Лише попередній перегляд: призначено {{assigned}}, відкладено {{parked}}. Робочий маршрут не змінено.",
-  "next.networking.route.leg": "Ділянка {{position}}",
+  "next.networking.route.leg": "Гілка {{position}}",
   "next.networking.route.live": "з'єднання {{open}}/{{target}} · {{source}}",
   "next.networking.route.noSource": "адреси джерела ще немає",
   "next.networking.route.egress": "Вихід",
@@ -3062,8 +3062,8 @@ export const nextUk: LocaleDictionary = {
   "next.networking.route.direct": "Напряму",
   "next.networking.route.ladder": "Драбина проксі",
   "next.networking.route.rung": "Щабель {{position}}",
-  "next.networking.route.rungType": "Тип щабля {{rung}} ділянки {{leg}}",
-  "next.networking.route.rungTarget": "Ділянка {{leg}}, щабель {{rung}}",
+  "next.networking.route.rungType": "Тип щабля {{rung}} гілки {{leg}}",
+  "next.networking.route.rungTarget": "Гілка {{leg}}, щабель {{rung}}",
   "next.networking.route.proxy": "Проксі",
   "next.networking.route.pool": "Пул",
   "next.networking.route.chain": "Ланцюжок",
@@ -3075,17 +3075,17 @@ export const nextUk: LocaleDictionary = {
   "next.networking.route.rungDown": "Перемістити щабель униз",
   "next.networking.route.removeRung": "Вилучити щабель",
   "next.networking.route.noRungs":
-    "Додайте щабель, щоб вибрати проксі, через які проходить ця ділянка.",
+    "Додайте щабель, щоб вибрати проксі, через які проходить ця гілка.",
   "next.networking.route.addRung": "Додати щабель",
   "next.networking.route.directFallback":
     "Дозволити прямий резерв на цьому виході",
   "next.networking.route.target": "Цільова кількість з'єднань: {{count}}",
-  "next.networking.route.simulateDown": "Змоделювати збій ділянки",
+  "next.networking.route.simulateDown": "Змоделювати збій гілки",
   "next.networking.route.legUp": "Перемістити вгору",
   "next.networking.route.legDown": "Перемістити вниз",
-  "next.networking.route.removeLeg": "Вилучити ділянку",
-  "next.networking.route.addLeg": "Додати ділянку",
-  "next.networking.route.failover": "Коли ділянка перестає працювати",
+  "next.networking.route.removeLeg": "Вилучити гілку",
+  "next.networking.route.addLeg": "Додати гілку",
+  "next.networking.route.failover": "Коли гілка перестає працювати",
   "next.networking.route.redistribute": "Перерозподілити",
   "next.networking.route.hold": "Утримати її частку",
   "next.networking.speed.title": "Тест швидкості",
@@ -3107,9 +3107,9 @@ export const nextUk: LocaleDictionary = {
   "next.networking.speed.chooseFile": "Вибрати файл",
   "next.networking.speed.connections": "З'єднання",
   "next.networking.speed.maxDuration": "Макс. тривалість",
-  "next.networking.speed.sab.MB_100": "100 МБ",
-  "next.networking.speed.sab.GB_1": "1 ГБ",
-  "next.networking.speed.sab.GB_10": "10 ГБ",
+  "next.networking.speed.sab.MB_100": "100 MB",
+  "next.networking.speed.sab.GB_1": "1 GB",
+  "next.networking.speed.sab.GB_10": "10 GB",
   "next.networking.speed.run": "Запустити",
   "next.networking.speed.pauseTitle": "Призупинити завантаження?",
   "next.networking.speed.pauseBody":
@@ -3137,7 +3137,7 @@ export const nextUk: LocaleDictionary = {
   "next.networking.speed.gate": "Шлюз",
   "next.networking.speed.speed": "Швидкість",
   "next.networking.speed.decode": "Декодування",
-  "next.networking.speed.legRate": "Ділянка {{position}}",
+  "next.networking.speed.legRate": "Гілка {{position}}",
   "next.networking.speed.result": "Результат",
   "next.networking.speed.average": "Середня",
   "next.networking.speed.peak": "Пікова",
@@ -3155,7 +3155,7 @@ export const nextUk: LocaleDictionary = {
   "next.networking.speed.status.CANCELLED": "Скасовано",
   "next.networking.speed.status.FAILED": "Не вдалося",
   "next.networking.speed.failure.RATE_LIMITED":
-    "Постачальник зараз обмежує швидкість для вашої IP; виберіть іншого постачальника.",
+    "Постачальник зараз обмежує швидкість для вашої IP-адреси; виберіть іншого постачальника.",
   "next.networking.speed.failure.HTTP_STATUS":
     "Постачальник відповів HTTP {{status}}.",
   "next.networking.speed.failure.TLS_VERIFICATION":
@@ -3165,7 +3165,7 @@ export const nextUk: LocaleDictionary = {
     "{{host}} розв'язується в недозволену адресу.",
   "next.networking.speed.failure.EGRESS_QUOTA_USED":
     "Вихідний інтерфейс вичерпав свою квоту завантаження.",
-  "next.networking.speed.failure.NO_LEG_UP": "Жодна ділянка не працює.",
+  "next.networking.speed.failure.NO_LEG_UP": "Жодна гілка не працює.",
   "next.networking.speed.failure.LEASE_REFUSED":
     "{{name}} не може позичити свої з'єднання: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
@@ -3277,16 +3277,16 @@ export const nextUk: LocaleDictionary = {
   "next.networking.speed.statusColumn": "Стан",
   "next.networking.speed.kindUsenet": "Usenet · {{size}}",
   "next.networking.speed.kindTorrent": "Торрент · {{seconds}} с",
-  "next.networking.speed.downLeg": "ділянка {{position}}",
-  "next.networking.speed.downRung": "ділянка {{leg}}, щабель {{rung}}",
+  "next.networking.speed.downLeg": "гілка {{position}}",
+  "next.networking.speed.downRung": "гілка {{leg}}, щабель {{rung}}",
   "next.networking.speed.compareRun": "Порівняти запуск {{id}}",
   "next.networking.speed.versus": "проти",
   "next.networking.speed.compare": "Порівняти",
   "next.networking.speed.pickResult": "Виберіть результат вище",
   "next.networking.speed.stopComparing": "Зупинити",
   "next.networking.speed.runAgain": "Запустити знову",
-  "next.networking.speed.legs": "Ділянки",
-  "next.networking.speed.leg": "Ділянка",
+  "next.networking.speed.legs": "Гілки",
+  "next.networking.speed.leg": "Гілка",
   "next.networking.speed.source": "Джерело",
   "next.networking.speed.connectionsTable": "З'єднання",
   "next.networking.speed.path": "Шлях",
@@ -3421,7 +3421,7 @@ export const nextUk: LocaleDictionary = {
     "Введіть електронну пошту й пароль облікового запису.",
   "next.vpn.email": "Електронна пошта",
   "next.vpn.empty": "Жоден обліковий запис постачальника не пов'язано.",
-  "next.vpn.flagDedicated": "Виділена IP",
+  "next.vpn.flagDedicated": "Виділена IP-адреса",
   "next.vpn.flagFree": "Безкоштовний",
   "next.vpn.flagOwned": "Власний",
   "next.vpn.flagPortForward": "Переадресація портів",
@@ -3431,7 +3431,7 @@ export const nextUk: LocaleDictionary = {
   "next.vpn.fromAccount": "З пов'язаного облікового запису",
   "next.vpn.isp": "Інтернет-провайдер",
   "next.vpn.label": "Назва",
-  "next.vpn.labelHelp": "За замовчуванням — назва постачальника.",
+  "next.vpn.labelHelp": "Типово — назва постачальника.",
   "next.vpn.lastRefreshed": "Востаннє оновлено",
   "next.vpn.link": "Пов'язати обліковий запис",
   "next.vpn.linkAction": "Пов'язати",
@@ -3528,9 +3528,9 @@ export const nextUk: LocaleDictionary = {
   "next.refusal.VPN_SESSION_REJECTED":
     "Постачальник відхилив сеанс. Увійдіть знову.",
   "next.refusal.VPN_PROVIDER_UNREACHABLE":
-    "Жоден шлях маршруту «Вихідний за замовчуванням» не дістався до {{host}}.",
+    "Жоден шлях маршруту «Типовий вихідний» не дістався до {{host}}.",
   "next.refusal.VPN_PROVIDER_DNS_FAILED":
-    "Не вдалося розв'язати {{host}} на маршруті «Вихідний за замовчуванням».",
+    "Не вдалося розв'язати {{host}} на маршруті «Типовий вихідний».",
   "next.refusal.VPN_PROVIDER_ADDRESS_REFUSED":
     "{{host}} розв'язується в приватну або локальну адресу, тому Weaver не звертався до нього. Якщо цей хост блокує DNS-фільтр, дозвольте його.",
   "next.refusal.VPN_PROVIDER_TLS_FAILED":
@@ -3770,7 +3770,7 @@ export const nextUk: LocaleDictionary = {
   "next.posting.help.compress":
     "Чи стискає завдання 7z свої файли; якщо вимкнено, кожен файл зберігається як є.",
   "next.posting.compressNote":
-    "Члени, що не стискаються, зберігаються напряму; ті, що стискаються, зберігаються з LZMA2 рівня 3",
+    "Файли, що не стискаються, зберігаються напряму; ті, що стискаються, зберігаються з LZMA2 рівня 3",
   "next.posting.field.laneCount": "З'єднання",
   "next.posting.layer.JOB": "Задано для цього завдання",
   "next.posting.layer.PROFILE": "З профілю",

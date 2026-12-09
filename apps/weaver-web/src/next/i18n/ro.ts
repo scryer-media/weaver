@@ -51,15 +51,15 @@ export const nextRo: LocaleDictionary = {
     "întrerupt după erori repetate, reluare în {{time}}",
   "next.rail.cause.degraded": "erori la cererile recente",
   "next.rail.cause.disabled":
-    "întrerupt după autentificare sau eșecuri repetate",
+    "întrerupt după erori de autentificare sau eșecuri repetate",
   "next.rail.cause.disabledRetry":
-    "întrerupt după autentificare sau eșecuri repetate, reîncercare în {{time}}",
+    "întrerupt după erori de autentificare sau eșecuri repetate, reîncercare în {{time}}",
   "next.rail.cause.preparing": "se preiau datele de reparare",
   "next.rail.addProvider": "Adaugă furnizor",
   "next.rail.sinceRestart": "de la ultima repornire",
   "next.attention.title": "Atenție",
   "next.attention.overLimit": "{{server}} a depășit limita de conexiuni",
-  "next.attention.backingOff": "în retragere până la {{time}}",
+  "next.attention.backingOff": "în pauză până la {{time}}",
   "next.attention.providerState": "{{host}} este {{state}}",
   "next.attention.consecutiveFailures.one": "{{count}} eșec consecutiv",
   "next.attention.consecutiveFailures.other":
@@ -334,14 +334,15 @@ export const nextRo: LocaleDictionary = {
   "next.timeline.windowRunning": "pornit {{time}} · încă în curs",
   "next.timeline.soFar": "{{span}} până acum",
   "next.timeline.noteRunning":
-    "etapa {{stage}} din {{stages}} · {{span}} scurs",
+    "etapa {{stage}} din {{stages}} · timp scurs: {{span}}",
   "next.timeline.noteDone.one": "{{count}} etapă · {{span}} în total",
   "next.timeline.noteDone.other": "{{count}} de etape · {{span}} în total",
   "next.timeline.noteDone.few": "{{count}} etape · {{span}} în total",
   "next.completed.sort.newest": "Cele mai noi primele",
   "next.completed.sort.largest": "Cele mai mari primele",
-  "next.completed.sort.integrity": "Integritatea cea mai scăzută prima",
-  "next.completed.sortMenu": "Sortează finalizatele",
+  "next.completed.sort.integrity":
+    "Cele cu integritatea cea mai scăzută primele",
+  "next.completed.sortMenu": "Sortează cele finalizate",
   "next.completed.bulk.requeued.one": "{{count}} intrare repusă în coadă",
   "next.completed.bulk.requeued.other": "{{count}} de intrări repuse în coadă",
   "next.completed.bulk.requeued.few": "{{count}} intrări repuse în coadă",
@@ -364,7 +365,7 @@ export const nextRo: LocaleDictionary = {
   "next.completed.kept.one": "{{count}} sarcină păstrată",
   "next.completed.kept.other": "{{count}} de sarcini păstrate",
   "next.completed.kept.few": "{{count}} sarcini păstrate",
-  "next.completed.filterLabel": "Filtrează finalizatele după nume",
+  "next.completed.filterLabel": "Filtrează cele finalizate după nume",
   "next.completed.filterPlaceholder": "Filtrează după nume",
   "next.completed.export": "Exportă lista",
   "next.completed.storage": "Stocare",
@@ -672,7 +673,7 @@ export const nextRo: LocaleDictionary = {
   "next.monitoring.workers.one": "{{tier}} · {{count}} proces de lucru",
   "next.monitoring.workers.other": "{{tier}} · {{count}} de procese de lucru",
   "next.monitoring.workers.few": "{{tier}} · {{count}} procese de lucru",
-  "next.monitoring.tierUnknown": "nivelul decodorului necunoscut",
+  "next.monitoring.tierUnknown": "nivel de decodor necunoscut",
   "next.monitoring.writeQueue": "Coadă de scriere",
   "next.monitoring.buffered": "{{unit}} în buffer",
   "next.monitoring.sampled": "eșantionat la fiecare 5 s · fereastră {{window}}",
@@ -824,7 +825,7 @@ export const nextRo: LocaleDictionary = {
   "next.settings.searchOpenNow": "Deschide acum",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
   "next.settings.searchLoadingBody": "Se caută în toate panourile de setări.",
-  "next.settings.revert": "Revino",
+  "next.settings.revert": "Renunță la modificări",
   "next.settings.saveChanges": "Salvează modificările",
   "next.settings.saved": "Salvat",
   "next.settings.saveFailed": "Aceste setări nu au putut fi salvate.",
@@ -1007,15 +1008,17 @@ export const nextRo: LocaleDictionary = {
   "next.historyArchive.pending": "Se arhivează",
   "next.historyArchive.failed": "Nearhivat",
   "next.historyArchive.notAccepted": "Nu s-a putut arhiva.",
-  "next.historyArchive.alreadyArchived.one": "{{count}} deja arhivată",
+  "next.historyArchive.alreadyArchived.one": "{{count}} intrare deja arhivată",
   "next.historyArchive.alreadyArchived.other":
     "{{count}} de intrări deja arhivate",
-  "next.historyArchive.alreadyArchived.few": "{{count}} deja arhivate",
+  "next.historyArchive.alreadyArchived.few": "{{count}} intrări deja arhivate",
   "next.historyArchive.more": "și încă {{count}}",
-  "next.historyArchive.unanswered.one": "{{count}} netrimisă, încă selectată",
+  "next.historyArchive.unanswered.one":
+    "{{count}} intrare netrimisă, încă selectată",
   "next.historyArchive.unanswered.other":
     "{{count}} de intrări netrimise, încă selectate",
-  "next.historyArchive.unanswered.few": "{{count}} netrimise, încă selectate",
+  "next.historyArchive.unanswered.few":
+    "{{count}} intrări netrimise, încă selectate",
   "next.historyArchive.outcome.ARCHIVED": "Arhivat",
   "next.historyArchive.outcome.ALREADY_GONE": "Deja dispărut",
   "next.historyArchive.outcome.NOT_MANAGED": "Negestionat de Weaver",
@@ -1228,7 +1231,7 @@ export const nextRo: LocaleDictionary = {
   "next.dns.routeNeedsProxy":
     "Această rută are un tronson direct sau o rezervă directă, unde proxy-ul nu poate răspunde la DNS. Dați-i un proxy sau activați în profil „Întreabă sistemul pe un tronson fără proxy”.",
   "next.dns.routeNeedsTunnelDns":
-    "Aici DNS-ul este răspuns de proxy, dar aceste proxy-uri WireGuard nu au servere DNS pentru tunelul lor: {{proxies}}. Adăugați fiecăruia serverele DNS ale tunelului.",
+    "Aici proxy-ul răspunde la DNS, dar aceste proxy-uri WireGuard nu au servere DNS pentru tunelul lor: {{proxies}}. Adăugați fiecăruia serverele DNS ale tunelului.",
   "next.dns.wireShort.PLAIN": "Simplu",
   "next.dns.wireShort.TLS": "TLS",
   "next.dns.wireShort.HTTPS": "HTTPS",
@@ -1359,7 +1362,8 @@ export const nextRo: LocaleDictionary = {
   "next.security.passwordsMismatch": "Cele două parole nu coincid.",
   "next.security.credentialsRequired":
     "Sunt necesare atât numele de utilizator, cât și parola.",
-  "next.security.keyNameRequired": "Numiți cheia după ce o va folosi.",
+  "next.security.keyNameRequired":
+    "Numiți cheia după aplicația care o va folosi.",
   "next.security.keyCreateFailed": "Cheia nu a putut fi creată.",
   "next.security.listenAddress": "Adresă de ascultare",
   "next.security.listenHelp":
@@ -1461,7 +1465,7 @@ export const nextRo: LocaleDictionary = {
     "Antetele de redirecționare sunt crezute doar de la aceste adrese sau CIDR-uri. Listați doar proxy-urile pe care le rulează implementarea dvs.",
   "next.security.thisBrowser": "Acest browser",
   "next.security.connectionHelp":
-    "Adresa partenerului conexiunii și adresa clientului pe care weaver a dedus-o din ea.",
+    "Adresa de la celălalt capăt al conexiunii și adresa clientului pe care weaver a dedus-o din ea.",
   "next.security.headersIgnored":
     "Antetele de redirecționare au fost ignorate.",
   "next.security.unknown": "necunoscut",
@@ -1554,7 +1558,7 @@ export const nextRo: LocaleDictionary = {
   "next.backup.download": "Descarcă copia de rezervă",
   "next.backup.stageRestore": "Pregătește restaurarea",
   "next.backup.restoreBody":
-    "Tot ce știe weaver — furnizori, categorii, programe, istoric — este înlocuit cu conținutul arhivei. Restaurarea este scrisă deoparte și aplicată la următoarea pornire a serviciului.",
+    "Tot ce știe weaver — furnizori, categorii, programe, istoric — este înlocuit cu conținutul arhivei. Restaurarea este scrisă separat și aplicată la următoarea pornire a serviciului.",
   "next.postProcessing.directorySaved":
     "Directorul de scripturi a fost salvat · toate sarcinile de script au fost dezactivate",
   "next.postProcessing.required": "Obligatoriu.",
@@ -1763,7 +1767,7 @@ export const nextRo: LocaleDictionary = {
   "next.providers.passwordKeep": "Lăsați gol pentru a păstra parola stocată.",
   "next.providers.enabled": "Activat",
   "next.providers.killSwitchHelp":
-    "Salvează acest furnizor dezactivat, netestat, fără nimic permis spre exterior. Setați-i ruta în Rețea, apoi activați-l aici.",
+    "Furnizorul este salvat dezactivat, netestat, fără nimic permis spre exterior. Setați-i ruta în Rețea, apoi activați-l aici.",
   "next.providers.priority": "Prioritate",
   "next.providers.priorityHelp":
     "Numerele mai mici au prioritate. Furnizorii cu același număr își împart lățimea de bandă. Numerele mai mari sunt folosite doar când grupurile anterioare nu pot furniza articolul; conexiunile ocupate nu declanșează trecerea la rezervă.",
@@ -1863,7 +1867,7 @@ export const nextRo: LocaleDictionary = {
     "Căutarea RSS sau Newznab a indexatorului, cu cheia sa API.",
   "next.rss.enabled": "Activat",
   "next.rss.killSwitchHelp":
-    "Salvează acest flux dezactivat, fără nimic permis spre exterior. Setați-i ruta în Rețea, apoi activați-l aici.",
+    "Fluxul este salvat dezactivat, fără nimic permis spre exterior. Setați-i ruta în Rețea, apoi activați-l aici.",
   "next.rss.pollInterval": "Interval de interogare",
   "next.rss.defaultCategory": "Categorie implicită",
   "next.rss.defaultCategoryHelp":
@@ -2062,7 +2066,7 @@ export const nextRo: LocaleDictionary = {
   "next.performance.factDecodeMemory": "{{size}} memorie pentru decodare 7z",
   "next.performance.factThreads":
     "fire: decodare {{decode}} · dezarhivare {{extract}}",
-  "next.performance.factDownloads": "până la {{count}} descărcări simultan",
+  "next.performance.factDownloads": "descărcări simultane: până la {{count}}",
   "next.performance.detected":
     "Recomandat pentru acest computer: {{memory}} RAM, nuclee: {{cores}}.",
   "next.performance.timing":
@@ -2082,7 +2086,8 @@ export const nextRo: LocaleDictionary = {
     "Proxy-urile de încredere se setează în Setări → Securitate.",
   "next.securityNotice.changeHosts":
     "Orice nume de gazdă funcționează fără a fi listat în WEAVER_HTTP_ALLOWED_HOSTS.",
-  "next.securityNotice.stepsTitle": "Pentru a muta această instalare",
+  "next.securityNotice.stepsTitle":
+    "Pentru a trece această instalare la noul model",
   "next.securityNotice.container":
     "Adăugați această variabilă în mediul containerului. În Docker Compose:",
   "next.securityNotice.containerAfter":
@@ -2099,7 +2104,7 @@ export const nextRo: LocaleDictionary = {
   "next.securityNotice.other":
     "Setați variabila de mediu WEAVER_ACCESS_MODE=authenticated oriunde este pornit Weaver, apoi reporniți Weaver.",
   "next.securityNotice.keepsLogin":
-    "Autentificarea și cheile API se păstrează, iar fiecare browser se autentifică din nou. Mutarea este permanentă de la acea pornire.",
+    "Autentificarea și cheile API se păstrează, iar fiecare browser se autentifică din nou. Trecerea este definitivă de la acea pornire.",
   "next.securityNotice.createsLogin":
     "Această instalare nu are autentificare, așa că după repornire Weaver deschide configurarea pentru a crea una.",
   "next.securityNotice.guide": "Citiți ghidul",
@@ -2120,7 +2125,8 @@ export const nextRo: LocaleDictionary = {
   "next.schedules.runAtStartup": "Rulează și la pornire",
   "next.schedules.trackNote":
     "ora locală · rămâne până la următoarea regulă din grup",
-  "next.schedules.oneShotNote": "ora locală · rulează o dată de fiecare dată",
+  "next.schedules.oneShotNote":
+    "ora locală · rulează o dată la fiecare oră programată",
   "next.schedules.deleteFilesOf": "{{kind}}: șterge și fișierele",
   "next.schedules.hourly": "În fiecare oră",
   "next.schedules.minute": "Minutul din oră",
@@ -2147,7 +2153,7 @@ export const nextRo: LocaleDictionary = {
   "next.schedules.pruneWarning":
     "Curățarea istoricului finalizat elimină protecția împotriva duplicatelor.",
   "next.schedules.pruneFilesWarning":
-    "Ștergerea fișierelor finalizate elimină și directorul de ieșire terminat.",
+    "Ștergerea fișierelor finalizate elimină și directorul cu rezultatul final.",
   "next.backup.storage": "Stocarea copiilor de rezervă",
   "next.backup.customPath": "Cale personalizată pentru copii de rezervă",
   "next.backup.saveStorage": "Salvează calea de stocare",
@@ -2212,14 +2218,14 @@ export const nextRo: LocaleDictionary = {
   "next.networking.state.active": "Activ",
   "next.networking.state.cooldown": "În răcire",
   "next.networking.state.failing": "Eșuează",
-  "next.networking.state.standby": "În așteptare",
+  "next.networking.state.standby": "În rezervă",
   "next.networking.state.pinned": "Fixat",
   "next.networking.state.suspect": "Suspect",
   "next.networking.state.challenger": "Concurent",
   "next.networking.state.ready": "Pregătit",
   "next.networking.state.unmeasured": "Nemăsurat",
   "next.networking.state.disabled": "Dezactivat",
-  "next.networking.state.unreached": "Neatins",
+  "next.networking.state.unreached": "Necontactat",
   "next.networking.binding.system": "Rutarea sistemului",
   "next.networking.binding.interface": "Interfață de rețea",
   "next.networking.binding.sourceAddress": "Adresă sursă",
@@ -2440,7 +2446,7 @@ export const nextRo: LocaleDictionary = {
   "next.networking.flow.connections": "{{open}}/{{target}} deschise",
   "next.networking.flow.noSource": "Nicio adresă sursă",
   "next.networking.flow.parkedHold": "parcat · reținut",
-  "next.networking.flow.shareMoved": "cotă mutată",
+  "next.networking.flow.shareMoved": "pondere mutată",
   "next.networking.flow.planned": "planificate: {{count}}",
   "next.networking.flow.egressLoad": "{{open}} deschise · {{rate}}",
   "next.networking.flow.editLeg":
@@ -2510,11 +2516,11 @@ export const nextRo: LocaleDictionary = {
   "next.networking.flow.noSocket": "Niciun socket deschis",
   "next.networking.flow.sourceAddress": "Sursă {{address}}",
   "next.networking.flow.publicReported":
-    "Public {{address}} · raportată de trackere și parteneri",
+    "Adresă publică {{address}} · raportată de trackere și parteneri",
   "next.networking.flow.publicChecked":
-    "Public {{address}} · verificată chiar acum",
+    "Adresă publică {{address}} · verificată chiar acum",
   "next.networking.flow.publicCheckedVia":
-    "Public {{address}} prin {{proxy}} · verificată chiar acum",
+    "Adresă publică {{address}} prin {{proxy}} · verificată chiar acum",
   "next.networking.flow.checkPublic": "Verifică adresa publică",
   "next.networking.flow.checkingPublic": "Se verifică adresa publică…",
   "next.networking.flow.publicFailed":
@@ -2580,7 +2586,7 @@ export const nextRo: LocaleDictionary = {
   "next.torrents.offStopNowNote": "Toate torrentele se opresc imediat.",
   "next.torrents.stopNow": "Oprește acum",
   "next.torrents.finishAllForced":
-    "Un torrent forțat sau unul fără limită de partajare partajează până la Oprește acum.",
+    "Un torrent forțat sau unul fără limită de partajare partajează până la „Oprește acum”.",
   "next.torrents.basePort": "Port de bază",
   "next.torrents.basePortPinnedHelp":
     "Setat de {{variable}} în mediul weaver; modificați-l în schimb în implementarea dvs.",
@@ -2592,18 +2598,18 @@ export const nextRo: LocaleDictionary = {
   "next.torrents.encryption": "Criptare",
   "next.torrents.dht": "DHT",
   "next.torrents.dhtHelp":
-    "Găsește parteneri în DHT. Dezactivat, niciun torrent nu îl folosește, indiferent de regula trackerului său.",
+    "Găsește parteneri în DHT. Când este dezactivat, niciun torrent nu îl folosește, indiferent de regula trackerului său.",
   "next.torrents.pex": "PEX",
   "next.torrents.pexHelp":
-    "Schimbă liste de parteneri cu partenerii conectați. Dezactivat, niciun torrent nu îl folosește, indiferent de regula trackerului său.",
+    "Schimbă liste de parteneri cu partenerii conectați. Când este dezactivat, niciun torrent nu îl folosește, indiferent de regula trackerului său.",
   "next.torrents.lsd": "LSD",
   "next.torrents.lsdHelp":
-    "Găsește parteneri în rețeaua locală. Dezactivat, niciun torrent nu îl folosește, indiferent de regula trackerului său.",
+    "Găsește parteneri în rețeaua locală. Când este dezactivat, niciun torrent nu îl folosește, indiferent de regula trackerului său.",
   "next.torrents.offGlobally": "Dezactivat global",
   "next.torrents.encryptionPrefer": "Preferă",
   "next.torrents.encryptionRequire": "Impune",
   "next.torrents.encryptionDisabled": "Dezactivat",
-  "next.torrents.maxActiveDownloads": "Maximum de descărcări active",
+  "next.torrents.maxActiveDownloads": "Număr maxim de descărcări active",
   "next.torrents.maxPeers": "Parteneri per torrent",
   "next.torrents.bittorrent": "BitTorrent",
   "next.torrents.advanced": "Avansat",
@@ -2621,7 +2627,7 @@ export const nextRo: LocaleDictionary = {
     "Blochează partenerii de pe porturi privilegiate",
   "next.torrents.connectionSpeed": "Conexiuni de ieșire pe secundă",
   "next.torrents.multipleConnectionsPerIp": "Conexiuni multiple per IP",
-  "next.torrents.stopTrackerTimeout": "Timp limită pentru oprirea la tracker",
+  "next.torrents.stopTrackerTimeout": "Timp limită pentru anunțul de oprire",
   "next.torrents.dhtBootstrapNodes": "Noduri de pornire DHT",
   "next.torrents.unpack": "Dezarhivare",
   "next.torrents.unpackInherit": "Moștenește",
@@ -2749,7 +2755,7 @@ export const nextRo: LocaleDictionary = {
   "next.torrents.routesEmpty": "Nicio rută.",
   "next.seeding.ratioGoal": "Obiectiv de raport",
   "next.seeding.seedTimeGoal": "Obiectiv de timp de partajare",
-  "next.seeding.inactiveGoal": "Limită de partajare inactivă",
+  "next.seeding.inactiveGoal": "Limită pentru partajarea inactivă",
   "next.seeding.minutes": "min",
   "next.seeding.hours": "h",
   "next.seeding.days": "z",
@@ -2757,7 +2763,7 @@ export const nextRo: LocaleDictionary = {
   "next.seeding.modeAny": "Oricare",
   "next.seeding.modeAll": "Toate",
   "next.seeding.action": "Apoi",
-  "next.seeding.seedTimeCounting": "Timpul de partajare socotește",
+  "next.seeding.seedTimeCounting": "Timpul de partajare cuprinde",
   "next.seeding.countingCumulative": "Toată partajarea",
   "next.seeding.countingConsecutive": "Rularea curentă",
   "next.seeding.continuous": "Continuu",
@@ -2923,7 +2929,7 @@ export const nextRo: LocaleDictionary = {
   "next.torrent.ban": "Blochează",
   "next.torrent.peerClient": "Client",
   "next.torrent.peerConnection": "Conexiune",
-  "next.torrent.priority.IGNORED": "Ignorat",
+  "next.torrent.priority.IGNORED": "Ignorată",
   "next.torrent.priority.NORMAL": "Normală",
   "next.torrent.priority.HIGH": "Ridicată",
   "next.torrent.priority.MAXIMUM": "Maximă",
@@ -3052,7 +3058,7 @@ export const nextRo: LocaleDictionary = {
   "next.networking.route.addRung": "Adaugă treaptă",
   "next.networking.route.directFallback":
     "Permite rezervă directă pe această ieșire",
-  "next.networking.route.target": "Țintă: {{count}} conexiuni",
+  "next.networking.route.target": "Conexiuni țintă: {{count}}",
   "next.networking.route.simulateDown": "Simulează căderea tronsonului",
   "next.networking.route.legUp": "Mută în sus",
   "next.networking.route.legDown": "Mută în jos",
@@ -3060,7 +3066,7 @@ export const nextRo: LocaleDictionary = {
   "next.networking.route.addLeg": "Adaugă tronson",
   "next.networking.route.failover": "Când un tronson cade",
   "next.networking.route.redistribute": "Redistribuie",
-  "next.networking.route.hold": "Păstrează-i cota",
+  "next.networking.route.hold": "Păstrează-i ponderea",
   "next.networking.speed.title": "Test de viteză",
   "next.networking.speed.routeBlock": "Rută",
   "next.networking.speed.route": "Rută",
@@ -3237,7 +3243,7 @@ export const nextRo: LocaleDictionary = {
   "next.lookupError.OTHER": "căutarea a eșuat",
   "next.lookupError.TLS_FAILED":
     "conexiunea securizată la serverul DNS a eșuat",
-  "next.lookupError.BOGUS": "semnăturile nu au fost verificate",
+  "next.lookupError.BOGUS": "semnăturile nu au trecut verificarea",
   "next.lookupError.DNSSEC_UNAVAILABLE":
     "nicio înregistrare DNSSEC de verificat",
   "next.dnsWire.PLAIN": "Necriptat",
@@ -3290,9 +3296,9 @@ export const nextRo: LocaleDictionary = {
   "next.overview.speed": "Viteză",
   "next.overview.limit": "limită {{rate}}",
   "next.overview.queue": "Coadă",
-  "next.overview.jobs.one": "{{count}} sarcină · {{size}} rămas",
-  "next.overview.jobs.other": "{{count}} de sarcini · {{size}} rămas",
-  "next.overview.jobs.few": "{{count}} sarcini · {{size}} rămas",
+  "next.overview.jobs.one": "{{count}} sarcină · rămân {{size}}",
+  "next.overview.jobs.other": "{{count}} de sarcini · rămân {{size}}",
+  "next.overview.jobs.few": "{{count}} sarcini · rămân {{size}}",
   "next.overview.queueEmpty": "coada este goală",
   "next.overview.finishedToday": "Terminate astăzi",
   "next.overview.finished":
@@ -3326,8 +3332,8 @@ export const nextRo: LocaleDictionary = {
   "next.providers.removed": "server eliminat {{id}}",
   "next.integrity.repaired": "Reparate",
   "next.integrity.ofJobs": "{{repaired}} din {{finished}} sarcini terminate",
-  "next.integrity.recovery": "Recuperare preluată",
-  "next.integrity.recoveryOf": "{{fetched}} din {{available}} postați",
+  "next.integrity.recovery": "Recuperare descărcată",
+  "next.integrity.recoveryOf": "{{fetched}} din {{available}} postate",
   "next.integrity.failed": "Eșuate",
   "next.integrity.repairsPerDay": "Reparate pe zi",
   "next.integrity.noRepairs": "Nicio reparare",
@@ -3607,7 +3613,7 @@ export const nextRo: LocaleDictionary = {
   "next.posting.trackerOutcome.REPLACED":
     "Copia trackerului este acum partajată în locul torrentului creat.",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
-    "Deja în partajare: trackerele trackerului au fost adăugate la el.",
+    "Deja în partajare: trackerele din fișierul trackerului au fost adăugate la el.",
   "next.posting.help.torrentSource":
     "Un fișier sau folder dintr-un folder în care pot fi salvate descărcările.",
   "next.posting.help.torrentFormat":
@@ -3630,7 +3636,7 @@ export const nextRo: LocaleDictionary = {
   "next.posting.jobGone": "Sarcina nu a fost găsită",
   "next.posting.jobGoneBody": "Această sarcină de încărcare nu mai există.",
   "next.posting.downloadNzb": "Descarcă NZB",
-  "next.posting.downloadFailedNzb": "Descarcă NZB-ul eșecurilor",
+  "next.posting.downloadFailedNzb": "Descarcă NZB-ul articolelor eșuate",
   "next.posting.nzbFailed": "NZB-ul nu a putut fi descărcat.",
   "next.posting.nzbSaved": "{{name}} a fost salvat.",
   "next.posting.remove": "Elimină sarcina",
@@ -3724,7 +3730,7 @@ export const nextRo: LocaleDictionary = {
   "next.posting.help.from": "Antetul From al fiecărui articol.",
   "next.posting.help.domain": "Domeniul din Message-ID-urile articolelor.",
   "next.posting.help.obfuscation":
-    "Niciuna postează numele așa cum sunt; Nume ascunde numele fișierelor în subiecte; Completă ascunde subiectele, autorii și Message-ID-urile.",
+    "„Niciuna” postează numele așa cum sunt; „Nume” ascunde numele fișierelor în subiecte; „Completă” ascunde subiectele, autorii și Message-ID-urile.",
   "next.posting.help.articleBytes": "Octeții de conținut util ai unui articol.",
   "next.posting.help.lineLength": "Lungimea liniei yEnc.",
   "next.posting.help.check":
@@ -3733,7 +3739,7 @@ export const nextRo: LocaleDictionary = {
     "Cât se așteaptă înainte de verificare, în milisecunde.",
   "next.posting.help.recovery": "Setul de recuperare postat cu fișierele.",
   "next.posting.help.packaging":
-    "Direct postează fiecare fișier așa cum este; 7z le împachetează într-o singură arhivă, postată în locul lor, cu setul de recuperare creat pe arhivă.",
+    "„Direct” postează fiecare fișier așa cum este; „7z” le împachetează într-o singură arhivă, postată în locul lor, cu setul de recuperare creat pe arhivă.",
   "next.posting.help.laneCount":
     "Numărul maxim de conexiuni pe care sarcina postează simultan.",
   "next.posting.field.groups": "Grupuri de știri",
@@ -3748,7 +3754,7 @@ export const nextRo: LocaleDictionary = {
   "next.posting.field.packaging": "Împachetare",
   "next.posting.field.compress": "Comprimare",
   "next.posting.help.compress":
-    "Dacă o sarcină 7z își comprimă fișierele; dezactivat stochează fiecare fișier așa cum este.",
+    "Dacă o sarcină 7z își comprimă fișierele; când este dezactivată, fiecare fișier este stocat așa cum este.",
   "next.posting.compressNote":
     "Membrii necomprimabili sunt stocați direct; membrii comprimabili sunt stocați cu LZMA2 nivelul 3",
   "next.posting.field.laneCount": "Conexiuni",
@@ -3784,6 +3790,6 @@ export const nextRo: LocaleDictionary = {
     "Sarcinile de postare pot posta pe acest server.",
   "next.providers.postingDownloadRoute": "Folosește ruta de descărcare",
   "next.providers.postingDownloadRouteHelp":
-    "Dezactivat: postările ies pe o rută proprie, setată mai jos.",
+    "Când este dezactivat, postările ies pe o rută proprie, setată mai jos.",
   "next.providers.testPosting": "Testează ruta de postare",
 };

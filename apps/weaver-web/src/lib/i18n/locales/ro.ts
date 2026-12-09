@@ -193,7 +193,7 @@ const ro: LocaleDictionary = {
 
   // Duplicate handling
   "upload.forceDesc":
-    "Acceptă această trimitere în ciuda politicii de duplicate semantice și după amprenta articolelor. Conflictele de idempotență se aplică în continuare.",
+    "Acceptă această trimitere în ciuda politicii de duplicate (semantice și după amprenta articolelor). Conflictele de idempotență se aplică în continuare.",
   ...nextRo,
 };
 
