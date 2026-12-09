@@ -9,6 +9,7 @@ use crate::transfer::StableServerId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+mod route_failures;
 mod strict_priority;
 
 struct ScriptStep {
