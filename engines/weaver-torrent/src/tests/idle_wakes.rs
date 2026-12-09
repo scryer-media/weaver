@@ -65,6 +65,7 @@ async fn torrent_of(path: &Path) -> bytes::Bytes {
     create_torrent(
         path,
         CreateTorrentOptions {
+            format: crate::TorrentFormat::V1,
             piece_length: Some(1024),
             ..Default::default()
         },
@@ -72,8 +73,7 @@ async fn torrent_of(path: &Path) -> bytes::Bytes {
     )
     .await
     .unwrap()
-    .as_bytes()
-    .unwrap()
+    .torrent_bytes()
 }
 
 async fn add(

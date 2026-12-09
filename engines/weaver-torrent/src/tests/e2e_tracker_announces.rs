@@ -597,14 +597,14 @@ async fn test_partial_selection_announces_what_the_whole_torrent_lacks() -> anyh
     let torrent = create_torrent(
         dir.path(),
         CreateTorrentOptions {
-            name: None,
+            format: crate::TorrentFormat::V1,
             piece_length: Some(PIECE_LENGTH),
             ..Default::default()
         },
         &BlockingSpawner::new(1),
     )
     .await?
-    .as_bytes()?;
+    .torrent_bytes();
     let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let url = format!("http://{}/announce", tracker.local_addr()?);
 
@@ -747,14 +747,14 @@ async fn test_a_finished_selection_short_of_a_seed_never_completes() -> anyhow::
     let torrent = create_torrent(
         dir.path(),
         CreateTorrentOptions {
-            name: None,
+            format: crate::TorrentFormat::V1,
             piece_length: Some(PIECE_LENGTH),
             ..Default::default()
         },
         &BlockingSpawner::new(1),
     )
     .await?
-    .as_bytes()?;
+    .torrent_bytes();
     let t = TestTorrent {
         dir,
         torrent,
@@ -2615,14 +2615,14 @@ async fn test_a_resumed_run_announces_from_its_own_start() -> anyhow::Result<()>
     let torrent = create_torrent(
         dir.path(),
         CreateTorrentOptions {
-            name: None,
+            format: crate::TorrentFormat::V1,
             piece_length: Some(PIECE_LENGTH),
             ..Default::default()
         },
         &BlockingSpawner::new(1),
     )
     .await?
-    .as_bytes()?;
+    .torrent_bytes();
     let t = TestTorrent {
         dir,
         torrent,
@@ -2710,14 +2710,14 @@ async fn test_a_moved_torrent_announces_on_from_where_it_stood() -> anyhow::Resu
     let torrent = create_torrent(
         dir.path(),
         CreateTorrentOptions {
-            name: None,
+            format: crate::TorrentFormat::V1,
             piece_length: Some(PIECE_LENGTH),
             ..Default::default()
         },
         &BlockingSpawner::new(1),
     )
     .await?
-    .as_bytes()?;
+    .torrent_bytes();
     let t = TestTorrent {
         dir,
         torrent,

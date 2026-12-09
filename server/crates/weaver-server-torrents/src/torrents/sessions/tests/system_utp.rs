@@ -139,13 +139,14 @@ async fn a_system_leg_session_with_both_transports_builds_and_moves_data_over_ut
     let metadata = create_torrent(
         &seed_directory,
         CreateTorrentOptions {
+            format: weaver_torrent::TorrentFormat::V1,
             piece_length: Some(16384),
             ..Default::default()
         },
         &BlockingSpawner::new(1),
     )
     .await?
-    .as_bytes()?;
+    .torrent_bytes();
     let (seed_port, download_port) = two_free_ports(
         &KernelSockets::new(None)?,
         crate::torrents::sessions::unspecified(crate::torrents::sessions::binds),

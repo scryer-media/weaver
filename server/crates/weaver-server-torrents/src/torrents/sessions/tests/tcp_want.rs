@@ -137,13 +137,14 @@ async fn a_torrent_waiting_out_a_reconnect_time_keeps_its_press_until_it_seats()
     let metadata = create_torrent(
         &seed_directory,
         CreateTorrentOptions {
+            format: weaver_torrent::TorrentFormat::V1,
             piece_length: Some(16384),
             ..Default::default()
         },
         &BlockingSpawner::new(1),
     )
     .await?
-    .as_bytes()?;
+    .torrent_bytes();
     let (dials, mut dialled) = tokio::sync::mpsc::unbounded_channel();
     let route = Arc::new(TunnelRoute {
         tunnel: Arc::clone(&tunnel),

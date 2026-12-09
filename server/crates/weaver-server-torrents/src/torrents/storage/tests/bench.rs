@@ -860,10 +860,9 @@ async fn torrent_idle_scale() {
             let created = create_torrent(
                 &set,
                 CreateTorrentOptions {
-                    name: None,
-                    trackers: Vec::new(),
+                    format: weaver_torrent::TorrentFormat::V1,
                     piece_length: Some(BLOCK),
-                    ssl_cert: None,
+                    ..Default::default()
                 },
                 &spawner,
             )
@@ -871,7 +870,7 @@ async fn torrent_idle_scale() {
             .unwrap();
             let handle = session
                 .add_torrent(
-                    AddTorrent::from_bytes(created.as_bytes().unwrap()),
+                    AddTorrent::from_bytes(created.torrent_bytes()),
                     Some(AddTorrentOptions {
                         output_folder: Some(set.to_string_lossy().into_owned()),
                         overwrite: true,

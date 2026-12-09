@@ -64,14 +64,14 @@ impl TestTorrent {
         let torrent = create_torrent(
             dir.path(),
             CreateTorrentOptions {
-                name: None,
+                format: crate::TorrentFormat::V1,
                 piece_length: Some(piece_length),
                 ..Default::default()
             },
             &BlockingSpawner::new(1),
         )
         .await?
-        .as_bytes()?;
+        .torrent_bytes();
         let content = std::fs::read(dir.path().join("0.data"))?;
         Ok(Self {
             dir,

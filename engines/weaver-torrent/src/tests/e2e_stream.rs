@@ -26,7 +26,7 @@ async fn e2e_stream() -> anyhow::Result<()> {
     let torrent = create_torrent(
         files.path(),
         CreateTorrentOptions {
-            name: None,
+            format: crate::TorrentFormat::V1,
             piece_length: Some(1024),
             ..Default::default()
         },
@@ -60,7 +60,7 @@ async fn e2e_stream() -> anyhow::Result<()> {
         Duration::from_secs(5),
         server_session
             .add_torrent(
-                AddTorrent::from_bytes(torrent.as_bytes()?),
+                AddTorrent::from_bytes(torrent.torrent_bytes()),
                 Some(crate::AddTorrentOptions {
                     paused: false,
                     output_folder: Some(files.path().to_str().unwrap().to_owned()),
@@ -102,7 +102,7 @@ async fn e2e_stream() -> anyhow::Result<()> {
 
     let client_handle = client_session
         .add_torrent(
-            AddTorrent::from_bytes(torrent.as_bytes()?),
+            AddTorrent::from_bytes(torrent.torrent_bytes()),
             Some(crate::AddTorrentOptions {
                 paused: false,
                 initial_peers: Some(vec![peer]),

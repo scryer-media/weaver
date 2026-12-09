@@ -709,6 +709,7 @@ async fn an_address_banned_for_bad_data_on_one_torrent_is_banned_on_every_torren
     let b = crate::create_torrent(
         dir.path(),
         crate::CreateTorrentOptions {
+            format: crate::TorrentFormat::V1,
             piece_length: Some(32768),
             ..Default::default()
         },
@@ -716,8 +717,7 @@ async fn an_address_banned_for_bad_data_on_one_torrent_is_banned_on_every_torren
     )
     .await
     .unwrap()
-    .as_bytes()
-    .unwrap();
+    .torrent_bytes();
     let b = session
         .add_torrent(
             AddTorrent::from_bytes(b),
@@ -799,6 +799,7 @@ async fn a_web_seed_banned_on_one_torrent_is_usable_on_another() {
     let b = crate::create_torrent(
         dir.path(),
         crate::CreateTorrentOptions {
+            format: crate::TorrentFormat::V1,
             piece_length: Some(32768),
             ..Default::default()
         },
@@ -806,8 +807,7 @@ async fn a_web_seed_banned_on_one_torrent_is_usable_on_another() {
     )
     .await
     .unwrap()
-    .as_bytes()
-    .unwrap();
+    .torrent_bytes();
     let b = session
         .add_torrent(
             AddTorrent::from_bytes(b),

@@ -114,17 +114,20 @@ impl TorrentFixture {
         let created = create_torrent(
             &file,
             CreateTorrentOptions {
-                name: None,
-                trackers: vec![format!("http://{addr}/announce")],
+                format: weaver_torrent::TorrentFormat::V1,
+                meta: weaver_torrent::TorrentMeta {
+                    trackers: vec![vec![format!("http://{addr}/announce")]],
+                    ..Default::default()
+                },
                 piece_length: Some(PIECE_LEN),
-                ssl_cert: None,
+                ..Default::default()
             },
             &BlockingSpawner::new(1),
         )
         .await
         .unwrap();
-        let bytes: bytes::Bytes = created.as_bytes().unwrap();
-        *shared.info_hash.lock().unwrap() = created.info_hash().0;
+        let bytes: bytes::Bytes = created.torrent_bytes();
+        *shared.info_hash.lock().unwrap() = created.info_hashes().v1.unwrap().0;
         *shared.torrent.lock().unwrap() = bytes.to_vec();
 
         let seeder = session(
@@ -146,7 +149,7 @@ impl TorrentFixture {
             .into_handle()
             .unwrap();
         seeding.wait_until_completed().await.unwrap();
-        let (leecher, taken) = leech(created.info_hash().0).await;
+        let (leecher, taken) = leech(created.info_hashes().v1.unwrap().0).await;
         Self {
             source: TestTorrentSource {
                 directory: format!("http://{addr}/bt-cd/").parse().unwrap(),

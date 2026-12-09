@@ -40,10 +40,7 @@ use crate::ssl::SslTorrent;
 use crate::torrent_state::live::web_seed::WebSeeds;
 use crate::tracker::{Tracker, TrackerHandover, TrackerStatus, TrackerTask};
 use crate::{
-    ApiError, CreateTorrentOptions, FileInfos, ManagedTorrent, ManagedTorrentShared,
-    api_error::WithStatus,
-    create_torrent,
-    create_torrent_file::CreateTorrentResult,
+    FileInfos, ManagedTorrent, ManagedTorrentShared,
     dht_utils::{MetadataPeers, ReadMetainfoResult, read_metainfo_from_peer_receiver},
     limits::Limits,
     merge_streams::merge_streams,
@@ -55,8 +52,7 @@ use crate::{
     },
     storage::{StorageFactoryExt, filesystem::FilesystemStorageFactory},
     torrent_state::{
-        ManagedTorrentHandle, ManagedTorrentLocked, ManagedTorrentOptions, ManagedTorrentState,
-        TorrentMetadata,
+        ManagedTorrentLocked, ManagedTorrentOptions, ManagedTorrentState, TorrentMetadata,
         initializing::{Checkpoint, InitialCheck, TorrentStateInitializing, normalize_checkpoint},
         live::peers::PeerList,
         seed_mode::SeedMode,
@@ -67,7 +63,6 @@ use anyhow::{Context, bail};
 use arc_swap::ArcSwapOption;
 use bytes::Bytes;
 use futures::{FutureExt, Stream, StreamExt, future::BoxFuture, stream::BoxStream};
-use http::StatusCode;
 use parking_lot::RwLock;
 use serde::Serialize;
 use tokio::sync::Notify;
@@ -884,47 +879,6 @@ impl Session {
                 bail!("input address stream exhausted, no way to discover torrent metainfo")
             }
         }
-    }
-
-    pub async fn create_and_serve_torrent(
-        self: &Arc<Self>,
-        path: &Path,
-        opts: CreateTorrentOptions<'_>,
-    ) -> Result<(CreateTorrentResult, ManagedTorrentHandle), ApiError> {
-        if !path.exists() {
-            return Err(ApiError::from((
-                StatusCode::BAD_REQUEST,
-                "path doesn't exist",
-            )));
-        }
-
-        let torrent = create_torrent(path, opts, &self.spawner)
-            .await
-            .with_status(StatusCode::BAD_REQUEST)?;
-
-        let bytes = torrent.as_bytes()?;
-
-        let handle = self
-            .add_torrent(
-                AddTorrent::TorrentFileBytes(bytes.clone()),
-                Some(AddTorrentOptions {
-                    paused: false,
-                    overwrite: true,
-                    output_folder: Some(
-                        torrent
-                            .output_folder
-                            .to_str()
-                            .context("invalid utf-8")?
-                            .to_owned(),
-                    ),
-                    ..Default::default()
-                }),
-            )
-            .await?
-            .into_handle()
-            .context("error adding to session")?;
-
-        Ok((torrent, handle))
     }
 }
 

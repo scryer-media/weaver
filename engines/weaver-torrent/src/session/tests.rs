@@ -1820,6 +1820,7 @@ pub(super) async fn seeding_with(
     let torrent = crate::create_torrent(
         dir.path(),
         crate::CreateTorrentOptions {
+            format: crate::TorrentFormat::V1,
             piece_length: Some(16384),
             ..Default::default()
         },
@@ -1827,8 +1828,7 @@ pub(super) async fn seeding_with(
     )
     .await
     .unwrap()
-    .as_bytes()
-    .unwrap();
+    .torrent_bytes();
     let session = Session::new_with_opts(
         dir.path().into(),
         SessionOptions {
@@ -1905,6 +1905,7 @@ async fn unadded(name: &str) -> (TempDir, Bytes, std::sync::Arc<Session>) {
     let torrent = crate::create_torrent(
         dir.path(),
         crate::CreateTorrentOptions {
+            format: crate::TorrentFormat::V1,
             piece_length: Some(16384),
             ..Default::default()
         },
@@ -1912,8 +1913,7 @@ async fn unadded(name: &str) -> (TempDir, Bytes, std::sync::Arc<Session>) {
     )
     .await
     .unwrap()
-    .as_bytes()
-    .unwrap();
+    .torrent_bytes();
     let session = Session::new_with_opts(
         dir.path().into(),
         SessionOptions {
@@ -2008,6 +2008,7 @@ async fn file_levels_and_the_picking_toggles_are_set_at_add_and_changed_after() 
     let torrent = crate::create_torrent(
         dir.path(),
         crate::CreateTorrentOptions {
+            format: crate::TorrentFormat::V1,
             piece_length: Some(u32::try_from(PIECE).unwrap()),
             ..Default::default()
         },
@@ -2015,8 +2016,7 @@ async fn file_levels_and_the_picking_toggles_are_set_at_add_and_changed_after() 
     )
     .await
     .unwrap()
-    .as_bytes()
-    .unwrap();
+    .torrent_bytes();
     let session = Session::new_with_opts(
         dir.path().into(),
         SessionOptions {
@@ -2104,6 +2104,7 @@ async fn a_finished_selection_short_of_a_seed_announces_what_the_torrent_lacks()
     let torrent = crate::create_torrent(
         dir.path(),
         crate::CreateTorrentOptions {
+            format: crate::TorrentFormat::V1,
             piece_length: Some(u32::try_from(PIECE).unwrap()),
             ..Default::default()
         },
@@ -2111,8 +2112,7 @@ async fn a_finished_selection_short_of_a_seed_announces_what_the_torrent_lacks()
     )
     .await
     .unwrap()
-    .as_bytes()
-    .unwrap();
+    .torrent_bytes();
     std::fs::remove_file(dir.path().join("1.data")).unwrap();
     let session = Session::new_with_opts(
         dir.path().into(),

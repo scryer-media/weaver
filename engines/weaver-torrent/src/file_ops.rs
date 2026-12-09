@@ -652,6 +652,35 @@ pub(crate) struct FileOps<'a> {
     files: &'a dyn TorrentStorage,
     file_infos: &'a FileInfos,
     disable_v1_hashes: bool,
+    /// Set when the check makes the torrent's hashes rather than checks
+    /// against them.
+    made: Option<&'a MadeHashes>,
+}
+
+/// The hashes a check makes for a new torrent, by piece: each piece's
+/// SHA-1 when the torrent has v1 hashes, and the root of its blocks when
+/// it has v2 hashes.
+pub(crate) struct MadeHashes {
+    pieces: Mutex<Vec<Option<MadePiece>>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MadePiece {
+    pub v1: Option<[u8; 20]>,
+    pub v2: Option<Id32>,
+}
+
+impl MadeHashes {
+    pub(crate) fn new(pieces: u32) -> Self {
+        Self {
+            pieces: Mutex::new(vec![None; pieces as usize]),
+        }
+    }
+
+    /// Every piece's hashes, `None` if a piece was not hashed.
+    pub(crate) fn into_pieces(self) -> Option<Vec<MadePiece>> {
+        self.pieces.into_inner().into_iter().collect()
+    }
 }
 
 impl<'a> FileOps<'a> {
@@ -676,6 +705,21 @@ impl<'a> FileOps<'a> {
             files,
             file_infos: &metadata.file_infos,
             disable_v1_hashes,
+            made: None,
+        }
+    }
+
+    /// Ops whose check makes the hashes of the torrent `metadata` lays out
+    /// into `made`, whatever hashes `metadata` holds: every piece read
+    /// whole counts as had.
+    pub(crate) fn making(
+        metadata: &'a TorrentMetadata,
+        files: &'a dyn TorrentStorage,
+        made: &'a MadeHashes,
+    ) -> Self {
+        Self {
+            made: Some(made),
+            ..Self::new(metadata, files, false)
         }
     }
 
@@ -685,7 +729,9 @@ impl<'a> FileOps<'a> {
     /// and `torrent::start_checking`, `disable_v1_hashes`).
     fn digest(&self, piece: ValidPieceIndex) -> PieceDigest {
         let v2 = self.metadata.v2.as_ref().and_then(|v2| {
-            v2.expected(piece.get())?;
+            if self.made.is_none() {
+                v2.expected(piece.get())?;
+            }
             Some(BlockDigest {
                 share: v2.share(piece.get())?,
                 block: Sha256::new(),
@@ -1125,6 +1171,17 @@ impl<'a> FileOps<'a> {
     /// Whether the piece `digest` hashed is the torrent's, for a check of
     /// what is on disk.
     fn had(&self, piece: ValidPieceIndex, digest: PieceDigest) -> anyhow::Result<bool> {
+        if let Some(made) = self.made {
+            let (v1, blocks) = digest.finish();
+            let v2 = blocks.and_then(|blocks| {
+                self.metadata
+                    .v2
+                    .as_ref()?
+                    .piece_root_of(piece.get(), &blocks)
+            });
+            made.pieces.lock()[piece.get() as usize] = Some(MadePiece { v1, v2 });
+            return Ok(true);
+        }
         // A piece whose v1 hash fails is not checked against v2: its data
         // is most likely missing (libtorrent `torrent::on_piece_hashed`).
         let (v1, v2) = self.hashes_match(piece, digest);

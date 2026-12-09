@@ -245,13 +245,14 @@ async fn transfer(transports: PeerTransports, orders: Option<DialOrders>) -> any
     let metadata = create_torrent(
         &seed_directory,
         CreateTorrentOptions {
+            format: weaver_torrent::TorrentFormat::V1,
             piece_length: Some(16384),
             ..Default::default()
         },
         &BlockingSpawner::new(1),
     )
     .await?
-    .as_bytes()?;
+    .torrent_bytes();
     let seed = Session::new_with_opts(
         seed_directory.clone(),
         SessionOptions {

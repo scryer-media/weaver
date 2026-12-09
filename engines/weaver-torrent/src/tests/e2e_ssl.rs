@@ -126,18 +126,22 @@ impl SslTestTorrent {
         let created = create_torrent(
             dir.path(),
             CreateTorrentOptions {
+                format: crate::TorrentFormat::V1,
+                meta: crate::TorrentMeta {
+                    ssl_cert: Some(ca.pem.as_bytes().to_vec()),
+                    ..Default::default()
+                },
                 piece_length: Some(PIECE_LENGTH),
-                ssl_cert: Some(ca.pem.as_bytes()),
                 ..Default::default()
             },
             &BlockingSpawner::new(1),
         )
         .await?;
         let info_hashes = InfoHashes {
-            v1: Some(created.info_hash()),
+            v1: Some(created.info_hashes().v1.unwrap()),
             v2: None,
         };
-        let torrent = created.as_bytes()?;
+        let torrent = created.torrent_bytes();
         let content = std::fs::read(dir.path().join("0.data"))?;
         let name = dir
             .path()

@@ -76,6 +76,7 @@ async fn _test_e2e_download(mode: ListenerMode, drop_checks: &DropChecks) {
     let torrent_file = create_torrent(
         dbg!(tempdir.path()),
         crate::CreateTorrentOptions {
+            format: crate::TorrentFormat::V1,
             piece_length: Some(piece_length),
             ..Default::default()
         },
@@ -89,7 +90,7 @@ async fn _test_e2e_download(mode: ListenerMode, drop_checks: &DropChecks) {
         .and_then(|v| v.parse().ok())
         .unwrap_or(32u8);
 
-    let torrent_file_bytes = torrent_file.as_bytes().unwrap();
+    let torrent_file_bytes = torrent_file.torrent_bytes();
     let mut futs = Vec::new();
 
     // 2. Start N servers that are serving that torrent, and return their IP:port combos.
@@ -207,7 +208,8 @@ async fn _test_e2e_download(mode: ListenerMode, drop_checks: &DropChecks) {
         .and_then(|v| v.parse().ok())
         .unwrap_or(1usize);
 
-    let magnet = Magnet::from_id20(torrent_file.info_hash(), Vec::new(), None).to_string();
+    let magnet =
+        Magnet::from_id20(torrent_file.info_hashes().v1.unwrap(), Vec::new(), None).to_string();
 
     // 3. Start a client with the initial peers, and download the file.
     for _ in 0..client_iters {
