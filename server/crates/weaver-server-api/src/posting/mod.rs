@@ -3,6 +3,7 @@
 
 mod mutation;
 mod query;
+pub mod servers;
 pub mod types;
 
 pub use mutation::PostingMutation;

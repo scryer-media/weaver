@@ -80,7 +80,11 @@ values from there; do not assume them.
   `SEVEN_Z` job its `archiveName` and whether it compresses; any empty files and folders
   (`emptyFileCount`, `emptyDirCount`), said as packed when
   `packsEmptyEntries` is true, recorded in the PAR3 set when
-  `par3RecordsEmptyEntries` is true, and not posted otherwise; for a job
+  `par3RecordsEmptyEntries` is true, and not posted otherwise; the
+  servers it would post to (`postingServers`), each by its `host` and
+  whether its posts take its own posting route (`POSTING_ROUTE`) or its
+  download route (`DOWNLOAD_ROUTE`), and that it posts to none when the
+  list is empty; for a job
   action the job's id, name and status; for a save the fields before and
   after.
 - Posting publishes the files to Usenet. Articles once posted are not taken

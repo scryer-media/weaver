@@ -594,3 +594,355 @@ async fn the_posting_switch_goes_back_off_when_its_routes_cannot_be_built() {
         })
     );
 }
+
+// A news server for the posting server lists: active and allowed to post
+// unless the test says otherwise.
+fn posting_server(id: u32, host: &str, priority: u32) -> weaver_server_core::servers::ServerConfig {
+    weaver_server_core::servers::ServerConfig {
+        id,
+        host: host.to_owned(),
+        port: 563,
+        tls: true,
+        username: Some("user".to_owned()),
+        password: Some("secret".to_owned()),
+        connections: 4,
+        active: true,
+        supports_pipelining: false,
+        pipelining_depth: None,
+        tls_name_mismatch_certificate_der: None,
+        posting_allowed: true,
+        priority,
+        backfill: false,
+        retention_days: 0,
+        max_download_speed: 0,
+        download_quota: weaver_server_core::servers::ServerDownloadQuotaConfig::default(),
+        tls_ca_cert: None,
+    }
+}
+
+async fn set_servers(
+    harness: &TestHarness,
+    servers: Vec<weaver_server_core::servers::ServerConfig>,
+) {
+    harness.config.write().await.servers = servers;
+}
+
+// A route row saved for `consumer`, failing over by `hold` or not, as the
+// settings write it.
+async fn save_route(
+    harness: &TestHarness,
+    consumer: weaver_server_core::proxies::Consumer,
+    hold: bool,
+) {
+    use weaver_server_core::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    use weaver_server_core::proxies::{Failover, LegPath, RouteLeg, RoutingPolicy};
+
+    let policy = RoutingPolicy {
+        legs: vec![RouteLeg {
+            egress_id: 0,
+            weight: 100,
+            path: LegPath::Direct,
+        }],
+        failover: if hold {
+            Failover::Hold
+        } else {
+            Failover::Redistribute
+        },
+        ..RoutingPolicy::default()
+    };
+    let key = consumer.key();
+    let policy = serde_json::to_string(&policy).unwrap();
+    let datastore = harness.db.datastore();
+    SqlRuntime::run_in_transaction(&datastore, "test.save_route", move |tx| {
+        let key = key.clone();
+        let policy = policy.clone();
+        Box::pin(async move {
+            tx.execute(
+                "INSERT INTO proxy_routes (consumer, policy) VALUES ({}, {})",
+                &[SqlArg::Text(key), SqlArg::Text(policy)],
+            )
+            .await
+        })
+    })
+    .await
+    .unwrap();
+}
+
+const SERVERS_WITH_ROUTE: &str = "postingServers { serverId host routeKind \
+     route { failover dnsProfileId legs { egressId weight path { kind directFallback } } } }";
+
+async fn plan_servers(harness: &TestHarness, scope: CallerScope) -> Value {
+    let base = complete_with_a_file(harness).await;
+    let response = harness
+        .execute_as(
+            &format!(
+                r#"{{ postingPlan(input: {{ name: "show", baseDir: {base:?}, inputs: ["show"],
+                    overrides: {{ groups: ["alt.binaries.test"], from: "p <p@example.invalid>" }} }}) {{
+                    {SERVERS_WITH_ROUTE}
+                }} }}"#,
+                base = base.to_str().unwrap(),
+            ),
+            scope,
+        )
+        .await;
+    assert_no_errors(&response);
+    response_data(&response)["postingPlan"]["postingServers"].clone()
+}
+
+// What `servers` gives for each server's download and posting route, by id.
+async fn saved_routes(harness: &TestHarness) -> std::collections::HashMap<u64, (Value, Value)> {
+    let response = harness
+        .execute(
+            "{ servers { id \
+             route { failover dnsProfileId legs { egressId weight path { kind directFallback } } } \
+             postingRoute { failover dnsProfileId legs { egressId weight path { kind directFallback } } } } }",
+        )
+        .await;
+    assert_no_errors(&response);
+    response_data(&response)["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|server| {
+            (
+                server["id"].as_u64().unwrap(),
+                (server["route"].clone(), server["postingRoute"].clone()),
+            )
+        })
+        .collect()
+}
+
+// A server with a posting route saved: the plan names that route, as
+// `Server.postingRoute` reads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_names_a_servers_own_posting_route() {
+    use weaver_server_core::proxies::Consumer;
+
+    let harness = TestHarness::new_with_posting(true).await;
+    set_servers(&harness, vec![posting_server(1, "news.one.invalid", 0)]).await;
+    save_route(&harness, Consumer::Post(1), true).await;
+    let servers = plan_servers(&harness, CallerScope::Admin).await;
+    let routes = saved_routes(&harness).await;
+    assert_eq!(servers.as_array().unwrap().len(), 1);
+    assert_eq!(servers[0]["serverId"], 1);
+    assert_eq!(servers[0]["host"], "news.one.invalid");
+    assert_eq!(servers[0]["routeKind"], "POSTING_ROUTE");
+    assert_eq!(servers[0]["route"]["failover"], "HOLD");
+    assert_eq!(servers[0]["route"], routes[&1].1);
+}
+
+// A server with no posting route: the plan names its download route, as
+// `Server.route` reads it, saved or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_names_the_download_route_of_a_server_without_a_posting_route() {
+    use weaver_server_core::proxies::Consumer;
+
+    let harness = TestHarness::new_with_posting(true).await;
+    set_servers(&harness, vec![posting_server(1, "news.one.invalid", 0)]).await;
+    let unsaved = plan_servers(&harness, CallerScope::Admin).await;
+    assert_eq!(unsaved[0]["routeKind"], "DOWNLOAD_ROUTE");
+    assert_eq!(unsaved[0]["route"]["failover"], "REDISTRIBUTE");
+    assert_eq!(unsaved[0]["route"], saved_routes(&harness).await[&1].0);
+
+    save_route(&harness, Consumer::Server(1), true).await;
+    let saved = plan_servers(&harness, CallerScope::Admin).await;
+    assert_eq!(saved[0]["routeKind"], "DOWNLOAD_ROUTE");
+    assert_eq!(saved[0]["route"]["failover"], "HOLD");
+    assert_eq!(saved[0]["route"], saved_routes(&harness).await[&1].0);
+}
+
+// Two servers, one with a posting route and one without, in the order they
+// are taken (priority, then id); a server not allowed to post and an
+// inactive one are left out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_lists_mixed_posting_servers_in_the_order_they_are_taken() {
+    use weaver_server_core::proxies::Consumer;
+
+    let harness = TestHarness::new_with_posting(true).await;
+    let mut refused = posting_server(3, "news.refused.invalid", 0);
+    refused.posting_allowed = false;
+    let mut inactive = posting_server(4, "news.inactive.invalid", 0);
+    inactive.active = false;
+    set_servers(
+        &harness,
+        vec![
+            posting_server(1, "news.one.invalid", 1),
+            posting_server(2, "news.two.invalid", 0),
+            refused,
+            inactive,
+        ],
+    )
+    .await;
+    save_route(&harness, Consumer::Post(1), true).await;
+    save_route(&harness, Consumer::Post(3), true).await;
+    let servers = plan_servers(&harness, CallerScope::Admin).await;
+    let routes = saved_routes(&harness).await;
+    let servers = servers.as_array().unwrap();
+    let ids: Vec<u64> = servers
+        .iter()
+        .map(|server| server["serverId"].as_u64().unwrap())
+        .collect();
+    assert_eq!(ids, [2, 1]);
+    assert_eq!(servers[0]["host"], "news.two.invalid");
+    assert_eq!(servers[0]["routeKind"], "DOWNLOAD_ROUTE");
+    assert_eq!(servers[0]["route"], routes[&2].0);
+    assert_eq!(servers[1]["host"], "news.one.invalid");
+    assert_eq!(servers[1]["routeKind"], "POSTING_ROUTE");
+    assert_eq!(servers[1]["route"], routes[&1].1);
+
+    // No server may post: an empty list.
+    set_servers(&harness, Vec::new()).await;
+    assert_eq!(
+        plan_servers(&harness, CallerScope::Admin).await,
+        serde_json::json!([])
+    );
+}
+
+// Below an Admin key the servers and which route each takes are shown, the
+// route itself is not, as `servers` answers only an Admin key. A Control
+// key's plan and a Read key's job read alike; an Admin key gets the route.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_below_admin_sees_the_posting_servers_and_route_kind_but_not_the_route() {
+    use weaver_server_core::proxies::Consumer;
+
+    let harness = TestHarness::new_with_posting(true).await;
+    set_servers(
+        &harness,
+        vec![
+            posting_server(1, "news.one.invalid", 0),
+            posting_server(2, "news.two.invalid", 1),
+        ],
+    )
+    .await;
+    save_route(&harness, Consumer::Post(1), true).await;
+    let expected = serde_json::json!([
+        { "serverId": 1, "host": "news.one.invalid", "routeKind": "POSTING_ROUTE", "route": null },
+        { "serverId": 2, "host": "news.two.invalid", "routeKind": "DOWNLOAD_ROUTE", "route": null },
+    ]);
+    assert_eq!(plan_servers(&harness, CallerScope::Control).await, expected);
+
+    let service = service(&harness);
+    runner_idle(&service).await;
+    let id = seed_jobs(&service, 1).await[0];
+    let read = |scope| {
+        let harness = &harness;
+        async move {
+            let response = harness
+                .execute_as(
+                    &format!("{{ uploadJob(id: {id}) {{ {SERVERS_WITH_ROUTE} }} }}"),
+                    scope,
+                )
+                .await;
+            assert_no_errors(&response);
+            response_data(&response)["uploadJob"]["postingServers"].clone()
+        }
+    };
+    assert_eq!(read(CallerScope::Read).await, expected);
+    assert_eq!(read(CallerScope::Control).await, expected);
+    let admin = read(CallerScope::Admin).await;
+    assert_eq!(admin[0]["route"]["failover"], "HOLD");
+    assert_eq!(admin[1]["route"]["failover"], "REDISTRIBUTE");
+}
+
+// A job that has not settled, made before these fields or after, lists the
+// servers by the saved settings now; a settled one answers null, since what
+// it used is not stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_settled_job_answers_no_posting_servers() {
+    use weaver_server_core::posting::store::{Settle, UploadCounters, UploadStatus};
+
+    let harness = TestHarness::new_with_posting(false).await;
+    set_servers(&harness, vec![posting_server(1, "news.one.invalid", 0)]).await;
+    let service = service(&harness);
+    let ids = seed_jobs(&service, 4).await;
+    let store = service.clone();
+    let settled = ids[1..].to_vec();
+    tokio::task::spawn_blocking(move || {
+        for (id, status) in settled.into_iter().zip([
+            UploadStatus::Posted,
+            UploadStatus::Failed,
+            UploadStatus::Cancelled,
+        ]) {
+            store
+                .store()
+                .settle(
+                    id,
+                    Settle {
+                        status,
+                        settled_at: 1_700_000_001_000,
+                        counters: UploadCounters::default(),
+                        totals: None,
+                        error: None,
+                        nzb: None,
+                    },
+                )
+                .unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let response = harness
+        .execute("{ uploadJobs { items { id status postingServers { serverId routeKind } } } }")
+        .await;
+    assert_no_errors(&response);
+    let data = response_data(&response);
+    for item in data["uploadJobs"]["items"].as_array().unwrap() {
+        if item["id"].as_u64() == Some(ids[0]) {
+            assert_eq!(item["status"], "QUEUED");
+            assert_eq!(
+                item["postingServers"],
+                serde_json::json!([{ "serverId": 1, "routeKind": "DOWNLOAD_ROUTE" }])
+            );
+        } else {
+            assert!(item["postingServers"].is_null(), "{item}");
+        }
+    }
+}
+
+// Not asked for, the posting servers read no route; asked for on a page,
+// they are read once for the whole page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn posting_servers_are_read_only_when_asked_for_and_once_a_page() {
+    use std::sync::atomic::Ordering;
+    use weaver_server_core::proxies::Consumer;
+
+    let harness = TestHarness::new_with_posting(true).await;
+    set_servers(
+        &harness,
+        vec![
+            posting_server(1, "news.one.invalid", 0),
+            posting_server(2, "news.two.invalid", 0),
+        ],
+    )
+    .await;
+    save_route(&harness, Consumer::Post(2), false).await;
+    let service = service(&harness);
+    runner_idle(&service).await;
+    seed_jobs(&service, 100).await;
+    let routes = || harness.db.proxy_route_reads.load(Ordering::Relaxed);
+
+    let before = (routes(), service.store().reads());
+    let response = harness
+        .execute("{ uploadJobs(first: 100) { items { id status } } }")
+        .await;
+    assert_no_errors(&response);
+    assert_eq!(routes(), before.0);
+    assert_eq!(service.store().reads() - before.1, 1);
+
+    let before = (routes(), service.store().reads());
+    let response = harness
+        .execute(&format!(
+            "{{ uploadJobs(first: 100) {{ items {{ id {SERVERS_WITH_ROUTE} }} }} }}"
+        ))
+        .await;
+    assert_no_errors(&response);
+    assert_eq!(routes() - before.0, 1);
+    assert_eq!(service.store().reads() - before.1, 1);
+    let data = response_data(&response);
+    let items = data["uploadJobs"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 100);
+    for item in items {
+        assert_eq!(item["postingServers"], items[0]["postingServers"]);
+    }
+    assert_eq!(items[0]["postingServers"][1]["routeKind"], "POSTING_ROUTE");
+}

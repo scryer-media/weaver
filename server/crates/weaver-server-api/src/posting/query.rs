@@ -28,8 +28,8 @@ impl PostingQuery {
     /// (50 when not given, at most 200) with an id below `after`, and the
     /// `after` of the next page, null on the last. One job past the page is
     /// read to know whether there is a next; nothing is counted. Jobs left
-    /// while posting is off are listed. A selected `progress` is read for
-    /// the whole page at once.
+    /// while posting is off are listed. A selected `progress` or
+    /// `postingServers` is read for the whole page at once.
     #[graphql(guard = "ReadGuard")]
     async fn upload_jobs(
         &self,
@@ -53,6 +53,11 @@ impl PostingQuery {
         let next_after = (limit > 0 && rows.len() > limit).then(|| rows[limit - 1].id);
         rows.truncate(limit);
         let mut items: Vec<UploadJobGql> = rows.into_iter().map(Into::into).collect();
+        // One load of the posting servers for the whole page, if asked for.
+        let servers = super::servers::PostingServers::default();
+        for item in &mut items {
+            item.page_servers = servers.clone();
+        }
         if ctx.look_ahead().field("items").field("progress").exists() {
             let ids: Vec<u64> = items.iter().map(|item| item.id).collect();
             for (item, live) in items.iter_mut().zip(service.live_of(&ids)) {

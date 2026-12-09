@@ -12,6 +12,7 @@ use weaver_server_core::posting::store::{
 use weaver_server_core::posting::{LiveProgress, PlanPreview, PostingService};
 use weaver_server_core::tags::TagsQueries;
 
+use super::servers::{PostingServerRouteGql, PostingServers};
 use crate::observability::{spawn_blocking_with, state_error};
 
 /// What an upload job uploads.
@@ -397,7 +398,7 @@ impl From<ResolvedSettings> for PostingResolvedSettingsGql {
 
 /// What a posting job would be, before it is made.
 #[derive(Clone, Debug, SimpleObject)]
-#[graphql(name = "PostingPlan")]
+#[graphql(name = "PostingPlan", complex)]
 pub struct PostingPlanGql {
     /// The files it posts, recovery files not counted. In 7z mode, the
     /// files packed into its archive.
@@ -444,6 +445,16 @@ impl From<PlanPreview> for PostingPlanGql {
             par3_records_empty_entries: preview.par3_records_empty_entries,
             settings: preview.settings.into(),
         }
+    }
+}
+
+#[ComplexObject]
+impl PostingPlanGql {
+    /// The servers it would post to, by their saved settings: each active
+    /// server that may post, in the order they are taken (priority, then
+    /// id), with the route its posts take. Read when asked for.
+    async fn posting_servers(&self, ctx: &Context<'_>) -> Result<Vec<PostingServerRouteGql>> {
+        PostingServers::default().get(ctx).await
     }
 }
 
@@ -590,6 +601,9 @@ pub struct UploadJobGql {
     /// is read on its own.
     #[graphql(skip)]
     pub page_tags: Option<Vec<String>>,
+    /// The posting servers, loaded once for every job of a page.
+    #[graphql(skip)]
+    pub page_servers: PostingServers,
 }
 
 impl From<UploadJobRow> for UploadJobGql {
@@ -619,6 +633,7 @@ impl From<UploadJobRow> for UploadJobGql {
             nzb_blake3: row.nzb_blake3.map(hex::encode),
             live: None,
             page_tags: None,
+            page_servers: PostingServers::default(),
         }
     }
 }
@@ -644,6 +659,24 @@ impl UploadJobGql {
         let db = ctx.data::<Database>()?.clone();
         let id = JobId(self.id);
         spawn_blocking_with(move || db.job_tags(id), state_error).await
+    }
+
+    /// The servers it posts to and the route each one's posts take, by the
+    /// saved settings now: each active server that may post, in the order
+    /// they are taken (priority, then id). The servers and routes a job
+    /// used are not stored, so a settled job (posted, failed or cancelled)
+    /// answers null. Read when asked for, once for a whole page.
+    async fn posting_servers(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<Vec<PostingServerRouteGql>>> {
+        if matches!(
+            self.status,
+            UploadJobStatusGql::Posted | UploadJobStatusGql::Failed | UploadJobStatusGql::Cancelled
+        ) {
+            return Ok(None);
+        }
+        self.page_servers.get(ctx).await.map(Some)
     }
 }
 

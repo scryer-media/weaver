@@ -79,6 +79,11 @@ export const UPLOAD_JOB_QUERY = gql`
       nzbLength
       nzbIncomplete
       tags
+      postingServers {
+        serverId
+        host
+        routeKind
+      }
       progress {
         phase
         postedArticles
@@ -112,6 +117,11 @@ export const POSTING_PLAN_QUERY = gql`
       emptyDirCount
       packsEmptyEntries
       par3RecordsEmptyEntries
+      postingServers {
+        serverId
+        host
+        routeKind
+      }
       settings {
         values {
           ...PostingSettingsLayerFields
