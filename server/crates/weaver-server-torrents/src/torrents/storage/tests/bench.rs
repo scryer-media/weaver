@@ -858,6 +858,7 @@ async fn torrent_idle_scale() {
             fill(splitmix(SEED ^ added as u64), &mut bytes);
             std::fs::write(set.join(format!("{added}.bin")), &bytes).unwrap();
             let created = create_torrent(
+                weaver_torrent::SourceReads::AtOnce,
                 &set,
                 CreateTorrentOptions {
                     format: weaver_torrent::TorrentFormat::V1,

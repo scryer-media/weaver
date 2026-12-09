@@ -112,6 +112,7 @@ impl TorrentFixture {
         bytes[..2].copy_from_slice(&addr.port().to_be_bytes());
         std::fs::write(&file, bytes).unwrap();
         let created = create_torrent(
+            weaver_torrent::SourceReads::InOrder,
             &file,
             CreateTorrentOptions {
                 format: weaver_torrent::TorrentFormat::V1,

@@ -595,6 +595,7 @@ async fn test_partial_selection_announces_what_the_whole_torrent_lacks() -> anyh
     const PIECE_LENGTH: u32 = 1024;
     let dir = create_default_random_dir_with_torrents(3, 4 * PIECE_LENGTH as usize, Some("sel"));
     let torrent = create_torrent(
+        crate::SourceReads::AtOnce,
         dir.path(),
         CreateTorrentOptions {
             format: crate::TorrentFormat::V1,
@@ -745,6 +746,7 @@ async fn test_a_finished_selection_short_of_a_seed_never_completes() -> anyhow::
     const FILE: usize = 4 * PIECE_LENGTH as usize;
     let dir = create_default_random_dir_with_torrents(2, FILE, Some("short_of_seed"));
     let torrent = create_torrent(
+        crate::SourceReads::AtOnce,
         dir.path(),
         CreateTorrentOptions {
             format: crate::TorrentFormat::V1,
@@ -2613,6 +2615,7 @@ async fn test_a_resumed_run_announces_from_its_own_start() -> anyhow::Result<()>
     const FILE: usize = 4 * PIECE_LENGTH as usize;
     let dir = create_default_random_dir_with_torrents(2, FILE, Some("own_start"));
     let torrent = create_torrent(
+        crate::SourceReads::AtOnce,
         dir.path(),
         CreateTorrentOptions {
             format: crate::TorrentFormat::V1,
@@ -2708,6 +2711,7 @@ async fn test_a_moved_torrent_announces_on_from_where_it_stood() -> anyhow::Resu
     const FILE: usize = 4 * PIECE_LENGTH as usize;
     let dir = create_default_random_dir_with_torrents(2, FILE, Some("moved_on"));
     let torrent = create_torrent(
+        crate::SourceReads::AtOnce,
         dir.path(),
         CreateTorrentOptions {
             format: crate::TorrentFormat::V1,

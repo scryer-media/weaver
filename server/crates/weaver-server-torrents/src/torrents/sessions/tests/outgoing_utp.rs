@@ -243,6 +243,7 @@ async fn transfer(transports: PeerTransports, orders: Option<DialOrders>) -> any
         .collect();
     tokio::fs::write(seed_directory.join("payload.bin"), &payload).await?;
     let metadata = create_torrent(
+        weaver_torrent::SourceReads::AtOnce,
         &seed_directory,
         CreateTorrentOptions {
             format: weaver_torrent::TorrentFormat::V1,

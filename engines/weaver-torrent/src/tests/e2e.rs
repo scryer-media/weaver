@@ -74,6 +74,7 @@ async fn _test_e2e_download(mode: ListenerMode, drop_checks: &DropChecks) {
     let tempdir =
         create_default_random_dir_with_torrents(num_files, file_length, Some("rqbit_e2e"));
     let torrent_file = create_torrent(
+        crate::SourceReads::AtOnce,
         dbg!(tempdir.path()),
         crate::CreateTorrentOptions {
             format: crate::TorrentFormat::V1,

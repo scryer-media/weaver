@@ -1818,6 +1818,7 @@ pub(super) async fn seeding_with(
         Some("connection_slots"),
     );
     let torrent = crate::create_torrent(
+        crate::SourceReads::AtOnce,
         dir.path(),
         crate::CreateTorrentOptions {
             format: crate::TorrentFormat::V1,
@@ -1903,6 +1904,7 @@ async fn unadded(name: &str) -> (TempDir, Bytes, std::sync::Arc<Session>) {
     let dir =
         crate::tests::test_util::create_default_random_dir_with_torrents(1, 16384, Some(name));
     let torrent = crate::create_torrent(
+        crate::SourceReads::AtOnce,
         dir.path(),
         crate::CreateTorrentOptions {
             format: crate::TorrentFormat::V1,
@@ -2006,6 +2008,7 @@ async fn file_levels_and_the_picking_toggles_are_set_at_add_and_changed_after() 
     let dir =
         crate::tests::test_util::create_default_random_dir_with_torrents(2, PIECE, Some("levels"));
     let torrent = crate::create_torrent(
+        crate::SourceReads::AtOnce,
         dir.path(),
         crate::CreateTorrentOptions {
             format: crate::TorrentFormat::V1,
@@ -2102,6 +2105,7 @@ async fn a_finished_selection_short_of_a_seed_announces_what_the_torrent_lacks()
         Some("partial_selection"),
     );
     let torrent = crate::create_torrent(
+        crate::SourceReads::AtOnce,
         dir.path(),
         crate::CreateTorrentOptions {
             format: crate::TorrentFormat::V1,

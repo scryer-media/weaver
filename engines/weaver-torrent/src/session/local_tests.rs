@@ -707,6 +707,7 @@ async fn each_listener_socket_counts_its_incoming_connections_under_its_kind() {
 async fn an_address_banned_for_bad_data_on_one_torrent_is_banned_on_every_torrent() {
     let (dir, session, a) = seeding_with(10, 0, crate::limits::LimitKind::Unlimited).await;
     let b = crate::create_torrent(
+        crate::SourceReads::AtOnce,
         dir.path(),
         crate::CreateTorrentOptions {
             format: crate::TorrentFormat::V1,
@@ -797,6 +798,7 @@ fn idle_web_seed() -> crate::WebSeed {
 async fn a_web_seed_banned_on_one_torrent_is_usable_on_another() {
     let (dir, session, a) = seeding_with(10, 0, crate::limits::LimitKind::Unlimited).await;
     let b = crate::create_torrent(
+        crate::SourceReads::AtOnce,
         dir.path(),
         crate::CreateTorrentOptions {
             format: crate::TorrentFormat::V1,

@@ -19,6 +19,7 @@ use crate::core::{
     merkle::BLOCK_SIZE,
     torrent_metainfo::ValidatedTorrentMetaV1Info,
 };
+use crate::create::MadeHashes;
 use crate::peer_protocol::{DoubleBufHelper, Piece};
 use crate::session_stats::check::CHECK_STATS;
 use crate::sha1w::{ISha1, ISha256, Sha1, Sha256};
@@ -68,7 +69,7 @@ pub(crate) fn inconsistent_hashes(piece: ValidPieceIndex) -> anyhow::Error {
 /// its v1 hash, and SHA-256 over each 16 KiB block of its file's share,
 /// the padding after the file left out, for its v2 hash (libtorrent
 /// `disk_io_thread` `hash` job).
-struct PieceDigest {
+pub(crate) struct PieceDigest {
     v1: Option<Sha1>,
     v2: Option<BlockDigest>,
 }
@@ -82,7 +83,24 @@ struct BlockDigest {
 }
 
 impl PieceDigest {
-    fn update(&mut self, buf: &[u8]) {
+    /// A digest with a v1 hash when `v1`, and a v2 hash over the first
+    /// `v2_share` bytes when given, its block hashes pushed onto `blocks`
+    /// (emptied first), so that a caller hashing piece after piece reuses
+    /// one vector.
+    pub(crate) fn new(v1: bool, v2_share: Option<u64>, mut blocks: Vec<Id32>) -> Self {
+        blocks.clear();
+        Self {
+            v1: v1.then(Sha1::new),
+            v2: v2_share.map(|share| BlockDigest {
+                share,
+                block: Sha256::new(),
+                in_block: 0,
+                blocks,
+            }),
+        }
+    }
+
+    pub(crate) fn update(&mut self, buf: &[u8]) {
         if let Some(v1) = &mut self.v1 {
             v1.update(buf);
         }
@@ -109,7 +127,7 @@ impl PieceDigest {
         }
     }
 
-    fn finish(self) -> (Option<[u8; 20]>, Option<Vec<Id32>>) {
+    pub(crate) fn finish(self) -> (Option<[u8; 20]>, Option<Vec<Id32>>) {
         let v2 = self.v2.map(|mut v2| {
             if v2.in_block > 0 {
                 v2.blocks.push(Id32::new(v2.block.finish()));
@@ -448,6 +466,16 @@ impl HeldPiece {
 ///
 /// The check of a single piece (a seed-mode piece a peer asks for, a
 /// resumed torrent's pieces) holds one buffer of at most `slice`.
+///
+/// Making a new torrent on a volume that does not read whole pieces has
+/// no reader and no line: each of its threads claims a run of pieces, of
+/// at least `slice` bytes, reads it into a buffer of its own and hashes
+/// it there ([`crate::create::hash()`]). Each thread holds one buffer of
+/// `slice` bytes and the block hashes of one piece, 32 bytes for each
+/// 16 KiB of a piece, so making holds `threads × (slice + piece / 512)`
+/// bytes while it reads (2.3 MiB on 9 threads at 1 MiB pieces, 4.5 MiB at
+/// 128 MiB pieces), beside the hashes it makes: 20 bytes a piece for
+/// v1, 32 for v2.
 #[derive(Clone, Copy)]
 pub(crate) struct CheckMemory {
     pub(crate) slice: usize,
@@ -655,32 +683,6 @@ pub(crate) struct FileOps<'a> {
     /// Set when the check makes the torrent's hashes rather than checks
     /// against them.
     made: Option<&'a MadeHashes>,
-}
-
-/// The hashes a check makes for a new torrent, by piece: each piece's
-/// SHA-1 when the torrent has v1 hashes, and the root of its blocks when
-/// it has v2 hashes.
-pub(crate) struct MadeHashes {
-    pieces: Mutex<Vec<Option<MadePiece>>>,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct MadePiece {
-    pub v1: Option<[u8; 20]>,
-    pub v2: Option<Id32>,
-}
-
-impl MadeHashes {
-    pub(crate) fn new(pieces: u32) -> Self {
-        Self {
-            pieces: Mutex::new(vec![None; pieces as usize]),
-        }
-    }
-
-    /// Every piece's hashes, `None` if a piece was not hashed.
-    pub(crate) fn into_pieces(self) -> Option<Vec<MadePiece>> {
-        self.pieces.into_inner().into_iter().collect()
-    }
 }
 
 impl<'a> FileOps<'a> {
@@ -1179,7 +1181,7 @@ impl<'a> FileOps<'a> {
                     .as_ref()?
                     .piece_root_of(piece.get(), &blocks)
             });
-            made.pieces.lock()[piece.get() as usize] = Some(MadePiece { v1, v2 });
+            made.record(&[(piece.get(), v1, v2)]);
             return Ok(true);
         }
         // A piece whose v1 hash fails is not checked against v2: its data

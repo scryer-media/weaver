@@ -7,6 +7,10 @@
 use super::{CreateError, TorrentFormat};
 use crate::core::merkle::BLOCK_SIZE;
 
+/// The smallest piece: one merkle block, as a `u32`.
+const BLOCK: u32 = 16 * 1024;
+const _: () = assert!(BLOCK as u64 == BLOCK_SIZE);
+
 /// The largest piece a torrent is made with: some clients take no larger.
 pub const MAX_PIECE_LENGTH: u32 = 128 * 1024 * 1024;
 
@@ -29,7 +33,7 @@ const AUTO_STEPS: [u64; 10] = [
 /// 16 KiB doubled once for each step `total` passes, 16 MiB at most.
 pub fn auto_piece_length(total: u64) -> u32 {
     let steps = AUTO_STEPS.iter().take_while(|&&step| step < total).count();
-    (BLOCK_SIZE as u32) << steps
+    BLOCK << steps
 }
 
 /// The piece size a torrent of `format` is made with when `asked` is
@@ -37,7 +41,7 @@ pub fn auto_piece_length(total: u64) -> u32 {
 /// v1 needs a multiple of 16 KiB or a power of two, and none passes
 /// [`MAX_PIECE_LENGTH`].
 pub fn piece_length_for(format: TorrentFormat, asked: u32) -> Result<u32, CreateError> {
-    let block = BLOCK_SIZE as u32;
+    let block = BLOCK;
     let length = match format {
         TorrentFormat::V1 => asked,
         TorrentFormat::V2 | TorrentFormat::Hybrid => asked.max(block),

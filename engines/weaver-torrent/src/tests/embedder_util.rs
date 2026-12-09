@@ -62,6 +62,7 @@ impl TestTorrent {
     pub async fn new(name: &str, file_size: usize, piece_length: u32) -> anyhow::Result<Self> {
         let dir = create_default_random_dir_with_torrents(1, file_size, Some(name));
         let torrent = create_torrent(
+            crate::SourceReads::AtOnce,
             dir.path(),
             CreateTorrentOptions {
                 format: crate::TorrentFormat::V1,

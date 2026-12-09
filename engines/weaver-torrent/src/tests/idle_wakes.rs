@@ -63,6 +63,7 @@ async fn session(dir: &Path) -> Arc<Session> {
 
 async fn torrent_of(path: &Path) -> bytes::Bytes {
     create_torrent(
+        crate::SourceReads::AtOnce,
         path,
         CreateTorrentOptions {
             format: crate::TorrentFormat::V1,

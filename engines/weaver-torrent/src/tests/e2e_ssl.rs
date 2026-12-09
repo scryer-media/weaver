@@ -124,6 +124,7 @@ impl SslTestTorrent {
     async fn new(name: &str, ca: &Ca) -> anyhow::Result<Self> {
         let dir = create_default_random_dir_with_torrents(1, FILE_SIZE, Some(name));
         let created = create_torrent(
+            crate::SourceReads::AtOnce,
             dir.path(),
             CreateTorrentOptions {
                 format: crate::TorrentFormat::V1,

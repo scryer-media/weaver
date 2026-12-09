@@ -19,18 +19,20 @@ pub mod write;
 mod tests;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::AtomicU64;
 
 use bytes::Bytes;
 
-use crate::core::InfoHashes;
 use crate::core::magnet::Magnet;
 use crate::core::torrent_metainfo::MAX_TORRENT_FILE_BYTES;
+use crate::core::{Id20, Id32, InfoHashes};
+use crate::sha1w::{ISha1, ISha256, Sha1, Sha256};
 use crate::spawn_utils::BlockingSpawner;
 use crate::storage::ReadTurns;
 
 pub use compare::{Sameness, compare};
-pub use hash::{HashRun, hash};
+pub(crate) use hash::MadeHashes;
+pub use hash::{HashRun, NoHints, ReadHints, SourceReads, Stop, hash};
 pub use listing::{Listing, SourceFile, list_source};
 pub use plan::{Entry, Plan, plan};
 pub use write::{Hashes, TorrentMeta};
@@ -191,22 +193,35 @@ impl CreatedTorrent {
     }
 }
 
-/// The torrent file of `plan`, its hashes made, loaded back to check that a
-/// client loads what was written.
+/// The torrent file of `plan`, its hashes made, and its info hashes taken
+/// over the info dict written: SHA-1 for a torrent with v1 hashes, SHA-256
+/// for one with v2 hashes, as a client that loads it takes them.
 pub fn finish(
     listing: &Listing,
     plan: &Plan,
     meta: &TorrentMeta,
     hashes: &Hashes,
 ) -> Result<CreatedTorrent, CreateError> {
-    let info = write::info_bytes(plan, meta, hashes);
-    let bytes = Bytes::from(write::torrent_bytes(plan, meta, hashes, info));
+    let (bytes, info) = write::torrent(plan, meta, hashes);
+    let info = &bytes[info];
+    let info_hashes = InfoHashes {
+        v1: plan.format.has_v1().then(|| {
+            let mut sha = Sha1::new();
+            sha.update(info);
+            Id20::new(sha.finish())
+        }),
+        v2: plan.format.has_v2().then(|| {
+            let mut sha = Sha256::new();
+            sha.update(info);
+            Id32::new(sha.finish())
+        }),
+    };
+    let bytes = Bytes::from(bytes);
     if bytes.len() > MAX_TORRENT_FILE_BYTES {
         return Err(CreateError::TooLarge { fits: None });
     }
-    let loaded = hash::load(&bytes)?;
     Ok(CreatedTorrent {
-        info_hashes: loaded.info_hashes,
+        info_hashes,
         bytes,
         name: plan.name.clone(),
         trackers: meta.trackers.iter().flatten().cloned().collect(),
@@ -225,19 +240,22 @@ pub struct CreateTorrentOptions {
 }
 
 /// A torrent of the file or folder at `path`, made in one call on the
-/// spawner's blocking threads.
+/// spawner's blocking threads, its files read as `reads` says.
 pub async fn create_torrent(
+    reads: SourceReads,
     path: &Path,
     options: CreateTorrentOptions,
     spawner: &BlockingSpawner,
 ) -> Result<CreatedTorrent, CreateError> {
     let progress = AtomicU64::new(0);
-    let stop = AtomicBool::new(false);
+    let stop = Stop::new();
     let run = HashRun {
         threads: spawner.check_threads(),
+        reads,
         read_turns: ReadTurns::private(),
         progress: &progress,
         stop: &stop,
+        hints: &NoHints,
     };
     spawner
         .block_in_place_with_semaphore(|| {

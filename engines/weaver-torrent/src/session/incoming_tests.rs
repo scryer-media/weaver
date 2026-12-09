@@ -99,6 +99,7 @@ async fn an_incoming_plaintext_connection_is_judged_by_its_torrents_encryption()
             Some("torrent_encryption"),
         );
         let torrent = crate::create_torrent(
+            crate::SourceReads::AtOnce,
             dir.path(),
             crate::CreateTorrentOptions {
                 format: crate::TorrentFormat::V1,
@@ -288,6 +289,7 @@ async fn a_failed_accept_rests_the_listener_but_not_the_handshakes_in_hand() {
         Some("failed_accept"),
     );
     let torrent = crate::create_torrent(
+        crate::SourceReads::AtOnce,
         dir.path(),
         crate::CreateTorrentOptions {
             format: crate::TorrentFormat::V1,
@@ -390,6 +392,7 @@ async fn a_failed_incoming_check_does_not_hold_up_the_checks_in_hand() {
         Some("failed_check"),
     );
     let torrent = crate::create_torrent(
+        crate::SourceReads::AtOnce,
         dir.path(),
         crate::CreateTorrentOptions {
             format: crate::TorrentFormat::V1,
@@ -573,6 +576,7 @@ async fn an_incoming_connection_in_the_slack_replaces_one_of_the_fullest_torrent
     let (dir, session, fullest) = seeding_with(2, 1, crate::limits::LimitKind::Unlimited).await;
     // Another torrent of the same file, in pieces of another length.
     let other = crate::create_torrent(
+        crate::SourceReads::AtOnce,
         dir.path(),
         crate::CreateTorrentOptions {
             format: crate::TorrentFormat::V1,

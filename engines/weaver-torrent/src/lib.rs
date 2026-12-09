@@ -102,7 +102,7 @@ pub use crate::tracker::{
 pub use api::Api;
 pub use api_error::{ApiError, WithStatus, WithStatusError};
 pub use create::{
-    CreateTorrentOptions, CreatedTorrent, TorrentFormat, TorrentMeta, create_torrent,
+    CreateTorrentOptions, CreatedTorrent, SourceReads, TorrentFormat, TorrentMeta, create_torrent,
 };
 pub use ip_ranges::IpRanges;
 pub use listen::{ListenFailed, ListenerMode, ListenerOptions};

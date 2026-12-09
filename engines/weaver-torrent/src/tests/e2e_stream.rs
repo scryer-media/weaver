@@ -24,6 +24,7 @@ async fn e2e_stream() -> anyhow::Result<()> {
     setup_test_logging();
     let files = create_default_random_dir_with_torrents(1, 8192, Some("test_e2e_stream"));
     let torrent = create_torrent(
+        crate::SourceReads::AtOnce,
         files.path(),
         CreateTorrentOptions {
             format: crate::TorrentFormat::V1,

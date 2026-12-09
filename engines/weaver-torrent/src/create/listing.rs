@@ -17,6 +17,18 @@ pub struct SourceFile {
     /// Where it is read from.
     pub disk: PathBuf,
     pub length: u64,
+    /// When it last changed, in milliseconds since the Unix epoch, when
+    /// the filesystem says.
+    pub modified_ms: Option<i64>,
+}
+
+fn modified_ms(meta: &std::fs::Metadata) -> Option<i64> {
+    let since = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    i64::try_from(since.as_millis()).ok()
 }
 
 /// What a torrent is made of.
@@ -63,6 +75,7 @@ pub fn list_source(source: &Path, ignore_dotfiles: bool) -> Result<Listing, Crea
                 path: Vec::new(),
                 disk: source.to_path_buf(),
                 length: meta.len(),
+                modified_ms: modified_ms(&meta),
             }],
         });
     }
@@ -110,11 +123,12 @@ pub fn list_source(source: &Path, ignore_dotfiles: bool) -> Result<Listing, Crea
                     .ok_or_else(|| CreateError::NotUtf8(disk.to_path_buf()))
             })
             .collect::<Result<Vec<String>, _>>()?;
-        let length = entry.metadata().map_err(|e| walk_error(source, e))?.len();
+        let meta = entry.metadata().map_err(|e| walk_error(source, e))?;
         files.push(SourceFile {
             path,
             disk: disk.to_path_buf(),
-            length,
+            length: meta.len(),
+            modified_ms: modified_ms(&meta),
         });
     }
     if files.is_empty() {

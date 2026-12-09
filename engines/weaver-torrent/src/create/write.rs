@@ -5,6 +5,7 @@
 //! writes them: keys in byte order, only the keys that carry something.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use super::plan::Plan;
 use crate::core::Id32;
@@ -28,7 +29,7 @@ pub struct TorrentMeta {
 }
 
 /// A torrent's hashes, by the plan's entries.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Hashes {
     /// Every piece's SHA-1, in order; empty for a v2 torrent.
     pub v1: Vec<[u8; 20]>,
@@ -40,189 +41,310 @@ pub struct Hashes {
     pub layers: Vec<Option<Vec<Id32>>>,
 }
 
-#[derive(Clone)]
-enum B {
-    Int(i64),
-    Str(Vec<u8>),
-    List(Vec<B>),
-    Dict(BTreeMap<Vec<u8>, B>),
-    /// Bytes already encoded.
-    Raw(Vec<u8>),
+/// The torrent file of `plan`, and where its info dict lies in it: what
+/// its info hashes are taken over. Written once, into a buffer of its exact
+/// size; the hashes are copied straight from `hashes`.
+pub fn torrent(plan: &Plan, meta: &TorrentMeta, hashes: &Hashes) -> (Vec<u8>, Range<usize>) {
+    let torrent = Torrent::new(plan, meta, hashes);
+    let mut size = Count(0);
+    torrent.write(&mut size);
+    let mut out = Vec::with_capacity(size.0);
+    let info = torrent.write(&mut out);
+    debug_assert_eq!(out.len(), size.0, "sized as written");
+    (out, info)
 }
 
-impl B {
-    fn str(s: impl AsRef<[u8]>) -> Self {
-        Self::Str(s.as_ref().to_vec())
+/// Where encoded bytes go: counted, or written.
+trait Out {
+    fn put(&mut self, bytes: &[u8]);
+    fn at(&self) -> usize;
+
+    fn int(&mut self, value: i64) {
+        self.put(b"i");
+        self.digits(value);
+        self.put(b"e");
     }
 
-    fn encode(&self, out: &mut Vec<u8>) {
-        match self {
-            Self::Int(i) => {
-                out.push(b'i');
-                out.extend_from_slice(i.to_string().as_bytes());
-                out.push(b'e');
+    fn str(&mut self, bytes: &[u8]) {
+        self.len_prefix(bytes.len());
+        self.put(bytes);
+    }
+
+    /// The `<length>:` a string of `len` bytes starts with.
+    fn len_prefix(&mut self, len: usize) {
+        self.digits(i64::try_from(len).unwrap_or(i64::MAX));
+        self.put(b":");
+    }
+
+    fn digits(&mut self, value: i64) {
+        let mut buf = [0u8; 20];
+        let mut at = buf.len();
+        let mut rest = value.unsigned_abs();
+        loop {
+            at -= 1;
+            buf[at] = b'0' + (rest % 10) as u8;
+            rest /= 10;
+            if rest == 0 {
+                break;
             }
-            Self::Str(s) => {
-                out.extend_from_slice(s.len().to_string().as_bytes());
-                out.push(b':');
-                out.extend_from_slice(s);
-            }
-            Self::List(items) => {
-                out.push(b'l');
-                for item in items {
-                    item.encode(out);
-                }
-                out.push(b'e');
-            }
-            Self::Dict(entries) => {
-                out.push(b'd');
-                for (key, value) in entries {
-                    Self::Str(key.clone()).encode(out);
-                    value.encode(out);
-                }
-                out.push(b'e');
-            }
-            Self::Raw(bytes) => out.extend_from_slice(bytes),
         }
+        if value < 0 {
+            self.put(b"-");
+        }
+        self.put(&buf[at..]);
     }
 }
 
+struct Count(usize);
+
+impl Out for Count {
+    fn put(&mut self, bytes: &[u8]) {
+        self.0 += bytes.len();
+    }
+
+    fn at(&self) -> usize {
+        self.0
+    }
+}
+
+impl Out for Vec<u8> {
+    fn put(&mut self, bytes: &[u8]) {
+        self.extend_from_slice(bytes);
+    }
+
+    fn at(&self) -> usize {
+        self.len()
+    }
+}
+
+/// A folder of the v2 file tree, by name in byte order; a file is a folder
+/// holding its leaf under the empty name.
 #[derive(Default)]
-struct Dict(BTreeMap<Vec<u8>, B>);
+struct Folder<'a>(BTreeMap<&'a [u8], Node<'a>>);
 
-impl Dict {
-    fn put(&mut self, key: &str, value: B) {
-        self.0.insert(key.as_bytes().to_vec(), value);
-    }
-
-    fn into_b(self) -> B {
-        B::Dict(self.0)
-    }
+enum Node<'a> {
+    Folder(Folder<'a>),
+    /// The plan entry of a file.
+    Leaf(usize),
 }
 
-/// The torrent's info dict, encoded: what its info hashes are taken over.
-pub fn info_bytes(plan: &Plan, meta: &TorrentMeta, hashes: &Hashes) -> Vec<u8> {
-    let format = plan.format;
-    let mut info = Dict::default();
-    if format.has_v2() {
-        info.put("file tree", file_tree(plan, hashes));
-        info.put("meta version", B::Int(2));
-    }
-    if format.has_v1() {
-        if plan.single_file {
-            info.put("length", B::Int(plan.entries[0].length as i64));
-        } else {
-            let files = plan
-                .entries
+/// What a torrent file is written from, its file tree and piece layers in
+/// the order they are written.
+struct Torrent<'a> {
+    plan: &'a Plan,
+    meta: &'a TorrentMeta,
+    hashes: &'a Hashes,
+    tiers: Vec<&'a [String]>,
+    tree: Folder<'a>,
+    /// Each file's piece layer by its root, in byte order, one per root.
+    layers: Vec<(&'a Id32, &'a [Id32])>,
+}
+
+impl<'a> Torrent<'a> {
+    fn new(plan: &'a Plan, meta: &'a TorrentMeta, hashes: &'a Hashes) -> Self {
+        let mut tree = Folder::default();
+        let mut layers = Vec::new();
+        if plan.format.has_v2() {
+            for (i, entry) in plan.entries.iter().enumerate().filter(|(_, e)| !e.pad) {
+                let path: Vec<&[u8]> = match plan.single_file {
+                    true => vec![plan.name.as_bytes()],
+                    false => entry.path.iter().map(String::as_bytes).collect(),
+                };
+                tree.insert(&path, i);
+            }
+            for (i, layer) in hashes.layers.iter().enumerate() {
+                if let (Some(layer), Some(Some(root))) = (layer, hashes.roots.get(i)) {
+                    layers.push((root, layer.as_slice()));
+                }
+            }
+            // The last layer given for a root is the one kept.
+            layers.reverse();
+            layers.sort_by_key(|(root, _)| root.0);
+            layers.dedup_by_key(|(root, _)| root.0);
+        }
+        Self {
+            plan,
+            meta,
+            hashes,
+            tiers: meta
+                .trackers
                 .iter()
-                .map(|entry| {
-                    let mut file = Dict::default();
-                    if entry.pad {
-                        file.put("attr", B::str("p"));
-                    }
-                    file.put("length", B::Int(entry.length as i64));
-                    file.put("path", B::List(entry.path.iter().map(B::str).collect()));
-                    file.into_b()
-                })
-                .collect();
-            info.put("files", B::List(files));
+                .filter(|t| !t.is_empty())
+                .map(Vec::as_slice)
+                .collect(),
+            tree,
+            layers,
         }
-        info.put("pieces", B::Str(hashes.v1.concat()));
     }
-    info.put("name", B::str(&plan.name));
-    info.put("piece length", B::Int(i64::from(plan.piece_length)));
-    if meta.private {
-        info.put("private", B::Int(1));
-    }
-    if let Some(source) = meta.source.as_deref().filter(|s| !s.is_empty()) {
-        info.put("source", B::str(source));
-    }
-    if let Some(cert) = meta.ssl_cert.as_deref().filter(|c| !c.is_empty()) {
-        info.put("ssl-cert", B::str(cert));
-    }
-    let mut out = Vec::new();
-    info.into_b().encode(&mut out);
-    out
-}
 
-/// The v2 `file tree`: a dict per folder, a leaf `{"": {length, pieces
-/// root}}` per file, padding left out.
-fn file_tree(plan: &Plan, hashes: &Hashes) -> B {
-    let mut tree = BTreeMap::new();
-    for (i, entry) in plan.entries.iter().enumerate().filter(|(_, e)| !e.pad) {
-        let mut leaf = Dict::default();
-        leaf.put("length", B::Int(entry.length as i64));
-        if let Some(root) = hashes.roots.get(i).copied().flatten() {
-            leaf.put("pieces root", B::Str(root.0.to_vec()));
+    /// The torrent written to `out`; returns where its info dict lies.
+    fn write(&self, out: &mut impl Out) -> Range<usize> {
+        let meta = self.meta;
+        out.put(b"d");
+        if let Some(first) = self.tiers.first().and_then(|t| t.first()) {
+            out.str(b"announce");
+            out.str(first.as_bytes());
         }
-        let mut file = Dict::default();
-        file.put("", leaf.into_b());
-        let path: Vec<&str> = if plan.single_file {
-            vec![plan.name.as_str()]
-        } else {
-            entry.path.iter().map(String::as_str).collect()
-        };
-        insert(&mut tree, &path, file.into_b());
-    }
-    B::Dict(tree)
-}
-
-fn insert(tree: &mut BTreeMap<Vec<u8>, B>, path: &[&str], leaf: B) {
-    let Some((first, rest)) = path.split_first() else {
-        return;
-    };
-    let key = first.as_bytes().to_vec();
-    if rest.is_empty() {
-        tree.insert(key, leaf);
-        return;
-    }
-    let node = tree.entry(key).or_insert_with(|| B::Dict(BTreeMap::new()));
-    if let B::Dict(node) = node {
-        insert(node, rest, leaf);
-    }
-}
-
-/// The torrent file around `info`, the info dict [`info_bytes`] encoded.
-pub fn torrent_bytes(plan: &Plan, meta: &TorrentMeta, hashes: &Hashes, info: Vec<u8>) -> Vec<u8> {
-    let mut top = Dict::default();
-    let tiers: Vec<&Vec<String>> = meta.trackers.iter().filter(|t| !t.is_empty()).collect();
-    let urls = tiers.iter().map(|t| t.len()).sum::<usize>();
-    if let Some(first) = tiers.first().and_then(|t| t.first()) {
-        top.put("announce", B::str(first));
-    }
-    if urls > 1 {
-        let list = tiers
-            .iter()
-            .map(|tier| B::List(tier.iter().map(B::str).collect()))
-            .collect();
-        top.put("announce-list", B::List(list));
-    }
-    if let Some(comment) = meta.comment.as_deref().filter(|c| !c.is_empty()) {
-        top.put("comment", B::str(comment));
-    }
-    if let Some(by) = meta.created_by.as_deref().filter(|c| !c.is_empty()) {
-        top.put("created by", B::str(by));
-    }
-    if let Some(date) = meta.creation_date.filter(|&d| d != 0) {
-        top.put("creation date", B::Int(date));
-    }
-    top.put("info", B::Raw(info));
-    if plan.format.has_v2() {
-        let mut layers = BTreeMap::new();
-        for (i, layer) in hashes.layers.iter().enumerate() {
-            if let (Some(layer), Some(root)) = (layer, hashes.roots.get(i).copied().flatten()) {
-                let bytes: Vec<u8> = layer.iter().flat_map(|h| h.0).collect();
-                layers.insert(root.0.to_vec(), B::Str(bytes));
+        if self.tiers.iter().map(|t| t.len()).sum::<usize>() > 1 {
+            out.str(b"announce-list");
+            out.put(b"l");
+            for tier in &self.tiers {
+                out.put(b"l");
+                for url in *tier {
+                    out.str(url.as_bytes());
+                }
+                out.put(b"e");
+            }
+            out.put(b"e");
+        }
+        if let Some(comment) = meta.comment.as_deref().filter(|c| !c.is_empty()) {
+            out.str(b"comment");
+            out.str(comment.as_bytes());
+        }
+        if let Some(by) = meta.created_by.as_deref().filter(|c| !c.is_empty()) {
+            out.str(b"created by");
+            out.str(by.as_bytes());
+        }
+        if let Some(date) = meta.creation_date.filter(|&d| d != 0) {
+            out.str(b"creation date");
+            out.int(date);
+        }
+        out.str(b"info");
+        let start = out.at();
+        self.info(out);
+        let info = start..out.at();
+        if self.plan.format.has_v2() {
+            out.str(b"piece layers");
+            out.put(b"d");
+            for (root, layer) in &self.layers {
+                out.str(&root.0);
+                out.len_prefix(layer.len() * 32);
+                for hash in *layer {
+                    out.put(&hash.0);
+                }
+            }
+            out.put(b"e");
+        }
+        match meta.web_seeds.as_slice() {
+            [] => {}
+            [one] => {
+                out.str(b"url-list");
+                out.str(one.as_bytes());
+            }
+            many => {
+                out.str(b"url-list");
+                out.put(b"l");
+                for url in many {
+                    out.str(url.as_bytes());
+                }
+                out.put(b"e");
             }
         }
-        top.put("piece layers", B::Dict(layers));
+        out.put(b"e");
+        info
     }
-    match meta.web_seeds.as_slice() {
-        [] => {}
-        [one] => top.put("url-list", B::str(one)),
-        many => top.put("url-list", B::List(many.iter().map(B::str).collect())),
+
+    fn info(&self, out: &mut impl Out) {
+        let (plan, meta) = (self.plan, self.meta);
+        out.put(b"d");
+        if plan.format.has_v2() {
+            out.str(b"file tree");
+            self.folder(&self.tree, out);
+        }
+        if plan.format.has_v1() {
+            if plan.single_file {
+                out.str(b"length");
+                out.int(plan.entries[0].length as i64);
+            } else {
+                out.str(b"files");
+                out.put(b"l");
+                for entry in &plan.entries {
+                    out.put(b"d");
+                    if entry.pad {
+                        out.str(b"attr");
+                        out.str(b"p");
+                    }
+                    out.str(b"length");
+                    out.int(entry.length as i64);
+                    out.str(b"path");
+                    out.put(b"l");
+                    for part in &entry.path {
+                        out.str(part.as_bytes());
+                    }
+                    out.put(b"e");
+                    out.put(b"e");
+                }
+                out.put(b"e");
+            }
+        }
+        if plan.format.has_v2() {
+            out.str(b"meta version");
+            out.int(2);
+        }
+        out.str(b"name");
+        out.str(plan.name.as_bytes());
+        out.str(b"piece length");
+        out.int(i64::from(plan.piece_length));
+        if plan.format.has_v1() {
+            out.str(b"pieces");
+            out.str(self.hashes.v1.as_flattened());
+        }
+        if meta.private {
+            out.str(b"private");
+            out.int(1);
+        }
+        if let Some(source) = meta.source.as_deref().filter(|s| !s.is_empty()) {
+            out.str(b"source");
+            out.str(source.as_bytes());
+        }
+        if let Some(cert) = meta.ssl_cert.as_deref().filter(|c| !c.is_empty()) {
+            out.str(b"ssl-cert");
+            out.str(cert);
+        }
+        out.put(b"e");
     }
-    let mut out = Vec::new();
-    top.into_b().encode(&mut out);
-    out
+
+    fn folder(&self, folder: &Folder<'_>, out: &mut impl Out) {
+        out.put(b"d");
+        for (name, node) in &folder.0 {
+            out.str(name);
+            match node {
+                Node::Folder(inner) => self.folder(inner, out),
+                Node::Leaf(i) => {
+                    out.put(b"d");
+                    out.str(b"length");
+                    out.int(self.plan.entries[*i].length as i64);
+                    if let Some(Some(root)) = self.hashes.roots.get(*i) {
+                        out.str(b"pieces root");
+                        out.str(&root.0);
+                    }
+                    out.put(b"e");
+                }
+            }
+        }
+        out.put(b"e");
+    }
+}
+
+impl<'a> Folder<'a> {
+    /// The file of entry `entry` at `path`: a folder for each part, the
+    /// last holding the file's leaf under the empty name.
+    fn insert(&mut self, path: &[&'a [u8]], entry: usize) {
+        let Some((first, rest)) = path.split_first() else {
+            return;
+        };
+        if rest.is_empty() {
+            let mut file = Folder::default();
+            file.0.insert(b"", Node::Leaf(entry));
+            self.0.insert(first, Node::Folder(file));
+            return;
+        }
+        let node = self
+            .0
+            .entry(first)
+            .or_insert_with(|| Node::Folder(Folder::default()));
+        if let Node::Folder(folder) = node {
+            folder.insert(rest, entry);
+        }
+    }
 }

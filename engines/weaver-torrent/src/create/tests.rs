@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
 use crate::core::Id32;
@@ -26,6 +26,7 @@ fn listing(name: &str, single_file: bool, files: &[(&str, u64)]) -> Listing {
                 },
                 disk: PathBuf::from("/nowhere").join(path),
                 length,
+                modified_ms: None,
             })
             .collect(),
     }
@@ -42,7 +43,7 @@ fn golden(listing: &Listing, format: TorrentFormat, piece: u32) -> Vec<u8> {
     if format.has_v2() {
         for entry in &plan.entries {
             let real = !entry.pad && entry.length > 0;
-            let pieces = entry.length.div_ceil(u64::from(piece)) as usize;
+            let pieces = usize::try_from(entry.length.div_ceil(u64::from(piece))).unwrap();
             hashes.roots.push(real.then_some(Id32::new(FF32)));
             hashes
                 .layers
@@ -53,12 +54,7 @@ fn golden(listing: &Listing, format: TorrentFormat, piece: u32) -> Vec<u8> {
         creation_date: Some(1337),
         ..Default::default()
     };
-    write::torrent_bytes(
-        &plan,
-        &meta,
-        &hashes,
-        write::info_bytes(&plan, &meta, &hashes),
-    )
+    write::torrent(&plan, &meta, &hashes).0
 }
 
 fn ff(n: usize) -> String {
@@ -293,7 +289,7 @@ fn fields_are_written() {
         source: Some("SRC".into()),
         ssl_cert: None,
     };
-    let out = write::torrent_bytes(&p, &meta, &hashes, write::info_bytes(&p, &meta, &hashes));
+    let (out, _) = write::torrent(&p, &meta, &hashes);
     let want = format!(
         "d8:announce17:http://a/announce13:announce-listll17:http://a/announce17:http://b/announceel17:http://c/announceee\
 7:comment6:foobar10:created by8:Weaver 113:creation datei1337e4:infod6:lengthi100e4:name1:t12:piece lengthi16384e\
@@ -305,12 +301,14 @@ fn fields_are_written() {
 
 fn run_with<T>(threads: usize, f: impl FnOnce(&HashRun<'_>) -> T) -> T {
     let progress = AtomicU64::new(0);
-    let stop = AtomicBool::new(false);
+    let stop = Stop::new();
     f(&HashRun {
         threads,
+        reads: SourceReads::AtOnce,
         read_turns: ReadTurns::private(),
         progress: &progress,
         stop: &stop,
+        hints: &NoHints,
     })
 }
 
@@ -326,7 +324,7 @@ fn made(
     let root = dir.path().join("src");
     let mut datas = Vec::new();
     for (i, (path, len)) in files.iter().enumerate() {
-        let data = payload(*len, i as u8);
+        let data = payload(*len, u8::try_from(i).unwrap());
         let at = root.join(path);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(&at, &data).unwrap();
@@ -360,14 +358,17 @@ fn assert_hashes_match(files: &[(&str, usize)], format: TorrentFormat, piece: u3
         let mut padded = Vec::new();
         for entry in &plan.entries {
             match entry.pad {
-                true => padded.resize(padded.len() + entry.length as usize, 0),
+                true => padded.resize(padded.len() + usize::try_from(entry.length).unwrap(), 0),
                 false => padded.extend_from_slice(by_path(&entry.path)),
             }
         }
         for (i, chunk) in padded.chunks(piece as usize).enumerate() {
             let mut sha = Sha1::new();
             sha.update(chunk);
-            let index = metadata.lengths().validate_piece_index(i as u32).unwrap();
+            let index = metadata
+                .lengths()
+                .validate_piece_index(u32::try_from(i).unwrap())
+                .unwrap();
             assert_eq!(
                 metadata.info.v1_hash_matches(index, sha.finish()),
                 Some(true),
@@ -479,34 +480,405 @@ fn links_must_stay_inside_the_source() {
     assert_eq!(list_source(&root, false).unwrap_err().code(), "LINK_LOOP");
 }
 
+/// The turns of a volume that does not read whole pieces, where threads
+/// read runs of pieces, and of one that does, where the pieces are read
+/// in order.
+fn both_volumes() -> [ReadTurns; 2] {
+    [
+        ReadTurns::private(),
+        ReadTurns::new(std::sync::Arc::new(tokio::sync::Semaphore::new(1)), true),
+    ]
+}
+
 #[test]
 fn a_file_that_shrinks_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("src");
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("a"), payload(50_000, 1)).unwrap();
-    let listing = list_source(&root, false).unwrap();
-    let plan = plan(&listing, TorrentFormat::Hybrid, Some(16 * 1024)).unwrap();
-    std::fs::write(root.join("a"), payload(20_000, 1)).unwrap();
-    let err = run_with(1, |run| hash(&listing, &plan, run).unwrap_err());
-    assert_eq!(err.code(), "SOURCE_CHANGED");
+    for turns in both_volumes() {
+        for threads in [1, 4] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("src");
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("a"), payload(50_000, 1)).unwrap();
+            std::fs::write(root.join("b"), payload(900_000, 2)).unwrap();
+            let listing = list_source(&root, false).unwrap();
+            let plan = plan(&listing, TorrentFormat::Hybrid, Some(16 * 1024)).unwrap();
+            std::fs::write(root.join("a"), payload(20_000, 1)).unwrap();
+            let progress = AtomicU64::new(0);
+            let stop = Stop::new();
+            let run = HashRun {
+                threads,
+                reads: SourceReads::AtOnce,
+                read_turns: turns.clone(),
+                progress: &progress,
+                stop: &stop,
+                hints: &NoHints,
+            };
+            let err = hash(&listing, &plan, &run).unwrap_err();
+            assert_eq!(err.code(), "SOURCE_CHANGED", "{threads} threads");
+        }
+    }
 }
 
 #[test]
 fn a_stop_ends_the_hashing() {
+    for turns in both_volumes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("src");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a"), payload(200_000, 1)).unwrap();
+        let listing = list_source(&root, false).unwrap();
+        let plan = plan(&listing, TorrentFormat::Hybrid, Some(16 * 1024)).unwrap();
+        let progress = AtomicU64::new(0);
+        let stop = Stop::new();
+        stop.stop();
+        let run = HashRun {
+            threads: 2,
+            reads: SourceReads::AtOnce,
+            read_turns: turns,
+            progress: &progress,
+            stop: &stop,
+            hints: &NoHints,
+        };
+        assert_eq!(hash(&listing, &plan, &run).unwrap_err().code(), "STOPPED");
+    }
+}
+
+/// A stop set once a read slice is hashed ends the threads before their
+/// next slice: every thread sets it after its first, so none hashes more
+/// than one, and one thread hashes exactly one.
+#[test]
+fn a_stop_mid_span_ends_the_workers() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("src");
     std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("a"), payload(200_000, 1)).unwrap();
+    std::fs::write(root.join("a"), payload(40 << 20, 1)).unwrap();
+    let listing = list_source(&root, false).unwrap();
+    for format in [TorrentFormat::V1, TorrentFormat::V2, TorrentFormat::Hybrid] {
+        let plan = plan(&listing, format, Some(16 * 1024)).unwrap();
+        for threads in [1, 2, 4] {
+            let progress = AtomicU64::new(0);
+            let stop = Stop::new();
+            let run = HashRun {
+                threads,
+                reads: SourceReads::AtOnce,
+                read_turns: ReadTurns::private(),
+                progress: &progress,
+                stop: &stop,
+                hints: &NoHints,
+            };
+            let err = hash::by_workers(&listing, &plan, &run, &|| stop.stop()).unwrap_err();
+            assert_eq!(err.code(), "STOPPED");
+            let slice = crate::file_ops::CHECK_MEMORY.slice as u64;
+            let hashed = progress.load(Ordering::Relaxed);
+            assert!(hashed <= slice * threads as u64, "{hashed}");
+            assert!(hashed >= slice, "{hashed}");
+            if threads == 1 {
+                assert_eq!(hashed, slice);
+            }
+        }
+    }
+}
+
+/// A run waiting for its read turn ends when it is stopped: every turn of
+/// the volume is held, and the stop wakes the wait.
+#[test]
+fn a_stop_ends_the_wait_for_a_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("src");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("a"), payload(100_000, 1)).unwrap();
     let listing = list_source(&root, false).unwrap();
     let plan = plan(&listing, TorrentFormat::Hybrid, Some(16 * 1024)).unwrap();
-    let progress = AtomicU64::new(0);
-    let stop = AtomicBool::new(true);
-    let run = HashRun {
-        threads: 2,
-        read_turns: ReadTurns::private(),
-        progress: &progress,
-        stop: &stop,
+    for reads in [SourceReads::AtOnce, SourceReads::InOrder] {
+        let turns = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
+        let _held = turns.clone().try_acquire_many_owned(2).unwrap();
+        let progress = AtomicU64::new(0);
+        let stop = Stop::new();
+        let run = HashRun {
+            threads: 2,
+            reads,
+            read_turns: ReadTurns::new(turns, false),
+            progress: &progress,
+            stop: &stop,
+            hints: &NoHints,
+        };
+        let err = std::thread::scope(|s| {
+            let waiting = s.spawn(|| hash(&listing, &plan, &run));
+            stop.stop();
+            waiting.join().unwrap()
+        })
+        .unwrap_err();
+        assert_eq!(err.code(), "STOPPED", "{reads:?}");
+        assert_eq!(progress.load(Ordering::Relaxed), 0, "{reads:?}");
+    }
+}
+
+/// Hints a run gives, counted.
+#[derive(Default)]
+struct CountedHints(AtomicU64);
+
+impl ReadHints for CountedHints {
+    fn sequential(&self, _: &std::fs::File) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn will_read(&self, _: &std::fs::File, _: u64, _: u64) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Only a run that reads at once, on a volume that does not read whole
+/// pieces, hashes on its workers; the workers alone give hints, as they
+/// read spans of files longer than a read slice. Every path makes the same
+/// hashes.
+#[test]
+fn the_reads_pick_the_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("src");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("a"), payload(3 << 20, 1)).unwrap();
+    std::fs::write(root.join("b"), payload(100_000, 2)).unwrap();
+    let listing = list_source(&root, false).unwrap();
+    let spinning = ReadTurns::new(std::sync::Arc::new(tokio::sync::Semaphore::new(1)), true);
+    for format in [TorrentFormat::V1, TorrentFormat::V2, TorrentFormat::Hybrid] {
+        let plan = plan(&listing, format, Some(16 * 1024)).unwrap();
+        let mut made = Vec::new();
+        for (reads, turns, workers) in [
+            (SourceReads::AtOnce, ReadTurns::private(), true),
+            (SourceReads::InOrder, ReadTurns::private(), false),
+            (SourceReads::AtOnce, spinning.clone(), false),
+            (SourceReads::InOrder, spinning.clone(), false),
+        ] {
+            let case = format!("{format:?} {reads:?} whole pieces {}", turns.whole_pieces());
+            let (progress, stop, hints) = (AtomicU64::new(0), Stop::new(), CountedHints::default());
+            let run = HashRun {
+                threads: 4,
+                reads,
+                read_turns: turns,
+                progress: &progress,
+                stop: &stop,
+                hints: &hints,
+            };
+            made.push(hash(&listing, &plan, &run).unwrap());
+            assert_eq!(hints.0.load(Ordering::Relaxed) > 0, workers, "{case}");
+        }
+        assert!(made.windows(2).all(|w| w[0] == w[1]), "{format:?}");
+    }
+}
+
+/// A span holds whole pieces, at least [`hash::SPAN`] bytes but for the
+/// last, and never ends inside a file smaller than that: such a file is
+/// read by one thread, through one handle.
+#[test]
+fn spans_keep_small_files_whole() {
+    let span = hash::SPAN;
+    let lengths = [
+        span / 3,
+        span - 1,
+        span + 1,
+        5,
+        3 * span,
+        span / 2 + 7,
+        span / 2,
+        1,
+        0,
+        2 * span - 3,
+        span / 5,
+    ];
+    let files: Vec<(String, u64)> = lengths
+        .iter()
+        .enumerate()
+        .map(|(i, len)| (format!("d/f{i:02}"), *len))
+        .collect();
+    let files: Vec<(&str, u64)> = files.iter().map(|(p, l)| (p.as_str(), *l)).collect();
+    let l = listing("t", false, &files);
+    for format in [TorrentFormat::V1, TorrentFormat::V2, TorrentFormat::Hybrid] {
+        for piece in [16u32 << 10, 1 << 20, 4 << 20, 16 << 20] {
+            let plan = plan(&l, format, Some(piece)).unwrap();
+            let piece = u64::from(piece);
+            let spans = hash::probe::spans(&l, &plan);
+            let case = format!("{format:?} {piece}");
+            assert_eq!(spans.first().unwrap().start, 0, "{case}");
+            assert_eq!(spans.last().unwrap().end, u64::from(plan.pieces), "{case}");
+            for pair in spans.windows(2) {
+                assert_eq!(pair[0].end, pair[1].start, "{case}");
+            }
+            let mut start = 0;
+            for entry in &plan.entries {
+                let end = start + entry.length;
+                for s in &spans[..spans.len() - 1] {
+                    let bytes = (s.end - s.start) * piece;
+                    assert!(bytes >= span, "{case}");
+                    let cut = s.end * piece;
+                    // Where pieces are shared, a span stops growing at
+                    // twice the least.
+                    let capped = !format.has_v2() && bytes >= 2 * span;
+                    if !entry.pad && entry.length < span && !capped {
+                        assert!(!(start < cut && cut < end), "{case}: cuts {entry:?}");
+                    }
+                }
+                start = end;
+            }
+        }
+    }
+}
+
+/// The payloads of [`the_paths_make_the_same_torrent`]: one file, and a
+/// folder of small files of every awkward length, padded between them
+/// in v2 and hybrid.
+fn seeded_payloads(dir: &Path) -> Vec<PathBuf> {
+    let single = dir.join("single.bin");
+    std::fs::write(&single, payload(2_500_000, 9)).unwrap();
+    let tree = dir.join("tree");
+    let lengths = [
+        0, 1, 2, 16_383, 16_384, 16_385, 40_000, 65_536, 100_001, 262_143, 262_144, 262_145,
+        300_000, 524_288, 1_048_575, 1_048_577, 7, 3_000, 99_999, 131_072,
+    ];
+    for (i, len) in lengths.into_iter().enumerate() {
+        let at = tree.join(format!("d{}/f{i:02}", i % 3));
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, payload(len, u8::try_from(i).unwrap())).unwrap();
+    }
+    vec![single, tree]
+}
+
+/// The threads that read runs of pieces make the hashes, and the torrent
+/// file, the check that reads the pieces in order makes: for each format,
+/// pieces below, at and above a read slice, and any number of threads.
+#[test]
+fn the_paths_make_the_same_torrent() {
+    let dir = tempfile::tempdir().unwrap();
+    let meta = TorrentMeta {
+        creation_date: Some(1337),
+        trackers: vec![vec!["http://t.example/announce".into()]],
+        ..Default::default()
     };
-    assert_eq!(hash(&listing, &plan, &run).unwrap_err().code(), "STOPPED");
+    for source in seeded_payloads(dir.path()) {
+        let listing = list_source(&source, false).unwrap();
+        for format in [TorrentFormat::V1, TorrentFormat::V2, TorrentFormat::Hybrid] {
+            for piece in [16 << 10, 256 << 10, 1 << 20] {
+                let plan = plan(&listing, format, Some(piece)).unwrap();
+                let ordered = run_with(2, |run| hash::in_order(&listing, &plan, run).unwrap());
+                let want = finish(&listing, &plan, &meta, &ordered).unwrap();
+                for threads in [1, 2, 4, 64] {
+                    let case = format!("{source:?} {format:?} {piece} on {threads}");
+                    let by_workers = run_with(threads, |run| {
+                        let hashes = hash::by_workers(&listing, &plan, run, &|| {}).unwrap();
+                        assert_eq!(run.progress.load(Ordering::Relaxed), plan.total, "{case}");
+                        hashes
+                    });
+                    assert_eq!(by_workers, ordered, "{case}");
+                    let got = finish(&listing, &plan, &meta, &by_workers).unwrap();
+                    assert_eq!(got.torrent_bytes(), want.torrent_bytes(), "{case}");
+                    assert_eq!(got.info_hashes(), want.info_hashes(), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// The info hashes a made torrent names are those a client that loads it
+/// takes.
+#[test]
+fn made_info_hashes_are_the_loaded_ones() {
+    let files: &[(&str, usize)] = &[("a", 70_000), ("b/c", 20_000)];
+    for format in [TorrentFormat::V1, TorrentFormat::V2, TorrentFormat::Hybrid] {
+        let (_dir, _, _, created) = made(files, format, 16 * 1024, 2);
+        let loaded = hash::load(&created.torrent_bytes()).unwrap();
+        assert_eq!(created.info_hashes(), loaded.info_hashes, "{format:?}");
+    }
+}
+
+/// A thread making a torrent holds one read slice and the block hashes of
+/// one piece, sized when it starts and never grown.
+#[test]
+fn a_worker_holds_one_slice_and_one_pieces_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let slice = crate::file_ops::CHECK_MEMORY.slice;
+    for source in seeded_payloads(dir.path()) {
+        let listing = list_source(&source, false).unwrap();
+        for format in [TorrentFormat::V1, TorrentFormat::V2, TorrentFormat::Hybrid] {
+            for piece in [16u32 << 10, 48 << 10, 256 << 10, 4 << 20] {
+                let Ok(plan) = plan(&listing, format, Some(piece)) else {
+                    continue;
+                };
+                let (before, after, run_pieces) = hash::probe::worker_memory(&listing, &plan);
+                let blocks = match format.has_v2() {
+                    true => piece as usize / 16384,
+                    false => 0,
+                };
+                let case = format!("{format:?} {piece}");
+                assert_eq!(
+                    before,
+                    [slice, blocks, usize::try_from(run_pieces).unwrap()],
+                    "{case}"
+                );
+                assert_eq!(after, before, "{case}");
+                // A run fills a slice, with fewer than a piece more.
+                let run = run_pieces * u64::from(piece);
+                assert!(
+                    run >= slice as u64 && run - (slice as u64) < u64::from(piece),
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+/// A tracker's copy that keeps `info` shares the info hash; one that adds
+/// a source over the same data, or drops the v2 keys of a hybrid, is the
+/// same data; one over other pieces is not.
+#[test]
+fn a_trackers_copy_is_compared_by_its_hash_sets() {
+    let files = [("a.bin", 40_000), ("b/c.bin", 70_000)];
+    let (dir, _, plan, first) = made(&files, TorrentFormat::Hybrid, 16384, 2);
+    let ours = first.torrent_bytes();
+    let listing = list_source(&dir.path().join("src"), false).unwrap();
+    let hashes = run_with(1, |run| hash(&listing, &plan, run).unwrap());
+    let copy = |plan: &Plan, meta: TorrentMeta, hashes: &Hashes| {
+        finish(&listing, plan, &meta, hashes)
+            .unwrap()
+            .torrent_bytes()
+    };
+
+    let announced = TorrentMeta {
+        trackers: vec![vec!["https://t.example/announce".to_owned()]],
+        ..Default::default()
+    };
+    assert_eq!(
+        compare(&ours, &copy(&plan, announced, &hashes)).unwrap(),
+        Sameness::SameInfoHash
+    );
+    let sourced = TorrentMeta {
+        source: Some("TRK".to_owned()),
+        ..Default::default()
+    };
+    assert_eq!(
+        compare(&ours, &copy(&plan, sourced.clone(), &hashes)).unwrap(),
+        Sameness::SameData
+    );
+    let v1_only = Plan {
+        format: TorrentFormat::V1,
+        ..plan.clone()
+    };
+    let v1_hashes = Hashes {
+        v1: hashes.v1.clone(),
+        ..Hashes::default()
+    };
+    assert_eq!(
+        compare(&ours, &copy(&v1_only, sourced.clone(), &v1_hashes)).unwrap(),
+        Sameness::SameData,
+        "a copy without v2 that keeps every v1 hash"
+    );
+    let mut other = hashes.clone();
+    other.v1[0][0] ^= 1;
+    assert_eq!(
+        compare(&ours, &copy(&plan, sourced, &other)).unwrap(),
+        Sameness::Different
+    );
+    let (_dir, _, _, bigger) = made(&files, TorrentFormat::Hybrid, 32768, 1);
+    assert_eq!(
+        compare(&ours, &bigger.torrent_bytes()).unwrap(),
+        Sameness::Different,
+        "another piece length"
+    );
 }

@@ -201,6 +201,7 @@ async fn transfer_through_factories(
     setup_test_logging();
     let files = create_default_random_dir_with_torrents(1, 8192, Some(name));
     let torrent = create_torrent(
+        crate::SourceReads::AtOnce,
         files.path(),
         CreateTorrentOptions {
             format: crate::TorrentFormat::V1,
@@ -464,6 +465,7 @@ async fn the_want_goes_once_the_last_dial_comes_live_over_utp() -> anyhow::Resul
     setup_test_logging();
     let files = create_default_random_dir_with_torrents(1, 8192, Some("last_dial_utp"));
     let torrent = create_torrent(
+        crate::SourceReads::AtOnce,
         files.path(),
         CreateTorrentOptions {
             format: crate::TorrentFormat::V1,

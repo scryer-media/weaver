@@ -1581,6 +1581,7 @@ async fn seeded_sized(seed: u8, piece_length: u32, sizes: [usize; 3]) -> Seeded 
         std::fs::write(set.join(name), bytes).unwrap();
     }
     let created = create_torrent(
+        weaver_torrent::SourceReads::AtOnce,
         &set,
         CreateTorrentOptions {
             format: weaver_torrent::TorrentFormat::V1,
