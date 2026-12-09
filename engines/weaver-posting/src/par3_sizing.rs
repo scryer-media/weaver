@@ -112,6 +112,80 @@ pub enum Par3SizingError {
     Geometry(String),
 }
 
+// A packet's header.
+const PACKET_HEADER_BYTES: u64 = 48;
+// The creator packet, with room for its text.
+const CREATOR_BYTES: u64 = 128;
+// The start, matrix and root packets, with room for their bodies.
+const SET_PACKET_BYTES: u64 = 3 * (PACKET_HEADER_BYTES + 64);
+// A file or folder: its packet with room for its hash, options and chunk
+// description, its checksum packet's header, and its entry in its folder.
+const ENTRY_BYTES: u64 = 2 * PACKET_HEADER_BYTES + 128;
+// An input block's checksum pair.
+const BLOCK_CHECKSUM_BYTES: u64 = 24;
+
+// An upper bound of the bytes of one copy of the metadata of a set that
+// describes `names` (files and folders, `/`-separated) over `input_blocks`
+// blocks: the whole index, and the copy at the head of each volume.
+// `par3-rs` states the metadata's size only once its plan has read the
+// sources, so the job bounds it from the counts: each name is counted
+// whole and each `/` as a folder, so shared folders are counted more than
+// once.
+pub fn par3_metadata_bound<'a>(names: impl IntoIterator<Item = &'a str>, input_blocks: u64) -> u64 {
+    let (entries, name_bytes) = names
+        .into_iter()
+        .fold((0u64, 0u64), |(entries, bytes), name| {
+            (
+                entries + 1 + name.matches('/').count() as u64,
+                bytes + name.len() as u64,
+            )
+        });
+    CREATOR_BYTES
+        + SET_PACKET_BYTES
+        + entries * ENTRY_BYTES
+        + name_bytes
+        + BLOCK_CHECKSUM_BYTES * input_blocks
+}
+
+// A recovery packet's bytes beside its block: its header and the body
+// before the block.
+const RECOVERY_PACKET_BYTES: u64 = 48 + 40;
+
+// The size of each file of a set of `shape` whose metadata takes
+// `metadata_bytes`, as `par3-rs` lays the set out with one metadata copy a
+// file (`MetadataCopies::Once`): the index is that copy, and a volume of
+// `n` rows that copy and a recovery packet per cohort a row.
+pub fn par3_file_sizes(shape: &Par3Shape, metadata_bytes: u64) -> Vec<u64> {
+    let packet = RECOVERY_PACKET_BYTES + shape.block_bytes;
+    std::iter::once(metadata_bytes)
+        .chain(
+            shape
+                .volumes()
+                .into_iter()
+                .map(|rows| metadata_bytes + rows * shape.cohorts * packet),
+        )
+        .collect()
+}
+
+// The most a set of `shape` whose files are `sizes` (the index, then each
+// volume) holds on disk while it is written, as
+// `CreationPlan::peak_disk_bytes` states it: the index is written beside the
+// spool of every recovery row, then the volumes last first, each beside the
+// spool up to the end of its own rows, which are given back once it is
+// staged. The spool is counted whole even when the rows stay in memory.
+pub fn par3_peak_bytes(shape: &Par3Shape, sizes: &[u64]) -> u64 {
+    let row = shape.cohorts * shape.block_bytes;
+    let mut end = shape.rows() * row;
+    let mut held = sizes.first().copied().unwrap_or(0);
+    let mut peak = held + end;
+    for (rows, size) in shape.volumes().iter().zip(sizes.iter().skip(1)).rev() {
+        held += size;
+        peak = peak.max(held + end);
+        end -= rows * row;
+    }
+    peak
+}
+
 // Size the PAR3 set over files of `file_sizes` bytes, posted in articles of
 // `article_bytes`.
 pub fn par3_shape(file_sizes: &[u64], article_bytes: u64) -> Result<Par3Shape, Par3SizingError> {

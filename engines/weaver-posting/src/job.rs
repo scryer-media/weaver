@@ -38,7 +38,9 @@ use crate::geometry::{DEFAULT_ARTICLE_BYTES, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTE
 use crate::identity::IdentityPlan;
 use crate::lanes::PostingLanes;
 use crate::par2_sizing::{Par2Shape, Par2SizingError, par2_shape};
-use crate::par3_sizing::{Par3Shape, Par3SizingError, par3_input_blocks, par3_shape};
+use crate::par3_sizing::{
+    Par3Shape, Par3SizingError, par3_file_sizes, par3_input_blocks, par3_metadata_bound, par3_shape,
+};
 use crate::recovery::{
     Par2Request, Par3Request, RecoveryError, StagedFile, create_par2, create_par3, hash_file,
     par2_names, par3_memory_bytes, par3_names,
@@ -47,6 +49,7 @@ use crate::resume::RecoveryFile;
 use crate::sevenz::{ArchiveWork, sevenz_payload};
 use crate::staging::Staging;
 use crate::walk::{FileTime, WalkError, WalkedFile, walk_inputs};
+use par3_rs::creation::CreationShape;
 use weaver_nntp::post_article::{MAX_HEADER_LINE_OCTETS, MAX_LINE_LENGTH, MIN_LINE_LENGTH};
 
 // What protects the payload.
@@ -309,30 +312,96 @@ impl JobPlan {
         self.archive.is_some()
     }
 
-    // Whether the empty files are recorded in the PAR3 set, so a repair
-    // makes them: in direct mode with PAR3. `par3-rs`'s creation plan
-    // describes only the folders that hold a file, so an empty folder is
-    // not recorded.
+    // Whether the empty files and folders are recorded in the PAR3 set, so
+    // a repair makes them: in direct mode with PAR3.
     pub fn par3_records_empty_entries(&self) -> bool {
         self.archive.is_none() && self.settings.recovery.par3()
     }
 
-    // The memory PAR3 creation needs, when the job makes a PAR3 set. In 7z
-    // mode it is over the archive's estimate, an upper bound.
-    pub fn par3_memory_bytes(&self) -> Option<u64> {
+    // The least memory limit PAR3 creation makes the job's set in, written
+    // in `staging` within `memory_limit`, when the job makes a PAR3 set:
+    // `par3-rs`'s figure from the set's counts, read before any source is.
+    // In 7z mode it is over the archive's estimate, an upper bound.
+    pub fn par3_memory_bytes(
+        &self,
+        staging: &Path,
+        memory_limit: usize,
+    ) -> Result<Option<u64>, RecoveryError> {
+        let Some(shape) = self.par3.as_ref() else {
+            return Ok(None);
+        };
+        par3_memory_bytes(
+            shape,
+            self.par3_counts(shape.block_bytes),
+            staging,
+            &self.name,
+            memory_limit,
+        )
+        .map(Some)
+    }
+
+    // The counts of the PAR3 set's inputs: its sources, their blocks of
+    // `block_bytes` (each source's own, rounded up), the bytes of their
+    // names and of the empty folders' names, and each folder it describes
+    // once. In 7z mode the archive at its estimate.
+    fn par3_counts(&self, block_bytes: u64) -> CreationShape {
+        let block = block_bytes.max(1);
+        if let Some(archive) = &self.archive {
+            return CreationShape::new(
+                1,
+                archive.estimate_bytes.div_ceil(block),
+                archive.name.len() as u64,
+            );
+        }
+        let names = || {
+            self.files
+                .iter()
+                .map(|file| file.name.as_str())
+                .chain(self.empty_files.iter().map(String::as_str))
+        };
+        let input_blocks = self
+            .files
+            .iter()
+            .map(|file| file.size.div_ceil(block))
+            .sum();
+        let name_bytes = names()
+            .chain(self.empty_dirs.iter().map(String::as_str))
+            .map(|name| name.len() as u64)
+            .sum();
+        let mut folders = std::collections::HashSet::new();
+        for name in names() {
+            folders.extend(name.match_indices('/').map(|(at, _)| &name[..at]));
+        }
+        for name in &self.empty_dirs {
+            folders.extend(name.match_indices('/').map(|(at, _)| &name[..at]));
+            folders.insert(name.as_str());
+        }
+        CreationShape::new(
+            (self.files.len() + self.empty_files.len()) as u64,
+            input_blocks,
+            name_bytes,
+        )
+        .with_directories(folders.len() as u64)
+    }
+
+    // The size of each file of the job's PAR3 set, the index then each
+    // volume, when it makes one: `par3-rs`'s layout with one metadata copy
+    // a file, over a bound of that copy's bytes. In 7z mode over the
+    // archive's estimate.
+    pub fn par3_sizes(&self) -> Option<Vec<u64>> {
         let shape = self.par3.as_ref()?;
-        let (inputs, name_bytes) = match &self.archive {
-            Some(archive) => (1, archive.name.len() as u64),
-            None => (
-                (self.files.len() + self.empty_files.len()) as u64,
+        let metadata = match &self.archive {
+            Some(archive) => par3_metadata_bound([archive.name.as_str()], shape.input_blocks),
+            None => par3_metadata_bound(
                 self.files
                     .iter()
-                    .map(|file| file.name.len() as u64)
-                    .chain(self.empty_files.iter().map(|name| name.len() as u64))
-                    .sum(),
+                    .map(|file| file.name.as_str())
+                    .chain(self.empty_files.iter().map(String::as_str))
+                    .chain(self.empty_dirs.iter().map(String::as_str)),
+                shape.input_blocks,
             ),
         };
-        Some(par3_memory_bytes(shape, inputs, name_bytes))
+        Some(par3_file_sizes(shape, metadata))
     }
 
     // The bytes the archive's LZMA2 coder holds for its largest compressed
@@ -820,14 +889,18 @@ fn staged_set(
     // In 7z mode the set covers the archive as written, in as many blocks as
     // it takes; the recovery blocks stay as planned over its estimate.
     let archive_only;
-    let (files, empty_files, archive_size): (&[WalkedFile], &[String], Option<u64>) =
-        match work.archive_file.get() {
-            Some(archive) => {
-                archive_only = [archive.clone()];
-                (&archive_only, &[], Some(archive.size))
-            }
-            None => (&plan.files, &plan.empty_files, None),
-        };
+    let (files, empty_files, empty_dirs, archive_size): (
+        &[WalkedFile],
+        &[String],
+        &[String],
+        Option<u64>,
+    ) = match work.archive_file.get() {
+        Some(archive) => {
+            archive_only = [archive.clone()];
+            (&archive_only, &[], &[], Some(archive.size))
+        }
+        None => (&plan.files, &plan.empty_files, &plan.empty_dirs, None),
+    };
     let mut written = Vec::new();
     let mut made_one = |path: &Path| {
         lock(work.staging).made(path.to_path_buf());
@@ -869,7 +942,14 @@ fn staged_set(
                 memory_limit: work.options.par2_memory_limit,
                 progress: work.options.par2_progress.clone(),
             };
-            create_par3(files, empty_files, &request, cancel, &mut made_one)
+            create_par3(
+                files,
+                empty_files,
+                empty_dirs,
+                &request,
+                cancel,
+                &mut made_one,
+            )
         }
     };
     let made = match made {

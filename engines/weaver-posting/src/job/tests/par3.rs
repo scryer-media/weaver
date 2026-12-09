@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use par3_rs::creation::{
-    CreationOptions, CreationPlan, CreationSource, VolumeLayout, fft_geometry_for,
+    CreationOptions, CreationPlan, CreationSource, MetadataCopies, VolumeLayout, fft_geometry_for,
 };
 use par3_rs::ingest::{PacketScanner, ScanEvent};
 use par3_rs::runtime::ExecutionOptions;
@@ -152,7 +152,8 @@ fn a_par3_plan_records_empty_entries_in_direct_mode_only() {
     make_set(&root.0);
     let par2 = plan_set(&root.0, par3_settings(Recovery::Par2));
     assert!(!par2.par3_records_empty_entries());
-    assert_eq!(par2.par3_memory_bytes(), None);
+    assert_eq!(par2.par3_memory_bytes(&root.0, 64 << 20).unwrap(), None);
+    assert_eq!(par2.par3_sizes(), None);
     assert_eq!(par2.par3, None);
     let sizes: Vec<u64> = par2.files.iter().map(|file| file.size).collect();
     let article = par2.settings.article_bytes;
@@ -164,20 +165,10 @@ fn a_par3_plan_records_empty_entries_in_direct_mode_only() {
         assert_eq!(plan.par3, Some(par3_shape(&sizes, article).unwrap()));
         assert_eq!(plan.par3.as_ref().unwrap().block_bytes, article);
         assert!(plan.par3_records_empty_entries());
-        let shape = plan.par3.as_ref().unwrap();
-        let names: u64 = plan
-            .files
-            .iter()
-            .map(|file| file.name.len() as u64)
-            .chain(plan.empty_files.iter().map(|name| name.len() as u64))
-            .sum();
+        assert!(plan.par3_memory_bytes(&root.0, 64 << 20).unwrap().is_some());
         assert_eq!(
-            plan.par3_memory_bytes(),
-            Some(crate::recovery::par3_memory_bytes(
-                shape,
-                (plan.files.len() + plan.empty_files.len()) as u64,
-                names
-            ))
+            plan.par3_sizes().unwrap().len(),
+            1 + plan.par3.as_ref().unwrap().volumes().len()
         );
     }
     let mut sevenz = par3_settings(Recovery::Par3);
@@ -190,9 +181,8 @@ fn a_par3_plan_records_empty_entries_in_direct_mode_only() {
 // PAR3 only and PAR2 with PAR3: the recovery files follow the payload, PAR2
 // before PAR3, each index before its volumes. With one part of a file lost,
 // the PAR3 set read back from the articles repairs it and describes the
-// empty file no article carried; with both, the PAR2 set repairs the same
-// loss on its own. The empty folder is not described: `par3-rs`'s creation
-// plan names only the folders that hold a file.
+// empty file and the empty folder no article carried; with both, the PAR2
+// set repairs the same loss on its own.
 #[test]
 fn par3_only_and_with_par2_post_a_set_that_repairs_a_lost_part() {
     for recovery in [Recovery::Par3, Recovery::Par2AndPar3] {
@@ -258,7 +248,7 @@ fn par3_only_and_with_par2_post_a_set_that_repairs_a_lost_part() {
         let described: Vec<&str> = set.files().iter().map(|file| file.path()).collect();
         assert!(described.contains(&"set/empty.bin"), "{described:?}");
         let directories: Vec<&str> = set.directories().iter().map(|dir| dir.path()).collect();
-        assert!(!directories.contains(&"set/nothing"), "{directories:?}");
+        assert!(directories.contains(&"set/nothing"), "{directories:?}");
         assert_eq!(session_repair(&carriers, &out.0), RepairStatus::Ready);
         for (name, data) in &files {
             assert_eq!(&std::fs::read(out.0.join(name)).unwrap(), data, "{name}");
@@ -507,6 +497,7 @@ fn create_big(
     crate::recovery::create_par3(
         &plan.files,
         &plan.empty_files,
+        &plan.empty_dirs,
         &crate::recovery::Par3Request {
             staging,
             stem: "big",
@@ -703,6 +694,7 @@ fn a_created_par3_set_verifies_and_repairs_a_damaged_file() {
     let staged = crate::recovery::create_par3(
         &plan.files,
         &plan.empty_files,
+        &plan.empty_dirs,
         &crate::recovery::Par3Request {
             staging: &staging.0,
             stem: "set",
@@ -775,6 +767,7 @@ fn a_par3_set_of_article_blocks_repairs_one_lost_article() {
     let staged = crate::recovery::create_par3(
         &plan.files,
         &plan.empty_files,
+        &plan.empty_dirs,
         &crate::recovery::Par3Request {
             staging: &staging.0,
             stem: "set",
@@ -982,12 +975,14 @@ fn a_planned_geometry_holds_any_count_up_to_its_plan() {
     assert_eq!(planned.over(0), Err(Par3SizingError::NoBlocks));
 }
 
-// The memory the job reserves for PAR3 creation is enough to make the set,
-// with the recovery rows over that budget spilled to staging: one large
-// file, many small files, and the job's own set.
+// The memory figure the job takes from `par3-rs`'s counts, before any
+// source is read, makes the set, with the recovery rows over that budget
+// spilled to staging: one large file, many small files, files beside empty
+// folders, and the job's own set. A budget well under it makes nothing and
+// leaves staging empty.
 #[test]
 fn par3_memory_bytes_is_enough_to_make_the_set() {
-    let cases: [(&str, Vec<(String, usize)>); 3] = [
+    let cases: [(&str, Vec<(String, usize)>); 4] = [
         ("large", vec![("big.bin".to_owned(), 32 << 20)]),
         (
             "many",
@@ -996,6 +991,13 @@ fn par3_memory_bytes_is_enough_to_make_the_set() {
                 .collect(),
         ),
         ("small", vec![("one.bin".to_owned(), 70_000)]),
+        (
+            "folders",
+            vec![
+                ("a/b/c.bin".to_owned(), 300_000),
+                ("a/d.bin".to_owned(), 70_000),
+            ],
+        ),
     ];
     for (case, inputs) in cases {
         let root = dir("tree");
@@ -1004,6 +1006,10 @@ fn par3_memory_bytes_is_enough_to_make_the_set() {
             let path = root.0.join("set").join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, bytes(*len, index as u32)).unwrap();
+        }
+        if case == "folders" {
+            std::fs::create_dir_all(root.0.join("set/a/empty/deeper")).unwrap();
+            std::fs::create_dir_all(root.0.join("set/blank")).unwrap();
         }
         let mut settings = par3_settings(Recovery::Par3);
         settings.article_bytes = 256 * 1024;
@@ -1015,28 +1021,206 @@ fn par3_memory_bytes_is_enough_to_make_the_set() {
             *shape = par3_shape_for(shape.block_bytes, shape.input_blocks, 100).unwrap();
         }
         let shape = plan.par3.clone().unwrap();
-        let need = plan.par3_memory_bytes().unwrap();
+        let need = plan
+            .par3_memory_bytes(&staging.0, 64 << 20)
+            .unwrap()
+            .unwrap();
         let rows = shape.recovery_blocks * shape.block_bytes;
         if case == "large" {
             assert!(rows > need, "{case}: {rows} rows fit in {need}");
         }
-        let staged = crate::recovery::create_par3(
-            &plan.files,
-            &plan.empty_files,
-            &crate::recovery::Par3Request {
-                staging: &staging.0,
-                stem: "set",
-                shape: &shape,
-                memory_limit: usize::try_from(need).unwrap(),
-                progress: None,
-            },
-            &PostCancel::new(),
-            &mut |_| {},
-        )
-        .unwrap_or_else(|error| panic!("{case}: {error} in {need} bytes"));
+        let create = |memory_limit: u64| {
+            crate::recovery::create_par3(
+                &plan.files,
+                &plan.empty_files,
+                &plan.empty_dirs,
+                &crate::recovery::Par3Request {
+                    staging: &staging.0,
+                    stem: "set",
+                    shape: &shape,
+                    memory_limit: usize::try_from(memory_limit).unwrap(),
+                    progress: None,
+                },
+                &PostCancel::new(),
+                &mut |_| {},
+            )
+        };
+        let short = create(need / 4);
+        assert!(short.is_err(), "{case}: made in {} bytes", need / 4);
+        assert_eq!(names_in(&staging.0), Vec::<String>::new(), "{case}");
+        let staged = create(need).unwrap_or_else(|error| panic!("{case}: {error} in {need} bytes"));
         assert_eq!(staged.len(), 1 + shape.volumes().len(), "{case}");
         let mut written: Vec<String> = staged.iter().map(|file| file.name.clone()).collect();
         written.sort();
         assert_eq!(names_in(&staging.0), written, "{case}");
     }
+}
+
+// The creation plan `create_par3` makes for `plan`'s set of `shape`, with
+// one metadata copy a file, under a budget of `memory_limit`.
+fn once_plan(plan: &JobPlan, shape: &Par3Shape, memory_limit: usize) -> CreationPlan {
+    let execution = crate::recovery::par3_execution(memory_limit);
+    let mut access = DiskSourceAccess::with_options(execution.clone());
+    let mut sources = Vec::new();
+    let paths = plan
+        .files
+        .iter()
+        .map(|file| (file.name.as_str(), file.path.clone()))
+        .chain(
+            plan.empty_files
+                .iter()
+                .map(|name| (name.as_str(), plan.base.join(name))),
+        );
+    for (index, (name, path)) in paths.enumerate() {
+        access.insert(SourceId(index as u64), path);
+        sources.push(CreationSource {
+            name: name.to_owned(),
+            source: SourceId(index as u64),
+        });
+    }
+    let options = crate::recovery::par3_options(shape, execution);
+    let mut made = CreationPlan::build_with_directories(
+        Arc::new(access),
+        &sources,
+        &plan.empty_dirs,
+        options,
+        None,
+    )
+    .unwrap();
+    made.set_metadata_copies(MetadataCopies::Once).unwrap();
+    made
+}
+
+// A set written with one metadata copy a file has the sizes the job's
+// layout gives over the metadata `par3-rs` wrote, its index: each volume is
+// that copy and its rows' recovery packets, no further copies. The job's
+// planned sizes, over its bound of the metadata, are no smaller; the
+// creation plan states the same sizes, and the most it holds on disk is the
+// peak the job reckons from them. The set describes the empty file and
+// folder.
+#[test]
+fn a_set_is_written_at_the_sizes_of_one_metadata_copy() {
+    let root = dir("tree");
+    let staging = dir("staging");
+    make_set(&root.0);
+    let mut settings = par3_settings(Recovery::Par3);
+    settings.article_bytes = crate::geometry::MIN_ARTICLE_BYTES;
+    let mut plan = plan_set(&root.0, settings);
+    // More recovery than the job would plan, so the set has volumes of
+    // 1, 2, 4, 8 and 5 rows.
+    let planned = plan.par3.as_mut().unwrap();
+    *planned = par3_shape_for(planned.block_bytes, planned.input_blocks, 20).unwrap();
+    let shape = plan.par3.clone().unwrap();
+    assert_eq!(shape.volumes(), [1, 2, 4, 8, 5]);
+    let staged = crate::recovery::create_par3(
+        &plan.files,
+        &plan.empty_files,
+        &plan.empty_dirs,
+        &crate::recovery::Par3Request {
+            staging: &staging.0,
+            stem: "set",
+            shape: &shape,
+            memory_limit: 16 << 20,
+            progress: None,
+        },
+        &PostCancel::new(),
+        &mut |_| {},
+    )
+    .unwrap();
+    let names = crate::par3_names("set", &shape);
+    let written: Vec<u64> = names
+        .iter()
+        .map(|name| std::fs::metadata(staging.0.join(name)).unwrap().len())
+        .collect();
+    let metadata = written[0];
+    assert_eq!(written, crate::par3_file_sizes(&shape, metadata));
+    let planned = plan.par3_sizes().unwrap();
+    assert_eq!(planned.len(), written.len());
+    for ((name, planned), written) in names.iter().zip(&planned).zip(&written) {
+        assert!(
+            planned >= written,
+            "{name}: planned {planned}, wrote {written}"
+        );
+    }
+    let set = par3_set(
+        &staged
+            .iter()
+            .map(|file| file.path.clone())
+            .collect::<Vec<_>>(),
+    );
+    let directories: Vec<&str> = set.directories().iter().map(|dir| dir.path()).collect();
+    assert!(directories.contains(&"set/nothing"), "{directories:?}");
+    let files: Vec<&str> = set.files().iter().map(|file| file.path()).collect();
+    assert!(files.contains(&"set/empty.bin"), "{files:?}");
+
+    let made = once_plan(&plan, &shape, 16 << 20);
+    let requirements = made.requirements();
+    assert_eq!(requirements.metadata_bytes, metadata);
+    assert_eq!(requirements.output_sizes, written);
+    let peak = crate::par3_peak_bytes(&shape, &written);
+    assert_eq!(peak, made.peak_disk_bytes());
+    assert!(crate::par3_peak_bytes(&shape, &planned) >= peak);
+    assert!(peak >= written.iter().sum::<u64>());
+}
+
+// A set split over cohorts is written under the names the job planned:
+// `par3-rs` numbers a volume by rows, one recovery block per cohort, and so
+// does the job. 60,000 two-byte blocks at 10% take two cohorts. Its sizes,
+// disk peak and memory figure hold as for one cohort, and the set read back
+// carries the planned recovery.
+#[test]
+fn a_set_over_cohorts_is_written_under_its_planned_names() {
+    let root = dir("tree");
+    let staging = dir("staging");
+    let set = root.0.join("set");
+    std::fs::create_dir_all(&set).unwrap();
+    std::fs::write(set.join("zero.bin"), vec![0u8; 2 * 60_000]).unwrap();
+    let mut plan = plan_set(&root.0, par3_settings(Recovery::Par3));
+    let shape = par3_shape_for(2, par3_input_blocks(&[2 * 60_000], 2), 6_000).unwrap();
+    assert_eq!(shape.input_blocks, 60_000);
+    assert!(shape.cohorts >= 2, "{shape:?}");
+    plan.par3 = Some(shape.clone());
+    let need = plan
+        .par3_memory_bytes(&staging.0, 64 << 20)
+        .unwrap()
+        .unwrap();
+    let staged = crate::recovery::create_par3(
+        &plan.files,
+        &plan.empty_files,
+        &plan.empty_dirs,
+        &crate::recovery::Par3Request {
+            staging: &staging.0,
+            stem: "set",
+            shape: &shape,
+            memory_limit: usize::try_from(need).unwrap(),
+            progress: None,
+        },
+        &PostCancel::new(),
+        &mut |_| {},
+    )
+    .unwrap_or_else(|error| panic!("{error} in {need} bytes"));
+    let names = crate::par3_names("set", &shape);
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(names_in(&staging.0), sorted);
+    let mut found: Vec<&str> = staged.iter().map(|file| file.name.as_str()).collect();
+    found.sort_unstable();
+    assert_eq!(found, sorted);
+    let written: Vec<u64> = names
+        .iter()
+        .map(|name| std::fs::metadata(staging.0.join(name)).unwrap().len())
+        .collect();
+    assert_eq!(written, crate::par3_file_sizes(&shape, written[0]));
+    let made = once_plan(&plan, &shape, usize::try_from(need).unwrap());
+    assert_eq!(made.requirements().cohorts, shape.cohorts);
+    assert_eq!(made.requirements().output_sizes, written);
+    assert_eq!(
+        crate::par3_peak_bytes(&shape, &written),
+        made.peak_disk_bytes()
+    );
+    let carriers: Vec<PathBuf> = staged.iter().map(|file| file.path.clone()).collect();
+    assert_eq!(
+        par3_set(&carriers).recovery_blocks().len() as u64,
+        shape.recovery_blocks
+    );
 }

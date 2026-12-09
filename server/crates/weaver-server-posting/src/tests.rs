@@ -622,8 +622,10 @@ async fn a_par3_set_past_the_recovery_memory_is_refused_at_plan() {
     };
     let error = service.plan(request.clone()).await.unwrap_err();
     assert_eq!(error.code(), Some(codes::POSTING_PLAN_INVALID));
+    assert!(error.to_string().contains("PAR3 creation needs"), "{error}");
     let error = service.create(request).await.unwrap_err();
     assert_eq!(error.code(), Some(codes::POSTING_PLAN_INVALID));
+    assert!(error.to_string().contains("PAR3 creation needs"), "{error}");
     let jobs = service.clone();
     assert!(
         blocking(move || jobs.store().list(None, None, 10).unwrap())

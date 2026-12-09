@@ -1010,12 +1010,19 @@ pub(crate) fn delete_staging(inner: &Inner, id: u64, staging: &Path) {
 
 // Refuse a plan whose PAR3 set this machine cannot make: `par3-rs` plans
 // and writes the set in the repair memory a run is given, spilling the
-// recovery blocks to staging past it, and needs its plan and buffers to
-// fit. Refused here, the job is never made.
+// recovery blocks to staging past it, and states from the set's counts the
+// least memory it makes the set in. The job's staging folder is not known
+// yet; the figure is taken for the longest one this intermediate folder
+// gives. Refused here, the job is never made.
 // The LZMA2 coder of a 7z job is held to the same memory.
 fn check_par3_memory(inner: &Inner, plan: &JobPlan) -> Result<(), PostingError> {
-    let limit = u64::try_from((inner.env.memory)().par2_bytes).unwrap_or(u64::MAX);
-    if let Some(need) = plan.par3_memory_bytes()
+    let memory_limit = (inner.env.memory)().par2_bytes;
+    let limit = u64::try_from(memory_limit).unwrap_or(u64::MAX);
+    let staging = files::staging_dir(&(inner.env.folders)().intermediate, u64::MAX);
+    let need = plan
+        .par3_memory_bytes(&staging, memory_limit)
+        .map_err(|error| PostingError::PlanInvalid(error.to_string()))?;
+    if let Some(need) = need
         && need > limit
     {
         return Err(PostingError::PlanInvalid(format!(

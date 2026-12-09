@@ -43,7 +43,8 @@ use crate::walk::{FileTime, WalkedFile, check_name, duplicate_name};
 
 const PLAN_MAGIC: &[u8; 4] = b"WPJP";
 const CHECKPOINT_MAGIC: &[u8; 4] = b"WPJC";
-// 3: a PAR3 set has its own shape, saved beside the PAR2 one.
+// 3: a PAR3 set has its own shape, saved beside the PAR2 one, and is made
+// with one metadata copy a file.
 pub const PLAN_FORMAT_VERSION: u16 = 3;
 pub const CHECKPOINT_FORMAT_VERSION: u16 = 2;
 

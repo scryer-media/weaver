@@ -10,9 +10,11 @@
 // stage on any failure, so the job owns only the outputs it is handed back.
 //
 // The PAR3 set has its own shape, `par3_shape`'s: a block of the article
-// size and its recovery count over those blocks. `par3-rs` plans it first, which names every output before a byte is written; the job checks
-// those names against its own, then has the plan write the set into staging
-// under its memory budget, its cancel and its progress callback.
+// size and its recovery count over those blocks. `par3-rs` plans it first,
+// with one copy of the metadata in each recovery file, which names and sizes
+// every output before a byte is written; the job checks those names against
+// its own, then has the plan write the set into staging under its memory
+// budget, its cancel and its progress callback.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -68,6 +70,8 @@ pub enum RecoveryError {
     NoInputs,
     #[error("PAR3 creation: {0}")]
     Par3(par3_rs::runtime::EngineError),
+    #[error("PAR3 creation needs {need} bytes, over the {limit} bytes it is given")]
+    Par3Memory { need: u64, limit: u64 },
     #[error("PAR3 creation wrote {found:?}, not the job's {expected:?}")]
     Par3Layout {
         expected: Vec<String>,
@@ -245,32 +249,56 @@ pub struct Par3Request<'a> {
     pub progress: Option<ProgressCallback>,
 }
 
-// The memory PAR3 creation needs beside the rows it may spill: what
-// `par3-rs` charges for its plan of `inputs` files whose names take
-// `name_bytes`, with `shape`'s blocks and recovery count, and the buffers it
-// writes and encodes with. A budget of this much makes the set; the job is
-// refused when its machine gives creation less. The plan itself cannot be
-// built before the job runs: it reads every input, and in 7z mode the
-// archive does not exist yet.
-pub fn par3_memory_bytes(shape: &Par3Shape, inputs: u64, name_bytes: u64) -> u64 {
-    // `CreationPlan::build`'s estimate: 4 KiB, 128 bytes a recovery block
-    // and four per byte of creator text, then per input 2 KiB, 16 bytes a
-    // byte of name and 1 KiB a block. Each input's blocks round up, so
-    // packed tails count once per input here.
-    let creator = par3_rs::create::CreateOptions::default_creator().len() as u64;
-    let blocks = shape.input_blocks.saturating_add(inputs);
-    let plan = 4096u64
-        .saturating_add(shape.recovery_blocks.saturating_mul(128))
-        .saturating_add(creator.saturating_mul(4))
-        .saturating_add(inputs.saturating_mul(2048))
-        .saturating_add(name_bytes.saturating_mul(16))
-        .saturating_add(blocks.saturating_mul(1024));
-    plan.saturating_add(PAR3_WORKING_BYTES)
+// The least memory limit `par3-rs` makes the set in, from counts alone,
+// before any source is read: `minimum_creation_memory` for a set of
+// `counts` with `shape`'s blocks, recovery and geometry, written under
+// `stem` in `staging`'s work folder as `create_par3` writes it. The job is
+// refused when its machine gives creation less.
+pub fn par3_memory_bytes(
+    shape: &Par3Shape,
+    counts: par3_rs::creation::CreationShape,
+    staging: &Path,
+    stem: &str,
+    memory_limit: usize,
+) -> Result<u64, RecoveryError> {
+    let work = staging.join(PAR3_WORK_DIR);
+    let options = par3_options(shape, par3_execution(memory_limit));
+    let need = par3_rs::creation::minimum_creation_memory(
+        &options,
+        counts,
+        &work.join(par3_stem(stem)),
+        &work,
+    )
+    .map_err(RecoveryError::Par3)?;
+    Ok(u64::try_from(need).unwrap_or(u64::MAX))
 }
 
-// The buffers creation takes beside its plan when the recovery rows spill:
-// its read, encode and write stripes, codec tables and worker stacks.
-const PAR3_WORKING_BYTES: u64 = 16 << 20;
+// The execution `create_par3` plans and writes in: `memory_limit` for its
+// budget and for what its plan may keep.
+pub(crate) fn par3_execution(memory_limit: usize) -> par3_rs::runtime::ExecutionOptions {
+    let mut execution = par3_rs::runtime::ExecutionOptions::for_creation();
+    execution.memory = par3_rs::runtime::MemoryBudget::new(memory_limit);
+    execution.retained_bytes = memory_limit;
+    execution
+}
+
+// The creation options of a set of `shape`: its block, its recovery count
+// and its planned geometry as given, never resolved again from the blocks
+// found, so the names and count are the planned ones; volumes of 1, 2, 4,
+// ... rows.
+pub(crate) fn par3_options(
+    shape: &Par3Shape,
+    execution: par3_rs::runtime::ExecutionOptions,
+) -> par3_rs::creation::CreationOptions {
+    par3_rs::creation::CreationOptions {
+        block_size: shape.block_bytes,
+        recovery_count: shape.recovery_blocks,
+        codec: shape.codec(),
+        volumes: par3_rs::creation::VolumeLayout::Variable,
+        execution,
+        ..par3_rs::creation::CreationOptions::default()
+    }
+}
 
 // The names a PAR3 set of `shape` is written under: the index, then each
 // volume in order. Volumes hold 1, 2, 4, ... rows, and a name counts rows,
@@ -305,7 +333,8 @@ fn par3_stem(stem: &str) -> &str {
 }
 
 // Write the PAR3 set over `files` into staging, recording `empty_files`
-// (named as the files are) so a repair makes them too. Returns the index
+// and `empty_dirs` (named as the files are) so a repair makes them too.
+// Each recovery file holds one copy of the metadata. Returns the index
 // first, then the volumes by size. The plan names its outputs before it
 // writes; they must be the job's. The set is written whole in the job's work
 // folder (`PAR3_WORK_DIR` in staging) and only then moved to its names in
@@ -315,20 +344,18 @@ fn par3_stem(stem: &str) -> &str {
 pub fn create_par3(
     files: &[WalkedFile],
     empty_files: &[String],
+    empty_dirs: &[String],
     request: &Par3Request<'_>,
     cancel: &PostCancel,
     made: &mut dyn FnMut(&Path),
 ) -> Result<Vec<StagedFile>, RecoveryError> {
-    use par3_rs::creation::{CreationOptions, CreationPlan, CreationSource, VolumeLayout};
-    use par3_rs::runtime::{ExecutionOptions, MemoryBudget};
+    use par3_rs::creation::{CreationPlan, CreationSource, MetadataCopies};
     use par3_rs::source::{DiskSourceAccess, SourceId};
 
     if files.is_empty() {
         return Err(RecoveryError::NoInputs);
     }
-    let mut execution = ExecutionOptions::for_creation();
-    execution.memory = MemoryBudget::new(request.memory_limit);
-    execution.retained_bytes = request.memory_limit;
+    let mut execution = par3_execution(request.memory_limit);
     let _on_cancel = {
         let token = execution.cancel.clone();
         cancel.on_cancel(Arc::new(move || token.cancel()))
@@ -366,17 +393,12 @@ pub fn create_par3(
             source,
         });
     }
-    let options = CreationOptions {
-        block_size: request.shape.block_bytes,
-        recovery_count: request.shape.recovery_blocks,
-        // The planned geometry as given, never resolved again from the
-        // blocks found, so the names and count are the planned ones.
-        codec: request.shape.codec(),
-        volumes: VolumeLayout::Variable,
-        execution,
-        ..CreationOptions::default()
-    };
-    let plan = CreationPlan::build(Arc::new(access), &sources, options).map_err(par3_error)?;
+    let options = par3_options(request.shape, execution);
+    let mut plan =
+        CreationPlan::build_with_directories(Arc::new(access), &sources, empty_dirs, options, None)
+            .map_err(par3_error)?;
+    plan.set_metadata_copies(MetadataCopies::Once)
+        .map_err(par3_error)?;
 
     // The plan writes into the job's own work folder, never staging: a run
     // killed at any point leaves its files there, where the next run and the
@@ -395,6 +417,15 @@ pub fn create_par3(
         .collect();
     if found != expected {
         return Err(RecoveryError::Par3Layout { expected, found });
+    }
+    // The plan's own figure for this run: a set its budget cannot write is
+    // refused before anything is written.
+    let memory = plan.memory_requirements(&stem, &work).map_err(par3_error)?;
+    if memory.minimum_bytes > request.memory_limit {
+        return Err(RecoveryError::Par3Memory {
+            need: memory.minimum_bytes as u64,
+            limit: request.memory_limit as u64,
+        });
     }
     if let Some(progress) = &progress {
         let requirements = plan.requirements();
