@@ -11,14 +11,12 @@ use crate::core::lengths::{Lengths, ValidPieceIndex};
 // The pieces a peer may be handed, read straight from the rule: every piece
 // it lacks, each ranked by how many live peers have it, or past any count
 // when a peer was handed it; those of the lowest rank, in piece order.
-fn by_the_rule(
-    peers: &PeerStates,
-    handle: PeerHandle,
-    lengths: &Lengths,
-) -> Vec<ValidPieceIndex> {
+fn by_the_rule(peers: &PeerStates, handle: PeerHandle, lengths: &Lengths) -> Vec<ValidPieceIndex> {
     let mut handed: HashSet<ValidPieceIndex> = HashSet::new();
     peers.for_each_live(|_, _, live| handed.extend(live.super_seeded_pieces()));
-    let has = peers.with_live(handle, |live| live.bitfield.clone()).unwrap();
+    let has = peers
+        .with_live(handle, |live| live.bitfield.clone())
+        .unwrap();
     let rank = |piece: &ValidPieceIndex| {
         if handed.contains(piece) {
             u32::MAX
@@ -67,10 +65,7 @@ fn a_super_seed_hand_out_draws_from_the_rarest_pieces_a_peer_lacks() {
                 })
                 .collect();
             peers
-                .update_bitfield(
-                    addr.into(),
-                    BF::from_boxed_slice(bytes.into_boxed_slice()),
-                )
+                .update_bitfield(addr.into(), BF::from_boxed_slice(bytes.into_boxed_slice()))
                 .unwrap();
             keep.push(rx);
             handles.push(PeerHandle::from(addr));

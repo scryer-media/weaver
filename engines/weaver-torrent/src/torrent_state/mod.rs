@@ -693,7 +693,11 @@ impl ManagedTorrent {
     pub fn set_super_seeding(&self, on: bool) {
         match self.live() {
             Some(live) => live.set_super_seeding(on),
-            None => self.shared.options.super_seeding.store(on, Ordering::Relaxed),
+            None => self
+                .shared
+                .options
+                .super_seeding
+                .store(on, Ordering::Relaxed),
         }
     }
 

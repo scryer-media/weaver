@@ -886,7 +886,7 @@ fn a_trackers_copy_is_compared_by_its_hash_sets() {
 /// A fixture's payload byte `i` of the file seeded `seed`.
 fn seeded(len: usize, seed: u64) -> Vec<u8> {
     (0..len as u64)
-        .map(|i| (((i * 31 + seed * 7) * 2_654_435_761) >> 13) as u8)
+        .map(|i| (((i * 31 + seed * 7) * 2_654_435_761) >> 13).to_le_bytes()[0])
         .collect()
 }
 
@@ -939,7 +939,15 @@ fn made_torrents_match_their_fixtures() {
         };
     }
     type Files = &'static [(&'static str, usize, u64)];
-    let cases: [(&[u8], Files, bool, TorrentFormat, Option<u32>, &TorrentMeta); 13] = [
+    type Case<'a> = (
+        &'a [u8],
+        Files,
+        bool,
+        TorrentFormat,
+        Option<u32>,
+        &'a TorrentMeta,
+    );
+    let cases: [Case; 13] = [
         (
             fixture!("single-v1"),
             &[("single.bin", 100_000, 11)],

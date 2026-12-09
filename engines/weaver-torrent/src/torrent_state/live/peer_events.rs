@@ -611,12 +611,11 @@ impl PeerHandler {
         trace!(have, "peer has piece");
         let have = self.state.peers.peer_has(self.addr, piece);
         if self.state.super_seeding() {
-            self.state.peers.super_seed_have(
-                self.addr,
-                piece,
-                &self.state.lengths,
-                || self.state.super_seeding(),
-            );
+            self.state
+                .peers
+                .super_seed_have(self.addr, piece, &self.state.lengths, || {
+                    self.state.super_seeding()
+                });
         }
         // Only a piece we lack, or the peer now holding every piece, can
         // change what we ask of it; a HAVE for a piece we hold wakes no one.
@@ -677,7 +676,9 @@ impl PeerHandler {
     pub(super) fn super_seed(&self) {
         self.state
             .peers
-            .super_seed(self.addr, &self.state.lengths, || self.state.super_seeding());
+            .super_seed(self.addr, &self.state.lengths, || {
+                self.state.super_seeding()
+            });
     }
 
     pub(super) fn send_metadata_piece(&self, piece_id: u32) -> anyhow::Result<()> {

@@ -1449,7 +1449,10 @@ async fn turning_super_seeding_off_tells_each_handed_peer_every_piece() {
     // A piece the plain peer was not handed is served now.
     let other = (0..4).find(|p| !handed.contains(p)).unwrap();
     let plain = &plain;
-    plain.on_received_message(Message::Interested).await.unwrap();
+    plain
+        .on_received_message(Message::Interested)
+        .await
+        .unwrap();
     assert_eq!(next_sent(&mut plain_rx).await, Sent::Unchoke);
     plain
         .on_received_message(Message::Request(request(other, 0)))
@@ -1579,7 +1582,10 @@ async fn a_fast_peer_that_lacks_nothing_more_is_told_have_none() {
     peer.on_received_message(Message::Have(handed[1]))
         .await
         .unwrap();
-    assert!(matches!(queued(&mut rx).as_slice(), [WriterRequest::Bitfield]));
+    assert!(matches!(
+        queued(&mut rx).as_slice(),
+        [WriterRequest::Bitfield]
+    ));
     assert_eq!(shown(peer), Shown::HaveNone);
 
     h.handle().set_super_seeding(false);
@@ -1617,7 +1623,10 @@ async fn a_peer_opened_with_what_we_have_is_not_written_it_again() {
     assert!(queued(&mut plain_rx).is_empty());
 
     // Its first message in, super-seeding off, it is handed nothing.
-    (&fast).on_received_message(Message::HaveNone).await.unwrap();
+    (&fast)
+        .on_received_message(Message::HaveNone)
+        .await
+        .unwrap();
     (&plain)
         .on_received_message(Message::KeepAlive)
         .await
@@ -1647,7 +1656,10 @@ async fn a_first_message_that_is_a_block_hands_the_first_two() {
     assert_ne!(handed[0], handed[1]);
 
     h.handle().set_super_seeding(false);
-    assert!(matches!(queued(&mut rx).as_slice(), [WriterRequest::Bitfield]));
+    assert!(matches!(
+        queued(&mut rx).as_slice(),
+        [WriterRequest::Bitfield]
+    ));
     assert_eq!(shown(&peer), Shown::Bitfield(vec![0xf0]));
 }
 
