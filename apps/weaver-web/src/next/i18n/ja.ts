@@ -192,6 +192,7 @@ export const nextJa: LocaleDictionary = {
   "next.downloads.setPriority": "優先度を設定",
   "next.downloads.setCategory": "カテゴリを設定",
   "next.downloads.cancelTitle": "ダウンロードをキャンセル",
+  "next.downloads.cancelDeleteTorrentFiles": "トレントのファイルも削除",
   "next.downloads.keepDownloading": "ダウンロードを続ける",
   "next.downloads.bulk.paused.one": "1 件のダウンロードを一時停止しました",
   "next.downloads.bulk.paused.other":
@@ -3422,7 +3423,21 @@ export const nextJa: LocaleDictionary = {
   "next.refusal.VPN_SESSION_REJECTED":
     "プロバイダーがセッションを拒否しました。再度サインインしてください。",
   "next.refusal.VPN_PROVIDER_UNREACHABLE":
-    "既定の送信ルートでプロバイダーに接続できませんでした。",
+    "既定の送信ルートのどの経路も {{host}} に到達できませんでした。",
+  "next.refusal.VPN_PROVIDER_DNS_FAILED":
+    "既定の送信ルートで {{host}} の名前を解決できませんでした。",
+  "next.refusal.VPN_PROVIDER_ADDRESS_REFUSED":
+    "{{host}} はプライベートまたはローカルのアドレスに解決されるため、Weaver は接続しませんでした。DNS フィルターがこのホストをブロックしている場合は許可してください。",
+  "next.refusal.VPN_PROVIDER_TLS_FAILED":
+    "{{host}} の証明書を検証できませんでした。HTTPS を検査するプロキシやセキュリティツールが原因の可能性があります。",
+  "next.refusal.VPN_PROVIDER_TIMED_OUT":
+    "{{host}} が時間内に応答しませんでした。",
+  "next.refusal.VPN_PROVIDER_CONNECTION_REFUSED":
+    "{{host}} が接続を拒否しました。DNS フィルターがこのホストをブロックしている場合は許可してください。",
+  "next.refusal.VPN_PROVIDER_CONNECTION_FAILED":
+    "{{host}} が応答する前に接続を閉じました。",
+  "next.refusal.VPN_PROVIDER_REDIRECTED":
+    "{{host}} がリダイレクトで応答しました。Weaver はこのリクエストではリダイレクトをたどりません。",
   "next.refusal.VPN_PROVIDER_BAD_RESPONSE":
     "プロバイダーの応答を読み取れませんでした。",
   "next.refusal.VPN_PROVIDER_ERROR":

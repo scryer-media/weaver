@@ -28,7 +28,9 @@ pub use persistence::{
     VpnCityOption, VpnCountryOption, VpnProvidersPersistenceQueries, VpnProxyLink,
 };
 
-use crate::proxies::{Consumer, FetchOptions, ProxyRuntime, read_body, routed_fetch};
+use crate::proxies::{
+    Consumer, FetchFailure, FetchFailureKind, FetchOptions, ProxyRuntime, read_body, routed_fetch,
+};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -272,9 +274,13 @@ impl ProviderHttp for RoutedProviderHttp {
             limit,
             timeout,
         } = request;
-        let url = reqwest::Url::parse(&url).map_err(|_| VpnProviderRefusal::Unreachable)?;
+        let url = reqwest::Url::parse(&url).map_err(|_| VpnProviderRefusal::Unreachable {
+            host: String::new(),
+        })?;
         if url.scheme() != "https" {
-            return Err(VpnProviderRefusal::Unreachable);
+            return Err(VpnProviderRefusal::Unreachable {
+                host: url.host_str().unwrap_or_default().to_owned(),
+            });
         }
         let response = match method {
             ProviderMethod::Get => {
@@ -300,7 +306,7 @@ impl ProviderHttp for RoutedProviderHttp {
                     },
                 )
                 .await
-                .map_err(|_| VpnProviderRefusal::Unreachable)?
+                .map_err(|failure| refused(label, &url, &failure))?
             }
             ProviderMethod::PostJson(_) | ProviderMethod::PostForm(_) => {
                 return routed_post(&self.runtime, label, &url, &method, &headers, limit, || {
@@ -363,8 +369,58 @@ pub async fn routed_post(
     match outcome {
         Ok(Ok((status, Ok(body)))) => Ok(ProviderResponse { status, body }),
         Ok(Ok((_, Err(_)))) => Err(VpnProviderRefusal::BadResponse),
-        _ => Err(VpnProviderRefusal::Unreachable),
+        // The route carried the request, and the provider failed it.
+        Ok(Err(error)) => {
+            let kind = if weaver_nntp::tls::is_certificate_error(&error) {
+                FetchFailureKind::Tls
+            } else if error.is_timeout() {
+                FetchFailureKind::TimedOut
+            } else {
+                FetchFailureKind::Connection
+            };
+            let failure =
+                FetchFailure::new(kind, format!("{label} request failed: {}", causes(&error)));
+            Err(refused(label, url, &failure))
+        }
+        Err(failure) => Err(refused(label, url, &failure)),
     }
+}
+
+// The refusal a provider request that failed of `failure` gives, logged
+// with its cause. The host is the provider's API host, never a session.
+fn refused(label: &'static str, url: &reqwest::Url, failure: &FetchFailure) -> VpnProviderRefusal {
+    let host = url.host_str().unwrap_or_default().to_owned();
+    tracing::warn!(
+        request = label,
+        %host,
+        kind = ?failure.kind,
+        error = %failure,
+        "VPN provider request failed"
+    );
+    match failure.kind {
+        FetchFailureKind::Resolve => VpnProviderRefusal::DnsFailed { host },
+        FetchFailureKind::AddressRefused => VpnProviderRefusal::AddressRefused { host },
+        FetchFailureKind::Tls => VpnProviderRefusal::TlsFailed { host },
+        FetchFailureKind::TimedOut => VpnProviderRefusal::TimedOut { host },
+        FetchFailureKind::Refused => VpnProviderRefusal::ConnectionRefused { host },
+        FetchFailureKind::Connection => VpnProviderRefusal::ConnectionFailed { host },
+        FetchFailureKind::Redirect => VpnProviderRefusal::Redirected { host },
+        FetchFailureKind::NoRoute | FetchFailureKind::RoutesChanging | FetchFailureKind::Url => {
+            VpnProviderRefusal::Unreachable { host }
+        }
+    }
+}
+
+// What a request failed of, below reqwest's own text, which names the URL
+// and its query.
+fn causes(error: &reqwest::Error) -> String {
+    let mut causes = Vec::new();
+    let mut source = std::error::Error::source(error);
+    while let Some(error) = source {
+        causes.push(error.to_string());
+        source = error.source();
+    }
+    causes.join(": ")
 }
 
 // `form` encoded as an HTML form posts it.
