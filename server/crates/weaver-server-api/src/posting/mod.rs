@@ -11,9 +11,9 @@ pub use query::PostingQuery;
 use std::path::{Component, Path, PathBuf};
 
 use async_graphql::{Context, Result};
+use weaver_server_core::categories::model::CategoryConfig;
 use weaver_server_core::jobs::model::POSTING_DISABLED;
 use weaver_server_core::posting::{CreateRequest, MAX_JOB_FILES, PostingError, PostingService};
-use weaver_server_core::categories::model::CategoryConfig;
 use weaver_server_core::settings::SharedConfig;
 
 use crate::auth::{graphql_error, invalid_input};

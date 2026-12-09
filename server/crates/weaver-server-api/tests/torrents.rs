@@ -2172,7 +2172,9 @@ async fn file_levels_and_picking_toggles_round_trip() {
     // Changing it is a control key's, not a read key's.
     let refused = rig
         .execute_as_key(
-            &format!("mutation {{ setTorrentSuperSeeding(id: {id}, superSeeding: false) {{ id }} }}"),
+            &format!(
+                "mutation {{ setTorrentSuperSeeding(id: {id}, superSeeding: false) {{ id }} }}"
+            ),
             CallerScope::Read,
         )
         .await;

@@ -12,8 +12,8 @@ use super::types::{
     TorrentJobInputGql, TrackerTorrentResultGql, UploadJobGql,
 };
 use super::{
-    existing, existing_creator, is_torrent_job, posting_error, request_of, required,
-    torrent_error, torrent_request_of,
+    existing, existing_creator, is_torrent_job, posting_error, request_of, required, torrent_error,
+    torrent_request_of,
 };
 use crate::auth::{AdminGuard, ControlGuard, graphql_error};
 
@@ -151,7 +151,9 @@ impl PostingMutation {
         })
         .await
         .map_err(|error| graphql_error("INTERNAL", error.to_string()))?
-        .map_err(|error| graphql_error("INTERNAL", format!("the upload could not be read: {error}")))?;
+        .map_err(|error| {
+            graphql_error("INTERNAL", format!("the upload could not be read: {error}"))
+        })?;
         Ok(creator
             .add_tracker_copy(id, bytes)
             .await

@@ -75,7 +75,8 @@ impl PostingQuery {
             .collect();
         if ctx.look_ahead().field("items").field("torrent").exists() && !torrent_ids.is_empty() {
             let store = service.store().clone();
-            let rows = spawn_blocking_with(move || store.torrents(&torrent_ids), state_error).await?;
+            let rows =
+                spawn_blocking_with(move || store.torrents(&torrent_ids), state_error).await?;
             let mut rows: std::collections::HashMap<u64, _> =
                 rows.into_iter().map(|row| (row.job_id, row)).collect();
             for item in &mut items {

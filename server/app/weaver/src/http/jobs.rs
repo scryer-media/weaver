@@ -213,7 +213,10 @@ pub(super) async fn upload_torrent_download_handler(
     let admin = scope.is_admin();
     let read = tokio::task::spawn_blocking(move || {
         let store = weaver_server_core::posting::store::PostingStore::new(db);
-        let Some(row) = store.job(job_id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)? else {
+        let Some(row) = store
+            .job(job_id)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        else {
             return Err(StatusCode::NOT_FOUND);
         };
         let made = store
@@ -231,7 +234,8 @@ pub(super) async fn upload_torrent_download_handler(
         let bytes = if admin {
             bytes
         } else {
-            weaver_server_core::torrents::without_web_seed_secrets(&bytes).ok_or(StatusCode::CONFLICT)?
+            weaver_server_core::torrents::without_web_seed_secrets(&bytes)
+                .ok_or(StatusCode::CONFLICT)?
         };
         Ok((row.name, bytes))
     })

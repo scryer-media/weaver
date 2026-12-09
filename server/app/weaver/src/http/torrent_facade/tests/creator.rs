@@ -60,10 +60,7 @@ async fn settled(creator: &TorrentCreateService, id: u64) -> UploadJobRow {
 }
 
 fn source_form(path: &Path, more: &str) -> String {
-    format!(
-        "sourcePath={}{more}",
-        url_encode(&path.to_string_lossy())
-    )
+    format!("sourcePath={}{more}", url_encode(&path.to_string_lossy()))
 }
 
 // A task is added, listed while it runs or waits, listed Finished once

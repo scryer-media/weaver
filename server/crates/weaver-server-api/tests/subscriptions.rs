@@ -485,9 +485,7 @@ async fn upload_presence_is_sent_once_per_change() {
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         response.data.into_json().unwrap()["systemMetricsUpdates"]["uploads"].clone()
     };
-    let at = |enabled: bool, jobs: bool, running: bool| {
-        serde_json::json!({ "enabled": enabled, "jobs": jobs, "running": running, "torrentJobs": false, "torrentRunning": false })
-    };
+    let at = |enabled: bool, jobs: bool, running: bool| serde_json::json!({ "enabled": enabled, "jobs": jobs, "running": running, "torrentJobs": false, "torrentRunning": false });
 
     assert_eq!(
         presence(stream.next().await.unwrap()),

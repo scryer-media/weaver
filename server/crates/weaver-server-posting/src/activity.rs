@@ -47,10 +47,7 @@ impl UploadActivity {
 
     /// Read whether any torrent job is left with `read`, and keep its
     /// answer. Reads are taken one at a time.
-    pub fn refresh_torrent_jobs<E>(
-        &self,
-        read: impl FnOnce() -> Result<bool, E>,
-    ) -> Result<(), E> {
+    pub fn refresh_torrent_jobs<E>(&self, read: impl FnOnce() -> Result<bool, E>) -> Result<(), E> {
         let _read = self
             .inner
             .torrent_read
@@ -118,7 +115,10 @@ mod tests {
             }
         );
         assert_eq!(activity.refresh_torrent_jobs(|| Err(())), Err(()));
-        assert!(reader.presence().torrent_jobs, "a failed read keeps the last answer");
+        assert!(
+            reader.presence().torrent_jobs,
+            "a failed read keeps the last answer"
+        );
         activity.set_torrent_running(true);
         assert!(reader.presence().torrent_running);
         activity.set_torrent_running(false);

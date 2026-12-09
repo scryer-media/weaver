@@ -138,7 +138,10 @@ async fn a_made_torrent_is_read_with_a_control_key() {
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let stripped = weaver_server_core::torrents::without_web_seed_secrets(MADE).unwrap();
     assert_eq!(body.as_ref(), stripped.as_slice());
-    assert!(body.windows(18).any(|window| window == b"https://seed.test/"));
+    assert!(
+        body.windows(18)
+            .any(|window| window == b"https://seed.test/")
+    );
     assert!(!body.windows(6).any(|window| window == b"SECRET"));
 
     let response = get_torrent(app.clone(), &uri, Some(ADMIN_KEY)).await;
@@ -150,6 +153,11 @@ async fn a_made_torrent_is_read_with_a_control_key() {
     let response = get_torrent(app.clone(), &uri, Some(ADMIN_KEY)).await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
 
-    let response = get_torrent(app, &format!("/api/uploads/{}/torrent", id + 1), Some(ADMIN_KEY)).await;
+    let response = get_torrent(
+        app,
+        &format!("/api/uploads/{}/torrent", id + 1),
+        Some(ADMIN_KEY),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }

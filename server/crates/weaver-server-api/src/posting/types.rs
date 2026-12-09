@@ -12,10 +12,10 @@ use weaver_server_core::posting::store::{
 };
 use weaver_server_core::posting::{LiveProgress, PlanPreview, PostingService};
 use weaver_server_core::tags::TagsQueries;
-use weaver_server_core::torrents::{redacted_tracker_url, web_seed_without_secrets};
 use weaver_server_core::torrent_create::{
     TorrentCreateService, TorrentFormat, TorrentPreview, TrackerCopyOutcome,
 };
+use weaver_server_core::torrents::{redacted_tracker_url, web_seed_without_secrets};
 
 use crate::auth::CallerScope;
 use crate::observability::{spawn_blocking_with, state_error};
@@ -825,8 +825,12 @@ impl From<UploadTorrentRow> for UploadTorrentGql {
             start_seeding: options.start_seeding,
             comment: options.comment,
             source: options.source,
-            info_hash_v1: made.as_ref().and_then(|made| made.info_hash_v1.map(hex::encode)),
-            info_hash_v2: made.as_ref().and_then(|made| made.info_hash_v2.map(hex::encode)),
+            info_hash_v1: made
+                .as_ref()
+                .and_then(|made| made.info_hash_v1.map(hex::encode)),
+            info_hash_v2: made
+                .as_ref()
+                .and_then(|made| made.info_hash_v2.map(hex::encode)),
             torrent_length: made.as_ref().map(|made| made.len),
             seed_job_id: row.seed_job_id,
             tracker_tiers: options.trackers,

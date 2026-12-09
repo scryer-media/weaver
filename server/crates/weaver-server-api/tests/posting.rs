@@ -616,7 +616,10 @@ async fn a_torrent_job_left_while_torrents_are_off_is_listed_and_can_be_stopped(
     assert_eq!(torrent["private"], true);
     assert_eq!(torrent["comment"], "made here");
     assert!(torrent["infoHashV1"].is_null() && torrent["torrentLength"].is_null());
-    assert_eq!(torrent["trackers"], serde_json::json!([["https://t.test:443/…"]]));
+    assert_eq!(
+        torrent["trackers"],
+        serde_json::json!([["https://t.test:443/…"]])
+    );
     assert_eq!(torrent["webSeeds"], serde_json::json!(["https://s.test/f"]));
 
     let control = item(&harness.execute_as(query, CallerScope::Control).await);
@@ -634,7 +637,9 @@ async fn a_torrent_job_left_while_torrents_are_off_is_listed_and_can_be_stopped(
         serde_json::json!(["https://u:p@s.test/f?k=SECRET"])
     );
     let one = harness
-        .execute(&format!("{{ uploadJob(id: {id}) {{ torrent {{ sourcePath }} }} }}"))
+        .execute(&format!(
+            "{{ uploadJob(id: {id}) {{ torrent {{ sourcePath }} }} }}"
+        ))
         .await;
     assert_no_errors(&one);
     assert_eq!(
@@ -647,19 +652,27 @@ async fn a_torrent_job_left_while_torrents_are_off_is_listed_and_can_be_stopped(
         response_data(response)[field]["status"].clone()
     };
     let paused = harness
-        .execute(&format!("mutation {{ pauseUploadJob(id: {id}) {{ status }} }}"))
+        .execute(&format!(
+            "mutation {{ pauseUploadJob(id: {id}) {{ status }} }}"
+        ))
         .await;
     assert_eq!(status(&paused, "pauseUploadJob"), "PAUSED");
     let resumed = harness
-        .execute(&format!("mutation {{ resumeUploadJob(id: {id}) {{ status }} }}"))
+        .execute(&format!(
+            "mutation {{ resumeUploadJob(id: {id}) {{ status }} }}"
+        ))
         .await;
     assert_eq!(code(&resumed).as_deref(), Some("TORRENTS_DISABLED"));
     let cancelled = harness
-        .execute(&format!("mutation {{ cancelUploadJob(id: {id}) {{ status }} }}"))
+        .execute(&format!(
+            "mutation {{ cancelUploadJob(id: {id}) {{ status }} }}"
+        ))
         .await;
     assert_eq!(status(&cancelled, "cancelUploadJob"), "CANCELLED");
     let removed = harness
-        .execute(&format!("mutation {{ removeUploadJob(id: {id}) {{ status }} }}"))
+        .execute(&format!(
+            "mutation {{ removeUploadJob(id: {id}) {{ status }} }}"
+        ))
         .await;
     assert_eq!(status(&removed, "removeUploadJob"), "CANCELLED");
     let response = harness.execute("{ uploadJobs { items { id } } }").await;
@@ -702,10 +715,22 @@ async fn a_torrent_source_outside_the_allowed_folders_is_refused() {
     let outside = tempfile::tempdir().unwrap();
     std::fs::write(outside.path().join("a.bin"), b"data").unwrap();
     for (source, scope, expected) in [
-        (outside.path().to_path_buf(), CallerScope::Control, "FORBIDDEN"),
+        (
+            outside.path().to_path_buf(),
+            CallerScope::Control,
+            "FORBIDDEN",
+        ),
         (complete.clone(), CallerScope::Control, "FORBIDDEN"),
-        (PathBuf::from("relative/show"), CallerScope::Local, "INVALID_INPUT"),
-        (complete.join("../show"), CallerScope::Local, "INVALID_INPUT"),
+        (
+            PathBuf::from("relative/show"),
+            CallerScope::Local,
+            "INVALID_INPUT",
+        ),
+        (
+            complete.join("../show"),
+            CallerScope::Local,
+            "INVALID_INPUT",
+        ),
     ] {
         let request = format!(
             "mutation {{ createTorrentJob(input: {}) {{ id }} }}",

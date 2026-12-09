@@ -679,7 +679,12 @@ fn a_torrent_keeps_whether_it_super_seeds() {
         &[],
     )
     .unwrap();
-    let super_seeding = |job_id| db.get_torrent(JobId(job_id)).unwrap().unwrap().super_seeding;
+    let super_seeding = |job_id| {
+        db.get_torrent(JobId(job_id))
+            .unwrap()
+            .unwrap()
+            .super_seeding
+    };
     assert!(!super_seeding(1));
     assert!(super_seeding(2));
 

@@ -82,15 +82,18 @@ async fn add_task(
         return text(StatusCode::BAD_REQUEST, "torrentFilePath is not supported");
     }
     let raw = params.get("sourcePath").unwrap_or_default();
-    let source =
-        match weaver_server_api::posting::placed_torrent_source(scope, &ctx.inner.config, raw)
-            .await
-        {
-            Ok(source) => source,
-            Err(("FORBIDDEN", message)) => return text(StatusCode::FORBIDDEN, message),
-            Err(("INTERNAL", message)) => return internal(message),
-            Err((_, message)) => return text(StatusCode::BAD_REQUEST, message),
-        };
+    let source = match weaver_server_api::posting::placed_torrent_source(
+        scope,
+        &ctx.inner.config,
+        raw,
+    )
+    .await
+    {
+        Ok(source) => source,
+        Err(("FORBIDDEN", message)) => return text(StatusCode::FORBIDDEN, message),
+        Err(("INTERNAL", message)) => return internal(message),
+        Err((_, message)) => return text(StatusCode::BAD_REQUEST, message),
+    };
     let mut request = TorrentRequest::new(source);
     request.format = match params.get("format").map(str::to_ascii_lowercase).as_deref() {
         Some("v1") => TorrentFormat::V1,
@@ -125,10 +128,12 @@ async fn add_task(
 
 fn refused(error: TorrentCreateError) -> Response {
     match error {
-        TorrentCreateError::JobNotFound(_) | TorrentCreateError::NotTorrent(_) => super::not_found(),
-        TorrentCreateError::Store(_) | TorrentCreateError::State(_) | TorrentCreateError::Task(_) => {
-            internal(error)
+        TorrentCreateError::JobNotFound(_) | TorrentCreateError::NotTorrent(_) => {
+            super::not_found()
         }
+        TorrentCreateError::Store(_)
+        | TorrentCreateError::State(_)
+        | TorrentCreateError::Task(_) => internal(error),
         error => text(StatusCode::CONFLICT, error.to_string()),
     }
 }
@@ -296,7 +301,12 @@ async fn torrent_file(
         UploadStatus::Failed | UploadStatus::Cancelled => {
             return text(StatusCode::CONFLICT, "Torrent creation failed.");
         }
-        _ => return text(StatusCode::CONFLICT, "Torrent creation is still unfinished."),
+        _ => {
+            return text(
+                StatusCode::CONFLICT,
+                "Torrent creation is still unfinished.",
+            );
+        }
     }
     let (name, bytes) = match creator.torrent_file(id).await {
         Ok(file) => file,
