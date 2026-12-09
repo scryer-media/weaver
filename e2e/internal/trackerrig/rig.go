@@ -10,40 +10,45 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/scryer-media/weaver/e2e/internal/containerengine"
 )
 
 const composeFile = "docker-compose.private-tracker.yml"
 
-// Mac-facing addresses. Container listen ports equal the published ports.
+// The swarm's BitTorrent listen ports inside each client container. Nothing
+// is published on the engine host but the WebUIs and the trackers' HTTP
+// ports, each on an engine-assigned 127.0.0.1 port read back after up.
 const (
-	seederWebUI   = "http://127.0.0.1:19781"
-	leecherWebUI  = "http://127.0.0.1:19782"
 	seederBTPort  = 19681
 	leecherBTPort = 19682
 	// The seed-goal stage's qBittorrent under test and its second leecher
 	// (compose profile seedgoals).
-	clientWebUI    = "http://127.0.0.1:19785"
-	leecher2WebUI  = "http://127.0.0.1:19786"
 	clientBTPort   = 19685
 	leecher2BTPort = 19686
+	// qbitWebUIPort is every qBittorrent's WebUI port in its container.
+	qbitWebUIPort = 8080
 )
 
 type profileSpec struct {
-	name       string
-	containers []string
+	name string
+	// services are the compose services the profile starts.
+	services []string
 	// buildServices are the services whose images come from this repo; up
 	// builds them only with PTR_REBUILD=1, one at a time. Every image must
 	// otherwise already exist: up never builds or pulls one.
 	buildServices []string
-	// trackerLogContainers are the containers whose stdout is "the tracker log".
-	trackerLogContainers []string
+	// trackerLogServices are the services whose stdout is "the tracker log".
+	trackerLogServices []string
 	// torrentSource is the info.source the site stamps on upload (Gazelle's
 	// SOURCE_FLAG); set so the upload leaves the infohash unchanged.
 	torrentSource string
@@ -57,46 +62,53 @@ type profileSpec struct {
 	newTracker  func(r *rig) tracker
 }
 
+var swarmServices = []string{"qbittorrent-seeder", "qbittorrent-leecher", captureService}
+
+// captureService is the sniffer in the leecher's network namespace. Its name
+// differs from the networking flows' capture service, which joins Weaver's.
+const captureService = "ptr-capture"
+
 var profiles = map[string]profileSpec{
 	"private-tracker-unit3d": {
-		name:                 "private-tracker-unit3d",
-		containers:           []string{"ptr-unit3d-db", "ptr-unit3d-web", "ptr-unit3d-announce", "ptr-unit3d-proxy", "ptr-seeder", "ptr-leecher", "ptr-capture"},
-		buildServices:        []string{"qbittorrent-seeder", "qbittorrent-leecher", "capture"},
-		trackerLogContainers: []string{"ptr-unit3d-proxy", "ptr-unit3d-announce", "ptr-unit3d-web", "ptr-unit3d-db"},
+		name:               "private-tracker-unit3d",
+		services:           append([]string{"unit3d-db", "unit3d-web", "unit3d-announce", "unit3d-proxy"}, swarmServices...),
+		buildServices:      swarmServices,
+		trackerLogServices: []string{"unit3d-proxy", "unit3d-announce", "unit3d-web", "unit3d-db"},
 		imageBuilds: []imageBuild{
 			{tag: "ptr-unit3d-announce:local", dockerfile: "services/ptr-unit3d/Dockerfile.announce", vendor: "UNIT3D-Announce", rev: "v0.3.1"},
 			{tag: "ptr-unit3d-web:local", dockerfile: "services/ptr-unit3d/Dockerfile.web", vendor: "UNIT3D", rev: "v9.2.0"},
 		},
-		newTracker: func(r *rig) tracker {
-			return &unit3dTracker{rig: r, api: "http://127.0.0.1:19071", proxy: "http://127.0.0.1:19069"}
-		},
+		newTracker: func(r *rig) tracker { return &unit3dTracker{rig: r} },
 	},
 	"private-tracker-ocelot": {
-		name:                 "private-tracker-ocelot",
-		containers:           []string{"ptr-gazelle-web", "ptr-gazelle-mysql", "ptr-gazelle-pg", "ptr-gazelle-memcached", "ptr-ocelot", "ptr-ocelot-proxy", "ptr-seeder", "ptr-leecher", "ptr-capture"},
-		buildServices:        []string{"qbittorrent-seeder", "qbittorrent-leecher", "capture"},
-		trackerLogContainers: []string{"ptr-ocelot", "ptr-ocelot-proxy", "ptr-gazelle-web"},
-		torrentSource:        "OPS",
-		plainAnnounce:        true,
+		name:               "private-tracker-ocelot",
+		services:           append([]string{"gazelle-web", "gazelle-mysql", "gazelle-pg", "gazelle-memcached", "ocelot", "ocelot-proxy"}, swarmServices...),
+		buildServices:      swarmServices,
+		trackerLogServices: []string{"ocelot", "ocelot-proxy", "gazelle-web"},
+		torrentSource:      "OPS",
+		plainAnnounce:      true,
 		// Gazelle and Ocelot carry no tag at the pinned commits.
 		imageBuilds: []imageBuild{
 			{tag: "ptr-ocelot:local", dockerfile: "services/ptr-ocelot/Dockerfile", vendor: "ocelot", rev: "d254fcad6e11a0d7cb60c781403ab8b0daa3526d"},
 			{tag: "ptr-gazelle-pg:local", dockerfile: "services/ptr-gazelle/Dockerfile.pg", vendor: "Gazelle", rev: "58e3b9e73031ff1082f3909123f52f57263970cc"},
 			{tag: "ptr-gazelle-web:local", dockerfile: "services/ptr-gazelle/Dockerfile.web", vendor: "Gazelle", rev: "58e3b9e73031ff1082f3909123f52f57263970cc"},
 		},
-		newTracker: func(r *rig) tracker { return newOcelotTracker(r, "http://127.0.0.1:19701") },
+		newTracker: func(r *rig) tracker { return &ocelotTracker{rig: r} },
 	},
 }
 
 // tracker is what the swarm setup and the smoke need from each profile.
 type tracker interface {
+	// bind reads the engine-host addresses the profile's services were
+	// published on, once they run.
+	bind(ctx context.Context) error
 	waitReady(ctx context.Context) error
 	// mintKey registers one client and returns its passkey.
 	mintKey(ctx context.Context, role string) (string, error)
 	// register makes the torrent announceable (whitelist / upload).
 	register(ctx context.Context, manifest *torrentManifest) error
 	// announceURL is the URL a client container announces to; macAnnounceURL
-	// the one a client on the Mac uses.
+	// the one a client on the engine host uses (the published proxy port).
 	announceURL(key string) string
 	macAnnounceURL(key string) string
 	// announces returns every announce the tracker logged, oldest first.
@@ -159,54 +171,119 @@ type rigState struct {
 }
 
 type rig struct {
-	spec      profileSpec
-	repo      string
-	runDir    string
-	docker    string
+	spec profileSpec
+	// ctx bounds every engine call and wait of the run: the gate's flow
+	// context, or the hand command's.
+	ctx context.Context
+	// repo is the e2e directory, which holds the compose files.
+	repo   string
+	runDir string
+	// project is the compose project; composeFiles the files its commands
+	// name (none: COMPOSE_FILE from the environment).
+	project      string
+	composeFiles []string
+	// ownsProject: down removes the whole project. Otherwise down removes
+	// only the rig's own services and sidecars and leaves the rest.
+	ownsProject bool
+	// waitBound bounds each awaited step when set (the hand command's
+	// -wait); zero leaves the run's context the only bound.
 	waitBound time.Duration
 	tracker   tracker
 	state     rigState
+	weaver    WeaverTarget
 	// A stage that needs more than the swarm's two clients sets these
 	// before up: extraProfiles are compose profiles started beside the
-	// tracker's, extraRoles tracker accounts minted (one .torrent each) after
-	// seeder, leecher and client, extraEnv compose variables, and
-	// extraClients the qBittorrent containers evidence also collects.
+	// tracker's, extraServices their services, extraRoles tracker accounts
+	// minted (one .torrent each) after seeder, leecher and client, extraEnv
+	// compose variables, and extraClients the qBittorrent containers
+	// evidence also collects.
 	extraProfiles []string
+	extraServices []string
 	extraRoles    []string
 	extraEnv      []string
 	extraClients  []rigClient
+
+	mu         sync.Mutex
+	containers map[string]string
+	network    string
 }
 
 // rigClient is one qBittorrent container of the rig: its role (the run-dir
-// subdirectory and the container ptr-<role>) and its WebUI from the host.
+// subdirectory and the service qbittorrent-<role>).
 type rigClient struct {
 	role string
-	base string
 }
 
-func newRig(profile string) (*rig, error) {
-	spec, ok := profiles[profile]
+func (c rigClient) service() string { return "qbittorrent-" + c.role }
+
+// WeaverTarget is the Weaver under test.
+type WeaverTarget struct {
+	// Base is its HTTP origin from the process running the rig; APIKey an
+	// admin API key, empty where the Weaver trusts the caller's network.
+	Base   string
+	APIKey string
+	// Container is its container (id or name) on the engine the rig runs
+	// on. The rig reaches its peer port, captures in its network namespace
+	// and pauses it from there.
+	Container string
+	// Attach: the rig connects Container to the rig network after up and
+	// disconnects it before down. Leave it off when Container is already a
+	// service of the rig's compose project.
+	Attach bool
+}
+
+// Config places one rig.
+type Config struct {
+	// Profile is private-tracker-unit3d or private-tracker-ocelot.
+	Profile string
+	// Dir is the e2e directory (empty: found from this source file or the
+	// working directory).
+	Dir string
+	// Project is the compose project the rig's services join.
+	Project string
+	// ComposeFiles are the files compose commands name, in order; empty
+	// uses COMPOSE_FILE from the environment.
+	ComposeFiles []string
+	// OwnsProject: down removes the whole project.
+	OwnsProject bool
+	// RunDir holds each stage's run directory (state, torrents, captures,
+	// client profiles). Stages run in their own subdirectory of it.
+	RunDir string
+	// WaitBound bounds each awaited step when set; zero leaves ctx the only
+	// bound.
+	WaitBound time.Duration
+	Weaver    WeaverTarget
+}
+
+func newRig(ctx context.Context, cfg Config) (*rig, error) {
+	spec, ok := profiles[cfg.Profile]
 	if !ok {
-		return nil, fmt.Errorf("unknown -profile %q", profile)
+		return nil, fmt.Errorf("unknown profile %q", cfg.Profile)
 	}
-	repo, err := repoRoot()
+	repo := cfg.Dir
+	if repo == "" {
+		var err error
+		if repo, err = repoRoot(); err != nil {
+			return nil, err
+		}
+	}
+	if strings.TrimSpace(cfg.Project) == "" {
+		return nil, fmt.Errorf("the rig needs a compose project")
+	}
+	if strings.TrimSpace(cfg.RunDir) == "" {
+		return nil, fmt.Errorf("the rig needs a run directory")
+	}
+	runDir, err := filepath.Abs(cfg.RunDir)
 	if err != nil {
 		return nil, err
 	}
-	runDir := os.Getenv("PTR_RUN_DIR")
-	if runDir == "" {
-		runDir = filepath.Join(repo, "tmp", "ptr", profile)
-	}
-	runDir, _ = filepath.Abs(runDir)
-	r := &rig{spec: spec, repo: repo, runDir: runDir, docker: envOr("PTR_DOCKER", "docker"), waitBound: 10 * time.Minute}
+	r := &rig{spec: spec, ctx: ctx, repo: repo, runDir: runDir, project: cfg.Project, composeFiles: cfg.ComposeFiles,
+		ownsProject: cfg.OwnsProject, waitBound: cfg.WaitBound, weaver: cfg.Weaver, containers: map[string]string{}}
 	r.tracker = spec.newTracker(r)
 	return r, nil
 }
 
 func repoRoot() (string, error) {
-	if root := os.Getenv("PTR_REPO"); root != "" {
-		return filepath.Abs(root)
-	}
 	_, file, _, ok := runtime.Caller(0)
 	if ok {
 		candidate := filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
@@ -275,14 +352,11 @@ var commitPin = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // buildImage builds one vendored image from a clean source set: the clone
 // must be exactly at its pinned rev with no modified, untracked or ignored
 // files, and the build context is `git archive` of that rev (no .git, nothing
-// the rev does not hold). Its bound covers a cold release build of the Rust
-// service.
+// the rev does not hold).
 func (r *rig) buildImage(ctx context.Context, b imageBuild) error {
 	dir := filepath.Join(r.vendorDir(), b.vendor)
 	git := func(args ...string) ([]byte, error) {
-		tctx, cancel := context.WithTimeout(ctx, time.Minute)
-		defer cancel()
-		return exec.CommandContext(tctx, "git", append([]string{"-C", dir}, args...)...).Output()
+		return exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...).Output()
 	}
 	if commitPin.MatchString(b.rev) {
 		out, err := git("rev-parse", "HEAD")
@@ -320,21 +394,17 @@ func (r *rig) buildImage(ctx context.Context, b imageBuild) error {
 	if err := extractRev(ctx, dir, b.rev, contextDir); err != nil {
 		return fmt.Errorf("git archive %s of %s: %w", b.rev, dir, err)
 	}
-	bctx, cancel := context.WithTimeout(ctx, 90*time.Minute)
-	defer cancel()
 	// --load: a docker-container buildx builder otherwise leaves the result
 	// only in its build cache, and compose (pull_policy never) finds no image.
-	args := []string{"build", "--load", "-f", filepath.Join(r.repo, b.dockerfile), "-t", b.tag, contextDir}
-	cmd := exec.CommandContext(bctx, r.docker, args...)
+	args := []string{"buildx", "build", "--load", "-f", filepath.Join(r.repo, b.dockerfile), "-t", b.tag, contextDir}
+	cmd := containerengine.CommandContext(ctx, args...)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-	logf("%s %s (git archive %s of %s)", r.docker, strings.Join(args, " "), b.rev, dir)
+	logf("%s (git archive %s of %s)", containerengine.Current().CommandLine(args...), b.rev, dir)
 	return cmd.Run()
 }
 
 // extractRev writes `git archive` of rev in repo into dst.
 func extractRev(ctx context.Context, repo, rev, dst string) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer cancel()
 	archive := exec.CommandContext(ctx, "git", "-C", repo, "archive", "--format=tar", rev)
 	extract := exec.CommandContext(ctx, "tar", "-x", "-f", "-", "-C", dst)
 	pipe, err := archive.StdoutPipe()
@@ -353,52 +423,188 @@ func extractRev(ctx context.Context, repo, rev, dst string) error {
 	return extract.Wait()
 }
 
-func (r *rig) compose(ctx context.Context, args ...string) error {
-	full := []string{"compose", "-f", filepath.Join(r.repo, composeFile), "-p", "ptr", "--profile", r.spec.name}
+// composeArgs is a compose command line in the rig's project, with its
+// files and profiles.
+func (r *rig) composeArgs(args ...string) []string {
+	full := []string{"compose", "-p", r.project}
+	for _, file := range r.composeFiles {
+		full = append(full, "-f", file)
+	}
+	full = append(full, "--profile", r.spec.name)
 	for _, p := range r.extraProfiles {
 		full = append(full, "--profile", p)
 	}
-	full = append(full, args...)
-	// Bound every engine call: a hung podman must fail the run, not stall it.
-	bound := 3 * time.Minute
-	if len(args) > 0 && (args[0] == "up" || args[0] == "build") {
-		bound = 20 * time.Minute
-	}
-	ctx, cancel := context.WithTimeout(ctx, bound)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, r.docker, full...)
+	return append(full, args...)
+}
+
+func (r *rig) compose(ctx context.Context, args ...string) error {
+	full := r.composeArgs(args...)
+	cmd := containerengine.CommandContext(ctx, full...)
 	cmd.Dir = r.repo
 	cmd.Env = r.composeEnv()
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
-	logf("%s %s", r.docker, strings.Join(full, " "))
+	logf("%s", containerengine.Current().CommandLine(full...))
 	return cmd.Run()
 }
 
 func (r *rig) dockerOutput(ctx context.Context, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, r.docker, args...)
+	cmd := containerengine.CommandContext(ctx, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return out, fmt.Errorf("%s %s: %w: %s", r.docker, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		return out, fmt.Errorf("%s: %w: %s", containerengine.Current().CommandLine(args...), err, strings.TrimSpace(stderr.String()))
 	}
 	return out, nil
 }
 
 // containerLogs returns stdout+stderr of a container, interleaved by the engine.
 func (r *rig) containerLogs(ctx context.Context, name string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, r.docker, "logs", "--timestamps", name)
+	cmd := containerengine.CommandContext(ctx, "logs", "--timestamps", name)
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
 	err := cmd.Run()
 	return buf.Bytes(), err
 }
+
+// serviceLogs is containerLogs of a compose service's container.
+func (r *rig) serviceLogs(ctx context.Context, service string) ([]byte, error) {
+	id, err := r.container(ctx, service)
+	if err != nil {
+		return nil, err
+	}
+	return r.containerLogs(ctx, id)
+}
+
+// container resolves a service of the rig's project to its container id,
+// stopped containers included. Compose labels every container it creates
+// with its project and service on both engines.
+func (r *rig) container(ctx context.Context, service string) (string, error) {
+	r.mu.Lock()
+	id := r.containers[service]
+	r.mu.Unlock()
+	if id != "" {
+		return id, nil
+	}
+	out, err := r.dockerOutput(ctx, "ps", "-a", "-q",
+		"--filter", "label=com.docker.compose.project="+r.project,
+		"--filter", "label=com.docker.compose.service="+service)
+	if err != nil {
+		return "", err
+	}
+	ids := strings.Fields(string(out))
+	if len(ids) != 1 {
+		return "", fmt.Errorf("service %s of project %s has %d containers, want one", service, r.project, len(ids))
+	}
+	r.mu.Lock()
+	r.containers[service] = ids[0]
+	r.mu.Unlock()
+	return ids[0], nil
+}
+
+// hostURL is the http:// origin on the engine host that a service's
+// container port is published on (an engine-assigned 127.0.0.1 port).
+func (r *rig) hostURL(ctx context.Context, service string, port int) (string, error) {
+	id, err := r.container(ctx, service)
+	if err != nil {
+		return "", err
+	}
+	out, err := r.dockerOutput(ctx, "port", id, fmt.Sprintf("%d/tcp", port))
+	if err != nil {
+		return "", err
+	}
+	addr, err := publishedAddr(string(out))
+	if err != nil {
+		return "", fmt.Errorf("%s port %d: %w", service, port, err)
+	}
+	return "http://" + addr, nil
+}
+
+// publishedAddr picks the IPv4 loopback binding from `port` output.
+func publishedAddr(out string) (string, error) {
+	for _, line := range strings.Fields(out) {
+		host, port, err := net.SplitHostPort(strings.TrimSpace(line))
+		if err == nil && host == "127.0.0.1" && port != "" && port != "0" {
+			return line, nil
+		}
+	}
+	return "", fmt.Errorf("no 127.0.0.1 binding in %q", strings.TrimSpace(out))
+}
+
+// webUI is a qBittorrent client of the rig by role, at its published WebUI.
+func (r *rig) webUI(ctx context.Context, role string) (*qbit, error) {
+	base, err := r.hostURL(ctx, rigClient{role: role}.service(), qbitWebUIPort)
+	if err != nil {
+		return nil, err
+	}
+	return newQbit(base), nil
+}
+
+// rigNetwork is the network the rig's services share: the one the tracker
+// proxy's container is on.
+func (r *rig) rigNetwork(ctx context.Context) (string, error) {
+	r.mu.Lock()
+	network := r.network
+	r.mu.Unlock()
+	if network != "" {
+		return network, nil
+	}
+	id, err := r.container(ctx, r.proxyService())
+	if err != nil {
+		return "", err
+	}
+	out, err := r.dockerOutput(ctx, "inspect", "--format", "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}\n{{end}}", id)
+	if err != nil {
+		return "", err
+	}
+	names := strings.Fields(string(out))
+	if len(names) != 1 {
+		return "", fmt.Errorf("%s is on networks %v, want one", r.proxyService(), names)
+	}
+	r.mu.Lock()
+	r.network = names[0]
+	r.mu.Unlock()
+	return names[0], nil
+}
+
+// containerIP is a container's address on the rig network.
+func (r *rig) containerIP(ctx context.Context, container string) (string, error) {
+	network, err := r.rigNetwork(ctx)
+	if err != nil {
+		return "", err
+	}
+	out, err := r.dockerOutput(ctx, "inspect", "--format", "{{with index .NetworkSettings.Networks \""+network+"\"}}{{.IPAddress}}{{end}}", container)
+	if err != nil {
+		return "", err
+	}
+	ip := strings.TrimSpace(string(out))
+	if net.ParseIP(ip) == nil {
+		return "", fmt.Errorf("%s has no address on %s (%q)", container, network, ip)
+	}
+	return ip, nil
+}
+
+// proxyService is the tracker proxy every announce goes through; proxyPort
+// its port on the rig network.
+func (r *rig) proxyService() string {
+	if r.spec.name == "private-tracker-ocelot" {
+		return "ocelot-proxy"
+	}
+	return "unit3d-proxy"
+}
+
+func (r *rig) proxyPort() int {
+	if r.spec.name == "private-tracker-ocelot" {
+		return 34000
+	}
+	return 6969
+}
+
+// sidecar names a container the rig starts itself, inside its project's
+// name so parallel rigs never meet.
+func (r *rig) sidecar(name string) string { return r.project + "-ptr-" + name }
 
 func (r *rig) statePath() string { return filepath.Join(r.runDir, "state.json") }
 
@@ -411,7 +617,7 @@ func (r *rig) loadState() error {
 		return err
 	}
 	registerSecrets(r.state.Keys)
-	return nil
+	return r.within(r.tracker.bind)
 }
 
 func (r *rig) saveState() error {
@@ -430,9 +636,9 @@ func (r *rig) prepareRunDir() error {
 			return err
 		}
 	}
-	subs := []string{"tracker", "seeder/config", "seeder/downloads", "leecher/config", "leecher/downloads", "capture", "torrent"}
+	subs := []string{"seeder/config", "seeder/downloads", "leecher/config", "leecher/downloads", "capture", "torrent"}
 	// The qBittorrent image runs as a non-root user; let it write the binds.
-	writable := []string{"tracker", "seeder", "seeder/config", "seeder/downloads", "leecher", "leecher/config", "leecher/downloads", "capture"}
+	writable := []string{"seeder", "seeder/config", "seeder/downloads", "leecher", "leecher/config", "leecher/downloads", "capture"}
 	for _, c := range r.extraClients {
 		subs = append(subs, c.role+"/config", c.role+"/downloads")
 		writable = append(writable, c.role, c.role+"/config", c.role+"/downloads")
@@ -448,16 +654,15 @@ func (r *rig) prepareRunDir() error {
 	return os.WriteFile(filepath.Join(r.runDir, ".ptr-run"), []byte(r.spec.name+"\n"), 0o644)
 }
 
-func (r *rig) up() error {
-	ctx := context.Background()
-	if err := r.prepareRunDir(); err != nil {
-		return err
-	}
-	// The rig's own images (ptr-tracker, ptr-qbittorrent, ptr-tools, and the
-	// profile's vendored images such as ptr-unit3d-*) are built only on
-	// request: PTR_REBUILD=1 rebuilds them one at a time, PTR_REBUILD=vendored
-	// only the profile's vendored images; otherwise up uses the tagged images
-	// as they are.
+// services are the compose services this run starts.
+func (r *rig) services() []string {
+	return append(append([]string{}, r.spec.services...), r.extraServices...)
+}
+
+// Build rebuilds the rig's images (PTR_REBUILD=1 every image the rig builds,
+// PTR_REBUILD=vendored only the profile's vendored ones). Without
+// PTR_REBUILD it builds nothing.
+func (r *rig) build(ctx context.Context) error {
 	rebuild := os.Getenv("PTR_REBUILD")
 	if rebuild == "1" || rebuild == "vendored" {
 		for _, b := range r.spec.imageBuilds {
@@ -473,11 +678,81 @@ func (r *rig) up() error {
 			}
 		}
 	}
-	// No --wait: a one-shot service (ptr-unit3d-web) exits by design, and
+	return nil
+}
+
+// images are the local images a run of the profile needs: its vendored
+// builds, the qBittorrent and tools images, and the digest-pinned images the
+// compose file starts with pull_policy never.
+func (r *rig) images() []string {
+	images := []string{envOr("PTR_QBITTORRENT_IMAGE", "ptr-qbittorrent:local"), "ptr-tools:local"}
+	for _, b := range r.spec.imageBuilds {
+		images = append(images, b.tag)
+	}
+	return append(images, pinnedImages[r.spec.name]...)
+}
+
+// pinnedImages are the upstream images each profile's compose services
+// name, exactly as the compose file pins them.
+var pinnedImages = map[string][]string{
+	"private-tracker-unit3d": {
+		"docker.io/library/mysql:8.4@sha256:76f0358884cb92d9a086d24e5671c38048d3fef40f2588703d73eb55392d6b69",
+		"docker.io/library/nginx:1.31-alpine@sha256:a3554c0d0b48177b1413c26e01f695334428020d9df01243fbae3e11cfd17417",
+	},
+	"private-tracker-ocelot": {
+		"docker.io/library/nginx:1.31-alpine@sha256:a3554c0d0b48177b1413c26e01f695334428020d9df01243fbae3e11cfd17417",
+		"docker.io/library/memcached:1.6.41-alpine@sha256:65c80b311a9601ef5ca8af3814e5cd06a9c4277ea139d80bd53da6b4d39eb46e",
+		"docker.io/percona/percona-server:8.4.8@sha256:eaa4cf955f8a01a43faa6ef656bf8fb69a17c17c278a3b0514212291ca0448b1",
+	},
+}
+
+// missingImages lists the images of images() the engine does not hold.
+func (r *rig) missingImages(ctx context.Context) ([]string, error) {
+	var missing []string
+	for _, image := range r.images() {
+		cmd := containerengine.CommandContext(ctx, "image", "inspect", "--format", "{{.Id}}", image)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) {
+				return nil, fmt.Errorf("image inspect %s: %w", image, err)
+			}
+			missing = append(missing, image)
+		}
+	}
+	return missing, nil
+}
+
+func (r *rig) up() error {
+	ctx := r.ctx
+	if err := r.prepareRunDir(); err != nil {
+		return err
+	}
+	// The rig's own images (ptr-qbittorrent, ptr-tools, and the profile's
+	// vendored images such as ptr-unit3d-*) are built only on request;
+	// otherwise up uses the tagged images as they are.
+	if err := r.build(ctx); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.containers = map[string]string{}
+	r.network = ""
+	r.mu.Unlock()
+	// No --wait: a one-shot service (unit3d-web) exits by design, and
 	// compose itself holds each service until its depends_on condition holds.
 	// Readiness is the tracker's own probe below.
-	if err := r.compose(ctx, "up", "-d", "--no-build"); err != nil {
+	if err := r.compose(ctx, append([]string{"up", "-d", "--no-build"}, r.services()...)...); err != nil {
 		return fmt.Errorf("compose up: %w", err)
+	}
+	if err := r.attachWeaver(ctx); err != nil {
+		return err
+	}
+	if err := r.within(r.tracker.bind); err != nil {
+		return fmt.Errorf("tracker addresses: %w", err)
 	}
 	if err := r.within(func(wctx context.Context) error { return r.waitCaptureStart(wctx) }); err != nil {
 		return fmt.Errorf("capture not started: %w", err)
@@ -530,7 +805,10 @@ func (r *rig) up() error {
 	if err := r.saveState(); err != nil {
 		return err
 	}
-	seeder := newQbit(seederWebUI)
+	seeder, err := r.webUI(ctx, "seeder")
+	if err != nil {
+		return err
+	}
 	if err := r.within(seeder.login); err != nil {
 		return fmt.Errorf("seeder login: %w", err)
 	}
@@ -567,6 +845,38 @@ func (r *rig) up() error {
 	return r.saveState()
 }
 
+// attachWeaver connects the Weaver under test to the rig network when it is
+// not a service of the rig's project.
+func (r *rig) attachWeaver(ctx context.Context) error {
+	if !r.weaver.Attach || r.weaver.Container == "" {
+		return nil
+	}
+	network, err := r.rigNetwork(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := r.containerIP(ctx, r.weaver.Container); err == nil {
+		return nil
+	}
+	if _, err := r.dockerOutput(ctx, "network", "connect", network, r.weaver.Container); err != nil {
+		return fmt.Errorf("connect the Weaver under test to %s: %w", network, err)
+	}
+	return nil
+}
+
+func (r *rig) detachWeaver(ctx context.Context) {
+	if !r.weaver.Attach || r.weaver.Container == "" {
+		return
+	}
+	network, err := r.rigNetwork(ctx)
+	if err != nil {
+		return
+	}
+	if _, err := r.dockerOutput(ctx, "network", "disconnect", network, r.weaver.Container); err != nil {
+		logf("disconnect the Weaver under test from %s: %v", network, err)
+	}
+}
+
 type torrentManifest struct {
 	InfoHash    string            `json:"info_hash"`
 	Name        string            `json:"name"`
@@ -594,8 +904,6 @@ func (r *rig) generateTorrent(ctx context.Context, keys map[string]string) (*tor
 	if r.spec.torrentSource != "" {
 		args = append(args, "-source", r.spec.torrentSource)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Stderr = os.Stderr
 	raw, err := cmd.Output()
@@ -616,8 +924,6 @@ func (r *rig) generateControlTorrent(ctx context.Context) (*torrentManifest, err
 	out := filepath.Join(r.runDir, "torrent", "control")
 	args := []string{"-C", filepath.Join(r.repo, "services", "ptr-tools"), "run", ".", "torrentgen", "-out", out,
 		"-public", "-name", "ptr-lsd-control.bin", "-size", "1048576", "-seed", "ptr-lsd-control"}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Stderr = os.Stderr
 	raw, err := cmd.Output()
@@ -634,8 +940,21 @@ func (r *rig) generateControlTorrent(ctx context.Context) (*torrentManifest, err
 	return &manifest, nil
 }
 
+// down removes the rig: the whole project when the rig owns it, otherwise
+// only its own services. Sidecars it started are removed by their stage.
 func (r *rig) down() error {
-	err := r.compose(context.Background(), "down", "--volumes", "--remove-orphans")
+	ctx := r.ctx
+	r.detachWeaver(ctx)
+	var err error
+	if r.ownsProject {
+		err = r.compose(ctx, "down", "--volumes", "--remove-orphans")
+	} else {
+		err = r.compose(ctx, append([]string{"rm", "--stop", "--force", "-v"}, r.services()...)...)
+	}
+	r.mu.Lock()
+	r.containers = map[string]string{}
+	r.network = ""
+	r.mu.Unlock()
 	if err != nil {
 		return fmt.Errorf("compose down: %w", err)
 	}
@@ -644,24 +963,32 @@ func (r *rig) down() error {
 
 func (r *rig) printInfo(w io.Writer) error {
 	s := r.state
+	ctx := r.ctx
 	fmt.Fprintf(w, "profile        %s (up %s)\n", r.spec.name, s.UpAt)
+	fmt.Fprintf(w, "project        %s\n", r.project)
 	fmt.Fprintf(w, "run dir        %s\n", r.runDir)
 	for _, line := range r.tracker.describe() {
 		fmt.Fprintf(w, "%s\n", redactText(line))
 	}
-	fmt.Fprintf(w, "seeder         WebUI %s  BT 127.0.0.1:%d (container ptr-seeder, encryption %s)\n", seederWebUI, seederBTPort, r.clientEncryption("seeder"))
-	fmt.Fprintf(w, "leecher        WebUI %s  BT 127.0.0.1:%d (container ptr-leecher, encryption %s)\n", leecherWebUI, leecherBTPort, r.clientEncryption("leecher"))
+	for _, c := range []struct {
+		role string
+		port int
+	}{{"seeder", seederBTPort}, {"leecher", leecherBTPort}} {
+		web, err := r.hostURL(ctx, rigClient{role: c.role}.service(), qbitWebUIPort)
+		if err != nil {
+			web = "unknown (" + err.Error() + ")"
+		}
+		fmt.Fprintf(w, "%-14s WebUI %s  BT %d on the rig network (service %s, encryption %s)\n", c.role, web, c.port, rigClient{role: c.role}.service(), r.clientEncryption(c.role))
+	}
 	fmt.Fprintf(w, "webui login    scryer / scryer-pass\n")
 	fmt.Fprintf(w, "torrent        %s  %s  %d bytes  sha1 %s\n", s.InfoHash, s.Payload, s.Size, s.SHA1)
 	for _, role := range []string{"seeder", "leecher", "client"} {
 		fmt.Fprintf(w, "key %-10s %s (%d chars, in %s)\n", role, redactedMarker, len(s.Keys[role]), r.statePath())
 	}
-	fmt.Fprintf(w, "client announce (Mac)        %s\n", redactURL(s.Announce["client"]))
+	fmt.Fprintf(w, "client announce (host)       %s\n", redactURL(s.Announce["client"]))
 	fmt.Fprintf(w, "client announce (container)  %s\n", redactURL(s.Announce["client-container"]))
 	fmt.Fprintf(w, "client .torrent              %s\n", s.Torrents["client"])
 	fmt.Fprintf(w, "client .torrent (container)  %s\n", s.Torrents["client-container"])
-	fmt.Fprintf(w, "peers from the Mac           127.0.0.1:%d (seeder), 127.0.0.1:%d (leecher)\n", seederBTPort, leecherBTPort)
-	fmt.Fprintf(w, "Mac from containers          host.containers.internal = %s\n", envOr("PTR_HOST_ADDR", "192.168.127.254"))
 	return nil
 }
 
@@ -688,9 +1015,13 @@ func (r *rig) clientEncryption(role string) string {
 	return "unknown (no Session\\Encryption line)"
 }
 
-// within runs one awaited step under its own -wait bound.
+// within runs one awaited step under the run's context, and under the
+// -wait bound where the hand command set one.
 func (r *rig) within(step func(ctx context.Context) error) error {
-	ctx, cancel := context.WithTimeout(context.Background(), r.waitBound)
+	if r.waitBound <= 0 {
+		return step(r.ctx)
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, r.waitBound)
 	defer cancel()
 	return step(ctx)
 }

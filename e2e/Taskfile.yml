@@ -237,7 +237,8 @@ tasks:
       - "{{.E2E_BIN}} compose logs {{.CLI_ARGS}}"
 
   # Private-tracker rig by hand (docker-compose.private-tracker.yml,
-  # cmd/ptr-rig) against a named Weaver; the release gate runs it as the
+  # cmd/ptr-rig, compose project ptr) against a named Weaver container; the
+  # release gate runs it as the
   # tracker-unit3d and tracker-ocelot flows. The ocelot targets need an amd64
   # engine (Ocelot does not build for arm64); PTR_REBUILD=vendored builds the
   # vendored images.
@@ -258,9 +259,9 @@ tasks:
     dir: "{{.TASKFILE_DIR}}"
     cmds: ["go run ./cmd/ptr-rig smoke -profile private-tracker-unit3d {{if .OUT}}-out {{.OUT}}{{end}} -keep={{.KEEP | default \"false\"}}"]
   ptr:unit3d:weaver:
-    desc: "Private-tracker rig, UNIT3D: hold a running Weaver to a tracker file (WEAVER=url WEAVER_KEY=file, OUT=dir)"
+    desc: "Private-tracker rig, UNIT3D: hold a Weaver container to a tracker file (WEAVER=url WEAVER_CONTAINER=name, WEAVER_KEY=file where it needs one, OUT=dir; the container runs with WEAVER_E2E_LOCAL_TRACKERS=1)"
     dir: "{{.TASKFILE_DIR}}"
-    cmds: ["go run ./cmd/ptr-rig weaver -profile private-tracker-unit3d -weaver {{.WEAVER}} -weaver-key {{.WEAVER_KEY}} {{if .WEAVER_PEER}}-weaver-peer {{.WEAVER_PEER}}{{end}} {{if .OUT}}-out {{.OUT}}{{end}} -keep={{.KEEP | default \"false\"}}"]
+    cmds: ["go run ./cmd/ptr-rig weaver -profile private-tracker-unit3d -weaver {{.WEAVER}} -weaver-container {{.WEAVER_CONTAINER}} {{if .WEAVER_KEY}}-weaver-key {{.WEAVER_KEY}}{{end}} {{if .OUT}}-out {{.OUT}}{{end}} -keep={{.KEEP | default \"false\"}}"]
   ptr:unit3d:down:
     desc: "Private-tracker rig, UNIT3D: tear down"
     dir: "{{.TASKFILE_DIR}}"
@@ -283,9 +284,9 @@ tasks:
     dir: "{{.TASKFILE_DIR}}"
     cmds: ["go run ./cmd/ptr-rig smoke -profile private-tracker-ocelot {{if .OUT}}-out {{.OUT}}{{end}} -plain {{.PLAIN | default \"natural\"}} -keep={{.KEEP | default \"false\"}}"]
   ptr:ocelot:weaver:
-    desc: "Private-tracker rig, Gazelle + Ocelot: hold a running Weaver to a tracker file (WEAVER=url WEAVER_KEY=file, OUT=dir)"
+    desc: "Private-tracker rig, Gazelle + Ocelot: hold a Weaver container to a tracker file (WEAVER=url WEAVER_CONTAINER=name, WEAVER_KEY=file where it needs one, OUT=dir; the container runs with WEAVER_E2E_LOCAL_TRACKERS=1)"
     dir: "{{.TASKFILE_DIR}}"
-    cmds: ["go run ./cmd/ptr-rig weaver -profile private-tracker-ocelot -weaver {{.WEAVER}} -weaver-key {{.WEAVER_KEY}} {{if .WEAVER_PEER}}-weaver-peer {{.WEAVER_PEER}}{{end}} {{if .OUT}}-out {{.OUT}}{{end}} -keep={{.KEEP | default \"false\"}}"]
+    cmds: ["go run ./cmd/ptr-rig weaver -profile private-tracker-ocelot -weaver {{.WEAVER}} -weaver-container {{.WEAVER_CONTAINER}} {{if .WEAVER_KEY}}-weaver-key {{.WEAVER_KEY}}{{end}} {{if .OUT}}-out {{.OUT}}{{end}} -keep={{.KEEP | default \"false\"}}"]
   ptr:ocelot:down:
     desc: "Private-tracker rig, Gazelle + Ocelot: tear down"
     dir: "{{.TASKFILE_DIR}}"

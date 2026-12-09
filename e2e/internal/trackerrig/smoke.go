@@ -13,7 +13,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -99,11 +98,13 @@ func (r *rig) smoke(out, plainMode string, keep bool) (err error) {
 	if err := r.up(); err != nil {
 		return err
 	}
-	// Every awaited condition gets its own -wait bound.
 	s := r.state
 
 	res.SeederAccepted = s.SeederAccepted
-	leecher := newQbit(leecherWebUI)
+	leecher, err := r.webUI(r.ctx, "leecher")
+	if err != nil {
+		return err
+	}
 	if err := r.within(leecher.login); err != nil {
 		return fmt.Errorf("leecher login: %w", err)
 	}
@@ -194,7 +195,10 @@ func (r *rig) smoke(out, plainMode string, keep bool) (err error) {
 	}
 
 	prefs := map[string]map[string]bool{}
-	seeder := newQbit(seederWebUI)
+	seeder, err := r.webUI(r.ctx, "seeder")
+	if err != nil {
+		return err
+	}
 	for role, client := range map[string]*qbit{"seeder": seeder, "leecher": leecher} {
 		var got map[string]bool
 		if err := r.within(func(ctx context.Context) (err error) {
@@ -319,34 +323,38 @@ type evidenceExtra interface {
 	extraEvidence(ctx context.Context, out string) error
 }
 
-// stopCapture sends ptr-capture SIGTERM and waits for it to exit; the
-// sniffer drains the kernel buffer and writes its final stats line before
+// stopCapture sends the capture service SIGTERM and waits for it to exit;
+// the sniffer drains the kernel buffer and writes its final stats line before
 // it exits, and judge refuses a capture without that line.
 func (r *rig) stopCapture() error {
 	logf("stopping the capture (SIGTERM, drain, final stats)")
-	// Not dockerOutput: its 2-minute bound is shorter than the stop grace;
-	// the -wait bound covers this call.
-	if err := r.within(func(ctx context.Context) error {
-		cmd := exec.CommandContext(ctx, r.docker, "stop", "--timeout", "600", "ptr-capture")
-		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-		return cmd.Run()
-	}); err != nil {
-		return fmt.Errorf("stop ptr-capture: %w", err)
-	}
 	return r.within(func(ctx context.Context) error {
-		out, err := r.dockerOutput(ctx, "inspect", "--format", "{{.State.ExitCode}}", "ptr-capture")
+		id, err := r.container(ctx, captureService)
 		if err != nil {
 			return err
 		}
-		if code := strings.TrimSpace(string(out)); code != "0" {
-			return fmt.Errorf("ptr-capture exited %s after SIGTERM, not 0", code)
-		}
-		return nil
+		return r.stopGracefully(ctx, captureService, id)
 	})
 }
 
-// routeFor is the request router for the sniffer's decoded tracker HTTP;
-// nil for the Go tracker, whose wire log carries every answer.
+// stopGracefully stops a container with SIGTERM and requires exit code 0.
+// stop's --timeout is the grace before SIGKILL, not a wait: the call returns
+// once the container exits.
+func (r *rig) stopGracefully(ctx context.Context, label, container string) error {
+	if _, err := r.dockerOutput(ctx, "stop", "--timeout", "600", container); err != nil {
+		return fmt.Errorf("stop %s: %w", label, err)
+	}
+	out, err := r.dockerOutput(ctx, "inspect", "--format", "{{.State.ExitCode}}", container)
+	if err != nil {
+		return err
+	}
+	if code := strings.TrimSpace(string(out)); code != "0" {
+		return fmt.Errorf("%s exited %s after SIGTERM, not 0", label, code)
+	}
+	return nil
+}
+
+// routeFor is the request router for the sniffer's decoded tracker HTTP.
 func routeFor(profile string) func([]string) (string, string) {
 	switch profile {
 	case "private-tracker-unit3d":
@@ -358,7 +366,7 @@ func routeFor(profile string) func([]string) (string, string) {
 }
 
 // waitAnnounce polls the tracker log every 2 s (a proxy log read is a full
-// `docker logs`) under its own -wait bound.
+// container log read).
 func (r *rig) waitAnnounce(match func(announceLine) bool) (announceLine, error) {
 	var found announceLine
 	err := r.within(func(ctx context.Context) error {

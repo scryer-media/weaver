@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -20,9 +19,9 @@ import (
 //
 // `ptr-rig seedgoals` runs one scenario on a profile once per client under
 // test: a running Weaver (its goal on the tracker rule for the rig tracker's
-// host) and a real qBittorrent, ptr-client (its global share limit). Each run
-// brings the rig up fresh with the seedgoals compose profile (ptr-client,
-// ptr-leecher2) and the tracker's 300 s announce-interval config, so both
+// host) and a real qBittorrent, qbittorrent-client (its global share limit).
+// Each run brings the rig up fresh with the seedgoals compose profile
+// (qbittorrent-client, qbittorrent-leecher2) and the tracker's 300 s announce-interval config, so both
 // clients meet the same tracker state. Neither profile's tracker is up while
 // the other's is.
 //
@@ -67,8 +66,8 @@ func (g seedGoal) counting() string {
 }
 
 // sleepCase is a seed-time scenario with a freeze: the client seeds AwakeMinutes
-// by its own count, is frozen (docker pause, or SIGSTOP for a Weaver on the
-// host) for FreezeMinutes of wall clock with the tracker hearing nothing, and
+// by its own count, is frozen (the engine pauses its container) for
+// FreezeMinutes of wall clock with the tracker hearing nothing, and
 // is thawed.
 type sleepCase struct {
 	Name          string `json:"name"`
@@ -309,7 +308,8 @@ func (r *rig) seedGoals(out, scenario string, clients []string, seedMinutes int,
 	}
 	r.extraProfiles = []string{"seedgoals"}
 	r.extraRoles = []string{"leecher2"}
-	r.extraClients = []rigClient{{"client", clientWebUI}, {"leecher2", leecher2WebUI}}
+	r.extraClients = []rigClient{{"client"}, {"leecher2"}}
+	r.extraServices = []string{rigClient{"client"}.service(), rigClient{"leecher2"}.service()}
 	switch r.spec.name {
 	case "private-tracker-unit3d":
 		r.extraEnv = []string{"PTR_UNIT3D_ANNOUNCE_ENV=" + filepath.Join(r.repo, "services", "ptr-unit3d", ".env.seedgoals")}
@@ -381,12 +381,8 @@ func (r *rig) seedGoalRun(out, name string, res *seedGoalRun, oracle creditOracl
 	g := &goalRunner{r: r, leg: leg, res: res, oracle: oracle, out: out}
 	switch name {
 	case "weaver":
-		if cfg.base == "" || cfg.keyFile == "" {
-			return fmt.Errorf("the weaver run needs -weaver and -weaver-key")
-		}
-		key, kerr := os.ReadFile(cfg.keyFile)
-		if kerr != nil {
-			return fmt.Errorf("weaver API key: %w", kerr)
+		if cfg.base == "" || cfg.container == "" {
+			return fmt.Errorf("the weaver run needs the Weaver under test's address and container")
 		}
 		if err := os.MkdirAll(filepath.Join(out, "weaver"), 0o755); err != nil {
 			return err
@@ -396,10 +392,11 @@ func (r *rig) seedGoalRun(out, name string, res *seedGoalRun, oracle creditOracl
 			return terr
 		}
 		defer transcript.Close()
-		leg.w = &weaverAPI{base: strings.TrimRight(cfg.base, "/"), key: strings.TrimSpace(string(key)), log: redactingWriter{transcript}}
+		leg.w = &weaverAPI{base: strings.TrimRight(cfg.base, "/"), key: strings.TrimSpace(cfg.key), log: redactingWriter{transcript}}
 		g.c = &weaverGoalClient{leg: leg}
 	case "qbittorrent":
-		g.c = &qbitGoalClient{r: r, q: newQbit(clientWebUI)}
+		// Its WebUI address is read once the rig is up (bind).
+		g.c = &qbitGoalClient{r: r, q: newQbit("")}
 	default:
 		return fmt.Errorf("unknown client %q (weaver, qbittorrent)", name)
 	}
@@ -413,16 +410,14 @@ func (r *rig) seedGoalRun(out, name string, res *seedGoalRun, oracle creditOracl
 				_ = copyRedacted(path, filepath.Join(dir, filepath.Base(path)))
 			}
 			for _, extra := range leg.extra {
-				raw, _ := r.containerLogs(context.Background(), extra)
-				_ = writeRedacted(filepath.Join(dir, extra+".log"), raw)
+				raw, _ := r.containerLogs(r.ctx, extra)
+				_ = writeRedacted(filepath.Join(dir, strings.TrimPrefix(extra, r.project+"-")+".log"), raw)
 			}
 		}
 		if evErr := r.collectEvidence(out, nil); evErr != nil {
 			logf("evidence: %v", evErr)
 		}
-		for _, extra := range leg.extra {
-			_, _ = r.dockerOutput(context.Background(), "rm", "-f", extra)
-		}
+		leg.removeSidecars()
 		if downErr := r.down(); downErr != nil {
 			logf("down: %v", downErr)
 			if err == nil {
@@ -444,7 +439,21 @@ func (g *goalRunner) run() error {
 	s := r.state
 	g.key = s.Keys["client"]
 	res.PayloadBytes = s.Size
-	g.seeder, g.leecher, g.leecher2 = newQbit(seederWebUI), newQbit(leecherWebUI), newQbit(leecher2WebUI)
+	for _, c := range []struct {
+		role string
+		q    **qbit
+	}{{"seeder", &g.seeder}, {"leecher", &g.leecher}, {"leecher2", &g.leecher2}} {
+		q, err := r.webUI(r.ctx, c.role)
+		if err != nil {
+			return err
+		}
+		*c.q = q
+	}
+	if q, ok := g.c.(*qbitGoalClient); ok {
+		if err := q.bind(r.ctx); err != nil {
+			return err
+		}
+	}
 	for _, q := range []*qbit{g.seeder, g.leecher, g.leecher2} {
 		if err := r.within(q.login); err != nil {
 			return fmt.Errorf("qBittorrent login %s: %w", q.base, err)
@@ -461,7 +470,7 @@ func (g *goalRunner) run() error {
 		return fmt.Errorf("tracker baseline: %w", err)
 	}
 	proxyFile := filepath.Join(r.runDir, "capture", "sniff-proxy-sg.jsonl")
-	if err := g.leg.startSniffer("ptr-capture-proxy-sg", "container:"+g.leg.res.Network.ProxyName, proxyFile, "-http-ports", fmt.Sprint(g.leg.res.Network.ProxyPort)); err != nil {
+	if err := g.leg.startSniffer(r.sidecar("capture-proxy-sg"), "container:"+g.leg.res.Network.ProxyContainer, proxyFile, "-http-ports", fmt.Sprint(g.leg.res.Network.ProxyPort)); err != nil {
 		return err
 	}
 
@@ -747,9 +756,15 @@ func (g *goalRunner) sleepRun() (announceLine, error) {
 	res.frozen = time.Now()
 	res.FrozenAt = mdt(res.frozen)
 	logf("seedgoals: %s frozen (%s) for %d min at %s", g.c.name(), fz.freezeText(), sc.FreezeMinutes, res.FrozenAt)
-	// The freeze is the case's one fixed span: the client must see a gap of
-	// this length on the wall clock.
-	<-time.After(time.Duration(sc.FreezeMinutes) * time.Minute)
+	// The freeze is the case's one fixed span, the condition under test, not
+	// a wait for one: the client must see a gap of this length on the wall
+	// clock. The run's end cuts it short (and the thaw still runs).
+	select {
+	case <-time.After(time.Duration(sc.FreezeMinutes) * time.Minute):
+	case <-r.ctx.Done():
+		_ = fz.thaw(context.WithoutCancel(r.ctx))
+		return announceLine{}, fmt.Errorf("frozen %s: %w", g.c.name(), r.ctx.Err())
+	}
 	if err := r.within(fz.thaw); err != nil {
 		return announceLine{}, fmt.Errorf("thaw: %w", err)
 	}
@@ -920,7 +935,7 @@ func (g *goalRunner) finish(stopped announceLine, proxyFile string) error {
 	}
 
 	// The wire, as the tracker proxy's namespace saw it.
-	if err := g.leg.stopSniffer("ptr-capture-proxy-sg"); err != nil {
+	if err := g.leg.stopSniffer(g.r.sidecar("capture-proxy-sg")); err != nil {
 		return err
 	}
 	capture, err := readCaptureFile(proxyFile)
@@ -1212,29 +1227,19 @@ type weaverGoalClient struct {
 
 func (w *weaverGoalClient) name() string { return "weaver" }
 
-// freeze stops the Weaver process on the host (SIGSTOP; it is not
-// containerised): it sees a gap, the wall clock runs, the tracker hears
-// nothing.
-func (w *weaverGoalClient) freeze(ctx context.Context) error { return w.signal(syscall.SIGSTOP) }
-
-func (w *weaverGoalClient) thaw(ctx context.Context) error { return w.signal(syscall.SIGCONT) }
-
-func (w *weaverGoalClient) freezeText() string { return "SIGSTOP of the Weaver process" }
-
-func (w *weaverGoalClient) signal(sig syscall.Signal) error {
-	if w.leg.cfg.pidFile == "" {
-		return fmt.Errorf("a freeze needs -weaver-pid")
-	}
-	raw, err := os.ReadFile(w.leg.cfg.pidFile)
-	if err != nil {
-		return err
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil || pid <= 1 {
-		return fmt.Errorf("weaver pid file %s: %q", w.leg.cfg.pidFile, strings.TrimSpace(string(raw)))
-	}
-	return syscall.Kill(pid, sig)
+// freeze pauses the Weaver under test's container (cgroup freezer): it sees
+// a gap, the wall clock runs, the tracker hears nothing.
+func (w *weaverGoalClient) freeze(ctx context.Context) error {
+	_, err := w.leg.r.dockerOutput(ctx, "pause", w.leg.cfg.container)
+	return err
 }
+
+func (w *weaverGoalClient) thaw(ctx context.Context) error {
+	_, err := w.leg.r.dockerOutput(ctx, "unpause", w.leg.cfg.container)
+	return err
+}
+
+func (w *weaverGoalClient) freezeText() string { return "pause of the Weaver container" }
 
 func (w *weaverGoalClient) prepare(ctx context.Context) error {
 	if err := w.leg.reset(); err != nil {
@@ -1385,28 +1390,42 @@ func (w *weaverGoalClient) status(ctx context.Context) (clientStatus, error) {
 	return st, nil
 }
 
-// qbitGoalClient is the real qBittorrent in ptr-client, its goal the global
-// share limit with the stop action.
+// qbitGoalClient is the real qBittorrent in qbittorrent-client, its goal the
+// global share limit with the stop action.
 type qbitGoalClient struct {
 	r *rig
 	q *qbit
+	// container is qbittorrent-client's, once the rig is up.
+	container string
+}
+
+// bind reads the client's published WebUI and its container once the rig
+// is up.
+func (c *qbitGoalClient) bind(ctx context.Context) error {
+	q, err := c.r.webUI(ctx, "client")
+	if err != nil {
+		return err
+	}
+	c.q.base = q.base
+	c.container, err = c.r.container(ctx, rigClient{"client"}.service())
+	return err
 }
 
 func (c *qbitGoalClient) name() string { return "qbittorrent" }
 
-// freeze pauses the ptr-client container (cgroup freezer): qBittorrent sees
-// a gap, the wall clock runs, the tracker hears nothing.
+// freeze pauses the qbittorrent-client container (cgroup freezer):
+// qBittorrent sees a gap, the wall clock runs, the tracker hears nothing.
 func (c *qbitGoalClient) freeze(ctx context.Context) error {
-	_, err := c.r.dockerOutput(ctx, "pause", "ptr-client")
+	_, err := c.r.dockerOutput(ctx, "pause", c.container)
 	return err
 }
 
 func (c *qbitGoalClient) thaw(ctx context.Context) error {
-	_, err := c.r.dockerOutput(ctx, "unpause", "ptr-client")
+	_, err := c.r.dockerOutput(ctx, "unpause", c.container)
 	return err
 }
 
-func (c *qbitGoalClient) freezeText() string { return "docker pause ptr-client" }
+func (c *qbitGoalClient) freezeText() string { return "pause of the qbittorrent-client container" }
 
 func (c *qbitGoalClient) prepare(ctx context.Context) error { return c.q.login(ctx) }
 

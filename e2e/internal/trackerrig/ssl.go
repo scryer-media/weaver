@@ -104,7 +104,14 @@ func (r *rig) sslLeg(out string, keep bool) (err error) {
 	}
 	logf("SSL torrent %s (%s) under %s", manifest.InfoHash, manifest.Name, pki.CA)
 
-	seeder, leecher := newQbit(seederWebUI), newQbit(leecherWebUI)
+	seeder, err := r.webUI(r.ctx, "seeder")
+	if err != nil {
+		return err
+	}
+	leecher, err := r.webUI(r.ctx, "leecher")
+	if err != nil {
+		return err
+	}
 	clients := []struct {
 		role string
 		q    *qbit
@@ -361,8 +368,6 @@ func (r *rig) generateSSLTorrent(ctx context.Context, caPath string) (*torrentMa
 		"-announce", "client=" + r.tracker.macAnnounceURL(keys["client"]),
 		"-announce", "client-container=" + r.tracker.announceURL(keys["client"]),
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Stderr = os.Stderr
 	raw, err := cmd.Output()

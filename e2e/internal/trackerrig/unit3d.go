@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -23,7 +22,7 @@ import (
 // UNIT3D-Announce loads users, passkeys, groups and torrents from UNIT3D's
 // MySQL schema at start and answers announces from memory. The rig prepares
 // that database the way a site does:
-//   - ptr-unit3d-web runs UNIT3D's migrations and seeders, then ptr:seed,
+//   - unit3d-web runs UNIT3D's migrations and seeders, then ptr:seed,
 //     which creates one user per rig role (ptr-seeder, ptr-leecher,
 //     ptr-client, and ptr-leecher2 for the seed-goal stage) through the registration steps (validating, passkey and
 //     rsskey history, default upload and download, email verified, then the
@@ -35,7 +34,7 @@ import (
 //     upload controller gives a trusted group) and writes each role's
 //     .torrent the way a download is served (announce URL with the role's
 //     passkey);
-//   - announces go to /announce/<passkey> through ptr-unit3d-proxy, which
+//   - announces go to /announce/<passkey> through unit3d-proxy, which
 //     logs every request and sets X-Real-IP.
 // With IS_ANNOUNCE_LOGGING_ENABLED the service writes every announce it
 // accepted to the `announces` table: the smoke's oracle.
@@ -99,11 +98,20 @@ func (t *unit3dTracker) registration() (unit3dRegistration, error) {
 	return reg, json.Unmarshal(raw, &reg)
 }
 
+// bind reads the published addresses of the site API and the proxy.
+func (t *unit3dTracker) bind(ctx context.Context) (err error) {
+	if t.api, err = t.rig.hostURL(ctx, "unit3d-announce", 6970); err != nil {
+		return err
+	}
+	t.proxy, err = t.rig.hostURL(ctx, "unit3d-proxy", 6969)
+	return err
+}
+
 // waitReady waits for the health route through the proxy. The service binds
 // its listener only after loading the database, and compose starts
-// it only after ptr-unit3d-web exited 0.
+// it only after unit3d-web exited 0.
 func (t *unit3dTracker) waitReady(ctx context.Context) error {
-	return poll(ctx, "UNIT3D-Announce /announce/health/ping via ptr-unit3d-proxy", func() (bool, error) {
+	return poll(ctx, "UNIT3D-Announce /announce/health/ping via unit3d-proxy", func() (bool, error) {
 		code, err := getStatus(ctx, t.proxy+"/announce/health/ping")
 		if err != nil {
 			return false, err
@@ -149,7 +157,7 @@ func (t *unit3dTracker) register(ctx context.Context, m *torrentManifest) error 
 		return fmt.Errorf("seeder torrent %s is not under %s", m.Torrents["seeder"], torrentDir)
 	}
 	_ = os.RemoveAll(t.registrationDir())
-	args := []string{"run", "--rm", "--no-deps", "-T", "--name", "ptr-unit3d-register", "unit3d-web",
+	args := []string{"run", "--rm", "--no-deps", "-T", "unit3d-web",
 		"php", "artisan", "ptr:register-torrent", "/ptr/torrent/" + filepath.ToSlash(rel),
 		"--uploader=ptr-seeder", "--out=/ptr/torrent/unit3d"}
 	roles := make([]string, 0, len(m.Announce))
@@ -261,21 +269,21 @@ func (t *unit3dTracker) announceURL(key string) string {
 }
 
 func (t *unit3dTracker) macAnnounceURL(key string) string {
-	return "http://127.0.0.1:19069/announce/" + key
+	return t.proxy + "/announce/" + key
 }
 
 func (t *unit3dTracker) describe() []string {
 	return []string{
-		"tracker        UNIT3D-Announce via ptr-unit3d-proxy  http://127.0.0.1:19069/announce/<passkey> (containers: http://unit3d-proxy:6969)",
-		"site API       http://127.0.0.1:19071/announce/" + unit3dAPIKey + "/{torrents/<id>,stats,...} (announces sent here directly are refused: no X-Real-IP)",
-		"site           UNIT3D v9.2.0 schema in ptr-unit3d-db (" + unit3dDBName + ", " + unit3dDBUser + " / " + unit3dDBPass + "); users ptr-seeder, ptr-leecher, ptr-client",
-		"tracker log    `docker logs ptr-unit3d-proxy` (one JSON line per request) and the `announces` table (every accepted announce)",
+		"tracker        UNIT3D-Announce via unit3d-proxy  " + t.proxy + "/announce/<passkey> (containers: http://unit3d-proxy:6969)",
+		"site API       " + t.api + "/announce/" + unit3dAPIKey + "/{torrents/<id>,stats,...} (announces sent here directly are refused: no X-Real-IP)",
+		"site           UNIT3D v9.2.0 schema in unit3d-db (" + unit3dDBName + ", " + unit3dDBUser + " / " + unit3dDBPass + "); users ptr-seeder, ptr-leecher, ptr-client",
+		"tracker log    unit3d-proxy's container log (one JSON line per request) and the `announces` table (every accepted announce)",
 	}
 }
 
 // announces reads the proxy's access log, every request with its URI.
 func (t *unit3dTracker) announces(ctx context.Context) ([]announceLine, error) {
-	raw, err := t.rig.containerLogs(ctx, "ptr-unit3d-proxy")
+	raw, err := t.rig.serviceLogs(ctx, "unit3d-proxy")
 	if err != nil {
 		return nil, err
 	}
@@ -300,7 +308,11 @@ func unit3dRoute(seg []string) (string, string) {
 }
 
 func (t *unit3dTracker) mysql(ctx context.Context, query string) (string, error) {
-	out, err := t.rig.dockerOutput(ctx, "exec", "-e", "MYSQL_PWD="+unit3dDBPass, "ptr-unit3d-db",
+	db, err := t.rig.container(ctx, "unit3d-db")
+	if err != nil {
+		return "", err
+	}
+	out, err := t.rig.dockerOutput(ctx, "exec", "-e", "MYSQL_PWD="+unit3dDBPass, db,
 		"mysql", "-u"+unit3dDBUser, unit3dDBName, "-N", "-B", "-e", query)
 	return string(out), err
 }
@@ -376,25 +388,29 @@ func parseAnnounceRows(out string) ([]tableAnnounce, error) {
 // table once. The service must exit 0 and print its success line, so a read
 // never misses a queued row.
 func (t *unit3dTracker) finalTable(ctx context.Context) ([]tableAnnounce, error) {
-	logf("stopping ptr-unit3d-announce (SIGTERM, final flush)")
-	cmd := exec.CommandContext(ctx, t.rig.docker, "stop", "--timeout", "600", "ptr-unit3d-announce")
-	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("stop ptr-unit3d-announce: %w", err)
+	logf("stopping unit3d-announce (SIGTERM, final flush)")
+	announce, err := t.rig.container(ctx, "unit3d-announce")
+	if err != nil {
+		return nil, err
 	}
-	code, err := t.rig.dockerOutput(ctx, "inspect", "--format", "{{.State.ExitCode}}", "ptr-unit3d-announce")
+	// --timeout is the grace before SIGKILL, not a wait: the stop returns
+	// when the service exits.
+	if _, err := t.rig.dockerOutput(ctx, "stop", "--timeout", "600", announce); err != nil {
+		return nil, fmt.Errorf("stop unit3d-announce: %w", err)
+	}
+	code, err := t.rig.dockerOutput(ctx, "inspect", "--format", "{{.State.ExitCode}}", announce)
 	if err != nil {
 		return nil, err
 	}
 	if c := strings.TrimSpace(string(code)); c != "0" {
-		return nil, fmt.Errorf("ptr-unit3d-announce exited %s after SIGTERM, not 0", c)
+		return nil, fmt.Errorf("unit3d-announce exited %s after SIGTERM, not 0", c)
 	}
-	logs, err := t.rig.containerLogs(ctx, "ptr-unit3d-announce")
+	logs, err := t.rig.containerLogs(ctx, announce)
 	if err != nil {
 		return nil, err
 	}
 	if !strings.Contains(string(logs), "Graceful shutdown succeeded") {
-		return nil, fmt.Errorf("ptr-unit3d-announce exited without its \"Graceful shutdown succeeded\" line")
+		return nil, fmt.Errorf("unit3d-announce exited without its \"Graceful shutdown succeeded\" line")
 	}
 	return t.tableAnnounces(ctx)
 }

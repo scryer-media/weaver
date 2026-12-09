@@ -10,6 +10,8 @@
 //	                      each BitTorrent peer connection's handshake: plaintext
 //	                      or not, reserved bits, the BEP 10 extension handshake
 //	                      `m` dict, and any ut_pex message, one JSON line each.
+//	ptr-tools probe       sends one plaintext handshake to a peer from inside
+//	                      the network it runs in and prints what came back.
 package main
 
 import (
@@ -19,7 +21,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ptr-tools torrentgen|sniff [flags]")
+		fmt.Fprintln(os.Stderr, "usage: ptr-tools torrentgen|sniff|probe [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -28,6 +30,8 @@ func main() {
 		err = runTorrentgen(os.Args[2:])
 	case "sniff":
 		err = runSniff(os.Args[2:])
+	case "probe":
+		err = runProbe(os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown subcommand %q", os.Args[1])
 	}

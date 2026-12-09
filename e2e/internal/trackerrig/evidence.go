@@ -35,6 +35,7 @@ type manifestContainer struct {
 
 type evidenceManifest struct {
 	Profile     string              `json:"profile"`
+	Project     string              `json:"project"`
 	CollectedAt string              `json:"collected_at"`
 	TimeZone    string              `json:"time_zone"`
 	RunDir      string              `json:"run_dir"`
@@ -49,14 +50,13 @@ type evidenceManifest struct {
 // torrents/info and torrents/trackers snapshots, the peer-wire capture and a
 // manifest.json listing every file with its size and sha256.
 func (r *rig) collectEvidence(out string, smoke *smokeResult) error {
-	// Every engine call carries its own 2-minute bound (dockerOutput,
-	// containerLogs); qBittorrent logins get 30 s each. No shared deadline, so
-	// one slow call cannot starve the rest.
-	ctx := context.Background()
+	// The run's context is the only bound: a failed read is noted and the
+	// collection goes on.
+	ctx := r.ctx
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return err
 	}
-	m := evidenceManifest{Profile: r.spec.name, CollectedAt: mdt(time.Now()), TimeZone: "America/Denver", RunDir: r.runDir, State: r.state, Smoke: smoke}
+	m := evidenceManifest{Profile: r.spec.name, Project: r.project, CollectedAt: mdt(time.Now()), TimeZone: "America/Denver", RunDir: r.runDir, State: r.state, Smoke: smoke}
 	note := func(err error) {
 		if err != nil {
 			m.Errors = append(m.Errors, err.Error())
@@ -64,13 +64,10 @@ func (r *rig) collectEvidence(out string, smoke *smokeResult) error {
 	}
 
 	// Tracker.
-	for _, name := range r.spec.trackerLogContainers {
-		raw, err := r.containerLogs(ctx, name)
+	for _, name := range r.spec.trackerLogServices {
+		raw, err := r.serviceLogs(ctx, name)
 		note(err)
 		note(writeRedacted(filepath.Join(mkdir(out, "tracker"), name+".log"), raw))
-	}
-	if _, err := os.Stat(filepath.Join(r.runDir, "tracker", "wire.jsonl")); err == nil {
-		note(copyRedacted(filepath.Join(r.runDir, "tracker", "wire.jsonl"), filepath.Join(out, "tracker", "wire.jsonl")))
 	}
 	if list, err := r.tracker.announces(ctx); err == nil {
 		note(writeJSON(filepath.Join(out, "tracker", "announces.json"), redactAnnounces(list)))
@@ -82,9 +79,9 @@ func (r *rig) collectEvidence(out string, smoke *smokeResult) error {
 	}
 
 	// Clients.
-	for _, c := range append([]rigClient{{"seeder", seederWebUI}, {"leecher", leecherWebUI}}, r.extraClients...) {
+	for _, c := range append([]rigClient{{"seeder"}, {"leecher"}}, r.extraClients...) {
 		dir := mkdir(out, c.role)
-		raw, err := r.containerLogs(ctx, "ptr-"+c.role)
+		raw, err := r.serviceLogs(ctx, c.service())
 		note(err)
 		note(writeRedacted(filepath.Join(dir, "container.log"), raw))
 		// qBittorrent's own log file under its profile dir.
@@ -94,18 +91,18 @@ func (r *rig) collectEvidence(out string, smoke *smokeResult) error {
 			}
 			return nil
 		})
-		q := newQbit(c.base)
-		lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		err = q.login(lctx)
-		cancel()
+		q, err := r.webUI(ctx, c.role)
 		if err != nil {
+			note(err)
+			continue
+		}
+		// One login attempt: a client that is gone is noted, not waited for.
+		if err := q.loginOnce(ctx); err != nil {
 			note(fmt.Errorf("%s login: %w", c.role, err))
 			continue
 		}
 		snap := func(name, path string) {
-			sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			defer cancel()
-			body, err := q.get(sctx, path)
+			body, err := q.get(ctx, path)
 			if err != nil {
 				note(err)
 				return
@@ -125,7 +122,7 @@ func (r *rig) collectEvidence(out string, smoke *smokeResult) error {
 	if _, err := os.Stat(filepath.Join(r.runDir, "capture", "sniff.jsonl")); err == nil {
 		note(copyRedacted(filepath.Join(r.runDir, "capture", "sniff.jsonl"), filepath.Join(mkdir(out, "capture"), "sniff.jsonl")))
 	}
-	raw, err := r.containerLogs(ctx, "ptr-capture")
+	raw, err := r.serviceLogs(ctx, captureService)
 	note(err)
 	note(writeRedacted(filepath.Join(mkdir(out, "capture"), "container.log"), raw))
 
@@ -167,12 +164,14 @@ func (r *rig) collectEvidence(out string, smoke *smokeResult) error {
 func (r *rig) inspectContainers(ctx context.Context) ([]manifestContainer, []error) {
 	var out []manifestContainer
 	var errs []error
-	names := append([]string{}, r.spec.containers...)
-	for _, c := range r.extraClients {
-		names = append(names, "ptr-"+c.role)
-	}
-	for _, name := range names {
-		raw, err := r.dockerOutput(ctx, "inspect", "--format", "{{.Config.Image}}|{{.Image}}|{{.State.Status}}", name)
+	for _, name := range r.services() {
+		id, err := r.container(ctx, name)
+		if err != nil {
+			out = append(out, manifestContainer{Name: name, State: "not found"})
+			errs = append(errs, err)
+			continue
+		}
+		raw, err := r.dockerOutput(ctx, "inspect", "--format", "{{.Config.Image}}|{{.Image}}|{{.State.Status}}", id)
 		if err != nil {
 			out = append(out, manifestContainer{Name: name, State: "inspect failed"})
 			errs = append(errs, err)

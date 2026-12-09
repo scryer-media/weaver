@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	wvGateway  = "172.30.0.1"
+	wvWeaverIP = "172.30.0.1"
 	wvPeer     = "172.30.0.1:19691"
 	wvLeecher  = "172.30.0.3:40001"
 	wvPeerID   = "-WV0170-weaver000001"
@@ -187,6 +187,29 @@ func TestReadProbe(t *testing.T) {
 	}
 }
 
+// TestParseProbeReport reads ptr-tools probe's report back into the same
+// judgement as an in-process read.
+func TestParseProbeReport(t *testing.T) {
+	hash, _ := hex.DecodeString(testHash)
+	reply := append([]byte(btProtocolHeader), 0, 0, 0, 0, 0, 0x10, 0, 0x04)
+	reply = append(append(reply, hash...), []byte(wvPeerID)...)
+	res, err := parseProbeReport([]byte(`{"bytes":"` + hex.EncodeToString(reply) + `","end":""}` + "\n"))
+	if err != nil || !res.Answered || res.InfoHash != testHash {
+		t.Fatalf("whole handshake: %+v %v", res, err)
+	}
+	res, err = parseProbeReport([]byte(`{"bytes":"","end":"eof"}`))
+	if err != nil || res.Answered || !res.Closed {
+		t.Fatalf("closed: %+v %v", res, err)
+	}
+	res, err = parseProbeReport([]byte(`{"bytes":"","end":"timeout"}`))
+	if err != nil || res.Answered || res.Closed {
+		t.Fatalf("held open: %+v %v", res, err)
+	}
+	if _, err := parseProbeReport([]byte("dial tcp: refused")); err == nil {
+		t.Fatal("a report that is not JSON was accepted")
+	}
+}
+
 // wvCapture is one complete capture holding events.
 func wvCapture(events ...sniffLine) []sniffLine {
 	c := []sniffLine{{Kind: "start", Note: "AF_PACKET open"}}
@@ -231,7 +254,7 @@ func wvHost(extra ...sniffLine) []sniffLine {
 
 func wvInput(variant string) weaverWireInput {
 	in := weaverWireInput{
-		Variant: variant, InfoHash: testHash, ControlHash: controlHash, Gateway: wvGateway, WeaverPort: 19691,
+		Variant: variant, InfoHash: testHash, ControlHash: controlHash, WeaverIP: wvWeaverIP, WeaverPort: 19691,
 		ClientKey: testClient, WeaverPeerID: wvPeerID, RequireEncryption: variant == "b",
 		Proxy: wvProxy("started", "completed", "stopped"), Host: wvHost(),
 		Lines: wvLines("started", "completed", "stopped"), Route: unit3dRoute,
@@ -295,7 +318,7 @@ func TestWeaverWireCatchesDiscovery(t *testing.T) {
 		t.Fatal("Weaver's ut_pex passed")
 	}
 	in = wvInput("a")
-	in.Host = wvHost(sniffLine{Kind: "lsd", Src: wvGateway + ":6771", Dst: "239.192.152.143:6771", InfoHashes: []string{testHash}})
+	in.Host = wvHost(sniffLine{Kind: "lsd", Src: wvWeaverIP + ":6771", Dst: "239.192.152.143:6771", InfoHashes: []string{testHash}})
 	if !hasFailure(judgeWeaverWire(in), "A: no LSD or DHT from Weaver for the private torrent") {
 		t.Fatal("LSD for the private torrent passed")
 	}

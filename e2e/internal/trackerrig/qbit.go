@@ -76,26 +76,33 @@ func (q *qbit) headers(req *http.Request) {
 	}
 }
 
+// login polls until the WebUI hands out a session.
 func (q *qbit) login(ctx context.Context) error {
 	return poll(ctx, "qBittorrent login at "+q.base, func() (bool, error) {
-		form := url.Values{"username": {"scryer"}, "password": {"scryer-pass"}}
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, q.base+"/api/v2/auth/login", strings.NewReader(form.Encode()))
-		q.headers(req)
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		resp, err := q.client.Do(req)
-		if err != nil {
-			return false, err
-		}
-		defer resp.Body.Close()
-		_, _ = io.Copy(io.Discard, resp.Body)
-		for _, c := range resp.Cookies() {
-			if c.Name == "SID" || strings.HasPrefix(c.Name, "QBT_SID") {
-				q.cookie = c.Name + "=" + c.Value
-				return true, nil
-			}
-		}
-		return false, fmt.Errorf("login HTTP %d without a session cookie", resp.StatusCode)
+		err := q.loginOnce(ctx)
+		return err == nil, err
 	})
+}
+
+// loginOnce asks the WebUI for a session once.
+func (q *qbit) loginOnce(ctx context.Context) error {
+	form := url.Values{"username": {"scryer"}, "password": {"scryer-pass"}}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, q.base+"/api/v2/auth/login", strings.NewReader(form.Encode()))
+	q.headers(req)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := q.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	for _, c := range resp.Cookies() {
+		if c.Name == "SID" || strings.HasPrefix(c.Name, "QBT_SID") {
+			q.cookie = c.Name + "=" + c.Value
+			return nil
+		}
+	}
+	return fmt.Errorf("login HTTP %d without a session cookie", resp.StatusCode)
 }
 
 func (q *qbit) do(ctx context.Context, method, path string, body io.Reader, contentType string) ([]byte, error) {

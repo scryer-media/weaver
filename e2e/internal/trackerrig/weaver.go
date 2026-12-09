@@ -10,13 +10,13 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -26,9 +26,8 @@ import (
 
 // ---- the weaver leg -----------------------------------------------------------
 //
-// `ptr-rig weaver` brings a profile up and holds a running Weaver (on the
-// engine host, outside the rig's containers) to a tracker file for the
-// profile's tracker:
+// `ptr-rig weaver` brings a profile up and holds a running Weaver (a
+// container on the rig network) to a tracker file for the profile's tracker:
 //
 //   - import: previewTrackerFile then applyTrackerFile, the preview's locked
 //     fields, its archive passwords by count only, a stale fingerprint
@@ -43,25 +42,26 @@ import (
 //     required, a seeding recommendation and two archive passwords): Weaver
 //     downloads from the seeder, the seeder leaves, the leecher downloads
 //     from Weaver alone under sniffers in its own namespace, the tracker
-//     proxy's and the host's; the tracker's own records hold Weaver's
+//     proxy's and Weaver's; the tracker's own records hold Weaver's
 //     lifecycle;
 //   - seeding (B): the torrent's resolved seeding terms come from the rule,
 //     a per-torrent "off" replaces one term, a pause resets the consecutive
 //     seeding counter and leaves the all-time one.
 //
-// Weaver announces to the tracker proxy's address on the rig network (a
-// loopback tracker is refused as not public); the rule's host pattern is that
-// address.
+// Weaver announces to the tracker proxy by its service name on the rig
+// network (the Weaver under test runs with WEAVER_E2E_LOCAL_TRACKERS=1, so a
+// local tracker is announced to); the rule's host pattern is that name.
 
 // weaverConfig is what the leg needs of the Weaver under test.
 type weaverConfig struct {
-	// base is its HTTP origin; keyFile holds an admin API key.
-	base    string
-	keyFile string
-	// peer is its BitTorrent listen address from the engine host.
-	peer string
-	// pidFile holds its process id (seedgoals' sleep cases freeze it).
-	pidFile string
+	// base is its HTTP origin; key an admin API key, empty where the Weaver
+	// trusts the caller's network.
+	base string
+	key  string
+	// container is its container on the rig network: the probe dials it,
+	// a sniffer shares its network namespace, and seedgoals' sleep cases
+	// pause it.
+	container string
 }
 
 type weaverAPI struct {
@@ -87,7 +87,9 @@ func (w *weaverAPI) gql(ctx context.Context, label, query string, vars map[strin
 		return reply, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+w.key)
+	if w.key != "" {
+		req.Header.Set("Authorization", "Bearer "+w.key)
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return reply, err
@@ -402,11 +404,15 @@ type weaverResult struct {
 }
 
 type weaverNet struct {
-	Gateway     string `json:"gateway"`
-	ProxyIP     string `json:"proxy_ip"`
-	ProxyName   string `json:"proxy_container"`
-	ProxyPort   int    `json:"proxy_port"`
-	AnnounceURL string `json:"weaver_announce_url_redacted"`
+	// WeaverIP is the Weaver under test's address on the rig network, and
+	// WeaverBasePort its first route's listen port.
+	WeaverIP       string `json:"weaver_ip"`
+	WeaverBasePort int    `json:"weaver_base_port"`
+	ProxyIP        string `json:"proxy_ip"`
+	ProxyName      string `json:"proxy_service"`
+	ProxyContainer string `json:"proxy_container"`
+	ProxyPort      int    `json:"proxy_port"`
+	AnnounceURL    string `json:"weaver_announce_url_redacted"`
 }
 
 type weaverWindow struct {
@@ -472,12 +478,8 @@ func (r *rig) weaverLeg(out string, cfg weaverConfig, keep bool) (err error) {
 		return err
 	}
 	defer transcript.Close()
-	key, err := os.ReadFile(cfg.keyFile)
-	if err != nil {
-		return fmt.Errorf("weaver API key: %w", err)
-	}
 	leg := &weaverLeg{r: r, cfg: cfg, res: res, out: out,
-		w: &weaverAPI{base: strings.TrimRight(cfg.base, "/"), key: strings.TrimSpace(string(key)), log: redactingWriter{transcript}}}
+		w: &weaverAPI{base: strings.TrimRight(cfg.base, "/"), key: strings.TrimSpace(cfg.key), log: redactingWriter{transcript}}}
 	defer func() {
 		if err != nil {
 			res.Error = err.Error()
@@ -496,9 +498,7 @@ func (r *rig) weaverLeg(out string, cfg weaverConfig, keep bool) (err error) {
 		if evErr := r.collectEvidence(out, nil); evErr != nil {
 			logf("evidence: %v", evErr)
 		}
-		for _, name := range leg.extra {
-			_, _ = r.dockerOutput(context.Background(), "rm", "-f", name)
-		}
+		leg.removeSidecars()
 		if !keep {
 			if downErr := r.down(); downErr != nil {
 				logf("down: %v", downErr)
@@ -525,7 +525,13 @@ func (l *weaverLeg) run() error {
 	if err := l.writeTorrent(); err != nil {
 		return err
 	}
-	l.seeder, l.leecher = newQbit(seederWebUI), newQbit(leecherWebUI)
+	var err error
+	if l.seeder, err = r.webUI(r.ctx, "seeder"); err != nil {
+		return err
+	}
+	if l.leecher, err = r.webUI(r.ctx, "leecher"); err != nil {
+		return err
+	}
 	for _, q := range []*qbit{l.seeder, l.leecher} {
 		if err := r.within(q.login); err != nil {
 			return fmt.Errorf("qBittorrent login %s: %w", q.base, err)
@@ -537,7 +543,11 @@ func (l *weaverLeg) run() error {
 		return err
 	}
 	// Step 5, variant A, with the compose capture in the leecher's namespace.
-	if err := l.transfer("a", "ptr-capture", filepath.Join(r.runDir, "capture", "sniff.jsonl"), false); err != nil {
+	capture, err := r.container(r.ctx, captureService)
+	if err != nil {
+		return err
+	}
+	if err := l.transfer("a", capture, filepath.Join(r.runDir, "capture", "sniff.jsonl"), false); err != nil {
 		return err
 	}
 	// Variant B: import it (with a stale-preview refusal on a changed rule),
@@ -546,10 +556,14 @@ func (l *weaverLeg) run() error {
 		return err
 	}
 	leecherB := filepath.Join(r.runDir, "capture", "sniff-leecher-b.jsonl")
-	if err := l.startSniffer("ptr-capture-leecher-b", "container:ptr-leecher", leecherB, "-http-ports", "6969,34000"); err != nil {
+	leecher, err := r.container(r.ctx, rigClient{role: "leecher"}.service())
+	if err != nil {
 		return err
 	}
-	if err := l.transfer("b", "ptr-capture-leecher-b", leecherB, true); err != nil {
+	if err := l.startSniffer(r.sidecar("capture-leecher-b"), "container:"+leecher, leecherB, "-http-ports", "6969,34000"); err != nil {
+		return err
+	}
+	if err := l.transfer("b", r.sidecar("capture-leecher-b"), leecherB, true); err != nil {
 		return err
 	}
 	if oracle, ok := r.tracker.(tableOracle); ok {
@@ -640,28 +654,44 @@ func (l *weaverLeg) ocelotClientUnset() error {
 	})
 }
 
-// network reads the rig network's gateway (the engine host as containers
-// see it) and the tracker proxy's address on it.
+// network reads the tracker proxy's address on the rig network and, for a
+// run with Weaver, Weaver's address there and its first listen port.
 func (l *weaverLeg) network() error {
 	r := l.r
-	name, port := "ptr-unit3d-proxy", 6969
-	if r.spec.name == "private-tracker-ocelot" {
-		name, port = "ptr-ocelot-proxy", 34000
-	}
+	name, port := r.proxyService(), r.proxyPort()
 	return r.within(func(ctx context.Context) error {
-		gw, err := r.dockerOutput(ctx, "network", "inspect", "ptr-net", "--format", "{{range .IPAM.Config}}{{.Gateway}}{{end}}")
+		proxy, err := r.container(ctx, name)
 		if err != nil {
 			return err
 		}
-		ip, err := r.dockerOutput(ctx, "inspect", name, "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}")
+		ip, err := r.containerIP(ctx, proxy)
 		if err != nil {
 			return err
 		}
-		l.res.Network = weaverNet{Gateway: strings.TrimSpace(string(gw)), ProxyIP: strings.TrimSpace(string(ip)), ProxyName: name, ProxyPort: port}
-		if net.ParseIP(l.res.Network.Gateway) == nil || net.ParseIP(l.res.Network.ProxyIP) == nil {
-			return fmt.Errorf("rig network: gateway %q, %s address %q", l.res.Network.Gateway, name, l.res.Network.ProxyIP)
+		l.res.Network = weaverNet{ProxyIP: ip, ProxyName: name, ProxyContainer: proxy, ProxyPort: port}
+		if l.w != nil {
+			if l.cfg.container == "" {
+				return fmt.Errorf("the weaver leg needs the Weaver under test's container")
+			}
+			if l.res.Network.WeaverIP, err = r.containerIP(ctx, l.cfg.container); err != nil {
+				return err
+			}
+			var data struct {
+				Settings struct {
+					Torrent struct {
+						BasePort int `json:"basePort"`
+					} `json:"torrent"`
+				} `json:"settings"`
+			}
+			if err := l.w.must(ctx, "settings: basePort", "{ settings { torrent { basePort } } }", nil, &data); err != nil {
+				return err
+			}
+			if data.Settings.Torrent.BasePort <= 0 {
+				return fmt.Errorf("Weaver's torrent basePort is %d", data.Settings.Torrent.BasePort)
+			}
+			l.res.Network.WeaverBasePort = data.Settings.Torrent.BasePort
 		}
-		l.host = l.res.Network.ProxyIP
+		l.host = name
 		l.clientKey = r.state.Keys[weaverClientRole]
 		if r.spec.name == "private-tracker-ocelot" {
 			l.announce = fmt.Sprintf("http://%s:%d/%s/announce", l.host, port, l.clientKey)
@@ -669,7 +699,7 @@ func (l *weaverLeg) network() error {
 			l.announce = fmt.Sprintf("http://%s:%d/announce/%s", l.host, port, l.clientKey)
 		}
 		l.res.Network.AnnounceURL = redactURL(l.announce)
-		logf("weaver: rig gateway %s, %s at %s; Weaver announces to %s", l.res.Network.Gateway, name, l.host, l.res.Network.AnnounceURL)
+		logf("weaver: Weaver at %s (base port %d), %s at %s; Weaver announces to %s", l.res.Network.WeaverIP, l.res.Network.WeaverBasePort, name, ip, l.res.Network.AnnounceURL)
 		return nil
 	})
 }
@@ -1038,14 +1068,15 @@ func (l *weaverLeg) transfer(variant, leecherCapture, leecherFile string, seedin
 	r, res, s := l.r, l.res, l.r.state
 	tag := strings.ToUpper(variant)
 	proxyFile := filepath.Join(r.runDir, "capture", "sniff-proxy-"+variant+".jsonl")
-	hostFile := filepath.Join(r.runDir, "capture", "sniff-host-"+variant+".jsonl")
-	if err := l.startSniffer("ptr-capture-proxy-"+variant, "container:"+l.res.Network.ProxyName, proxyFile, "-http-ports", fmt.Sprint(l.res.Network.ProxyPort)); err != nil {
+	hostFile := filepath.Join(r.runDir, "capture", "sniff-weaver-"+variant+".jsonl")
+	proxySniffer, weaverSniffer := r.sidecar("capture-proxy-"+variant), r.sidecar("capture-weaver-"+variant)
+	if err := l.startSniffer(proxySniffer, "container:"+l.res.Network.ProxyContainer, proxyFile, "-http-ports", fmt.Sprint(l.res.Network.ProxyPort)); err != nil {
 		return err
 	}
-	// The host's namespace: Weaver's own UDP (LSD, DHT); TCP only on the
-	// ports its sessions may take (a route's session takes the next free one
-	// from the base port).
-	if err := l.startSniffer("ptr-capture-host-"+variant, "host", hostFile, "-ports", sessionPorts(portOf(l.cfg.peer))); err != nil {
+	// Weaver's namespace: its own UDP (LSD, DHT); TCP only on the ports its
+	// sessions may take (a route's session takes the next free one from the
+	// base port).
+	if err := l.startSniffer(weaverSniffer, "container:"+l.cfg.container, hostFile, "-ports", sessionPorts(l.res.Network.WeaverBasePort)); err != nil {
 		return err
 	}
 	from := time.Now()
@@ -1113,10 +1144,10 @@ func (l *weaverLeg) transfer(variant, leecherCapture, leecherFile string, seedin
 
 	// The plaintext probe, at the port Weaver announced: Weaver answers a
 	// plaintext handshake under A and refuses one under B.
-	peerAddr := net.JoinHostPort(ipOf(l.cfg.peer), weaverStarted.Port)
+	peerAddr := net.JoinHostPort(l.res.Network.WeaverIP, weaverStarted.Port)
 	var probe probeResult
 	if err := r.within(func(ctx context.Context) (err error) {
-		probe, err = plaintextProbe(ctx, peerAddr, s.InfoHash)
+		probe, err = l.plaintextProbe(ctx, "probe-"+variant, peerAddr, s.InfoHash)
 		return err
 	}); err != nil {
 		return err
@@ -1211,7 +1242,7 @@ func (l *weaverLeg) transfer(variant, leecherCapture, leecherFile string, seedin
 	}
 
 	// LSD positive controls: the leecher's announce of the public control
-	// torrent, in its own namespace and the host's.
+	// torrent, in its own namespace and Weaver's.
 	for _, file := range []string{leecherFile, hostFile} {
 		if err := l.waitLSDControl(file); err != nil {
 			return err
@@ -1261,7 +1292,7 @@ func (l *weaverLeg) transfer(variant, leecherCapture, leecherFile string, seedin
 	}
 
 	// The captures end; the verdicts read them once.
-	for _, name := range []string{leecherCapture, "ptr-capture-proxy-" + variant, "ptr-capture-host-" + variant} {
+	for _, name := range []string{leecherCapture, proxySniffer, weaverSniffer} {
 		if err := l.stopSniffer(name); err != nil {
 			return err
 		}
@@ -1286,7 +1317,7 @@ func (l *weaverLeg) transfer(variant, leecherCapture, leecherFile string, seedin
 		return err
 	}
 	in := weaverWireInput{
-		Variant: variant, InfoHash: s.InfoHash, ControlHash: s.ControlInfoHash, Gateway: l.res.Network.Gateway,
+		Variant: variant, InfoHash: s.InfoHash, ControlHash: s.ControlInfoHash, WeaverIP: l.res.Network.WeaverIP,
 		WeaverPort: portOf(peerAddr), ClientKey: l.clientKey, WeaverPeerID: weaverStarted.PeerID,
 		RequireEncryption: variant == "b", Ocelot: r.spec.name == "private-tracker-ocelot",
 		Leecher: leecherCap, Proxy: proxyCap, Host: hostCap, Lines: lines, Route: routeFor(r.spec.name),
@@ -1434,12 +1465,12 @@ func (l *weaverLeg) waitLSDControl(file string) error {
 	})
 }
 
-// startSniffer runs ptr-tools sniff in network (host, or container:<name>),
-// writing to file under the run's capture directory, and waits for its
-// start line.
+// startSniffer runs ptr-tools sniff as the container name in network
+// (container:<id>, a namespace of the rig), writing to file under the run's
+// capture directory, and waits for its start line.
 func (l *weaverLeg) startSniffer(name, network, file string, args ...string) error {
 	r := l.r
-	_, _ = r.dockerOutput(context.Background(), "rm", "-f", name)
+	_, _ = r.dockerOutput(r.ctx, "rm", "-f", name)
 	_ = os.Remove(file)
 	run := []string{"run", "-d", "--name", name, "--network", network, "--cap-add", "NET_RAW", "--cap-add", "NET_ADMIN",
 		"-v", filepath.Join(r.runDir, "capture") + ":/ptr/capture", "ptr-tools:local", "sniff", "-out", "/ptr/capture/" + filepath.Base(file)}
@@ -1466,26 +1497,18 @@ func (l *weaverLeg) startSniffer(name, network, file string, args ...string) err
 	})
 }
 
-// stopSniffer ends a sniffer the way stopCapture ends ptr-capture.
+// stopSniffer ends a sniffer the way stopCapture ends the capture service.
 func (l *weaverLeg) stopSniffer(name string) error {
-	r := l.r
-	if err := r.within(func(ctx context.Context) error {
-		cmd := exec.CommandContext(ctx, r.docker, "stop", "--timeout", "600", name)
-		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-		return cmd.Run()
-	}); err != nil {
-		return fmt.Errorf("stop %s: %w", name, err)
+	return l.r.within(func(ctx context.Context) error { return l.r.stopGracefully(ctx, name, name) })
+}
+
+// removeSidecars removes the containers the leg started itself. It runs at
+// teardown, after the run's context may have ended.
+func (l *weaverLeg) removeSidecars() {
+	ctx := context.WithoutCancel(l.r.ctx)
+	for _, name := range l.extra {
+		_, _ = l.r.dockerOutput(ctx, "rm", "-f", name)
 	}
-	return r.within(func(ctx context.Context) error {
-		out, err := r.dockerOutput(ctx, "inspect", "--format", "{{.State.ExitCode}}", name)
-		if err != nil {
-			return err
-		}
-		if code := strings.TrimSpace(string(out)); code != "0" {
-			return fmt.Errorf("%s exited %s after SIGTERM, not 0", name, code)
-		}
-		return nil
-	})
 }
 
 // collect copies the leg's own captures, sniffer logs and Weaver's torrent
@@ -1497,15 +1520,16 @@ func (l *weaverLeg) collect() {
 		_ = copyRedacted(path, filepath.Join(dir, filepath.Base(path)))
 	}
 	for _, name := range l.extra {
-		raw, _ := l.r.containerLogs(context.Background(), name)
-		_ = writeRedacted(filepath.Join(dir, name+".log"), raw)
+		raw, _ := l.r.containerLogs(l.r.ctx, name)
+		_ = writeRedacted(filepath.Join(dir, strings.TrimPrefix(name, l.r.project+"-")+".log"), raw)
 	}
 	if l.torrentPath != "" {
 		_ = copyRedacted(l.torrentPath, filepath.Join(mkdir(l.out, "rig"), "weaver.torrent"))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if rules, err := l.rules(ctx); err == nil {
+	if l.w == nil {
+		return
+	}
+	if rules, err := l.rules(l.r.ctx); err == nil {
 		_ = writeJSON(filepath.Join(l.out, "weaver", "tracker-rules.json"), rules)
 	}
 }
@@ -1524,42 +1548,59 @@ type probeResult struct {
 }
 
 // plaintextProbe sends a plaintext BitTorrent handshake for infoHash to
-// addr and reads until a whole handshake came back or the peer closed. The
+// addr from inside the rig network (ptr-tools probe, as the sidecar name)
+// and reads until a whole handshake came back or the peer closed. The run's
 // context bounds the read.
-func plaintextProbe(ctx context.Context, addr, infoHash string) (probeResult, error) {
-	var res probeResult
-	hash, err := hex.DecodeString(infoHash)
-	if err != nil || len(hash) != 20 {
-		return res, fmt.Errorf("infohash %q", infoHash)
-	}
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", addr)
+func (l *weaverLeg) plaintextProbe(ctx context.Context, name, addr, infoHash string) (probeResult, error) {
+	r := l.r
+	network, err := r.rigNetwork(ctx)
 	if err != nil {
-		return res, fmt.Errorf("probe dial %s: %w", addr, err)
+		return probeResult{}, err
 	}
-	defer conn.Close()
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
+	name = r.sidecar(name)
+	_, _ = r.dockerOutput(ctx, "rm", "-f", name)
+	l.extra = append(l.extra, name)
+	out, err := r.dockerOutput(ctx, "run", "--name", name, "--network", network, "ptr-tools:local",
+		"probe", "-addr", addr, "-infohash", infoHash)
+	if err != nil {
+		return probeResult{}, err
 	}
-	msg := append([]byte(btProtocolHeader), make([]byte, 8)...)
-	msg = append(msg, hash...)
-	msg = append(msg, []byte(weaverProbePeer)...)
-	if _, err := conn.Write(msg); err != nil {
-		return res, fmt.Errorf("probe write: %w", err)
+	return parseProbeReport(out)
+}
+
+// parseProbeReport reads ptr-tools probe's line back into what readProbe
+// judges.
+func parseProbeReport(out []byte) (probeResult, error) {
+	var report struct {
+		Bytes string `json:"bytes"`
+		End   string `json:"end"`
 	}
-	buf := make([]byte, 0, 68)
-	chunk := make([]byte, 68)
+	if err := json.Unmarshal(bytes.TrimSpace(out), &report); err != nil {
+		return probeResult{}, fmt.Errorf("probe report %q: %w", snippet(out), err)
+	}
+	buf, err := hex.DecodeString(report.Bytes)
+	if err != nil {
+		return probeResult{}, fmt.Errorf("probe bytes %q: %w", report.Bytes, err)
+	}
 	var readErr error
-	for len(buf) < 68 {
-		n, err := conn.Read(chunk[:68-len(buf)])
-		buf = append(buf, chunk[:n]...)
-		if err != nil {
-			readErr = err
-			break
-		}
+	switch report.End {
+	case "":
+	case "eof":
+		readErr = io.EOF
+	case "timeout":
+		readErr = probeTimeout{}
+	default:
+		readErr = errors.New(report.End)
 	}
 	return readProbe(buf, readErr)
 }
+
+// probeTimeout is a read that ended at a deadline.
+type probeTimeout struct{}
+
+func (probeTimeout) Error() string   { return "i/o timeout" }
+func (probeTimeout) Timeout() bool   { return true }
+func (probeTimeout) Temporary() bool { return true }
 
 const btProtocolHeader = "\x13BitTorrent protocol"
 
@@ -1595,9 +1636,9 @@ type weaverWireInput struct {
 	Variant     string
 	InfoHash    string
 	ControlHash string
-	// Gateway is the engine host's address on the rig network: Weaver's
-	// address as the leecher sees it.
-	Gateway    string
+	// WeaverIP is Weaver's address on the rig network, as the leecher sees
+	// it.
+	WeaverIP   string
 	WeaverPort int
 	ClientKey  string
 	// WeaverPeerID is the peer_id of Weaver's session in this variant.
@@ -1605,7 +1646,7 @@ type weaverWireInput struct {
 	RequireEncryption bool
 	Ocelot            bool
 	// Leecher, Proxy and Host are the sniffers in the leecher's, the tracker
-	// proxy's and the engine host's namespaces.
+	// proxy's and Weaver's namespaces.
 	Leecher, Proxy, Host []sniffLine
 	// Lines are the tracker proxy's request log.
 	Lines []announceLine
@@ -1637,8 +1678,8 @@ func judgeWeaverWire(in weaverWireInput) []smokeCheck {
 	add := func(name string, ok bool, format string, args ...any) {
 		checks = append(checks, smokeCheck{Name: tag + ": " + name, OK: ok, Detail: fmt.Sprintf(format, args...)})
 	}
-	fromWeaver := func(ev sniffLine) bool { return ipOf(ev.Src) == in.Gateway }
-	weaverStream := func(ev sniffLine) bool { return ipOf(ev.Src) == in.Gateway || ipOf(ev.Dst) == in.Gateway }
+	fromWeaver := func(ev sniffLine) bool { return ipOf(ev.Src) == in.WeaverIP }
+	weaverStream := func(ev sniffLine) bool { return ipOf(ev.Src) == in.WeaverIP || ipOf(ev.Dst) == in.WeaverIP }
 
 	// ---- the leecher's namespace: Weaver's peer wire -----------------------
 	captureOK, integrity := captureIntegrity(in.Leecher)
@@ -1677,16 +1718,16 @@ func judgeWeaverWire(in weaverWireInput) []smokeCheck {
 	add("leecher capture complete", captureOK, "%s", integrity)
 	if in.RequireEncryption {
 		add("Weaver's peer streams are MSE from the first bytes", captureOK && opaque > 0 && plain == 0,
-			"streams with Weaver (%s): %d directions opaque from the first bytes, %d plaintext handshakes", in.Gateway, opaque, plain)
+			"streams with Weaver (%s): %d directions opaque from the first bytes, %d plaintext handshakes", in.WeaverIP, opaque, plain)
 	} else {
 		add("Weaver's handshake: DHT bit clear", captureOK && weaverHandshakes > 0 && dhtSet == 0,
 			"%d plaintext handshakes from Weaver (%s) %v, %d with the DHT bit set; %d opaque directions (plaintext is acceptable without required encryption)",
-			weaverHandshakes, in.Gateway, firstN(handshakeDetail, 3), dhtSet, opaque)
+			weaverHandshakes, in.WeaverIP, firstN(handshakeDetail, 3), dhtSet, opaque)
 		add("Weaver's extension handshake offers no ut_pex", captureOK && extFromWeaver > 0 && pexOffered == 0 && pexMessages == 0,
 			"%d BEP 10 handshakes from Weaver, %d offering ut_pex, %d ut_pex messages on Weaver's streams", extFromWeaver, pexOffered, pexMessages)
 	}
 
-	// ---- the host's namespace: Weaver's LSD and DHT -------------------------
+	// ---- Weaver's namespace: its LSD and DHT ---------------------------------
 	hostOK, hostIntegrity := captureIntegrity(in.Host)
 	var lsdControl, lsdPrivate, dht []string
 	for _, ev := range in.Host {
@@ -1706,7 +1747,7 @@ func judgeWeaverWire(in weaverWireInput) []smokeCheck {
 		}
 	}
 	add("no LSD or DHT from Weaver for the private torrent", hostOK && len(lsdControl) > 0 && len(lsdPrivate) == 0 && len(dht) == 0,
-		"host capture: %s; LSD naming the public control torrent (positive control, the leecher's): %d %v; LSD naming the private torrent: %d %v; DHT datagrams on Weaver's port %d: %d %v",
+		"capture in Weaver's namespace: %s; LSD naming the public control torrent (positive control, the leecher's): %d %v; LSD naming the private torrent: %d %v; DHT datagrams on Weaver's port %d: %d %v",
 		hostIntegrity, len(lsdControl), firstN(lsdControl, 2), len(lsdPrivate), lsdPrivate, in.WeaverPort, len(dht), firstN(dht, 3))
 
 	// ---- the tracker's log: Weaver's lifecycle -------------------------------

@@ -46,11 +46,18 @@ const (
 
 type ocelotTracker struct {
 	rig *rig
-	web string
+	// web is Gazelle's published address, proxy the Ocelot proxy's.
+	web   string
+	proxy string
 }
 
-func newOcelotTracker(r *rig, web string) *ocelotTracker {
-	return &ocelotTracker{rig: r, web: web}
+// bind reads the published addresses of Gazelle and the Ocelot proxy.
+func (t *ocelotTracker) bind(ctx context.Context) (err error) {
+	if t.web, err = t.rig.hostURL(ctx, "gazelle-web", 80); err != nil {
+		return err
+	}
+	t.proxy, err = t.rig.hostURL(ctx, "ocelot-proxy", 34000)
+	return err
 }
 
 // session returns a client with its own cookie jar that never follows a
@@ -99,8 +106,8 @@ func (t *ocelotTracker) waitReady(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	if err := poll(ctx, "ocelot via ptr-ocelot-proxy", func() (bool, error) {
-		code, err := getStatus(ctx, "http://127.0.0.1:19340/"+ocelotSiteSecret+"/report?get=stats")
+	if err := poll(ctx, "ocelot via ocelot-proxy", func() (bool, error) {
+		code, err := getStatus(ctx, t.proxy+"/"+ocelotSiteSecret+"/report?get=stats")
 		if err != nil {
 			return false, err
 		}
@@ -328,12 +335,20 @@ func (t *ocelotTracker) userRow(ctx context.Context, username string) (string, s
 }
 
 func (t *ocelotTracker) mysql(ctx context.Context, query string) (string, error) {
-	out, err := t.rig.dockerOutput(ctx, "exec", "ptr-gazelle-mysql", "mysql", "-ugazelle", "-ppassword", "gazelle", "-N", "-B", "-e", query)
+	db, err := t.rig.container(ctx, "gazelle-mysql")
+	if err != nil {
+		return "", err
+	}
+	out, err := t.rig.dockerOutput(ctx, "exec", db, "mysql", "-ugazelle", "-ppassword", "gazelle", "-N", "-B", "-e", query)
 	return string(out), err
 }
 
 func (t *ocelotTracker) pg(ctx context.Context, query string) (string, error) {
-	out, err := t.rig.dockerOutput(ctx, "exec", "ptr-gazelle-pg", "psql", "-U", "nyala", "-d", "gz", "-At", "-c", query)
+	db, err := t.rig.container(ctx, "gazelle-pg")
+	if err != nil {
+		return "", err
+	}
+	out, err := t.rig.dockerOutput(ctx, "exec", db, "psql", "-U", "nyala", "-d", "gz", "-At", "-c", query)
 	return string(out), err
 }
 
@@ -351,21 +366,21 @@ func (t *ocelotTracker) announceURL(key string) string {
 }
 
 func (t *ocelotTracker) macAnnounceURL(key string) string {
-	return "http://127.0.0.1:19340/" + key + "/announce"
+	return t.proxy + "/" + key + "/announce"
 }
 
 func (t *ocelotTracker) describe() []string {
 	return []string{
-		"tracker        ptr-ocelot via ptr-ocelot-proxy  http://127.0.0.1:19340 (containers: http://ocelot-proxy:34000)",
-		"site           Gazelle http://127.0.0.1:19701, Sysop " + ocelotSysop + " / " + ocelotPassword + "; clients ptrseeder, ptrleecher, ptrclient (same password)",
-		"tracker log    `docker logs ptr-ocelot-proxy` (one JSON line per request, msec times) and `docker logs ptr-ocelot`",
+		"tracker        ocelot via ocelot-proxy  " + t.proxy + " (containers: http://ocelot-proxy:34000)",
+		"site           Gazelle " + t.web + ", Sysop " + ocelotSysop + " / " + ocelotPassword + "; clients ptrseeder, ptrleecher, ptrclient (same password)",
+		"tracker log    ocelot-proxy's container log (one JSON line per request, msec times) and ocelot's",
 	}
 }
 
 // announces reads the proxy's access log: Ocelot's own log has no event
 // field. Times are the proxy's $msec (request end, millisecond resolution).
 func (t *ocelotTracker) announces(ctx context.Context) ([]announceLine, error) {
-	raw, err := t.rig.containerLogs(ctx, "ptr-ocelot-proxy")
+	raw, err := t.rig.serviceLogs(ctx, "ocelot-proxy")
 	if err != nil {
 		return nil, err
 	}
