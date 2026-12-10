@@ -311,7 +311,10 @@ func createRefusals() []refusal {
 		{"a .torrent too large", "admin", src(uploadRoot+"/bad/large.bin", map[string]any{"format": "HYBRID", "pieceLength": 16384}), "TORRENT_TOO_LARGE"},
 		{"a tracker that is no URL", "admin", src(uploadRoot+"/single.bin", map[string]any{"trackers": [][]string{{"not a url"}}}), "TORRENT_OPTIONS_INVALID"},
 		{"a web seed that is no URL", "admin", src(uploadRoot+"/single.bin", map[string]any{"webSeeds": []string{"::"}}), "TORRENT_OPTIONS_INVALID"},
-		{"a CONTROL key outside the download folders", "control", src("/config/weaver.toml", nil), "FORBIDDEN"},
+		{"a CONTROL key outside the download folders", "control", src("/etc/hostname", nil), "FORBIDDEN"},
+		// A missing path outside the folders is refused as missing, not as
+		// outside (posting::placed_torrent_source): pinned as it is today.
+		{"a CONTROL key, a missing path outside the download folders", "control", src("/etc/weaver-e2e-missing", nil), "INVALID_INPUT"},
 		{"a CONTROL key naming the complete folder itself", "control", src("/data/complete", nil), "FORBIDDEN"},
 		{"a READ key", "read", src(uploadRoot+"/single.bin", nil), "FORBIDDEN"},
 	}
@@ -612,7 +615,8 @@ func (u *uploadRun) facade(jobs []made) error {
 		{"addTask with torrentFilePath", "admin", "addTask", url.Values{"sourcePath": {uploadRoot + "/single.bin"}, "torrentFilePath": {"/data/x.torrent"}}, 400},
 		{"addTask with a relative path", "admin", "addTask", url.Values{"sourcePath": {"upload-e2e/single.bin"}}, 400},
 		{"addTask with no sourcePath", "admin", "addTask", url.Values{}, 400},
-		{"addTask outside the download folders, CONTROL key", "control", "addTask", url.Values{"sourcePath": {"/config/weaver.toml"}}, 403},
+		{"addTask outside the download folders, CONTROL key", "control", "addTask", url.Values{"sourcePath": {"/etc/hostname"}}, 403},
+		{"addTask a missing path outside the download folders, CONTROL key", "control", "addTask", url.Values{"sourcePath": {"/etc/weaver-e2e-missing"}}, 400},
 		{"addTask too large a .torrent", "admin", "addTask", url.Values{"sourcePath": {uploadRoot + "/bad/large.bin"}, "format": {"hybrid"}, "pieceSize": {"16384"}, "startSeeding": {"false"}}, 409},
 		{"addTask a link out of the folder", "admin", "addTask", url.Values{"sourcePath": {uploadRoot + "/bad/linkout"}, "startSeeding": {"false"}}, 409},
 		{"torrentFile of no task", "admin", "torrentFile", url.Values{"taskID": {"2000000000"}}, 404},
