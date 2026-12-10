@@ -137,7 +137,7 @@ func (r *rig) smoke(out, plainMode string, keep bool) (err error) {
 		return err
 	}
 	res.Announces = append(res.Announces, started)
-	completed, err := r.waitAnnounce(func(a announceLine) bool { return a.Key == key && a.PeerID == started.PeerID && a.Event == "completed" })
+	completed, completedAt, err := r.waitAnnounceFrom(0, func(a announceLine) bool { return a.Key == key && a.PeerID == started.PeerID && a.Event == "completed" })
 	if err != nil {
 		return err
 	}
@@ -152,8 +152,10 @@ func (r *rig) smoke(out, plainMode string, keep bool) (err error) {
 		} else {
 			logf("waiting for the leecher's own plain re-announce (libtorrent waits max(interval, min_announce_interval))")
 		}
-		plain, err := r.waitAnnounce(func(a announceLine) bool {
-			return a.Key == key && a.PeerID == started.PeerID && a.Event == "" && a.Time.After(completed.Time)
+		// After the completed line in the log, a plain one in the same
+		// millisecond included.
+		plain, _, err := r.waitAnnounceFrom(completedAt+1, func(a announceLine) bool {
+			return a.Key == key && a.PeerID == started.PeerID && a.Event == ""
 		})
 		if err != nil {
 			return err
@@ -363,26 +365,56 @@ func routeFor(profile string) func([]string) (string, string) {
 	return nil
 }
 
-// waitAnnounce polls the tracker log every 2 s (a proxy log read is a full
-// container log read).
+// waitAnnounce waits for the first announce in the whole tracker log that
+// match accepts.
 func (r *rig) waitAnnounce(match func(announceLine) bool) (announceLine, error) {
+	found, _, err := r.waitAnnounceFrom(0, match)
+	return found, err
+}
+
+// announceMark is how many lines the tracker log holds now. Taken before an
+// action, it marks where the lines the action causes begin: the log's own
+// order, not the harness clock, which is not the tracker's.
+func (r *rig) announceMark() (int, error) {
+	var n int
+	err := r.within(func(ctx context.Context) error {
+		list, err := r.tracker.announces(ctx)
+		n = len(list)
+		return err
+	})
+	return n, err
+}
+
+// waitAnnounceFrom polls the tracker log every 2 s (a proxy log read is a
+// full container log read) for the first announce at or past line mark that
+// match accepts, and returns it with its line. To wait for a line after an
+// anchor line, pass the anchor's line plus one.
+func (r *rig) waitAnnounceFrom(mark int, match func(announceLine) bool) (announceLine, int, error) {
 	var found announceLine
+	at := -1
 	err := r.within(func(ctx context.Context) error {
 		return pollEvery(ctx, "tracker log line", 2*time.Second, func() (bool, error) {
 			list, err := r.tracker.announces(ctx)
 			if err != nil {
 				return false, err
 			}
-			for _, a := range list {
-				if a.Action == "announce" && match(a) {
-					found = a
-					return true, nil
-				}
-			}
-			return false, nil
+			var ok bool
+			found, at, ok = announceFrom(list, mark, match)
+			return ok, nil
 		})
 	})
-	return found, err
+	return found, at, err
+}
+
+// announceFrom is the first announce of list at or past line mark that
+// match accepts, with its line.
+func announceFrom(list []announceLine, mark int, match func(announceLine) bool) (announceLine, int, bool) {
+	for i := max(mark, 0); i < len(list); i++ {
+		if a := list[i]; a.Action == "announce" && match(a) {
+			return a, i, true
+		}
+	}
+	return announceLine{}, -1, false
 }
 
 type sniffLine struct {

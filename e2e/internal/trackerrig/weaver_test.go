@@ -254,7 +254,7 @@ func wvInput(variant string) weaverWireInput {
 		ClientKey: testClient, WeaverPeerID: wvPeerID, RequireEncryption: variant == "b",
 		Proxy: wvProxy("started", "completed", "stopped"), Host: wvHost(),
 		Lines: wvLines("started", "completed", "stopped"), Route: unit3dRoute,
-		From: time.Date(2026, 10, 30, 2, 0, 0, 0, time.UTC), Through: time.Date(2026, 10, 30, 2, 1, 0, 0, time.UTC),
+		From: 0, Through: 2,
 	}
 	if variant == "b" {
 		in.Leecher = wvCapture(
@@ -366,9 +366,25 @@ func TestWeaverWireLifecycle(t *testing.T) {
 	}
 	in = wvInput("a")
 	in.Lines = wvLines("started", "completed", "stopped")
-	in.Through = in.Lines[1].Time
+	in.Through = 1
 	if !hasFailure(judgeWeaverWire(in), "A: Weaver's lifecycle in the tracker log, each once") {
 		t.Fatal("a stopped announce outside the window counted")
+	}
+	// The window is the log's lines, not its clock: lines stamped before
+	// the session's start but logged after its mark count, and an earlier
+	// session's stopped line before the mark does not.
+	in = wvInput("a")
+	in.Lines = append(wvLines("stopped"), wvLines("started", "completed", "stopped")...)
+	for i := range in.Lines {
+		in.Lines[i].Time = time.Date(2026, 10, 30, 2, 0, 0, 0, time.UTC)
+	}
+	in.From, in.Through = 1, 3
+	if hasFailure(judgeWeaverWire(in), "A: Weaver's lifecycle in the tracker log, each once") {
+		t.Fatal("the session's own lines, in one millisecond, did not count once each")
+	}
+	in.From = 0
+	if !hasFailure(judgeWeaverWire(in), "A: Weaver's lifecycle in the tracker log, each once") {
+		t.Fatal("a stopped line before the mark counted")
 	}
 	in = wvInput("a")
 	in.Proxy = wvCapture(sniffLine{Kind: "http_request", Conn: "c", URI: wvProxyURI + "?event=started"},
@@ -409,5 +425,53 @@ func TestRawQuery(t *testing.T) {
 	}
 	if len(rawQuery("not json")) != 0 {
 		t.Fatal("garbage parsed")
+	}
+}
+
+// A wait after an action matches the log's lines from the mark taken
+// before it, whatever their times say against the harness clock.
+func TestAnnounceFromMark(t *testing.T) {
+	at := func(ms int) time.Time { return time.Date(2026, 12, 10, 0, 37, 31, ms*int(time.Millisecond), time.UTC) }
+	list := []announceLine{
+		{Time: at(100), Action: "announce", Key: "s", Event: "started"},
+		{Time: at(200), Action: "health"},
+		{Time: at(762), Action: "announce", Key: "s", Event: "stopped"},
+		{Time: at(762), Action: "announce", Key: "s", Event: ""},
+	}
+	stopped := func(a announceLine) bool { return a.Key == "s" && a.Event == "stopped" }
+	// The harness read 31.800 before stopping; the tracker logged the
+	// stopped at 31.762 on its own clock, after the mark.
+	if a, i, ok := announceFrom(list, 2, stopped); !ok || i != 2 || !a.Time.Equal(at(762)) {
+		t.Fatalf("stopped after the mark: %v %d %v", a, i, ok)
+	}
+	// One logged before the mark does not match.
+	early := append([]announceLine{{Time: at(900), Action: "announce", Key: "s", Event: "stopped"}}, list[:2]...)
+	if _, _, ok := announceFrom(early, 1, stopped); ok {
+		t.Fatal("a stopped line before the mark matched")
+	}
+	// A follow-up in the same millisecond as its anchor matches by line.
+	plain := func(a announceLine) bool { return a.Key == "s" && a.Event == "" }
+	if _, i, ok := announceFrom(list, 2+1, plain); !ok || i != 3 {
+		t.Fatalf("same-millisecond follow-up: %d %v", i, ok)
+	}
+	// Only announces match, and a mark past the log matches nothing.
+	if _, _, ok := announceFrom(list, 1, func(a announceLine) bool { return a.Action == "health" }); ok {
+		t.Fatal("a health line matched")
+	}
+	if _, _, ok := announceFrom(list, len(list), stopped); ok {
+		t.Fatal("a mark past the log matched")
+	}
+}
+
+func TestSessionLines(t *testing.T) {
+	lines := wvLines("started", "completed", "", "stopped")
+	if got := sessionLines(lines, 1, 2); len(got) != 2 || got[0].Event != "completed" || got[1].Event != "" {
+		t.Fatalf("lines 1 through 2: %v", got)
+	}
+	if got := sessionLines(lines, 0, 99); len(got) != 4 {
+		t.Fatalf("through past the log: %d", len(got))
+	}
+	if got := sessionLines(lines, 3, 2); got != nil {
+		t.Fatalf("empty window: %v", got)
 	}
 }

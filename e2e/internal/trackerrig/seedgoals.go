@@ -362,7 +362,10 @@ type goalRunner struct {
 	oracle creditOracle
 	out    string
 	key    string
-	from   time.Time
+	// from is the tracker log's length, and fromCapture the proxy
+	// capture's, when the client's run began: its lines come after them.
+	from        int
+	fromCapture int
 
 	seeder, leecher, leecher2 *qbit
 }
@@ -488,7 +491,13 @@ func (g *goalRunner) run() error {
 	}); err != nil {
 		return err
 	}
-	g.from = time.Now()
+	var err error
+	if g.from, err = r.announceMark(); err != nil {
+		return err
+	}
+	if g.fromCapture, err = captureMark(proxyFile); err != nil {
+		return err
+	}
 	if err := r.within(g.c.add); err != nil {
 		return err
 	}
@@ -522,8 +531,8 @@ func (g *goalRunner) run() error {
 	}); err != nil {
 		return err
 	}
-	started, err := r.waitAnnounce(func(a announceLine) bool {
-		return a.Key == g.key && a.Event == "started" && !a.Time.Before(g.from)
+	started, _, err := r.waitAnnounceFrom(g.from, func(a announceLine) bool {
+		return a.Key == g.key && a.Event == "started"
 	})
 	if err != nil {
 		return fmt.Errorf("client's started announce: %w", err)
@@ -538,12 +547,15 @@ func (g *goalRunner) run() error {
 		"downloaded %d of %d bytes; completed announce at %s (left %s)", done.Downloaded, s.Size, mdt(completed.Time), completed.Left)
 
 	// The seeder leaves.
-	stopAt := time.Now()
+	stopAt, err := r.announceMark()
+	if err != nil {
+		return err
+	}
 	if err := r.within(func(ctx context.Context) error { return g.seeder.stop(ctx, s.InfoHash) }); err != nil {
 		return err
 	}
-	if _, err := r.waitAnnounce(func(a announceLine) bool {
-		return a.Key == s.Keys["seeder"] && a.Event == "stopped" && !a.Time.Before(stopAt)
+	if _, _, err := r.waitAnnounceFrom(stopAt, func(a announceLine) bool {
+		return a.Key == s.Keys["seeder"] && a.Event == "stopped"
 	}); err != nil {
 		return fmt.Errorf("seeder's stopped announce: %w", err)
 	}
@@ -572,7 +584,7 @@ func (g *goalRunner) ratio() (announceLine, error) {
 	if _, err := g.leech(g.leecher, "leecher", "leecher 1", s.Torrents["leecher"], filepath.Join(r.runDir, "leecher", "downloads", s.Payload)); err != nil {
 		return announceLine{}, err
 	}
-	l1Stopped, err := g.leaveSwarm(g.leecher, "leecher", "leecher 1")
+	_, l1StoppedAt, err := g.leaveSwarm(g.leecher, "leecher", "leecher 1")
 	if err != nil {
 		return announceLine{}, err
 	}
@@ -588,8 +600,10 @@ func (g *goalRunner) ratio() (announceLine, error) {
 		"state %s, uploaded %d, downloaded %d, client ratio %.4f", st.State, st.Uploaded, st.Downloaded, st.Ratio)
 
 	// The client's next plain announce tells the tracker what leecher 1 took.
-	plain, err := r.waitAnnounce(func(a announceLine) bool {
-		return a.Key == g.key && a.Event == "" && a.Left == "0" && a.Time.After(l1Stopped.Time)
+	// After leecher 1's stopped line in the log, one in the same
+	// millisecond included.
+	plain, _, err := r.waitAnnounceFrom(l1StoppedAt+1, func(a announceLine) bool {
+		return a.Key == g.key && a.Event == "" && a.Left == "0"
 	})
 	if err != nil {
 		return announceLine{}, fmt.Errorf("client's plain announce after leecher 1: %w", err)
@@ -619,7 +633,7 @@ func (g *goalRunner) ratio() (announceLine, error) {
 		// leecher 1 and have it download again, once.
 		res.TopUp = fmt.Sprintf("leecher 2 finished with the client at ratio %.4f (uploaded %d, downloaded %d); leecher 1 wiped and downloaded again", l2.clientRatio, l2.clientUploaded, l2.clientDownloaded)
 		logf("seedgoals: %s", res.TopUp)
-		if _, err := g.leaveSwarm(g.leecher2, "leecher2", "leecher 2"); err != nil {
+		if _, _, err := g.leaveSwarm(g.leecher2, "leecher2", "leecher 2"); err != nil {
 			return announceLine{}, err
 		}
 		if err := r.within(func(ctx context.Context) error {
@@ -859,8 +873,8 @@ func (g *goalRunner) sleepRun() (announceLine, error) {
 // after it.
 func (g *goalRunner) waitStopped() (announceLine, error) {
 	r, res := g.r, g.res
-	stopped, err := r.waitAnnounce(func(a announceLine) bool {
-		return a.Key == g.key && a.Event == "stopped" && !a.Time.Before(g.from)
+	stopped, _, err := r.waitAnnounceFrom(g.from, func(a announceLine) bool {
+		return a.Key == g.key && a.Event == "stopped"
 	})
 	if err != nil {
 		return stopped, fmt.Errorf("client's stopped announce: %w", err)
@@ -892,8 +906,8 @@ func (g *goalRunner) finish(stopped announceLine, proxyFile string) error {
 	}); err != nil {
 		return err
 	}
-	for _, a := range lines {
-		if a.Action == "announce" && a.Key == g.key && !a.Time.Before(g.from) {
+	for _, a := range lines[min(g.from, len(lines)):] {
+		if a.Action == "announce" && a.Key == g.key {
 			res.LogAnnounces = append(res.LogAnnounces, announceOf(a, a.Time))
 		}
 	}
@@ -946,14 +960,11 @@ func (g *goalRunner) finish(stopped announceLine, proxyFile string) error {
 	}
 	ok, detail := captureIntegrity(capture)
 	res.check("the proxy capture is whole", ok, "%s", detail)
-	for _, x := range exchanges(clientLeg(capture, g.leg.host), routeFor(r.spec.name)) {
+	for _, x := range exchanges(clientLeg(capture[min(g.fromCapture, len(capture)):], g.leg.host), routeFor(r.spec.name)) {
 		if x.Request.Action != "announce" || x.Request.Key != g.key {
 			continue
 		}
 		at, _ := time.Parse(time.RFC3339Nano, x.Time)
-		if at.Before(g.from) {
-			continue
-		}
 		a := announceOf(x.Request, at)
 		a.Status = x.Status
 		res.WireAnnounces = append(res.WireAnnounces, a)
@@ -992,19 +1003,23 @@ func (g *goalRunner) leech(q *qbit, role, label, torrent, payload string) (qbitT
 }
 
 // leaveSwarm stops a leecher's torrent and waits for its stopped announce.
-func (g *goalRunner) leaveSwarm(q *qbit, role, label string) (announceLine, error) {
+// It returns the announce and its line in the tracker log.
+func (g *goalRunner) leaveSwarm(q *qbit, role, label string) (announceLine, int, error) {
 	r, s := g.r, g.r.state
-	at := time.Now()
-	if err := r.within(func(ctx context.Context) error { return q.stop(ctx, s.InfoHash) }); err != nil {
-		return announceLine{}, err
+	mark, err := r.announceMark()
+	if err != nil {
+		return announceLine{}, -1, err
 	}
-	line, err := r.waitAnnounce(func(a announceLine) bool {
-		return a.Key == s.Keys[role] && a.Event == "stopped" && !a.Time.Before(at)
+	if err := r.within(func(ctx context.Context) error { return q.stop(ctx, s.InfoHash) }); err != nil {
+		return announceLine{}, -1, err
+	}
+	line, at, err := r.waitAnnounceFrom(mark, func(a announceLine) bool {
+		return a.Key == s.Keys[role] && a.Event == "stopped"
 	})
 	if err != nil {
-		return line, fmt.Errorf("%s's stopped announce: %w", label, err)
+		return line, at, fmt.Errorf("%s's stopped announce: %w", label, err)
 	}
-	return line, nil
+	return line, at, nil
 }
 
 type stopSeen struct {
