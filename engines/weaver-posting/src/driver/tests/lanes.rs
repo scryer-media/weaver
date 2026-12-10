@@ -658,6 +658,13 @@ impl PostingLanes for TwoServers<'_> {
         vec![ServerId(0), ServerId(1)]
     }
 
+    fn stable_ids(&self) -> Vec<(ServerId, weaver_nntp::transfer::StableServerId)> {
+        self.servers()
+            .into_iter()
+            .flat_map(|server| PoolLanes::new(self.client, server).stable_ids())
+            .collect()
+    }
+
     fn acquire_from(
         &self,
         servers: &[ServerId],
@@ -863,6 +870,232 @@ fn each_check_goes_to_the_server_that_took_the_article() {
     assert_eq!(stored, ids);
     assert_eq!(harness.server.lock().articles().len(), 2);
     assert_eq!(harness.progress.reposts.load(Ordering::SeqCst), 0);
+}
+
+// Two servers that do not share articles, and a job stopped while the
+// checks of both are owed: its checkpoint names the server each article
+// went to, and the resumed run asks each check of that server alone. Every
+// article is found where it is, none is posted again, and each is stored
+// once.
+#[test]
+fn a_resumed_job_asks_each_owed_check_of_the_server_that_took_the_article() {
+    let files = make_files(&[8 * 65_536]);
+    let (first, second, client) = two_servers(
+        Script {
+            gate_offers: HashSet::from([1, 2]),
+            ..Script::default()
+        },
+        Script::default(),
+    );
+    let harness = Harness::with(first, client);
+    let mut job = job(&files, 4);
+    job.check_delay = Duration::from_secs(60);
+    let lanes = TwoServers {
+        client: &harness.client,
+    };
+    let saved = Mutex::new(None::<PostCheckpoint>);
+    let sink = |checkpoint: PostCheckpoint| {
+        *saved.lock().unwrap() = Some(checkpoint);
+        Ok(())
+    };
+    let owing = |saved: &Mutex<Option<PostCheckpoint>>| {
+        saved
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or(0, |checkpoint| checkpoint.files[0].owed.len())
+    };
+    // The run, its save thread included, saved once every article is taken,
+    // and stopped before any check is due.
+    let stopped = std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = post_files_resumable(
+                &job,
+                &lanes,
+                &harness.clock,
+                &harness.buffer,
+                &harness.progress,
+                &harness.cancel,
+                PostResume {
+                    sink: Some(&sink),
+                    interval: Duration::from_secs(1),
+                    ..PostResume::NONE
+                },
+            );
+            harness.clock.finish();
+            result
+        });
+        drop(second.wait_until(|state| state.articles().len() == 6));
+        harness.server.open_gate();
+        loop {
+            let next = harness.clock.wait_quiet(threads(&job) + 1);
+            if owing(&saved) == 8 {
+                harness.cancel.cancel();
+                break;
+            }
+            let next = next.expect("a save or a check is due");
+            assert!(next < job.check_delay, "no check is due before the stop");
+            harness.clock.advance_to(next);
+        }
+        running.join().unwrap()
+    });
+    assert!(
+        matches!(stopped, Err(PostJobError::Cancelled)),
+        "{stopped:?}"
+    );
+    let prior = saved.lock().unwrap().take().unwrap();
+    let mut servers: Vec<u32> = prior.files[0]
+        .owed
+        .iter()
+        .map(|(_, stable)| stable.0)
+        .collect();
+    servers.sort_unstable();
+    servers.dedup();
+    assert_eq!(servers, vec![1, 2], "checks owed on both servers");
+    for server in [&harness.server, &second] {
+        assert!(
+            server
+                .lock()
+                .events
+                .iter()
+                .all(|event| !matches!(event, Event::Stat { .. }))
+        );
+    }
+    let offers = [harness.server.lock().offers(), second.lock().offers()];
+
+    let clock = ManualClock::default();
+    let progress = PostProgress::default();
+    let cancel = PostCancel::new();
+    let posted = drive(
+        &clock,
+        threads(&job),
+        || {
+            post_files_resumable(
+                &job,
+                &lanes,
+                &clock,
+                &harness.buffer,
+                &progress,
+                &cancel,
+                PostResume {
+                    prior: Some(&prior),
+                    ..PostResume::NONE
+                },
+            )
+        },
+        || {},
+    )
+    .expect("the resumed job is delivered");
+
+    assert_eq!(
+        [harness.server.lock().offers(), second.lock().offers()],
+        offers,
+        "nothing is posted again"
+    );
+    let ids: HashSet<String> = nzb_ids(&posted).concat().into_iter().collect();
+    assert_eq!(ids.len(), 8);
+    let mut stored = HashSet::new();
+    for (server, stable) in [(&harness.server, 1), (&second, 2)] {
+        let state = server.lock();
+        let own: HashSet<String> = state
+            .articles()
+            .into_iter()
+            .map(|(_, _, id, _, kept)| {
+                assert!(kept);
+                id
+            })
+            .collect();
+        let owed: HashSet<String> = prior.files[0]
+            .owed
+            .iter()
+            .filter(|(_, owner)| owner.0 == stable)
+            .map(|&(part, _)| message_id(&job, 0, part, 0))
+            .collect();
+        assert_eq!(own, owed, "the checkpoint names who took each");
+        for id in &own {
+            assert!(stored.insert(id.clone()), "{id} stored once");
+            assert_eq!(state.stats(id), vec![true], "{id} asked where it is");
+        }
+        for event in &state.events {
+            if let Event::Stat { id, .. } = event {
+                assert!(
+                    own.contains(id),
+                    "{id} asked of a server that did not take it"
+                );
+            }
+        }
+    }
+    assert_eq!(stored, ids);
+    assert_eq!(progress.reposts.load(Ordering::SeqCst), 0);
+    assert_eq!(progress.parts_delivered.load(Ordering::SeqCst), 8);
+}
+
+// A resumed job whose checkpoint owes checks to a server the job no longer
+// posts to: those articles are delivered unchecked, as at a switch of the
+// lanes, and nothing is asked or posted.
+#[test]
+fn a_resumed_check_owed_to_a_server_no_longer_used_is_delivered_unchecked() {
+    let files = make_files(&[3 * 65_536]);
+    let (first, _second, client) = two_servers(Script::default(), Script::default());
+    let harness = Harness::with(first, client);
+    let job = job(&files, 1);
+    // Only the first server (stable id 1) is used now; the second (2) took
+    // parts 0 and 2.
+    let lanes = PoolLanes::new(&harness.client, ServerId(0));
+    let prior = PostCheckpoint {
+        staging: Vec::new(),
+        files: vec![FileCheckpoint {
+            delivered: DeliveredParts::new(3),
+            exceptions: Vec::new(),
+            first_accepted: Some(1_700_000_000),
+            mark: 3,
+            hashes: None,
+            owed: vec![
+                (0, weaver_nntp::transfer::StableServerId(2)),
+                (2, weaver_nntp::transfer::StableServerId(2)),
+            ],
+        }],
+        archive: None,
+    };
+    let middle = message_id(&job, 0, 1, 0);
+    harness
+        .server
+        .lock()
+        .store
+        .insert(middle.clone(), (Vec::new(), 0));
+    let posted = drive(
+        &harness.clock,
+        threads(&job),
+        || {
+            post_files_resumable(
+                &job,
+                &lanes,
+                &harness.clock,
+                &harness.buffer,
+                &harness.progress,
+                &harness.cancel,
+                PostResume {
+                    prior: Some(&prior),
+                    ..PostResume::NONE
+                },
+            )
+        },
+        || {},
+    )
+    .expect("the resumed job is delivered");
+
+    let state = harness.server.lock();
+    assert_eq!(state.offers(), 0, "nothing is posted again");
+    // Only the part no server was named for is asked.
+    assert_eq!(state.stats(&middle), vec![true]);
+    let asked = state
+        .events
+        .iter()
+        .filter(|event| matches!(event, Event::Stat { .. }))
+        .count();
+    assert_eq!(asked, 1);
+    assert_eq!(posted.files[0].message_ids.len(), 3);
+    assert_eq!(harness.progress.parts_delivered.load(Ordering::SeqCst), 3);
 }
 
 // The checks of a server that cannot be reached wait for it, the job held as

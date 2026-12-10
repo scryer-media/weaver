@@ -1199,6 +1199,10 @@ impl PostingLanes for DialLog<'_> {
         self.inner.servers()
     }
 
+    fn stable_ids(&self) -> Vec<(ServerId, weaver_nntp::transfer::StableServerId)> {
+        self.inner.stable_ids()
+    }
+
     fn acquire_from(
         &self,
         servers: &[ServerId],
@@ -1545,11 +1549,11 @@ fn a_third_441_fails_the_part_with_its_last_try() {
         }
         other => panic!("the part fails on its refusals: {other:?}"),
     };
-    assert_eq!(at.message_id, next);
+    assert_eq!(at.message_id.as_deref(), Some(next.as_str()));
     assert_eq!(at.stage, PostStage::AwaitingReply);
     assert_eq!(at.reply, Some((441, "posting failed".to_string())));
-    assert_eq!(at.sends, 3);
-    assert_eq!(at.ids, 2);
+    assert_eq!(at.sends, Some(3));
+    assert_eq!(at.ids, Some(2));
     assert!(at.server.is_some(), "the server's host is named");
     let state = harness.server.lock();
     let ids: Vec<String> = state.articles().into_iter().map(|at| at.2).collect();

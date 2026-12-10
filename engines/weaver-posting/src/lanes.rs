@@ -12,6 +12,7 @@ use weaver_nntp::client::BlockingBodyLaneAcquireError;
 use weaver_nntp::error::NntpError;
 use weaver_nntp::pool::{RouteRole, RouteStatus, ServerId};
 use weaver_nntp::route_line::{RouteTurn, held_until_routed};
+use weaver_nntp::transfer::StableServerId;
 
 use crate::cancel::StopSignal;
 use crate::driver::PostStage;
@@ -105,6 +106,12 @@ pub trait PostingLanes: Sync {
     // from those not backing off. None named: a new lane waits while any
     // server the job posted to is backing off.
     fn servers(&self) -> Vec<ServerId> {
+        Vec::new()
+    }
+
+    // The stable id of each of `servers` the lanes know, by its `ServerId`:
+    // what a saved check is routed by before a lane on its server opens.
+    fn stable_ids(&self) -> Vec<(ServerId, StableServerId)> {
         Vec::new()
     }
 
@@ -338,6 +345,16 @@ impl PostingLanes for PoolLanes<'_> {
 
     fn servers(&self) -> Vec<ServerId> {
         vec![self.server]
+    }
+
+    fn stable_ids(&self) -> Vec<(ServerId, StableServerId)> {
+        self.client
+            .pool()
+            .server_identities()
+            .get(self.server.0)
+            .map(|identity| (self.server, identity.stable_id))
+            .into_iter()
+            .collect()
     }
 
     fn wait_route_up(&self, stop: &StopSignal) -> bool {

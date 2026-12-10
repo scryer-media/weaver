@@ -14,8 +14,9 @@ use std::sync::atomic::Ordering;
 use tokio::sync::watch;
 use weaver_nntp::NntpClient;
 use weaver_posting::{
-    CHECKPOINT_FORMAT_VERSION, JobContext, JobError, JobPlan, PLAN_FORMATS_READ, PostCheckpoint,
-    PostJobError, PostingBuffer, ResumeSink, RunOptions, decode_plan, run_job,
+    CHECKPOINT_FORMAT_VERSION, CHECKPOINT_FORMATS_READ, JobContext, JobError, JobPlan,
+    PLAN_FORMATS_READ, PostCheckpoint, PostJobError, PostingBuffer, ResumeSink, RunOptions,
+    decode_plan, run_job,
 };
 use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::{StorageCapacity, StorageRoot};
@@ -483,7 +484,11 @@ fn decode_saved(
     let plan = decode_plan(&saved.plan).map_err(|error| format!("the saved plan: {error}"))?;
     let checkpoint = match saved.checkpoint {
         None => None,
-        Some((format, _)) if format != i64::from(CHECKPOINT_FORMAT_VERSION) => {
+        Some((format, _))
+            if !CHECKPOINT_FORMATS_READ
+                .iter()
+                .any(|&read| i64::from(read) == format) =>
+        {
             return Err(format!("the saved checkpoint is format {format}"));
         }
         Some((_, bytes)) => Some(
@@ -764,7 +769,7 @@ fn warn_failed(id: u64, failure: &JobFailure) {
             id,
             reason = %failure.reason,
             server = last.server.as_deref().unwrap_or("-"),
-            message_id = %last.message_id,
+            message_id = last.message_id.as_deref().unwrap_or("-"),
             stage = %last.stage,
             reply_code = last.reply_code,
             reply_text = last.reply_text.as_deref().unwrap_or(""),

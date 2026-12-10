@@ -253,7 +253,8 @@ async fn an_ended_job_shows_its_accepted_articles_and_real_totals() {
 
 // A failed job answers its reason and the last try of the part it did not
 // deliver; each stored text is cut to its bound at write. A job that failed
-// with no last try answers its reason alone.
+// with no last try answers its reason alone; one whose last try was of no
+// article (a refused login) answers no Message-ID, sends or Message-IDs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_job_answers_its_reason_and_last_try() {
     use weaver_server_core::posting::store::{
@@ -262,8 +263,8 @@ async fn a_failed_job_answers_its_reason_and_last_try() {
 
     let harness = TestHarness::new_with_posting(false).await;
     let service = service(&harness);
-    let ids = seed_jobs(&service, 2).await;
-    let (with_try, without) = (ids[0], ids[1]);
+    let ids = seed_jobs(&service, 3).await;
+    let (with_try, without, refused) = (ids[0], ids[1], ids[2]);
     let long_host = "h".repeat(MAX_FAILURE_FIELD_CHARS + 40);
     let store = service.clone();
     let host = long_host.clone();
@@ -285,12 +286,30 @@ async fn a_failed_job_answers_its_reason_and_last_try() {
                     reason: "REJECTED".to_owned(),
                     last_try: Some(LastTry {
                         server: Some(host),
-                        message_id: "part@example.invalid".to_owned(),
+                        message_id: Some("part@example.invalid".to_owned()),
                         stage: "AWAITING_REPLY".to_owned(),
                         reply_code: Some(441),
                         reply_text: Some("posting failed".to_owned()),
-                        sends: 2,
-                        message_ids: 2,
+                        sends: Some(2),
+                        message_ids: Some(2),
+                    }),
+                }),
+            )
+            .unwrap();
+        store
+            .store()
+            .settle(
+                refused,
+                settle(JobFailure {
+                    reason: "SERVER_REFUSED".to_owned(),
+                    last_try: Some(LastTry {
+                        server: Some("news.example.invalid".to_owned()),
+                        message_id: None,
+                        stage: "LOGIN".to_owned(),
+                        reply_code: Some(481),
+                        reply_text: Some("Authentication failed".to_owned()),
+                        sends: None,
+                        message_ids: None,
                     }),
                 }),
             )
@@ -314,7 +333,8 @@ async fn a_failed_job_answers_its_reason_and_last_try() {
     let response = harness
         .execute(&format!(
             "{{ a: uploadJob(id: {with_try}) {{ {fields} }} \
-             b: uploadJob(id: {without}) {{ {fields} }} }}"
+             b: uploadJob(id: {without}) {{ {fields} }} \
+             c: uploadJob(id: {refused}) {{ {fields} }} }}"
         ))
         .await;
     assert_no_errors(&response);
@@ -336,6 +356,12 @@ async fn a_failed_job_answers_its_reason_and_last_try() {
     assert_eq!(last["messageIds"], 2);
     assert_eq!(data["b"]["errorReason"], "INPUT_CHANGED");
     assert!(data["b"]["failedTry"].is_null());
+    let refusal = &data["c"]["failedTry"];
+    assert_eq!(refusal["stage"], "LOGIN");
+    assert_eq!(refusal["replyCode"], 481);
+    assert!(refusal["messageId"].is_null());
+    assert!(refusal["sends"].is_null());
+    assert!(refusal["messageIds"].is_null());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

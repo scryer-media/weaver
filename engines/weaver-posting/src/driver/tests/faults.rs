@@ -309,6 +309,20 @@ fn a_stopped_job_keeps_the_servers_reply_and_stage() {
             .unwrap_or_else(|| panic!("{}: a last try", case.reason));
         assert_eq!(at.stage, case.stage, "{}", case.reason);
         assert!(at.server.is_some(), "{}", case.reason);
+        // A refusal at greeting or login is a try of no article: it names no
+        // Message-ID, sends or Message-IDs. A try of an article names all
+        // three.
+        let of_article = !matches!(case.stage, PostStage::Dial | PostStage::Login);
+        assert_eq!(
+            [
+                at.message_id.is_some(),
+                at.sends.is_some(),
+                at.ids.is_some()
+            ],
+            [of_article; 3],
+            "{}",
+            case.reason
+        );
         match (&at.reply, case.reply) {
             (Some((code, text)), Some((want_code, want_text))) => {
                 assert_eq!(*code, want_code, "{}", case.reason);

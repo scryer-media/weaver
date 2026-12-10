@@ -320,6 +320,7 @@ fn a_resumed_run_asks_below_each_files_mark_and_posts_nothing_twice() {
                 first_accepted: Some(1_700_000_000),
                 mark: 3,
                 hashes: None,
+                owed: Vec::new(),
             },
             FileCheckpoint {
                 delivered: DeliveredParts::new(3),
@@ -327,6 +328,7 @@ fn a_resumed_run_asks_below_each_files_mark_and_posts_nothing_twice() {
                 first_accepted: None,
                 mark: 1,
                 hashes: None,
+                owed: Vec::new(),
             },
         ],
         archive: None,
@@ -515,6 +517,7 @@ fn a_resumed_run_counts_the_parts_delivered_before_it_once() {
             first_accepted: Some(1_700_000_000),
             mark: 2,
             hashes: None,
+            owed: Vec::new(),
         }],
         archive: None,
     };
@@ -598,6 +601,7 @@ fn a_failed_resumed_run_lists_the_saved_hashes_of_a_file_it_did_not_read_again()
             first_accepted: Some(1_700_000_000),
             mark: 2,
             hashes: Some(hashes),
+            owed: Vec::new(),
         }],
         archive: None,
     };

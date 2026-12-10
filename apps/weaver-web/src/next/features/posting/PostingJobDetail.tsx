@@ -102,12 +102,13 @@ interface PostingHold {
 
 interface FailedTry {
   server: string | null;
-  messageId: string;
+  /** Null, with `sends` and `messageIds`, for a try of no article. */
+  messageId: string | null;
   stage: string;
   replyCode: number | null;
   replyText: string | null;
-  sends: number;
-  messageIds: number;
+  sends: number | null;
+  messageIds: number | null;
 }
 
 /** Job error codes with words of their own; others show the error text alone. */
@@ -144,15 +145,22 @@ function codeText(
   return known.has(code) ? words(code) : code;
 }
 
-/** The rows of a failed part's last try. */
+/**
+ * The rows of a failed part's last try. A try of no article (a server's
+ * refusal) has no Message-ID, sends or Message-IDs rows.
+ */
 function failedTryRows(t: Translate, last: FailedTry): [string, string][] {
   const reply =
     last.replyCode === null
       ? EM_DASH
       : `${last.replyCode}${last.replyText ? ` ${last.replyText}` : ""}`;
-  return [
+  const rows: [string, string][] = [
     [t("next.posting.lastTry.server"), last.server ?? EM_DASH],
-    [t("next.posting.lastTry.messageId"), last.messageId],
+  ];
+  if (last.messageId !== null) {
+    rows.push([t("next.posting.lastTry.messageId"), last.messageId]);
+  }
+  rows.push(
     [
       t("next.posting.lastTry.stage"),
       codeText(POSTING_STAGES, last.stage, (stage) =>
@@ -160,9 +168,17 @@ function failedTryRows(t: Translate, last: FailedTry): [string, string][] {
       ),
     ],
     [t("next.posting.lastTry.reply"), reply],
-    [t("next.posting.lastTry.sends"), formatCount(last.sends)],
-    [t("next.posting.lastTry.messageIds"), formatCount(last.messageIds)],
-  ];
+  );
+  if (last.sends !== null) {
+    rows.push([t("next.posting.lastTry.sends"), formatCount(last.sends)]);
+  }
+  if (last.messageIds !== null) {
+    rows.push([
+      t("next.posting.lastTry.messageIds"),
+      formatCount(last.messageIds),
+    ]);
+  }
+  return rows;
 }
 
 const POSTING_HOLD_CODES = new Set([

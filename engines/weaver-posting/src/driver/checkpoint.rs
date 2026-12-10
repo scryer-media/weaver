@@ -8,6 +8,10 @@
 
 use std::time::Duration;
 
+use weaver_nntp::transfer::StableServerId;
+
+use crate::resume::MAX_OWED_CHECKS;
+
 use super::ledger::{FileState, Ledger, Post, State};
 use super::{
     FileCheckpoint, MAX_SAVE_FAILURES, PartException, PostCheckpoint, PostJobError, PostResume, Run,
@@ -83,6 +87,15 @@ impl FileState {
             hashes: self
                 .hashes
                 .or_else(|| self.prior.as_ref().and_then(|prior| prior.hashes)),
+            owed: {
+                let mut owed: Vec<(u32, StableServerId)> = self
+                    .owed
+                    .iter()
+                    .map(|(&part, &stable)| (part, stable))
+                    .collect();
+                owed.sort_unstable_by_key(|&(part, _)| part);
+                owed
+            },
         }
     }
 }
@@ -136,12 +149,20 @@ impl State {
         self.save.force = false;
         self.save.dirty = false;
         self.save.last = now;
+        // Owed checks past the bound are left out, in file and part order:
+        // each is asked of any server on resume.
+        let mut owed_left = MAX_OWED_CHECKS;
         let checkpoint = PostCheckpoint {
             staging: self.staging.clone(),
             files: self
                 .files
                 .iter()
-                .map(|file| file.checkpoint(marks[file.owner as usize]))
+                .map(|file| {
+                    let mut checkpoint = file.checkpoint(marks[file.owner as usize]);
+                    checkpoint.owed.truncate(owed_left);
+                    owed_left -= checkpoint.owed.len();
+                    checkpoint
+                })
                 .collect(),
             archive: self.archive.clone(),
         };

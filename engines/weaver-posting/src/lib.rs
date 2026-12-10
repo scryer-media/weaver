@@ -73,8 +73,8 @@ pub use recovery::{
     PAR3_WORK_DIR, RecoveryError, StagedFile, par2_names, par3_memory_bytes, par3_names,
 };
 pub use resume::{
-    CHECKPOINT_FORMAT_VERSION, MAX_RESUME_BYTES, PLAN_FORMAT_VERSION, PLAN_FORMATS_READ,
-    RecoveryFile, ResumeError, decode_plan, encode_plan, plan_renames,
+    CHECKPOINT_FORMAT_VERSION, CHECKPOINT_FORMATS_READ, MAX_RESUME_BYTES, PLAN_FORMAT_VERSION,
+    PLAN_FORMATS_READ, RecoveryFile, ResumeError, decode_plan, encode_plan, plan_renames,
 };
 pub use walk::{
     FileTime, LeftOut, MAX_JOB_FILES, MAX_LISTED_LEFT_OUT, NameError, WalkError, Walked,

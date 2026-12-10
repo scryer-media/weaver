@@ -800,7 +800,9 @@ pub struct UploadJobGql {
 pub struct UploadFailedTryGql {
     /// The host of the server it went to; never its login.
     pub server: Option<String>,
-    pub message_id: String,
+    /// The Message-ID it went under; null for a try of no article, such as
+    /// a login the server refused.
+    pub message_id: Option<String>,
     /// Where it stood: `DIAL`, `LOGIN`, `AT_POST`, `SENDING`,
     /// `AWAITING_REPLY` or `CHECK`.
     pub stage: String,
@@ -809,10 +811,10 @@ pub struct UploadFailedTryGql {
     /// The server's last reply text, control characters removed and cut
     /// short.
     pub reply_text: Option<String>,
-    /// Its POSTs in the job's last run.
-    pub sends: u32,
-    /// The Message-IDs it has had.
-    pub message_ids: u32,
+    /// Its POSTs in the job's last run; null for a try of no article.
+    pub sends: Option<u32>,
+    /// The Message-IDs it has had; null for a try of no article.
+    pub message_ids: Option<u32>,
 }
 
 impl From<UploadJobRow> for UploadJobGql {

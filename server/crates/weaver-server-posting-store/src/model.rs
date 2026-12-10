@@ -222,16 +222,17 @@ pub struct JobFailure {
 
 // A part's last try: the host of the server it went to (never its login),
 // its Message-ID, the stage it stood at, the server's last reply, and its
-// sends and Message-IDs.
+// sends and Message-IDs. A try of no article (a login the server refused)
+// has no Message-ID, sends or Message-IDs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LastTry {
     pub server: Option<String>,
-    pub message_id: String,
+    pub message_id: Option<String>,
     pub stage: String,
     pub reply_code: Option<u16>,
     pub reply_text: Option<String>,
-    pub sends: u32,
-    pub message_ids: u32,
+    pub sends: Option<u32>,
+    pub message_ids: Option<u32>,
 }
 
 // A job's files and articles as posted: its archive and recovery files at

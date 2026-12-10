@@ -333,6 +333,9 @@ pub(super) struct FileState {
     // part under when it named its own: few, so kept by part.
     pub(super) attempts: HashMap<u32, u32>,
     pub(super) server_ids: HashMap<u32, String>,
+    // Each part a server accepted that still owes its check, and that
+    // server: see `FileCheckpoint::owed`.
+    pub(super) owed: HashMap<u32, StableServerId>,
     // See `FileCheckpoint::first_accepted`.
     pub(super) first_accepted: Option<u64>,
     // Once the owner has read the whole file.
@@ -660,6 +663,7 @@ impl<'b> Ledger<'b> {
                     prior: prior.and_then(|prior| prior.files.get(index).cloned()),
                     attempts: HashMap::new(),
                     server_ids: HashMap::new(),
+                    owed: HashMap::new(),
                     first_accepted: None,
                     hashes: None,
                 }
@@ -791,6 +795,7 @@ impl<'b> Ledger<'b> {
     fn switch_lanes<L: PostingLanes, C: Clock>(&self, run: &Run<'_, L, C>) {
         let moved = run.lanes.switch();
         let servers = run.lanes.servers();
+        let known = run.lanes.stable_ids();
         let shared = &self.shared;
         let mut state = shared.lock();
         state.redials = remap(std::mem::take(&mut state.redials), &moved);
@@ -799,7 +804,7 @@ impl<'b> Ledger<'b> {
         state.refused = remap(std::mem::take(&mut state.refused), &moved);
         state.hosts = remap(std::mem::take(&mut state.hosts), &moved);
         state.stables = remap(std::mem::take(&mut state.stables), &moved);
-        state.servers = servers;
+        state.set_servers(servers, &known);
         let at = run.clock.unix_time().as_secs();
         state.settle_gone_checks(run.progress, at);
         state.watches.clear();
@@ -999,8 +1004,9 @@ impl State {
 
     // After a switch of the lanes: the checks of a server lanes no longer
     // come from cannot be asked of it, and no other server is asked them. A
-    // post it took is delivered on its 240, unchecked; one whose reply was
-    // lost, or that it refused, goes out again as it was.
+    // post it took, in this run or one a checkpoint says it took, is
+    // delivered on its 240, unchecked; one whose reply was lost, or that it
+    // refused, goes out again as it was.
     fn settle_gone_checks(&mut self, progress: &PostProgress, at: u64) {
         if self.servers.is_empty() {
             return;
@@ -1021,15 +1027,11 @@ impl State {
         }
         for check in gone {
             match check.kind {
-                CheckKind::Delivery => {
+                // A checkpoint's check sits in a server's queue only when
+                // that server accepted the article: delivered too.
+                CheckKind::Delivery | CheckKind::Resume => {
                     self.unchecked = self.unchecked.saturating_sub(1);
                     self.deliver(&check, progress, at);
-                }
-                CheckKind::Resume => {
-                    self.check_now(Check {
-                        server: None,
-                        ..check
-                    });
                 }
                 CheckKind::BeforeResend | CheckKind::AfterRejection | CheckKind::BeforeNewId => {
                     self.send_again(check.post);
@@ -1103,6 +1105,27 @@ impl State {
         }
         let count = parts.count();
         let start = owner.total;
+        // Where a check owed by the server `stable` names goes: to it, while
+        // the job may post to it (always, when the lanes name no servers);
+        // nowhere (`Err`) once it may not; to any server (`None`) when the
+        // lanes do not say which servers they are.
+        let route = {
+            let named = !self.servers.is_empty();
+            let known = self
+                .servers
+                .iter()
+                .all(|&server| self.stable_of(server).is_some());
+            let stables = self.stables.clone();
+            move |stable: StableServerId| -> Result<Option<StableServerId>, ()> {
+                if !named || stables.contains(&Some(stable)) {
+                    Ok(Some(stable))
+                } else if known {
+                    Err(())
+                } else {
+                    Ok(None)
+                }
+            }
+        };
         let file = &mut self.files[index as usize];
         let mut opened = Opened {
             parts,
@@ -1113,6 +1136,8 @@ impl State {
             encoded_bytes: vec![0; count as usize],
         };
         let mut checks = Vec::new();
+        // Owed checks of a server the job may no longer post to.
+        let mut gone = Vec::new();
         let mut mark = None;
         let mut saved_hashes = None;
         if let Some(saved) = file
@@ -1153,6 +1178,17 @@ impl State {
                     file.server_ids.insert(exception.part, id.clone());
                 }
             }
+            for &(part, stable) in &saved.owed {
+                if part >= count {
+                    return Err(PostJobError::Checkpoint(format!(
+                        "part {} of {name} owes a check past its {count}",
+                        part + 1,
+                    )));
+                }
+                if !saved.delivered.get(part) {
+                    file.owed.insert(part, stable);
+                }
+            }
             let reference = FileRef {
                 index,
                 total_files: u32::try_from(job.files.len()).unwrap_or(u32::MAX),
@@ -1173,16 +1209,25 @@ impl State {
                     Some(id) => id.clone(),
                     None => job.identity.article(&reference, part, attempt).message_id,
                 };
-                checks.push(Check {
+                // An article a server accepted is asked of that server
+                // alone; one a server the job no longer posts to took is
+                // delivered unchecked, as at a switch of the lanes.
+                let routed = file.owed.get(&part).map(|&stable| route(stable));
+                let server = routed.and_then(|routed| routed.ok().flatten());
+                let check = Check {
                     post: Post::first(index, part, attempt),
                     kind: CheckKind::Resume,
-                    server: None,
+                    server,
                     message_id,
                     encoded_bytes: 0,
                     try_number: 1,
                     due: Duration::ZERO,
                     cause: None,
-                });
+                };
+                match routed {
+                    Some(Err(())) => gone.push(check),
+                    _ => checks.push(check),
+                }
                 opened.routed.set(part);
             }
             opened.delivered = saved.delivered;
@@ -1226,6 +1271,10 @@ impl State {
         // an earlier run delivered was found by a check.
         if job.check {
             progress.checked.fetch_add(delivered, Ordering::AcqRel);
+        }
+        let at = self.files[index as usize].first_accepted.unwrap_or(0);
+        for check in gone {
+            self.deliver(&check, progress, at);
         }
         Ok(())
     }
@@ -1406,6 +1455,7 @@ impl State {
         let file = &mut self.files[post.file as usize];
         file.attempts.insert(post.part, post.attempt);
         file.server_ids.remove(&post.part);
+        file.owed.remove(&post.part);
         if let Some(opened) = file.opened.as_mut() {
             unaccept(opened, post.part, progress);
         }
@@ -1424,7 +1474,9 @@ impl State {
                 progress.checked.fetch_add(1, Ordering::AcqRel);
             }
         } else {
-            let owner = self.files[check.post.file as usize].owner as usize;
+            let file = &mut self.files[check.post.file as usize];
+            file.owed.remove(&check.post.part);
+            let owner = file.owner as usize;
             self.owners[owner].resends.push_back(check.post);
         }
     }
@@ -1446,8 +1498,15 @@ impl State {
     }
 
     // The servers lanes come from, when the lanes name them.
-    pub(super) fn set_servers(&mut self, servers: Vec<ServerId>) {
+    pub(super) fn set_servers(
+        &mut self,
+        servers: Vec<ServerId>,
+        stables: &[(ServerId, StableServerId)],
+    ) {
         self.servers = servers;
+        for &(server, stable) in stables {
+            self.know_stable(server, stable);
+        }
     }
 
     // `server` refused the job as `refusal` at `now`, in `message`, `at`
@@ -1596,6 +1655,11 @@ impl State {
     // A lane opened on `server`, at `host`, the server `stable` names.
     pub(super) fn note_lane(&mut self, server: ServerId, host: &str, stable: StableServerId) {
         self.note_host(server, host);
+        self.know_stable(server, stable);
+    }
+
+    // `server` is the server `stable` names.
+    fn know_stable(&mut self, server: ServerId, stable: StableServerId) {
         if self.stables.len() <= server.0 {
             self.stables.resize(server.0 + 1, None);
         }
@@ -1839,6 +1903,7 @@ impl State {
         if file.accepted(at) {
             self.save.dirty = true;
         }
+        file.owed.remove(&part);
         let owner = file.owner as usize;
         let Some(opened) = file.opened.as_mut() else {
             return false;
@@ -1880,11 +1945,11 @@ impl State {
             .map(str::to_owned);
         Box::new(FailedTry {
             server,
-            message_id: at.message_id.to_owned(),
+            message_id: post.map(|_| at.message_id.to_owned()),
             stage: at.stage,
             reply: at.reply.map(|(code, text)| (code, reply_text(text))),
-            sends: post.map_or(0, |post| post.tries.sends),
-            ids: post.map_or(0, |post| post.attempt.saturating_add(1)),
+            sends: post.map(|post| post.tries.sends),
+            ids: post.map(|post| post.attempt.saturating_add(1)),
         })
     }
 
@@ -1999,6 +2064,12 @@ impl State {
             cause: None,
         };
         if job.check {
+            if let Some(stable) = check.server {
+                self.files[post.file as usize]
+                    .owed
+                    .insert(post.part, stable);
+                self.save.dirty = true;
+            }
             self.queue_mut(check.server).first.push_back(check);
             self.unchecked += 1;
             self.note_checking(progress);
@@ -2226,7 +2297,9 @@ impl State {
                     self.unchecked = self.unchecked.saturating_sub(1);
                     let mut post = check.post;
                     // Found missing: no longer listed as accepted.
-                    if let Some(opened) = self.files[post.file as usize].opened.as_mut() {
+                    let file = &mut self.files[post.file as usize];
+                    file.owed.remove(&post.part);
+                    if let Some(opened) = file.opened.as_mut() {
                         unaccept(opened, post.part, progress);
                     }
                     match next_attempt(job, &post) {

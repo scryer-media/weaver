@@ -271,6 +271,23 @@ impl PostingLanes for LiveLanes {
         self.generation().ids.clone()
     }
 
+    fn stable_ids(&self) -> Vec<(ServerId, StableServerId)> {
+        let generation = self.generation();
+        let Some(client) = generation.client.as_deref() else {
+            return Vec::new();
+        };
+        let identities = client.pool().server_identities();
+        generation
+            .ids
+            .iter()
+            .filter_map(|&id| {
+                identities
+                    .get(id.0)
+                    .map(|identity| (id, identity.stable_id))
+            })
+            .collect()
+    }
+
     fn acquire_from(
         &self,
         servers: &[ServerId],

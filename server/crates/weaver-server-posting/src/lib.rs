@@ -18,7 +18,7 @@ mod sizing;
 mod tests;
 
 pub use activity::{UploadActivity, UploadCounts};
-pub use clock::PostingClock;
+pub use clock::{Parking, PostingClock, TimeSource};
 pub use files::{FAILED_NZB_SUFFIX, failed_nzb_path, nzb_path};
 pub use retention::PRUNE_BATCH;
 pub use service::{

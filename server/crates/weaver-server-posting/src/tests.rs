@@ -25,7 +25,7 @@ use weaver_server_posting_store::{
 };
 use weaver_server_settings::tags::TagsQueries;
 
-use crate::clock::PostingClock;
+use crate::clock::{Parking, PostingClock, TimeSource};
 use crate::nzb_path;
 use crate::retention::prune_settled;
 use crate::service::{
@@ -2761,6 +2761,162 @@ async fn a_server_refusing_the_account_is_set_aside_until_a_rebuilt_client() {
     a_refusal_waits_until_a_rebuilt_client("481 authentication failed").await;
 }
 
+// Time the test moves: what the service's runs wait on instead of real
+// time.
+#[derive(Default)]
+struct ManualTime {
+    state: Mutex<ManualState>,
+    moved: Condvar,
+}
+
+#[derive(Default)]
+struct ManualState {
+    now: Duration,
+    // The threads parked on it: each ticket and its deadline, if any.
+    parked: Vec<(u64, Option<Duration>)>,
+    next_ticket: u64,
+    wakes: Vec<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl ManualTime {
+    fn lock(&self) -> std::sync::MutexGuard<'_, ManualState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    // The deadlines past now that parked threads wait on, once there is one.
+    fn deadlines(&self) -> Vec<Duration> {
+        let mut state = self.lock();
+        loop {
+            let now = state.now;
+            let ahead: Vec<Duration> = state
+                .parked
+                .iter()
+                .filter_map(|&(_, deadline)| deadline)
+                .filter(|&deadline| deadline > now)
+                .collect();
+            if !ahead.is_empty() {
+                return ahead;
+            }
+            state = self
+                .moved
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    fn advance_to(&self, to: Duration) {
+        let wakes = {
+            let mut state = self.lock();
+            state.now = to;
+            state.wakes.clone()
+        };
+        for wake in wakes {
+            wake();
+        }
+    }
+}
+
+impl TimeSource for ManualTime {
+    fn now(&self) -> Duration {
+        self.lock().now
+    }
+
+    fn unix_time(&self) -> Duration {
+        DATE + self.now()
+    }
+
+    fn park(&self, _: &weaver_posting::Woken, deadline: Option<Duration>) -> Parking {
+        let mut state = self.lock();
+        if deadline.is_some_and(|deadline| state.now >= deadline) {
+            return Parking::Due;
+        }
+        let ticket = state.next_ticket;
+        state.next_ticket += 1;
+        state.parked.push((ticket, deadline));
+        drop(state);
+        self.moved.notify_all();
+        Parking::Wait {
+            timeout: None,
+            ticket,
+        }
+    }
+
+    fn unpark(&self, ticket: u64) {
+        self.lock().parked.retain(|&(parked, _)| parked != ticket);
+        self.moved.notify_all();
+    }
+
+    fn on_move(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.lock().wakes.push(wake);
+    }
+}
+
+// The job's one server refuses POST: it is set aside for the quiet time,
+// the job waiting in place, not held. Once the quiet time has passed it is
+// tried once more, and its second refusal holds the job as not permitted,
+// with that refusal as its last try.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_refusal_after_the_quiet_time_holds_the_job() {
+    let root = temp();
+    let files = inputs(root.path());
+    let server = Arc::new(Server::start());
+    server.refuse_post(Some("440 posting not permitted"));
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let time = Arc::new(ManualTime::default());
+    let mut env = instance.env();
+    env.clock = Arc::new(PostingClock::from_source(
+        Arc::clone(&time) as Arc<dyn TimeSource>,
+        Some(DATE),
+    ));
+    let db = instance.db.clone();
+    blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+
+    let refused = Arc::clone(&server);
+    blocking(move || refused.wait_post_commands(1)).await;
+    let quiet = weaver_nntp::plan_timing::timing().login_refusal_cooldown;
+    // Time moves to each deadline the run waits on, up to the quiet time's
+    // end; until then the job waits, not held, and the server is asked
+    // nothing more.
+    loop {
+        let waiting = Arc::clone(&time);
+        let deadlines = blocking(move || waiting.deadlines()).await;
+        let next = deadlines.iter().copied().min().unwrap();
+        assert!(next <= quiet, "{deadlines:?}");
+        let waiting = row(&service, job.id).await.unwrap();
+        assert!(!waiting.status.settled());
+        assert_ne!(waiting.status, UploadStatus::Held);
+        assert_eq!(server.post_commands(), 1);
+        let at = if deadlines.contains(&quiet) {
+            quiet
+        } else {
+            next
+        };
+        time.advance_to(at);
+        if at == quiet {
+            break;
+        }
+    }
+
+    let held = wait_status(&service, job.id, UploadStatus::Held).await;
+    assert_eq!(server.post_commands(), 2);
+    assert!(server.posted().is_empty());
+    assert_eq!(
+        held.error_code.as_deref(),
+        Some(codes::POSTING_NOT_PERMITTED)
+    );
+    let failure = held.failure.expect("a held job keeps its last refusal");
+    assert_eq!(failure.reason, "NOT_PERMITTED");
+    let last = failure.last_try.expect("the refusal's try");
+    assert_eq!(last.stage, "AT_POST");
+    assert_eq!(last.reply_code, Some(440));
+    assert!(last.message_id.is_some(), "a refused POST is of an article");
+    service.shutdown().await;
+}
+
 // Of two servers a job may post to, one refuses POST: it gets that one POST
 // and no other, and the job finishes on the other server.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2830,11 +2986,11 @@ async fn a_failed_part_keeps_its_reason_and_last_try() {
             why: PartFailure::Rejected("441 posting failed".to_owned()),
             at: Some(Box::new(FailedTry {
                 server: Some("news.example.invalid".to_owned()),
-                message_id: "part2@example.invalid".to_owned(),
+                message_id: Some("part2@example.invalid".to_owned()),
                 stage: PostStage::AwaitingReply,
                 reply: Some((441, "posting failed".to_owned())),
-                sends: 2,
-                ids: 2,
+                sends: Some(2),
+                ids: Some(2),
             })),
         }))),
         failed_nzb: None,
@@ -2853,12 +3009,12 @@ async fn a_failed_part_keeps_its_reason_and_last_try() {
             reason: "REJECTED".to_owned(),
             last_try: Some(LastTry {
                 server: Some("news.example.invalid".to_owned()),
-                message_id: "part2@example.invalid".to_owned(),
+                message_id: Some("part2@example.invalid".to_owned()),
                 stage: "AWAITING_REPLY".to_owned(),
                 reply_code: Some(441),
                 reply_text: Some("posting failed".to_owned()),
-                sends: 2,
-                message_ids: 2,
+                sends: Some(2),
+                message_ids: Some(2),
             }),
         })
     );
@@ -2907,11 +3063,11 @@ async fn a_job_held_for_refusing_servers_keeps_the_last_refusal() {
             message: "authentication failed (481)".to_owned(),
             at: Some(Box::new(FailedTry {
                 server: Some("news.example.invalid".to_owned()),
-                message_id: String::new(),
+                message_id: None,
                 stage: PostStage::Login,
                 reply: Some((481, "Authentication failed".to_owned())),
-                sends: 0,
-                ids: 0,
+                sends: None,
+                ids: None,
             })),
         }))),
         failed_nzb: None,
@@ -2930,12 +3086,12 @@ async fn a_job_held_for_refusing_servers_keeps_the_last_refusal() {
             reason: "SERVER_REFUSED".to_owned(),
             last_try: Some(LastTry {
                 server: Some("news.example.invalid".to_owned()),
-                message_id: String::new(),
+                message_id: None,
                 stage: "LOGIN".to_owned(),
                 reply_code: Some(481),
                 reply_text: Some("Authentication failed".to_owned()),
-                sends: 0,
-                message_ids: 0,
+                sends: None,
+                message_ids: None,
             }),
         })
     );

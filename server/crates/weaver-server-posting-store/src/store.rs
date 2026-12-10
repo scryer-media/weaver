@@ -61,12 +61,12 @@ fn failure_args(failure: Option<&JobFailure>) -> [SqlArg; 8] {
     [
         SqlArg::OptText(failure.map(|failure| cut(&failure.reason))),
         SqlArg::OptText(last.and_then(|last| last.server.as_deref().map(cut))),
-        SqlArg::OptText(last.map(|last| cut(&last.message_id))),
+        SqlArg::OptText(last.and_then(|last| last.message_id.as_deref().map(cut))),
         SqlArg::OptText(last.map(|last| cut(&last.stage))),
         SqlArg::OptI64(last.and_then(|last| last.reply_code.map(i64::from))),
         SqlArg::OptText(last.and_then(|last| last.reply_text.as_deref().map(cut))),
-        SqlArg::OptI64(last.map(|last| i64::from(last.sends))),
-        SqlArg::OptI64(last.map(|last| i64::from(last.message_ids))),
+        SqlArg::OptI64(last.and_then(|last| last.sends.map(i64::from))),
+        SqlArg::OptI64(last.and_then(|last| last.message_ids.map(i64::from))),
     ]
 }
 
@@ -79,23 +79,20 @@ fn failure_from_row(row: &SqlRow) -> Result<Option<JobFailure>, StateError> {
             .map(|value| u32::try_from(value).map_err(|_| corrupt(column, value)))
             .transpose()
     };
-    let last_try = match (
-        row.opt_text("failed_message_id")?,
-        row.opt_text("failed_stage")?,
-    ) {
-        (Some(message_id), Some(stage)) => Some(LastTry {
+    let last_try = match row.opt_text("failed_stage")? {
+        Some(stage) => Some(LastTry {
             server: row.opt_text("failed_server")?,
-            message_id,
+            message_id: row.opt_text("failed_message_id")?,
             stage,
             reply_code: row
                 .opt_i64("failed_reply_code")?
                 .map(|code| u16::try_from(code).map_err(|_| corrupt("reply code", code)))
                 .transpose()?,
             reply_text: row.opt_text("failed_reply_text")?,
-            sends: small("failed_sends")?.unwrap_or_default(),
-            message_ids: small("failed_message_ids")?.unwrap_or_default(),
+            sends: small("failed_sends")?,
+            message_ids: small("failed_message_ids")?,
         }),
-        _ => None,
+        None => None,
     };
     Ok(Some(JobFailure { reason, last_try }))
 }

@@ -42,6 +42,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use thiserror::Error;
+use weaver_nntp::transfer::StableServerId;
 
 use crate::archive::{
     ArchiveCheckpoint, ArchiveInputs, Packaging, SavedBlock, SavedEntry, SavedProgress,
@@ -69,7 +70,12 @@ const CHECKPOINT_MAGIC: &[u8; 4] = b"WPJC";
 pub const PLAN_FORMAT_VERSION: u16 = 5;
 // The plan formats a saved plan is read in.
 pub const PLAN_FORMATS_READ: [u16; 3] = [3, 4, PLAN_FORMAT_VERSION];
-pub const CHECKPOINT_FORMAT_VERSION: u16 = 2;
+// Checkpoint 3: each file lists, by the server that accepted them, the
+// parts that still owe a check. A checkpoint 2 lists none: its checks go to
+// any server.
+pub const CHECKPOINT_FORMAT_VERSION: u16 = 3;
+// The checkpoint formats a saved checkpoint is read in.
+pub const CHECKPOINT_FORMATS_READ: [u16; 2] = [2, CHECKPOINT_FORMAT_VERSION];
 
 // The format tag of a checkpoint's archive section.
 const ARCHIVE_FORMAT_TAG: u8 = 1;
@@ -82,6 +88,11 @@ pub const MAX_RESUME_BYTES: usize = 16 * 1024 * 1024;
 
 // The longest wait a plan may hold.
 const MAX_DURATION: Duration = Duration::from_secs(24 * 60 * 60);
+
+// The most owed checks a checkpoint lists, over all its files: 4 MiB of
+// parts. Past it, a check is saved as a checkpoint 2 saved every check, for
+// any server.
+pub const MAX_OWED_CHECKS: usize = 1 << 20;
 
 // The longest id a server may name (RFC 5536).
 const MAX_SERVER_ID_BYTES: usize = 250;
@@ -238,14 +249,14 @@ impl PostCheckpoint {
     // A checkpoint of the job `plan` describes: a try past the plan's
     // reposts is refused.
     pub fn decode(bytes: &[u8], plan: &JobPlan) -> Result<Self, ResumeError> {
-        let (mut input, _) = Reader::open(
+        let (mut input, version) = Reader::open(
             bytes,
             CHECKPOINT_MAGIC,
-            &[CHECKPOINT_FORMAT_VERSION],
+            &CHECKPOINT_FORMATS_READ,
             "checkpoint",
         )?;
         let staging = input.list(RECOVERY_LEAST, read_staged)?;
-        let files = read_checkpoint(&mut input)?;
+        let files = read_checkpoint(&mut input, version)?;
         let archive = input.option(read_archive)?;
         if archive.is_some() && plan.archive.is_none() {
             return Err(ResumeError::Value(
@@ -812,10 +823,59 @@ fn write_checkpoint(out: &mut Writer, checkpoint: &PostCheckpoint) {
             out.u32(hashes.crc32);
             out.bytes(&hashes.blake3);
         });
+        write_owed(out, &file.owed);
     }
 }
 
-fn read_checkpoint(input: &mut Reader<'_>) -> Result<Vec<FileCheckpoint>, ResumeError> {
+// A file's owed checks, by server: the server count, then for each server
+// its stable id, its part count and its parts, ascending. Four bytes a
+// part, and eight a server with any.
+fn write_owed(out: &mut Writer, owed: &[(u32, StableServerId)]) {
+    let mut by_server = owed.to_vec();
+    by_server.sort_unstable_by_key(|&(part, stable)| (stable.0, part));
+    let groups: Vec<&[(u32, StableServerId)]> = by_server
+        .chunk_by(|left, right| left.1 == right.1)
+        .collect();
+    out.u32(groups.len() as u32);
+    for group in groups {
+        out.u32(group[0].1.0);
+        out.u32(group.len() as u32);
+        for &(part, _) in group {
+            out.u32(part);
+        }
+    }
+}
+
+// A file's owed checks, by part, ascending; each part of `parts` at most
+// once, and each listed under one server.
+fn read_owed(
+    input: &mut Reader<'_>,
+    parts: u32,
+) -> Result<Vec<(u32, StableServerId)>, ResumeError> {
+    let servers = input.list(OWED_SERVER_LEAST, |input| {
+        let server = StableServerId(input.u32()?);
+        let parts = input.list(4, Reader::u32)?;
+        Ok((server, parts))
+    })?;
+    let mut owed: Vec<(u32, StableServerId)> = servers
+        .into_iter()
+        .flat_map(|(server, parts)| parts.into_iter().map(move |part| (part, server)))
+        .collect();
+    owed.sort_unstable_by_key(|&(part, _)| part);
+    if owed.last().is_some_and(|&(part, _)| part >= parts) {
+        return Err(ResumeError::Value("an owed check past its file's parts"));
+    }
+    if owed.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err(ResumeError::Value("a part owing two checks"));
+    }
+    Ok(owed)
+}
+
+fn read_checkpoint(
+    input: &mut Reader<'_>,
+    version: u16,
+) -> Result<Vec<FileCheckpoint>, ResumeError> {
+    let mut owed_total = 0usize;
     input.list(CHECKPOINT_FILE_LEAST, |input| {
         let len = input.u32()? as usize;
         let delivered = DeliveredParts::from_bytes(input.take(len)?)?;
@@ -849,12 +909,24 @@ fn read_checkpoint(input: &mut Reader<'_>) -> Result<Vec<FileCheckpoint>, Resume
                 blake3: input.take(32)?.try_into().expect("32 bytes"),
             })
         })?;
+        let owed = if version >= 3 {
+            read_owed(input, delivered.parts())?
+        } else {
+            Vec::new()
+        };
+        owed_total += owed.len();
+        if owed_total > MAX_OWED_CHECKS {
+            return Err(ResumeError::Value(
+                "more owed checks than a checkpoint lists",
+            ));
+        }
         Ok(FileCheckpoint {
             delivered,
             exceptions,
             first_accepted,
             mark,
             hashes,
+            owed,
         })
     })
 }
@@ -1072,6 +1144,8 @@ const RECOVERY_LEAST: usize = 4 + 8 + 32;
 const CHECKPOINT_FILE_LEAST: usize = 4 + 1 + 4 + 4 + 1 + 4 + 1;
 // An exception: part, attempt and the server option byte.
 const EXCEPTION_LEAST: usize = 4 + 4 + 1;
+// A server's owed checks: its stable id and part count.
+const OWED_SERVER_LEAST: usize = 4 + 4;
 
 struct Reader<'a>(&'a [u8]);
 

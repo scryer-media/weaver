@@ -93,6 +93,11 @@ pub(crate) fn checkpoint() -> PostCheckpoint {
                 first_accepted: Some(1_800_000_123),
                 mark: 66,
                 hashes: None,
+                owed: vec![
+                    (5, StableServerId(7)),
+                    (9, StableServerId(2)),
+                    (10, StableServerId(7)),
+                ],
             },
             FileCheckpoint {
                 delivered: DeliveredParts::new(1),
@@ -103,6 +108,7 @@ pub(crate) fn checkpoint() -> PostCheckpoint {
                     crc32: 0xdead_beef,
                     blake3: [0x11; 32],
                 }),
+                owed: Vec::new(),
             },
         ],
         archive: None,
@@ -124,6 +130,87 @@ fn a_plan_and_a_checkpoint_each_decode_to_themselves() {
     let fresh = PostCheckpoint::default();
     let bytes = fresh.encode().unwrap();
     assert_eq!(PostCheckpoint::decode(&bytes, &plan).unwrap(), fresh);
+}
+
+// A checkpoint saved before owed checks were listed (format 2) still loads:
+// its file lists none, so its checks go to any server.
+#[test]
+fn a_format_2_checkpoint_loads_with_no_owed_checks() {
+    let plan = plan();
+    let mut file = checkpoint().files.remove(0);
+    file.owed.clear();
+    let current = PostCheckpoint {
+        staging: Vec::new(),
+        files: vec![file],
+        archive: None,
+    };
+    let bytes = current.encode().unwrap();
+    // Format 2 is format 3 less the file's owed-server count (the four zero
+    // bytes before the archive's option byte).
+    let (head, tail) = bytes.split_at(bytes.len() - 5);
+    assert_eq!(tail, [0, 0, 0, 0, 0]);
+    let mut old = head.to_vec();
+    old.push(0);
+    old[4..6].copy_from_slice(&2u16.to_le_bytes());
+    assert_eq!(PostCheckpoint::decode(&old, &plan).unwrap(), current);
+    // Format 3 bytes read as format 2 are refused, not misread.
+    let mut misread = bytes.clone();
+    misread[4..6].copy_from_slice(&2u16.to_le_bytes());
+    assert!(PostCheckpoint::decode(&misread, &plan).is_err());
+}
+
+// A checkpoint lists at most `MAX_OWED_CHECKS` owed checks over its files.
+#[test]
+fn a_checkpoint_past_the_owed_check_bound_is_refused() {
+    let plan = plan();
+    let parts = MAX_OWED_CHECKS as u32 + 1;
+    let file = |owed: u32| FileCheckpoint {
+        delivered: DeliveredParts::new(parts),
+        exceptions: Vec::new(),
+        first_accepted: None,
+        mark: 0,
+        hashes: None,
+        owed: (0..owed).map(|part| (part, StableServerId(1))).collect(),
+    };
+    let at_bound = PostCheckpoint {
+        staging: Vec::new(),
+        files: vec![file(MAX_OWED_CHECKS as u32 - 1), file(1)],
+        archive: None,
+    };
+    let bytes = at_bound.encode().unwrap();
+    assert_eq!(PostCheckpoint::decode(&bytes, &plan).unwrap(), at_bound);
+    let past = PostCheckpoint {
+        files: vec![file(MAX_OWED_CHECKS as u32), file(1)],
+        ..at_bound
+    };
+    let bytes = past.encode().unwrap();
+    assert!(matches!(
+        PostCheckpoint::decode(&bytes, &plan),
+        Err(ResumeError::Value(_))
+    ));
+}
+
+// Owed checks are refused past the file's parts, or listed twice for one
+// part.
+#[test]
+fn owed_checks_past_the_parts_or_listed_twice_are_refused() {
+    let plan = plan();
+    for owed in [
+        vec![(70, StableServerId(1))],
+        vec![(5, StableServerId(1)), (5, StableServerId(2))],
+    ] {
+        let mut bad = checkpoint();
+        bad.files[0].owed = owed;
+        let bytes = bad.encode().unwrap();
+        assert!(
+            matches!(
+                PostCheckpoint::decode(&bytes, &plan),
+                Err(ResumeError::Value(_))
+            ),
+            "{:?}",
+            bad.files[0].owed
+        );
+    }
 }
 
 // A plan is not a checkpoint, nor a checkpoint a plan.
@@ -391,7 +478,7 @@ fn an_older_newer_or_unknown_version_is_refused() {
     let mut plan_bytes = encode_plan(&plan).unwrap();
     let mut checkpoint_bytes = checkpoint().encode().unwrap();
     assert_eq!(plan_bytes[4..6], 5u16.to_le_bytes());
-    assert_eq!(checkpoint_bytes[4..6], 2u16.to_le_bytes());
+    assert_eq!(checkpoint_bytes[4..6], 3u16.to_le_bytes());
     // A plan of format 2, saved before PAR3 had a shape of its own, is
     // refused rather than read under the new shape. Format 3 is read (see
     // `a_format_3_plan_reads_each_file_from_its_name`), and so is format 4
@@ -401,9 +488,11 @@ fn an_older_newer_or_unknown_version_is_refused() {
         let refused = ResumeError::Version { found, expected: 5 };
         assert_eq!(decode_plan(&plan_bytes).unwrap_err(), refused);
     }
-    for found in [0u16, 1, 3] {
+    // A checkpoint of format 2 is read (see
+    // `a_format_2_checkpoint_loads_with_no_owed_checks`).
+    for found in [0u16, 1, 4] {
         checkpoint_bytes[4..6].copy_from_slice(&found.to_le_bytes());
-        let refused = ResumeError::Version { found, expected: 2 };
+        let refused = ResumeError::Version { found, expected: 3 };
         assert_eq!(
             PostCheckpoint::decode(&checkpoint_bytes, &plan).unwrap_err(),
             refused
@@ -670,6 +759,7 @@ fn a_plan_at_the_job_bound_encodes() {
                     crc32: 1,
                     blake3: [1; 32],
                 }),
+                owed: Vec::new(),
             })
             .collect(),
         archive: None,

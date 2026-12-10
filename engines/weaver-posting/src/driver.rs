@@ -41,6 +41,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 use weaver_nntp::post_article::{MAX_LINE_LENGTH, MIN_LINE_LENGTH, PostArticleError};
+use weaver_nntp::transfer::StableServerId;
 use weaver_nzb::{
     INCOMPLETE_META, INCOMPLETE_META_VALUE, Nzb, NzbCheckFault, NzbError, NzbFile, NzbMeta,
     NzbSegment, PostedFile, PostedManifest, PostedPart, check_nzb_well_formed, check_posted_nzb,
@@ -164,6 +165,9 @@ pub struct FileCheckpoint {
     pub mark: u32,
     // The whole file's hashes, once it has been read whole.
     pub hashes: Option<WholeFileHashes>,
+    // By part, ascending: each part a server accepted that still owes its
+    // check, and the server that accepted it, which alone is asked.
+    pub owed: Vec<(u32, StableServerId)>,
 }
 
 impl FileCheckpoint {
@@ -175,6 +179,7 @@ impl FileCheckpoint {
             first_accepted: None,
             mark: 0,
             hashes: None,
+            owed: Vec::new(),
         }
     }
 }
@@ -457,13 +462,16 @@ pub fn reply_text(text: &str) -> String {
 pub struct FailedTry {
     // The host of the server it went to, when it went to one.
     pub server: Option<String>,
-    pub message_id: String,
+    // The Message-ID it went under; none for a try of no article (a login
+    // the server refused).
+    pub message_id: Option<String>,
     pub stage: PostStage,
     // The server's last reply to it, code and text (see `reply_text`).
     pub reply: Option<(u16, String)>,
-    // POSTs of the part in this run, and the Message-IDs it has had.
-    pub sends: u32,
-    pub ids: u32,
+    // POSTs of the part in this run, and the Message-IDs it has had; none
+    // for a try of no article.
+    pub sends: Option<u32>,
+    pub ids: Option<u32>,
 }
 
 // Why every server a job may post to will not take it.
@@ -756,7 +764,10 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
         // ends every wait, recovery creation included.
         let inner = PostCancel::new();
         let ledger = Ledger::new(self, owners, workers.len());
-        ledger.shared.lock().set_servers(self.lanes.servers());
+        ledger
+            .shared
+            .lock()
+            .set_servers(self.lanes.servers(), &self.lanes.stable_ids());
         let weak = Arc::downgrade(&ledger.shared);
         self.clock.on_move(Arc::new(move || {
             if let Some(shared) = weak.upgrade() {

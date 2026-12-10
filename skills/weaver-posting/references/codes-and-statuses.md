@@ -81,7 +81,8 @@ uncharged. While every server is set aside the job waits in place, still
 end. A server that refuses again is set aside for the rest of the run. The
 job is `HELD` only once every server has refused twice. `failedTry` on a held
 job gives the last refusal: the host, the stage (`DIAL`, `LOGIN` or
-`AT_POST`) and the server's reply.
+`AT_POST`) and the server's reply. A refusal is not a try of an article:
+its `messageId`, `sends` and `messageIds` are null.
 
 ## Failure reasons
 
