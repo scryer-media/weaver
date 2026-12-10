@@ -3953,14 +3953,15 @@ struct Padded {
     downloaded: u64,
 }
 
-const PADDED_PIECE: u64 = 65536;
+const PADDED_PIECE_LEN: usize = 65536;
+const PADDED_PIECE: u64 = PADDED_PIECE_LEN as u64;
 
 impl Padded {
     fn files() -> Vec<(&'static str, Vec<u8>)> {
         use crate::core::v2_test_torrent::payload;
         vec![
-            ("a", payload(3 * PADDED_PIECE as usize + 12345, 7)),
-            ("b", payload(PADDED_PIECE as usize + 4464, 8)),
+            ("a", payload(3 * PADDED_PIECE_LEN + 12345, 7)),
+            ("b", payload(PADDED_PIECE_LEN + 4464, 8)),
         ]
     }
 
@@ -4017,10 +4018,10 @@ impl Padded {
         let a = files[0].1.len() as u64;
         let b = files[1].1.len() as u64;
         let mut laid = files[0].1.clone();
-        laid.resize((a + Self::pad(a)) as usize, 0);
+        laid.resize(laid.len().next_multiple_of(PADDED_PIECE_LEN), 0);
         laid.extend_from_slice(&files[1].1);
         let pieces: Vec<u8> = laid
-            .chunks(PADDED_PIECE as usize)
+            .chunks(PADDED_PIECE_LEN)
             .flat_map(|piece| {
                 use crate::sha1w::{ISha1, Sha1};
                 let mut h = Sha1::new();
