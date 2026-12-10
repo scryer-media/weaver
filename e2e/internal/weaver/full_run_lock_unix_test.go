@@ -215,7 +215,7 @@ func TestFullRunLockRefusalSaysWhenTheHolderHasExited(t *testing.T) {
 func TestCommandsThatTakeTheFullRunLock(t *testing.T) {
 	for _, args := range [][]string{
 		{"full"}, {"full", "real-usenet"}, {"functional"}, {"release-gate"}, {"release-gate", "datastore-matrix"},
-		{"test-all"}, {"chaos-test"}, {"adversarial"}, {"filesystem"}, {"seed-all"},
+		{"test-all"}, {"chaos-test"}, {"adversarial"}, {"filesystem"}, {"seed-all"}, {"posting"},
 	} {
 		if !commandTakesFullRunLock(args) {
 			t.Errorf("%v does not take the full-run lock", args)
@@ -224,7 +224,7 @@ func TestCommandsThatTakeTheFullRunLock(t *testing.T) {
 	// Flows and finalizers run only under a gate; compose, doctor and the
 	// console inspect what is running.
 	for _, args := range [][]string{
-		{"release-flow", "x", "sqlite"}, {"release-finalize"}, {"compose", "ps"}, {"doctor"}, {"release-console"}, {"scenarios"},
+		{"release-flow", "x", "sqlite"}, {"release-finalize"}, {"posting-group"}, {"compose", "ps"}, {"doctor"}, {"release-console"}, {"scenarios"},
 	} {
 		if commandTakesFullRunLock(args) {
 			t.Errorf("%v takes the full-run lock", args)

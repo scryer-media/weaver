@@ -17,6 +17,7 @@ import {
   readDownloadErrorMessage,
   saveResponseAsDownload,
 } from "@/lib/download";
+import { postingIds, testIds } from "@/next/testids";
 import { PostingServers } from "./PostingServers";
 import { postingRefusal } from "./refusal";
 import { usePostingAbilities } from "./use-posting-abilities";
@@ -149,31 +150,48 @@ function codeText(
  * The rows of a failed part's last try. A try of no article (a server's
  * refusal) has no Message-ID, sends or Message-IDs rows.
  */
-function failedTryRows(t: Translate, last: FailedTry): [string, string][] {
+function failedTryRows(
+  t: Translate,
+  last: FailedTry,
+): [string, string, string][] {
   const reply =
     last.replyCode === null
       ? EM_DASH
       : `${last.replyCode}${last.replyText ? ` ${last.replyText}` : ""}`;
-  const rows: [string, string][] = [
-    [t("next.posting.lastTry.server"), last.server ?? EM_DASH],
+  const rows: [string, string, string][] = [
+    [
+      postingIds.lastTry("server"),
+      t("next.posting.lastTry.server"),
+      last.server ?? EM_DASH,
+    ],
   ];
   if (last.messageId !== null) {
-    rows.push([t("next.posting.lastTry.messageId"), last.messageId]);
+    rows.push([
+      postingIds.lastTry("message-id"),
+      t("next.posting.lastTry.messageId"),
+      last.messageId,
+    ]);
   }
   rows.push(
     [
+      postingIds.lastTryStage(last.stage),
       t("next.posting.lastTry.stage"),
       codeText(POSTING_STAGES, last.stage, (stage) =>
         t(`next.posting.stage.${stage}`),
       ),
     ],
-    [t("next.posting.lastTry.reply"), reply],
+    [postingIds.lastTry("reply"), t("next.posting.lastTry.reply"), reply],
   );
   if (last.sends !== null) {
-    rows.push([t("next.posting.lastTry.sends"), formatCount(last.sends)]);
+    rows.push([
+      postingIds.lastTry("sends"),
+      t("next.posting.lastTry.sends"),
+      formatCount(last.sends),
+    ]);
   }
   if (last.messageIds !== null) {
     rows.push([
+      postingIds.lastTry("message-ids"),
       t("next.posting.lastTry.messageIds"),
       formatCount(last.messageIds),
     ]);
@@ -300,45 +318,84 @@ export function PostingJobDetail({ id }: { id: number }) {
 
   const progress = job.progress;
   const status = progress?.phase ?? job.status;
-  const rows: [string, string][] = [
-    [t("next.posting.statusColumn"), t(`next.posting.status.${status}`)],
+  const rows: [string, string, string][] = [
+    [
+      postingIds.field("status"),
+      t("next.posting.statusColumn"),
+      t(`next.posting.status.${status}`),
+    ],
     ...(progress?.hold
-      ? ([[t("next.posting.heldBy"), holdText(t, progress.hold)]] as [
-          string,
-          string,
-        ][])
+      ? ([
+          [
+            postingIds.jobHold(progress.hold.code),
+            t("next.posting.heldBy"),
+            holdText(t, progress.hold),
+          ],
+        ] as [string, string, string][])
       : []),
     [
+      postingIds.field("posted"),
       t("next.posting.postedArticles"),
       `${formatCount(progress?.postedArticles ?? job.postedArticles)} / ${formatCount(job.totalArticles)}`,
     ],
     ...(progress
       ? ([
-          [t("next.posting.sentArticles"), formatCount(progress.sentArticles)],
           [
+            postingIds.field("sent"),
+            t("next.posting.sentArticles"),
+            formatCount(progress.sentArticles),
+          ],
+          [
+            postingIds.field("checked"),
             t("next.posting.checkedArticles"),
             formatCount(progress.checkedArticles),
           ],
-          [t("next.posting.sentBytes"), formatSize(progress.bytes)],
-        ] as [string, string][])
+          [
+            postingIds.field("bytes"),
+            t("next.posting.sentBytes"),
+            formatSize(progress.bytes),
+          ],
+        ] as [string, string, string][])
       : postingSettled(job.status)
         ? ([
-            [t("next.posting.sentArticles"), formatCount(job.acceptedArticles)],
-          ] as [string, string][])
+            [
+              postingIds.field("sent"),
+              t("next.posting.sentArticles"),
+              formatCount(job.acceptedArticles),
+            ],
+          ] as [string, string, string][])
         : []),
-    [t("next.posting.size"), formatSize(job.totalBytes)],
     [
+      postingIds.field("size"),
+      t("next.posting.size"),
+      formatSize(job.totalBytes),
+    ],
+    [
+      postingIds.field("failed-tries"),
       t("next.posting.failedTries"),
       formatCount(progress?.failedTries ?? job.failedTries),
     ],
-    [t("next.posting.reposts"), formatCount(progress?.reposts ?? job.reposts)],
     [
+      postingIds.field("reposts"),
+      t("next.posting.reposts"),
+      formatCount(progress?.reposts ?? job.reposts),
+    ],
+    [
+      postingIds.field("elapsed"),
       t("next.posting.elapsed"),
       formatDuration((progress?.elapsedMs ?? job.elapsedMs) / 1000),
     ],
-    [t("next.posting.profile"), job.profileName ?? EM_DASH],
-    [t("next.posting.baseDir"), job.baseDir],
-    [t("next.tags.title"), job.tags.length ? job.tags.join(", ") : EM_DASH],
+    [
+      postingIds.field("profile"),
+      t("next.posting.profile"),
+      job.profileName ?? EM_DASH,
+    ],
+    [postingIds.field("base-dir"), t("next.posting.baseDir"), job.baseDir],
+    [
+      postingIds.field("tags"),
+      t("next.tags.title"),
+      job.tags.length ? job.tags.join(", ") : EM_DASH,
+    ],
   ];
 
   return (
@@ -349,6 +406,7 @@ export function PostingJobDetail({ id }: { id: number }) {
           <StateChip
             label={t(`next.posting.status.${status}`)}
             tone={status === "FAILED" ? "bad" : "ok"}
+            testId={postingIds.jobStatus(status)}
           />
         }
       >
@@ -358,6 +416,7 @@ export function PostingJobDetail({ id }: { id: number }) {
               icon="pause"
               disabled={busy}
               onClick={() => void act(pause)}
+              testId={postingIds.jobPause}
             >
               {t("action.pause")}
             </SecondaryButton>
@@ -367,6 +426,7 @@ export function PostingJobDetail({ id }: { id: number }) {
               icon="resume"
               disabled={busy}
               onClick={() => void act(resume)}
+              testId={postingIds.jobResume}
             >
               {t("action.resume")}
             </SecondaryButton>
@@ -376,6 +436,7 @@ export function PostingJobDetail({ id }: { id: number }) {
               icon="cancelDownload"
               disabled={busy}
               onClick={() => setConfirming("cancel")}
+              testId={postingIds.jobCancel}
             >
               {t("action.cancel")}
             </SecondaryButton>
@@ -390,6 +451,7 @@ export function PostingJobDetail({ id }: { id: number }) {
                   setNotice,
                 )
               }
+              testId={postingIds.jobNzb}
             >
               {job.nzbIncomplete
                 ? t("next.posting.downloadFailedNzb")
@@ -401,6 +463,7 @@ export function PostingJobDetail({ id }: { id: number }) {
               icon="remove"
               disabled={busy}
               onClick={() => setConfirming("remove")}
+              testId={postingIds.jobRemove}
             >
               {t("next.posting.remove")}
             </SecondaryButton>
@@ -413,7 +476,14 @@ export function PostingJobDetail({ id }: { id: number }) {
         ) : null}
       </DetailBlock>
       {job.errorCode ? (
-        <DetailBlock title={t("next.posting.error")} note={job.errorCode}>
+        <DetailBlock
+          title={t("next.posting.error")}
+          note={
+            <span data-testid={postingIds.errorCode(job.errorCode)}>
+              {job.errorCode}
+            </span>
+          }
+        >
           {POSTING_ERROR_CODES.has(job.errorCode) ? (
             <p className="text-[13px] text-wv-error-text">
               {t(`next.posting.errorCode.${job.errorCode}`)}
@@ -423,27 +493,41 @@ export function PostingJobDetail({ id }: { id: number }) {
             <p
               className="text-[13px] text-wv-error-text"
               data-reason={job.errorReason}
+              data-testid={postingIds.errorReason(job.errorReason)}
             >
               {codeText(POSTING_FAILURE_REASONS, job.errorReason, (reason) =>
                 t(`next.posting.reason.${reason}`),
               )}
             </p>
           ) : null}
-          <p className="text-[13px] text-wv-error-text">
+          <p
+            className="text-[13px] text-wv-error-text"
+            data-testid={postingIds.errorText}
+          >
             {job.errorText ?? job.errorCode}
           </p>
         </DetailBlock>
       ) : null}
       {job.failedTry ? (
         <DetailBlock title={t("next.posting.lastTry")}>
-          {failedTryRows(t, job.failedTry).map(([label, value]) => (
-            <KeyValueRow key={label} label={label} value={value} />
+          {failedTryRows(t, job.failedTry).map(([testId, label, value]) => (
+            <KeyValueRow
+              key={label}
+              label={label}
+              value={value}
+              testId={testId}
+            />
           ))}
         </DetailBlock>
       ) : null}
       <DetailBlock title={t("next.posting.progress")}>
-        {rows.map(([label, value]) => (
-          <KeyValueRow key={label} label={label} value={value} />
+        {rows.map(([testId, label, value]) => (
+          <KeyValueRow
+            key={label}
+            label={label}
+            value={value}
+            testId={testId}
+          />
         ))}
       </DetailBlock>
       {job.postingServers ? (
@@ -452,6 +536,7 @@ export function PostingJobDetail({ id }: { id: number }) {
 
       <ConfirmDialog
         open={confirming === "cancel"}
+        testId={testIds.dialog(postingIds.cancelDialog)}
         title={t("next.posting.cancelJob")}
         note={job.name}
         busy={busy}
@@ -463,6 +548,7 @@ export function PostingJobDetail({ id }: { id: number }) {
       />
       <ConfirmDialog
         open={confirming === "remove"}
+        testId={testIds.dialog(postingIds.removeDialog)}
         title={t("next.posting.remove")}
         note={job.name}
         busy={busy}

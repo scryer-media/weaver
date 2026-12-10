@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useTranslate } from "@/lib/context/translate-context";
+import { postingIds } from "@/next/testids";
 import { Select } from "../../components/controls";
 import { RowIconButton } from "../../components/rows";
 import type { PostingServerChoice } from "./data";
@@ -48,6 +49,7 @@ export function ServerPicker({
             <span
               key={id}
               className="flex min-w-0 items-center gap-2 text-[12.5px]"
+              data-testid={postingIds.server(id)}
             >
               <span
                 className={`min-w-0 flex-1 truncate ${
@@ -75,6 +77,7 @@ export function ServerPicker({
               <RowIconButton
                 icon="remove"
                 label={t("next.posting.removeServer")}
+                testId={postingIds.serverRemove}
                 onClick={() => onChange(value.filter((held) => held !== id))}
               />
             </span>
@@ -91,6 +94,7 @@ export function ServerPicker({
             label: label(server),
           }))}
           onChange={(next) => onChange([...value, Number(next)])}
+          testId={postingIds.serverAdd}
         />
       ) : null}
     </div>

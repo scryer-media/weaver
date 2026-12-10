@@ -217,12 +217,15 @@ export function MetricCell({
 export function StateChip({
   label,
   tone,
+  testId,
 }: {
   label: string;
   tone: "ok" | "bad";
+  testId?: string;
 }) {
   return (
     <span
+      data-testid={testId}
       className={cn(
         "flex h-[21px] flex-none items-center border px-[9px] font-wv-mono text-[10.5px] tracking-[0.08em] whitespace-nowrap uppercase",
         tone === "bad"

@@ -6,3 +6,4 @@ export * from "./settings";
 export * from "./networking";
 export * from "./jobs";
 export * from "./torrents";
+export * from "./posting";

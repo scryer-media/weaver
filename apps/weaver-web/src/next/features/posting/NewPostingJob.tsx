@@ -14,6 +14,7 @@ import {
 } from "@/graphql/posting";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import type { FailedRequest } from "@/lib/refusal";
+import { postingIds } from "@/next/testids";
 import { DetailBlock, EmptyState, KeyValueRow } from "../../components/chrome";
 import { Dialog } from "../../components/Dialog";
 import {
@@ -208,6 +209,7 @@ function FirstRun({
             icon="save"
             disabled={!ready || fetching}
             onClick={() => void save()}
+            testId={postingIds.firstRunSave}
           >
             {t("next.posting.saveAsDefaults")}
           </PrimaryButton>
@@ -371,6 +373,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
               <span
                 key={input}
                 className="flex min-w-0 items-center gap-2 font-wv-mono text-[12px]"
+                data-testid={postingIds.input(input)}
               >
                 <span className="min-w-0 flex-1 truncate" title={input}>
                   {input}
@@ -378,6 +381,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
                 <RowIconButton
                   icon="remove"
                   label={t("next.posting.removeInput")}
+                  testId={postingIds.inputRemove}
                   onClick={() =>
                     change({
                       inputs: draft.inputs.filter((held) => held !== input),
@@ -391,6 +395,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
                 icon="chooseFile"
                 size="compact"
                 onClick={() => setPicking("file")}
+                testId={postingIds.addFile}
               >
                 {t("next.posting.addFile")}
               </SecondaryButton>
@@ -398,6 +403,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
                 icon="browse"
                 size="compact"
                 onClick={() => setPicking("folder")}
+                testId={postingIds.addFolder}
               >
                 {t("next.posting.addFolder")}
               </SecondaryButton>
@@ -494,32 +500,38 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
           <KeyValueRow
             label={t("next.posting.planFiles")}
             value={formatCount(plan.fileCount)}
+            testId={postingIds.planField("files")}
           />
           {plan.archiveName ? (
             <KeyValueRow
               label={t("next.posting.planArchive")}
               value={plan.archiveName}
+              testId={postingIds.planField("archive")}
             />
           ) : null}
           {planFoldersText(t, plan) !== null ? (
             <KeyValueRow
               label={t("next.posting.planFolders")}
               value={planFoldersText(t, plan)}
+              testId={postingIds.planField("folders")}
             />
           ) : null}
           {plan.emptyFileCount + plan.emptyDirCount > 0 ? (
             <KeyValueRow
               label={t("next.posting.planEmpty")}
               value={planEmptyText(t, plan)}
+              testId={postingIds.planField("empty")}
             />
           ) : null}
           <KeyValueRow
             label={t("next.posting.planArticles")}
             value={formatCount(plan.articleCount)}
+            testId={postingIds.planField("articles")}
           />
           <KeyValueRow
             label={t("next.posting.planPayload")}
             value={formatSize(plan.payloadBytes)}
+            testId={postingIds.planField("payload")}
           />
           <KeyValueRow
             label={
@@ -531,10 +543,12 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
               </span>
             }
             value={formatSize(plan.recoveryBytes)}
+            testId={postingIds.planField("recovery")}
           />
           <KeyValueRow
             label={t("next.posting.planStaging")}
             value={formatSize(plan.stagingBytes)}
+            testId={postingIds.planField("staging")}
           />
         </DetailBlock>
       ) : null}
@@ -584,6 +598,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
               icon="save"
               disabled={busy || !fieldsValid}
               onClick={() => void saveAsDefaults()}
+              testId={postingIds.saveDefaults}
             >
               {t("next.posting.saveAsDefaults")}
             </SecondaryButton>
@@ -591,6 +606,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
               icon="save"
               disabled={busy || !fieldsValid}
               onClick={() => setProfileName(draft.profile ?? "")}
+              testId={postingIds.saveProfile}
             >
               {t("next.posting.saveAsProfile")}
             </SecondaryButton>
@@ -600,6 +616,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
           icon="inspectFile"
           disabled={!canPlan}
           onClick={() => void preview()}
+          testId={postingIds.preview}
         >
           {t("next.posting.preview")}
         </SecondaryButton>
@@ -607,6 +624,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
           icon="go"
           disabled={!canPlan || missing.length > 0}
           onClick={() => void start()}
+          testId={postingIds.start}
         >
           {t("next.posting.start")}
         </PrimaryButton>
