@@ -73,6 +73,8 @@ pub(crate) struct RunEnd {
     // A run that settles Failed after a server accepted some of its
     // articles: the NZB of those, written at `files::failed_nzb_path`.
     pub(crate) failed_nzb: Option<(String, u64, [u8; 32])>,
+    // The articles that NZB lists.
+    pub(crate) failed_articles: u64,
 }
 
 // The folders one run writes in: the staging folder the job recorded at
@@ -368,6 +370,7 @@ async fn turn(
     let end = end.unwrap_or_else(|error| RunEnd {
         outcome: Err(Failure::Panicked(error.to_string())),
         failed_nzb: None,
+        failed_articles: 0,
     });
 
     let finishing = Arc::clone(inner);
@@ -600,6 +603,11 @@ fn execute(
     };
     RunEnd {
         outcome,
+        failed_articles: if failed_nzb.is_some() {
+            run.failed_articles
+        } else {
+            0
+        },
         failed_nzb,
     }
 }
@@ -620,7 +628,11 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
     let id = live.id;
     let mut control = inner.control();
     control.running = None;
-    let counters = live.counters(&inner.env.clock);
+    let mut counters = live.counters(&inner.env.clock);
+    // A failed job counts as posted the articles its NZB lists.
+    if end.failed_nzb.is_some() {
+        counters.posted_articles = end.failed_articles;
+    }
     // The job's real size, when the run opened every file: recorded at
     // every end, in place of the estimate it was made with.
     let totals = live.totals();

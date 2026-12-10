@@ -651,6 +651,8 @@ pub struct JobRun {
     // Never set on a cancel, for a job held for its servers, or for a job
     // that succeeded.
     pub failed_nzb: Option<Vec<u8>>,
+    // The articles `failed_nzb` lists: what a failed job counts as posted.
+    pub failed_articles: u64,
 }
 
 // Run `plan` to its end.
@@ -669,9 +671,11 @@ pub fn run_job<L: PostingLanes, C: Clock>(
         failed_nzb = None;
     }
     let progress = context.progress;
+    let failed_articles = failed_nzb.as_deref().map_or(0, crate::driver::nzb_articles);
     JobRun {
         outcome,
         failed_nzb,
+        failed_articles,
         report: JobReport {
             articles: progress.parts_delivered.load(Ordering::Acquire),
             bytes: progress.bytes_posted.load(Ordering::Acquire),

@@ -1048,6 +1048,16 @@ pub(crate) fn mark_incomplete(bytes: &[u8]) -> Option<Vec<u8>> {
     incomplete_nzb(parse_nzb(bytes).ok()?)
 }
 
+// The articles an NZB, `bytes`, lists: its segments, over its files.
+pub(crate) fn nzb_articles(bytes: &[u8]) -> u64 {
+    parse_nzb(bytes).map_or(0, |nzb| {
+        nzb.files
+            .iter()
+            .map(|file| file.segments.len() as u64)
+            .sum()
+    })
+}
+
 // The loopback server, clock and harness here are shared with the job's
 // tests.
 #[cfg(test)]

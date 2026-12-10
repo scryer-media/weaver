@@ -535,6 +535,26 @@ impl BlockingPostLane {
         found
     }
 
+    // As `check_posted`, with the status line that settled each id not
+    // found, by its place in `message_ids` (none for one found).
+    pub fn check_posted_misses(
+        &mut self,
+        message_ids: &[String],
+    ) -> Result<(Vec<bool>, Vec<CheckMiss>)> {
+        if let Some(error) = &self.lost {
+            return Err(clone_nntp_error(error));
+        }
+        let before = self.conn.command_bytes_sent;
+        let mut misses = Vec::new();
+        let found = self.conn.probe_misses_with(
+            message_ids,
+            super::StatProof::NamedArticle,
+            Some(&mut misses),
+        );
+        self.charge_commands_since(before);
+        Ok((found?, misses))
+    }
+
     // Select `group` on the lane's connection: what a server that answers a
     // check with 412 (no group selected) asks for before it answers again.
     pub fn select_group(&mut self, group: &str) -> Result<()> {
@@ -687,3 +707,7 @@ fn write_budget(len: usize) -> Duration {
 
 #[cfg(test)]
 mod tests;
+
+/// The status line that settled a checked id as not found: its code and
+/// text. None for an id that was found.
+pub type CheckMiss = Option<(u16, String)>;

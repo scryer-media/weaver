@@ -44,6 +44,8 @@ pub(crate) struct Script {
     pub(crate) greet_no_posting: bool,
     // Answer every POST with 440.
     pub(crate) refuse_offers: bool,
+    // Answer these POSTs (1-based, counted over all connections) with 440.
+    pub(crate) refused_offers: HashSet<usize>,
     // Hold the 340 of these POSTs (1-based, counted over all connections)
     // until the gate opens.
     pub(crate) gate_offers: HashSet<usize>,
@@ -97,6 +99,9 @@ pub(crate) struct Script {
     // Greet each new connection with the first of these lines, taken, and
     // hang up; once none is left, greet as usual.
     pub(crate) greetings: Vec<&'static str>,
+    // Greet this many new connections with nothing until the gate opens,
+    // then hang up: a server that takes the connection and never answers.
+    pub(crate) silent_greetings: usize,
     // Answer each STAT with the first of these lines, taken; an empty one
     // hangs up. Once none is left, answer as usual.
     pub(crate) stat_replies: Vec<&'static str>,
@@ -290,6 +295,14 @@ impl ServerShared {
 }
 
 fn serve(mut socket: TcpStream, conn: usize, shared: &ServerShared) {
+    {
+        let mut state = shared.lock();
+        if state.script.silent_greetings > 0 {
+            state.script.silent_greetings -= 1;
+            shared.hold(state);
+            return;
+        }
+    }
     let refused = {
         let mut state = shared.lock();
         (!state.script.greetings.is_empty()).then(|| state.script.greetings.remove(0))
@@ -437,7 +450,7 @@ fn post(
     state.missed = None;
     let number = state.offers;
     let offer = shared.push(&mut state, Event::Offer { conn });
-    if state.script.refuse_offers {
+    if state.script.refuse_offers || state.script.refused_offers.contains(&number) {
         return Some(b"440 posting not permitted\r\n".to_vec());
     }
     if state.script.hang_offers.contains(&number) {
@@ -1453,9 +1466,9 @@ fn a_refused_part_is_retried_then_posted_under_its_next_id() {
             (next.clone(), true)
         ]
     );
-    // Before the new id, the article is looked for under the one it was
-    // refused under, and is not there.
-    assert_eq!(state.stats(&first), vec![false]);
+    // After each refusal, before anything is sent again, the article is
+    // looked for under the id it was refused under, and is not there.
+    assert_eq!(state.stats(&first), vec![false, false]);
     assert_eq!(nzb_ids(&posted)[0][1], next);
 }
 
@@ -1488,20 +1501,84 @@ fn refused_after_the_article(
 }
 
 // A 441 after the article, the article held all the same: the look before
-// the new id finds it, and it counts as posted under the id it was refused
-// under, with no new id.
+// anything is sent again finds it, and it counts as posted under the id it
+// was refused under, sent once.
 #[test]
-fn a_441_after_the_article_finds_it_held_before_a_new_id() {
+fn a_441_after_the_article_finds_it_held_before_any_resend() {
     let (harness, job, _files, result) = refused_after_the_article(false, true, 2);
     let posted = result.expect("the job is delivered");
     let first = message_id(&job, 0, 0, 0);
     let state = harness.server.lock();
     let ids: Vec<String> = state.articles().into_iter().map(|at| at.2).collect();
-    assert_eq!(ids, vec![first.clone(), first.clone()], "the same id once");
+    assert_eq!(ids, vec![first.clone()], "sent once");
     assert_eq!(state.stats(&first), vec![true]);
     assert_eq!(nzb_ids(&posted)[0][0], first);
     assert_eq!(harness.progress.reposts.load(Ordering::SeqCst), 0);
     assert_eq!(harness.progress.parts_posted.load(Ordering::SeqCst), 1);
+}
+
+// A server that keeps every article and answers each with 441: each is
+// looked for and found, and none is sent twice. As many POSTs as articles.
+#[test]
+fn a_server_that_keeps_and_refuses_every_article_is_sent_each_once() {
+    let files = make_files(&[6 * 65_536]);
+    let name = files.files[0].name.clone();
+    let job = job(&files, 2);
+    let parts = FileParts::new(files.files[0].size, job.article_bytes)
+        .unwrap()
+        .count();
+    let harness = Harness::new(
+        Script {
+            reject_stored: (1..=parts).map(|part| (key(&name, part), 1)).collect(),
+            ..Script::default()
+        },
+        2,
+    );
+    let posted = harness.run(&job).expect("the job is delivered");
+    let state = harness.server.lock();
+    assert_eq!(state.offers(), parts as usize);
+    assert_eq!(state.articles().len(), parts as usize);
+    assert_eq!(nzb_ids(&posted)[0].len(), parts as usize);
+    assert_eq!(harness.progress.reposts.load(Ordering::SeqCst), 0);
+}
+
+// A server that answers every STAT 412 for a minute and a half: each try
+// of the checks is one GROUP and one more STAT past the first ask, the batch
+// then waiting out the server's backoff. Once the server answers, the
+// checks find every article.
+#[test]
+fn a_sticky_412_is_asked_one_stat_per_group() {
+    const STICKY: usize = 10_000;
+    let files = make_files(&[4 * 65_536]);
+    let job = job(&files, 1);
+    let parts = FileParts::new(files.files[0].size, job.article_bytes)
+        .unwrap()
+        .count() as usize;
+    let harness = Harness::new(
+        Script {
+            stat_replies: vec!["412 No newsgroup selected"; STICKY],
+            ..Script::default()
+        },
+        1,
+    );
+    let lanes = PoolLanes::new(&harness.client, ServerId(0));
+    let mut sticky = None;
+    let posted = harness
+        .drive_on(&job, &lanes, || {
+            if sticky.is_none() && harness.clock.now() >= Duration::from_secs(90) {
+                let mut state = harness.server.lock();
+                sticky = Some((STICKY - state.script.stat_replies.len(), state.groups));
+                state.script.stat_replies.clear();
+            }
+        })
+        .expect("the job is delivered");
+    let (stats, groups) = sticky.expect("the run passed a minute and a half");
+    assert!(groups >= 2, "the checks were tried again: {groups}");
+    assert!(
+        stats <= parts + groups,
+        "{stats} STATs answered 412 for {groups} GROUPs"
+    );
+    assert_eq!(nzb_ids(&posted)[0].len(), parts);
 }
 
 // The same for a 437: held, it counts as posted; not held, it goes out
@@ -1513,7 +1590,7 @@ fn a_437_after_the_article_is_handled_as_a_441() {
     let first = message_id(&job, 0, 0, 0);
     {
         let state = harness.server.lock();
-        assert_eq!(state.offers(), 2);
+        assert_eq!(state.offers(), 1);
         assert_eq!(state.stats(&first), vec![true]);
     }
     assert_eq!(nzb_ids(&posted)[0][0], first);
@@ -1525,8 +1602,61 @@ fn a_437_after_the_article_is_handled_as_a_441() {
     let state = harness.server.lock();
     let ids: Vec<String> = state.articles().into_iter().map(|at| at.2).collect();
     assert_eq!(ids, vec![first.clone(), first.clone(), next.clone()]);
-    assert_eq!(state.stats(&first), vec![false]);
+    assert_eq!(state.stats(&first), vec![false, false]);
     assert_eq!(nzb_ids(&posted)[0][0], next);
+}
+
+// A part refused with 437 to the end fails with the server's 437 line as
+// its reason's text, not as an unexpected answer.
+#[test]
+fn a_part_refused_with_437_fails_with_the_servers_line() {
+    let (_harness, _job, _files, result) = refused_after_the_article(true, false, 3);
+    match result {
+        Err(PostJobError::PartFailed {
+            why: PartFailure::Rejected(text),
+            at: Some(at),
+            ..
+        }) => {
+            assert_eq!(text, "437 article rejected");
+            assert_eq!(at.reply, Some((437, "article rejected".to_string())));
+        }
+        other => panic!("the part fails on its refusals: {other:?}"),
+    }
+}
+
+// A part its checks never find fails with the server's answer to the last
+// check: its 430 and text, at the check.
+#[test]
+fn a_part_never_found_fails_with_the_last_checks_reply() {
+    let files = make_files(&[2 * 65_536]);
+    let name = files.files[0].name.clone();
+    let harness = Harness::new(
+        Script {
+            hide_first: HashSet::from([key(&name, 1)]),
+            ..Script::default()
+        },
+        1,
+    );
+    let mut job = job(&files, 1);
+    job.limits.check_tries = 1;
+    job.limits.missing_reposts = 0;
+    match harness.run_driven(&job) {
+        Err(PostJobError::PartFailed {
+            part: 1,
+            why: why @ PartFailure::Missing,
+            at: Some(at),
+            ..
+        }) => {
+            assert_eq!(why.reason(), "CHECK_NEVER_FOUND");
+            assert_eq!(at.stage, PostStage::Check);
+            assert_eq!(at.reply, Some((430, "no such article".to_string())));
+            assert_eq!(
+                at.message_id.as_deref(),
+                Some(message_id(&job, 0, 0, 0).as_str())
+            );
+        }
+        other => panic!("the part fails as never found: {other:?}"),
+    }
 }
 
 // A third 441 fails the part: the same id once, a look, a new id, and its
@@ -1558,7 +1688,7 @@ fn a_third_441_fails_the_part_with_its_last_try() {
     let state = harness.server.lock();
     let ids: Vec<String> = state.articles().into_iter().map(|at| at.2).collect();
     assert_eq!(ids, vec![first.clone(), first.clone(), next.clone()]);
-    assert_eq!(state.stats(&first), vec![false]);
+    assert_eq!(state.stats(&first), vec![false, false]);
     assert!(state.stats(&next).is_empty(), "no look before failing");
 }
 
@@ -1937,10 +2067,11 @@ fn the_id_a_240_names_is_the_one_checked_and_written() {
     assert_eq!(posted.files[0].message_ids[0], server_id);
 }
 
-// The only server refusing POST (440) is set aside for the quiet time, the
-// job held as not permitted; refusing again once it is tried after it stops
-// the job to be held as one no server will post, and nothing more is
-// offered.
+// The only server refusing POST (440), with no other lane of the job on it,
+// is dialled again at once; refused again, it is set aside for the quiet
+// time, the job held as not permitted; refusing again once it is tried after
+// it stops the job to be held as one no server will post, and nothing more
+// is offered.
 #[test]
 fn a_server_refusing_posts_twice_stops_the_job() {
     let files = make_files(&[3 * 65_536]);
@@ -1972,7 +2103,11 @@ fn a_server_refusing_posts_twice_stops_the_job() {
         Some(PostHoldCode::PostingNotPermitted)
     );
     let state = harness.server.lock();
-    assert_eq!(state.offers(), 2, "once, and once after the quiet time");
+    assert_eq!(
+        state.offers(),
+        3,
+        "once, once more at once, and once after the quiet time"
+    );
     assert!(state.articles().is_empty());
     assert_eq!(harness.progress.bytes_posted.load(Ordering::SeqCst), 0);
 }

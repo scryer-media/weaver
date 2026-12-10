@@ -20,9 +20,12 @@ use crate::driver::PostStage;
 // Why no lane came.
 #[derive(Debug)]
 pub enum NoLane {
-    // None now, for a reason that clears by itself: the server is held off
-    // or recovering.
+    // None now, for a reason that clears by itself: the server says it is
+    // over its limit, or its route has no room.
     Busy,
+    // The server is held off or recovering in the pool after errors: it
+    // backs off, and that clears by itself.
+    HeldOff,
     // Every connection permit of `servers` is held. `recalled` when an idle
     // download lane holding one was asked to close for this lane; else every
     // permit is held by work in flight. Either way a permit's return on one
@@ -319,8 +322,13 @@ impl PostingLanes for PoolLanes<'_> {
                         server: self.server,
                     });
                 }
-                // Held off or recovering in the pool, or out of its health:
-                // that clears by itself.
+                // Held off or recovering in the pool, or out of its health
+                // after errors: the server backs off, and that clears by
+                // itself.
+                Err(
+                    BlockingBodyLaneAcquireError::NoEligibleServer
+                    | BlockingBodyLaneAcquireError::ServerRecovering,
+                ) => return Err(NoLane::HeldOff),
                 Err(_) => return Err(NoLane::Busy),
             };
             let joined = self.client.pool().join_route_line(

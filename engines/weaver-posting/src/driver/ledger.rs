@@ -93,8 +93,9 @@ pub(super) enum CheckKind {
     // A post under an id whose earlier reply was lost was refused (441):
     // is the article there from the earlier post?
     AfterRejection,
-    // The article was refused after it was sent (441 or 437) and is to go
-    // out under a new id: is it there under the id it was refused under?
+    // The article was refused after it was sent (441 or 437): is it there
+    // under the id it was refused under, before it is sent again under that
+    // id or a new one?
     BeforeNewId,
 }
 
@@ -409,6 +410,19 @@ pub(crate) enum Claim {
     NotYet,
 }
 
+// The job's lanes on one server, and what it knows of the server's
+// refusals before it is set aside.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct OnServer {
+    // The job's lanes open on the server.
+    live: u32,
+    // The server refused the job on one connection and has taken no article
+    // nor answered a check since: it is in doubt, not set aside. `true` once
+    // no lane of it was left and one redial was allowed, whose refusal sets
+    // it aside.
+    doubt: Option<bool>,
+}
+
 // One server's connection faults in a row, and when its next new lane may be
 // dialled.
 #[derive(Debug, Clone, Copy, Default)]
@@ -514,6 +528,9 @@ pub(super) struct State {
     // Posting workers with no lane that wait in `next_work` for work: one
     // of them dials a server whose checks are due.
     free_waiting: u32,
+    // Workers with no lane dialling one for an article they handed back
+    // first: no more dial for articles than there are articles ready.
+    pub(super) article_dials: usize,
     // What the job knows of each server's egress, by its pool index, from
     // the last lane it opened there: `Some(None)` when that lane's route
     // meters no upload. A worker with no lane reads a hold here instead of
@@ -529,6 +546,9 @@ pub(super) struct State {
     // the run after its second. With the last refusal's words, and where it
     // came.
     refused: Vec<Option<SetAside>>,
+    // The job's lanes on each server, and its doubts of each, by its pool
+    // index.
+    on_servers: Vec<OnServer>,
     refusal_message: String,
     refusal_at: Option<Box<FailedTry>>,
     quiet: Duration,
@@ -702,10 +722,12 @@ impl<'b> Ledger<'b> {
             was_active: true,
             lanes_waiting: 0,
             free_waiting: 0,
+            article_dials: 0,
             watches: Vec::new(),
             redials: Vec::new(),
             servers: Vec::new(),
             refused: Vec::new(),
+            on_servers: Vec::new(),
             refusal_message: String::new(),
             refusal_at: None,
             // The pool's own quiet time after a refused login.
@@ -1518,6 +1540,14 @@ impl State {
     // none) is set aside for the rest of the run, the job stops, to be held:
     // `ServerRefusal::NotPermitted` when every refusal was one, else
     // `ServerRefusal::Account`. While some are only quiet, the job waits.
+    //
+    // A server is set aside only when the refusal is what it says to every
+    // connection: a first refusal while another lane of the job on it is
+    // open leaves it in doubt, its live lanes working on and its backoff
+    // stepped, so no lane replaces the refused one until that passes; one
+    // with no lane left allows one redial at once. A refusal once no lane is
+    // left and that redial was made sets it aside. An article it takes or a
+    // check it answers ends the doubt.
     pub(super) fn refuse(
         &mut self,
         server: ServerId,
@@ -1529,6 +1559,23 @@ impl State {
         if self.refused.len() <= server.0 {
             self.refused.resize(server.0 + 1, None);
         }
+        if self.refused[server.0].is_none() {
+            let on = self.on_server_now(server);
+            let redialled = on.doubt == Some(true);
+            if on.live > 0 || !redialled {
+                self.refusal_message = message;
+                self.refusal_at = at;
+                if on.live > 0 {
+                    self.on_server_mut(server).doubt = Some(redialled);
+                    self.connection_faulted(server, now);
+                } else {
+                    self.on_server_mut(server).doubt = Some(true);
+                    self.redial_mut(server).not_before = None;
+                }
+                return;
+            }
+        }
+        self.on_server_mut(server).doubt = None;
         let until = match self.refused[server.0] {
             None => Some(now.saturating_add(self.quiet)),
             Some(aside) if aside.until.is_some_and(|until| until > now) => aside.until,
@@ -1582,6 +1629,48 @@ impl State {
             message,
             at,
         });
+    }
+
+    fn on_server_mut(&mut self, server: ServerId) -> &mut OnServer {
+        if self.on_servers.len() <= server.0 {
+            self.on_servers.resize(server.0 + 1, OnServer::default());
+        }
+        &mut self.on_servers[server.0]
+    }
+
+    fn on_server_now(&self, server: ServerId) -> OnServer {
+        self.on_servers.get(server.0).copied().unwrap_or_default()
+    }
+
+    // A lane of the job opened on `server`.
+    pub(super) fn lane_up(&mut self, server: ServerId) {
+        self.on_server_mut(server).live += 1;
+    }
+
+    // A lane of the job on `server` closed or went back.
+    pub(super) fn lane_down(&mut self, server: ServerId) {
+        let on = self.on_server_mut(server);
+        on.live = on.live.saturating_sub(1);
+    }
+
+    // Whether `server` refused the job on one connection and is in doubt.
+    pub(super) fn doubted(&self, server: ServerId) -> bool {
+        self.on_server_now(server).doubt.is_some()
+    }
+
+    // The pool dials `server` no new lane after a refused login, as the one
+    // redial of a server in doubt with no lane left found at `now`: the
+    // refusal is the server's to every connection, and it is set aside.
+    // Returns whether it was.
+    pub(super) fn pool_refuses(&mut self, server: ServerId, now: Duration) -> bool {
+        let on = self.on_server_now(server);
+        if on.doubt != Some(true) || on.live > 0 {
+            return false;
+        }
+        let message = std::mem::take(&mut self.refusal_message);
+        let at = self.refusal_at.take();
+        self.refuse(server, ServerRefusal::Account, message, at, now);
+        true
     }
 
     // How `server` is set aside at `now`, if it is.
@@ -1703,6 +1792,9 @@ impl State {
 
     // `server` accepted an article or answered a check: its backoff ends.
     fn server_answered(&mut self, server: ServerId) {
+        if let Some(on) = self.on_servers.get_mut(server.0) {
+            on.doubt = None;
+        }
         if let Some(redial) = self.redials.get_mut(server.0) {
             *redial = Redial {
                 last_accepted: redial.last_accepted,
@@ -1967,6 +2059,26 @@ impl State {
         check_first: Option<u32>,
         progress: &PostProgress,
     ) {
+        // Refused after it was sent, the article is looked for under the id
+        // it was refused under before anything is sent again: the server
+        // may hold it.
+        if let Some(encoded_bytes) = check_first
+            && (post.tries.rejected < job.limits.rejected_retries
+                || (next_attempt(job, &post).is_some()
+                    && post.tries.rejected_reposts < job.limits.rejected_reposts))
+        {
+            self.check_now(Check {
+                post,
+                kind: CheckKind::BeforeNewId,
+                server: self.stable_of(at.server),
+                message_id: at.message_id.to_owned(),
+                encoded_bytes,
+                try_number: 1,
+                due: Duration::ZERO,
+                cause: Some(Cause::of(error, &at)),
+            });
+            return;
+        }
         if post.tries.rejected < job.limits.rejected_retries {
             post.tries.rejected += 1;
             self.send_again(post);
@@ -1974,19 +2086,6 @@ impl State {
         }
         match next_attempt(job, &post) {
             Some(attempt) if post.tries.rejected_reposts < job.limits.rejected_reposts => {
-                if let Some(encoded_bytes) = check_first {
-                    self.check_now(Check {
-                        post,
-                        kind: CheckKind::BeforeNewId,
-                        server: self.stable_of(at.server),
-                        message_id: at.message_id.to_owned(),
-                        encoded_bytes,
-                        try_number: 1,
-                        due: Duration::ZERO,
-                        cause: Some(Cause::of(error, &at)),
-                    });
-                    return;
-                }
                 post.tries.rejected_reposts += 1;
                 post.attempt = attempt;
                 post.tries.reply_lost = false;
@@ -2100,7 +2199,16 @@ impl State {
         let mut post = post;
         post.tries.sends = post.tries.sends.saturating_add(1);
         let disposition = verdict.disposition;
-        let error = nntp_error.to_string();
+        let error = match nntp_error {
+            // A 437 refuses the article as a 441 does: what failed it is the
+            // server's own line, not an unexpected answer.
+            NntpError::UnexpectedResponse { code, message }
+                if disposition == PostDisposition::Rejected =>
+            {
+                format!("{} {message}", code.raw())
+            }
+            other => other.to_string(),
+        };
         let at = At {
             server,
             message_id: &message_id,
@@ -2223,16 +2331,17 @@ impl State {
         progress: &PostProgress,
         server: ServerId,
         checks: Vec<Check>,
-        found: &[bool],
+        answers: (&[bool], &[weaver_nntp::blocking::CheckMiss]),
         now: Duration,
         at: u64,
     ) {
+        let (found, misses) = answers;
         // A server that finds what it took has its backoff end; one that
         // finds nothing has not shown it takes posts again.
         if found.contains(&true) {
             self.server_answered(server);
         }
-        for (check, &found) in checks.into_iter().zip(found) {
+        for (index, (check, &found)) in checks.into_iter().zip(found).enumerate() {
             match (check.kind, found) {
                 (CheckKind::Delivery, true) => {
                     self.unchecked = self.unchecked.saturating_sub(1);
@@ -2264,7 +2373,7 @@ impl State {
                     self.send_lost(job, post, At::caused(server, &check), error, progress);
                 }
                 // Not there: the refusal stands, and the part goes on as
-                // refused, with no second look before its new id.
+                // refused: sent again, or under a new id.
                 (CheckKind::AfterRejection | CheckKind::BeforeNewId, false) => {
                     let error = check
                         .cause
@@ -2312,7 +2421,16 @@ impl State {
                             progress.reposts.fetch_add(1, Ordering::AcqRel);
                             self.repost(post, progress);
                         }
-                        _ => self.fail(job, post, PartFailure::Missing, At::check(server, &check)),
+                        _ => {
+                            // The failure carries the server's answer to the
+                            // last check.
+                            let mut failed_at = At::check(server, &check);
+                            failed_at.reply = misses
+                                .get(index)
+                                .and_then(Option::as_ref)
+                                .map(|(code, text)| (*code, text.as_str()));
+                            self.fail(job, post, PartFailure::Missing, failed_at);
+                        }
                     }
                 }
             }
@@ -2386,7 +2504,8 @@ pub(super) fn next_task<C: Clock>(shared: &Shared, clock: &C, owner: u32) -> Tas
 // lane is told `Idle` only once the job has had nothing to send, no article
 // to come and no check due for `IDLE_LANE_HOLD` (see `State::active`). Every
 // worker holding a lane is then told so at the same time. A lane on a server
-// backing off is told `Idle` at once: its next send waits for the backoff.
+// backing off is told `Idle` at once: its next send waits for the backoff;
+// one on a server in doubt after a refusal (see `State::refuse`) works on.
 pub(super) fn next_work<L: PostingLanes, C: Clock>(
     run: &Run<'_, L, C>,
     shared: &Shared,
@@ -2410,7 +2529,9 @@ pub(super) fn next_work<L: PostingLanes, C: Clock>(
         let now = run.clock.now();
         let active = state.active(now);
         if let Some(on) = lane {
-            if state.backing_off(on.server, now) {
+            // A lane on a server in doubt after a refusal on another of its
+            // connections works on: the backoff holds only new lanes.
+            if state.backing_off(on.server, now) && !state.doubted(on.server) {
                 break Work::Idle;
             }
             // Checks that are due go before the next article: a batch at a
@@ -2449,8 +2570,10 @@ pub(super) fn next_work<L: PostingLanes, C: Clock>(
                 };
             }
             if state.lanes_waiting == 0
+                && state.ready.len() > state.article_dials
                 && let Some(article) = state.ready.take()
             {
+                state.article_dials += 1;
                 break Work::Post(article);
             }
         }

@@ -251,12 +251,17 @@ fn a_full_server_reports_connections_busy_whether_or_not_a_download_lane_was_rec
     }
 }
 
-// A server that gives no lane for now holds the job as busy; a route with
-// no leg up, and nothing to wait on for it, as route down.
+// A server that gives no lane for now holds the job as busy; one the pool
+// holds off after errors (a greeting fault among them), as backing off, as
+// the job's own backoff does; a route with no leg up, and nothing to wait on
+// for it, as route down.
 #[test]
 fn every_wait_for_a_lane_reports_its_code() {
     let (asked, _) = holds_through(vec![NoLane::Busy]);
     assert_eq!(asked, vec![None, Some(PostHoldCode::ServerBusy)]);
+    let (asked, _) = holds_through(vec![NoLane::HeldOff, NoLane::HeldOff]);
+    let backing_off = Some(PostHoldCode::ServerBackingOff);
+    assert_eq!(asked, vec![None, backing_off, backing_off]);
     let (asked, _) = holds_through(vec![NoLane::RouteDown]);
     assert_eq!(asked, vec![None, Some(PostHoldCode::RouteDown)]);
 }
@@ -715,8 +720,9 @@ fn two_servers(first: Script, second: Script) -> (Server, Server, NntpClient) {
 }
 
 // A server that refuses posting (440 on a live lane), or the account (at
-// login), is set aside: the article goes to the other server uncharged, and
-// the refusing server is asked nothing more.
+// login), and refuses the one redial made with no lane of it left, is set
+// aside: the article goes to the other server uncharged, and the refusing
+// server is asked nothing more.
 #[test]
 fn a_refusing_server_is_set_aside_and_the_other_posts() {
     let refusing = [
@@ -742,9 +748,15 @@ fn a_refusing_server_is_set_aside_and_the_other_posts() {
             .unwrap_or_else(|error| panic!("case {case}: {error:?}"));
         assert_eq!(posted.files.len(), 1);
         let refused = refuser.lock();
-        assert!(refused.offers() <= 1, "case {case}: one POST at most");
+        // With no lane of the job left on it, one redial decides; the
+        // pool's own wait after a refused login answers it in the account
+        // case.
+        assert!(
+            refused.offers() <= 2,
+            "case {case}: one POST and its redial's"
+        );
         assert!(refused.articles().is_empty(), "case {case}");
-        assert_eq!(refused.connections, 1, "case {case}: no second dial");
+        assert!(refused.connections <= 2, "case {case}: one redial at most");
         // The account case is refused at its one login, before any POST.
         if case == 1 {
             assert_eq!(refused.logins, vec![false], "case {case}");
@@ -1220,4 +1232,119 @@ fn a_due_check_goes_before_the_next_article() {
         .position(|event| matches!(event, Event::Article { id, .. } if *id == second))
         .expect("the second article is sent");
     assert!(checked < sent, "{:?}", state.events);
+}
+
+// Two servers, the first taking each connection and never greeting it:
+// the articles go to the second while the first's dials still wait, none
+// held by a worker that waits on a dial.
+#[test]
+fn articles_leave_a_server_that_never_greets() {
+    let files = make_files(&[8 * 65_536]);
+    let (silent, poster, client) = two_servers(
+        Script {
+            silent_greetings: 64,
+            ..Script::default()
+        },
+        Script::default(),
+    );
+    let harness = Harness::with(poster, client);
+    let mut job = job(&files, 4);
+    job.check = false;
+    let lanes = TwoServers {
+        client: &harness.client,
+    };
+    let parts = FileParts::new(files.files[0].size, job.article_bytes)
+        .unwrap()
+        .count() as usize;
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = harness.run_on(&job, &lanes);
+            harness.clock.finish();
+            result
+        });
+        // Every article is on the second server while the first still holds
+        // its dials unanswered.
+        drop(
+            harness
+                .server
+                .wait_until(|state| state.articles().len() == parts),
+        );
+        assert!(silent.lock().events.contains(&Event::Held));
+        assert!(!silent.lock().events.contains(&Event::Released));
+        silent.open_gate();
+        let posted = running.join().unwrap().expect("the job is delivered");
+        assert_eq!(nzb_ids(&posted).concat().len(), parts);
+    });
+    assert!(silent.lock().articles().is_empty());
+}
+
+// One of four lanes refused once (440) while the others post: the server is
+// not set aside. Its live lanes post on, the refused article goes again
+// once, and the job ends with no quiet time and nothing posted twice.
+#[test]
+fn one_lane_refused_once_leaves_the_server_working() {
+    let files = make_files(&[12 * 65_536]);
+    let parts = 12;
+    let harness = Harness::new(
+        Script {
+            refused_offers: HashSet::from([3]),
+            ..Script::default()
+        },
+        4,
+    );
+    let job = job(&files, 4);
+    let lanes = PoolLanes::new(&harness.client, ServerId(0));
+    let mut holds = HoldLog::default();
+    harness
+        .drive_on(&job, &lanes, || holds.note(&harness.progress))
+        .expect("the job is delivered");
+
+    let quiet = weaver_nntp::plan_timing::timing().login_refusal_cooldown;
+    assert!(harness.clock.now() < quiet, "{:?}", harness.clock.now());
+    assert!(
+        !holds.0.iter().any(|code| matches!(
+            code,
+            PostHoldCode::ServerRefused | PostHoldCode::PostingNotPermitted
+        )),
+        "{:?}",
+        holds.0
+    );
+    let state = harness.server.lock();
+    assert_eq!(state.offers(), parts + 1, "the refused one once more");
+    assert_eq!(state.articles().len(), parts, "each article once");
+}
+
+// Every lane refused (440), and the redial made once none is left refused
+// too: the server is set aside for the quiet time as before, and refusing
+// once more after it stops the job.
+#[test]
+fn every_lane_and_the_redial_refused_sets_the_server_aside() {
+    let files = make_files(&[8 * 65_536]);
+    let harness = Harness::new(
+        Script {
+            refuse_offers: true,
+            ..Script::default()
+        },
+        4,
+    );
+    let job = job(&files, 4);
+    let lanes = PoolLanes::new(&harness.client, ServerId(0));
+    let mut holds = HoldLog::default();
+    let error = harness
+        .drive_on(&job, &lanes, || holds.note(&harness.progress))
+        .expect_err("the job stops");
+    match error {
+        PostJobError::ServersRefused { refusal, .. } => {
+            assert_eq!(refusal, ServerRefusal::NotPermitted);
+        }
+        other => panic!("the job stops refused: {other:?}"),
+    }
+    let quiet = weaver_nntp::plan_timing::timing().login_refusal_cooldown;
+    assert_eq!(harness.clock.now(), quiet);
+    assert!(
+        holds.0.contains(&PostHoldCode::PostingNotPermitted),
+        "{:?}",
+        holds.0
+    );
+    assert!(harness.server.lock().articles().is_empty());
 }
