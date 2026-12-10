@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -775,7 +776,8 @@ func filterKinds(events []event, kinds ...string) []event {
 // (kademlia/refresh.cpp, node.cpp node::send_single_refresh), and pings only
 // a node of a full bucket, which a swarm this small never fills; so the gate
 // asks Weaver ping and find_node itself, from the tracker's container on
-// the swarm network, and reads Weaver's answers in the capture.
+// the swarm network, and reads Weaver's answers in the capture. Then the
+// Transmission legs (dhtTransmission), on a torrent of their own.
 func checkDHT(ctx context.Context, s *swarm, e *evidence) error {
 	fix, err := s.fixture(Spec{Name: "dht", Format: V1, Piece: 64 << 10, Files: twoFiles(2<<20, 2<<20)})
 	if err != nil {
@@ -856,7 +858,175 @@ func checkDHT(ctx context.Context, s *swarm, e *evidence) error {
 	if err := DHTFound(events, s.w.ip, hash, seeder); err != nil {
 		errs = append(errs, err)
 	}
+	if err := s.dhtTransmission(ctx, e); err != nil {
+		errs = append(errs, fmt.Errorf("Transmission on the DHT: %w", err))
+	}
 	return errors.Join(errs...)
+}
+
+// dhtTransmissionWaits is written beside the Transmission legs' evidence:
+// what each wait was tied to.
+var dhtTransmissionWaits = []string{
+	"Transmission reports no DHT state (no RPC field counts its nodes, and tr-dht.cc logs none), so no wait reads its readiness; each leg waits on its own outcome",
+	"seeding leg: Transmission holds the torrent whole (torrent_get percent_done), then its capture shows it sending announce_peer for the hash, then Weaver holds the torrent whole",
+	"leeching leg: Transmission no longer lists the torrent, Weaver's capture shows Weaver sending announce_peer for the hash, then Transmission holds the torrent whole",
+	"qbt-b is added to the leeching leg's swarm once Transmission's peer list shows Weaver, so the first source Transmission records for Weaver is not qbt-b's PEX",
+}
+
+// dhtTransmission is check 5's Transmission legs, on a trackerless torrent
+// of their own. Seeding: Transmission alone holds it and announces it on
+// the DHT; Weaver, given the torrent, must find Transmission by get_peers
+// and take it whole from it. Leeching: Transmission drops it, so Weaver
+// alone holds it; Transmission adds it again and must find Weaver on the
+// DHT (peers_from.from_dht and flag H on Weaver's address) and complete,
+// with qbt-b joining that swarm too. Nothing asks for an announce_peer
+// passing directly between Weaver and Transmission: each announces to its
+// eight closest nodes of a dozen, by random ids.
+func (s *swarm) dhtTransmission(ctx context.Context, e *evidence) error {
+	e.json("transmission-waits.json", dhtTransmissionWaits)
+	fix, err := s.fixture(Spec{Name: "dht-transmission", Format: V1, Piece: 64 << 10, Files: twoFiles(2<<20, 2<<20)})
+	if err != nil {
+		return err
+	}
+	hash := fix.V1Hash
+	trPeer := peerAddr(s.tm.ip, transmissionPort)
+	e.json("dht-nodes.json", s.dhtNodeIPs)
+
+	// Seeding: Transmission alone holds the torrent.
+	if err := place(fix, s.tm.dir); err != nil {
+		return err
+	}
+	trHash, err := s.tm.add(ctx, fix.TorrentPath, transmissionDownloads)
+	if err != nil {
+		return err
+	}
+	held := true
+	defer func() {
+		if held {
+			_ = s.tm.remove(ctx, trHash)
+		}
+	}()
+	if _, err := s.tm.wait(ctx, trHash, "seeds "+fix.Spec.Name); err != nil {
+		return err
+	}
+	if err := waitFor(ctx, "Transmission announces "+hash+" on the DHT (its capture)", func() (bool, string, error) {
+		events, err := readEvents(s.trCapturePath())
+		if err != nil {
+			return false, "", err
+		}
+		return AnnouncedOnDHT(events, s.tm.ip, hash), "", nil
+	}); err != nil {
+		return err
+	}
+	t, err := s.weaverHolds(ctx, fix.TorrentPath, fix)
+	id := 0
+	if t != nil {
+		id = t.ID
+	}
+	defer s.clear(ctx, e, hash, id)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	events, err := s.events()
+	if err != nil {
+		return err
+	}
+	if err := DHTPeerFound(events, s.w.ip, hash, trPeer); err != nil {
+		errs = append(errs, fmt.Errorf("Weaver finding the Transmission seeder: %w", err))
+	}
+	wt, _ := s.w.torrent(t.ID)
+	got, err := s.weaverFiles(ctx, wt, fix)
+	if err != nil {
+		return err
+	}
+	if err := Transfer(TransferEvidence{Want: fix.FileSHA256, Got: got}); err != nil {
+		errs = append(errs, fmt.Errorf("Weaver from Transmission: %w", err))
+	}
+	seed := newTransmissionReading()
+	if tt, err := s.tm.get(ctx, trHash); err == nil && tt != nil {
+		seed.observe(tt)
+	}
+	e.json("transmission-seeder.json", seed)
+	if err := TransmissionSent(seed); err != nil {
+		errs = append(errs, err)
+	}
+
+	// Leeching: Weaver alone holds it; Transmission adds it again.
+	if err := s.tm.remove(ctx, trHash); err != nil {
+		return err
+	}
+	held = false
+	if err := waitFor(ctx, "Transmission lets go of "+fix.Spec.Name, func() (bool, string, error) {
+		tt, err := s.tm.get(ctx, trHash)
+		return err == nil && tt == nil, "", err
+	}); err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	if err := waitFor(ctx, "Weaver announces "+hash+" on the DHT", func() (bool, string, error) {
+		events, err := s.events()
+		if err != nil {
+			return false, "", err
+		}
+		return AnnouncedOnDHT(events, s.w.ip, hash), "", nil
+	}); err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	dir := transmissionDownloads + "/from-weaver"
+	if trHash, err = s.tm.add(ctx, fix.TorrentPath, dir); err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	held = true
+	leech := newTransmissionReading()
+	qbtAdded := false
+	werr := waitFor(ctx, "Transmission takes "+fix.Spec.Name+" from the DHT swarm", func() (bool, string, error) {
+		tt, err := s.tm.get(ctx, trHash)
+		if err != nil || tt == nil {
+			return false, "not listed", err
+		}
+		leech.observe(tt)
+		if !qbtAdded && leech.Flags[s.w.ip] != "" {
+			if err := s.qb.addFile(ctx, fix.TorrentPath, false); err != nil {
+				return false, "", err
+			}
+			qbtAdded = true
+		}
+		if tt.Error != 0 {
+			return false, tt.ErrorString, nil
+		}
+		return tt.PercentDone >= 1, strconv.FormatFloat(tt.PercentDone*100, 'f', 1, 64) + "%", nil
+	})
+	e.json("transmission-leecher.json", leech)
+	if werr != nil {
+		errs = append(errs, werr)
+	}
+	if err := TransmissionFoundOnDHT(leech, s.w.ip); err != nil {
+		errs = append(errs, err)
+	}
+	if err := Transfer(TransferEvidence{Want: fix.FileSHA256, Got: hashesIn(fix, filepath.Join(s.tm.dir, "from-weaver"))}); err != nil {
+		errs = append(errs, fmt.Errorf("Transmission from the DHT swarm: %w", err))
+	}
+	if qt, err := s.qb.torrent(ctx, hash); err == nil {
+		e.json("qbt-b-in-swarm.json", qt)
+	}
+	if events, err = s.events(); err == nil {
+		e.json("weaver-dht-transmission.json", dhtWith(events, s.tm.ip, hash))
+	}
+	if trEvents, err := readEvents(s.trCapturePath()); err == nil {
+		e.json("transmission-dht.json", dhtWith(trEvents, s.w.ip, hash))
+	}
+	return errors.Join(errs...)
+}
+
+// dhtWith is the DHT events that name hash or pass to or from ip.
+func dhtWith(events []event, ip, hash string) []event {
+	var out []event
+	for _, ev := range events {
+		if ev.Kind == "dht" && (ev.InfoHash == hash || hostOf(ev.Src) == ip || hostOf(ev.Dst) == ip) {
+			out = append(out, ev)
+		}
+	}
+	return out
 }
 
 type krpcProbe struct{ query, txn string }
@@ -1680,11 +1850,27 @@ func checkNetwork(s *swarm, e *evidence) error {
 	for i, n := range s.nets {
 		nets[i] = n.String()
 	}
+	// The peer Transmission's capture, read the same way: anything it sent
+	// outside the swarm subnets, BitTorrent and DHT included, is listed for
+	// review and does not fail the gate. An outside address the on-link
+	// default route sends to is never answered by ARP, so such an attempt
+	// shows here only if its packet reached the wire.
+	trOutside := map[string]any{"ip": s.tm.ip}
+	if trEvents, err := readEvents(s.trCapturePath()); err != nil {
+		trOutside["error"] = err.Error()
+	} else {
+		trLeaks, trContacts := ClosedNetwork(trEvents, []string{s.tm.ip}, s.nets, s.known)
+		trOutside["swarm_traffic"] = trLeaks
+		trOutside["contacts"] = trContacts
+	}
 	e.json("outside_contacts.json", map[string]any{
 		"note":         "destinations outside the swarm network Weaver opened a flow to; listed for review, not a failure",
 		"weaver_ips":   s.weaverIPs,
 		"swarm_subnet": nets,
 		"contacts":     contacts,
+		// The DHT-only nodes sit on the swarm subnet: in-swarm addresses.
+		"swarm_dht_nodes": s.dhtNodeIPs,
+		"transmission":    trOutside,
 	})
 	e.json("leaks.json", leaks)
 	if len(leaks) > 0 {

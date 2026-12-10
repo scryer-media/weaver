@@ -57,6 +57,7 @@ const (
 	svcQbtBCap      = "swarm-qbt-b-capture"
 	svcRqbit        = "swarm-rqbit"
 	svcTransmission = "swarm-transmission"
+	svcTrCap        = "swarm-transmission-capture"
 	svcTracker      = "swarm-tracker"
 	svcWebSeed      = "swarm-webseed"
 	svcAPI          = "swarm-api"
@@ -83,6 +84,22 @@ const (
 	transmissionDownloads = "/downloads"
 	trackerPort           = 8080
 )
+
+// DHT-only nodes: dhtNodes more Transmission daemons (swarm-dht-1 ...
+// swarm-dht-8) that hold no torrent and only answer and route on the DHT,
+// so the peer Transmission's table can reach the state in which it
+// announces and searches. tr-dht.cc swarm_status: below 4 good nodes, or 8
+// or fewer good and dubious ones, it is Broken, and on_announce_timer does
+// nothing until one family is Poor or better. The mainline nodes besides it
+// are Weaver, qbt-a and qbt-b (qbt-c and rqbit run without DHT), so it needs
+// 3 + N >= 9: N >= 6, and 8 with a margin of two.
+const dhtNodes = 8
+
+// dhtNodeService is the service name of DHT-only node i (1-based).
+func dhtNodeService(i int) string { return fmt.Sprintf("swarm-dht-%d", i) }
+
+// dhtNodeConfigDir is node i's config directory under the run directory.
+func dhtNodeConfigDir(i int) string { return fmt.Sprintf("dht-%d-config", i) }
 
 // Tracker names, all one fixture tracker: a Weaver tracker rule matches a
 // torrent by its tracker's host, so the PEX check and the SSL check each

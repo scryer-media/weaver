@@ -11,32 +11,56 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 )
 
-// Transmission runs as `transmission-daemon --foreground --config-dir
-// /config` (daemon/daemon.cc options), over a settings.json the run writes
-// into its config directory before the container starts. The image's own
-// init and environment are not used.
+// Every Transmission (the peer and the DHT-only nodes) starts through
+// services/swarm-transmission/start.sh: as root it adds an on-link default
+// route on the container's one interface, then runs `transmission-daemon
+// --foreground --config-dir /config` (daemon/daemon.cc options) as nobody,
+// over the settings.json and dht.bootstrap the run writes into its config
+// directory before the stack starts. The image's own init and environment
+// are not used.
+//
+// The route is there because Transmission sends no UDP datagram, and so no
+// DHT message, to a non-loopback address while it has no source address
+// (tr-udp.cc sendto), and it finds one by connecting a UDP socket to a
+// public address (ip-cache.cc get_global_source_address), which fails on a
+// network with no default route. The network stays internal: nothing on it
+// forwards a packet out.
 
-// transmissionSettings is that settings.json. Keys are the kebab-case names
+// transmissionSettings is a settings.json. Keys are the kebab-case names
 // every Transmission 4 release reads (libtransmission/api-compat.cc maps
-// them to the current names on load, session.cc). Nothing in it names a host
-// outside the swarm: the DHT is off, so neither its bootstrap names
-// (tr-dht.cc DefaultBootstraps) nor dht.bootstrap are read; the blocklist,
-// its updates and port forwarding are off; default trackers are empty.
-func transmissionSettings() map[string]any {
+// them to the current names on load, session.cc), and the snake-case
+// ip_endpoints_*, which have no other name (quark.cc). Nothing in it names
+// a host outside the swarm:
+//   - ip_endpoints_ipv4 and ip_endpoints_ipv6 are empty, so the public
+//     address lookup that starts once a source address exists is never made
+//     (ip-cache.cc update_global_addr returns on an empty list; an empty JSON
+//     array loads as an empty list, serializer.h to_push_back_range);
+//   - the DHT bootstraps from dht.bootstrap (in-swarm names); the built-in
+//     names (tr-dht.cc DefaultBootstraps) are looked up too, and the compose
+//     file points them at loopback;
+//   - the blocklist and its updates, port forwarding (NAT-PMP, UPnP), LPD
+//     and uTP are off; default trackers are empty; the port test and a
+//     blocklist download happen only on an RPC call the rig never makes.
+//
+// dht turns the DHT on; pex is off on the DHT-only nodes, which hold no
+// torrent.
+func transmissionSettings(dht, pex bool, downloadDir string) map[string]any {
 	return map[string]any{
 		"peer-port":                 transmissionPort,
 		"peer-port-random-on-start": false,
 		"port-forwarding-enabled":   false,
-		"dht-enabled":               false,
+		"dht-enabled":               dht,
 		"lpd-enabled":               false,
-		"pex-enabled":               true,
+		"pex-enabled":               pex,
 		"utp-enabled":               false,
 		"tcp-enabled":               true,
 		// 1 is TR_ENCRYPTION_PREFERRED (libtransmission/types.h), the
@@ -46,7 +70,9 @@ func transmissionSettings() map[string]any {
 		"blocklist-updates-enabled":   false,
 		"blocklist-url":               "",
 		"default-trackers":            "",
-		"download-dir":                transmissionDownloads,
+		"ip_endpoints_ipv4":           []string{},
+		"ip_endpoints_ipv6":           []string{},
+		"download-dir":                downloadDir,
 		"incomplete-dir-enabled":      false,
 		"rename-partial-files":        false,
 		"start-added-torrents":        true,
@@ -68,19 +94,89 @@ func transmissionSettings() map[string]any {
 	}
 }
 
-// writeTransmissionConfig writes settings.json into the directory mounted
-// at the container's config path.
-func writeTransmissionConfig(dir string) error {
+// dhtBootstrap is a dht.bootstrap file: one "host port" line per node, the
+// format tr-dht.cc get_nodes_from_bootstrap_file reads (each host is looked
+// up with getaddrinfo when the DHT starts).
+func dhtBootstrap(nodes []string) string {
+	var b strings.Builder
+	for _, n := range nodes {
+		host, port, err := net.SplitHostPort(n)
+		if err != nil {
+			continue
+		}
+		fmt.Fprintf(&b, "%s %s\n", host, port)
+	}
+	return b.String()
+}
+
+// peerBootstrapNodes is the peer Transmission's dht.bootstrap: every other
+// mainline node in the swarm, so it pings each of them itself.
+func peerBootstrapNodes() []string {
+	nodes := []string{
+		peerAddr(svcWeaver, weaverPeer),
+		peerAddr(svcQbtA, peerPort),
+		peerAddr(svcQbtB, peerPort),
+	}
+	for i := 1; i <= dhtNodes; i++ {
+		nodes = append(nodes, peerAddr(dhtNodeService(i), transmissionPort))
+	}
+	return nodes
+}
+
+// dhtNodeBootstrapNodes is DHT-only node i's dht.bootstrap: the peer
+// Transmission, Weaver, the two qBittorrent DHT nodes and the other DHT-only
+// nodes.
+func dhtNodeBootstrapNodes(i int) []string {
+	nodes := []string{
+		peerAddr(svcTransmission, transmissionPort),
+		peerAddr(svcWeaver, weaverPeer),
+		peerAddr(svcQbtA, peerPort),
+		peerAddr(svcQbtB, peerPort),
+	}
+	for j := 1; j <= dhtNodes; j++ {
+		if j != i {
+			nodes = append(nodes, peerAddr(dhtNodeService(j), transmissionPort))
+		}
+	}
+	return nodes
+}
+
+// writeTransmissionConfig writes settings.json and dht.bootstrap into the
+// directory mounted at the container's config path.
+func writeTransmissionConfig(dir string, settings map[string]any, bootstrap []string) error {
 	if err := os.MkdirAll(dir, 0o777); err != nil {
 		return err
 	}
+	// The daemon runs as nobody and writes its state here.
 	_ = os.Chmod(dir, 0o777)
-	raw, err := json.MarshalIndent(transmissionSettings(), "", "  ")
+	raw, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "settings.json"), raw, 0o666)
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), raw, 0o666); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "dht.bootstrap"), []byte(dhtBootstrap(bootstrap)), 0o666)
 }
+
+// writeTransmissionConfigs writes the peer's and every DHT-only node's
+// config directory under runDir.
+func writeTransmissionConfigs(runDir string) error {
+	if err := writeTransmissionConfig(filepath.Join(runDir, dirTrCfg), transmissionSettings(true, true, transmissionDownloads), peerBootstrapNodes()); err != nil {
+		return err
+	}
+	for i := 1; i <= dhtNodes; i++ {
+		dir := filepath.Join(runDir, dhtNodeConfigDir(i))
+		if err := writeTransmissionConfig(dir, transmissionSettings(true, false, dhtNodeDownloads), dhtNodeBootstrapNodes(i)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dhtNodeDownloads is a DHT-only node's download folder, inside its config
+// directory: it holds no torrent, and the folder only has to be writable.
+const dhtNodeDownloads = "/config/downloads"
 
 // transmission is its JSON-RPC 2.0 endpoint (docs/rpc-spec.md section 2,
 // served since 4.1.0) at /transmission/rpc through the swarm-api relay.
@@ -214,6 +310,14 @@ type trTorrent struct {
 	UploadedEver   int64    `json:"uploaded_ever"`
 	DownloadedEver int64    `json:"downloaded_ever"`
 	Peers          []trPeer `json:"peers"`
+	// PeersFrom counts the connected peers by where each was first learned
+	// (rpcimpl.cc make_peer_counts_map, tr_stat peers_from).
+	PeersFrom struct {
+		FromDHT      int64 `json:"from_dht"`
+		FromIncoming int64 `json:"from_incoming"`
+		FromPEX      int64 `json:"from_pex"`
+		FromTracker  int64 `json:"from_tracker"`
+	} `json:"peers_from"`
 }
 
 // trPeer is one connected peer. bytes_to_client is newer than the other
@@ -232,7 +336,7 @@ type trPeer struct {
 
 var transmissionFields = []string{
 	"hash_string", "status", "error", "error_string", "percent_done", "have_valid",
-	"corrupt_ever", "uploaded_ever", "downloaded_ever", "peers",
+	"corrupt_ever", "uploaded_ever", "downloaded_ever", "peers", "peers_from",
 }
 
 // get reads one torrent; nil when it is not listed.
@@ -252,7 +356,7 @@ func (t *transmission) get(ctx context.Context, hash string) (*trTorrent, error)
 // wait reads the torrent until it is complete, keeping what each peer
 // address was seen to send: the peer list holds connected peers only.
 func (t *transmission) wait(ctx context.Context, hash, what string) (TransmissionReading, error) {
-	r := TransmissionReading{FromPeer: map[string]int64{}, RateFromPeer: map[string]int64{}}
+	r := newTransmissionReading()
 	err := waitFor(ctx, "Transmission "+what, func() (bool, string, error) {
 		tt, err := t.get(ctx, hash)
 		if err != nil || tt == nil {
@@ -277,6 +381,16 @@ type TransmissionReading struct {
 	// RateFromPeer the highest rate_to_client.
 	FromPeer     map[string]int64
 	RateFromPeer map[string]int64
+	// Flags is every flag_str letter seen on each address's connections:
+	// "H" when the peer was first learned from the DHT, "X" from PEX, "I"
+	// for a connection it opened (peer-mgr.cc peer stats).
+	Flags map[string]string
+	// FromDHT is the most connected peers peers_from.from_dht counted.
+	FromDHT int64
+}
+
+func newTransmissionReading() TransmissionReading {
+	return TransmissionReading{FromPeer: map[string]int64{}, RateFromPeer: map[string]int64{}, Flags: map[string]string{}}
 }
 
 func (r *TransmissionReading) observe(t *trTorrent) {
@@ -284,10 +398,36 @@ func (r *TransmissionReading) observe(t *trTorrent) {
 	r.Corrupt = max(r.Corrupt, t.CorruptEver)
 	r.Uploaded = max(r.Uploaded, t.UploadedEver)
 	r.ErrorString = t.ErrorString
+	r.FromDHT = max(r.FromDHT, t.PeersFrom.FromDHT)
 	for _, p := range t.Peers {
 		r.FromPeer[p.Address] = max(r.FromPeer[p.Address], p.BytesToClient)
 		r.RateFromPeer[p.Address] = max(r.RateFromPeer[p.Address], p.RateToClient)
+		for _, c := range p.FlagStr {
+			if !strings.ContainsRune(r.Flags[p.Address], c) {
+				r.Flags[p.Address] += string(c)
+			}
+		}
 	}
+}
+
+// TransmissionFoundOnDHT judges a Transmission leecher that had to find
+// Weaver on the DHT: complete, no corrupt byte, Weaver's address seen with
+// flag "H" (first learned from the DHT), and peers_from counting a DHT peer.
+func TransmissionFoundOnDHT(r TransmissionReading, weaverIP string) error {
+	var errs []error
+	if !r.Complete {
+		errs = append(errs, errors.New("Transmission did not complete"))
+	}
+	if r.Corrupt != 0 {
+		errs = append(errs, fmt.Errorf("Transmission counts %d corrupt bytes", r.Corrupt))
+	}
+	if !strings.Contains(r.Flags[weaverIP], "H") {
+		errs = append(errs, fmt.Errorf("Transmission's peer view of %s has flags %q, want H (from the DHT)", weaverIP, r.Flags[weaverIP]))
+	}
+	if r.FromDHT == 0 {
+		errs = append(errs, errors.New("Transmission's peers_from never counts a peer from the DHT"))
+	}
+	return errors.Join(errs...)
 }
 
 // TransmissionTook judges Transmission's side of a transfer from Weaver:

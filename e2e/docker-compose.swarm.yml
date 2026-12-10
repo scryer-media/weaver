@@ -6,16 +6,19 @@
 # a bind mount under it.
 #
 # Every BitTorrent packet travels on `swarm`, an internal network with no
-# route out. The clients (three qBittorrents, rqbit and Transmission), the
-# tracker and the web seed sit on it alone; Weaver sits on it and on the
-# project's default network. The harness
+# route out. The clients (three qBittorrents, rqbit, Transmission and eight
+# DHT-only Transmission nodes), the tracker and the web seed sit on it alone;
+# Weaver sits on it and on the project's default network. The Transmissions
+# add an on-link default route (services/swarm-transmission/start.sh); the
+# network still forwards nothing out. The harness
 # reaches the clients' control APIs through swarm-api, the one container on
 # both networks besides Weaver, with one engine-assigned port on 127.0.0.1 per
 # API. No container name, network name or host port is fixed.
 #
 # swarm-capture runs in Weaver's network namespace and records every flow
 # Weaver opens on either network, and every BitTorrent, DHT, tracker and web
-# seed message it can decode; swarm-qbt-b-capture does the same for qbt-b.
+# seed message it can decode; swarm-qbt-b-capture and
+# swarm-transmission-capture do the same for qbt-b and Transmission.
 
 networks:
   swarm:
@@ -39,6 +42,21 @@ x-qbittorrent-env: &qbittorrent-env
   QBITTORRENT_BT_PROTOCOL: "tcp"
   QBITTORRENT_RESOLVE_PEER_COUNTRIES: "false"
   QBITTORRENT_WEBUI_HOST_HEADER_VALIDATION: "false"
+
+x-transmission: &transmission
+  image: lscr.io/linuxserver/transmission:4.1.4-r0-ls373@sha256:54d90761b75cac1c2af6901ce6edaac037cbd77ce8624236321e33154602f76a
+  pull_policy: never
+  networks: [swarm]
+  # start.sh adds the default route as root, then drops to nobody.
+  cap_add: [NET_ADMIN]
+  entrypoint: ["/bin/sh", "/swarm/start.sh"]
+  # The DHT's built-in bootstrap names (tr-dht.cc DefaultBootstraps) point
+  # at loopback; each daemon bootstraps from its dht.bootstrap.
+  extra_hosts:
+    - "dht.transmissionbt.com:127.0.0.1"
+    - "router.bittorrent.com:127.0.0.1"
+    - "dht.libtorrent.org:127.0.0.1"
+  depends_on: [weaver, swarm-qbt-a, swarm-qbt-b]
 
 services:
   weaver:
@@ -109,23 +127,83 @@ services:
     volumes:
       - ${SWARM_RUN_DIR:?run through the swarm-public flow}/rqbit:/payload
 
-  # Transmission, run as the daemon alone over the settings.json the run
-  # writes (internal/swarmrig/transmission.go); the image's init and its
-  # environment are not used. Its DHT is off, and its built-in DHT
-  # bootstrap names point at its own loopback as well.
+  # Transmission, run as the daemon alone over the settings.json and
+  # dht.bootstrap the run writes (internal/swarmrig/transmission.go); the
+  # image's init and environment are not used. start.sh adds an on-link
+  # default route, which Transmission needs before it sends any DHT
+  # message, and runs the daemon as nobody once its capture has started.
   swarm-transmission:
-    image: lscr.io/linuxserver/transmission:4.1.4-r0-ls373@sha256:54d90761b75cac1c2af6901ce6edaac037cbd77ce8624236321e33154602f76a
-    pull_policy: never
-    networks: [swarm]
-    user: "65534:65534"
-    entrypoint: ["/usr/bin/transmission-daemon", "--foreground", "--config-dir", "/config"]
-    extra_hosts:
-      - "dht.transmissionbt.com:127.0.0.1"
-      - "router.bittorrent.com:127.0.0.1"
-      - "dht.libtorrent.org:127.0.0.1"
+    <<: *transmission
+    depends_on: [weaver, swarm-qbt-a, swarm-qbt-b, swarm-dht-1, swarm-dht-2, swarm-dht-3, swarm-dht-4, swarm-dht-5, swarm-dht-6, swarm-dht-7, swarm-dht-8]
+    environment:
+      SWARM_CAPTURE_FILE: /capture/transmission.jsonl
     volumes:
+      - ./services/swarm-transmission/start.sh:/swarm/start.sh:ro
       - ${SWARM_RUN_DIR:?run through the swarm-public flow}/transmission-config:/config
       - ${SWARM_RUN_DIR:?run through the swarm-public flow}/transmission:/downloads
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/capture:/capture:ro
+
+  swarm-transmission-capture:
+    image: ptr-tools:local
+    pull_policy: never
+    build: ./services/ptr-tools
+    network_mode: "service:swarm-transmission"
+    depends_on: [swarm-transmission]
+    cap_add: [NET_RAW, NET_ADMIN]
+    command: ["sniff", "-swarm", "-out", "/capture/transmission.jsonl", "-http-ports", "8080,80"]
+    volumes:
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/capture:/capture
+
+  # DHT-only nodes: Transmission daemons that hold no torrent and only
+  # answer and route on the DHT, so the peer Transmission's table reaches
+  # the size at which it announces and searches (swarmrig dhtNodes).
+  swarm-dht-1:
+    <<: *transmission
+    volumes:
+      - ./services/swarm-transmission/start.sh:/swarm/start.sh:ro
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/dht-1-config:/config
+
+  swarm-dht-2:
+    <<: *transmission
+    volumes:
+      - ./services/swarm-transmission/start.sh:/swarm/start.sh:ro
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/dht-2-config:/config
+
+  swarm-dht-3:
+    <<: *transmission
+    volumes:
+      - ./services/swarm-transmission/start.sh:/swarm/start.sh:ro
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/dht-3-config:/config
+
+  swarm-dht-4:
+    <<: *transmission
+    volumes:
+      - ./services/swarm-transmission/start.sh:/swarm/start.sh:ro
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/dht-4-config:/config
+
+  swarm-dht-5:
+    <<: *transmission
+    volumes:
+      - ./services/swarm-transmission/start.sh:/swarm/start.sh:ro
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/dht-5-config:/config
+
+  swarm-dht-6:
+    <<: *transmission
+    volumes:
+      - ./services/swarm-transmission/start.sh:/swarm/start.sh:ro
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/dht-6-config:/config
+
+  swarm-dht-7:
+    <<: *transmission
+    volumes:
+      - ./services/swarm-transmission/start.sh:/swarm/start.sh:ro
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/dht-7-config:/config
+
+  swarm-dht-8:
+    <<: *transmission
+    volumes:
+      - ./services/swarm-transmission/start.sh:/swarm/start.sh:ro
+      - ${SWARM_RUN_DIR:?run through the swarm-public flow}/dht-8-config:/config
 
   # The torrent lane's fixture tracker, under three names: Weaver's tracker
   # rules match a torrent by its tracker's host.

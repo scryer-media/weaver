@@ -23,7 +23,7 @@ import (
 
 // Run directory layout, as docker-compose.swarm.yml mounts it.
 const (
-	dirCapture  = "capture" // swarm-capture and swarm-qbt-b-capture write here
+	dirCapture  = "capture" // swarm-capture, swarm-qbt-b-capture and swarm-transmission-capture write here
 	dirQbtA     = "qbt-a"   // /qbittorrent-downloads of each qBittorrent
 	dirQbtB     = "qbt-b"
 	dirQbtC     = "qbt-c"
@@ -40,8 +40,9 @@ const (
 // inside a folder the caller may place downloads in (TorrentJobInput).
 const weaverSrc = "/data/complete/swarm-src"
 
-// Prepare makes the run directory the compose file mounts, Transmission's
-// settings.json included. The flow calls it before the stack starts.
+// Prepare makes the run directory the compose file mounts, every
+// Transmission's settings.json and dht.bootstrap included. The flow calls it
+// before the stack starts.
 func Prepare(runDir string) error {
 	for _, d := range []string{dirCapture, dirQbtA, dirQbtB, dirQbtC, dirRqbit, dirTr, dirWebSeed, dirWeaver, dirFixtures} {
 		if err := os.MkdirAll(filepath.Join(runDir, d), 0o777); err != nil {
@@ -51,7 +52,7 @@ func Prepare(runDir string) error {
 		// write.
 		_ = os.Chmod(filepath.Join(runDir, d), 0o777)
 	}
-	return writeTransmissionConfig(filepath.Join(runDir, dirTrCfg))
+	return writeTransmissionConfigs(runDir)
 }
 
 // swarm is one run: every client, its address on the swarm network, and the
@@ -63,6 +64,9 @@ type swarm struct {
 	rq         *rqbit
 	tm         *transmission
 	tr         *tracker
+	// dhtNodeIPs is each DHT-only node's address on the swarm network, by
+	// service.
+	dhtNodeIPs map[string]string
 	weaverIPs  []string
 	nets       []*net.IPNet
 	webSeedIP  string
@@ -76,11 +80,16 @@ func (s *swarm) qbCapturePath() string {
 	return filepath.Join(s.cfg.RunDir, dirCapture, "qbt-b.jsonl")
 }
 
+// trCapturePath is the capture in the peer Transmission's namespace.
+func (s *swarm) trCapturePath() string {
+	return filepath.Join(s.cfg.RunDir, dirCapture, "transmission.jsonl")
+}
+
 // events reads Weaver's capture as it stands.
 func (s *swarm) events() ([]event, error) { return readEvents(s.capturePath()) }
 
 func setup(ctx context.Context, cfg Config) (*swarm, error) {
-	s := &swarm{cfg: cfg, known: map[string]string{}, ruleIDs: map[string]int{}}
+	s := &swarm{cfg: cfg, known: map[string]string{}, ruleIDs: map[string]int{}, dhtNodeIPs: map[string]string{}}
 	ip := func(service string) (string, string, error) {
 		id, err := cfg.Host.ContainerID(service)
 		if err != nil {
@@ -168,6 +177,13 @@ func setup(ctx context.Context, cfg Config) (*swarm, error) {
 		return nil, err
 	}
 	s.tm = &transmission{base: tmbase, ip: tip, dir: filepath.Join(cfg.RunDir, dirTr), http: &http.Client{}}
+	for i := 1; i <= dhtNodes; i++ {
+		_, addr, err := ip(dhtNodeService(i))
+		if err != nil {
+			return nil, err
+		}
+		s.dhtNodeIPs[dhtNodeService(i)] = addr
+	}
 	if err := s.tm.ready(ctx); err != nil {
 		return nil, err
 	}
@@ -183,8 +199,10 @@ func setup(ctx context.Context, cfg Config) (*swarm, error) {
 }
 
 // configure sets every client's discovery to the swarm: Weaver's DHT
-// bootstraps from the two qBittorrent DHT nodes only, and theirs from Weaver
-// and each other. Weaver keeps its default encryption (PREFER).
+// bootstraps from the two qBittorrent DHT nodes and two DHT-only nodes, and
+// theirs from Weaver, each other and the same two DHT-only nodes (the
+// Transmissions' dht.bootstrap files are written by Prepare). Weaver keeps
+// its default encryption (PREFER).
 func (s *swarm) configure(ctx context.Context) error {
 	if err := s.w.settings(weaverSettings()); err != nil {
 		return fmt.Errorf("Weaver torrent settings: %w", err)
@@ -203,9 +221,10 @@ func (s *swarm) configure(ctx context.Context) error {
 			s.ruleIDs[r.Name] = r.ID
 		}
 	}
+	extra := extraBootstrapNodes()
 	nodes := map[*qbt]string{
-		s.qa: fmt.Sprintf("%s:%d,%s:%d", svcWeaver, weaverPeer, svcQbtB, peerPort),
-		s.qb: fmt.Sprintf("%s:%d,%s:%d", svcWeaver, weaverPeer, svcQbtA, peerPort),
+		s.qa: fmt.Sprintf("%s:%d,%s:%d,%s", svcWeaver, weaverPeer, svcQbtB, peerPort, extra),
+		s.qb: fmt.Sprintf("%s:%d,%s:%d,%s", svcWeaver, weaverPeer, svcQbtA, peerPort, extra),
 	}
 	for q, n := range nodes {
 		if err := q.api.SetPreferences(ctx, map[string]any{"dht_bootstrap_nodes": n}); err != nil {
@@ -222,9 +241,15 @@ func (s *swarm) configure(ctx context.Context) error {
 func weaverSettings() map[string]any {
 	return map[string]any{
 		"enabled": true, "dht": true, "pex": true, "lsd": false, "upnp": false, "peerUtp": false, "peerTcp": true,
-		"dhtBootstrapNodes": fmt.Sprintf("%s:%d,%s:%d", svcQbtA, peerPort, svcQbtB, peerPort),
+		"dhtBootstrapNodes": fmt.Sprintf("%s:%d,%s:%d,%s", svcQbtA, peerPort, svcQbtB, peerPort, extraBootstrapNodes()),
 		"sslEnabled":        true, "sslPort": weaverSSL,
 	}
+}
+
+// extraBootstrapNodes is the two DHT-only nodes Weaver and the qBittorrents
+// bootstrap from besides each other, as "host:port,host:port".
+func extraBootstrapNodes() string {
+	return fmt.Sprintf("%s:%d,%s:%d", dhtNodeService(1), transmissionPort, dhtNodeService(2), transmissionPort)
 }
 
 // noPEXRule turns off Weaver's PEX, DHT and LSD for torrents on

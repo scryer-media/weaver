@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -347,6 +348,45 @@ func DHTFound(events []event, weaver, hash, seeder string) error {
 		errs = append(errs, fmt.Errorf("Weaver sent no announce_peer for %s", hash))
 	}
 	return errors.Join(errs...)
+}
+
+// DHTPeerFound holds when Weaver asked get_peers for hash and an answer to
+// Weaver carried peer. Unlike DHTFound it asks nothing of Weaver's own
+// announce: with more than eight nodes, which ones an announce_peer reaches
+// depends on the nodes' random ids (each side announces to its eight
+// closest).
+func DHTPeerFound(events []event, weaver, hash, peer string) error {
+	var asked, found bool
+	for _, ev := range events {
+		if ev.Kind != "dht" {
+			continue
+		}
+		if hostOf(ev.Src) == weaver && ev.KRPC == "q" && ev.Query == "get_peers" && ev.InfoHash == hash {
+			asked = true
+		}
+		if hostOf(ev.Dst) == weaver && ev.KRPC == "r" && slices.Contains(ev.Peers, peer) {
+			found = true
+		}
+	}
+	var errs []error
+	if !asked {
+		errs = append(errs, fmt.Errorf("Weaver sent no get_peers for %s", hash))
+	}
+	if !found {
+		errs = append(errs, fmt.Errorf("no get_peers answer to Weaver carried %s", peer))
+	}
+	return errors.Join(errs...)
+}
+
+// AnnouncedOnDHT reports whether the capture shows src sending announce_peer
+// for hash to any node: src's DHT took the torrent on.
+func AnnouncedOnDHT(events []event, src, hash string) bool {
+	for _, ev := range events {
+		if ev.Kind == "dht" && ev.KRPC == "q" && ev.Query == "announce_peer" && ev.InfoHash == hash && hostOf(ev.Src) == src {
+			return true
+		}
+	}
+	return false
 }
 
 // ---- metadata, encryption, SSL ----

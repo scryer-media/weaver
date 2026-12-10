@@ -5,9 +5,12 @@ package swarmrig
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -237,7 +240,7 @@ func TestTransmissionVerdicts(t *testing.T) {
 	if err := decodeTransmission("torrent_get", raw, &out); err != nil || len(out.Torrents) != 1 {
 		t.Fatalf("decode: %v %+v", err, out)
 	}
-	r := TransmissionReading{FromPeer: map[string]int64{}, RateFromPeer: map[string]int64{}}
+	r := newTransmissionReading()
 	r.observe(&out.Torrents[0])
 	if err := TransmissionTook(r, wIP); err != nil {
 		t.Fatalf("a complete take with Weaver sending failed: %v", err)
@@ -273,36 +276,174 @@ func TestTransmissionVerdicts(t *testing.T) {
 }
 
 func TestTransmissionSettings(t *testing.T) {
-	dir := t.TempDir()
-	if err := writeTransmissionConfig(dir); err != nil {
+	run := t.TempDir()
+	if err := writeTransmissionConfigs(run); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "settings.json"))
-	if err != nil {
-		t.Fatal(err)
+	read := func(dir string) map[string]any {
+		raw, err := os.ReadFile(filepath.Join(run, dir, "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		return got
 	}
-	var got map[string]any
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]any{
+	common := map[string]any{
 		"peer-port": float64(transmissionPort), "peer-port-random-on-start": false,
-		"port-forwarding-enabled": false, "dht-enabled": false, "lpd-enabled": false,
-		"utp-enabled": false, "tcp-enabled": true, "pex-enabled": true, "encryption": float64(1),
+		"port-forwarding-enabled": false, "dht-enabled": true, "lpd-enabled": false,
+		"utp-enabled": false, "tcp-enabled": true, "encryption": float64(1),
 		"blocklist-enabled": false, "blocklist-updates-enabled": false, "blocklist-url": "",
-		"default-trackers": "", "download-dir": transmissionDownloads,
-		"rpc-enabled": true, "rpc-bind-address": "0.0.0.0", "rpc-port": float64(transmissionRPCPort),
+		"default-trackers": "",
+		"rpc-enabled":      true, "rpc-bind-address": "0.0.0.0", "rpc-port": float64(transmissionRPCPort),
 		"rpc-authentication-required": false, "rpc-whitelist-enabled": false, "rpc-host-whitelist-enabled": false,
 	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("%s = %v, want %v", k, got[k], v)
+	check := func(dir string, extra map[string]any) {
+		got := read(dir)
+		for _, want := range []map[string]any{common, extra} {
+			for k, v := range want {
+				if got[k] != v {
+					t.Errorf("%s: %s = %v, want %v", dir, k, got[k], v)
+				}
+			}
+		}
+		// The public address lookup has nowhere to go: both lists are
+		// present and empty (an absent key would keep the default URLs).
+		for _, k := range []string{"ip_endpoints_ipv4", "ip_endpoints_ipv6"} {
+			list, ok := got[k].([]any)
+			if !ok || len(list) != 0 {
+				t.Errorf("%s: %s = %#v, want an empty list", dir, k, got[k])
+			}
+		}
+		// No value names a host: nothing it reads sends it outside the swarm.
+		for k, v := range got {
+			if s, ok := v.(string); ok && strings.Contains(s, ".") && k != "rpc-bind-address" {
+				t.Errorf("%s: %s names %q", dir, k, s)
+			}
 		}
 	}
-	// No value names a host: nothing it reads sends it outside the swarm.
-	for k, v := range got {
-		if s, ok := v.(string); ok && strings.Contains(s, ".") && k != "rpc-bind-address" && k != "download-dir" {
-			t.Errorf("%s names %q", k, s)
+	check(dirTrCfg, map[string]any{"pex-enabled": true, "download-dir": transmissionDownloads})
+	for i := 1; i <= dhtNodes; i++ {
+		check(dhtNodeConfigDir(i), map[string]any{"pex-enabled": false, "download-dir": dhtNodeDownloads})
+	}
+}
+
+func TestDHTBootstrapFiles(t *testing.T) {
+	if dhtNodes != 8 {
+		t.Fatalf("dhtNodes = %d; the gate sizes the DHT at 8 extra nodes (3 + N >= 9, with two to spare)", dhtNodes)
+	}
+	run := t.TempDir()
+	if err := writeTransmissionConfigs(run); err != nil {
+		t.Fatal(err)
+	}
+	lines := func(dir string) []string {
+		raw, err := os.ReadFile(filepath.Join(run, dir, "dht.bootstrap"))
+		if err != nil {
+			t.Fatal(err)
 		}
+		return strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	}
+	// tr-dht.cc reads "host port" per line.
+	peer := lines(dirTrCfg)
+	want := []string{"weaver 6881", "swarm-qbt-a 6881", "swarm-qbt-b 6881"}
+	for i := 1; i <= dhtNodes; i++ {
+		want = append(want, fmt.Sprintf("swarm-dht-%d 6881", i))
+	}
+	if !reflect.DeepEqual(peer, want) {
+		t.Fatalf("the peer's dht.bootstrap is %q, want %q", peer, want)
+	}
+	if len(peer) < 9 {
+		t.Fatalf("the peer bootstraps from %d nodes; Poor needs more than 8", len(peer))
+	}
+	for i := 1; i <= dhtNodes; i++ {
+		got := lines(dhtNodeConfigDir(i))
+		self := fmt.Sprintf("swarm-dht-%d 6881", i)
+		if slices.Contains(got, self) {
+			t.Errorf("node %d bootstraps from itself", i)
+		}
+		for _, w := range []string{"swarm-transmission 6881", "weaver 6881", "swarm-qbt-a 6881", "swarm-qbt-b 6881"} {
+			if !slices.Contains(got, w) {
+				t.Errorf("node %d's dht.bootstrap lacks %q: %q", i, w, got)
+			}
+		}
+		if len(got) != 4+dhtNodes-1 {
+			t.Errorf("node %d bootstraps from %d nodes, want %d", i, len(got), 4+dhtNodes-1)
+		}
+	}
+	if got := dhtBootstrap([]string{"a:1", "not a node", "b:2"}); got != "a 1\nb 2\n" {
+		t.Fatalf("dhtBootstrap = %q", got)
+	}
+	if got := extraBootstrapNodes(); got != "swarm-dht-1:6881,swarm-dht-2:6881" {
+		t.Fatalf("extraBootstrapNodes = %q", got)
+	}
+	if got := weaverSettings()["dhtBootstrapNodes"]; got != "swarm-qbt-a:6881,swarm-qbt-b:6881,swarm-dht-1:6881,swarm-dht-2:6881" {
+		t.Fatalf("Weaver's DHT bootstrap nodes = %v", got)
+	}
+}
+
+func TestTransmissionDHTVerdicts(t *testing.T) {
+	h := "0123456789abcdef0123456789abcdef01234567"
+	tIP := "172.30.0.20"
+	events := []event{
+		{Kind: "dht", KRPC: "q", Query: "get_peers", Txn: "07", InfoHash: h, Src: ep(wIP, 6881), Dst: ep("172.30.0.31", 6881)},
+		{Kind: "dht", KRPC: "r", Txn: "07", Peers: []string{ep(tIP, 6881)}, Src: ep("172.30.0.31", 6881), Dst: ep(wIP, 6881)},
+		{Kind: "dht", KRPC: "q", Query: "announce_peer", Txn: "08", InfoHash: h, Src: ep(tIP, 6881), Dst: ep("172.30.0.32", 6881)},
+	}
+	if err := DHTPeerFound(events, wIP, h, ep(tIP, 6881)); err != nil {
+		t.Fatalf("Weaver's get_peers answered with Transmission failed: %v", err)
+	}
+	if DHTPeerFound(events[:1], wIP, h, ep(tIP, 6881)) == nil {
+		t.Fatal("a get_peers with no answer carrying Transmission passed")
+	}
+	if DHTPeerFound(events[1:], wIP, h, ep(tIP, 6881)) == nil {
+		t.Fatal("an answer with no get_peers from Weaver for the hash passed")
+	}
+	if DHTPeerFound(events, wIP, "ff"+h[2:], ep(tIP, 6881)) == nil {
+		t.Fatal("a get_peers for another hash passed")
+	}
+	if !AnnouncedOnDHT(events, tIP, h) || AnnouncedOnDHT(events, wIP, h) || AnnouncedOnDHT(events, tIP, "ff"+h[2:]) {
+		t.Fatal("AnnouncedOnDHT")
+	}
+
+	raw := []byte(`{"jsonrpc":"2.0","result":{"torrents":[{"hash_string":"ab","percent_done":1,"corrupt_ever":0,` +
+		`"peers_from":{"from_cache":0,"from_dht":1,"from_incoming":0,"from_lpd":0,"from_ltep":0,"from_pex":0,"from_tracker":0},` +
+		`"peers":[{"address":"` + wIP + `","port":6881,"flag_str":"DEH","rate_to_client":524288}]}]},"id":4}`)
+	var out struct {
+		Torrents []trTorrent `json:"torrents"`
+	}
+	if err := decodeTransmission("torrent_get", raw, &out); err != nil || len(out.Torrents) != 1 {
+		t.Fatalf("decode: %v %+v", err, out)
+	}
+	r := newTransmissionReading()
+	r.observe(&out.Torrents[0])
+	if err := TransmissionFoundOnDHT(r, wIP); err != nil {
+		t.Fatalf("a DHT-found Weaver failed: %v", err)
+	}
+	// Flags gather across readings; a later reading without Weaver keeps H.
+	r.observe(&trTorrent{PercentDone: 1, Peers: []trPeer{{Address: wIP, FlagStr: "UI"}}})
+	if r.Flags[wIP] != "DEHUI" {
+		t.Fatalf("flags %q, want DEHUI", r.Flags[wIP])
+	}
+	incoming := newTransmissionReading()
+	incoming.observe(&trTorrent{PercentDone: 1, Peers: []trPeer{{Address: wIP, FlagStr: "DEI"}}})
+	if TransmissionFoundOnDHT(incoming, wIP) == nil {
+		t.Fatal("a Weaver that connected in, never found on the DHT, passed")
+	}
+	pex := newTransmissionReading()
+	pex.observe(&trTorrent{PercentDone: 1, Peers: []trPeer{{Address: wIP, FlagStr: "DX"}}})
+	if TransmissionFoundOnDHT(pex, wIP) == nil {
+		t.Fatal("a Weaver learned by PEX passed")
+	}
+	bad := newTransmissionReading()
+	bad.observe(&out.Torrents[0])
+	bad.Complete = false
+	if TransmissionFoundOnDHT(bad, wIP) == nil {
+		t.Fatal("an incomplete leecher passed")
+	}
+	bad.Complete, bad.Corrupt = true, 16384
+	if TransmissionFoundOnDHT(bad, wIP) == nil {
+		t.Fatal("a leecher with corrupt bytes passed")
 	}
 }

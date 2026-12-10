@@ -19,8 +19,8 @@ import (
 
 // The swarm-public flow holds the flow's Weaver container to a public swarm
 // of other clients (docker-compose.swarm.yml, run by internal/swarmrig) on a
-// network with no route out: three qBittorrents, rqbit, Transmission, the fixture
-// tracker and a web seed. Each check reads its verdict from the other
+// network with no route out: three qBittorrents, rqbit, Transmission, eight
+// DHT-only Transmission nodes, the fixture tracker and a web seed. Each check reads its verdict from the other
 // clients, the tracker's event log or the packet capture.
 
 const swarmFlowName = "swarm-public"
@@ -41,7 +41,9 @@ var swarmFlowServices = []string{
 	"nntp", "nntp2", "weaver",
 	"swarm-capture",
 	"swarm-qbt-a", "swarm-qbt-b", "swarm-qbt-c", "swarm-qbt-b-capture",
-	"swarm-rqbit", "swarm-transmission",
+	"swarm-rqbit", "swarm-transmission", "swarm-transmission-capture",
+	"swarm-dht-1", "swarm-dht-2", "swarm-dht-3", "swarm-dht-4",
+	"swarm-dht-5", "swarm-dht-6", "swarm-dht-7", "swarm-dht-8",
 	"swarm-tracker", "swarm-webseed", "swarm-api",
 }
 
