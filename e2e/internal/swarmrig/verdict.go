@@ -57,6 +57,16 @@ func readEvents(path string) ([]event, error) {
 	return out, sc.Err()
 }
 
+// eventsSince is the events a capture recorded after its first mark: the
+// capture file is only appended to, so a leg that counts the events before
+// it acts judges only what it caused.
+func eventsSince(events []event, mark int) []event {
+	if mark >= len(events) {
+		return nil
+	}
+	return events[mark:]
+}
+
 func hostOf(endpoint string) string {
 	h, _, err := net.SplitHostPort(endpoint)
 	if err != nil {
@@ -313,30 +323,11 @@ func DHTAnswers(events []event, weaver string) map[string]bool {
 	return answered
 }
 
-// DHTFound holds when Weaver asked get_peers for hash, an answer carried the
-// seeder, and Weaver sent announce_peer for hash.
+// DHTFound holds when Weaver asked get_peers for hash, the answer to one of
+// those queries carried the seeder, and Weaver sent announce_peer for hash.
 func DHTFound(events []event, weaver, hash, seeder string) error {
-	var asked, found, announced bool
-	for _, ev := range events {
-		if ev.Kind != "dht" {
-			continue
-		}
-		if hostOf(ev.Src) == weaver && ev.KRPC == "q" && ev.InfoHash == hash {
-			switch ev.Query {
-			case "get_peers":
-				asked = true
-			case "announce_peer":
-				announced = true
-			}
-		}
-		if hostOf(ev.Dst) == weaver && ev.KRPC == "r" {
-			for _, p := range ev.Peers {
-				if p == seeder {
-					found = true
-				}
-			}
-		}
-	}
+	asked, found := getPeersFound(events, weaver, hash, seeder)
+	announced := AnnouncedOnDHT(events, weaver, hash)
 	var errs []error
 	if !asked {
 		errs = append(errs, fmt.Errorf("Weaver sent no get_peers for %s", hash))
@@ -356,18 +347,7 @@ func DHTFound(events []event, weaver, hash, seeder string) error {
 // depends on the nodes' random ids (each side announces to its eight
 // closest).
 func DHTPeerFound(events []event, weaver, hash, peer string) error {
-	var asked, found bool
-	for _, ev := range events {
-		if ev.Kind != "dht" {
-			continue
-		}
-		if hostOf(ev.Src) == weaver && ev.KRPC == "q" && ev.Query == "get_peers" && ev.InfoHash == hash {
-			asked = true
-		}
-		if hostOf(ev.Dst) == weaver && ev.KRPC == "r" && slices.Contains(ev.Peers, peer) {
-			found = true
-		}
-	}
+	asked, found := getPeersFound(events, weaver, hash, peer)
 	var errs []error
 	if !asked {
 		errs = append(errs, fmt.Errorf("Weaver sent no get_peers for %s", hash))
@@ -376,6 +356,27 @@ func DHTPeerFound(events []event, weaver, hash, peer string) error {
 		errs = append(errs, fmt.Errorf("no get_peers answer to Weaver carried %s", peer))
 	}
 	return errors.Join(errs...)
+}
+
+// getPeersFound reports whether Weaver sent get_peers for hash, and whether
+// the answer to one of those queries (same node, same transaction id)
+// carried peer. An answer is tied to its query, so a peer list Weaver was
+// sent for another hash, or before the events given, does not count.
+func getPeersFound(events []event, weaver, hash, peer string) (asked, found bool) {
+	queries := map[string]bool{}
+	for _, ev := range events {
+		if ev.Kind != "dht" {
+			continue
+		}
+		if hostOf(ev.Src) == weaver && ev.KRPC == "q" && ev.Query == "get_peers" && ev.InfoHash == hash {
+			asked = true
+			queries[ev.Dst+"|"+ev.Txn] = true
+		}
+		if hostOf(ev.Dst) == weaver && ev.KRPC == "r" && queries[ev.Src+"|"+ev.Txn] && slices.Contains(ev.Peers, peer) {
+			found = true
+		}
+	}
+	return asked, found
 }
 
 // AnnouncedOnDHT reports whether the capture shows src sending announce_peer

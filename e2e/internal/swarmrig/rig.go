@@ -73,6 +73,9 @@ type swarm struct {
 	known      map[string]string
 	ruleIDs    map[string]int
 	seq        int
+	// counterLegs are checks 1 and 2's downloads by Weaver, for the
+	// announce-counters check.
+	counterLegs []CounterLeg
 }
 
 func (s *swarm) capturePath() string { return filepath.Join(s.cfg.RunDir, dirCapture, "weaver.jsonl") }
@@ -87,6 +90,12 @@ func (s *swarm) trCapturePath() string {
 
 // events reads Weaver's capture as it stands.
 func (s *swarm) events() ([]event, error) { return readEvents(s.capturePath()) }
+
+// eventMark counts the events Weaver's capture holds now, for eventsSince.
+func (s *swarm) eventMark() (int, error) {
+	events, err := s.events()
+	return len(events), err
+}
 
 func setup(ctx context.Context, cfg Config) (*swarm, error) {
 	s := &swarm{cfg: cfg, known: map[string]string{}, ruleIDs: map[string]int{}, dhtNodeIPs: map[string]string{}}
@@ -391,7 +400,7 @@ func (s *swarm) qbtSeeds(ctx context.Context, q *qbt, fix *Fixture, torrentPath 
 	if err := q.addFile(ctx, torrentPath, true); err != nil {
 		return err
 	}
-	_, err := q.wait(ctx, fix.AnnounceHash(), "seeds "+fix.Spec.Name, complete)
+	_, err := q.wait(ctx, fix.ClientHash(), "seeds "+fix.Spec.Name, complete)
 	return err
 }
 

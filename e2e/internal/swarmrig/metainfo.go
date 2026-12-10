@@ -82,13 +82,28 @@ func (f *Fixture) WriteVariant(path, announce string) error {
 	return os.WriteFile(path, Encode(top), 0o644)
 }
 
-// AnnounceHash is the 20-byte infohash a tracker and the DHT see: v1's, or a
-// pure v2 torrent's SHA-256 truncated (BEP 52).
-func (f *Fixture) AnnounceHash() string {
-	if f.V1Hash != "" {
-		return f.V1Hash
+// ClientHash is the id qBittorrent and its WebUI know the torrent by:
+// libtorrent's info_hash_t::get_best(), the v2 SHA-256 truncated to 20 bytes
+// whenever there is one, else v1's. A tracker and the DHT see a hybrid under
+// both of AnnounceHashes.
+func (f *Fixture) ClientHash() string {
+	if f.V2Hash != "" {
+		return f.V2Hash[:40]
 	}
-	return f.V2Hash[:40]
+	return f.V1Hash
+}
+
+// AnnounceHashes are the 20-byte infohashes a tracker and the DHT may see:
+// v1's, the v2 SHA-256 truncated (BEP 52), or both for a hybrid.
+func (f *Fixture) AnnounceHashes() []string {
+	var out []string
+	if f.V1Hash != "" {
+		out = append(out, f.V1Hash)
+	}
+	if f.V2Hash != "" {
+		out = append(out, f.V2Hash[:40])
+	}
+	return out
 }
 
 // Magnet is the torrent's magnet link with no trackers.

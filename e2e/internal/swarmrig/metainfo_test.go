@@ -60,17 +60,25 @@ func TestBuildFormats(t *testing.T) {
 		text := string(raw)
 		switch format {
 		case V1:
-			if fix.V1Hash == "" || fix.V2Hash != "" || strings.Contains(text, "piece layers") || fix.PieceCount != 4 {
+			if fix.V1Hash == "" || fix.V2Hash != "" || fix.ClientHash() != fix.V1Hash || strings.Contains(text, "piece layers") || fix.PieceCount != 4 {
 				t.Errorf("v1: %+v", fix)
 			}
 		case V2:
-			if fix.V1Hash != "" || len(fix.AnnounceHash()) != 40 || !strings.Contains(text, "12:piece layers") || strings.Contains(text, "6:pieces") {
+			if fix.V1Hash != "" || fix.ClientHash() != fix.V2Hash[:40] || len(fix.AnnounceHashes()) != 1 || !strings.Contains(text, "12:piece layers") || strings.Contains(text, "6:pieces") {
 				t.Errorf("v2: %+v", fix)
 			}
 		case Hybrid:
 			// a.bin pads to 64 KiB: 64 + 70 KiB is five 32 KiB pieces.
 			if fix.V1Hash == "" || fix.V2Hash == "" || !strings.Contains(text, "4:.pad") || fix.PieceCount != 5 {
 				t.Errorf("hybrid: %+v", fix)
+			}
+			// qBittorrent lists a hybrid under its truncated v2 hash
+			// (libtorrent's get_best), never its v1 hash.
+			if got := fix.ClientHash(); got != fix.V2Hash[:40] || got == fix.V1Hash {
+				t.Errorf("hybrid: client hash %s, want the truncated v2 %s", got, fix.V2Hash[:40])
+			}
+			if got := fix.AnnounceHashes(); len(got) != 2 || got[0] != fix.V1Hash || got[1] != fix.V2Hash[:40] {
+				t.Errorf("hybrid: announce hashes %v", got)
 			}
 			if got := fix.PieceOf(1, 0); got != 2 {
 				t.Errorf("hybrid: b.bin starts in piece %d, want 2", got)

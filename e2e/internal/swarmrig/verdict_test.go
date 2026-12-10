@@ -403,6 +403,23 @@ func TestTransmissionDHTVerdicts(t *testing.T) {
 	if DHTPeerFound(events, wIP, "ff"+h[2:], ep(tIP, 6881)) == nil {
 		t.Fatal("a get_peers for another hash passed")
 	}
+	// An answer carrying Transmission to another of Weaver's queries (an
+	// earlier check's, or another hash's) is not an answer for h.
+	other := []event{
+		{Kind: "dht", KRPC: "q", Query: "get_peers", Txn: "05", InfoHash: "ff" + h[2:], Src: ep(wIP, 6881), Dst: ep("172.30.0.31", 6881)},
+		{Kind: "dht", KRPC: "r", Txn: "05", Peers: []string{ep(tIP, 6881)}, Src: ep("172.30.0.31", 6881), Dst: ep(wIP, 6881)},
+		events[0],
+		{Kind: "dht", KRPC: "r", Txn: "07", Src: ep("172.30.0.31", 6881), Dst: ep(wIP, 6881)},
+	}
+	if DHTPeerFound(other, wIP, h, ep(tIP, 6881)) == nil {
+		t.Fatal("an answer to a get_peers for another hash passed")
+	}
+	if got := eventsSince(events, 2); len(got) != 1 || got[0].Query != "announce_peer" {
+		t.Fatalf("eventsSince(2) = %v", got)
+	}
+	if got := eventsSince(events, 9); len(got) != 0 {
+		t.Fatalf("eventsSince past the end = %v", got)
+	}
 	if !AnnouncedOnDHT(events, tIP, h) || AnnouncedOnDHT(events, wIP, h) || AnnouncedOnDHT(events, tIP, "ff"+h[2:]) {
 		t.Fatal("AnnouncedOnDHT")
 	}

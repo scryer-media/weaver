@@ -226,13 +226,13 @@ func newEvidence(out, check string) (*evidence, error) {
 	return &evidence{dir: dir}, os.MkdirAll(dir, 0o755)
 }
 
-// json writes v as name.json.
+// json writes v, indented, as name (which carries its own .json).
 func (e *evidence) json(name string, v any) {
 	raw, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		raw = []byte(fmt.Sprintf("{\"encode_error\": %q}", err.Error()))
 	}
-	if err := os.WriteFile(filepath.Join(e.dir, name+".json"), raw, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(e.dir, name), raw, 0o644); err != nil {
 		log.Printf("swarm evidence %s/%s: %v", e.dir, name, err)
 	}
 }
