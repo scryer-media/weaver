@@ -1098,6 +1098,10 @@ func cmdWeaverReleaseFlow(args []string) {
 
 const weaverReleaseDiagnosticsMarker = "diagnostics-capture.json"
 
+// weaverReleaseFinalizeEvidenceBudget is the part of the finalizer's minute
+// that evidence capture may use before the project is removed regardless.
+const weaverReleaseFinalizeEvidenceBudget = 30 * time.Second
+
 func cmdWeaverReleaseFinalize(args []string) {
 	if len(args) != 0 {
 		log.Fatalf("usage: %s release-finalize", cliProgramName)
@@ -1105,8 +1109,19 @@ func cmdWeaverReleaseFinalize(args []string) {
 	if artifactsDir := strings.TrimSpace(os.Getenv("E2E_WEAVER_PLAYWRIGHT_ARTIFACTS_DIR")); artifactsDir != "" {
 		artifactsDir = absolutePath(artifactsDir)
 		if _, err := os.Stat(filepath.Join(artifactsDir, weaverReleaseDiagnosticsMarker)); err != nil {
-			if err := captureWeaverReleaseDiagnostics(artifactsDir); err != nil {
-				log.Printf("warning: capture parent release-flow evidence: %v", err)
+			// The parent kills the finalizer at one minute. Evidence from a
+			// stack whose ports do not answer can take longer than that
+			// (each NNTP counter read retries), so it gets part of the
+			// minute and the project's removal keeps the rest.
+			captured := make(chan error, 1)
+			go func() { captured <- captureWeaverReleaseDiagnostics(artifactsDir) }()
+			select {
+			case err := <-captured:
+				if err != nil {
+					log.Printf("warning: capture parent release-flow evidence: %v", err)
+				}
+			case <-time.After(weaverReleaseFinalizeEvidenceBudget):
+				log.Printf("warning: parent release-flow evidence still incomplete after %s; removing the project", weaverReleaseFinalizeEvidenceBudget)
 			}
 		}
 	}
@@ -1154,18 +1169,64 @@ func removeExactWeaverReleaseProjectContainers(project string) error {
 		return nil
 	}
 
-	removeArgs := append([]string{"rm", "-f"}, containerIDs...)
-	removeCmd := containerengine.Command(removeArgs...)
-	removeCmd.Dir = e2eDir()
-	if output, err := removeCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf(
-			"remove exact project containers for %s: %w\n%s",
-			project,
-			err,
-			strings.TrimSpace(string(output)),
-		)
+	// The engine refuses to remove a container while another still joins
+	// its network namespace, so those that join one go in a pass first.
+	inspectCmd := containerengine.Command(append([]string{
+		"inspect", "--format", `{{.Id}} {{index .Config.Labels "com.docker.compose.service"}}`,
+	}, containerIDs...)...)
+	inspectCmd.Dir = e2eDir()
+	inspected, err := inspectCmd.Output()
+	if err != nil {
+		return fmt.Errorf("inspect exact project containers for %s: %w", project, err)
+	}
+	for _, pass := range exactProjectRemovalPasses(string(inspected)) {
+		removeCmd := containerengine.Command(append([]string{"rm", "-f"}, pass...)...)
+		removeCmd.Dir = e2eDir()
+		if output, err := removeCmd.CombinedOutput(); err != nil {
+			return fmt.Errorf(
+				"remove exact project containers for %s: %w\n%s",
+				project,
+				err,
+				strings.TrimSpace(string(output)),
+			)
+		}
 	}
 	return nil
+}
+
+// exactProjectRemovalPasses reads `<id> <compose service>` lines and returns
+// the container ids in removal passes: those whose service joins the
+// namespace of another service present, then the rest. A pass with nothing
+// in it is left out.
+func exactProjectRemovalPasses(inspected string) [][]string {
+	var ids, services []string
+	for _, line := range strings.Split(inspected, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		service := ""
+		if len(fields) > 1 {
+			service = fields[1]
+		}
+		ids = append(ids, fields[0])
+		services = append(services, service)
+	}
+	var dependents, rest []string
+	for i, id := range ids {
+		if parent, ok := composeNetworkNamespaceParents[services[i]]; ok && slices.Contains(services, parent) {
+			dependents = append(dependents, id)
+		} else {
+			rest = append(rest, id)
+		}
+	}
+	var passes [][]string
+	for _, pass := range [][]string{dependents, rest} {
+		if len(pass) > 0 {
+			passes = append(passes, pass)
+		}
+	}
+	return passes
 }
 
 func runWeaverReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec, datastore weaverDatastore) (err error) {
@@ -1197,7 +1258,11 @@ func runWeaverBrowserReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec
 			err = errors.Join(err, fmt.Errorf("capture release evidence: %w", evidenceErr))
 		}
 		if !envBool("E2E_KEEP_STACKS", false) {
-			if downErr := timeWeaverReleaseStage("teardown", weaverReleaseStageLifecycle, dockerComposeDown); downErr != nil {
+			teardown := dockerComposeDown
+			if isSwarmFlow(spec.Name) {
+				teardown = swarmFlowTeardown
+			}
+			if downErr := timeWeaverReleaseStage("teardown", weaverReleaseStageLifecycle, teardown); downErr != nil {
 				err = errors.Join(err, downErr)
 			}
 		}
@@ -1487,8 +1552,9 @@ func startWeaverReleaseStack(spec weaverReleaseFlowSpec, datastore weaverDatasto
 	if err := waitForDockerServiceReady("weaver", 90*time.Second); err != nil {
 		return err
 	}
-	waitForHTTP(defaultWeaverURL(), 90*time.Second)
-	return nil
+	// An error, not an exit: the flow's deferred evidence capture and
+	// teardown must still run.
+	return waitForHTTPErr(defaultWeaverURL(), 90*time.Second)
 }
 
 // releaseServiceHostPorts names the variables that publish each service's
