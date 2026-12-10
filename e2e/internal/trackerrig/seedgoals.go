@@ -960,15 +960,7 @@ func (g *goalRunner) finish(stopped announceLine, proxyFile string) error {
 	}
 	ok, detail := captureIntegrity(capture)
 	res.check("the proxy capture is whole", ok, "%s", detail)
-	for _, x := range exchanges(clientLeg(capture[min(g.fromCapture, len(capture)):], g.leg.host), routeFor(r.spec.name)) {
-		if x.Request.Action != "announce" || x.Request.Key != g.key {
-			continue
-		}
-		at, _ := time.Parse(time.RFC3339Nano, x.Time)
-		a := announceOf(x.Request, at)
-		a.Status = x.Status
-		res.WireAnnounces = append(res.WireAnnounces, a)
-	}
+	res.WireAnnounces = wireAnnounces(capture, g.fromCapture, g.leg.res.Network.ProxyIP, g.key, routeFor(r.spec.name))
 	completedAt := res.Completion.completed
 	if completedAt.IsZero() {
 		completedAt = res.Completion.at
@@ -1685,6 +1677,23 @@ func int64Text(v *int64) string {
 // proxy's namespace saw: requests to the proxy's address and its answers.
 // The Ocelot proxy forwards on the same port, so its upstream leg (proxy to
 // tracker) would otherwise show every announce twice.
+// wireAnnounces are the announces with passkey key that reached the proxy
+// at proxyIP (an address, not the service name) in the capture's lines from
+// the mark from on, each with the proxy's answer status.
+func wireAnnounces(capture []sniffLine, from int, proxyIP, key string, route func([]string) (string, string)) []goalAnnounce {
+	var out []goalAnnounce
+	for _, x := range exchanges(clientLeg(capture[min(from, len(capture)):], proxyIP), route) {
+		if x.Request.Action != "announce" || x.Request.Key != key {
+			continue
+		}
+		at, _ := time.Parse(time.RFC3339Nano, x.Time)
+		a := announceOf(x.Request, at)
+		a.Status = x.Status
+		out = append(out, a)
+	}
+	return out
+}
+
 func clientLeg(capture []sniffLine, proxyIP string) []sniffLine {
 	var out []sniffLine
 	for _, ev := range capture {
