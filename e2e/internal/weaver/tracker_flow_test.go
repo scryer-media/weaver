@@ -186,3 +186,32 @@ func TestTrackerRigCaptureSharesTheLeechersNamespace(t *testing.T) {
 		t.Fatalf("ptr-capture's parent is %q", composeNetworkNamespaceParents["ptr-capture"])
 	}
 }
+
+// The rig's key is ADMIN, and its answer is read without the body reaching
+// an error.
+func TestTrackerRigKey(t *testing.T) {
+	schema, err := gqlcheck.Load(filepath.Join(weaverRepoRoot(), "api", "graphql", "schema.graphql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.Check(trackerRigKeyMutation); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(trackerRigKeyMutation, "scope: ADMIN") {
+		t.Fatalf("mutation %s", trackerRigKeyMutation)
+	}
+	key, err := parseTrackerRigKey(200, []byte(`{"data":{"createApiKey":{"rawKey":"wk_abc"}}}`))
+	if err != nil || key != "wk_abc" {
+		t.Fatalf("key %q, err %v", key, err)
+	}
+	for status, body := range map[int]string{
+		401: `{"code":"AUTHENTICATION_REQUIRED","error":"authentication required"}`,
+		200: `{"data":null,"errors":[{"message":"forbidden"}]}`,
+		502: `{"data":{"createApiKey":{"rawKey":"wk_leak"}}}`,
+	} {
+		_, err := parseTrackerRigKey(status, []byte(body))
+		if err == nil || strings.Contains(err.Error(), "wk_") {
+			t.Fatalf("HTTP %d: err %v", status, err)
+		}
+	}
+}

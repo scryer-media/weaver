@@ -128,7 +128,13 @@ func runWeaverTrackerReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec
 	}); err != nil {
 		return err
 	}
-	rigConfig.Weaver = trackerrig.WeaverTarget{Base: base, Container: container}
+	// The rig calls Weaver with its own client, so it gets an API key:
+	// settings, tracker rules and the tracker-file operations are ADMIN.
+	key, err := mintTrackerRigKey(base)
+	if err != nil {
+		return err
+	}
+	rigConfig.Weaver = trackerrig.WeaverTarget{Base: base, APIKey: key, Container: container}
 	if rig, err = trackerrig.New(ctx, rigConfig); err != nil {
 		return err
 	}
@@ -204,6 +210,60 @@ func runTrackerStages(ctx context.Context, flow string, stages []trackerStage, r
 		failed = append(failed, fmt.Errorf("skipped after %s: %s", stopped, strings.Join(skipped, ", ")))
 	}
 	return results, errors.Join(failed...)
+}
+
+const trackerRigKeyMutation = `mutation { createApiKey(name: "tracker-rig", scope: ADMIN) { rawKey } }`
+
+// mintTrackerRigKey creates the ADMIN API key the rig's stages call Weaver
+// with, through the harness's signed-in client. The key is returned only:
+// it is never logged or written to evidence.
+func mintTrackerRigKey(base string) (string, error) {
+	payload, err := json.Marshal(map[string]any{"query": trackerRigKeyMutation})
+	if err != nil {
+		return "", err
+	}
+	resp, err := postGraphQL(base, payload)
+	if err != nil {
+		return "", fmt.Errorf("tracker rig API key: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("tracker rig API key: %w", err)
+	}
+	return parseTrackerRigKey(resp.StatusCode, raw)
+}
+
+// parseTrackerRigKey reads the key from a createApiKey answer. An error
+// names the status and Weaver's messages, never the body, which would hold
+// the key.
+func parseTrackerRigKey(status int, raw []byte) (string, error) {
+	var answer struct {
+		Data struct {
+			CreateApiKey struct {
+				RawKey string `json:"rawKey"`
+			} `json:"createApiKey"`
+		} `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		return "", fmt.Errorf("tracker rig API key: HTTP %d, undecodable answer", status)
+	}
+	if len(answer.Errors) > 0 {
+		var msgs []string
+		for _, e := range answer.Errors {
+			msgs = append(msgs, e.Message)
+		}
+		return "", fmt.Errorf("tracker rig API key: HTTP %d: %s", status, strings.Join(msgs, "; "))
+	}
+	key := strings.TrimSpace(answer.Data.CreateApiKey.RawKey)
+	if status/100 != 2 || key == "" {
+		return "", fmt.Errorf("tracker rig API key: HTTP %d %s, no key in the answer", status, answer.Code)
+	}
+	return key, nil
 }
 
 const trackerFlowTorrentSettings = `mutation($input: GeneralSettingsInput!) { updateSettings(input: $input) { torrent { enabled dht lsd pex upnp } } }`

@@ -100,21 +100,41 @@ func (w *weaverAPI) gql(ctx context.Context, label, query string, vars map[strin
 	if err != nil {
 		return reply, err
 	}
+	err = decodeReply(label, resp.StatusCode, &reply)
+	w.record(label, vars, reply)
+	return reply, err
+}
+
+// decodeReply fills reply's Data and Errors from its Body. An answer that is
+// not GraphQL (a non-2xx status, or neither data nor errors, such as
+// Weaver's authentication refusal) is an error naming the label, the status
+// and Weaver's code.
+func decodeReply(label string, status int, reply *gqlReply) error {
 	var decoded struct {
 		Data   json.RawMessage `json:"data"`
 		Errors []struct {
 			Message string `json:"message"`
 		} `json:"errors"`
+		Code string `json:"code"`
 	}
 	if err := json.Unmarshal(reply.Body, &decoded); err != nil {
-		return reply, fmt.Errorf("%s: HTTP %d, undecodable answer %q", label, resp.StatusCode, snippet(reply.Body))
+		return fmt.Errorf("%s: HTTP %d, undecodable answer %q", label, status, snippet(reply.Body))
+	}
+	if string(decoded.Data) == "null" {
+		decoded.Data = nil
 	}
 	reply.Data = decoded.Data
 	for _, e := range decoded.Errors {
 		reply.Errors = append(reply.Errors, e.Message)
 	}
-	w.record(label, vars, reply)
-	return reply, nil
+	if status/100 != 2 || (reply.Data == nil && len(reply.Errors) == 0) {
+		code := decoded.Code
+		if code == "" {
+			code = "no code"
+		}
+		return fmt.Errorf("%s: HTTP %d %s: not a GraphQL answer", label, status, code)
+	}
+	return nil
 }
 
 // record appends one exchange to the transcript; a tracker file's bytes are
@@ -146,10 +166,19 @@ func (w *weaverAPI) must(ctx context.Context, label, query string, vars map[stri
 	if len(reply.Errors) > 0 {
 		return fmt.Errorf("%s: %s", label, strings.Join(reply.Errors, "; "))
 	}
-	if out != nil {
-		return json.Unmarshal(reply.Data, out)
+	return decodeData(label, reply, out)
+}
+
+// decodeData decodes reply's data into out (none when out is nil). A reply
+// without data is an error naming the label.
+func decodeData(label string, reply gqlReply, out any) error {
+	if out == nil {
+		return nil
 	}
-	return nil
+	if reply.Data == nil {
+		return fmt.Errorf("%s: the answer holds no data", label)
+	}
+	return json.Unmarshal(reply.Data, out)
 }
 
 // ---- the tracker file -----------------------------------------------------------
