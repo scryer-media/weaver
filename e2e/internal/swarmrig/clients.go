@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 
 	"github.com/scryer-media/weaver/e2e/internal/trackerrig"
@@ -224,7 +225,15 @@ func (q *qbt) wait(ctx context.Context, hash, what string, want func(*qbtTorrent
 			return false, "not listed", err
 		}
 		seen = t
-		return want(t), fmt.Sprintf("%s %.3f", t.State, t.Progress), nil
+		if want(t) {
+			return true, "", nil
+		}
+		// serialize_torrent.cpp: "error" (a storage error) and
+		// "missingFiles" stay until someone acts on the torrent.
+		if t.State == "error" || t.State == "missingFiles" {
+			return false, t.State, settled(fmt.Errorf("%s reports the torrent %s", q.name, t.State))
+		}
+		return false, fmt.Sprintf("%s %.3f", t.State, t.Progress), nil
 	})
 	return seen, err
 }
@@ -288,18 +297,15 @@ type rqbitStats struct {
 	Finished      bool   `json:"finished"`
 }
 
-// add hands rqbit a .torrent to save under folder (a path in its container),
-// peers it dials first, and nothing else to discover them by.
-func (r *rqbit) add(ctx context.Context, torrentPath, folder string, peers []string) error {
-	data, err := os.ReadFile(torrentPath)
+// add hands rqbit a fixture's .torrent to save under folder (a path in its
+// container), as place and hashesIn lay it out there, and peers it dials
+// first.
+func (r *rqbit) add(ctx context.Context, fix *Fixture, folder string, peers []string) error {
+	data, err := os.ReadFile(fix.TorrentPath)
 	if err != nil {
 		return err
 	}
-	q := url.Values{"overwrite": {"true"}, "output_folder": {folder}}
-	if len(peers) > 0 {
-		q.Set("initial_peers", strings.Join(peers, ","))
-	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, r.base+"/torrents?"+q.Encode(), bytes.NewReader(data))
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, r.base+"/torrents?"+rqbitAddQuery(fix, folder, peers).Encode(), bytes.NewReader(data))
 	req.Header.Set("Content-Type", "application/x-bittorrent")
 	resp, err := r.http.Do(req)
 	if err != nil {
@@ -311,6 +317,26 @@ func (r *rqbit) add(ctx context.Context, torrentPath, folder string, peers []str
 		return fmt.Errorf("rqbit add: %d %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	return nil
+}
+
+// rqbitAddQuery is POST /torrents' query for fix saved under folder.
+// overwrite lets rqbit open files already there (storage/filesystem/fs.rs
+// opens them read-write; without it each must be new). An output_folder
+// given is used as is: rqbit writes each file at output_folder/<path in the
+// torrent>, with no folder of the torrent's name (session.rs add_torrent,
+// "(Some(o), None) => PathBuf::from(o)"). place and hashesIn keep a
+// multi-file torrent under a folder of its name, so that folder is added
+// here; a single-file torrent's one file already bears the name.
+// initial_peers is comma-separated (http_api_types.rs InitialPeers).
+func rqbitAddQuery(fix *Fixture, folder string, peers []string) url.Values {
+	if len(fix.Spec.Files) > 1 {
+		folder = path.Join(folder, fix.Spec.Name)
+	}
+	q := url.Values{"overwrite": {"true"}, "output_folder": {folder}}
+	if len(peers) > 0 {
+		q.Set("initial_peers", strings.Join(peers, ","))
+	}
+	return q
 }
 
 func (r *rqbit) stats(ctx context.Context, hash string) (*rqbitStats, error) {
@@ -329,6 +355,24 @@ func (r *rqbit) stats(ctx context.Context, hash string) (*rqbitStats, error) {
 	}
 	var s rqbitStats
 	return &s, json.Unmarshal(body, &s)
+}
+
+// wait waits until rqbit holds every byte of the torrent: stats/v1
+// "finished" (torrent_state/stats.rs TorrentStats), which a torrent added
+// over a complete payload reaches once its initial check has read it
+// (torrent_state/initializing.rs resume_or_check). An "error" ends the wait:
+// the torrent stays in it until it is started again.
+func (r *rqbit) wait(ctx context.Context, hash, what string) error {
+	return waitFor(ctx, "rqbit "+what, func() (bool, string, error) {
+		st, err := r.stats(ctx, hash)
+		if err != nil || st == nil {
+			return false, "not listed", err
+		}
+		if st.Error != "" {
+			return false, st.Error, settled(fmt.Errorf("rqbit: %s", st.Error))
+		}
+		return st.Finished, fmt.Sprintf("%s %d/%d", st.State, st.ProgressBytes, st.TotalBytes), nil
+	})
 }
 
 func (r *rqbit) forget(ctx context.Context, hash string) error {

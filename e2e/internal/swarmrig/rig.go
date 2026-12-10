@@ -290,7 +290,11 @@ func (s *swarm) fixture(spec Spec) (*Fixture, error) {
 }
 
 // place copies a fixture's payload into a client's directory, where a client
-// that adds it finds it whole.
+// that adds it finds it whole. The clients run as users of their own (rqbit
+// as root, Transmission as nobody, qBittorrent and Weaver as theirs), and
+// rqbit opens a file it seeds read-write (storage/filesystem/fs.rs), so
+// every folder and file is opened to all, whatever the umask: a client may
+// open, check and later delete what it was handed.
 func place(fix *Fixture, dir string) error {
 	src, dst := filepath.Join(fix.Dir, fix.Spec.Name), filepath.Join(dir, fix.Spec.Name)
 	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
@@ -300,17 +304,39 @@ func place(fix *Fixture, dir string) error {
 		rel, _ := filepath.Rel(src, path)
 		target := filepath.Join(dst, rel)
 		if info.IsDir() {
-			return os.MkdirAll(target, 0o777)
+			return mkdirOpen(target)
 		}
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o777); err != nil {
+		if err := mkdirOpen(filepath.Dir(target)); err != nil {
 			return err
 		}
-		return os.WriteFile(target, raw, 0o666)
+		return writeOpen(target, raw)
 	})
+}
+
+// mkdirOpen makes dir and every folder it adds, mode 0777.
+func mkdirOpen(dir string) error {
+	if _, err := os.Stat(dir); err == nil {
+		return nil
+	}
+	if err := mkdirOpen(filepath.Dir(dir)); err != nil {
+		return err
+	}
+	if err := os.Mkdir(dir, 0o777); err != nil && !os.IsExist(err) {
+		return err
+	}
+	return os.Chmod(dir, 0o777)
+}
+
+// writeOpen writes a file, mode 0666.
+func writeOpen(path string, raw []byte) error {
+	if err := os.WriteFile(path, raw, 0o666); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o666)
 }
 
 // hashesIn hashes a fixture's files as a client saved them under dir.

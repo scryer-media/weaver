@@ -74,9 +74,13 @@ func (t *wTorrent) summary() string {
 	return fmt.Sprintf("%s%s have=%d/%d up=%d", t.State, d, t.HaveBytes, t.TotalBytes, t.Uploaded)
 }
 
-// complete is a torrent holding every byte it wants.
+// complete is a torrent holding every byte it wants, its files where
+// storageDir says: not while it is checking them or moving them
+// (schema.graphql TorrentState CHECKING_FILES, MOVING), so the files read
+// after a wait on it are where they stay.
 func (t *wTorrent) complete() bool {
-	return t != nil && t.TotalBytes > 0 && t.HaveBytes == t.TotalBytes
+	return t != nil && t.TotalBytes > 0 && t.HaveBytes == t.TotalBytes &&
+		t.State != "MOVING" && t.State != "CHECKING_FILES"
 }
 
 type wPeer struct {

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -120,9 +121,25 @@ func announceURL(host string) string {
 // condition holds or the flow's context ends; it has no deadline of its own.
 const tick = 500 * time.Millisecond
 
-// waitFor checks cond every tick until it holds or ctx ends. The last
-// progress note and error are in the failure.
+// waitFor checks cond every tick until it holds, cond answers an error made
+// by settled, or ctx ends. Any other error is taken as passing (an API that
+// is not answering yet) and the wait goes on. The last progress note and
+// error are in the failure. The flow's log gets one line when the wait
+// starts and one when it ends, naming what it waits on.
 func waitFor(ctx context.Context, what string, cond func() (bool, string, error)) error {
+	logf("wait: %s ...", what)
+	start := time.Now()
+	err := waitLoop(ctx, what, cond)
+	took := time.Since(start).Round(time.Second)
+	if err != nil {
+		logf("wait: %s: not met after %s: %v", what, took, err)
+	} else {
+		logf("wait: %s: met after %s", what, took)
+	}
+	return err
+}
+
+func waitLoop(ctx context.Context, what string, cond func() (bool, string, error)) error {
 	t := time.NewTicker(tick)
 	defer t.Stop()
 	var note string
@@ -131,6 +148,10 @@ func waitFor(ctx context.Context, what string, cond func() (bool, string, error)
 		done, n, err := cond()
 		if done && err == nil {
 			return nil
+		}
+		var end *settledError
+		if errors.As(err, &end) {
+			return fmt.Errorf("waiting for %s: %w", what, end.err)
 		}
 		if n != "" {
 			note = n
@@ -142,6 +163,31 @@ func waitFor(ctx context.Context, what string, cond func() (bool, string, error)
 		case <-ctx.Done():
 			return fmt.Errorf("waiting for %s (last: %s): %w (last error: %v)", what, note, ctx.Err(), last)
 		case <-t.C:
+		}
+	}
+}
+
+// settledError ends a wait at once: the client reports a state the wait's
+// condition can no longer reach from (a failed job, a local error).
+type settledError struct{ err error }
+
+func (e *settledError) Error() string { return e.err.Error() }
+func (e *settledError) Unwrap() error { return e.err }
+
+// settled marks err as ending the wait it is answered to.
+func settled(err error) error { return &settledError{err: err} }
+
+// startLeg logs a leg's start and answers the function that logs its end, so a
+// stalled run names the leg it is in.
+func startLeg(name string) func() {
+	logf("leg: %s ...", name)
+	start := time.Now()
+	ended := false
+	// Called again (an explicit end, then a deferred one), it logs nothing.
+	return func() {
+		if !ended {
+			ended = true
+			logf("leg: %s: ended after %s", name, time.Since(start).Round(time.Second))
 		}
 	}
 }

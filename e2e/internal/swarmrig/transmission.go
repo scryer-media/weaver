@@ -363,12 +363,27 @@ func (t *transmission) wait(ctx context.Context, hash, what string) (Transmissio
 			return false, "not listed", err
 		}
 		r.observe(tt)
-		if tt.Error != 0 {
-			return false, tt.ErrorString, nil
-		}
-		return tt.PercentDone >= 1, strconv.FormatFloat(tt.PercentDone*100, 'f', 1, 64) + "%", nil
+		return transmissionProgress(tt)
 	})
 	return r, err
+}
+
+// trLocalError is tr_stat::Error::LocalError (libtransmission/types.h): a
+// disk or permission error, which holds until the torrent is started or
+// verified again. The tracker warning and error (1, 2) may clear on the
+// next announce.
+const trLocalError = 3
+
+// transmissionProgress is a wait's reading of one torrent: whole, or how far.
+// A local error ends the wait.
+func transmissionProgress(tt *trTorrent) (bool, string, error) {
+	if tt.Error == trLocalError {
+		return false, tt.ErrorString, settled(fmt.Errorf("Transmission: %s", tt.ErrorString))
+	}
+	if tt.Error != 0 {
+		return false, tt.ErrorString, nil
+	}
+	return tt.PercentDone >= 1, strconv.FormatFloat(tt.PercentDone*100, 'f', 1, 64) + "%", nil
 }
 
 // TransmissionReading is what the waits saw of one Transmission torrent.

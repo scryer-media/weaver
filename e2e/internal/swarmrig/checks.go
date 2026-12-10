@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -162,6 +161,7 @@ func (s *swarm) qbtLogs(ctx context.Context, q *qbt, main, peers int64) ([]qbtLo
 // toWeaver has seeder seed fix (its own .torrent) and Weaver take it; the
 // verdict reads Weaver's files and the seeder's ban, block and main logs.
 func (s *swarm) toWeaver(ctx context.Context, e *evidence, label string, fix *Fixture, seeder *qbt) (*wTorrent, error) {
+	defer startLeg(label + ": " + seeder.name + " seeds " + fix.Spec.Name + ", Weaver takes it")()
 	main, peers, err := seeder.logMark(ctx)
 	if err != nil {
 		return nil, err
@@ -188,6 +188,7 @@ func (s *swarm) toWeaver(ctx context.Context, e *evidence, label string, fix *Fi
 // fromWeaver has leecher take fix from Weaver alone (the seeder has let go)
 // and judges it from the leecher's files, wasted bytes and logs.
 func (s *swarm) fromWeaver(ctx context.Context, e *evidence, label string, fix *Fixture, leecher *qbt) error {
+	defer startLeg(label + ": " + leecher.name + " takes " + fix.Spec.Name + " from Weaver")()
 	hash := fix.ClientHash()
 	main, peers, err := leecher.logMark(ctx)
 	if err != nil {
@@ -266,6 +267,12 @@ func checkOtherClients(ctx context.Context, s *swarm, e *evidence) error {
 // holder rqbit is told of. rqbit has no BEP 52 support (librqbit_core reads
 // the v1 info dictionary only), so v1 alone.
 func (s *swarm) rqbitBoth(ctx context.Context, e *evidence) error {
+	return errors.Join(s.rqbitSeeds(ctx, e), s.rqbitTakes(ctx, e))
+}
+
+// rqbitSeeds: rqbit seeds, Weaver takes it beside qbt-c.
+func (s *swarm) rqbitSeeds(ctx context.Context, e *evidence) error {
+	defer startLeg("other-clients: rqbit seeds, Weaver takes it beside qbt-c")()
 	fix, err := s.fixture(Spec{Name: "rqbit-seeds", Format: V1, Piece: 64 << 10, Files: twoFiles(2<<20, 3<<20), Announce: announceURL(trackerHost)})
 	if err != nil {
 		return err
@@ -274,49 +281,48 @@ func (s *swarm) rqbitBoth(ctx context.Context, e *evidence) error {
 	if err := place(fix, s.rq.dir); err != nil {
 		return err
 	}
-	if err := s.rq.add(ctx, fix.TorrentPath, "/payload", nil); err != nil {
+	if err := s.rq.add(ctx, fix, "/payload", nil); err != nil {
 		return err
 	}
-	if err := waitFor(ctx, "rqbit seeds "+fix.Spec.Name, func() (bool, string, error) {
-		st, err := s.rq.stats(ctx, hash)
-		if err != nil || st == nil {
-			return false, "not listed", err
-		}
-		return st.Finished, st.State, nil
-	}); err != nil {
+	defer func() { _ = s.rq.forget(ctx, hash) }()
+	if err := s.rq.wait(ctx, hash, "seeds "+fix.Spec.Name); err != nil {
 		return err
 	}
 	if err := s.qc.addFile(ctx, fix.TorrentPath, false); err != nil {
 		return err
 	}
 	t, err := s.weaverHolds(ctx, fix.TorrentPath, fix)
-	var errs []error
-	if err != nil {
-		errs = append(errs, fmt.Errorf("rqbit to Weaver: %w", err))
-	} else {
-		got, err := s.weaverFiles(ctx, t, fix)
-		if err != nil {
-			return err
-		}
-		st, _ := s.rq.stats(ctx, hash)
-		in := TransferEvidence{Want: fix.FileSHA256, Got: got}
-		e.json("rqbit-to-weaver.json", map[string]any{"transfer": in, "rqbit": st})
-		leg := counterLeg("rqbit to Weaver beside qbt-c", fix)
-		leg.Leecher = s.qc.ip
-		defer func() { s.counterLegs = append(s.counterLegs, leg) }()
-		if err := Transfer(in); err != nil {
-			errs = append(errs, fmt.Errorf("rqbit to Weaver: %w", err))
-		} else if st == nil || st.UploadedBytes == 0 {
-			errs = append(errs, errors.New("rqbit to Weaver: rqbit reports no byte uploaded"))
-		}
-	}
-	_ = s.rq.forget(ctx, hash)
 	id := 0
 	if t != nil {
 		id = t.ID
 	}
-	s.clear(ctx, e, hash, id)
+	defer s.clear(ctx, e, hash, id)
+	if err != nil {
+		return fmt.Errorf("rqbit to Weaver: %w", err)
+	}
+	got, err := s.weaverFiles(ctx, t, fix)
+	if err != nil {
+		return err
+	}
+	st, _ := s.rq.stats(ctx, hash)
+	in := TransferEvidence{Want: fix.FileSHA256, Got: got}
+	e.json("rqbit-to-weaver.json", map[string]any{"transfer": in, "rqbit": st})
+	leg := counterLeg("rqbit to Weaver beside qbt-c", fix)
+	leg.Leecher = s.qc.ip
+	s.counterLegs = append(s.counterLegs, leg)
+	if err := Transfer(in); err != nil {
+		return fmt.Errorf("rqbit to Weaver: %w", err)
+	}
+	if st == nil || st.UploadedBytes == 0 {
+		return errors.New("rqbit to Weaver: rqbit reports no byte uploaded")
+	}
+	return nil
+}
 
+// rqbitTakes: Weaver takes a torrent from qbt-a, qbt-a lets go, and rqbit,
+// told of Weaver alone, takes it beside qbt-c.
+func (s *swarm) rqbitTakes(ctx context.Context, e *evidence) error {
+	defer startLeg("other-clients: Weaver to rqbit beside qbt-c")()
 	back, err := s.fixture(Spec{Name: "rqbit-takes", Format: V1, Piece: 64 << 10, Files: twoFiles(2<<20, 3<<20), Announce: announceURL(trackerHost)})
 	if err != nil {
 		return err
@@ -329,7 +335,7 @@ func (s *swarm) rqbitBoth(ctx context.Context, e *evidence) error {
 	}
 	defer s.clear(ctx, e, bhash, id2)
 	if err != nil {
-		return errors.Join(append(errs, err)...)
+		return err
 	}
 	// Weaver serves rqbit and qbt-c at once, and they may trade with each
 	// other, so no one client's download is what Weaver uploaded.
@@ -343,29 +349,19 @@ func (s *swarm) rqbitBoth(ctx context.Context, e *evidence) error {
 	if err := s.qc.addFile(ctx, back.TorrentPath, false); err != nil {
 		return err
 	}
-	folder := "/payload/from-weaver"
-	if err := s.rq.add(ctx, back.TorrentPath, folder, []string{peerAddr(s.w.ip, weaverPeer)}); err != nil {
+	if err := s.rq.add(ctx, back, "/payload/from-weaver", []string{peerAddr(s.w.ip, weaverPeer)}); err != nil {
 		return err
 	}
 	defer func() { _ = s.rq.forget(ctx, bhash) }()
-	if err := waitFor(ctx, "rqbit takes "+back.Spec.Name+" from Weaver", func() (bool, string, error) {
-		st, err := s.rq.stats(ctx, bhash)
-		if err != nil || st == nil {
-			return false, "not listed", err
-		}
-		if st.Error != "" {
-			return false, st.Error, fmt.Errorf("rqbit: %s", st.Error)
-		}
-		return st.Finished, fmt.Sprintf("%d/%d", st.ProgressBytes, st.TotalBytes), nil
-	}); err != nil {
-		return errors.Join(append(errs, err)...)
+	if err := s.rq.wait(ctx, bhash, "takes "+back.Spec.Name+" from Weaver"); err != nil {
+		return err
 	}
 	in := TransferEvidence{Want: back.FileSHA256, Got: hashesIn(back, filepath.Join(s.rq.dir, "from-weaver"))}
 	e.json("weaver-to-rqbit.json", in)
 	if err := Transfer(in); err != nil {
-		errs = append(errs, fmt.Errorf("Weaver to rqbit: %w", err))
+		return fmt.Errorf("Weaver to rqbit: %w", err)
 	}
-	return errors.Join(errs...)
+	return nil
 }
 
 // trBoth: Transmission seeds and Weaver takes it from Transmission alone;
@@ -376,7 +372,12 @@ func (s *swarm) rqbitBoth(ctx context.Context, e *evidence) error {
 // v1 and hybrid. It reads BEP 47 pad files as ordinary files, so a hybrid it
 // seeds needs them on disk.
 func (s *swarm) trBoth(ctx context.Context, e *evidence, f Format) error {
-	var errs []error
+	return errors.Join(s.trSeeds(ctx, e, f), s.trTakes(ctx, e, f))
+}
+
+// trSeeds: Transmission seeds, Weaver takes it from Transmission alone.
+func (s *swarm) trSeeds(ctx context.Context, e *evidence, f Format) error {
+	defer startLeg("other-clients: Transmission seeds " + string(f) + ", Weaver takes it")()
 	fix, err := s.fixture(Spec{Name: "tr-seeds-" + string(f), Format: f, Piece: 64 << 10, Files: twoFiles(2<<20+777, 3<<20), Announce: announceURL(trackerHost)})
 	if err != nil {
 		return err
@@ -391,6 +392,7 @@ func (s *swarm) trBoth(ctx context.Context, e *evidence, f Format) error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = s.tm.remove(ctx, hash) }()
 	if _, err := s.tm.wait(ctx, hash, "seeds "+fix.Spec.Name); err != nil {
 		return err
 	}
@@ -399,27 +401,31 @@ func (s *swarm) trBoth(ctx context.Context, e *evidence, f Format) error {
 	if t != nil {
 		id = t.ID
 	}
+	defer s.clear(ctx, e, fix.ClientHash(), id)
 	if err != nil {
-		errs = append(errs, fmt.Errorf("Transmission to Weaver: %w", err))
-	} else {
-		got, err := s.weaverFiles(ctx, t, fix)
-		if err != nil {
-			return err
-		}
-		seed := TransmissionReading{FromPeer: map[string]int64{}, RateFromPeer: map[string]int64{}}
-		if tt, err := s.tm.get(ctx, hash); err == nil && tt != nil {
-			seed.observe(tt)
-		}
-		in := TransferEvidence{Want: fix.FileSHA256, Got: got}
-		s.counterLegs = append(s.counterLegs, counterLeg(string(f)+" Transmission to Weaver", fix))
-		e.json(string(f)+"-transmission-to-weaver.json", map[string]any{"transfer": in, "transmission": seed})
-		if err := errors.Join(Transfer(in), TransmissionSent(seed)); err != nil {
-			errs = append(errs, fmt.Errorf("Transmission to Weaver: %w", err))
-		}
+		return fmt.Errorf("Transmission to Weaver: %w", err)
 	}
-	_ = s.tm.remove(ctx, hash)
-	s.clear(ctx, e, fix.ClientHash(), id)
+	got, err := s.weaverFiles(ctx, t, fix)
+	if err != nil {
+		return err
+	}
+	seed := newTransmissionReading()
+	if tt, err := s.tm.get(ctx, hash); err == nil && tt != nil {
+		seed.observe(tt)
+	}
+	in := TransferEvidence{Want: fix.FileSHA256, Got: got}
+	s.counterLegs = append(s.counterLegs, counterLeg(string(f)+" Transmission to Weaver", fix))
+	e.json(string(f)+"-transmission-to-weaver.json", map[string]any{"transfer": in, "transmission": seed})
+	if err := errors.Join(Transfer(in), TransmissionSent(seed)); err != nil {
+		return fmt.Errorf("Transmission to Weaver: %w", err)
+	}
+	return nil
+}
 
+// trTakes: Weaver takes a torrent from qbt-a, qbt-a lets go, and
+// Transmission takes it from Weaver alone.
+func (s *swarm) trTakes(ctx context.Context, e *evidence, f Format) error {
+	defer startLeg("other-clients: Weaver to Transmission, " + string(f))()
 	back, err := s.fixture(Spec{Name: "tr-takes-" + string(f), Format: f, Piece: 64 << 10, Files: twoFiles(2<<20+777, 3<<20), Announce: announceURL(trackerHost)})
 	if err != nil {
 		return err
@@ -432,7 +438,7 @@ func (s *swarm) trBoth(ctx context.Context, e *evidence, f Format) error {
 	}
 	defer s.clear(ctx, e, bhash, id2)
 	if err != nil {
-		return errors.Join(append(errs, err)...)
+		return err
 	}
 	bleg := counterLeg(string(f)+" qbt-a to Weaver to Transmission", back)
 	defer func() { s.counterLegs = append(s.counterLegs, bleg) }()
@@ -441,20 +447,20 @@ func (s *swarm) trBoth(ctx context.Context, e *evidence, f Format) error {
 	}
 	thash, err := s.tm.add(ctx, back.TorrentPath, transmissionDownloads+"/from-weaver")
 	if err != nil {
-		return errors.Join(append(errs, err)...)
+		return err
 	}
 	defer func() { _ = s.tm.remove(ctx, thash) }()
 	r, err := s.tm.wait(ctx, thash, "takes "+back.Spec.Name+" from Weaver")
 	tr := TransferEvidence{Want: back.FileSHA256, Got: hashesIn(back, filepath.Join(s.tm.dir, "from-weaver"))}
 	e.json(string(f)+"-weaver-to-transmission.json", map[string]any{"transfer": tr, "transmission": r})
 	if err != nil {
-		return errors.Join(append(errs, err)...)
+		return err
 	}
 	bleg.Served = s.tm.ip
 	if err := errors.Join(Transfer(tr), TransmissionTook(r, s.w.ip)); err != nil {
-		errs = append(errs, fmt.Errorf("Weaver to Transmission: %w", err))
+		return fmt.Errorf("Weaver to Transmission: %w", err)
 	}
-	return errors.Join(errs...)
+	return nil
 }
 
 // placePads writes a hybrid fixture's BEP 47 pad files (zeros, at
@@ -469,10 +475,10 @@ func placePads(fix *Fixture, dir string) error {
 			continue
 		}
 		path := filepath.Join(dir, fix.Spec.Name, ".pad", fmt.Sprint(pad))
-		if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+		if err := mkdirOpen(filepath.Dir(path)); err != nil {
 			return err
 		}
-		if err := os.WriteFile(path, make([]byte, pad), 0o666); err != nil {
+		if err := writeOpen(path, make([]byte, pad)); err != nil {
 			return err
 		}
 	}
@@ -487,6 +493,7 @@ func placePads(fix *Fixture, dir string) error {
 // a reading of qbt-a's peer view can show bytes from Weaver while Weaver is
 // short of the whole.
 func checkReciprocity(ctx context.Context, s *swarm, e *evidence) error {
+	defer startLeg("reciprocity: Weaver and qbt-a trade halves")()
 	const half = 4 << 20
 	fix, err := s.fixture(Spec{Name: "halves", Format: V1, Piece: 64 << 10, Files: twoFiles(half, half), Announce: announceURL(trackerHost)})
 	if err != nil {
@@ -604,6 +611,7 @@ func checkPEX(ctx context.Context, s *swarm, e *evidence) error {
 // connect to qbt-c from qbt-a's ut_pex (BEP 11). qbt-c runs with DHT, PEX
 // and LSD off, so nothing else can name it.
 func (s *swarm) pexWeaverLearns(ctx context.Context, e *evidence) error {
+	defer startLeg("pex: Weaver learns qbt-c from qbt-a")()
 	fix, err := s.fixture(Spec{Name: "pex-weaver", Format: V1, Piece: 64 << 10, Files: twoFiles(8<<20, 8<<20), Announce: announceURL(trackerNoDHTHost)})
 	if err != nil {
 		return err
@@ -685,6 +693,7 @@ func (s *swarm) pexWeaverLearns(ctx context.Context, e *evidence) error {
 // ut_pex, which qbt-b's capture reads; qbt-b's peer view must flag Weaver
 // "X" (from PEX; qBittorrent PeerInfo::flags).
 func (s *swarm) pexQbtLearns(ctx context.Context, e *evidence) error {
+	defer startLeg("pex: qbt-b learns Weaver from qbt-a")()
 	fix, err := s.fixture(Spec{Name: "pex-qbt", Format: V1, Piece: 64 << 10, Files: twoFiles(8<<20, 8<<20), Announce: announceURL(trackerNoPEXHost)})
 	if err != nil {
 		return err
@@ -797,6 +806,8 @@ func filterKinds(events []event, kinds ...string) []event {
 // the swarm network, and reads Weaver's answers in the capture. Then the
 // Transmission legs (dhtTransmission), on a torrent of their own.
 func checkDHT(ctx context.Context, s *swarm, e *evidence) error {
+	endLeg := startLeg("dht: Weaver finds qbt-a, qbt-b finds Weaver, Weaver answers KRPC")
+	defer endLeg()
 	fix, err := s.fixture(Spec{Name: "dht", Format: V1, Piece: 64 << 10, Files: twoFiles(2<<20, 2<<20)})
 	if err != nil {
 		return err
@@ -884,6 +895,7 @@ func checkDHT(ctx context.Context, s *swarm, e *evidence) error {
 	if err := DHTFound(events, s.w.ip, hash, seeder); err != nil {
 		errs = append(errs, err)
 	}
+	endLeg()
 	if err := s.dhtTransmission(ctx, e); err != nil {
 		errs = append(errs, fmt.Errorf("Transmission on the DHT: %w", err))
 	}
@@ -921,6 +933,8 @@ func (s *swarm) dhtTransmission(ctx context.Context, e *evidence) error {
 
 	// Seeding: Transmission alone holds the torrent. Each capture is judged
 	// from the leg's first step on.
+	endLeg := startLeg("dht: Transmission seeds on the DHT, Weaver finds it")
+	defer endLeg()
 	trAll, err := readEvents(s.trCapturePath())
 	if err != nil {
 		return err
@@ -990,6 +1004,8 @@ func (s *swarm) dhtTransmission(ctx context.Context, e *evidence) error {
 	}
 
 	// Leeching: Weaver alone holds it; Transmission adds it again.
+	endLeg()
+	defer startLeg("dht: Weaver alone holds it, Transmission finds Weaver")()
 	if err := s.tm.remove(ctx, trHash); err != nil {
 		return err
 	}
@@ -1028,10 +1044,7 @@ func (s *swarm) dhtTransmission(ctx context.Context, e *evidence) error {
 			}
 			qbtAdded = true
 		}
-		if tt.Error != 0 {
-			return false, tt.ErrorString, nil
-		}
-		return tt.PercentDone >= 1, strconv.FormatFloat(tt.PercentDone*100, 'f', 1, 64) + "%", nil
+		return transmissionProgress(tt)
 	})
 	e.json("transmission-leecher.json", leech)
 	if werr != nil {
@@ -1106,6 +1119,8 @@ func checkMagnet(ctx context.Context, s *swarm, e *evidence) error {
 	}
 	// Weaver from a magnet naming the tracker: metadata from qbt-a by
 	// ut_metadata (BEP 9).
+	endLeg := startLeg("magnet: Weaver takes a magnet from qbt-a")
+	defer endLeg()
 	t, err := s.w.submitMagnet(fix.Magnet() + "&tr=" + url.QueryEscape(announceURL(trackerHost)))
 	if err != nil {
 		return err
@@ -1135,6 +1150,8 @@ func checkMagnet(ctx context.Context, s *swarm, e *evidence) error {
 	}
 	// qbt-c from a magnet with no tracker, DHT, PEX or LSD, and Weaver as its
 	// only peer: the metadata can come from Weaver alone.
+	endLeg()
+	defer startLeg("magnet: qbt-c takes a magnet from Weaver alone")()
 	if err := s.qc.addMagnet(ctx, fix.Magnet()); err != nil {
 		return err
 	}
@@ -1193,6 +1210,7 @@ func checkEncryption(ctx context.Context, s *swarm, e *evidence) error {
 			return nil
 		}},
 	} {
+		endLeg := startLeg("encryption: Weaver takes it from " + c.q.name + " (" + c.label + ")")
 		fix, err := s.fixture(Spec{Name: "enc-" + c.label, Format: V1, Piece: 64 << 10, Files: twoFiles(2<<20, 2<<20), Announce: announceURL(trackerHost)})
 		if err != nil {
 			return err
@@ -1231,6 +1249,7 @@ func checkEncryption(ctx context.Context, s *swarm, e *evidence) error {
 				wrap(c.label, c.verdict(events, s.w.ip, c.q.ip)), wrap(c.label, c.flags(flags)))
 		}
 		s.clear(ctx, e, hash, t.ID)
+		endLeg()
 	}
 	return errors.Join(errs...)
 }
@@ -1247,6 +1266,7 @@ func wrap(label string, err error) error {
 // checkWebSeed: a torrent with no tracker whose data only the web seed
 // holds (BEP 19); qbt-c joins empty. Weaver must take it whole.
 func checkWebSeed(ctx context.Context, s *swarm, e *evidence) error {
+	defer startLeg("web-seed: Weaver takes it from the web seed")()
 	fix, err := s.fixture(Spec{Name: "webseed", Format: V1, Piece: 64 << 10, Files: twoFiles(2<<20, 3<<20), WebSeeds: []string{"http://" + webSeedHost + "/"}})
 	if err != nil {
 		return err
@@ -1297,6 +1317,7 @@ func checkFairServing(ctx context.Context, s *swarm, e *evidence) error {
 // it held at 1 MiB/s so the readings are many; some reading must show both
 // with bytes from Weaver while neither is whole.
 func (s *swarm) fair(ctx context.Context, e *evidence) error {
+	defer startLeg("fair-serving: qbt-b and qbt-c take it from Weaver")()
 	fix, err := s.fixture(Spec{Name: "fair", Format: V1, Piece: 64 << 10, Files: twoFiles(6<<20, 6<<20), Announce: announceURL(trackerHost)})
 	if err != nil {
 		return err
@@ -1355,6 +1376,7 @@ func (s *swarm) fair(ctx context.Context, e *evidence) error {
 // scenario's (torrent_scenarios.go scenarioUploadCap), read from qbt-a's
 // completed bytes.
 func (s *swarm) uploadCapped(ctx context.Context, e *evidence) error {
+	defer startLeg("fair-serving: qbt-a takes it under the upload limit")()
 	const capBps = 1 << 20
 	fix, err := s.fixture(Spec{Name: "capped", Format: V1, Piece: 64 << 10, Files: twoFiles(4<<20, 4<<20), Announce: announceURL(trackerHost)})
 	if err != nil {
@@ -1418,6 +1440,7 @@ func (s *swarm) uploadCapped(ctx context.Context, e *evidence) error {
 // slow so it is still connected) when Weaver removes it; the tracker must
 // log Weaver's stopped and qbt-a's peer list must lose Weaver.
 func checkLeaving(ctx context.Context, s *swarm, e *evidence) error {
+	defer startLeg("leaving: Weaver removes a torrent qbt-a is taking")()
 	fix, err := s.fixture(Spec{Name: "leaving", Format: V1, Piece: 64 << 10, Files: twoFiles(4<<20, 4<<20), Announce: announceURL(trackerHost)})
 	if err != nil {
 		return err
@@ -1482,6 +1505,7 @@ func checkLeaving(ctx context.Context, s *swarm, e *evidence) error {
 // Weaver rechecks, qbt-b takes the torrent from Weaver alone; it must
 // complete every other piece, never the damaged one, and waste nothing.
 func checkVerifiedOnly(ctx context.Context, s *swarm, e *evidence) error {
+	defer startLeg("verified-only: qbt-b takes a damaged copy from Weaver")()
 	fix, err := s.fixture(Spec{Name: "verified", Format: V1, Piece: 64 << 10, Files: twoFiles(2<<20, 2<<20), Announce: announceURL(trackerHost)})
 	if err != nil {
 		return err
@@ -1552,6 +1576,7 @@ func checkCreated(ctx context.Context, s *swarm, e *evidence) error {
 // container and seeds it with super-seeding on; qbt-b and qbt-c load
 // Weaver's .torrent and take it whole.
 func (s *swarm) weaverMakes(ctx context.Context, e *evidence) error {
+	defer startLeg("created-torrents: Weaver makes and super-seeds a hybrid")()
 	src, err := s.fixture(Spec{Name: "weaver-made", Format: V1, Piece: 64 << 10, Files: twoFiles(3<<20, 2<<20)})
 	if err != nil {
 		return err
@@ -1570,14 +1595,20 @@ func (s *swarm) weaverMakes(ctx context.Context, e *evidence) error {
 			return false, "", err
 		}
 		if j.Status == "FAILED" || j.Status == "CANCELLED" {
-			return false, j.Status, fmt.Errorf("upload job %d %s: %v %v", job, j.Status, deref(j.ErrorCode), deref(j.ErrorText))
+			return false, j.Status, settled(fmt.Errorf("upload job %d %s: %v %v", job, j.Status, deref(j.ErrorCode), deref(j.ErrorText)))
 		}
 		return j.Torrent != nil && j.Torrent.SeedID != nil && j.Torrent.V1 != nil, j.Status, nil
 	}); err != nil {
 		return err
 	}
 	e.json("upload-job.json", j)
+	// qBittorrent lists a hybrid under its v2 hash cut to 20 bytes
+	// (infohash.cpp InfoHash::toTorrentID, get_best) and torrents/info
+	// filters on that id (torrentfilter.cpp matchHash), not on v1.
 	seedID, hash := *j.Torrent.SeedID, strings.ToLower(*j.Torrent.V1)
+	if j.Torrent.V2 != nil && len(*j.Torrent.V2) >= 40 {
+		hash = strings.ToLower(*j.Torrent.V2)[:40]
+	}
 	defer s.clear(ctx, e, hash, seedID)
 	raw, err := s.w.madeTorrent(job)
 	if err != nil {
@@ -1617,6 +1648,7 @@ func (s *swarm) weaverMakes(ctx context.Context, e *evidence) error {
 // qbtMakes: qbt-a's torrent creator makes a v2 torrent of a folder it holds
 // and seeds it; Weaver takes it from that .torrent.
 func (s *swarm) qbtMakes(ctx context.Context, e *evidence) error {
+	defer startLeg("created-torrents: qbt-a makes a v2 torrent, Weaver takes it")()
 	src, err := s.fixture(Spec{Name: "qbt-made", Format: V1, Piece: 64 << 10, Files: twoFiles(3<<20, 2<<20)})
 	if err != nil {
 		return err
@@ -1634,7 +1666,7 @@ func (s *swarm) qbtMakes(ctx context.Context, e *evidence) error {
 			return false, "", err
 		}
 		if st == "Failed" {
-			return false, st, fmt.Errorf("torrentcreator: %s", msg)
+			return false, st, settled(fmt.Errorf("torrentcreator: %s", msg))
 		}
 		return st == "Finished", st, nil
 	}); err != nil {
@@ -1732,6 +1764,8 @@ func checkSSL(ctx context.Context, s *swarm, e *evidence) error {
 	var errs []error
 
 	// a) qbt-a seeds, Weaver takes it over TLS.
+	endLeg := startLeg("ssl: qbt-a seeds, Weaver takes it over TLS")
+	defer func() { endLeg() }()
 	fix, err := s.fixture(Spec{Name: name, Format: V1, Piece: 64 << 10, Files: twoFiles(2<<20, 2<<20), Announce: announceURL(trackerSSLHost), SSLCert: ca})
 	if err != nil {
 		return err
@@ -1767,6 +1801,8 @@ func checkSSL(ctx context.Context, s *swarm, e *evidence) error {
 	}
 
 	// b) qbt-b takes it from Weaver over TLS.
+	endLeg()
+	endLeg = startLeg("ssl: qbt-b takes it from Weaver over TLS")
 	if err := s.sslAdd(ctx, s.qb, fix.TorrentPath, hash, pki, "leecher", string(dh), false); err != nil {
 		return err
 	}
@@ -1783,6 +1819,8 @@ func checkSSL(ctx context.Context, s *swarm, e *evidence) error {
 
 	// c) qbt-c, foreign root, as leecher of Weaver's seed: it dials Weaver,
 	// and Weaver must refuse it.
+	endLeg()
+	endLeg = startLeg("ssl: Weaver refuses qbt-c's foreign certificate as leecher")
 	if err := s.sslAdd(ctx, s.qc, fix.TorrentPath, hash, pki, "leecher-foreign", string(dh), false); err != nil {
 		return err
 	}
@@ -1808,6 +1846,8 @@ func checkSSL(ctx context.Context, s *swarm, e *evidence) error {
 		return err
 	}
 
+	endLeg()
+	endLeg = startLeg("ssl: Weaver refuses qbt-c's foreign certificate as seeder")
 	// d) qbt-c, foreign root, seeds a second SSL torrent of the same root
 	// and name (another payload, so another infohash; libtorrent matches a
 	// peer certificate's names against the torrent's name) that only it
