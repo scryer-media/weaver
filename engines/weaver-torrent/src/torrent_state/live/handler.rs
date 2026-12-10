@@ -326,10 +326,11 @@ impl PeerConnectionHandler for &'_ PeerHandler {
 
     /// The part of a block of the torrent that arrived is not used.
     fn on_partial_block(&self, block: PartialBlock) {
-        let lengths = &self.state.lengths;
-        let names_a_block = lengths
-            .validate_piece_index(block.index)
-            .and_then(|index| lengths.chunk_info_from_received_data(index, block.begin, block.len))
+        let names_a_block = self
+            .state
+            .metadata
+            .pads
+            .received_chunk(&self.state.lengths, block.index, block.begin, block.len)
             .is_some();
         if names_a_block {
             self.state

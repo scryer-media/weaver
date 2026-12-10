@@ -47,13 +47,16 @@ impl PeerHandler {
         begin: u32,
         len: usize,
     ) -> anyhow::Result<ChunkInfo> {
-        let piece_index = self
-            .state
+        self.state
             .lengths
             .validate_piece_index(index)
             .with_context(|| format!("peer sent an invalid piece {index}"))?;
-        let chunk_info = match self.state.lengths.chunk_info_from_received_data(
-            piece_index,
+        // A block as it is asked for: in a torrent without v1 hashes, cut
+        // at its file's end, and none of padding alone (libtorrent
+        // `peer_connection::incoming_piece` against `torrent::to_req`).
+        let chunk_info = match self.state.metadata.pads.received_chunk(
+            &self.state.lengths,
+            index,
             begin,
             len.try_into().context("bug")?,
         ) {

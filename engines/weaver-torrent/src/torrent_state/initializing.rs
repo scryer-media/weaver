@@ -389,10 +389,16 @@ impl TorrentStateInitializing {
     /// it holds is what the check found. Returns the blocks left.
     async fn verify_finished(&self, have: &mut BF, mut blocks: BF) -> anyhow::Result<BF> {
         let lengths = *self.metadata.lengths();
+        let pads = &self.metadata.pads;
+        // Every block a peer is asked for written: its blocks of padding
+        // alone never are.
         let finished: Vec<_> = lengths
             .iter_piece_infos()
             .map(|piece| piece.piece_index)
-            .filter(|piece| !have[piece.get_usize()] && blocks[lengths.chunk_range(*piece)].all())
+            .filter(|piece| {
+                let payload = pads.payload_chunk_range(&lengths, *piece);
+                !have[piece.get_usize()] && !payload.is_empty() && blocks[payload].all()
+            })
             .collect();
         if finished.is_empty() {
             return Ok(blocks);
@@ -645,6 +651,7 @@ impl TorrentStateInitializing {
             selected_bytes,
             *self.metadata.lengths(),
             &self.metadata.file_infos,
+            self.metadata.pads.clone(),
         )
         .context("error creating chunk tracker")?;
         if let Some(blocks) = blocks.as_deref() {

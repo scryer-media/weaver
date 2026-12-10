@@ -512,3 +512,145 @@ async fn a_hash_request_for_a_v1_torrent_drops_the_peer() {
     };
     assert!(peer.on_hash_request(request).is_err());
 }
+
+/// A v2 torrent, a hybrid when `hybrid` holds, whose first file ends
+/// 1000 bytes into piece 1: the rest of piece 1 is padding, three of its
+/// blocks padding alone.
+fn padded(hybrid: bool) -> V2TestTorrent {
+    let mut torrent = V2TestTorrent::new(
+        vec![
+            ("a", payload(PIECE_LENGTH as usize + 1000, 4)),
+            ("b", payload(PIECE_LENGTH as usize, 5)),
+        ],
+        u64::from(PIECE_LENGTH),
+    );
+    torrent.hybrid = hybrid;
+    torrent
+}
+
+impl Harness {
+    /// The blocks of piece `index` a peer would be asked for now, each as
+    /// (index in the piece, length).
+    fn asked(&self, index: u32) -> Vec<(u32, u32)> {
+        self.live
+            .lock_read("test")
+            .get_pieces()
+            .unwrap()
+            .missing_chunks(self.piece(index))
+            .map(|c| (c.chunk_index, c.size))
+            .collect()
+    }
+
+    /// `peer` is asked for, and sends, block `chunk` of piece `index` as
+    /// the torrent asks for it, its first byte flipped when `corrupt`.
+    async fn send_asked(
+        &self,
+        peer: &PeerHandler,
+        (index, chunk): (u32, u32),
+        corrupt: bool,
+    ) -> anyhow::Result<()> {
+        let info = self
+            .live
+            .lock_read("test")
+            .get_pieces()
+            .unwrap()
+            .missing_chunks(self.piece(index))
+            .find(|c| c.chunk_index == chunk)
+            .unwrap();
+        self.peers
+            .with_live_mut(peer.addr, "test", |live| live.add_inflight_request(info))
+            .unwrap();
+        let start = (index * PIECE_LENGTH + info.offset) as usize;
+        let mut block = self.content[start..start + info.size as usize].to_vec();
+        if corrupt {
+            block[0] ^= 0xff;
+        }
+        peer.on_received_piece(Piece::from_data(index, info.offset, &block[..]))
+            .await
+    }
+}
+
+// libtorrent piece_picker::add_download_piece holds a piece's blocks of
+// padding alone finished, and torrent::to_req cuts the block a file ends
+// in at the file's end for a torrent without v1 hashes: piece 1 is asked
+// for as its one block of payload, whole in a hybrid, cut in a v2.
+#[tokio::test]
+async fn a_padded_v2_piece_is_asked_for_up_to_its_file_end() {
+    let h = Harness::v2("padded_v2_asked", &padded(false)).await;
+    assert_eq!(
+        h.asked(0),
+        [
+            (0, CHUNK_SIZE),
+            (1, CHUNK_SIZE),
+            (2, CHUNK_SIZE),
+            (3, CHUNK_SIZE)
+        ]
+    );
+    assert_eq!(h.asked(1), [(0, 1000)]);
+}
+
+#[tokio::test]
+async fn a_padded_hybrid_piece_is_asked_for_by_whole_blocks_of_payload() {
+    let h = Harness::v2("padded_hybrid_asked", &padded(true)).await;
+    assert_eq!(h.asked(1), [(0, CHUNK_SIZE)]);
+}
+
+// A padded piece that fails its check is fetched again, its payload
+// alone, and passes on the good copy.
+async fn a_failed_padded_piece_is_fetched_again(hybrid: bool) {
+    let h = Harness::v2("padded_fetched_again", &padded(hybrid)).await;
+    tokio::time::pause();
+    let (bad, _bad_rx) = h.peer("127.0.0.1:6881");
+    let (good, _good_rx) = h.peer("127.0.0.2:6881");
+    let asked = h.asked(1);
+
+    h.take(&bad, 1);
+    h.send_asked(&bad, (1, 0), true).await.unwrap();
+    assert!(!h.have(1));
+    assert_eq!(h.get_failed_bytes(), u64::from(PIECE_LENGTH));
+    assert_eq!(h.asked(1), asked);
+
+    h.take(&good, 1);
+    h.send_asked(&good, (1, 0), false).await.unwrap();
+    assert!(h.have(1));
+    assert!(h.asked(1).is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_padded_v2_piece_is_fetched_again() {
+    a_failed_padded_piece_is_fetched_again(false).await;
+}
+
+#[tokio::test]
+async fn a_failed_padded_hybrid_piece_is_fetched_again() {
+    a_failed_padded_piece_is_fetched_again(true).await;
+}
+
+// libtorrent peer_connection::incoming_piece: in a hybrid a block of
+// padding alone is a block of the piece, held finished, so a copy a
+// peer sends is redundant and the peer kept; in a v2 it is no block
+// torrent::to_req makes, and the peer is dropped. The whole block a v2
+// file ends in, padding with it, is no block asked for either.
+#[tokio::test]
+async fn a_block_of_padding_alone_is_redundant_in_a_hybrid() {
+    let h = Harness::v2("padding_alone_hybrid", &padded(true)).await;
+    tokio::time::pause();
+    let (peer, _rx) = h.peer("127.0.0.1:6881");
+    h.take(&peer, 1);
+    let redundant = h.get_redundant_bytes();
+    h.send(&peer, (1, 3), false).await.unwrap();
+    assert_eq!(h.get_redundant_bytes() - redundant, u64::from(CHUNK_SIZE));
+    assert_eq!(h.asked(1), [(0, CHUNK_SIZE)]);
+    assert!(!h.have(1));
+}
+
+#[tokio::test]
+async fn a_block_of_padding_alone_drops_the_peer_in_a_v2() {
+    let h = Harness::v2("padding_alone_v2", &padded(false)).await;
+    tokio::time::pause();
+    let (peer, _rx) = h.peer("127.0.0.1:6881");
+    h.take(&peer, 1);
+    assert!(h.send(&peer, (1, 3), false).await.is_err());
+    assert!(h.send(&peer, (1, 0), false).await.is_err());
+    assert_eq!(h.asked(1), [(0, 1000)]);
+}
