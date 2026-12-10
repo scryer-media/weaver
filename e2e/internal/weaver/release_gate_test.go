@@ -251,7 +251,7 @@ func TestWeaverReleaseFlowDatastoreMatrix(t *testing.T) {
 
 		switch spec.Name {
 		case "adaptive-dispatch", "advanced-networking-no-net-raw", "advanced-networking-extended", "scheduling-dst",
-			"tracker-unit3d", "tracker-ocelot":
+			"tracker-unit3d", "tracker-ocelot", "torrent-upload":
 			if !reflect.DeepEqual(spec.Datastores, []weaverDatastore{weaverDatastoreSQLite}) {
 				t.Fatalf("%s datastores = %v, want SQLite only", spec.Name, spec.Datastores)
 			}
@@ -283,7 +283,7 @@ func TestWeaverReleasePhasesHaveIndependentOwnership(t *testing.T) {
 		t.Fatalf("create Weaver release phases: %v", err)
 	}
 
-	const wantPhaseCount = 66
+	const wantPhaseCount = 67
 	if len(phases) != wantPhaseCount {
 		t.Fatalf("release phase count = %d, want %d", len(phases), wantPhaseCount)
 	}
