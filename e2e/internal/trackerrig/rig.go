@@ -614,6 +614,44 @@ func (r *rig) proxyPort() int {
 // name so parallel rigs never meet.
 func (r *rig) sidecar(name string) string { return r.project + "-ptr-" + name }
 
+// SidecarLabel marks a container the rig started outside compose. Such a
+// container also carries its compose project's label, so every cleanup that
+// finds a project's containers by that label finds it too, and it removes
+// these first: a sidecar may share another container's network namespace,
+// and the engine refuses to remove that container while it does.
+const SidecarLabel = "media.scryer.weaver.e2e.rig-sidecar"
+
+const composeProjectLabel = "com.docker.compose.project"
+
+// sidecarLabels are the run flags that tie a sidecar to the project.
+func (r *rig) sidecarLabels() []string {
+	return []string{"--label", composeProjectLabel + "=" + r.project, "--label", SidecarLabel + "=true"}
+}
+
+// SidecarFilters are the ps filters that list a project's sidecars.
+func SidecarFilters(project string) []string {
+	return []string{"--filter", "label=" + composeProjectLabel + "=" + project, "--filter", "label=" + SidecarLabel}
+}
+
+// removeSidecars removes every sidecar of the project, whichever run or
+// stage started it. It runs on a context that the run's end does not
+// cancel, so a cancelled stage still cleans up.
+func (r *rig) removeSidecars() error {
+	ctx := context.WithoutCancel(r.ctx)
+	out, err := r.dockerOutput(ctx, append([]string{"ps", "-aq"}, SidecarFilters(r.project)...)...)
+	if err != nil {
+		return fmt.Errorf("list sidecars: %w", err)
+	}
+	ids := strings.Fields(string(out))
+	if len(ids) == 0 {
+		return nil
+	}
+	if _, err := r.dockerOutput(ctx, append([]string{"rm", "-f", "-v"}, ids...)...); err != nil {
+		return fmt.Errorf("remove sidecars: %w", err)
+	}
+	return nil
+}
+
 func (r *rig) statePath() string { return filepath.Join(r.runDir, "state.json") }
 
 func (r *rig) loadState() error {
@@ -802,6 +840,11 @@ func (r *rig) missingImages(ctx context.Context) ([]string, error) {
 func (r *rig) up() error {
 	ctx := r.ctx
 	if err := r.prepareRunDir(); err != nil {
+		return err
+	}
+	// A sidecar an earlier stage or run of this project left behind would
+	// hold a namespace the stack is about to need.
+	if err := r.removeSidecars(); err != nil {
 		return err
 	}
 	// The rig's own images (ptr-qbittorrent, ptr-tools, and the profile's
@@ -1012,11 +1055,14 @@ func (r *rig) generateControlTorrent(ctx context.Context) (*torrentManifest, err
 	return &manifest, nil
 }
 
-// down removes the rig: the whole project when the rig owns it, otherwise
-// only its own services. Sidecars it started are removed by their stage.
+// down removes the rig: first the sidecars it started outside compose,
+// then the whole project when the rig owns it, otherwise only its own
+// services. It runs on a context the run's end does not cancel, so an
+// interrupted stage still takes its stack down.
 func (r *rig) down() error {
-	ctx := r.ctx
+	ctx := context.WithoutCancel(r.ctx)
 	r.detachWeaver(ctx)
+	sidecarErr := r.removeSidecars()
 	var err error
 	if r.ownsProject {
 		err = r.compose(ctx, "down", "--volumes", "--remove-orphans")
@@ -1032,9 +1078,9 @@ func (r *rig) down() error {
 	r.network = ""
 	r.mu.Unlock()
 	if err != nil {
-		return fmt.Errorf("compose down: %w", err)
+		err = fmt.Errorf("compose down: %w", err)
 	}
-	return nil
+	return errors.Join(sidecarErr, err)
 }
 
 // removalPasses splits services into the compose rm passes teardown runs, in

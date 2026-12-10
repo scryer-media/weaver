@@ -10,6 +10,41 @@ import (
 	"testing"
 )
 
+// A sidecar started with the rig's labels is what the sidecar filters list,
+// for its own project only.
+func TestSidecarLabelsMatchTheSidecarFilters(t *testing.T) {
+	r := &rig{project: "weaver-e2e-1-tracker-unit3d-sqlite"}
+	labels := map[string]string{}
+	args := r.sidecarLabels()
+	for i := 0; i+1 < len(args); i += 2 {
+		if args[i] != "--label" {
+			t.Fatalf("sidecar labels %v: want --label pairs", args)
+		}
+		k, v, _ := strings.Cut(args[i+1], "=")
+		labels[k] = v
+	}
+	matches := func(project string) bool {
+		filters := SidecarFilters(project)
+		for i := 0; i+1 < len(filters); i += 2 {
+			k, v, hasValue := strings.Cut(strings.TrimPrefix(filters[i+1], "label="), "=")
+			got, ok := labels[k]
+			if !ok || (hasValue && got != v) {
+				return false
+			}
+		}
+		return true
+	}
+	if !matches(r.project) {
+		t.Fatalf("labels %v are not listed by the filters for %s", labels, r.project)
+	}
+	if matches("weaver-e2e-2-other") {
+		t.Fatalf("labels %v are listed by another project's filters", labels)
+	}
+	if labels["com.docker.compose.project"] != r.project || labels[SidecarLabel] == "" {
+		t.Fatalf("labels = %v", labels)
+	}
+}
+
 // The capture sidecar shares the leecher's network namespace, so teardown
 // removes it in a pass before the leecher's.
 func TestRemovalPassesRemoveNamespaceSharersFirst(t *testing.T) {

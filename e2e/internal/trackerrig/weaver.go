@@ -1524,8 +1524,9 @@ func (l *weaverLeg) startSniffer(name, network, file string, args ...string) err
 	r := l.r
 	_, _ = r.dockerOutput(r.ctx, "rm", "-f", name)
 	_ = os.Remove(file)
-	run := []string{"run", "-d", "--name", name, "--network", network, "--cap-add", "NET_RAW", "--cap-add", "NET_ADMIN",
-		"-v", filepath.Join(r.runDir, "capture") + ":/ptr/capture", "ptr-tools:local", "sniff", "-out", "/ptr/capture/" + filepath.Base(file)}
+	run := append([]string{"run", "-d", "--name", name}, r.sidecarLabels()...)
+	run = append(run, "--network", network, "--cap-add", "NET_RAW", "--cap-add", "NET_ADMIN",
+		"-v", filepath.Join(r.runDir, "capture")+":/ptr/capture", "ptr-tools:local", "sniff", "-out", "/ptr/capture/"+filepath.Base(file))
 	if err := r.within(func(ctx context.Context) error {
 		_, err := r.dockerOutput(ctx, append(run, args...)...)
 		return err
@@ -1554,8 +1555,9 @@ func (l *weaverLeg) stopSniffer(name string) error {
 	return l.r.within(func(ctx context.Context) error { return l.r.stopGracefully(ctx, name, name) })
 }
 
-// removeSidecars removes the containers the leg started itself. It runs at
-// teardown, after the run's context may have ended.
+// removeSidecars removes the containers the leg started itself, by name,
+// before its evidence is collected. It runs at teardown, after the run's
+// context may have ended; the rig's down sweeps the rest by label.
 func (l *weaverLeg) removeSidecars() {
 	ctx := context.WithoutCancel(l.r.ctx)
 	for _, name := range l.extra {
@@ -1616,8 +1618,9 @@ func (l *weaverLeg) plaintextProbe(ctx context.Context, name, addr, infoHash str
 	name = r.sidecar(name)
 	_, _ = r.dockerOutput(ctx, "rm", "-f", name)
 	l.extra = append(l.extra, name)
-	out, err := r.dockerOutput(ctx, "run", "--name", name, "--network", network, "ptr-tools:local",
-		"probe", "-addr", addr, "-infohash", infoHash)
+	run := append([]string{"run", "--name", name}, r.sidecarLabels()...)
+	out, err := r.dockerOutput(ctx, append(run, "--network", network, "ptr-tools:local",
+		"probe", "-addr", addr, "-infohash", infoHash)...)
 	if err != nil {
 		return probeResult{}, err
 	}

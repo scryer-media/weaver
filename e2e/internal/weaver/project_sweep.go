@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/scryer-media/weaver/e2e/internal/containerengine"
+	"github.com/scryer-media/weaver/e2e/internal/trackerrig"
 )
 
 // Every compose project the harness brings up is claimed by an owner: the
@@ -146,6 +147,9 @@ type engineResource struct {
 	// The compose working directory, which only containers carry.
 	Workdir string
 	Created time.Time
+	// A container a tracker rig started outside compose, which may share a
+	// service's network namespace and so is removed before the services.
+	Sidecar bool
 }
 
 // A project only this harness names: its own run ids put "weaver-e2e-" in
@@ -165,8 +169,8 @@ func weaverE2EWorkdir(dir string) bool {
 // selectDeadHarnessResources picks what a run start removes: every resource
 // of a project whose owner is dead, and of an unclaimed project of ours
 // whose every resource is older than unclaimedProjectAge. Containers come
-// first, then networks, then volumes, the order the engine can remove them
-// in.
+// first, tracker rig sidecars ahead of the rest, then networks, then
+// volumes, the order the engine can remove them in.
 func selectDeadHarnessResources(
 	resources []engineResource,
 	owners map[string]harnessOwner,
@@ -208,6 +212,9 @@ func selectDeadHarnessResources(
 		if doomed[i].Kind != doomed[j].Kind {
 			return doomed[i].Kind < doomed[j].Kind
 		}
+		if doomed[i].Sidecar != doomed[j].Sidecar {
+			return doomed[i].Sidecar
+		}
 		return doomed[i].Name < doomed[j].Name
 	})
 	sort.Strings(projects)
@@ -226,23 +233,14 @@ func sweepDeadHarnessProjects(alive func(int) bool, now time.Time) error {
 	}
 	log.Printf("sweeping %d projects of dead runs: %s", len(projects), strings.Join(projects, ", "))
 	var errs []error
-	for _, kind := range []engineResourceKind{engineContainer, engineNetwork, engineVolume} {
-		var names []string
-		for _, resource := range doomed {
-			if resource.Kind == kind {
-				names = append(names, resource.Name)
-			}
-		}
-		if len(names) == 0 {
-			continue
-		}
+	for _, pass := range sweepRemovalPasses(doomed) {
 		args := map[engineResourceKind][]string{
 			engineContainer: {"rm", "-f", "-v"},
 			engineNetwork:   {"network", "rm"},
 			engineVolume:    {"volume", "rm", "-f"},
-		}[kind]
-		if output, err := containerengine.Command(append(args, names...)...).CombinedOutput(); err != nil {
-			errs = append(errs, fmt.Errorf("remove %ss: %w: %s", kind, err, strings.TrimSpace(string(output))))
+		}[pass.kind]
+		if output, err := containerengine.Command(append(args, pass.names...)...).CombinedOutput(); err != nil {
+			errs = append(errs, fmt.Errorf("remove %ss: %w: %s", pass.kind, err, strings.TrimSpace(string(output))))
 		}
 	}
 	if dir != "" {
@@ -251,6 +249,33 @@ func sweepDeadHarnessProjects(alive func(int) bool, now time.Time) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+type sweepPass struct {
+	kind  engineResourceKind
+	names []string
+}
+
+// sweepRemovalPasses groups doomed resources into the engine commands a
+// sweep runs, in order: tracker rig sidecars, the other containers,
+// networks, volumes. A pass with nothing in it is left out.
+func sweepRemovalPasses(doomed []engineResource) []sweepPass {
+	var passes []sweepPass
+	for _, step := range []struct {
+		kind    engineResourceKind
+		sidecar bool
+	}{{engineContainer, true}, {engineContainer, false}, {engineNetwork, false}, {engineVolume, false}} {
+		var names []string
+		for _, resource := range doomed {
+			if resource.Kind == step.kind && resource.Sidecar == step.sidecar {
+				names = append(names, resource.Name)
+			}
+		}
+		if len(names) > 0 {
+			passes = append(passes, sweepPass{kind: step.kind, names: names})
+		}
+	}
+	return passes
 }
 
 func listComposeResources() ([]engineResource, error) {
@@ -291,6 +316,7 @@ func parseEngineListing(kind engineResourceKind, output []byte) ([]engineResourc
 			Project: labels[composeProjectLabel],
 			Workdir: labels[composeWorkdirLabel],
 			Created: engineCreated(object),
+			Sidecar: kind == engineContainer && labels[trackerrig.SidecarLabel] != "",
 		}
 		switch kind {
 		case engineContainer:
