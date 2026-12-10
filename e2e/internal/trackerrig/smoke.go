@@ -85,13 +85,11 @@ func (r *rig) smoke(out, plainMode string, keep bool) (err error) {
 		if evErr := r.collectEvidence(out, res); evErr != nil {
 			logf("evidence: %v", evErr)
 		}
-		if !keep {
-			if downErr := r.down(); downErr != nil {
-				logf("down: %v", downErr)
-			}
-		}
 		if err == nil && !res.Passed {
 			err = fmt.Errorf("smoke failed; see %s", filepath.Join(out, "smoke.json"))
+		}
+		if !keep {
+			err = r.teardown(err)
 		}
 	}()
 

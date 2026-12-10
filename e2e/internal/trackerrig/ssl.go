@@ -68,13 +68,11 @@ func (r *rig) sslLeg(out string, keep bool) (err error) {
 		if wErr := writeJSON(filepath.Join(out, "ssl.json"), st); wErr != nil {
 			logf("ssl.json: %v", wErr)
 		}
-		if !keep {
-			if downErr := r.down(); downErr != nil {
-				logf("down: %v", downErr)
-			}
-		}
 		if err == nil && !res.Passed {
 			err = fmt.Errorf("SSL leg failed; see %s", filepath.Join(out, "smoke.json"))
+		}
+		if !keep {
+			err = r.teardown(err)
 		}
 	}()
 

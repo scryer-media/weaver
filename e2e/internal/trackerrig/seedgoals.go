@@ -307,16 +307,7 @@ func (r *rig) seedGoals(out, scenario string, clients []string, seedMinutes int,
 	if !ok {
 		return fmt.Errorf("profile %s has no tracker credit oracle (seedgoals runs on private-tracker-unit3d and private-tracker-ocelot)", r.spec.name)
 	}
-	r.extraProfiles = []string{"seedgoals"}
-	r.extraRoles = []string{"leecher2"}
-	r.extraClients = []rigClient{{"client"}, {"leecher2"}}
-	r.extraServices = []string{rigClient{"client"}.service(), rigClient{"leecher2"}.service()}
-	switch r.spec.name {
-	case "private-tracker-unit3d":
-		r.extraEnv = []string{"PTR_UNIT3D_ANNOUNCE_ENV=" + filepath.Join(r.repo, "services", "ptr-unit3d", ".env.seedgoals")}
-	case "private-tracker-ocelot":
-		r.extraEnv = []string{"PTR_OCELOT_CONF=" + filepath.Join(r.repo, "services", "ptr-ocelot", "ocelot-seedgoals.conf")}
-	}
+	r.useSeedGoalServices()
 	all := &seedGoalsResult{Profile: r.spec.name, Scenario: scenario, Started: mdt(time.Now()), Passed: true}
 	// Each client's run has its own run dir under the profile's: the
 	// containers leave files the rig's user cannot remove, so a second up in
@@ -419,14 +410,24 @@ func (r *rig) seedGoalRun(out, name string, res *seedGoalRun, oracle creditOracl
 			logf("evidence: %v", evErr)
 		}
 		leg.removeSidecars()
-		if downErr := r.down(); downErr != nil {
-			logf("down: %v", downErr)
-			if err == nil {
-				err = downErr
-			}
-		}
+		err = r.teardown(err)
 	}()
 	return g.run()
+}
+
+// useSeedGoalServices adds the seed-goal stage's profile, clients and
+// tracker settings to the run.
+func (r *rig) useSeedGoalServices() {
+	r.extraProfiles = []string{"seedgoals"}
+	r.extraRoles = []string{"leecher2"}
+	r.extraClients = []rigClient{{"client"}, {"leecher2"}}
+	r.extraServices = []string{rigClient{"client"}.service(), rigClient{"leecher2"}.service()}
+	switch r.spec.name {
+	case "private-tracker-unit3d":
+		r.extraEnv = []string{"PTR_UNIT3D_ANNOUNCE_ENV=" + filepath.Join(r.repo, "services", "ptr-unit3d", ".env.seedgoals")}
+	case "private-tracker-ocelot":
+		r.extraEnv = []string{"PTR_OCELOT_CONF=" + filepath.Join(r.repo, "services", "ptr-ocelot", "ocelot-seedgoals.conf")}
+	}
 }
 
 func (g *goalRunner) run() error {

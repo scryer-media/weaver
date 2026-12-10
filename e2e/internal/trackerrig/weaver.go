@@ -566,13 +566,11 @@ func (r *rig) weaverLeg(out string, cfg weaverConfig, keep bool) (err error) {
 			logf("evidence: %v", evErr)
 		}
 		leg.removeSidecars()
-		if !keep {
-			if downErr := r.down(); downErr != nil {
-				logf("down: %v", downErr)
-			}
-		}
 		if err == nil && !res.Passed {
 			err = fmt.Errorf("weaver leg failed; see %s", filepath.Join(out, "weaver.json"))
+		}
+		if !keep {
+			err = r.teardown(err)
 		}
 	}()
 	return leg.run()
