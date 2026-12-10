@@ -1663,6 +1663,15 @@ impl TrackerStatus {
         });
     }
 
+    /// No announce under any hash waits for its answer. A row of the table
+    /// is a tracker's under every hash, so this reads each hash's list.
+    #[cfg(test)]
+    pub(crate) fn none_in_flight(&self) -> bool {
+        self.runs()
+            .iter()
+            .all(|comms| comms.list.lock().entries.iter().all(|e| !e.updating))
+    }
+
     fn runs(&self) -> Vec<Arc<TrackerComms>> {
         let mut runs = self.0.runs.lock();
         runs.retain(|run| run.strong_count() > 0);
