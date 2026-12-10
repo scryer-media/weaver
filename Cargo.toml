@@ -458,8 +458,3 @@ lto = false
 # repository: the e2e harness's Weaver image build refuses such a manifest, and
 # any build without that exact checkout cannot compile the workspace. When a
 # rarpar change is needed, publish it and bump the requirement here instead.
-
-# Development only: par2-rs 0.15.2 from a local rarpar checkout until it is
-# published. Removed, with its `Cargo.lock` entry, before any release.
-[patch.crates-io]
-par2-rs = { path = "../../../rarpar/.worktrees/par2-named-sources/crates/par2-rs" }

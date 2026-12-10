@@ -73,8 +73,12 @@ operator, and never retry the same input.
 | `POSTING_STATE_UNREADABLE` | The job's saved state could not be read back. |
 | `POSTING_NZB_FAILED` | Every article posted, but the NZB could not be written. |
 
-A server that refuses the job during a run (any of the replies above) is set
-aside for five minutes: the article goes to another server it may post to,
+A server that refuses the job during a run (any of the replies above) on one
+connection, while other connections of the job on it still work, is not set
+aside: those go on, the article goes again uncharged, and no new connection
+opens there until its backoff passes. With no connection of the job left on
+it, one new connection decides; refused again, the server is set aside for
+five minutes: the article goes to another server it may post to,
 uncharged. While every server is set aside the job waits in place, still
 `POSTING`, with `hold.code` `POSTING_HELD_SERVER_REFUSED` or
 `POSTING_HELD_NOT_PERMITTED`, and tries again when the first five minutes
@@ -142,8 +146,8 @@ the order of this table.
 | `POSTING_HELD_SERVER_REFUSED` | Every server the job may post to refused the account or its login (481, 482, 452, or 480 or 502 at login or greeting) and is set aside for five minutes, or a server's connections still wait after a refused login; `hold.egress` is null. The job tries again when the five minutes end; a second refusal from every server holds it. |
 | `POSTING_HELD_CONNECTIONS_BUSY` | Every connection of the server is in use, downloads included; `hold.egress` is null. A download connection that is idle is asked to close for the post. Posting resumes as soon as a connection comes back. |
 | `POSTING_HELD_SERVER_UNREACHABLE` | A server has dropped or refused connections, or failed to be dialled, for five minutes with no article accepted; `hold.egress` is null. Weaver keeps redialling once a minute and posting resumes when the server takes an article. |
-| `POSTING_HELD_SERVER_BACKING_OFF` | A server dropped or refused connections, or could not be dialled, and Weaver waits before redialling it; `hold.egress` is null. The wait doubles from one second up to a minute. |
-| `POSTING_HELD_SERVER_BUSY` | A server gives no connection for now: it is held off after errors, or its posting route refused the connection; `hold.egress` is null. Weaver asks again shortly. |
+| `POSTING_HELD_SERVER_BACKING_OFF` | A server dropped or refused connections, could not be dialled, or is held off after errors, and Weaver waits before redialling it; `hold.egress` is null. The wait doubles from one second up to a minute. |
+| `POSTING_HELD_SERVER_BUSY` | A server gives no connection for now: it says it is over its limit, or its posting route has no room for the connection; `hold.egress` is null. Weaver asks again shortly. |
 
 The article in flight when a hold starts finishes; no new one starts until
 the hold ends. Changing limits is `weaver-configure`, with the operator's yes.

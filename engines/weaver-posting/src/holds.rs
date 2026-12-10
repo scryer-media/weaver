@@ -43,12 +43,12 @@ pub enum PostHoldCode {
     // A server the lanes wait to redial has had connection faults and has
     // accepted no article for `UNREACHABLE_AFTER`.
     ServerUnreachable,
-    // A server the lanes wait to redial has had connection faults, and the
-    // lanes wait before dialling it again.
+    // A server the lanes wait to redial has had connection faults, or the
+    // pool holds it off after errors, and the lanes wait before dialling it
+    // again.
     ServerBackingOff,
-    // A server gives no lane for now: it is held off after errors, its
-    // posting route refused the lane, or the dial failed for another
-    // reason. The lanes ask again shortly.
+    // A server gives no lane for now: it says it is over its limit, or its
+    // posting route has no room for the lane. The lanes ask again shortly.
     ServerBusy,
 }
 

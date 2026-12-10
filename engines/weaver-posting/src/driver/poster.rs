@@ -35,6 +35,9 @@ enum NoLaneNow {
     Stopped,
     // Wait for a lane to come back, or for the retry time.
     Busy,
+    // The pool holds the server off after errors: wait as for `Busy`,
+    // reported as backing off.
+    HeldOff,
     // Every connection of `servers` is taken: wait for one to come back.
     // Reported as connections all taken only `by_others`: when work other
     // than the job's own lanes and its route's probe holds one. Held by the
@@ -80,6 +83,46 @@ struct Worker<'r, 'a, 'b, L, C> {
     switched: u64,
     // The article's headers and `=ybegin` lines, sent as its first write.
     head: Vec<u8>,
+    // Servers that answered a check with 412 (no group selected): each
+    // batch asked of one has a group selected first.
+    wants_group: Vec<ServerId>,
+}
+
+// Ask `lane` whether it holds each of `ids`. A server that wants a group
+// selected before it answers (412) has `group` selected, and is asked one id
+// alone: a second 412 ends the batch with it, so a server that keeps
+// answering 412 is asked one STAT per GROUP. A server that answered 412
+// once has the group selected before each later batch. With what was
+// found, the server's reply to each id not found.
+type Answers = (Vec<bool>, Vec<Option<(u16, String)>>);
+
+fn ask_checks(
+    lane: &mut BlockingPostLane,
+    ids: &[String],
+    group: Option<&String>,
+    wants_group: &mut Vec<ServerId>,
+) -> weaver_nntp::Result<Answers> {
+    let server = lane.server_id();
+    let Some(group) = group else {
+        return lane.check_posted_misses(ids);
+    };
+    if !wants_group.contains(&server) {
+        match lane.check_posted_misses(ids) {
+            Err(NntpError::NoGroupSelected) => wants_group.push(server),
+            answer => return answer,
+        }
+    }
+    lane.select_group(group)?;
+    let Some((first, rest)) = ids.split_first() else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let (mut found, mut misses) = lane.check_posted_misses(std::slice::from_ref(first))?;
+    if !rest.is_empty() {
+        let (more, more_misses) = lane.check_posted_misses(rest)?;
+        found.extend(more);
+        misses.extend(more_misses);
+    }
+    Ok((found, misses))
 }
 
 // A watch on the lane's egress when its quota or a zero limit holds new
@@ -98,6 +141,7 @@ pub(super) fn posting_worker<L: PostingLanes, C: Clock>(run: &Run<'_, L, C>, led
         servers: run.lanes.servers(),
         switched: 0,
         head: Vec::with_capacity(4096),
+        wants_group: Vec::new(),
     };
     worker.work();
 }
@@ -121,21 +165,45 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                 // The job has had nothing to do for the idle hold: the lane
                 // goes back, and the next work opens one.
                 Work::Idle => self.give_back(&mut lane),
-                Work::Post(article) => {
+                Work::Post(mut article) => {
                     // With no lane, a hold the job already knows of is
                     // waited out without dialling to learn of it.
                     let known_hold = lane.is_none().then(|| self.known_hold()).flatten();
                     if let Some(watch) = known_hold {
-                        shared.lock().ready.put_back(article);
+                        let mut state = shared.lock();
+                        state.ready.put_back(article);
+                        state.article_dials -= 1;
+                        drop(state);
                         shared.woken.notify_all();
                         self.wait_upload(&watch);
                         continue;
                     }
+                    if lane.is_none() {
+                        // The article belongs to no server until one takes
+                        // it: it goes back before the dial, so a lane that
+                        // is open takes it while this one is dialled, and a
+                        // server slow to answer the dial holds no article.
+                        // The lane dialled takes the first article ready.
+                        shared.lock().ready.put_back(article);
+                        shared.woken.notify_all();
+                        let dialled = self.ensure_lane(&mut lane, None).map(|_| ());
+                        let mut state = shared.lock();
+                        state.article_dials -= 1;
+                        let next = dialled.is_ok().then(|| state.ready.take()).flatten();
+                        drop(state);
+                        shared.woken.notify_all();
+                        match (dialled, next) {
+                            (Err(none), _) => {
+                                self.after_no_lane(none);
+                                continue;
+                            }
+                            (Ok(()), None) => continue,
+                            (Ok(()), Some(next)) => article = next,
+                        }
+                    }
                     let held = match self.ensure_lane(&mut lane, None) {
                         Ok(held) => held,
                         Err(none) => {
-                            // Handed back first, so a worker with a lane
-                            // takes it while this one waits.
                             shared.lock().ready.put_back(article);
                             shared.woken.notify_all();
                             self.after_no_lane(none);
@@ -197,21 +265,16 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                     let server = held.server_id();
                     let answer = {
                         let _sending = self.run.progress.holds.sending();
-                        match held.check_posted(&ids) {
-                            // A server that wants a group selected before it
-                            // answers has one selected, and is asked again.
-                            Err(NntpError::NoGroupSelected) => match self.run.job.groups.first() {
-                                Some(group) => held
-                                    .select_group(group)
-                                    .and_then(|()| held.check_posted(&ids)),
-                                None => Err(NntpError::NoGroupSelected),
-                            },
-                            answer => answer,
-                        }
+                        ask_checks(
+                            held,
+                            &ids,
+                            self.run.job.groups.first(),
+                            &mut self.wants_group,
+                        )
                     };
                     let now = self.run.clock.now();
                     match answer {
-                        Ok(found) => {
+                        Ok((found, misses)) => {
                             let at = self.run.clock.unix_time().as_secs();
                             let mut state = shared.lock();
                             state.settle_checks(
@@ -219,7 +282,7 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                                 self.run.progress,
                                 server,
                                 checks,
-                                &found,
+                                (&found, &misses),
                                 now,
                                 at,
                             );
@@ -485,6 +548,7 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                         || shared.lanes_switched.load(Ordering::Acquire) != self.switched
                         || !self.run.lanes.in_force()
                     {
+                        state.lane_up(acquired.server_id());
                         drop(state);
                         *lane = Some(acquired);
                         self.give_back(lane);
@@ -496,6 +560,7 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                         acquired.host(),
                         acquired.stable_server_id(),
                     );
+                    state.lane_up(acquired.server_id());
                     drop(state);
                     *lane = Some(acquired);
                 }
@@ -528,7 +593,19 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                     shared.woken.notify_all();
                     return Err(NoLaneNow::Again);
                 }
-                Err(NoLane::RefusalWait { .. }) => return Err(NoLaneNow::RefusalWait),
+                // The pool's quiet time after a refused login answers the one
+                // redial of a server in doubt: it is set aside, as a second
+                // refusal sets it aside.
+                Err(NoLane::RefusalWait { server }) => {
+                    let mut state = shared.lock();
+                    let set_aside = state.pool_refuses(server, self.run.clock.now());
+                    drop(state);
+                    if set_aside {
+                        shared.woken.notify_all();
+                        return Err(NoLaneNow::Again);
+                    }
+                    return Err(NoLaneNow::RefusalWait);
+                }
                 // Dials failed: each server's new lanes back off as after a
                 // lost connection, and the lane is asked again of the others.
                 Err(NoLane::DialFailed { servers }) => {
@@ -542,6 +619,7 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                     return Err(NoLaneNow::Again);
                 }
                 Err(NoLane::Busy) => return Err(NoLaneNow::Busy),
+                Err(NoLane::HeldOff) => return Err(NoLaneNow::HeldOff),
                 // Whether or not an idle download lane was recalled for it,
                 // the lane waits for a connection to come back.
                 Err(NoLane::Full {
@@ -612,8 +690,9 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
     // A lane the worker is done with for now, its connection in step.
     fn give_back(&self, lane: &mut Option<BlockingPostLane>) {
         if let Some(lane) = lane.take() {
+            let server = lane.server_id();
             self.run.lanes.give_back(lane);
-            self.lane_returned();
+            self.lane_returned(server);
         }
     }
 
@@ -627,6 +706,12 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
         match none {
             NoLaneNow::Busy => {
                 let _held = holds.hold(PostHold::of(PostHoldCode::ServerBusy));
+                self.wait_busy();
+            }
+            // Held off in the pool after errors: the server backs off, and
+            // is shown so, as the job's own backoff is.
+            NoLaneNow::HeldOff => {
+                let _held = holds.hold(PostHold::of(PostHoldCode::ServerBackingOff));
                 self.wait_busy();
             }
             NoLaneNow::Full { servers, by_others } => {
@@ -751,14 +836,16 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
 
     fn discard(&self, lane: &mut Option<BlockingPostLane>) {
         if let Some(lane) = lane.take() {
+            let server = lane.server_id();
             self.run.lanes.discard(lane);
-            self.lane_returned();
+            self.lane_returned(server);
         }
     }
 
-    fn lane_returned(&self) {
+    fn lane_returned(&self, server: ServerId) {
         let shared = &self.ledger.shared;
         let mut state = shared.lock();
+        state.lane_down(server);
         state.lane_returns += 1;
         state.lanes_open -= 1;
         drop(state);

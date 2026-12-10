@@ -53,8 +53,8 @@ use crate::types::{ArticleId, Capabilities, Response};
 
 mod post_lane;
 pub use post_lane::{
-    BlockingPostLane, POST_WRITE_FLOOR_BYTES_PER_SEC, PostDisposition, PostFailure, PostInFlight,
-    PostPoint, PostVerdict, Posted, post_verdict,
+    BlockingPostLane, CheckMiss, POST_WRITE_FLOOR_BYTES_PER_SEC, PostDisposition, PostFailure,
+    PostInFlight, PostPoint, PostVerdict, Posted, post_verdict,
 };
 
 const MIN_TIMEOUT: Duration = Duration::from_secs(1);
@@ -2183,13 +2183,29 @@ impl BlockingNntpConnection {
         message_ids: &[String],
         proof: StatProof,
     ) -> Result<Vec<bool>> {
+        self.probe_misses_with(message_ids, proof, None)
+    }
+
+    // As `probe_exists_with`, and, when `misses` is given, the status line
+    // that settled each id not found (the HEAD's when HEAD was asked after
+    // the STAT), by the id's place in `message_ids`.
+    pub(crate) fn probe_misses_with(
+        &mut self,
+        message_ids: &[String],
+        proof: StatProof,
+        mut misses: Option<&mut Vec<CheckMiss>>,
+    ) -> Result<Vec<bool>> {
+        if let Some(misses) = misses.as_deref_mut() {
+            misses.clear();
+            misses.resize(message_ids.len(), None);
+        }
         if message_ids.is_empty() {
             return Ok(Vec::new());
         }
 
         let mut stat_verdict = None;
         if crate::server_caps::supports_stat(&self.host, self.port) {
-            match self.stat_batch(message_ids, proof) {
+            match self.stat_batch(message_ids, proof, misses.as_deref_mut()) {
                 Ok(results) => stat_verdict = Some(results),
                 // The server has just retired STAT, which `stat_batch` has
                 // recorded. HEAD alone has to settle the batch now.
@@ -2209,16 +2225,17 @@ impl BlockingNntpConnection {
             return Ok(exists);
         }
 
-        let misses: Vec<&str> = message_ids
+        let missing: Vec<&str> = message_ids
             .iter()
             .zip(&exists)
             .filter_map(|(id, found)| (!found).then_some(id.as_str()))
             .collect();
-        if misses.is_empty() {
+        if missing.is_empty() {
             return Ok(exists);
         }
 
-        let confirmed = match self.head_batch(&misses) {
+        let mut head_misses = misses.as_ref().map(|_| vec![None; missing.len()]);
+        let confirmed = match self.head_batch(&missing, head_misses.as_mut()) {
             Ok(confirmed) => confirmed,
             // HEAD is gone too. If STAT answered, its verdict is the final
             // one; if it did not, nothing here can settle the batch.
@@ -2233,25 +2250,44 @@ impl BlockingNntpConnection {
         };
 
         let mut confirmed = confirmed.into_iter();
-        for found in exists.iter_mut() {
-            if !*found && confirmed.next() == Some(true) {
+        let mut head_misses = head_misses.into_iter().flatten();
+        for (index, found) in exists.iter_mut().enumerate() {
+            if *found {
+                continue;
+            }
+            let head_miss = head_misses.next();
+            if confirmed.next() == Some(true) {
                 *found = true;
+                if let Some(misses) = misses.as_deref_mut() {
+                    misses[index] = None;
+                }
+            } else if let (Some(misses), Some(Some(reply))) = (misses.as_deref_mut(), head_miss) {
+                misses[index] = Some(reply);
             }
         }
         Ok(exists)
     }
 
     // One pipelined STAT batch.
-    fn stat_batch(&mut self, message_ids: &[String], proof: StatProof) -> Result<Vec<bool>> {
+    fn stat_batch(
+        &mut self,
+        message_ids: &[String],
+        proof: StatProof,
+        misses: Option<&mut Vec<CheckMiss>>,
+    ) -> Result<Vec<bool>> {
         let ids: Vec<&str> = message_ids.iter().map(String::as_str).collect();
-        self.probe_batch(&ids, Command::Stat, |conn, response, id| {
+        self.probe_batch(&ids, Command::Stat, misses, |conn, response, id| {
             conn.classify_stat_response(response, id, proof)
         })
     }
 
     // One pipelined HEAD batch, used to second-guess a STAT miss.
-    fn head_batch(&mut self, message_ids: &[&str]) -> Result<Vec<bool>> {
-        self.probe_batch(message_ids, Command::Head, |conn, response, _| {
+    fn head_batch(
+        &mut self,
+        message_ids: &[&str],
+        misses: Option<&mut Vec<CheckMiss>>,
+    ) -> Result<Vec<bool>> {
+        self.probe_batch(message_ids, Command::Head, misses, |conn, response, _| {
             conn.classify_head_response(response)
         })
     }
@@ -2267,10 +2303,14 @@ impl BlockingNntpConnection {
     // answered are asked once more. A 480 to that second asking, or to the
     // first command after an earlier 480's login, is the server refusing the
     // account it took.
+    //
+    // With `misses`, the status line of each id not found is kept at its
+    // place.
     fn probe_batch(
         &mut self,
         message_ids: &[&str],
         command: fn(ArticleId) -> Command,
+        mut misses: Option<&mut Vec<CheckMiss>>,
         mut classify: impl FnMut(&mut Self, &Response, &str) -> Result<Result<bool>>,
     ) -> Result<Vec<bool>> {
         let mut results = vec![false; message_ids.len()];
@@ -2297,7 +2337,12 @@ impl BlockingNntpConnection {
                     self.login_unproven = false;
                 }
                 match classify(self, &response, message_ids[index])? {
-                    Ok(exists) => results[index] = exists,
+                    Ok(exists) => {
+                        results[index] = exists;
+                        if !exists && let Some(misses) = misses.as_deref_mut() {
+                            misses[index] = Some((response.code.raw(), response.message.clone()));
+                        }
+                    }
                     Err(error) => {
                         let _ = refusal.get_or_insert(error);
                     }

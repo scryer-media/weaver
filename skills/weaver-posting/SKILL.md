@@ -169,8 +169,11 @@ job (`UploadJob.servers`) and holds after a restart.
    now saved, with new connections. This happens on any server edit, even
    one that leaves the job's servers as they were. With no server left that
    may post, it goes to `HELD` with `POSTING_NO_SERVER`.
-   A server that refuses the job's account or posting is set aside for five
-   minutes and the others go on; while every one is set aside the job waits,
+   A server that refuses the job's account or posting on one connection
+   while others of the job on it still work is not set aside: those go on,
+   and no new connection opens there until its backoff passes. With none
+   left, one new connection decides; refused again, the server is set aside
+   for five minutes and the others go on; while every one is set aside the job waits,
    showing `POSTING_HELD_SERVER_REFUSED` or `POSTING_HELD_NOT_PERMITTED`,
    then tries again. A server that refuses twice is set aside for the run;
    once every one has, the job is `HELD` with `POSTING_SERVER_REFUSED`

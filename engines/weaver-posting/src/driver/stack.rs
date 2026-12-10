@@ -47,4 +47,8 @@ impl Stack {
     pub(super) fn has_any(&self) -> bool {
         !self.articles.is_empty()
     }
+
+    pub(super) fn len(&self) -> usize {
+        self.articles.len()
+    }
 }

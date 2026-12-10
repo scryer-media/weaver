@@ -724,6 +724,9 @@ fn a_job_failing_before_its_checks_lists_every_accepted_part() {
         assert!(*bytes > 0, "{id} carries the size it was sent at");
     }
     assert_eq!(listed.len(), stored.len());
+    // None was checked, yet the run counts as posted what its NZB lists.
+    assert_eq!(harness.progress.parts_delivered.load(Ordering::SeqCst), 0);
+    assert_eq!(run.failed_articles, 5);
 }
 
 // A job whose every article was accepted but which failed after its NZB was
@@ -875,7 +878,8 @@ fn a_server_refusing_posts_twice_fails_the_job() {
         },
         3,
     );
-    // Refused, it waits out the quiet time, and is refused again.
+    // Refused on every lane and on the redial made once none is left, it
+    // waits out the quiet time, and is refused again.
     let quiet = weaver_nntp::plan_timing::timing().login_refusal_cooldown;
     let run = std::thread::scope(|scope| {
         let running = scope.spawn(|| run(&harness, &plan, &options(&staging.0)));
@@ -890,7 +894,7 @@ fn a_server_refusing_posts_twice_fails_the_job() {
         other => panic!("expected a refusal, got {other:?}"),
     }
     let state = harness.server.lock();
-    assert!(state.offers() <= 2 * plan.settings.lane_count);
+    assert!(state.offers() <= 3 * plan.settings.lane_count);
     assert_eq!(state.articles, 0);
     assert!(staged_names(&staging.0).is_empty());
 }

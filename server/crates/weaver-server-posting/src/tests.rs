@@ -2165,6 +2165,7 @@ async fn a_failed_save_pauses_the_job_and_keeps_its_staging() {
             "the state could not be written".to_owned(),
         )))),
         failed_nzb: None,
+        failed_articles: 0,
     };
     blocking(move || finish(&inner, &live, &folders, end)).await;
 
@@ -2249,6 +2250,7 @@ async fn an_ended_run_stores_its_real_totals_and_accepted_articles() {
         let end = RunEnd {
             outcome: Err(outcome()),
             failed_nzb: None,
+            failed_articles: 0,
         };
         blocking(move || finish(&inner, &live, &folders, end)).await;
 
@@ -2700,11 +2702,12 @@ async fn posting_turned_off_on_the_only_server_holds_until_allowed() {
 }
 
 // A server that answers POST with `reply` before any article, while a job
-// posts to it alone: the server is set aside for the quiet time, and the job
+// posts to it alone: with no lane of the job left on it, the one redial is
+// refused too, and the server is set aside for the quiet time, and the job
 // waits in place, posting nothing more and failing nothing. A rebuilt
 // client with a server that takes posts ends the wait: the job finishes to
 // the NZB a run without the refusal gives, with no article sent twice, and
-// the refused POST its one failed try.
+// the two refused POSTs its failed tries.
 async fn a_refusal_waits_until_a_rebuilt_client(reply: &'static str) {
     let root = temp();
     let files = inputs(root.path());
@@ -2722,7 +2725,7 @@ async fn a_refusal_waits_until_a_rebuilt_client(reply: &'static str) {
     server.refuse_post(Some(reply));
     server.open();
     let refused = Arc::clone(&server);
-    blocking(move || refused.wait_post_commands(FIRST_RECOVERY_POST + 1)).await;
+    blocking(move || refused.wait_post_commands(FIRST_RECOVERY_POST + 2)).await;
     let waiting = row(&service, job.id).await.unwrap();
     assert!(!waiting.status.settled());
     assert_ne!(waiting.status, UploadStatus::Held);
@@ -2744,8 +2747,8 @@ async fn a_refusal_waits_until_a_rebuilt_client(reply: &'static str) {
     assert_eq!(read_nzb(&row), reference);
     no_repeats(&server.posted());
     assert_eq!(server.posted().len(), segments(&reference));
-    assert_eq!(server.post_commands(), segments(&reference) + 1);
-    assert_eq!(row.counters.failed_tries, 1);
+    assert_eq!(server.post_commands(), segments(&reference) + 2);
+    assert_eq!(row.counters.failed_tries, 2);
     assert!(row.error_code.is_none());
     assert!(row.failure.is_none());
     service.shutdown().await;
@@ -2853,8 +2856,9 @@ impl TimeSource for ManualTime {
     }
 }
 
-// The job's one server refuses POST: it is set aside for the quiet time,
-// the job waiting in place, not held. Once the quiet time has passed it is
+// The job's one server refuses POST, and the redial made with no lane of the
+// job left on it: it is set aside for the quiet time, the job waiting in
+// place, not held. Once the quiet time has passed it is
 // tried once more, and its second refusal holds the job as not permitted,
 // with that refusal as its last try.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2876,7 +2880,7 @@ async fn a_second_refusal_after_the_quiet_time_holds_the_job() {
     let job = service.create(request(root.path(), &files)).await.unwrap();
 
     let refused = Arc::clone(&server);
-    blocking(move || refused.wait_post_commands(1)).await;
+    blocking(move || refused.wait_post_commands(2)).await;
     let quiet = weaver_nntp::plan_timing::timing().login_refusal_cooldown;
     // Time moves to each deadline the run waits on, up to the quiet time's
     // end; until then the job waits, not held, and the server is asked
@@ -2889,7 +2893,7 @@ async fn a_second_refusal_after_the_quiet_time_holds_the_job() {
         let waiting = row(&service, job.id).await.unwrap();
         assert!(!waiting.status.settled());
         assert_ne!(waiting.status, UploadStatus::Held);
-        assert_eq!(server.post_commands(), 1);
+        assert_eq!(server.post_commands(), 2);
         let at = if deadlines.contains(&quiet) {
             quiet
         } else {
@@ -2902,7 +2906,7 @@ async fn a_second_refusal_after_the_quiet_time_holds_the_job() {
     }
 
     let held = wait_status(&service, job.id, UploadStatus::Held).await;
-    assert_eq!(server.post_commands(), 2);
+    assert_eq!(server.post_commands(), 3);
     assert!(server.posted().is_empty());
     assert_eq!(
         held.error_code.as_deref(),
@@ -2917,8 +2921,8 @@ async fn a_second_refusal_after_the_quiet_time_holds_the_job() {
     service.shutdown().await;
 }
 
-// Of two servers a job may post to, one refuses POST: it gets that one POST
-// and no other, and the job finishes on the other server.
+// Of two servers a job may post to, one refuses POST: it gets that POST and
+// at most the one redial's, and the job finishes on the other server.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refusing_server_is_set_aside_and_the_job_posts_on_the_other() {
     let root = temp();
@@ -2936,15 +2940,20 @@ async fn a_refusing_server_is_set_aside_and_the_job_posts_on_the_other() {
 
     assert_eq!(read_nzb(&row), reference);
     assert!(a.posted().is_empty());
-    assert_eq!(a.post_commands(), 1);
+    assert!(
+        (1..=2).contains(&a.post_commands()),
+        "{}",
+        a.post_commands()
+    );
     no_repeats(&b.posted());
     assert_eq!(b.posted().len(), segments(&reference));
-    assert_eq!(row.counters.failed_tries, 1);
+    assert_eq!(row.counters.failed_tries, a.post_commands() as u64);
     service.shutdown().await;
 }
 
 // A part that failed keeps its reason and its last try with the job: the
-// server host, Message-ID, stage, last reply and counts.
+// server host, Message-ID, stage, last reply and counts. Its posted count is
+// the articles its NZB lists, though no check found one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_part_keeps_its_reason_and_last_try() {
     use crate::runner::{Failure, RunEnd, RunFolders, finish};
@@ -2993,12 +3002,20 @@ async fn a_failed_part_keeps_its_reason_and_last_try() {
                 ids: Some(2),
             })),
         }))),
-        failed_nzb: None,
+        failed_nzb: Some((
+            crate::files::failed_nzb_path(&instance.data(), job.id)
+                .display()
+                .to_string(),
+            100,
+            [0; 32],
+        )),
+        failed_articles: 23,
     };
     blocking(move || finish(&inner, &live, &folders, end)).await;
 
     let failed = row(&service, job.id).await.unwrap();
     assert_eq!(failed.status, UploadStatus::Failed);
+    assert_eq!(failed.counters.posted_articles, 23);
     assert_eq!(
         failed.error_code.as_deref(),
         Some(codes::POSTING_POST_FAILED)
@@ -3071,6 +3088,7 @@ async fn a_job_held_for_refusing_servers_keeps_the_last_refusal() {
             })),
         }))),
         failed_nzb: None,
+        failed_articles: 0,
     };
     blocking(move || finish(&inner, &live, &folders, end)).await;
 

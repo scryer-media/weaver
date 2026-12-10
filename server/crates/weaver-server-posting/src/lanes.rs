@@ -219,7 +219,7 @@ fn acquire_among(
             Err(stop @ NoLane::Stop { .. }) => return Err(stop),
             Err(NoLane::DialFailed { servers }) => failed.extend(servers),
             Err(other) => {
-                // Contended asks again at once; Busy waits; Full waits
+                // Contended asks again at once; Busy and HeldOff wait; Full waits
                 // for a permit; a route with no leg that carries waits for
                 // one only when every server asked answered so: a server
                 // that is busy or full can still post, and is waited on.
@@ -228,7 +228,10 @@ fn acquire_among(
                 match (&waiting, &other) {
                     (Some(NoLane::Contended), _) => {}
                     (Some(_), NoLane::RefusalWait { .. }) => {}
-                    (Some(NoLane::Busy), NoLane::RouteDown | NoLane::Full { .. }) => {}
+                    (
+                        Some(NoLane::Busy | NoLane::HeldOff),
+                        NoLane::RouteDown | NoLane::Full { .. },
+                    ) => {}
                     (Some(NoLane::Full { .. }), NoLane::RouteDown) => {}
                     (
                         Some(NoLane::Full {
