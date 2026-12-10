@@ -64,6 +64,11 @@ services:
     environment:
       # The fixture tracker sits on a private address under a one-label name.
       WEAVER_E2E_LOCAL_TRACKERS: "1"
+      # Weaver draws its listen port at random on a fresh database; the
+      # swarm's peers, DHT bootstrap lists and KRPC probes name it as
+      # swarmrig's weaverPeer, so it is pinned there. The direct route takes
+      # port slot 0, so it listens, and its DHT node binds, on this port.
+      WEAVER_TORRENT_PORT: "6881"
     volumes:
       # A torrent job's source must lie inside a folder downloads may be
       # placed in (TorrentJobInput); swarmrig's weaverSrc.

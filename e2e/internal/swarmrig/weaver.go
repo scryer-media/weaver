@@ -17,7 +17,7 @@ import (
 // The GraphQL operations the gate sends Weaver, by name. A unit test checks
 // each against api/graphql/schema.graphql.
 const (
-	opSettings = `mutation($input: GeneralSettingsInput!) { updateSettings(input: $input) { torrent { enabled dht lsd pex upnp encryption dhtBootstrapNodes sslEnabled sslPort peerUtp } } }`
+	opSettings = `mutation($input: GeneralSettingsInput!) { updateSettings(input: $input) { torrent { enabled basePort basePortPinned dht lsd pex upnp encryption dhtBootstrapNodes sslEnabled sslPort peerUtp } } }`
 	opSubmit   = `mutation($input: SubmitTorrentInput!) { submitTorrent(input: $input) { accepted status torrent { ` + torrentSel + ` } } }`
 	opTorrent  = `query($id: Int!) { torrent(id: $id) { ` + torrentSel + ` } }`
 	opPeers    = `query($id: Int!) { torrent(id: $id) { id peerConnections { address client outgoing encryption sources downloadedBytes uploadedBytes } } }`

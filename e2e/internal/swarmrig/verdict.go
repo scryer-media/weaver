@@ -301,28 +301,6 @@ func NeverAnnounced(events []trackerEvent, hash, ip string) error {
 
 // ---- DHT ----
 
-// DHTAnswers is the set of query names someone sent Weaver over KRPC that
-// Weaver answered (a response from Weaver carrying the query's transaction
-// id back to the asker; BEP 5).
-func DHTAnswers(events []event, weaver string) map[string]bool {
-	asked := map[string]string{}
-	answered := map[string]bool{}
-	for _, ev := range events {
-		if ev.Kind != "dht" {
-			continue
-		}
-		if ev.KRPC == "q" && hostOf(ev.Dst) == weaver {
-			asked[ev.Src+"|"+ev.Txn] = ev.Query
-		}
-		if ev.KRPC == "r" && hostOf(ev.Src) == weaver {
-			if q, ok := asked[ev.Dst+"|"+ev.Txn]; ok {
-				answered[q] = true
-			}
-		}
-	}
-	return answered
-}
-
 // DHTFound holds when Weaver asked get_peers for hash, the answer to one of
 // those queries carried the seeder, and Weaver sent announce_peer for hash.
 func DHTFound(events []event, weaver, hash, seeder string) error {
@@ -388,6 +366,50 @@ func AnnouncedOnDHT(events []event, src, hash string) bool {
 		}
 	}
 	return false
+}
+
+// WeaverListensOn holds when Weaver's saved torrent settings name want as
+// the first route's listen port and the environment pins it there
+// (WEAVER_TORRENT_PORT). Without the pin Weaver draws a port at random on a
+// fresh database, and every peer list, bootstrap list and probe that names
+// Weaver at want reaches a closed port.
+func WeaverListensOn(basePort int, pinned bool, want int) error {
+	if basePort != want || !pinned {
+		return fmt.Errorf("Weaver's torrent listen port is %d (pinned %v), want %d pinned: docker-compose.swarm.yml sets WEAVER_TORRENT_PORT for the weaver service", basePort, pinned, want)
+	}
+	return nil
+}
+
+// DHTFromPort holds when every KRPC datagram src's host sent left from
+// port: a DHT node bound elsewhere answers no one who names it at port.
+func DHTFromPort(events []event, src, port string) error {
+	for _, ev := range events {
+		if ev.Kind == "dht" && hostOf(ev.Src) == src && portOf(ev.Src) != port {
+			return fmt.Errorf("%s sends KRPC from %s, not from port %s", src, ev.Src, port)
+		}
+	}
+	return nil
+}
+
+// ProbesAnswered is the queries of probes (query name to transaction id,
+// hex) that weaver answered to asker: a response from weaver to asker's host
+// carrying the probe's transaction id (BEP 5). Another node's query and its
+// answer do not count.
+func ProbesAnswered(events []event, weaver, asker string, probes []krpcProbe) map[string]bool {
+	byTxn := map[string]string{}
+	for _, p := range probes {
+		byTxn[p.txn] = p.query
+	}
+	answered := map[string]bool{}
+	for _, ev := range events {
+		if ev.Kind != "dht" || ev.KRPC != "r" || hostOf(ev.Src) != weaver || hostOf(ev.Dst) != asker {
+			continue
+		}
+		if q, ok := byTxn[ev.Txn]; ok {
+			answered[q] = true
+		}
+	}
+	return answered
 }
 
 // ---- metadata, encryption, SSL ----

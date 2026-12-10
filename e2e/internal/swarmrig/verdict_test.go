@@ -165,15 +165,68 @@ func TestDHT(t *testing.T) {
 		{Kind: "dht", KRPC: "r", Txn: "03", Peers: []string{ep(aIP, 6881)}, Src: ep(aIP, 6881), Dst: ep(wIP, 6881)},
 		{Kind: "dht", KRPC: "q", Query: "announce_peer", Txn: "04", InfoHash: h, Src: ep(wIP, 6881), Dst: ep(aIP, 6881)},
 	}
-	answered := DHTAnswers(events, wIP)
-	if !answered["ping"] || answered["find_node"] || answered["get_peers"] {
-		t.Fatalf("answered %v: want ping only (find_node had no answer, get_peers was Weaver's own)", answered)
-	}
 	if err := DHTFound(events, wIP, h, ep(aIP, 6881)); err != nil {
 		t.Fatal(err)
 	}
 	if DHTFound(events[:5], wIP, h, ep(aIP, 6881)) == nil {
 		t.Fatal("no announce_peer passed")
+	}
+}
+
+func TestProbesAnswered(t *testing.T) {
+	probes := []krpcProbe{{"ping", "7070"}, {"find_node", "666e"}, {"get_peers", "6770"}}
+	events := []event{
+		// The gate's ping, answered by Weaver with its id.
+		{Kind: "dht", KRPC: "q", Query: "ping", Txn: "7070", Src: ep(cIP, 40000), Dst: ep(wIP, 6881)},
+		{Kind: "dht", KRPC: "r", Txn: "7070", Src: ep(wIP, 6881), Dst: ep(cIP, 40000)},
+		// Another node's find_node, answered: not the gate's.
+		{Kind: "dht", KRPC: "q", Query: "find_node", Txn: "666e", Src: ep(aIP, 6881), Dst: ep(wIP, 6881)},
+		{Kind: "dht", KRPC: "r", Txn: "666e", Src: ep(wIP, 6881), Dst: ep(aIP, 6881)},
+		// The gate's get_peers, answered by another node, not by Weaver.
+		{Kind: "dht", KRPC: "r", Txn: "6770", Src: ep(bIP, 6881), Dst: ep(cIP, 40001)},
+		// Weaver answers the gate under a transaction id no probe used.
+		{Kind: "dht", KRPC: "r", Txn: "0001", Src: ep(wIP, 6881), Dst: ep(cIP, 40002)},
+	}
+	got := ProbesAnswered(events, wIP, cIP, probes)
+	if !reflect.DeepEqual(got, map[string]bool{"ping": true}) {
+		t.Fatalf("answered %v: want ping only", got)
+	}
+	events = append(events,
+		event{Kind: "dht", KRPC: "r", Txn: "666e", Src: ep(wIP, 6881), Dst: ep(cIP, 40003)},
+		event{Kind: "dht", KRPC: "r", Txn: "6770", Src: ep(wIP, 6881), Dst: ep(cIP, 40001)},
+	)
+	if got := ProbesAnswered(events, wIP, cIP, probes); len(got) != len(probes) {
+		t.Fatalf("answered %v: want all three", got)
+	}
+}
+
+func TestDHTFromPort(t *testing.T) {
+	events := []event{
+		{Kind: "dht", KRPC: "q", Query: "find_node", Src: ep(wIP, 6881), Dst: ep(aIP, 6881)},
+		{Kind: "dht", KRPC: "q", Query: "find_node", Src: ep(aIP, 6881), Dst: ep(wIP, 6881)},
+		{Kind: "flow", Proto: "tcp", Src: ep(wIP, 50000), Dst: ep(aIP, 6881)},
+	}
+	if err := DHTFromPort(events, wIP, "6881"); err != nil {
+		t.Fatal(err)
+	}
+	events = append(events, event{Kind: "dht", KRPC: "q", Query: "get_peers", Src: ep(wIP, 27128), Dst: ep(aIP, 6881)})
+	if DHTFromPort(events, wIP, "6881") == nil {
+		t.Fatal("KRPC from another port passed")
+	}
+}
+
+func TestWeaverListensOn(t *testing.T) {
+	if err := WeaverListensOn(6881, true, 6881); err != nil {
+		t.Fatal(err)
+	}
+	if WeaverListensOn(27128, false, 6881) == nil {
+		t.Fatal("a drawn port passed")
+	}
+	if WeaverListensOn(6881, false, 6881) == nil {
+		t.Fatal("an unpinned port passed: a save could move it")
+	}
+	if WeaverListensOn(6882, true, 6881) == nil {
+		t.Fatal("a port pinned elsewhere passed")
 	}
 }
 

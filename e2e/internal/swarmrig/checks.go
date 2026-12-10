@@ -802,9 +802,10 @@ func filterKinds(events []event, kinds ...string) []event {
 // get_peers for both lookups and table refresh and never find_node
 // (kademlia/refresh.cpp, node.cpp node::send_single_refresh), and pings only
 // a node of a full bucket, which a swarm this small never fills; so the gate
-// asks Weaver ping and find_node itself, from the tracker's container on
-// the swarm network, and reads Weaver's answers in the capture. Then the
-// Transmission legs (dhtTransmission), on a torrent of their own.
+// asks Weaver ping, find_node and get_peers itself, from the tracker's
+// container on the swarm network, and reads Weaver's answers to those
+// queries in the capture. Then the Transmission legs (dhtTransmission), on
+// a torrent of their own.
 func checkDHT(ctx context.Context, s *swarm, e *evidence) error {
 	endLeg := startLeg("dht: Weaver finds qbt-a, qbt-b finds Weaver, Weaver answers KRPC")
 	defer endLeg()
@@ -813,7 +814,22 @@ func checkDHT(ctx context.Context, s *swarm, e *evidence) error {
 		return err
 	}
 	hash := fix.V1Hash
+	qaMarks, err := s.captureMarks()
+	if err != nil {
+		return err
+	}
 	if err := s.qbtSeeds(ctx, s.qa, fix, fix.TorrentPath); err != nil {
+		return err
+	}
+	// Weaver searches the DHT as it starts, then not until its turn in a
+	// 15-minute interval (dht/state.rs announce_slot), as libtorrent does: a
+	// search made before qbt-a's announce has reached any node finds nothing
+	// and the check would wait out that turn. So Weaver is given the torrent
+	// only once qbt-a has announced it.
+	if err := waitFor(ctx, "qbt-a announces "+hash+" on the DHT", func() (bool, string, error) {
+		ok, err := s.announcedSince(qaMarks, s.qa.ip, hash)
+		return ok, "", err
+	}); err != nil {
 		return err
 	}
 	// Weaver's DHT closes with its last torrent, so nothing from an earlier
@@ -839,6 +855,9 @@ func checkDHT(ctx context.Context, s *swarm, e *evidence) error {
 			return false, "", err
 		}
 		events = eventsSince(all, mark)
+		if err := DHTFromPort(events, s.w.ip, fmt.Sprint(weaverPeer)); err != nil {
+			return false, "", settled(err)
+		}
 		return DHTFound(events, s.w.ip, hash, seeder) == nil, "", nil
 	}); err != nil {
 		return err
@@ -874,19 +893,23 @@ func checkDHT(ctx context.Context, s *swarm, e *evidence) error {
 	if err != nil {
 		return err
 	}
-	for _, q := range []krpcProbe{{"ping", "7070"}, {"find_node", "666e"}} {
+	// Each probe has a transaction id of its own, and only Weaver's answer
+	// to the tracker's container carrying it counts: another node's query
+	// that Weaver answers says nothing of these.
+	probes := []krpcProbe{{"ping", "7070"}, {"find_node", "666e"}, {"get_peers", "6770"}}
+	for _, q := range probes {
 		if err := s.askDHT(ctx, tracker, q); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	err = waitFor(ctx, "Weaver answers ping, find_node and get_peers", func() (bool, string, error) {
+	err = waitFor(ctx, "Weaver answers the gate's ping, find_node and get_peers", func() (bool, string, error) {
 		all, err := s.events()
 		if err != nil {
 			return false, "", err
 		}
 		events = eventsSince(all, mark)
-		a := DHTAnswers(events, s.w.ip)
-		return a["ping"] && a["find_node"] && a["get_peers"], fmt.Sprint(a), nil
+		a := ProbesAnswered(events, s.w.ip, s.trackerIP, probes)
+		return len(a) == len(probes), fmt.Sprint(a), nil
 	})
 	e.json("dht.json", filterKinds(events, "dht"))
 	if err != nil {
@@ -906,8 +929,8 @@ func checkDHT(ctx context.Context, s *swarm, e *evidence) error {
 // what each wait was tied to.
 var dhtTransmissionWaits = []string{
 	"Transmission reports no DHT state (no RPC field counts its nodes, and tr-dht.cc logs none), so no wait reads its readiness; each leg waits on its own outcome",
-	"seeding leg: Transmission holds the torrent whole (torrent_get percent_done), then its capture shows it sending announce_peer for the hash, then Weaver holds the torrent whole",
-	"leeching leg: Transmission no longer lists the torrent, Weaver's capture shows Weaver sending announce_peer for the hash, then Transmission holds the torrent whole",
+	"seeding leg: Transmission holds the torrent whole (torrent_get percent_done), then its capture shows it sending announce_peer for the hash, then Weaver holds the torrent whole, then Weaver's capture from its add on shows it sending announce_peer for the hash (the announce that ends the search it starts with)",
+	"leeching leg: Transmission no longer lists the torrent, then Transmission holds the torrent whole; the Weaver announce it finds is the seeding leg's, which the DHT nodes still hold",
 	"each capture is read from the leg's first step on, and a get_peers answer counts only for the query it answers (same node, same transaction id): Weaver's DHT closes with its last torrent, so nothing from an earlier check is evidence",
 	"qbt-b is added to the leeching leg's swarm once Transmission's peer list shows Weaver, so the first source Transmission records for Weaver is not qbt-b's PEX",
 }
@@ -978,12 +1001,24 @@ func (s *swarm) dhtTransmission(ctx context.Context, e *evidence) error {
 	if err != nil {
 		return err
 	}
-	var errs []error
-	events, err := s.events()
-	if err != nil {
+	// The leeching leg finds Weaver by this announce: the one Weaver makes at
+	// the end of the search it starts with, judged from Weaver's add on.
+	// Its next one is not due until its turn in a 15-minute interval
+	// (dht/state.rs announce_slot), so the leg waits for this one here, and
+	// the DHT nodes keep it past Transmission's re-add.
+	var events []event
+	if err := waitFor(ctx, "Weaver announces "+hash+" on the DHT as it starts", func() (bool, string, error) {
+		all, err := s.events()
+		if err != nil {
+			return false, "", err
+		}
+		events = eventsSince(all, mark)
+		return AnnouncedOnDHT(events, s.w.ip, hash), "", nil
+	}); err != nil {
 		return err
 	}
-	if err := DHTPeerFound(eventsSince(events, mark), s.w.ip, hash, trPeer); err != nil {
+	var errs []error
+	if err := DHTPeerFound(events, s.w.ip, hash, trPeer); err != nil {
 		errs = append(errs, fmt.Errorf("Weaver finding the Transmission seeder: %w", err))
 	}
 	wt, _ := s.w.torrent(t.ID)
@@ -1013,15 +1048,6 @@ func (s *swarm) dhtTransmission(ctx context.Context, e *evidence) error {
 	if err := waitFor(ctx, "Transmission lets go of "+fix.Spec.Name, func() (bool, string, error) {
 		tt, err := s.tm.get(ctx, trHash)
 		return err == nil && tt == nil, "", err
-	}); err != nil {
-		return errors.Join(append(errs, err)...)
-	}
-	if err := waitFor(ctx, "Weaver announces "+hash+" on the DHT", func() (bool, string, error) {
-		events, err := s.events()
-		if err != nil {
-			return false, "", err
-		}
-		return AnnouncedOnDHT(events, s.w.ip, hash), "", nil
 	}); err != nil {
 		return errors.Join(append(errs, err)...)
 	}
@@ -1086,8 +1112,11 @@ type krpcProbe struct{ query, txn string }
 func (s *swarm) askDHT(ctx context.Context, container string, p krpcProbe) error {
 	id := strings.Repeat("\x42", 20)
 	args := map[string]any{"id": id}
-	if p.query == "find_node" {
+	switch p.query {
+	case "find_node":
 		args["target"] = strings.Repeat("\x17", 20)
+	case "get_peers":
+		args["info_hash"] = strings.Repeat("\x17", 20)
 	}
 	txn := make([]byte, len(p.txn)/2)
 	for i := range txn {

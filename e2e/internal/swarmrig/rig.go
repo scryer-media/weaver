@@ -70,9 +70,12 @@ type swarm struct {
 	weaverIPs  []string
 	nets       []*net.IPNet
 	webSeedIP  string
-	known      map[string]string
-	ruleIDs    map[string]int
-	seq        int
+	// trackerIP is the tracker container's address on the swarm network:
+	// the gate's KRPC probes leave from it.
+	trackerIP string
+	known     map[string]string
+	ruleIDs   map[string]int
+	seq       int
 	// counterLegs are checks 1 and 2's downloads by Weaver, for the
 	// announce-counters check.
 	counterLegs []CounterLeg
@@ -86,6 +89,41 @@ func (s *swarm) qbCapturePath() string {
 // trCapturePath is the capture in the peer Transmission's namespace.
 func (s *swarm) trCapturePath() string {
 	return filepath.Join(s.cfg.RunDir, dirCapture, "transmission.jsonl")
+}
+
+// captures is every capture the gate writes: Weaver's, qbt-b's and the peer
+// Transmission's.
+func (s *swarm) captures() []string {
+	return []string{s.capturePath(), s.qbCapturePath(), s.trCapturePath()}
+}
+
+// captureMarks counts the events each capture holds now, in captures order.
+func (s *swarm) captureMarks() ([]int, error) {
+	var marks []int
+	for _, path := range s.captures() {
+		events, err := readEvents(path)
+		if err != nil {
+			return nil, err
+		}
+		marks = append(marks, len(events))
+	}
+	return marks, nil
+}
+
+// announcedSince reports whether any capture, after its mark, shows src
+// sending announce_peer for hash. A client announces to every node of its
+// closest set at once, so one capture seeing it is enough.
+func (s *swarm) announcedSince(marks []int, src, hash string) (bool, error) {
+	for i, path := range s.captures() {
+		events, err := readEvents(path)
+		if err != nil {
+			return false, err
+		}
+		if AnnouncedOnDHT(eventsSince(events, marks[i]), src, hash) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // events reads Weaver's capture as it stands.
@@ -204,6 +242,9 @@ func setup(ctx context.Context, cfg Config) (*swarm, error) {
 	if _, s.webSeedIP, err = ip(svcWebSeed); err != nil {
 		return nil, err
 	}
+	if _, s.trackerIP, err = ip(svcTracker); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -213,8 +254,20 @@ func setup(ctx context.Context, cfg Config) (*swarm, error) {
 // Transmissions' dht.bootstrap files are written by Prepare). Weaver keeps
 // its default encryption (PREFER).
 func (s *swarm) configure(ctx context.Context) error {
-	if err := s.w.settings(weaverSettings()); err != nil {
+	var saved struct {
+		UpdateSettings struct {
+			Torrent struct {
+				BasePort       int  `json:"basePort"`
+				BasePortPinned bool `json:"basePortPinned"`
+			} `json:"torrent"`
+		} `json:"updateSettings"`
+	}
+	if err := s.w.gql(opSettings, map[string]any{"input": map[string]any{"torrent": weaverSettings()}}, &saved); err != nil {
 		return fmt.Errorf("Weaver torrent settings: %w", err)
+	}
+	t := saved.UpdateSettings.Torrent
+	if err := WeaverListensOn(t.BasePort, t.BasePortPinned, weaverPeer); err != nil {
+		return err
 	}
 	for _, rule := range []map[string]any{noPEXRule(), noDHTRule()} {
 		var out struct {
