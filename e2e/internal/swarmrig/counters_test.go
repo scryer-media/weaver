@@ -45,7 +45,7 @@ func run1Events() []trackerEvent {
 }
 
 func run1Leg(label, hash string) CounterLeg {
-	return CounterLeg{Label: label, Hashes: []string{hash}, Payload: run1Bytes, Leecher: run1QbtB, LeecherRequired: true, Served: run1QbtB}
+	return CounterLeg{Label: label, Hashes: []string{hash}, Payload: run1Bytes, Downloaded: run1Bytes, Leecher: run1QbtB, LeecherRequired: true, Served: run1QbtB}
 }
 
 func TestAnnounceCountersRun1(t *testing.T) {
@@ -64,8 +64,8 @@ func TestAnnounceCountersRun1(t *testing.T) {
 		t.Fatal("run 1's v2 leg passed with Weaver reporting downloaded 8454144 for 8400953 payload bytes")
 	}
 	for _, want := range []string{
-		"completed under " + run1V2 + " reports downloaded 8454144, want the payload's 8400953",
-		"stopped under " + run1V2 + " reports downloaded 8454144, want the payload's 8400953",
+		"completed under " + run1V2 + " reports downloaded 8454144, want 8400953",
+		"stopped under " + run1V2 + " reports downloaded 8454144, want 8400953",
 		"the qBittorrent leecher " + run1QbtB + " reports 8400953",
 	} {
 		if !strings.Contains(err.Error(), want) {
@@ -79,7 +79,7 @@ func TestAnnounceCountersRun1(t *testing.T) {
 
 func TestAnnounceCountersRules(t *testing.T) {
 	v1, v2 := "aa"+strings.Repeat("0", 38), "bb"+strings.Repeat("0", 38)
-	leg := CounterLeg{Label: "hybrid", Hashes: []string{v1, v2}, Payload: 100, Leecher: "q", LeecherRequired: true, Served: "q"}
+	leg := CounterLeg{Label: "hybrid", Hashes: []string{v1, v2}, Payload: 90, Downloaded: 100, Leecher: "q", LeecherRequired: true, Served: "q"}
 	good := []trackerEvent{
 		{Infohash: v1, IP: "w", Event: "completed", Downloaded: 100},
 		{Infohash: strings.ToUpper(v2), IP: "w", Event: "completed", Downloaded: 100},
@@ -139,7 +139,36 @@ func TestCounterLegPayloadExcludesPads(t *testing.T) {
 		t.Fatal(err)
 	}
 	leg := counterLeg("h", fix)
-	if leg.Payload != 110<<10 || len(leg.Hashes) != 2 {
+	// File a ends 8 KiB into a block: of its 24 KiB of padding, 8 KiB
+	// shares that block and 16 KiB is a block of padding alone.
+	if leg.Payload != 110<<10 || leg.Downloaded != 118<<10 || len(leg.Hashes) != 2 {
 		t.Fatalf("leg %+v", leg)
+	}
+}
+
+// What a leecher announces for the torrents checks 1 and 2 build: the
+// payload, and for a hybrid the padding of the block file a ends in. Of
+// file a's 53191 bytes of padding in check 1, 4039 share its last block;
+// of its 65536-777 in check 2, 15607.
+func TestCounterLegDownloadedCountsTheBlockFilesEndIn(t *testing.T) {
+	for _, c := range []struct {
+		format Format
+		a, b   int64
+		want   int64
+	}{
+		{V1, 3<<20 + 12345, 5 << 20, 8400953},
+		{V2, 3<<20 + 12345, 5 << 20, 8400953},
+		{Hybrid, 3<<20 + 12345, 5 << 20, 8400953 + 4039},
+		{V2, 2<<20 + 777, 3 << 20, 5243657},
+		{Hybrid, 2<<20 + 777, 3 << 20, 5243657 + 15607},
+	} {
+		fix, err := Build(t.TempDir(), Spec{Name: "d", Format: c.format, Piece: 64 << 10, Files: twoFiles(c.a, c.b), Seed: "s"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		leg := counterLeg("d", fix)
+		if leg.Payload != c.a+c.b || leg.Downloaded != c.want {
+			t.Errorf("%s %d+%d: payload %d downloaded %d, want %d and %d", c.format, c.a, c.b, leg.Payload, leg.Downloaded, c.a+c.b, c.want)
+		}
 	}
 }

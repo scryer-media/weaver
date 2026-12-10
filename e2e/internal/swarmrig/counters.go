@@ -20,6 +20,11 @@ type CounterLeg struct {
 	Hashes []string `json:"hashes"`
 	// Payload is the bytes of the torrent's files, pad files excluded.
 	Payload int64 `json:"payload"`
+	// Downloaded is what a leecher that took the torrent whole announces:
+	// the payload, and for a hybrid the padding of each block a file ends
+	// in, which is asked for with that block. A block of padding alone is
+	// never asked for (libtorrent `piece_picker::payload_blocks_in_piece`).
+	Downloaded int64 `json:"downloaded"`
 	// Leecher, when set, is a qBittorrent that took the same torrent in
 	// the leg, by address; LeecherRequired, that it took it whole there.
 	Leecher         string `json:"leecher,omitempty"`
@@ -30,11 +35,18 @@ type CounterLeg struct {
 }
 
 func counterLeg(label string, fix *Fixture) CounterLeg {
-	var payload int64
-	for _, f := range fix.Spec.Files {
+	var payload, padding int64
+	for i, f := range fix.Spec.Files {
 		payload += f.Size
+		// The pad files Build writes for a hybrid (BEP 47): one after
+		// every file but the last that ends short of a piece. A v2-only
+		// torrent asks for a block up to its file's end.
+		if fix.Spec.Format == Hybrid && len(fix.Spec.Files) > 1 && i < len(fix.Spec.Files)-1 {
+			pad := (fix.Spec.Piece - f.Size%fix.Spec.Piece) % fix.Spec.Piece
+			padding += pad % blockSize
+		}
 	}
-	return CounterLeg{Label: label, Hashes: fix.AnnounceHashes(), Payload: payload}
+	return CounterLeg{Label: label, Hashes: fix.AnnounceHashes(), Payload: payload, Downloaded: payload + padding}
 }
 
 // CounterReading is what the tracker recorded for one leg.
@@ -48,9 +60,10 @@ type CounterReading struct {
 }
 
 // AnnounceCounters judges Weaver's announces for one leg. Weaver's
-// `completed` reports left 0 and downloaded equal to the payload (only bytes
-// that moved, pad files excluded, as libtorrent counts); its `stopped`
-// reports the same downloaded; that downloaded equals the qBittorrent
+// `completed` reports left 0 and downloaded equal to the leg's Downloaded
+// (only bytes that moved: the payload, and for a hybrid the padding in the
+// blocks files end in, as libtorrent counts); its `stopped` reports the
+// same downloaded; that downloaded equals the qBittorrent
 // leecher's own for the same torrent; and the uploaded on Weaver's `stopped`
 // equals what the client Weaver alone served reports as downloaded. For a
 // hybrid, every hash Weaver announced under is judged, and the reading
@@ -95,13 +108,13 @@ func AnnounceCounters(events []trackerEvent, weaverIP string, leg CounterLeg) (C
 		if ev.Left != 0 {
 			fail("Weaver's completed under %s reports left %d, want 0", ev.Infohash, ev.Left)
 		}
-		if ev.Downloaded != leg.Payload {
-			fail("Weaver's completed under %s reports downloaded %d, want the payload's %d", ev.Infohash, ev.Downloaded, leg.Payload)
+		if ev.Downloaded != leg.Downloaded {
+			fail("Weaver's completed under %s reports downloaded %d, want %d", ev.Infohash, ev.Downloaded, leg.Downloaded)
 		}
 	}
 	for _, ev := range stopped {
-		if ev.Downloaded != leg.Payload {
-			fail("Weaver's stopped under %s reports downloaded %d, want the payload's %d", ev.Infohash, ev.Downloaded, leg.Payload)
+		if ev.Downloaded != leg.Downloaded {
+			fail("Weaver's stopped under %s reports downloaded %d, want %d", ev.Infohash, ev.Downloaded, leg.Downloaded)
 		}
 	}
 	if leg.Leecher != "" {
@@ -118,7 +131,7 @@ func AnnounceCounters(events []trackerEvent, weaverIP string, leg CounterLeg) (C
 		for _, q := range theirs {
 			for _, w := range append(slices.Clone(completed), stopped...) {
 				if w.Downloaded != q.Downloaded {
-					fail("Weaver's %s under %s reports downloaded %d; the qBittorrent leecher %s reports %d for the same payload (%s under %s)", w.Event, w.Infohash, w.Downloaded, leg.Leecher, q.Downloaded, q.Event, q.Infohash)
+					fail("Weaver's %s under %s reports downloaded %d; the qBittorrent leecher %s reports %d for the same torrent (%s under %s)", w.Event, w.Infohash, w.Downloaded, leg.Leecher, q.Downloaded, q.Event, q.Infohash)
 				}
 			}
 		}
