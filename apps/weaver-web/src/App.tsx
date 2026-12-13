@@ -20,6 +20,7 @@ import { PwaProvider } from "@/lib/context/pwa-context";
 import { LoadingMark } from "@/lib/loading-mark";
 import {
   noteAuthStatus,
+  signInThroughProxy,
   useLoginRequired,
   type AuthStatus,
 } from "@/lib/login-required";
@@ -228,6 +229,9 @@ function SetupGate({ children }: { children: React.ReactNode }) {
       .then((response) =>
         response.ok ? response.json() : { setupRequired: false },
       )
+      // Behind a trusted proxy that has signed this browser in, open the
+      // session before deciding whether to show the sign-in page.
+      .then(signInThroughProxy)
       .then(
         (
           payload: AuthStatus & {

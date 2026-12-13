@@ -7,8 +7,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use http::HeaderMap;
 use http::uri::Authority;
+use http::{HeaderMap, HeaderName};
 use ipnet::IpNet;
 use url::Url;
 
@@ -53,6 +53,10 @@ pub const ENV_RSS_ALLOW_PRIVATE_NETWORK: &str = "WEAVER_RSS_ALLOW_PRIVATE_NETWOR
 pub const ENV_STRICT_SECURITY: &str = "WEAVER_STRICT_SECURITY";
 pub const ENV_TRUSTED_CIDRS: &str = "WEAVER_TRUSTED_CIDRS";
 pub const ENV_TRUSTED_PROXIES: &str = "WEAVER_TRUSTED_PROXIES";
+// Names the request header a trusted reverse proxy sets to the user it signed
+// in (`Remote-User`, `X-authentik-username`, ...). See
+// [`RuntimeSecurityConfig::proxy_authenticated_user`].
+pub const ENV_TRUSTED_AUTH_HEADER: &str = "WEAVER_TRUSTED_AUTH_HEADER";
 // Pins browser access to authenticated sessions. The legacy CIDR bypass is
 // retained only for installations that have not opted into this policy.
 pub const ENV_ACCESS_MODE: &str = "WEAVER_ACCESS_MODE";
@@ -439,6 +443,11 @@ pub struct RuntimeSecurityConfig {
     // list existed. Unlike the trust list it needs no lock — a reverse proxy
     // belongs to the deployment, not to something a wizard edits at runtime.
     pub trusted_proxies: Vec<IpNet>,
+    // The header a trusted proxy names its signed-in user in, from
+    // `WEAVER_TRUSTED_AUTH_HEADER`. Unset by default, and believed only from a
+    // socket peer in the trusted-proxy list, so a deployment that names no
+    // header, or no proxy, signs in exactly as before.
+    pub trusted_auth_header: Option<HeaderName>,
     // Set when the process could not honor the configured bind address and
     // fell back to loopback instead of refusing to start. Shown as a banner
     // so the deviation is impossible to miss from the UI that still works.
@@ -499,6 +508,9 @@ impl RuntimeSecurityConfig {
             network_policy_update_lock: Arc::new(tokio::sync::Mutex::new(())),
             trust_changes: Arc::new(tokio::sync::watch::Sender::new(())),
             trusted_proxies: parse_trusted_proxies_env()?,
+            trusted_auth_header: parse_trusted_auth_header(
+                env::var(ENV_TRUSTED_AUTH_HEADER).ok().as_deref(),
+            )?,
             // An env-pinned deployment has already declared its policy, so it
             // is configured before the database is even open. Everything else
             // waits for `apply_stored_trust` to read the stored mode.
@@ -938,6 +950,34 @@ impl RuntimeSecurityConfig {
         })
     }
 
+    // The user a trusted reverse proxy says it signed in, read from the header
+    // `WEAVER_TRUSTED_AUTH_HEADER` names.
+    //
+    // Believed only under the authenticated access policy and only from an
+    // immediate socket peer in the trusted-proxy list, the one box whose
+    // forwarding headers are already believed. From any other peer the header
+    // is ignored, so a browser cannot vouch for itself by sending it. The proxy
+    // must replace or strip the header on every request it forwards, as it
+    // does `X-Forwarded-For`. One non-empty value is required: a repeated
+    // header is ambiguous and vouches for nobody.
+    pub fn proxy_authenticated_user(
+        &self,
+        peer: Option<SocketAddr>,
+        headers: &HeaderMap,
+    ) -> Option<String> {
+        let name = self.trusted_auth_header.as_ref()?;
+        if !self.authenticated_access_mode() || !self.is_trusted_proxy(peer?.ip()) {
+            return None;
+        }
+        let mut values = headers.get_all(name).iter();
+        let value = values.next()?;
+        if values.next().is_some() {
+            return None;
+        }
+        let user = value.to_str().ok()?.trim();
+        (!user.is_empty()).then(|| user.to_owned())
+    }
+
     // Returns whether this address is a proxy the operator named in
     // `WEAVER_TRUSTED_PROXIES`.
     pub fn is_trusted_proxy(&self, ip: IpAddr) -> bool {
@@ -1201,6 +1241,7 @@ impl Default for RuntimeSecurityConfig {
             network_policy_update_lock: Arc::new(tokio::sync::Mutex::new(())),
             trust_changes: Arc::new(tokio::sync::watch::Sender::new(())),
             trusted_proxies: Vec::new(),
+            trusted_auth_header: None,
             security_configured: Arc::new(AtomicBool::new(false)),
             trust_env_pinned: false,
             bind_fallback: None,
@@ -1365,6 +1406,46 @@ fn parse_trusted_proxies_env() -> Result<Vec<IpNet>, SecurityConfigError> {
             })
         })
         .collect()
+}
+
+// Headers Weaver already reads for its own purposes, or that browsers set
+// themselves. Naming one as the proxy's user header would let a request vouch
+// for itself, so they are refused.
+const RESERVED_AUTH_HEADERS: [&str; 13] = [
+    "authorization",
+    "cookie",
+    "forwarded",
+    "host",
+    "origin",
+    "referer",
+    "sec-fetch-site",
+    "x-api-key",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-real-ip",
+    "x-weaver-csrf",
+];
+
+// Parse `WEAVER_TRUSTED_AUTH_HEADER`. Takes the raw value so tests never touch
+// the process environment.
+pub fn parse_trusted_auth_header(
+    raw: Option<&str>,
+) -> Result<Option<HeaderName>, SecurityConfigError> {
+    let Some(value) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let name = HeaderName::from_bytes(value.as_bytes()).map_err(|_| {
+        SecurityConfigError::new(format!(
+            "{ENV_TRUSTED_AUTH_HEADER} must be a header name, not {value:?}"
+        ))
+    })?;
+    if RESERVED_AUTH_HEADERS.contains(&name.as_str()) {
+        return Err(SecurityConfigError::new(format!(
+            "{ENV_TRUSTED_AUTH_HEADER} must not name {name}, which Weaver or the browser already uses"
+        )));
+    }
+    Ok(Some(name))
 }
 
 fn parse_u64_env(name: &str, default: u64) -> Result<u64, SecurityConfigError> {
@@ -1558,6 +1639,7 @@ mod tests {
             ENV_STRICT_SECURITY,
             ENV_TRUSTED_CIDRS,
             ENV_TRUSTED_PROXIES,
+            ENV_TRUSTED_AUTH_HEADER,
             ENV_ACCESS_MODE,
             ENV_MCP_ENABLED,
         ] {
@@ -2407,6 +2489,105 @@ mod tests {
         clear_env();
         let config = RuntimeSecurityConfig::from_env().unwrap();
         assert!(config.trusted_proxies.is_empty());
+    }
+
+    fn proxy_sign_in(header: &str, proxies: &[&str]) -> RuntimeSecurityConfig {
+        let mut config = proxied(&[], proxies);
+        config.trusted_auth_header = parse_trusted_auth_header(Some(header)).unwrap();
+        config.apply_stored_access_policy_revision(None, None, false);
+        config
+    }
+
+    // The header is the proxy's word, so it counts only from the proxy.
+    #[test]
+    fn proxy_user_is_believed_only_from_a_trusted_proxy() {
+        let config = proxy_sign_in("Remote-User", &["172.20.0.5"]);
+        let headers = headers_with(&[("remote-user", " alice ")]);
+
+        assert_eq!(
+            config.proxy_authenticated_user(peer("172.20.0.5:41000"), &headers),
+            Some("alice".to_string())
+        );
+        assert_eq!(
+            config.proxy_authenticated_user(peer("[::ffff:172.20.0.5]:41000"), &headers),
+            Some("alice".to_string())
+        );
+        // A browser that sends the header itself names nobody.
+        assert_eq!(
+            config.proxy_authenticated_user(peer("192.168.1.50:41000"), &headers),
+            None
+        );
+        assert_eq!(config.proxy_authenticated_user(None, &headers), None);
+        // Nor does a forwarded chain promote a browser to the proxy.
+        let forwarded =
+            headers_with(&[("remote-user", "alice"), ("x-forwarded-for", "172.20.0.5")]);
+        assert_eq!(
+            config.proxy_authenticated_user(peer("192.168.1.50:41000"), &forwarded),
+            None
+        );
+    }
+
+    #[test]
+    fn proxy_user_needs_one_value_a_header_and_a_proxy() {
+        let config = proxy_sign_in("Remote-User", &["172.20.0.5"]);
+        let proxy = peer("172.20.0.5:41000");
+
+        assert_eq!(
+            config.proxy_authenticated_user(proxy, &HeaderMap::new()),
+            None
+        );
+        assert_eq!(
+            config.proxy_authenticated_user(proxy, &headers_with(&[("remote-user", "  ")])),
+            None
+        );
+        let repeated = headers_with(&[("remote-user", "alice"), ("remote-user", "mallory")]);
+        assert_eq!(config.proxy_authenticated_user(proxy, &repeated), None);
+
+        // No header configured, or no proxy configured: nothing is believed.
+        let headers = headers_with(&[("remote-user", "alice")]);
+        let mut unnamed = proxy_sign_in("Remote-User", &["172.20.0.5"]);
+        unnamed.trusted_auth_header = None;
+        assert_eq!(unnamed.proxy_authenticated_user(proxy, &headers), None);
+        let no_proxy = proxy_sign_in("Remote-User", &[]);
+        assert_eq!(no_proxy.proxy_authenticated_user(proxy, &headers), None);
+    }
+
+    // The legacy policy has no browser sessions to open, so the header means
+    // nothing there.
+    #[test]
+    fn proxy_user_requires_the_authenticated_policy() {
+        let mut config = proxied(&[], &["172.20.0.5"]);
+        config.trusted_auth_header = parse_trusted_auth_header(Some("Remote-User")).unwrap();
+        let headers = headers_with(&[("remote-user", "alice")]);
+
+        assert!(!config.authenticated_access_mode());
+        assert_eq!(
+            config.proxy_authenticated_user(peer("172.20.0.5:41000"), &headers),
+            None
+        );
+    }
+
+    #[test]
+    fn trusted_auth_header_refuses_names_a_request_could_set_for_itself() {
+        assert_eq!(parse_trusted_auth_header(None).unwrap(), None);
+        assert_eq!(parse_trusted_auth_header(Some("  ")).unwrap(), None);
+        assert_eq!(
+            parse_trusted_auth_header(Some(" X-authentik-username "))
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "x-authentik-username"
+        );
+        for reserved in ["Cookie", "authorization", "X-Forwarded-For", "X-Api-Key"] {
+            let error = parse_trusted_auth_header(Some(reserved))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(ENV_TRUSTED_AUTH_HEADER), "{error}");
+        }
+        let error = parse_trusted_auth_header(Some("Remote User"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(ENV_TRUSTED_AUTH_HEADER), "{error}");
     }
 
     #[test]

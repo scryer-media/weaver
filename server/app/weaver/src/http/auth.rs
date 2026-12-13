@@ -554,7 +554,10 @@ pub(super) async fn enforce_browser_csrf(
 ) -> Response {
     let path = request.uri().path().trim_prefix(base_url.0.as_str());
     if !request.method().is_safe()
-        && !matches!(path, "/api/login" | "/api/auth/setup")
+        && !matches!(
+            path,
+            "/api/login" | "/api/auth/setup" | "/api/auth/proxy-login"
+        )
         && !matches!(explicit_api_key(request.headers()), Ok(Some(_)))
         && let Err(status) = validate_browser_csrf(&db, &security, request.headers()).await
     {
@@ -630,27 +633,10 @@ pub(super) async fn login_handler(
     Json(body): Json<LoginRequest>,
 ) -> Response {
     let browser_binding = if security.authenticated_access_mode() {
-        let origin = match canonical_browser_origin(&headers) {
-            Ok(origin) => origin,
-            Err(status) => {
-                return super::coded_error_response(
-                    status,
-                    "INVALID_BROWSER_REQUEST",
-                    "a single valid Origin is required",
-                );
-            }
-        };
-        let secure = match browser_cookie_secure(&security, peer_addr, &headers, &origin) {
-            Ok(secure) => secure,
-            Err(status) => {
-                return super::coded_error_response(
-                    status,
-                    "INVALID_PROXY_PROTOCOL",
-                    "invalid proxy protocol header",
-                );
-            }
-        };
-        Some((origin, secure))
+        match browser_session_binding(&security, peer_addr, &headers) {
+            Ok(binding) => Some(binding),
+            Err(refusal) => return refusal,
+        }
     } else {
         None
     };
@@ -696,43 +682,11 @@ pub(super) async fn login_handler(
     }
 
     login_limiter.record_success(&body.username, &client_id);
-    if let Some((origin, secure)) = browser_binding {
-        let token = generate_browser_session_secret();
-        let csrf = derive_browser_csrf_token(&token, &creds.jwt_secret);
-        let now = epoch_seconds();
+    if let Some(binding) = browser_binding {
         let remembered =
             body.remember && security.remembered_client_allowed(Some(peer_addr), &headers);
-        let session = BrowserSession {
-            token_hash: hash_to_hex(hash_api_key(&token)),
-            csrf_verifier: hash_to_hex(hash_api_key(&csrf)),
-            origin,
-            client_ip: security
-                .resolve_client_ip(Some(peer_addr), &headers)
-                .map(|ip| ip.to_string()),
-            remembered,
-            created_at: now,
-            expires_at: now + JWT_TTL_SECS as i64,
-            revoked_at: None,
-        };
-        let write = db.clone();
-        if tokio::task::spawn_blocking(move || write.create_browser_session(&session))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .is_none()
-        {
-            return super::status_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "could not create browser session",
-            );
-        }
-        let cookie = browser_session_cookie(&token, &base_url.0, secure, remembered);
-        return (
-            StatusCode::OK,
-            [(header::SET_COOKIE, cookie)],
-            Json(serde_json::json!({ "ok": true, "csrfToken": csrf, "remembered": remembered })),
-        )
-            .into_response();
+        return open_browser_session(&db, &creds.jwt_secret, binding, remembered, &base_url.0)
+            .await;
     }
     let effective_auth = creds.clone();
 
@@ -750,6 +704,135 @@ pub(super) async fn login_handler(
         StatusCode::OK,
         [(header::SET_COOKIE, cookie)],
         Json(serde_json::json!({ "ok": true })),
+    )
+        .into_response()
+}
+
+// Sign in a browser that the trusted reverse proxy in front of Weaver has
+// already signed in (`WEAVER_TRUSTED_AUTH_HEADER`).
+//
+// The proxy's word replaces the password and nothing else. The request must
+// come from a page of this server, and it opens the session a password login
+// opens: bound to the page's Origin and to a CSRF token. The session is never
+// remembered, so a browser that closes asks the proxy again next time.
+pub(super) async fn proxy_login_handler(
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Extension(db): Extension<Database>,
+    Extension(auth_cache): Extension<LoginAuthCache>,
+    Extension(security): Extension<RuntimeSecurityConfig>,
+    Extension(base_url): Extension<super::assets::BaseUrl>,
+) -> Response {
+    let Some(user) = security.proxy_authenticated_user(Some(peer_addr), &headers) else {
+        return super::coded_error_response(
+            StatusCode::UNAUTHORIZED,
+            "PROXY_SIGN_IN_UNAVAILABLE",
+            "no trusted proxy signed in this request",
+        );
+    };
+    if !same_origin_request(&headers) {
+        return super::coded_error_response(
+            StatusCode::FORBIDDEN,
+            "INVALID_BROWSER_REQUEST",
+            "proxy sign-in must come from a page of this server",
+        );
+    }
+    let binding = match browser_session_binding(&security, peer_addr, &headers) {
+        Ok(binding) => binding,
+        Err(refusal) => return refusal,
+    };
+    // The credential is still needed: it signs the session's CSRF token, and
+    // a server still in first-run setup has no session to open.
+    let Some(creds) = auth_cache.snapshot() else {
+        return super::coded_error_response(
+            StatusCode::BAD_REQUEST,
+            "LOGIN_NOT_ENABLED",
+            "login is not enabled",
+        );
+    };
+    tracing::info!(%user, "browser signed in through the trusted proxy");
+    open_browser_session(&db, &creds.jwt_secret, binding, false, &base_url.0).await
+}
+
+// What a new browser session is bound to, read from the request opening it.
+struct SessionBinding {
+    origin: String,
+    secure: bool,
+    client_ip: Option<String>,
+}
+
+// Read the binding of a session this request would open. A request that names
+// no single clean Origin, or whose proxy sends a malformed protocol header, is
+// refused before any credential is looked at.
+fn browser_session_binding(
+    security: &RuntimeSecurityConfig,
+    peer_addr: SocketAddr,
+    headers: &HeaderMap,
+) -> Result<SessionBinding, Response> {
+    let origin = canonical_browser_origin(headers).map_err(|status| {
+        super::coded_error_response(
+            status,
+            "INVALID_BROWSER_REQUEST",
+            "a single valid Origin is required",
+        )
+    })?;
+    let secure =
+        browser_cookie_secure(security, peer_addr, headers, &origin).map_err(|status| {
+            super::coded_error_response(
+                status,
+                "INVALID_PROXY_PROTOCOL",
+                "invalid proxy protocol header",
+            )
+        })?;
+    Ok(SessionBinding {
+        origin,
+        secure,
+        client_ip: security
+            .resolve_client_ip(Some(peer_addr), headers)
+            .map(|ip| ip.to_string()),
+    })
+}
+
+// Open a browser session for a caller whose identity is settled, and answer
+// with its cookie and CSRF token. The password login and the trusted-proxy
+// sign-in both end here, so the two open the same kind of session.
+async fn open_browser_session(
+    db: &Database,
+    jwt_secret: &[u8; 32],
+    binding: SessionBinding,
+    remembered: bool,
+    base_url: &str,
+) -> Response {
+    let token = generate_browser_session_secret();
+    let csrf = derive_browser_csrf_token(&token, jwt_secret);
+    let now = epoch_seconds();
+    let session = BrowserSession {
+        token_hash: hash_to_hex(hash_api_key(&token)),
+        csrf_verifier: hash_to_hex(hash_api_key(&csrf)),
+        origin: binding.origin,
+        client_ip: binding.client_ip,
+        remembered,
+        created_at: now,
+        expires_at: now + JWT_TTL_SECS as i64,
+        revoked_at: None,
+    };
+    let write = db.clone();
+    if tokio::task::spawn_blocking(move || write.create_browser_session(&session))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .is_none()
+    {
+        return super::status_error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "could not create browser session",
+        );
+    }
+    let cookie = browser_session_cookie(&token, base_url, binding.secure, remembered);
+    (
+        StatusCode::OK,
+        [(header::SET_COOKIE, cookie)],
+        Json(serde_json::json!({ "ok": true, "csrfToken": csrf, "remembered": remembered })),
     )
         .into_response()
 }
@@ -2339,6 +2422,203 @@ mod tests {
         );
         assert!(cookies.iter().all(|cookie| cookie.contains("Max-Age=0")));
     }
+
+    const PROXY_PEER: &str = "10.0.0.3:41000";
+
+    // A server behind a proxy at 10.0.0.3 that names `Remote-User` as its
+    // user header, with a login stored so sessions can be signed.
+    fn proxied_server() -> (Database, LoginAuthCache, RuntimeSecurityConfig) {
+        let db = Database::open_in_memory().unwrap();
+        let cache = LoginAuthCache::default();
+        cache.replace(Some(weaver_server_core::auth::CachedLoginAuth::new(
+            "admin",
+            "unused",
+            &weaver_server_core::auth::SigningKeys::for_database(&db).unwrap(),
+        )));
+        let mut security = RuntimeSecurityConfig::default();
+        security.trusted_proxies = vec!["10.0.0.3/32".parse().unwrap()];
+        security.trusted_auth_header = Some(header::HeaderName::from_static("remote-user"));
+        security.apply_stored_access_policy_revision(None, None, false);
+        (db, cache, security)
+    }
+
+    // A same-origin request from a page served at https://media.test through
+    // the proxy, with `extra` set on top.
+    fn page_request(extra: &[(&str, &str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("host", "media.test"),
+            ("origin", "https://media.test"),
+            ("sec-fetch-site", "same-origin"),
+            ("x-forwarded-for", "192.168.1.50"),
+            ("x-forwarded-proto", "https"),
+        ]
+        .iter()
+        .chain(extra)
+        {
+            headers.insert(
+                header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                value.parse().unwrap(),
+            );
+        }
+        headers
+    }
+
+    async fn proxy_login(
+        db: &Database,
+        cache: &LoginAuthCache,
+        security: &RuntimeSecurityConfig,
+        peer: &str,
+        headers: HeaderMap,
+    ) -> Response {
+        proxy_login_handler(
+            ConnectInfo(peer.parse().unwrap()),
+            headers,
+            Extension(db.clone()),
+            Extension(cache.clone()),
+            Extension(security.clone()),
+            Extension(super::super::assets::BaseUrl(Arc::new(String::new()))),
+        )
+        .await
+    }
+
+    async fn status_json(
+        db: &Database,
+        cache: &LoginAuthCache,
+        security: &RuntimeSecurityConfig,
+        peer: &str,
+        headers: HeaderMap,
+    ) -> serde_json::Value {
+        let response = auth_status_handler(
+            Extension(db.clone()),
+            Extension(ApiKeyCache::default()),
+            Extension(cache.clone()),
+            Extension(security.clone()),
+            (None, None),
+            Some(Extension(ConnectInfo(peer.parse().unwrap()))),
+            headers,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn proxy_sign_in_opens_the_session_a_password_login_opens() {
+        let (db, cache, security) = proxied_server();
+        let page = page_request(&[("remote-user", "alice")]);
+
+        let status = status_json(&db, &cache, &security, PROXY_PEER, page.clone()).await;
+        assert_eq!(status["authenticated"], false);
+        assert_eq!(status["proxySignIn"], true);
+
+        let response = proxy_login(&db, &cache, &security, PROXY_PEER, page.clone()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = response
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        // Never remembered, and Secure because the proxy says the page is https.
+        assert!(!cookie.contains("Max-Age"), "{cookie}");
+        assert!(cookie.contains("; Secure"), "{cookie}");
+        let token = cookie
+            .split(';')
+            .next()
+            .and_then(|pair| pair.strip_prefix(&format!("{SESSION_COOKIE_NAME}=")))
+            .unwrap()
+            .to_owned();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let csrf = body["csrfToken"].as_str().unwrap().to_owned();
+        assert_eq!(body["remembered"], false);
+
+        let session = db
+            .get_active_browser_session(&hash_to_hex(hash_api_key(&token)), epoch_seconds())
+            .unwrap()
+            .unwrap();
+        assert_eq!(session.origin, "https://media.test");
+        assert_eq!(session.client_ip.as_deref(), Some("192.168.1.50"));
+        assert!(!session.remembered);
+
+        // The page is now signed in and is offered no second session, and its
+        // CSRF token passes the check every browser write goes through.
+        let mut signed_in = page;
+        signed_in.insert(
+            header::COOKIE,
+            format!("{SESSION_COOKIE_NAME}={token}").parse().unwrap(),
+        );
+        let status = status_json(&db, &cache, &security, PROXY_PEER, signed_in.clone()).await;
+        assert_eq!(status["authenticated"], true);
+        assert_eq!(status["proxySignIn"], false);
+        signed_in.insert("x-weaver-csrf", csrf.parse().unwrap());
+        assert!(
+            validate_browser_csrf(&db, &security, &signed_in)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn proxy_sign_in_ignores_a_browser_that_vouches_for_itself() {
+        let (db, cache, security) = proxied_server();
+        let page = page_request(&[("remote-user", "alice")]);
+        let browser = "192.168.1.50:41000";
+
+        let status = status_json(&db, &cache, &security, browser, page.clone()).await;
+        assert_eq!(status["proxySignIn"], false);
+        let response = proxy_login(&db, &cache, &security, browser, page).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(response.headers().get(header::SET_COOKIE).is_none());
+
+        // The proxy itself vouches for nobody when it sends no user.
+        let anonymous = page_request(&[]);
+        let status = status_json(&db, &cache, &security, PROXY_PEER, anonymous.clone()).await;
+        assert_eq!(status["proxySignIn"], false);
+        let response = proxy_login(&db, &cache, &security, PROXY_PEER, anonymous).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn proxy_sign_in_must_come_from_a_page_of_this_server() {
+        let (db, cache, security) = proxied_server();
+
+        let cross_site = page_request(&[
+            ("remote-user", "alice"),
+            ("origin", "https://elsewhere.test"),
+            ("sec-fetch-site", "cross-site"),
+        ]);
+        let response = proxy_login(&db, &cache, &security, PROXY_PEER, cross_site).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.headers().get(header::SET_COOKIE).is_none());
+
+        // Without an Origin there is nothing to bind the session to.
+        let mut no_origin = page_request(&[("remote-user", "alice")]);
+        no_origin.remove(header::ORIGIN);
+        let response = proxy_login(&db, &cache, &security, PROXY_PEER, no_origin).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.headers().get(header::SET_COOKIE).is_none());
+    }
+
+    #[tokio::test]
+    async fn proxy_sign_in_needs_a_stored_login() {
+        let (db, _, security) = proxied_server();
+        let empty = LoginAuthCache::default();
+        let page = page_request(&[("remote-user", "alice")]);
+
+        let status = status_json(&db, &empty, &security, PROXY_PEER, page.clone()).await;
+        assert_eq!(status["proxySignIn"], false);
+        let response = proxy_login(&db, &empty, &security, PROXY_PEER, page).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(response.headers().get(header::SET_COOKIE).is_none());
+    }
 }
 
 pub(super) fn legacy_setup_available(security: &RuntimeSecurityConfig) -> bool {
@@ -2407,12 +2687,19 @@ pub(super) async fn auth_status_handler(
                     .resolve_client_ip(peer, &headers)
                     .is_some_and(weaver_server_core::security::ip_is_loopback)
         };
+    // Offered only to a browser this answer could not already admit, so a
+    // signed-in page never opens a second session. `proxy_login_handler`
+    // checks the same proxy word again before it opens one.
+    let proxy_sign_in = creds.is_some()
+        && !login_authenticated
+        && security.proxy_authenticated_user(peer, &headers).is_some();
 
     let mut status = serde_json::json!({
         "enabled": creds.is_some(),
         "authenticatedAccess": security.authenticated_access_mode(),
         "authenticated": login_authenticated || trusted_peer,
         "setupRequired": setup_required,
+        "proxySignIn": proxy_sign_in,
         "appearance": appearance.map_or_default(|Extension(store)| store.current()),
     });
     // Only a browser about to run the first-run wizard is told how this

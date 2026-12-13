@@ -257,6 +257,10 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         .route("/api/auth/setup", post(super::auth::setup_handler))
         .route("/api/login", post(super::auth::login_handler))
         .route(
+            "/api/auth/proxy-login",
+            post(super::auth::proxy_login_handler),
+        )
+        .route(
             "/api/auth/verify",
             post(super::auth::verify_password_handler),
         )

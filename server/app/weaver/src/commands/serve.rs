@@ -130,6 +130,22 @@ pub(crate) async fn run(
             "trusted-network clients receive loginless full administrative browser access"
         );
     }
+    // Proxy sign-in opens authenticated-policy browser sessions, and believes
+    // the header only from a trusted proxy. Say so when either is missing, so
+    // a header that changes nothing is not mistaken for a broken proxy.
+    if let Some(header) = &security.trusted_auth_header {
+        if !security.authenticated_access_mode() {
+            warn!(
+                %header,
+                "WEAVER_TRUSTED_AUTH_HEADER is ignored: proxy sign-in needs the authenticated access policy"
+            );
+        } else if security.trusted_proxies().is_empty() {
+            warn!(
+                %header,
+                "WEAVER_TRUSTED_AUTH_HEADER is ignored until a trusted proxy is configured"
+            );
+        }
+    }
     let data_dir = PathBuf::from(&config.data_dir);
     let intermediate_dir = PathBuf::from(config.intermediate_dir());
     let complete_dir = PathBuf::from(config.complete_dir());
