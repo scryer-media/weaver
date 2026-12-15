@@ -388,3 +388,91 @@ fn a_pause_lists_a_peer_that_connected_to_us_where_it_listens() {
     dialled.sort_unstable();
     assert_eq!(dialled, [listen, other]);
 }
+
+// The peer reached both ways: it connected to us, and we dialled it where
+// it listens before it said so; `listens_at` left the dialled entry alone.
+// Returns the queue of the connection that reached us and the dialled
+// one's.
+fn reached_both_ways(peers: &PeerStates, listen: SocketAddr, t0: Instant) -> (PeerRx, PeerRx) {
+    let incoming = incoming(peers, from(listen));
+    peers.add_peer(listen, PeerSourceFlag::Tracker);
+    peers
+        .allow_multiple_connections_per_ip
+        .store(true, Ordering::Relaxed);
+    let (dialled, dialling, _) = peers.connect_next(t0).unwrap();
+    assert_eq!(dialled, listen);
+    peers
+        .allow_multiple_connections_per_ip
+        .store(false, Ordering::Relaxed);
+    peers.listens_at(from(listen).into(), listen);
+    assert_eq!(entries_at(peers, listen), [listen, from(listen)]);
+    (incoming, dialling)
+}
+
+// How many times the saved list names `addr`.
+fn saved(peers: &PeerStates, addr: SocketAddr) -> usize {
+    peers
+        .resume_peers()
+        .peers
+        .iter()
+        .filter(|saved| **saved == addr)
+        .count()
+}
+
+// libtorrent keeps one `torrent_peer` per address: the dial that fails
+// leaves the one entry, the connected one, which the address's sources
+// name (`peer_list::connection_closed` on the one entry).
+#[test]
+fn a_dial_that_fails_beside_the_connection_joins_it() {
+    let peers = make_peer_states();
+    let t0 = Instant::now();
+    let listen = peer_addr(1);
+    let _both = reached_both_ways(&peers, listen, t0);
+    peers
+        .with_peer_mut(listen.into(), "test", |peer| {
+            let needed = peer.connection_closing(t0, Close::Closed { failed: true }, false, &peers);
+            peer.take_state(&peers);
+            peers.settle_closed(peer, needed);
+        })
+        .unwrap();
+    assert_eq!(
+        peers.settle_where_it_listens(listen.into()),
+        Some((listen.into(), from(listen).into()))
+    );
+    assert_eq!(entries_at(&peers, listen), [from(listen)]);
+    assert_eq!(state_of(&peers, from(listen)), Some("live"));
+    assert!(sources(&peers, from(listen)).contains(PeerSourceFlag::Tracker));
+    assert_eq!(saved(&peers, listen), 1);
+}
+
+// Both connections up, one is kept (libtorrent
+// `bt_peer_connection::on_handshake` drops the other): whichever closes,
+// what remains is one entry the saved list names once.
+#[test]
+fn the_connection_that_loses_joins_the_one_kept_whichever_it_is() {
+    for incoming_kept in [true, false] {
+        let peers = make_peer_states();
+        let t0 = Instant::now();
+        let listen = peer_addr(1);
+        let _both = reached_both_ways(&peers, listen, t0);
+        peers
+            .with_peer_mut(listen.into(), "test", |peer| {
+                peer.connecting_to_live(Id20::default(), &peers, ConnectionKind::Tcp)
+                    .unwrap();
+            })
+            .unwrap();
+        let (losing, kept) = if incoming_kept {
+            (listen, from(listen))
+        } else {
+            (from(listen), listen)
+        };
+        closes(&peers, losing, t0, false);
+        assert_eq!(entries_at(&peers, listen), [kept], "{incoming_kept}");
+        assert_eq!(state_of(&peers, kept), Some("live"), "{incoming_kept}");
+        assert!(
+            sources(&peers, kept).contains(PeerSourceFlag::Tracker),
+            "{incoming_kept}"
+        );
+        assert_eq!(saved(&peers, listen), 1, "{incoming_kept}");
+    }
+}

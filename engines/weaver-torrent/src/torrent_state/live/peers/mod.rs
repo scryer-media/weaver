@@ -851,7 +851,8 @@ impl PeerStates {
     /// this entry ([`Peer::absorb`]) and leaves the list, what it sent
     /// going with it (libtorrent `peer_list::update_peer_port` keeps one
     /// entry per address). One being dialled stays, and the two connections
-    /// settle as [`Self::keeps_incoming`] says.
+    /// settle as [`Self::keeps_incoming`] says; the one that loses joins the
+    /// other once it has closed ([`Self::settle_where_it_listens`]).
     ///
     /// Returns the handle that left and the one that took it in, when one
     /// did: the records of the blocks it sent name it there
@@ -875,6 +876,18 @@ impl PeerStates {
             return None;
         }
         let _admission = self.admission.lock();
+        self.join_connected(handle, there)
+    }
+
+    // The entry at `there`, with no connection, joins the connected one at
+    // `handle`, which listens there: what it sent goes with it, and it
+    // leaves the list ([`Peer::absorb`]). Returns the handle that left and
+    // the one that took it in. Called under the admission lock.
+    fn join_connected(
+        &self,
+        handle: PeerHandle,
+        there: PeerHandle,
+    ) -> Option<(PeerHandle, PeerHandle)> {
         let (_, mut idle) = self
             .states
             .remove_if(&there, |_, peer| peer.connected_out().is_none())?;
@@ -905,7 +918,10 @@ impl PeerStates {
     /// started, its failures going with it (libtorrent
     /// `peer_list::update_peer_port`, `is_connect_candidate`). What the list
     /// files under the address moves too. A peer already listed there takes
-    /// it in ([`Peer::absorb`]). Every close of a peer on the list passes
+    /// it in ([`Peer::absorb`]). A peer listed where a connected one
+    /// listens, its own connection closed, joins that one: the two were
+    /// one peer reached both ways, and one connection was kept
+    /// ([`Self::listens_at`]). Every close of a peer on the list passes
     /// here once it has settled.
     ///
     /// Returns the handle it left and the one it is listed at now, when it
@@ -923,10 +939,12 @@ impl PeerStates {
         }
         let _admission = self.admission.lock();
         let mut to = None;
-        let (_, mut peer) = self.states.remove_if(&handle, |_, peer| {
+        let Some((_, mut peer)) = self.states.remove_if(&handle, |_, peer| {
             to = peer.moves_to();
             to.is_some()
-        })?;
+        }) else {
+            return self.join_where_listened(handle);
+        };
         let to = to?;
         self.unindex(handle, &peer);
         peer.set_indexed(Indexed::default());
@@ -948,6 +966,17 @@ impl PeerStates {
         }
         self.candidates_changed.notify_one();
         Some((handle, to))
+    }
+
+    // The entry at `handle`, its connection closed, joins the connected
+    // entry that listens at its address, if one does
+    // ([`Self::join_connected`]). Called under the admission lock.
+    fn join_where_listened(&self, handle: PeerHandle) -> Option<(PeerHandle, PeerHandle)> {
+        let live = PeerHandle::from(self.listed_listening_at(handle.addr()?)?);
+        if live == handle || !self.with_peer(live, |peer| peer.connected_out().is_some())? {
+            return None;
+        }
+        self.join_connected(live, handle)
     }
 
     /// The connection of the peer at `handle` closed at `closed_at`, in an
