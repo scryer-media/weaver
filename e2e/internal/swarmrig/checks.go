@@ -37,11 +37,7 @@ func checks() []check {
 		{name: "pex", run: checkPEX},
 		{name: "dht", run: checkDHT},
 		{name: "magnet", run: checkMagnet},
-		{name: "magnet-incoming", run: checkMagnetIncoming,
-			// libtorrent takes an incoming connection for a magnet still
-			// fetching its metadata (the torrent is in the session from the
-			// add); Weaver's is not.
-			known: "engines/weaver-torrent/src/session/add.rs:526,703 (a magnet enters the session's torrent table only after resolve_magnet has its metadata) and session/listeners.rs:152-158 (an incoming handshake for a hash not in that table is answered UnknownTorrent), so the seeder's dial is refused and Weaver finds it only at its next announce"},
+		{name: "magnet-incoming", run: checkMagnetIncoming},
 		{name: "encryption", run: checkEncryption},
 		{name: "web-seed", run: checkWebSeed},
 		{name: "fair-serving", run: checkFairServing},
