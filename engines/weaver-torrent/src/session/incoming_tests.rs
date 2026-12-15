@@ -3570,6 +3570,95 @@ async fn a_pause_during_the_check_closes_the_kept_connections() {
     session.stop().await;
 }
 
+// A connection the fetch kept that the torrent refuses as it goes live, a
+// peer banned meanwhile, closes as one the torrent does not allow, and is
+// counted once.
+#[tokio::test(start_paused = true)]
+async fn a_kept_connection_refused_at_go_live_closes_as_not_allowed() {
+    use crate::{
+        peer_info_reader::tests::{MockPeer, metadata},
+        peer_protocol::{
+            Message,
+            extended::{ExtendedMessage, handshake::ExtendedHandshake},
+        },
+        session_stats::swarm::CloseReason,
+    };
+
+    let (info, hashes) = metadata(10);
+    let source: std::net::SocketAddr = "127.0.0.1:6881".parse().unwrap();
+    let dir = TempDir::with_prefix("refused_at_go_live").unwrap();
+    let (session, mut dials) = dialling(&dir).await;
+    let held = holding_checks(&session).await;
+    let add = fetching(
+        &session,
+        hashes,
+        AddTorrentOptions {
+            initial_peers: Some(vec![source]),
+            ..in_memory()
+        },
+    )
+    .await;
+    let v1 = hashes.v1.unwrap();
+    let mut opened = MockPeer::answered(hand_to_fetch_from(&session, "10.0.0.1:6881", v1)).await;
+    let mut handshake = ExtendedHandshake::new();
+    handshake.m.ut_metadata = None;
+    opened
+        .send(Message::Extended(ExtendedMessage::Handshake(handshake)))
+        .await;
+    let (_, stream) = dials.recv().await.unwrap();
+    let mut source_peer = MockPeer::greet(stream, hashes).await;
+    source_peer
+        .send_extended_handshake(u32::try_from(info.len()).unwrap())
+        .await;
+    let (_, piece) = source_peer.read_until_metadata_request().await;
+    source_peer.send_piece(&info, piece.unwrap()).await;
+    let handle = add.await.unwrap().unwrap().into_handle().unwrap();
+    assert!(handle.is_checking());
+    // Both connections are kept for the run, the peer's as its hand-over
+    // ends.
+    while handle.shared.fetch_connections.len() < 2 {
+        tokio::task::yield_now().await;
+    }
+
+    handle.ban_peers(&["10.0.0.1".parse().unwrap()]);
+    let closes = |reason: CloseReason| -> u64 {
+        session
+            .stats
+            .swarm
+            .snapshot()
+            .closes
+            .iter()
+            .map(|phase| phase[reason as usize])
+            .sum()
+    };
+    let closed_before = closes(CloseReason::Closed);
+    drop(held);
+    let (sent, came) = opened.read_until(|_| false).await;
+    assert!(!came, "{sent:?}");
+    // A count has nothing to wake on: yield between reads.
+    while closes(CloseReason::NotAllowed) == 0 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(closes(CloseReason::NotAllowed), 1);
+    assert_eq!(closes(CloseReason::Closed), closed_before);
+    let live = handle.live().unwrap();
+    assert_eq!(
+        live.peer_states().with_live(source.into(), |_| ()),
+        Some(())
+    );
+    assert_eq!(
+        live.peer_states().with_live(
+            "10.0.0.1:6881"
+                .parse::<std::net::SocketAddr>()
+                .unwrap()
+                .into(),
+            |_| ()
+        ),
+        None
+    );
+    session.stop().await;
+}
+
 // A connection a magnet's fetch opens holds its place under the session's
 // cap from its connect on, as libtorrent counts its metadata connections
 // among the session's (`session_impl::num_connections`): with one place, a

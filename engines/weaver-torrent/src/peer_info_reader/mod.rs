@@ -246,6 +246,12 @@ impl KeptEnd {
     pub(crate) fn taken(mut self) {
         self.0.kept = true;
     }
+
+    /// The torrent refused the connection, which closes as one it does not
+    /// allow.
+    pub(crate) fn refused(mut self) {
+        self.0.reason = CloseReason::NotAllowed;
+    }
 }
 
 impl std::fmt::Debug for KeptConnection {
