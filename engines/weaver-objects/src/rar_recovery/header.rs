@@ -53,6 +53,7 @@ impl Header {
     }
 }
 
+#[derive(Clone, Debug)]
 pub(super) enum Read<T = Header> {
     Header(T),
     // The front holds no complete header yet: this many bytes would.

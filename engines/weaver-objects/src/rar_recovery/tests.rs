@@ -216,6 +216,14 @@ fn copies_of_a_recovery_row_cover_one_volume_even_across_deliveries() {
     assert_eq!(job.object.usable(), 1);
     job.object.volume_closed(other, &mut Vec::new());
     assert_eq!(job.object.usable(), 2);
+    assert!(job.object.revs.iter().all(|rev| rev.row.get().is_some()));
+
+    let saved = rmp_serde::to_vec(&job.object).unwrap();
+    let restored: RarRecovery = rmp_serde::from_slice(&saved).unwrap();
+    assert!(restored.revs.iter().all(|rev| rev.row.get().is_none()));
+    assert_eq!(restored.usable(), 2);
+    assert!(restored.revs.iter().all(|rev| rev.row.get().is_some()));
+    assert_eq!(saved, rmp_serde::to_vec(&restored).unwrap());
 }
 
 #[test]
