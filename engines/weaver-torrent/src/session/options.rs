@@ -258,6 +258,11 @@ pub struct FetchedMetadata {
     pub info: ValidatedTorrentMetaV1Info<ByteBufOwned>,
     /// The torrent file made of the metadata and the add's trackers.
     pub torrent_bytes: Bytes,
+    /// Each file's level as the add gave it: its file priorities, or a
+    /// magnet link's `so=`, which leaves the files it does not name
+    /// Ignored, else every file Normal (libtorrent `parse_magnet_uri` keeps
+    /// `so=` as the add's file priorities).
+    pub file_priorities: Vec<FilePriority>,
     /// The web seeds the add named beside the metainfo:
     /// [`AddTorrentOptions::web_seeds`], then a magnet link's `ws`.
     pub web_seeds: Vec<WebSeed>,
@@ -289,6 +294,9 @@ pub struct AfterMetadata {
     pub overwrite: bool,
     pub owner_wakes_full_disk: bool,
     pub super_seeding: bool,
+    pub checkpoint: Option<Checkpoint>,
+    pub seed_mode: bool,
+    pub seed_verified: Option<BF>,
 }
 
 /// [`AddTorrentOptions::metadata_hook`].
@@ -324,6 +332,9 @@ impl AfterMetadata {
         opts.overwrite = self.overwrite;
         opts.owner_wakes_full_disk = self.owner_wakes_full_disk;
         opts.super_seeding = self.super_seeding;
+        opts.checkpoint = self.checkpoint;
+        opts.seed_mode = self.seed_mode;
+        opts.seed_verified = self.seed_verified;
     }
 }
 

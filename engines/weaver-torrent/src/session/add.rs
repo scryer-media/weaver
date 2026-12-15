@@ -431,6 +431,12 @@ impl Session {
         // is built, taking the peers that connect for the magnet until the
         // torrent is registered in its place.
         let mut held_fetch = None;
+        // The fetch's connections still opening as its metadata came in,
+        // the torrent's once their handshakes are done, and for a private
+        // torrent the peers a tracker or the operator named, which alone
+        // of those it dialled it keeps.
+        let mut fetch_opening = crate::dht_utils::Openings::default();
+        let mut opening_named = None;
 
         // The torrent's one peer list, from its first metadata connection to
         // its last connection (libtorrent `torrent::m_peer_list`, which
@@ -591,9 +597,14 @@ impl Session {
                 // (`torrent::attach_peer` refuses only a peer its DHT, PEX
                 // or LSD sourced).
                 let metadata = resolved_magnet.metadata;
+                if metadata.info.info().private {
+                    opening_named = Some(resolved_magnet.peers.tracker_or_operator_named());
+                }
                 let (kept, peers) = carried_over(
                     resolved_magnet.kept,
-                    resolved_magnet.peers,
+                    resolved_magnet
+                        .peers
+                        .opening(&resolved_magnet.opening_at, tokio::time::Instant::now()),
                     metadata.info.info(),
                     handover
                         .as_ref()
@@ -602,6 +613,11 @@ impl Session {
                 match opts.metadata_hook.take().filter(|_| !opts.list_only) {
                     Some(hook) => {
                         let learned = FetchedMetadata {
+                            file_priorities: compute_file_priorities(
+                                &metadata.file_infos,
+                                opts.file_priorities.clone(),
+                                opts.only_files.as_deref(),
+                            )?,
                             info_hashes: metadata.info_hashes,
                             info: metadata.info.clone(),
                             torrent_bytes: metadata.torrent_bytes(),
@@ -618,6 +634,7 @@ impl Session {
                             peers,
                             &resolved_magnet.peer_opts,
                             resolved_magnet.late,
+                            resolved_magnet.opening,
                         );
                         hook(learned).await?.apply(&mut opts, &mut tracker_tiers);
                         let (fetch_registration, kept, list) = held.before_build().await;
@@ -636,6 +653,7 @@ impl Session {
                     }
                     None => {
                         fetch_connections = kept;
+                        fetch_opening = resolved_magnet.opening;
                         (metadata, peers)
                     }
                 }
@@ -909,22 +927,18 @@ impl Session {
         // The peers that connected for the magnet while the hook ran and
         // the torrent was built go on with it; one that connects from now
         // finds the torrent. An SSL torrent's took none of them.
+        // Those still opening go on to be the torrent's as their handshakes
+        // end (libtorrent `torrent::set_metadata` keeps every connection,
+        // the half-open ones among them).
         if let Some(held) = held_fetch.take() {
-            let late = held.finish().await;
+            let (late, opening) = held.finish().await;
+            fetch_opening = opening;
             if metadata.info.info().ssl_cert.is_none() {
-                let many_per_ip = self
-                    .allow_multiple_connections_per_ip
-                    .load(std::sync::atomic::Ordering::Relaxed);
-                for kept in late {
-                    use crate::peer_info_reader::NotKept;
-                    if let Err(NotKept::NotChecking(kept)) =
-                        managed_torrent.keep_while_checking(kept, many_per_ip)
-                        && let Some(live) = managed_torrent.live()
-                    {
-                        live.admit_fetch_connections(vec![kept]);
-                    }
-                }
+                self.take_fetch_connections(&managed_torrent, late);
             }
+        }
+        if metadata.info.info().ssl_cert.is_none() && !fetch_opening.0.is_empty() {
+            self.spawn_opening(&managed_torrent, fetch_opening, opening_named);
         }
 
         if let Some(p) = self.persistence.as_ref()
@@ -945,6 +959,73 @@ impl Session {
         }
 
         Ok(AddTorrentResponse::Added(id, managed_torrent))
+    }
+
+    // Connections the fetch took after the torrent's build: kept while it
+    // checks, or taken by it live.
+    fn take_fetch_connections(
+        &self,
+        managed_torrent: &crate::torrent_state::ManagedTorrentHandle,
+        connections: Vec<KeptConnection>,
+    ) {
+        let many_per_ip = self
+            .allow_multiple_connections_per_ip
+            .load(std::sync::atomic::Ordering::Relaxed);
+        for kept in connections {
+            use crate::peer_info_reader::NotKept;
+            if let Err(NotKept::NotChecking(kept)) =
+                managed_torrent.keep_while_checking(kept, many_per_ip)
+                && let Some(live) = managed_torrent.live()
+            {
+                live.admit_fetch_connections(vec![kept]);
+            }
+        }
+    }
+
+    // The fetch's connections still opening, each the torrent's once its
+    // handshakes are done; for a private torrent only one to a peer in
+    // `named`. Each holds its place under the session's cap until then, and
+    // one the torrent no longer wants, or that fails, closes.
+    fn spawn_opening(
+        self: &Arc<Self>,
+        managed_torrent: &crate::torrent_state::ManagedTorrentHandle,
+        opening: crate::dht_utils::Openings,
+        named: Option<std::collections::HashSet<std::net::SocketAddr>>,
+    ) {
+        let session = Arc::downgrade(self);
+        let torrent = Arc::downgrade(managed_torrent);
+        let mut opening: futures::stream::FuturesUnordered<_> = opening.0.into_iter().collect();
+        let span = managed_torrent.shared.span.clone();
+        tokio::spawn(
+            async move {
+                while let Some((addr, answer)) = opening.next().await {
+                    let kept = match answer {
+                        Ok(peer_info_reader::Fetched::Kept(kept)
+                        | peer_info_reader::Fetched::Metadata(_, Some(kept))) => kept,
+                        Ok(peer_info_reader::Fetched::Opening(rest)) => {
+                            opening.push(Box::pin(async move { (addr, rest.await) }));
+                            continue;
+                        }
+                        Ok(_) => continue,
+                        Err(e) => {
+                            trace!(%addr, "a connection opening for the fetch failed: {e:#}");
+                            continue;
+                        }
+                    };
+                    if named.as_ref().is_some_and(|named| {
+                        !kept.handed.resumed.opened_by_peer && !named.contains(&addr)
+                    }) {
+                        continue;
+                    }
+                    let (Some(session), Some(torrent)) = (session.upgrade(), torrent.upgrade())
+                    else {
+                        return;
+                    };
+                    session.take_fetch_connections(&torrent, vec![kept]);
+                }
+            }
+            .instrument(span),
+        );
     }
 
     async fn resolve_magnet(
@@ -997,6 +1078,8 @@ impl Session {
                 seen,
                 peers,
                 kept,
+                opening,
+                opening_at,
                 incoming,
             } => {
                 trace!(?info, "received result from DHT");
@@ -1019,6 +1102,8 @@ impl Session {
                     },
                     registration,
                     kept,
+                    opening,
+                    opening_at,
                     late: incoming.map(|incoming| crate::dht_utils::LateIncoming {
                         incoming,
                         peer_id: identity.peer_id,

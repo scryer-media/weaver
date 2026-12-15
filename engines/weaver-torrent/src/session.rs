@@ -325,7 +325,7 @@ pub(crate) struct FetchHandover {
 
 struct LateTask {
     stop: tokio::sync::oneshot::Sender<()>,
-    task: tokio::task::JoinHandle<()>,
+    task: tokio::task::JoinHandle<crate::dht_utils::Openings>,
 }
 
 impl Drop for LateTask {
@@ -344,6 +344,7 @@ impl FetchHandover {
         list: PeerList,
         peer_opts: &PeerConnectionOptions,
         late: Option<crate::dht_utils::LateIncoming>,
+        opening: crate::dht_utils::Openings,
     ) -> Self {
         let kept = Arc::new(crate::peer_info_reader::KeptWhileChecking::alive(
             kept, peer_opts,
@@ -356,7 +357,10 @@ impl FetchHandover {
                     std::sync::atomic::AtomicBool::new(true),
                 )),
         );
-        let late = late.filter(|_| registration.is_some()).map(|late| {
+        // Its connections still opening are kept as their handshakes end,
+        // by the same task.
+        let late = late.filter(|_| registration.is_some());
+        let late = (late.is_some() || !opening.0.is_empty()).then(|| {
             let (stop, stopped) = tokio::sync::oneshot::channel();
             LateTask {
                 stop,
@@ -365,6 +369,7 @@ impl FetchHandover {
                     peers.clone(),
                     kept.clone(),
                     stopped,
+                    opening,
                 )),
             }
         });
@@ -394,17 +399,25 @@ impl FetchHandover {
         )
     }
 
-    // The connections taken since [`Self::before_build`]: the fetch takes
-    // no peer that connects from now, and those it was taking are kept or
-    // let go first.
-    async fn finish(mut self) -> Vec<crate::peer_info_reader::KeptConnection> {
+    // The connections taken since [`Self::before_build`], and those still
+    // opening: the fetch takes no peer that connects from now, and those it
+    // was taking are kept or let go first.
+    async fn finish(
+        mut self,
+    ) -> (
+        Vec<crate::peer_info_reader::KeptConnection>,
+        crate::dht_utils::Openings,
+    ) {
+        let mut opening = crate::dht_utils::Openings::default();
         if let Some(mut late) = self.late.take() {
             let (stop, _) = tokio::sync::oneshot::channel();
             let _ = std::mem::replace(&mut late.stop, stop).send(());
-            let _ = (&mut late.task).await;
+            if let Ok(left) = (&mut late.task).await {
+                opening = left;
+            }
         }
         self.kept.stop().await;
-        self.kept.take()
+        (self.kept.take(), opening)
     }
 }
 
@@ -1122,6 +1135,10 @@ pub(crate) struct ResolveMagnetResult {
     /// Where peers that connect for the magnet still come while the fetch
     /// is registered, and what they are answered with.
     pub late: Option<crate::dht_utils::LateIncoming>,
+    /// Its connections still opening as the metadata came in, and their
+    /// peers.
+    pub opening: crate::dht_utils::Openings,
+    pub opening_at: Vec<SocketAddr>,
     /// The torrent's peer options over the session's.
     pub peer_opts: PeerConnectionOptions,
 }

@@ -339,6 +339,23 @@ impl PeerList {
         self
     }
 
+    /// The peers at `opening`, a connection to each still opening, wait to
+    /// be dialled again as though that connection had closed `now`: the
+    /// torrent takes the connection once it opens rather than dialling a
+    /// second one (libtorrent keeps a half-open connection on its
+    /// `torrent_peer`, which is no connect candidate while it has one, and a
+    /// close starts its wait to reconnect).
+    pub(crate) fn opening(mut self, opening: &[SocketAddr], now: Instant) -> Self {
+        if !opening.is_empty() {
+            for peer in &mut self.peers {
+                if peer.addr.addr().is_some_and(|addr| opening.contains(&addr)) {
+                    peer.opening_at(now);
+                }
+            }
+        }
+        self
+    }
+
     /// The addresses of the peers a tracker or the operator named.
     pub(crate) fn tracker_or_operator_named(&self) -> std::collections::HashSet<SocketAddr> {
         self.peers

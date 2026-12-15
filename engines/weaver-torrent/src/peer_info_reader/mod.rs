@@ -179,8 +179,11 @@ pub(crate) enum Fetched<T = TorrentAndInfoBytes, P = KeptConnection> {
     Metadata(T, Option<P>),
     /// The metadata came over another connection, and this one is kept.
     Kept(P),
-    /// The fetch ended as the connection was still opening, or the
-    /// connection could not be handed over: its peer is dialled again.
+    /// The fetch ended as the connection was still opening: it goes on, and
+    /// ends as the rest of it says once its handshakes are done.
+    Opening(futures::future::BoxFuture<'static, anyhow::Result<Fetched<T, P>>>),
+    /// The connection could not be handed over, or the fetch ended before
+    /// it began: its peer is dialled again.
     LetGo,
     /// Closed to make room for another peer while the fetch held all the
     /// connections it may ([`MetadataFetch::make_room`]): no failure.
@@ -189,10 +192,18 @@ pub(crate) enum Fetched<T = TorrentAndInfoBytes, P = KeptConnection> {
 
 impl<T, P> Fetched<T, P> {
     /// The same end, its connection kept as `f` makes it.
-    pub(crate) fn map_kept<Q>(self, f: impl FnOnce(P) -> Q) -> Fetched<T, Q> {
+    pub(crate) fn map_kept<Q>(self, f: impl FnOnce(P) -> Q + Send + 'static) -> Fetched<T, Q>
+    where
+        T: Send + 'static,
+        P: Send + 'static,
+        Q: Send + 'static,
+    {
         match self {
             Self::Metadata(metadata, kept) => Fetched::Metadata(metadata, kept.map(f)),
             Self::Kept(kept) => Fetched::Kept(f(kept)),
+            Self::Opening(opening) => Fetched::Opening(Box::pin(async move {
+                opening.await.map(|fetched| fetched.map_kept(f))
+            })),
             Self::LetGo => Fetched::LetGo,
             Self::Evicted => Fetched::Evicted,
         }
@@ -353,7 +364,7 @@ async fn read_metainfo_over(
             None => connection.run_outgoing(writer_rx).await,
         }
     };
-    let mut connection_runner = std::pin::pin!(connection_runner);
+    let mut connection_runner = Box::pin(connection_runner);
 
     let metadata = tokio::select! {
         biased;
@@ -386,10 +397,50 @@ async fn read_metainfo_over(
         }
     };
 
-    // A connection still opening, its handshakes not done, is let go.
+    // A connection still opening as the fetch ends goes on, in its place
+    // under the session's cap, and is handed over once its handshakes are
+    // done (libtorrent `torrent::set_metadata` keeps every connection, the
+    // half-open ones among them, and `torrent::init` initializes each).
     if transport.load(Ordering::Relaxed) == 0 {
-        return Ok(metadata.map_or(Fetched::LetGo, |metadata| Fetched::Metadata(metadata, None)));
+        if metadata.is_some() {
+            return Ok(metadata.map_or(Fetched::LetGo, |metadata| {
+                Fetched::Metadata(metadata, None)
+            }));
+        }
+        return Ok(Fetched::Opening(Box::pin(async move {
+            tokio::select! {
+                biased;
+                () = handshaken.notified() => {}
+                () = standing.evict.notified() => return Ok(Fetched::Evicted),
+                whatever = &mut connection_runner => {
+                    let e = match whatever {
+                        Ok(_) => anyhow::anyhow!("connection runner completed first"),
+                        Err(e) => {
+                            closing.reason = CloseReason::of(Some(&e));
+                            e.into()
+                        }
+                    };
+                    drop(closing);
+                    return Err(e);
+                }
+            }
+            hand_over(addr, request_tx, connection_runner, closing, slot, None).await
+        })));
     }
+    hand_over(addr, request_tx, connection_runner, closing, slot, metadata).await
+}
+
+// Hands the connection over once its writer has sent what it holds and its
+// reader stands between frames: kept for the torrent, with its place under
+// the session's cap, or let go when it cannot be.
+async fn hand_over(
+    addr: SocketAddr,
+    request_tx: UnboundedSender<WriterRequest>,
+    connection_runner: impl Future<Output = crate::Result<HandOver>>,
+    mut closing: Closing,
+    slot: ConnectionSlot,
+    metadata: Option<TorrentAndInfoBytes>,
+) -> anyhow::Result<Fetched> {
     let _ = request_tx.send(WriterRequest::HandOver);
     let handed = match connection_runner.await {
         Ok(HandOver::Kept(handed)) => Some(*handed),

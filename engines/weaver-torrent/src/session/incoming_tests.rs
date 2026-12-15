@@ -2587,6 +2587,88 @@ async fn a_magnet_whose_hook_fails_closes_its_connections_and_releases_its_hash(
     session.stop().await;
 }
 
+// A connection the fetch was still opening as the metadata came in goes
+// on (libtorrent `torrent::set_metadata` keeps every connection): it holds
+// its place under the session's cap while the hook runs, and once its
+// handshake is done it is the torrent's, which asks the peer for what it
+// has over it. Its peer is not dialled a second time meanwhile.
+#[tokio::test(start_paused = true)]
+async fn a_connection_still_opening_at_the_metadata_becomes_the_torrents() {
+    use crate::{
+        buffers::ByteBuf,
+        peer_info_reader::tests::{MockPeer, metadata},
+        peer_protocol::Message,
+    };
+
+    let (info, hashes) = metadata(10);
+    let source: std::net::SocketAddr = "127.0.0.1:6881".parse().unwrap();
+    let slow: std::net::SocketAddr = "127.0.0.2:6881".parse().unwrap();
+    let dir = TempDir::with_prefix("fetch_opening").unwrap();
+    let (session, mut dials) = dialling(&dir).await;
+    let (hook, learned, answer) = crate::test_support::gated_hook();
+    let add = fetching(
+        &session,
+        hashes,
+        AddTorrentOptions {
+            metadata_hook: Some(hook),
+            initial_peers: Some(vec![source, slow]),
+            ..in_memory()
+        },
+    )
+    .await;
+    let (mut held, mut source_peer) = (None, None);
+    for _ in 0..2 {
+        let (addr, stream) = dials.recv().await.unwrap();
+        if addr == slow {
+            held = Some(stream);
+        } else {
+            source_peer = Some(MockPeer::greet(stream, hashes).await);
+        }
+    }
+    // The source has none of the content: only the slow peer can give it.
+    let mut source_peer = source_peer.unwrap();
+    source_peer
+        .send_extended_handshake(u32::try_from(info.len()).unwrap())
+        .await;
+    let (_, piece) = source_peer.read_until_metadata_request().await;
+    source_peer.send_piece(&info, piece.unwrap()).await;
+    learned.await.unwrap();
+    assert_eq!(session.connection_slots.in_use(), 2);
+
+    let _ = answer.send(Ok(crate::AfterMetadata {
+        output_folder: dir.path().into(),
+        ..Default::default()
+    }));
+    let handle = add.await.unwrap().unwrap().into_handle().unwrap();
+    let live = loop {
+        let changed = handle.next_state_change();
+        if let Some(live) = handle.live() {
+            break live;
+        }
+        changed.await;
+    };
+    // The run waits for that connection rather than dialling the peer.
+    assert_eq!(
+        live.peer_states().with_peer(slow.into(), |peer| peer
+            .reconnect_at()
+            .is_some_and(|at| at > tokio::time::Instant::now())),
+        Some(true)
+    );
+    assert_eq!(session.connection_slots.in_use(), 2);
+
+    let mut slow_peer = MockPeer::greet(held.unwrap(), hashes).await;
+    slow_peer.send(Message::Bitfield(ByteBuf(&[0x80]))).await;
+    slow_peer.send(Message::Unchoke).await;
+    let (sent, came) = slow_peer
+        .read_until(|msg| matches!(msg, Message::Interested))
+        .await;
+    assert!(came, "{sent:?}");
+    // Nothing was dialled a second time.
+    assert!(dials.try_recv().is_err());
+    drop(handle);
+    session.stop().await;
+}
+
 // A private magnet's torrent goes on with the connections to the peers its
 // trackers or the operator named, and those peers opened, during the fetch
 // or while its metadata hook runs. One to a peer found elsewhere closes. The

@@ -670,6 +670,12 @@ impl Peer {
         base + CONNECT_TIMEOUT_PER_FAILURE * self.failcount
     }
 
+    /// A connection to the peer, made elsewhere, is opening at `now`: it is
+    /// dialled again only after the wait a close then would start.
+    pub(crate) fn opening_at(&mut self, now: Instant) {
+        self.last_connected = Some(now);
+    }
+
     /// The earliest time we may connect to the peer: `(failcount + 1)`
     /// reconnect times after its last connection closed (libtorrent
     /// `peer_list::find_connect_candidates`). None when we never connected
