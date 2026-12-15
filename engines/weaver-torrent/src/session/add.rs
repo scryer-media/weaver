@@ -662,7 +662,8 @@ impl Session {
         // A running torrent finds its peers from the start; an SSL torrent's
         // are found as it goes live, under its identity. Its trackers hear
         // it as the torrent its metadata fetch announced: that fetch's task
-        // carries on, starting from the peers it found.
+        // carries on, starting from the peers it found, the SSL torrent's
+        // from when it goes live.
         let mut peer_rx = None;
         if !opts.paused && !opts.list_only && metadata.info.info().ssl_cert.is_none() {
             let private = metadata.info.info().private;
@@ -683,6 +684,14 @@ impl Session {
                 private,
                 trackers,
             );
+        }
+        // An SSL torrent that will run holds the task until it goes live
+        // (libtorrent's torrent turns SSL as its metadata arrives,
+        // torrent.cpp:1999-2008, v2.0.15, and announces on). A paused or
+        // listed one lets go of it here, which sends `stopped`.
+        let mut held_trackers = None;
+        if !opts.paused && !opts.list_only && metadata.info.info().ssl_cert.is_some() {
+            held_trackers = handover.take().and_then(TrackerHandover::take);
         }
 
         trace!("Torrent metadata: {:#?}", &metadata.info.info());
@@ -888,6 +897,7 @@ impl Session {
                     fetch_connections,
                     &peer_opts,
                 ),
+                held_trackers: parking_lot::Mutex::new(held_trackers.take()),
             });
             // A torrent that will check its files keeps a peer that
             // connects from its registration, as libtorrent attaches a peer
@@ -977,7 +987,7 @@ impl Session {
                 managed_torrent.keep_while_checking(kept, many_per_ip)
                 && let Some(live) = managed_torrent.live()
             {
-                live.admit_fetch_connections(vec![kept]);
+                live.admit_fetch_connections(vec![*kept]);
             }
         }
     }
@@ -1000,8 +1010,10 @@ impl Session {
             async move {
                 while let Some((addr, answer)) = opening.next().await {
                     let kept = match answer {
-                        Ok(peer_info_reader::Fetched::Kept(kept)
-                        | peer_info_reader::Fetched::Metadata(_, Some(kept))) => kept,
+                        Ok(
+                            peer_info_reader::Fetched::Kept(kept)
+                            | peer_info_reader::Fetched::Metadata(_, Some(kept)),
+                        ) => kept,
                         Ok(peer_info_reader::Fetched::Opening(rest)) => {
                             opening.push(Box::pin(async move { (addr, rest.await) }));
                             continue;

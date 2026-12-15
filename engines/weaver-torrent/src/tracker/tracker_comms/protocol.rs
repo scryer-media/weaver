@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use url::Url;
 
 use crate::Identity;
@@ -104,26 +104,48 @@ pub struct TrackerNet {
     pub allow_idna: bool,
 }
 
+/// The HTTP clients HTTP trackers are asked over, which the task may
+/// switch (see [`super::TrackerTask::switch_to`]).
+pub(super) type HttpClientsSlot = Arc<RwLock<Arc<dyn HttpClients>>>;
+
 /// The protocols a torrent's trackers are spoken to over, by URL scheme.
 /// Clones share the protocols.
 #[derive(Clone)]
-pub struct TrackerProtocols(Arc<[(&'static str, Arc<dyn TrackerProtocol>)]>);
+pub struct TrackerProtocols {
+    rows: Arc<[(&'static str, Arc<dyn TrackerProtocol>)]>,
+    /// What its HTTP trackers are asked over, when it speaks HTTP.
+    http_clients: Option<HttpClientsSlot>,
+}
 
 impl TrackerProtocols {
     /// The table: one row per scheme the session announces over.
     pub fn new(net: TrackerNet) -> Self {
-        let http: Arc<dyn TrackerProtocol> = Arc::new(HttpTracker::new(&net));
+        let clients: HttpClientsSlot = Arc::new(RwLock::new(net.http_clients.clone()));
+        let http: Arc<dyn TrackerProtocol> = Arc::new(HttpTracker::new(&net, clients.clone()));
         let udp: Arc<dyn TrackerProtocol> = Arc::new(UdpTracker::new(&net));
-        Self::from_rows(vec![("http", http.clone()), ("https", http), ("udp", udp)])
+        Self {
+            http_clients: Some(clients),
+            ..Self::from_rows(vec![("http", http.clone()), ("https", http), ("udp", udp)])
+        }
     }
 
     pub(super) fn from_rows(rows: Vec<(&'static str, Arc<dyn TrackerProtocol>)>) -> Self {
-        Self(rows.into())
+        Self {
+            rows: rows.into(),
+            http_clients: None,
+        }
+    }
+
+    /// Its HTTP trackers are asked over `clients` from the next request on.
+    pub(super) fn switch_http_clients(&self, clients: Arc<dyn HttpClients>) {
+        if let Some(slot) = &self.http_clients {
+            *slot.write() = clients;
+        }
     }
 
     /// The protocol `scheme` names, None when the session speaks none.
     pub(super) fn of(&self, scheme: &str) -> Option<&Arc<dyn TrackerProtocol>> {
-        self.0
+        self.rows
             .iter()
             .find(|(named, _)| *named == scheme)
             .map(|(_, protocol)| protocol)

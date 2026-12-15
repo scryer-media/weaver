@@ -40,6 +40,8 @@ impl Session {
         if let Err(e) = removed.pause() {
             debug!("error pausing torrent before deletion: {e:#}")
         }
+        // A tracker task held for its first run stops with it.
+        drop(removed.shared.held_trackers.lock().take());
 
         let metadata = removed.metadata.load_full().expect("TODO");
 

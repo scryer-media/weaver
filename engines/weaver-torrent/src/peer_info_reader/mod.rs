@@ -403,9 +403,9 @@ async fn read_metainfo_over(
     // half-open ones among them, and `torrent::init` initializes each).
     if transport.load(Ordering::Relaxed) == 0 {
         if metadata.is_some() {
-            return Ok(metadata.map_or(Fetched::LetGo, |metadata| {
-                Fetched::Metadata(metadata, None)
-            }));
+            return Ok(
+                metadata.map_or(Fetched::LetGo, |metadata| Fetched::Metadata(metadata, None))
+            );
         }
         return Ok(Fetched::Opening(Box::pin(async move {
             tokio::select! {

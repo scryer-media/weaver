@@ -71,7 +71,7 @@ enum Keeping {
 /// may still take comes back.
 pub(crate) enum NotKept {
     /// No check runs: the torrent went live, or stopped.
-    NotChecking(KeptConnection),
+    NotChecking(Box<KeptConnection>),
     /// As many connections are held as the torrent may have.
     Full,
     /// A connection to its peer's address is held.
@@ -203,7 +203,7 @@ impl KeptWhileChecking {
     ) -> Result<(), NotKept> {
         let mut state = self.state.lock();
         if !state.open {
-            return Err(NotKept::NotChecking(kept));
+            return Err(NotKept::NotChecking(Box::new(kept)));
         }
         {
             let mut members = self.members.lock();
