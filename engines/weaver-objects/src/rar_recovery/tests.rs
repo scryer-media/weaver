@@ -203,6 +203,30 @@ fn fed(job: &mut Job<RarRecovery>, member: MemberId) {
 }
 
 #[test]
+fn copies_of_a_recovery_row_cover_one_volume_even_across_deliveries() {
+    let mut job = job();
+    let first = rev5(3, 2, 3, &[300, 300, 120]);
+    rev(&mut job, "lantern.part1.rev", &first).unwrap();
+    let copy = arriving(&mut job, "lantern.part2.rev", &first).unwrap();
+    assert_eq!(job.object.available(true), 1);
+    job.object.volume_closed(copy, &mut Vec::new());
+    assert_eq!(job.object.usable(), 1);
+    let other = arriving(&mut job, "lantern.part3.rev", &rev5(3, 2, 4, &[])).unwrap();
+    assert_eq!(job.object.available(true), 2);
+    assert_eq!(job.object.usable(), 1);
+    job.object.volume_closed(other, &mut Vec::new());
+    assert_eq!(job.object.usable(), 2);
+    assert!(job.object.revs.iter().all(|rev| rev.row.get().is_some()));
+
+    let saved = rmp_serde::to_vec(&job.object).unwrap();
+    let restored: RarRecovery = rmp_serde::from_slice(&saved).unwrap();
+    assert!(restored.revs.iter().all(|rev| rev.row.get().is_none()));
+    assert_eq!(restored.usable(), 2);
+    assert!(restored.revs.iter().all(|rev| rev.row.get().is_some()));
+    assert_eq!(saved, rmp_serde::to_vec(&restored).unwrap());
+}
+
+#[test]
 fn a_rar5_header_reads_once_its_front_is_whole() {
     let bytes = rev5(3, 1, 3, &[300, 300, 120]);
     let Read::Short(needed) = header::rar5(&bytes[..10]) else {
@@ -1086,6 +1110,49 @@ fn a_lost_data_volume_raises_as_many_recovery_volumes_as_it_needs() {
             Seek::deferred(second, ByteRange::new(0, u64::MAX)),
         ]
     );
+}
+
+// Two data volumes are gone and one row is in hand. A copy of that row
+// covers neither, so the volume of the other row is wanted, though the copy
+// comes before it; with no other row to come the copy is wanted, and the
+// set is ruled on once it is in.
+#[test]
+fn a_copy_of_a_row_in_hand_is_wanted_only_after_every_new_row() {
+    let whole = ByteRange::new(0, u64::MAX);
+    let sizes = [300, 300, 300];
+    let row = rev5(3, 2, 3, &sizes);
+    for other_row in [true, false] {
+        let mut job = job();
+        rev(&mut job, "lantern.part1.rev", &row).unwrap();
+        let copy = sampled(&mut job, "lantern.part2.rev", &row);
+        let other =
+            other_row.then(|| sampled(&mut job, "lantern.part3.rev", &rev5(3, 2, 4, &sizes)));
+        data(&mut job, "lantern.part01.rar");
+        bind(&mut job);
+        let repair = |job: &mut Job<RarRecovery>| {
+            job.object
+                .repair(&mut job.store, weaver_graph::Budget::default())
+        };
+        assert_eq!(repair(&mut job), RepairOutcome::Waiting);
+        let expected = match other {
+            Some(other) => vec![
+                Seek::deferred(copy, whole),
+                Seek::recovery(other, whole, Weight::FIRST),
+            ],
+            None => vec![Seek::recovery(copy, whole, Weight::FIRST)],
+        };
+        assert_eq!(wants(&job.object), expected);
+        if other.is_none() {
+            job.object.volume_closed(copy, &mut Vec::new());
+            assert_eq!(
+                repair(&mut job),
+                RepairOutcome::Impossible {
+                    damaged: 2,
+                    reachable: 1
+                }
+            );
+        }
+    }
 }
 
 // A RAR3 recovery volume says what it is at its end: the footer is wanted
