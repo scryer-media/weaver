@@ -2360,3 +2360,331 @@ async fn no_keepalive_is_written_when_the_check_ends_before_one_is_due() {
     drop(handle);
     session.stop().await;
 }
+
+// A peer that connects for a magnet whose fetch `session` holds, from
+// `addr` under the peer id `id`; our end of it.
+fn hand_to_fetch_from(
+    session: &Session,
+    addr: &str,
+    info_hash: super::Id20,
+    id: u8,
+) -> tokio::io::DuplexStream {
+    let Some(super::Target::Fetching(magnet)) = session.db.read().target_of(info_hash) else {
+        panic!("the fetch is not registered");
+    };
+    let (mut checked, theirs) = incoming(addr, info_hash);
+    checked.handshake = crate::peer_protocol::Handshake::new(info_hash, super::Id20::new([id; 20]));
+    let slot = session.connection_slots.try_accept().unwrap();
+    session.hand_to_fetch(&magnet, checked, slot, None);
+    theirs
+}
+
+// Until `fetched` holds `n` connections.
+async fn holding(fetched: &super::FetchHandover, n: usize) {
+    while fetched.connections() < n {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(fetched.connections(), n);
+}
+
+// A magnet's metadata fetched by a list-only add, and the torrent added
+// from it after, are one torrent to its peers, as a magnet added once is
+// (libtorrent `torrent::set_metadata` keeps the connections): a seeder that
+// dialled the downloader during the fetch gives it the content over that
+// connection, and one that dials between the two adds is taken, kept, and
+// gives it the content the same way. No seeder takes a connection from
+// the downloader.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fetch_left_for_a_second_add_brings_its_connections_and_those_in_between()
+-> anyhow::Result<()> {
+    use crate::{
+        core::torrent_metainfo,
+        session_stats::incoming::IncomingEnd,
+        storage::StorageFactory,
+        tests::embedder_util::{MemoryStorageFactory, TestTorrent, isolated_session_opts},
+    };
+    use anyhow::Context;
+
+    let seeding = async |t: &TestTorrent, id: u8, to: std::net::SocketAddr| {
+        let seeder = Session::new_with_opts(
+            t.dir.path().into(),
+            SessionOptions {
+                identity: Some(crate::Identity {
+                    peer_id: super::Id20::new([id; 20]),
+                    ..Default::default()
+                }),
+                ..isolated_session_opts(true)
+            },
+        )
+        .await?;
+        seeder
+            .add_torrent(
+                AddTorrent::from_bytes(t.torrent.clone()),
+                Some(AddTorrentOptions {
+                    output_folder: Some(t.dir.path().to_str().unwrap().to_owned()),
+                    overwrite: true,
+                    initial_peers: Some(vec![to]),
+                    ..Default::default()
+                }),
+            )
+            .await?
+            .into_handle()
+            .context("expected a handle")?
+            .wait_until_completed()
+            .await?;
+        anyhow::Ok(seeder)
+    };
+
+    for in_between in [false, true] {
+        let t = TestTorrent::new("fetch_left", 3 * 16384 + 100, 16384).await?;
+        let hashes = torrent_metainfo::torrent_from_bytes(&t.torrent)?.info_hashes;
+        let out = TempDir::with_prefix("fetch_left_out")?;
+        // Both seeders dial from the loopback address.
+        let downloader = Session::new_with_opts(
+            out.path().into(),
+            SessionOptions {
+                allow_multiple_connections_per_ip: true,
+                ..isolated_session_opts(true)
+            },
+        )
+        .await?;
+        let to = downloader
+            .listen_addr()
+            .context("downloader is not listening")?;
+        let add = fetching(
+            &downloader,
+            hashes,
+            AddTorrentOptions {
+                list_only: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        let first = seeding(&t, 0x5e, to).await?;
+        let AddTorrentResponse::ListOnly(mut listed) = add.await?? else {
+            anyhow::bail!("a list-only add lists");
+        };
+        let fetched = listed.fetched.take().context("the fetch is left")?;
+        let mut seeders = vec![first];
+        if in_between {
+            // Still registered: the peer is taken.
+            seeders.push(seeding(&t, 0x5f, to).await?);
+            holding(&fetched, 2).await;
+            // The content can come only over the connection taken in
+            // between.
+            seeders.remove(0).stop().await;
+        }
+
+        let storage = MemoryStorageFactory::default();
+        let handle = downloader
+            .add_torrent(
+                AddTorrent::from_bytes(listed.torrent_bytes.clone()),
+                Some(AddTorrentOptions {
+                    storage_factory: Some(storage.clone_box()),
+                    fetch_handover: Some(fetched),
+                    ..Default::default()
+                }),
+            )
+            .await?
+            .into_handle()
+            .context("expected a handle")?;
+        assert_eq!(downloader.db.read().fetching_count(), 0);
+        handle.wait_until_completed().await?;
+        assert!(storage.log.file_contents(0) == t.content, "content differs");
+        assert_eq!(
+            ended(&downloader, IncomingEnd::Accepted),
+            1 + u64::from(in_between),
+            "{in_between}"
+        );
+        for seeder in &seeders {
+            assert_eq!(ended(seeder, IncomingEnd::Accepted), 0, "{in_between}");
+        }
+        for seeder in seeders {
+            seeder.stop().await;
+        }
+        downloader.stop().await;
+    }
+    Ok(())
+}
+
+// What a list-only add's fetch leaves keeps its connections alive from the
+// add's return, and keeps the fetch registered: a peer that connects for
+// the magnet then is taken and kept alive with them. Dropped with no
+// second add, it closes them all, which ends the task that kept them and
+// the one that took peers, and releases the registration: the hash names
+// nothing.
+#[tokio::test(start_paused = true)]
+async fn a_fetch_left_and_dropped_closes_its_connections_and_releases_its_hash() {
+    use crate::{
+        peer_info_reader::tests::{MockPeer, metadata},
+        peer_protocol::Message,
+        tests::embedder_util::isolated_session_opts,
+    };
+
+    let (info, hashes) = metadata(10);
+    let v1 = hashes.v1.unwrap();
+    let dir = TempDir::with_prefix("fetch_left_dropped").unwrap();
+    let session = Session::new_with_opts(dir.path().into(), isolated_session_opts(true))
+        .await
+        .unwrap();
+    let add = fetching(
+        &session,
+        hashes,
+        AddTorrentOptions {
+            list_only: true,
+            ..in_memory()
+        },
+    )
+    .await;
+    let mut first = MockPeer::answered(hand_to_fetch_from(&session, "10.0.0.1:6881", v1, 7)).await;
+    first
+        .send_extended_handshake(u32::try_from(info.len()).unwrap())
+        .await;
+    let (_, piece) = first.read_until_metadata_request().await;
+    first.send_piece(&info, piece.unwrap()).await;
+    let Ok(Ok(AddTorrentResponse::ListOnly(mut listed))) = add.await else {
+        panic!("a list-only add lists");
+    };
+    let fetched = listed.fetched.take().expect("the fetch is left");
+    assert_eq!(session.db.read().fetching_count(), 1);
+
+    let mut later = MockPeer::answered(hand_to_fetch_from(&session, "10.0.0.2:6881", v1, 8)).await;
+    holding(&fetched, 2).await;
+    let keepalive = |msg: &Message| matches!(msg, Message::KeepAlive);
+    for peer in [&mut first, &mut later] {
+        let (sent, came) = peer.read_until(keepalive).await;
+        assert!(came, "{sent:?}");
+    }
+
+    drop(fetched);
+    assert_eq!(session.db.read().fetching_count(), 0);
+    assert!(session.db.read().target_of(v1).is_none());
+    // Closed. The connections lived in the keepalive task, which ends as
+    // the last owner of what holds it lets go, the task taking peers being
+    // one: both have ended once the connections close.
+    for peer in [&mut first, &mut later] {
+        let (sent, came) = peer.read_until(|_| false).await;
+        assert!(!came);
+        assert!(sent.iter().all(|msg| msg == "KeepAlive"), "{sent:?}");
+    }
+    session.stop().await;
+}
+
+// A private magnet fetched by a list-only add and added from its metadata
+// after goes on with what one added once does: the connections to the
+// peers its trackers or the operator named, and those peers opened, during
+// the fetch or between the adds. One to a peer found elsewhere closes. The
+// torrent's own extended handshake names no metadata size, no ut_metadata
+// and no ut_pex, and it serves its metadata to no peer.
+#[tokio::test(start_paused = true)]
+async fn a_private_fetch_left_for_a_second_add_brings_only_named_and_incoming_connections() {
+    use crate::{
+        buffers::ByteBuf,
+        peer_info_reader::tests::MockPeer,
+        peer_protocol::{
+            Message,
+            extended::{ExtendedMessage, handshake::ExtendedHandshake},
+        },
+    };
+
+    let (info, hashes) = private_metadata();
+    let v1 = hashes.v1.unwrap();
+    let named: std::net::SocketAddr = "127.0.0.1:6881".parse().unwrap();
+    let found: std::net::SocketAddr = "127.0.0.2:6881".parse().unwrap();
+    let dir = TempDir::with_prefix("private_fetch_left").unwrap();
+    let (session, mut dials) = dialling(&dir).await;
+    let options = || AddTorrentOptions {
+        initial_peers: Some(vec![named, found]),
+        found_peers: vec![found],
+        ..in_memory()
+    };
+    let add = fetching(
+        &session,
+        hashes,
+        AddTorrentOptions {
+            list_only: true,
+            ..options()
+        },
+    )
+    .await;
+    let no_ut_metadata = || {
+        let mut handshake = ExtendedHandshake::new();
+        handshake.m.ut_metadata = None;
+        Message::Extended(ExtendedMessage::Handshake(handshake))
+    };
+    let mut opened = MockPeer::answered(hand_to_fetch_from(&session, "10.0.0.1:6881", v1, 7)).await;
+    opened.send(Message::HaveAll).await;
+    opened.send(Message::Unchoke).await;
+    opened.send(no_ut_metadata()).await;
+
+    let mut peers = std::collections::HashMap::new();
+    for _ in 0..2 {
+        let (addr, stream) = dials.recv().await.unwrap();
+        let mut peer = MockPeer::greet(stream, hashes).await;
+        peer.send(Message::Bitfield(ByteBuf(&[0x80]))).await;
+        peer.send(Message::Unchoke).await;
+        if addr == named {
+            peer.send_extended_handshake(u32::try_from(info.len()).unwrap())
+                .await;
+        } else {
+            peer.send(no_ut_metadata()).await;
+        }
+        peers.insert(addr, peer);
+    }
+    let mut named_peer = peers.remove(&named).unwrap();
+    let mut found_peer = peers.remove(&found).unwrap();
+    let (before, piece) = named_peer.read_until_metadata_request().await;
+    named_peer.send_piece(&info, piece.unwrap()).await;
+    let Ok(Ok(AddTorrentResponse::ListOnly(mut listed))) = add.await else {
+        panic!("a list-only add lists");
+    };
+    let fetched = listed.fetched.take().expect("the fetch is left");
+
+    // A peer that connects between the two adds.
+    let mut between =
+        MockPeer::answered(hand_to_fetch_from(&session, "10.0.0.2:6881", v1, 8)).await;
+    between.send(Message::HaveAll).await;
+    between.send(Message::Unchoke).await;
+    between.send(no_ut_metadata()).await;
+    // The named peer's, the opened one's and this one's.
+    holding(&fetched, 3).await;
+
+    let handle = session
+        .add_torrent(
+            AddTorrent::from_bytes(listed.torrent_bytes.clone()),
+            Some(AddTorrentOptions {
+                fetch_handover: Some(fetched),
+                ..options()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+
+    let interested = |msg: &Message| matches!(msg, Message::Interested);
+    let mut after = Vec::new();
+    for peer in [&mut named_peer, &mut opened, &mut between] {
+        let (sent, came) = peer.read_until(interested).await;
+        assert!(came, "{sent:?}");
+        after.push(sent);
+    }
+    let (found_after, came) = found_peer.read_until(interested).await;
+    assert!(!came, "{found_after:?}");
+
+    for msg in before.iter().chain(after.iter().flatten()) {
+        assert!(
+            !msg.starts_with("Extended(UtMetadata(Data"),
+            "metadata served: {msg}"
+        );
+    }
+    for sent in &after {
+        let live = sent.iter().rev().find(|msg| is_extended_handshake(msg));
+        let live = live.unwrap();
+        for absent in ["metadata_size: None", "ut_metadata: None", "ut_pex: None"] {
+            assert!(live.contains(absent), "{absent}: {live}");
+        }
+    }
+    drop(handle);
+    session.stop().await;
+}

@@ -5,6 +5,7 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
+use super::FetchHandover;
 use super::peer_sources::MetadataFetch;
 use std::{
     borrow::Cow,
@@ -247,6 +248,12 @@ pub struct AddTorrentOptions {
     /// paused add, or one that fails, drops it, which sends `stopped`.
     #[serde(skip)]
     pub tracker_handover: Option<TrackerHandover>,
+    /// The connections and the peer list a metadata fetch of this torrent
+    /// on this session left (see [`ListOnlyResponse::fetched`]): a run
+    /// started by this add goes on with them, as one added with the magnet
+    /// does. Passed when [`Self::tracker_handover`] is.
+    #[serde(skip)]
+    pub fetch_handover: Option<FetchHandover>,
 }
 
 const fn v1_hashes_disabled_by_default() -> bool {
@@ -295,6 +302,7 @@ impl Default for AddTorrentOptions {
             ssl_identity: None,
             metadata_fetch: None,
             tracker_handover: None,
+            fetch_handover: None,
         }
     }
 }
@@ -320,6 +328,10 @@ pub struct ListOnlyResponse {
     /// [`AddTorrentOptions::tracker_handover`]). Dropping it first sends
     /// `stopped`. None when the metadata was given or trackers are off.
     pub trackers: Option<TrackerHandover>,
+    /// What the metadata fetch left for the run that follows on this
+    /// session (see [`AddTorrentOptions::fetch_handover`]). None when the
+    /// metadata was given.
+    pub fetched: Option<FetchHandover>,
 }
 
 #[allow(clippy::large_enum_variant)]

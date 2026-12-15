@@ -287,11 +287,13 @@ async fn parse_off(bytes: &Bytes) -> Result<Parsed, AddError> {
 
 // A magnet's metadata fetch on its route's session, for the run that
 // follows it: the session, the identity its trackers heard `started` under,
-// and its tracker task.
+// its tracker task, and its connections and peers. Dropping it lets them
+// go: the trackers hear `stopped`, the connections close.
 pub struct Fetched {
     pub(super) session: Arc<Session>,
     pub(super) identity: Identity,
-    pub(super) trackers: weaver_torrent::tracker::TrackerHandover,
+    pub(super) trackers: Option<weaver_torrent::tracker::TrackerHandover>,
+    pub(super) live: Option<weaver_torrent::FetchHandover>,
 }
 
 // A magnet's metadata fetch: running, or ended by a pause, which a resume
@@ -1034,12 +1036,13 @@ impl TorrentService {
                 return;
             }
         };
-        // The fetch's trackers go to the attach, which takes them over or
-        // lets them go.
-        let fetched = listed.trackers.map(|trackers| Fetched {
+        // The fetch's trackers, connections and peers go to the attach,
+        // which takes them over or lets them go.
+        let fetched = (listed.trackers.is_some() || listed.fetched.is_some()).then(|| Fetched {
             session,
             identity,
-            trackers,
+            trackers: listed.trackers,
+            live: listed.fetched,
         });
         // The link's web seeds are stored in the metainfo, and the levels
         // its `so=` gave its files go with it.
@@ -1223,8 +1226,47 @@ impl TorrentService {
         // An SSL torrent's trackers hear it only as it goes live, under its
         // own identity: the fetch's trackers are let go here.
         let fetched = fetched.filter(|_| !parsed.ssl);
+        // A run that would take over the fetch is judged with its disk
+        // known, so a look still out does not join it paused and send its
+        // trackers `stopped` and `started` again.
+        if fetched.is_some() {
+            self.placed_before_joining(job_id).await;
+        }
         self.attach(job_id, fetched).await;
         Ok(())
+    }
+
+    // Until the look for the disk of `job_id`'s folder, which handing it its
+    // store began, has ended, or the torrent is gone or no longer resumed.
+    // The look rings `disk_waits_moved` as it ends, a pause or a removal
+    // rings `left_running`. The look waits on its device look's deadline at
+    // the longest, so this wait is as long as one look.
+    async fn placed_before_joining(&self, job_id: JobId) {
+        let mut moved = self.inner.disk_waits_moved.subscribe();
+        loop {
+            let left = self.inner.left_running.notified();
+            tokio::pin!(left);
+            left.as_mut().enable();
+            moved.borrow_and_update();
+            {
+                let live = self.inner.live.lock().await;
+                let Some(torrent) = live.get(&job_id) else {
+                    return;
+                };
+                if !torrent.resumed()
+                    || torrent
+                        .intake
+                        .as_ref()
+                        .is_none_or(|intake| !intake.room().placing())
+                {
+                    return;
+                }
+            }
+            tokio::select! {
+                _ = moved.changed() => {}
+                () = &mut left => {}
+            }
+        }
     }
 
     // Fetch a stored magnet's metainfo again, on its route's session once

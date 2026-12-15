@@ -100,6 +100,7 @@ pub(crate) async fn read_metainfo_from_peer(
         connector,
         client_name_and_version,
         None,
+        false,
     )
     .await
 }
@@ -129,6 +130,38 @@ pub(crate) async fn read_metainfo_from_incoming(
         connector,
         client_name_and_version,
         Some(incoming),
+        false,
+    )
+    .await
+}
+
+/// [`read_metainfo_from_incoming`] once `fetch` has its metadata: the
+/// connection is answered with the handshakes a fetch's connection gives,
+/// and kept as soon as the peer's handshake is in, as a fetch's connections
+/// are kept as it ends (libtorrent: a torrent whose metadata is in takes a
+/// peer that connects to it).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn keep_incoming_after(
+    incoming: CheckedIncomingConnection,
+    peers: Arc<PeerStates>,
+    peer_id: Id20,
+    fetch: Arc<MetadataFetch>,
+    peer_connection_options: Option<PeerConnectionOptions>,
+    spawner: BlockingSpawner,
+    connector: Arc<StreamConnector>,
+    client_name_and_version: String,
+) -> anyhow::Result<Fetched> {
+    read_metainfo_over(
+        incoming.addr,
+        peers,
+        peer_id,
+        fetch,
+        peer_connection_options,
+        spawner,
+        connector,
+        client_name_and_version,
+        Some(incoming),
+        true,
     )
     .await
 }
@@ -211,7 +244,8 @@ impl std::fmt::Debug for KeptConnection {
 /// opened. Once the metadata is in, over it or another, the connection is
 /// handed over whole, to be the torrent's own (libtorrent
 /// `torrent::set_metadata` keeps every connection, and `torrent::init`
-/// initializes each).
+/// initializes each). With the metadata `in_hand` before it began, the
+/// connection is handed over once the peer's handshake is in.
 #[allow(clippy::too_many_arguments)]
 async fn read_metainfo_over(
     addr: SocketAddr,
@@ -223,6 +257,7 @@ async fn read_metainfo_over(
     connector: Arc<StreamConnector>,
     client_name_and_version: String,
     incoming: Option<CheckedIncomingConnection>,
+    in_hand: bool,
 ) -> anyhow::Result<Fetched> {
     let (result_tx, mut result_rx) = tokio::sync::oneshot::channel::<
         Result<(TorrentMetaV1Info<ByteBufOwned>, ByteBufOwned), crate::bencode::DeserializeError>,
@@ -239,6 +274,7 @@ async fn read_metainfo_over(
         kept: false,
     };
     let standing = fetch.stand();
+    let handshaken = Arc::new(Notify::new());
     let handler = Handler {
         addr,
         incoming: incoming.is_some(),
@@ -253,6 +289,7 @@ async fn read_metainfo_over(
         peer_ut_metadata: AtomicBool::new(false),
         standing: standing.clone(),
         named_size: AtomicBool::new(false),
+        handshaken: handshaken.clone(),
     };
     let connection = PeerConnection::new(
         addr,
@@ -284,7 +321,8 @@ async fn read_metainfo_over(
             fetch.finish();
             Some(metadata)
         }
-        () = fetch.finished() => None,
+        () = fetch.finished(), if !in_hand => None,
+        () = handshaken.notified(), if in_hand => None,
         () = standing.evict.notified() => return Ok(Fetched::Evicted),
         whatever = &mut connection_runner => match whatever {
             Ok(_) => anyhow::bail!("connection runner completed first"),
@@ -952,6 +990,8 @@ struct Handler {
     standing: Arc<Standing>,
     /// The peer named a metadata_size: a later handshake changes nothing.
     named_size: AtomicBool,
+    /// Told once the peer's handshake is in.
+    handshaken: Arc<Notify>,
 }
 
 impl Handler {
@@ -1025,6 +1065,7 @@ impl PeerConnectionHandler for Handler {
             self.standing.show(Shown::NoUtMetadata);
         }
         self.transport.store(kind as u8 + 1, Ordering::Relaxed);
+        self.handshaken.notify_one();
         Ok(())
     }
 

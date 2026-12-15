@@ -17,7 +17,7 @@ use tracing::{Instrument, debug, debug_span};
 use crate::core::hash_id::Id20;
 use crate::{
     peer_connection::PeerConnectionOptions,
-    peer_info_reader::{self, Fetched, KeptConnection, MetadataFetch},
+    peer_info_reader::{self, Fetched, KeptConnection, KeptWhileChecking, MetadataFetch},
     session::IncomingForFetch,
     session_stats::incoming::IncomingEnd,
     spawn_utils::BlockingSpawner,
@@ -25,7 +25,7 @@ use crate::{
     torrent_state::live::peers::{
         IncomingRefused, NextCandidate, PeerList, PeerStates, connect_order::ConnectOrder,
     },
-    type_aliases::PeerSourceFlag,
+    type_aliases::{PeerHandle, PeerSourceFlag},
 };
 
 #[derive(Debug)]
@@ -40,6 +40,9 @@ pub enum ReadMetainfoResult<Rx> {
         peers: PeerList,
         /// The fetch's connections, handed over to be the torrent's.
         kept: Vec<KeptConnection>,
+        /// Where the connections peers open to the magnet still come,
+        /// while the fetch is registered.
+        incoming: Option<tokio::sync::mpsc::Receiver<IncomingForFetch>>,
     },
     ChannelClosed {
         #[allow(dead_code)]
@@ -179,28 +182,9 @@ pub(crate) async fn read_metainfo_from_peer_receiver<
                     () = fetch.finished() => return Ok(Fetched::LetGo),
                 },
             };
-            let ret = match home.clone().filter(|home| runs_elsewhere(Some(home))) {
-                // A uTP stream runs on its own thread.
-                Some(home) => {
-                    let mut task = AbortOnDrop(home.spawn(read));
-                    match (&mut task.0).await {
-                        Ok(ret) => ret,
-                        Err(e) => Err(anyhow::anyhow!("incoming metadata connection: {e}")),
-                    }
-                }
-                None => read.await,
-            }
-            .with_context(|| format!("error reading metainfo from incoming {addr}"));
+            let ret = on_home(addr, slot, home, read).await;
             drop(token);
-            // A connection kept takes its place under the session's cap
-            // with it.
-            ret.map(|fetched| {
-                fetched.map_kept(|mut kept| {
-                    kept.slot = Some(slot);
-                    kept.home = home;
-                    kept
-                })
-            })
+            ret
         };
         Some((addr, answer))
     };
@@ -216,15 +200,144 @@ pub(crate) async fn read_metainfo_from_peer_receiver<
     )
     .await
     {
-        (Some(((info, info_bytes), kept)), rx, seen, peers) => ReadMetainfoResult::Found {
-            info,
-            info_bytes,
-            rx,
-            seen,
-            peers,
-            kept,
-        },
-        (None, _, seen, _) => ReadMetainfoResult::ChannelClosed { seen },
+        (Some(((info, info_bytes), kept)), rx, seen, peers, incoming) => {
+            ReadMetainfoResult::Found {
+                info,
+                info_bytes,
+                rx,
+                seen,
+                peers,
+                kept,
+                incoming,
+            }
+        }
+        (None, _, seen, _, _) => ReadMetainfoResult::ChannelClosed { seen },
+    }
+}
+
+// `read`, a connection a peer opened, run on the thread its uTP stream
+// runs on, if another; a connection kept takes its place under the
+// session's cap, `slot`, with it.
+async fn on_home(
+    addr: SocketAddr,
+    slot: crate::connection_slots::ConnectionSlot,
+    home: Option<tokio::runtime::Handle>,
+    read: impl Future<Output = anyhow::Result<Fetched>> + Send + 'static,
+) -> anyhow::Result<Fetched> {
+    let ret = match home.clone().filter(|home| runs_elsewhere(Some(home))) {
+        // A uTP stream runs on its own thread.
+        Some(home) => {
+            let mut task = AbortOnDrop(home.spawn(read));
+            match (&mut task.0).await {
+                Ok(ret) => ret,
+                Err(e) => Err(anyhow::anyhow!("incoming metadata connection: {e}")),
+            }
+        }
+        None => read.await,
+    }
+    .with_context(|| format!("error reading metainfo from incoming {addr}"));
+    ret.map(|fetched| {
+        fetched.map_kept(|mut kept| {
+            kept.slot = Some(slot);
+            kept.home = home;
+            kept
+        })
+    })
+}
+
+/// What a fetch that has its metadata answers a peer that connects to it
+/// with, while it stays registered.
+pub(crate) struct LateIncoming {
+    pub incoming: tokio::sync::mpsc::Receiver<IncomingForFetch>,
+    pub peer_id: Id20,
+    pub fetch: Arc<MetadataFetch>,
+    pub peer_opts: PeerConnectionOptions,
+    pub connector: Arc<StreamConnector>,
+    pub client_name_and_version: String,
+}
+
+/// Takes each connection a peer opens to a magnet whose metadata is in,
+/// from `late`, into `kept`, as the fetch took the connections peers opened
+/// to it: under the fetch's 128 connections, kept ones and those handshaking
+/// together, one to an address, its peer on `peers`, each keeping its
+/// frames within [`crate::read_buf::FRAME_RECORD_LIMIT`]. Once `stop` is
+/// sent or dropped, takes no more, and ends once those it took are kept or
+/// gone.
+pub(crate) async fn keep_late_incoming(
+    late: LateIncoming,
+    peers: Arc<PeerStates>,
+    kept: Arc<KeptWhileChecking>,
+    mut stop: tokio::sync::oneshot::Receiver<()>,
+) {
+    let LateIncoming {
+        mut incoming,
+        peer_id,
+        fetch,
+        peer_opts,
+        connector,
+        client_name_and_version,
+    } = late;
+    let mut answering = FuturesUnordered::new();
+    let mut stopping = false;
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut stop, if !stopping => {
+                stopping = true;
+                incoming.close();
+            }
+            Some((addr, answer)) = answering.next(), if !answering.is_empty() => match answer {
+                Ok(Fetched::Kept(handed) | Fetched::Metadata(_, Some(handed))) => kept.add(handed),
+                Ok(Fetched::Metadata(_, None) | Fetched::Evicted | Fetched::LetGo) => {
+                    peers.with_peer_mut(PeerHandle::from(addr), "metadata_room", |peer| {
+                        peers.connection_closed(peer, Instant::now(), false, false)
+                    });
+                }
+                Err(e) => failed(&peers, addr, &e, &|_| false),
+            },
+            Some(handed) = incoming.recv() => {
+                let IncomingForFetch { checked, slot, home, our_port, stats } = handed;
+                let (addr, kind) = (checked.addr, checked.kind);
+                if kept.len() + answering.len() >= MAX_METADATA_CONNECTIONS {
+                    debug!(%addr, "the fetch holds as many connections as it may, refusing incoming peer");
+                    stats.incoming.ended(kind, IncomingEnd::TorrentLimit);
+                    continue;
+                }
+                let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+                match peers.add_incoming(addr, checked.handshake.peer_id, tx, kind, our_port) {
+                    Ok(counters) => {
+                        crate::torrent_state::utils::atomic_inc(&counters.incoming_connections);
+                    }
+                    Err(refused) => {
+                        let end = match refused {
+                            IncomingRefused::AlreadyActive(already) => {
+                                stats.incoming.already(kind, already);
+                                IncomingEnd::AlreadyConnected
+                            }
+                            IncomingRefused::ListFull => IncomingEnd::TorrentLimit,
+                            IncomingRefused::Banned => IncomingEnd::Banned,
+                        };
+                        debug!(%addr, ?end, "refusing incoming peer");
+                        stats.incoming.ended(kind, end);
+                        continue;
+                    }
+                }
+                stats.incoming.ended(kind, IncomingEnd::Accepted);
+                let read = peer_info_reader::keep_incoming_after(
+                    checked,
+                    peers.clone(),
+                    peer_id,
+                    fetch.clone(),
+                    Some(peer_opts),
+                    BlockingSpawner::new(1),
+                    connector.clone(),
+                    client_name_and_version.clone(),
+                )
+                .instrument(debug_span!("keep_incoming_after", ?addr));
+                answering.push(async move { (addr, on_home(addr, slot, home, read).await) });
+            }
+            else => return,
+        }
     }
 }
 
@@ -276,7 +389,7 @@ where
     F: Fn(SocketAddr, &Arc<PeerStates>) -> Fut,
     Fut: Future<Output = anyhow::Result<Fetched<T, P>>>,
 {
-    first_answer_with(
+    let (found, addrs, seen, list, _) = first_answer_with(
         list,
         order,
         addrs,
@@ -290,11 +403,12 @@ where
             )>
         },
     )
-    .await
+    .await;
+    (found, addrs, seen, list)
 }
 
 /// [`first_answer`], with the connections peers open to us, from
-/// `incoming`, each joining as `take` lets it.
+/// `incoming`, each joining as `take` lets it; `incoming` is given back.
 async fn first_answer_with<A, T, P, F, Fut, In, G, InFut>(
     list: PeerList,
     order: ConnectOrder,
@@ -303,7 +417,13 @@ async fn first_answer_with<A, T, P, F, Fut, In, G, InFut>(
     ask: F,
     mut incoming: Option<tokio::sync::mpsc::Receiver<In>>,
     take: G,
-) -> (Option<(T, Vec<P>)>, A, HashSet<SocketAddr>, PeerList)
+) -> (
+    Option<(T, Vec<P>)>,
+    A,
+    HashSet<SocketAddr>,
+    PeerList,
+    Option<tokio::sync::mpsc::Receiver<In>>,
+)
 where
     A: Stream<Item = (SocketAddr, PeerSourceFlag)> + Unpin,
     F: Fn(SocketAddr, &Arc<PeerStates>) -> Fut,
@@ -410,6 +530,7 @@ where
         addrs,
         seen,
         peers.idle_list(),
+        incoming,
     )
 }
 

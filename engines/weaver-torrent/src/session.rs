@@ -299,6 +299,114 @@ impl Drop for FetchRegistration {
     }
 }
 
+/// A magnet's metadata fetch as it stands once the metadata is in, held for
+/// the run that follows on this session: pass it to that run's add in
+/// [`AddTorrentOptions::fetch_handover`], beside its
+/// [`AddTorrentOptions::tracker_handover`]. The run goes on with the
+/// fetch's connections and its peer list, as a run added with the magnet
+/// does (libtorrent `torrent::set_metadata` keeps both).
+///
+/// While held, the fetch stays registered under the link's ids, so a peer
+/// that connects for the magnet is taken as the fetch took one and kept
+/// with the others. It holds at most the fetch's 128 connections, each with
+/// its frames kept within [`crate::read_buf::FRAME_RECORD_LIMIT`], about
+/// 34 MiB in all at the bound, a keepalive written through each on a live
+/// connection's schedule, up to 8 connections waiting to be taken, and the
+/// fetch's peer list, within its own bound. It holds them for as long as
+/// it is held: no timer of its own ends it. Dropping it closes the
+/// connections, with no failure counted against their peers, releases the
+/// registration, and ends its tasks.
+pub struct FetchHandover {
+    // Dropped before the registration, so the tasks end first.
+    late: Option<LateTask>,
+    kept: Arc<crate::peer_info_reader::KeptWhileChecking>,
+    peers: Arc<crate::torrent_state::live::peers::PeerStates>,
+    registration: Option<FetchRegistration>,
+}
+
+struct LateTask {
+    stop: tokio::sync::oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for LateTask {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl FetchHandover {
+    // What a fetch left, its connections kept alive from now under
+    // `peer_opts`, and the peers that connect for the magnet taken from
+    // `late` while it is registered.
+    fn new(
+        registration: Option<FetchRegistration>,
+        kept: Vec<crate::peer_info_reader::KeptConnection>,
+        list: PeerList,
+        peer_opts: &PeerConnectionOptions,
+        late: Option<crate::dht_utils::LateIncoming>,
+    ) -> Self {
+        let kept = Arc::new(crate::peer_info_reader::KeptWhileChecking::alive(
+            kept, peer_opts,
+        ));
+        // As the fetch's list did: no pieces yet, and one connection to an
+        // address.
+        let peers = Arc::new(
+            crate::torrent_state::live::peers::PeerStates::founded_on(list, Default::default(), 0)
+                .allowing_multiple_connections_per_ip(Arc::new(
+                    std::sync::atomic::AtomicBool::new(true),
+                )),
+        );
+        let late = late.filter(|_| registration.is_some()).map(|late| {
+            let (stop, stopped) = tokio::sync::oneshot::channel();
+            LateTask {
+                stop,
+                task: tokio::spawn(crate::dht_utils::keep_late_incoming(
+                    late,
+                    peers.clone(),
+                    kept.clone(),
+                    stopped,
+                )),
+            }
+        });
+        Self {
+            late,
+            kept,
+            peers,
+            registration,
+        }
+    }
+
+    // The registration, the connections and the peer list, for the run's
+    // add: the fetch takes no peer that connects from now, and those it
+    // was taking are kept or let go first.
+    async fn into_parts(
+        mut self,
+    ) -> (
+        Option<FetchRegistration>,
+        Vec<crate::peer_info_reader::KeptConnection>,
+        PeerList,
+    ) {
+        if let Some(mut late) = self.late.take() {
+            let (stop, _) = tokio::sync::oneshot::channel();
+            let _ = std::mem::replace(&mut late.stop, stop).send(());
+            let _ = (&mut late.task).await;
+        }
+        self.kept.stop().await;
+        (
+            self.registration.take(),
+            self.kept.take(),
+            self.peers.idle_list(),
+        )
+    }
+
+    /// How many connections it holds, as last counted.
+    #[cfg(test)]
+    pub(crate) fn connections(&self) -> usize {
+        self.kept.len()
+    }
+}
+
 /// Each torrent's 20-byte ids, and `HASH('req2', id)` an encryption
 /// handshake names each by, so an accepted connection finds its torrent
 /// in one lookup (libtorrent `torrent_list::find_obfuscated`); and how many
@@ -1010,6 +1118,11 @@ pub(crate) struct ResolveMagnetResult {
     pub registration: Option<FetchRegistration>,
     /// The fetch's connections, handed over to be the torrent's.
     pub kept: Vec<crate::peer_info_reader::KeptConnection>,
+    /// Where peers that connect for the magnet still come while the fetch
+    /// is registered, and what they are answered with.
+    pub late: Option<crate::dht_utils::LateIncoming>,
+    /// The torrent's peer options over the session's.
+    pub peer_opts: PeerConnectionOptions,
 }
 
 /// What resolving a magnet came to.

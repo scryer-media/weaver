@@ -70,6 +70,7 @@ mod scale_bench;
 mod scripts;
 mod settings;
 mod trackers;
+mod two_adds;
 mod unpacking;
 mod views;
 

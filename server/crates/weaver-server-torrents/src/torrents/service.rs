@@ -1028,6 +1028,10 @@ pub struct Inner {
     // or ended, or a torrent's disk became known.
     pub disk_waits: Mutex<BTreeMap<JobId, DiskWait>>,
     pub disk_waits_moved: watch::Sender<u64>,
+    // Rung when a torrent is paused or leaves the service: a magnet whose
+    // run waits for its disk to be known before it takes over its fetch
+    // stops waiting then.
+    pub left_running: Notify,
     // Torrents whose start their root's disk had no room for wait, by the
     // start rule's wait every kind of job shares: one per root, in
     // `StorageRoot::ALL`'s order.
@@ -1147,6 +1151,7 @@ impl TorrentService {
                 tick_hold: Arc::default(),
                 disk_waits: Mutex::default(),
                 disk_waits_moved: watch::channel(0).0,
+                left_running: Notify::new(),
                 #[cfg(any(test, feature = "test-support"))]
                 settled: watch::channel(0).0,
                 #[cfg(any(test, feature = "test-support"))]
@@ -1442,6 +1447,7 @@ impl TorrentService {
     // not bring it back.
     fn unlive(&self, live: &mut BTreeMap<JobId, Live>, job_id: JobId) -> Option<Live> {
         let torrent = live.remove(&job_id)?;
+        self.inner.left_running.notify_waiters();
         let mut marks = locked(&self.inner.load_marks);
         if self.loading() || marks.readers > 0 {
             marks.gone.insert(job_id);
@@ -1543,6 +1549,9 @@ impl TorrentService {
         torrent.record.kept = KeptIntent::Intent(intent);
         if let Some(tee) = torrent.store.as_ref().and_then(|store| store.tee()) {
             tee.hold_own_clock(intent == TorrentIntent::Paused);
+        }
+        if intent != TorrentIntent::Resumed {
+            self.inner.left_running.notify_waiters();
         }
         self.queue_resume(torrent, now, true)
     }

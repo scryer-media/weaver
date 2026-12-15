@@ -5,6 +5,7 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
+use super::FetchHandover;
 use super::options::AddTorrent;
 use super::options::AddTorrentOptions;
 use super::options::AddTorrentResponse;
@@ -32,7 +33,7 @@ use crate::core::{
     hash_id::InfoHashes,
     magnet::Magnet,
     net::NamedBy,
-    torrent_metainfo::{ValidatedTorrentMetaV1Info, WebSeed, WebSeedKind},
+    torrent_metainfo::{TorrentMetaV1Info, ValidatedTorrentMetaV1Info, WebSeed, WebSeedKind},
     v2_tree::torrent_name,
 };
 use crate::dht::Id20;
@@ -45,7 +46,7 @@ use crate::{
     limits::Limits,
     merge_streams::merge_streams,
     peer_connection::PeerConnectionOptions,
-    peer_info_reader::{self, FetchDht},
+    peer_info_reader::{self, FetchDht, KeptConnection},
     piece_priority::{
         FilePriority, file_priorities, file_to_piece_priorities, validate_piece_priorities,
         wanted_files,
@@ -424,6 +425,11 @@ impl Session {
         let mut registration = None;
         // The connections a metadata fetch kept, handed to the torrent.
         let mut fetch_connections = Vec::new();
+        // For a list-only add, where peers that connect for the magnet
+        // come once its metadata is in, and the options they are answered
+        // under.
+        let mut late = None;
+        let mut fetch_peer_opts = None;
 
         // The torrent's one peer list, from its first metadata connection to
         // its last connection (libtorrent `torrent::m_peer_list`, which
@@ -438,7 +444,7 @@ impl Session {
         // The tracker task of this torrent's metadata fetch, for the run
         // that follows: the caller's, or this magnet's own.
         let mut handover = opts.tracker_handover.take();
-        let (metadata, peer_list) = match metadata {
+        let (metadata, mut peer_list) = match metadata {
             // A private torrent saved while its list still owed its
             // untracked peers (a magnet's whose trackers had not answered)
             // owes them again: they stay until a tracker answers.
@@ -563,6 +569,10 @@ impl Session {
 
                 registration = resolved_magnet.registration;
                 seen_peers = resolved_magnet.seen_peers;
+                // A run of its own takes the peers that connect from its
+                // add; a list-only add's fetch takes them until then.
+                late = resolved_magnet.late.filter(|_| opts.list_only);
+                fetch_peer_opts = Some(resolved_magnet.peer_opts);
                 // The fetch's own discovery ends with it; its trackers carry
                 // on into the run.
                 drop(resolved_magnet.peer_rx);
@@ -581,27 +591,15 @@ impl Session {
                 // libtorrent takes a private torrent's incoming peers
                 // (`torrent::attach_peer` refuses only a peer its DHT, PEX
                 // or LSD sourced).
-                fetch_connections = resolved_magnet.kept;
-                let info = resolved_magnet.metadata.info.info();
-                if info.ssl_cert.is_some() {
-                    // An SSL torrent's connections are made under its
-                    // identity, which the fetch's were not.
-                    fetch_connections.clear();
-                } else if info.private {
-                    let named = resolved_magnet.peers.tracker_or_operator_named();
-                    fetch_connections.retain(|kept| {
-                        kept.handed.resumed.opened_by_peer
-                            || named.contains(&kept.handed.checked.addr)
-                    });
-                }
-                let peers = if info.private {
-                    let answered = handover
+                let (kept, peers) = carried_over(
+                    resolved_magnet.kept,
+                    resolved_magnet.peers,
+                    resolved_magnet.metadata.info.info(),
+                    handover
                         .as_ref()
-                        .is_some_and(|h| a_tracker_answered(&h.status().announces()));
-                    resolved_magnet.peers.taking_trackers_alone(answered)
-                } else {
-                    resolved_magnet.peers
-                };
+                        .is_some_and(|h| a_tracker_answered(&h.status().announces())),
+                );
+                fetch_connections = kept;
                 (resolved_magnet.metadata, peers)
             }
         };
@@ -609,6 +607,11 @@ impl Session {
         // are found as it goes live, under its identity. Its trackers hear
         // it as the torrent its metadata fetch announced: that fetch's task
         // carries on, starting from the peers it found.
+        // Whether a tracker of a fetch handed over has answered, as its
+        // task is taken.
+        let fetch_answered = handover
+            .as_ref()
+            .is_some_and(|h| a_tracker_answered(&h.status().announces()));
         let mut peer_rx = None;
         if !opts.paused && !opts.list_only && metadata.info.info().ssl_cert.is_none() {
             let private = metadata.info.info().private;
@@ -720,6 +723,9 @@ impl Session {
                 seen_peers,
                 web_seeds: opts.web_seeds,
                 trackers: handover,
+                fetched: fetch_peer_opts.map(|peer_opts| {
+                    FetchHandover::new(registration, fetch_connections, peer_list, &peer_opts, late)
+                }),
             }));
         }
 
@@ -739,6 +745,17 @@ impl Session {
         };
 
         let _permit = self.spawner.owned_permit().await?;
+
+        // A fetch handed over: its connections and its list are the run's
+        // as a magnet's own fetch's are, its registration released below.
+        // It takes no peer that connects from here.
+        if let Some(fetched) = opts.fetch_handover.take() {
+            let (fetch_registration, kept, list) = fetched.into_parts().await;
+            registration = fetch_registration;
+            let (kept, list) = carried_over(kept, list, metadata.info.info(), fetch_answered);
+            fetch_connections = kept;
+            peer_list = list;
+        }
 
         let (managed_torrent, metadata) = {
             let mut g = self.db.write();
@@ -898,6 +915,7 @@ impl Session {
             peer_opts,
             incoming: incoming_tx,
         }));
+        let late_fetch = fetch.clone();
         let registration = match registered {
             Registered::Fetch(key) => {
                 peers.incoming = Some(incoming_rx);
@@ -927,6 +945,7 @@ impl Session {
                 seen,
                 peers,
                 kept,
+                incoming,
             } => {
                 trace!(?info, "received result from DHT");
                 let info = info.validate()?;
@@ -948,6 +967,15 @@ impl Session {
                     },
                     registration,
                     kept,
+                    late: incoming.map(|incoming| crate::dht_utils::LateIncoming {
+                        incoming,
+                        peer_id: identity.peer_id,
+                        fetch: late_fetch,
+                        peer_opts,
+                        connector: self.connector.clone(),
+                        client_name_and_version: identity.version.clone(),
+                    }),
+                    peer_opts,
                 })))
             }
             ReadMetainfoResult::ChannelClosed { .. } => {
@@ -955,6 +983,43 @@ impl Session {
             }
         }
     }
+}
+
+/// The connections and the peer list a metadata fetch left, as the run of
+/// `info` takes them. The peers the fetch found stay on the list it wrote
+/// into, with what their connections left there. A private torrent's keeps
+/// those a tracker or the operator named; the others (the DHT's, local
+/// discovery's) leave once a tracker has answered, now when one already
+/// has (`answered`), else at the first answer. While none has, they stay, so
+/// a torrent whose trackers never answer still downloads.
+///
+/// Its connections go on with it, but for a private torrent's, only those
+/// to a peer a tracker or the operator named, or that the peer opened: one
+/// to a peer only the DHT, local discovery or peer exchange named closes.
+/// libtorrent takes a private torrent's incoming peers
+/// (`torrent::attach_peer` refuses only a peer its DHT, PEX or LSD
+/// sourced). An SSL torrent's connections are made under its identity,
+/// which the fetch's were not: none goes on.
+fn carried_over(
+    mut kept: Vec<KeptConnection>,
+    peers: PeerList,
+    info: &TorrentMetaV1Info<ByteBufOwned>,
+    answered: bool,
+) -> (Vec<KeptConnection>, PeerList) {
+    if info.ssl_cert.is_some() {
+        kept.clear();
+    } else if info.private {
+        let named = peers.tracker_or_operator_named();
+        kept.retain(|kept| {
+            kept.handed.resumed.opened_by_peer || named.contains(&kept.handed.checked.addr)
+        });
+    }
+    let peers = if info.private {
+        peers.taking_trackers_alone(answered)
+    } else {
+        peers
+    };
+    (kept, peers)
 }
 
 /// The peers a torrent's own list hands each of its runs: those it was

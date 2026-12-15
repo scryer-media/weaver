@@ -1156,6 +1156,7 @@ async fn test_a_magnets_fetch_and_its_run_are_one_torrent_to_its_tracker() -> an
                 identity: Some(fetched_as),
                 initial_peers: Some(vec![seeder_addr]),
                 tracker_handover: listed.trackers.take(),
+                fetch_handover: listed.fetched.take(),
                 ..Default::default()
             }),
         )
@@ -1334,6 +1335,7 @@ async fn test_a_magnets_run_starts_from_the_peers_its_fetchs_tracker_gave() -> a
                 tracker_tiers: Some(named(vec![vec![&url]])),
                 identity: Some(fetched_as),
                 tracker_handover: listed.trackers.take(),
+                fetch_handover: listed.fetched.take(),
                 ..Default::default()
             }),
         )
