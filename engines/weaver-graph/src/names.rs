@@ -1096,9 +1096,10 @@ const RESERVED: [&str; 5] = [
 // start at the root. A NUL, which no file system takes in a name, becomes
 // `_`. A part spelled like a drive (`C:`) is an ordinary directory where
 // paths have no drives; on Windows, where a colon in any part names a drive
-// (`C:`, `C:foo`) or a file's stream, every colon becomes `_`. A path that
-// starts at a reserved name starts at that name's first suffixed form
-// instead. A trailing separator, which names a directory, is kept.
+// (`C:`, `C:foo`) or a file's stream, every colon becomes `_`, as does every
+// character Windows refuses in a name. A path that starts at a reserved name
+// starts at that name's first suffixed form instead. A trailing separator,
+// which names a directory, is kept.
 fn confined(wanted: &str) -> String {
     confined_for(wanted, cfg!(windows))
 }
@@ -1165,11 +1166,13 @@ fn windows_device_name(part: &str) -> bool {
         )
 }
 
-// One character of a part of a confined name, as the file system takes it.
+// One character of a part of a confined name, as the file system takes it:
+// Windows refuses the control characters and `?*<>|"` in a name, and reads a
+// colon as a drive or a stream.
 fn confined_char(c: char, windows: bool) -> char {
     match c {
         '\0' => '_',
-        ':' if windows => '_',
+        ..' ' | ':' | '?' | '*' | '<' | '>' | '|' | '"' if windows => '_',
         c => c,
     }
 }
@@ -1306,6 +1309,15 @@ mod tests {
         assert_eq!(confined_for(name, true), safe);
         assert_eq!(confined_for(safe, true), safe);
         assert_eq!(confined_for(name, false), name);
+    }
+
+    #[test]
+    fn characters_windows_refuses_become_underscores_there_alone() {
+        let name = "Who? <1|2>/a*b\"c\u{1}d\u{1f}.mkv";
+        assert_eq!(confined_for(name, true), "Who_ _1_2_/a_b_c_d_.mkv");
+        assert_eq!(confined_for(name, false), name);
+        let plain = "Show (1) [x] & 'y' ~\u{7f}é.mkv";
+        assert_eq!(confined_for(plain, true), plain);
     }
 
     // One part of a path is numbered as the ledger numbers a name: the same

@@ -84,6 +84,20 @@ impl Rev {
         self.row.get_or_init(|| header::recovery_row(&self.front))
     }
 
+    // Whether the volume brings a parity row `seen` does not hold yet, which
+    // it then joins. A RAR3 volume tells no row here and counts as one of its
+    // own, and so does a RAR5 one still to come whose header is not read yet.
+    fn adds_row(&self, seen: &mut BTreeSet<u16>) -> bool {
+        if !self.front.starts_with(REV5_SIGN) {
+            return true;
+        }
+        match self.recovery_row() {
+            Read::Header(row) => seen.insert(*row),
+            Read::Short(_) => !self.closed,
+            Read::Not => false,
+        }
+    }
+
     // The header tells how much of the front it needs only as the front
     // grows, so the front takes from these bytes for as long as each read of
     // it asks for more and they reach: what it takes never depends on where
@@ -577,19 +591,36 @@ impl RarRecovery {
             .iter()
             .filter(|rev| {
                 let pending = include_pending && !rev.closed && !rev.lost;
-                if !(rev.usable() || pending) {
-                    return false;
-                }
-                if !rev.front.starts_with(REV5_SIGN) {
-                    return true;
-                }
-                match rev.recovery_row() {
-                    Read::Header(row) => seen.insert(*row),
-                    Read::Short(_) => pending,
-                    Read::Not => false,
-                }
+                (rev.usable() || pending) && rev.adds_row(&mut seen)
             })
             .count() as u64
+    }
+
+    // The `short` volumes still to come that are fetched next, by index: the
+    // ones that bring a row of their own first. A copy of a row in hand or
+    // already picked covers nothing more, so one is fetched only where the
+    // others do not reach.
+    fn picked(&self, short: u64) -> BTreeSet<usize> {
+        let short = usize::try_from(short).unwrap_or(usize::MAX);
+        if short == 0 {
+            return BTreeSet::new();
+        }
+        let mut seen = BTreeSet::new();
+        for rev in self.revs.iter().filter(|rev| rev.usable()) {
+            rev.adds_row(&mut seen);
+        }
+        let (fresh, copies): (Vec<_>, Vec<_>) = self
+            .revs
+            .iter()
+            .enumerate()
+            .filter(|(_, rev)| !rev.closed && !rev.lost)
+            .partition(|(_, rev)| rev.adds_row(&mut seen));
+        fresh
+            .into_iter()
+            .chain(copies)
+            .take(short)
+            .map(|(index, _)| index)
+            .collect()
     }
 
     fn usable(&self) -> u64 {
@@ -1274,14 +1305,14 @@ impl Recovery for RarRecovery {
     // A recovery volume is spent whole. Once its front is in, the rest
     // waits deferred (what is in hand of it the root leaves be) until the
     // set comes up short, and then as many volumes as the set is short of
-    // are wanted whole. Before the set has ruled, each bound data volume a
-    // range of which was refused is missing for good and needs a recovery
-    // volume of its own: as many are wanted then, while the set can still
-    // reach them, so its first ruling finds them in hand. Nothing of the
-    // deferral is kept: the same ruling says it again on every round, after
-    // a restart too.
+    // are wanted whole, those of a new row first. Before the set has ruled,
+    // each bound data volume a range of which was refused is missing for
+    // good and needs a recovery volume of its own: as many are wanted then,
+    // while the set can still reach them, so its first ruling finds them in
+    // hand. Nothing of the deferral is kept: the same ruling says it again
+    // on every round, after a restart too.
     fn wants(&self, out: &mut Vec<Seek>) {
-        let mut short = match self.ruling() {
+        let short = match self.ruling() {
             Some(Ruling::Short { needed }) => needed.saturating_sub(self.usable()),
             None if self.refused_bound > 0 => {
                 let reachable = self.available(true);
@@ -1297,13 +1328,13 @@ impl Recovery for RarRecovery {
         // of them was deferred is wanted now, so each is whole when it is
         // given back.
         let refuted = self.revs.iter().all(Rev::refutes);
+        let picked = self.picked(short);
         for (index, rev) in self.revs.iter().enumerate() {
             let volume = VolumeIndex(index as u32);
             if rev.closed {
                 continue;
             }
-            if refuted || (short > 0 && !rev.lost) {
-                short = short.saturating_sub(1);
+            if refuted || picked.contains(&index) {
                 out.push(Seek::recovery(
                     volume,
                     ByteRange::new(0, u64::MAX),

@@ -1112,6 +1112,49 @@ fn a_lost_data_volume_raises_as_many_recovery_volumes_as_it_needs() {
     );
 }
 
+// Two data volumes are gone and one row is in hand. A copy of that row
+// covers neither, so the volume of the other row is wanted, though the copy
+// comes before it; with no other row to come the copy is wanted, and the
+// set is ruled on once it is in.
+#[test]
+fn a_copy_of_a_row_in_hand_is_wanted_only_after_every_new_row() {
+    let whole = ByteRange::new(0, u64::MAX);
+    let sizes = [300, 300, 300];
+    let row = rev5(3, 2, 3, &sizes);
+    for other_row in [true, false] {
+        let mut job = job();
+        rev(&mut job, "lantern.part1.rev", &row).unwrap();
+        let copy = sampled(&mut job, "lantern.part2.rev", &row);
+        let other =
+            other_row.then(|| sampled(&mut job, "lantern.part3.rev", &rev5(3, 2, 4, &sizes)));
+        data(&mut job, "lantern.part01.rar");
+        bind(&mut job);
+        let repair = |job: &mut Job<RarRecovery>| {
+            job.object
+                .repair(&mut job.store, weaver_graph::Budget::default())
+        };
+        assert_eq!(repair(&mut job), RepairOutcome::Waiting);
+        let expected = match other {
+            Some(other) => vec![
+                Seek::deferred(copy, whole),
+                Seek::recovery(other, whole, Weight::FIRST),
+            ],
+            None => vec![Seek::recovery(copy, whole, Weight::FIRST)],
+        };
+        assert_eq!(wants(&job.object), expected);
+        if other.is_none() {
+            job.object.volume_closed(copy, &mut Vec::new());
+            assert_eq!(
+                repair(&mut job),
+                RepairOutcome::Impossible {
+                    damaged: 2,
+                    reachable: 1
+                }
+            );
+        }
+    }
+}
+
 // A RAR3 recovery volume says what it is at its end: the footer is wanted
 // now, and the bytes between the front and it wait.
 #[test]
