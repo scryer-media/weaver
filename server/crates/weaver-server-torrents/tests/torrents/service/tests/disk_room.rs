@@ -1287,7 +1287,7 @@ async fn a_magnet_is_judged_when_its_metadata_comes() {
     fetch.abort();
     rig.routes.unanswered.send_replace(false);
     service
-        .resolved(job_id, Bytes::from(bytes), &[], None, Default::default())
+        .resolved(job_id, Bytes::from(bytes), &[], Default::default())
         .await
         .unwrap();
     let view = view_once(service, job_id, |view| {

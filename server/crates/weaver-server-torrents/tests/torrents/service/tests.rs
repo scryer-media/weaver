@@ -56,6 +56,7 @@ mod listing;
 mod magnet;
 mod memory;
 mod moves;
+mod one_add;
 mod pass;
 mod pass_old;
 mod pass_rules;
@@ -70,7 +71,6 @@ mod scale_bench;
 mod scripts;
 mod settings;
 mod trackers;
-mod two_adds;
 mod unpacking;
 mod views;
 
@@ -585,7 +585,18 @@ async fn fetching_from(service: &TorrentService, hash: &str, port: u16) -> JobId
 // A session on loopback seeding `metainfo` from `files` under `dir`, with
 // no DHT, trackers or discovery.
 async fn seeder(dir: &std::path::Path, metainfo: &[u8], files: &[(&str, &[u8])]) -> Arc<Session> {
-    let (session, handle) = sharing(dir, metainfo, files).await;
+    seeder_under(dir, metainfo, files, None).await
+}
+
+// The same, an SSL torrent's seeder under `ssl`, listening for its peers on
+// an SSL port of its own as well.
+async fn seeder_under(
+    dir: &std::path::Path,
+    metainfo: &[u8],
+    files: &[(&str, &[u8])],
+    ssl: Option<weaver_torrent::SslIdentity>,
+) -> Arc<Session> {
+    let (session, handle) = sharing_under(dir, metainfo, files, ssl).await;
     handle.wait_until_completed().await.unwrap();
     session
 }
@@ -596,6 +607,15 @@ async fn sharing(
     dir: &std::path::Path,
     metainfo: &[u8],
     files: &[(&str, &[u8])],
+) -> (Arc<Session>, Arc<ManagedTorrent>) {
+    sharing_under(dir, metainfo, files, None).await
+}
+
+async fn sharing_under(
+    dir: &std::path::Path,
+    metainfo: &[u8],
+    files: &[(&str, &[u8])],
+    ssl: Option<weaver_torrent::SslIdentity>,
 ) -> (Arc<Session>, Arc<ManagedTorrent>) {
     use weaver_torrent::{
         AddTorrent, AddTorrentOptions, ListenerMode, ListenerOptions, SessionOptions,
@@ -618,6 +638,7 @@ async fn sharing(
                 mode: ListenerMode::TcpOnly,
                 listen_addr: "127.0.0.1:0".parse().unwrap(),
                 enable_upnp_port_forwarding: false,
+                ssl_listen_port: ssl.is_some().then_some(0),
                 ..ListenerOptions::default()
             }),
             ..SessionOptions::new(Arc::new(
@@ -633,6 +654,7 @@ async fn sharing(
             Some(AddTorrentOptions {
                 output_folder: Some(dir.to_str().unwrap().to_owned()),
                 overwrite: true,
+                ssl_identity: ssl,
                 ..AddTorrentOptions::default()
             }),
         )

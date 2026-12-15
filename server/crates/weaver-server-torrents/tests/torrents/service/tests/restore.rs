@@ -2467,7 +2467,7 @@ async fn a_restored_torrent_joins_one_session_though_its_route_changed() {
         let again = again.clone();
         tokio::spawn(async move {
             if again.restore_job(job_id).await {
-                again.attach(job_id, None).await;
+                again.attach(job_id).await;
             }
         })
     };

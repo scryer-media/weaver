@@ -142,7 +142,7 @@ async fn a_display_name_given_before_the_metainfo_survives_its_arrival() {
         .unwrap();
     rig.service.rename_torrent(job_id, "Mine").await.unwrap();
     rig.service
-        .resolved(job_id, Bytes::from(bytes), &[], None, Default::default())
+        .resolved(job_id, Bytes::from(bytes), &[], Default::default())
         .await
         .unwrap();
     let view = rig.service.torrent(job_id).await.unwrap();
