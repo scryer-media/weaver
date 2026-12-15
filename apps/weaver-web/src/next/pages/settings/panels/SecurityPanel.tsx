@@ -113,6 +113,9 @@ interface NetworkAccessStatus {
     forwardingHeadersIgnored: boolean;
   };
   bindAddress: BindAddressStatus;
+  proxySignInEnabled: boolean;
+  proxySignInHeader: string | null;
+  proxySignInPeers: string[];
 }
 
 interface NetworkAccessPreview {
@@ -978,6 +981,22 @@ function SecurityPanelBody({
             kind: "static",
             value: network.trustedProxies.join(", ") || t("next.job.none"),
           },
+    },
+    {
+      id: "proxySignIn",
+      label: t("next.security.proxySignIn"),
+      help: t("next.security.proxySignInHelp"),
+      keywords:
+        "reverse proxy sign in single sign-on sso header authelia authentik",
+      control: {
+        kind: "static" as const,
+        value: network.proxySignInEnabled
+          ? t("next.security.proxySignInOn", {
+              header: network.proxySignInHeader ?? "",
+              peers: network.proxySignInPeers.join(", "),
+            })
+          : t("next.security.proxySignInOff"),
+      },
     },
     ...(dirty
       ? [

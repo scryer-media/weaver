@@ -175,6 +175,21 @@ pub struct NetworkRequestSecurityContext {
     pub headers: axum::http::HeaderMap,
 }
 
+// The `Set-Cookie` value that marks the requesting browser as signed out on
+// purpose. Attached only to a browser-session request; a mutation that signs
+// that browser out sends it with its answer.
+#[derive(Clone, Debug)]
+pub struct SignedOutMarker(pub String);
+
+impl SignedOutMarker {
+    // Send the marker with this request's answer, when the request has one.
+    pub fn send(ctx: &async_graphql::Context<'_>) {
+        if let Some(marker) = ctx.data_opt::<Self>() {
+            ctx.append_http_header(axum::http::header::SET_COOKIE, marker.0.as_str());
+        }
+    }
+}
+
 /// The source controlling the trusted-network list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
 pub enum NetworkAccessSource {
@@ -213,6 +228,15 @@ pub struct NetworkAccessStatus {
     pub remembered_policy_valid: bool,
     pub current_client: NetworkClientDiagnostics,
     pub bind_address: HttpBindAddressStatus,
+    /// Whether browsers may sign in through a trusted reverse proxy's user
+    /// header. Everyone the proxy admits signs in as the administrator.
+    pub proxy_sign_in_enabled: bool,
+    /// The header the proxy names its signed-in user in, from
+    /// `WEAVER_TRUSTED_AUTH_HEADER`; `null` when none is set.
+    pub proxy_sign_in_header: Option<String>,
+    /// The socket peers whose user header is believed, from
+    /// `WEAVER_TRUSTED_AUTH_PROXIES`.
+    pub proxy_sign_in_peers: Vec<String>,
 }
 
 /// A draft for validating the two network settings before a later mutation

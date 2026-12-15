@@ -448,19 +448,22 @@ async fn mcp_refuses_a_browser_session() {
         .unwrap()
         .as_secs() as i64;
     let browser_token = "fixture-mcp-browser";
-    db.create_browser_session(&weaver_server_core::auth::BrowserSession {
-        token_hash: hash_api_key(browser_token)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect(),
-        csrf_verifier: "fixture-csrf".to_string(),
-        origin: format!("http://{HOST}"),
-        client_ip: None,
-        remembered: false,
-        created_at: now,
-        expires_at: now + 3_600,
-        revoked_at: None,
-    })
+    db.create_browser_session(
+        &weaver_server_core::auth::BrowserSession {
+            token_hash: hash_api_key(browser_token)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+            csrf_verifier: "fixture-csrf".to_string(),
+            origin: format!("http://{HOST}"),
+            client_ip: None,
+            remembered: false,
+            created_at: now,
+            expires_at: now + 3_600,
+            revoked_at: None,
+        },
+        weaver_server_core::auth::repository::SessionPassword::Checked,
+    )
     .unwrap();
     let router = router_with(db, security);
     let mut request = rpc_request(None, Some(&format!("http://{HOST}")), initialize());

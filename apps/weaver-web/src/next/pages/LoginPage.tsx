@@ -4,8 +4,17 @@
 import { useState } from "react";
 import { BrandLockup } from "@/lib/brand";
 import { useTranslate } from "@/lib/context/translate-context";
-import { LOGIN_RESET_COMMANDS, useSignInForm } from "@/lib/login-required";
-import { PrimaryButton, TextField } from "../components/controls";
+import {
+  LOGIN_RESET_COMMANDS,
+  continueThroughProxy,
+  useProxySignInOffered,
+  useSignInForm,
+} from "@/lib/login-required";
+import {
+  PrimaryButton,
+  SecondaryButton,
+  TextField,
+} from "../components/controls";
 import { settingsIds } from "../testids";
 
 /**
@@ -18,6 +27,20 @@ export default function LoginPage() {
   const t = useTranslate();
   const form = useSignInForm(t);
   const [showReset, setShowReset] = useState(false);
+  const proxyOffered = useProxySignInOffered();
+  const [proxyBusy, setProxyBusy] = useState(false);
+  const [proxyError, setProxyError] = useState<string | null>(null);
+
+  const continueWithProxy = () => {
+    setProxyBusy(true);
+    setProxyError(null);
+    continueThroughProxy()
+      .then((signedIn) => {
+        if (!signedIn) setProxyError(t("next.login.proxyFailed"));
+      })
+      .catch(() => setProxyError(t("next.login.unreachable")))
+      .finally(() => setProxyBusy(false));
+  };
 
   return (
     <div className="flex min-h-dvh items-center justify-center bg-wv-app p-6 text-wv-fg">
@@ -75,6 +98,26 @@ export default function LoginPage() {
           >
             {form.busy ? t("next.login.signingIn") : t("next.login.submit")}
           </PrimaryButton>
+          {proxyOffered ? (
+            <>
+              <SecondaryButton
+                disabled={proxyBusy}
+                onClick={continueWithProxy}
+                className="w-full justify-center"
+                testId={settingsIds.loginProxy}
+              >
+                {t("next.login.proxy")}
+              </SecondaryButton>
+              {proxyError ? (
+                <div
+                  role="alert"
+                  className="text-[12.5px] leading-[1.45] text-wv-error-text"
+                >
+                  {proxyError}
+                </div>
+              ) : null}
+            </>
+          ) : null}
         </form>
 
         <div className="flex flex-col items-center gap-3">

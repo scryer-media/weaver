@@ -3,7 +3,7 @@
 
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database;
-use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlExec, SqlRuntime};
+use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlExec, SqlRuntime, SqlTx};
 
 pub const SETUP_COMPLETED_SETTING_KEY: &str = "auth.setup_completed_v1";
 pub const SETUP_PENDING_SETTING_KEY: &str = "auth.setup_pending_v1";
@@ -47,6 +47,18 @@ pub struct BrowserSession {
     pub revoked_at: Option<i64>,
 }
 
+// Whether the request opening a browser session just checked the Weaver
+// password. Only a session opened by a password check starts inside the
+// fresh-administrator window; any other must verify the password first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionPassword {
+    Checked,
+    NotChecked,
+}
+
+// How many expired browser sessions one prune removes.
+pub const BROWSER_SESSION_PRUNE_BATCH: i64 = 500;
+
 pub trait AuthRepositoryQueries {
     fn mark_initial_setup_pending(&self) -> Result<(), StateError>;
     fn complete_initial_authenticated_setup(
@@ -62,7 +74,13 @@ pub trait AuthRepositoryQueries {
         now: i64,
     ) -> Result<(), StateError>;
     fn clear_auth_credentials(&self) -> Result<(), StateError>;
-    fn create_browser_session(&self, session: &BrowserSession) -> Result<(), StateError>;
+    fn create_browser_session(
+        &self,
+        session: &BrowserSession,
+        password: SessionPassword,
+    ) -> Result<(), StateError>;
+    fn browser_session_revoked(&self, token_hash: &str, now: i64) -> Result<bool, StateError>;
+    fn prune_expired_browser_sessions(&self, now: i64) -> Result<u64, StateError>;
     fn get_active_browser_session(
         &self,
         token_hash: &str,
@@ -296,13 +314,20 @@ impl AuthRepositoryQueries for Database {
         })
     }
 
-    fn create_browser_session(&self, session: &BrowserSession) -> Result<(), StateError> {
+    // Opening a session also prunes one batch of expired ones, so the table
+    // shrinks as fast as sessions are opened and no idle timer is needed.
+    fn create_browser_session(
+        &self,
+        session: &BrowserSession,
+        password: SessionPassword,
+    ) -> Result<(), StateError> {
         let datastore = self.datastore();
         let session = session.clone();
         self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "create_browser_session", |tx| {
                 let session = session.clone();
                 Box::pin(async move {
+                    prune_expired_browser_sessions_in(tx, session.created_at).await?;
                     let token_hash = session.token_hash.clone();
                     let verified_at = session.created_at;
                     tx.execute(
@@ -320,15 +345,55 @@ impl AuthRepositoryQueries for Database {
                         ],
                     )
                     .await?;
-                    tx.execute(
-                        "INSERT INTO browser_session_verifications (token_hash, verified_at) VALUES ({}, {})",
-                        &[SqlArg::Text(token_hash), SqlArg::I64(verified_at)],
-                    )
-                    .await?;
+                    if password == SessionPassword::Checked {
+                        tx.execute(
+                            "INSERT INTO browser_session_verifications (token_hash, verified_at) VALUES ({}, {})",
+                            &[SqlArg::Text(token_hash), SqlArg::I64(verified_at)],
+                        )
+                        .await?;
+                    }
                     Ok(())
                 })
             })
             .await
+        })
+    }
+
+    // Whether this token names a session that was signed out and has not yet
+    // expired. A revoked row is kept until its expiry for this question.
+    fn browser_session_revoked(&self, token_hash: &str, now: i64) -> Result<bool, StateError> {
+        let datastore = self.datastore();
+        let token_hash = token_hash.to_string();
+        self.run_sql_blocking_read(async move {
+            Ok(SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT token_hash FROM browser_sessions
+                 WHERE token_hash = {} AND revoked_at IS NOT NULL AND expires_at > {}",
+                &[SqlArg::Text(token_hash), SqlArg::I64(now)],
+            )
+            .await?
+            .is_some())
+        })
+    }
+
+    // Remove expired browser sessions and their verifications, one batch per
+    // transaction, until none is left. Returns how many sessions went.
+    fn prune_expired_browser_sessions(&self, now: i64) -> Result<u64, StateError> {
+        let datastore = self.datastore();
+        self.run_sql_blocking(async move {
+            let mut pruned = 0;
+            loop {
+                let batch = SqlRuntime::run_in_transaction(
+                    &datastore,
+                    "prune_expired_browser_sessions",
+                    |tx| Box::pin(async move { prune_expired_browser_sessions_in(tx, now).await }),
+                )
+                .await?;
+                pruned += batch;
+                if batch < BROWSER_SESSION_PRUNE_BATCH as u64 {
+                    return Ok(pruned);
+                }
+            }
         })
     }
 
@@ -465,4 +530,36 @@ impl AuthRepositoryQueries for Database {
             .transpose()
         })
     }
+}
+
+// Remove one batch of expired browser sessions and their verifications
+// inside `tx`, oldest expiry first through `idx_browser_sessions_expiry`.
+// Returns how many sessions went.
+async fn prune_expired_browser_sessions_in(
+    tx: &mut SqlTx<'_>,
+    now: i64,
+) -> Result<u64, StateError> {
+    let expired = tx
+        .fetch_all(
+            "SELECT token_hash FROM browser_sessions WHERE expires_at <= {} ORDER BY expires_at LIMIT {}",
+            &[SqlArg::I64(now), SqlArg::I64(BROWSER_SESSION_PRUNE_BATCH)],
+        )
+        .await?
+        .iter()
+        .map(|row| row.text("token_hash").map(SqlArg::Text))
+        .collect::<Result<Vec<_>, _>>()?;
+    if expired.is_empty() {
+        return Ok(0);
+    }
+    let placeholders = vec!["{}"; expired.len()].join(", ");
+    tx.execute(
+        &format!("DELETE FROM browser_session_verifications WHERE token_hash IN ({placeholders})"),
+        &expired,
+    )
+    .await?;
+    tx.execute(
+        &format!("DELETE FROM browser_sessions WHERE token_hash IN ({placeholders})"),
+        &expired,
+    )
+    .await
 }

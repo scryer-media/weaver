@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  continueThroughProxy,
   recheckLoginRequired,
   signInThroughProxy,
   watchForSignOut,
@@ -108,6 +109,51 @@ test("a proxy-vouched browser opens its session before the sign-in page decides"
     const plain = { enabled: true, authenticated: false };
     assert.equal(await signInThroughProxy(plain), plain);
     assert.deepEqual(calls, []);
+  } finally {
+    if (oldDocument) Object.defineProperty(globalThis, "document", oldDocument);
+    else Reflect.deleteProperty(globalThis, "document");
+  }
+});
+
+test("a browser that signed out is offered the proxy, never signed in by it", async (t) => {
+  const oldDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const proxyLoginUrl = "http://localhost:9090/api/auth/proxy-login";
+  const calls: string[] = [];
+  let proxyLoginStatus = 200;
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(`${init?.method ?? "GET"} ${String(input)}`);
+      return new Response(null, { status: proxyLoginStatus });
+    },
+  );
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: { baseURI: "http://localhost:9090/" },
+  });
+  try {
+    const signedOut = {
+      enabled: true,
+      authenticated: false,
+      proxySignIn: true,
+      signedOut: true,
+    };
+    assert.equal(await signInThroughProxy(signedOut), signedOut);
+    assert.deepEqual(calls, []);
+
+    // "Continue with your proxy" opens the session and reloads.
+    let reloads = 0;
+    assert.equal(await continueThroughProxy(() => reloads++), true);
+    assert.equal(reloads, 1);
+    assert.deepEqual(calls, [`POST ${proxyLoginUrl}`]);
+
+    // A refusal stays on the sign-in page.
+    calls.length = 0;
+    proxyLoginStatus = 401;
+    assert.equal(await continueThroughProxy(() => reloads++), false);
+    assert.equal(reloads, 1);
+    assert.deepEqual(calls, [`POST ${proxyLoginUrl}`]);
   } finally {
     if (oldDocument) Object.defineProperty(globalThis, "document", oldDocument);
     else Reflect.deleteProperty(globalThis, "document");

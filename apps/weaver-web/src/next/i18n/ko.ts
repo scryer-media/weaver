@@ -1377,6 +1377,11 @@ export const nextKo: LocaleDictionary = {
   "next.security.trustedProxies": "신뢰하는 프록시",
   "next.security.trustedProxiesHelp":
     "전달 헤더는 이 주소 또는 CIDR에서만 신뢰합니다. 직접 운영하는 프록시만 입력하세요.",
+  "next.security.proxySignIn": "프록시 로그인",
+  "next.security.proxySignInOn": "켜짐: {{peers}}의 {{header}}",
+  "next.security.proxySignInOff": "꺼짐",
+  "next.security.proxySignInHelp":
+    "브라우저를 로그인시킨 리버스 프록시는 헤더에 사용자를 적어 Weaver에도 로그인시킬 수 있습니다. 프록시가 들여보내는 사람은 모두 Weaver 관리자입니다. WEAVER_TRUSTED_AUTH_HEADER와 WEAVER_TRUSTED_AUTH_PROXIES로 설정합니다.",
   "next.security.thisBrowser": "이 브라우저",
   "next.security.connectionHelp":
     "연결의 피어 주소와 weaver가 그로부터 확인한 클라이언트 주소입니다.",
@@ -1876,6 +1881,9 @@ export const nextKo: LocaleDictionary = {
   "next.login.username": "사용자 이름",
   "next.login.password": "비밀번호",
   "next.login.submit": "로그인",
+  "next.login.proxy": "프록시로 계속",
+  "next.login.proxyFailed":
+    "프록시로 로그인하지 못했습니다. 비밀번호로 로그인하세요.",
   "next.login.signingIn": "로그인 중…",
   "next.login.invalid":
     "자격 증명이 올바르지 않습니다. 사용자 이름과 비밀번호를 확인하세요.",

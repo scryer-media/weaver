@@ -543,6 +543,7 @@ impl AuthMutation {
             &signing_keys,
         )));
         info!("login password changed");
+        crate::auth::types::SignedOutMarker::send(ctx);
         Ok(true)
     }
 
@@ -555,6 +556,7 @@ impl AuthMutation {
             .unwrap_or_default()
             .as_secs() as i64;
         spawn_blocking_with(move || db.revoke_all_browser_sessions(now), state_error).await?;
+        crate::auth::types::SignedOutMarker::send(ctx);
         Ok(true)
     }
 }

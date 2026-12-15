@@ -6139,6 +6139,10 @@ async fn nzbget_route_shapes_coexist_with_the_rest_of_the_router() {
         .route("/api/auth/setup", axum::routing::post(|| async { "setup" }))
         .route("/api/login", axum::routing::post(|| async { "login" }))
         .route(
+            "/api/auth/proxy-login",
+            axum::routing::post(|| async { "proxy-login" }),
+        )
+        .route(
             "/api/auth/verify",
             axum::routing::post(|| async { "verify" }),
         )
@@ -6162,6 +6166,9 @@ async fn nzbget_route_shapes_coexist_with_the_rest_of_the_router() {
         assert_eq!(status, StatusCode::OK, "{uri}");
         assert_eq!(body, expected, "{uri}");
     }
+    let (status, body) = send_raw(app.clone(), json_post("/api/auth/proxy-login", None, "")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, "proxy-login");
     let (status, body) = send_raw(
         app.clone(),
         json_post("/arr:control-key/jsonrpc", None, "version"),

@@ -360,16 +360,19 @@ async fn authenticated_browser_socket_keeps_origin_binding_and_closes_after_logo
     let origin = "https://media.example.test";
     server
         .db
-        .create_browser_session(&weaver_server_core::auth::BrowserSession {
-            token_hash: hex_hash(token),
-            csrf_verifier: hex_hash(csrf),
-            origin: origin.into(),
-            client_ip: None,
-            remembered: false,
-            created_at: now,
-            expires_at: now + 60,
-            revoked_at: None,
-        })
+        .create_browser_session(
+            &weaver_server_core::auth::BrowserSession {
+                token_hash: hex_hash(token),
+                csrf_verifier: hex_hash(csrf),
+                origin: origin.into(),
+                client_ip: None,
+                remembered: false,
+                created_at: now,
+                expires_at: now + 60,
+                revoked_at: None,
+            },
+            weaver_server_core::auth::repository::SessionPassword::Checked,
+        )
         .unwrap();
     let headers = [
         (header::COOKIE, format!("weaver_session={token}")),

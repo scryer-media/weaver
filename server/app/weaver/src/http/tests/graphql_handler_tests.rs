@@ -128,19 +128,22 @@ async fn browser_session_without_csrf_is_refused_with_browser_verification_code(
         .unwrap()
         .as_secs() as i64;
     let browser_token = "fixture-graphql-browser";
-    db.create_browser_session(&weaver_server_core::auth::BrowserSession {
-        token_hash: hash_api_key(browser_token)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect(),
-        csrf_verifier: "fixture-csrf".to_string(),
-        origin: "http://localhost".to_string(),
-        client_ip: None,
-        remembered: false,
-        created_at: now,
-        expires_at: now + 3_600,
-        revoked_at: None,
-    })
+    db.create_browser_session(
+        &weaver_server_core::auth::BrowserSession {
+            token_hash: hash_api_key(browser_token)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+            csrf_verifier: "fixture-csrf".to_string(),
+            origin: "http://localhost".to_string(),
+            client_ip: None,
+            remembered: false,
+            created_at: now,
+            expires_at: now + 3_600,
+            revoked_at: None,
+        },
+        weaver_server_core::auth::repository::SessionPassword::Checked,
+    )
     .unwrap();
     let app = graphql_router(db, security);
     let (status, payload) = send(
@@ -156,6 +159,109 @@ async fn browser_session_without_csrf_is_refused_with_browser_verification_code(
         payload["code"], "BROWSER_VERIFICATION_REQUIRED",
         "{payload}"
     );
+}
+
+// A browser that signs out everywhere, or changes the password, signs itself
+// out with it: the answer marks it, so a trusted proxy does not sign it
+// straight back in. A request that changes nothing marks nobody.
+#[tokio::test]
+async fn a_mutation_that_signs_the_browser_out_marks_it() {
+    const PASSWORD: &str = "fixture-old-password";
+    let hex = |raw: &str| -> String {
+        hash_api_key(raw)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
+    let change = format!(
+        r#"mutation {{ changePassword(currentPassword: "{PASSWORD}", newPassword: "fixture-new-password") }}"#
+    );
+    for (query, signs_out) in [
+        ("{ __typename }", false),
+        ("mutation { signOutAll }", true),
+        (change.as_str(), true),
+    ] {
+        let db = Database::open_in_memory().unwrap();
+        let security = RuntimeSecurityConfig::default();
+        security.apply_stored_access_policy_revision(None, None, false);
+        let auth_cache = LoginAuthCache::default();
+        auth_cache.replace(Some(weaver_server_core::auth::CachedLoginAuth::new(
+            "admin",
+            weaver_server_core::auth::hash_password(PASSWORD).unwrap(),
+            &weaver_server_core::auth::SigningKeys::for_database(&db).unwrap(),
+        )));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        db.create_browser_session(
+            &weaver_server_core::auth::BrowserSession {
+                token_hash: hex("fixture-marked-browser"),
+                csrf_verifier: hex("fixture-marked-csrf"),
+                origin: "http://localhost".to_string(),
+                client_ip: None,
+                remembered: false,
+                created_at: now,
+                expires_at: now + 3_600,
+                revoked_at: None,
+            },
+            weaver_server_core::auth::repository::SessionPassword::Checked,
+        )
+        .unwrap();
+        let schema = async_graphql::Schema::build(
+            weaver_server_api::QueryRoot::default(),
+            weaver_server_api::MutationRoot::default(),
+            weaver_server_api::SubscriptionRoot::default(),
+        )
+        .data(db.clone())
+        .data(security.clone())
+        .data(auth_cache.clone())
+        .finish();
+        let app = Router::new()
+            .route("/graphql", post(super::super::graphql::graphql_handler))
+            .layer(Extension(schema))
+            .layer(Extension(super::super::assets::BaseUrl(Arc::new(
+                "/weaver".to_string(),
+            ))))
+            .layer(Extension(RequestAuthContext {
+                db: db.clone(),
+                auth_cache,
+                api_key_cache: ApiKeyCache::default(),
+                session_token: SessionToken(Arc::new("fixture-process-token".to_string())),
+                security: Arc::new(security),
+            }));
+        let request = Request::post("/graphql")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, "weaver_session=fixture-marked-browser")
+            .header(header::ORIGIN, "http://localhost")
+            .header("x-weaver-csrf", "fixture-marked-csrf")
+            .body(Body::from(
+                serde_json::json!({ "query": query }).to_string(),
+            ))
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        let cookies: Vec<String> = response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|value| value.to_str().unwrap().to_owned())
+            .collect();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(payload["errors"].is_null(), "{query}: {payload}");
+        let expected: &[&str] = if signs_out {
+            &["weaver_signed_out=1; Path=/weaver; HttpOnly; SameSite=Strict"]
+        } else {
+            &[]
+        };
+        assert_eq!(cookies, expected, "{query}");
+        assert_eq!(
+            db.browser_session_revoked(&hex("fixture-marked-browser"), now)
+                .unwrap(),
+            signs_out,
+            "{query}"
+        );
+    }
 }
 
 #[tokio::test]
