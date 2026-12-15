@@ -918,12 +918,23 @@ impl ManagedTorrent {
     /// Keeps `kept`, a connection of its metadata fetch's that finished
     /// opening after the torrent was built, while the torrent checks its
     /// files, under the torrent's connection limit and one connection to an
-    /// address (its port too when `many_per_ip`).
+    /// address (its port too when `many_per_ip`). Once a pause is asked it
+    /// keeps none: libtorrent closes every connection of a torrent paused
+    /// while it checks (`torrent::do_pause`, `disconnect_all`).
     pub(crate) fn keep_while_checking(
         &self,
         kept: crate::peer_info_reader::KeptConnection,
         many_per_ip: bool,
     ) -> Result<(), crate::peer_info_reader::NotKept> {
+        // Held across the keep, so a pause clears what it keeps.
+        let g = self.locked.read();
+        let pausing = g.paused
+            || matches!(&g.state, ManagedTorrentState::Initializing(init) if init.is_pause_requested());
+        if pausing {
+            return Err(crate::peer_info_reader::NotKept::NotChecking(Box::new(
+                kept,
+            )));
+        }
         self.shared.fetch_connections.keep(
             kept,
             &self.shared.options.peer_opts,
@@ -1651,6 +1662,11 @@ impl ManagedTorrent {
                 let init = init.clone();
                 g.paused = true;
                 init.request_pause();
+                // The connections kept for the run close now, and a held
+                // tracker task stops, as libtorrent closes every connection
+                // of a torrent paused while it checks (`torrent::do_pause`,
+                // `disconnect_all`).
+                self.shared.not_going_live();
                 self.state_change_notify.notify_waiters();
                 Ok(())
             }

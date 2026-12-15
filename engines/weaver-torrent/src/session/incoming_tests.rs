@@ -3510,6 +3510,66 @@ async fn a_peer_that_connects_while_the_torrent_checks_is_refused() {
     session.stop().await;
 }
 
+// A pause during the check closes the connections kept for the run at
+// once, and one the fetch was still opening closes as it opens, with no
+// keepalive written to either (libtorrent `torrent::do_pause` disconnects
+// every connection).
+#[tokio::test(start_paused = true)]
+async fn a_pause_during_the_check_closes_the_kept_connections() {
+    use crate::peer_info_reader::tests::{MockPeer, metadata};
+
+    let (info, hashes) = metadata(10);
+    let source: std::net::SocketAddr = "127.0.0.1:6881".parse().unwrap();
+    let slow: std::net::SocketAddr = "127.0.0.2:6881".parse().unwrap();
+    let dir = TempDir::with_prefix("paused_while_checking").unwrap();
+    let (session, mut dials) = dialling(&dir).await;
+    let _held = holding_checks(&session).await;
+    let add = fetching(
+        &session,
+        hashes,
+        AddTorrentOptions {
+            initial_peers: Some(vec![source, slow]),
+            ..in_memory()
+        },
+    )
+    .await;
+    let (mut opening, mut source_peer) = (None, None);
+    for _ in 0..2 {
+        let (addr, stream) = dials.recv().await.unwrap();
+        if addr == slow {
+            opening = Some(stream);
+        } else {
+            source_peer = Some(MockPeer::greet(stream, hashes).await);
+        }
+    }
+    let mut source_peer = source_peer.unwrap();
+    source_peer
+        .send_extended_handshake(u32::try_from(info.len()).unwrap())
+        .await;
+    let (_, piece) = source_peer.read_until_metadata_request().await;
+    source_peer.send_piece(&info, piece.unwrap()).await;
+    let handle = add.await.unwrap().unwrap().into_handle().unwrap();
+    assert!(handle.is_checking());
+    assert_eq!(handle.shared.fetch_connections.len(), 1);
+
+    session.pause(&handle).await.unwrap();
+    let at = tokio::time::Instant::now();
+    let (sent, came) = source_peer.read_until(|_| false).await;
+    assert!(!came, "{sent:?}");
+    assert!(!sent.iter().any(|msg| msg == "KeepAlive"), "{sent:?}");
+    assert_eq!(tokio::time::Instant::now(), at);
+    assert_eq!(handle.shared.fetch_connections.len(), 0);
+
+    let mut slow_peer = MockPeer::greet(opening.unwrap(), hashes).await;
+    let at = tokio::time::Instant::now();
+    let (sent, came) = slow_peer.read_until(|_| false).await;
+    assert!(!came, "{sent:?}");
+    assert!(!sent.iter().any(|msg| msg == "KeepAlive"), "{sent:?}");
+    assert_eq!(tokio::time::Instant::now(), at);
+    assert_eq!(handle.shared.fetch_connections.len(), 0);
+    session.stop().await;
+}
+
 // A connection a magnet's fetch opens holds its place under the session's
 // cap from its connect on, as libtorrent counts its metadata connections
 // among the session's (`session_impl::num_connections`): with one place, a
