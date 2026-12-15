@@ -668,21 +668,22 @@ func parseSHA256Listing(out string) map[string]string {
 // ---- bounds ----
 
 // postBound is the most POST commands and bytes a job may cost a server:
-// twice its articles, plus one part's full retry budget (five sends under
-// each of four Message-IDs), each article taken at its article size plus
-// yEnc overhead and headers. When a fault meets every send until a part has
+// twice its articles and spareSends, each article taken at its article size
+// plus yEnc overhead and headers. When a fault meets every send until a part has
 // spent its budget (exhausts), the parts are retried side by side, so each
-// may spend its own.
+// may spend its own retryBudget.
 type postBound struct {
 	Posts int64
 	Bytes int64
 }
 
-const retryBudget = 20
+// spareSends is the room past two sends an article, for an article that is
+// refused or sent again a few times.
+const spareSends = 20
 
 func boundFor(articles, articleBytes int64, exhausts bool) postBound {
 	per := articleBytes + articleBytes/20 + 4096
-	posts := 2*articles + retryBudget
+	posts := 2*articles + spareSends
 	if exhausts {
 		posts = articles * retryBudget
 	}

@@ -61,7 +61,10 @@ services:
         condition: service_healthy
     environment:
       WEAVER_E2E_MODE: "1"
-      WEAVER_E2E_NETWORK_TIME_SCALE: "${E2E_WEAVER_NETWORK_TIME_SCALE:-10}"
+      # The gate sets these three: see internal/postingrig/limits.go.
+      WEAVER_E2E_NETWORK_TIME_SCALE: "${E2E_WEAVER_NETWORK_TIME_SCALE:-1}"
+      WEAVER_E2E_NNTP_REPLY_TIMEOUT_MS: "${E2E_WEAVER_NNTP_REPLY_TIMEOUT_MS:-}"
+      WEAVER_E2E_POST_SEND_LIMITS: "${E2E_WEAVER_POST_SEND_LIMITS:-}"
       WEAVER_E2E_CLOCK_FILE: ""
 
   nyuu:

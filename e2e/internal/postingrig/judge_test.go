@@ -341,7 +341,7 @@ func TestPostBound(t *testing.T) {
 	if err := judgeBound(postingMetrics{BytesReceived: b.Bytes + 1}, b); err == nil {
 		t.Fatal("one byte past the bound passed")
 	}
-	if b := boundFor(7, 131072, true); b.Posts != 140 {
+	if b := boundFor(7, 131072, true); b.Posts != 7*retryBudget {
 		t.Fatalf("posts bound %d when every part spends its budget", b.Posts)
 	}
 }

@@ -357,7 +357,6 @@ func (g *group) runCase(parent context.Context, c Case, cr *CaseResult) {
 	if timeout <= 0 {
 		timeout = 15 * time.Minute
 	}
-	timeout = max(timeout, c.Spec.timeout)
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	r := &caseRun{

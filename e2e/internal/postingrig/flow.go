@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // Assertion names. Every case lists the ones it evaluates; the runner
@@ -114,8 +113,6 @@ type spec struct {
 	progress  bool
 	uncharged bool
 	pacing    bool
-	// timeout bounds the case in place of the run's own case bound.
-	timeout time.Duration
 	// custom replaces the standard flow.
 	custom  func(ctx context.Context, r *caseRun) error
 	asserts []string
@@ -531,6 +528,12 @@ func judgeFailure(job uploadJob, s spec) error {
 	}
 	if s.errorReason != "" && deref(job.ErrorReason) != s.errorReason {
 		problems = append(problems, fmt.Sprintf("errorReason %q, want %q", deref(job.ErrorReason), s.errorReason))
+	}
+	// The part that failed had every send its budget allows, and no more.
+	if ft := job.FailedTry; s.exhausts && ft != nil &&
+		(deref(ft.Sends) != retryBudget || deref(ft.MessageIDs) != 1+newMessageIDs) {
+		problems = append(problems, fmt.Sprintf("failedTry after %d sends under %d Message-IDs, want %d under %d",
+			deref(ft.Sends), deref(ft.MessageIDs), retryBudget, 1+newMessageIDs))
 	}
 	if s.failStage != "" || s.failReply != 0 || s.refusal {
 		ft := job.FailedTry

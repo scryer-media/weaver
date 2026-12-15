@@ -380,7 +380,7 @@ type fault struct {
 	onceExtra   int
 	stickyExtra int
 	// waitsOut: each send is lost only once Weaver's reply wait runs out, so
-	// the sticky case posts one article and is given the time its sends take.
+	// the sticky case posts one article.
 	waitsOut bool
 }
 
@@ -388,11 +388,6 @@ type fault struct {
 // breaks it while it reads; Weaver may have handed the system the whole
 // article by then, and be waiting for the reply.
 const midArticle = "SENDING|AWAITING_REPLY"
-
-// A part is lost for good after 20 lost sends: five under each of four
-// Message-IDs. A stalled send is lost after Weaver's reply wait of a minute,
-// so one article takes at least 20 minutes, its checks and redials besides.
-const waitedOutSends = 40 * time.Minute
 
 func faultCases() []Case {
 	faults := []fault{
@@ -449,7 +444,7 @@ func faultCases() []Case {
 			sticky.asserts = []string{aStatus, aFailure, aNoDup, aBound}
 			sticky.exhausts = f.reason == "SERVER_ERRORS_EXHAUSTED" || f.reason == "LOST_SENDS_EXHAUSTED"
 			if f.waitsOut {
-				sticky.inputs, sticky.timeout = oneArticleSet, waitedOutSends
+				sticky.inputs = oneArticleSet
 			}
 			out = append(out, Case{
 				ID: "fault-" + f.id + "-sticky", Group: "faults",
