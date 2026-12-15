@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentType,
 } from "react";
 import { JobScriptResults } from "@/next/components/JobScriptResults";
 import { Link, useNavigate, useParams } from "react-router";
@@ -106,10 +107,11 @@ import { useNextData } from "../data/next-data";
 import { useSharedStructure } from "../data/share";
 import { usePageVisible } from "../data/timers";
 import { countLabel } from "../i18n/labels";
-import { NextShell } from "../shell/NextShell";
+import { NextShell, type NextShellProps } from "../shell/NextShell";
 import { useReport } from "../shell/use-report";
 import { PhoneIconButton, PhoneTopBar } from "../shell/PhoneShell";
 import { usePhone } from "../components/use-phone";
+import { useTouchLayout } from "../components/use-touch-layout";
 import {
   describeFailedArchive,
   describeArchiveHistory,
@@ -417,7 +419,7 @@ function HeaderMoreMenu({
               action.onSelect();
             }}
             className={cn(
-              "flex items-baseline px-3 py-[9px] text-left text-[12.5px] max-sm:min-h-12 max-sm:items-center max-sm:px-4 max-sm:text-[14px]",
+              "flex items-baseline px-3 py-[9px] text-left text-[12.5px] wv-touch:min-h-12 wv-touch:items-center wv-touch:px-4 wv-touch:text-[14px]",
               action.disabled
                 ? "cursor-default text-wv-disabled"
                 : "cursor-pointer text-wv-secondary hover:bg-wv-menu-hover",
@@ -490,14 +492,26 @@ async function saveJobNzb(
 export function JobDetailPage() {
   const { id } = useParams();
   // Reset retained results and destructive confirmations on job navigation.
-  return <JobDetailContent key={id} />;
+  return <JobDetail key={id} jobId={Number(id)} />;
 }
 
-function JobDetailContent() {
+/**
+ * One job's screen, for the job `jobId` names. `Frame` draws what is around
+ * it, the app's shell by default; it is handed the bars, the notes and the
+ * content, as `NextShell` takes them.
+ */
+export function JobDetail({
+  jobId,
+  Frame = NextShell,
+}: {
+  jobId: number;
+  Frame?: ComponentType<NextShellProps>;
+}) {
   const t = useTranslate();
+  // The phone's own bars: the top bar's menu and the foot strip.
   const phone = usePhone();
-  const { id } = useParams();
-  const jobId = Number(id);
+  // The content drawn for a finger: cards, the title on its own lines.
+  const touch = useTouchLayout();
   const navigate = useNavigate();
   const active = useRef(false);
   useEffect(() => {
@@ -754,7 +768,7 @@ function JobDetailContent() {
 
   if (!Number.isFinite(jobId) || (!job && !fetching)) {
     return (
-      <NextShell title={t("next.job.title")} note={`#${id}`}>
+      <Frame title={t("next.job.title")} note={`#${jobId}`}>
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list">
           <EmptyState
             title={t("next.job.missingTitle")}
@@ -766,13 +780,13 @@ function JobDetailContent() {
             </SecondaryButton>
           </div>
         </div>
-      </NextShell>
+      </Frame>
     );
   }
 
   if (!job) {
     return (
-      <NextShell title={t("next.job.title")} note={`#${id}`}>
+      <Frame title={t("next.job.title")} note={`#${jobId}`}>
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list">
           <EmptyState
             loading
@@ -780,7 +794,7 @@ function JobDetailContent() {
             body={t("next.job.loadingBody")}
           />
         </div>
-      </NextShell>
+      </Frame>
     );
   }
 
@@ -1535,7 +1549,7 @@ function JobDetailContent() {
   );
 
   return (
-    <NextShell
+    <Frame
       title={jobTitle}
       phoneBar={
         // The title is under the bar, whole; the bar holds Back and the menu.
@@ -1604,8 +1618,8 @@ function JobDetailContent() {
       }
       statusRight={t("next.job.statusId", { id: job.id })}
     >
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list max-sm:bg-wv-app max-sm:pt-1 max-sm:pb-4">
-        {phone ? (
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list wv-touch:bg-wv-app wv-touch:pt-1 wv-touch:pb-4">
+        {touch ? (
           <div className="flex flex-none flex-col gap-[6px] px-7 pt-1 pb-4">
             <h1 className="m-0 font-wv-title text-[24px] leading-[30px] font-semibold tracking-[-0.02em] [overflow-wrap:anywhere]">
               {jobTitle}
@@ -1644,8 +1658,8 @@ function JobDetailContent() {
             )}
           </div>
         ) : null}
-        <div className="flex flex-none flex-col gap-[14px] border-b border-wv-line-strong px-4 sm:px-[22px] pt-[18px] pb-5 max-sm:mx-3 max-sm:mb-2 max-sm:rounded-wv-card max-sm:border-b-0 max-sm:bg-wv-card max-sm:pt-[14px] max-sm:pb-4">
-          {phone && job.name === jobTitle ? null : (
+        <div className="flex flex-none flex-col gap-[14px] border-b border-wv-line-strong px-4 sm:px-[22px] pt-[18px] pb-5 wv-touch:mx-3 wv-touch:mb-2 wv-touch:rounded-wv-card wv-touch:border-b-0 wv-touch:bg-wv-card wv-touch:pt-[14px] wv-touch:pb-4">
+          {touch && job.name === jobTitle ? null : (
             <div className="font-wv-mono text-[11.5px] leading-[1.5] break-all text-wv-muted">
               {job.name}
             </div>
@@ -1663,8 +1677,8 @@ function JobDetailContent() {
           <div
             className={cn(
               "font-wv-mono text-[11.5px] text-wv-muted",
-              phone && "text-[12.5px] leading-[18px] [overflow-wrap:anywhere]",
-              phone && (failed || partial) && "text-wv-error-text",
+              touch && "text-[12.5px] leading-[18px] [overflow-wrap:anywhere]",
+              touch && (failed || partial) && "text-wv-error-text",
             )}
           >
             {statusSentence}
@@ -1677,14 +1691,14 @@ function JobDetailContent() {
             eyebrow={t("next.job.downloaded")}
             value={formatSize(job.downloadedBytes)}
             unit={
-              phone
+              touch
                 ? t("next.completed.ofTotal", {
                     total: formatSize(job.totalBytes),
                   })
                 : undefined
             }
             note={
-              phone
+              touch
                 ? undefined
                 : t(usenet ? "next.job.ofPosted" : "next.job.ofTotal", {
                     size: formatSize(job.totalBytes),
@@ -1722,7 +1736,7 @@ function JobDetailContent() {
                         size: formatSize(job.failedBytes),
                       })
                     : t("next.job.noDamage")
-                  : phone
+                  : touch
                     ? undefined
                     : t("next.job.verifiesAfter")
               }
@@ -1780,7 +1794,7 @@ function JobDetailContent() {
                         span: formatSpan(downloadMs),
                       })
                     : undefined
-                  : phone
+                  : touch
                     ? undefined
                     : phase
                       ? t(`next.job.while.${phase.phase}`)
@@ -1812,14 +1826,14 @@ function JobDetailContent() {
                     : "text-wv-ok"
               }
               unit={
-                phone && job.optionalRecoveryDownloadedBytes > 0
+                touch && job.optionalRecoveryDownloadedBytes > 0
                   ? t("next.completed.ofTotal", {
                       total: formatSize(job.optionalRecoveryBytes),
                     })
                   : undefined
               }
               note={
-                phone
+                touch
                   ? undefined
                   : job.optionalRecoveryBytes === 0
                     ? t("next.job.noSetPosted")
@@ -1873,7 +1887,7 @@ function JobDetailContent() {
           right={outputDir ?? undefined}
         >
           {files.length === 0 ? (
-            phone ? null : (
+            touch ? null : (
               <span className="text-[12.5px] text-wv-muted">
                 {t("next.job.filesAppear")}
               </span>
@@ -2595,7 +2609,7 @@ function JobDetailContent() {
         }}
         onDismiss={() => setRemovingTorrent(false)}
       />
-    </NextShell>
+    </Frame>
   );
 }
 

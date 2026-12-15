@@ -112,7 +112,7 @@ function useAndroidOpenRedirect() {
   }, [navigate, openPending, pathname]);
 }
 
-interface NextShellProps {
+export interface NextShellProps {
   /** Required unless `header` replaces the whole title bar. */
   title?: string;
   /** A chip right after the title — the beta marker on a settings panel. */
