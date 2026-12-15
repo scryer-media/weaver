@@ -20,6 +20,7 @@ import { TranslateContext } from "@/lib/context/translate-context";
 import { translateDictionary } from "@/lib/i18n";
 import en from "@/lib/i18n/locales/en";
 import type { GraphqlJobData } from "@/lib/job-types";
+import { useTouchLayout } from "@/next/components/use-touch-layout";
 import { NextDataContext, type NextData } from "@/next/data/next-data";
 import { nextEn } from "@/next/i18n/en";
 import { AnalyzerPage } from "@/next/pages/AnalyzerPage";
@@ -359,6 +360,18 @@ Object.assign(fixture, {
   navigate: (path: string) => void router.navigate(path),
 });
 
+/** The touch layout as the hook and as the variant see it, for the test to compare. */
+function TouchProbe() {
+  const touch = useTouchLayout();
+  return (
+    <span
+      data-testid="touch-probe"
+      data-touch={String(touch)}
+      className="block wv-touch:hidden"
+    />
+  );
+}
+
 function Root() {
   const [torrents, setTorrents] = useState<"on" | "off" | "unknown">("off");
   Object.assign(fixture, { setTorrents });
@@ -411,6 +424,7 @@ createRoot(document.getElementById("root")!).render(
         setLanguagePreference: () => {},
       }}
     >
+      <TouchProbe />
       <Root />
     </TranslateContext.Provider>
   </Provider>,

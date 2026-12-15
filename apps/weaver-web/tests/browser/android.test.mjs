@@ -36,10 +36,11 @@ async function open({
   query = "",
   hash = "",
   viewport = { width: 960, height: 540 },
+  touch = form === "phone",
 } = {}) {
   const context = await browser.newContext({
     viewport,
-    hasTouch: form === "phone",
+    hasTouch: touch,
     userAgent: form === null ? WEBVIEW : `${WEBVIEW} WeaverAndroid/1 (${form})`,
   });
   const page = await context.newPage();
@@ -832,6 +833,34 @@ test("on a phone the bottom bar and More reach every screen, and a deeper screen
   }
   assert.deepEqual(errors, []);
   await context.close();
+});
+
+test("the touch variant and the touch hook agree: phones and tablets, never a fine pointer or the TV app", async () => {
+  for (const [form, viewport, touch, expected] of [
+    ["phone", { width: 412, height: 892 }, true, true],
+    ["phone", { width: 892, height: 412 }, true, true],
+    ["phone", { width: 1280, height: 800 }, true, true],
+    ["phone", { width: 800, height: 1280 }, true, true],
+    [null, { width: 1280, height: 800 }, true, true],
+    [null, { width: 1280, height: 800 }, false, false],
+    [null, { width: 768, height: 1024 }, false, false],
+    [null, { width: 412, height: 892 }, false, true],
+    ["tv", { width: 1280, height: 800 }, true, false],
+    ["tv", { width: 960, height: 540 }, false, false],
+  ]) {
+    const { page, context, errors } = await open({ form, viewport, touch });
+    const probe = page.getByTestId("touch-probe");
+    await probe.waitFor({ state: "attached" });
+    const seen = await probe.evaluate((element) => ({
+      hook: element.dataset.touch === "true",
+      css: getComputedStyle(element).display === "none",
+    }));
+    const where = `${form} ${viewport.width}x${viewport.height} touch=${touch}`;
+    assert.equal(seen.hook, expected, `hook at ${where}`);
+    assert.equal(seen.css, expected, `variant at ${where}`);
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
 });
 
 test("on a phone a group of settings is a list of its own, and its screens go Back to it", async () => {

@@ -21,12 +21,20 @@
 
 /*
  * The touch layout: cards, sheets' rows, buttons, chips, switches and fields
- * drawn for a finger. `useTouchLayout` (components/use-touch-layout.ts) holds
- * the same media query for markup that differs by tree rather than by class;
- * the two change together. `max-sm:` stays for what only a phone has: the
- * bottom bar, the single column and full-width sheets.
+ * drawn for a finger, on a phone (under 40rem, any pointer) and on a tablet
+ * (a coarse primary pointer), but never in the TV app. `useTouchLayout`
+ * (components/use-touch-layout.ts) holds the same query and the same
+ * exclusion for markup that differs by tree rather than by class; the two
+ * change together. `max-sm:` stays for what only a phone has: the bottom
+ * bar, the single column and full-width sheets.
  */
-@custom-variant wv-touch (@media (width < 40rem));
+@custom-variant wv-touch {
+  @media (width < 40rem), (pointer: coarse) {
+    :where(:root:not([data-weaver-android="tv"])) & {
+      @slot;
+    }
+  }
+}
 
 @theme static {
   /* Surfaces. */
@@ -673,7 +681,16 @@ html[data-weaver-android="phone"] .wv-hit-strip {
     position: relative;
   }
 }
-.wv-tap::after,
+/* One rule each: a pseudo-element cannot sit in the list the variant wraps. */
+.wv-tap::after {
+  @variant wv-touch {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    top: min(0px, calc(50% - 22px));
+    bottom: min(0px, calc(50% - 22px));
+  }
+}
 .wv-tap-kids > button::after {
   @variant wv-touch {
     content: "";
