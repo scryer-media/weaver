@@ -702,3 +702,48 @@ test("the hardware profile is a row like the others: its timing under the label,
     await page.close();
   }
 });
+
+test("on a phone a setting is a row that opens a sheet holding its control, and the sheet's value saves", async () => {
+  const { page, errors } = await open({
+    viewport: { width: 412, height: 892 },
+  });
+  try {
+    const row = page.getByTestId("field-row-maxRetries");
+    await row.filter({ hasText: "3" }).waitFor();
+    // The list holds the label and the value; the control waits in the sheet.
+    assert.equal(
+      await page.getByRole("spinbutton", { name: "Article retries" }).count(),
+      0,
+    );
+    await row.click();
+    const sheet = page.getByRole("dialog", { name: "Article retries" });
+    const retries = sheet.getByRole("spinbutton", {
+      name: "Article retries",
+      exact: true,
+    });
+    await retries.fill("5");
+    assert.equal((await sent(page, "UpdateSettings")).length, 0);
+    await sheet.getByRole("button", { name: "Done", exact: true }).click();
+    await sentCount(page, "UpdateSettings", 1);
+    assert.deepEqual(await sent(page, "UpdateSettings"), [
+      { input: { maxRetries: 5 } },
+    ]);
+    await sheet.waitFor({ state: "detached" });
+    await row.filter({ hasText: "5" }).waitFor();
+
+    // A switch stays in the list, at the right of its label.
+    const srrdb = page.getByRole("switch", {
+      name: "SRRDB release lookup",
+      exact: true,
+    });
+    await srrdb.click();
+    await sentCount(page, "UpdateSettings", 2);
+    assert.deepEqual((await sent(page, "UpdateSettings"))[1], {
+      input: { enableSrrdbLookup: true },
+    });
+    await assertNeverDirty(page);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});

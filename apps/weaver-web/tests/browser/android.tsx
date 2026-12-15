@@ -27,6 +27,7 @@ import { DownloadsPage } from "@/next/pages/DownloadsPage";
 import { HistoryPage } from "@/next/pages/HistoryPage";
 import { JobDetailPage } from "@/next/pages/JobDetailPage";
 import { LogsPage } from "@/next/pages/LogsPage";
+import { MorePage } from "@/next/pages/MorePage";
 import { MonitoringRoute } from "@/next/pages/monitoring/dashboards";
 import { SettingsPage } from "@/next/pages/settings/SettingsPage";
 import SetupPage from "@/next/pages/SetupPage";
@@ -307,6 +308,7 @@ const router = createBrowserRouter(
     { path: "monitoring/:dashboard?", element: <MonitoringRoute /> },
     { path: "system-info", element: <SystemInfoPage /> },
     { path: "logs", element: <LogsPage /> },
+    { path: "more", element: <MorePage /> },
     { path: "tools/analyzer", element: <AnalyzerPage /> },
     {
       path: "settings",

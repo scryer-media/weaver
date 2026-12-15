@@ -128,26 +128,14 @@ test("an ordinary browser gets none of the app's additions", async () => {
   await context.close();
 });
 
-// A tap a few pixels off a small control on a phone, as a thumb lands.
-async function tapOff(page, locator, side, by) {
-  const box = await locator.boundingBox();
-  const middle = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-  const point = {
-    below: { x: middle.x, y: box.y + box.height + by },
-    left: { x: box.x - by, y: middle.y },
-    right: { x: box.x + box.width + by, y: middle.y },
-  }[side];
-  await page.touchscreen.tap(point.x, point.y);
-}
-
-test("on a phone a tap just off a row's pause or remove button reaches that one", async () => {
+test("on a phone a card's pause button pauses, and the rest of the card opens the download", async () => {
   const { page, context, errors } = await open({
     form: "phone",
     viewport: { width: 360, height: 800 },
   });
-  const pause = page.getByTestId("queue-entry-pause").first();
-  // The button beside pause; the row's region also carries this name.
-  const remove = pause.locator("xpath=following-sibling::button[1]");
+  const pause = page
+    .getByTestId("queue-row-1")
+    .getByTestId("queue-entry-pause");
   await pause.waitFor();
   const pauses = () =>
     page.evaluate(
@@ -155,34 +143,24 @@ test("on a phone a tap just off a row's pause or remove button reaches that one"
         window.androidFixture.asked.filter((name) => name === "PauseJob")
           .length,
     );
-  const asking = page.getByRole("dialog", { name: "Cancel download" });
+  const box = await pause.boundingBox();
+  assert.ok(
+    box.width >= 44 && box.height >= 44,
+    "the button is a whole target",
+  );
 
-  // Below the pause button, and on its outer side: a pause, no question.
-  for (const side of ["below", "left"]) {
-    const before = await pauses();
-    await tapOff(page, pause, side, 6);
-    await page.waitForFunction(
-      (before) =>
-        window.androidFixture.asked.filter((name) => name === "PauseJob")
-          .length > before,
+  const before = await pauses();
+  await pause.tap();
+  await page.waitForFunction(
+    (before) =>
+      window.androidFixture.asked.filter((name) => name === "PauseJob").length >
       before,
-    );
-    assert.equal(
-      await asking.count(),
-      0,
-      `a tap ${side} of pause asked to remove`,
-    );
-  }
+    before,
+  );
+  assert.ok(!page.url().includes("/jobs/"), "the pause opened the download");
 
-  // Below the remove button, and on its outer side: the question, no pause.
-  for (const side of ["below", "right"]) {
-    const before = await pauses();
-    await tapOff(page, remove, side, 6);
-    await asking.waitFor();
-    assert.equal(await pauses(), before, `a tap ${side} of remove paused`);
-    await page.keyboard.press("Escape");
-    await asking.waitFor({ state: "detached" });
-  }
+  await page.getByTestId("queue-row-2").getByTestId("queue-entry-name").tap();
+  await page.waitForURL(/\/jobs\/2$/);
   assert.deepEqual(errors, []);
   await context.close();
 });
@@ -735,7 +713,7 @@ test("a setup code in the address fills the form and leaves the address", async 
   await context.close();
 });
 
-test("a phone's queue row is its name with the buttons, its bar, and its figures", async () => {
+test("a phone's queue card is its name, its figures on one line, its bar, and the pause button", async () => {
   const { page, context, errors } = await open({
     form: "phone",
     viewport: { width: 360, height: 800 },
@@ -748,31 +726,119 @@ test("a phone's queue row is its name with the buttons, its bar, and its figures
       return { top, bottom, left, right };
     };
     const find = (selector) => box(row.querySelector(selector));
-    const texts = [...row.querySelectorAll("*")].filter(
-      (element) => element.children.length === 0 && element.checkVisibility(),
-    );
-    const text = (wanted) =>
-      texts.filter((element) => wanted.test(element.textContent.trim()));
     return {
       row: box(row),
       name: find("[data-testid=queue-entry-name]"),
       pause: find("[data-testid=queue-entry-pause]"),
       bar: find(".wv-meter"),
       status: find("[data-testid^=queue-entry-status]"),
-      size: box(text(/^[\d.]+ [KMGT]B$/)[0]),
-      percentages: text(/^\d+%$/).length,
+      size: box(
+        [...row.querySelectorAll("span")].find(
+          (element) =>
+            element.checkVisibility() &&
+            /^[\d.]+ [KMGT]B/.test(element.textContent.trim()),
+        ),
+      ),
     };
   });
   const middle = ({ top, bottom }) => (top + bottom) / 2;
   const within = (inner, outer) =>
     middle(inner) > outer.top && middle(inner) < outer.bottom;
-  assert.ok(within(layout.name, layout.pause), "the buttons are by the name");
   assert.ok(layout.pause.left >= layout.name.right);
-  assert.ok(layout.bar.top >= layout.name.bottom);
-  assert.ok(layout.status.top >= layout.bar.bottom);
+  assert.ok(layout.pause.right <= layout.row.right);
+  assert.ok(layout.status.top >= layout.name.bottom);
+  assert.ok(layout.bar.top >= layout.status.bottom);
   assert.ok(within(layout.size, layout.status), "the figures are one line");
-  assert.ok(layout.size.right <= layout.row.right);
-  assert.equal(layout.percentages, 1);
+  assert.ok(layout.size.right <= layout.pause.left);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("on a phone the bottom bar and More reach every screen, and a deeper screen has Back instead", async () => {
+  const { page, context, errors } = await open({
+    form: "phone",
+    viewport: { width: 412, height: 892 },
+  });
+  const bar = page.getByTestId("bottom-nav");
+  await bar.waitFor();
+  for (const [screen, path] of [
+    ["history", /\/history$/],
+    ["monitoring", /\/monitoring/],
+    ["more", /\/more$/],
+    ["downloads", /\/android\.html$/],
+  ]) {
+    await page.getByTestId(`bottom-nav-${screen}`).tap();
+    await page.waitForURL(path);
+    await page
+      .getByTestId(`bottom-nav-${screen}`)
+      .and(page.locator('[aria-current="page"]'))
+      .waitFor();
+  }
+
+  await page.getByTestId("bottom-nav-more").tap();
+  await page.waitForURL(/\/more$/);
+  await page.getByTestId("more-general").waitFor();
+  const links = await page
+    .locator('[data-testid^="more-"]:not([data-testid="more-search"])')
+    .evaluateAll((links) => links.map((link) => link.dataset.testid));
+  assert.ok(links.includes("more-general"), `settings listed: ${links}`);
+  const tools = ["nav-systemInfo", "nav-logs", "nav-inspectFile"];
+  for (const id of [...links, ...tools]) {
+    await page.getByTestId(id).tap();
+    await page.waitForURL((url) => !url.pathname.endsWith("/more"));
+    // A screen under More is a deeper one: Back, and no bottom bar.
+    await page.getByTestId("shell-back").waitFor();
+    assert.equal(await bar.count(), 0, `${id} kept the bottom bar`);
+    await page.getByTestId("shell-back").tap();
+    await page.waitForURL(/\/more$/);
+    await bar.waitFor();
+  }
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("on a phone pressing and holding a card selects it, and taps then pick more", async () => {
+  const { page, context, errors } = await open({
+    form: "phone",
+    viewport: { width: 412, height: 892 },
+  });
+  const card = (id) => page.getByTestId(`queue-row-${id}`);
+  const box = (id) => card(id).getByRole("checkbox");
+  const checked = (id) =>
+    box(id).and(page.locator('[aria-checked="true"]')).waitFor();
+  await card(2).waitFor();
+  // Before a hold the box is there for the keyboard only.
+  assert.ok(
+    (await box(2).locator("xpath=..").boundingBox()).width <= 1,
+    "the box shows",
+  );
+
+  // Held until it selects, then let go: the download stays closed.
+  const name = await card(2).getByTestId("queue-entry-name").boundingBox();
+  await page.mouse.move(name.x + 4, name.y + name.height / 2);
+  await page.mouse.down();
+  await checked(2);
+  await page.mouse.up();
+  assert.ok(!page.url().includes("/jobs/"), "the hold opened the download");
+  await page
+    .getByRole("heading", { name: "1 selected", exact: true })
+    .waitFor();
+
+  // While selecting, a tap picks rather than opens.
+  await card(3).getByTestId("queue-entry-name").tap();
+  await checked(3);
+  await page
+    .getByRole("heading", { name: "2 selected", exact: true })
+    .waitFor();
+  assert.ok(!page.url().includes("/jobs/"), "the tap opened the download");
+
+  // The box is reachable from the keyboard as well.
+  await box(4).focus();
+  await page.keyboard.press("Space");
+  await checked(4);
+  await page
+    .getByRole("heading", { name: "3 selected", exact: true })
+    .waitFor();
   assert.deepEqual(errors, []);
   await context.close();
 });
