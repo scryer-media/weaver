@@ -896,7 +896,6 @@ func runWeaverReleasePhase(parent context.Context, phase *weaverReleasePhase, qu
 			err = createErr
 		} else {
 			cmd := exec.CommandContext(ctx, exe, "release-flow", phase.Flow, phase.Datastore)
-			configureWeaverReleaseCommandCancellation(cmd)
 			cmd.Dir = e2eDir()
 			env := phase.env()
 			if deadline, ok := ctx.Deadline(); ok {
@@ -908,7 +907,7 @@ func runWeaverReleasePhase(parent context.Context, phase *weaverReleasePhase, qu
 			cmd.Stderr = io.MultiWriter(logFile, os.Stderr)
 			_, _ = fmt.Fprintf(logFile, "flow queued at %s, started at %s after %s in the queue\n",
 				queuedAt.UTC().Format(time.RFC3339), started.UTC().Format(time.RFC3339), queueWait.Round(time.Second))
-			err = cmd.Run()
+			err = runWeaverReleaseCommand(cmd)
 			_ = logFile.Close()
 		}
 	}
@@ -920,13 +919,12 @@ func runWeaverReleasePhase(parent context.Context, phase *weaverReleasePhase, qu
 		finalizeStarted := time.Now()
 		finalizeCtx, finalizeCancel := context.WithTimeout(context.Background(), time.Minute)
 		finalizeCmd := exec.CommandContext(finalizeCtx, exe, "release-finalize")
-		configureWeaverReleaseCommandCancellation(finalizeCmd)
 		finalizeCmd.Dir = e2eDir()
 		finalizeCmd.Env = mergeChildEnv(os.Environ(), phase.env())
 		passFullRunLock(finalizeCmd)
 		finalizeCmd.Stdout = os.Stdout
 		finalizeCmd.Stderr = os.Stderr
-		finalizeErr := finalizeCmd.Run()
+		finalizeErr := runWeaverReleaseCommand(finalizeCmd)
 		finalizeCancel()
 		if errors.Is(finalizeCtx.Err(), context.DeadlineExceeded) {
 			finalizeErr = fmt.Errorf("release-flow finalizer exceeded one minute")
