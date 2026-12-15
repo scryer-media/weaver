@@ -79,9 +79,9 @@ mod peer_sources;
 mod ports;
 mod turnover;
 pub use options::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, IpFilter,
-    ListOnlyResponse, SessionLimits, SessionOptions, SessionPersistenceConfig, SharedLimits,
-    TrackersChanged,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, AfterMetadata, DhtSessionConfig,
+    FetchedMetadata, IpFilter, ListOnlyResponse, MetadataHook, SessionLimits, SessionOptions,
+    SessionPersistenceConfig, SharedLimits, TrackersChanged,
 };
 pub use peer_sources::{Discovery, FetchPhase, MetadataFetch};
 pub(crate) use peer_sources::{a_tracker_answered, speaks_pex};
@@ -299,12 +299,11 @@ impl Drop for FetchRegistration {
     }
 }
 
-/// A magnet's metadata fetch as it stands once the metadata is in, held for
-/// the run that follows on this session: pass it to that run's add in
-/// [`AddTorrentOptions::fetch_handover`], beside its
-/// [`AddTorrentOptions::tracker_handover`]. The run goes on with the
-/// fetch's connections and its peer list, as a run added with the magnet
-/// does (libtorrent `torrent::set_metadata` keeps both).
+/// A magnet's metadata fetch as it stands once the metadata is in, held
+/// while the add's metadata hook runs and its torrent is built
+/// ([`AddTorrentOptions::metadata_hook`]). The torrent goes on with the
+/// fetch's connections and its peer list (libtorrent
+/// `torrent::set_metadata` keeps both).
 ///
 /// While held, the fetch stays registered under the link's ids, so a peer
 /// that connects for the magnet is taken as the fetch took one and kept
@@ -316,7 +315,7 @@ impl Drop for FetchRegistration {
 /// it is held: no timer of its own ends it. Dropping it closes the
 /// connections, with no failure counted against their peers, releases the
 /// registration, and ends its tasks.
-pub struct FetchHandover {
+pub(crate) struct FetchHandover {
     // Dropped before the registration, so the tasks end first.
     late: Option<LateTask>,
     kept: Arc<crate::peer_info_reader::KeptWhileChecking>,
@@ -326,7 +325,7 @@ pub struct FetchHandover {
 
 struct LateTask {
     stop: tokio::sync::oneshot::Sender<()>,
-    task: tokio::task::JoinHandle<()>,
+    task: tokio::task::JoinHandle<crate::dht_utils::Openings>,
 }
 
 impl Drop for LateTask {
@@ -345,6 +344,7 @@ impl FetchHandover {
         list: PeerList,
         peer_opts: &PeerConnectionOptions,
         late: Option<crate::dht_utils::LateIncoming>,
+        opening: crate::dht_utils::Openings,
     ) -> Self {
         let kept = Arc::new(crate::peer_info_reader::KeptWhileChecking::alive(
             kept, peer_opts,
@@ -357,7 +357,10 @@ impl FetchHandover {
                     std::sync::atomic::AtomicBool::new(true),
                 )),
         );
-        let late = late.filter(|_| registration.is_some()).map(|late| {
+        // Its connections still opening are kept as their handshakes end,
+        // by the same task.
+        let late = late.filter(|_| registration.is_some());
+        let late = (late.is_some() || !opening.0.is_empty()).then(|| {
             let (stop, stopped) = tokio::sync::oneshot::channel();
             LateTask {
                 stop,
@@ -366,6 +369,7 @@ impl FetchHandover {
                     peers.clone(),
                     kept.clone(),
                     stopped,
+                    opening,
                 )),
             }
         });
@@ -377,21 +381,16 @@ impl FetchHandover {
         }
     }
 
-    // The registration, the connections and the peer list, for the run's
-    // add: the fetch takes no peer that connects from now, and those it
-    // was taking are kept or let go first.
-    async fn into_parts(
-        mut self,
+    // The registration, the connections and the peer list, for the
+    // torrent's build. A peer that connects for the magnet is still taken
+    // until [`Self::finish`], once the torrent is registered in its place.
+    async fn before_build(
+        &mut self,
     ) -> (
         Option<FetchRegistration>,
         Vec<crate::peer_info_reader::KeptConnection>,
         PeerList,
     ) {
-        if let Some(mut late) = self.late.take() {
-            let (stop, _) = tokio::sync::oneshot::channel();
-            let _ = std::mem::replace(&mut late.stop, stop).send(());
-            let _ = (&mut late.task).await;
-        }
         self.kept.stop().await;
         (
             self.registration.take(),
@@ -400,16 +399,25 @@ impl FetchHandover {
         )
     }
 
-    /// How many connections it holds, as last counted.
-    #[cfg(test)]
-    pub(crate) fn connections(&self) -> usize {
-        self.kept.len()
-    }
-
-    /// Whether its peer list holds a peer at `addr`: listed there, or one
-    /// that connected to us and listens there.
-    pub(crate) fn lists(&self, addr: SocketAddr) -> bool {
-        self.peers.lists(addr)
+    // The connections taken since [`Self::before_build`], and those still
+    // opening: the fetch takes no peer that connects from now, and those it
+    // was taking are kept or let go first.
+    async fn finish(
+        mut self,
+    ) -> (
+        Vec<crate::peer_info_reader::KeptConnection>,
+        crate::dht_utils::Openings,
+    ) {
+        let mut opening = crate::dht_utils::Openings::default();
+        if let Some(mut late) = self.late.take() {
+            let (stop, _) = tokio::sync::oneshot::channel();
+            let _ = std::mem::replace(&mut late.stop, stop).send(());
+            if let Ok(left) = (&mut late.task).await {
+                opening = left;
+            }
+        }
+        self.kept.stop().await;
+        (self.kept.take(), opening)
     }
 }
 
@@ -1127,6 +1135,10 @@ pub(crate) struct ResolveMagnetResult {
     /// Where peers that connect for the magnet still come while the fetch
     /// is registered, and what they are answered with.
     pub late: Option<crate::dht_utils::LateIncoming>,
+    /// Its connections still opening as the metadata came in, and their
+    /// peers.
+    pub opening: crate::dht_utils::Openings,
+    pub opening_at: Vec<SocketAddr>,
     /// The torrent's peer options over the session's.
     pub peer_opts: PeerConnectionOptions,
 }

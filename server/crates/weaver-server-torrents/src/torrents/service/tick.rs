@@ -471,6 +471,12 @@ impl TorrentService {
                     }
                     *load.entry(plan.key.clone()).or_default() += 1;
                 }
+                // A magnet whose add has its metadata is that add's until it
+                // ends: the add judges its route itself, and a move after
+                // that moves its run.
+                if matches!(torrent.resolving, Some(Resolving::Adding)) {
+                    continue;
+                }
                 if torrent.layout.is_none() {
                     let moved = matches!(torrent.resolving, Some(Resolving::Fetching(_)))
                         && (plan.down.is_some()
@@ -581,7 +587,7 @@ impl TorrentService {
                     continue;
                 }
             }
-            if let Some((key, held)) = self.attach(job_id, None).await {
+            if let Some((key, held)) = self.attach(job_id).await {
                 failed.insert(key, held);
             }
         }

@@ -50,8 +50,8 @@ pub use weaver_server_torrent_store::torrents::metainfo::{About, Parsed, with_we
 use weaver_torrent::core::InfoHashes;
 use weaver_torrent::tracker::Tracker;
 use weaver_torrent::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, FilePriority, Identity, Magnet, ResumePeers,
-    Session,
+    AddTorrent, AddTorrentOptions, AfterMetadata, FetchedMetadata, FilePriority, Identity, Magnet,
+    ResumePeers, Session,
 };
 
 // The client a torrent under `rule` claims to be on every surface that
@@ -285,23 +285,54 @@ async fn parse_off(bytes: &Bytes) -> Result<Parsed, AddError> {
         .map_err(|error| AddError::State(error.to_string()))?
 }
 
-// A magnet's metadata fetch on its route's session, for the run that
-// follows it: the session, the identity its trackers heard `started` under,
-// its tracker task, and its connections and peers. Dropping it lets them
-// go: the trackers hear `stopped`, the connections close.
-pub struct Fetched {
-    pub(super) session: Arc<Session>,
-    pub(super) identity: Identity,
-    pub(super) trackers: Option<weaver_torrent::tracker::TrackerHandover>,
-    pub(super) live: Option<weaver_torrent::FetchHandover>,
-}
-
-// A magnet's metadata fetch: running, or ended by a pause, which a resume
-// starts again. Removing or pausing the torrent aborts a running fetch,
-// which lets its trackers go with one `stopped`.
+// A magnet's add to its route's session: fetching its metadata, ended by a
+// pause, which a resume starts again, or with its metadata in. Removing or
+// pausing the torrent, or moving it to another route, aborts a running
+// fetch, which lets its trackers go with one `stopped`.
 pub enum Resolving {
     Fetching(tokio::task::AbortHandle),
     Paused,
+    // Its metadata is in, and the same add goes on to put it in its
+    // session (`TorrentService::metadata_in`). Nothing aborts it, and
+    // nothing else joins the torrent to a session meanwhile: a pause, a
+    // move or a removal ends the add from within.
+    Adding,
+}
+
+// Where a magnet's add stands once its metadata is in, for the step after
+// the add (see `TorrentService::metadata_in`).
+enum AddEnd {
+    // Its session builds the torrent: the step after the add makes it the
+    // torrent's run. Its gate is held until then, so a removal waits for
+    // the session to have it, then takes it out.
+    Joins(Box<super::restore::Join>, tokio::sync::OwnedMutexGuard<()>),
+    // Its add ended short of its session, for a pause, a move or a change
+    // of its route's terms: it joins its session as any stored torrent
+    // does.
+    LetGo,
+    // Nothing more: it failed, or is gone.
+    Done,
+    // Its metainfo was refused: it fails for that.
+    Failed(String),
+}
+
+// Whether a magnet's metainfo was admitted (`TorrentService::prepare`):
+// ready to join its session, or gone, removed or failed meanwhile.
+#[derive(PartialEq, Eq)]
+enum Prepared {
+    Ready,
+    Gone,
+}
+
+// What a magnet's add began with, for its metadata hook.
+struct FetchAdd {
+    session: Arc<Session>,
+    identity: Identity,
+    terms: PeerTerms,
+    names: Arc<crate::torrents::naming::TorrentNames>,
+    // The peers and bans its add was given.
+    saved: ResumePeers,
+    end: Arc<std::sync::Mutex<Option<AddEnd>>>,
 }
 
 impl TorrentService {
@@ -492,7 +523,13 @@ impl TorrentService {
                 )
                 .await;
                 let mut torrent = match self
-                    .insert(record, &parsed.trackers, &adopted, Some(held))
+                    .insert(
+                        record,
+                        &parsed.trackers,
+                        &adopted,
+                        Some(held),
+                        ResumePeers::default(),
+                    )
                     .await
                 {
                     Ok(torrent) => torrent,
@@ -570,9 +607,15 @@ impl TorrentService {
                     None,
                 );
                 record.pool_member = pin;
-                // Nothing placed, nothing held, until its metainfo is.
+                // Nothing placed, nothing held, until its metainfo is. Its
+                // `x.pe` peers are its own from here: every start of it,
+                // its fetch's included, begins with them.
+                let peers = ResumePeers {
+                    peers: magnet.peers.clone(),
+                    ..ResumePeers::default()
+                };
                 let mut torrent = self
-                    .insert(record, &trackers, &Adopted::default(), None)
+                    .insert(record, &trackers, &Adopted::default(), None, peers)
                     .await?;
                 self.tag_added(job_id, &request.tags).await;
                 let identity = identity_of(torrent.rule(&rules), &torrent.identity);
@@ -893,6 +936,10 @@ impl TorrentService {
         // What it holds where its files go; None for a magnet, which holds
         // its whole folder until its metainfo arrives.
         held: Option<Vec<String>>,
+        // The peers it begins with: a magnet's `x.pe` ones, kept from its
+        // add (libtorrent `parse_magnet_uri` makes them the add's peers,
+        // and `torrent::write_resume_data` saves them).
+        peers: ResumePeers,
     ) -> Result<Live, AddError> {
         // The table keeps a URL once in a tier, the first that names it:
         // the same list is written and held, so the two never differ.
@@ -902,21 +949,18 @@ impl TorrentService {
         record.forced |= rule.is_some_and(|rule| rule.forced);
         let rule_id = rule.map(|rule| rule.id);
         let adopted = adopted.clone();
+        let saved = peers.clone();
         let inserted = self
             .db(move |db| {
-                db.insert_placed_torrent(&record, &trackers, &adopted, held.as_deref())
+                let peers = Some(&saved).filter(|peers| **peers != ResumePeers::default());
+                db.insert_placed_torrent(&record, &trackers, &adopted, held.as_deref(), peers)
                     .map(|inserted| (inserted, record, trackers))
             })
             .await;
         match inserted {
             Ok((TorrentInsert::Inserted, record, trackers)) => {
                 let now = self.inner.clock.unix_ms();
-                let mut torrent = Live::new(
-                    record,
-                    TorrentCounters::default(),
-                    ResumePeers::default(),
-                    now,
-                );
+                let mut torrent = Live::new(record, TorrentCounters::default(), peers, now);
                 torrent.rule_id = rule_id;
                 torrent.trackers = in_table_order(trackers.to_vec());
                 Ok(torrent)
@@ -926,12 +970,13 @@ impl TorrentService {
         }
     }
 
-    // Fetch a magnet's metainfo on its route's session, once the route has
-    // one, then admit it as any other. A route that gives no session holds
-    // the magnet, which resolves again at a later tick. Until the fetch
-    // ends, removing or pausing the torrent ends it (see `Resolving`). A
-    // magnet already fetching goes on with that fetch; a paused one waits
-    // for its resume to fetch.
+    // Add a magnet to its route's session once the route has one: the add
+    // fetches its metainfo, and once it is in, admits it as any other
+    // (`metadata_in`) and goes on to run it. A route that gives no session
+    // holds the magnet, which resolves again at a later tick. Until the
+    // fetch ends, removing or pausing the torrent ends it (see
+    // `Resolving`). A magnet already being added goes on with that add; a
+    // paused one waits for its resume to fetch.
     async fn spawn_resolve(
         &self,
         job_id: JobId,
@@ -947,7 +992,7 @@ impl TorrentService {
             return;
         };
         match torrent.resolving {
-            Some(Resolving::Fetching(_)) => return,
+            Some(Resolving::Fetching(_) | Resolving::Adding) => return,
             _ if !torrent.resumed() => {
                 torrent.resolving = Some(Resolving::Paused);
                 return;
@@ -958,9 +1003,8 @@ impl TorrentService {
             service
                 .resolve_on(job_id, plan, uri, tracker_tiers, identity, terms)
                 .await;
-            // The fetch's announce table is the torrent's until it is
-            // attached, which reads the same table, or the fetch's
-            // trackers are let go.
+            // The fetch's announce table is the torrent's until it runs,
+            // which reads the same table, or the add lets its trackers go.
             service.fetching(job_id, None).await;
         });
         torrent.resolving = Some(Resolving::Fetching(task.abort_handle()));
@@ -985,11 +1029,24 @@ impl TorrentService {
                 return self.held(job_id, Some(plan.key), held_by(error)).await;
             }
         };
+        // Its saved peers and bans: its `x.pe` peers, and those a fetch or
+        // run of it before knew (libtorrent `torrent::read_resume_data`).
+        let Some(saved) = self
+            .inner
+            .live
+            .lock()
+            .await
+            .get(&job_id)
+            .map(|torrent| torrent.resume.clone())
+        else {
+            return;
+        };
         // A magnet with no trackers and no peers of its own finds its peers
         // on the DHT alone: on a route that carries none it can never fetch.
         let trackerless = tracker_tiers
             .as_ref()
             .is_none_or(|tiers| tiers.iter().all(Vec::is_empty))
+            && saved.peers.is_empty()
             && Magnet::parse(&uri)
                 .is_ok_and(|magnet| magnet.trackers.is_empty() && magnet.peers.is_empty());
         if trackerless && !self.inner.sessions.runs_dht(&session) {
@@ -999,81 +1056,203 @@ impl TorrentService {
             }
             return;
         }
-        // Its trackers name by its route's profile, on whichever session.
-        let naming = self.inner.sessions.torrent_names(&plan, &session).await;
+        // Its trackers name by its route's profile, on whichever session,
+        // for the fetch and the run alike.
+        let names = self.inner.sessions.torrent_names(&plan, &session).await;
         let mut options = AddTorrentOptions {
-            list_only: true,
             tracker_tiers,
             identity: Some(identity.clone()),
-            naming: Some(naming.naming()),
+            naming: Some(names.naming()),
+            initial_peers: (!saved.peers.is_empty()).then(|| saved.peers.clone()),
+            banned_peers: saved.banned.clone(),
+            found_peers: saved.found.clone(),
             ..Default::default()
         };
         terms.apply(&mut options);
         let (fetch_tx, fetch_rx) = oneshot::channel();
         options.metadata_fetch = Some(fetch_tx);
-        let fetch = session.add_torrent(AddTorrent::from_url(uri), Some(options));
+        let end = Arc::new(std::sync::Mutex::new(None));
+        let fetch = FetchAdd {
+            session: Arc::clone(&session),
+            identity,
+            terms,
+            names,
+            saved,
+            end: Arc::clone(&end),
+        };
+        let service = self.clone();
+        options.metadata_hook = Some(Box::new(move |fetched| {
+            Box::pin(async move { service.metadata_in(job_id, fetched, fetch).await })
+        }));
+        let add = session.add_torrent(AddTorrent::from_url(uri), Some(options));
         let fetching = async {
             if let Ok(fetch) = fetch_rx.await {
                 self.fetching(job_id, Some(fetch)).await;
             }
         };
-        let (listed, ()) = tokio::join!(fetch, fetching);
+        let (added, ()) = tokio::join!(add, fetching);
+        let end = end.lock().unwrap_or_else(PoisonError::into_inner).take();
         // A fetch ended first was counted where it was ended.
         if !self.fetch_ended(job_id).await {
+            if let Some(AddEnd::Joins(join, _gate)) = end {
+                self.joined(job_id, added, *join).await;
+            }
             return;
         }
-        let listed = match listed {
-            Ok(AddTorrentResponse::ListOnly(listed)) => listed,
-            Ok(_) => {
-                self.inner.counters.fetch(FetchOutcome::Failed);
-                self.fail(job_id, "the session did not return the metainfo".into())
-                    .await;
-                return;
+        match end {
+            Some(AddEnd::Joins(join, _gate)) => {
+                let outcome = if added.is_ok() {
+                    FetchOutcome::Resolved
+                } else {
+                    FetchOutcome::Failed
+                };
+                self.joined(job_id, added, *join).await;
+                self.inner.counters.fetch(outcome);
             }
-            Err(error) => {
-                self.inner.counters.fetch(FetchOutcome::Failed);
-                self.fail(job_id, format!("{error:#}")).await;
-                return;
+            Some(AddEnd::LetGo) => {
+                self.inner.counters.fetch(FetchOutcome::Resolved);
+                self.spawn_attach(job_id).await;
             }
-        };
-        // The fetch's trackers, connections and peers go to the attach,
-        // which takes them over or lets them go.
-        let fetched = (listed.trackers.is_some() || listed.fetched.is_some()).then(|| Fetched {
-            session,
-            identity,
-            trackers: listed.trackers,
-            live: listed.fetched,
-        });
-        // The link's web seeds are stored in the metainfo, and the levels
-        // its `so=` gave its files go with it.
-        let bytes = with_web_seeds(listed.torrent_bytes, &listed.web_seeds);
-        match self
-            .resolved(
-                job_id,
-                bytes,
-                &listed.file_priorities,
-                fetched,
-                listed.peers,
-            )
-            .await
-        {
-            Ok(()) => self.inner.counters.fetch(FetchOutcome::Resolved),
-            Err(error) => {
+            Some(AddEnd::Done) => self.inner.counters.fetch(FetchOutcome::Resolved),
+            Some(AddEnd::Failed(error)) => {
                 self.inner.counters.fetch(FetchOutcome::Failed);
-                self.fail(job_id, error.to_string()).await;
+                self.fail(job_id, error).await;
+            }
+            None => {
+                self.inner.counters.fetch(FetchOutcome::Failed);
+                let error = match added {
+                    Ok(_) => "the session did not return the metainfo".to_owned(),
+                    Err(error) => format!("{error:#}"),
+                };
+                self.fail(job_id, error).await;
             }
         }
     }
 
-    // A magnet's metadata fetch has ended: false when the torrent is gone,
-    // or a pause ended the fetch first.
+    // A magnet's metadata is in, on the add `fetch` began: admit it as any
+    // other (`prepare`), then, once its disk is known, judge its start as a
+    // join does, and answer what its session builds it with. The fetch's
+    // trackers and connections go on with the run: they hear one torrent.
+    // A torrent a hold keeps back is built paused, which stops it at its
+    // trackers. One paused, removed or moved meanwhile, or whose route's
+    // terms changed with its metainfo's trackers, ends the add here: its
+    // trackers hear `stopped`, and it joins its session as any stored
+    // torrent does.
+    async fn metadata_in(
+        &self,
+        job_id: JobId,
+        fetched: FetchedMetadata,
+        fetch: FetchAdd,
+    ) -> anyhow::Result<AfterMetadata> {
+        let ended = |end: AddEnd| {
+            *fetch.end.lock().unwrap_or_else(PoisonError::into_inner) = Some(end);
+        };
+        {
+            let mut live = self.inner.live.lock().await;
+            let Some(torrent) = live
+                .get_mut(&job_id)
+                .filter(|torrent| matches!(torrent.resolving, Some(Resolving::Fetching(_))))
+            else {
+                anyhow::bail!("the magnet's fetch was ended");
+            };
+            torrent.resolving = Some(Resolving::Adding);
+        }
+        // The link's web seeds are stored in the metainfo, and the levels
+        // its `so=` gave its files go with it.
+        let bytes = with_web_seeds(fetched.torrent_bytes, &fetched.web_seeds);
+        match self
+            .prepare(job_id, bytes, &fetched.file_priorities, fetched.peers)
+            .await
+        {
+            Ok(Prepared::Ready) => {}
+            Ok(Prepared::Gone) => {
+                ended(AddEnd::Done);
+                anyhow::bail!("the magnet was removed");
+            }
+            Err(error) => {
+                ended(AddEnd::Failed(error.to_string()));
+                anyhow::bail!("the magnet's metainfo was refused");
+            }
+        }
+        // Its start is judged with its disk known, so a look still out does
+        // not build it paused and send its trackers `stopped` and `started`
+        // again.
+        self.placed_before_joining(job_id).await;
+        let let_go = |why: &str| {
+            ended(AddEnd::LetGo);
+            anyhow::anyhow!("the magnet's add was let go: {why}")
+        };
+        let Some(gate) = self
+            .inner
+            .live
+            .lock()
+            .await
+            .get(&job_id)
+            .map(|torrent| Arc::clone(&torrent.gate))
+        else {
+            return Err(let_go("removed"));
+        };
+        let gate = gate.lock_owned().await;
+        if !self
+            .inner
+            .live
+            .lock()
+            .await
+            .get(&job_id)
+            .is_some_and(Live::resumed)
+        {
+            return Err(let_go("paused"));
+        }
+        let Some(joining) = self.joining(job_id, true).await else {
+            return Err(let_go("removed"));
+        };
+        let same = self
+            .inner
+            .sessions
+            .running_session(&joining.plan)
+            .await
+            .is_some_and(|running| Arc::ptr_eq(&running, &fetch.session))
+            && joining.identity == fetch.identity
+            && joining.terms == fetch.terms;
+        if !same {
+            return Err(let_go("its route changed"));
+        }
+        let (_, options, mut join) = self
+            .add_options(job_id, joining, Arc::clone(&fetch.session), fetch.names)
+            .await;
+        join.saved = fetch.saved;
+        let after = AfterMetadata {
+            output_folder: options.output_folder.map(PathBuf::from).unwrap_or_default(),
+            storage_factory: options.storage_factory,
+            file_priorities: options.file_priorities,
+            sequential: options.sequential,
+            first_last_piece_first: options.first_last_piece_first,
+            paused: options.paused,
+            ratelimits: options.ratelimits,
+            ssl_identity: options.ssl_identity,
+            totals: options.totals,
+            tracker_tiers: options.tracker_tiers,
+            web_seeds: fetched.web_seeds,
+            overwrite: options.overwrite,
+            owner_wakes_full_disk: options.owner_wakes_full_disk,
+            super_seeding: options.super_seeding,
+            checkpoint: options.checkpoint,
+            seed_mode: options.seed_mode,
+            seed_verified: options.seed_verified,
+        };
+        ended(AddEnd::Joins(Box::new(join), gate));
+        Ok(after)
+    }
+
+    // A magnet's add has ended: false when the torrent is gone, or a pause
+    // ended its fetch first.
     async fn fetch_ended(&self, job_id: JobId) -> bool {
         let mut live = self.inner.live.lock().await;
         let Some(torrent) = live.get_mut(&job_id) else {
             return false;
         };
         match torrent.resolving.take() {
-            Some(Resolving::Fetching(_)) => true,
+            Some(Resolving::Fetching(_) | Resolving::Adding) => true,
             paused => {
                 torrent.resolving = paused;
                 false
@@ -1103,23 +1282,38 @@ impl TorrentService {
         }
     }
 
-    // A magnet's metainfo is in hand: `selected` is each file's level as
-    // the link's `so=` gave it, by the metainfo's file index (libtorrent
-    // `parse_magnet_uri` keeps it as the add's file priorities). `peers` are
-    // those its fetch knew, as a run's are saved: they are written with the
-    // metainfo, and its runs begin with them as with any saved list, so a
-    // run that does not take the fetch over, or one after a restart, still
-    // knows them (libtorrent keeps the peer list across
-    // `torrent::set_metadata` and a pause, and `torrent::write_resume_data`
-    // saves it).
+    // A magnet's metainfo is in hand without an add that fetched it: admit
+    // it (`prepare`), then join its route's session as a stored torrent.
     pub async fn resolved(
         &self,
         job_id: JobId,
         bytes: Bytes,
         selected: &[FilePriority],
-        fetched: Option<Fetched>,
         peers: ResumePeers,
     ) -> Result<(), AddError> {
+        if self.prepare(job_id, bytes, selected, peers).await? == Prepared::Ready {
+            self.attach(job_id).await;
+        }
+        Ok(())
+    }
+
+    // A magnet's metainfo is in hand: admit it, place its folder, and keep
+    // it with its trackers, peers and file levels, then make its store.
+    // `selected` is each file's level as the link's `so=` gave it, by the
+    // metainfo's file index (libtorrent `parse_magnet_uri` keeps it as the
+    // add's file priorities). `peers` are those its fetch knew, as a run's
+    // are saved: they are written with the metainfo, and its runs begin
+    // with them as with any saved list, so a run after a pause or a restart
+    // still knows them (libtorrent keeps the peer list across
+    // `torrent::set_metadata` and a pause, and `torrent::write_resume_data`
+    // saves it).
+    async fn prepare(
+        &self,
+        job_id: JobId,
+        bytes: Bytes,
+        selected: &[FilePriority],
+        peers: ResumePeers,
+    ) -> Result<Prepared, AddError> {
         let parsed = parse_off(&bytes).await?;
         let left_out = self.admit(&parsed.manifest).await?;
         let settings = self.settings();
@@ -1131,7 +1325,7 @@ impl TorrentService {
             .get(&job_id)
             .map(|torrent| torrent.record.clone())
         else {
-            return Ok(());
+            return Ok(Prepared::Gone);
         };
         let known = hashes_of(&record);
         // A hash only the metainfo names may be another torrent's: a hybrid
@@ -1165,7 +1359,7 @@ impl TorrentService {
         let Some(torrent) = live.get_mut(&job_id) else {
             drop(live);
             give_back(&dir, job_id).await;
-            return Ok(());
+            return Ok(Prepared::Gone);
         };
         torrent.record.infohash_v1 = parsed.hashes.v1.map(|hash| hash.0);
         torrent.record.infohash_v2 = parsed.hashes.v2.map(|hash| hash.0);
@@ -1246,20 +1440,10 @@ impl TorrentService {
             Ok(false) => {}
             Err(error) => {
                 self.fail(job_id, error).await;
-                return Ok(());
+                return Ok(Prepared::Gone);
             }
         }
-        // An SSL torrent's trackers hear it only as it goes live, under its
-        // own identity: the fetch's trackers are let go here.
-        let fetched = fetched.filter(|_| !parsed.ssl);
-        // A run that would take over the fetch is judged with its disk
-        // known, so a look still out does not join it paused and send its
-        // trackers `stopped` and `started` again.
-        if fetched.is_some() {
-            self.placed_before_joining(job_id).await;
-        }
-        self.attach(job_id, fetched).await;
-        Ok(())
+        Ok(Prepared::Ready)
     }
 
     // Until the look for the disk of `job_id`'s folder, which handing it its
@@ -1332,6 +1516,9 @@ impl TorrentService {
             torrent.held = None;
             tiers = tracker_tiers(&torrent.trackers);
         }
+        // The link names its hashes alone: its trackers go as tiers, and its
+        // saved peers, the `x.pe` ones of the link it was added by among
+        // them, are its add's peers (see `resolve_on`).
         let uri = Magnet::of(hashes_of(&record), None, Vec::new()).to_string();
         self.spawn_resolve(
             job_id,

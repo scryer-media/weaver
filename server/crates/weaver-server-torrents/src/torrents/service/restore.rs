@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::disk_room::{PlaceBatch, StartHold};
-use super::intake::{Fetched, Parsed, parse};
+use super::intake::{Parsed, Resolving, parse};
 use super::live::Live;
 use super::retire::{held_key, held_of, held_tops};
 use super::settings::TorrentSettings;
@@ -35,8 +35,9 @@ use crate::settings::model::{TrackerCertificate, TrackerRule};
 use crate::torrents::files::Files;
 use crate::torrents::intake::{Holds, Intake, Room};
 use crate::torrents::layout::PieceLayout;
+use crate::torrents::naming::TorrentNames;
 use crate::torrents::queries::RestoredTorrent;
-use crate::torrents::sessions::{OPENING, RouteKey, RoutePlan};
+use crate::torrents::sessions::{OPENING, RouteKey, RoutePlan, TrackerAddress};
 use crate::torrents::status::{Engine, Held};
 use crate::torrents::storage::{PieceStorageFactory, Pieces};
 use crate::torrents::store::{Kept, Replayed, TorrentStore};
@@ -147,8 +148,8 @@ impl LegTenant for LegTorrent {
 
 // What a torrent joins its route's session with, read before the session is
 // asked for, and the plan of that route.
-struct Joining {
-    plan: RoutePlan,
+pub(super) struct Joining {
+    pub(super) plan: RoutePlan,
     scope: TorrentScope,
     bytes: Bytes,
     layout: Arc<PieceLayout>,
@@ -157,9 +158,9 @@ struct Joining {
     paused: bool,
     ratelimits: LimitsConfig,
     have: (Option<Checkpoint>, bool, Arc<TorrentStore>),
-    identity: Identity,
+    pub(super) identity: Identity,
     totals: TorrentTotals,
-    terms: PeerTerms,
+    pub(super) terms: PeerTerms,
     ssl: Option<TrackerCertificate>,
     // Its file levels, sequential, first and last pieces first, and
     // super-seeding.
@@ -167,6 +168,22 @@ struct Joining {
     saved: ResumePeers,
     listed: Arc<[TrackerEntry]>,
     verified: Option<Option<Vec<u8>>>,
+}
+
+// What the step after a torrent's add needs of it (`joined`): the session
+// that has it, and what the add was given.
+pub(super) struct Join {
+    plan: RoutePlan,
+    scope: TorrentScope,
+    pub(super) session: Arc<Session>,
+    names: Arc<TorrentNames>,
+    address: Option<TrackerAddress>,
+    pub(super) terms: PeerTerms,
+    ssl: Option<TrackerCertificate>,
+    store: Arc<TorrentStore>,
+    seed_mode: bool,
+    pub(super) saved: ResumePeers,
+    listed: Arc<[TrackerEntry]>,
 }
 
 impl TorrentService {
@@ -823,7 +840,7 @@ impl TorrentService {
             let looks = Arc::clone(&looks);
             restoring.spawn(async move {
                 if service.restore_job_with(job_id, global, Some(&looks)).await {
-                    service.attach(job_id, None).await;
+                    service.attach(job_id).await;
                 }
             });
         }
@@ -1058,18 +1075,10 @@ impl TorrentService {
 
     // Put a torrent in its route's session, or hold it while the route is
     // down. It runs under its own identity, and counts on from what it had
-    // moved in the session it ran in before. A torrent whose metadata was
-    // just `fetched` takes over the fetch's trackers when it starts running
-    // now, on the fetch's session under the identity the fetch announced, so
-    // they hear one torrent; otherwise the fetch's trackers are let go,
-    // which sends them `stopped`, and the run starts its own.
+    // moved in the session it ran in before.
     // Returns the route whose session did not open for it, and why.
-    pub async fn attach(
-        &self,
-        job_id: JobId,
-        fetched: Option<Fetched>,
-    ) -> Option<(RouteKey, Held)> {
-        let joining = self.joining(job_id).await?;
+    pub async fn attach(&self, job_id: JobId) -> Option<(RouteKey, Held)> {
+        let joining = self.joining(job_id, false).await?;
         let session = match self.open_session(&joining.plan, &joining.identity).await {
             Ok(session) => session,
             Err(error) => {
@@ -1079,7 +1088,7 @@ impl TorrentService {
                 return Some((joining.plan.key, held));
             }
         };
-        self.join(job_id, joining, session, fetched).await;
+        self.join(job_id, joining, session).await;
         None
     }
 
@@ -1111,15 +1120,15 @@ impl TorrentService {
         }
         if let Some(session) = self.inner.sessions.running_session(&plan).await {
             self.read_sessions().await;
-            if let Some(joining) = self.joining(job_id).await {
-                self.join(job_id, joining, session, None).await;
+            if let Some(joining) = self.joining(job_id, false).await {
+                self.join(job_id, joining, session).await;
             }
             return;
         }
         // A route its plan holds down builds nothing, so it says why at
         // once.
         if plan.down.is_some() {
-            self.attach(job_id, None).await;
+            self.attach(job_id).await;
             return;
         }
         let service = self.clone();
@@ -1142,11 +1151,11 @@ impl TorrentService {
                         break;
                     }
                 };
-                let Some(joining) = service.joining(job_id).await else {
+                let Some(joining) = service.joining(job_id, false).await else {
                     break;
                 };
                 if joining.plan.key == plan.key {
-                    service.join(job_id, joining, session, None).await;
+                    service.join(job_id, joining, session).await;
                     break;
                 }
                 // Its route changed while that one opened: it waits for the
@@ -1178,6 +1187,7 @@ impl TorrentService {
             let live = self.inner.live.lock().await;
             let torrent = live.get(&job_id)?;
             if torrent.attached.is_some()
+                || matches!(torrent.resolving, Some(Resolving::Adding))
                 || torrent.files_missing
                 || torrent.record.metainfo.is_none()
                 || torrent.layout.is_none()
@@ -1247,9 +1257,11 @@ impl TorrentService {
 
     // What a torrent joins its route's session with, read as it stands, and
     // the plan of the route it joins: none when it is gone, in a session
-    // already, has no metainfo yet, or its files are missing. From here it
-    // reads as its route does while it waits for the route's session.
-    async fn joining(&self, job_id: JobId) -> Option<Joining> {
+    // already, has no metainfo yet, or its files are missing, and, but for
+    // the add itself (`by_add`), while a magnet's add puts it in its
+    // session. From here it reads as its route does while it waits for the
+    // route's session.
+    pub(super) async fn joining(&self, job_id: JobId, by_add: bool) -> Option<Joining> {
         let settings = self.settings();
         let rules = self.rules();
         let now = self.inner.clock.unix_ms();
@@ -1275,7 +1287,10 @@ impl TorrentService {
             let torrent = live.get_mut(&job_id)?;
             // One whose files are missing joins no session: it would claim
             // pieces it cannot read and write where its files are not.
-            if torrent.attached.is_some() || torrent.files_missing {
+            if torrent.attached.is_some()
+                || torrent.files_missing
+                || (!by_add && matches!(torrent.resolving, Some(Resolving::Adding)))
+            {
                 return None;
             }
             let (Some(bytes), Some(layout), Some(intake), Some(store)) = (
@@ -1346,32 +1361,7 @@ impl TorrentService {
 
     // Put a torrent in `session`, its route's, with what `joining` read of
     // it.
-    async fn join(
-        &self,
-        job_id: JobId,
-        joining: Joining,
-        session: Arc<Session>,
-        fetched: Option<Fetched>,
-    ) {
-        let Joining {
-            plan,
-            scope,
-            bytes,
-            layout,
-            intake,
-            dir,
-            paused,
-            ratelimits,
-            have,
-            identity,
-            totals,
-            terms,
-            ssl,
-            picking,
-            saved,
-            listed,
-            verified,
-        } = joining;
+    async fn join(&self, job_id: JobId, joining: Joining, session: Arc<Session>) {
         // The session takes it only while it is still here: a remove made
         // while the route's session opened has deleted its files, and the
         // session would make them again. A remove made from here on waits
@@ -1401,25 +1391,59 @@ impl TorrentService {
         {
             return;
         }
-        let (identity, tracker_handover, fetch_handover) = match fetched {
-            Some(fetched)
-                if !paused
-                    && Arc::ptr_eq(&fetched.session, &session)
-                    && fetched.identity == identity =>
-            {
-                (fetched.identity, fetched.trackers, fetched.live)
-            }
-            _ => (identity, None, None),
-        };
+        // Its trackers and web seeds name by its route's profile, and follow
+        // it to another route on the same session.
+        let names = self
+            .inner
+            .sessions
+            .torrent_names(&joining.plan, &session)
+            .await;
+        let (bytes, mut options, join) = self.add_options(job_id, joining, session, names).await;
+        options.initial_peers = (!join.saved.peers.is_empty()).then(|| join.saved.peers.clone());
+        options.banned_peers = join.saved.banned.clone();
+        options.found_peers = join.saved.found.clone();
+        let added = join
+            .session
+            .add_torrent(AddTorrent::from_bytes(bytes), Some(options))
+            .await;
+        self.joined(job_id, added, join).await;
+    }
+
+    // What `joining` gives a torrent's add in `session`, and what the step
+    // after the add needs (see `joined`). The peers it begins with are the
+    // caller's: a join's are its saved ones, a magnet's add has its fetch's.
+    pub(super) async fn add_options(
+        &self,
+        job_id: JobId,
+        joining: Joining,
+        session: Arc<Session>,
+        names: Arc<TorrentNames>,
+    ) -> (Bytes, AddTorrentOptions, Join) {
+        let Joining {
+            plan,
+            scope,
+            bytes,
+            layout,
+            intake,
+            dir,
+            paused,
+            ratelimits,
+            have,
+            identity,
+            totals,
+            terms,
+            ssl,
+            picking,
+            saved,
+            listed,
+            verified,
+        } = joining;
         let pieces = intake as Arc<dyn Pieces>;
         let factory = PieceStorageFactory::new(
             Arc::clone(&layout),
             Arc::clone(&pieces),
             self.resident(job_id),
         );
-        // Its trackers and web seeds name by its route's profile, and follow
-        // it to another route on the same session.
-        let names = self.inner.sessions.torrent_names(&plan, &session).await;
         let address = self.inner.sessions.tracker_address(&plan, &session).await;
         let mut options = AddTorrentOptions {
             naming: Some(names.naming()),
@@ -1434,15 +1458,10 @@ impl TorrentService {
             identity: Some(identity),
             totals,
             tracker_tiers: Some(tracker_tiers(&listed)),
-            initial_peers: (!saved.peers.is_empty()).then(|| saved.peers.clone()),
-            banned_peers: saved.banned.clone(),
-            found_peers: saved.found.clone(),
             file_priorities: Some(picking.0),
             sequential: picking.1,
             first_last_piece_first: picking.2,
             super_seeding: picking.3,
-            tracker_handover,
-            fetch_handover,
             ..Default::default()
         };
         terms.apply(&mut options);
@@ -1468,9 +1487,45 @@ impl TorrentService {
                 }
             };
         }
-        let added = session
-            .add_torrent(AddTorrent::from_bytes(bytes), Some(options))
-            .await;
+        let join = Join {
+            plan,
+            scope,
+            session,
+            names,
+            address,
+            terms,
+            ssl,
+            store,
+            seed_mode,
+            saved,
+            listed,
+        };
+        (bytes, options, join)
+    }
+
+    // The step after a torrent's add to its session: it is the torrent's
+    // run from here, unless it was removed meanwhile, which takes it out.
+    // `join.saved` is what the add began with: a ban or a tracker edit made
+    // since reaches the run here.
+    pub(super) async fn joined(
+        &self,
+        job_id: JobId,
+        added: anyhow::Result<AddTorrentResponse>,
+        join: Join,
+    ) {
+        let Join {
+            plan,
+            scope,
+            session,
+            names,
+            address,
+            terms,
+            ssl,
+            store,
+            seed_mode,
+            saved,
+            listed,
+        } = join;
         let handle = match added.map(AddTorrentResponse::into_handle) {
             Ok(Some(handle)) => handle,
             Ok(None) => {

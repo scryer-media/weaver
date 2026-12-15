@@ -5,7 +5,6 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
-use super::FetchHandover;
 use super::peer_sources::MetadataFetch;
 use std::{
     borrow::Cow,
@@ -26,7 +25,7 @@ use crate::core::{
 };
 use crate::dht::{DhtPersistenceConfig, Id20};
 use crate::ssl::SslIdentity;
-use crate::tracker::{HttpAnnounces, Tracker, TrackerHandover};
+use crate::tracker::{HttpAnnounces, Tracker};
 use crate::upnp::PortMapEvents;
 use crate::{
     connection_slots::{
@@ -241,19 +240,102 @@ pub struct AddTorrentOptions {
     /// metadata is fetched. Not sent when the metadata is given.
     #[serde(skip)]
     pub metadata_fetch: Option<tokio::sync::oneshot::Sender<MetadataFetch>>,
-    /// The tracker task a metadata fetch of this torrent on this session
-    /// announced from (see [`ListOnlyResponse::trackers`]): a run started
-    /// by this add takes it over, so its trackers hear one torrent, and
-    /// should go by the [`Self::identity`] the fetch announced under. A
-    /// paused add, or one that fails, drops it, which sends `stopped`.
+    /// For a magnet: called once its metadata is in and before its torrent
+    /// is built, with what the fetch learned. What it answers replaces
+    /// these options' own (see [`AfterMetadata`]); an error ends the add,
+    /// which stops the torrent at its trackers. While it runs the fetch
+    /// stays as it was: its connections are kept alive, its trackers'
+    /// task runs, and a peer that connects for the magnet is taken. Not
+    /// called when the metadata is given, nor for a list-only add.
     #[serde(skip)]
-    pub tracker_handover: Option<TrackerHandover>,
-    /// The connections and the peer list a metadata fetch of this torrent
-    /// on this session left (see [`ListOnlyResponse::fetched`]): a run
-    /// started by this add goes on with them, as one added with the magnet
-    /// does. Passed when [`Self::tracker_handover`] is.
-    #[serde(skip)]
-    pub fetch_handover: Option<FetchHandover>,
+    pub metadata_hook: Option<MetadataHook>,
+}
+
+/// What a magnet's fetch learned, for [`AddTorrentOptions::metadata_hook`].
+pub struct FetchedMetadata {
+    /// Every hash of the torrent, as its metadata gives them.
+    pub info_hashes: crate::core::hash_id::InfoHashes,
+    pub info: ValidatedTorrentMetaV1Info<ByteBufOwned>,
+    /// The torrent file made of the metadata and the add's trackers.
+    pub torrent_bytes: Bytes,
+    /// Each file's level as the add gave it: its file priorities, or a
+    /// magnet link's `so=`, which leaves the files it does not name
+    /// Ignored, else every file Normal (libtorrent `parse_magnet_uri` keeps
+    /// `so=` as the add's file priorities).
+    pub file_priorities: Vec<FilePriority>,
+    /// The web seeds the add named beside the metainfo:
+    /// [`AddTorrentOptions::web_seeds`], then a magnet link's `ws`.
+    pub web_seeds: Vec<WebSeed>,
+    /// The peers and bans the torrent begins with, as a run saves its own
+    /// ([`ResumePeers`](crate::ResumePeers)): the peers the fetch knew, the
+    /// link's `x.pe` ones among them, as its list stands now (libtorrent
+    /// keeps the torrent's peer list across `torrent::set_metadata`, and
+    /// `torrent::write_resume_data` saves it).
+    pub peers: crate::ResumePeers,
+}
+
+/// What a magnet's add goes on with once its metadata is in, answered by
+/// [`AddTorrentOptions::metadata_hook`]: each replaces the option of the
+/// same name.
+#[derive(Default)]
+pub struct AfterMetadata {
+    pub output_folder: PathBuf,
+    pub storage_factory: Option<BoxStorageFactory>,
+    pub file_priorities: Option<Vec<FilePriority>>,
+    pub sequential: bool,
+    pub first_last_piece_first: bool,
+    pub paused: bool,
+    pub ratelimits: LimitsConfig,
+    pub ssl_identity: Option<SslIdentity>,
+    pub totals: TorrentTotals,
+    /// None keeps the add's own.
+    pub tracker_tiers: Option<Vec<Vec<Tracker>>>,
+    pub web_seeds: Vec<WebSeed>,
+    pub overwrite: bool,
+    pub owner_wakes_full_disk: bool,
+    pub super_seeding: bool,
+    pub checkpoint: Option<Checkpoint>,
+    pub seed_mode: bool,
+    pub seed_verified: Option<BF>,
+}
+
+/// [`AddTorrentOptions::metadata_hook`].
+pub type MetadataHook = Box<
+    dyn FnOnce(
+            FetchedMetadata,
+        ) -> futures::future::BoxFuture<'static, anyhow::Result<AfterMetadata>>
+        + Send
+        + Sync,
+>;
+
+impl AfterMetadata {
+    // Over `opts` and the add's `tiers`.
+    pub(super) fn apply(self, opts: &mut AddTorrentOptions, tiers: &mut Vec<Vec<Tracker>>) {
+        opts.output_folder = Some(self.output_folder.to_string_lossy().into_owned());
+        opts.sub_folder = None;
+        if self.storage_factory.is_some() {
+            opts.storage_factory = self.storage_factory;
+        }
+        opts.file_priorities = self.file_priorities;
+        opts.only_files = None;
+        opts.only_files_regex = None;
+        opts.sequential = self.sequential;
+        opts.first_last_piece_first = self.first_last_piece_first;
+        opts.paused = self.paused;
+        opts.ratelimits = self.ratelimits;
+        opts.ssl_identity = self.ssl_identity;
+        opts.totals = self.totals;
+        if let Some(tracker_tiers) = self.tracker_tiers {
+            *tiers = tracker_tiers;
+        }
+        opts.web_seeds = self.web_seeds;
+        opts.overwrite = self.overwrite;
+        opts.owner_wakes_full_disk = self.owner_wakes_full_disk;
+        opts.super_seeding = self.super_seeding;
+        opts.checkpoint = self.checkpoint;
+        opts.seed_mode = self.seed_mode;
+        opts.seed_verified = self.seed_verified;
+    }
 }
 
 const fn v1_hashes_disabled_by_default() -> bool {
@@ -301,8 +383,7 @@ impl Default for AddTorrentOptions {
             owner_wakes_full_disk: false,
             ssl_identity: None,
             metadata_fetch: None,
-            tracker_handover: None,
-            fetch_handover: None,
+            metadata_hook: None,
         }
     }
 }
@@ -323,24 +404,6 @@ pub struct ListOnlyResponse {
     /// [`AddTorrentOptions::web_seeds`] (libtorrent keeps a magnet's
     /// `add_torrent_params::url_seeds` across `torrent::set_metadata`).
     pub web_seeds: Vec<WebSeed>,
-    /// The tracker task the metadata fetch announced from, held for the run
-    /// that follows on this session (see
-    /// [`AddTorrentOptions::tracker_handover`]). Dropping it first sends
-    /// `stopped`. None when the metadata was given or trackers are off.
-    pub trackers: Option<TrackerHandover>,
-    /// What the metadata fetch left for the run that follows on this
-    /// session (see [`AddTorrentOptions::fetch_handover`]). None when the
-    /// metadata was given.
-    pub fetched: Option<FetchHandover>,
-    /// The peers and bans the run that follows is to begin with, saved as
-    /// a run's are ([`ResumePeers`](crate::ResumePeers)): the peers the
-    /// metadata fetch knew, the link's `x.pe` ones among them, as its list
-    /// stands once the metadata is in. A run that takes [`Self::fetched`]
-    /// goes on with that list itself; one that does not, or a restart,
-    /// begins with these (libtorrent keeps the torrent's peer list across
-    /// `torrent::set_metadata` and a pause, and `torrent::write_resume_data`
-    /// saves it).
-    pub peers: crate::ResumePeers,
 }
 
 #[allow(clippy::large_enum_variant)]

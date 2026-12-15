@@ -1116,7 +1116,13 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         torrent: &TorrentRecord,
         trackers: &[TrackerEntry],
     ) -> Result<TorrentInsert, StateError> {
-        self.insert_placed_torrent(torrent, trackers, &super::model::Adopted::default(), None)
+        self.insert_placed_torrent(
+            torrent,
+            trackers,
+            &super::model::Adopted::default(),
+            None,
+            None,
+        )
     }
 
     // What the operator asked of the torrent, and no other column: its
@@ -1701,6 +1707,7 @@ pub trait TorrentsPersistenceInsertPlacedTorrentInternalQueries {
         trackers: &[TrackerEntry],
         adopted: &super::model::Adopted,
         held: Option<&[String]>,
+        peers: Option<&ResumePeers>,
     ) -> Result<TorrentInsert, StateError>;
     fn write_torrent_seed_modes(&self, writes: TorrentSeedWrites) -> Result<(), StateError>;
     fn update_torrent_intents(&self, groups: &[(KeptIntent, &[JobId])]) -> Result<(), StateError>;
@@ -1792,6 +1799,8 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         trackers: &[TrackerEntry],
         adopted: &super::model::Adopted,
         held: Option<&[String]>,
+        // The peers and bans it begins with, written with it.
+        peers: Option<&ResumePeers>,
     ) -> Result<TorrentInsert, StateError> {
         let adopted = adopted_text(adopted)?;
         // What it holds, or, not known, its whole folder as spelled, until
@@ -1823,6 +1832,10 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
             .transpose()?;
         let id = stored(job_id.0)?;
         let trackers = trackers.to_vec();
+        let peers = match peers {
+            Some(peers) => resume_update(job_id, None, Some(peers))?,
+            None => None,
+        };
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "insert_torrent", |tx| {
@@ -1833,6 +1846,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                 let held = held.clone();
                 let key = key.clone();
                 let metainfo = metainfo.clone();
+                let peers = peers.clone();
                 Box::pin(async move {
                     if let Some(existing) = torrent_by_infohash_tx(tx, &infohashes).await? {
                         return Ok(TorrentInsert::Duplicate(existing));
@@ -1873,6 +1887,9 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                         &[SqlArg::I64(job_id.0 as i64)],
                     )
                     .await?;
+                    if let Some((sql, args)) = &peers {
+                        tx.execute(sql, args).await?;
+                    }
                     Ok(TorrentInsert::Inserted)
                 })
             })

@@ -422,7 +422,7 @@ async fn a_ban_made_in_no_session_holds_once_the_torrent_is_in_one() {
     assert_eq!(rig.db.torrent_peers(job_id).unwrap().banned, [early]);
     rig.routes.set_down(None);
     on_loopback(&rig.routes);
-    rig.service.attach(job_id, None).await;
+    rig.service.attach(job_id).await;
     assert_eq!(
         handle_of(&rig.service, job_id)
             .await
@@ -563,7 +563,7 @@ async fn torrents_list_their_trackers_from_memory_after_one_boot_read() {
             .await
             .unwrap();
         rig.service
-            .resolved(magnet, Bytes::from(bytes), &[], None, Default::default())
+            .resolved(magnet, Bytes::from(bytes), &[], Default::default())
             .await
             .unwrap();
         jobs.push(magnet);
@@ -924,7 +924,7 @@ async fn a_tracker_edit_racing_an_attach_reaches_the_session() {
     rig.service.drop_idle_sessions().await;
     rig.routes.unanswered.send_replace(true);
 
-    let mut attach = std::pin::pin!(rig.service.attach(job_id, None));
+    let mut attach = std::pin::pin!(rig.service.attach(job_id));
     let first = std::future::poll_fn(|cx| Poll::Ready(attach.as_mut().poll(cx))).await;
     assert!(first.is_pending(), "the session took the torrent at once");
     assert!(

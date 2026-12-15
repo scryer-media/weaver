@@ -42,7 +42,7 @@ use crate::{
     dht::Dht,
     peer_connection::{
         HandOver, HandedOver, PeerConnection, PeerConnectionHandler, PeerConnectionOptions,
-        WriterRequest,
+        Resumed, WriterRequest,
     },
     session::CheckedIncomingConnection,
     session::FetchPhase,
@@ -55,7 +55,7 @@ use crate::{
 };
 
 mod keep_alive;
-pub(crate) use keep_alive::KeptWhileChecking;
+pub(crate) use keep_alive::{KeptWhileChecking, NotKept};
 
 /// Metadata that passed its hash check, decoded as an info dict of at most
 /// [`MAX_TORRENT_TOKENS`] tokens (libtorrent `torrent::set_metadata` reads it
@@ -89,6 +89,7 @@ pub(crate) async fn read_metainfo_from_peer(
     spawner: BlockingSpawner,
     connector: Arc<StreamConnector>,
     client_name_and_version: String,
+    slot: ConnectionSlot,
 ) -> anyhow::Result<Fetched> {
     read_metainfo_over(
         addr,
@@ -101,6 +102,7 @@ pub(crate) async fn read_metainfo_from_peer(
         client_name_and_version,
         None,
         false,
+        slot,
     )
     .await
 }
@@ -119,6 +121,7 @@ pub(crate) async fn read_metainfo_from_incoming(
     spawner: BlockingSpawner,
     connector: Arc<StreamConnector>,
     client_name_and_version: String,
+    slot: ConnectionSlot,
 ) -> anyhow::Result<Fetched> {
     read_metainfo_over(
         incoming.addr,
@@ -131,6 +134,7 @@ pub(crate) async fn read_metainfo_from_incoming(
         client_name_and_version,
         Some(incoming),
         false,
+        slot,
     )
     .await
 }
@@ -150,6 +154,7 @@ pub(crate) async fn keep_incoming_after(
     spawner: BlockingSpawner,
     connector: Arc<StreamConnector>,
     client_name_and_version: String,
+    slot: ConnectionSlot,
 ) -> anyhow::Result<Fetched> {
     read_metainfo_over(
         incoming.addr,
@@ -162,6 +167,7 @@ pub(crate) async fn keep_incoming_after(
         client_name_and_version,
         Some(incoming),
         true,
+        slot,
     )
     .await
 }
@@ -173,8 +179,11 @@ pub(crate) enum Fetched<T = TorrentAndInfoBytes, P = KeptConnection> {
     Metadata(T, Option<P>),
     /// The metadata came over another connection, and this one is kept.
     Kept(P),
-    /// The fetch ended as the connection was still opening, or the
-    /// connection could not be handed over: its peer is dialled again.
+    /// The fetch ended as the connection was still opening: it goes on, and
+    /// ends as the rest of it says once its handshakes are done.
+    Opening(futures::future::BoxFuture<'static, anyhow::Result<Fetched<T, P>>>),
+    /// The connection could not be handed over, or the fetch ended before
+    /// it began: its peer is dialled again.
     LetGo,
     /// Closed to make room for another peer while the fetch held all the
     /// connections it may ([`MetadataFetch::make_room`]): no failure.
@@ -183,10 +192,18 @@ pub(crate) enum Fetched<T = TorrentAndInfoBytes, P = KeptConnection> {
 
 impl<T, P> Fetched<T, P> {
     /// The same end, its connection kept as `f` makes it.
-    pub(crate) fn map_kept<Q>(self, f: impl FnOnce(P) -> Q) -> Fetched<T, Q> {
+    pub(crate) fn map_kept<Q>(self, f: impl FnOnce(P) -> Q + Send + 'static) -> Fetched<T, Q>
+    where
+        T: Send + 'static,
+        P: Send + 'static,
+        Q: Send + 'static,
+    {
         match self {
             Self::Metadata(metadata, kept) => Fetched::Metadata(metadata, kept.map(f)),
             Self::Kept(kept) => Fetched::Kept(f(kept)),
+            Self::Opening(opening) => Fetched::Opening(Box::pin(async move {
+                opening.await.map(|fetched| fetched.map_kept(f))
+            })),
             Self::LetGo => Fetched::LetGo,
             Self::Evicted => Fetched::Evicted,
         }
@@ -194,11 +211,11 @@ impl<T, P> Fetched<T, P> {
 }
 
 /// A connection the fetch hands to the torrent once the metadata is in,
-/// with its place under the session's cap when it holds one, and the
-/// thread its stream runs on.
+/// with its place under the session's cap, and the thread its stream runs
+/// on.
 pub(crate) struct KeptConnection {
     pub handed: HandedOver,
-    pub slot: Option<ConnectionSlot>,
+    pub slot: ConnectionSlot,
     pub home: Option<tokio::runtime::Handle>,
     // Counts the connection's end in the session's counts unless the
     // torrent takes it, which counts its end itself.
@@ -206,12 +223,46 @@ pub(crate) struct KeptConnection {
 }
 
 impl KeptConnection {
+    /// A connection a peer opened to a torrent that checks its files, its
+    /// handshake answered and counted in `swarm`, on `slot`: held until the
+    /// torrent goes live, which takes it as it takes a fetch's.
+    pub(crate) fn answered(
+        checked: CheckedIncomingConnection,
+        speaks_v2: bool,
+        slot: ConnectionSlot,
+        home: Option<tokio::runtime::Handle>,
+        swarm: Arc<SwarmStats>,
+    ) -> Self {
+        let sent = checked.meter.sent();
+        let transport = Arc::new(AtomicU8::new(checked.kind as u8 + 1));
+        Self {
+            handed: HandedOver {
+                checked,
+                resumed: Resumed {
+                    opened_by_peer: true,
+                    speaks_v2,
+                    replayed: 0,
+                    sent,
+                    keepalives: 0,
+                },
+            },
+            slot,
+            home,
+            closing: Closing {
+                swarm,
+                transport,
+                reason: CloseReason::Closed,
+                kept: false,
+            },
+        }
+    }
+
     /// The connection, and what counts its end.
     pub(crate) fn into_parts(
         self,
     ) -> (
         HandedOver,
-        Option<ConnectionSlot>,
+        ConnectionSlot,
         Option<tokio::runtime::Handle>,
         KeptEnd,
     ) {
@@ -258,6 +309,8 @@ async fn read_metainfo_over(
     client_name_and_version: String,
     incoming: Option<CheckedIncomingConnection>,
     in_hand: bool,
+    // Its place under the session's cap, held from its first byte.
+    slot: ConnectionSlot,
 ) -> anyhow::Result<Fetched> {
     let (result_tx, mut result_rx) = tokio::sync::oneshot::channel::<
         Result<(TorrentMetaV1Info<ByteBufOwned>, ByteBufOwned), crate::bencode::DeserializeError>,
@@ -311,7 +364,7 @@ async fn read_metainfo_over(
             None => connection.run_outgoing(writer_rx).await,
         }
     };
-    let mut connection_runner = std::pin::pin!(connection_runner);
+    let mut connection_runner = Box::pin(connection_runner);
 
     let metadata = tokio::select! {
         biased;
@@ -344,10 +397,50 @@ async fn read_metainfo_over(
         }
     };
 
-    // A connection still opening, its handshakes not done, is let go.
+    // A connection still opening as the fetch ends goes on, in its place
+    // under the session's cap, and is handed over once its handshakes are
+    // done (libtorrent `torrent::set_metadata` keeps every connection, the
+    // half-open ones among them, and `torrent::init` initializes each).
     if transport.load(Ordering::Relaxed) == 0 {
-        return Ok(metadata.map_or(Fetched::LetGo, |metadata| Fetched::Metadata(metadata, None)));
+        if metadata.is_some() {
+            return Ok(metadata.map_or(Fetched::LetGo, |metadata| {
+                Fetched::Metadata(metadata, None)
+            }));
+        }
+        return Ok(Fetched::Opening(Box::pin(async move {
+            tokio::select! {
+                biased;
+                () = handshaken.notified() => {}
+                () = standing.evict.notified() => return Ok(Fetched::Evicted),
+                whatever = &mut connection_runner => {
+                    let e = match whatever {
+                        Ok(_) => anyhow::anyhow!("connection runner completed first"),
+                        Err(e) => {
+                            closing.reason = CloseReason::of(Some(&e));
+                            e.into()
+                        }
+                    };
+                    drop(closing);
+                    return Err(e);
+                }
+            }
+            hand_over(addr, request_tx, connection_runner, closing, slot, None).await
+        })));
     }
+    hand_over(addr, request_tx, connection_runner, closing, slot, metadata).await
+}
+
+// Hands the connection over once its writer has sent what it holds and its
+// reader stands between frames: kept for the torrent, with its place under
+// the session's cap, or let go when it cannot be.
+async fn hand_over(
+    addr: SocketAddr,
+    request_tx: UnboundedSender<WriterRequest>,
+    connection_runner: impl Future<Output = crate::Result<HandOver>>,
+    mut closing: Closing,
+    slot: ConnectionSlot,
+    metadata: Option<TorrentAndInfoBytes>,
+) -> anyhow::Result<Fetched> {
     let _ = request_tx.send(WriterRequest::HandOver);
     let handed = match connection_runner.await {
         Ok(HandOver::Kept(handed)) => Some(*handed),
@@ -364,7 +457,7 @@ async fn read_metainfo_over(
     // torrent takes it.
     let kept = handed.map(|handed| KeptConnection {
         handed,
-        slot: None,
+        slot,
         home: None,
         closing: Closing {
             swarm: closing.swarm.clone(),
@@ -412,8 +505,11 @@ impl Drop for Closing {
 /// ([`MetadataFetch::make_room`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shown {
-    /// Its handshakes are not done, or its extended handshake has not come.
+    /// Its BitTorrent handshake is not done: it is still opening.
     Nothing,
+    /// Its BitTorrent handshake, which offers the extension protocol, was
+    /// done at this time, and its extended handshake has not come.
+    Shaken(Instant),
     /// It speaks no extension protocol, or names no ut_metadata.
     NoUtMetadata,
     /// It names ut_metadata and no metadata_size, and has not answered.
@@ -437,7 +533,10 @@ impl Standing {
     /// The peer names ut_metadata and no metadata_size.
     fn names_no_size(&self) {
         let mut shown = self.shown.lock();
-        if matches!(*shown, Shown::Nothing | Shown::NoUtMetadata) {
+        if matches!(
+            *shown,
+            Shown::Nothing | Shown::Shaken(_) | Shown::NoUtMetadata
+        ) {
             *shown = Shown::NoSize;
         }
     }
@@ -551,6 +650,18 @@ impl MetadataFetch {
             .count()
     }
 
+    /// How many open connections finished their BitTorrent handshake and
+    /// sent no extended handshake yet.
+    #[cfg(test)]
+    fn shaken(&self) -> usize {
+        self.standing
+            .lock()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter(|standing| matches!(*standing.shown.lock(), Shown::Shaken(_)))
+            .count()
+    }
+
     /// The metadata is in: every connection of the fetch hands over.
     pub(crate) fn finish(&self) {
         self.finished.send_replace(true);
@@ -582,9 +693,13 @@ impl MetadataFetch {
     /// closed. The first closed is one that speaks no ut_metadata; then one
     /// that named no metadata_size and rejected a request, the one longest
     /// since its reject first; then one that named no metadata_size and has
-    /// not answered. One that named a metadata_size or sent a piece is never
-    /// closed for this. The peer closed keeps its place on the list, no
-    /// failure counted against it. Peers kept without metadata
+    /// not answered; then, of those whose BitTorrent handshake is done and
+    /// whose extended handshake has not come, the one longest since its
+    /// handshake (libtorrent `torrent::disconnect_peers`,
+    /// `compare_disconnect_peer`: of peers that sent no payload, the one
+    /// heard from least recently). One still opening, or that named a
+    /// metadata_size or sent a piece, is never closed for this. The peer
+    /// closed keeps its place on the list, no failure counted against it. Peers kept without metadata
     /// (libtorrent `ut_metadata_peer_plugin::on_extension_handshake` keeps
     /// them) do not hold the fetch's connections from those that have it.
     pub(crate) fn make_room(&self) -> bool {
@@ -597,6 +712,7 @@ impl MetadataFetch {
                     Shown::NoUtMetadata => (0, None),
                     Shown::Rejected(at) => (1, Some(at)),
                     Shown::NoSize => (2, None),
+                    Shown::Shaken(at) => (3, Some(at)),
                     _ => return None,
                 };
                 Some((rank, standing))
@@ -1061,7 +1177,9 @@ impl PeerConnectionHandler for Handler {
         kind: ConnectionKind,
         _speaks_v2: bool,
     ) -> anyhow::Result<()> {
-        if !handshake.supports_extended() {
+        if handshake.supports_extended() {
+            self.standing.show(Shown::Shaken(Instant::now()));
+        } else {
             self.standing.show(Shown::NoUtMetadata);
         }
         self.transport.store(kind as u8 + 1, Ordering::Relaxed);
@@ -1184,7 +1302,8 @@ impl PeerConnectionHandler for Handler {
             && let Some(port) = extended_handshake.port().filter(|&port| port != 0)
         {
             let listen = SocketAddr::new(self.addr.ip(), port);
-            self.peers.listens_at(self.addr.into(), listen);
+            // A fetch holds no pieces: nothing else names the peer.
+            let _ = self.peers.listens_at(self.addr.into(), listen);
         }
         // A peer that names no ut_metadata stays connected, and is not
         // asked (libtorrent `ut_metadata_peer_plugin::on_extension_handshake`

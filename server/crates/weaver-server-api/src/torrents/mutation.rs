@@ -49,9 +49,20 @@ fn action_refusal(error: &ActionError) -> (&'static str, String) {
             return (crate::observability::state_code(&error), error.to_string());
         }
         ActionError::Forbidden(_) => "FORBIDDEN",
+        ActionError::Conflict(_) => "CONFLICT",
         ActionError::Rename(refusal) => rename_code(refusal.code),
     };
     (code, error.to_string())
+}
+
+// Each of `urls` as a web seed URL (`web_seed_url`), or the first refusal.
+fn web_seed_urls(urls: &[String]) -> Result<Vec<String>> {
+    urls.iter()
+        .map(|url| {
+            weaver_server_core::torrents::service::trackers::web_seed_url(url)
+                .map_err(|refusal| graphql_error("INVALID_INPUT", refusal))
+        })
+        .collect()
 }
 
 // The code a refused rename answers with.
@@ -442,6 +453,61 @@ impl TorrentsMutation {
     ) -> Result<TorrentGql> {
         service(ctx)?
             .remove_trackers(JobId(id), &urls)
+            .await
+            .map_err(action_error)?;
+        changed_torrent(ctx, id).await
+    }
+
+    /// Add `urls` to the torrent's web seeds; the ones it lists already are
+    /// left out. Each is percent-decoded and must parse with an http,
+    /// https or ftp scheme, else nothing is added (INVALID_INPUT).
+    #[graphql(guard = "ControlGuard")]
+    async fn add_torrent_web_seeds(
+        &self,
+        ctx: &Context<'_>,
+        id: u64,
+        urls: Vec<String>,
+    ) -> Result<TorrentGql> {
+        let urls = web_seed_urls(&urls)?;
+        service(ctx)?
+            .add_web_seeds(JobId(id), urls)
+            .await
+            .map_err(action_error)?;
+        changed_torrent(ctx, id).await
+    }
+
+    /// Take `urls` out of the torrent's web seeds, read as
+    /// `addTorrentWebSeeds` reads them; one it does not list is let be.
+    #[graphql(guard = "ControlGuard")]
+    async fn remove_torrent_web_seeds(
+        &self,
+        ctx: &Context<'_>,
+        id: u64,
+        urls: Vec<String>,
+    ) -> Result<TorrentGql> {
+        let urls = web_seed_urls(&urls)?;
+        service(ctx)?
+            .remove_web_seeds(JobId(id), urls)
+            .await
+            .map_err(action_error)?;
+        changed_torrent(ctx, id).await
+    }
+
+    /// List `newUrl` as a web seed in place of `origUrl`, both read as
+    /// `addTorrentWebSeeds` reads them. CONFLICT when they differ and the
+    /// torrent does not list `origUrl`.
+    #[graphql(guard = "ControlGuard")]
+    async fn edit_torrent_web_seed(
+        &self,
+        ctx: &Context<'_>,
+        id: u64,
+        orig_url: String,
+        new_url: String,
+    ) -> Result<TorrentGql> {
+        let [orig, new] = <[String; 2]>::try_from(web_seed_urls(&[orig_url, new_url])?)
+            .map_err(|_| graphql_error("INVALID_INPUT", "two web seed URLs are needed"))?;
+        service(ctx)?
+            .edit_web_seed(JobId(id), orig, new)
             .await
             .map_err(action_error)?;
         changed_torrent(ctx, id).await

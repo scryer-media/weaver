@@ -429,6 +429,9 @@ pub enum ActionError {
     // A rename refused: a name that is not one, taken, or not on disk.
     #[error("{0}")]
     Rename(crate::torrents::rename::RenameRefusal),
+    // The change names something the torrent does not hold.
+    #[error("{0}")]
+    Conflict(String),
 }
 
 fn state_error(error: StateError) -> String {

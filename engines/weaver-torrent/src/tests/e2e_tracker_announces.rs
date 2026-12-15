@@ -1083,26 +1083,30 @@ fn identity_of(byte: u8) -> crate::Identity {
     }
 }
 
-/// Fetches `magnet`'s metadata as a list-only add under `identity`,
-/// answering the tracker's `started` with `peer`, which serves it. Returns
-/// the fetch's answer and its announce table.
-async fn fetch_metadata(
+/// Adds `magnet` under `identity`, its metadata hook answering `after`,
+/// with the tracker's `started` answered with `peer`, which serves the
+/// metadata. Returns the torrent and the fetch's announce table.
+async fn add_magnet(
     session: &std::sync::Arc<Session>,
     tracker: &TcpListener,
     url: &str,
     magnet: String,
     identity: crate::Identity,
     peer: SocketAddr,
-) -> anyhow::Result<(crate::ListOnlyResponse, crate::TrackerStatus)> {
+    after: crate::AfterMetadata,
+) -> anyhow::Result<(
+    crate::torrent_state::ManagedTorrentHandle,
+    crate::TrackerStatus,
+)> {
     let peer_id = String::from_utf8(identity.peer_id.0.to_vec())?;
     let (table_tx, table_rx) = tokio::sync::oneshot::channel();
-    let fetch = session.add_torrent(
+    let add = session.add_torrent(
         AddTorrent::from_url(magnet),
         Some(AddTorrentOptions {
-            list_only: true,
             tracker_tiers: Some(named(vec![vec![url]])),
             identity: Some(identity),
             metadata_fetch: Some(table_tx),
+            metadata_hook: Some(crate::test_support::answering_hook(after)),
             ..Default::default()
         }),
     );
@@ -1112,12 +1116,18 @@ async fn fetch_metadata(
         assert_eq!(param(&query, "peer_id"), Some(peer_id.as_str()));
         respond_bytes(conn, &answer_with_peer(peer)?).await
     };
-    let (listed, answered) = tokio::join!(fetch, tracker);
+    let (added, answered) = tokio::join!(add, tracker);
     answered?;
-    let crate::AddTorrentResponse::ListOnly(listed) = listed? else {
-        anyhow::bail!("a list-only add lists");
-    };
-    Ok((listed, table_rx.await?.trackers.context("trackers are on")?))
+    let handle = added?.into_handle().context("expected a handle")?;
+    Ok((handle, table_rx.await?.trackers.context("trackers are on")?))
+}
+
+/// What a magnet's add goes on with in a test: its data in memory.
+fn in_memory_after() -> crate::AfterMetadata {
+    crate::AfterMetadata {
+        storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+        ..Default::default()
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1132,37 +1142,16 @@ async fn test_a_magnets_fetch_and_its_run_are_one_torrent_to_its_tracker() -> an
 
     let fetched_as = identity_of(b'f');
     let peer_id = String::from_utf8(fetched_as.peer_id.0.to_vec())?;
-    let (mut listed, table) = fetch_metadata(
+    let (handle, table) = add_magnet(
         &session,
         &tracker,
         &url,
         magnet_of(&t.torrent)?,
-        fetched_as.clone(),
+        fetched_as,
         seeder_addr,
+        in_memory_after(),
     )
     .await?;
-
-    // The torrent added from the fetched metainfo, taking over the fetch's
-    // trackers under the identity they heard `started` from.
-    let handle = session
-        .add_torrent(
-            AddTorrent::from_bytes(listed.torrent_bytes.clone()),
-            Some(AddTorrentOptions {
-                storage_factory: Some(MemoryStorageFactory::default().clone_box()),
-                trackers: Some(vec![url.clone()]),
-                // The fetched metainfo names the tracker as its own; the caller
-                // lists it as the operator's, as the fetch did.
-                tracker_tiers: Some(named(vec![vec![&url]])),
-                identity: Some(fetched_as),
-                initial_peers: Some(vec![seeder_addr]),
-                tracker_handover: listed.trackers.take(),
-                fetch_handover: listed.fetched.take(),
-                ..Default::default()
-            }),
-        )
-        .await?
-        .into_handle()
-        .context("expected a handle")?;
     handle.wait_until_completed().await?;
 
     // No second `started` and no `stopped` came before this: the run's
@@ -1201,47 +1190,83 @@ async fn test_a_magnet_paused_once_its_metadata_is_fetched_sends_stopped_once() 
 
     let fetched_as = identity_of(b'p');
     let peer_id = String::from_utf8(fetched_as.peer_id.0.to_vec())?;
-    let (mut listed, _table) = fetch_metadata(
+    // Its hook holds it: no run takes the fetch's task over, and the add
+    // lets go of it, which stops the torrent at its tracker.
+    let (handle, _table) = add_magnet(
         &session,
         &tracker,
         &url,
         magnet_of(&t.torrent)?,
         fetched_as,
         seeder_addr,
+        crate::AfterMetadata {
+            paused: true,
+            ..in_memory_after()
+        },
     )
     .await?;
-
-    // Added paused: no run takes the fetch's task over, and the add lets go
-    // of it, which stops the torrent at its tracker.
-    let handle = session
-        .add_torrent(
-            AddTorrent::from_bytes(listed.torrent_bytes.clone()),
-            Some(AddTorrentOptions {
-                storage_factory: Some(MemoryStorageFactory::default().clone_box()),
-                trackers: Some(vec![url.clone()]),
-                // The fetched metainfo names the tracker as its own; the caller
-                // lists it as the operator's, as the fetch did.
-                tracker_tiers: Some(named(vec![vec![&url]])),
-                identity: Some(identity_of(b'r')),
-                paused: true,
-                tracker_handover: listed.trackers.take(),
-                ..Default::default()
-            }),
-        )
-        .await?
-        .into_handle()
-        .context("expected a handle")?;
     let (conn, query) = read_announce_query(&tracker).await?;
     assert_eq!(param(&query, "event"), Some("stopped"));
     assert_eq!(param(&query, "peer_id"), Some(peer_id.as_str()));
     respond(conn, "d8:intervali1800e5:peers0:e").await?;
 
-    // Its first run is a new presence: `started`, under its own peer id.
+    // Its first run is a new presence: `started`, under the torrent's one
+    // peer id.
     handle.wait_until_initialized().await?;
     session.unpause(&handle).await?;
     let (conn, query) = read_announce_query(&tracker).await?;
     assert_eq!(param(&query, "event"), Some("started"));
-    assert_eq!(param(&query, "peer_id"), Some("r".repeat(20).as_str()));
+    assert_eq!(param(&query, "peer_id"), Some(peer_id.as_str()));
+    respond(conn, "d8:intervali1800e5:peers0:e").await?;
+    Ok(())
+}
+
+// A magnet's metadata hook that fails ends the add, and the torrent's one
+// presence at its tracker with it: one `stopped`.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_magnet_whose_metadata_hook_fails_sends_stopped_once() -> anyhow::Result<()> {
+    setup_test_logging();
+    let t = TestTorrent::new("test_magnet_hook_fails", 4096, 1024).await?;
+    let (_seeder, seeder_addr) = t.seed().await?;
+    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let url = format!("http://{}/announce", tracker.local_addr()?);
+    let out = TempDir::with_prefix("test_magnet_hook_fails_out")?;
+    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+
+    let (hook, learned, answer) = crate::test_support::gated_hook();
+    let add = tokio::spawn({
+        let session = session.clone();
+        let magnet = magnet_of(&t.torrent)?;
+        let url = url.clone();
+        async move {
+            session
+                .add_torrent(
+                    AddTorrent::from_url(magnet),
+                    Some(AddTorrentOptions {
+                        tracker_tiers: Some(named(vec![vec![url]])),
+                        identity: Some(identity_of(b'h')),
+                        metadata_hook: Some(hook),
+                        ..Default::default()
+                    }),
+                )
+                .await
+                .map(|_| ())
+        }
+    });
+    let (conn, query) = read_announce_query(&tracker).await?;
+    assert_eq!(param(&query, "event"), Some("started"));
+    respond_bytes(conn, &answer_with_peer(seeder_addr)?).await?;
+    let learned = learned.await?;
+    assert_eq!(
+        learned.info_hashes,
+        crate::core::torrent_metainfo::torrent_from_bytes(&t.torrent)?.info_hashes
+    );
+    let _ = answer.send(Err(anyhow::anyhow!("refused")));
+    assert!(add.await?.is_err());
+    assert!(session.db.read().fetching_count() == 0);
+    let (conn, query) = read_announce_query(&tracker).await?;
+    assert_eq!(param(&query, "event"), Some("stopped"));
+    assert_eq!(param(&query, "peer_id"), Some("h".repeat(20).as_str()));
     respond(conn, "d8:intervali1800e5:peers0:e").await?;
     Ok(())
 }
@@ -1311,37 +1336,19 @@ async fn test_a_magnets_run_starts_from_the_peers_its_fetchs_tracker_gave() -> a
 
     let fetched_as = identity_of(b'g');
     let peer_id = String::from_utf8(fetched_as.peer_id.0.to_vec())?;
-    let (mut listed, _table) = fetch_metadata(
+    // No initial peers and no DHT: the seeder is known to the run only as
+    // the peer the tracker gave the fetch, and the tracker is not asked
+    // again before the run completes.
+    let (handle, _table) = add_magnet(
         &session,
         &tracker,
         &url,
         magnet_of(&t.torrent)?,
-        fetched_as.clone(),
+        fetched_as,
         seeder_addr,
+        in_memory_after(),
     )
     .await?;
-
-    // No initial peers and no DHT: the seeder is known to the run only as
-    // the peer the tracker gave the fetch, and the tracker is not asked
-    // again before the run completes.
-    let handle = session
-        .add_torrent(
-            AddTorrent::from_bytes(listed.torrent_bytes.clone()),
-            Some(AddTorrentOptions {
-                storage_factory: Some(MemoryStorageFactory::default().clone_box()),
-                trackers: Some(vec![url.clone()]),
-                // The fetched metainfo names the tracker as its own; the caller
-                // lists it as the operator's, as the fetch did.
-                tracker_tiers: Some(named(vec![vec![&url]])),
-                identity: Some(fetched_as),
-                tracker_handover: listed.trackers.take(),
-                fetch_handover: listed.fetched.take(),
-                ..Default::default()
-            }),
-        )
-        .await?
-        .into_handle()
-        .context("expected a handle")?;
     handle.wait_until_completed().await?;
     let (conn, query) = read_announce_query(&tracker).await?;
     assert_eq!(param(&query, "event"), Some("completed"));
@@ -1418,6 +1425,21 @@ async fn start_fetch(
     tokio::task::JoinHandle<anyhow::Result<crate::AddTorrentResponse>>,
     crate::MetadataFetch,
 )> {
+    start_fetch_with(session, magnet, tiers, no_discovery, None).await
+}
+
+/// [`start_fetch`], as an add that goes on to build the torrent under
+/// `hook` when one is given.
+async fn start_fetch_with(
+    session: &std::sync::Arc<Session>,
+    magnet: String,
+    tiers: Vec<Vec<String>>,
+    no_discovery: bool,
+    hook: Option<crate::MetadataHook>,
+) -> anyhow::Result<(
+    tokio::task::JoinHandle<anyhow::Result<crate::AddTorrentResponse>>,
+    crate::MetadataFetch,
+)> {
     let (fetch_tx, fetch_rx) = tokio::sync::oneshot::channel();
     let fetch = tokio::spawn({
         let session = session.clone();
@@ -1426,11 +1448,12 @@ async fn start_fetch(
                 .add_torrent(
                     AddTorrent::from_url(magnet),
                     Some(AddTorrentOptions {
-                        list_only: true,
+                        list_only: hook.is_none(),
                         tracker_tiers: Some(named(tiers)),
                         disable_dht: no_discovery,
                         disable_lsd: no_discovery,
                         metadata_fetch: Some(fetch_tx),
+                        metadata_hook: hook,
                         ..Default::default()
                     }),
                 )
@@ -3320,10 +3343,10 @@ async fn test_a_restarted_private_magnet_keeps_its_dht_peer_until_its_tracker_an
     Ok(())
 }
 
-// A private magnet's list-only fetch, whose tracker refused, found its
-// metadata on a peer the DHT named: the peers it gives the run that
-// follows hold that peer marked as found elsewhere. A run that does not
-// take the fetch over begins with them as a restart does, dials that peer,
+// A private magnet's fetch, whose tracker refused, found its metadata on a
+// peer the DHT named: the peers its metadata hook is given to save hold
+// that peer marked as found elsewhere. A run added from what was saved, as
+// after a restart before the torrent was built, dials that peer,
 // and keeps it while no tracker answers; once one answers, it leaves, and
 // the peer the tracker named stays.
 #[tokio::test(flavor = "multi_thread")]
@@ -3335,11 +3358,13 @@ async fn test_a_private_fetchs_dht_peer_is_saved_found_and_leaves_its_run_once_a
     let tracker_peer_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let tracker_peer = tracker_peer_listener.local_addr()?;
 
-    let (fetch, mut view) = start_fetch(
+    let (hook, learned, answer) = crate::test_support::gated_hook();
+    let (fetch, mut view) = start_fetch_with(
         &scene.session,
         magnet_of(&scene.t.torrent)?,
         vec![vec![scene.url.clone()]],
         false,
+        Some(hook),
     )
     .await?;
     let (conn, _) = read_announce_query(&scene.tracker).await?;
@@ -3348,14 +3373,13 @@ async fn test_a_private_fetchs_dht_peer_is_saved_found_and_leaves_its_run_once_a
         .wait_for(|phase| *phase == crate::FetchPhase::Discovery)
         .await?;
     dht_names(&scene.node, scene.info_hash, &[dht_peer]).await?;
-    let crate::AddTorrentResponse::ListOnly(fetched) = fetch.await?? else {
-        anyhow::bail!("a list-only add lists");
-    };
-    assert_eq!(fetched.peers.peers, [dht_peer]);
-    assert_eq!(fetched.peers.found, [dht_peer]);
-    let saved = fetched.peers.clone();
-    // Not taken over: the fetch's connection closes.
-    drop(fetched);
+    let learned = learned.await?;
+    assert_eq!(learned.peers.peers, [dht_peer]);
+    assert_eq!(learned.peers.found, [dht_peer]);
+    let saved = learned.peers.clone();
+    // Not built: the fetch's connection closes.
+    drop(answer);
+    assert!(fetch.await?.is_err());
 
     let handle = scene
         .session

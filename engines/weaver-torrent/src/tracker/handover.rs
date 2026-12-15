@@ -25,11 +25,9 @@ struct Held {
 }
 
 /// A magnet's tracker task, held from its metadata fetch for the run that
-/// follows: pass it to that run's add in
-/// [`AddTorrentOptions::tracker_handover`](crate::AddTorrentOptions::tracker_handover),
-/// with the identity the fetch announced under. Dropping it before a run
-/// takes it over ends the task and sends `stopped`.
-pub struct TrackerHandover {
+/// follows. Dropping it before a run takes it over ends the task and sends
+/// `stopped`.
+pub(crate) struct TrackerHandover {
     held: Arc<Held>,
     status: TrackerStatus,
 }

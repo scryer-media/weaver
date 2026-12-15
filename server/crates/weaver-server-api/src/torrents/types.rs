@@ -1196,6 +1196,23 @@ impl TorrentGql {
         self.magnets.link(ctx, self.id).await
     }
 
+    /// Its BEP 19 web seeds: those its metainfo named, those its magnet
+    /// link named and the operator's, each once. Whole to an Admin key,
+    /// without user names, passwords, queries and fragments to any other.
+    /// A seed its session banned for bad data is still listed. Read only
+    /// when selected; the torrents of one list share one load. Refused
+    /// under `torrentRowUpdates`.
+    async fn web_seeds(&self, ctx: &Context<'_>) -> Result<Vec<String>> {
+        let urls = self.magnets.web_seeds(ctx, self.id).await?;
+        if ctx.data::<CallerScope>()?.is_admin() {
+            return Ok(urls);
+        }
+        Ok(urls
+            .iter()
+            .filter_map(|url| weaver_server_core::torrents::web_seed_without_secrets(url))
+            .collect())
+    }
+
     /// The seeding goal still to meet; absent once it is met and for a
     /// torrent with no goal.
     async fn seeding_goal_left(&self) -> Option<&str> {

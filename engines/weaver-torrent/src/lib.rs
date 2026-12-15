@@ -112,10 +112,10 @@ pub use network::{SocketFactory, StreamListener};
 pub use peer_connection::PeerConnectionOptions;
 pub use piece_priority::{FilePriority, PiecePriority};
 pub use session::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, Discovery, FetchHandover,
-    FetchPhase, IpFilter, Ipv6RouteChange, ListOnlyResponse, MetadataFetch, SUPPORTED_SCHEMES,
-    Session, SessionLimits, SessionOptions, SessionPersistenceConfig, SharedLimits,
-    TrackersChanged,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, AfterMetadata, DhtSessionConfig, Discovery,
+    FetchPhase, FetchedMetadata, IpFilter, Ipv6RouteChange, ListOnlyResponse, MetadataFetch,
+    MetadataHook, SUPPORTED_SCHEMES, Session, SessionLimits, SessionOptions,
+    SessionPersistenceConfig, SharedLimits, TrackersChanged,
 };
 pub use ssl::SslIdentity;
 pub use stream_connect::{

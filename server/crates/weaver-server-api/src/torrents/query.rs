@@ -119,7 +119,7 @@ async fn read_page(
             .map(Into::into)
             .collect()
     };
-    if field.field("magnetLink").exists() {
+    if field.field("magnetLink").exists() || field.field("webSeeds").exists() {
         super::MagnetShare::share(&mut items);
     }
     Ok(items)

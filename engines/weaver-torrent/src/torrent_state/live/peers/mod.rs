@@ -339,6 +339,23 @@ impl PeerList {
         self
     }
 
+    /// The peers at `opening`, a connection to each still opening, wait to
+    /// be dialled again as though that connection had closed `now`: the
+    /// torrent takes the connection once it opens rather than dialling a
+    /// second one (libtorrent keeps a half-open connection on its
+    /// `torrent_peer`, which is no connect candidate while it has one, and a
+    /// close starts its wait to reconnect).
+    pub(crate) fn opening(mut self, opening: &[SocketAddr], now: Instant) -> Self {
+        if !opening.is_empty() {
+            for peer in &mut self.peers {
+                if peer.addr.addr().is_some_and(|addr| opening.contains(&addr)) {
+                    peer.opening_at(now);
+                }
+            }
+        }
+        self
+    }
+
     /// The addresses of the peers a tracker or the operator named.
     pub(crate) fn tracker_or_operator_named(&self) -> std::collections::HashSet<SocketAddr> {
         self.peers
@@ -840,6 +857,7 @@ impl PeerStates {
 
     /// Whether the list holds a peer at `addr`: listed there, or, while
     /// peers at one address share one entry, listening there.
+    #[cfg(test)]
     pub(crate) fn lists(&self, addr: SocketAddr) -> bool {
         self.states.contains_key(&PeerHandle::from(addr))
             || self.listed_listening_at(addr).is_some()
@@ -851,8 +869,17 @@ impl PeerStates {
     /// this entry ([`Peer::absorb`]) and leaves the list, what it sent
     /// going with it (libtorrent `peer_list::update_peer_port` keeps one
     /// entry per address). One being dialled stays, and the two connections
-    /// settle as [`Self::keeps_incoming`] says.
-    pub(crate) fn listens_at(&self, handle: PeerHandle, listen: SocketAddr) {
+    /// settle as [`Self::keeps_incoming`] says; the one that loses joins the
+    /// other once it has closed ([`Self::settle_where_it_listens`]).
+    ///
+    /// Returns the handle that left and the one that took it in, when one
+    /// did: the records of the blocks it sent name it there
+    /// ([`TorrentStateLive::peer_moved`](super::TorrentStateLive::peer_moved)).
+    pub(crate) fn listens_at(
+        &self,
+        handle: PeerHandle,
+        listen: SocketAddr,
+    ) -> Option<(PeerHandle, PeerHandle)> {
         let connected = self.with_peer_mut(handle, "update outgoing addr", |peer| {
             peer.listens_at(listen, self);
             peer.connected_out().is_some()
@@ -864,15 +891,24 @@ impl PeerStates {
                 .allow_multiple_connections_per_ip
                 .load(Ordering::Relaxed)
         {
-            return;
+            return None;
         }
         let _admission = self.admission.lock();
-        let Some((_, mut idle)) = self
+        self.join_connected(handle, there)
+    }
+
+    // The entry at `there`, with no connection, joins the connected one at
+    // `handle`, which listens there: what it sent goes with it, and it
+    // leaves the list ([`Peer::absorb`]). Returns the handle that left and
+    // the one that took it in. Called under the admission lock.
+    fn join_connected(
+        &self,
+        handle: PeerHandle,
+        there: PeerHandle,
+    ) -> Option<(PeerHandle, PeerHandle)> {
+        let (_, mut idle) = self
             .states
-            .remove_if(&there, |_, peer| peer.connected_out().is_none())
-        else {
-            return;
-        };
+            .remove_if(&there, |_, peer| peer.connected_out().is_none())?;
         self.unindex(there, &idle);
         idle.set_indexed(Indexed::default());
         self.untracked_leaving.lock().remove(&there);
@@ -883,11 +919,13 @@ impl PeerStates {
         });
         if joined.is_some() {
             self.count_out(there, idle.get_state());
+            Some((there, handle))
         } else {
             // The entry left the list meanwhile: the idle one stays.
             self.smart_ban.lock().moved(handle, there);
             idle.settle_idle(self);
             self.states.insert(there, idle);
+            None
         }
     }
 
@@ -898,14 +936,24 @@ impl PeerStates {
     /// started, its failures going with it (libtorrent
     /// `peer_list::update_peer_port`, `is_connect_candidate`). What the list
     /// files under the address moves too. A peer already listed there takes
-    /// it in ([`Peer::absorb`]). Every close of a peer on the list passes
+    /// it in ([`Peer::absorb`]). A peer listed where a connected one
+    /// listens, its own connection closed, joins that one: the two were
+    /// one peer reached both ways, and one connection was kept
+    /// ([`Self::listens_at`]). Every close of a peer on the list passes
     /// here once it has settled.
-    pub(crate) fn settle_where_it_listens(&self, handle: PeerHandle) {
+    ///
+    /// Returns the handle it left and the one it is listed at now, when it
+    /// moved: the records of the blocks it sent name it there
+    /// ([`TorrentStateLive::peer_moved`](super::TorrentStateLive::peer_moved)).
+    pub(crate) fn settle_where_it_listens(
+        &self,
+        handle: PeerHandle,
+    ) -> Option<(PeerHandle, PeerHandle)> {
         if self
             .allow_multiple_connections_per_ip
             .load(Ordering::Relaxed)
         {
-            return;
+            return None;
         }
         let _admission = self.admission.lock();
         let mut to = None;
@@ -913,11 +961,9 @@ impl PeerStates {
             to = peer.moves_to();
             to.is_some()
         }) else {
-            return;
+            return self.join_where_listened(handle);
         };
-        let Some(to) = to else {
-            return;
-        };
+        let to = to?;
         self.unindex(handle, &peer);
         peer.set_indexed(Indexed::default());
         self.smart_ban.lock().moved(handle, to);
@@ -937,6 +983,18 @@ impl PeerStates {
             self.states.insert(to, peer);
         }
         self.candidates_changed.notify_one();
+        Some((handle, to))
+    }
+
+    // The entry at `handle`, its connection closed, joins the connected
+    // entry that listens at its address, if one does
+    // ([`Self::join_connected`]). Called under the admission lock.
+    fn join_where_listened(&self, handle: PeerHandle) -> Option<(PeerHandle, PeerHandle)> {
+        let live = PeerHandle::from(self.listed_listening_at(handle.addr()?)?);
+        if live == handle || !self.with_peer(live, |peer| peer.connected_out().is_some())? {
+            return None;
+        }
+        self.join_connected(live, handle)
     }
 
     /// The connection of the peer at `handle` closed at `closed_at`, in an
@@ -947,7 +1005,8 @@ impl PeerStates {
         self.with_peer_mut(handle, "connection_closed", |peer| {
             self.connection_closed(peer, closed_at, failed, false)
         });
-        self.settle_where_it_listens(handle);
+        // A list with no pieces of its own: nothing else names the peer.
+        let _ = self.settle_where_it_listens(handle);
     }
 
     // `count` peers left the list as no tracker or the operator named them:

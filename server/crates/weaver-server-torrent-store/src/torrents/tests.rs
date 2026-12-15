@@ -153,3 +153,121 @@ fn each_stored_word_of_a_torrent_reads_back_and_keeps_its_text() {
     assert_eq!(UnpackCause::parse("Refused"), None);
     assert_eq!(UnpackCause::parse("later_cause"), None);
 }
+
+// A metainfo of one file, its root keys `before` and `after` its info dict
+// written as given.
+fn metainfo_around(before: &str, after: &str) -> bytes::Bytes {
+    let mut out = format!("d{before}4:infod6:lengthi3e4:name1:a12:piece lengthi16384e6:pieces20:")
+        .into_bytes();
+    out.extend_from_slice(&[7; 20]);
+    out.extend_from_slice(format!("e{after}e").as_bytes());
+    bytes::Bytes::from(out)
+}
+
+fn operators(urls: &[&str]) -> Vec<weaver_torrent::WebSeed> {
+    urls.iter()
+        .map(|url| weaver_torrent::WebSeed {
+            url: (*url).to_owned(),
+            kind: weaver_torrent::WebSeedKind::Url,
+            named_by: NamedBy::Operator,
+        })
+        .collect()
+}
+
+fn listed(metainfo: &[u8]) -> Vec<String> {
+    super::metainfo::url_list(metainfo)
+        .unwrap()
+        .0
+        .into_iter()
+        .map(|url| String::from_utf8(url.to_vec()).unwrap())
+        .collect()
+}
+
+fn info_hash(metainfo: &[u8]) -> weaver_torrent::core::Id20 {
+    weaver_torrent::torrent_from_bytes(metainfo)
+        .unwrap()
+        .info_hash
+}
+
+// Web seeds added and then removed give back the metainfo's own bytes,
+// whether it had no `url-list` or one written as a list; one written as a
+// string comes back a list of that string. Every other root key, one the
+// client does not read among them, stays where it was, byte for byte.
+#[test]
+fn web_seeds_added_then_removed_give_back_the_metainfos_bytes() {
+    use super::metainfo::with_web_seeds_edited as edited;
+
+    let a = "http://a.example/";
+    let b = "http://b.example/";
+    for original in [
+        metainfo_around("7:comment2:hi", "5:nodesle"),
+        metainfo_around("", &format!("8:url-listl{}:{a}e", a.len())),
+        metainfo_around("", &format!("8:url-list{}:{a}", a.len())),
+    ] {
+        let had = listed(&original);
+        let given_back = if had.is_empty() {
+            original.clone()
+        } else {
+            metainfo_around("", &format!("8:url-listl{}:{a}e", a.len()))
+        };
+        let added = edited(original.clone(), &[], &operators(&[b]));
+        assert_ne!(added, original);
+        assert_eq!(listed(&added), [had.clone(), vec![b.to_owned()]].concat());
+        assert_eq!(info_hash(&added), info_hash(&original));
+        let removed = edited(added, &[b.to_owned()], &[]);
+        assert_eq!(removed, given_back);
+    }
+}
+
+// One of several is taken out, the rest stay in order, and the info hash
+// is the torrent's. A URL that reads as a listed one removes it; one not
+// listed leaves the bytes as they were.
+#[test]
+fn a_web_seed_removed_from_several_leaves_the_others_in_order() {
+    use super::metainfo::with_web_seeds_edited as edited;
+
+    let urls = [
+        "http://a.example/",
+        "http://b.example/x",
+        "http://c.example/",
+    ];
+    let list: String = urls
+        .iter()
+        .map(|url| format!("{}:{url}", url.len()))
+        .collect();
+    let original = metainfo_around("", &format!("8:url-listl{list}e"));
+    let removed = edited(original.clone(), &["HTTP://B.example/x".to_owned()], &[]);
+    assert_eq!(listed(&removed), [urls[0], urls[2]]);
+    assert_eq!(info_hash(&removed), info_hash(&original));
+    assert_eq!(
+        edited(original.clone(), &["http://d.example/".to_owned()], &[]),
+        original
+    );
+    // Every one taken out takes the key out.
+    let none = edited(original, &urls.map(str::to_owned), &[]);
+    assert_eq!(none, metainfo_around("", ""));
+}
+
+// An edit takes one out and puts one in by one rewrite; the string a
+// metainfo wrote one URL as is a list once it holds two.
+#[test]
+fn a_web_seed_edited_is_replaced_in_one_rewrite() {
+    use super::metainfo::with_web_seeds_edited as edited;
+
+    let a = "http://a.example/";
+    let b = "http://b.example/";
+    let c = "http://c.example/";
+    let original = metainfo_around("", &format!("8:url-list{}:{a}", a.len()));
+    let replaced = edited(original.clone(), &[a.to_owned()], &operators(&[b]));
+    assert_eq!(listed(&replaced), [b]);
+    assert_eq!(
+        replaced,
+        metainfo_around("", &format!("8:url-list{}:{b}", b.len()))
+    );
+    let both = edited(original.clone(), &[], &operators(&[c]));
+    assert_eq!(
+        both,
+        metainfo_around("", &format!("8:url-listl{}:{a}{}:{c}e", a.len(), c.len()))
+    );
+    assert_eq!(info_hash(&both), info_hash(&original));
+}

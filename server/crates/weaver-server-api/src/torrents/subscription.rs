@@ -54,7 +54,7 @@ impl TorrentsSubscription {
     /// files, and a change in the fields that move with the clock alone is
     /// told with the next other change. A torrent's files, trackers, peer
     /// connections and unpacked files are read on `torrent(id)`, its magnet
-    /// link on `torrent(id)` or a list, and asking for them here is refused. The torrents are followed only once the stored
+    /// link and web seeds on `torrent(id)` or a list, and asking for them here is refused. The torrents are followed only once the stored
     /// torrents are all read at start: asked before, it is an error with
     /// code `TORRENTS_LOADING`.
     #[graphql(guard = "ReadGuard")]
@@ -66,7 +66,10 @@ impl TorrentsSubscription {
         let torrents = ctx.look_ahead().field("torrents");
         refuse_off_row(&torrents, "torrentRowUpdates")?;
         super::refuse(
-            &[("magnetLink", torrents.field("magnetLink").exists())],
+            &[
+                ("magnetLink", torrents.field("magnetLink").exists()),
+                ("webSeeds", torrents.field("webSeeds").exists()),
+            ],
             "torrentRowUpdates",
         )?;
         if ids.len() > MAX_FOLLOWED {

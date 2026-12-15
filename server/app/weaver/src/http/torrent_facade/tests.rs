@@ -5216,6 +5216,217 @@ async fn only_an_admin_exports_the_web_seeds_secrets() {
     assert_eq!(admin.body.as_bytes(), added);
 }
 
+// A torrent's web seeds as `torrents/webseeds` lists them to `key`.
+async fn web_seeds_as(rig: &Rig, hash: &str, key: &str) -> Vec<String> {
+    let reply = rig
+        .send(
+            Request::get(format!("/api/v2/torrents/webseeds?hash={hash}"))
+                .header("x-api-key", key)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    reply
+        .json()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["url"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+// Web seeds are listed, added, edited and removed by hash, as qBittorrent's
+// endpoints take them: `urls` split on `|` with the empty parts left out,
+// each URL percent-decoded and checked, the file's own seeds listed first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn web_seeds_are_listed_added_edited_and_removed() {
+    const OWN: &str = "https://own.invalid/files/";
+    let rig = rig().await;
+    let plain = metainfo("one.mkv", 3000, false);
+    let mut torrent = plain[..plain.len() - 1].to_vec();
+    bstr(&mut torrent, b"url-list");
+    bstr(&mut torrent, OWN.as_bytes());
+    torrent.push(b'e');
+    assert_eq!(rig.add_file(&torrent, &[]).await.status, StatusCode::OK);
+    let hash = rig.torrents().await[0]["hash"].as_str().unwrap().to_owned();
+    let listed = || web_seeds_as(&rig, &hash, ADMIN);
+    assert_eq!(listed().await, [OWN]);
+
+    let a = "http://a.invalid/one.mkv";
+    let b = "ftp://b.invalid/one.mkv";
+    let c = "https://c.invalid/one.mkv";
+    let post = |action: &str, form: String| {
+        let (rig, path) = (&rig, format!("/api/v2/torrents/{action}"));
+        async move { rig.post(&path, &form).await }
+    };
+    let added = post(
+        "addWebSeeds",
+        format!("hash={hash}&urls={}", url_encode(&format!("|{a}||{b}|"))),
+    )
+    .await;
+    assert_eq!(added.status, StatusCode::NO_CONTENT, "{}", added.body);
+    assert_eq!(listed().await, [OWN, a, b]);
+
+    // A part may be percent-encoded once more.
+    let again = post(
+        "addWebSeeds",
+        format!("hash={hash}&urls={}", url_encode(&url_encode(a))),
+    )
+    .await;
+    assert_eq!(again.status, StatusCode::NO_CONTENT);
+    assert_eq!(listed().await, [OWN, a, b]);
+
+    let scheme = post(
+        "addWebSeeds",
+        format!(
+            "hash={hash}&urls={}",
+            url_encode(&format!("{c}|udp://d.invalid:80"))
+        ),
+    )
+    .await;
+    assert_eq!(
+        (scheme.status, scheme.body.as_str()),
+        (
+            StatusCode::BAD_REQUEST,
+            "URL scheme must be one of [http, https, ftp]"
+        )
+    );
+    let invalid = post(
+        "addWebSeeds",
+        format!("hash={hash}&urls={}", url_encode("not a url")),
+    )
+    .await;
+    assert_eq!(
+        (invalid.status, invalid.body.as_str()),
+        (StatusCode::BAD_REQUEST, "\"not a url\" is not a valid URL")
+    );
+    // Nothing of a refused list is added.
+    assert_eq!(listed().await, [OWN, a, b]);
+
+    let edit = |orig: &str, new: &str| {
+        post(
+            "editWebSeed",
+            format!(
+                "hash={hash}&origUrl={}&newUrl={}",
+                url_encode(orig),
+                url_encode(new)
+            ),
+        )
+    };
+    let missing = edit(c, a).await;
+    assert_eq!(
+        (missing.status, missing.body.as_str()),
+        (
+            StatusCode::CONFLICT,
+            "\"https://c.invalid/one.mkv\" is not an existing URL"
+        )
+    );
+    // As qBittorrent's edit, a removal then an add: the new URL goes last.
+    let edited = edit(a, c).await;
+    assert_eq!(edited.status, StatusCode::NO_CONTENT, "{}", edited.body);
+    assert_eq!(listed().await, [OWN, b, c]);
+    let bad = edit(c, "gopher://e.invalid/").await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    let bare = post(
+        "editWebSeed",
+        format!("hash={hash}&origUrl={}", url_encode(c)),
+    )
+    .await;
+    assert_eq!(bare.status, StatusCode::BAD_REQUEST);
+
+    let removed = post(
+        "removeWebSeeds",
+        format!("hash={hash}&urls={}", url_encode(&format!("{OWN}|{b}"))),
+    )
+    .await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT);
+    assert_eq!(listed().await, [c]);
+    let bad = post(
+        "removeWebSeeds",
+        format!("hash={hash}&urls={}", url_encode("ws://f.invalid/")),
+    )
+    .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+
+    let unknown = "0".repeat(40);
+    let not_found = rig
+        .get(&format!("/api/v2/torrents/webseeds?hash={unknown}"))
+        .await;
+    assert_eq!(not_found.status, StatusCode::NOT_FOUND);
+    for (action, form) in [
+        (
+            "addWebSeeds",
+            format!("hash={unknown}&urls={}", url_encode(a)),
+        ),
+        (
+            "removeWebSeeds",
+            format!("hash={unknown}&urls={}", url_encode(a)),
+        ),
+        (
+            "editWebSeed",
+            format!(
+                "hash={unknown}&origUrl={}&newUrl={}",
+                url_encode(a),
+                url_encode(c)
+            ),
+        ),
+    ] {
+        assert_eq!(
+            post(action, form).await.status,
+            StatusCode::NOT_FOUND,
+            "{action}"
+        );
+    }
+    for action in ["addWebSeeds", "removeWebSeeds"] {
+        let bare = post(action, format!("hash={hash}")).await;
+        assert_eq!(bare.status, StatusCode::BAD_REQUEST, "{action}");
+    }
+}
+
+// A web seed's user name, password, query and fragment are listed to an
+// Admin key only; a Control or Read key gets the URL without them, and a
+// seed with no URL to show is left out. A Read key changes none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_an_admin_lists_a_web_seeds_secrets() {
+    const SECRET: &str = "https://user:pw5ecret@seed.invalid/files/?token=list5ecret#part";
+    let rig = rig().await;
+    with_control_key(&rig);
+    assert_eq!(
+        rig.add_file(&metainfo("one.mkv", 3000, false), &[])
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let hash = rig.torrents().await[0]["hash"].as_str().unwrap().to_owned();
+    let added = rig
+        .post_as(
+            "/api/v2/torrents/addWebSeeds",
+            &format!("hash={hash}&urls={}", url_encode(SECRET)),
+            CONTROLLER,
+        )
+        .await;
+    assert_eq!(added.status, StatusCode::NO_CONTENT, "{}", added.body);
+
+    assert_eq!(web_seeds_as(&rig, &hash, ADMIN).await, [SECRET]);
+    for key in [CONTROLLER, READER] {
+        assert_eq!(
+            web_seeds_as(&rig, &hash, key).await,
+            ["https://seed.invalid/files/"],
+            "{key}"
+        );
+    }
+    let refused = rig
+        .post_as(
+            "/api/v2/torrents/removeWebSeeds",
+            &format!("hash={hash}&urls={}", url_encode(SECRET)),
+            READER,
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(web_seeds_as(&rig, &hash, ADMIN).await, [SECRET]);
+}
+
 // Bytes after the root dictionary, which the add ignored, do not stop a key
 // that controls from exporting the metainfo: they follow the redacted
 // dictionary unchanged, and the export adds again as the same torrent.
