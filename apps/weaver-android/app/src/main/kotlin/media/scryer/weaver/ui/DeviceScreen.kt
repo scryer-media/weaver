@@ -181,14 +181,19 @@ object DeviceScreen {
         val note = context.getString(if (picking) R.string.storage_note else R.string.storage_note_volumes)
         body.addView(kit.section(context.getString(R.string.section_storage), note))
         if (!picking) {
-            val open = if (state.ready && !facts.webViewMissing && !facts.webViewOutdated) {
+            val canOpen = !facts.webViewMissing && !facts.webViewOutdated
+            val open = if (state.ready && canOpen) {
                 kit.secondaryButton(context.getString(R.string.action_folder_settings)) { actions.openFolderSettings() }.key("folders")
             } else {
                 null
             }
             body.addView(kit.formRow(
                 context.getString(R.string.storage_folders),
-                context.getString(if (open != null) R.string.storage_folders_help else R.string.storage_folders_help_stopped),
+                context.getString(when {
+                    open != null -> R.string.storage_folders_help
+                    canOpen -> R.string.storage_folders_help_stopped
+                    else -> R.string.storage_folders_help_no_interface
+                }),
                 *listOfNotNull(open).toTypedArray(),
             ))
         }

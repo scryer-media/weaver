@@ -77,6 +77,7 @@
     <string name="storage_folders">Download folders</string>
     <string name="storage_folders_help">Weaver set its folders when it first started. Change them in Weaver\'s folder settings.</string>
     <string name="storage_folders_help_stopped">Weaver set its folders when it first started. Start Weaver to change them in its folder settings.</string>
+    <string name="storage_folders_help_no_interface">Weaver set its folders when it first started. They are changed in Weaver\'s interface, which cannot open on this device yet.</string>
     <string name="action_folder_settings">Folder settings</string>
     <string name="start_on_boot">Start on boot</string>
     <string name="start_on_boot_help">Start Weaver again when this device turns on or the app updates, if it was running.</string>
