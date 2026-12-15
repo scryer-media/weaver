@@ -1421,6 +1421,11 @@ export const nextCs: LocaleDictionary = {
   "next.security.trustedProxies": "Důvěryhodné proxy",
   "next.security.trustedProxiesHelp":
     "Hlavičkám přesměrování se věří jen z těchto adres nebo CIDR. Uveďte jen proxy, které provozuje vaše nasazení.",
+  "next.security.proxySignIn": "Přihlášení přes proxy",
+  "next.security.proxySignInOn": "Zapnuto: {{header}} z {{peers}}",
+  "next.security.proxySignInOff": "Vypnuto",
+  "next.security.proxySignInHelp":
+    "Reverzní proxy, která prohlížeč přihlásila, ho může přihlásit i do Weaveru tím, že uživatele uvede v hlavičce. Každý, koho proxy vpustí, je správcem Weaveru. Nastavuje se pomocí WEAVER_TRUSTED_AUTH_HEADER a WEAVER_TRUSTED_AUTH_PROXIES.",
   "next.security.thisBrowser": "Tento prohlížeč",
   "next.security.connectionHelp":
     "Adresa protistrany spojení a adresa klienta, kterou z ní Weaver odvodil.",
@@ -1933,6 +1938,8 @@ export const nextCs: LocaleDictionary = {
   "next.login.username": "Uživatelské jméno",
   "next.login.password": "Heslo",
   "next.login.submit": "Přihlásit se",
+  "next.login.proxy": "Pokračovat přes proxy",
+  "next.login.proxyFailed": "Proxy vás nepřihlásila. Přihlaste se heslem.",
   "next.login.signingIn": "Přihlašování…",
   "next.login.invalid":
     "Neplatné přihlašovací údaje. Zkontrolujte uživatelské jméno a heslo.",

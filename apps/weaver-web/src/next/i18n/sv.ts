@@ -1391,6 +1391,11 @@ export const nextSv: LocaleDictionary = {
   "next.security.trustedProxies": "Betrodda proxyer",
   "next.security.trustedProxiesHelp":
     "Vidarebefordringshuvuden godtas bara från dessa adresser eller CIDR:er. Ange bara proxyer som din driftsättning kör.",
+  "next.security.proxySignIn": "Inloggning via proxy",
+  "next.security.proxySignInOn": "På: {{header}} från {{peers}}",
+  "next.security.proxySignInOff": "Av",
+  "next.security.proxySignInHelp":
+    "En omvänd proxy som har loggat in en webbläsare kan även logga in den i Weaver genom att ange användaren i ett huvud. Alla som proxyn släpper in är administratör för Weaver. Ställs in med WEAVER_TRUSTED_AUTH_HEADER och WEAVER_TRUSTED_AUTH_PROXIES.",
   "next.security.thisBrowser": "Den här webbläsaren",
   "next.security.connectionHelp":
     "Anslutningens motpartsadress, och klientadressen som weaver härledde ur den.",
@@ -1894,6 +1899,9 @@ export const nextSv: LocaleDictionary = {
   "next.login.username": "Användarnamn",
   "next.login.password": "Lösenord",
   "next.login.submit": "Logga in",
+  "next.login.proxy": "Fortsätt med din proxy",
+  "next.login.proxyFailed":
+    "Din proxy loggade inte in dig. Logga in med ditt lösenord.",
   "next.login.signingIn": "Loggar in…",
   "next.login.invalid":
     "Ogiltiga inloggningsuppgifter. Kontrollera användarnamn och lösenord.",

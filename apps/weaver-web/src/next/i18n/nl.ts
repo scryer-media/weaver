@@ -1424,6 +1424,11 @@ export const nextNl: LocaleDictionary = {
   "next.security.trustedProxies": "Vertrouwde proxy's",
   "next.security.trustedProxiesHelp":
     "Forwarding-headers worden alleen geloofd van deze adressen of CIDR's. Noem alleen proxy's die je eigen installatie draait.",
+  "next.security.proxySignIn": "Aanmelden via proxy",
+  "next.security.proxySignInOn": "Aan: {{header}} van {{peers}}",
+  "next.security.proxySignInOff": "Uit",
+  "next.security.proxySignInHelp":
+    "Een reverse proxy die een browser heeft aangemeld, kan die ook bij Weaver aanmelden door de gebruiker in een header te noemen. Iedereen die de proxy toelaat, is de beheerder van Weaver. Ingesteld met WEAVER_TRUSTED_AUTH_HEADER en WEAVER_TRUSTED_AUTH_PROXIES.",
   "next.security.thisBrowser": "Deze browser",
   "next.security.connectionHelp":
     "Het peeradres van de verbinding, en het clientadres dat Weaver daaruit heeft afgeleid.",
@@ -1936,6 +1941,9 @@ export const nextNl: LocaleDictionary = {
   "next.login.username": "Gebruikersnaam",
   "next.login.password": "Wachtwoord",
   "next.login.submit": "Aanmelden",
+  "next.login.proxy": "Doorgaan met je proxy",
+  "next.login.proxyFailed":
+    "Je proxy heeft je niet aangemeld. Meld je aan met je wachtwoord.",
   "next.login.signingIn": "Aanmelden…",
   "next.login.invalid":
     "Ongeldige inloggegevens. Controleer de gebruikersnaam en het wachtwoord.",

@@ -1402,6 +1402,11 @@ export const nextTr: LocaleDictionary = {
   "next.security.trustedProxies": "Güvenilir proksiler",
   "next.security.trustedProxiesHelp":
     "Yönlendirme başlıklarına yalnızca bu adreslerden veya CIDR'lardan gelirse güvenilir. Yalnızca dağıtımınızın çalıştırdığı proksileri listeleyin.",
+  "next.security.proxySignIn": "Proksi ile oturum açma",
+  "next.security.proxySignInOn": "Açık: {{header}}, kaynak: {{peers}}",
+  "next.security.proxySignInOff": "Kapalı",
+  "next.security.proxySignInHelp":
+    "Bir tarayıcının oturumunu açmış olan ters proksi, kullanıcıyı bir başlıkta belirterek Weaver oturumunu da açabilir. Proksinin kabul ettiği herkes Weaver yöneticisidir. WEAVER_TRUSTED_AUTH_HEADER ve WEAVER_TRUSTED_AUTH_PROXIES ile ayarlanır.",
   "next.security.thisBrowser": "Bu tarayıcı",
   "next.security.connectionHelp":
     "Bağlantının karşı uç adresi ve Weaver'ın bundan çözümlediği istemci adresi.",
@@ -1901,6 +1906,9 @@ export const nextTr: LocaleDictionary = {
   "next.login.username": "Kullanıcı adı",
   "next.login.password": "Parola",
   "next.login.submit": "Oturum aç",
+  "next.login.proxy": "Proksinizle devam edin",
+  "next.login.proxyFailed":
+    "Proksiniz oturumunuzu açmadı. Parolanızla oturum açın.",
   "next.login.signingIn": "Oturum açılıyor…",
   "next.login.invalid":
     "Geçersiz kimlik bilgileri. Kullanıcı adını ve parolayı denetleyin.",

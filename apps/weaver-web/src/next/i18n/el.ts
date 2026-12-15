@@ -1443,6 +1443,11 @@ export const nextEl: LocaleDictionary = {
   "next.security.trustedProxies": "Αξιόπιστα proxy",
   "next.security.trustedProxiesHelp":
     "Οι κεφαλίδες προώθησης γίνονται δεκτές μόνο από αυτές τις διευθύνσεις ή τα CIDR. Αναφέρετε μόνο proxy που εκτελεί η δική σας ανάπτυξη.",
+  "next.security.proxySignIn": "Σύνδεση μέσω proxy",
+  "next.security.proxySignInOn": "Ενεργό: {{header}} από {{peers}}",
+  "next.security.proxySignInOff": "Ανενεργό",
+  "next.security.proxySignInHelp":
+    "Ένα αντίστροφο proxy που έχει συνδέσει ένα πρόγραμμα περιήγησης μπορεί να το συνδέσει και στο Weaver, δηλώνοντας τον χρήστη σε μια κεφαλίδα. Όποιος γίνεται δεκτός από το proxy είναι ο διαχειριστής του Weaver. Ορίζεται από τα WEAVER_TRUSTED_AUTH_HEADER και WEAVER_TRUSTED_AUTH_PROXIES.",
   "next.security.thisBrowser": "Αυτό το πρόγραμμα περιήγησης",
   "next.security.connectionHelp":
     "Η διεύθυνση του άλλου άκρου της σύνδεσης και η διεύθυνση πελάτη που εξήγαγε από αυτήν το Weaver.",
@@ -1960,6 +1965,9 @@ export const nextEl: LocaleDictionary = {
   "next.login.username": "Όνομα χρήστη",
   "next.login.password": "Κωδικός πρόσβασης",
   "next.login.submit": "Σύνδεση",
+  "next.login.proxy": "Συνέχεια με το proxy σας",
+  "next.login.proxyFailed":
+    "Το proxy σας δεν σας συνέδεσε. Συνδεθείτε με τον κωδικό πρόσβασής σας.",
   "next.login.signingIn": "Σύνδεση…",
   "next.login.invalid":
     "Μη έγκυρα διαπιστευτήρια. Ελέγξτε το όνομα χρήστη και τον κωδικό πρόσβασης.",
