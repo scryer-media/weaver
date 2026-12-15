@@ -114,6 +114,14 @@ Object.assign(fixture, {
     queuePage = pageOf(queuePage.items.filter((job) => job.id !== id));
     for (const follower of queueFollowers) follower(queuePage);
   },
+  editJob: (id: number, fields: Partial<GraphqlJobData>) => {
+    queuePage = pageOf(
+      queuePage.items.map((job) =>
+        job.id === id ? { ...job, ...fields } : job,
+      ),
+    );
+    for (const follower of queueFollowers) follower(queuePage);
+  },
   // The row is drawn anew among the paused ones, as after a pause.
   pauseJob: (id: number) => {
     const moved = queuePage.items.filter((job) => job.id === id);

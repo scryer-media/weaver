@@ -718,6 +718,48 @@ test("a setup code in the address fills the form and leaves the address", async 
   await context.close();
 });
 
+test("a phone's queue row is its name with the buttons, its bar, and its figures", async () => {
+  const { page, context, errors } = await open({
+    form: "phone",
+    viewport: { width: 360, height: 800 },
+  });
+  const row = page.getByTestId("queue-row-1");
+  await row.waitFor();
+  const layout = await row.evaluate((row) => {
+    const box = (element) => {
+      const { top, bottom, left, right } = element.getBoundingClientRect();
+      return { top, bottom, left, right };
+    };
+    const find = (selector) => box(row.querySelector(selector));
+    const texts = [...row.querySelectorAll("*")].filter(
+      (element) => element.children.length === 0 && element.checkVisibility(),
+    );
+    const text = (wanted) =>
+      texts.filter((element) => wanted.test(element.textContent.trim()));
+    return {
+      row: box(row),
+      name: find("[data-testid=queue-entry-name]"),
+      pause: find("[data-testid=queue-entry-pause]"),
+      bar: find(".wv-meter"),
+      status: find("[data-testid^=queue-entry-status]"),
+      size: box(text(/^[\d.]+ [KMGT]B$/)[0]),
+      percentages: text(/^\d+%$/).length,
+    };
+  });
+  const middle = ({ top, bottom }) => (top + bottom) / 2;
+  const within = (inner, outer) =>
+    middle(inner) > outer.top && middle(inner) < outer.bottom;
+  assert.ok(within(layout.name, layout.pause), "the buttons are by the name");
+  assert.ok(layout.pause.left >= layout.name.right);
+  assert.ok(layout.bar.top >= layout.name.bottom);
+  assert.ok(layout.status.top >= layout.bar.bottom);
+  assert.ok(within(layout.size, layout.status), "the figures are one line");
+  assert.ok(layout.size.right <= layout.row.right);
+  assert.equal(layout.percentages, 1);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
 test("a phone held sideways keeps two whole rows of Downloads in view", async () => {
   const { page, context, errors } = await open({
     form: "phone",
