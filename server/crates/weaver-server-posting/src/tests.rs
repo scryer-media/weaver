@@ -18,6 +18,7 @@ use weaver_posting::RenameReason;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_composition::Database;
 use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity, StorageRoot};
+use weaver_server_jobs::jobs::control::{Hold, HoldOrigin, HoldOwner, HoldSet};
 use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
     NewUploadJob, PackagingSetting, PostingSettings, PostingStore, RecoverySetting, Settle,
@@ -403,6 +404,15 @@ impl Instance {
         let db = self.db.clone();
         blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
         PostingService::start(self.db.clone(), self.env(), enabled).await
+    }
+
+    // The same, switched on and following the queue's holds.
+    async fn start_held(&self, holds: tokio::sync::watch::Receiver<HoldSet>) -> PostingService {
+        let db = self.db.clone();
+        blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
+        let mut env = self.env();
+        env.holds = Some(holds);
+        PostingService::start(self.db.clone(), env, true).await
     }
 }
 
@@ -1104,6 +1114,50 @@ async fn switch_off_holds_and_switch_on_resumes() {
     assert_eq!(refused.code(), Some(codes::POSTING_DISABLED));
 
     service.set_enabled(true).await.unwrap();
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+    assert_eq!(read_nzb(&row), reference);
+    no_repeats(&server.posted());
+    service.shutdown().await;
+}
+
+// The device off Wi-Fi: a run under way stops and its job waits in the
+// queue, a start-up there runs nothing, and back on Wi-Fi it resumes to the
+// same NZB. The operator's own pause of the queue does not stop posting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn off_wifi_stops_the_run_and_wifi_resumes_it() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    let server = Arc::new(Server::start());
+    server.hold_at(FIRST_RECOVERY_POST);
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let mut held = HoldSet::default();
+    held.hold(Hold::manual(HoldOwner::All));
+    let (holds, held_by) = tokio::sync::watch::channel(held.clone());
+    let service = instance.start_held(held_by.clone()).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    wait_holding(&server).await;
+
+    holds.send_modify(|holds| holds.hold(Hold::wifi()));
+    server.open();
+    let waiting = wait_status(&service, job.id, UploadStatus::Queued).await;
+    assert!(waiting.settled_at.is_none());
+    let sent = server.posted().len();
+    assert!(sent < segments(&reference));
+    assert!(staged(&instance, job.id));
+    service.shutdown().await;
+
+    // Started again still off Wi-Fi: nothing is sent.
+    let service = instance.start_held(held_by).await;
+    assert!(!service.inner.may_run());
+    assert_eq!(
+        row(&service, job.id).await.unwrap().status,
+        UploadStatus::Queued
+    );
+    assert_eq!(server.posted().len(), sent);
+
+    holds.send_modify(|holds| holds.release(HoldOrigin::Wifi, HoldOwner::All));
     let row = wait_status(&service, job.id, UploadStatus::Posted).await;
     assert_eq!(read_nzb(&row), reference);
     no_repeats(&server.posted());

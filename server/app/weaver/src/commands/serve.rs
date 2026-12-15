@@ -453,6 +453,7 @@ pub(crate) async fn run(
         env.capacity = Some(Arc::clone(&storage_capacity));
         env.reserve = pipeline.graph_budget().limits.min_free_bytes;
         env.nntp_changes = Some(handle.subscribe_nntp_clients());
+        env.holds = Some(handle.state().subscribe_holds());
         let memory_handle = handle.clone();
         let machine = Arc::clone(&system_profile);
         env.memory = Arc::new(move || {
