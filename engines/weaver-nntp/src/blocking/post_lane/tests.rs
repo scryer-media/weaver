@@ -687,11 +687,14 @@ fn a_reply_while_sending_resends_under_the_same_id() {
         let mut lane = BlockingPostLane::connect(&config).unwrap();
         let failure = lane.post(&huge).unwrap_err();
         assert_eq!(failure.point, PostPoint::Sending, "{:?}", failure.error);
-        assert_eq!(
-            failure.reply,
-            kept.map(|(code, text)| (code, text.to_string())),
-            "{context}"
-        );
+        // Windows may discard the refusal with the connection.
+        if cfg!(not(windows)) || failure.reply.is_some() {
+            assert_eq!(
+                failure.reply,
+                kept.map(|(code, text)| (code, text.to_string())),
+                "{context}"
+            );
+        }
         assert_eq!(
             failure.verdict(),
             PostVerdict {

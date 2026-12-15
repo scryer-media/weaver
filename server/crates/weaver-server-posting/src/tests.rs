@@ -14,6 +14,7 @@ use weaver_nntp::pool_fixtures::{
     FixtureServer, pool_client, pool_client_of, port_route, same_route,
 };
 use weaver_nntp::route_dialer::RouteDialer;
+#[cfg(not(windows))]
 use weaver_posting::RenameReason;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_composition::Database;
@@ -873,7 +874,9 @@ fn nzb_text(nzb: &[u8]) -> String {
 // With PAR3 on and no 7z, a name PAR3 does not take is cleaned in the PAR3
 // set, and listed; it posts under its name as read. With PAR2 beside PAR3
 // the PAR2 set records the same cleaned name. With no recovery set, or PAR2
-// alone, nothing is cleaned: PAR2 takes the name.
+// alone, nothing is cleaned: PAR2 takes the name. The names PAR3 does not
+// take are those Windows does not either, so no file there has one.
+#[cfg(not(windows))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_name_par3_does_not_take_is_cleaned_with_par3_on() {
     let root = temp();

@@ -1387,7 +1387,9 @@ async fn an_unknown_or_repeated_server_is_refused_by_code_and_reason() {
 // Names PAR3 does not take are cleaned in the PAR3 set and posted as they
 // are: the plan lists the first 20 with their reasons and counts all of
 // them, and so does the job made, read on its own; a page of jobs reads no
-// plan and answers null.
+// plan and answers null. The names are ones Windows does not take either,
+// so no file there has one.
+#[cfg(not(windows))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn renamed_files_are_listed_and_counted() {
     let harness = TestHarness::new_with_posting(true).await;

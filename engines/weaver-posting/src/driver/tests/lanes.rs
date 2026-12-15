@@ -828,8 +828,9 @@ fn every_server_refusing_twice_stops_the_job_to_be_held() {
 
 // Two servers that do not share articles: each check is asked of the
 // server that took the article, so every one is found where it is, and
-// nothing is posted twice. The first server holds its first two offers
-// until the second has taken the rest, so both take articles.
+// nothing is posted twice. The second server takes nothing until the first
+// holds two offers, and the first holds them until the second has taken the
+// rest, so both take articles.
 #[test]
 fn each_check_goes_to_the_server_that_took_the_article() {
     let files = make_files(&[8 * 65_536]);
@@ -838,7 +839,10 @@ fn each_check_goes_to_the_server_that_took_the_article() {
             gate_offers: HashSet::from([1, 2]),
             ..Script::default()
         },
-        Script::default(),
+        Script {
+            gate_offers: HashSet::from([1, 2]),
+            ..Script::default()
+        },
     );
     let harness = Harness::with(first, client);
     let job = job(&files, 4);
@@ -851,6 +855,8 @@ fn each_check_goes_to_the_server_that_took_the_article() {
             harness.clock.finish();
             result
         });
+        drop(harness.server.wait_until(|state| state.offers() == 2));
+        second.open_gate();
         drop(second.wait_until(|state| state.articles().len() == 6));
         harness.server.open_gate();
         harness.clock.run_quiet(threads(&job));
