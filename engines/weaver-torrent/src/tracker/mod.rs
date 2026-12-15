@@ -13,7 +13,7 @@ mod tracker_comms;
 mod tracker_comms_http;
 mod tracker_comms_udp;
 
-pub use handover::TrackerHandover;
+pub(crate) use handover::TrackerHandover;
 pub use shape::AnnounceShape;
 pub use tiers::{Tracker, added_tiers, tidy_tiers, without_trackers};
 pub use tracker_comms::*;

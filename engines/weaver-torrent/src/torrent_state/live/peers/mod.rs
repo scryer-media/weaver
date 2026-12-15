@@ -840,6 +840,7 @@ impl PeerStates {
 
     /// Whether the list holds a peer at `addr`: listed there, or, while
     /// peers at one address share one entry, listening there.
+    #[cfg(test)]
     pub(crate) fn lists(&self, addr: SocketAddr) -> bool {
         self.states.contains_key(&PeerHandle::from(addr))
             || self.listed_listening_at(addr).is_some()

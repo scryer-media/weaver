@@ -929,13 +929,15 @@ impl ManagedTorrent {
     }
 
     /// Whether its files are being checked, or wait their turn to be, with
-    /// no pause asked: a peer that connects meanwhile is kept for the run
-    /// that follows ([`crate::peer_info_reader::KeptWhileChecking::keep`]).
+    /// no pause asked; or, added to run, its check is still to start: a
+    /// peer that connects meanwhile is kept for the run that follows
+    /// ([`crate::peer_info_reader::KeptWhileChecking::keep`]).
     pub(crate) fn is_checking(&self) -> bool {
+        let g = self.locked.read();
         matches!(
-            &self.locked.read().state,
+            &g.state,
             ManagedTorrentState::Initializing(init)
-                if init.is_checking() && !init.is_pause_requested()
+                if (init.is_checking() || !g.paused) && !init.is_pause_requested()
         )
     }
 
