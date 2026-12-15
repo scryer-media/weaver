@@ -26,6 +26,41 @@ use tokio::io::AsyncReadExt;
 // grows it.
 const BUFLEN: usize = 0x8000; // 32kb
 
+/// The most bytes of frames a connection keeps for the handler it is handed
+/// over to next ([`ReadBuf::keep_frames`]): a bitfield of the largest piece
+/// count a torrent may have (`MAX_PIECE_COUNT`, libtorrent
+/// `load_torrent_limits::max_pieces`), 262,144 bytes and its 5 bytes of
+/// framing, and 16 KiB of smaller messages besides: extended handshakes,
+/// haves and the like. A connection keeps it for each of the at most 128
+/// connections of a metadata fetch, so a fetch holds at most 128 times this,
+/// about 34 MiB.
+pub(crate) const FRAME_RECORD_LIMIT: usize =
+    crate::core::torrent_metainfo::MAX_PIECE_COUNT.div_ceil(8) as usize + 5 + 16 * 1024;
+
+/// The frames kept so far, whole, in the order they came; none once they
+/// ran past [`FRAME_RECORD_LIMIT`].
+#[derive(Default)]
+struct KeptFrames {
+    frames: Vec<u8>,
+    full: bool,
+}
+
+impl KeptFrames {
+    fn keep(&mut self, first: &[u8], second: &[u8], size: usize) {
+        if self.full || !crate::peer_protocol::kept_for_hand_over(first, second) {
+            return;
+        }
+        if self.frames.len() + size > FRAME_RECORD_LIMIT {
+            self.full = true;
+            self.frames = Vec::new();
+            return;
+        }
+        let a = size.min(first.len());
+        self.frames.extend_from_slice(&first[..a]);
+        self.frames.extend_from_slice(&second[..size - a]);
+    }
+}
+
 // The most a buffer grows to for a peer that keeps the socket full, so one
 // read takes many blocks (libtorrent grows its receive buffer to what the
 // socket holds, up to `max_peer_recv_buffer_size`, 2 MiB by default). As
@@ -55,6 +90,8 @@ pub struct ReadBuf {
     blocks: Option<Box<Blocks>>,
     // The socket reads since they were last taken.
     socket: SocketReads,
+    // The frames kept for the handler the connection is handed over to.
+    kept: Option<Box<KeptFrames>>,
 }
 
 /// What a connection's socket reads did: how many returned bytes, how many
@@ -220,7 +257,43 @@ impl ReadBuf {
             advertised: PeerExtendedMessageIds::ours(),
             blocks: None,
             socket: SocketReads::default(),
+            kept: None,
         }
+    }
+
+    /// From now on the buffer keeps a copy of each frame it reads that
+    /// tells what the peer has and wants of us, or is an extended
+    /// handshake, as it came, up to [`FRAME_RECORD_LIMIT`] bytes of them.
+    pub fn keep_frames(&mut self) {
+        self.kept = Some(Box::default());
+    }
+
+    /// The frames kept, the keeping ended; none when they ran past
+    /// [`FRAME_RECORD_LIMIT`].
+    pub fn take_kept_frames(&mut self) -> Option<Vec<u8>> {
+        match self.kept.take() {
+            Some(kept) if kept.full => None,
+            Some(kept) => Some(kept.frames),
+            None => Some(Vec::new()),
+        }
+    }
+
+    /// `frames` are read before what the buffer holds.
+    pub fn put_back(&mut self, frames: &[u8]) {
+        if frames.is_empty() {
+            return;
+        }
+        let size = self.buf.len().max(frames.len() + self.len);
+        let mut new = vec![0u8; size].into_boxed_slice();
+        let (first, second) = as_slices!(self);
+        let mut at = 0;
+        for part in [frames, first, second] {
+            new[at..at + part.len()].copy_from_slice(part);
+            at += part.len();
+        }
+        self.buf = new;
+        self.start = 0;
+        self.len = at;
     }
 
     /// The socket reads since the last call, when there were any: the
@@ -446,6 +519,9 @@ impl ReadBuf {
                 let (first, second) = as_slices!(this);
                 match Message::deserialize_advertised(first, second, num_pieces, &this.advertised) {
                     Ok((msg, size)) => {
+                        if let Some(kept) = this.kept.as_deref_mut() {
+                            kept.keep(first, second, size);
+                        }
                         advance!(this, size);
                         this.consumed += size as u64;
                         return Ok(msg);
@@ -1700,6 +1776,81 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(rb.buf.len(), BUFLEN);
+    }
+
+    // The frames a fetch keeps go back before what the buffer holds, so the
+    // next reader reads them as they came and then the frame the hand-over
+    // cut, whole once its rest arrives. Frames not kept are not read again.
+    #[tokio::test(start_paused = true)]
+    async fn kept_frames_put_back_are_read_again_before_a_frame_cut_by_the_hand_over() {
+        let timeout = Duration::from_secs(10);
+        let mut wire = vec![0u8; 256];
+        let mut len = 0;
+        for msg in [
+            Message::Have(1),
+            Message::Port(6881),
+            Message::Unchoke,
+            Message::Bitfield(ByteBuf(&[0xf0])),
+            Message::Have(9),
+        ] {
+            len += msg.serialize(&mut wire[len..], &Default::default).unwrap();
+        }
+        // The last have is cut: its last three bytes come after the hand-over.
+        let cut = len - 3;
+        let mut reader = reader_of(&wire[..cut]).await;
+        let mut rb = ReadBuf::new();
+        rb.keep_frames();
+        for _ in 0..4 {
+            rb.read_message(&mut reader, timeout, Some(8), &mut Unlimited)
+                .await
+                .unwrap();
+        }
+        let kept = rb.take_kept_frames().unwrap();
+        assert_eq!(kept.len(), 9 + 5 + 6);
+        rb.put_back(&kept);
+
+        let mut reader = reader_of(&wire[cut..len]).await;
+        let mut read = Vec::new();
+        for _ in 0..4 {
+            read.push(format!(
+                "{:?}",
+                rb.read_message(&mut reader, timeout, Some(8), &mut Unlimited)
+                    .await
+                    .unwrap()
+            ));
+        }
+        let expected: Vec<String> = [
+            Message::Have(1),
+            Message::Unchoke,
+            Message::Bitfield(ByteBuf(&[0xf0])),
+            Message::Have(9),
+        ]
+        .iter()
+        .map(|msg| format!("{msg:?}"))
+        .collect();
+        assert_eq!(read, expected);
+    }
+
+    // Past FRAME_RECORD_LIMIT bytes of kept frames the record is full and
+    // nothing is handed over.
+    #[tokio::test(start_paused = true)]
+    async fn a_record_of_kept_frames_past_its_bound_is_full() {
+        let haves = super::FRAME_RECORD_LIMIT / 9 + 1;
+        let mut wire = vec![0u8; haves * 9];
+        for (i, frame) in wire.chunks_mut(9).enumerate() {
+            Message::Have(u32::try_from(i).unwrap())
+                .serialize(frame, &Default::default)
+                .unwrap();
+        }
+        let mut reader = reader_of(&wire).await;
+        let mut rb = ReadBuf::new();
+        rb.keep_frames();
+        for _ in 0..haves {
+            rb.read_message(&mut reader, Duration::from_secs(10), None, &mut Unlimited)
+                .await
+                .unwrap();
+        }
+        assert_eq!(rb.take_kept_frames(), None);
     }
 
     // libtorrent `bt_peer_connection::on_extended`: an extended frame too

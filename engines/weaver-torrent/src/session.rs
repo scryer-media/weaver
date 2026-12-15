@@ -131,6 +131,10 @@ fn metainfo_keys(bytes: &[u8]) -> Vec<String> {
 #[derive(Default)]
 pub struct SessionDatabase {
     torrents: HashMap<TorrentId, ManagedTorrentHandle>,
+    /// The magnets whose metadata is being fetched, each while its fetch
+    /// runs: a peer that connects to one joins the fetch.
+    fetching: HashMap<FetchKey, Arc<FetchingMagnet>>,
+    next_fetch: FetchKey,
     index: TorrentIndex,
     // Rings as a torrent is added: a magnet's torrent enters the session
     // once its metadata is received.
@@ -139,35 +143,172 @@ pub struct SessionDatabase {
 
 impl SessionDatabase {
     fn add_torrent(&mut self, torrent: ManagedTorrentHandle, id: TorrentId) {
-        self.index
-            .insert(id, torrent.info_hashes(), torrent.encryption());
+        self.index.insert(
+            Indexed::Torrent(id),
+            torrent.info_hashes(),
+            torrent.encryption(),
+        );
         self.torrents.insert(id, torrent);
         self.added.notify_waiters();
     }
 
     fn remove_torrent(&mut self, id: TorrentId) -> Option<ManagedTorrentHandle> {
         let removed = self.torrents.remove(&id)?;
-        self.index
-            .remove(id, removed.info_hashes(), removed.encryption());
+        self.index.remove(
+            Indexed::Torrent(id),
+            removed.info_hashes(),
+            removed.encryption(),
+        );
         Some(removed)
     }
 
     /// The torrent that answers to `hash`, one of its 20-byte ids.
     fn by_hash(&self, hash: Id20) -> Option<(TorrentId, &ManagedTorrentHandle)> {
-        let id = self.index.by_hash(hash)?;
+        let Indexed::Torrent(id) = self.index.by_hash(hash)? else {
+            return None;
+        };
         Some((id, self.torrents.get(&id)?))
+    }
+
+    /// The torrent or the metadata fetch that answers to `hash`.
+    fn target_of(&self, hash: Id20) -> Option<Target> {
+        match self.index.by_hash(hash)? {
+            Indexed::Torrent(id) => Some(Target::Torrent(id, self.torrents.get(&id)?.clone())),
+            Indexed::Fetching(key) => Some(Target::Fetching(self.fetching.get(&key)?.clone())),
+        }
+    }
+
+    /// Registers `magnet`'s fetch under every 20-byte id of its link, so a
+    /// peer greeting one joins it. Nothing is registered when one of them
+    /// already names a torrent or another fetch.
+    fn register_fetch(&mut self, magnet: Arc<FetchingMagnet>) -> Registered {
+        for hash in magnet.info_hashes.ids20() {
+            match self.index.by_hash(hash) {
+                Some(Indexed::Torrent(id)) => {
+                    if let Some(handle) = self.torrents.get(&id) {
+                        return Registered::Torrent(id, handle.clone());
+                    }
+                    return Registered::Taken;
+                }
+                Some(Indexed::Fetching(_)) => return Registered::Taken,
+                None => {}
+            }
+        }
+        let key = self.next_fetch;
+        self.next_fetch += 1;
+        self.index.insert(
+            Indexed::Fetching(key),
+            magnet.info_hashes,
+            magnet.peer_opts.encryption,
+        );
+        self.fetching.insert(key, magnet);
+        Registered::Fetch(key)
+    }
+
+    fn release_fetch(&mut self, key: FetchKey) {
+        if let Some(magnet) = self.fetching.remove(&key) {
+            self.index.remove(
+                Indexed::Fetching(key),
+                magnet.info_hashes,
+                magnet.peer_opts.encryption,
+            );
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fetching_count(&self) -> usize {
+        self.fetching.len()
+    }
+}
+
+/// Names a metadata fetch while it runs.
+type FetchKey = u64;
+
+/// What a 20-byte id names in the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Indexed {
+    Torrent(TorrentId),
+    Fetching(FetchKey),
+}
+
+/// What an incoming connection greets.
+pub(crate) enum Target {
+    Torrent(TorrentId, ManagedTorrentHandle),
+    Fetching(Arc<FetchingMagnet>),
+}
+
+/// How a magnet's fetch was registered.
+enum Registered {
+    Fetch(FetchKey),
+    /// A torrent of the session answers to one of the link's ids.
+    Torrent(TorrentId, ManagedTorrentHandle),
+    /// Another fetch answers to one of them: this one fetches unregistered.
+    Taken,
+}
+
+/// The most incoming connections waiting for a fetch to take them.
+const FETCH_INCOMING_QUEUE: usize = 8;
+
+/// A magnet whose metadata is being fetched, as the listener sees it: what
+/// a connection greeting it is checked against, and where it is handed.
+pub(crate) struct FetchingMagnet {
+    pub info_hashes: InfoHashes,
+    pub peer_id: Id20,
+    /// The torrent's peer options over the session's.
+    pub peer_opts: PeerConnectionOptions,
+    pub incoming: tokio::sync::mpsc::Sender<IncomingForFetch>,
+}
+
+/// A connection a peer opened to a magnet whose metadata is being fetched,
+/// past the session's checks, with the slot it holds under the session's
+/// cap.
+pub(crate) struct IncomingForFetch {
+    pub checked: CheckedIncomingConnection,
+    pub slot: crate::connection_slots::ConnectionSlot,
+    /// The thread a uTP stream runs on.
+    pub home: Option<tokio::runtime::Handle>,
+    /// The port the connection came to: the one we listen on.
+    pub our_port: u16,
+    pub stats: Arc<SessionStats>,
+}
+
+/// Holds a magnet's fetch registered while the fetch runs, and releases it
+/// when dropped: the fetch failed, or was given up.
+pub(crate) struct FetchRegistration {
+    session: std::sync::Weak<Session>,
+    key: Option<FetchKey>,
+}
+
+impl FetchRegistration {
+    /// Releases the registration under `db`, the lock the fetched torrent
+    /// is added under, so no connection finds neither.
+    fn release_in(mut self, db: &mut SessionDatabase) {
+        if let Some(key) = self.key.take() {
+            db.release_fetch(key);
+        }
+    }
+}
+
+impl Drop for FetchRegistration {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take()
+            && let Some(session) = self.session.upgrade()
+        {
+            session.db.write().release_fetch(key);
+        }
     }
 }
 
 /// Each torrent's 20-byte ids, and `HASH('req2', id)` an encryption
 /// handshake names each by, so an accepted connection finds its torrent
 /// in one lookup (libtorrent `torrent_list::find_obfuscated`); and how many
-/// torrents set each encryption policy over the session's.
+/// torrents set each encryption policy over the session's. A magnet whose
+/// metadata is being fetched is indexed as its fetch.
 #[derive(Default)]
 struct TorrentIndex {
-    by_hash: HashMap<Id20, TorrentId>,
+    by_hash: HashMap<Id20, Indexed>,
     /// The id and the policy its torrent sets over the session's.
-    by_obfuscated: HashMap<Id20, (Id20, TorrentId, Option<crate::mse::EncryptionPolicy>)>,
+    by_obfuscated: HashMap<Id20, (Id20, Indexed, Option<crate::mse::EncryptionPolicy>)>,
     /// Torrents setting `Disabled`, `Prefer` and `Require`.
     overrides: [usize; 3],
 }
@@ -183,7 +324,7 @@ impl TorrentIndex {
 
     fn insert(
         &mut self,
-        id: TorrentId,
+        id: Indexed,
         hashes: InfoHashes,
         encryption: Option<crate::mse::EncryptionPolicy>,
     ) {
@@ -199,7 +340,7 @@ impl TorrentIndex {
 
     fn remove(
         &mut self,
-        id: TorrentId,
+        id: Indexed,
         hashes: InfoHashes,
         encryption: Option<crate::mse::EncryptionPolicy>,
     ) {
@@ -218,7 +359,7 @@ impl TorrentIndex {
         }
     }
 
-    fn by_hash(&self, hash: Id20) -> Option<TorrentId> {
+    fn by_hash(&self, hash: Id20) -> Option<Indexed> {
         self.by_hash.get(&hash).copied()
     }
 
@@ -228,7 +369,7 @@ impl TorrentIndex {
         &self,
         obfuscated: &Id20,
         session: crate::mse::EncryptionPolicy,
-    ) -> Option<(Id20, TorrentId, crate::mse::EncryptionPolicy)> {
+    ) -> Option<(Id20, Indexed, crate::mse::EncryptionPolicy)> {
         let (hash, id, encryption) = *self.by_obfuscated.get(obfuscated)?;
         Some((hash, id, encryption.unwrap_or(session)))
     }
@@ -865,6 +1006,17 @@ pub(crate) struct ResolveMagnetResult {
     /// The torrent's peer list, as the metadata connections left it.
     pub peers: PeerList,
     pub seen_peers: Vec<SocketAddr>,
+    /// The fetch's registration, released as the torrent is added.
+    pub registration: Option<FetchRegistration>,
+    /// The fetch's connections, handed over to be the torrent's.
+    pub kept: Vec<crate::peer_info_reader::KeptConnection>,
+}
+
+/// What resolving a magnet came to.
+pub(crate) enum Resolved {
+    Fetched(Box<ResolveMagnetResult>),
+    /// A torrent of the session already answers to the link.
+    AlreadyManaged(TorrentId, ManagedTorrentHandle),
 }
 
 // Ad adapter for converting stats into the format that tracker_comms accepts.

@@ -25,7 +25,9 @@ use anyhow::{Context, bail};
 use futures::{StreamExt, TryFutureExt, stream::FuturesUnordered};
 use tracing::{Instrument, debug, debug_span, trace, warn};
 
-use super::{ACCEPT_BACKOFF, CheckedIncomingConnection, Session};
+use super::{
+    ACCEPT_BACKOFF, CheckedIncomingConnection, FetchingMagnet, IncomingForFetch, Session, Target,
+};
 
 impl Session {
     pub(super) async fn check_incoming_connection(
@@ -35,7 +37,7 @@ impl Session {
         tls: bool,
         reader: BoxAsyncReadVectored,
         writer: BoxAsyncWrite,
-    ) -> anyhow::Result<(Arc<TorrentStateLive>, CheckedIncomingConnection)> {
+    ) -> anyhow::Result<(CheckedFor, CheckedIncomingConnection)> {
         let handshake_timeout = self.peer_opts.handshake_timeout();
         let refused = |end: IncomingEnd| self.stats.incoming.ended(kind, end);
 
@@ -149,13 +151,62 @@ impl Session {
             .context("error reading handshake")?;
         trace!("received handshake from {addr}: {:?}", h);
 
-        let (id, torrent) = self
+        let target = self
             .db
             .read()
-            .by_hash(h.info_hash)
-            .map(|(id, t)| (id, t.clone()))
+            .target_of(h.info_hash)
             .with_context(|| format!("didn't find a matching torrent {:?}", h.info_hash))
             .inspect_err(|_| refused(IncomingEnd::UnknownTorrent))?;
+        let checked = |reader, writer, handshake, read_buf| CheckedIncomingConnection {
+            addr,
+            reader,
+            writer,
+            kind,
+            handshake,
+            read_buf,
+            encryption,
+            meter,
+        };
+        let (id, torrent) = match target {
+            Target::Torrent(id, torrent) => (id, torrent),
+            // A magnet whose metadata is being fetched takes the connection
+            // into its fetch, as libtorrent attaches a peer to a torrent
+            // with no metadata yet (`peer_connection::attach_to_torrent`).
+            // It has no SSL certificate before its metadata, so it is
+            // never named over TLS.
+            Target::Fetching(magnet) => {
+                if let Some(skey) = skey_named
+                    && !magnet.info_hashes.answers_to(skey)
+                {
+                    refused(IncomingEnd::Encryption);
+                    self.stats
+                        .incoming
+                        .encryption(kind, EncryptionEnd::TorrentMismatch);
+                    bail!(
+                        "the encryption handshake named {skey:?} and the BitTorrent handshake greets another magnet"
+                    );
+                }
+                if h.peer_id == magnet.peer_id {
+                    refused(IncomingEnd::Ourselves);
+                    bail!("seems like we are connecting to ourselves, ignoring");
+                }
+                if named.is_some() {
+                    refused(IncomingEnd::Tls);
+                    bail!("a TLS connection greets a magnet whose metadata is being fetched");
+                }
+                let policy = magnet
+                    .peer_opts
+                    .encryption_under(self.connector.encryption());
+                if !policy.allows(encryption) {
+                    refused(IncomingEnd::NotAllowed);
+                    bail!("the magnet keeps no {encryption:?} connection under {policy:?}");
+                }
+                return Ok((
+                    CheckedFor::Fetch(magnet),
+                    checked(reader, writer, h, read_buf),
+                ));
+            }
+        };
         // The encryption handshake keyed the stream to one torrent; the
         // BitTorrent handshake must greet that torrent, by either of a
         // hybrid's ids (libtorrent `bt_peer_connection::on_receive`, "verify
@@ -206,19 +257,7 @@ impl Session {
             .with_context(|| format!("torrent {id} is not live, ignoring connection"))
             .inspect_err(|_| refused(IncomingEnd::NotLive))?;
 
-        Ok((
-            live,
-            CheckedIncomingConnection {
-                addr,
-                reader,
-                writer,
-                kind,
-                handshake: h,
-                read_buf,
-                encryption,
-                meter,
-            },
-        ))
+        Ok((CheckedFor::Live(live), checked(reader, writer, h, read_buf)))
     }
 
     /// Accepts on a listener's sockets; `tls` says it is the SSL listener.
@@ -302,7 +341,16 @@ impl Session {
                 // other check unpolled until the next accept. The failure is
                 // logged where the check is pushed.
                 Some(r) = futs.next(), if !futs.is_empty() => {
-                    let Ok((live, checked, slot, home)) = r else { continue };
+                    let Ok((target, checked, slot, home)) = r else { continue };
+                    let live = match target {
+                        CheckedFor::Live(live) => live,
+                        CheckedFor::Fetch(magnet) => {
+                            if let Some(session) = session.upgrade() {
+                                session.hand_to_fetch(&magnet, checked, slot, home);
+                            }
+                            continue;
+                        }
+                    };
                     let (addr, kind) = (checked.addr, checked.kind);
                     let added = live.add_incoming_peer(checked, slot, home);
                     let session = session.upgrade();
@@ -328,4 +376,42 @@ impl Session {
             }
         }
     }
+
+    /// Hands a connection that greeted a magnet whose metadata is being
+    /// fetched to that fetch, which counts how it ends. A fetch with as many
+    /// connections waiting as it holds, or one that has ended, refuses it.
+    pub(super) fn hand_to_fetch(
+        &self,
+        magnet: &FetchingMagnet,
+        checked: CheckedIncomingConnection,
+        slot: crate::connection_slots::ConnectionSlot,
+        home: Option<tokio::runtime::Handle>,
+    ) {
+        use tokio::sync::mpsc::error::TrySendError;
+        let kind = checked.kind;
+        let handed = IncomingForFetch {
+            checked,
+            slot,
+            home,
+            our_port: self.listen_addr().map_or(0, |a| a.port()),
+            stats: self.stats.clone(),
+        };
+        match magnet.incoming.try_send(handed) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                debug!("the magnet's fetch holds as many incoming connections as it may");
+                self.stats.incoming.ended(kind, IncomingEnd::TorrentLimit);
+            }
+            Err(TrySendError::Closed(_)) => {
+                self.stats.incoming.ended(kind, IncomingEnd::NotLive);
+            }
+        }
+    }
+}
+
+/// What a connection that passed the session's checks greets.
+pub(super) enum CheckedFor {
+    Live(Arc<TorrentStateLive>),
+    /// A magnet whose metadata is being fetched.
+    Fetch(Arc<FetchingMagnet>),
 }

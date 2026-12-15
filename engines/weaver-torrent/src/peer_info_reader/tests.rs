@@ -18,8 +18,8 @@ use tokio::{
 };
 
 use super::{
-    FetchDht, Handler, MAX_METADATA_SIZE, MetadataFetch, REJECTED_WAIT, REQUEST_TIMEOUT, Requests,
-    TorrentAndInfoBytes, read_metainfo_from_peer,
+    FetchDht, Fetched, Handler, MAX_METADATA_SIZE, MetadataFetch, REJECTED_WAIT, REQUEST_TIMEOUT,
+    Requests, Shown, TorrentAndInfoBytes, read_metainfo_from_peer,
 };
 use crate::{
     buffers::{ByteBuf, ByteBufOwned},
@@ -293,6 +293,98 @@ impl MockPeer {
         Ok(Self::greet_over(established.reader, write, hashes).await)
     }
 
+    /// The far end of a connection that dialled us and sent its handshake
+    /// already: reads ours.
+    pub(crate) async fn answered(stream: DuplexStream) -> Self {
+        let (mut read, write) = halves(stream);
+        let mut buf = ReadBuf::new();
+        buf.read_handshake(&mut read, NO_TIMEOUT).await.unwrap();
+        Self {
+            read,
+            write,
+            buf,
+            sent: 68,
+        }
+    }
+
+    /// Each message we send up to the next block we ask for, as debug
+    /// text, and that request; None once we hang up.
+    pub(crate) async fn read_until_block_request(
+        &mut self,
+    ) -> (Vec<String>, Option<crate::peer_protocol::Request>) {
+        let mut read = Vec::new();
+        loop {
+            let Ok(msg) = self
+                .buf
+                .read_message(
+                    &mut self.read,
+                    NO_TIMEOUT,
+                    None,
+                    &mut crate::read_buf::Unlimited,
+                )
+                .await
+            else {
+                return (read, None);
+            };
+            if let Message::Request(request) = msg {
+                return (read, Some(request));
+            }
+            read.push(format!("{msg:?}"));
+        }
+    }
+
+    /// Each message we send up to the first that `stop` takes, as debug
+    /// text, and whether one came before we hung up.
+    pub(crate) async fn read_until(
+        &mut self,
+        stop: impl Fn(&Message) -> bool,
+    ) -> (Vec<String>, bool) {
+        let mut read = Vec::new();
+        loop {
+            let Ok(msg) = self
+                .buf
+                .read_message(
+                    &mut self.read,
+                    NO_TIMEOUT,
+                    None,
+                    &mut crate::read_buf::Unlimited,
+                )
+                .await
+            else {
+                return (read, false);
+            };
+            read.push(format!("{msg:?}"));
+            if stop(&msg) {
+                return (read, true);
+            }
+        }
+    }
+
+    /// Each message we send up to the next metadata piece we ask for, as
+    /// debug text, and that piece.
+    pub(crate) async fn read_until_metadata_request(&mut self) -> (Vec<String>, Option<u32>) {
+        let mut read = Vec::new();
+        loop {
+            let Ok(msg) = self
+                .buf
+                .read_message(
+                    &mut self.read,
+                    NO_TIMEOUT,
+                    None,
+                    &mut crate::read_buf::Unlimited,
+                )
+                .await
+            else {
+                return (read, None);
+            };
+            if let Message::Extended(ExtendedMessage::UtMetadata(UtMetadata::Request(piece))) = msg
+            {
+                return (read, Some(piece));
+            }
+            read.push(format!("{msg:?}"));
+        }
+    }
+
     async fn greet_over(
         mut read: BoxAsyncReadVectored,
         mut write: BoxAsyncWrite,
@@ -480,7 +572,7 @@ async fn fetch_into(
         read_write_timeout: Some(Duration::from_secs(120)),
         ..Default::default()
     };
-    read_metainfo_from_peer(
+    match read_metainfo_from_peer(
         addr,
         no_peers(),
         Id20::new([1; 20]),
@@ -490,7 +582,11 @@ async fn fetch_into(
         connector,
         "test".to_owned(),
     )
-    .await
+    .await?
+    {
+        Fetched::Metadata(metadata, _) => Ok(metadata),
+        _ => anyhow::bail!("no metadata"),
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -611,6 +707,10 @@ fn handler(fetch: &Arc<MetadataFetch>) -> (Handler, mpsc::UnboundedReceiver<Writ
         requests: Arc::new(Requests::new()),
         client_name_and_version: "test".to_owned(),
         dht_node_named: Mutex::new(None),
+        incoming: false,
+        peer_ut_metadata: Default::default(),
+        named_size: Default::default(),
+        standing: fetch.stand(),
     };
     (handler, writer_rx)
 }
@@ -668,19 +768,64 @@ async fn a_repeated_extended_handshake_asks_for_nothing_again() {
     assert_eq!(set.lock().size(), 40_000);
 }
 
+// Before the metadata says whether the torrent is private, the fetch
+// offers no peer exchange in its extended handshake, and answers a
+// metadata request with a reject (libtorrent `ut_metadata_peer_plugin::
+// on_extended`: `dont_have` while `!valid_metadata()`). A peer that named
+// no ut_metadata is sent nothing.
 #[tokio::test]
-async fn metadata_sizes_past_the_cap_or_zero_are_refused() {
+async fn a_metadata_fetch_offers_no_pex_and_rejects_metadata_requests() {
     let fetch = MetadataFetch::new(metadata(10).1, None);
-    for size in [0, MAX_METADATA_SIZE + 1, u32::MAX] {
+    let (peer, mut writes) = handler(&fetch);
+
+    let mut ours = ExtendedHandshake::new();
+    assert!(ours.m.ut_pex.is_some());
+    peer.update_my_extended_handshake(&mut ours).unwrap();
+    assert_eq!(ours.m.ut_pex, None);
+    assert!(ours.m.ut_metadata.is_some());
+    assert_eq!(ours.metadata_size, None);
+
+    let request = || Message::Extended(ExtendedMessage::UtMetadata(UtMetadata::Request(3)));
+    peer.on_received_message(request()).await.unwrap();
+    assert!(writes.try_recv().is_err());
+
+    peer.on_extended_handshake(&naming(40_000)).unwrap();
+    while writes.try_recv().is_ok() {}
+    peer.on_received_message(request()).await.unwrap();
+    let Ok(WriterRequest::Message(Message::Extended(ExtendedMessage::UtMetadata(
+        UtMetadata::Reject(piece),
+    )))) = writes.try_recv()
+    else {
+        panic!("no reject");
+    };
+    assert_eq!(piece, 3);
+    assert!(writes.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_metadata_size_past_the_cap_is_ignored_and_the_peer_asked_as_one_naming_none() {
+    // libtorrent ut_metadata.cpp:118-124 and 187-196: a size past the limit
+    // sizes nothing, and the peer stays and is asked for the first piece.
+    let fetch = MetadataFetch::new(metadata(10).1, None);
+    for size in [MAX_METADATA_SIZE + 1, u32::MAX] {
         let (peer, _writes) = handler(&fetch);
-        assert!(peer.on_extended_handshake(&naming(size)).is_err(), "{size}");
-        assert!(requested(&peer).is_empty());
+        peer.on_extended_handshake(&naming(size)).unwrap();
+        assert_eq!(requested(&peer), [0], "{size}");
+        assert_eq!(*peer.standing.shown.lock(), super::Shown::NoSize, "{size}");
     }
     assert_eq!(fetch.set.lock().size(), 0);
+
+    // Such a peer that names a size later is a source.
+    let (peer, _writes) = handler(&fetch);
+    peer.on_extended_handshake(&naming(u32::MAX)).unwrap();
+    peer.on_extended_handshake(&naming(40_000)).unwrap();
+    assert_eq!(*peer.standing.shown.lock(), super::Shown::Source);
+    assert_eq!(fetch.set.lock().size(), 40_000);
 
     let (peer, _writes) = handler(&fetch);
     peer.on_extended_handshake(&naming(MAX_METADATA_SIZE))
         .unwrap();
+    assert_eq!(*peer.standing.shown.lock(), super::Shown::Source);
 }
 
 // libtorrent ut_metadata.cpp:146-152 and 537-551: a handshake sizes the
@@ -784,6 +929,7 @@ async fn two_peers_send_the_metadata_between_them() {
             list: PeerList::resumed([addr(1), addr(2)], &[], []),
             stream: futures::stream::pending(),
             order: Default::default(),
+            incoming: None,
         },
         &tokio::sync::watch::Sender::new(Default::default()),
         None,
@@ -835,6 +981,7 @@ async fn a_plaintext_only_peer_sends_the_metadata_over_the_first_connection() {
             list: PeerList::resumed([addr(1)], &[], []),
             stream: futures::stream::pending(),
             order: Default::default(),
+            incoming: None,
         },
         &unable,
         None,
@@ -864,16 +1011,21 @@ fn reader(info: &Bytes) -> (Handler, mpsc::UnboundedReceiver<WriterRequest>, Fou
     let sender = requests.clone();
     let request_tx = writer_tx.clone();
     tokio::spawn(async move { sender.send(&request_tx).await });
+    let fetch = MetadataFetch::new(hashes_of(info), None);
     let handler = Handler {
         transport: Arc::default(),
         addr: addr(1),
         peers: no_peers(),
-        fetch: MetadataFetch::new(hashes_of(info), None),
+        standing: fetch.stand(),
+        fetch,
         writer_tx,
         result_tx: Mutex::new(Some(result_tx)),
         requests,
         client_name_and_version: "test".to_owned(),
         dht_node_named: Mutex::new(None),
+        incoming: false,
+        peer_ut_metadata: Default::default(),
+        named_size: Default::default(),
     };
     handler
         .on_extended_handshake(&naming(info.len().try_into().unwrap()))
@@ -1196,4 +1348,242 @@ fn metadata_past_the_token_limit_is_refused() {
         super::decode_info(with_padding(fits + 1)),
         Err(crate::bencode::DeserializeError::TokenLimit)
     ));
+}
+
+// libtorrent `ut_metadata_peer_plugin::on_extension_handshake`
+// (ut_metadata.cpp:178-196): a peer that names ut_metadata and no
+// metadata_size, or one of zero, is marked as having no metadata and still
+// asked (`maybe_send_request`): for the first piece while the size is
+// unknown (`ut_metadata_plugin::metadata_request`, ut_metadata.cpp:461-495).
+// The connection stays.
+#[tokio::test]
+async fn a_peer_that_names_no_metadata_size_is_kept_and_asked_for_the_first_piece() {
+    let fetch = MetadataFetch::new(metadata(10).1, None);
+    for size in [None, Some(0)] {
+        let (peer, _writes) = handler(&fetch);
+        let named = ExtendedHandshake {
+            metadata_size: size,
+            ..ExtendedHandshake::new()
+        };
+        peer.on_extended_handshake(&named).unwrap();
+        assert_eq!(requested(&peer), [0], "{size:?}");
+        assert_eq!(*peer.standing.shown.lock(), Shown::NoSize, "{size:?}");
+    }
+    assert_eq!(fetch.set.lock().size(), 0);
+}
+
+// libtorrent ut_metadata.cpp:365-367: a reject holds the peer's requests a
+// minute, on the same connection. A later extended handshake that names a
+// size sizes the buffer and makes the peer a source as any other, and the
+// `total_size` of the piece it sends completes the metadata.
+#[tokio::test(start_paused = true)]
+async fn a_peer_with_no_metadata_size_waits_a_minute_after_a_reject_and_is_used_once_it_names_one()
+{
+    let info = info_bytes(1);
+    let size = u32::try_from(info.len()).unwrap();
+    let fetch = MetadataFetch::new(hashes_of(&info), None);
+    let (peer, _writes) = handler(&fetch);
+    let (result_tx, result) = oneshot::channel();
+    *peer.result_tx.lock() = Some(result_tx);
+
+    peer.on_extended_handshake(&ExtendedHandshake::new())
+        .unwrap();
+    assert_eq!(requested(&peer), [0]);
+    peer.on_received_message(Message::Extended(ExtendedMessage::UtMetadata(
+        UtMetadata::Reject(0),
+    )))
+    .await
+    .unwrap();
+    let rejected = Instant::now();
+    assert!(matches!(*peer.standing.shown.lock(), Shown::Rejected(at) if at == rejected));
+    assert!(requested(&peer).is_empty());
+    assert!(peer.requests.state.lock().limit >= rejected + REJECTED_WAIT);
+
+    peer.on_extended_handshake(&naming(size)).unwrap();
+    assert_eq!(*peer.standing.shown.lock(), Shown::Source);
+    assert_eq!(fetch.set.lock().size(), size);
+    assert!(requested(&peer).is_empty());
+
+    tokio::time::advance(REJECTED_WAIT).await;
+    assert_eq!(requested(&peer), [0]);
+    answer(&peer, &info, 0).await;
+    let (_, info_bytes) = result.await.unwrap().unwrap();
+    assert_eq!(info_bytes.as_ref(), &info[..]);
+}
+
+// A piece from a peer that named no size sizes the buffer by its
+// `total_size` (libtorrent `ut_metadata_plugin::received_metadata`).
+#[tokio::test]
+async fn the_first_piece_of_a_peer_with_no_metadata_size_sizes_the_metadata() {
+    let info = info_bytes(1);
+    let fetch = MetadataFetch::new(hashes_of(&info), None);
+    let (peer, _writes) = handler(&fetch);
+    let (result_tx, result) = oneshot::channel();
+    *peer.result_tx.lock() = Some(result_tx);
+
+    peer.on_extended_handshake(&ExtendedHandshake::new())
+        .unwrap();
+    assert_eq!(requested(&peer), [0]);
+    answer(&peer, &info, 0).await;
+    assert_eq!(*peer.standing.shown.lock(), Shown::Source);
+    let (_, info_bytes) = result.await.unwrap().unwrap();
+    assert_eq!(info_bytes.as_ref(), &info[..]);
+}
+
+// A peer that names no ut_metadata, or speaks no extension protocol, stays
+// connected and is asked nothing: libtorrent `on_extension_handshake`
+// returns false for it, which takes the extension off the connection and
+// keeps the connection; one with no extension bit gets no ut_metadata at
+// all (`bt_peer_connection::on_handshake`).
+#[tokio::test]
+async fn a_peer_without_ut_metadata_stays_connected_and_is_asked_nothing() {
+    let fetch = MetadataFetch::new(metadata(10).1, None);
+    let (peer, _writes) = handler(&fetch);
+    let mut named = naming(40_000);
+    named.m.ut_metadata = None;
+    peer.on_extended_handshake(&named).unwrap();
+    assert!(peer.requests.set().is_none());
+    assert_eq!(*peer.standing.shown.lock(), Shown::NoUtMetadata);
+
+    let (plain, _writes) = handler(&fetch);
+    let mut handshake = Handshake::new(Id20::new([2; 20]), Id20::new([3; 20]));
+    handshake.reserved = 0;
+    plain
+        .on_handshake(handshake, crate::stream_connect::ConnectionKind::Tcp, false)
+        .unwrap();
+    assert_eq!(*plain.standing.shown.lock(), Shown::NoUtMetadata);
+    assert_eq!(fetch.set.lock().size(), 0);
+}
+
+// At its connection cap the fetch closes, for a peer waiting to join, first
+// one that speaks no ut_metadata, then one that rejected a request, the one
+// longest since its reject first, then one that named no metadata_size and
+// has not answered; never one that named a size or sent a piece, nor one
+// that has shown nothing yet.
+#[tokio::test(start_paused = true)]
+async fn room_is_made_by_closing_the_peers_that_cannot_give_the_metadata_in_order() {
+    let fetch = MetadataFetch::new(metadata(10).1, None);
+    let source = fetch.stand();
+    source.show(Shown::Source);
+    let nothing = fetch.stand();
+    let no_size = fetch.stand();
+    no_size.names_no_size();
+    let rejected_later = fetch.stand();
+    rejected_later.names_no_size();
+    let rejected_first = fetch.stand();
+    rejected_first.names_no_size();
+    rejected_first.rejected(Instant::now());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    rejected_later.rejected(Instant::now());
+    let no_ut_metadata = fetch.stand();
+    no_ut_metadata.show(Shown::NoUtMetadata);
+
+    for (closed, name) in [
+        (&no_ut_metadata, "no ut_metadata"),
+        (&rejected_first, "rejected first"),
+        (&rejected_later, "rejected later"),
+        (&no_size, "no size"),
+    ] {
+        assert!(fetch.make_room(), "{name}");
+        assert_eq!(*closed.shown.lock(), Shown::Evicted, "{name}");
+        assert!(closed.evict.notified().now_or_never().is_some(), "{name}");
+    }
+    assert!(!fetch.make_room());
+    assert_eq!(*source.shown.lock(), Shown::Source);
+    assert_eq!(*nothing.shown.lock(), Shown::Nothing);
+    // A source stays one whatever it does after.
+    source.names_no_size();
+    source.rejected(Instant::now());
+    assert_eq!(*source.shown.lock(), Shown::Source);
+}
+
+// The fetch's 128 connections are peers that speak no ut_metadata; a 129th
+// peer is named. One of the 128 closes for it, the newcomer is dialled and
+// gives the metadata, and the peer closed stays on the list with no failure
+// counted. Every connection still open is handed over.
+#[tokio::test(start_paused = true)]
+async fn a_full_fetch_closes_a_peer_without_ut_metadata_for_a_waiting_one() {
+    let (metadata, hashes) = metadata(10);
+    let (connector, mut dials) = connector().await;
+    let fetch = MetadataFetch::new(hashes, None);
+    let first: Vec<SocketAddr> = (1..=128).map(addr).collect();
+    let newcomer = addr(1000);
+    let (named_tx, named) = futures::channel::mpsc::unbounded();
+    let unable = tokio::sync::watch::Sender::new(Default::default());
+    let options = PeerConnectionOptions {
+        read_write_timeout: Some(NO_TIMEOUT),
+        ..Default::default()
+    };
+    let run = read_metainfo_from_peer_receiver(
+        Id20::new([1; 20]),
+        fetch.clone(),
+        MetadataPeers {
+            list: PeerList::resumed(first.iter().copied(), &[], []),
+            stream: named,
+            order: Default::default(),
+            incoming: None,
+        },
+        &unable,
+        Some(options),
+        connector,
+        "test".to_owned(),
+    );
+    let peers = async {
+        let mut open = std::collections::HashMap::new();
+        while open.len() < first.len() {
+            let (addr, stream) = dials.recv().await.unwrap();
+            let mut peer = MockPeer::greet(stream, hashes).await;
+            let mut named = ExtendedHandshake::new();
+            named.m.ut_metadata = None;
+            peer.send(Message::Extended(ExtendedMessage::Handshake(named)))
+                .await;
+            open.insert(addr, peer);
+        }
+        while fetch.shown(Shown::NoUtMetadata) < first.len() {
+            tokio::task::yield_now().await;
+        }
+        named_tx
+            .unbounded_send((newcomer, crate::type_aliases::PeerSourceFlag::Tracker))
+            .unwrap();
+        let (addr, stream) = dials.recv().await.unwrap();
+        assert_eq!(addr, newcomer);
+        // The one closed reads its end; the others are asked nothing.
+        let closed = futures::future::select_all(open.iter_mut().map(|(addr, peer)| {
+            Box::pin(async move {
+                assert_eq!(peer.next_request().await, None);
+                *addr
+            })
+        }))
+        .await
+        .0;
+        let mut peer = MockPeer::greet(stream, hashes).await;
+        peer.send_extended_handshake(u32::try_from(metadata.len()).unwrap())
+            .await;
+        let piece = peer.next_request().await.unwrap();
+        peer.send_piece(&metadata, piece).await;
+        (closed, open, peer)
+    };
+
+    let (found, (closed, _open, _peer)) = tokio::join!(run, peers);
+    let ReadMetainfoResult::Found {
+        info_bytes,
+        peers,
+        kept,
+        ..
+    } = found
+    else {
+        panic!("no metadata");
+    };
+    assert_eq!(info_bytes.as_ref(), metadata.as_ref());
+    let kept: std::collections::HashSet<_> =
+        kept.iter().map(|kept| kept.handed.checked.addr).collect();
+    assert_eq!(kept.len(), first.len());
+    assert!(kept.contains(&newcomer));
+    assert!(!kept.contains(&closed));
+    assert!(!unable.borrow().contains(&closed));
+    let list = PeerStates::founded_on(peers, Default::default(), 0);
+    assert_eq!(
+        list.with_peer(closed.into(), |peer| peer.failcount()),
+        Some(0)
+    );
 }

@@ -24,9 +24,10 @@ use crate::{
     connection_slots::{ConnectionSlot, ConnectionSlots},
     limits::LimitKind,
     peer_connection::{
-        AnswerBacklog, DEFAULT_CONNECT_TIMEOUT, PeerConnection, PeerConnectionOptions,
+        AnswerBacklog, DEFAULT_CONNECT_TIMEOUT, PeerConnection, PeerConnectionOptions, Resumed,
         WriterRequest,
     },
+    peer_info_reader::KeptConnection,
     session::CheckedIncomingConnection,
     torrent_state::utils::atomic_inc,
     type_aliases::PeerHandle,
@@ -54,6 +55,45 @@ impl TorrentStateLive {
         slot: ConnectionSlot,
         home: Option<tokio::runtime::Handle>,
     ) -> anyhow::Result<AddIncomingPeerResult> {
+        self.admit_connection(checked_peer, None, slot, home)
+    }
+
+    /// Takes the connections the torrent's metadata fetch kept, each as an
+    /// incoming connection is taken, under the torrent's caps and its list;
+    /// one the torrent refuses is closed. A connection we opened takes a
+    /// slot under the session's cap now, and is closed when none is free.
+    /// libtorrent's metadata connections are the torrent's own from the
+    /// start, and `torrent::init` initializes each once the metadata is in.
+    pub(crate) fn admit_fetch_connections(self: &Arc<Self>, kept: Vec<KeptConnection>) {
+        let session = self.shared.session.upgrade();
+        for kept in kept {
+            let (handed, slot, home, end) = kept.into_parts();
+            let addr = handed.checked.addr;
+            let Some(slot) = slot.or_else(|| session.as_ref()?.connection_slots.try_accept())
+            else {
+                debug!(%addr, "no connection slot free, closing the fetch's connection");
+                continue;
+            };
+            match self.admit_connection(handed.checked, Some(handed.resumed), slot, home) {
+                Ok(AddIncomingPeerResult::Added) => end.taken(),
+                Ok(_) => debug!(%addr, "the torrent refused the fetch's connection, closing it"),
+                Err(e) => debug!(%addr, "closing the fetch's connection: {e:#}"),
+            }
+        }
+    }
+
+    // An incoming connection, or one a metadata fetch handed over
+    // (`resumed`), joins the torrent.
+    fn admit_connection(
+        self: &Arc<Self>,
+        checked_peer: CheckedIncomingConnection,
+        resumed: Option<Resumed>,
+        slot: ConnectionSlot,
+        home: Option<tokio::runtime::Handle>,
+    ) -> anyhow::Result<AddIncomingPeerResult> {
+        // A connection we opened is ours to dial again, and no peer's
+        // incoming connection to remember.
+        let opened_by_peer = resumed.is_none_or(|resumed| resumed.opened_by_peer);
         if !self.wants_peers() {
             debug!(addr = %checked_peer.addr, "finished with upload closed, refusing incoming peer");
             return Ok(AddIncomingPeerResult::NotWanted);
@@ -70,7 +110,7 @@ impl TorrentStateLive {
                 None => {
                     drop(places);
                     debug!("limit of live peers reached, keeping incoming peer for later");
-                    if self.may_connect_to(checked_peer.addr) {
+                    if opened_by_peer && self.may_connect_to(checked_peer.addr) {
                         self.peers
                             .add_refused_incoming(checked_peer.addr, checked_peer.kind);
                     }
@@ -86,13 +126,19 @@ impl TorrentStateLive {
             .upgrade()
             .and_then(|s| s.listen_addr())
             .map_or(0, |a| a.port());
-        let counters = match self.peers.add_incoming(
-            checked_peer.addr,
-            checked_peer.handshake.peer_id,
-            tx.clone(),
-            checked_peer.kind,
-            our_port,
-        ) {
+        let added = if opened_by_peer {
+            self.peers.add_incoming(
+                checked_peer.addr,
+                checked_peer.handshake.peer_id,
+                tx.clone(),
+                checked_peer.kind,
+                our_port,
+            )
+        } else {
+            self.peers
+                .add_handed_outgoing(checked_peer.addr, tx.clone())
+        };
+        let counters = match added {
             Ok(counters) => counters,
             Err(IncomingRefused::AlreadyActive(already)) => {
                 debug!(
@@ -114,7 +160,9 @@ impl TorrentStateLive {
                 return Ok(AddIncomingPeerResult::Banned);
             }
         };
-        atomic_inc(&counters.incoming_connections);
+        if opened_by_peer {
+            atomic_inc(&counters.incoming_connections);
+        }
         // The newcomer takes the place of the connection it displaces, under
         // both caps; the slot it came with is let go.
         let (permit, slot) = match room {
@@ -133,7 +181,7 @@ impl TorrentStateLive {
         // lifetime must already be owned when the task is scheduled.
         let handler = PeerLifetime(Some(PeerHandler {
             addr: handle,
-            incoming: true,
+            incoming: opened_by_peer,
             on_bitfield_notify: Default::default(),
             speaks_v2: AtomicBool::new(false),
             sent_dht_port: AtomicBool::new(false),
@@ -163,10 +211,13 @@ impl TorrentStateLive {
                 "[{}][addr={}]manage_incoming_peer",
                 self.shared.id, checked_peer.addr
             ),
-            aframe!(
-                self.clone()
-                    .task_manage_incoming_peer(checked_peer, handler, rx, held)
-            ),
+            aframe!(self.clone().task_manage_incoming_peer(
+                checked_peer,
+                resumed,
+                handler,
+                rx,
+                held
+            )),
         );
         Ok(AddIncomingPeerResult::Added)
     }
@@ -174,6 +225,7 @@ impl TorrentStateLive {
     async fn task_manage_incoming_peer(
         self: Arc<Self>,
         checked_peer: CheckedIncomingConnection,
+        resumed: Option<Resumed>,
         handler: PeerLifetime,
         rx: PeerRx,
         _held: Held,
@@ -193,7 +245,7 @@ impl TorrentStateLive {
 
         let res = tokio::select! {
             r = requester => {r}
-            r = peer_connection.manage_peer_incoming(rx, checked_peer) => {r}
+            r = peer_connection.manage_peer_resumed(rx, checked_peer, resumed) => {r.map(drop)}
         };
 
         match res {
