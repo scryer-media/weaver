@@ -1352,7 +1352,7 @@ export function HistoryPage() {
         >
           <div
             className="flex flex-col gap-2 px-4 pb-3 [&_button]:w-full [&_button]:justify-start"
-            onClickCapture={(event) => {
+            onClick={(event) => {
               if ((event.target as HTMLElement).closest("button"))
                 setSelectionSheet(false);
             }}

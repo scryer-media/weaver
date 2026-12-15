@@ -1706,7 +1706,7 @@ export function DownloadsPage() {
         >
           <div
             className="flex flex-col gap-2 px-4 pb-3 [&_button]:w-full [&_button]:justify-start"
-            onClickCapture={(event) => {
+            onClick={(event) => {
               // A plain action closes the sheet; a menu stays open to be chosen from.
               const button = (event.target as HTMLElement).closest("button");
               if (button && button.getAttribute("aria-haspopup") === null)

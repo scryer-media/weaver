@@ -358,7 +358,9 @@ export function RecordCard({
           >
             <div
               className="flex flex-col gap-2 px-4 pb-3 [&_button]:w-full [&_button]:justify-start"
-              onClickCapture={(event) => {
+              // Closed as the click bubbles, after the action's own handler:
+              // closing on capture removes the button before it is clicked.
+              onClick={(event) => {
                 if ((event.target as HTMLElement).closest("button"))
                   setSheet(false);
               }}

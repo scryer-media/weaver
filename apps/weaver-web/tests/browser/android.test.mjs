@@ -999,8 +999,17 @@ test("on a phone every control on the main screens is at least 44px tall", async
   await page.getByRole("button", { name: "More actions" }).click();
   await page.getByRole("dialog", { name: "1 selected" }).waitFor();
   await check("the History selection sheet");
-  await page.keyboard.press("Escape");
+  // An action in the sheet runs, and the sheet closes behind it.
+  await page
+    .getByRole("dialog", { name: "1 selected" })
+    .getByRole("button", { name: "Select every entry on this page" })
+    .click();
   await page.getByRole("dialog").waitFor({ state: "detached" });
+  await page
+    .getByTestId("history-row-901")
+    .getByRole("checkbox")
+    .and(page.locator('[aria-checked="true"]'))
+    .waitFor();
   await page.getByRole("button", { name: "Clear", exact: true }).click();
 
   await page.getByTestId("bottom-nav-monitoring").tap();
