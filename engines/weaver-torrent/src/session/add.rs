@@ -1010,8 +1010,10 @@ impl Session {
             async move {
                 while let Some((addr, answer)) = opening.next().await {
                     let kept = match answer {
-                        Ok(peer_info_reader::Fetched::Kept(kept)
-                        | peer_info_reader::Fetched::Metadata(_, Some(kept))) => kept,
+                        Ok(
+                            peer_info_reader::Fetched::Kept(kept)
+                            | peer_info_reader::Fetched::Metadata(_, Some(kept)),
+                        ) => kept,
                         Ok(peer_info_reader::Fetched::Opening(rest)) => {
                             opening.push(Box::pin(async move { (addr, rest.await) }));
                             continue;

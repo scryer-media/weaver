@@ -59,7 +59,8 @@ pub enum ReadMetainfoResult<Rx> {
 /// those the stream names.
 /// A connection of a fetch still opening as the fetch ended: the rest of
 /// it, which ends as its handshakes do (`Fetched::Opening`).
-pub(crate) type Opening = futures::future::BoxFuture<'static, (SocketAddr, anyhow::Result<Fetched>)>;
+pub(crate) type Opening =
+    futures::future::BoxFuture<'static, (SocketAddr, anyhow::Result<Fetched>)>;
 
 /// A connection of [`first_answer_with`] still opening, and the rest of it.
 type FetchOpening<T, P> = (
@@ -464,7 +465,12 @@ where
         },
     )
     .await;
-    (found.map(|(found, kept, _)| (found, kept)), addrs, seen, list)
+    (
+        found.map(|(found, kept, _)| (found, kept)),
+        addrs,
+        seen,
+        list,
+    )
 }
 
 /// [`first_answer`], with the connections peers open to us, from
