@@ -104,14 +104,10 @@ test("web-create-and-watch: a job made from the Upload form posts every article 
 });
 
 test("web-held-shows-code: a held job's page shows why, and resumes from the page", async ({ cleanPage: page }) => {
+  // The gate waits for the job to be held between the two stages: a job is
+  // held only after the refusal cooldown, which the gate's clock owns.
   if (stage === "held") {
-    const id = await createFromForm(page);
-    leaveJobId(id);
-    await expect(page.getByTestId(postingIds.jobStatus("HELD"))).toBeVisible();
-    await expect(page.getByTestId(postingIds.errorCode("POSTING_SERVER_REFUSED"))).toBeVisible();
-    await expect(page.getByTestId(postingIds.lastTryStage("LOGIN"))).toBeVisible();
-    // copy-is-claim: the server's reply code is what the page reports
-    await expect(page.getByTestId(postingIds.lastTry("reply"))).toHaveText(/^481(\s|$)/);
+    leaveJobId(await createFromForm(page));
     return;
   }
 
@@ -119,9 +115,16 @@ test("web-held-shows-code: a held job's page shows why, and resumes from the pag
   const id = Number(required("E2E_POSTING_JOB_ID"));
   await page.goto(`/upload/${id}`);
   await expect(page.getByTestId(postingIds.jobStatus("HELD"))).toBeVisible();
+  await expect(page.getByTestId(postingIds.errorCode("POSTING_SERVER_REFUSED"))).toBeVisible();
+  await expect(page.getByTestId(postingIds.lastTryStage("LOGIN"))).toBeVisible();
+  // copy-is-claim: the server's reply code is what the page reports
+  await expect(page.getByTestId(postingIds.lastTry("reply"))).toHaveText(/^481(\s|$)/);
   const resumed = operationResponse(page, "ResumeUploadJob");
   await page.getByTestId(postingIds.jobResume).click();
-  await resumed;
-  await expect(page.getByTestId(postingIds.jobStatus("POSTED"))).toBeVisible();
+  const answer = await (await resumed).json();
+  expect(answer.errors).toBeUndefined();
+  // The job is queued again at once; when it posts waits on the server's
+  // set-aside time, so the gate waits for POSTED and judges the store.
+  await expect(page.getByTestId(postingIds.jobStatus("HELD"))).toHaveCount(0);
   leaveJobId(id);
 });

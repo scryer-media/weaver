@@ -670,7 +670,9 @@ func parseSHA256Listing(out string) map[string]string {
 // postBound is the most POST commands and bytes a job may cost a server:
 // twice its articles, plus one part's full retry budget (five sends under
 // each of four Message-IDs), each article taken at its article size plus
-// yEnc overhead and headers.
+// yEnc overhead and headers. When a fault meets every send until a part has
+// spent its budget (exhausts), the parts are retried side by side, so each
+// may spend its own.
 type postBound struct {
 	Posts int64
 	Bytes int64
@@ -678,12 +680,13 @@ type postBound struct {
 
 const retryBudget = 20
 
-func boundFor(articles, articleBytes int64) postBound {
+func boundFor(articles, articleBytes int64, exhausts bool) postBound {
 	per := articleBytes + articleBytes/20 + 4096
-	return postBound{
-		Posts: 2*articles + retryBudget,
-		Bytes: (2*articles + retryBudget) * per,
+	posts := 2*articles + retryBudget
+	if exhausts {
+		posts = articles * retryBudget
 	}
+	return postBound{Posts: posts, Bytes: posts * per}
 }
 
 func judgeBound(m postingMetrics, b postBound) error {

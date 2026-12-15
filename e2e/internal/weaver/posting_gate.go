@@ -90,10 +90,6 @@ func (p *postingGroupPhase) env(seed string) map[string]string {
 		postingGateSeedEnv:              seed,
 		"E2E_WEAVER_NETWORK_TIME_SCALE": envOr("E2E_WEAVER_NETWORK_TIME_SCALE", "10"),
 	}
-	if p.Group != "route" {
-		// The override is the subnet alone, so stack-up may move it.
-		env[stackNetworkOverrideEnv] = p.Override
-	}
 	if p.Group == "web" {
 		// The browser container's /artifacts, where a stage leaves its job.
 		env[postingPlaywrightDirEnv] = p.playwrightDir()
@@ -264,16 +260,25 @@ func preparePostingGateImages(selected map[string][]string) error {
 			return err
 		}
 	}
-	if _, ok := selected["web"]; ok {
-		if err := ensureLocalWeaverPlaywrightImage(); err != nil {
-			return fmt.Errorf("prepare the Playwright image: %w", err)
+	for group := range selected {
+		if postingGroupUsesPlaywrightImage(group) {
+			if err := ensureLocalWeaverPlaywrightImage(); err != nil {
+				return fmt.Errorf("prepare the Playwright image: %w", err)
+			}
+			break
 		}
 	}
 	return nil
 }
 
-// assignPostingGateNetworks gives each group its own subnet and, for the
-// route group, the proxy fixture's fixed address in it.
+// postingGroupUsesPlaywrightImage reports a group that runs the Playwright
+// spec, or starts the proxy fixture, which runs from the same image.
+func postingGroupUsesPlaywrightImage(group string) bool {
+	return group == "web" || slices.Contains(postingrig.GroupServices(group), "proxy-fixture")
+}
+
+// assignPostingGateNetworks gives each group its own subnet and the fixed
+// addresses its layout places in it.
 func assignPostingGateNetworks(ctx context.Context, phases []*postingGroupPhase) error {
 	if len(phases) == 0 {
 		return nil
@@ -295,42 +300,73 @@ func assignPostingGateNetworks(ctx context.Context, phases []*postingGroupPhase)
 		if err := composeutil.WriteNetworkOverride(p.Override, p.Subnet); err != nil {
 			return err
 		}
-		if p.Group == "route" {
-			if err := writePostingRouteNetwork(p); err != nil {
-				return err
-			}
+		if err := writePostingFixedAddresses(p); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// writePostingRouteNetwork pins the proxy fixture to .250 of the group's
-// subnet, the address the gate saves as Weaver's posting proxy.
-func writePostingRouteNetwork(p *postingGroupPhase) error {
-	ip, subnet, err := net.ParseCIDR(p.Subnet)
-	if err != nil || ip.To4() == nil {
-		return fmt.Errorf("invalid posting route subnet %q", p.Subnet)
-	}
-	ip = ip.To4()
-	ip[3] = 250
-	if !subnet.Contains(ip) {
-		return fmt.Errorf("proxy fixture address outside subnet %q", p.Subnet)
+// Host parts of the fixed addresses in a group's subnet. Server A is
+// recreated before every case and must come back where Weaver last resolved
+// it; the proxy fixture is the address the route group saves as Weaver's
+// posting proxy.
+const (
+	postingServerHost = 240
+	postingProxyHost  = 250
+)
+
+// writePostingFixedAddresses appends the group's fixed addresses to its
+// network override.
+func writePostingFixedAddresses(p *postingGroupPhase) error {
+	server, err := postingSubnetAddress(p.Subnet, postingServerHost)
+	if err != nil {
+		return err
 	}
 	addition := fmt.Sprintf(`
 services:
-  proxy-fixture:
+  nntp:
+    networks:
+      default:
+        ipv4_address: %s
+`, server)
+	if p.Group == "route" {
+		proxy, err := postingSubnetAddress(p.Subnet, postingProxyHost)
+		if err != nil {
+			return err
+		}
+		// Weaver may hand the proxy server A's name or the address it
+		// resolved; either is passed through to A.
+		addition += fmt.Sprintf(`  proxy-fixture:
     networks:
       default:
         ipv4_address: %s
     environment:
       PROXY_FIXTURE_IP: %s
-`, ip, ip)
+      PROXY_FIXTURE_PASSTHROUGH: '[{"host":"nntp","port":119},{"host":"%s","port":119}]'
+`, proxy, proxy, server)
+	}
 	f, err := os.OpenFile(p.Override, os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
 	_, writeErr := f.WriteString(addition)
 	return errors.Join(writeErr, f.Close())
+}
+
+// postingSubnetAddress is the address with the given last octet in an IPv4
+// subnet.
+func postingSubnetAddress(cidr string, host byte) (net.IP, error) {
+	ip, subnet, err := net.ParseCIDR(cidr)
+	if err != nil || ip.To4() == nil {
+		return nil, fmt.Errorf("invalid posting subnet %q", cidr)
+	}
+	ip = ip.To4()
+	ip[3] = host
+	if !subnet.Contains(ip) {
+		return nil, fmt.Errorf("address .%d outside posting subnet %q", host, cidr)
+	}
+	return ip, nil
 }
 
 // runPostingGroupChild runs one group in a child process and answers its
@@ -365,16 +401,20 @@ func runPostingGroupChild(ctx context.Context, p *postingGroupPhase, seed string
 	return 0, nil
 }
 
-// readPostingGroupResult reads the result a group wrote; a group that wrote
-// none is reported failed with the child's error.
+// readPostingGroupResult reads the result a group wrote. A group that wrote
+// none, or whose child failed while its result shows no failure (it ended
+// before its last case), is reported failed with the child's error.
 func readPostingGroupResult(p *postingGroupPhase, runErr error) postingrig.GroupResult {
 	result := postingrig.GroupResult{Group: p.Group}
 	data, err := os.ReadFile(p.resultPath())
 	if err == nil {
 		err = json.Unmarshal(data, &result)
 	}
-	if err != nil {
+	switch {
+	case err != nil:
 		result.Error = fmt.Sprintf("group wrote no result (%v); child: %v; log %s", err, runErr, p.LogPath)
+	case runErr != nil && !result.Failed():
+		result.Error = fmt.Sprintf("group ended after %d cases: child: %v; log %s", len(result.Cases), runErr, p.LogPath)
 	}
 	return result
 }

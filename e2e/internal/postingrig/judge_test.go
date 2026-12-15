@@ -328,7 +328,7 @@ func TestJudgeRoundTripIsAHashMultiset(t *testing.T) {
 }
 
 func TestPostBound(t *testing.T) {
-	b := boundFor(10, 131072)
+	b := boundFor(10, 131072, false)
 	if b.Posts != 40 {
 		t.Fatalf("posts bound %d", b.Posts)
 	}
@@ -340,6 +340,9 @@ func TestPostBound(t *testing.T) {
 	}
 	if err := judgeBound(postingMetrics{BytesReceived: b.Bytes + 1}, b); err == nil {
 		t.Fatal("one byte past the bound passed")
+	}
+	if b := boundFor(7, 131072, true); b.Posts != 140 {
+		t.Fatalf("posts bound %d when every part spends its budget", b.Posts)
 	}
 }
 

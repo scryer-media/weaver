@@ -146,34 +146,47 @@ type controlReply struct {
 	Lines []string
 }
 
-// control runs one test-control command on a control channel. The channel
-// is opened with MODE CONTROL before the greeting is read, so an armed
-// greeting or auth fault never locks the gate out of clearing it.
-func (s nntpServer) control(ctx context.Context, command string) (controlReply, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
+// dialControl opens a logged-in control channel. It declares MODE CONTROL
+// before the greeting is read, so the server lets it in and fires no armed
+// greeting, auth or command fault on it: the gate can always clear a fault
+// and read back what the server stored.
+func (s nntpServer) dialControl(ctx context.Context) (*nntpConn, error) {
 	c, err := dialNNTP(ctx, s.Addr)
 	if err != nil {
-		return controlReply{}, fmt.Errorf("nntp-%s control dial: %w", s.Name, err)
+		return nil, fmt.Errorf("nntp-%s control dial: %w", s.Name, err)
 	}
-	defer c.Close()
 	if err := c.writeLine("MODE CONTROL"); err != nil {
-		return controlReply{}, err
+		c.Close()
+		return nil, err
 	}
 	// The greeting (or a refused one) comes first; the channel is open once
 	// the server says so.
 	for {
 		line, err := c.readLine()
 		if err != nil {
-			return controlReply{}, fmt.Errorf("nntp-%s control greeting: %w", s.Name, err)
+			c.Close()
+			return nil, fmt.Errorf("nntp-%s control greeting: %w", s.Name, err)
 		}
 		if strings.Contains(line, "Control channel") {
 			break
 		}
 	}
 	if err := c.login(s.User, s.Pass); err != nil {
-		return controlReply{}, fmt.Errorf("nntp-%s control login: %w", s.Name, err)
+		c.Close()
+		return nil, fmt.Errorf("nntp-%s control login: %w", s.Name, err)
 	}
+	return c, nil
+}
+
+// control runs one test-control command on a control channel.
+func (s nntpServer) control(ctx context.Context, command string) (controlReply, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	c, err := s.dialControl(ctx)
+	if err != nil {
+		return controlReply{}, err
+	}
+	defer c.Close()
 	if err := c.writeLine(command); err != nil {
 		return controlReply{}, err
 	}
@@ -319,17 +332,11 @@ func (s nntpServer) fetchArticles(ctx context.Context, ids []string) (map[string
 	if len(ids) == 0 {
 		return out, nil
 	}
-	c, err := dialNNTP(ctx, s.Addr)
+	c, err := s.dialControl(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer c.Close()
-	if code, text, err := c.readStatus(); err != nil || (code != 200 && code != 201) {
-		return nil, fmt.Errorf("nntp-%s reader greeting %d %s: %v", s.Name, code, text, err)
-	}
-	if err := c.login(s.User, s.Pass); err != nil {
-		return nil, err
-	}
 	for _, id := range ids {
 		if err := c.writeLine("ARTICLE " + bracket(id)); err != nil {
 			return out, err

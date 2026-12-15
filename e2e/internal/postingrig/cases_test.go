@@ -6,6 +6,7 @@ package postingrig
 import (
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -145,5 +146,55 @@ func TestOracleAndRouteServices(t *testing.T) {
 	}
 	if !has("roundtrip", "sabnzbd") || !has("roundtrip", "nzbget") {
 		t.Fatal("the round trip needs SABnzbd and NZBGet")
+	}
+}
+
+func TestRecreateStepsFreeServerANamespaceFirst(t *testing.T) {
+	steps := recreateSteps([]string{"nntp-b", "nyuu"})
+	want := [][]string{
+		{"rm", "--stop", "--force", "nntp-b", "nyuu"},
+		{"up", "-d", "--force-recreate", "--no-deps", "--wait", "nntp"},
+		{"up", "-d", "--force-recreate", "--no-deps", "--wait", "nntp-b", "nyuu"},
+	}
+	if len(steps) != len(want) {
+		t.Fatalf("steps %v, want %v", steps, want)
+	}
+	for i := range want {
+		if !slices.Equal(steps[i], want[i]) {
+			t.Errorf("step %d %v, want %v", i, steps[i], want[i])
+		}
+	}
+}
+
+func TestCheckHoldsCountTheServersChecks(t *testing.T) {
+	want := map[string]string{
+		"check-hide-short": "checks=2 ",
+		"check-hide-long":  "checks=4 ",
+	}
+	for _, c := range Table() {
+		hold, ok := want[c.ID]
+		if !ok {
+			continue
+		}
+		if len(c.Spec.arms) != 1 || !strings.Contains(c.Spec.arms[0].Command, hold) {
+			t.Errorf("%s: arms %v, want a hold of %q (STAT and HEAD per try)", c.ID, c.Spec.arms, hold)
+		}
+		delete(want, c.ID)
+	}
+	if len(want) != 0 {
+		t.Errorf("cases missing: %v", want)
+	}
+}
+
+func TestPostedIDsCountsAnsweredPostsOnce(t *testing.T) {
+	events := []postingEvent{
+		{Cmd: "POST", Stage: "propagation", ID: "a@x"},
+		{Cmd: "POST", Stage: "reply", ID: "a@x", Stored: true},
+		{Cmd: "POST", Stage: "reply", ID: "b@x", Stored: true},
+		{Cmd: "STAT", Stage: "check", ID: "c@x"},
+		{Cmd: "-", Stage: "release"},
+	}
+	if got := postedIDs(events); len(got) != 2 || !got["a@x"] || !got["b@x"] {
+		t.Fatalf("posted %v", got)
 	}
 }

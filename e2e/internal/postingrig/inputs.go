@@ -163,12 +163,16 @@ func treeSet() inputSet {
 }
 
 // recoverySet is three files whose sizes put one recovery block's worth of
-// damage within any recovery amount and a whole file beyond it.
+// damage within any recovery amount and a whole file beyond it. At the
+// gate's 128 KiB articles they are 20, 2 and 2 blocks; the PAR2 curve,
+// ceil(1.2*s/log2 s) recovery blocks for s input blocks, gives 24 blocks 8
+// recovery blocks, well short of the large file. They carry a type people
+// open, so the two small files left whole are a usable delivery.
 func recoverySet() inputSet {
 	return inputSet{Picked: "pg-recover", Files: []inputFile{
-		payload("one.bin", 600_000),
-		payload("two.bin", 500_000),
-		payload("three.bin", 400_000),
+		payload("one.mkv", 2_600_000),
+		payload("two.mkv", 200_000),
+		payload("three.mkv", 150_000),
 	}}
 }
 
@@ -233,6 +237,11 @@ func smallSet() inputSet {
 		payload("small-a.bin", 400_000),
 		payload("small-b.bin", 300_000),
 	}}
+}
+
+// oneArticleSet is one file of one article.
+func oneArticleSet() inputSet {
+	return inputSet{Picked: "pg-one", Files: []inputFile{payload("one-article.bin", 60_000)}}
 }
 
 // largeSet runs long enough to pause, cancel or restart mid-post.

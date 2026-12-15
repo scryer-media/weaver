@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Assertion names. Every case lists the ones it evaluates; the runner
@@ -52,6 +54,7 @@ const (
 	aNoNZB       = "no-nzb"
 	aFailClosed  = "fail-closed"
 	aWeb         = "web-ui"
+	aRedial      = "new-connection-decides"
 )
 
 var roundtripAssert = map[string]string{dlWeaver: aRTWeaver, dlSABnzbd: aRTSABnzbd, dlNZBGet: aRTNZBGet}
@@ -76,16 +79,20 @@ type spec struct {
 	// during runs after the job is made, before the final wait.
 	during func(ctx context.Context, r *caseRun) error
 	// final are the statuses the job may end in; POSTED when empty.
-	final        []string
-	errorCode    string
-	errorReason  string
-	failStage    string
-	failReply    int
-	refusal      bool
-	holds        []string
-	extra        int
-	reposts      int
-	checkReposts bool
+	final       []string
+	errorCode   string
+	errorReason string
+	failStage   string
+	failReply   int
+	refusal     bool
+	holds       []string
+	// notHeld is a hold the job must never show: with redialDecides, the
+	// set-aside a refusal the redial overturns must not bring.
+	notHeld       string
+	redialDecides bool
+	extra         int
+	reposts       int
+	checkReposts  bool
 	// store, per server ("a", "b"), is "all" (holds exactly the NZB's
 	// articles), "none" (holds nothing) or "posted" (holds exactly what was
 	// posted to it).
@@ -98,13 +105,17 @@ type spec struct {
 	damage      string
 	beyond      string
 	bound       bool
-	taker       bool
-	silentA     bool
-	once        bool
-	bothHold    bool
-	progress    bool
-	uncharged   bool
-	pacing      bool
+	// exhausts: the fault meets every send until a part's budget is spent.
+	exhausts  bool
+	taker     bool
+	silentA   bool
+	once      bool
+	bothHold  bool
+	progress  bool
+	uncharged bool
+	pacing    bool
+	// timeout bounds the case in place of the run's own case bound.
+	timeout time.Duration
 	// custom replaces the standard flow.
 	custom  func(ctx context.Context, r *caseRun) error
 	asserts []string
@@ -163,6 +174,7 @@ func (s spec) declared() []string {
 	add(s.pacing, aPacing)
 	add(s.once, aOnce)
 	add(s.bothHold, aBothHold)
+	add(s.redialDecides, aRedial)
 	if s.damage != "beyond" {
 		for _, d := range s.downloaders {
 			out = append(out, roundtripAssert[d])
@@ -432,7 +444,7 @@ func (r *caseRun) judgePosted(ctx context.Context, s spec, p *posted) {
 		r.checkf(aPrivacy, len(leaks) == 0, "%d leaks, first %+v", len(leaks), firstLeak(leaks))
 	}
 	if s.bound {
-		b := boundFor(job.TotalArticles, int64(toInt(s.overrides()["articleBytes"])))
+		b := boundFor(job.TotalArticles, int64(toInt(s.overrides()["articleBytes"])), s.exhausts)
 		var errs []string
 		for _, server := range sortedKeys(p.metrics) {
 			if err := judgeBound(p.metrics[server], b); err != nil {
@@ -453,6 +465,45 @@ func (r *caseRun) judgePosted(ctx context.Context, s spec, p *posted) {
 	if s.once {
 		r.check(aOnce, judgeStoredOnce(p.log, ids))
 	}
+	if s.redialDecides {
+		err := judgeRedialDecides(p.log.Events["a"])
+		if err == nil && r.holds[s.notHeld] {
+			err = fmt.Errorf("the job showed %s", s.notHeld)
+		}
+		r.check(aRedial, err)
+	}
+}
+
+// judgeRedialDecides: the first POST a fault refused is followed by a POST
+// stored on another connection, with no refusal between them. One new
+// connection decided, and took the article.
+func judgeRedialDecides(events []postingEvent) error {
+	refused := -1
+	for i, e := range events {
+		if e.Cmd == "POST" && e.Fault > 0 {
+			refused = i
+			break
+		}
+	}
+	if refused < 0 {
+		return fmt.Errorf("no POST was refused")
+	}
+	for _, e := range events[refused+1:] {
+		if e.Cmd != "POST" {
+			continue
+		}
+		if e.Fault > 0 {
+			return fmt.Errorf("POST refused again (seq %d) after the first refusal (seq %d)", e.Seq, events[refused].Seq)
+		}
+		if e.Stage != "reply" {
+			continue
+		}
+		if !e.Stored || e.Conn == events[refused].Conn {
+			return fmt.Errorf("next POST after the refusal (seq %d) stored=%t on conn %d, refused conn %d", e.Seq, e.Stored, e.Conn, events[refused].Conn)
+		}
+		return nil
+	}
+	return fmt.Errorf("no POST after the refusal (seq %d)", events[refused].Seq)
 }
 
 // judgeStoredOnce: every NZB article is stored on exactly one server.
@@ -487,14 +538,18 @@ func judgeFailure(job uploadJob, s spec) error {
 		case ft == nil:
 			problems = append(problems, "no failedTry")
 		default:
-			if s.failStage != "" && ft.Stage != s.failStage {
+			if s.failStage != "" && !slices.Contains(strings.Split(s.failStage, "|"), ft.Stage) {
 				problems = append(problems, fmt.Sprintf("failedTry.stage %q, want %q", ft.Stage, s.failStage))
 			}
 			if s.failReply != 0 && deref(ft.ReplyCode) != s.failReply {
 				problems = append(problems, fmt.Sprintf("failedTry.replyCode %d, want %d", deref(ft.ReplyCode), s.failReply))
 			}
-			if s.refusal && ft.MessageID != nil {
-				problems = append(problems, fmt.Sprintf("failedTry.messageId %q on a refusal, want none", *ft.MessageID))
+			// A refusal at the dial or the login is a try of no article; a
+			// refused POST names the article it was offered.
+			if named := ft.Stage == "AT_POST"; s.refusal &&
+				((ft.MessageID != nil) != named || (ft.Sends != nil) != named || (ft.MessageIDs != nil) != named) {
+				problems = append(problems, fmt.Sprintf("failedTry at %s has messageId %q, sends %v, messageIds %v; want an article named: %t",
+					ft.Stage, deref(ft.MessageID), deref(ft.Sends), deref(ft.MessageIDs), named))
 			}
 		}
 	}

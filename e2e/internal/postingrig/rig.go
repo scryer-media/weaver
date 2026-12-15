@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"time"
@@ -356,6 +357,7 @@ func (g *group) runCase(parent context.Context, c Case, cr *CaseResult) {
 	if timeout <= 0 {
 		timeout = 15 * time.Minute
 	}
+	timeout = max(timeout, c.Spec.timeout)
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	r := &caseRun{
@@ -366,7 +368,7 @@ func (g *group) runCase(parent context.Context, c Case, cr *CaseResult) {
 	err := r.cleanState(ctx)
 	if err == nil {
 		r.a, r.b = g.a, g.b
-		err = c.Spec.run(ctx, r)
+		err = runSpec(ctx, r, c.Spec)
 	}
 	if logs, lerr := g.cfg.Hooks.WeaverLogs(context.Background(), r.started); lerr == nil {
 		r.evidenceFile("weaver.log", []byte(logs))
@@ -406,6 +408,17 @@ func (g *group) runCase(parent context.Context, c Case, cr *CaseResult) {
 	_ = writeJSON(filepath.Join(r.dir, "result.json"), cr)
 }
 
+// runSpec runs one case; a panic in the case's code fails that case, with
+// its stack, and the group goes on to the next case.
+func runSpec(ctx context.Context, r *caseRun, s spec) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("case panicked: %v\n%s", p, debug.Stack())
+		}
+	}()
+	return s.run(ctx, r)
+}
+
 // cleanState gives the case an empty article store and start settings on
 // both servers: they are recreated on their tmpfs, then RESET. In the
 // groups where a server's set-aside state must not carry over, Weaver is
@@ -413,11 +426,8 @@ func (g *group) runCase(parent context.Context, c Case, cr *CaseResult) {
 // switch are saved again either way.
 func (r *caseRun) cleanState(ctx context.Context) error {
 	g := r.g
-	services := []string{"nntp", "nntp-b"}
-	services = append(services, groupNamespaceServices[g.cfg.Group]...)
-	args := append([]string{"up", "-d", "--force-recreate", "--no-deps", "--wait"}, services...)
-	if _, err := g.cfg.Hooks.Compose(ctx, args...); err != nil {
-		return fmt.Errorf("recreate servers: %w", err)
+	if err := g.recreateServers(ctx); err != nil {
+		return err
 	}
 	if groupRestartsWeaver[g.cfg.Group] {
 		if _, err := g.cfg.Hooks.Compose(ctx, "restart", "weaver"); err != nil {
@@ -446,7 +456,52 @@ func (r *caseRun) cleanState(ctx context.Context) error {
 			return fmt.Errorf("server %d: %w", s.ID, err)
 		}
 	}
+	// Saving a server tests it on a connection of its own. Once those
+	// have closed, the servers' event logs start over, so a case reads
+	// only what its job did.
+	for _, s := range []nntpServer{g.a, g.b} {
+		if err := r.waitIdle(ctx, s); err != nil {
+			return err
+		}
+		if _, err := s.mustControl(ctx, "METRICS RESET"); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// waitIdle waits until no client connection is open on the server.
+func (r *caseRun) waitIdle(ctx context.Context, s nntpServer) error {
+	return r.waitFor(ctx, "nntp-"+s.Name+" to have no connection open", func() (bool, string, error) {
+		m, err := s.connectionMetrics(ctx)
+		if err != nil {
+			return false, "", err
+		}
+		return m.Active == 0, fmt.Sprintf("%d open", m.Active), nil
+	})
+}
+
+// recreateServers recreates server A and the services in its network
+// namespace. Those are removed first and started after A: an engine will
+// not replace a container whose namespace another container still joins.
+func (g *group) recreateServers(ctx context.Context) error {
+	sharers := append([]string{"nntp-b"}, groupNamespaceServices[g.cfg.Group]...)
+	for _, step := range recreateSteps(sharers) {
+		if _, err := g.cfg.Hooks.Compose(ctx, step...); err != nil {
+			return fmt.Errorf("recreate servers: %w", err)
+		}
+	}
+	return nil
+}
+
+// recreateSteps are the compose calls that recreate server A and the
+// services sharing its network namespace.
+func recreateSteps(sharers []string) [][]string {
+	return [][]string{
+		append([]string{"rm", "--stop", "--force"}, sharers...),
+		{"up", "-d", "--force-recreate", "--no-deps", "--wait", "nntp"},
+		append([]string{"up", "-d", "--force-recreate", "--no-deps", "--wait"}, sharers...),
+	}
 }
 
 // waitControl waits until a recreated server answers its control channel.

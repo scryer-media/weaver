@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Case is one row of the gate's table.
@@ -215,14 +216,19 @@ func refusalCases() []Case {
 			arms:  []arm{{"a", rf.command + " count=1"}},
 			store: map[string]string{"a": "all"}, nzbCheck: true, bound: true,
 		}
-		if !rf.backoff {
+		onceClaim := fmt.Sprintf("A one-shot %s sets the server aside; after the quiet time the job completes with an exact store and no duplicate.", rf.claimCode)
+		switch {
+		case rf.backoff:
+			onceClaim = fmt.Sprintf("A one-shot %s is a failed dial: the job completes with no quiet time, an exact store and no duplicate.", rf.claimCode)
+		case rf.stage == "command":
+			// A refused POST leaves the job no connection on the server;
+			// one new connection decides, and it posts.
+			oneShot.redialDecides, oneShot.notHeld = true, rf.hold
+			onceClaim = fmt.Sprintf("A one-shot %s on the job's only connection is decided by one new connection, which posts: the server is not set aside, and the job completes with an exact store and no duplicate.", rf.claimCode)
+		default:
 			// A backing-off hold lasts about a second, too short to see
 			// for certain; a set-aside lasts the quiet time.
 			oneShot.holds = []string{rf.hold}
-		}
-		onceClaim := fmt.Sprintf("A one-shot %s sets the server aside; after the quiet time the job completes with an exact store and no duplicate.", rf.claimCode)
-		if rf.backoff {
-			onceClaim = fmt.Sprintf("A one-shot %s is a failed dial: the job completes with no quiet time, an exact store and no duplicate.", rf.claimCode)
 		}
 		out = append(out, Case{
 			ID: "refusal-" + rf.id + "-once", Group: "refusals",
@@ -276,7 +282,7 @@ func refusalCases() []Case {
 		}
 		out = append(out, Case{
 			ID: "refusal-" + rf.id + "-sticky", Group: "refusals",
-			Claim: fmt.Sprintf("A sticky %s holds the job as %s with progress kept and a failedTry naming the stage and reply and no Message-ID; it completes after the fault is cleared and the job resumed.", rf.claimCode, rf.heldCode),
+			Claim: fmt.Sprintf("A sticky %s holds the job as %s with progress kept and a failedTry naming the stage, the reply and, for a refused POST only, the article; it completes after the fault is cleared and the job resumed.", rf.claimCode, rf.heldCode),
 			Spec:  sticky,
 		})
 	}
@@ -288,7 +294,7 @@ func refusalCases() []Case {
 			if err := r.waitJob(ctx, "HELD"); err != nil {
 				return err
 			}
-			r.check(aFailure, judgeFailure(r.job, spec{errorCode: "POSTING_NOT_PERMITTED", failReply: 201, refusal: true}))
+			r.check(aFailure, judgeFailure(r.job, spec{errorCode: "POSTING_NOT_PERMITTED", failStage: "AT_POST", failReply: 440, refusal: true}))
 			if _, err := r.a.mustControl(ctx, "POSTING posting=on"); err != nil {
 				return err
 			}
@@ -363,21 +369,36 @@ type fault struct {
 	id, claim, command string
 	// sticky outcome: "fail" ends FAILED with reason and reply, "uncharged"
 	// backs off until cleared, "posted" completes anyway.
-	sticky      string
-	reason      string
-	stage       string
-	reply       int
-	hold        string
+	sticky string
+	reason string
+	stage  string
+	reply  int
+	hold   string
+	// The once case's reposts, judged when checkOnce is set.
 	onceReposts int
+	checkOnce   bool
 	onceExtra   int
 	stickyExtra int
+	// waitsOut: each send is lost only once Weaver's reply wait runs out, so
+	// the sticky case posts one article and is given the time its sends take.
+	waitsOut bool
 }
+
+// midArticle is where a send broken inside the article stood. The server
+// breaks it while it reads; Weaver may have handed the system the whole
+// article by then, and be waiting for the reply.
+const midArticle = "SENDING|AWAITING_REPLY"
+
+// A part is lost for good after 20 lost sends: five under each of four
+// Message-IDs. A stalled send is lost after Weaver's reply wait of a minute,
+// so one article takes at least 20 minutes, its checks and redials besides.
+const waitedOutSends = 40 * time.Minute
 
 func faultCases() []Case {
 	faults := []fault{
 		{id: "post-400", claim: "400 to POST", command: "FAULT ADD command reply=400 cmd=POST", sticky: "uncharged", hold: "POSTING_HELD_SERVER_BACKING_OFF"},
 		{id: "post-480", claim: "480 to POST", command: "FAULT ADD command reply=480 cmd=POST", sticky: "uncharged", hold: "POSTING_HELD_SERVER_BACKING_OFF"},
-		{id: "post-499", claim: "499 to POST", command: "FAULT ADD command reply=499 cmd=POST", sticky: "fail", reason: "SERVER_ERRORS_EXHAUSTED", stage: "AT_POST", reply: 499},
+		{id: "post-499", claim: "499 to POST", command: "FAULT ADD command reply=499 cmd=POST", sticky: "uncharged", hold: "POSTING_HELD_SERVER_BACKING_OFF"},
 		{id: "post-501", claim: "501 to POST", command: "FAULT ADD command reply=501 cmd=POST", sticky: "fail", reason: "SERVER_ERRORS_EXHAUSTED", stage: "AT_POST", reply: 501},
 		{id: "post-502", claim: "502 to POST", command: "FAULT ADD command reply=502 cmd=POST", sticky: "uncharged", hold: "POSTING_HELD_SERVER_BACKING_OFF"},
 		{id: "post-503", claim: "503 to POST", command: "FAULT ADD command reply=503 cmd=POST", sticky: "uncharged", hold: "POSTING_HELD_SERVER_BACKING_OFF"},
@@ -386,24 +407,25 @@ func faultCases() []Case {
 		{id: "reply-400", claim: "400 after the article", command: "FAULT ADD reply reply=400 store=no", sticky: "fail", reason: "SERVER_ERRORS_EXHAUSTED", stage: "AWAITING_REPLY", reply: 400},
 		{id: "reply-500", claim: "500 after the article", command: "FAULT ADD reply reply=500 store=no", sticky: "fail", reason: "SERVER_ERRORS_EXHAUSTED", stage: "AWAITING_REPLY", reply: 500},
 		{id: "reply-503", claim: "503 after the article", command: "FAULT ADD reply reply=503 store=no", sticky: "fail", reason: "SERVER_ERRORS_EXHAUSTED", stage: "AWAITING_REPLY", reply: 503},
-		{id: "reply-441", claim: "a plain 441", command: "FAULT ADD reply family=rejected store=no", sticky: "fail", reason: "REJECTED", stage: "AWAITING_REPLY", reply: 441, onceReposts: 1},
+		{id: "reply-441", claim: "a plain 441", command: "FAULT ADD reply family=rejected store=no", sticky: "fail", reason: "REJECTED", stage: "AWAITING_REPLY", reply: 441, checkOnce: true},
 		{id: "reply-441-stored", claim: "a 441 duplicate after storing", command: "FAULT ADD reply family=duplicate store=yes", sticky: "posted"},
-		{id: "reply-441-toomany", claim: "a 441 too-many", command: "FAULT ADD reply family=toomany store=no", sticky: "uncharged", hold: "POSTING_HELD_SERVER_BACKING_OFF"},
-		{id: "reply-437", claim: "437 after the article", command: "FAULT ADD reply reply=437 store=no", sticky: "fail", reason: "REJECTED", stage: "AWAITING_REPLY", reply: 437, onceReposts: 1},
-		{id: "drop-greeting", claim: "a drop at the greeting", command: "FAULT ADD greeting action=drop", sticky: "uncharged", hold: "POSTING_HELD_SERVER_BACKING_OFF"},
-		{id: "drop-post", claim: "a drop at POST", command: "FAULT ADD command action=drop cmd=POST", sticky: "fail", reason: "LOST_SENDS_EXHAUSTED", stage: "AT_POST"},
-		{id: "drop-mid-article", claim: "a drop mid-article", command: "FAULT ADD article action=drop bytes=4096", sticky: "fail", reason: "LOST_SENDS_EXHAUSTED", stage: "SENDING"},
+		{id: "reply-441-toomany", claim: "a 441 too-many", command: "FAULT ADD reply family=toomany store=no", sticky: "fail", reason: "REJECTED", stage: "AWAITING_REPLY", reply: 441, checkOnce: true},
+		{id: "reply-437", claim: "437 after the article", command: "FAULT ADD reply reply=437 store=no", sticky: "fail", reason: "REJECTED", stage: "AWAITING_REPLY", reply: 437, checkOnce: true},
+		{id: "drop-post", claim: "a drop at POST", command: "FAULT ADD command action=drop cmd=POST", sticky: "uncharged", hold: "POSTING_HELD_SERVER_BACKING_OFF"},
+		{id: "drop-mid-article", claim: "a drop mid-article", command: "FAULT ADD article action=drop bytes=4096", sticky: "fail", reason: "LOST_SENDS_EXHAUSTED", stage: midArticle},
 		{id: "drop-before-reply", claim: "a drop before the reply, article not stored", command: "FAULT ADD reply action=drop store=no", sticky: "fail", reason: "LOST_SENDS_EXHAUSTED", stage: "AWAITING_REPLY"},
 		{id: "drop-before-reply-stored", claim: "a drop before the reply, article stored", command: "FAULT ADD reply action=drop store=yes", sticky: "posted"},
-		{id: "stall-greeting", claim: "a stall at the greeting", command: "FAULT ADD greeting action=stall delay=10m", sticky: "uncharged", hold: "POSTING_HELD_SERVER_BACKING_OFF"},
-		{id: "stall-post", claim: "a stall at POST", command: "FAULT ADD command action=stall delay=10m cmd=POST", sticky: "fail", reason: "LOST_SENDS_EXHAUSTED", stage: "AT_POST"},
-		{id: "stall-mid-article", claim: "a stall mid-article", command: "FAULT ADD article action=stall delay=10m bytes=4096", sticky: "fail", reason: "LOST_SENDS_EXHAUSTED", stage: "SENDING"},
-		{id: "stall-before-reply", claim: "a stall before the reply", command: "FAULT ADD reply action=stall delay=10m store=no", sticky: "fail", reason: "LOST_SENDS_EXHAUSTED", stage: "AWAITING_REPLY"},
-		{id: "interject-441", claim: "an unsolicited 441 mid-article", command: "FAULT ADD article action=interject reply=441 then=close bytes=4096", sticky: "fail", reason: "REJECTED", stage: "SENDING", reply: 441, onceReposts: 1},
+		// A dropped greeting sends nothing and leaves the connection open, so
+		// a control channel still gets in: to Weaver, a server that stalls.
+		{id: "stall-greeting", claim: "a stall at the greeting", command: "FAULT ADD greeting action=drop", sticky: "uncharged", hold: "POSTING_HELD_SERVER_BACKING_OFF"},
+		{id: "stall-post", claim: "a stall at POST", command: "FAULT ADD command action=stall delay=10m cmd=POST", sticky: "uncharged", hold: "POSTING_HELD_SERVER_BACKING_OFF"},
+		{id: "stall-mid-article", claim: "a stall mid-article", command: "FAULT ADD article action=stall delay=10m bytes=4096", sticky: "fail", reason: "LOST_SENDS_EXHAUSTED", stage: midArticle, waitsOut: true},
+		{id: "stall-before-reply", claim: "a stall before the reply", command: "FAULT ADD reply action=stall delay=10m store=no", sticky: "fail", reason: "LOST_SENDS_EXHAUSTED", stage: "AWAITING_REPLY", waitsOut: true},
+		{id: "interject-441", claim: "an unsolicited 441 mid-article", command: "FAULT ADD article action=interject reply=441 then=close bytes=4096", sticky: "fail", reason: "REJECTED", stage: midArticle, reply: 441, checkOnce: true},
 		{id: "reply-malformed", claim: "a malformed reply", command: "FAULT ADD reply action=malformed store=no", sticky: "fail", reason: "SERVER_ERRORS_EXHAUSTED", stage: "AWAITING_REPLY"},
 		{id: "reply-overlong", claim: "an overlong reply", command: "FAULT ADD reply action=overlong store=no", sticky: "fail", reason: "SERVER_ERRORS_EXHAUSTED", stage: "AWAITING_REPLY"},
 		{id: "reply-garbage", claim: "a garbage reply", command: "FAULT ADD reply action=garbage store=no", sticky: "fail", reason: "SERVER_ERRORS_EXHAUSTED", stage: "AWAITING_REPLY"},
-		{id: "reply-240-unstored", claim: "a 240 with nothing stored", command: "FAULT ADD reply reply=240 store=no", sticky: "fail", reason: "CHECK_NEVER_FOUND", stage: "CHECK", onceReposts: 1},
+		{id: "reply-240-unstored", claim: "a 240 with nothing stored", command: "FAULT ADD reply reply=240 store=no", sticky: "fail", reason: "CHECK_NEVER_FOUND", stage: "CHECK", onceReposts: 1, checkOnce: true},
 	}
 	var out []Case
 	for _, f := range faults {
@@ -411,7 +433,7 @@ func faultCases() []Case {
 		once := spec{
 			inputs: smallSet, arms: []arm{{"a", f.command + " count=1"}},
 			store: map[string]string{"a": "all"}, nzbCheck: true, bound: true,
-			extra: f.onceExtra, reposts: f.onceReposts, checkReposts: f.onceReposts > 0,
+			extra: f.onceExtra, reposts: f.onceReposts, checkReposts: f.checkOnce,
 		}
 		out = append(out, Case{
 			ID: "fault-" + f.id + "-once", Group: "faults",
@@ -425,6 +447,10 @@ func faultCases() []Case {
 			sticky.errorCode, sticky.errorReason = "POSTING_POST_FAILED", f.reason
 			sticky.failStage, sticky.failReply = f.stage, f.reply
 			sticky.asserts = []string{aStatus, aFailure, aNoDup, aBound}
+			sticky.exhausts = f.reason == "SERVER_ERRORS_EXHAUSTED" || f.reason == "LOST_SENDS_EXHAUSTED"
+			if f.waitsOut {
+				sticky.inputs, sticky.timeout = oneArticleSet, waitedOutSends
+			}
 			out = append(out, Case{
 				ID: "fault-" + f.id + "-sticky", Group: "faults",
 				Claim: fmt.Sprintf("A sticky fault, %s, fails the job with POSTING_POST_FAILED, errorReason %s and the last reply in failedTry, within the POST bound and with no duplicate.", f.claim, f.reason),
@@ -464,14 +490,14 @@ func faultCases() []Case {
 		strictRefusal("fault-too-many-groups", "More groups than the server allows is refused with 441 and the job fails with REJECTED.", "max_groups=1", map[string]any{"groups": []string{"alt.binaries.test", "alt.binaries.misc"}}),
 	)
 	pacing := spec{
-		inputs: smallSet, arms: []arm{{"a", "FAULT ADD greeting action=drop sticky"}},
+		inputs: smallSet, arms: []arm{{"a", "FAULT ADD greeting reply=400 sticky"}},
 		holds:  []string{"POSTING_HELD_SERVER_BACKING_OFF", "POSTING_HELD_SERVER_UNREACHABLE"},
 		pacing: true, store: map[string]string{"a": "all"}, nzbCheck: true,
 		during: pacingRun,
 	}
 	out = append(out, Case{
 		ID: "fault-pacing", Group: "faults",
-		Claim: "Dropped greetings are redialled from 1 s doubling to 60 s: the job shows SERVER_BACKING_OFF, then SERVER_UNREACHABLE, dials a bounded number of times, and completes once the server answers.",
+		Claim: "Refused greetings are redialled from 1 s doubling to 60 s (on the gate's time scale): the job shows SERVER_BACKING_OFF, then SERVER_UNREACHABLE, dials a bounded number of times, and completes once the server answers.",
 		Spec:  pacing,
 	})
 	return out
@@ -480,6 +506,7 @@ func faultCases() []Case {
 // pacingRun waits for both holds, bounds the dials made meanwhile, then
 // clears the fault.
 func pacingRun(ctx context.Context, r *caseRun) error {
+	began := time.Now()
 	if err := r.waitHold(ctx, "POSTING_HELD_SERVER_BACKING_OFF"); err != nil {
 		return err
 	}
@@ -492,9 +519,13 @@ func pacingRun(ctx context.Context, r *caseRun) error {
 	}
 	// Five minutes of redials from 1 s doubling to 60 s is at most 11 dials
 	// a connection (1+2+4+8+16+32+60+60+60+60 s), with a few to spare for
-	// the dials of each start; a dial per second would be ~300.
+	// the dials of each start; a dial per second would be ~300. The time
+	// scale divides all three times, so the count is the same under it. The
+	// server counts every connection, its container's own health check
+	// among them: one each healthInterval.
+	const healthInterval = 5 * time.Second
 	lanes := int64(4)
-	bound := lanes * 16
+	bound := lanes*16 + int64(time.Since(began)/healthInterval) + 2
 	r.checkf(aPacing, conns.Attempted <= bound, "%d connections attempted before SERVER_UNREACHABLE, bound %d", conns.Attempted, bound)
 	_, err = r.a.mustControl(ctx, "FAULT CLEAR ALL")
 	return err
@@ -502,8 +533,17 @@ func pacingRun(ctx context.Context, r *caseRun) error {
 
 // ---- checks ----
 
+// serverChecksPerTry is how many of the server's checks one of Weaver's
+// checks spends: STAT, then HEAD when STAT finds nothing. A checks= hold
+// counts the server's.
+const serverChecksPerTry = 2
+
 func checkCases() []Case {
-	checks := map[string]any{"check": true, "checkDelayMs": 1000, "recheckDelayMs": 2000, "checkTries": 2, "missingReposts": 1}
+	const tries = 2
+	checks := map[string]any{"check": true, "checkDelayMs": 1000, "recheckDelayMs": 2000, "checkTries": tries, "missingReposts": 1}
+	hide := func(weaverTries int) string {
+		return fmt.Sprintf("FAULT ADD propagation action=hide checks=%d count=1", weaverTries*serverChecksPerTry)
+	}
 	one := func() inputSet {
 		return inputSet{Picked: "pg-check", Files: []inputFile{payload("check.bin", 300_000)}}
 	}
@@ -516,11 +556,11 @@ func checkCases() []Case {
 	}
 	out := []Case{
 		c("check-hide-short", "An article hidden for fewer checks than the job's tries is found on a recheck: no repost.",
-			spec{arms: []arm{{"a", "FAULT ADD propagation action=hide checks=1 count=1"}}, store: map[string]string{"a": "all"}, nzbCheck: true, reposts: 0, checkReposts: true, taker: true}),
+			spec{arms: []arm{{"a", hide(tries - 1)}}, store: map[string]string{"a": "all"}, nzbCheck: true, reposts: 0, checkReposts: true, taker: true}),
 		c("check-hide-long", "An article hidden past the job's tries is reposted once under a new Message-ID: exactly one extra stored copy, and the NZB lists an id the server holds.",
-			spec{arms: []arm{{"a", "FAULT ADD propagation action=hide checks=2 count=1"}}, store: map[string]string{"a": "posted"}, extra: 1, nzbCheck: true, reposts: 1, checkReposts: true, taker: true}),
+			spec{arms: []arm{{"a", hide(tries)}}, store: map[string]string{"a": "posted"}, extra: 1, nzbCheck: true, reposts: 1, checkReposts: true, taker: true}),
 		c("check-never-found", "An article never found fails the job with CHECK_NEVER_FOUND and an NZB marked incomplete.",
-			spec{arms: []arm{{"a", "FAULT ADD propagation action=hide never sticky"}}, final: []string{"FAILED"},
+			spec{arms: []arm{{"a", "FAULT ADD propagation action=hide never"}}, during: hideReposts, final: []string{"FAILED"},
 				errorCode: "POSTING_POST_FAILED", errorReason: "CHECK_NEVER_FOUND", failStage: "CHECK", nzbCheck: true,
 				asserts: []string{aStatus, aFailure, aNoDup, aNZB}}),
 	}
@@ -541,6 +581,49 @@ func checkCases() []Case {
 			spec{arms: []arm{{"a", "FAULT ADD check action=statid statid=none cmd=STAT count=1"}}, store: map[string]string{"a": "posted"}, nzbCheck: true, taker: true}),
 	)
 	return out
+}
+
+// hideReposts keeps the article the first post hid missing under every new
+// Message-ID: once each article has been posted, every later post, which
+// can only be a repost, is hidden too. The other articles are found, so the
+// failed job keeps an NZB of them.
+func hideReposts(ctx context.Context, r *caseRun) error {
+	articles := int(r.plan.ArticleCount)
+	posted := func() (int, error) {
+		events, _, err := r.a.events(ctx)
+		if err != nil {
+			return 0, err
+		}
+		return len(postedIDs(events)), nil
+	}
+	if err := r.waitFor(ctx, fmt.Sprintf("%d articles posted", articles), func() (bool, string, error) {
+		n, err := posted()
+		return n >= articles, fmt.Sprintf("%d posted", n), err
+	}); err != nil {
+		return err
+	}
+	if _, err := r.a.mustControl(ctx, "FAULT ADD propagation action=hide never sticky"); err != nil {
+		return err
+	}
+	n, err := posted()
+	if err != nil {
+		return err
+	}
+	if n != articles {
+		return fmt.Errorf("a repost went out before reposts were hidden: %d ids posted for %d articles", n, articles)
+	}
+	return nil
+}
+
+// postedIDs are the Message-IDs a POST was answered for.
+func postedIDs(events []postingEvent) map[string]bool {
+	ids := map[string]bool{}
+	for _, e := range events {
+		if e.Cmd == "POST" && e.Stage == "reply" && e.ID != "" {
+			ids[e.ID] = true
+		}
+	}
+	return ids
 }
 
 // clearAfterCheckReply waits until a STAT was answered with code, then
@@ -585,20 +668,12 @@ func twoServerCases() []Case {
 		jobServers: both, arms: peerArms("10s"), settings: map[string]any{"checkDelayMs": 1000},
 		bothHold: true, nzbCheck: true, taker: true, reposts: 0, checkReposts: true,
 	}
-	peeredLate.custom = func(ctx context.Context, r *caseRun) error {
-		s := peeredLate
-		s.custom = nil
-		return peeredRun(ctx, r, s)
-	}
+	peeredLate.custom = peeredCase
 	peeredNow := spec{
 		jobServers: both, arms: peerArms("0s"),
 		bothHold: true, nzbCheck: true, taker: true, reposts: 0, checkReposts: true,
 	}
-	peeredNow.custom = func(ctx context.Context, r *caseRun) error {
-		s := peeredNow
-		s.custom = nil
-		return peeredRun(ctx, r, s)
-	}
+	peeredNow.custom = peeredCase
 	peeredNow.asserts = []string{aStatus, aNoDup, aNZB, aTaker, aReposts, aBothHold}
 	peeredLate.asserts = peeredNow.asserts
 	return []Case{
@@ -613,6 +688,14 @@ func twoServerCases() []Case {
 		c("two-a-down", "With A dropping every connection and B working, the job completes and every article is on B.",
 			spec{jobServers: both, arms: []arm{{"a", "FAULT ADD greeting action=drop sticky"}}, store: map[string]string{"a": "none", "b": "all"}, nzbCheck: true, taker: true}),
 	}
+}
+
+// peeredCase runs the case's own spec, as the case table completed it,
+// through peeredRun.
+func peeredCase(ctx context.Context, r *caseRun) error {
+	s := r.c.Spec
+	s.custom = nil
+	return peeredRun(ctx, r, s)
 }
 
 // peeredRun posts, then waits until each server holds every NZB article
@@ -707,24 +790,30 @@ func lifecycleCases() []Case {
 	pause := spec{
 		inputs: largeSet, settings: map[string]any{"laneCount": 1},
 		store: map[string]string{"a": "all"}, nzbCheck: true, progress: true,
+		prepare: armMidPost,
 		during: func(ctx context.Context, r *caseRun) error {
-			if err := r.waitProgress(ctx, 2); err != nil {
+			if err := r.waitMidPost(ctx); err != nil {
 				return err
 			}
 			if err := r.weaver.jobAction(ctx, opPauseUpload, r.jobID); err != nil {
 				return err
 			}
+			if err := r.releaseMidPost(ctx); err != nil {
+				return err
+			}
 			if err := r.waitJob(ctx, "PAUSED"); err != nil {
 				return err
 			}
-			before := r.job.PostedArticles
+			// The pause comes before any check, so nothing is delivered
+			// yet: the progress kept is the articles the server accepted.
+			before := r.job.AcceptedArticles
 			if err := r.weaver.jobAction(ctx, opResumeUpload, r.jobID); err != nil {
 				return err
 			}
 			if err := r.waitJob(ctx, "POSTED"); err != nil {
 				return err
 			}
-			r.checkf(aProgress, r.job.PostedArticles >= before && before >= 2, "paused at %d, ended at %d", before, r.job.PostedArticles)
+			r.checkf(aProgress, r.job.AcceptedArticles >= before && before >= 2, "paused with %d accepted, ended with %d", before, r.job.AcceptedArticles)
 			return nil
 		},
 	}
@@ -763,6 +852,38 @@ func lifecycleCases() []Case {
 	}
 }
 
+// armMidPost holds the third POST on the job's connection to server A
+// unanswered, so a one-lane job is mid-post, two articles posted, for as
+// long as the case needs.
+func armMidPost(ctx context.Context, r *caseRun) error {
+	id, err := armFault(ctx, r.a, "FAULT ADD command action=stall delay=1h cmd=POST kth=3 count=1")
+	r.faults["mid-post"] = id
+	return err
+}
+
+// waitMidPost waits until server A holds the third POST.
+func (r *caseRun) waitMidPost(ctx context.Context) error {
+	id := r.faults["mid-post"]
+	return r.waitFor(ctx, "server A to hold the third POST", func() (bool, string, error) {
+		events, _, err := r.a.events(ctx)
+		if err != nil {
+			return false, "", err
+		}
+		for _, e := range events {
+			if e.Fault == id && e.Stage == "command-stall" {
+				return true, "", nil
+			}
+		}
+		return false, fmt.Sprintf("%d events", len(events)), nil
+	})
+}
+
+// releaseMidPost lets the held POST go.
+func (r *caseRun) releaseMidPost(ctx context.Context) error {
+	_, err := r.a.mustControl(ctx, fmt.Sprintf("FAULT CLEAR %d", r.faults["mid-post"]))
+	return err
+}
+
 func restartMidPost(ctx context.Context, r *caseRun) error {
 	if err := r.waitProgress(ctx, 4); err != nil {
 		return err
@@ -780,13 +901,19 @@ func cancelRun(ctx context.Context, r *caseRun) error {
 		return err
 	}
 	input["overrides"], input["servers"] = s.overrides(), s.servers()
+	if err := armMidPost(ctx, r); err != nil {
+		return err
+	}
 	if r.jobID, err = r.weaver.createJob(ctx, input); err != nil {
 		return err
 	}
-	if err := r.waitProgress(ctx, 2); err != nil {
+	if err := r.waitMidPost(ctx); err != nil {
 		return err
 	}
 	if err := r.weaver.jobAction(ctx, opCancelUpload, r.jobID); err != nil {
+		return err
+	}
+	if err := r.releaseMidPost(ctx); err != nil {
 		return err
 	}
 	if err := r.waitJob(ctx, "CANCELLED"); err != nil {

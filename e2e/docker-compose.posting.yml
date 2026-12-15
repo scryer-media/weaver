@@ -83,7 +83,8 @@ services:
     profiles: ["posting-route"]
 
   # The route group's proxy. Its fixed address comes from the group's
-  # network override; a CONNECT to nntp:119 is passed through to server A.
+  # network override, which also passes a CONNECT to server A's fixed
+  # address through; a CONNECT to nntp:119 is passed through here.
   proxy-fixture:
     ports:
       - "127.0.0.1::8090"

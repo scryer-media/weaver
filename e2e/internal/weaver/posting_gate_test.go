@@ -45,21 +45,31 @@ func TestPostingHostAddrFromComposePort(t *testing.T) {
 	}
 }
 
-func TestPostingRouteNetworkPinsTheProxy(t *testing.T) {
-	dir := t.TempDir()
-	p := &postingGroupPhase{Group: "route", Subnet: "10.250.7.0/24", Override: filepath.Join(dir, "o.yml")}
-	if err := os.WriteFile(p.Override, []byte("networks: {}\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := writePostingRouteNetwork(p); err != nil {
-		t.Fatal(err)
-	}
-	data, _ := os.ReadFile(p.Override)
-	if !strings.Contains(string(data), "ipv4_address: 10.250.7.250") || !strings.Contains(string(data), "PROXY_FIXTURE_IP: 10.250.7.250") {
-		t.Fatalf("override:\n%s", data)
-	}
-	if strings.Contains(string(data), "resolv.conf") {
-		t.Fatal("the posting route group does not replace Weaver's resolver")
+func TestPostingNetworkPinsServerAAndTheProxy(t *testing.T) {
+	for group, proxy := range map[string]bool{"route": true, "roundtrip": false} {
+		dir := t.TempDir()
+		p := &postingGroupPhase{Group: group, Subnet: "10.250.7.0/24", Override: filepath.Join(dir, "o.yml")}
+		if err := os.WriteFile(p.Override, []byte("networks: {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := writePostingFixedAddresses(p); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := os.ReadFile(p.Override)
+		if !strings.Contains(string(data), "  nntp:\n    networks:\n      default:\n        ipv4_address: 10.250.7.240\n") {
+			t.Fatalf("%s: server A not pinned:\n%s", group, data)
+		}
+		pinned := strings.Contains(string(data), "ipv4_address: 10.250.7.250") && strings.Contains(string(data), "PROXY_FIXTURE_IP: 10.250.7.250")
+		if pinned != proxy {
+			t.Fatalf("%s: proxy pinned %v, want %v:\n%s", group, pinned, proxy, data)
+		}
+		passed := strings.Contains(string(data), `{"host":"10.250.7.240","port":119}`)
+		if passed != proxy {
+			t.Fatalf("%s: proxy passes server A's address %v, want %v:\n%s", group, passed, proxy, data)
+		}
+		if strings.Contains(string(data), "resolv.conf") {
+			t.Fatal("the posting gate does not replace Weaver's resolver")
+		}
 	}
 }
 
@@ -72,8 +82,8 @@ func TestPostingGroupEnvIsolatesEachGroup(t *testing.T) {
 	if !strings.Contains(a["COMPOSE_FILE"], postingGateComposeFile) {
 		t.Fatalf("compose files %q", a["COMPOSE_FILE"])
 	}
-	if a[stackNetworkOverrideEnv] == "" || b[stackNetworkOverrideEnv] != "" {
-		t.Fatal("only a group without a pinned address may move its subnet")
+	if _, ok := a[stackNetworkOverrideEnv]; ok {
+		t.Fatal("a group with fixed addresses in its subnet may not move it")
 	}
 }
 
@@ -105,5 +115,29 @@ func TestPostingLinePrefixWriter(t *testing.T) {
 	_, _ = w.Write([]byte("o\n"))
 	if out.String() != "[g] one\n[g] two\n" {
 		t.Fatalf("%q", out.String())
+	}
+}
+
+func TestPostingGroupThatEndedEarlyIsFailed(t *testing.T) {
+	p := &postingGroupPhase{Group: "two-servers", RunDir: t.TempDir(), LogPath: "group.log"}
+	passed := []byte(`{"group":"two-servers","cases":[{"id":"two-not-peered","status":"pass"}]}`)
+	if err := os.WriteFile(p.resultPath(), passed, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := readPostingGroupResult(p, nil); got.Failed() {
+		t.Fatalf("a child that ended well: %+v", got)
+	}
+	got := readPostingGroupResult(p, os.ErrClosed)
+	if !got.Failed() || !strings.Contains(got.Error, "ended after 1 cases") {
+		t.Fatalf("a child that failed with a passing result: %+v", got)
+	}
+}
+
+func TestPostingGroupsThatNeedThePlaywrightImage(t *testing.T) {
+	for _, group := range postingrig.Groups {
+		want := group == "web" || group == "route"
+		if got := postingGroupUsesPlaywrightImage(group); got != want {
+			t.Errorf("%s: %v, want %v", group, got, want)
+		}
 	}
 }
