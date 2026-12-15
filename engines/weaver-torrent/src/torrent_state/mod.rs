@@ -915,9 +915,10 @@ impl ManagedTorrent {
         }
     }
 
-    /// Keeps `kept`, a connection a peer opened while the torrent checks
-    /// its files, under the torrent's connection limit and one connection
-    /// to an address (its port too when `many_per_ip`).
+    /// Keeps `kept`, a connection of its metadata fetch's that finished
+    /// opening after the torrent was built, while the torrent checks its
+    /// files, under the torrent's connection limit and one connection to an
+    /// address (its port too when `many_per_ip`).
     pub(crate) fn keep_while_checking(
         &self,
         kept: crate::peer_info_reader::KeptConnection,
@@ -931,22 +932,9 @@ impl ManagedTorrent {
         )
     }
 
-    /// Why a connection from `addr` would not be kept while the torrent
-    /// checks, if it would not.
-    pub(crate) fn would_not_keep(
-        &self,
-        addr: std::net::SocketAddr,
-        many_per_ip: bool,
-    ) -> Option<crate::session_stats::incoming::IncomingEnd> {
-        self.shared
-            .fetch_connections
-            .would_not_keep(addr, self.shared.peer_limit(), many_per_ip)
-    }
-
     /// Whether its files are being checked, or wait their turn to be, with
-    /// no pause asked; or, added to run, its check is still to start: a
-    /// peer that connects meanwhile is kept for the run that follows
-    /// ([`crate::peer_info_reader::KeptWhileChecking::keep`]).
+    /// no pause asked; or, added to run, its check is still to start.
+    #[cfg(test)]
     pub(crate) fn is_checking(&self) -> bool {
         let g = self.locked.read();
         matches!(
@@ -1026,9 +1014,11 @@ impl ManagedTorrent {
                     if !init.try_start_check() {
                         return Ok(());
                     }
-                    // A peer that connects while the files are checked is
-                    // kept for the run (libtorrent keeps a checking
-                    // torrent's connections, `torrent::files_checked`).
+                    // The connections the torrent has, its fetch's, are
+                    // kept for the run while the files are checked
+                    // (libtorrent keeps a checking torrent's connections,
+                    // `torrent::files_checked`); a peer that connects anew
+                    // is refused until it is live (`torrent::attach_peer`).
                     t.shared.fetch_connections.open();
 
                     let t = t.clone();

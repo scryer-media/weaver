@@ -214,14 +214,12 @@ impl Session {
             named,
             checked(reader, writer, h, read_buf),
         )
-        .await
     }
 
-    /// The checks a connection that greets torrent `id` passes, and for one
-    /// that checks its files, its handshake answered. `skey_named` is the
-    /// id its encryption handshake named, `named` the torrent its TLS
-    /// connection named.
-    async fn checked_for_torrent(
+    /// The checks a connection that greets torrent `id` passes: it is taken
+    /// only by the torrent's run. `skey_named` is the id its encryption
+    /// handshake named, `named` the torrent its TLS connection named.
+    fn checked_for_torrent(
         &self,
         id: crate::session::TorrentId,
         torrent: crate::torrent_state::ManagedTorrentHandle,
@@ -229,8 +227,7 @@ impl Session {
         named: Option<crate::session::TorrentId>,
         checked: CheckedIncomingConnection,
     ) -> anyhow::Result<(CheckedFor, CheckedIncomingConnection)> {
-        let (addr, kind, encryption) = (checked.addr, checked.kind, checked.encryption);
-        let handshake_timeout = self.peer_opts.handshake_timeout();
+        let (kind, encryption) = (checked.kind, checked.encryption);
         let refused = |end: IncomingEnd| self.stats.incoming.ended(kind, end);
         let h = &checked.handshake;
         // The encryption handshake keyed the stream to one torrent; the
@@ -277,73 +274,17 @@ impl Session {
             }
         }
 
-        if let Some(live) = torrent.live() {
-            return Ok((CheckedFor::Live(live), checked));
+        // Only a live torrent takes a peer that connects: one that checks
+        // its files, or is paused, refuses it before a byte of ours is
+        // written (libtorrent `torrent::attach_peer` disconnects it with
+        // `torrent_not_ready` while the files are checked).
+        match torrent.live() {
+            Some(live) => Ok((CheckedFor::Live(live), checked)),
+            None => {
+                refused(IncomingEnd::NotLive);
+                bail!("torrent {id} is not live, ignoring connection");
+            }
         }
-        // A torrent that checks its files keeps the connection for the run
-        // that follows, its handshake answered now (libtorrent attaches the
-        // peer and answers it, and initializes the connection once the
-        // files are checked: `torrent::files_checked`). A paused one takes
-        // none.
-        if !torrent.is_checking() {
-            refused(IncomingEnd::NotLive);
-            bail!("torrent {id} is not live, ignoring connection");
-        }
-        let many_per_ip = self
-            .allow_multiple_connections_per_ip
-            .load(Ordering::Relaxed);
-        if let Some(end) = torrent.would_not_keep(addr, many_per_ip) {
-            refused(end);
-            bail!("torrent {id} keeps no more connections while it checks");
-        }
-        let info_hashes = torrent.info_hashes();
-        let speaks_v2 = info_hashes.is_v2(h.info_hash) || h.offers_v2();
-        if speaks_v2 && info_hashes.v2.is_none() {
-            refused(IncomingEnd::NotAllowed);
-            bail!("torrent {id} has no v2 hashes to answer a v2 handshake");
-        }
-        let offers_dht = !torrent.is_private() && self.get_dht().is_some();
-        let mut answer = [0u8; 68];
-        let len = crate::peer_connection::greeting(
-            info_hashes,
-            torrent.shared().peer_id,
-            speaks_v2,
-            offers_dht,
-        )
-        .serialize_unchecked_len(&mut answer);
-        let mut checked = checked;
-        tokio::time::timeout(
-            handshake_timeout,
-            checked.writer.write_all(&mut answer[..len]),
-        )
-        .await
-        .context("writing the handshake timed out")
-        .and_then(|written| written.context("error writing the handshake"))
-        .inspect_err(|_| refused(IncomingEnd::Handshake))?;
-        // Counted as a connection's own handshakes are, once it reads them.
-        let transport = crate::session_stats::Transport::ALL[kind as usize];
-        let swarm = &self.stats.swarm;
-        swarm.handshake(
-            transport,
-            crate::session_stats::swarm::Direction::In,
-            crate::session_stats::swarm::Encryption::of(encryption),
-        );
-        swarm.bytes(
-            transport,
-            crate::session_stats::swarm::Direction::In,
-            crate::session_stats::swarm::ByteKind::Protocol,
-            checked
-                .meter
-                .received()
-                .saturating_sub(checked.read_buf.buffered() as u64),
-        );
-        swarm.bytes(
-            transport,
-            crate::session_stats::swarm::Direction::Out,
-            crate::session_stats::swarm::ByteKind::Protocol,
-            checked.meter.sent(),
-        );
-        Ok((CheckedFor::Checking(torrent, speaks_v2), checked))
     }
 
     /// Accepts on a listener's sockets; `tls` says it is the SSL listener.
@@ -448,9 +389,6 @@ impl Session {
     ) {
         let live = match target {
             CheckedFor::Live(live) => live,
-            CheckedFor::Checking(torrent, speaks_v2) => {
-                return self.keep_while_checking(&torrent, checked, speaks_v2, slot, home);
-            }
             CheckedFor::Fetch(magnet) => return self.hand_to_fetch(&magnet, checked, slot, home),
         };
         let (addr, kind) = (checked.addr, checked.kind);
@@ -470,39 +408,6 @@ impl Session {
                 );
             }
         }
-    }
-
-    /// Keeps a connection whose handshake was answered for `torrent`, which
-    /// checks its files, until the torrent goes live; one that comes as it
-    /// goes live joins the run.
-    fn keep_while_checking(
-        &self,
-        torrent: &Arc<crate::ManagedTorrent>,
-        checked: CheckedIncomingConnection,
-        speaks_v2: bool,
-        slot: crate::connection_slots::ConnectionSlot,
-        home: Option<tokio::runtime::Handle>,
-    ) {
-        use crate::peer_info_reader::{KeptConnection, NotKept};
-        let kind = checked.kind;
-        let kept =
-            KeptConnection::answered(checked, speaks_v2, slot, home, self.stats.swarm.clone());
-        let many_per_ip = self
-            .allow_multiple_connections_per_ip
-            .load(Ordering::Relaxed);
-        let end = match torrent.keep_while_checking(kept, many_per_ip) {
-            Ok(()) => IncomingEnd::Accepted,
-            Err(NotKept::Full) => IncomingEnd::TorrentLimit,
-            Err(NotKept::Already) => IncomingEnd::AlreadyConnected,
-            Err(NotKept::NotChecking(kept)) => match torrent.live() {
-                Some(live) => {
-                    live.admit_fetch_connections(vec![*kept]);
-                    IncomingEnd::Accepted
-                }
-                None => IncomingEnd::NotLive,
-            },
-        };
-        self.stats.incoming.ended(kind, end);
     }
 
     /// Hands a connection that greeted a magnet whose metadata is being
@@ -538,25 +443,20 @@ impl Session {
                     self.stats.incoming.ended(kind, IncomingEnd::NotLive);
                     return;
                 };
-                let session = self.clone();
-                tokio::spawn(async move {
-                    let IncomingForFetch {
-                        checked,
-                        slot,
-                        home,
-                        ..
-                    } = handed;
-                    // The fetch checked what the encryption handshake
-                    // named against the link's ids, which the torrent
-                    // answers to, and took no TLS connection.
-                    match session
-                        .checked_for_torrent(id, torrent, None, None, checked)
-                        .await
-                    {
-                        Ok((target, checked)) => session.take_incoming(target, checked, slot, home),
-                        Err(e) => debug!("error checking incoming connection: {e:#}"),
-                    }
-                });
+                let IncomingForFetch {
+                    checked,
+                    slot,
+                    home,
+                    ..
+                } = handed;
+                // The fetch checked what the encryption handshake named
+                // against the link's ids, which the torrent answers to, and
+                // took no TLS connection. A torrent that checks its files
+                // refuses it as it refuses one that greets it.
+                match self.checked_for_torrent(id, torrent, None, None, checked) {
+                    Ok((target, checked)) => self.take_incoming(target, checked, slot, home),
+                    Err(e) => debug!("error checking incoming connection: {e:#}"),
+                }
             }
         }
     }
@@ -565,8 +465,6 @@ impl Session {
 /// What a connection that passed the session's checks greets.
 pub(super) enum CheckedFor {
     Live(Arc<TorrentStateLive>),
-    /// A torrent that checks its files; the peer speaks v2 or not.
-    Checking(Arc<crate::ManagedTorrent>, bool),
     /// A magnet whose metadata is being fetched.
     Fetch(Arc<FetchingMagnet>),
 }

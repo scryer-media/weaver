@@ -899,9 +899,12 @@ impl Session {
                 ),
                 held_trackers: parking_lot::Mutex::new(held_trackers.take()),
             });
-            // A torrent that will check its files keeps a peer that
-            // connects from its registration, as libtorrent attaches a peer
-            // to a torrent queued for its check (`torrent::attach_peer`).
+            // A torrent that will check its files keeps the fetch's
+            // connections through the check, those that finish opening
+            // meanwhile among them, as libtorrent keeps the connections a
+            // torrent has while it checks (`torrent::set_metadata`,
+            // `torrent::files_checked`). A peer that connects to it anew is
+            // refused until it is live (`torrent::attach_peer`).
             if !opts.paused {
                 minfo.fetch_connections.open();
             }
