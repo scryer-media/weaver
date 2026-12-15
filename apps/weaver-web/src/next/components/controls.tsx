@@ -66,7 +66,8 @@ export function PrimaryButton({
         "flex h-[34px] cursor-pointer items-center justify-center whitespace-nowrap px-4 text-[13px] font-medium wv-touch:px-5",
         PHONE_BUTTON,
         disabled
-          ? "cursor-default bg-wv-button text-wv-disabled"
+          ? // On a touch screen it sits on a card of the same colour, so an edge keeps it a button.
+            "cursor-default bg-wv-button text-wv-disabled wv-touch:ring-1 wv-touch:ring-wv-control wv-touch:ring-inset"
           : "bg-wv-accent text-wv-on-accent hover:bg-wv-accent-hover",
         className,
       )}

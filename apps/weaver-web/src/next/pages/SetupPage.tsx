@@ -28,6 +28,7 @@ import {
 } from "@/lib/setup-flow";
 import { cn } from "@/lib/utils";
 import { Eyebrow } from "../components/chrome";
+import { useTouchLayout } from "../components/use-touch-layout";
 import {
   DangerButton,
   PrimaryButton,
@@ -50,6 +51,7 @@ export default function SetupPage({
   environment?: SetupEnvironment | null;
 }) {
   const form = useSetupForm(environment);
+  const touch = useTouchLayout();
 
   if (form.restart) {
     return (
@@ -71,7 +73,7 @@ export default function SetupPage({
       <SetupHeading
         title="Set up Weaver"
         body={
-          form.authenticatedAccess
+          form.authenticatedAccess || touch
             ? undefined
             : "Two decisions, changeable later in Settings → Security."
         }
@@ -258,7 +260,7 @@ export function SetupFrame({
         <div ref={lockupRef} className="h-[26px] self-center">
           <BrandLockup className="block h-full w-auto text-wv-strong" />
         </div>
-        <main className="wv-setup-intro-form flex flex-col gap-6 border !border-wv-control bg-wv-chrome px-5 py-6 shadow-wv-menu sm:px-7">
+        <main className="wv-setup-intro-form flex flex-col gap-6 border !border-wv-control bg-wv-chrome px-5 py-6 shadow-wv-menu sm:px-7 wv-touch:rounded-wv-card wv-touch:!border-wv-card-edge wv-touch:bg-wv-card wv-touch:shadow-none">
           {children}
         </main>
       </div>
@@ -367,7 +369,7 @@ export function Choice({
   return (
     <label
       className={cn(
-        "flex items-start gap-3 border px-3.5 py-3 has-[:focus-visible]:!border-wv-control-focus",
+        "flex items-start gap-3 border px-3.5 py-3 has-[:focus-visible]:!border-wv-control-focus wv-touch:min-h-12 wv-touch:rounded-wv-control wv-touch:px-4 wv-touch:py-3.5",
         disabled
           ? "cursor-not-allowed !border-wv-control opacity-60"
           : checked
