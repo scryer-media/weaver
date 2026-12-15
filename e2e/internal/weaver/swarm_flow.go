@@ -102,11 +102,14 @@ func writeSwarmFlowOverride(phase *weaverReleasePhase) error {
 	return appendComposeOverride(phase.ComposeOverride, fmt.Sprintf(`  swarm:
     driver_opts:
       com.docker.network.bridge.name: %q
+  swarm-web:
+    driver_opts:
+      com.docker.network.bridge.name: %q
 
 services:
   weaver:
     extra_hosts:
-%s`, swarmBridgeName(phase.Project), hosts.String()))
+%s`, swarmBridgeName(phase.Project), swarmBridgeName(phase.Project+"/web"), hosts.String()))
 }
 
 // swarmBridgePrefix starts every swarm bridge name. Podman names its own

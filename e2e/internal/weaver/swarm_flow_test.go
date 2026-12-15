@@ -71,6 +71,9 @@ func TestSwarmFlowOverrideNamesTheSwarmBridgeInTheNetworksMap(t *testing.T) {
   swarm:
     driver_opts:
       com.docker.network.bridge.name: "` + swarmBridgeName(phase.Project) + `"
+  swarm-web:
+    driver_opts:
+      com.docker.network.bridge.name: "` + swarmBridgeName(phase.Project+"/web") + `"
 
 services:
   weaver:

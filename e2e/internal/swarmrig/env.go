@@ -63,6 +63,7 @@ const (
 	svcWebSeed      = "swarm-webseed"
 	svcAPI          = "swarm-api"
 	swarmSuffix     = "swarm"
+	webSuffix       = "swarm-web"
 )
 
 // API ports on the swarm-api proxy (one per control API it carries), and the
@@ -110,7 +111,6 @@ const (
 	trackerNoPEXHost = "tracker-nopex"
 	trackerNoDHTHost = "tracker-nodht"
 	trackerSSLHost   = "tracker-ssl"
-	webSeedHost      = "webseed"
 )
 
 func announceURL(host string) string {
@@ -236,8 +236,18 @@ func networks(ctx context.Context, container string) (map[string]string, error) 
 // swarmNetwork picks the project's swarm network out of a container's
 // networks: the one compose named <project>_swarm.
 func swarmNetwork(nets map[string]string) (name, ip string, ok bool) {
+	return networkNamed(nets, swarmSuffix)
+}
+
+// webNetwork picks the project's web-seed network the same way: the one
+// compose named <project>_swarm-web.
+func webNetwork(nets map[string]string) (name, ip string, ok bool) {
+	return networkNamed(nets, webSuffix)
+}
+
+func networkNamed(nets map[string]string, suffix string) (name, ip string, ok bool) {
 	for n, addr := range nets {
-		if n == swarmSuffix || strings.HasSuffix(n, "_"+swarmSuffix) {
+		if n == suffix || strings.HasSuffix(n, "_"+suffix) {
 			return n, addr, true
 		}
 	}

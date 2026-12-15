@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,11 +43,7 @@ func checks() []check {
 			// add); Weaver's is not.
 			known: "engines/weaver-torrent/src/session/add.rs:526,703 (a magnet enters the session's torrent table only after resolve_magnet has its metadata) and session/listeners.rs:152-158 (an incoming handshake for a hash not in that table is answered UnknownTorrent), so the seeder's dial is refused and Weaver finds it only at its next announce"},
 		{name: "encryption", run: checkEncryption},
-		{name: "web-seed", run: checkWebSeed,
-			// A web seed the torrent names is refused at a private address
-			// by design (SECURITY.md); an operator-named one may be asked
-			// anywhere, but Weaver's API offers no way to name one.
-			known: "engines/weaver-torrent/src/core/net.rs:276-289 (NamedBy::Torrent.may_ask answers is_public; web seeds stay under it even with WEAVER_E2E_LOCAL_TRACKERS) and torrent_state/live/web_seed.rs:1010-1036 (a seed whose host has no public address is disabled). No API adds an operator-named seed: GraphQL has no web-seed mutation, the qBittorrent facade answers addWebSeeds as unavailable (server/app/weaver/src/http/torrent_facade.rs:1350), and the one caller of add_web_seeds, a tracker copy's duplicate add (server/crates/weaver-server-torrent-create/src/service.rs:826-836), hands the session the seeds re-read from the stored metainfo (server/crates/weaver-server-torrents/src/torrents/service/trackers.rs:264-266, session_web_seeds), which WebSeed::new names Torrent (engines/weaver-torrent/src/core/torrent_metainfo.rs:199-209)"},
+		{name: "web-seed", run: checkWebSeed},
 		{name: "fair-serving", run: checkFairServing},
 		{name: "leaving", run: checkLeaving},
 		{name: "verified-only", run: checkVerifiedOnly},
@@ -1563,7 +1560,7 @@ func wrap(label string, err error) error {
 // announces it a second time (WebSeedWaitOver).
 func checkWebSeed(ctx context.Context, s *swarm, e *evidence) error {
 	defer startLeg("web-seed: Weaver takes it from the web seed")()
-	fix, err := s.fixture(Spec{Name: "webseed", Format: V1, Piece: 64 << 10, Files: twoFiles(2<<20, 3<<20), WebSeeds: []string{"http://" + webSeedHost + "/"}})
+	fix, err := s.fixture(Spec{Name: "webseed", Format: V1, Piece: 64 << 10, Files: twoFiles(2<<20, 3<<20), WebSeeds: []string{"http://" + s.webSeedIP + "/"}})
 	if err != nil {
 		return err
 	}
@@ -1609,7 +1606,7 @@ func checkWebSeed(ctx context.Context, s *swarm, e *evidence) error {
 	events, _ := s.since(cmark)
 	var asked []event
 	for _, ev := range filterKinds(events, "http_request") {
-		if hostOf(ev.Src) == s.w.ip && hostOf(ev.Dst) == s.webSeedIP {
+		if slices.Contains(s.weaverIPs, hostOf(ev.Src)) && hostOf(ev.Dst) == s.webSeedIP {
 			asked = append(asked, ev)
 		}
 	}

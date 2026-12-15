@@ -23,6 +23,15 @@
 networks:
   swarm:
     internal: true
+  # The web seed's network. A web seed a torrent names is asked only at a
+  # public address, so it sits in 198.18.0.0/15, the range set aside for
+  # network tests (RFC 2544), which Weaver takes for public. The network is
+  # closed like the swarm's: nothing on it reaches or is reached from outside.
+  swarm-web:
+    internal: true
+    ipam:
+      config:
+        - subnet: 198.18.53.0/24
 
 x-qbittorrent: &qbittorrent
   image: ${PTR_QBITTORRENT_IMAGE:-ptr-qbittorrent:local}
@@ -60,7 +69,7 @@ x-transmission: &transmission
 
 services:
   weaver:
-    networks: [default, swarm]
+    networks: [default, swarm, swarm-web]
     environment:
       # The fixture tracker sits on a private address under a one-label name.
       WEAVER_E2E_LOCAL_TRACKERS: "1"
@@ -233,6 +242,7 @@ services:
     networks:
       swarm:
         aliases: [webseed]
+      swarm-web: {}
     volumes:
       - ${SWARM_RUN_DIR:?run through the swarm-public flow}/webseed:/usr/share/nginx/html:ro
 

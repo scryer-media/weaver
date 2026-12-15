@@ -171,6 +171,16 @@ func setup(ctx context.Context, cfg Config) (*swarm, error) {
 	if s.nets, err = subnets(ctx, name); err != nil {
 		return nil, err
 	}
+	// The web seed's network is part of the closed network too.
+	webName, _, ok := webNetwork(wnets)
+	if !ok {
+		return nil, fmt.Errorf("Weaver is not on the web-seed network (%v)", wnets)
+	}
+	webNets, err := subnets(ctx, webName)
+	if err != nil {
+		return nil, err
+	}
+	s.nets = append(s.nets, webNets...)
 	for _, addr := range wnets {
 		s.weaverIPs = append(s.weaverIPs, addr)
 	}
@@ -246,8 +256,16 @@ func setup(ctx context.Context, cfg Config) (*swarm, error) {
 		return nil, err
 	}
 	s.tr = &tracker{base: tbase, http: &http.Client{}}
-	if _, s.webSeedIP, err = ip(svcWebSeed); err != nil {
+	wsid, _, err := ip(svcWebSeed)
+	if err != nil {
 		return nil, err
+	}
+	wsnets, err := networks(ctx, wsid)
+	if err != nil {
+		return nil, err
+	}
+	if _, s.webSeedIP, ok = webNetwork(wsnets); !ok {
+		return nil, fmt.Errorf("%s is not on the web-seed network (%v)", svcWebSeed, wsnets)
 	}
 	if _, s.trackerIP, err = ip(svcTracker); err != nil {
 		return nil, err
