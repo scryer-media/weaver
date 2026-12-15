@@ -980,6 +980,7 @@ pub async fn run_frozen_after_lend(
                     retry_count: 0,
                     exclude_servers: late_work.exclude_servers,
                     release_connection_slot: false,
+                    place: None,
                 })
                 .await
                 .expect("the result channel is open");

@@ -1266,6 +1266,7 @@ async fn delayed_retry_carries_exclusions_across_a_pool_rebuild() {
         completion_critical: false,
         exclude_servers: weaver_nntp::ServerSet::from([0]),
         avoid_server: None,
+        place: None,
     };
 
     // A rebuild swapped the two servers after this retry was scheduled under

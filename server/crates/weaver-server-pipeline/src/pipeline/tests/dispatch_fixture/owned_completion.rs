@@ -122,6 +122,7 @@ fn unclean_batch_result(job_id: JobId, segment_number: u32) -> DownloadResult {
         retry_count: 0,
         exclude_servers: weaver_nntp::ServerSet::EMPTY,
         release_connection_slot: false,
+        place: None,
     }
 }
 
@@ -156,6 +157,7 @@ impl DispatchFixture {
                 retry_count: 0,
                 exclude_servers: weaver_nntp::ServerSet::EMPTY,
                 release_connection_slot: true,
+                place: None,
             })
             .await;
     }
@@ -183,6 +185,7 @@ impl DispatchFixture {
                 retry_count,
                 exclude_servers,
                 release_connection_slot,
+                place: None,
             })
             .await;
     }
@@ -223,6 +226,7 @@ impl DispatchFixture {
                         completion_critical: false,
                         exclude_servers: weaver_nntp::ServerSet::EMPTY,
                         avoid_server: None,
+                        place: None,
                     },
                 )]),
                 outstanding_bytes: 128,
@@ -249,6 +253,7 @@ impl DispatchFixture {
             retry_count: 0,
             exclude_servers: weaver_nntp::ServerSet::EMPTY,
             release_connection_slot: true,
+            place: None,
         })
     }
 

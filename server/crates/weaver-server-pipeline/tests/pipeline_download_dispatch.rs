@@ -27,6 +27,7 @@ mod pipeline {
             mod server_ladder;
             mod stall_recovery;
             mod stall_retry;
+            mod stuck_missing_articles;
             mod volume_budget;
         }
     }

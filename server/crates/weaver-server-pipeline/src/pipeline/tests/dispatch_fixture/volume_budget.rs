@@ -78,6 +78,7 @@ fn arrived(
         retry_count: 0,
         exclude_servers: weaver_nntp::ServerSet::EMPTY,
         release_connection_slot: false,
+        place: None,
     }
 }
 
@@ -99,6 +100,7 @@ fn failed(lane_id: u64, work: &DownloadWork, failure: VolumeFetchFailure) -> Dow
         retry_count: 0,
         exclude_servers: weaver_nntp::ServerSet::EMPTY,
         release_connection_slot: false,
+        place: None,
     }
 }
 

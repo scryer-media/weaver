@@ -26,6 +26,7 @@ fn make_work(job_id: u64, file_index: u32, seg: u32, priority: u32) -> DownloadW
         completion_critical: false,
         exclude_servers: weaver_nntp::ServerSet::from([]),
         avoid_server: None,
+        place: None,
     }
 }
 
@@ -357,4 +358,151 @@ fn queued_count_per_file_tracks_push_pop_removal_and_drain() {
     assert_eq!(drained.len(), 2);
     assert_eq!(q.queued_count_for_file(file0), 0);
     assert_eq!(q.queued_count_for_file(file1), 0);
+}
+
+// The segment numbers of a queue's items, in dispatch order.
+fn order_of(q: &mut DownloadQueue) -> Vec<(u32, u32)> {
+    q.drain_all()
+        .iter()
+        .map(|item| {
+            (
+                item.segment_id.file_id.file_index,
+                item.segment_id.segment_number,
+            )
+        })
+        .collect()
+}
+
+fn file_id(file_index: u32) -> NzbFileId {
+    NzbFileId {
+        job_id: JobId(1),
+        file_index,
+    }
+}
+
+#[test]
+fn an_article_a_server_refused_goes_back_to_its_place() {
+    let mut q = DownloadQueue::new();
+    for seg in 0..4 {
+        q.push(make_work(1, 0, seg, 10));
+    }
+    let mut taken = q.pop().unwrap();
+    taken.exclude_servers.insert(0);
+    q.push(taken);
+    assert!(q.counts_match_a_walk());
+    assert_eq!(order_of(&mut q), vec![(0, 0), (0, 1), (0, 2), (0, 3)]);
+}
+
+#[test]
+fn an_article_back_with_no_new_refusal_goes_to_the_tail() {
+    let mut q = DownloadQueue::new();
+    for seg in 0..3 {
+        q.push(make_work(1, 0, seg, 10));
+    }
+    // A transport retry: steered off a server, refused by none.
+    let mut taken = q.pop().unwrap();
+    taken.avoid_server = Some(0);
+    taken.retry_count += 1;
+    q.push(taken);
+    assert_eq!(order_of(&mut q), vec![(0, 1), (0, 2), (0, 0)]);
+}
+
+#[test]
+fn a_refused_article_keeps_its_rank_and_takes_one_given_while_it_was_out() {
+    let mut q = DownloadQueue::new();
+    for file in 0..2 {
+        for seg in 0..3 {
+            q.push(make_work(1, file, seg, 10));
+        }
+    }
+    // File 1 is ranked ahead of file 0, and one of its articles is refused.
+    q.rank_ordinary_file(file_id(1), 10, 0);
+    let mut ranked = q.pop().unwrap();
+    assert_eq!(ranked.segment_id.file_id.file_index, 1);
+    ranked.exclude_servers.insert(0);
+    q.push(ranked);
+    // File 0's first article is out when file 0 is ranked ahead of file 1.
+    let mut out = q
+        .extract_segments([SegmentId {
+            file_id: file_id(0),
+            segment_number: 0,
+        }])
+        .pop()
+        .unwrap();
+    q.rank_ordinary_file(file_id(0), 10, 0);
+    q.rank_ordinary_file(file_id(1), 10, 1);
+    out.exclude_servers.insert(0);
+    q.push(out);
+    assert!(q.counts_match_a_walk());
+    assert_eq!(
+        order_of(&mut q),
+        vec![(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)]
+    );
+}
+
+#[test]
+fn a_refused_article_raised_to_another_priority_keeps_its_sequence_not_its_rank() {
+    let mut q = DownloadQueue::new();
+    for seg in 0..3 {
+        q.push(make_work(1, 0, seg, 10));
+    }
+    q.push(make_work(1, 1, 0, 3));
+    q.rank_ordinary_file(file_id(0), 10, 0);
+    let mut taken = q.extract_segments([SegmentId {
+        file_id: file_id(0),
+        segment_number: 2,
+    }]);
+    let mut taken = taken.pop().unwrap();
+    taken.exclude_servers.insert(0);
+    taken.priority = 3;
+    q.push(taken);
+    let snapshot = q.snapshot();
+    let back = snapshot
+        .iter()
+        .find(|item| item.5.file_id.file_index == 0 && item.5.segment_number == 2)
+        .unwrap();
+    assert_eq!((back.2, back.3), (3, None));
+    // Its old sequence still puts it before the article queued after it.
+    assert_eq!(order_of(&mut q)[..2], [(0, 2), (1, 0)]);
+}
+
+#[test]
+fn a_second_copy_whose_place_is_taken_goes_to_the_tail() {
+    let mut q = DownloadQueue::new();
+    for seg in 0..3 {
+        q.push(make_work(1, 0, seg, 10));
+    }
+    let mut taken = q.pop().unwrap();
+    taken.exclude_servers.insert(0);
+    let copy = taken.clone();
+    q.push(taken);
+    q.push(copy);
+    assert_eq!(q.len(), 4);
+    assert!(q.counts_match_a_walk());
+    assert_eq!(order_of(&mut q), vec![(0, 0), (0, 1), (0, 2), (0, 0)]);
+}
+
+#[test]
+fn an_article_put_back_at_its_place_changes_the_counts_stamp() {
+    let mut q = DownloadQueue::new();
+    for seg in 0..3 {
+        q.push(make_work(1, 0, seg, 10));
+    }
+    let files: std::sync::Arc<[u32]> = std::sync::Arc::from(vec![0u32]);
+    let mut walks = 0;
+    let mut ask = |q: &mut DownloadQueue| {
+        let _ = q.bootstrap_answer(&files, |_| {
+            walks += 1;
+            Ok(())
+        });
+    };
+    ask(&mut q);
+    let mut taken = q.pop().unwrap();
+    taken.exclude_servers.insert(0);
+    q.push(taken);
+    ask(&mut q);
+    assert_eq!(
+        walks, 2,
+        "a put-back is a change to the file's queued count"
+    );
 }

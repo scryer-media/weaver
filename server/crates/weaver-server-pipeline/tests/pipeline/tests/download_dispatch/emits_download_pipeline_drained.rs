@@ -342,6 +342,7 @@ async fn dispatch_downloads_counts_completed_files_for_restart_durable_lead() {
         completion_critical: false,
         exclude_servers: weaver_nntp::ServerSet::from([]),
         avoid_server: None,
+        place: None,
     };
     assert!(pipeline.within_durable_lead(job_id, &next_work));
     pipeline
@@ -397,6 +398,7 @@ async fn capped_uu_spool_dispatches_only_the_missing_cursor_prefix() {
         completion_critical: false,
         exclude_servers: weaver_nntp::ServerSet::EMPTY,
         avoid_server: None,
+        place: None,
     };
     let state = pipeline.job_mut(job_id);
     state.articles.active_mut().unwrap().download_queue = DownloadQueue::new();

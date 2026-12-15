@@ -375,6 +375,7 @@ pub async fn with_an_article_lost_by(
             retry_count,
             exclude_servers,
             release_connection_slot: true,
+            place: None,
         })
         .await;
     (temp_dir, pipeline, scenario, job, lost)
@@ -790,6 +791,7 @@ async fn finish_failed_article(
             retry_count,
             exclude_servers,
             release_connection_slot: true,
+            place: None,
         })
         .await;
     segment_id

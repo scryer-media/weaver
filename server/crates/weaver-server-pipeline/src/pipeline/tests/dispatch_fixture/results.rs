@@ -43,6 +43,7 @@ pub(in crate::pipeline::tests) fn held_works(segments: &[SegmentId]) -> Vec<Down
             completion_critical: false,
             exclude_servers: weaver_nntp::ServerSet::EMPTY,
             avoid_server: None,
+            place: None,
         })
         .collect()
 }
@@ -117,6 +118,7 @@ impl DispatchFixture {
                 retry_count,
                 exclude_servers,
                 release_connection_slot: release,
+                place: None,
             })
             .await;
     }
@@ -150,6 +152,7 @@ impl DispatchFixture {
                 retry_count: 0,
                 exclude_servers,
                 release_connection_slot: true,
+                place: None,
             })
             .await;
         drain_decode_results(pipeline, 1).await;

@@ -144,6 +144,7 @@ impl DispatchFixture {
                 retry_count: 0,
                 exclude_servers: weaver_nntp::ServerSet::EMPTY,
                 release_connection_slot: true,
+                place: None,
             })
             .await
             .unwrap();
@@ -173,6 +174,7 @@ impl DispatchFixture {
                 retry_count,
                 exclude_servers: weaver_nntp::ServerSet::EMPTY,
                 release_connection_slot: true,
+                place: None,
             })
             .await;
     }
@@ -295,6 +297,7 @@ impl DispatchFixture {
                 retry_count: retries,
                 exclude_servers: weaver_nntp::ServerSet::from([0]),
                 release_connection_slot: true,
+                place: None,
             })
             .await;
     }
@@ -329,6 +332,7 @@ impl DispatchFixture {
             retry_count: 0,
             exclude_servers: weaver_nntp::ServerSet::EMPTY,
             release_connection_slot: true,
+            place: None,
         });
     }
 
@@ -363,6 +367,7 @@ impl DispatchFixture {
                 retry_count,
                 exclude_servers: weaver_nntp::ServerSet::EMPTY,
                 release_connection_slot: false,
+                place: None,
             })
             .await;
     }

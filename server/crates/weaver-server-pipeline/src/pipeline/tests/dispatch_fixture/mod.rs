@@ -28,6 +28,7 @@ pub mod scheduler_activation;
 pub mod scheduler_lanes;
 mod seeded_walk;
 pub mod sequential_refill;
+pub mod stuck_probe;
 pub mod volume_budget;
 
 // Every pipeline these tests build checks, after each dispatch pass and each
