@@ -588,10 +588,18 @@ func (g *goalRunner) ratio() (announceLine, error) {
 	if err != nil {
 		return announceLine{}, err
 	}
+	// A client's own count trails the transfer (qBittorrent's by up to its
+	// statistics tick): the read waits for it to hold what leecher 1 took,
+	// or for the client to have stopped, which the check below fails.
 	var st clientStatus
-	if err := r.within(func(ctx context.Context) (err error) {
-		st, err = g.c.status(ctx)
-		return err
+	if err := r.within(func(ctx context.Context) error {
+		return pollEvery(ctx, g.c.name()+" counts what leecher 1 took", time.Second, func() (bool, error) {
+			var err error
+			if st, err = g.c.status(ctx); err != nil {
+				return false, err
+			}
+			return st.Stopped || st.Uploaded >= s.Size, fmt.Errorf("uploaded %d of %d", st.Uploaded, s.Size)
+		})
 	}); err != nil {
 		return announceLine{}, err
 	}
