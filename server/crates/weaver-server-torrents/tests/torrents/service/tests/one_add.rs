@@ -495,6 +495,70 @@ async fn a_magnet_removed_while_its_add_is_built_leaves_nothing() {
     at.scene.seeding.stop().await;
 }
 
+// A magnet whose metadata is kept only once its removal has begun, the
+// removal held before its mark is written, ends its add as gone: its
+// claimed folder is given back, and no metainfo is kept for it, held or
+// stored. Let go, the removal ends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_magnet_whose_metadata_comes_as_it_is_removed_ends_its_add_as_gone() {
+    let scene = scene().await;
+    let service = scene.rig.service.clone();
+    let (prepared, at_prepare) = tokio::sync::oneshot::channel();
+    let (let_prepare, prepare_released) = tokio::sync::oneshot::channel();
+    *locked(&PREPARE_HOLD) = Some((prepared, prepare_released));
+    let magnet = format!("magnet:?xt=urn:btih:{}&x.pe={}", scene.hash, scene.peer);
+    let job_id = scene.add(magnet, None, false).await;
+    at_prepare.await.unwrap();
+    let complete = service.settings().complete_dir;
+    let claimed: Vec<PathBuf> = std::fs::read_dir(&complete)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(claimed.len(), 1, "{claimed:?}");
+
+    let (marking, at_mark) = tokio::sync::oneshot::channel();
+    let (let_mark, mark_released) = tokio::sync::oneshot::channel();
+    *locked(&MARK_HOLD) = Some((marking, mark_released));
+    let removing = tokio::spawn({
+        let service = service.clone();
+        async move { service.remove(job_id, true).await }
+    });
+    at_mark.await.unwrap();
+
+    let ended = tokio::spawn({
+        let service = service.clone();
+        async move { service.fetches_ended(1).await }
+    });
+    let_prepare.send(()).unwrap();
+    // Until its add has ended, or its metainfo was kept.
+    while !ended.is_finished()
+        && service.inner.live.lock().await[&job_id]
+            .record
+            .metainfo
+            .is_none()
+    {
+        tokio::task::yield_now().await;
+    }
+    {
+        let live = service.inner.live.lock().await;
+        let torrent = &live[&job_id];
+        assert!(torrent.record.metainfo.is_none());
+        assert!(torrent.record.storage_dir.is_none());
+        assert!(torrent.resolving.is_none());
+    }
+    let stored = scene.rig.db.get_torrent(job_id).unwrap().unwrap();
+    assert!(stored.metainfo.is_none());
+    assert!(stored.storage_dir.is_none());
+    assert!(!claimed[0].exists(), "{:?}", claimed[0]);
+
+    let_mark.send(()).unwrap();
+    removing.await.unwrap().unwrap();
+    assert!(service.torrent(job_id).await.is_none());
+    assert!(in_no_session(&service).await);
+    service.stop().await;
+    scene.seeding.stop().await;
+}
+
 // A magnet paused while its add is built is let go and kept paused: its
 // tracker hears `started`, then `stopped`, and the torrent is in its session
 // paused. Resumed, it starts again and completes.

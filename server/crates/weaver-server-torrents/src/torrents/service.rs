@@ -1734,6 +1734,17 @@ pub static MOVE_FORGOT_HOLD: Mutex<
     )>,
 > = Mutex::new(None);
 
+// Test seam: a magnet's metainfo, its folder placed, waits once before it is
+// kept, until the test lets it go, saying first that it has reached that
+// point.
+#[cfg(any(test, feature = "test-support"))]
+pub static PREPARE_HOLD: Mutex<
+    Option<(
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    )>,
+> = Mutex::new(None);
+
 // Test seam: run with the name each of a torrent's unpacked files is about
 // to move to, the look having found it free, right before the move.
 #[cfg(any(test, feature = "test-support"))]

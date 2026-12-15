@@ -1355,8 +1355,17 @@ impl TorrentService {
             )
             .await
         };
+        #[cfg(any(test, feature = "test-support"))]
+        let hold = locked(&super::PREPARE_HOLD).take();
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some((reached, release)) = hold {
+            let _ = reached.send(());
+            let _ = release.await;
+        }
+        // One being removed is gone already: its row is retiring, and
+        // nothing of the metainfo is written onto it.
         let mut live = self.inner.live.lock().await;
-        let Some(torrent) = live.get_mut(&job_id) else {
+        let Some(torrent) = live.get_mut(&job_id).filter(|torrent| !torrent.removing) else {
             drop(live);
             give_back(&dir, job_id).await;
             return Ok(Prepared::Gone);
