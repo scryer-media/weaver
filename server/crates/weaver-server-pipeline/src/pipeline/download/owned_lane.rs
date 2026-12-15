@@ -2729,6 +2729,7 @@ pub fn result_from_trace(
         retry_count,
         exclude_servers,
         release_connection_slot: false,
+        place: work.place,
     }
 }
 
@@ -2768,6 +2769,7 @@ fn replayed_result(
         origin: DownloadResultOrigin::from_work(work.is_recovery, work.completion_critical),
         retry_count: work.retry_count,
         release_connection_slot: false,
+        place: work.place,
     }
 }
 
@@ -2822,5 +2824,6 @@ pub fn unresolved_result(
         retry_count: work.retry_count,
         exclude_servers,
         release_connection_slot: false,
+        place: work.place,
     }
 }

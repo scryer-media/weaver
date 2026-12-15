@@ -31,6 +31,7 @@ impl ResultStream {
                 retry_count: 0,
                 exclude_servers: weaver_nntp::ServerSet::EMPTY,
                 release_connection_slot: false,
+                place: None,
             })
             .await
             .unwrap();

@@ -980,6 +980,7 @@ impl Pipeline {
                         retry_count: work.retry_count,
                         exclude_servers: work.exclude_servers,
                         release_connection_slot: false,
+                        place: work.place,
                     };
                     if !self.release_download_result(&result) {
                         continue;

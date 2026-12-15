@@ -382,6 +382,7 @@ impl Pipeline {
             completion_critical,
             exclude_servers,
             avoid_server: None,
+            place: None,
         })
     }
 
@@ -1827,6 +1828,11 @@ impl Pipeline {
                                 completion_critical,
                                 exclude_servers: retry_exclude_servers,
                                 avoid_server,
+                                // A server refused it: it goes back to its
+                                // place, ahead of the articles behind it.
+                                place: result
+                                    .place
+                                    .filter(|_| source_not_found || moved_to_next_server),
                             };
                             self.metrics
                                 .segments_retried

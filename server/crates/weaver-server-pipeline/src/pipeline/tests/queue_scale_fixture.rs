@@ -428,6 +428,7 @@ pub async fn hear_closed_lane_and_refill(
                 retry_count: 0,
                 exclude_servers: weaver_nntp::ServerSet::EMPTY,
                 release_connection_slot: true,
+                place: None,
             })
             .await;
         pipeline.handle_download_lane_refill_request(DownloadLaneRefillRequest {

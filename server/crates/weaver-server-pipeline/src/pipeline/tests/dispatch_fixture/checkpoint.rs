@@ -144,6 +144,7 @@ impl DispatchFixture {
                 retry_count: work.retry_count,
                 exclude_servers: work.exclude_servers,
                 release_connection_slot: releases,
+                place: None,
             })
             .await;
     }
@@ -198,6 +199,7 @@ impl DispatchFixture {
                     retry_count: 0,
                     exclude_servers: weaver_nntp::ServerSet::EMPTY,
                     release_connection_slot: false,
+                    place: None,
                 }],
                 unrequested_works: vec![],
                 stats: Default::default(),

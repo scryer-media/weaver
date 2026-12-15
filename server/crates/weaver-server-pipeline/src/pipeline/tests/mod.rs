@@ -2012,6 +2012,7 @@ pub async fn insert_delivered_job_from(
             retry_count: 0,
             exclude_servers: weaver_nntp::ServerSet::EMPTY,
             release_connection_slot: true,
+            place: None,
         })
         .await;
     drain_decode_results(pipeline, 1).await;

@@ -567,6 +567,8 @@ pub struct DownloadResult {
     pub retry_count: u32,
     // Servers intentionally excluded for this fetch attempt.
     pub exclude_servers: weaver_nntp::ServerSet,
+    // Where the work sat in its queue, so a refused article goes back there.
+    pub(super) place: Option<crate::pipeline::download::queue::QueuePlace>,
     // Whether this result releases one NNTP connection dispatch slot.
     pub(super) release_connection_slot: bool,
 }

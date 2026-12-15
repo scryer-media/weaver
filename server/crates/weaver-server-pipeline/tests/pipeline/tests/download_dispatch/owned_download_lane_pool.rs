@@ -610,6 +610,7 @@ async fn enqueued_work_no_server_may_fetch_is_booked_missing() {
         completion_critical: false,
         exclude_servers: weaver_nntp::ServerSet::from([0]),
         avoid_server: None,
+        place: None,
     });
 
     assert_eq!(
@@ -973,6 +974,7 @@ async fn a_recovery_lease_takes_an_owned_lane() {
         completion_critical: true,
         exclude_servers: weaver_nntp::ServerSet::EMPTY,
         avoid_server: None,
+        place: None,
     };
     let lease = pipeline.unbooked_lease(work);
 
@@ -1011,6 +1013,7 @@ async fn a_recovery_lease_keeps_the_owned_lane_fleet_intact() {
         completion_critical: false,
         exclude_servers: weaver_nntp::ServerSet::EMPTY,
         avoid_server: None,
+        place: None,
     };
     let lease = pipeline.unbooked_lease(work);
 
@@ -1689,6 +1692,7 @@ async fn generation_wake_requeues_ten_thousand_segments_in_one_batch() {
             completion_critical: false,
             exclude_servers: weaver_nntp::ServerSet::from([0]),
             avoid_server: None,
+            place: None,
         });
     }
 
@@ -2572,6 +2576,7 @@ async fn download_pass_finishes_when_only_optional_recovery_queue_remains() {
                 completion_critical: false,
                 exclude_servers: weaver_nntp::ServerSet::EMPTY,
                 avoid_server: None,
+                place: None,
             });
     }
 
