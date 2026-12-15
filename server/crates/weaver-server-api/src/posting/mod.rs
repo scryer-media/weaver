@@ -229,6 +229,65 @@ fn missing_placed(path: &Path) -> Option<PathBuf> {
     }
 }
 
+// A torrent source as the disk places it: canonical, or under its nearest
+// folder that is when it does not open (`found` false), with the folders
+// downloads go in, canonical too.
+struct LocatedSource {
+    source: PathBuf,
+    parent: PathBuf,
+    found: bool,
+    complete: PathBuf,
+    categories: Vec<CategoryConfig>,
+}
+
+impl LocatedSource {
+    async fn of(
+        config: &SharedConfig,
+        source: PathBuf,
+    ) -> std::result::Result<Self, (&'static str, &'static str)> {
+        let (complete_dir, categories) = {
+            let config = config.read().await;
+            (
+                PathBuf::from(config.complete_dir()),
+                config.categories.clone(),
+            )
+        };
+        tokio::task::spawn_blocking(move || {
+            let (complete, categories) = canonical_folders(complete_dir, categories);
+            let (source, found) = match std::fs::canonicalize(&source) {
+                Ok(source) => (source, true),
+                // Missing or unreadable: placed where its nearest existing
+                // folder is, so the allowed folders are checked all the same.
+                Err(_) => (missing_placed(&source).ok_or(MISSING_SOURCE)?, false),
+            };
+            let parent = source
+                .parent()
+                .ok_or("sourcePath must name a file or folder inside a folder")?
+                .to_path_buf();
+            Ok(Self {
+                source,
+                parent,
+                found,
+                complete,
+                categories,
+            })
+        })
+        .await
+        .map_err(|_| ("INTERNAL", "the torrent source check failed"))?
+        .map_err(|message| ("INVALID_INPUT", message))
+    }
+
+    // Whether `caller` may place downloads at `path` (`may_place`).
+    fn allowed(&self, caller: weaver_server_core::auth::CallerScope, path: &Path) -> bool {
+        weaver_server_core::categories::model::may_place(
+            caller,
+            path,
+            &self.complete,
+            &self.categories,
+        )
+    }
+}
+
 // A torrent job's source as `raw` names it, checked the way an
 // existing-folder download is: absolute with no `..`, made canonical, and it
 // and the folder it lies in (the save path a seed of it is added at) inside
@@ -250,55 +309,51 @@ pub async fn placed_torrent_source(
             "sourcePath must be an absolute path with no '..'",
         ));
     }
-    let (complete_dir, categories) = {
-        let config = config.read().await;
-        (
-            PathBuf::from(config.complete_dir()),
-            config.categories.clone(),
-        )
-    };
-    let checked = tokio::task::spawn_blocking(move || {
-        let (complete, categories) = canonical_folders(complete_dir, categories);
-        let (source, found) = match std::fs::canonicalize(&source) {
-            Ok(source) => (source, true),
-            // Missing or unreadable: placed where its nearest existing
-            // folder is, so the allowed folders are checked all the same.
-            Err(_) => (missing_placed(&source).ok_or(MISSING_SOURCE)?, false),
-        };
-        let parent = source
-            .parent()
-            .ok_or("sourcePath must name a file or folder inside a folder")?
-            .to_path_buf();
-        Ok::<_, &'static str>((source, parent, found, complete, categories))
-    })
-    .await
-    .map_err(|_| ("INTERNAL", "the torrent source check failed"))?;
-    let (source, parent, found, complete, categories) =
-        checked.map_err(|message| ("INVALID_INPUT", message))?;
-    let allowed = |path: &Path| {
-        weaver_server_core::categories::model::may_place(caller, path, &complete, &categories)
-    };
-    if !found {
+    let located = LocatedSource::of(config, source).await?;
+    let source_allowed = located.allowed(caller, &located.source);
+    let parent_allowed = located.allowed(caller, &located.parent);
+    if !located.found {
         // Inside the allowed folders it is missing; outside them, or an
         // allowed folder itself, it is refused as it always was.
-        return Err(match allowed(&source) && allowed(&parent) {
+        return Err(match source_allowed && parent_allowed {
             true => ("SOURCE_MISSING", MISSING_SOURCE),
             false => ("INVALID_INPUT", MISSING_SOURCE),
         });
     }
-    if !allowed(&source) {
+    if !source_allowed {
         return Err((
             "FORBIDDEN",
             "sourcePath is outside the allowed download folders",
         ));
     }
-    if !allowed(&parent) {
+    if !parent_allowed {
         return Err((
             "FORBIDDEN",
             "sourcePath is an allowed download folder itself; name a file or folder inside one",
         ));
     }
-    Ok(source)
+    Ok(located.source)
+}
+
+// Refuse `caller` a seeding of the torrent job whose source is `source`
+// unless it could have made the job itself: the rule of
+// `placed_torrent_source`, over a source the job already holds, there or
+// not. An admin may seed from anywhere.
+async fn may_seed_source(ctx: &Context<'_>, source: String) -> Result<()> {
+    let caller = *ctx.data::<weaver_server_core::auth::CallerScope>()?;
+    if caller.is_admin() {
+        return Ok(());
+    }
+    let located = LocatedSource::of(ctx.data::<SharedConfig>()?, PathBuf::from(source))
+        .await
+        .map_err(|(code, message)| graphql_error(code, message))?;
+    if located.allowed(caller, &located.source) && located.allowed(caller, &located.parent) {
+        return Ok(());
+    }
+    Err(graphql_error(
+        "FORBIDDEN",
+        "the job's source is outside the allowed download folders",
+    ))
 }
 
 // The torrent job `input` asks for, its source placed

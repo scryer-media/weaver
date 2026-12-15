@@ -50,7 +50,7 @@ operator, and never retry the same input.
 
 | `extensions.code` | From | Do |
 |---|---|---|
-| `FORBIDDEN` | A key below the operation's scope; or `baseDir` or `sourcePath` outside the folders the key may place downloads in; or `sourcePath` that is such a folder itself | Stop. Name the scope the table in `SKILL.md` gives, or ask for a path inside the download folders. |
+| `FORBIDDEN` | A key below the operation's scope; or `baseDir` or `sourcePath` outside the folders the key may place downloads in; or `sourcePath` that is such a folder itself; or a tracker's .torrent for a job whose source is outside them | Stop. Name the scope the table in `SKILL.md` gives, or ask for a path inside the download folders. |
 | `INVALID_INPUT` | `baseDir` not an absolute path, with `..`, or not an existing folder; an input outside `baseDir` or with `..`; more inputs than a job takes; `sourcePath` not an absolute path, with `..`, or not there | Fix the paths the message names. |
 | `POSTING_DISABLED` | `PostingPlan`, `CreatePostingJob`, `ResumeUploadJob`, the three settings saves: posting is off | Stop. Turning posting on is `weaver-configure` (`SetPostingSwitch`), with the operator's yes. |
 | `POSTING_NO_GROUPS` | `PostingPlan`, `CreatePostingJob`: no layer names a newsgroup | Ask for the groups. Offer to save them as defaults. |

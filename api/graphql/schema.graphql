@@ -2804,7 +2804,9 @@ type MutationRoot {
 	trackers to the torrent that seeds it (`ALREADY_SEEDING`). A copy that
 	does not describe the same data is refused with
 	`TORRENT_COPY_DIFFERENT`, and nothing is added or changed. Refused
-	with `TORRENTS_DISABLED` while torrents are off.
+	with `TORRENTS_DISABLED` while torrents are off, and with `FORBIDDEN`
+	when the job's source is outside the folders the key may place
+	downloads in.
 	"""
 	addTrackerTorrent(id: Int!, torrent: Upload!): TrackerTorrentResult!
 	"""

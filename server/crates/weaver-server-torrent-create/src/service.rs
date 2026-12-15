@@ -762,6 +762,16 @@ impl TorrentCreateService {
         Ok(())
     }
 
+    // The source of torrent job `id`, as it was given when it was made.
+    pub async fn source_path(&self, id: u64) -> Result<String, TorrentCreateError> {
+        let inner = Arc::clone(&self.inner);
+        blocking(move || {
+            inner.torrent_job(id)?;
+            Ok(inner.torrent_row(id)?.options.source_path)
+        })
+        .await
+    }
+
     // The .torrent job `id` made: its name for a download, and its bytes,
     // checked against the length and hash the job recorded.
     pub async fn torrent_file(&self, id: u64) -> Result<(String, Bytes), TorrentCreateError> {
@@ -781,7 +791,9 @@ impl TorrentCreateService {
     // Add the tracker's copy of the torrent job `id` made, as a private
     // tracker hands one back: the same data seeds under it in place of the
     // made one. A copy of other data is refused, and nothing is added or
-    // changed. Refused while torrents are off.
+    // changed. Refused while torrents are off. It seeds where the job's
+    // source lies, whoever asks: an entry point checks its caller against
+    // `source_path` first.
     pub async fn add_tracker_copy(
         &self,
         id: u64,
