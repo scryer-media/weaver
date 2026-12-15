@@ -3940,3 +3940,315 @@ async fn test_a_private_torrents_tracker_added_while_it_checks_is_its_only_peer_
     session.cancellation_token().cancel();
     Ok(())
 }
+
+/// A torrent of two files, the first ending 12345 bytes into a piece and
+/// the second 4464 bytes into one, its bytes and what a tracker hears of
+/// a download of it.
+struct Padded {
+    torrent: Vec<u8>,
+    files: Vec<(String, Vec<u8>)>,
+    // Every byte of the torrent, padding with it: `left` before any.
+    total: u64,
+    // What a leecher's `downloaded` counts once it has every piece.
+    downloaded: u64,
+}
+
+const PADDED_PIECE_LEN: usize = 65536;
+const PADDED_PIECE: u64 = PADDED_PIECE_LEN as u64;
+
+impl Padded {
+    fn files() -> Vec<(&'static str, Vec<u8>)> {
+        use crate::core::v2_test_torrent::payload;
+        vec![
+            ("a", payload(3 * PADDED_PIECE_LEN + 12345, 7)),
+            ("b", payload(PADDED_PIECE_LEN + 4464, 8)),
+        ]
+    }
+
+    /// The pad bytes of a piece's last block: a peer is asked for the
+    /// whole block a file ends in, padding with it, and for no block of
+    /// padding alone (libtorrent `piece_picker::add_download_piece`).
+    fn mixed(pad: u64) -> u64 {
+        pad % u64::from(crate::core::constants::CHUNK_SIZE)
+    }
+
+    fn pad(len: u64) -> u64 {
+        len.next_multiple_of(PADDED_PIECE) - len
+    }
+
+    /// v2 alone: no v1 hashes, so the block a file ends in is asked for
+    /// up to the file's end, and `downloaded` is the payload alone
+    /// (libtorrent `torrent_info::piece_size_for_req`). Every file is
+    /// padded to the next piece, the last too (libtorrent
+    /// `file_storage::add_file`).
+    fn v2() -> Self {
+        let t = crate::core::v2_test_torrent::TestTorrent::new(Self::files(), PADDED_PIECE);
+        let a = t.files[0].1.len() as u64;
+        let b = t.files[1].1.len() as u64;
+        Self {
+            torrent: t.torrent_bytes(),
+            total: a + Self::pad(a) + b + Self::pad(b),
+            downloaded: a + b,
+            files: t.files,
+        }
+    }
+
+    /// A hybrid, every file padded to the next piece: each block a file
+    /// ends in is asked for whole.
+    fn hybrid() -> Self {
+        let mut t = crate::core::v2_test_torrent::TestTorrent::new(Self::files(), PADDED_PIECE);
+        t.hybrid = true;
+        let a = t.files[0].1.len() as u64;
+        let b = t.files[1].1.len() as u64;
+        Self {
+            torrent: t.torrent_bytes(),
+            total: a + Self::pad(a) + b + Self::pad(b),
+            downloaded: a + b + Self::mixed(Self::pad(a)) + Self::mixed(Self::pad(b)),
+            files: t.files,
+        }
+    }
+
+    /// v1 with a BEP 47 pad file after the first file.
+    fn v1() -> Self {
+        use crate::core::v2_test_torrent::bstr;
+        let files: Vec<(String, Vec<u8>)> = Self::files()
+            .into_iter()
+            .map(|(name, data)| (name.to_owned(), data))
+            .collect();
+        let a = files[0].1.len() as u64;
+        let b = files[1].1.len() as u64;
+        let mut laid = files[0].1.clone();
+        laid.resize(laid.len().next_multiple_of(PADDED_PIECE_LEN), 0);
+        laid.extend_from_slice(&files[1].1);
+        let pieces: Vec<u8> = laid
+            .chunks(PADDED_PIECE_LEN)
+            .flat_map(|piece| {
+                use crate::sha1w::{ISha1, Sha1};
+                let mut h = Sha1::new();
+                h.update(piece);
+                h.finish()
+            })
+            .collect();
+        let mut info = b"d5:filesl".to_vec();
+        info.extend_from_slice(format!("d6:lengthi{a}e4:pathl1:aee").as_bytes());
+        info.extend_from_slice(
+            format!("d4:attr1:p6:lengthi{}e4:pathl4:.pad", Self::pad(a)).as_bytes(),
+        );
+        info.extend(bstr(Self::pad(a).to_string().as_bytes()));
+        info.extend_from_slice(b"ee");
+        info.extend_from_slice(format!("d6:lengthi{b}e4:pathl1:bee").as_bytes());
+        info.extend_from_slice(b"e4:name4:test12:piece length");
+        info.extend_from_slice(format!("i{PADDED_PIECE}e6:pieces").as_bytes());
+        info.extend(bstr(&pieces));
+        info.extend_from_slice(b"e");
+        let mut torrent = b"d4:info".to_vec();
+        torrent.extend_from_slice(&info);
+        torrent.extend_from_slice(b"e");
+        Self {
+            torrent,
+            total: laid.len() as u64,
+            downloaded: a + b + Self::mixed(Self::pad(a)),
+            files,
+        }
+    }
+}
+
+/// A tracker on `listener` that answers every announce at once, the
+/// `started` ones with `started`, the rest with no peers, and hands on
+/// each announce's query as it came.
+fn answering_tracker(
+    listener: TcpListener,
+    started: Vec<u8>,
+) -> tokio::sync::mpsc::UnboundedReceiver<String> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((conn, query)) = read_announce_query(&listener).await {
+            let body = match param(&query, "event") {
+                Some("started") => started.as_slice(),
+                _ => ANSWER.as_bytes(),
+            };
+            if respond_bytes(conn, body).await.is_err() || tx.send(query).is_err() {
+                return;
+            }
+        }
+    });
+    rx
+}
+
+/// The announces `heard` until every one of `hashes` info hashes was
+/// announced under with `until` holding of the announce. A hybrid is
+/// announced under each of its hashes on its own.
+async fn heard_until(
+    heard: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+    hashes: usize,
+    mut until: impl FnMut(&str) -> bool,
+) -> anyhow::Result<Vec<String>> {
+    let mut queries = Vec::new();
+    let mut under = std::collections::HashSet::new();
+    while under.len() < hashes {
+        let query = heard.recv().await.context("the tracker stopped")?;
+        if until(&query) {
+            under.insert(param(&query, "info_hash").map(str::to_owned));
+        }
+        queries.push(query);
+    }
+    Ok(queries)
+}
+
+/// A leecher of `t` and a seeder of it, each announcing to a tracker of
+/// its own under `hashes` info hashes: what the leecher announces once it
+/// has every piece, and the seeder's `stopped`, say what moved, padding
+/// asked for and no more.
+async fn padded_download_announces(name: &str, t: Padded, hashes: usize) -> anyhow::Result<()> {
+    setup_test_logging();
+    let downloaded = t.downloaded.to_string();
+    let total = t.total.to_string();
+    let event = |query: &str| param(query, "event").map(str::to_owned);
+
+    // The seeder holds the files on disk, checks them, and announces.
+    let seed_dir = TempDir::with_prefix(format!("{name}_seed"))?;
+    for (file, data) in &t.files {
+        std::fs::write(seed_dir.path().join(file), data)?;
+    }
+    let seed_tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let seed_url = format!("http://{}/announce", seed_tracker.local_addr()?);
+    let mut seed_heard = answering_tracker(seed_tracker, ANSWER.as_bytes().to_vec());
+    let seeder = Session::new_with_opts(
+        seed_dir.path().into(),
+        SessionOptions {
+            disable_trackers: false,
+            http_client: Some(crate::test_support::loopback()),
+            ..isolated_session_opts(true)
+        },
+    )
+    .await?;
+    let seed = seeder
+        .add_torrent(
+            AddTorrent::from_bytes(t.torrent.clone()),
+            Some(AddTorrentOptions {
+                output_folder: Some(seed_dir.path().to_str().context("utf-8 path")?.to_owned()),
+                overwrite: true,
+                trackers: Some(vec![seed_url]),
+                ..Default::default()
+            }),
+        )
+        .await?
+        .into_handle()
+        .context("expected a handle")?;
+    seed.wait_until_completed().await?;
+    let seeder_addr = seeder.listen_addr().context("seeder is not listening")?;
+
+    // The leecher has nothing, and asks for every piece.
+    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let url = format!("http://{}/announce", tracker.local_addr()?);
+    let mut heard = answering_tracker(tracker, answer_with_peer(seeder_addr)?);
+    let out = TempDir::with_prefix(format!("{name}_out"))?;
+    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+    let handle = session
+        .add_torrent(
+            AddTorrent::from_bytes(t.torrent.clone()),
+            Some(AddTorrentOptions {
+                storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+                trackers: Some(vec![url]),
+                ..Default::default()
+            }),
+        )
+        .await?
+        .into_handle()
+        .context("expected a handle")?;
+
+    // Each hash says `started` first, with nothing downloaded; once the
+    // torrent is a seed each is due again, and `completed` goes out with
+    // the first (libtorrent `tracker_list::completed`, `m_complete_sent`).
+    let mut started = std::collections::HashSet::new();
+    let queries = heard_until(&mut heard, hashes, |query| {
+        let hash = param(query, "info_hash").map(str::to_owned);
+        if event(query).as_deref() == Some("started") {
+            started.insert(hash);
+            false
+        } else {
+            started.contains(&hash)
+        }
+    })
+    .await?;
+    let mut completed = 0;
+    for query in &queries {
+        match event(query).as_deref() {
+            Some("started") => {
+                assert_eq!(param(query, "downloaded"), Some("0"), "{query}");
+                assert_eq!(param(query, "left"), Some(total.as_str()), "{query}");
+            }
+            other => {
+                completed += usize::from(other == Some("completed"));
+                assert!(matches!(other, None | Some("completed")), "{query}");
+                assert_eq!(
+                    param(query, "downloaded"),
+                    Some(downloaded.as_str()),
+                    "{query}"
+                );
+                assert_eq!(param(query, "left"), Some("0"), "{query}");
+            }
+        }
+    }
+    assert!(completed >= 1, "{queries:?}");
+    // Every answer to those is taken in under each hash, so none is owed
+    // `completed` and each is owed `stopped`. Each answer taken in changes
+    // the table.
+    let status = handle.tracker_status().context("a live run has a table")?;
+    let mut changes = status.subscribe();
+    while !status.none_in_flight() {
+        changes.changed().await?;
+    }
+
+    session.pause(&handle).await?;
+    let stopped = |query: &str| param(query, "event") == Some("stopped");
+    for query in heard_until(&mut heard, hashes, stopped).await? {
+        assert!(stopped(&query), "{query}");
+        assert_eq!(
+            param(&query, "downloaded"),
+            Some(downloaded.as_str()),
+            "{query}"
+        );
+        assert_eq!(param(&query, "left"), Some("0"), "{query}");
+    }
+
+    // What the seeder sent is what the leecher took, once each of its
+    // hashes has had `started` answered.
+    let status = seed.tracker_status().context("a live run has a table")?;
+    let mut changes = status.subscribe();
+    while !status.none_in_flight() {
+        changes.changed().await?;
+    }
+    seeder.pause(&seed).await?;
+    let sent: Vec<String> = heard_until(&mut seed_heard, hashes, stopped)
+        .await?
+        .into_iter()
+        .filter(|query| stopped(query))
+        .collect();
+    assert_eq!(sent.len(), hashes, "{sent:?}");
+    for query in &sent {
+        assert_eq!(
+            param(query, "uploaded"),
+            Some(downloaded.as_str()),
+            "{query}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_v2_download_announces_its_payload_alone() -> anyhow::Result<()> {
+    padded_download_announces("padded_v2_announces", Padded::v2(), 1).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_hybrid_download_announces_the_padding_of_the_blocks_files_end_in()
+-> anyhow::Result<()> {
+    padded_download_announces("padded_hybrid_announces", Padded::hybrid(), 2).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_v1_download_with_pad_files_announces_no_block_of_padding_alone()
+-> anyhow::Result<()> {
+    padded_download_announces("padded_v1_announces", Padded::v1(), 1).await
+}

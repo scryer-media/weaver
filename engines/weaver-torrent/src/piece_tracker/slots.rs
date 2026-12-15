@@ -26,6 +26,7 @@ use parking_lot::{Mutex, MutexGuard};
 
 use crate::chunk_tracker::Received;
 use crate::core::lengths::{ChunkInfo, Lengths, ValidPieceIndex};
+use crate::piece_pads::PadTails;
 use crate::type_aliases::PeerHandle;
 
 use super::{Arrival, Senders};
@@ -53,6 +54,7 @@ pub(crate) struct PieceSlots {
     slots: Box<[Mutex<Option<Box<PieceSlot>>>]>,
     received: Arc<Received>,
     lengths: Lengths,
+    pads: Arc<PadTails>,
 }
 
 /// A piece's lock, held.
@@ -76,13 +78,14 @@ impl DerefMut for Slot<'_> {
 }
 
 impl PieceSlots {
-    pub(super) fn new(lengths: Lengths, received: Arc<Received>) -> Self {
+    pub(super) fn new(lengths: Lengths, received: Arc<Received>, pads: Arc<PadTails>) -> Self {
         Self {
             slots: (0..lengths.total_pieces())
                 .map(|_| Mutex::new(None))
                 .collect(),
             received,
             lengths,
+            pads,
         }
     }
 
@@ -119,6 +122,12 @@ impl PieceSlots {
         peer: PeerHandle,
         admit: impl FnOnce(ValidPieceIndex, bool) -> bool,
     ) -> Option<Arrival> {
+        // A block of padding alone is held finished, never asked for: a
+        // copy a peer sends is redundant (libtorrent
+        // `peer_connection::incoming_piece` on a finished block).
+        if self.pads.is_pad_only(&self.lengths, chunk) {
+            return Some(Arrival::Discard);
+        }
         let mut slot = self.lock(chunk.piece_index);
         let slot = slot.as_deref_mut()?;
         Some(arrive_in(slot, &self.received, chunk, peer, admit))
@@ -134,15 +143,23 @@ impl PieceSlots {
         let Some(slot) = slot.as_deref_mut() else {
             return false;
         };
-        let blocks = self.lengths.chunk_range(chunk.piece_index);
+        // The blocks a peer is asked for: those of padding alone are never
+        // received, so the last of these is the piece's last.
+        let blocks = self
+            .pads
+            .payload_chunk_range(&self.lengths, chunk.piece_index);
         let at = chunk.absolute_index as usize;
         let count = blocks.len();
-        if self.received.get(at) || self.received.count(blocks) + 1 >= count {
+        if !blocks.contains(&at)
+            || self.received.get(at)
+            || self.received.count(blocks) + 1 >= count
+        {
             return false;
         }
         slot.writing.retain(|block| *block != chunk.chunk_index);
         self.received.set(at, true);
-        record(&mut slot.senders, count, chunk.chunk_index, sender);
+        let senders = self.lengths.chunks_per_piece(chunk.piece_index) as usize;
+        record(&mut slot.senders, senders, chunk.chunk_index, sender);
         true
     }
 

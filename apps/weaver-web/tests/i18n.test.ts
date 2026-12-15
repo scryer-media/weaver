@@ -176,7 +176,13 @@ test("a browser's language finds its closest dictionary", () => {
     ["ru-RU", "rus"],
     ["nl-BE", "nld"],
     ["cs-CZ", "ces"],
-    ["sv-SE", "eng"],
+    ["sv-SE", "swe"],
+    ["nb-NO", "nor"],
+    ["no", "nor"],
+    ["sr-Cyrl-RS", "srp"],
+    ["el-GR", "ell"],
+    ["uk-UA", "ukr"],
+    ["he-IL", "eng"],
     ["", "eng"],
   ];
   for (const [given, expected] of cases) {

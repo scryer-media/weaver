@@ -59,7 +59,14 @@ pub(super) fn tracker(seed: u64) -> PieceTracker {
         attrs: Default::default(),
     }];
     let selected = crate::chunk_tracker::compute_selected_bytes(&lengths, |_| true, &file_infos);
-    let chunks = ChunkTracker::new(have.into_dyn(), selected, lengths, &file_infos).unwrap();
+    let chunks = ChunkTracker::new(
+        have.into_dyn(),
+        selected,
+        lengths,
+        &file_infos,
+        Default::default(),
+    )
+    .unwrap();
     PieceTracker::with_rng(chunks, StdRng::seed_from_u64(seed))
 }
 

@@ -195,6 +195,8 @@ pub struct TorrentMetadata {
     /// The hashes of `info_bytes`: v1, v2 or both.
     pub info_hashes: InfoHashes,
     pub file_infos: FileInfos,
+    /// The pad bytes at the end of each piece, which no peer is asked for.
+    pub(crate) pads: Arc<crate::piece_pads::PadTails>,
     /// The v2 hashes of a v2 or hybrid torrent.
     pub(crate) v2: Option<V2Hashes>,
     /// The web seeds the torrent file names; none for a magnet link, whose
@@ -224,9 +226,15 @@ impl TorrentMetadata {
                 })
             })
             .collect::<anyhow::Result<Vec<FileInfo>>>()?;
+        let pads = Arc::new(crate::piece_pads::PadTails::new(
+            &file_infos,
+            info.lengths(),
+            info.version() == TorrentVersion::V2,
+        ));
 
         Ok(Self {
             info_hashes: info.info().check_info_bytes(&info_bytes)?,
+            pads,
             v2: V2Hashes::new(&info, layers),
             info,
             torrent_file: torrent_bytes,

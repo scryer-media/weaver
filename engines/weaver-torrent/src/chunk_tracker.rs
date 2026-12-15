@@ -21,6 +21,7 @@ use tracing::{debug, trace};
 use crate::{
     bitv::{BitV, BoxBitV},
     file_info::FileInfo,
+    piece_pads::PadTails,
     piece_priority::{FilePriority, PiecePriority},
     storage::TorrentStorage,
     torrent_state::initializing::Checkpoint,
@@ -357,6 +358,10 @@ pub struct ChunkTracker {
 
     lengths: Lengths,
 
+    // The pad bytes at the end of each piece: the blocks of padding alone
+    // are never asked for, so a piece is whole once its payload blocks are.
+    pads: Arc<PadTails>,
+
     // Quick to retrieve stats, that MUST be in sync with the BFs
     // above (have/selected).
     hns: HaveNeededSelected,
@@ -511,6 +516,7 @@ impl ChunkTracker {
         file_bytes: Box<[u32]>,
         lengths: Lengths,
         file_infos: &FileInfos,
+        pads: Arc<PadTails>,
     ) -> anyhow::Result<Self> {
         let selected_pieces = pieces_with_bytes(&lengths, &file_bytes);
         let needed_pieces = compute_queued_pieces(have_pieces.as_slice(), &selected_pieces)
@@ -543,6 +549,7 @@ impl ChunkTracker {
             }),
             selected: selected_pieces,
             lengths,
+            pads,
             have: have_pieces,
             hns: HaveNeededSelected::default(),
             per_file_bytes: vec![0; file_infos.len()],
@@ -634,7 +641,8 @@ impl ChunkTracker {
         let queued = queued
             && !self.taken[piece.get_usize()]
             && self.selected[piece.get_usize()]
-            && self.received_chunks(piece) < self.lengths.chunks_per_piece(piece) as usize;
+            && self.received_chunks(piece)
+                < self.pads.payload_chunks(&self.lengths, piece) as usize;
         if self.queue_pieces.replace(piece.get_usize(), queued) != queued {
             if queued {
                 self.queued += 1;
@@ -838,9 +846,16 @@ impl ChunkTracker {
         self.selection.priorities[piece.get_usize()]
     }
 
-    /// How many chunks of `piece` were received.
+    /// How many of the blocks of `piece` a peer is asked for were
+    /// received.
     pub(crate) fn received_chunks(&self, piece: ValidPieceIndex) -> usize {
-        self.chunk_status.count(self.lengths.chunk_range(piece))
+        self.chunk_status
+            .count(self.pads.payload_chunk_range(&self.lengths, piece))
+    }
+
+    /// The pad bytes at the end of each piece.
+    pub(crate) fn pads(&self) -> &Arc<PadTails> {
+        &self.pads
     }
 
     /// How many pieces we have.
@@ -929,13 +944,15 @@ impl ChunkTracker {
         self.chunk_status.get(chunk.absolute_index as usize)
     }
 
-    /// The chunks of `piece` not yet received.
+    /// The chunks of `piece` not yet received, as a peer is asked for
+    /// them: no block of padding alone, and a block cut at its file's end
+    /// where the torrent asks for it so ([`PadTails::request_chunks`]).
     pub fn iter_missing_chunks(
         &self,
         piece: ValidPieceIndex,
     ) -> impl Iterator<Item = ChunkInfo> + '_ {
-        self.lengths
-            .iter_chunk_infos(piece)
+        self.pads
+            .request_chunks(&self.lengths, piece)
             .filter(|chunk| !self.is_chunk_received(chunk))
     }
 
@@ -956,13 +973,21 @@ impl ChunkTracker {
         &mut self,
         piece: &Piece<ByteBuf<'_>>,
     ) -> Option<ChunkMarkingResult> {
-        let chunk_info = self.lengths.chunk_info_from_received_data(
-            self.lengths.validate_piece_index(piece.index)?,
+        let chunk_info = self.pads.received_chunk(
+            &self.lengths,
+            piece.index,
             piece.begin,
-            piece.len().try_into().unwrap(),
+            piece.len().try_into().ok()?,
         )?;
-        let chunk_range = self.lengths.chunk_range(chunk_info.piece_index);
-        if self.chunk_status.all(chunk_range.clone()) != Some(false) {
+        // The piece is whole once every block a peer is asked for is: its
+        // blocks of padding alone are never received (libtorrent
+        // `piece_picker::add_download_piece` holds them finished).
+        let chunk_range = self
+            .pads
+            .payload_chunk_range(&self.lengths, chunk_info.piece_index);
+        if self.pads.is_pad_only(&self.lengths, &chunk_info)
+            || self.chunk_status.all(chunk_range.clone()) != Some(false)
+        {
             return Some(ChunkMarkingResult::PreviouslyCompleted);
         }
         self.chunk_status
@@ -1335,6 +1360,7 @@ mod tests {
             compute_selected_bytes(&l, |_| true, &all_files),
             l,
             &all_files,
+            Default::default(),
         )
         .unwrap();
 
@@ -1456,7 +1482,8 @@ mod tests {
         let bf_len = l.piece_bitfield_bytes();
         let have = BF::from_boxed_slice(vec![0u8; bf_len].into_boxed_slice());
         let selected = compute_selected_bytes(&l, |_| true, &files);
-        let mut ct = ChunkTracker::new(have.into_dyn(), selected, l, &files).unwrap();
+        let mut ct =
+            ChunkTracker::new(have.into_dyn(), selected, l, &files, Default::default()).unwrap();
         let p = |i| l.validate_piece_index(i).unwrap();
         let block = vec![0u8; CHUNK_SIZE as usize];
         for (i, chunk) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
@@ -1516,7 +1543,8 @@ mod tests {
         let bf_len = l.piece_bitfield_bytes();
         let have = BF::from_boxed_slice(vec![0u8; bf_len].into_boxed_slice());
         let selected = compute_selected_bytes(&l, |_| true, &files);
-        let mut ct = ChunkTracker::new(have.into_dyn(), selected, l, &files).unwrap();
+        let mut ct =
+            ChunkTracker::new(have.into_dyn(), selected, l, &files, Default::default()).unwrap();
         let p = |i| l.validate_piece_index(i).unwrap();
         let wanted = |ct: &ChunkTracker| -> Vec<usize> { ct.selected.iter_ones().collect() };
 
@@ -1575,7 +1603,8 @@ mod tests {
         let bf_len = l.piece_bitfield_bytes();
         let have = BF::from_boxed_slice(vec![0u8; bf_len].into_boxed_slice());
         let selected = compute_selected_bytes(&l, |id| id != 3, &files);
-        let mut ct = ChunkTracker::new(have.into_dyn(), selected, l, &files).unwrap();
+        let mut ct =
+            ChunkTracker::new(have.into_dyn(), selected, l, &files, Default::default()).unwrap();
         let p = |i| l.validate_piece_index(i).unwrap();
 
         assert_eq!(ct.bytes_left(), p64 * 4);
@@ -1628,7 +1657,8 @@ mod tests {
         let mut have = BF::from_boxed_slice(vec![0u8; bf_len].into_boxed_slice());
         have.set(3, true);
         let selected = compute_selected_bytes(&l, |_| true, &files);
-        let mut ct = ChunkTracker::new(have.into_dyn(), selected, l, &files).unwrap();
+        let mut ct =
+            ChunkTracker::new(have.into_dyn(), selected, l, &files, Default::default()).unwrap();
         let p = |i| l.validate_piece_index(i).unwrap();
         let block = vec![0u8; CHUNK_SIZE as usize];
         let deliver = |ct: &mut ChunkTracker, i: u32, chunk: u32| {

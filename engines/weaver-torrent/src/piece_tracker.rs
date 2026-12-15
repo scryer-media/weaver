@@ -239,6 +239,7 @@ impl PieceTracker {
         let slots = Arc::new(PieceSlots::new(
             *chunks.get_lengths(),
             chunks.received().clone(),
+            chunks.pads().clone(),
         ));
         Self {
             chunks,
@@ -813,6 +814,15 @@ impl PieceTracker {
         admit: impl FnOnce(ValidPieceIndex, bool) -> bool,
     ) -> Arrival {
         let piece = chunk.piece_index;
+        // A block of padding alone is held finished, never asked for: a
+        // copy a peer sends is redundant.
+        if self
+            .chunks
+            .pads()
+            .is_pad_only(self.chunks.get_lengths(), chunk)
+        {
+            return Arrival::Discard;
+        }
         // A piece in flight rules under its own lock, as its slot does
         // without the torrent's.
         if let Some(held) = self.slots.lock_also(piece).as_deref_mut() {
@@ -928,12 +938,13 @@ impl PieceTracker {
         sender: PeerHandle,
     ) -> Option<ChunkMarkingResult> {
         let lengths = self.chunks.get_lengths();
-        let index = lengths.validate_piece_index(piece.index)?;
-        let chunk = lengths.chunk_info_from_received_data(
-            index,
+        let chunk = self.chunks.pads().received_chunk(
+            lengths,
+            piece.index,
             piece.begin,
             piece.len().try_into().ok()?,
         )?;
+        let index = chunk.piece_index;
         // A piece in flight has its bits and senders written under its lock.
         let mut slot = self.slots.lock_also(index);
         match slot.as_deref_mut() {
@@ -1049,7 +1060,14 @@ mod tests {
         }];
         let selected =
             crate::chunk_tracker::compute_selected_bytes(&lengths, |_| true, &file_infos);
-        ChunkTracker::new(have.into_dyn(), selected, lengths, &file_infos).unwrap()
+        ChunkTracker::new(
+            have.into_dyn(),
+            selected,
+            lengths,
+            &file_infos,
+            Default::default(),
+        )
+        .unwrap()
     }
 
     /// A tracker of `num_pieces` pieces, none had, whose random picks follow
